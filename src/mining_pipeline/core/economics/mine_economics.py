@@ -299,11 +299,13 @@ class Capital(Contract):
 
 
 class Finance(Contract):
-    """The real discount rate, the construction years over which the initial capital is spent,
-    the income tax, and the exchange rate (units of the tax's currency per USD) its brackets are
-    converted at."""
+    """The real discount rate, the years from the decision to pursue a target to the start of
+    construction (``lead_time_years``, over which the value is discounted to the decision), the
+    construction years over which the initial capital is spent, the income tax, and the exchange
+    rate (units of the tax's currency per USD) its brackets are converted at."""
 
     discount_rate: Rate
+    lead_time_years: Cost
     construction_years: Years
     income_tax: IncomeTax
     exchange_rate_per_usd: Positive
@@ -453,7 +455,13 @@ class MineEconomics(Contract):
         found["capital.closure_share_of_initial_capital"] = (
             self.capital.closure_share_of_initial_capital
         )
-        for name in ("discount_rate", "construction_years", "income_tax", "exchange_rate_per_usd"):
+        for name in (
+            "discount_rate",
+            "lead_time_years",
+            "construction_years",
+            "income_tax",
+            "exchange_rate_per_usd",
+        ):
             found[f"finance.{name}"] = getattr(self.finance, name)
         found["decision.minimum_probability"] = self.decision.minimum_probability
         found["decision.minimum_value_usd"] = self.decision.minimum_value_usd

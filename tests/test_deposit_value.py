@@ -108,6 +108,7 @@ def economics_document() -> dict:
         },
         "finance": {
             "discount_rate": _sourced(0.08),
+            "lead_time_years": _sourced(5.0),
             "construction_years": _sourced(2),
             "income_tax": {
                 "currency": "MNT",
@@ -166,6 +167,42 @@ def test_draws_reproduce_the_printed_percentiles_and_the_share_reporting_a_by_pr
     assert np.array_equal(pit.tonnage_mt, again.tonnage_mt)
 
 
+def test_no_draw_passes_its_ceiling_and_draws_beyond_it_are_redrawn_not_clipped():
+    from statistics import NormalDist
+
+    library = grade_tonnage_from(deposit_runs.grade_tonnage_document())
+    vein = value.draw_deposits(library.models["polymetallic_veins"], 40_000, 1)
+    # No maximum is recorded for the vein, so each quantity stops at the fitted distribution's
+    # declared 0.99 quantile: tonnage and Ag through their printed percentiles, Pb (reported by
+    # a third) through its log statistics.
+    z99 = NormalDist().inv_cdf(0.99) / NormalDist().inv_cdf(0.9)
+    assert vein.tonnage_mt.max() <= 0.1 * 10**z99 * (1 + 1e-9)
+    assert vein.grades["Ag"].max() <= 400 * 4**z99 * (1 + 1e-9)
+    assert vein.grades["Pb"].max() <= 10 ** (0.6 + 0.3 * NormalDist().inv_cdf(0.99)) * (1 + 1e-9)
+    assert "0.99 quantile" in vein.drawn_as["tonnage"]
+
+    document = deposit_runs.grade_tonnage_document()
+    tonnage = document["models"]["porphyry_cu_mo_2008"]["tonnage"]
+    tonnage["maximum"] = {"value": 1e9, "source": "far beyond any draw"}
+    free = value.draw_deposits(
+        grade_tonnage_from(document).models["porphyry_cu_mo_2008"], 40_000, 1
+    ).tonnage_mt
+    tonnage["maximum"] = {"value": 1000.0, "source": "the largest deposit"}
+    bounded = value.draw_deposits(
+        grade_tonnage_from(document).models["porphyry_cu_mo_2008"], 40_000, 1
+    )
+    capped = bounded.tonnage_mt
+    within = free <= 1000.0
+    # The draws within the ceiling are kept; those beyond it are drawn again below it, spread
+    # over the truncated distribution rather than piled at the ceiling.
+    assert np.array_equal(capped[within], free[within]) and capped.max() <= 1000.0
+    assert 0.03 < (~within).mean() < 0.15
+    assert (capped[~within] > 999.0).mean() < 0.01
+    share = (free < 400.0).mean() / within.mean()
+    assert (capped < 400.0).mean() == pytest.approx(share, abs=0.01)
+    assert "largest recorded deposit (the largest deposit)" in bounded.drawn_as["tonnage"]
+
+
 def test_a_by_product_with_one_percentile_above_the_zeros_and_no_statistics_is_not_drawn():
     document = deposit_runs.grade_tonnage_document()
     lead = document["models"]["polymetallic_veins"]["grades"]["Pb"]
@@ -192,19 +229,24 @@ def test_a_tonne_of_ore_is_worth_its_recovered_metal_less_royalty_and_surtax():
     assert economics.cost_per_tonne("porphyry_cu_mo", "open_pit") == 13.0
 
 
-def test_a_mine_is_worth_its_cash_flows_discounted_to_the_start_of_construction():
+def test_a_mine_is_worth_its_cash_flows_discounted_to_the_decision():
     from mining_pipeline.core.economics.cash_flow import annuity, internal_rate, present_value
 
     # 100 spent over two years, then 30 a year for five years, and 10 to close at the end.
     flows = [-50, -50, 30, 30, 30, 30, 30 - 10]
     explicit = sum(flow / 1.1 ** (year + 1) for year, flow in enumerate(flows))
     mine = {"capital": 100.0, "construction_years": 2, "life": 5.0, "closure": 10.0}
-    assert present_value(0.1, annual=30.0, **mine) == pytest.approx(explicit)
+    assert present_value(0.1, annual=30.0, lead_years=0.0, **mine) == pytest.approx(explicit)
+    # Construction starting three years after the decision: the same flows three years later.
+    later = sum(flow / 1.1 ** (year + 4) for year, flow in enumerate(flows))
+    assert present_value(0.1, annual=30.0, lead_years=3.0, **mine) == pytest.approx(later)
     # A life that is not a whole number of years is discounted as an annuity of that length.
     assert annuity(0.1, 5.5) == pytest.approx((1 - 1.1**-5.5) / 0.1)
     assert annuity(0.0, 5.5) == pytest.approx(5.5)
     rates = internal_rate(annual=np.array([30.0, -1.0, 1e6]), **mine)
-    assert present_value(rates[0], annual=30.0, **mine) == pytest.approx(0.0, abs=1e-6)
+    assert present_value(rates[0], annual=30.0, lead_years=0.0, **mine) == pytest.approx(
+        0.0, abs=1e-6
+    )
     # Worth more than nothing at 10 %, so it returns more than 10 %.
     assert explicit > 0 and 0.1 < rates[0] < 0.2
     # A mine that never repays its capital has no internal rate of return; one still worth
@@ -214,12 +256,22 @@ def test_a_mine_is_worth_its_cash_flows_discounted_to_the_start_of_construction(
     # closure above everything before it, so the value changes sign twice; the rate of return
     # is the one above zero.
     marginal = {"capital": 1000.0, "construction_years": 2, "life": 40.0, "closure": 68.0}
-    assert (
-        present_value(-0.5, annual=30.0, **marginal) < 0 < present_value(0, annual=30.0, **marginal)
-    )
+
+    def worth(rate):
+        return present_value(
+            rate,
+            capital=1000.0,
+            construction_years=2,
+            annual=30.0,
+            life=40.0,
+            closure=68.0,
+            lead_years=0.0,
+        )
+
+    assert worth(-0.5) < 0 < worth(0.0)
     rate = internal_rate(annual=30.0, **marginal)
     assert 0 < rate < 0.08
-    assert present_value(rate, annual=30.0, **marginal) == pytest.approx(0, abs=1e-6)
+    assert worth(rate) == pytest.approx(0, abs=1e-6)
 
 
 def test_income_tax_charges_each_bracket_on_its_own_part_of_a_years_income():
@@ -267,8 +319,10 @@ def test_a_drawn_deposit_is_valued_as_a_mine_its_tonnage_sizes():
         producing = flow * (1 - discount**life) / 0.08 * discount**2
         return producing - building - 0.05 * capital * discount ** (2 + life)
 
-    assert mine.npv_pre_tax_usd == pytest.approx([worth(annual)])
-    assert mine.npv_after_tax_usd == pytest.approx([worth(annual - tax)])
+    # Valued at the decision, the declared five years before construction starts.
+    assert mine.npv_pre_tax_usd == pytest.approx([worth(annual) * discount**5])
+    assert mine.npv_after_tax_usd == pytest.approx([worth(annual - tax) * discount**5])
+    assert mine.npv_after_tax_at_construction_usd == pytest.approx([worth(annual - tax)])
     assert mine.irr_after_tax[0] < mine.irr_pre_tax[0]
 
 

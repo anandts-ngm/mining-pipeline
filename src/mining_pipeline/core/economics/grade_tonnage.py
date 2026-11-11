@@ -11,6 +11,12 @@ Percentiles are stored in the ordinary sense, so p10 <= p50 <= p90. The USGS cou
 the largest deposit, so what it prints as the 90th percentile is stored as p10. It also counts a
 grade a deposit does not report as zero, so a by-product's lower percentiles are 0 or, where the
 figure does not draw them, None.
+
+Every distribution has a ceiling (``Ceiling``) that no draw may pass, because a draw beyond every
+deposit a model was built from describes no deposit the model knows: the largest recorded
+deposit (``maximum``, with the figure, table or file it was read from) where the source gives it,
+else the declared percentile of the fitted distribution (the document's ``truncation`` rule,
+with its basis).
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 __all__ = [
+    "Ceiling",
     "Distribution",
     "GradeTonnageLibrary",
     "GradeTonnageModel",
@@ -32,21 +39,34 @@ __all__ = [
     "load_grade_tonnage",
 ]
 
-SCHEMA = "mining-pipeline.grade-tonnage-models.v1"
+SCHEMA = "mining-pipeline.grade-tonnage-models.v2"
 PERCENTILES = ("p10", "p50", "p90")
 TONNAGE_UNITS = frozenset({"Mt"})
 GRADE_UNITS = frozenset({"%", "g/t"})
 
 
 @dataclass(frozen=True)
+class Ceiling:
+    """The largest value a draw may take: the largest recorded deposit (``maximum``, in the
+    distribution's unit) or, where the source gives none, the ``percentile`` of the fitted
+    distribution; ``source`` says which and where it comes from."""
+
+    maximum: float | None
+    percentile: float | None
+    source: str
+
+
+@dataclass(frozen=True)
 class Distribution:
-    """One tonnage or grade distribution: its percentiles, unit and where they come from."""
+    """One tonnage or grade distribution: its percentiles, unit and where they come from, and
+    the ceiling its draws are truncated at."""
 
     unit: str
     percentiles: dict[str, float | None]
     percentiles_source: str | None
     deposits_reporting: int
     statistics: dict[str, Any] | None
+    ceiling: Ceiling
 
 
 @dataclass(frozen=True)
@@ -132,8 +152,37 @@ def _statistics(item: Any, where: str) -> dict[str, Any] | None:
     }
 
 
+def _ceiling(item: Any, where: str, percentiles: Mapping[str, float | None], rule: Ceiling):
+    """The declared largest recorded deposit, else the document's truncation percentile."""
+
+    if item is None:
+        return rule
+    if not isinstance(item, Mapping):
+        raise ValueError(f"{where} maximum must be a table of value and source")
+    value = _number(item.get("value"), f"{where} maximum value")
+    # A small model's fitted curve can put its 90th percentile above its largest deposit (Climax
+    # Mo's nine deposits: 890 Mt against Climax's 800), so only the median bounds the maximum.
+    median = percentiles.get("p50")
+    if value <= 0 or (median is not None and value < median):
+        raise ValueError(f"{where} maximum must be positive and not below its printed median")
+    return Ceiling(value, None, _text(item.get("source"), f"{where} maximum source"))
+
+
+def _truncation(item: Any) -> Ceiling:
+    if not isinstance(item, Mapping):
+        raise ValueError(
+            "declare the truncation rule (truncation: percentile and basis) for the "
+            "distributions whose largest deposit the sources do not give"
+        )
+    percentile = _number(item.get("percentile"), "truncation percentile")
+    if not 0.5 < percentile < 1.0:
+        raise ValueError("the truncation percentile must lie above 0.5 and below 1")
+    basis = _text(item.get("basis"), "truncation basis")
+    return Ceiling(None, percentile, f"the fitted distribution's {percentile:g} quantile: {basis}")
+
+
 def _distribution(
-    item: Any, where: str, *, units: frozenset[str], deposits_reporting: int
+    item: Any, where: str, *, units: frozenset[str], deposits_reporting: int, rule: Ceiling
 ) -> Distribution:
     if not isinstance(item, Mapping):
         raise ValueError(f"{where} is not declared")
@@ -153,10 +202,11 @@ def _distribution(
         else None,
         deposits_reporting=deposits_reporting,
         statistics=statistics,
+        ceiling=_ceiling(item.get("maximum"), where, percentiles, rule),
     )
 
 
-def _model(key: str, item: Any, sources: Mapping[str, Any]) -> GradeTonnageModel:
+def _model(key: str, item: Any, sources: Mapping[str, Any], rule: Ceiling) -> GradeTonnageModel:
     where = f"model {key}"
     if not isinstance(item, Mapping):
         raise ValueError(f"{where} must be a table")
@@ -169,6 +219,7 @@ def _model(key: str, item: Any, sources: Mapping[str, Any]) -> GradeTonnageModel
         f"{where} tonnage",
         units=TONNAGE_UNITS,
         deposits_reporting=deposits,
+        rule=rule,
     )
     values = [tonnage.percentiles[name] for name in PERCENTILES]
     if any(value is None or value <= 0 for value in values):
@@ -186,7 +237,7 @@ def _model(key: str, item: Any, sources: Mapping[str, Any]) -> GradeTonnageModel
             raise ValueError(f"{label} is reported by more deposits than the model holds")
         _text(grade.get("deposits_reporting_source"), f"{label} deposits_reporting_source")
         distributions[str(commodity)] = _distribution(
-            grade, label, units=GRADE_UNITS, deposits_reporting=reporting
+            grade, label, units=GRADE_UNITS, deposits_reporting=reporting, rule=rule
         )
     return GradeTonnageModel(
         key=key,
@@ -221,6 +272,7 @@ def grade_tonnage_from(
             raise ValueError(f"source {key} must be a table")
         _text(source.get("citation"), f"source {key} citation")
         _text(source.get("url"), f"source {key} url")
+    rule = _truncation(document.get("truncation"))
     models = document.get("models")
     if not isinstance(models, Mapping) or not models:
         raise ValueError("declare at least one grade-tonnage model")
@@ -242,7 +294,7 @@ def grade_tonnage_from(
         if unknown:
             raise ValueError(f"newer compilation {item['source']} names unknown models {unknown}")
     return GradeTonnageLibrary(
-        models={str(key): _model(str(key), item, sources) for key, item in models.items()},
+        models={str(key): _model(str(key), item, sources, rule) for key, item in models.items()},
         no_model={str(key): dict(item) for key, item in no_model.items()},
         sources={str(key): dict(item) for key, item in sources.items()},
         document=dict(document),

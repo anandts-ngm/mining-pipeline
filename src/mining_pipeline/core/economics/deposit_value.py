@@ -16,12 +16,18 @@ type were. Tonnage and each grade are drawn independently, as the USGS simulator
   printed percentiles that lie above the zeros, each moved to its rank among the reporting
   deposits. A grade that leaves fewer than two such percentiles and no statistics is not drawn,
   and the value it would add is left out (recorded with the reason).
+- **Truncation**: no draw passes its quantity's ceiling (``grade_tonnage.Ceiling``), the largest
+  recorded deposit of the model where the source gives it, else the declared percentile of the
+  fitted distribution. A draw beyond it is redrawn from the fitted distribution below it, not
+  clipped to it, so the draws follow the fitted distribution truncated at the ceiling and none
+  piles up at the largest deposit. Tonnage and grades stay independent.
 
 A deposit model with several USGS models (Zn-Pb and Fe skarn for the Fe-Zn skarn, say) draws each
 equally often: the catalogue keeps them as readings it cannot tell apart. Each draw is valued as
 a mine (``cash_flow``) by the declared economic inputs (``mine_economics``): its production rate
 and life from its tonnage, its initial capital from that rate, and its pre-tax and after-tax net
-present value at the start of construction. A deposit whose after-tax value is not positive
+present value at the decision, the declared lead time before construction starts. A deposit
+whose after-tax value is not positive
 would not be built, so it is worth nothing: a draw's value is its after-tax net present value
 where that is positive and zero otherwise, and it is economic where it is positive.
 
@@ -49,6 +55,7 @@ import numpy as np
 from mining_pipeline.core.economics.cash_flow import Projects, value_projects
 from mining_pipeline.core.economics.grade_tonnage import (
     PERCENTILES,
+    Ceiling,
     Distribution,
     GradeTonnageLibrary,
     GradeTonnageModel,
@@ -93,6 +100,43 @@ def _two_piece(percentiles: Mapping[str, float | None], z: np.ndarray) -> np.nda
     return 10 ** (middle + z * spread)
 
 
+def _two_piece_z(percentiles: Mapping[str, float | None], value: float) -> float:
+    """The standard normal value ``_two_piece`` maps to ``value`` (at or above the median)."""
+
+    middle, high = (math.log10(float(percentiles[name] or 0.0)) for name in ("p50", "p90"))
+    return (math.log10(value) - middle) / ((high - middle) / _NORMAL.inv_cdf(0.9))
+
+
+def _ceiling_z(ceiling: Ceiling, z_of: Callable[[float], float]) -> tuple[float, str]:
+    """The standard normal value a quantity's draws are truncated at, and how it was set:
+    the largest recorded deposit mapped through the fitted distribution (``z_of``), else the
+    declared percentile."""
+
+    if ceiling.maximum is not None:
+        return z_of(
+            ceiling.maximum
+        ), f"truncated at the largest recorded deposit ({ceiling.source})"
+    percentile = float(ceiling.percentile or 0.0)
+    return _NORMAL.inv_cdf(percentile), f"truncated at {ceiling.source}"
+
+
+def _truncated(z: np.ndarray, ceiling: float, rng: np.random.Generator) -> tuple[np.ndarray, int]:
+    """``z`` with every value above ``ceiling`` redrawn from the standard normal below it, by
+    its inverse distribution function. The draws within the ceiling are kept as they are and the
+    redraws come from a generator of their own, so truncating changes no other draw; together
+    they are the standard normal truncated at the ceiling."""
+
+    beyond = z > ceiling
+    count = int(beyond.sum())
+    if not count:
+        return z, 0
+    top = _NORMAL.cdf(ceiling)
+    levels = (1.0 - rng.random(count)) * top
+    z = z.copy()
+    z[beyond] = [_NORMAL.inv_cdf(float(level)) for level in levels]
+    return z, count
+
+
 def _reporting_lognormal(
     grade: Distribution, share: float
 ) -> tuple[float, float, str] | tuple[None, None, str]:
@@ -119,11 +163,29 @@ def _reporting_lognormal(
 
 def draw_deposits(model: GradeTonnageModel, count: int, seed: int) -> DepositDraws:
     """``count`` deposits of ``model``. The generator is seeded from ``seed`` and the model's
-    key, so a model's draws do not depend on which other models are drawn beside it."""
+    key, so a model's draws do not depend on which other models are drawn beside it. Each
+    quantity is truncated at its ceiling (``_truncated``), whose redraws have a generator of
+    their own seeded also from the quantity's name."""
 
-    rng = np.random.default_rng([seed, zlib.crc32(model.key.encode("utf-8"))])
-    tonnage = _two_piece(model.tonnage.percentiles, rng.standard_normal(count))
-    grades, units, drawn_as, not_drawn = {}, {}, {}, {}
+    key = zlib.crc32(model.key.encode("utf-8"))
+    rng = np.random.default_rng([seed, key])
+
+    def bounded(name: str, z: np.ndarray, ceiling: Ceiling, z_of) -> tuple[np.ndarray, str]:
+        top, how = _ceiling_z(ceiling, z_of)
+        redraws = np.random.default_rng([seed, key, zlib.crc32(name.encode("utf-8"))])
+        z, count = _truncated(z, top, redraws)
+        return z, f"{how}; {count} of {len(z)} draws redrawn below it"
+
+    tonnage = model.tonnage
+    z, truncated = bounded(
+        "tonnage",
+        rng.standard_normal(count),
+        tonnage.ceiling,
+        lambda value: _two_piece_z(tonnage.percentiles, value),
+    )
+    drawn_as = {"tonnage": f"two-piece lognormal through the printed percentiles, {truncated}"}
+    tonnage_mt = _two_piece(tonnage.percentiles, z)
+    grades, units, not_drawn = {}, {}, {}
     for commodity, grade in model.grades.items():
         units[commodity] = grade.unit
         share = model.share_reporting(commodity)
@@ -131,16 +193,30 @@ def draw_deposits(model: GradeTonnageModel, count: int, seed: int) -> DepositDra
         reported = rng.random(count) < share
         percentiles = [grade.percentiles.get(name) for name in PERCENTILES]
         if share >= 1.0 and all(value is not None and value > 0 for value in percentiles):
+            z, truncated = bounded(
+                commodity,
+                z,
+                grade.ceiling,
+                lambda value, grade=grade: _two_piece_z(grade.percentiles, value),
+            )
             grades[commodity] = _two_piece(grade.percentiles, z)
-            drawn_as[commodity] = "two-piece lognormal through the printed percentiles"
+            drawn_as[commodity] = (
+                f"two-piece lognormal through the printed percentiles, {truncated}"
+            )
             continue
         mean, sd, how = _reporting_lognormal(grade, share)
         if mean is None or sd is None:
             not_drawn[commodity] = how
             continue
+        z, truncated = bounded(
+            commodity,
+            z,
+            grade.ceiling,
+            lambda value, mean=mean, sd=sd: (math.log10(value) - mean) / sd,
+        )
         grades[commodity] = np.where(reported, 10 ** (mean + sd * z), 0.0)
-        drawn_as[commodity] = f"reported by {100 * share:.0f} % of deposits; {how}"
-    return DepositDraws(model.key, tonnage, grades, units, drawn_as, not_drawn)
+        drawn_as[commodity] = f"reported by {100 * share:.0f} % of deposits; {how}, {truncated}"
+    return DepositDraws(model.key, tonnage_mt, grades, units, drawn_as, not_drawn)
 
 
 def _quantiles(name: str, values: np.ndarray) -> dict[str, float]:
@@ -159,7 +235,8 @@ class TypeValue:
     """A deposit type's draws valued by each mining method: the value of every draw in USD (its
     after-tax net present value where positive, zero where the deposit would not be built),
     whether it is economic, the mine behind it (``projects``) and the per-tonne figures; the
-    grade-tonnage model each draw came from and its grades."""
+    grade-tonnage model each draw came from, its grades, and how each model's tonnage and
+    grades were drawn and truncated (``drawn_as``)."""
 
     model: str
     sources: tuple[str, ...]
@@ -171,6 +248,7 @@ class TypeValue:
     projects: dict[str, Projects]
     drawn_from: np.ndarray
     grades: dict[str, np.ndarray]
+    drawn_as: dict[str, dict[str, str]]
     notes: list[str] = field(default_factory=list)
 
     def summary(self, method: str) -> dict[str, float]:
@@ -215,6 +293,7 @@ class TypeValue:
             "closure_usd": mine.closure_usd,
             "npv_pre_tax_usd": mine.npv_pre_tax_usd,
             "npv_after_tax_usd": mine.npv_after_tax_usd,
+            "npv_after_tax_at_construction_usd": mine.npv_after_tax_at_construction_usd,
             "irr_pre_tax": mine.irr_pre_tax,
             "irr_after_tax": mine.irr_after_tax,
             "value_usd": self.value_usd[method],
@@ -265,8 +344,10 @@ def value_type(
     if not models:
         raise ValueError(f"{key} has no grade-tonnage model to value")
     nets, tonnages, notes, drawn_from, grades = [], [], [], [], []
+    drawn_as: dict[str, dict[str, str]] = {}
     for model in models:
         draws = draw_deposits(model, count, seed)
+        drawn_as[model.key] = dict(draws.drawn_as)
         economics.require(key, draws.units)
         recovered = {
             c: grade
@@ -313,6 +394,7 @@ def value_type(
         projects=projects,
         drawn_from=np.concatenate(drawn_from),
         grades=pooled,
+        drawn_as=drawn_as,
         notes=notes,
     )
 

@@ -10,13 +10,17 @@ declared economic inputs (``mine_economics``):
   capital of the deposit model's route, each scaled from a published study's capital at its own
   capacity by the declared power of the capacity ratio. Sustaining capital is a cost per tonne
   mined and the closure cost a share of the initial capital.
-- **Schedule.** The initial capital is spent evenly over the construction years; production then
-  runs at a constant rate for the life, its last year a fraction of a year; the closure cost falls
-  at the end of the life. Every cash flow is in real terms (the declared prices and costs held
-  constant) and falls at the end of its year, and the net present value is taken at the start of
-  construction at the declared real discount rate. A life that is not a whole number of years is
-  discounted as an annuity of that length, ``(1 - (1 + r)^-L) / r``, which runs smoothly between
-  the whole years.
+- **Schedule.** The decision the value serves (to pursue the target) is taken now, and
+  construction starts the declared lead time later: the years a discovery takes to reach a
+  decision to build, in which nothing is spent or earned here (what pursuing the target costs is
+  the go rule's minimum value, not a cash flow of the mine). The initial capital is then spent
+  evenly over the construction years; production runs at a constant rate for the life, its last
+  year a fraction of a year; the closure cost falls at the end of the life. Every cash flow is in
+  real terms (the declared prices and costs held constant) and falls at the end of its year, and
+  the net present value is taken at the decision, at the declared real discount rate; the value
+  at the start of construction, as studies state it, is that times ``(1 + r)^lead``. A life that
+  is not a whole number of years is discounted as an annuity of that length,
+  ``(1 - (1 + r)^-L) / r``, which runs smoothly between the whole years.
 - **Tax.** Each production year's taxable income is its operating cash flow (recovered metal
   after royalty and surtax, less operating cost and sustaining capital, the latter deducted in the
   year it is spent) less the straight-line depreciation of the initial capital over the life,
@@ -25,7 +29,7 @@ declared economic inputs (``mine_economics``):
   The closure cost is not deducted, because it falls after the last year of income.
 
 The internal rate of return is the discount rate at which the after-tax (or pre-tax) value is
-zero, found by bisection between 0 and 1,000 % a year. A mine whose undiscounted cash flows do
+zero; the lead time, which holds no cash flow, does not change it. It is found by bisection between 0 and 1,000 % a year. A mine whose undiscounted cash flows do
 not repay its capital and closure has none (NaN); one still worth more than nothing at 1,000 %
 a year is recorded as infinite. The search starts at 0 rather than at a negative rate because
 rates below zero weigh late cash flows above early ones, so the closure cost at the end of a long
@@ -59,19 +63,23 @@ def annuity(rate, years) -> np.ndarray:
     return np.where(flat, years, (1.0 - (1.0 + safe) ** -years) / safe)
 
 
-def present_value(rate, *, capital, construction_years: int, annual, life, closure) -> np.ndarray:
-    """The value at the start of construction of a mine whose ``capital`` is spent evenly over
-    ``construction_years`` years, which then yields ``annual`` a year for ``life`` years, and
-    whose ``closure`` falls at the end of the life."""
+def present_value(
+    rate, *, capital, construction_years: int, annual, life, closure, lead_years: float
+) -> np.ndarray:
+    """The value, ``lead_years`` before construction starts, of a mine whose ``capital`` is spent
+    evenly over ``construction_years`` years, which then yields ``annual`` a year for ``life``
+    years, and whose ``closure`` falls at the end of the life. With no lead it is the value at
+    the start of construction."""
 
     rate = np.asarray(rate, dtype=float)
     discount = 1.0 / (1.0 + rate)
     built = construction_years
-    return (
+    at_construction = (
         -np.asarray(capital) / built * annuity(rate, built)
         + np.asarray(annual) * annuity(rate, life) * discount**built
         - np.asarray(closure) * discount ** (built + np.asarray(life))
     )
+    return at_construction * discount**lead_years
 
 
 def internal_rate(*, capital, construction_years: int, annual, life, closure) -> np.ndarray:
@@ -91,6 +99,7 @@ def internal_rate(*, capital, construction_years: int, annual, life, closure) ->
             annual=annual,
             life=life,
             closure=closure,
+            lead_years=0.0,
         )
 
     repays = value(low) > 0
@@ -106,7 +115,9 @@ def internal_rate(*, capital, construction_years: int, annual, life, closure) ->
 @dataclass(frozen=True)
 class Projects:
     """One mine per drawn deposit, valued by one mining method: every array has one entry per
-    draw, in USD, tonnes a year and years."""
+    draw, in USD, tonnes a year and years. The net present values are at the decision, the lead
+    time before construction starts; the after-tax value at the start of construction is kept
+    beside them, as studies state it."""
 
     rate_tpy: np.ndarray
     life_years: np.ndarray
@@ -116,6 +127,7 @@ class Projects:
     closure_usd: np.ndarray
     npv_pre_tax_usd: np.ndarray
     npv_after_tax_usd: np.ndarray
+    npv_after_tax_at_construction_usd: np.ndarray
     irr_pre_tax: np.ndarray
     irr_after_tax: np.ndarray
 
@@ -141,7 +153,7 @@ def value_projects(
     built = economics.construction_years()
     rate_of_discount = economics.finance.discount_rate.value
 
-    def worth(flow):
+    def worth(flow, lead=economics.finance.lead_time_years.value):
         return present_value(
             rate_of_discount,
             capital=capital,
@@ -149,6 +161,7 @@ def value_projects(
             annual=flow,
             life=life,
             closure=closure,
+            lead_years=lead,
         )
 
     def returns(flow):
@@ -165,6 +178,7 @@ def value_projects(
         closure_usd=closure,
         npv_pre_tax_usd=worth(annual),
         npv_after_tax_usd=worth(annual - tax),
+        npv_after_tax_at_construction_usd=worth(annual - tax, lead=0.0),
         irr_pre_tax=returns(annual),
         irr_after_tax=returns(annual - tax),
     )

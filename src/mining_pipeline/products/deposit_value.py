@@ -15,8 +15,9 @@ Written to ``package/`` beside the operation's records, the way every package wr
   its source and review state;
 - ``<stem>_Draws.parquet``: every draw of every valued type by each method it may be mined by:
   its grade-tonnage model, tonnage and grades, production rate, life, initial capital, yearly
-  operating cash flow and income tax, closure cost, pre-tax and after-tax net present value and
-  internal rate of return, and value;
+  operating cash flow and income tax, closure cost, pre-tax and after-tax net present value at
+  the decision, after-tax net present value at the start of construction, internal rate of
+  return, and value;
 - ``<stem>.xlsx``, ``<stem>_Summary.md``, ``<stem>_Facts.json``, ``<stem>_Sources.csv``,
   ``<stem>.qgz`` and ``<stem>_Index.json``.
 
@@ -55,12 +56,14 @@ FOLDER = package_outputs.FOLDER
 QUALIFICATION = (
     "Conditional value: what a deposit of each type the deposit-hypotheses run ranks would be "
     "worth if the target holds one, drawn from the published USGS grade-tonnage models of that "
-    "type, never from the target's geophysics, and valued as a simple mine: a production rate and "
-    "life from the drawn tonnage by a published capacity-tonnage relation, initial capital scaled "
-    "from published studies by that rate, recovered metal at a fixed real price less mining and "
-    "processing cost, sustaining capital, the Mongolian royalty with its surtax and corporate "
-    "income tax, discounted at a real rate to the start of construction (no smelter terms, "
-    "financing or time from discovery to construction). A deposit whose after-tax net present "
+    "type, never from the target's geophysics, each draw truncated at the largest recorded "
+    "deposit of its model (or a declared percentile where none is published), and valued as a "
+    "simple mine: a production rate and life from the drawn tonnage by a published "
+    "capacity-tonnage relation, initial capital scaled from published studies by that rate, "
+    "recovered metal at a fixed real price less mining and processing cost, sustaining capital, "
+    "the Mongolian royalty with its surtax and corporate income tax, discounted at a real rate "
+    "to the decision to pursue the target, a declared lead time before construction starts (no "
+    "smelter terms or financing). A deposit whose after-tax net present "
     "value is not positive would not be built and is worth nothing; it is economic where that "
     "value is positive. The types are mixed by the run's relative weights, its posterior under the "
     "catalogue's drafted likelihoods and the licence's priors, which rank explanations for the "
@@ -82,10 +85,13 @@ MINE_MODEL = (
     "capital per tonne.",
     "Income tax a year: the declared brackets on the operating cash flow less the initial "
     "capital depreciated straight-line over the life; none on a loss.",
-    "Schedule: the initial capital spent evenly over the construction years, then constant "
-    "production for the life, and the closure cost (a share of the initial capital) at its end; "
-    "real terms, each cash flow at the end of its year, discounted at the real rate to the "
-    "start of construction.",
+    "Schedule: construction starts the lead time (finance.lead_time_years) after the decision; "
+    "the initial capital is spent evenly over the construction years, then constant production "
+    "for the life, and the closure cost (a share of the initial capital) at its end; real terms, "
+    "each cash flow at the end of its year, discounted at the real rate to the decision.",
+    "Draws: tonnage and each grade from the model's fitted distribution, independently, each "
+    "truncated at its ceiling (the largest recorded deposit, else the declared percentile) by "
+    "redrawing what lies beyond it.",
     "Value of a draw: its after-tax net present value where positive, zero where the deposit "
     "would not be built; economic where the after-tax net present value is positive.",
 )
@@ -421,6 +427,7 @@ def write_values(
         "grade_tonnage": {
             "path": str(library.path),
             "status": library.document.get("status"),
+            "truncation": library.document.get("truncation"),
         },
         "economics": {"status": economics.status, "unconfirmed": unconfirmed},
         "mine_model": list(MINE_MODEL),
@@ -436,6 +443,7 @@ def write_values(
                     if key in types
                     else {}
                 ),
+                "drawn_as": types[key].drawn_as if key in types else {},
                 "notes": types[key].notes if key in types else [],
             }
             for key, (models, basis) in mapped.items()

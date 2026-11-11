@@ -42,6 +42,23 @@ def test_every_model_declares_units_sources_and_increasing_percentiles():
             assert 0 < grade.deposits_reporting <= model.deposits
 
 
+def test_every_distribution_has_a_ceiling_from_its_largest_deposit_or_the_declared_percentile():
+    library = grade_tonnage.load_grade_tonnage(REFERENCE)
+    rule = library.document["truncation"]
+    found = 0
+    for model in library.models.values():
+        for item in (model.tonnage, *model.grades.values()):
+            ceiling = item.ceiling
+            if ceiling.maximum is None:
+                assert ceiling.percentile == rule["percentile"], model.key
+                continue
+            found += 1
+            assert ceiling.maximum >= (item.percentiles["p50"] or 0.0) and ceiling.source, model.key
+    # Every distribution has its largest deposit transcribed but Sado's Pb and Zn, which
+    # Bulletin 1693 draws no figure of.
+    assert found == 73
+
+
 def test_the_share_of_deposits_with_a_by_product_comes_from_the_reported_counts():
     library = grade_tonnage.load_grade_tonnage(REFERENCE)
     skarn = library.models["zn_pb_skarn"]
@@ -109,6 +126,19 @@ def _drop_percentile_source(document: dict) -> None:
         (lambda doc: doc["models"]["zn_pb_skarn"].update(source="unknown"), "source"),
         (lambda doc: doc["models"]["zn_pb_skarn"].pop("deposits_source"), "deposits_source"),
         (lambda doc: doc["no_model"]["intrusion_related_gold"].pop("reason"), "reason"),
+        (lambda doc: doc.pop("truncation"), "truncation"),
+        (lambda doc: doc["truncation"].update(percentile=1.0), "percentile"),
+        (lambda doc: doc["truncation"].pop("basis"), "basis"),
+        (
+            lambda doc: doc["models"]["zn_pb_skarn"]["tonnage"].update(maximum={"value": 1000.0}),
+            "maximum source",
+        ),
+        (
+            lambda doc: doc["models"]["zn_pb_skarn"]["tonnage"].update(
+                maximum={"value": 0.5, "source": "test"}
+            ),
+            "not below its printed median",
+        ),
     ],
 )
 def test_an_unsourced_unitless_or_disordered_model_is_refused(change, message):

@@ -67,14 +67,16 @@ def grade_tonnage_document() -> dict[str, Any]:
             "grades": grades,
         }
 
+    pit = model("pit", (50.0, 200.0, 800.0), {"Cu": grade("%", 0.3, 0.5, 0.8, 30)})
+    # The pit's largest deposit is recorded; every other ceiling is the declared percentile.
+    pit["tonnage"]["maximum"] = {"value": 5000.0, "source": "test largest deposit"}
     return {
-        "schema": "mining-pipeline.grade-tonnage-models.v1",
+        "schema": "mining-pipeline.grade-tonnage-models.v2",
         "status": "test numbers",
+        "truncation": {"percentile": 0.99, "basis": "test"},
         "sources": {"test": {"citation": "test", "url": "https://example.org"}},
         "models": {
-            "porphyry_cu_mo_2008": model(
-                "pit", (50.0, 200.0, 800.0), {"Cu": grade("%", 0.3, 0.5, 0.8, 30)}
-            ),
+            "porphyry_cu_mo_2008": pit,
             "polymetallic_veins": model(
                 "vein",
                 (0.01, 0.1, 1.0),
