@@ -50,6 +50,9 @@ OPERATION = ScientificOperation(
     native_spec=True,
     native_keys=frozenset(
         {
+            "standard_exceptions",
+            "tpi_radius_cells",
+            "boundary_buffer_m",
             "target_crs",
             "resolution_m",
             "bounds",

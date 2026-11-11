@@ -44,6 +44,7 @@ OPERATION = ScientificOperation(
     native_spec=True,
     native_keys=frozenset(
         {
+            "standard_exceptions",
             "project",
             "epsg",
             "boundary",

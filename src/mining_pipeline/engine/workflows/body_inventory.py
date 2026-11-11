@@ -22,6 +22,7 @@ import numpy as np
 
 from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.interpretation import body_inventory as inventory
+from mining_pipeline.core.processing_standard import read_specification
 
 __all__ = ["execute", "source_paths"]
 
@@ -128,7 +129,7 @@ def execute(spec_path: Path, output: Path) -> dict[str, Any]:
 
     spec_path, output = Path(spec_path).resolve(), Path(output).resolve()
     base = spec_path.parent
-    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    spec = read_specification(spec_path, "interpretation.body-inventory")
     output.mkdir(parents=True, exist_ok=True)
     notes: list[str] = []
     hypotheses = deposit_hypotheses.load_hypotheses(beside(spec["hypotheses"], base))

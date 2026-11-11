@@ -27,13 +27,14 @@ import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, ClassVar, Self
 
 import numpy as np
 import pandas as pd
 from pydantic import Field, field_validator, model_validator
 
 from mining_pipeline.core.geochemistry import qc_controls, sample_ids
+from mining_pipeline.core.geochemistry.geochem import FenceRule
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
     Contract,
     NamedPopulation,
@@ -184,11 +185,15 @@ class AssayPopulation(NamedPopulation):
 
 
 class AssaySpec(PopulationSpec[AssayPopulation]):
+    STANDARD: ClassVar[str] = "assays.process"
+
     #: The tables of certified values, one or several. Each certificate transcribed later is
     #: its own table, so a table once read is never edited; a material certified for one element
     #: in two tables is refused.
     certified_values: tuple[TableSource, ...] = ()
     certified_code_prefix: str = ""
+    #: Where the licence's certified values come from (which certificates, transcribed when).
+    certified_values_basis: str = ""
     judging_detection_multiple: float = Field(default=5.0, gt=0)
     judging_basis: str = Field(min_length=1)
     blank_detection_multiple: float = Field(default=3.0, gt=0)
@@ -506,8 +511,9 @@ def replaced_routine(replaced, kept) -> dict[tuple[str, str], tuple[str, float]]
     return choice
 
 
-def element_fences(observations: pd.DataFrame) -> pd.DataFrame:
-    """Each element's background fence over a population's routine results, per method.
+def element_fences(observations: pd.DataFrame, rule: FenceRule = FenceRule()) -> pd.DataFrame:
+    """Each element's background fence (``rule``) over a population's routine results, per
+    method.
 
     The fence is :func:`~mining_pipeline.core.geochemistry.geochem.element_thresholds` over the
     results of one element by one method, so two digestions of one element are never pooled
@@ -525,7 +531,7 @@ def element_fences(observations: pd.DataFrame) -> pd.DataFrame:
     observations = _as_fenced(observations)
     rows = []
     for (element, method), group in observations.groupby(["element", "method"], sort=True):
-        found = element_thresholds(group, elements=(str(element),)).iloc[0]
+        found = element_thresholds(group, elements=(str(element),), rule=rule).iloc[0]
         fence = float(found.fence_ppm) if found.fence_ppm is not None else math.nan
         rows.append(
             {
@@ -1018,6 +1024,7 @@ def _certified_facts(spec: AssaySpec, certified) -> dict[str, Any]:
             for table in spec.certified_values
         ],
         "materials": {code: sorted(names) for code, names in sorted(certificates.items())},
+        "basis": spec.certified_values_basis,
     }
 
 

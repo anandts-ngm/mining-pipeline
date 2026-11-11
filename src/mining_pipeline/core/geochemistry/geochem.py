@@ -30,6 +30,17 @@ PHYSICAL_CEILING_PPM: float = 1_000_000.0
 
 #: Below this many detections a population cannot describe its own background.
 MIN_DETECTIONS_FOR_FENCE: int = 8
+#: How many interquartile ranges of the log values above the upper quartile the fence lies.
+FENCE_IQR_MULTIPLE: float = 1.5
+
+
+@dataclass(frozen=True)
+class FenceRule:
+    """The background fence's settings, which the processing standard sets for the pXRF and
+    laboratory populations (``fence_minimum_detections``, ``fence_iqr_multiple``)."""
+
+    minimum_detections: int = MIN_DETECTIONS_FOR_FENCE
+    iqr_multiple: float = FENCE_IQR_MULTIPLE
 
 
 @dataclass(frozen=True)
@@ -85,7 +96,11 @@ def median_ratio_conversion(reference, reading) -> RatioConversion:
 
 
 def background_fence(
-    values, *, ceiling_ppm: float = PHYSICAL_CEILING_PPM, detection_limits=()
+    values,
+    *,
+    ceiling_ppm: float = PHYSICAL_CEILING_PPM,
+    detection_limits=(),
+    rule: FenceRule = FenceRule(),
 ) -> tuple[float | None, str]:
     """``(fence, reason)`` - the Tukey upper fence on log values, or ``None`` with why not.
 
@@ -105,7 +120,7 @@ def background_fence(
 
     array = np.asarray(values, dtype="float64")
     finite = array[np.isfinite(array) & (array > 0)]
-    if finite.size < MIN_DETECTIONS_FOR_FENCE:
+    if finite.size < rule.minimum_detections:
         return None, f"only {finite.size} detection(s); too few to describe a background"
     if len(detection_limits):
         quartiles = reverse_km_quantiles(finite, detection_limits, [0.25, 0.75])
@@ -117,7 +132,7 @@ def background_fence(
     spread = float(q3 - q1)
     if spread <= 0:
         return None, "every detection has the same value; no spread to fence"
-    fence = float(10 ** (q3 + 1.5 * spread))
+    fence = float(10 ** (q3 + rule.iqr_multiple * spread))
     observed_max = float(finite.max())
     if fence > ceiling_ppm:
         return None, f"fence {fence:,.0f} ppm exceeds {ceiling_ppm:,.0f} ppm (100 wt%)"
@@ -164,7 +179,9 @@ def reverse_km_quantiles(detected, detection_limits, probabilities):
     return result
 
 
-def element_thresholds(tidy, *, elements: tuple[str, ...] | None = None):
+def element_thresholds(
+    tidy, *, elements: tuple[str, ...] | None = None, rule: FenceRule = FenceRule()
+):
     """Per element: background fence, screening verdict and the population that produced it.
 
     ``tidy`` is the shape every reader in this project emits - one row per reading per element,
@@ -196,7 +213,7 @@ def element_thresholds(tidy, *, elements: tuple[str, ...] | None = None):
             fence, reason = None, "element not measured"
         else:
             fence, reason = background_fence(
-                detected, detection_limits=limits if known_limits else ()
+                detected, detection_limits=limits if known_limits else (), rule=rule
             )
         upper_quantiles = (
             reverse_km_quantiles(detected[detected > 0], limits, [0.9, 0.95])

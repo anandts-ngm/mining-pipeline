@@ -75,6 +75,7 @@ OPERATION = ScientificOperation(
             "profile",
             "view",
             "area_id_column",
+            "vegetation_ndvi",
         }
     ),
     native_sources=_sources,

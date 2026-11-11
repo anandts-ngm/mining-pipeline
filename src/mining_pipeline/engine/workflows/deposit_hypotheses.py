@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.interpretation.deposit_sources import RockUnits
+from mining_pipeline.core.processing_standard import read_specification
 from mining_pipeline.products import geology_map, sheet_package
 
 __all__ = ["DepositHypothesesSpec", "execute", "source_paths"]
@@ -77,6 +78,8 @@ class DepositHypothesesSpec(BaseModel):
     geochemistry: PopulationChoice | None = None
     archive_root: str | None = None
     provenance: tuple[sheet_package.ProvenanceRegister, ...] = ()
+    #: The processing standard's values this licence changes, each with its reason.
+    standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _maps_are_classed(self):
@@ -328,7 +331,6 @@ def execute(
     from mining_pipeline.core.spatial.vector_io import read_layer_in
     from mining_pipeline.engine.workflows.package_layers import package_lineage
     from mining_pipeline.products import deposit_hypotheses as product
-    from mining_pipeline.strict_json import load_json
 
     if not any(
         (assay_runs, pxrf_runs, mineral_systems_run, magnetic_runs, ip_volume_runs, ip_runs)
@@ -336,7 +338,9 @@ def execute(
         raise ValueError("interpretation.deposit-hypotheses needs at least one finished run")
     spec_path = Path(spec_path).resolve()
     base = spec_path.parent
-    spec = DepositHypothesesSpec.model_validate(load_json(spec_path))
+    spec = DepositHypothesesSpec.model_validate(
+        read_specification(spec_path, "interpretation.deposit-hypotheses")
+    )
     compiled = load_licence(beside(spec.hypotheses, base))
     notes: list[str] = []
     # Outlines drawn in Google Earth carry heights; the evidence is measured in plan.

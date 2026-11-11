@@ -63,10 +63,13 @@ class PackageSpec(sheet_package.PresentationSpec):
 
     ``elements`` are the elements mapped, in order, wherever a population reports them;
     ``terrain`` is the hillshade under every map, ``boundary`` the licence and ``areas`` the named
-    outlines. ``plan_margin_m`` widens each map around its samples.
+    outlines. ``plan_margin_m`` widens each map around its samples. The processing standard
+    (``geochemistry.package``) sets the elements and the margin; ``standard_exceptions`` names
+    a licence's departures from it.
     """
 
     plan_margin_m: float = Field(default=150.0, ge=0.0)
+    standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
 
 @dataclass

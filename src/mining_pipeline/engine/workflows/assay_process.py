@@ -39,7 +39,7 @@ def execute(spec_path: Path, output: Path, *, input_root: Path | None = None) ->
     tables: dict[str, list[pd.DataFrame]] = {name: [] for name in TABLES}
     for population in spec.populations:
         data = read_assay_population(spec, population)
-        fence = element_fences(data.observations)
+        fence = element_fences(data.observations, spec.fence_rule)
         kept = data.observations.assign(
             population=population.id, anomalous=screen_results(data.observations, fence)
         )

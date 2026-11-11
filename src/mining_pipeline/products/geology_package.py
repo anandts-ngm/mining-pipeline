@@ -69,6 +69,8 @@ class PackageSpec(BaseModel):
     geology: tuple[GeologyMap, ...] = ()
     archive_root: str | None = None
     provenance: tuple[ProvenanceRegister, ...] = ()
+    #: The processing standard's analysis values this licence changes, each with its reason.
+    standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _maps_name_declared_areas(self) -> Self:

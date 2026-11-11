@@ -9,9 +9,10 @@ section (``products.geochemistry_zonation``). Nothing of them is recalculated.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
+
+from mining_pipeline.core.processing_standard import read_specification
 
 __all__ = ["execute"]
 
@@ -44,7 +45,7 @@ def execute(
         raise ValueError("a geochemistry package draws a pxrf_run, an assay_run or both")
     spec_path = Path(spec_path).resolve()
     base = spec_path.parent
-    spec = PackageSpec.model_validate(json.loads(spec_path.read_text(encoding="utf-8")))
+    spec = PackageSpec.model_validate(read_specification(spec_path, "geochemistry.package"))
     populations = []
     if pxrf_run is not None:
         populations += read_pxrf_run(Path(pxrf_run).resolve())

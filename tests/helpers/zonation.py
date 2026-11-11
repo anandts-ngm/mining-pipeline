@@ -114,6 +114,7 @@ def zonation_spec() -> dict[str, Any]:
              "basis": "Zn nearer the source than Pb."},
         ],
         "grid": {"cell_m": 50.0, "max_lag_m": 900.0, "minimum_index_skill": 0.0, "basis": "test"},
+        "standard_exceptions": {"grid.minimum_index_skill": "every surface steers the test index"},
     }  # fmt: skip
 
 

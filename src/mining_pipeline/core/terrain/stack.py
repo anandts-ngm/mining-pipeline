@@ -67,8 +67,21 @@ TERRAIN_AZIMUTHS: tuple[float, ...] = (0.0, 45.0, 90.0, 315.0)
 #: Local-relief windows in metres. Different structural features express at different scales;
 #: a regional model names its own radii, since these suit a sub-metre grid.
 LRM_RADII_M: tuple[float, ...] = (10.0, 25.0, 50.0)
-#: Topographic position index window in metres.
+#: Topographic position index window in metres, where no radius in cells is given.
 TPI_RADIUS_M: float = 5.0
+
+
+def tpi_cells(cell: float, tpi_radius_m: float, tpi_radius_cells: int | None) -> int:
+    """The topographic position index's radius in cells: ``tpi_radius_cells`` where given (the
+    processing standard states it so, since a radius in metres below one cell rounds to one on
+    a 30 m grid and to several on a fine one), else ``tpi_radius_m`` over the cell, at least
+    one."""
+
+    if tpi_radius_cells is not None:
+        if tpi_radius_cells < 1:
+            raise TerrainStackError("a topographic position radius spans at least one cell")
+        return int(tpi_radius_cells)
+    return max(1, int(round(tpi_radius_m / cell)))
 
 
 def terrain_stack_keys(
@@ -97,11 +110,12 @@ def terrain_stack_halo_cells(
     *,
     lrm_radii_m: tuple[float, ...] = LRM_RADII_M,
     tpi_radius_m: float = TPI_RADIUS_M,
+    tpi_radius_cells: int | None = None,
 ) -> int:
     """Cells of surrounding terrain the widest requested product reads, plus one."""
 
     radii = [max(1, int(round(r / cell))) for r in lrm_radii_m if f"lrm_{int(r):02d}m" in keys]
-    tpi = max(1, int(round(tpi_radius_m / cell)))
+    tpi = tpi_cells(cell, tpi_radius_m, tpi_radius_cells)
     return max([*radii, tpi if "tpi" in keys else 1]) + 1
 
 
@@ -223,6 +237,7 @@ def write_terrain_stack(
     azimuths: tuple[float, ...] = TERRAIN_AZIMUTHS,
     lrm_radii_m: tuple[float, ...] = LRM_RADII_M,
     tpi_radius_m: float = TPI_RADIUS_M,
+    tpi_radius_cells: int | None = None,
     workers: int | None = None,
     grid: Path | None = None,
 ) -> tuple[Path, ...]:
@@ -283,7 +298,7 @@ def write_terrain_stack(
         xres, yres = abs(float(source.res[0])), abs(float(source.res[1]))
         cell = (xres + yres) / 2.0
         lrm_px = {r: max(1, int(round(r / cell))) for r in lrm_radii_m}
-        tpi_px = max(1, int(round(tpi_radius_m / cell)))
+        tpi_px = tpi_cells(cell, tpi_radius_m, tpi_radius_cells)
         allowed = terrain_stack_keys(azimuths=azimuths, lrm_radii_m=lrm_radii_m)
         unknown = sorted(set(destinations) - set(allowed))
         if unknown:
@@ -292,7 +307,11 @@ def write_terrain_stack(
         if not keys:
             return ()
         halo = terrain_stack_halo_cells(
-            keys, cell, lrm_radii_m=lrm_radii_m, tpi_radius_m=tpi_radius_m
+            keys,
+            cell,
+            lrm_radii_m=lrm_radii_m,
+            tpi_radius_m=tpi_radius_m,
+            tpi_radius_cells=tpi_radius_cells,
         )
 
         profile = target.profile.copy()

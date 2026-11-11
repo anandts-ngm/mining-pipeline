@@ -102,6 +102,10 @@ def _inputs(folder: Path) -> Path:
     (folder / "package.json").write_text(json.dumps({
         "project": "Lic", "epsg": EPSG, "structures": "structures.json",
         "analysis": {"bootstrap_samples": 100, "density_radius_m": 400.0, "density_cell_m": 100.0},
+        "standard_exceptions": {
+            "analysis.bootstrap_samples": "a quick test", "analysis.density_radius_m": "a small licence",
+            "analysis.density_cell_m": "a small licence",
+        },
         "terrain": "dem.tif", "boundary": "licence.gpkg",
         "areas": [{"name": "West", "path": "areas.gpkg"}],
         "geology": [{"title": "Licence map", "path": "geology.gpkg", "unit": "unit_code"}],

@@ -195,6 +195,8 @@ class MineralSystemsSpec(Contract):
     minimum_valid_pixels: int = Field(default=100, ge=1)
     structures: list[Structure] = Field(default_factory=list)
     silica_trend: SilicaTrend = Field(default_factory=SilicaTrend)
+    #: The processing standard's values this specification changes, each with its reason.
+    standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
 
 def load_library(path: Path) -> Library:

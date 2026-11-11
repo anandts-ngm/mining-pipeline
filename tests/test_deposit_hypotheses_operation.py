@@ -120,7 +120,6 @@ def _specification(tmp_path: Path) -> Path:
             ],
             "basis": "test legend",
         },
-        "magnetics": {"models": ["SCALAR"], "basis": "the scalar model, as the inventory reads"},
         "geochemistry": {
             "soils": ["assay/soil"],
             "rock_chips": ["pxrf/area"],

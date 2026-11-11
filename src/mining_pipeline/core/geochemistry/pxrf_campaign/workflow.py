@@ -145,10 +145,16 @@ def sample_values(samples: pd.DataFrame) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=columns)
 
 
-def screen_samples(samples, elements, population, held_out: Mapping[str, str] | None = None):
-    """Each element's fence over the population's detected sample values, and each sample's
-    flag against it. An element in ``held_out`` (element: why) gets no fence and that reason, so
-    no sample is anomalous in it."""
+def screen_samples(
+    samples,
+    elements,
+    population,
+    held_out: Mapping[str, str] | None = None,
+    rule: geochem.FenceRule = geochem.FenceRule(),
+):
+    """Each element's fence (``rule``) over the population's detected sample values, and each
+    sample's flag against it. An element in ``held_out`` (element: why) gets no fence and that
+    reason, so no sample is anomalous in it."""
 
     held_out = held_out or {}
     rows = []
@@ -160,7 +166,7 @@ def screen_samples(samples, elements, population, held_out: Mapping[str, str] | 
         if element in held_out:
             fence, reason = None, f"held out by the laboratory gate: {held_out[element]}"
         else:
-            fence, reason = geochem.background_fence(detected)
+            fence, reason = geochem.background_fence(detected, rule=rule)
         samples[f"{element}_anomalous"] = pd.array(
             (values > fence).where(values.notna()) if fence is not None else [pd.NA] * len(samples),
             dtype="boolean",
@@ -446,7 +452,9 @@ def process_campaign(
         samples = aggregated[pop.spec.id]
         compared, gate, gate_record = gates[pop.spec.id]
         held_out = {str(row.element): str(row.reason) for row in gate[~gate.passes].itertuples()}
-        thresholds = screen_samples(samples, spec.elements, pop.spec.id, held_out)
+        thresholds = screen_samples(
+            samples, spec.elements, pop.spec.id, held_out, rule=spec.fence_rule
+        )
         tables["laboratory_accuracy"].append(compared)
         tables["element_gate"].append(gate)
         tables["samples"].append(samples)

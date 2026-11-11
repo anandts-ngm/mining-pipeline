@@ -151,10 +151,6 @@ def laboratory(
             },
         },
         "certified_code_prefix": "OREAS",
-        "judging_detection_multiple": 5.0,
-        "judging_basis": "Synthetic",
-        "blank_detection_multiple": 3.0,
-        "blank_basis": "Synthetic",
         "populations": [
             {
                 "id": "soil",

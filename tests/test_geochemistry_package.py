@@ -84,7 +84,14 @@ def _runs(tmp_path):
     pxrf.write_delivery(data, tmp_path / "pxrf_run")
     spec = tmp_path / "package.json"
     spec.write_text(
-        json.dumps({"project": "Test", "epsg": 32649, "elements": ["Cu", "Mo", "Zn"]}),
+        json.dumps(
+            {
+                "project": "Test",
+                "epsg": 32649,
+                "elements": ["Cu", "Mo", "Zn"],
+                "standard_exceptions": {"elements": "the elements the test runs hold"},
+            }
+        ),
         encoding="utf-8",
     )
     return spec

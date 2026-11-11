@@ -10,11 +10,11 @@ analysis is ``core.geology.structural_analysis``'s and the package ``products.ge
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.processing_standard import read_specification
 
 __all__ = ["execute", "source_paths"]
 
@@ -91,7 +91,7 @@ def execute(
 
     spec_path = Path(spec_path).resolve()
     base = spec_path.parent
-    document = json.loads(spec_path.read_text(encoding="utf-8"))
+    document = read_specification(spec_path, "geology.package")
     spec = PackageSpec.model_validate(document)
     drawn = presentation_layers(spec, base)
     boundary = drawn["boundary"]

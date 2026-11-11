@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import csv
-import json
 import os
 import re
 from collections.abc import Mapping
 from copy import deepcopy
-from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Self, cast
 
@@ -21,6 +19,7 @@ from pydantic import (
 )
 
 from mining_pipeline.core.datasets.paths import portable_component as _portable_component
+from mining_pipeline.core.processing_standard import lay_standard, processing_standard
 from mining_pipeline.strict_json import load_json
 
 CURRENT_CONFIG_SCHEMA_VERSION = "3.0.0"
@@ -885,59 +884,16 @@ def _load_local_overlay(path: Path) -> dict[str, object]:
     return overlay
 
 
-#: The company's processing standard, a methodology resource tracked with the code and shipped
-#: in the package: the settings every licence's processing starts from (its ``area`` sections
-#: lie under each licence config's own). Every run's methodology identity hashes it
-#: (``pipeline._methodology_contract_identity``).
-STANDARD_FILE = "processing_standard.json"
-
-
-@cache
-def processing_standard() -> dict[str, Any]:
-    """The processing standard as shipped with the code (``core.methodology``)."""
-
-    from mining_pipeline.core.methodology import methodology_resource_bytes
-
-    document = json.loads(methodology_resource_bytes(STANDARD_FILE))
-    if not isinstance(document.get("area"), dict):
-        raise ValueError(f"{STANDARD_FILE} holds no area sections")
-    return document
-
-
 def apply_processing_standard(
     document: Mapping[str, Any], standard: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """``document`` (a licence or survey-area config) laid over the standard's area sections:
-    each section's settings blocks (``ip_survey.inversion_settings`` and the like) start from
-    the standard's, and the licence adds what only it can know. A licence value that differs
-    from the standard's is refused unless ``standard_exceptions`` names its dotted path with a
-    reason, and an exception naming no value the licence changes is refused too, so a stale one
-    cannot hide a later change."""
+    """``document`` (a licence or survey-area config) laid over the standard's area sections
+    (``core.processing_standard.lay_standard``): each section's settings blocks
+    (``ip_survey.inversion_settings`` and the like) start from the standard's, and the licence
+    adds what only it can know, changing a standard value only under ``standard_exceptions``
+    with its reason."""
 
-    merged = dict(document)
-    exceptions = dict(merged.get("standard_exceptions") or {})
-    used: set[str] = set()
-    for section, blocks in standard.items():
-        own = dict(merged.get(section) or {})
-        for block, values in blocks.items():
-            declared = dict(own.get(block) or {})
-            for key, value in declared.items():
-                path = f"{section}.{block}.{key}"
-                if key in values and value != values[key]:
-                    reason = exceptions.get(path)
-                    if not (isinstance(reason, str) and reason.strip()):
-                        raise ValueError(
-                            f"{path} is {value!r} where the processing standard sets "
-                            f"{values[key]!r}; name it under standard_exceptions with its reason "
-                            "or leave it to the standard"
-                        )
-                    used.add(path)
-            own[block] = {**values, **declared}
-        merged[section] = own
-    stale = sorted(set(exceptions) - used)
-    if stale:
-        raise ValueError(f"standard_exceptions name values the config does not change: {stale}")
-    return merged
+    return lay_standard(document, standard, label="config")
 
 
 def standard_settings(

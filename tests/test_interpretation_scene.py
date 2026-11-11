@@ -70,6 +70,10 @@ def _spec(tmp_path: Path) -> Path:
                 "elements": ["Cu"],
                 "margin_m": 50.0,
                 "terrain_cells": 32,
+                "standard_exceptions": {
+                    "margin_m": "a small test licence",
+                    "terrain_cells": "a small test terrain",
+                },
             }
         ),
         encoding="utf-8",
@@ -1127,6 +1131,7 @@ def _area_view(
     declared = {
         "project": "Area licence", "epsg": IP_EPSG, "terrain": "terrain.tif",
         "boundary": "licence.gpkg", "elements": ["Cu"], "margin_m": 50.0, "terrain_cells": 32,
+                "standard_exceptions": {"margin_m": "a small test licence", "terrain_cells": "a small test terrain"},
         "geology": [
             {"title": "South map", "path": "south_map.gpkg", "layer": "geology",
              "unit": "unit_code", **({"area": "South"} if areas else {})}

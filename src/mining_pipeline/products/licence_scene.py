@@ -34,6 +34,7 @@ __all__ = [
     "hillshade_drape",
     "historical_holes",
     "doi_solids",
+    "recorded_doi_level",
     "layer_area",
     "line_overlay",
     "magnetic_field_drapes",
@@ -329,15 +330,39 @@ QUANTITY_FIELDS = {
 }
 
 
-def doi_solids(shells: Sequence[dict], terrain, *, magnetic: float, ip: float) -> None:
+def recorded_doi_level(model: Path, quantity: str) -> float | None:
+    """The level a model's own inversion judged its depth of investigation at, as the record
+    beside it (``<scope>_Inversion_Metadata_v01.json``) states it: the MVI's own where an
+    amplitude model records one, else the scope's; None where the record states none."""
+
+    from mining_pipeline.core.magnetics import bodies
+
+    metadata = bodies.scope_metadata(Path(model).parent)
+    keys = ("depth_of_investigation",)
+    if quantity == "mvi_amplitude":
+        keys = ("mvi_depth_of_investigation", *keys)
+    for key in keys:
+        record = metadata.get(key) or {}
+        for value in (record.get("threshold"), (record.get("sensitivity") or {}).get("threshold")):
+            level = finite_float(value)
+            if np.isfinite(level) and level > 0:
+                return level
+    return None
+
+
+def doi_solids(
+    shells: Sequence[dict], terrain, *, magnetic: float | None = None, ip: float | None = None
+) -> None:
     """Give each shell the closed solid its model makes inside its depth of investigation.
 
     A run's shell is its model contoured at one level wherever the inversion put values, most of
     it below the depth the data resolve. The solid is the same model contoured at the same level
-    once every cell beyond the depth of investigation is blanked (a DOI index above ``ip`` for
-    chargeability, the same ``ip`` on the resistivity's DOI index for a joint model's conductors
-    and resistors, ``magnetic`` otherwise, read from the fields the model check reads), by the
-    run's own steps: painted onto a regular grid of the shell's display cell, blanked above the
+    once every cell beyond the depth of investigation is blanked: a DOI index above the level
+    the model's own inversion judged its depth of investigation at (``recorded_doi_level``), on
+    the chargeability's index for chargeability, the resistivity's for a joint model's
+    conductors and resistors and the magnetic index otherwise, read from the fields the model
+    check reads. Where a model records no level, ``ip`` or ``magnetic`` stands for it where
+    given, and otherwise the shell gains no solid. The solid is made by the run's own steps: painted onto a regular grid of the shell's display cell, blanked above the
     ground, below its core depth and outside the footprint the run contoured its bodies within
     (``footprint_wkt``: an IP model's lines widened by half their spacing, a magnetic model's
     survey coverage), smoothed by one cell and contoured on a grid ``SOLID_REFINE`` times finer,
@@ -380,7 +405,7 @@ def doi_solids(shells: Sequence[dict], terrain, *, magnetic: float, ip: float) -
         for shell in group:
             quantity = str(shell.get("quantity") or "").casefold()
             values_field = shell.get("quantity_field") or QUANTITY_FIELDS.get(quantity)
-            fields, level = (
+            fields, fallback = (
                 (IP_DOI_FIELDS, ip)
                 if quantity == "chargeability" or quantity in CLASS_QUANTITIES
                 else (DC_DOI_FIELDS, ip)
@@ -390,6 +415,10 @@ def doi_solids(shells: Sequence[dict], terrain, *, magnetic: float, ip: float) -
                     magnetic,
                 )
             )
+            recorded = recorded_doi_level(Path(model), quantity)
+            level = recorded if recorded is not None else fallback
+            if level is None:
+                continue
             field = next((name for name in fields if name in mesh.cell_data), None)
             # The run's own contouring, as the shell records it (``bodies.contour_values``):
             # bodies recorded before the record existed were contoured on the linear scale with

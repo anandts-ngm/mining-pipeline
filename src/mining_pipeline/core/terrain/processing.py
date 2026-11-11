@@ -115,6 +115,12 @@ class TerrainProcessing(_Spec):
     workers: Annotated[int, Field(ge=1)] | None = None
     profile: Literal["essentials", "all"] = "essentials"
     derivatives: list[Derivative] | None = None
+    #: The topographic position index's radius in cells of the output grid.
+    tpi_radius_cells: Annotated[int, Field(ge=1)] = 1
+    #: How far beyond the licence polygon (``boundary``) the delivered cells reach.
+    boundary_buffer_m: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 0.0
+    #: The processing standard's values this specification changes, each with its reason.
+    standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
 
 def _resolve(path: Path | str, base: Path) -> Path:
@@ -565,7 +571,9 @@ def _derive(source, record, keys, destinations, settings, boundary, base):
         surface, grid = elevation, None
         if area is not None:
             resolution = record["output_resolution_m"]
-            halo = stack.terrain_stack_halo_cells(keys, resolution, lrm_radii_m=radii)
+            halo = stack.terrain_stack_halo_cells(
+                keys, resolution, lrm_radii_m=radii, tpi_radius_cells=settings.tpi_radius_cells
+            )
             surface, grid = Path(scratch) / "context_elevation.tif", elevation
             source_path = _resolve(source.path, base)
             _stage(
@@ -587,6 +595,7 @@ def _derive(source, record, keys, destinations, settings, boundary, base):
             destinations,
             azimuths=azimuths,
             lrm_radii_m=radii,
+            tpi_radius_cells=settings.tpi_radius_cells,
             workers=settings.workers,
             grid=grid,
         )
@@ -637,6 +646,8 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
         boundary = frame.to_crs(settings.target_crs).geometry.union_all()
         if boundary.is_empty or boundary.area <= 0:
             raise ScientificPrerequisiteError("terrain boundary must enclose a positive area")
+        if settings.boundary_buffer_m:
+            boundary = boundary.buffer(settings.boundary_buffer_m)
         boundary_files = (boundary_path, *find_sidecars(boundary_path))
     output = Path(output_dir).resolve()
     if any(path == output or path.is_relative_to(output) for path in source_files):
@@ -672,6 +683,11 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
                 "boundary_mask": "cell centre inside declared polygon"
                 if boundary is not None
                 else None,
+                **(
+                    {"boundary_buffer_m": settings.boundary_buffer_m}
+                    if boundary is not None and settings.boundary_buffer_m
+                    else {}
+                ),
             },
             processing_sources=boundary_files,
         )

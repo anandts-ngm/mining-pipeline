@@ -38,6 +38,7 @@ from mining_pipeline.core.geochemistry.zonation import (
     quantity_bounds,
     vector_lattice,
 )
+from mining_pipeline.core.processing_standard import read_specification, standard_specification
 from mining_pipeline.strict_json import load_json
 
 __all__ = [
@@ -49,6 +50,8 @@ __all__ = [
     "source_paths",
 ]
 
+#: The operation whose section of the processing standard the specification is laid over.
+STANDARD = "interpretation.geochemical-zonation"
 #: Top-level keys of the native specification; the operation layer rejects any other.
 SPEC_KEYS = frozenset(
     {
@@ -66,6 +69,7 @@ SPEC_KEYS = frozenset(
         "project",
         "pxrf_spec",
         "quantities",
+        "standard_exceptions",
         "surface",
         "terrain",
         "trenches",
@@ -221,6 +225,7 @@ class ZonationSpec(_Contract):
     trenches: TrenchSpec | None = None
     affinity: AffinitySpec | None = None
     limits: tuple[str, ...] = ()
+    standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def consistent(self) -> ZonationSpec:
@@ -285,9 +290,7 @@ def hole_declaration(
 
 
 def load_spec(path: Path) -> ZonationSpec:
-    document = load_json(Path(path))
-    if not isinstance(document, dict):
-        raise ValueError("a zonation specification is a JSON object")
+    document = read_specification(Path(path), STANDARD)
     unknown = sorted(str(key) for key in set(document) - SPEC_KEYS)
     if unknown:
         raise ValueError(f"zonation specification keys no consumer reads: {unknown}")
@@ -306,7 +309,7 @@ def source_paths(document: dict[str, Any], base: Path) -> list[Path]:
     from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import campaign_source_paths
     from mining_pipeline.engine.workflows.drill_targeting import hole_source_paths
 
-    spec = ZonationSpec.model_validate(document)
+    spec = ZonationSpec.model_validate(standard_specification(STANDARD, document))
     found = [beside(spec.boundary, base), beside(spec.pxrf_spec, base)]
     if spec.terrain is not None:
         found.append(beside(spec.terrain, base))

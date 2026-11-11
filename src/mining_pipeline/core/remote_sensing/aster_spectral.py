@@ -124,9 +124,12 @@ WAVELENGTH_REFERENCE = {
     "url": "https://asterweb.jpl.nasa.gov/content/03_data/04_Documents/aster_user_guide_v2.pdf",
     "basis": "Nominal instrument passbands; not a per-scene spectral response or wavelength calibration",
 }
+#: The NDVI above which a VNIR pixel is flagged as vegetation (QA bit 2) and left out of every
+#: index, where the specification states none (the processing standard does).
+VEGETATION_NDVI = 0.35
 QA_BITS = {
     "1": "fill/invalid",
-    "2": "NDVI > 0.35",
+    "2": f"NDVI > {VEGETATION_NDVI:g}",
     "4": "water heuristic",
     "8": "dark/shadow NIR < 0.08",
     "16": "bright cloud/snow heuristic",
@@ -774,8 +777,12 @@ def process_scene(
     gpu_memory_budget_bytes=64 * 1024**2,
     gpu_device_ordinal=0,
     products=None,
+    vegetation_ndvi=VEGETATION_NDVI,
 ):
-    """Read all 14 nadir bands, calibrate, screen and polygonise relative spectral responses."""
+    """Read all 14 nadir bands, calibrate, screen and polygonise relative spectral responses;
+    a VNIR pixel whose NDVI exceeds ``vegetation_ndvi`` is vegetation and screened out."""
+
+    qa_bits = {**QA_BITS, "2": f"NDVI > {vegetation_ndvi:g}"}
     if not 50 < percentile < 100 or min_area_m2 <= 0:
         raise ValueError("invalid spectral anomaly percentile or minimum area")
     hdf, output = Path(hdf), Path(output)
@@ -892,7 +899,7 @@ def process_scene(
             ),
             "support_basis": "Nominal sensor sampling; supplied surface-product source grids are separately recorded. Reprojection does not establish subpixel registration or independent finer support.",
             "quality_screening": screening,
-            "qa_bits": json.dumps(QA_BITS, sort_keys=True),
+            "qa_bits": json.dumps(qa_bits, sort_keys=True),
             "decision_use": "display_only"
             if quantity == "display_rgb"
             else "quality_only"
@@ -1206,7 +1213,7 @@ def process_scene(
         )
     qa = np.zeros(ndvi.shape, dtype="uint8")
     qa[~np.isfinite(ndvi)] |= 1
-    qa[ndvi > 0.35] |= 2
+    qa[ndvi > vegetation_ndvi] |= 2
     qa[(ndwi > 0.2) & (bands["3N"] < 0.15)] |= 4
     qa[bands["3N"] < 0.08] |= 8
     qa[(bands["1"] > 0.35) & (bands["2"] > 0.35) & (bands["3N"] > 0.35)] |= 16
@@ -1411,7 +1418,7 @@ def process_scene(
         "source_bytes": hdf.stat().st_size,
         "statistics": statistics,
         "polygons": len(frame),
-        "qa_bits": QA_BITS,
+        "qa_bits": qa_bits,
         "notes": [
             "Optical indices use declared surface-reflectance products where supplied, otherwise L1B TOA reflectance. No atmospheric or terrain correction is claimed for TOA bands.",
             "SWIR crosstalk correction is not documented in this scene metadata; no unverified correction is asserted.",

@@ -81,7 +81,7 @@ class GateRule(BaseModel):
 def standard_rule() -> GateRule:
     """The rule of the company processing standard as shipped with the code."""
 
-    from mining_pipeline.config import processing_standard
+    from mining_pipeline.core.processing_standard import processing_standard
 
     return GateRule.model_validate(processing_standard()[STANDARD_KEY])
 

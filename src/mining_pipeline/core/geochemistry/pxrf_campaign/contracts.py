@@ -1,12 +1,14 @@
 """Portable inputs and explicit interpretation of instrument metadata."""
 
 from pathlib import Path
-from typing import Literal, Self
+from typing import Any, ClassVar, Literal, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from mining_pipeline.core.geochemistry.geochem import FenceRule
 from mining_pipeline.core.geochemistry.pxrf import SCREENING_ELEMENTS
 from mining_pipeline.core.geochemistry.pxrf_readers import ControlKind
+from mining_pipeline.core.processing_standard import standard_specification
 from mining_pipeline.strict_json import load_json
 
 _ID = r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$"
@@ -35,8 +37,13 @@ class PopulationSpec[P: NamedPopulation](Contract):
 
     A pXRF campaign and a laboratory assay specification both place their samples in one
     projected frame in metres, resolve their relative paths under one ``input_root``, name each
-    population once and judge duplicate pairs against the same two tolerances.
+    population once and judge duplicate pairs against the same two tolerances. Each is laid over
+    its operation's section of the processing standard (``STANDARD``) when it loads, and names
+    the standard values it changes under ``standard_exceptions``.
     """
+
+    #: The operation whose section of the processing standard the specification is laid over.
+    STANDARD: ClassVar[str]
 
     schema_version: Literal[1] = 1
     name: str
@@ -45,6 +52,11 @@ class PopulationSpec[P: NamedPopulation](Contract):
     populations: tuple[P, ...] = Field(min_length=1)
     duplicate_good_pct: float = Field(default=30, gt=0)
     duplicate_investigate_pct: float = Field(default=50, gt=0)
+    #: The background fence (``geochem.background_fence``): the fewest detections that describe
+    #: a background and how many log interquartile ranges above the upper quartile it lies.
+    fence_minimum_detections: int = Field(default=8, ge=3)
+    fence_iqr_multiple: float = Field(default=1.5, gt=0)
+    standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def shared_frame(self) -> Self:
@@ -61,10 +73,19 @@ class PopulationSpec[P: NamedPopulation](Contract):
         """The specification at ``path``, with ``input_root`` resolved from the file's folder."""
 
         path = Path(path).resolve()
-        spec = cls.model_validate(load_json(path))
+        document = load_json(path)
+        if not isinstance(document, dict):
+            raise ValueError(f"{path.name} is not a JSON object")
+        spec = cls.model_validate(
+            standard_specification(cls.STANDARD, cast(dict[str, Any], document))
+        )
         root = input_root if input_root is not None else spec.input_root.expanduser()
         root = root.resolve() if root.is_absolute() else (path.parent / root).resolve()
         return spec.model_copy(update={"input_root": root})
+
+    @property
+    def fence_rule(self) -> FenceRule:
+        return FenceRule(self.fence_minimum_detections, self.fence_iqr_multiple)
 
     def population(self, population_id: str) -> P:
         for population in self.populations:
@@ -210,6 +231,8 @@ class Population(NamedPopulation):
 
 
 class CampaignSpec(PopulationSpec[Population]):
+    STANDARD: ClassVar[str] = "pxrf.process"
+
     elements: tuple[str, ...] = SCREENING_ELEMENTS
     certificates: TableSource | None = None
     certificate_code_prefix: str = ""

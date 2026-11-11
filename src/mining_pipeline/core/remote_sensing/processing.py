@@ -234,6 +234,7 @@ def _optical(scene: dict, spec: dict, output: Path, base: Path, *, aoi=None) -> 
             target_resolution_m=float(scene.get("resolution_m", 20.0)),
             clip_buffer_m=int(scene.get("clip_buffer_m", 0)),
             products=selected,
+            vegetation_ndvi=float(spec.get("vegetation_ndvi", sentinel.VEGETATION_NDVI)),
         )
         return {
             "products": [

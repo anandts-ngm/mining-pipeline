@@ -10,6 +10,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.processing_standard import (
+    EXCEPTIONS,
+    operation_standard,
+    standard_specification,
+)
 from mining_pipeline.core.qaqc import Decision, QAQCReport
 from mining_pipeline.engine.input_snapshot import InputCandidate, InputStatus
 from mining_pipeline.engine.phase_registry import ScientificOperation, operation_spec
@@ -246,7 +251,8 @@ class OperationPhase:
         self._native: dict[str, Any] | None = None
         if operation.native_keys is not None and self.source_spec is not None:
             native = self.native_specification()
-            unknown = sorted(str(key) for key in set(native) - operation.native_keys)
+            # The exceptions are read by the standard, which refuses any that change nothing.
+            unknown = sorted(str(key) for key in set(native) - operation.native_keys - {EXCEPTIONS})
             if unknown:
                 raise ValueError(
                     f"{operation.id} native specification has keys no consumer reads, so they "
@@ -312,7 +318,8 @@ class OperationPhase:
         return input_paths(self.inputs.get(key), self.spec_path.parent)
 
     def native_specification(self) -> dict[str, Any]:
-        """The native specification, read once; not to be changed by its callers."""
+        """The native specification laid over the operation's section of the processing
+        standard (``core.processing_standard``), read once; not to be changed by its callers."""
 
         if self.source_spec is None:
             raise ValueError(f"{self.operation.id} has no native specification")
@@ -320,7 +327,7 @@ class OperationPhase:
             native = load_json(self.source_spec)
             if not isinstance(native, dict):
                 raise ValueError("native scientific specification must contain an object")
-            self._native = cast(dict[str, Any], native)
+            self._native = standard_specification(self.operation.id, cast(dict[str, Any], native))
         return self._native
 
     def _native_paths(self):
@@ -412,6 +419,10 @@ class OperationPhase:
                 "resolved_input_base": str(self.source_spec.parent),
                 "specification": load_json(native_copy),
             }
+            if operation_standard(self.operation.id):
+                # The values the operation read: its specification over the processing
+                # standard, which the run's methodology identity binds.
+                native["read_over_standard"] = self.native_specification()
         specification = output / "Operation_Spec.json"
         atomic_bytes(
             specification,

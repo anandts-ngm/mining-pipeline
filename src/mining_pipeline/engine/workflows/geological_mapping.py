@@ -11,9 +11,10 @@ from typing import Any
 
 from mining_pipeline.core.datasets.paths import portable_component as _portable_component
 from mining_pipeline.core.output_profile import OutputProfile
+from mining_pipeline.core.processing_standard import read_specification
 from mining_pipeline.core.remote_sensing.aster_geology import build_mapping
 from mining_pipeline.core.remote_sensing.aster_products import resolve_products
-from mining_pipeline.core.remote_sensing.aster_spectral import process_scene
+from mining_pipeline.core.remote_sensing.aster_spectral import VEGETATION_NDVI, process_scene
 from mining_pipeline.core.spatial.vector_io import read_boundary, to_target_crs
 
 INVENTORY = "Geological_Campaign.json"
@@ -113,7 +114,7 @@ def _resolve(spec_path: Path, value) -> Path:
 def load_specification(spec_path: Path) -> MappingSpecification:
     """Read and check a specification before any acquisition is read."""
     spec_path = Path(spec_path).resolve()
-    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    spec = read_specification(spec_path, "interpretation.geological-mapping")
     epsg = int(spec["epsg"])
 
     def resolve(value) -> Path:
@@ -184,6 +185,7 @@ def execute(spec_path: Path, output: Path, *, render=True, output_profile=None):
             epsg=epsg,
             percentile=spec.get("spectral_percentile", 95),
             min_area_m2=spec.get("minimum_polygon_area_m2", 20000),
+            vegetation_ndvi=spec.get("vegetation_ndvi", VEGETATION_NDVI),
             corrected_products=resolve_products(
                 scene.get("corrected_products", []), resolve, fingerprint
             ),

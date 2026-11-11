@@ -104,6 +104,7 @@ OPERATION = ScientificOperation(
     native_spec=True,
     native_keys=frozenset(
         {
+            "standard_exceptions",
             "project",
             "epsg",
             "terrain",
@@ -115,8 +116,6 @@ OPERATION = ScientificOperation(
             "terrain_cells",
             "title",
             "focus_area",
-            "magnetic_doi_threshold",
-            "ip_doi_threshold",
             "translations",
         }
     ),  # fmt: skip

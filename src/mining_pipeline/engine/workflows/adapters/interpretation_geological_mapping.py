@@ -41,6 +41,7 @@ OPERATION = ScientificOperation(
             "project",
             "scenes",
             "spectral_percentile",
+            "vegetation_ndvi",
         }
     ),
 )

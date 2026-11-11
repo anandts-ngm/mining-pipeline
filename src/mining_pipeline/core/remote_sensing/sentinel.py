@@ -572,7 +572,14 @@ def _normalized_difference(first, second):
     return _safe_ratio(first - second, first + second)
 
 
-def _build_products(arrays: Mapping[str, Any], inside, selected=PRODUCT_KEYS):
+#: The NDVI above which a pixel is vegetation and not exposed ground, where the specification
+#: states none (the processing standard does, ``vegetation_ndvi``).
+VEGETATION_NDVI = 0.3
+
+
+def _build_products(
+    arrays: Mapping[str, Any], inside, selected=PRODUCT_KEYS, vegetation_ndvi=VEGETATION_NDVI
+):
     import numpy as np
 
     b03, b04, b08 = arrays["B03"], arrays["B04"], arrays["B08"]
@@ -586,7 +593,7 @@ def _build_products(arrays: Mapping[str, Any], inside, selected=PRODUCT_KEYS):
     # Class 2 is dark features in older baselines and cast shadow in newer ones;
     # neither supplies reliable illumination for positive geological spectral evidence.
     cloud_shadow = valid & np.isin(scl, (1, 2, 3, 8, 9, 10, 11))
-    vegetation = valid & ((ndvi > 0.3) | (scl == 4))
+    vegetation = valid & ((ndvi > vegetation_ndvi) | (scl == 4))
     water = valid & ((ndwi > 0.2) | (scl == 6))
     usable = valid & ~cloud_shadow & ~vegetation & ~water
     if "ResamplingSupport" in arrays:
@@ -620,7 +627,11 @@ def _build_products(arrays: Mapping[str, Any], inside, selected=PRODUCT_KEYS):
         ),
         "NDVI": lambda: (ndvi, ("NDVI",), False),
         "NDWI": lambda: (ndwi, ("NDWI",), False),
-        "VegetationMask": lambda: (binary(vegetation), ("NDVI > 0.3 or SCL vegetation",), True),
+        "VegetationMask": lambda: (
+            binary(vegetation),
+            (f"NDVI > {vegetation_ndvi:g} or SCL vegetation",),
+            True,
+        ),
         "WaterMask": lambda: (binary(water), ("NDWI > 0.2 or SCL water",), True),
         "CloudShadowMask": lambda: (
             binary(cloud_shadow),
@@ -765,7 +776,13 @@ def _metric_source_resolution(grid) -> tuple[float, float]:
     return float(spacing[0]), float(spacing[1])
 
 
-def _spectral_processing(source: SentinelSafeSource, source_hash: str, product: str, source_grids):
+def _spectral_processing(
+    source: SentinelSafeSource,
+    source_hash: str,
+    product: str,
+    source_grids,
+    vegetation_ndvi=VEGETATION_NDVI,
+):
     screened = product in GEOLOGICAL_INDEX_PRODUCTS or product == "UsablePixelMask"
     return SpectralProcessing(
         sensor=source.spacecraft_name
@@ -809,7 +826,7 @@ def _spectral_processing(source: SentinelSafeSource, source_hash: str, product: 
                 name="quality_mask",
                 status="applied" if screened else "not_applied",
                 basis=(
-                    "SCL classes 5/7 support; reject NDVI >0.3, NDWI >0.2, invalid source pixels and any rejected bilinear contributor; output usable flag"
+                    f"SCL classes 5/7 support; reject NDVI >{vegetation_ndvi:g}, NDWI >0.2, invalid source pixels and any rejected bilinear contributor; output usable flag"
                     if screened
                     else "Unscreened diagnostic reflectance/index or individual classification flag; not qualified exposed-ground support"
                 ),
@@ -856,11 +873,12 @@ def _product_contract(
     target_resolution_m: float,
     code_hashes: dict[str, str],
     software: dict[str, str],
+    vegetation_ndvi: float = VEGETATION_NDVI,
 ) -> ScientificDatasetContract:
     inputs = _product_inputs(product, source_grids)
     grids = {band: source_grids[band] for band in inputs}
     source_crs = {grid.get("crs_wkt") for grid in grids.values()}
-    processing = _spectral_processing(source, source_hash, product, source_grids)
+    processing = _spectral_processing(source, source_hash, product, source_grids, vegetation_ndvi)
     effective_support = max(
         max(float(_PREFERRED_RESOLUTION[band][:-1]), *_metric_source_resolution(grids[band]))
         for band in inputs
@@ -942,6 +960,7 @@ def process_safe_archive(
     target_resolution_m: float = 10.0,
     clip_buffer_m: int = 1000,
     products: Sequence[str] | None = None,
+    vegetation_ndvi: float = VEGETATION_NDVI,
 ) -> SentinelProcessingResult:
     """Generate the complete deterministic Sentinel support-product set from one SAFE ZIP."""
 
@@ -1005,7 +1024,7 @@ def process_safe_archive(
         source, aoi, target_epsg=target_epsg, resolution_m=target_resolution_m
     )
     products, (valid_pixels, usable_pixels, clear_pixels) = _build_products(
-        arrays, inside, selected
+        arrays, inside, selected, vegetation_ndvi
     )
     from mining_pipeline.core.remote_sensing.satellite_common import NoUsableData
 
@@ -1094,6 +1113,7 @@ def process_safe_archive(
             target_resolution_m=target_resolution_m,
             code_hashes=code_hashes,
             software=software,
+            vegetation_ndvi=vegetation_ndvi,
         )
         with rasterio.open(path) as dataset:
             finite_pixels = int(

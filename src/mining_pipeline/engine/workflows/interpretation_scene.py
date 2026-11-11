@@ -18,6 +18,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.processing_standard import read_specification
 from mining_pipeline.products.geology_map import GeologyMap, check_areas
 from mining_pipeline.products.sheet_package import AreaOutline
 
@@ -47,9 +48,11 @@ class SceneSpec(BaseModel):
     shown when the page opens, and the elements a database's core pXRF is offered for as tracks
     on their fixed scales. ``margin_m`` widens the licence for the ground drawn around it.
     ``focus_area`` is the area the page opens on, the licence when none is named. A shell is drawn
-    solid where its model's DOI index is at most ``magnetic_doi_threshold`` (magnetics) or
-    ``ip_doi_threshold`` (IP), the levels the model check judges the holes at. ``translations``
-    maps a language the page offers (``mn``) to the project's own names in it.
+    solid where its model's DOI index is at most the level its own inversion judged its depth of
+    investigation at (``licence_scene.recorded_doi_level``). ``translations`` maps a language
+    the page offers (``mn``) to the project's own names in it. The processing standard
+    (``interpretation.scene``) sets the elements, the margin and the terrain cells;
+    ``standard_exceptions`` names a licence's departures from it.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -65,9 +68,8 @@ class SceneSpec(BaseModel):
     terrain_cells: int = Field(default=256, ge=16, le=1024)
     title: str | None = None
     focus_area: str | None = None
-    magnetic_doi_threshold: float = Field(default=0.2, gt=0)
-    ip_doi_threshold: float = Field(default=0.4, gt=0)
     translations: dict[str, dict[str, str]] = Field(default_factory=dict)
+    standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _maps_name_declared_areas(self) -> Self:
@@ -129,7 +131,7 @@ def execute(
 
     spec_path = Path(spec_path).resolve()
     base = spec_path.parent
-    spec = SceneSpec.model_validate(json.loads(spec_path.read_text(encoding="utf-8")))
+    spec = SceneSpec.model_validate(read_specification(spec_path, "interpretation.scene"))
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     terrain_path = beside(spec.terrain, base)
@@ -206,9 +208,7 @@ def execute(
         own = _shells(bodies.load_bodies(Path(volume_run) / "inversion"), run_id)
         licence_scene.name_fits(own, Path(volume_run))
         shells += own
-    licence_scene.doi_solids(
-        shells, terrain, magnetic=spec.magnetic_doi_threshold, ip=spec.ip_doi_threshold
-    )
+    licence_scene.doi_solids(shells, terrain)
     licence_scene.name_scopes(shells, areas)
     licence_scene.open_shells(shells)
 

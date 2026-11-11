@@ -42,6 +42,10 @@ def _magnetics_run(root: Path) -> Path:
     mesh.cell_data["sensitivity_doi_index"] = np.where(centres[:, 2] > 900.0, 0.1, 0.6)
     mesh.cell_data["in_core"] = (centres[:, 0] < E0 + 300.0).astype(float)
     mesh.save(scope / "block_GROUND_B01_Scalar_Susceptibility_Model_v01.vtu")
+    # The level its inversion judged its depth of investigation at, which the view reads.
+    (scope / "block_GROUND_B01_Inversion_Metadata_v01.json").write_text(
+        json.dumps({"depth_of_investigation": {"threshold": 0.2}}), encoding="utf-8"
+    )
     return root
 
 
@@ -96,6 +100,7 @@ def test_the_view_writes_what_it_draws_as_an_omf_file_beside_it(tmp_path):
                 "project": "OMF licence", "epsg": EPSG, "terrain": "terrain.tif",
                 "boundary": "licence.gpkg", "areas": [{"name": "Area A", "path": "licence.gpkg"}],
                 "elements": ["Cu"], "margin_m": 50.0, "terrain_cells": 32,
+                "standard_exceptions": {"margin_m": "a small test licence", "terrain_cells": "a small test terrain"},
             }
         ),
         encoding="utf-8",
