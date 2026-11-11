@@ -4,6 +4,8 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
+
 from tests.helpers.browser import browser_result, require_browser, require_node, run_node
 
 _LOADER = (
@@ -35,17 +37,21 @@ function clean(){assert.equal(active.size,0,'Completed scripts remain attached')
 """
 
 
-def _node_checks(tmp_path, checks):
+def _node_checks(tmp_path, checks, page="file:///C:/delivery/scene.html"):
     node = require_node(" node checks")
     script = tmp_path / "asset_contract.js"
     source = _LOADER.read_text(encoding="utf8") if _LOADER.exists() else ""
     script.write_text(
-        _HARNESS
+        _HARNESS.replace("file:///C:/delivery/scene.html", page)
         + source
         + "\nassert.ok(globalThis.SceneAssets?.load, 'Offline asset loader API is missing');\n"
+        # Node exits as soon as nothing is left to wait for, even while a check awaits a promise
+        # that never settles; such a check would pass unseen without this record of finishing.
+        + "let finished=false;process.on('exit',code=>{if(!code&&!finished){"
+        + "console.error('The checks stopped before their end');process.exitCode=1;}});\n"
         + "(async()=>{"
         + checks
-        + "})().catch(error=>{console.error(error);process.exitCode=1;});",
+        + "\nfinished=true;})().catch(error=>{console.error(error);process.exitCode=1;});",
         encoding="utf8",
     )
     run_node(node, script.parent, script.read_text(encoding="utf8"), name=script.name, timeout=20)
@@ -173,10 +179,83 @@ for(const text of ['x'.repeat(16*1024*1024+1),'é'.repeat(8*1024*1024+1)]){
  const reference={scene_asset:{kind:'raster_image',path:'oversized.js',sha256:'a'.repeat(64),payload_sha256:digest(text)}};
  const oversized=SceneAssets.load(reference);deliver(requests.at(-1),reference.scene_asset.payload_sha256,text);
  await assert.rejects(oversized,/bounded.*size|exceeds/i);clean();}
-const originalCrypto=globalThis.crypto;globalThis.crypto=undefined;
-const before=requests.length;await assert.rejects(SceneAssets.load(declared.reference),/secure.*context/i);
-assert.equal(requests.length,before);globalThis.crypto=originalCrypto;
 """,
+    )
+
+
+def test_assets_are_checked_by_the_pages_own_sha256_where_crypto_subtle_is_absent(tmp_path):
+    # A page sent over plain HTTP has no crypto.subtle. Every payload length from empty to past
+    # two blocks, multibyte text and a large payload must hash as node's SHA-256 does.
+    _node_checks(
+        tmp_path,
+        r"""
+delete globalThis.crypto;assert.equal(globalThis.crypto,undefined);
+const texts=[];for(let length=0;length<=140;length++)texts.push('x'.repeat(length));
+texts.push('Хэсэг уул \u2028 🜲'.repeat(50),'0123456789'.repeat(120000));
+for(const text of texts){
+ const declared=ref('vector_rings',[{pts:[[1,2]],attributes:{text}}]);
+ let pending=SceneAssets.load(declared.reference),script=requests.at(-1);
+ deliver(script,declared.reference.scene_asset.payload_sha256,declared.text);
+ assert.equal((await pending)[0].attributes.text,text);clean();
+ pending=SceneAssets.load(declared.reference);script=requests.at(-1);
+ deliver(script,declared.reference.scene_asset.payload_sha256,declared.text.replace('[1,2]','[1,3]'));
+ await assert.rejects(pending,/SHA-256/);clean();}
+""",
+        page="http://mining.example/index.html",
+    )
+
+
+@pytest.mark.parametrize(
+    ("page", "accepted", "refused"),
+    [
+        (
+            "https://mining.example/view/index.html",
+            {
+                "Scene_Assets/a.js": "https://mining.example/view/Scene_Assets/a.js",
+                "/b.js": "https://mining.example/b.js",
+                "https://mining.example/c.js": "https://mining.example/c.js",
+            },
+            ["http://mining.example/c.js", "https://mining.example:8443/c.js"],
+        ),
+        (
+            "http://mining.example/index.html",
+            {
+                "Scene_Assets/a.js": "http://mining.example/Scene_Assets/a.js",
+                "http://mining.example/c.js": "http://mining.example/c.js",
+            },
+            ["https://mining.example/c.js", "http://mining.example:8080/c.js"],
+        ),
+    ],
+)
+def test_a_page_a_web_server_sends_loads_scripts_from_its_own_server_only(
+    tmp_path, page, accepted, refused
+):
+    refused = [
+        *refused,
+        "https://other.example/c.js",
+        "//other.example/c.js",
+        "file:///C:/delivery/c.js",
+        "data:text/javascript,alert(1)",
+        "c.js?changed=1",
+        "c.js#changed",
+        "c.txt",
+    ]
+    _node_checks(
+        tmp_path,
+        f"const accepted={json.dumps(accepted)},refused={json.dumps(refused)};"
+        + r"""
+const valid=ref('vector_rings',[]);
+for(const [path,url] of Object.entries(accepted)){
+ const reference=structuredClone(valid.reference);reference.scene_asset.path=path;
+ const pending=SceneAssets.load(reference),script=requests.at(-1);assert.equal(script.src,url);
+ deliver(script,reference.scene_asset.payload_sha256,valid.text);
+ assert.deepEqual(await pending,[]);clean();}
+for(const path of refused){
+ const reference=structuredClone(valid.reference);reference.scene_asset.path=path;
+ await assert.rejects(SceneAssets.load(reference),/script file beside the page/);}
+assert.equal(requests.length,Object.keys(accepted).length,'A refused script was requested');
+""",
+        page=page,
     )
 
 
