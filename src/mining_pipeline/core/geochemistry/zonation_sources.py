@@ -54,6 +54,8 @@ class SurfacePopulation:
     wide: pd.DataFrame
     crm: pd.DataFrame
     provenance: dict[str, Any]
+    #: The instrument serial numbers its readings record, for a borrowed laboratory gate.
+    serials: frozenset[str] = frozenset()
 
 
 def _wide_from_columns(frame: pd.DataFrame, elements: Iterable[str]) -> pd.DataFrame:
@@ -91,6 +93,7 @@ def surface_population(
     from mining_pipeline.core.geochemistry.pxrf_campaign.workflow import (
         aggregate_samples,
         quality_tables,
+        recorded_serials,
     )
 
     population = next((p for p in campaign.populations if p.id == population_id), None)
@@ -120,6 +123,7 @@ def surface_population(
         _wide_from_columns(samples, elements),
         crm.assign(population=population.id),
         provenance,
+        frozenset(recorded_serials(readings)),
     )
 
 

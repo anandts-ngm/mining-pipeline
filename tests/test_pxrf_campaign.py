@@ -252,7 +252,7 @@ def test_qgis_sample_colours_cover_extreme_detected_values(tmp_path):
         tmp_path / "assay_run", results("lab", {"Cu": dict(zip("ABC", values, strict=True))})
     )
     # Three pairs judge the copper under this rule, so the gate passes it.
-    rule = GateRule(minimum_pairs=3, minimum_r2=0.7, log_transform_span=10.0, basis="test")
+    rule = GateRule(minimum_pairs=3, minimum_r=0.7, log_transform_span=10.0, basis="test")
     sources = (Source(id="samples", path=Path("samples.xlsx")),)
 
     def sample_style(laboratory, folder: str, **population) -> str:

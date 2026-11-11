@@ -401,14 +401,46 @@ def test_a_surface_element_the_laboratory_does_not_support_is_not_mapped(tmp_pat
     assert result["surface"]["soil"] == {"Cu_Zn": "mapped", "Zn_Pb": "excluded"}
     summary = json.loads((tmp_path / "out" / "T_Geochemical_Zonation_Summary.json").read_text())
     gate = summary["laboratory_gate"]
-    assert gate["assay_run"] == "assay_run" and gate["rule"]["minimum_r2"] == 0.7
-    assert gate["populations"]["soil"]["Pb"]["passes"] is False
-    assert gate["populations"]["soil"]["Cu"]["passes"] is True
+    assert gate["assay_run"] == "assay_run" and gate["rule"]["minimum_r"] == 0.7
+    assert gate["populations"]["soil"]["elements"]["Pb"]["passes"] is False
+    assert gate["populations"]["soil"]["elements"]["Cu"]["level"] == "screening"
     reason = summary["surface"][0]["not_quantitative"]["Pb"]
-    assert reason.startswith("held out by the laboratory gate: r2")
+    assert reason.startswith("held out by the laboratory gate: r ")
     # A population naming its laboratory populations is not mapped without their run.
     with pytest.raises(ValueError, match="bind the assays.process run"):
         workflow.execute(path, tmp_path / "bare", data_prefix="T", project_name="T", run_id="r2")
+
+
+def test_a_surface_population_maps_on_the_laboratory_gate_it_declares_it_borrows(tmp_path):
+    """A second soil population read by the same Vanta (serial 801119) and without laboratory
+    pairs of its own takes the soil population's verdicts; the zonation reads the source too."""
+
+    soil_campaign(tmp_path)
+    campaign = json.loads((tmp_path / "pxrf.json").read_text(encoding="utf-8"))
+    campaign["populations"][0]["medium"] = "soil"
+    campaign["populations"].append(
+        {
+            "id": "west", "name": "West", "medium": "soil",
+            "sources": [{"id": "a", "path": "soil.xlsx"}],
+            "laboratory_gate_from": {"population": "soil", "basis": "the same Vanta 801119"},
+        }
+    )  # fmt: skip
+    (tmp_path / "pxrf.json").write_text(json.dumps(campaign), encoding="utf-8")
+    spec = zonation_spec()
+    spec["surface"] = [
+        {"population": "west", "label": "West, Vanta", "medium": "soil", "instrument": "Vanta"}
+    ]
+    path = tmp_path / "zonation.json"
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    assert "soil.xlsx" in {p.name for p in workflow.source_paths(spec, tmp_path)}
+    result = workflow.execute(
+        path, tmp_path / "out", data_prefix="T", project_name="Test", run_id="r1",
+        assay_run=tmp_path / "assay_run",
+    )  # fmt: skip
+    assert result["surface"]["west"] == {"Cu_Zn": "mapped", "Zn_Pb": "mapped"}
+    summary = json.loads((tmp_path / "out" / "T_Geochemical_Zonation_Summary.json").read_text())
+    rests_on = summary["laboratory_gate"]["populations"]["west"]["rests_on"]
+    assert rests_on["laboratory_gate_from"] == "soil" and rests_on["instrument"] == "serial 801119"
 
 
 def test_a_population_without_an_index_still_delivers_its_grid(tmp_path):

@@ -36,8 +36,10 @@ def passing_gate(folder: Path, population: str, elements: list[str]) -> None:
             "passes": True,
             "judging_comparisons": 1,
             "pairs": 30,
-            "r2": 0.9,
-            "reason": "r2 0.90 on 30 pairs (lab IC40A, log10), reaching 0.7",
+            "r": 0.95,
+            "r2": 0.9025,
+            "level": "screening",
+            "reason": "r 0.95 (r2 0.90) on 30 pairs (lab IC40A, log10), reaching 0.7",
             "pxrf_population": population,
         }
     ).to_csv(folder / "pXRF_element_gate.csv", index=False)

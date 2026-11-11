@@ -150,6 +150,16 @@ class Source(Contract):
         return (self.path, self.sheet, self.measurement_sheet, next(iter(self.select)))
 
 
+class LaboratoryGateFrom(Contract):
+    """The population of the same campaign whose laboratory verdicts a population without
+    laboratory pairs of its own takes, and why it may: the same instrument (the same serial
+    number where the readings record one, else the same model, which ``basis`` must justify)
+    on the same sample medium."""
+
+    population: str
+    basis: str = Field(min_length=1)
+
+
 class Population(NamedPopulation):
     sources: tuple[Source, ...] = Field(min_length=1)
     control_codes: dict[str, ControlKind] = Field(default_factory=dict)
@@ -167,8 +177,14 @@ class Population(NamedPopulation):
     #: The populations of the laboratory run bound to ``pxrf.process`` (``assay_run``) that
     #: analysed this population's samples. Its elements are judged against them
     #: (``core.geochemistry.pxrf_accuracy``); a population naming none has no element that
-    #: passes, so none is fenced.
+    #: passes, so none is fenced, unless it declares ``laboratory_gate_from``.
     laboratory_populations: tuple[str, ...] = ()
+    #: The sample medium the population was read on (soil, rock chip, channel, ...), which a
+    #: borrowed laboratory gate must share with its source.
+    medium: str | None = None
+    #: Another population whose laboratory verdicts this one takes, for a population without
+    #: laboratory pairs of its own.
+    laboratory_gate_from: LaboratoryGateFrom | None = None
 
     @model_validator(mode="after")
     def source_identity(self) -> Self:
@@ -178,6 +194,11 @@ class Population(NamedPopulation):
         if len(set(self.laboratory_populations)) != len(self.laboratory_populations):
             raise ValueError(
                 f"a laboratory population is named more than once: {list(self.laboratory_populations)}"
+            )
+        if self.laboratory_gate_from is not None and self.laboratory_populations:
+            raise ValueError(
+                f"{self.id} names laboratory populations of its own and borrows another's "
+                "laboratory gate; it is judged on one or the other"
             )
         declared = {key.casefold() for key in (*self.control_codes, *self.control_aliases)}
         unexplained = sorted(key for key in self.control_basis if key.casefold() not in declared)
@@ -220,7 +241,54 @@ class CampaignSpec(PopulationSpec[Population]):
             _declared_alike(sources, "unselected_readings", group[0])
         for sheets, sources in completed.items():
             _declared_alike(sources, "unmatched_readings", sheets[0])
+        for population in self.populations:
+            if population.laboratory_gate_from is not None:
+                _borrowable(self, population)
         return self
+
+
+def instrument_models(population: Population) -> set[str]:
+    """The instruments a population's sources declare; empty where any source declares none
+    (its readings are then known by serial number alone)."""
+
+    declared = [source.instrument for source in population.sources]
+    if any(not instrument for instrument in declared):
+        return set()
+    return {str(instrument).strip().casefold() for instrument in declared}
+
+
+def _borrowable(spec: CampaignSpec, population: Population) -> None:
+    """Refuse a borrowed laboratory gate whose source is not another population with laboratory
+    pairs, read on the same medium. The instrument is checked again on the readings, where a
+    serial number may settle it (``pxrf_campaign.workflow``)."""
+
+    declared = population.laboratory_gate_from
+    if declared is None:
+        return
+    ids = {p.id: p for p in spec.populations}
+    source = ids.get(declared.population)
+    if source is None or source.id == population.id:
+        raise ValueError(
+            f"{population.id} borrows the laboratory gate of {declared.population!r}, which is "
+            "not another population of the campaign"
+        )
+    if source.laboratory_gate_from is not None or not source.laboratory_populations:
+        raise ValueError(
+            f"{population.id} borrows the laboratory gate of {source.id}, which has no "
+            "laboratory pairs of its own"
+        )
+    media = {(p.medium or "").strip().casefold() for p in (population, source)}
+    if "" in media or len(media) != 1:
+        raise ValueError(
+            f"{population.id} borrows the laboratory gate of {source.id}, but they do not "
+            f"declare the same sample medium ({population.medium!r}, {source.medium!r})"
+        )
+    models = instrument_models(population), instrument_models(source)
+    if all(models) and models[0] != models[1]:
+        raise ValueError(
+            f"{population.id} borrows the laboratory gate of {source.id}, but their sources "
+            f"declare different instruments ({sorted(models[0])}, {sorted(models[1])})"
+        )
 
 
 def _declared_alike(sources: list[tuple[str, Source]], field: str, path: Path) -> None:

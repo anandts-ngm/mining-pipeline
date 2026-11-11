@@ -727,10 +727,10 @@ def _accuracy(p: Any, run: str, elements: Sequence[str], names: Mapping[str, str
                     f"{WINDOW:.0%} as read and {row['within_window_after_factor']:.0%} after one "
                     f"factor, rank correlation {row['rank_correlation']:.2f}"
                 )
-            r2 = pd.to_numeric(row.get("r2"), errors="coerce")
-            if pd.notna(r2):
+            r = pd.to_numeric(row.get("r"), errors="coerce")
+            if pd.notna(r):
                 scale = " on logarithms" if row.get("regression_scale") == "log10" else ""
-                text += f", r2 {r2:.2f}{scale}"
+                text += f", r {r:.2f} (r2 {r * r:.2f}){scale}"
             parts.append(text)
         if parts:
             name = names.get(str(laboratory), str(laboratory))

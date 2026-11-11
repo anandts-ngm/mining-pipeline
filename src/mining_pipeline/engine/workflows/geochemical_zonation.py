@@ -311,12 +311,13 @@ def source_paths(document: dict[str, Any], base: Path) -> list[Path]:
     if spec.terrain is not None:
         found.append(beside(spec.terrain, base))
     campaign = _campaign(spec, base)
-    found.extend(
-        campaign_source_paths(
-            campaign,
-            {item.population for item in spec.surface}.union(spec.calibration.instruments.values()),
-        )
-    )
+    read = {item.population for item in spec.surface}.union(spec.calibration.instruments.values())
+    read |= {
+        declared.population
+        for population in {item.population for item in spec.surface}
+        if (declared := campaign.population(population).laboratory_gate_from) is not None
+    }
+    found.extend(campaign_source_paths(campaign, read))
     if spec.holes is not None:
         block, _, hole_base = hole_declaration(spec, base)
         if "drill_spec" in spec.holes:
@@ -703,34 +704,46 @@ def _affinity_by_hole(table: pd.DataFrame, ratios) -> dict[str, dict[str, Any]]:
 
 def _laboratory_gate(spec: ZonationSpec, campaign, populations, elements, assay_run):
     """Each surface population's elements judged against the laboratory results of the same
-    samples (``pxrf_accuracy.judge_population``, the rule ``pxrf.process`` applies), with the
-    record the summary keeps. Only the surface populations are judged: a laboratory result of
-    soil says nothing of how the instrument reads core or a trench wall, so drilled and trench
-    readings keep their reference-material check alone."""
+    samples (``pxrf_campaign.workflow.laboratory_gates``, the rule ``pxrf.process`` applies, a
+    declared borrowing included), with the record the summary keeps. ``populations`` must hold
+    each surface population and the source of any gate one borrows. Only the surface populations
+    are judged: a laboratory result of soil says nothing of how the instrument reads core or a
+    trench wall, so drilled and trench readings keep their reference-material check alone."""
 
-    from mining_pipeline.core.geochemistry.pxrf_accuracy import judge_population, standard_rule
-    from mining_pipeline.core.geochemistry.pxrf_campaign.workflow import sample_values
+    from mining_pipeline.core.datasets.values import optional_finite
+    from mining_pipeline.core.geochemistry.pxrf_accuracy import standard_rule
+    from mining_pipeline.core.geochemistry.pxrf_campaign.workflow import laboratory_gates
     from mining_pipeline.engine.workflows.assay_process import laboratory_results
 
     laboratory = laboratory_results(assay_run) if assay_run is not None else None
     rule = standard_rule()
+    gates = laboratory_gates(
+        campaign,
+        {key: source.samples for key, source in populations.items()},
+        {key: set(source.serials) for key, source in populations.items()},
+        laboratory,
+        tuple(elements),
+        rule=rule,
+    )
     held: dict[str, dict[str, str]] = {}
     record: dict[str, Any] = {}
     for population in dict.fromkeys(item.population for item in spec.surface):
-        _, gate = judge_population(
-            sample_values(populations[population].samples),
-            laboratory,
-            campaign.population(population).laboratory_populations,
-            elements,
-            rule=rule,
-            pxrf_population=population,
-        )
+        _, gate, rests_on = gates[population]
         held[population] = {
             str(row.element): str(row.reason) for row in gate[~gate.passes].itertuples()
         }
         record[population] = {
-            str(row.element): {"passes": bool(row.passes), "reason": str(row.reason)}
-            for row in gate.itertuples()
+            "rests_on": rests_on,
+            "elements": {
+                str(row["element"]): {
+                    "passes": bool(row["passes"]),
+                    "level": str(row["level"]),
+                    "r": optional_finite(row["r"]),
+                    "pairs": int(optional_finite(row["pairs"]) or 0),
+                    "reason": str(row["reason"]),
+                }
+                for row in gate.to_dict("records")
+            },
         }
     return held, {
         "assay_run": laboratory.run_id if laboratory is not None else None,
@@ -788,10 +801,16 @@ def execute(
     )
     elements = tuple(sorted({e for q in quantities for e in q.elements} | affinity_elements))
     campaign = _campaign(spec, base)
+    surface = [item.population for item in spec.surface]
+    borrowed = [
+        declared.population
+        for population in surface
+        if (declared := campaign.population(population).laboratory_gate_from) is not None
+    ]
     populations = {
         population: surface_population(campaign, population, elements)
         for population in dict.fromkeys(
-            [item.population for item in spec.surface] + list(spec.calibration.instruments.values())
+            surface + list(spec.calibration.instruments.values()) + borrowed
         )
     }
     calibration = crm_calibration(

@@ -7,7 +7,10 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.geochemistry import geochem, pxrf_accuracy, qc_controls
-from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import CampaignSpec
+from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
+    CampaignSpec,
+    instrument_models,
+)
 from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import (
     PopulationReadings,
     certificates,
@@ -300,6 +303,89 @@ def quality_tables(pop: PopulationReadings, spec: CampaignSpec, certified):
     )
 
 
+def recorded_serials(pop: PopulationReadings) -> set[str]:
+    """The instrument serial numbers a population's readings record, routine and control."""
+
+    serials: set[str] = set()
+    for frame in (pop.primary.readings, pop.qa.readings):
+        if "instrument_serial" in frame:
+            serials |= {str(value).strip() for value in frame.instrument_serial.dropna()}
+    return {serial for serial in serials if serial}
+
+
+def laboratory_gates(
+    spec: CampaignSpec,
+    samples: Mapping[str, pd.DataFrame],
+    serials: Mapping[str, set[str]],
+    laboratory: pxrf_accuracy.Laboratory | None,
+    elements: tuple[str, ...],
+    *,
+    rule: pxrf_accuracy.GateRule,
+) -> dict[str, tuple[pd.DataFrame, pd.DataFrame, dict]]:
+    """Each population of ``samples`` (its aggregated sample table) judged against the
+    laboratory: its comparison, its gate and what the gate rests on.
+
+    A population declaring ``laboratory_gate_from`` takes its source's verdicts, which
+    ``samples`` must then hold too. Its readings and its source's must record the same
+    instrument serial numbers where both record any; where either records none, both must
+    declare the same instrument model, and the declaration's basis is the reason they are one
+    instrument. The sample medium was checked when the campaign was loaded.
+    """
+
+    out: dict[str, tuple[pd.DataFrame, pd.DataFrame, dict]] = {}
+    for population in spec.populations:
+        if population.id not in samples or population.laboratory_gate_from is not None:
+            continue
+        compared, gate = pxrf_accuracy.judge_population(
+            sample_values(samples[population.id]),
+            laboratory,
+            population.laboratory_populations,
+            elements,
+            rule=rule,
+            pxrf_population=population.id,
+        )
+        out[population.id] = (compared, gate, {"laboratory_populations": list(
+            population.laboratory_populations
+        )})  # fmt: skip
+    for population in spec.populations:
+        declared = population.laboratory_gate_from
+        if population.id not in samples or declared is None:
+            continue
+        source = spec.population(declared.population)
+        if source.id not in out:
+            raise ValueError(
+                f"{population.id} borrows the laboratory gate of {source.id}, whose samples "
+                "were not read"
+            )
+        mine, theirs = serials.get(population.id, set()), serials.get(source.id, set())
+        if mine and theirs:
+            if not mine <= theirs:
+                raise ValueError(
+                    f"{population.id} borrows the laboratory gate of {source.id}, but its "
+                    f"readings record instrument serials {sorted(mine)} and those of "
+                    f"{source.id} {sorted(theirs)}"
+                )
+            instrument = f"serial {', '.join(sorted(mine))}"
+        else:
+            models = instrument_models(population), instrument_models(source)
+            if not all(models) or models[0] != models[1]:
+                raise ValueError(
+                    f"{population.id} borrows the laboratory gate of {source.id}, but no "
+                    "serial number shows one instrument and their sources do not declare the "
+                    "same instrument model"
+                )
+            instrument = f"model {', '.join(sorted(models[0]))}, no serial recorded on both"
+        gate = pxrf_accuracy.borrowed_gate(
+            out[source.id][1], source_population=source.id, basis=declared.basis
+        ).assign(pxrf_population=population.id)
+        compared = out[source.id][0].iloc[0:0]
+        out[population.id] = (compared, gate, {
+            "laboratory_gate_from": source.id, "basis": declared.basis,
+            "instrument": instrument, "medium": population.medium,
+        })  # fmt: skip
+    return out
+
+
 def process_campaign(
     spec: CampaignSpec,
     laboratory: pxrf_accuracy.Laboratory | None = None,
@@ -347,16 +433,18 @@ def process_campaign(
         },
         "live_ai_provider_used": False,
     }
+    aggregated = {pop.spec.id: aggregate_samples(pop, spec.elements) for pop in populations}
+    gates = laboratory_gates(
+        spec,
+        aggregated,
+        {pop.spec.id: recorded_serials(pop) for pop in populations},
+        laboratory,
+        spec.elements,
+        rule=rule,
+    )
     for pop in populations:
-        samples = aggregate_samples(pop, spec.elements)
-        compared, gate = pxrf_accuracy.judge_population(
-            sample_values(samples),
-            laboratory,
-            pop.spec.laboratory_populations,
-            spec.elements,
-            rule=rule,
-            pxrf_population=pop.spec.id,
-        )
+        samples = aggregated[pop.spec.id]
+        compared, gate, gate_record = gates[pop.spec.id]
         held_out = {str(row.element): str(row.reason) for row in gate[~gate.passes].itertuples()}
         thresholds = screen_samples(samples, spec.elements, pop.spec.id, held_out)
         tables["laboratory_accuracy"].append(compared)
@@ -420,7 +508,7 @@ def process_campaign(
                 - {r.code for r in certified}
             ),
             "anomalous_samples": int(samples.anomalous_elements.ne("").sum()),
-            "laboratory_populations": list(pop.spec.laboratory_populations),
+            "gate_rests_on": gate_record,
             "elements_held_out": held_out,
             "unknown_scale_results": int(
                 pop.primary.results.get("reported_unit", pd.Series(dtype=str))

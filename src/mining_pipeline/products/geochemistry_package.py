@@ -95,9 +95,9 @@ class Population:
     accuracy: pd.DataFrame = field(default_factory=pd.DataFrame)
     #: The id of the ``assays.process`` run ``accuracy`` was measured against.
     compared_with: str | None = None
-    #: A pXRF population's laboratory gate, one row per element (``passes``, ``pairs``, ``r2``,
-    #: ``reason``; ``pXRF_element_gate.csv``); empty for a laboratory population, whose results
-    #: are the reference.
+    #: A pXRF population's laboratory gate, one row per element (``passes``, ``level``,
+    #: ``pairs``, ``r``, ``r2``, ``reason`` and ``borrowed_from``; ``pXRF_element_gate.csv``);
+    #: empty for a laboratory population, whose results are the reference.
     gate: pd.DataFrame = field(default_factory=pd.DataFrame)
     #: What the run recorded of the population beside its tables, for the package's Table 1:
     #: the assay run's population facts (``Assay_Summary.json``), or the pXRF run's provenance
@@ -588,10 +588,12 @@ METHODS = (
     "them. pXRF against the laboratory: the comparison the pXRF run measured between its "
     "populations and the laboratory results of the same samples.",
     "Laboratory gate: a pXRF element is fenced and mapped only where the pXRF run's comparison "
-    "with the laboratory results of the same samples supports it (US EPA Method 6200: r2 of the "
-    "least-squares line through enough pairs, at least the company processing standard's "
-    "level). An element held out stays in the tables with the reason, and no sheet, layer or "
-    "fence draws it.",
+    "with the laboratory results of the same samples supports it as screening-level data (US EPA "
+    "Method 6200: the correlation coefficient r of the least-squares line through enough pairs at "
+    "least the company processing standard's level), or where its population declares that it "
+    "takes the verdicts of another population read by the same instrument on the same medium. "
+    "An element held out stays in the tables with the reason, and no sheet, layer or fence draws "
+    "it.",
     "GeoPackage: every sample of each population with each element's value, censoring, detection "
     "limit and fence verdict; the QGIS project draws each mapped element on its sheet's colours.",
 )
@@ -854,9 +856,11 @@ def _held_out_note(population: Population, held: dict[str, str]) -> str:
     parts = []
     for element, reason in held.items():
         row = gate.loc[element] if element in gate.index else pd.Series(dtype=object)
-        r2, pairs = finite_float(row.get("r2")), finite_float(row.get("pairs"))
-        if not np.isnan(r2):
-            parts.append(f"{element} r2 {r2:.2f} on {pairs:.0f} pairs")
+        r, pairs = finite_float(row.get("r")), finite_float(row.get("pairs"))
+        source = row.get("borrowed_from")
+        taken = f" of {source}" if isinstance(source, str) and source else ""
+        if not np.isnan(r):
+            parts.append(f"{element} r {r:.2f} on {pairs:.0f} pairs{taken}")
         elif not np.isnan(pairs) and pairs > 0:
             parts.append(f"{element} {pairs:.0f} pairs")
         elif reason == NO_GATE:
@@ -893,7 +897,7 @@ def _accuracy_blocks(c: _Context) -> list[list[tuple[str, ...]]]:
         return map_sheets.MISSING if np.isnan(number) else f"{number:.2f}"
 
     def fit(row) -> str:
-        number = finite_float(row.get("r2"))
+        number = finite_float(row.get("r"))
         if np.isnan(number):
             return map_sheets.MISSING
         return f"{number:.2f}" + (" (log)" if row.get("regression_scale") == "log10" else "")
@@ -953,7 +957,7 @@ def _accuracy_sheet(c: _Context, rows: Sequence[tuple[str, ...]]):
     map_sheets.titles(figure, c.spec.project, "pXRF against the laboratory: the same samples")
     header = (
         "Laboratory population", "pXRF population", "Element", "Method", "Pairs", "pXRF / lab",
-        f"Within {WINDOW:.0%}", "After one factor", "Rank agreement", "r2", "Element",
+        f"Within {WINDOW:.0%}", "After one factor", "Rank agreement", "r", "Element",
     )  # fmt: skip
     widths = (0.18, 0.16, 0.05, 0.065, 0.045, 0.065, 0.07, 0.085, 0.085, 0.07, 0.06)
     bottom = map_sheets.table(figure, [header, *rows], x=0.04, y=0.86, widths=widths, size=6.4)
@@ -981,13 +985,14 @@ def _gate_note(c: _Context) -> str:
     if not rule:
         return "Element: whether the pXRF run uses the element (no laboratory gate is recorded)."
     return (
-        "r2: the coefficient of determination of the least-squares line through the pairs, "
-        f"fitted to logarithms ('log') where the laboratory results span more than "
+        "r: the correlation coefficient of the least-squares line through the pairs, fitted to "
+        f"logarithms ('log') where the laboratory results span more than "
         f"{float(rule['log_transform_span']):g} times (US EPA Method 6200, section 9.7). "
-        "Element: the element is used, fenced and mapped only where a comparison with at least "
-        f"{int(rule['minimum_pairs'])} pairs judges it and every such comparison reaches r2 "
-        f"{float(rule['minimum_r2']):g}; otherwise it is held out (the laboratory gate of the "
-        "company processing standard)."
+        "Element: the element is used, fenced and mapped, as screening-level data, only where a "
+        f"comparison with at least {int(rule['minimum_pairs'])} pairs judges it and every such "
+        f"comparison reaches r {float(rule['minimum_r']):g}; otherwise it is held out (the "
+        "laboratory gate of the company processing standard). Definitive level is not claimed: "
+        "the equivalence test Method 6200 asks for it is not run."
     )
 
 

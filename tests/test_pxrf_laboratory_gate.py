@@ -12,7 +12,7 @@ import pytest
 from mining_pipeline.core.geochemistry import pxrf_accuracy as gate
 from tests.helpers.laboratory import laboratory_run, results
 
-RULE = gate.GateRule(minimum_pairs=10, minimum_r2=0.7, log_transform_span=10.0, basis="test")
+RULE = gate.GateRule(minimum_pairs=10, minimum_r=0.7, log_transform_span=10.0, basis="test")
 
 
 def _pairs(laboratory: np.ndarray, reading: np.ndarray, element: str = "Cu"):
@@ -32,7 +32,7 @@ def _pairs(laboratory: np.ndarray, reading: np.ndarray, element: str = "Cu"):
 
 def test_the_shipped_standard_holds_the_rule_with_its_reference():
     rule = gate.standard_rule()
-    assert (rule.minimum_pairs, rule.minimum_r2, rule.log_transform_span) == (10, 0.7, 10.0)
+    assert (rule.minimum_pairs, rule.minimum_r, rule.log_transform_span) == (10, 0.7, 10.0)
     assert any("Method 6200" in reference for reference in rule.references)
 
 
@@ -46,7 +46,30 @@ def test_the_line_is_fitted_to_logarithms_only_where_the_laboratory_spans_an_ord
     noisy = narrow + np.where(np.arange(12) % 2, 30.0, -30.0)
     row = gate.accuracy(*_pairs(narrow, noisy), rule=RULE).iloc[0]
     assert row.regression_scale == "linear"
-    assert row.r2 == pytest.approx(np.corrcoef(narrow, noisy)[0, 1] ** 2)
+    assert row.r == pytest.approx(np.corrcoef(narrow, noisy)[0, 1])
+    assert row.r2 == pytest.approx(row.r**2)
+
+
+def test_screening_level_is_a_correlation_of_seven_tenths_and_definitive_is_never_claimed():
+    """Method 6200 writes the threshold on r: readings with r 0.75 (r2 0.56) are screening-level
+    data; r 0.6 is not; r 1.0 is still called screening, as no equivalence test is run."""
+
+    rng = np.random.default_rng(4)
+    lab = np.linspace(50.0, 150.0, 60)
+    rows = []
+    for element, target in (("Cu", 0.75), ("Zn", 0.6), ("Pb", 1.0)):
+        noise = rng.normal(0.0, 1.0, 60)
+        noise -= noise @ (lab - lab.mean()) / ((lab - lab.mean()) ** 2).sum() * (lab - lab.mean())
+        spread = np.std(lab) * np.sqrt(1 / target**2 - 1) / np.std(noise) if target < 1 else 0
+        rows.append(gate.accuracy(*_pairs(lab, lab + spread * noise, element), rule=RULE))
+    compared = pd.concat(rows, ignore_index=True).assign(laboratory_population="lab")
+    judged = gate.element_gate(compared, ["Cu", "Zn", "Pb"], rule=RULE).set_index("element")
+    assert judged.r["Cu"] == pytest.approx(0.75) and judged.r2["Cu"] == pytest.approx(0.5625)
+    assert judged.level.to_dict() == {
+        "Cu": "screening", "Zn": "below screening", "Pb": "screening",
+    }  # fmt: skip
+    assert judged.passes.to_dict() == {"Cu": True, "Zn": False, "Pb": True}
+    assert (judged.pairs == 60).all()
 
 
 def test_an_element_passes_only_where_enough_pairs_follow_the_laboratory():
@@ -86,8 +109,30 @@ def test_a_population_naming_laboratory_populations_needs_the_run_that_holds_the
     assert not judged.passes.any()
 
 
-def _campaign(tmp_path: Path, **population):
-    """A campaign of 40 soil samples whose Cu follows the laboratory and whose Mo does not."""
+def _export(path: Path, ids, copper, molybdenum, serial=801119) -> None:
+    """A Vanta export of ``ids`` with their Cu and Mo, recording the instrument's ``serial``."""
+
+    pd.DataFrame(
+        {
+            "Instrument Serial Num": serial,
+            "Reading #": range(1, len(ids) + 1),
+            "Date": "2026-09-01",
+            "Time": "11:00:00",
+            "Units": "PPM",
+            "Sample ID": ids,
+            "Cu Concentration": copper,
+            "Cu Error1s": 1.0,
+            "Mo Concentration": molybdenum,
+            "Mo Error1s": 1.0,
+            "Easting_UTM49N": 600000.0 + 50.0 * np.arange(len(ids)),
+            "Northing_UTM49N": 5400000.0,
+        }
+    ).to_excel(path, index=False)
+
+
+def _campaign(tmp_path: Path, *, others=(), instrument=None, **population):
+    """A campaign of 40 soil samples whose Cu follows the laboratory and whose Mo does not,
+    read by the declared ``instrument`` where given; ``others`` are further populations."""
 
     from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
         CampaignSpec,
@@ -101,22 +146,7 @@ def _campaign(tmp_path: Path, **population):
     copper = np.round(np.geomspace(10.0, 100.0, 40), 1)
     copper[-2:] = (4000.0, 6000.0)
     molybdenum = np.round(rng.uniform(5.0, 50.0, 40), 1)
-    pd.DataFrame(
-        {
-            "Instrument Serial Num": 801119,
-            "Reading #": range(1, 41),
-            "Date": "2026-09-01",
-            "Time": "11:00:00",
-            "Units": "PPM",
-            "Sample ID": ids,
-            "Cu Concentration": copper,
-            "Cu Error1s": 1.0,
-            "Mo Concentration": molybdenum,
-            "Mo Error1s": 1.0,
-            "Easting_UTM49N": 600000.0 + 50.0 * np.arange(40),
-            "Northing_UTM49N": 5400000.0,
-        }
-    ).to_excel(tmp_path / "vanta.xlsx", index=False)
+    _export(tmp_path / "vanta.xlsx", ids, copper, molybdenum)
     spec = CampaignSpec(
         name="Gate",
         epsg=32649,
@@ -126,9 +156,10 @@ def _campaign(tmp_path: Path, **population):
             Population(
                 id="soil",
                 name="Soil",
-                sources=(Source(id="main", path=Path("vanta.xlsx")),),
+                sources=(Source(id="main", path=Path("vanta.xlsx"), instrument=instrument),),
                 **population,
             ),
+            *others,
         ),
     )
     lab = results(
@@ -152,7 +183,7 @@ def test_the_campaign_fences_only_the_elements_its_laboratory_supports(tmp_path)
     fences = data.thresholds.set_index("element")
     assert fences.screenable["Cu"] and fences.threshold_ppm["Cu"] > 0
     assert not fences.screenable["Mo"] and pd.isna(fences.threshold_ppm["Mo"])
-    assert fences.reason["Mo"].startswith("held out by the laboratory gate: r2")
+    assert fences.reason["Mo"].startswith("held out by the laboratory gate: r ")
     # The held-out element stays in the samples table with its values.
     assert data.samples.Mo_ppm.notna().all()
     assert data.provenance["laboratory_gate"]["assay_run"] == "assay_run"
@@ -176,3 +207,106 @@ def test_the_pxrf_operation_binds_its_laboratory_run_and_the_assay_operation_non
     assert pxrf_process.OPERATION.run_folder_inputs == ("assay_run",)
     assert assays_process.OPERATION.input_keys == ("input_root",)
     assert assays_process.OPERATION.run_folder_inputs == ()
+
+
+def _west(tmp_path: Path, serial: int | None, **declared):
+    """A second soil population without laboratory pairs, read by the instrument ``serial``
+    (none recorded where ``None``), borrowing the soil population's gate as ``declared``."""
+
+    from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
+        LaboratoryGateFrom,
+        Population,
+        Source,
+    )
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    ids = [f"W{n:02d}" for n in range(30)]
+    copper = np.round(np.geomspace(10.0, 100.0, 30), 1)
+    copper[-1] = 5000.0
+    _export(tmp_path / "west.xlsx", ids, copper, np.full(30, 20.0), serial=serial)
+    return Population(
+        id="west",
+        name="West",
+        sources=(Source(id="main", path=Path("west.xlsx"), **declared.pop("source", {})),),
+        laboratory_gate_from=LaboratoryGateFrom(population="soil", basis="the same Vanta"),
+        **declared,
+    )
+
+
+def test_a_population_without_pairs_takes_another_s_verdicts_only_as_declared(tmp_path):
+    """The west soil, read by the same serial-numbered Vanta, takes the soil population's
+    verdicts with their source; another serial is refused, and so is another medium."""
+
+    from mining_pipeline.core.geochemistry.pxrf_campaign import process_campaign
+    from mining_pipeline.engine.workflows.assay_process import laboratory_results
+
+    west = _west(tmp_path, 801119, medium="soil")
+    spec, assay_run = _campaign(
+        tmp_path, others=(west,), laboratory_populations=("soil_lab",), medium="Soil"
+    )
+    data = process_campaign(spec, laboratory_results(assay_run))
+    borrowed = data.element_gate[data.element_gate.pxrf_population == "west"].set_index("element")
+    assert borrowed.passes.to_dict() == {"Cu": True, "Mo": False}
+    assert (borrowed.borrowed_from == "soil").all()
+    assert borrowed.reason["Cu"].startswith("taken from soil (the same Vanta): r ")
+    assert borrowed.level["Cu"] == "screening" and borrowed.pairs["Cu"] == 40
+    record = data.provenance["populations"]["west"]["gate_rests_on"]
+    assert record["laboratory_gate_from"] == "soil" and record["instrument"] == "serial 801119"
+    fences = data.thresholds[data.thresholds.population == "west"].set_index("element")
+    assert fences.screenable["Cu"] and not fences.screenable["Mo"]
+    # Another instrument's serial refuses the borrowing.
+    other = _west(tmp_path / "other", 900001, medium="soil")
+    spec, _ = _campaign(
+        tmp_path / "other", others=(other,), laboratory_populations=("soil_lab",), medium="soil"
+    )
+    with pytest.raises(ValueError, match="record instrument serials"):
+        process_campaign(spec, laboratory_results(assay_run))
+
+
+def test_a_borrowing_is_refused_across_media_sources_without_pairs_and_unproven_instruments(
+    tmp_path,
+):
+    from mining_pipeline.core.geochemistry.pxrf_campaign import process_campaign
+    from mining_pipeline.engine.workflows.assay_process import laboratory_results
+
+    with pytest.raises(ValueError, match="same sample medium"):
+        _campaign(
+            tmp_path / "a",
+            others=(_west(tmp_path / "a", 801119, medium="rock chip"),),
+            laboratory_populations=("soil_lab",),
+            medium="soil",
+        )
+    with pytest.raises(ValueError, match="no laboratory pairs of its own"):
+        _campaign(
+            tmp_path / "b", others=(_west(tmp_path / "b", 801119, medium="soil"),), medium="soil"
+        )
+    # No serial on the borrower: the declared models must agree, and here none is declared.
+    spec, assay_run = _campaign(
+        tmp_path / "c",
+        others=(_west(tmp_path / "c", None, medium="soil"),),
+        laboratory_populations=("soil_lab",),
+        medium="soil",
+    )
+    with pytest.raises(ValueError, match="same instrument model"):
+        process_campaign(spec, laboratory_results(assay_run))
+    with pytest.raises(ValueError, match="declare different instruments"):
+        _campaign(
+            tmp_path / "d",
+            others=(_west(tmp_path / "d", None, medium="soil", source={"instrument": "Bruker"}),),
+            instrument="Vanta",
+            laboratory_populations=("soil_lab",),
+            medium="soil",
+        )
+    # Where both declare the same model and no serial shows otherwise, the declaration's basis
+    # carries the borrowing, and the run says so.
+    spec, assay_run = _campaign(
+        tmp_path / "e",
+        others=(_west(tmp_path / "e", None, medium="soil", source={"instrument": "Vanta"}),),
+        instrument="Vanta",
+        laboratory_populations=("soil_lab",),
+        medium="soil",
+    )
+    record = process_campaign(spec, laboratory_results(assay_run)).provenance["populations"]
+    assert (
+        record["west"]["gate_rests_on"]["instrument"] == "model vanta, no serial recorded on both"
+    )

@@ -10,12 +10,14 @@ the acceptance window US EPA Method 6200 sets for pXRF calibration checks. It is
 and again after one correction factor, each pair divided by the median ratio of the other pairs,
 so the share is what that factor achieves on a sample it was not fitted to.
 
-The same method judges whether the readings are screening-level data at all: the coefficient of
-determination of a least-squares line through the pairs, on logarithms where the laboratory
-results span more than an order of magnitude. :func:`element_gate` applies the company
-processing standard's rule (``pxrf_laboratory_gate`` in ``processing_standard.json``,
-:class:`GateRule`) to it, and an element that fails is kept in the run's tables but drawn into no
-fence, map, index or evidence.
+The same method judges whether the readings are screening-level data at all (section 9.7): a
+least-squares line through the pairs, on logarithms where the laboratory results span more than
+an order of magnitude, whose correlation coefficient r must reach 0.7. :func:`element_gate`
+applies the company processing standard's rule (``pxrf_laboratory_gate`` in
+``processing_standard.json``, :class:`GateRule`), and an element that fails is kept in the run's
+tables but drawn into no fence, map, index or evidence. Method 6200 calls data with r of 0.9 or
+more definitive-level only where an equivalence test also holds; no such test is run here, so no
+element is called more than screening level.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ __all__ = [
     "GateRule",
     "Laboratory",
     "accuracy",
+    "borrowed_gate",
     "element_gate",
     "judge_population",
     "standard_rule",
@@ -43,10 +46,19 @@ __all__ = [
 WINDOW = 0.2
 #: The key of the rule in the processing standard.
 STANDARD_KEY = "pxrf_laboratory_gate"
+#: The data-quality level Method 6200 gives readings whose correlation reaches the rule's r.
+SCREENING = "screening"
+#: The level of readings that do not reach it, or that nothing judges.
+BELOW_SCREENING = "below screening"
 #: The columns of one comparison (:func:`accuracy`).
 ACCURACY_COLUMNS = (
     "element", "method", "pairs", "pxrf_over_laboratory", "log_sd", "within_window",
-    "within_window_after_factor", "rank_correlation", "regression_scale", "r2",
+    "within_window_after_factor", "rank_correlation", "regression_scale", "r", "r2",
+)  # fmt: skip
+#: The columns of a gate (:func:`element_gate`).
+GATE_COLUMNS = (
+    "element", "passes", "level", "judging_comparisons", "pairs", "r", "r2", "reason",
+    "borrowed_from",
 )  # fmt: skip
 
 
@@ -57,8 +69,8 @@ class GateRule(BaseModel):
 
     #: Fewer measured pairs than this describe no relation and judge nothing.
     minimum_pairs: int = Field(ge=3)
-    #: The coefficient of determination a judging comparison must reach.
-    minimum_r2: float = Field(gt=0, le=1)
+    #: The correlation coefficient of the least-squares line a judging comparison must reach.
+    minimum_r: float = Field(gt=0, le=1)
     #: Above this ratio of the highest to the lowest laboratory result the line is fitted to
     #: the logarithms of both, whose scatter grows with concentration.
     log_transform_span: float = Field(gt=1)
@@ -121,22 +133,22 @@ def _measured(frame: pd.DataFrame, by: list[str]) -> pd.DataFrame:
 
 
 def _fit(reading: np.ndarray, reference: np.ndarray, rule: GateRule) -> tuple[str, float]:
-    """The scale the line is fitted on and its coefficient of determination; NaN where either
-    side does not vary."""
+    """The scale the line is fitted on and its correlation coefficient; NaN where either side
+    does not vary."""
 
     scale = "log10" if reference.max() / reference.min() > rule.log_transform_span else "linear"
     x, y = (np.log10(reference), np.log10(reading)) if scale == "log10" else (reference, reading)
     if np.ptp(x) == 0 or np.ptp(y) == 0:
         return scale, float("nan")
-    return scale, float(np.corrcoef(x, y)[0, 1] ** 2)
+    return scale, float(np.corrcoef(x, y)[0, 1])
 
 
 def accuracy(pxrf: pd.DataFrame, laboratory: pd.DataFrame, *, rule: GateRule) -> pd.DataFrame:
     """One row per element the pXRF reads and laboratory method that reports it: the pairs, the
     pXRF reading over the laboratory result (median), its scatter, the shares within the window
     as read and after a factor fitted on the other pairs, the rank correlation, and the
-    regression's scale and r2 that :func:`element_gate` judges; fewer pairs than the rule's
-    minimum give the count alone.
+    regression's scale, correlation coefficient r and r2 that :func:`element_gate` judges;
+    fewer pairs than the rule's minimum give the count alone.
 
     ``pxrf`` holds ``sample_id``, ``element``, ``value_ppm`` and ``censored``, one row per sample
     and element. ``laboratory`` holds the same with ``method`` and, where the run records them,
@@ -168,7 +180,7 @@ def accuracy(pxrf: pd.DataFrame, laboratory: pd.DataFrame, *, rule: GateRule) ->
             others = np.array(
                 [np.median(np.delete(log_ratio, index)) for index in range(len(log_ratio))]
             )
-            scale, r2 = _fit(reading, reference, rule)
+            scale, r = _fit(reading, reference, rule)
             row |= {
                 "pxrf_over_laboratory": float(10**-conversion.log10_factor),
                 "log_sd": conversion.log_sd,
@@ -180,23 +192,29 @@ def accuracy(pxrf: pd.DataFrame, laboratory: pd.DataFrame, *, rule: GateRule) ->
                     pd.Series(reading).rank().corr(pd.Series(reference).rank())
                 ),
                 "regression_scale": scale,
-                "r2": r2,
+                "r": r,
+                "r2": r * r,
             }
         rows.append(row)
     return pd.DataFrame(rows).reindex(columns=list(ACCURACY_COLUMNS))
+
+
+def _number(value) -> str:
+    number = pd.to_numeric(value, errors="coerce")
+    return "undefined" if pd.isna(number) else f"{float(number):.2f}"
 
 
 def element_gate(
     compared: pd.DataFrame, elements: Sequence[str], *, rule: GateRule
 ) -> pd.DataFrame:
     """Per element, whether the laboratory comparisons ``compared`` (rows of :func:`accuracy`
-    with a ``laboratory_population`` column) support it, and why.
+    with a ``laboratory_population`` column) support it, at what level and why.
 
-    A comparison with at least the rule's minimum pairs judges the element; the element passes
-    only where at least one judges it and every one that judges it reaches the rule's r2. One
-    with fewer pairs judges nothing; an element no comparison reports, or that only such
-    comparisons report, does not pass, for nothing then shows that the readings follow the
-    element.
+    A comparison with at least the rule's minimum pairs judges the element; the element passes,
+    as screening-level data, only where at least one judges it and every one that judges it
+    reaches the rule's r. One with fewer pairs judges nothing; an element no comparison reports,
+    or that only such comparisons report, does not pass, for nothing then shows that the
+    readings follow the element. ``r`` and ``r2`` are the weakest judging comparison's.
     """
 
     rows = []
@@ -204,9 +222,10 @@ def element_gate(
         mine = (
             compared[compared.element == element]
             if len(compared)
-            else pd.DataFrame(columns=["laboratory_population", "method", "pairs", "r2"])
+            else pd.DataFrame(columns=[*ACCURACY_COLUMNS, "laboratory_population"])
         )
         judging = mine[pd.to_numeric(mine.pairs, errors="coerce") >= rule.minimum_pairs]
+        weakest = None
         if mine.empty:
             passes, reason = False, "no laboratory result of the same samples"
         elif judging.empty:
@@ -217,41 +236,53 @@ def element_gate(
                 f"{rule.minimum_pairs} that judge an element"
             )
         else:
-            r2 = pd.to_numeric(judging.r2, errors="coerce")
-            failing = judging[~(r2 >= rule.minimum_r2)]
+            r = pd.to_numeric(judging.r, errors="coerce")
+            weakest = judging.iloc[int(np.argmin(r.fillna(-np.inf).to_numpy()))]
+            failing = judging[~(r >= rule.minimum_r)]
             passes = failing.empty
             shown = judging if passes else failing
             reason = "; ".join(
-                f"r2 {_r2(row['r2'])} on {int(row['pairs'])} pairs "
+                f"r {_number(row['r'])} (r2 {_number(row['r2'])}) on {int(row['pairs'])} pairs "
                 f"({row['laboratory_population']} {row['method']}, {row['regression_scale']})"
                 for row in shown.to_dict("records")
             ) + (
-                f", reaching {rule.minimum_r2:g}"
+                f", reaching {rule.minimum_r:g}: screening-level data"
                 if passes
-                else f", below {rule.minimum_r2:g}: not screening-level data"
+                else f", below {rule.minimum_r:g}: not screening-level data"
             )
         rows.append(
             {
                 "element": element,
                 "passes": passes,
+                "level": SCREENING if passes else BELOW_SCREENING,
                 "judging_comparisons": len(judging),
                 "pairs": int(pd.to_numeric(mine.pairs, errors="coerce").fillna(0).max())
                 if len(mine)
                 else 0,
-                "r2": float(pd.to_numeric(judging.r2, errors="coerce").min())
-                if len(judging)
-                else None,
+                "r": None if weakest is None else _finite(weakest["r"]),
+                "r2": None if weakest is None else _finite(weakest["r2"]),
                 "reason": reason,
+                "borrowed_from": None,
             }
         )
-    return pd.DataFrame(
-        rows, columns=["element", "passes", "judging_comparisons", "pairs", "r2", "reason"]
-    )
+    return pd.DataFrame(rows, columns=list(GATE_COLUMNS))
 
 
-def _r2(value) -> str:
+def _finite(value) -> float | None:
     number = pd.to_numeric(value, errors="coerce")
-    return "undefined" if pd.isna(number) else f"{float(number):.2f}"
+    return None if pd.isna(number) else float(number)
+
+
+def borrowed_gate(source: pd.DataFrame, *, source_population: str, basis: str) -> pd.DataFrame:
+    """The verdicts of ``source``, another population's gate, taken by a population without
+    laboratory pairs of its own whose specification declares the borrowing (same instrument,
+    same medium; ``pxrf_campaign.contracts.LaboratoryGateFrom``). Each keeps its level, r and
+    pairs, and says where it came from."""
+
+    return source.assign(
+        reason=f"taken from {source_population} ({basis}): " + source.reason.astype(str),
+        borrowed_from=source_population,
+    ).reindex(columns=list(GATE_COLUMNS))
 
 
 def judge_population(
