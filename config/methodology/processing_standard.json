@@ -1,0 +1,39 @@
+{
+  "description": "The company's processing standard: the settings every licence's processing starts from, so the same data are processed the same way on every licence. A licence or survey-area config may change a value set here only by naming it under standard_exceptions with its reason (for example \"ip_survey.inversion_settings.max_iterations\": \"...\"); a changed value without one is refused when the config loads. Settings a licence alone can know (its CRS, its declared exclusions, its base station) stay in its own config.",
+  "area": {
+    "ip_survey": {
+      "inversion_settings": {
+        "data_loss": "huber",
+        "huber_threshold": 1.5,
+        "uncertainty_scale": 1.0,
+        "dc_relative_error": 0.05,
+        "dc_noise_floor_fraction": 0.02,
+        "ip_relative_error": 0.03,
+        "ip_noise_floor_mv_v": 0.2,
+        "repeat_uncertainty": true,
+        "decay_warning_error_factor": 3.0,
+        "minimum_primary_voltage_mv": 1.0,
+        "maximum_nrms": 1.2,
+        "max_iterations": 100,
+        "eta_upper": 0.5,
+        "conductivity_min": 1e-05,
+        "conductivity_max": 10.0,
+        "regularization_alpha_s": 0.01,
+        "doi": true,
+        "doi_reference_factor": 2.0,
+        "doi_threshold": 0.4,
+        "sensitivity_ensemble": false,
+        "chargeable_min_mv_v": 8.0,
+        "weakly_chargeable_fraction": 0.5,
+        "strip_depths_m": [50.0, 100.0, 150.0, 200.0]
+      },
+      "volume_settings": {
+        "core_cell_m": 25.0,
+        "padding_m": 1000.0,
+        "sensitivity_ensemble": false,
+        "sparse_ip": false,
+        "doi_method": "both"
+      }
+    }
+  }
+}

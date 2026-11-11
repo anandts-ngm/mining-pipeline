@@ -78,7 +78,8 @@ def _project_configuration_identity(config: ProjectConfig) -> str:
 def _methodology_contract_identity(selected_phases: list[str]) -> str:
     """Hash the packaged methodology bytes the selected runtime can load."""
 
-    names = {"execution_policy.json"}
+    # The processing standard lies under every licence config, so every run reads it.
+    names = {"execution_policy.json", "processing_standard.json"}
     if "02" in selected_phases:
         names.add("terrain_profiles.json")
     records: list[dict[str, object]] = []

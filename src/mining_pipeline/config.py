@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import csv
+import json
 import os
 import re
 from collections.abc import Mapping
 from copy import deepcopy
+from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Self, cast
 
@@ -296,8 +298,10 @@ class IpSurveyConfig(BaseModel):
         from mining_pipeline.core.ip.contracts import Settings3D
 
         if self.volume_settings:
+            # The 3-D block is checked on its own: the shared controls may hold 2-D values
+            # (sparse norms) that a model's invocation, not the licence, restates for 3-D.
             try:
-                Settings3D(**{**self.inversion_settings, **self.volume_settings})
+                Settings3D(**self.volume_settings)
             except TypeError as exc:
                 raise ValueError(f"invalid IP volume settings: {exc}") from exc
         return self
@@ -422,6 +426,9 @@ class ProjectConfig(BaseModel):
     survey_area: SurveyArea | None = None
     ip_survey: IpSurveyConfig = Field(default_factory=IpSurveyConfig)
     magnetic_survey: MagneticSurveyConfig = Field(default_factory=MagneticSurveyConfig)
+    #: The values of the processing standard (``processing_standard``) this licence changes, by
+    #: dotted path (``ip_survey.inversion_settings.max_iterations``), each with its reason.
+    standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
     # Filled in by the loader; not part of the JSON document.
     base_dir: Path
@@ -808,6 +815,61 @@ def _load_local_overlay(path: Path) -> dict[str, object]:
     return overlay
 
 
+#: The company's processing standard, a methodology resource tracked with the code and shipped
+#: in the package: the settings every licence's processing starts from (its ``area`` sections
+#: lie under each licence config's own). Every run's methodology identity hashes it
+#: (``pipeline._methodology_contract_identity``).
+STANDARD_FILE = "processing_standard.json"
+
+
+@cache
+def processing_standard() -> dict[str, Any]:
+    """The processing standard as shipped with the code (``core.methodology``)."""
+
+    from mining_pipeline.core.methodology import methodology_resource_bytes
+
+    document = json.loads(methodology_resource_bytes(STANDARD_FILE))
+    if not isinstance(document.get("area"), dict):
+        raise ValueError(f"{STANDARD_FILE} holds no area sections")
+    return document
+
+
+def apply_processing_standard(
+    document: Mapping[str, Any], standard: Mapping[str, Any]
+) -> dict[str, Any]:
+    """``document`` (a licence or survey-area config) laid over the standard's area sections:
+    each section's settings blocks (``ip_survey.inversion_settings`` and the like) start from
+    the standard's, and the licence adds what only it can know. A licence value that differs
+    from the standard's is refused unless ``standard_exceptions`` names its dotted path with a
+    reason, and an exception naming no value the licence changes is refused too, so a stale one
+    cannot hide a later change."""
+
+    merged = dict(document)
+    exceptions = dict(merged.get("standard_exceptions") or {})
+    used: set[str] = set()
+    for section, blocks in standard.items():
+        own = dict(merged.get(section) or {})
+        for block, values in blocks.items():
+            declared = dict(own.get(block) or {})
+            for key, value in declared.items():
+                path = f"{section}.{block}.{key}"
+                if key in values and value != values[key]:
+                    reason = exceptions.get(path)
+                    if not (isinstance(reason, str) and reason.strip()):
+                        raise ValueError(
+                            f"{path} is {value!r} where the processing standard sets "
+                            f"{values[key]!r}; name it under standard_exceptions with its reason "
+                            "or leave it to the standard"
+                        )
+                    used.add(path)
+            own[block] = {**values, **declared}
+        merged[section] = own
+    stale = sorted(set(exceptions) - used)
+    if stale:
+        raise ValueError(f"standard_exceptions name values the config does not change: {stale}")
+    return merged
+
+
 def load_config(
     config_path: Path | str = "config/areas/nergui_undur.json",
     *,
@@ -825,6 +887,7 @@ def load_config(
     overlay_path = _local_overlay_path(config_path, local_config_path)
     if overlay_path is not None:
         data = _merge_area_documents(data, _load_local_overlay(overlay_path))
+    data = apply_processing_standard(data, processing_standard()["area"])
 
     data["base_dir"] = _repository_base_dir(config_path)
     config = ProjectConfig.model_validate(data)

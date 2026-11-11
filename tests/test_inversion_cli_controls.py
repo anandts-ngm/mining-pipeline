@@ -80,6 +80,11 @@ def test_ip_process_and_a_magnetic_campaign_invert_sections_with_one_declaration
         "sparse_ip": True,
         "sparse_norms": [0.0, 2.0, 2.0],
     }
+    # Values of the company standard the test changes, each named with its reason.
+    document["standard_exceptions"] = {
+        "ip_survey.inversion_settings.max_iterations": "a test's own value, to see it routed",
+        "ip_survey.inversion_settings.dc_relative_error": "a test's own value, to see it routed",
+    }
     config.write_text(json.dumps(document), encoding="utf8")
     received = {}
 

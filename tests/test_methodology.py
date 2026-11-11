@@ -34,6 +34,7 @@ def test_only_active_processing_resources_remain():
         "deposit_models.json",
         "execution_policy.json",
         "mineral_systems.json",
+        "processing_standard.json",
         "terrain_profiles.json",
     }
 
