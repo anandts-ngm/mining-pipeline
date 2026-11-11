@@ -298,6 +298,19 @@ def test_the_whole_zuun_study_reads_the_inputs_and_method_of_the_zn_l5_study():
     assert {"grade_across_plane_60m", "realisation_planes"} <= variants
 
 
+def _drilled_in(hole: dict, area: str) -> bool:
+    """Whether a drillhole database's hole was drilled in ``area``: its files are filed under the
+    area's folder of the 2026 drilling (``.../2026/Zuun/ZHDH2601/...``)."""
+
+    return f"/2026/{area}/{hole['hole_id']}/" in json.dumps(hole, ensure_ascii=False)
+
+
+#: The collar table a Zuun study places its 2026 holes from where it is not the database's: the
+#: ZN-L5 corridor study, which the full Nergui Undur rerun of 11 November 2026 does not repeat,
+#: keeps the table of 2 November it was declared on. The whole-Zuun study reads the database's.
+OWN_COLLAR_TABLE = {"nergui_undur_zn_l5_targeting": "NUDH_COLLAR (2026-11-02).xlsx"}
+
+
 @pytest.mark.licence_config
 @pytest.mark.parametrize("stem", ["nergui_undur_zn_l5_targeting", "nergui_undur_zuun_targeting"])
 def test_the_zuun_recent_holes_read_both_pxrf_instruments_on_the_database_scale(stem):
@@ -308,17 +321,19 @@ def test_the_zuun_recent_holes_read_both_pxrf_instruments_on_the_database_scale(
         (SPECS[0].parents[1] / "drillholes" / "nergui_undur_2026.json").read_text(encoding="utf-8")
     )
     recent = {hole["hole_id"]: hole for hole in spec["holes"]["recent"]}
-    # Every hole of the drillhole database is evidence, on the collar table of 2 November 2026,
-    # and is placed where the database places it.
-    held = {hole["hole_id"]: hole for hole in database["holes"]}
+    # Every hole of the licence's drillhole database drilled in Zuun is evidence.
+    held = {hole["hole_id"]: hole for hole in database["holes"] if _drilled_in(hole, "Zuun")}
     assert set(recent) == set(held)
-    assert {Path(hole["collar_workbook"]).name for hole in recent.values()} == {
-        "NUDH_COLLAR (2026-11-02).xlsx"
-    }
     assert {hole["collar_sheet"] for hole in recent.values()} == {"NU_DH collar"}
-    for hole_id, hole in recent.items():
-        for key in ("length_m", "trace_azimuth_deg"):
-            assert hole.get(key) == held[hole_id].get(key), (hole_id, key)
+    tables = {Path(hole["collar_workbook"]).name for hole in recent.values()}
+    if stem in OWN_COLLAR_TABLE:
+        assert tables == {OWN_COLLAR_TABLE[stem]}
+    else:
+        # On the database's collar table, each hole placed where the database places it.
+        assert tables == {Path(hole["collar_workbook"]).name for hole in held.values()}
+        for hole_id, hole in recent.items():
+            for key in ("length_m", "trace_azimuth_deg"):
+                assert hole.get(key) == held[hole_id].get(key), (hole_id, key)
     instruments = {
         hole_id: {source.instrument for source in core_pxrf_sources(hole)}
         for hole_id, hole in recent.items()
