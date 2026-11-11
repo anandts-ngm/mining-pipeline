@@ -419,6 +419,87 @@ def runs_locks(
     _echo({"locks": locks})
 
 
+site_app = typer.Typer(
+    no_args_is_help=True,
+    help="Publish a sealed run's 3-D view to a web site of the local server inventory.",
+)
+app.add_typer(site_app, name="site")
+_SERVERS = typer.Option(
+    Path("config/servers/servers.json"),
+    "--servers",
+    dir_okay=False,
+    help="The local server inventory that names the site, its server and its login.",
+)
+_SITE = typer.Option(
+    None, "--site", help="The site's name; needed when the inventory lists several."
+)
+
+
+def _site(servers: Path, site: str | None):
+    from mining_pipeline.engine.publication.web_site import SshServer, load_site
+
+    target = load_site(servers, site)
+    return target, SshServer(target)
+
+
+@site_app.command("publish")
+def site_publish(
+    run: Path = typer.Argument(
+        ..., exists=True, file_okay=False, help="The finished run's folder."
+    ),
+    artifact: str | None = typer.Option(
+        None, "--artifact", help="The page's path in the run, when it holds more than one view."
+    ),
+    servers: Path = _SERVERS,
+    site: str | None = _SITE,
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Check the run and the site and show the release; copy nothing."
+    ),
+) -> None:
+    """Copy the run's 3-D view to the site as a new release, check it and show it.
+
+    The run must be finished with its seals intact. The previous releases stay for rollback.
+    """
+    from mining_pipeline.engine.publication.web_site import publish, sealed_view
+
+    try:
+        view = sealed_view(run, artifact)
+        target, server = _site(servers, site)
+        _echo(publish(view, target, server, dry_run=dry_run))
+    except (ValueError, OSError, RuntimeError) as exc:
+        _abort(exc)
+
+
+@site_app.command("status")
+def site_status(servers: Path = _SERVERS, site: str | None = _SITE) -> None:
+    """Show the release the site shows, the run it came from and the releases kept."""
+    from mining_pipeline.engine.publication.web_site import status
+
+    try:
+        target, server = _site(servers, site)
+        _echo(status(target, server))
+    except (ValueError, OSError, RuntimeError) as exc:
+        _abort(exc)
+
+
+@site_app.command("rollback")
+def site_rollback(
+    to: str | None = typer.Option(
+        None, "--to", help="The release to show; the one before the shown release by default."
+    ),
+    servers: Path = _SERVERS,
+    site: str | None = _SITE,
+) -> None:
+    """Show an earlier release again."""
+    from mining_pipeline.engine.publication.web_site import rollback
+
+    try:
+        target, server = _site(servers, site)
+        _echo(rollback(target, server, to))
+    except (ValueError, OSError, RuntimeError) as exc:
+        _abort(exc)
+
+
 satellite_app = typer.Typer(
     no_args_is_help=True,
     help="Find public satellite scenes over an area and turn downloaded ones into specifications.",

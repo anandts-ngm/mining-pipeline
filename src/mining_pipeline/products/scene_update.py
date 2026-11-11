@@ -65,6 +65,22 @@ def _map_links(scene: dict, relink: Callable[[str, str], str]) -> dict:
     return result
 
 
+def scene_links(scene: dict) -> list[tuple[str, str]]:
+    """Every local relative link of ``scene`` as ``(path, kind)``, decoded, in the scene's order.
+
+    ``kind`` is ``directory`` or ``file``, as ``_map_links`` names it.
+    """
+
+    found: list[tuple[str, str]] = []
+
+    def note(relative: str, kind: str) -> str:
+        found.append((relative, kind))
+        return relative
+
+    _map_links(scene, note)
+    return found
+
+
 def rebase_scene_links(scene: dict, source_parent: Path, output_parent: Path) -> dict:
     """Retain local drill references when rendering beside the same asset tree."""
 

@@ -36,6 +36,7 @@ def test_public_commands_and_registered_scientific_capabilities():
         "satellite",
         "chain",
         "runs",
+        "site",
         "intake",
     }
     satellite = command.commands["satellite"]
