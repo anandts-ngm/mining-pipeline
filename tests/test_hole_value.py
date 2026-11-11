@@ -22,7 +22,7 @@ from tests.test_deposit_value import PRIORS, _sourced, economics_document
 
 #: The go rule's minimum value: the porphyry ground is worth more, the open ground and its body
 #: somewhat less, the barren ground far less.
-MINIMUM_VALUE = 3e9
+MINIMUM_VALUE = 5e8
 TARGETS = [
     ("area", "Porphyry ground", "Porphyry ground", box(0, 0, 1000, 1000), 0.0, 200.0,
      {"intrusion_proximity": ["inside"], "host_rock": ["felsic_intrusive"], "magnetic": ["halo"]}),
@@ -37,6 +37,7 @@ TARGETS = [
 
 def _economics(drilling: bool = True) -> dict:
     document = economics_document()
+    document["decision"]["minimum_value_usd"] = _sourced(MINIMUM_VALUE)
     if drilling:
         document["drilling"] = {
             "cost_per_m": _sourced(275.0),
@@ -203,10 +204,6 @@ def _inputs(tmp_path: Path, *, drilling: bool = True):
         "economics": economics.name,
         "draws": 2_000,
         "seed": 7,
-        "decision": {
-            "minimum_probability": _sourced(0.1),
-            "minimum_value_usd": _sourced(MINIMUM_VALUE),
-        },
     }
     (tmp_path / "deposit_value.json").write_text(json.dumps(spec), encoding="utf-8")
     valued = tmp_path / "value"
