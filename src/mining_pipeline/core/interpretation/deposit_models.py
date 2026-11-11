@@ -13,6 +13,15 @@ an evidence cut, again each with its basis. :func:`compile_hypotheses` turns the
 :class:`~mining_pipeline.core.interpretation.deposit_hypotheses.HypothesisModel` the existing
 scorer reads, so a posterior is computed exactly as the body inventory computes it.
 
+A prior says how often a model holds a target before any of the target's own evidence is read,
+so it may rest only on what the scoring does not read (:data:`PRIOR_BASES`: the regional
+setting, the deposit types known in the belt, base rates, or nothing at all). A prior argued from
+a target's soils, rock chips, geophysics, satellite systems, map units or holes would count that
+evidence twice, once in the prior and again in the likelihoods. Each prior declares the kinds of
+basis it rests on (``basis_kind``), and the catalogue names the barren model and the least prior
+it takes (``priors.barren``), because most of the ground an area outlines and most of the bodies
+an inventory draws are rock units.
+
 Two kinds of evidence come as families, one member per item: the pathfinder suite of every
 plausible model (read twice: in the soils, the primary evidence, and in the rock chips at their
 own population's higher percentiles, a family scored by the same rows at a declared lower
@@ -47,6 +56,7 @@ __all__ = [
     "FAMILIES",
     "LEVELS",
     "LICENCE_SCHEMA",
+    "PRIOR_BASES",
     "SINGLE",
     "Catalogue",
     "CompiledHypotheses",
@@ -117,7 +127,12 @@ CUTS: dict[str, tuple[str, ...]] = {
         "halo_from_ratio",
         "area_depth_m",
     ),
-    "ip": ("chargeable_minimum_share", "adjacent_within_m", "area_depth_m"),
+    "ip": (
+        "chargeable_minimum_share",
+        "chargeable_from_ratio",
+        "adjacent_within_m",
+        "area_depth_m",
+    ),
     "resistivity": ("shell_minimum_share", "area_depth_m"),
     "geochemistry": (
         "sample_share",
@@ -154,6 +169,9 @@ _PERCENTILES = frozenset(
     }
 )
 _WEIGHTS = frozenset({"rock_family_weight"})
+#: What a licence's prior may rest on: evidence the scoring never reads. The catalogue defines
+#: each (``priors.basis_kinds``) and must declare exactly these.
+PRIOR_BASES = ("regional_setting", "belt_deposits", "base_rate", "uninformative")
 _TOLERANCE = 1e-6
 _ID = re.compile(r"^[a-z][a-z0-9_]*$")
 
@@ -284,6 +302,36 @@ class Unlinked(Contract):
     mineral_system: Row
 
 
+class Barren(Contract):
+    """The model every deposit model must beat, and the least prior a licence may give it."""
+
+    model: str = Field(min_length=1)
+    minimum: Cut
+
+    @field_validator("minimum")
+    @classmethod
+    def _share(cls, value: Cut) -> Cut:
+        if not 0.0 < value.value < 1.0:
+            raise ValueError("the barren minimum is a prior and must lie in (0, 1)")
+        return value
+
+
+class PriorRule(Contract):
+    """What a licence's priors may rest on (``basis_kinds``, each defined) and the barren
+    model's least prior, with the rule in words."""
+
+    rule: str = Field(min_length=1)
+    basis_kinds: dict[str, str]
+    barren: Barren
+
+    @field_validator("basis_kinds")
+    @classmethod
+    def _exact(cls, value: dict[str, str]) -> dict[str, str]:
+        if set(value) != set(PRIOR_BASES) or not all(text.strip() for text in value.values()):
+            raise ValueError(f"define the prior basis kinds {PRIOR_BASES}, and no other")
+        return value
+
+
 class Catalogue(Contract):
     """The general catalogue, as read and checked."""
 
@@ -296,12 +344,15 @@ class Catalogue(Contract):
     references: tuple[str, ...] = Field(min_length=1)
     evidence: dict[str, EvidenceKind]
     unlinked: Unlinked
+    priors: PriorRule
     models: dict[str, DepositModel] = Field(min_length=2)
 
     @model_validator(mode="after")
     def _complete(self):
         if set(self.evidence) != set(LEVELS):
             raise ValueError(f"declare the evidence {sorted(LEVELS)}, and no other")
+        if self.priors.barren.model not in self.models:
+            raise ValueError(f"the barren model {self.priors.barren.model!r} is not a model")
         for kind, item in self.evidence.items():
             if item.levels != LEVELS[kind]:
                 raise ValueError(f"evidence {kind} takes the levels {LEVELS[kind]}")
@@ -316,8 +367,25 @@ class Catalogue(Contract):
 
 
 class Prior(Contract):
+    """One model's prior, its basis in words, and the kinds of basis it rests on, each one of
+    :data:`PRIOR_BASES`."""
+
     prior: float = Field(ge=0.0, le=1.0)
     basis: str = Field(min_length=1)
+    basis_kind: tuple[str, ...] = Field(min_length=1)
+
+    @field_validator("basis_kind")
+    @classmethod
+    def _unscored(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        cited = sorted(set(value) - set(PRIOR_BASES))
+        if cited:
+            raise ValueError(
+                f"a prior rests on {cited}: a prior may cite only evidence the scoring does not "
+                f"read ({', '.join(PRIOR_BASES)}); a target's geophysics, soils, rock chips, "
+                "satellite systems, map units and holes are scored by the likelihoods, and a "
+                "prior argued from them would count them twice"
+            )
+        return value
 
 
 class LicenceHypotheses(Contract):
@@ -359,7 +427,8 @@ class CompiledHypotheses:
     ``cuts`` are the resolved cut values with their basis and where each was set (catalogue or
     licence); ``suites`` the pathfinder elements of every plausible model that has a suite;
     ``systems`` the alteration groups of every system a plausible model links; ``bases`` the
-    basis of each scored row, by evidence and model.
+    basis of each scored row, by evidence and model; ``barren`` the model each deposit model's
+    Bayes factor is taken against.
     """
 
     model: HypothesisModel
@@ -370,6 +439,7 @@ class CompiledHypotheses:
     systems: dict[str, tuple[str, ...]]
     bases: dict[str, dict[str, str]]
     paths: dict[str, str]
+    barren: str
 
     def cut(self, kind: str, name: str) -> float:
         return float(self.cuts[kind][name]["value"])
@@ -436,6 +506,14 @@ def compile_hypotheses(
     unknown = sorted(set(licence.models) - set(catalogue.models))
     if unknown:
         raise ValueError(f"the licence names models the catalogue lacks: {unknown}")
+    barren, least = catalogue.priors.barren.model, catalogue.priors.barren.minimum.value
+    if barren not in licence.models:
+        raise ValueError(f"the licence must weigh barren ground ({barren}) against its models")
+    if licence.models[barren].prior < least - _TOLERANCE:
+        raise ValueError(
+            f"barren ground ({barren}) takes a prior of at least {least:g}, not "
+            f"{licence.models[barren].prior:g}: {catalogue.priors.barren.minimum.basis}"
+        )
     keys = list(licence.models)
     rows: dict[str, dict[str, Row]] = {}
     for key in keys:
@@ -528,6 +606,7 @@ def compile_hypotheses(
             "label": catalogue.models[key].label,
             "commodities": list(catalogue.models[key].commodities),
             "prior_basis": licence.models[key].basis,
+            "prior_basis_kind": list(licence.models[key].basis_kind),
             "expected": dict(catalogue.models[key].expected),
             "suite": list(catalogue.models[key].suite.elements),
             "mineral_systems": list(catalogue.models[key].mineral_systems),
@@ -563,6 +642,7 @@ def compile_hypotheses(
         systems=systems,
         bases=bases,
         paths=dict(paths or {}),
+        barren=barren,
     )
 
 

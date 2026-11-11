@@ -36,10 +36,12 @@ __all__ = [
     "SystemRaster",
     "Target",
     "assemble",
+    "bayes_factors",
     "body_levels",
     "family_weights",
     "geochemistry_levels",
     "geology_levels",
+    "given_selection",
     "ip_level",
     "magnetic_level",
     "MagneticBackground",
@@ -63,6 +65,9 @@ class Target:
     A body also carries its own cell centres (``points``: easting, northing, elevation) and
     their size (``cell_m``), and the models are read in those cells: the prism of a dipping
     sheet's footprint between its top and base holds far more ground than the sheet.
+
+    ``selected`` names the kind of evidence a body was drawn for and the levels drawing it
+    implies (``deposit_sources.SELECTED_BY``); an area was drawn for nothing.
     """
 
     key: str
@@ -75,15 +80,21 @@ class Target:
     geometry: Mapping[str, Any] = field(default_factory=dict)
     points: np.ndarray | None = None
     cell_m: float = 0.0
+    selected: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class Observation:
-    """The levels a target shows of one kind of evidence, or ``None`` with why it shows none."""
+    """The levels a target shows of one kind of evidence, or ``None`` with why it shows none.
+
+    ``given`` holds the levels the target was selected for, where it was drawn for this kind of
+    evidence: the observation is then scored only on what it shows beyond them.
+    """
 
     levels: tuple[str, ...] | None
     reason: str
     measure: Mapping[str, Any] = field(default_factory=dict)
+    given: tuple[str, ...] | None = None
 
     @property
     def observed(self) -> bool:
@@ -416,23 +427,52 @@ def magnetic_background(cells: Cells, cuts: Mapping[str, float]) -> MagneticBack
     )
 
 
-def ip_level(target: Target, models: Sequence[Cells], cuts: Mapping[str, float]):
+def ip_level(
+    target: Target,
+    models: Sequence[Cells],
+    cuts: Mapping[str, float],
+    cache: dict | None = None,
+):
     """The chargeability level from the IP models' cells under the target, each cell judged by
-    its own run's chargeable threshold (``deposit_models`` evidence ``ip`` states the rule)."""
+    its own fit's chargeable threshold (``deposit_models`` evidence ``ip`` states the rule).
 
-    charged, ratios, near, cells_seen, sources, unjudged = [], [], 0, 0, [], []
+    Each fit's threshold is the 90th percentile of its own constrained cells, so about a tenth
+    of every fit's ground is chargeable by construction, and a target holding that share is
+    ordinary ground of its fit. As for the magnetic evidence, the target's chargeable share is
+    therefore judged against the share its fits hold over their whole interpretable core (a
+    2.5-D line being a fit of its own): chargeable only where it is at least
+    ``chargeable_from_ratio`` times that background and at least ``chargeable_minimum_share``.
+    ``cache`` keeps each fit's background between targets.
+    """
+
+    charged, ratios, near, cells_seen, record, unjudged = [], [], 0, 0, [], []
+    expected = 0.0
+    cache = {} if cache is None else cache
     for cells in models:
         if cells.chargeable_mv_v is None or not math.isfinite(cells.chargeable_mv_v):
             unjudged.append(cells.source)
             continue
         keep = cells.supported & np.isfinite(cells.value)
         flag = keep & (cells.value >= cells.chargeable_mv_v)
+        key = ("ip background", id(cells), cells.source)
+        if key not in cache:
+            cache[key] = float(flag.sum()) / keep.sum() if keep.any() else 0.0
+        background = cache[key]
         under = _under(cells, target, keep)
         near += int(_near(cells, target, flag, cuts["adjacent_within_m"]).sum())
         if not under.any():
             continue
-        cells_seen += int(under.sum())
-        sources.append(cells.source)
+        count = int(under.sum())
+        cells_seen += count
+        expected += count * background
+        record.append(
+            {
+                "model": cells.source,
+                "chargeable_mv_v": cells.chargeable_mv_v,
+                "run_chargeable_share": background,
+                "cells": count,
+            }
+        )
         charged.append(flag[under])
         split = cells.resistivity_split_ohm_m
         if cells.resistivity is not None and split is not None and split > 0:
@@ -444,32 +484,42 @@ def ip_level(target: Target, models: Sequence[Cells], cuts: Mapping[str, float])
         if unjudged:
             why += f" ({', '.join(unjudged)} record no chargeable threshold)"
         return _unobserved(why)
-    flags = np.concatenate(charged)
-    share = float(flags.mean())
-    measure: dict[str, Any] = {"cells": cells_seen, "models": sources, "chargeable_share": share}
-    if share >= cuts["chargeable_minimum_share"]:
-        ratio = np.concatenate(ratios) if ratios else np.empty(0)
-        if not ratio.size:
+    share = float(np.concatenate(charged).mean())
+    expected /= cells_seen
+    ratio = _ratio(share, expected)
+    measure: dict[str, Any] = {
+        "cells": cells_seen,
+        "models": record,
+        "chargeable_share": share,
+        "run_chargeable_share": expected,
+        "chargeable_ratio": ratio,
+    }
+    against = (
+        f"{100 * share:.0f} % of {cells_seen} cells at or above their fit's chargeable threshold, "
+        f"{ratio:.1f} times the fits' own {100 * expected:.0f} %"
+    )
+    if ratio >= cuts["chargeable_from_ratio"] and share >= cuts["chargeable_minimum_share"]:
+        values = np.concatenate(ratios) if ratios else np.empty(0)
+        if not values.size:
             return Observation(
                 ("chargeable_conductive", "chargeable_resistive"),
-                f"{100 * share:.0f} % of {cells_seen} cells chargeable; no resistivity held, so "
-                "conductive or resistive",
+                f"{against}; no resistivity held, so conductive or resistive",
                 measure,
             )
-        median = float(np.median(ratio))
+        median = float(np.median(values))
         measure["resistivity_over_split"] = median
         level = "chargeable_conductive" if median < 1.0 else "chargeable_resistive"
         return Observation(
             (level,),
-            f"{100 * share:.0f} % of {cells_seen} cells at or above their run's chargeable "
-            f"threshold; their median resistivity is {median:.2f} times their model's split",
+            f"{against}; their median resistivity is {median:.2f} times their model's split",
             measure,
         )
     measure["chargeable_cells_nearby"] = near
     if near:
         return Observation(
             ("adjacent_chargeable",),
-            f"{near} chargeable cells within {cuts['adjacent_within_m']:g} m, too few under it",
+            f"{near} chargeable cells within {cuts['adjacent_within_m']:g} m; under it {against}, "
+            "not concentrated enough to call it chargeable",
             measure,
         )
     return Observation(
@@ -898,7 +948,9 @@ def assemble(
         inputs.magnetic,
         lambda window, models, cuts: magnetic_level(window, models, cuts, inputs.cache),
     )
-    found["ip"] = windowed("ip", inputs.ip, ip_level)
+    found["ip"] = windowed(
+        "ip", inputs.ip, lambda window, models, cuts: ip_level(window, models, cuts, inputs.cache)
+    )
     found["resistivity"] = windowed("resistivity", inputs.ip, resistivity_level)
     suites = {key: compiled.suites[key] for key in compiled.suites}
     if inputs.samples is not None and len(inputs.samples):
@@ -943,8 +995,44 @@ def assemble(
     else:
         for kind in ("intrusion_proximity", "host_rock"):
             found[kind] = absent("geology", "no geological map was declared")
+    for kind, levels in target.selected.items():
+        found[kind] = given_selection(found[kind], kind, levels)
     expected = set(SINGLE) | set(compiled.model.likelihoods)
     return {name: found[name] for name in sorted(expected, key=_order) if name in found}
+
+
+def given_selection(item: Observation, kind: str, selection: tuple[str, ...]) -> Observation:
+    """A body's observation of the kind of evidence it was drawn for, scored given its
+    selection.
+
+    The likelihood rows say how often a target in general shows each level. A body drawn at its
+    model's 90th percentile shows its selection whatever the deposit model: every magnetic body
+    is magnetic and every chargeable body chargeable, so scoring that would credit the body with
+    the property that defined it, once for each body. The observation is instead scored given
+    the levels its selection implies (``posterior(..., given=...)``), so only a finer level
+    counts: whether a chargeable body is conductive or resistive. A magnetic body's level is its
+    selection, so it scores alike under every model.
+
+    Where the evidence, reading the body's cells by its own rule, finds a level outside the
+    selection (the cut the inventory drew the body at and the threshold the evidence reads lie a
+    little apart), the kind is left out rather than scored against the selection.
+    """
+
+    if not item.observed:
+        return item
+    assert item.levels is not None
+    drawn = " or ".join(selection)
+    if not set(item.levels) <= set(selection):
+        return _unobserved(
+            f"drawn as {drawn}, yet its cells read {' or '.join(item.levels)} ({item.reason}); "
+            f"the {kind} evidence it was drawn for is left out",
+            **item.measure,
+        )
+    if set(item.levels) == set(selection):
+        reason = f"{item.reason}; drawn as {drawn}, so this says nothing more of the model"
+    else:
+        reason = f"{item.reason}; scored given that it was drawn as {drawn}"
+    return replace(item, reason=reason, given=tuple(selection))
 
 
 def _order(name: str) -> tuple[int, str]:
@@ -977,13 +1065,20 @@ def family_weights(
 
 def score(compiled: CompiledHypotheses, observations: Mapping[str, Observation]) -> dict[str, Any]:
     """The posterior over the licence's models given what was observed, with every
-    observation's contribution, and for each kind of evidence the level each model expects.
+    observation's contribution, each model's Bayes factor against barren ground, and for each
+    kind of evidence the level each model expects.
 
     The observed members of a family (every suite, read from the same samples; every system,
     read from the same groups) count together as one kind of evidence: each takes the weight
     one over their number, so each model scores their geometric mean (``family_weights``). The
     rock-chip suites count together as the declared ``rock_family_weight`` of one, so that
     selective sampling of mineralised outcrop supports the soils rather than dominating them.
+    An observation of what a body was drawn for is scored given its selection
+    (:func:`given_selection`).
+
+    The Bayes factor of a model is how many times likelier the target's evidence is under it
+    than under the barren model, by the drafted likelihoods alone; unlike the posterior it does
+    not depend on the priors.
     """
 
     model = compiled.model
@@ -992,10 +1087,29 @@ def score(compiled: CompiledHypotheses, observations: Mapping[str, Observation])
         model,
         {name: item.levels for name, item in observations.items()},
         weights=family_weights(observations, totals),
+        given={name: item.given for name, item in observations.items() if item.given},
     )
+    scored["bayes_factors"] = bayes_factors(scored["log_likelihood"], compiled.barren)
     scored["expected_levels"] = {
         name: {key: max(row, key=row.__getitem__) for key, row in model.likelihoods[name].items()}
         for name in observations
         if name in model.likelihoods
     }
     return scored
+
+
+def bayes_factors(log_likelihood: Mapping[str, float], barren: str) -> dict[str, float]:
+    """Each model's likelihood of the evidence over the barren model's (1 for barren ground)."""
+
+    reference = log_likelihood[barren]
+    found = {}
+    for key, value in log_likelihood.items():
+        difference = value - reference
+        if key == barren:
+            found[key] = 1.0
+        elif math.isnan(difference):
+            # Evidence both models rule out compares nothing.
+            found[key] = math.nan
+        else:
+            found[key] = math.exp(difference) if difference < 700.0 else math.inf
+    return found

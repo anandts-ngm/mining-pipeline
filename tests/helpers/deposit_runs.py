@@ -28,7 +28,10 @@ def licence(folder: Path, priors: dict[str, float], catalogue: Path = CATALOGUE)
                 "status": "test",
                 "basis": "test",
                 "catalogue": str(catalogue),
-                "models": {key: {"prior": p, "basis": "test"} for key, p in priors.items()},
+                "models": {
+                    key: {"prior": p, "basis": "test", "basis_kind": ["uninformative"]}
+                    for key, p in priors.items()
+                },
             }
         ),
         encoding="utf-8",

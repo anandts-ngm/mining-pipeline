@@ -77,10 +77,13 @@ def _specification(tmp_path: Path) -> Path:
                 "basis": "test",
                 "catalogue": str(CATALOGUE),
                 "models": {
-                    "porphyry_cu_mo": {"prior": 0.25, "basis": "test"},
-                    "cu_au_skarn": {"prior": 0.25, "basis": "test"},
-                    "polymetallic_vein": {"prior": 0.2, "basis": "test"},
-                    "barren_lithology": {"prior": 0.3, "basis": "test"},
+                    key: {"prior": prior, "basis": "test", "basis_kind": ["uninformative"]}
+                    for key, prior in (
+                        ("porphyry_cu_mo", 0.2),
+                        ("cu_au_skarn", 0.15),
+                        ("polymetallic_vein", 0.15),
+                        ("barren_lithology", 0.5),
+                    )
                 },
             }
         ),
@@ -160,9 +163,18 @@ def test_every_area_and_body_is_ranked_from_all_the_evidence_its_runs_hold(score
     rankings = _table(folder, "area_rankings")
     assert set(rankings.target) == {"Slab", "Soils", "Porphyry"}
     for _target, group in rankings.groupby("target"):
-        assert group.posterior.sum() == pytest.approx(1.0)
-        assert list(group.sort_values("rank").posterior) == sorted(group.posterior, reverse=True)
+        weight = group.relative_weight
+        assert weight.sum() == pytest.approx(1.0)
+        assert list(group.sort_values("rank").relative_weight) == sorted(weight, reverse=True)
         assert len(group) == 4
+        # A model's Bayes factor against barren ground is its posterior odds over its prior
+        # odds against barren ground, so it does not depend on the priors.
+        rows = group.set_index("model")
+        barren = rows.loc["barren_lithology"]
+        assert barren.bayes_factor_vs_barren == 1.0
+        for key, row in rows.iterrows():
+            odds = (row.relative_weight / row.prior) / (barren.relative_weight / barren.prior)
+            assert row.bayes_factor_vs_barren == pytest.approx(odds), key
     bodies = _table(folder, "body_rankings")
     assert set(bodies.area.dropna()) == {"Slab"}
     observed = _table(folder, "evidence_observed").set_index(["target", "evidence"])
@@ -182,8 +194,17 @@ def test_every_area_and_body_is_ranked_from_all_the_evidence_its_runs_hold(score
     assert observed.loc[("Slab", "shape"), "status"] == "not observed"
     # The chargeable block itself is a body, and lies in its run's conductor shell.
     body = observed.reset_index()
-    body = body[(body.kind == "body") & (body.evidence == "resistivity")]
-    assert "conductive" in set(body.levels)
+    assert "conductive" in set(
+        body[(body.kind == "body") & (body.evidence == "resistivity")].levels
+    )
+    # Each body is scored given what it was drawn for: a magnetic body's magnetic level and a
+    # chargeable body's chargeability are its selection, and only a finer level could count.
+    drawn = body[(body.kind == "body") & body.drawn_as.notna()].set_index("target")
+    assert set(drawn.evidence) == {"magnetic", "ip"}
+    assert set(drawn[drawn.evidence == "magnetic"].drawn_as) == {"direct"}
+    assert set(drawn[drawn.evidence == "ip"].drawn_as) == {
+        "chargeable_conductive or chargeable_resistive"
+    }
     # What each model expects stands beside what was observed.
     expected = str(observed.loc[("Soils", "ip"), "expected_by_model"])
     assert "barren_lithology: not_chargeable" in expected
@@ -240,18 +261,34 @@ def test_the_outputs_are_a_package_of_layers_tables_facts_and_a_summary(scored):
         assert (folder / f"{STEM}{name}").is_file(), name
     areas = gpd.read_file(folder / f"{STEM}.gpkg", layer="areas")
     assert set(areas.target) == {"Slab", "Soils", "Porphyry"}
-    assert {"top_model", "top_posterior", "second_model"} <= set(areas.columns)
+    assert {"top_model", "top_bayes_factor", "top_weight", "leading_deposit_model"} <= set(
+        areas.columns
+    )
+    assert not any("posterior" in column for column in areas.columns)
     assert len(gpd.read_file(folder / f"{STEM}.gpkg", layer="bodies")) >= 2
     facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
     assert "owner's review" in facts["catalogue"]["status"]
     assert all(cut["basis"] for cuts in facts["cuts"].values() for cut in cuts.values())
     assert facts["licence"]["priors"]["barren_lithology"]["basis"]
+    assert facts["licence"]["priors"]["barren_lithology"]["basis_kind"] == ["uninformative"]
+    assert facts["licence"]["barren"] == "barren_lithology"
+    ranking = facts["areas"][0]["ranking"]
+    assert {"rank", "bayes_factor_vs_barren", "relative_weight"} <= set(ranking[0])
+    assert "posterior" not in ranking[0]
     roles = {item["population"]: item["role"] for item in facts["inputs"]["populations"]}
     assert roles == {"assay/soil": "soil", "pxrf/area": "rock chip"}
     assert facts["cuts"]["geochemistry"]["rock_family_weight"]["value"] == 0.5
     assert any("rock-chip results not judged" in note for note in facts["inputs"]["notes"])
     summary = (folder / f"{STEM}_Summary.md").read_text(encoding="utf-8")
     assert "## Porphyry" in summary and "Not observed" in summary
+    # Each model reads as a Bayes factor against barren ground and a rank; the posterior reads
+    # only as a relative weight, conditional on the drafted likelihoods, never as a percentage.
+    assert "| Rank | Model | Bayes factor against barren ground | Relative weight | Prior |" in (
+        summary
+    )
+    assert "| Barren rock unit | reference (1) |" in summary
+    assert "conditional on the drafted likelihoods" in summary
+    assert " %" not in summary.split("## ", 1)[1]
     sheets = pd.ExcelFile(folder / f"{STEM}.xlsx").sheet_names
     assert {"area_rankings", "body_rankings", "evidence_observed", "contributions"} <= set(sheets)
 

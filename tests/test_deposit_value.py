@@ -22,10 +22,10 @@ from tests.helpers import deposit_runs
 ROOT = Path(__file__).resolve().parents[1]
 REAL_ECONOMICS = ROOT / "config" / "methodology" / "mine_economics.json"
 PRIORS = {
-    "porphyry_cu_mo": 0.3,
-    "polymetallic_vein": 0.2,
-    "intrusion_related_gold": 0.2,
-    "barren_lithology": 0.3,
+    "porphyry_cu_mo": 0.2,
+    "polymetallic_vein": 0.15,
+    "intrusion_related_gold": 0.15,
+    "barren_lithology": 0.5,
 }
 STEM = "Test_licence_Deposit_Value"
 
@@ -296,8 +296,8 @@ def test_a_run_ranked_with_other_priors_is_refused(tmp_path):
     spec, run = _value_inputs(tmp_path)
     licence = tmp_path / "test_deposit_priors.json"
     document = json.loads(licence.read_text(encoding="utf-8"))
-    document["models"]["barren_lithology"]["prior"] = 0.2
-    document["models"]["porphyry_cu_mo"]["prior"] = 0.4
+    document["models"]["barren_lithology"]["prior"] = 0.6
+    document["models"]["porphyry_cu_mo"]["prior"] = 0.1
     licence.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(ValueError, match="other models or priors"):
         execute(spec, tmp_path / "out", hypotheses_run=run)

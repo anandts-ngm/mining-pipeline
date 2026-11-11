@@ -4,19 +4,24 @@ and body, what each showed and what each model expected of it.
 Written to ``package/`` beside the operation's records, the way every package writes
 (``package_outputs``):
 
-- ``<stem>.gpkg``: the areas and the bodies' plan footprints, each with its top two models and
-  their posteriors, styled by the top model;
+- ``<stem>.gpkg``: the areas and the bodies' plan footprints, each with its top two models, their
+  Bayes factors against barren ground and their relative weights, and its leading deposit model,
+  styled by the top model;
 - ``tables/area_rankings.csv`` and ``tables/body_rankings.csv``: every model of every target with
-  its prior, posterior and rank; ``tables/evidence_observed.csv``: every kind of evidence of every
-  target, the levels observed or why none was, and the level each model expects;
+  its rank, prior, Bayes factor against barren ground and relative weight;
+  ``tables/evidence_observed.csv``: every kind of evidence of every target, the levels observed
+  or why none was, the levels a body was drawn as, and the level each model expects;
   ``tables/contributions.csv``: each observation's likelihood under each model, raised to its
-  weight (one over the observed members of its family, one elsewhere), and its ratio to the mean
-  over the models, with the basis of the row it came from;
+  weight (one over the observed members of its family, one elsewhere), its ratio to the mean
+  over the models and to barren ground's, with the basis of the row it came from;
 - ``<stem>.xlsx``: the same tables in one workbook;
 - ``<stem>_Summary.md``: a short reading of each area;
 - ``<stem>_Facts.json``, ``<stem>_Sources.csv``, ``<stem>.qgz`` and ``<stem>_Index.json``.
 
-Nothing here computes a scientific quantity: the levels and posteriors are the workflow's.
+A model is presented by its Bayes factor against barren ground and its rank. The posterior is
+shown only as a relative weight, because a line such as "barren rock unit 3 %" reads as a 97 %
+chance of a deposit, when it is a weight under drafted likelihoods and priors. Nothing here
+computes a scientific quantity: the levels, Bayes factors and weights are the workflow's.
 """
 
 from __future__ import annotations
@@ -37,17 +42,42 @@ __all__ = ["FOLDER", "QUALIFICATION", "HypothesesRun", "read_results", "write_re
 
 FOLDER = package_outputs.FOLDER
 QUALIFICATION = (
-    "A ranking of declared deposit models under stated likelihoods, not a frequency of deposits: "
-    "the kinds of evidence are treated as independent given the model, which they are not "
-    "quite, and every likelihood is a drafted judgement for the owner's review. No tonnage, "
-    "grade or resource is derived."
+    "Each model is reported by its Bayes factor against barren ground (how many times likelier "
+    "the target's evidence is under it than under a barren rock unit, by the catalogue's drafted "
+    "likelihoods alone) and its rank. The rank orders the models by relative weight, the "
+    "posterior under those drafted likelihoods and the licence's priors: it is conditional on "
+    "both and ranks explanations; it is not the probability that a deposit exists, and one minus "
+    "barren ground's weight is not the probability of one. The kinds of evidence are treated as "
+    "independent given the model, which they are not quite, and every likelihood is a drafted "
+    "judgement for the owner's review. No tonnage, grade or resource is derived."
 )
-#: How many of a top model's strongest contributions the summary names, for and against.
+#: How many of a model's strongest contributions against barren ground the summary names, for
+#: and against.
 SUMMARY_CONTRIBUTIONS = 3
+#: The column of the rankings tables holding each model's posterior, by what it is called.
+WEIGHT = "relative_weight"
 
 
 def _levels(levels) -> str:
     return " or ".join(levels) if levels else ""
+
+
+def _factor(value: float) -> str:
+    """A Bayes factor for reading: two significant figures, never in scientific notation."""
+
+    if not math.isfinite(value):
+        return "unbounded" if value > 0 else "undefined"
+    if value >= 100:
+        return f"{value:,.0f}"
+    if value >= 0.01:
+        return f"{value:.2g}" if value < 10 else f"{value:.0f}"
+    return "<0.01"
+
+
+def _leading(compiled, scored) -> str | None:
+    """The highest-ranked model other than barren ground."""
+
+    return next((key for key in scored["ranked"] if key != compiled.barren), None)
 
 
 def _rows(compiled, results) -> dict[str, list[dict[str, Any]]]:
@@ -58,7 +88,6 @@ def _rows(compiled, results) -> dict[str, list[dict[str, Any]]]:
         "contributions": [],
     }
     for target, observations, scored in results:
-        probabilities = scored["probabilities"]
         for rank, key in enumerate(scored["ranked"], start=1):
             tables["rankings"].append(
                 {
@@ -69,7 +98,8 @@ def _rows(compiled, results) -> dict[str, list[dict[str, Any]]]:
                     "model": key,
                     "label": model.hypotheses[key]["label"],
                     "prior": model.priors[key],
-                    "posterior": probabilities[key],
+                    "bayes_factor_vs_barren": scored["bayes_factors"][key],
+                    WEIGHT: scored["probabilities"][key],
                 }
             )
         for name, item in observations.items():
@@ -82,6 +112,7 @@ def _rows(compiled, results) -> dict[str, list[dict[str, Any]]]:
                     "evidence": name,
                     "status": "observed" if item.observed else "not observed",
                     "levels": _levels(item.levels),
+                    "drawn_as": _levels(item.given),
                     "reason": item.reason,
                     "measure": json.dumps(item.measure, default=_plain, ensure_ascii=False),
                     "expected_by_model": "; ".join(f"{k}: {v}" for k, v in expected.items()),
@@ -90,6 +121,7 @@ def _rows(compiled, results) -> dict[str, list[dict[str, Any]]]:
             contribution = scored["contributions"].get(name)
             if contribution is None:
                 continue
+            barren = contribution["likelihood"][compiled.barren]
             for key in model.keys:
                 tables["contributions"].append(
                     {
@@ -98,10 +130,14 @@ def _rows(compiled, results) -> dict[str, list[dict[str, Any]]]:
                         "area": target.area,
                         "evidence": name,
                         "observed": _levels(item.levels),
+                        "drawn_as": _levels(contribution.get("given")),
                         "model": key,
                         "weight": contribution.get("weight", 1.0),
                         "likelihood": contribution["likelihood"][key],
                         "relative": contribution["relative"][key],
+                        "against_barren": contribution["likelihood"][key] / barren
+                        if barren > 0
+                        else math.nan,
                         "expected_level": expected.get(key),
                         "basis": compiled.bases.get(name, {}).get(key, ""),
                     }
@@ -126,17 +162,22 @@ def _features(compiled, results, kind: str, epsg: int):
         if target.kind != kind:
             continue
         ranked = scored["ranked"]
-        probabilities = scored["probabilities"]
+        weights, factors = scored["probabilities"], scored["bayes_factors"]
         second = ranked[1] if len(ranked) > 1 else None
+        leading = _leading(compiled, scored)
         row = {
             "target": target.name,
             "area": target.area,
             "top_model": ranked[0],
             "top_label": model.hypotheses[ranked[0]]["label"],
-            "top_posterior": probabilities[ranked[0]],
+            "top_bayes_factor": factors[ranked[0]],
+            "top_weight": weights[ranked[0]],
             "second_model": second,
-            "second_posterior": probabilities[second] if second else None,
-            "summary": scored["summary"],
+            "second_bayes_factor": factors[second] if second else None,
+            "second_weight": weights[second] if second else None,
+            "leading_deposit_model": leading,
+            "leading_bayes_factor": factors[leading] if leading else None,
+            "summary": _ranking_line(compiled, scored),
             "observed": sum(1 for item in observations.values() if item.observed),
             "not_observed": sum(1 for item in observations.values() if not item.observed),
         }
@@ -171,32 +212,77 @@ def _style(keys: Sequence[str], labels: Mapping[str, str]) -> str:
     return categorized_qml("top_model", categories, geometry_type=2)
 
 
-def _contributions(scored, key: str) -> tuple[list[str], list[str]]:
-    found = [
-        (name, item["relative"][key], item["observed"])
-        for name, item in scored["contributions"].items()
-        if math.isfinite(item["relative"][key])
-    ]
+def _contributions(compiled, scored, key: str | None) -> tuple[list[str], list[str]]:
+    """What most favoured ``key`` over barren ground and what most favoured barren ground: each
+    observation's factor, whose product over the observations is the model's Bayes factor."""
+
+    if key is None:
+        return [], []
+    barren = compiled.barren
+    found = []
+    for name, item in scored["contributions"].items():
+        likelihood = item["likelihood"]
+        if likelihood[barren] > 0 and math.isfinite(likelihood[key] / likelihood[barren]):
+            found.append((name, likelihood[key] / likelihood[barren], item["observed"]))
     favour = sorted((f for f in found if f[1] > 1.0), key=lambda f: -f[1])
     against = sorted((f for f in found if f[1] < 1.0), key=lambda f: f[1])
 
     def text(items):
         return [
-            f"{name} {_levels(observed)} (x{relative:.2f})"
-            for name, relative, observed in items[:SUMMARY_CONTRIBUTIONS]
+            f"{name} {_levels(observed)} (x{_factor(factor)})"
+            for name, factor, observed in items[:SUMMARY_CONTRIBUTIONS]
         ]
 
     return text(favour), text(against)
 
 
+def _ranking_line(compiled, scored) -> str:
+    """The ranking in one line: each model's rank and Bayes factor against barren ground."""
+
+    model = compiled.model
+    return "; ".join(
+        f"{rank}. {model.hypotheses[key]['label']} "
+        + (
+            "(reference)"
+            if key == compiled.barren
+            else f"BF {_factor(scored['bayes_factors'][key])}"
+        )
+        for rank, key in enumerate(scored["ranked"], start=1)
+    )
+
+
+def _ranking_table(compiled, scored) -> list[str]:
+    model = compiled.model
+    lines = [
+        "| Rank | Model | Bayes factor against barren ground | Relative weight | Prior |",
+        "| ---: | --- | ---: | ---: | ---: |",
+    ]
+    for rank, key in enumerate(scored["ranked"], start=1):
+        factor = (
+            "reference (1)" if key == compiled.barren else _factor(scored["bayes_factors"][key])
+        )
+        lines.append(
+            f"| {rank} | {model.hypotheses[key]['label']} | {factor} | "
+            f"{scored['probabilities'][key]:.2f} | {model.priors[key]:.2f} |"
+        )
+    return lines
+
+
 def _summary(project: str, compiled, results) -> str:
     model = compiled.model
+    barren = model.hypotheses[compiled.barren]["label"]
     lines = [
         f"# {project}: deposit hypotheses",
         "",
         f"Catalogue {compiled.catalogue.version}: {compiled.catalogue.status}",
         "",
         QUALIFICATION,
+        "",
+        f"How to read a ranking: a Bayes factor above 1 says the target's evidence is that many "
+        f"times likelier under the model than under the {barren.lower()}, below 1 that it is "
+        f"likelier under the {barren.lower()}. The relative weights sum to 1 over the models "
+        "ranked and are conditional on the drafted likelihoods and the priors; they are not "
+        "probabilities that a deposit exists.",
         "",
     ]
     bodies: dict[str | None, list[str]] = {}
@@ -206,17 +292,16 @@ def _summary(project: str, compiled, results) -> str:
     for target, observations, scored in results:
         if target.kind != "area":
             continue
-        lines += [f"## {target.name}", ""]
-        for rank, key in enumerate(scored["ranked"], start=1):
-            lines.append(
-                f"{rank}. {model.hypotheses[key]['label']}: "
-                f"{100 * scored['probabilities'][key]:.0f} % (prior {100 * model.priors[key]:.0f} %)"
-            )
-        favour, against = _contributions(scored, scored["ranked"][0])
+        lines += [f"## {target.name}", "", *_ranking_table(compiled, scored)]
+        leading = _leading(compiled, scored)
+        favour, against = _contributions(compiled, scored, leading)
         lines += [
             "",
-            f"For {scored['ranked'][0]}: {'; '.join(favour) or 'nothing above the mean'}.",
-            f"Against it: {'; '.join(against) or 'nothing below the mean'}.",
+            f"Leading deposit model: {leading}, Bayes factor "
+            f"{_factor(scored['bayes_factors'][leading]) if leading else 'none'} against barren "
+            "ground.",
+            f"For it over barren ground: {'; '.join(favour) or 'nothing'}.",
+            f"For barren ground over it: {'; '.join(against) or 'nothing'}.",
             "",
             "Observed: "
             + "; ".join(
@@ -237,7 +322,7 @@ def _summary(project: str, compiled, results) -> str:
         if held:
             counts = pd.Series(held).value_counts()
             lines.append(
-                f"Bodies in the area: {len(held)}, by top model "
+                f"Bodies in the area: {len(held)}, by the model ranked first "
                 + ", ".join(f"{key} {count}" for key, count in counts.items())
                 + "."
             )
@@ -248,7 +333,7 @@ def _summary(project: str, compiled, results) -> str:
 @dataclass(frozen=True)
 class HypothesesRun:
     """A finished ``interpretation.deposit-hypotheses`` run as its package wrote it: every
-    model's posterior per target (``rankings``, areas and bodies alike, with ``kind``), the
+    model's relative weight per target (``rankings``, areas and bodies alike, with ``kind``), the
     ``areas`` and ``bodies`` layers, and its facts."""
 
     folder: Path
@@ -259,9 +344,13 @@ class HypothesesRun:
     bodies: Any
 
     def posteriors(self, target: str) -> dict[str, float]:
+        """Each model's posterior at ``target``, which the package calls its relative weight
+        (a run written before 11 November 2026 calls it its posterior)."""
+
         rows = self.rankings[self.rankings["target"] == target]
+        column = WEIGHT if WEIGHT in rows else "posterior"
         return dict(
-            zip(rows["model"].astype(str), rows["posterior"].to_numpy(float).tolist(), strict=True)
+            zip(rows["model"].astype(str), rows[column].to_numpy(float).tolist(), strict=True)
         )
 
     def check_licence(self, compiled) -> None:
@@ -378,18 +467,25 @@ def write_results(
             "name": target.name,
             "ranking": [
                 {
+                    "rank": rank,
                     "model": key,
                     "label": model.hypotheses[key]["label"],
                     "prior": model.priors[key],
-                    "posterior": scored["probabilities"][key],
+                    "bayes_factor_vs_barren": scored["bayes_factors"][key],
+                    WEIGHT: scored["probabilities"][key],
                 }
-                for key in scored["ranked"]
+                for rank, key in enumerate(scored["ranked"], start=1)
             ],
-            "main_contributions": dict(
-                zip(("for", "against"), _contributions(scored, scored["ranked"][0]), strict=True)
+            "leading_deposit_model": _leading(compiled, scored),
+            "leading_against_barren": dict(
+                zip(
+                    ("for", "against"),
+                    _contributions(compiled, scored, _leading(compiled, scored)),
+                    strict=True,
+                )
             ),
             "observations": {
-                name: {"levels": item.levels, "reason": item.reason}
+                name: {"levels": item.levels, "drawn_as": item.given, "reason": item.reason}
                 for name, item in observations.items()
             },
         }
@@ -408,9 +504,11 @@ def write_results(
             "path": compiled.paths.get("licence"),
             "status": compiled.licence.status,
             "priors": {
-                key: {"prior": item.prior, "basis": item.basis}
+                key: {"prior": item.prior, "basis": item.basis, "basis_kind": item.basis_kind}
                 for key, item in compiled.licence.models.items()
             },
+            "barren": compiled.barren,
+            "prior_rule": compiled.catalogue.priors.rule,
         },
         "cuts": compiled.cuts,
         "areas": areas,
@@ -419,9 +517,12 @@ def write_results(
                 "name": target.name,
                 "area": target.area,
                 "method": target.geometry.get("method"),
+                "drawn_as": {kind: list(levels) for kind, levels in target.selected.items()},
                 "top_model": scored["ranked"][0],
-                "top_posterior": scored["probabilities"][scored["ranked"][0]],
-                "summary": scored["summary"],
+                "top_weight": scored["probabilities"][scored["ranked"][0]],
+                "leading_deposit_model": _leading(compiled, scored),
+                "leading_bayes_factor": scored["bayes_factors"].get(_leading(compiled, scored)),
+                "summary": _ranking_line(compiled, scored),
             }
             for target, _observations, scored in results
             if target.kind == "body"
@@ -438,13 +539,7 @@ def write_results(
     outputs = sorted(path.relative_to(Path(output)).as_posix() for path in folder.rglob("*"))
     return {
         "areas": [
-            {
-                "name": target.name,
-                "top": [
-                    f"{key} {100 * scored['probabilities'][key]:.0f} %"
-                    for key in scored["ranked"][:2]
-                ],
-            }
+            {"name": target.name, "ranking": _ranking_line(compiled, scored)}
             for target, _observations, scored in results
             if target.kind == "area"
         ],

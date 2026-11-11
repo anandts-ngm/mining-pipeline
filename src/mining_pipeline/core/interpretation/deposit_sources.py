@@ -40,6 +40,7 @@ from mining_pipeline.core.interpretation.deposit_evidence import (
 from mining_pipeline.core.interpretation.deposit_models import LEVELS
 
 __all__ = [
+    "SELECTED_BY",
     "RockUnit",
     "RockUnits",
     "body_target",
@@ -207,13 +208,27 @@ def section_cells(line, source: str) -> Cells:
     )
 
 
+#: The kind of evidence an inventory body of each method was drawn for, and the levels drawing it
+#: implies. The inventory cuts a body at the 90th percentile of its model's interpretable cells:
+#: a magnetic body is high ground through and through, so its magnetic level is ``direct``; a
+#: chargeable body's cells are chargeable, and whether they are conductive or resistive is not
+#: part of its selection.
+SELECTED_BY: dict[str, tuple[str, tuple[str, ...]]] = {
+    "magnetic": ("magnetic", ("direct",)),
+    "electrical": ("ip", ("chargeable_conductive", "chargeable_resistive")),
+}
+
+
 def body_target(body, key: str, area: str | None) -> Target:
     """An inventory body as a target: the plan outline of its columns, the depths between its top
-    and base, its own cell centres, and the shape, dip, plan length and depth to top of its base
-    variant."""
+    and base, its own cell centres, the shape, dip, plan length and depth to top of its base
+    variant, and the kind of evidence it was drawn for (:data:`SELECTED_BY`)."""
 
     from mining_pipeline.core.interpretation.body_inventory import plan_footprint
 
+    if body.method not in SELECTED_BY:
+        raise ValueError(f"{body.body_id}: no selection is known for a {body.method} body")
+    kind, levels = SELECTED_BY[body.method]
     ranges = body.ranges
     attitude = body.attitude
     top = float(ranges["depth_to_top_m"]["base"])
@@ -238,6 +253,7 @@ def body_target(body, key: str, area: str | None) -> Target:
         },
         points=np.asarray(body.points, dtype=float),
         cell_m=float(body.cell),
+        selected={kind: levels},
     )
 
 

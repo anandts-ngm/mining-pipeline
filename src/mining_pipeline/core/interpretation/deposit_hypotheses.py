@@ -184,6 +184,7 @@ def posterior(
     elements: Mapping[str, bool | None] | None = None,
     *,
     weights: Mapping[str, float] | None = None,
+    given: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Posterior over the hypotheses, and what each observation contributed.
 
@@ -198,35 +199,53 @@ def posterior(
     from the same samples, share a weight that sums to one, so together they count as one
     observation (each hypothesis scores their geometric mean) instead of once each. Its
     contribution is that of the weighted likelihood, and records the weight.
+
+    ``given`` names, for an observation, the levels its target was selected for: a body drawn
+    at a model's upper percentile is magnetic or chargeable because it was drawn, whatever the
+    hypothesis. Its likelihood is then the probability of the observed levels among those
+    (``P(observed | H) / P(given | H)``), so only what it shows beyond its selection counts; an
+    observation that shows no more than its selection scores one under every hypothesis.
+
+    The result also holds each hypothesis's weighted log-likelihood of all the evidence
+    (``log_likelihood``, the prior left out), from which a Bayes factor between two hypotheses
+    is read without the priors.
     """
 
     keys = model.keys
     log_score = {
         key: math.log(model.priors[key]) if model.priors[key] > 0 else -math.inf for key in keys
     }
+    log_likelihood = dict.fromkeys(keys, 0.0)
     contributions: dict[str, dict[str, Any]] = {}
     for name, observed in observations.items():
         if observed is None or name not in model.likelihoods:
             continue
-        levels = (observed,) if isinstance(observed, str) else tuple(observed)
-        unknown = [level for level in levels if level not in model.levels[name]]
-        if unknown:
-            raise ValueError(f"{name} has no level {unknown}")
+        levels = _levels(model, name, observed)
         likelihood = {
             key: sum(model.likelihoods[name][key][level] for level in levels) for key in keys
         }
+        condition = (given or {}).get(name)
+        if condition is not None:
+            likelihood = _conditioned(model, name, levels, _levels(model, name, condition))
         weight = float((weights or {}).get(name, 1.0))
         if not math.isfinite(weight) or not 0.0 < weight <= 1.0:
             raise ValueError(f"the weight of {name} must lie in (0, 1]")
         likelihood = {key: value**weight for key, value in likelihood.items()}
         _add(log_score, likelihood)
-        contributions[name] = {"observed": list(levels), "weight": weight, **_relative(likelihood)}
+        _add(log_likelihood, likelihood)
+        contributions[name] = {
+            "observed": list(levels),
+            "weight": weight,
+            **({"given": list(_levels(model, name, condition))} if condition is not None else {}),
+            **_relative(likelihood),
+        }
     for element, anomalous in (elements or {}).items():
         if anomalous is None or element not in model.elements:
             continue
         rates = model.elements[element]
         likelihood = {key: rates[key] if anomalous else 1.0 - rates[key] for key in keys}
         _add(log_score, likelihood)
+        _add(log_likelihood, likelihood)
         contributions[f"element {element}"] = {
             "observed": ["anomalous" if anomalous else "below fence"],
             **_relative(likelihood),
@@ -252,7 +271,30 @@ def posterior(
             if probabilities[key] >= 0.005
         ),
         "contributions": contributions,
+        "log_likelihood": log_likelihood,
     }
+
+
+def _levels(model: HypothesisModel, name: str, observed: Any) -> tuple[str, ...]:
+    levels = (observed,) if isinstance(observed, str) else tuple(observed)
+    unknown = [level for level in levels if level not in model.levels[name]]
+    if unknown:
+        raise ValueError(f"{name} has no level {unknown}")
+    return levels
+
+
+def _conditioned(
+    model: HypothesisModel, name: str, levels: tuple[str, ...], given: tuple[str, ...]
+) -> dict[str, float]:
+    if not set(levels) <= set(given):
+        raise ValueError(f"{name}: the levels {levels} lie outside the selection {given}")
+    rows = model.likelihoods[name]
+    found = {}
+    for key, row in rows.items():
+        selected = sum(row[level] for level in given)
+        # A hypothesis that never yields a target selected this way cannot hold this one.
+        found[key] = sum(row[level] for level in levels) / selected if selected > 0 else 0.0
+    return found
 
 
 def _add(log_score: dict[str, float], likelihood: Mapping[str, float]) -> None:

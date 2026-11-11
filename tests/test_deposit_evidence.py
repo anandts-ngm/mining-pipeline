@@ -38,9 +38,9 @@ def _compiled(models=None, evidence_cuts=None):
             "basis": "test",
             "catalogue": str(CATALOGUE),
             "models": {
-                key: {"prior": prior, "basis": "test"}
+                key: {"prior": prior, "basis": "test", "basis_kind": ["uninformative"]}
                 for key, prior in (
-                    models or {"porphyry_mo": 0.3, "cu_au_skarn": 0.3, "barren_lithology": 0.4}
+                    models or {"porphyry_mo": 0.25, "cu_au_skarn": 0.25, "barren_lithology": 0.5}
                 ).items()
             },
             "evidence": evidence_cuts or {},
@@ -228,6 +228,50 @@ def test_chargeable_ground_without_resistivity_allows_both_and_nearby_ground_is_
     )
     quiet = _ip(lambda x, y, d: np.full(x.shape, 2.0), lambda *a: 100.0)
     assert evidence.ip_level(AREA, [quiet], CUTS.kind_cuts("ip")).levels == ("not_chargeable",)
+
+
+def test_an_area_holding_its_fits_own_share_of_chargeable_ground_is_not_chargeable():
+    from dataclasses import replace
+
+    # A fit thresholded at its own 90th percentile: a tenth of its ground is chargeable wherever
+    # the chargeability has no structure, the area included.
+    noise = _ip(lambda x, y, d: np.random.default_rng(5).random(x.shape), lambda *a: 100.0)
+    noise = replace(noise, chargeable_mv_v=float(np.percentile(noise.value, 90)))
+    found = evidence.ip_level(AREA, [noise], CUTS.kind_cuts("ip"))
+    assert found.measure["chargeable_share"] >= CUTS.cut("ip", "chargeable_minimum_share")
+    assert found.measure["run_chargeable_share"] == pytest.approx(0.1, abs=0.01)
+    assert 0.5 < found.measure["chargeable_ratio"] < 1.5
+    assert found.levels == ("adjacent_chargeable",)
+    (record,) = found.measure["models"]
+    assert record["run_chargeable_share"] == pytest.approx(0.1, abs=0.01)
+    # Twice the fit's own share under the area makes it chargeable.
+    hot = _ip(lambda x, y, d: np.where(_band(x, 400, 500), 30.0, 2.0), lambda *a: 100.0)
+    rich = evidence.ip_level(AREA, [hot], CUTS.kind_cuts("ip"))
+    assert rich.measure["run_chargeable_share"] == pytest.approx(4 / 40)
+    assert rich.measure["chargeable_ratio"] == pytest.approx(5.0)
+    assert rich.levels == ("chargeable_conductive",)
+
+
+def test_each_line_is_judged_against_its_own_background():
+    from dataclasses import replace
+
+    # Two fits under the area: one chargeable over its whole interpretable core (its background
+    # is everything) and one with a narrow chargeable band under the area. The area's share is
+    # judged against the share its cells' fits would give it.
+    everywhere = _ip(lambda x, y, d: np.full(x.shape, 30.0), lambda *a: 100.0)
+    band = replace(
+        _ip(lambda x, y, d: np.where(_band(x, 450, 550), 30.0, 2.0), lambda *a: 100.0),
+        source="line L2",
+    )
+    alone = evidence.ip_level(AREA, [band], CUTS.kind_cuts("ip"))
+    assert alone.levels == ("chargeable_conductive",)
+    both = evidence.ip_level(AREA, [everywhere, band], CUTS.kind_cuts("ip"))
+    shares = {item["model"]: item["run_chargeable_share"] for item in both.measure["models"]}
+    assert shares == pytest.approx({"model": 1.0, "line L2": 4 / 40})
+    expected = (1.0 * 512 + 0.1 * 512) / 1024
+    assert both.measure["run_chargeable_share"] == pytest.approx(expected)
+    assert both.measure["chargeable_ratio"] == pytest.approx(0.75 / expected)
+    assert both.levels == ("adjacent_chargeable",)
 
 
 def test_each_cell_is_judged_by_its_own_runs_threshold():
@@ -784,6 +828,50 @@ def test_a_joint_3d_runs_cells_carry_its_threshold_split_and_conductor_shell(tmp
     assert ip.levels == ("chargeable_conductive",)
     resistivity = evidence.resistivity_level(block, [cells], CUTS.kind_cuts("resistivity"))
     assert resistivity.levels == ("conductive",)
+
+
+def test_a_body_is_not_credited_with_the_property_it_was_drawn_for(tmp_path):
+    from mining_pipeline.core.interpretation import body_inventory as inventory
+    from tests.test_body_inventory import _models, _write_scope
+
+    compiled = _compiled()
+    rows = compiled.model.likelihoods
+    # A chargeable body is chargeable by its drawing; only conductive against resistive counts.
+    run, _ = _ip3d_run(tmp_path)
+    scope = run / "inversion" / "IP_3D"
+    metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
+    (model,) = inventory.ip_volume_models(scope / "IP_3D_Chargeability_Model_v01.vtu", metadata)
+    result = inventory.volume_inventory(model)
+    cells = sources.ip_volume_cells(model, result, metadata, {}, "IP3D")
+    body = sources.body_target(result.bodies[0], "body:ip", "block")
+    assert body.selected == {"ip": ("chargeable_conductive", "chargeable_resistive")}
+    found = evidence.assemble(body, evidence.EvidenceInputs(ip=[cells]), compiled)
+    assert found["ip"].levels == ("chargeable_conductive",)
+    assert found["ip"].given == ("chargeable_conductive", "chargeable_resistive")
+    scored = evidence.score(compiled, found)
+    for key in compiled.model.keys:
+        row = rows["ip"][key]
+        assert scored["contributions"]["ip"]["likelihood"][key] == pytest.approx(
+            row["chargeable_conductive"]
+            / (row["chargeable_conductive"] + row["chargeable_resistive"])
+        )
+    # A magnetic body's level is its selection, and says nothing of the model.
+    (magnetic,) = _models(_write_scope(tmp_path / "magnetics"))
+    drawn = inventory.volume_inventory(magnetic)
+    _owner, lattice = sources.lattice_cells(magnetic, drawn, "MAG:SCALAR")
+    sheet = sources.body_target(drawn.bodies[0], "body:sheet", "slab")
+    assert sheet.selected == {"magnetic": ("direct",)}
+    found = evidence.assemble(sheet, evidence.EvidenceInputs(magnetic=[lattice]), compiled)
+    assert found["magnetic"].levels == found["magnetic"].given == ("direct",)
+    scored = evidence.score(compiled, {"magnetic": found["magnetic"]})
+    assert set(scored["contributions"]["magnetic"]["likelihood"].values()) == {1.0}
+    assert scored["bayes_factors"] == pytest.approx(dict.fromkeys(compiled.model.keys, 1.0))
+    assert scored["probabilities"] == pytest.approx(compiled.model.priors)
+    # Read otherwise by the evidence's own threshold, the kind it was drawn for is left out.
+    halo = evidence.given_selection(
+        evidence.Observation(("halo",), "its cells read halo"), "magnetic", ("direct",)
+    )
+    assert halo.levels is None and "left out" in halo.reason
 
 
 def test_a_resistor_shell_is_read_by_the_quantity_it_was_contoured_on(tmp_path):

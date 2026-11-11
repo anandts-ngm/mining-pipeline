@@ -14,10 +14,10 @@ from mining_pipeline.core.qaqc import Decision
 from tests.helpers import deposit_runs
 
 PRIORS = {
-    "fe_zn_skarn": 0.25,
-    "porphyry_cu_mo": 0.25,
-    "polymetallic_vein": 0.2,
-    "barren_lithology": 0.3,
+    "fe_zn_skarn": 0.2,
+    "porphyry_cu_mo": 0.15,
+    "polymetallic_vein": 0.15,
+    "barren_lithology": 0.5,
 }
 STEM = "Test_licence_Deposit_Check"
 

@@ -35,7 +35,7 @@ def _groups() -> dict[str, tuple[str, ...]]:
     return {key: tuple(item["groups"]) for key, item in library["systems"].items()}
 
 
-def _licence(models: dict[str, float], **extra) -> LicenceHypotheses:
+def _licence(models: dict[str, float], kinds=("uninformative",), **extra) -> LicenceHypotheses:
     return LicenceHypotheses.model_validate(
         {
             "schema": catalogue_module.LICENCE_SCHEMA,
@@ -43,7 +43,10 @@ def _licence(models: dict[str, float], **extra) -> LicenceHypotheses:
             "status": "test",
             "basis": "test",
             "catalogue": str(CATALOGUE),
-            "models": {key: {"prior": prior, "basis": "test"} for key, prior in models.items()},
+            "models": {
+                key: {"prior": prior, "basis": "test", "basis_kind": list(kinds)}
+                for key, prior in models.items()
+            },
             **extra,
         }
     )
@@ -99,6 +102,65 @@ def test_observations_sharing_a_weight_count_as_one():
     assert once["contributions"]["one"]["likelihood"]["a"] == pytest.approx(0.8**0.5)
     with pytest.raises(ValueError, match="weight"):
         hypotheses.posterior(model, {"one": "red"}, weights={"one": 2.0})
+
+
+def test_an_observation_is_scored_given_the_levels_its_target_was_selected_for():
+    model = hypotheses.HypothesisModel(
+        hypotheses={"a": {"label": "A"}, "b": {"label": "B"}},
+        priors={"a": 0.5, "b": 0.5},
+        likelihoods={
+            "ip": {
+                "a": {"conductive": 0.6, "resistive": 0.2, "quiet": 0.2},
+                "b": {"conductive": 0.1, "resistive": 0.1, "quiet": 0.8},
+            }
+        },
+        elements={},
+        cuts={},
+        document={},
+        levels={"ip": ("conductive", "resistive", "quiet")},
+    )
+    # Scored as a target in general, a chargeable body counts its being chargeable for "a".
+    plain = hypotheses.posterior(model, {"ip": "conductive"})
+    assert plain["probabilities"]["a"] == pytest.approx(0.6 / 0.7)
+    # Given that it was drawn as chargeable, only conductive against resistive counts.
+    given = hypotheses.posterior(
+        model, {"ip": "conductive"}, given={"ip": ("conductive", "resistive")}
+    )
+    assert given["contributions"]["ip"]["likelihood"] == pytest.approx({"a": 0.75, "b": 0.5})
+    assert given["contributions"]["ip"]["given"] == ["conductive", "resistive"]
+    assert given["probabilities"]["a"] == pytest.approx(0.75 / 1.25)
+    # A level that is its whole selection says nothing.
+    whole = hypotheses.posterior(
+        model, {"ip": ("conductive", "resistive")}, given={"ip": ("conductive", "resistive")}
+    )
+    assert whole["probabilities"] == pytest.approx(model.priors)
+    assert whole["log_likelihood"] == pytest.approx({"a": 0.0, "b": 0.0})
+    with pytest.raises(ValueError, match="outside the selection"):
+        hypotheses.posterior(model, {"ip": "quiet"}, given={"ip": ("conductive", "resistive")})
+
+
+def test_the_log_likelihood_gives_bayes_factors_that_do_not_depend_on_the_priors():
+    from mining_pipeline.core.interpretation.deposit_evidence import bayes_factors
+
+    compiled = _compiled({"porphyry_mo": 0.2, "cu_zn_vms": 0.2, "barren_lithology": 0.6})
+    observed = {"ip": "chargeable_resistive", "host_rock": "felsic_intrusive"}
+    scored = hypotheses.posterior(compiled.model, observed)
+    factors = bayes_factors(scored["log_likelihood"], compiled.barren)
+    rows = compiled.model.likelihoods
+    expected = (
+        rows["ip"]["porphyry_mo"]["chargeable_resistive"]
+        * rows["host_rock"]["porphyry_mo"]["felsic_intrusive"]
+    ) / (
+        rows["ip"]["barren_lithology"]["chargeable_resistive"]
+        * rows["host_rock"]["barren_lithology"]["felsic_intrusive"]
+    )
+    assert factors["porphyry_mo"] == pytest.approx(expected)
+    assert factors["barren_lithology"] == 1.0
+    # The same ratio is the posterior odds over the prior odds.
+    p, prior = scored["probabilities"], compiled.model.priors
+    assert factors["porphyry_mo"] == pytest.approx(
+        (p["porphyry_mo"] / prior["porphyry_mo"]) / (p["barren_lithology"] / 0.6)
+    )
 
 
 # --------------------------------------------------------------------------- the catalogue
@@ -180,6 +242,11 @@ def _break(document: dict, change) -> dict:
         (lambda d: d["evidence"]["size"]["cuts"]["small_below_m"].pop("basis"), "basis"),
         (lambda d: d["models"]["greisen"]["mineral_systems"].append("skarn"), "mineral_system row"),
         (lambda d: d["models"]["greisen"]["grade_tonnage"].pop("basis"), "basis"),
+        (lambda d: d["evidence"]["ip"]["cuts"].pop("chargeable_from_ratio"), "cuts"),
+        (lambda d: d["priors"]["basis_kinds"].update(soils="the soils"), "basis kinds"),
+        (lambda d: d["priors"]["barren"].update(model="rock"), "barren model"),
+        (lambda d: d["priors"]["barren"]["minimum"].update(value=1.0), "barren minimum"),
+        (lambda d: d.pop("priors"), "priors"),
     ],
 )
 def test_an_improper_or_unexplained_catalogue_is_refused(change, message):
@@ -229,6 +296,44 @@ def test_a_licence_needs_proper_priors_known_models_and_explained_changes():
         )
 
 
+def test_a_prior_may_rest_only_on_evidence_the_scoring_does_not_read():
+    catalogue = Catalogue.model_validate(_document())
+    assert set(catalogue.priors.basis_kinds) == set(catalogue_module.PRIOR_BASES)
+    assert catalogue.priors.barren.model == "barren_lithology"
+    compiled = _compiled(
+        {"greisen": 0.2, "porphyry_mo": 0.2, "barren_lithology": 0.6},
+        kinds=("regional_setting", "belt_deposits"),
+    )
+    assert compiled.barren == "barren_lithology"
+    assert compiled.model.hypotheses["greisen"]["prior_basis_kind"] == [
+        "regional_setting",
+        "belt_deposits",
+    ]
+    # A prior argued from the rock chips or the IP would count them twice.
+    for cited in ("rock_chips", "ip", "drilling"):
+        with pytest.raises(ValueError, match="only evidence the scoring does not read"):
+            _licence({"greisen": 0.4, "barren_lithology": 0.6}, kinds=(cited,))
+    with pytest.raises(ValueError, match="basis_kind"):
+        LicenceHypotheses.model_validate(
+            {
+                "schema": catalogue_module.LICENCE_SCHEMA,
+                "project": "Test",
+                "status": "test",
+                "basis": "test",
+                "catalogue": str(CATALOGUE),
+                "models": {
+                    "greisen": {"prior": 0.4, "basis": "test"},
+                    "barren_lithology": {"prior": 0.6, "basis": "test"},
+                },
+            }
+        )
+    # Most ground and most bodies are rock units: barren ground takes at least half.
+    with pytest.raises(ValueError, match="at least 0.5"):
+        _compiled({"greisen": 0.7, "barren_lithology": 0.3})
+    with pytest.raises(ValueError, match="must weigh barren ground"):
+        _compiled({"greisen": 0.5, "porphyry_mo": 0.5})
+
+
 def test_a_licence_replaces_a_row_and_a_cut_and_says_it_did():
     row = {"direct": 0.1, "halo": 0.1, "adjacent": 0.1, "absent": 0.7}
     compiled = _compiled(
@@ -257,7 +362,7 @@ def test_a_licence_replaces_a_row_and_a_cut_and_says_it_did():
 
 def test_another_models_suite_is_scored_by_the_elements_the_two_share():
     compiled = _compiled(
-        {"porphyry_mo": 0.3, "porphyry_cu_mo": 0.2, "cu_zn_vms": 0.2, "barren_lithology": 0.3}
+        {"porphyry_mo": 0.2, "porphyry_cu_mo": 0.15, "cu_zn_vms": 0.15, "barren_lithology": 0.5}
     )
     catalogue, _ = load_catalogue(CATALOGUE)
     likelihood = compiled.model.likelihoods["geochemistry:porphyry_mo"]
@@ -280,7 +385,9 @@ def test_another_models_suite_is_scored_by_the_elements_the_two_share():
 
 
 def test_a_system_a_model_does_not_link_is_scored_by_the_groups_they_share():
-    compiled = _compiled({"porphyry_cu_mo": 0.4, "epithermal_ag_au": 0.3, "barren_lithology": 0.3})
+    compiled = _compiled(
+        {"porphyry_cu_mo": 0.25, "epithermal_ag_au": 0.25, "barren_lithology": 0.5}
+    )
     catalogue, _ = load_catalogue(CATALOGUE)
     groups = _groups()
     shared = len(set(groups["epithermal"]) & set(groups["porphyry"])) / len(groups["epithermal"])
@@ -301,7 +408,7 @@ def test_a_system_a_model_does_not_link_is_scored_by_the_groups_they_share():
 
 
 def test_unobserved_evidence_is_left_out_and_partial_evidence_sums_its_levels():
-    compiled = _compiled({"porphyry_mo": 0.4, "cu_zn_vms": 0.3, "barren_lithology": 0.3})
+    compiled = _compiled({"porphyry_mo": 0.25, "cu_zn_vms": 0.25, "barren_lithology": 0.5})
     model = compiled.model
     prior = hypotheses.posterior(model, {"magnetic": None, "geochemistry:porphyry_mo": None})
     assert prior["probabilities"] == pytest.approx(model.priors)
@@ -320,7 +427,7 @@ def test_unobserved_evidence_is_left_out_and_partial_evidence_sums_its_levels():
 
 
 def test_the_ranking_follows_the_evidence_and_says_what_moved_it():
-    compiled = _compiled({"porphyry_mo": 0.3, "cu_zn_vms": 0.3, "barren_lithology": 0.4})
+    compiled = _compiled({"porphyry_mo": 0.25, "cu_zn_vms": 0.25, "barren_lithology": 0.5})
     model = compiled.model
     stockwork = hypotheses.posterior(
         model,
