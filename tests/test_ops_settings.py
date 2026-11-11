@@ -67,10 +67,11 @@ def test_terrain_worker_count_is_validated_before_inputs_are_read(project):
         operation._native_paths()
 
 
-def _declared_ip_settings(cfg, settings):
+def _declared_ip_settings(cfg, settings, volume=None):
     from mining_pipeline.config import IpSurveyConfig
 
-    return cfg.model_copy(update={"ip_survey": IpSurveyConfig(inversion_settings=settings)})
+    survey = IpSurveyConfig(inversion_settings=settings, volume_settings=volume or {})
+    return cfg.model_copy(update={"ip_survey": survey})
 
 
 def test_declared_ip_settings_reach_sections_and_volume(project, monkeypatch):
@@ -103,6 +104,44 @@ def test_declared_ip_settings_reach_sections_and_volume(project, monkeypatch):
     assert seen["section"].max_iterations == 7 and seen["section"].dc_relative_error == 0.04
     assert seen["volume"].max_iterations == 9 and seen["volume"].dc_relative_error == 0.04
     assert seen["volume"].cell_fraction == 0.4
+
+
+def test_a_licences_3d_standard_lies_between_its_controls_and_the_runs_own(project, monkeypatch):
+    """The licence declares its 3-D standard once; a model's invocation names only its lines and
+    exceptions, and still overrides the standard where it must."""
+
+    from mining_pipeline.core.ip import campaign
+
+    cfg, register, work = project
+    cfg = _declared_ip_settings(
+        cfg, {"max_iterations": 7}, {"core_cell_m": 25.0, "padding_m": 900.0, "max_iterations": 8}
+    )
+    seen = {}
+
+    class Captured(Exception):
+        pass
+
+    def process(roots, output, *, cfg, register, section_settings, volume_settings, deliveries=()):
+        seen.update(section=section_settings, volume=volume_settings)
+        raise Captured
+
+    monkeypatch.setattr(campaign, "process", process)
+    operation = _operation(
+        work,
+        "ip.process",
+        {
+            "inputs": {"source_roots": []},
+            "parameters": {"volume_settings": {"padding_m": 800.0}},
+        },
+        cfg,
+        register,
+    )
+    with pytest.raises(Captured):
+        operation.run(RunContext(cfg, register, "ip"))
+    volume = seen["volume"]
+    assert (volume.core_cell_m, volume.max_iterations, volume.padding_m) == (25.0, 8, 800.0)
+    # The 3-D standard is the volume's alone.
+    assert seen["section"].max_iterations == 7
 
 
 @pytest.mark.parametrize("key", ["settings", "section_settings"])

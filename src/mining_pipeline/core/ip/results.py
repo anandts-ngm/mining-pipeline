@@ -110,12 +110,24 @@ def inversion_metadata(models, settings, background_rho, core, volumes, *, ip_co
         "dc": {
             **models.dc.metadata,
             "background_resistivity_ohm_m": background_rho,
-            "uncertainty": "sqrt((relative * |V/I|)^2 + floor^2), unless per-reading errors supplied",
+            "uncertainty": "sqrt((relative * |V/I|)^2 + floor^2)"
+            + (
+                ", at least the spread of the readings of its quadripole"
+                if settings.repeat_uncertainty
+                else ""
+            )
+            + ", unless per-reading errors supplied",
             "noise_floor_ohm": models.dc_floor,
         },
         "ip": {
             **models.ip.metadata,
-            "uncertainty": "relative * |M| + max(verified mV/V q, floor), multiplied by recorded QC factor",
+            "uncertainty": "relative * |M| + max(verified mV/V q, floor)"
+            + (
+                ", at least the spread of the readings of its quadripole"
+                if settings.repeat_uncertainty
+                else ""
+            )
+            + ", multiplied by recorded QC factor",
             "uncertainty_mv_v_median": float(np.median(models.ip_uncertainty) * 1000)
             if len(models.ip_uncertainty)
             else None,

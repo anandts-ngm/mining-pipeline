@@ -73,7 +73,9 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
     )
     params.pop("section_settings", None)
     volume = params.pop("volume_settings", {})
-    volume = None if volume is None else {**declared, **volume}
+    # The licence's standard for its 3-D models lies between its common controls and the
+    # invocation's own lines and exceptions.
+    volume = None if volume is None else {**declared, **cfg.ip_survey.volume_settings, **volume}
     if volume is not None and volume.get("sensitivity_directory") is not None:
         volume["sensitivity_directory"] = resolve_path(
             volume["sensitivity_directory"], operation.spec_path.parent

@@ -239,11 +239,31 @@ def _cell_setting_lines(line_facts) -> list[str]:
     return sorted(f["line_id"] for f in line_facts if f["electrode_spacing_m"] == shortest)
 
 
+def _core_cell(line_facts, settings: Settings3D) -> float:
+    """The core cell: the declared ``core_cell_m``, refused where it is wider than half the
+    shortest electrode spacing, else ``cell_fraction`` of that spacing."""
+
+    shortest = _cell_spacing(line_facts)
+    if settings.core_cell_m is None:
+        return max(shortest * settings.cell_fraction, 1.0)
+    if settings.core_cell_m > shortest / 2.0 + 1e-9:
+        raise ValueError(
+            f"a {settings.core_cell_m:g} m core cell is wider than half the shortest electrode "
+            f"spacing, {shortest:g} m on {', '.join(_cell_setting_lines(line_facts))}, so those "
+            "lines' shortest separations could not be fitted"
+        )
+    return float(settings.core_cell_m)
+
+
 def _core_cell_basis(line_facts, settings: Settings3D) -> dict[str, Any]:
     """What the core cell was sized from, as the run records it."""
 
     return {
-        "rule": "cell_fraction x the shortest electrode spacing of the model's lines",
+        "rule": "the declared core cell, at most half the shortest electrode spacing of the "
+        "model's lines"
+        if settings.core_cell_m is not None
+        else "cell_fraction x the shortest electrode spacing of the model's lines",
+        "core_cell_m": _core_cell(line_facts, settings),
         "shortest_electrode_spacing_m": _cell_spacing(line_facts),
         "set_by_lines": _cell_setting_lines(line_facts),
         "median_electrode_spacing_m": _electrode_spacing(line_facts),
@@ -396,13 +416,14 @@ def _blank_chargeability(models: dict[str, np.ndarray], cells: np.ndarray):
 
 def _build_mesh(frame, electrodes, terrain_of, settings: Settings3D, line_facts):
     """A topography-following octree: fine around electrodes, one level coarser between lines.
-    Its core cell is a fraction of the lines' shortest electrode spacing (``_cell_spacing``)."""
+    Its core cell is the declared one or a fraction of the lines' shortest electrode spacing
+    (``_core_cell``)."""
 
     from discretize import TreeMesh
     from discretize.utils import active_from_xyz
 
     shortest = _cell_spacing(line_facts)
-    cell = max(shortest * settings.cell_fraction, 1.0)
+    cell = _core_cell(line_facts, settings)
     spacing = _electrode_spacing(line_facts)
     if shortest < spacing:
         # One short-spaced line sizes every cell of the joint model, and halving the cell

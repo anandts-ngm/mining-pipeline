@@ -279,6 +279,9 @@ class IpSurveyConfig(BaseModel):
     ``ip.process`` and a magnetic campaign that inverts its IP lines itself both start from
     them rather than from bare defaults. A run may refine them for its own lines (a robust
     misfit for one noisy line), and the settings each section used are recorded with it.
+    ``volume_settings`` are the licence's standard for its joint 3-D models over those (a core
+    cell, padding, depths of investigation), so each model's invocation declares only its lines
+    and their exceptions.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -286,6 +289,18 @@ class IpSurveyConfig(BaseModel):
     elevation_unit: Literal["m", "ft"] = "m"
     vertical_datum: str = "unknown"
     inversion_settings: dict[str, Any] = Field(default_factory=dict)
+    volume_settings: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _valid_volume_settings(self) -> Self:
+        from mining_pipeline.core.ip.contracts import Settings3D
+
+        if self.volume_settings:
+            try:
+                Settings3D(**{**self.inversion_settings, **self.volume_settings})
+            except TypeError as exc:
+                raise ValueError(f"invalid IP volume settings: {exc}") from exc
+        return self
 
     @field_validator("inversion_settings")
     @classmethod

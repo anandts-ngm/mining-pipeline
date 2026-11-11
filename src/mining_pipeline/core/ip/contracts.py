@@ -267,6 +267,14 @@ class InversionSettings:
     #: Gauss-Newton step, which returns the most heavily damped model that fits.
     ip_relative_error: float = 0.03
     ip_noise_floor_mv_v: float = 0.2
+    #: Each reading's uncertainty is at least the spread of the readings of its quadripole on
+    #: its line (``quality.repeat_spreads``): a GDP-32 line stores two to six readings at most
+    #: positions, which usually agree to a fraction of a per cent, but at some positions differ
+    #: by more than the error model allows, and fitting those readings to the error model
+    #: alone forces the model to explain their disagreement. The relative error and floor stay
+    #: the least uncertainty, since repeats agreeing closely say nothing of the errors they
+    #: share (electrode positions, the ground between the lines).
+    repeat_uncertainty: bool = False
     max_iterations: int = 40
     max_cg_iterations: int = 30
     #: Depth of investigation from two reference models a factor apart; costs two more DC runs.
@@ -402,6 +410,11 @@ class Settings3D(InversionSettings):
     #: Core cell as a fraction of the shortest electrode spacing among the model's lines
     #: (``inversion_3d._cell_spacing``); 0.5 puts two cells between electrodes of that line.
     cell_fraction: float = 0.5
+    #: A core cell in metres, in place of ``cell_fraction``: one cell for every model of a
+    #: licence, so models of lines with different electrode spacings are drawn on one grid. It
+    #: may be no wider than half the shortest electrode spacing of the model's lines, the widest
+    #: cell on which that line's shortest separations can be fitted.
+    core_cell_m: float | None = None
     min_depth_m: float = 300.0
     max_cg_iterations: int = 20
     sparse_norms: tuple[float, ...] = (0.0, 1.0, 1.0, 1.0)
@@ -431,6 +444,10 @@ class Settings3D(InversionSettings):
         super().__post_init__()
         if self.sensitivity_mode not in ("auto", "dense", "bounded"):
             raise ValueError("sensitivity_mode must be auto, dense or bounded")
+        if self.core_cell_m is not None and not (
+            math.isfinite(self.core_cell_m) and self.core_cell_m > 0
+        ):
+            raise ValueError("core_cell_m must be finite and positive")
         if type(self.sensitivity_batch_rows) is not int or self.sensitivity_batch_rows < 1:
             raise ValueError("sensitivity_batch_rows must be a positive integer")
         if self.sensitivity_directory is not None:

@@ -12,6 +12,13 @@ from .iris_binary import CHARGEABILITY_LIMITS_MV_V
 MONOTONE_FRACTION_FLOOR = 0.5
 
 
+#: The QC columns holding each reading's spread among its quadripole's readings
+#: (``repeat_spreads``), written where ``repeat_uncertainty`` is set: the resistance in ohm and
+#: the chargeability in mV/V. The error model takes each as the least uncertainty of the reading.
+REPEAT_SPREAD_DC = "r_repeat_spread_ohm"
+REPEAT_SPREAD_IP = "m_repeat_spread_mv_v"
+
+
 def decay_diagnostics(frame):
     """Describe decay shape; the legacy ``physical`` column is a heuristic QC flag.
 
@@ -118,17 +125,51 @@ def _ip_standard_deviation(frame, eta_obs, settings):
     else:
         q = np.full(np.shape(eta_obs), floor)
     scale = frame["ip_error_factor"].to_numpy(float) if "ip_error_factor" in frame else 1.0
-    return (relative + np.maximum(q, floor)) * scale
+    uncertainty = relative + np.maximum(q, floor)
+    if REPEAT_SPREAD_IP in frame:
+        # ``fmax`` keeps the error model where a reading has no repeat (a NaN spread).
+        uncertainty = np.fmax(uncertainty, frame[REPEAT_SPREAD_IP].to_numpy(float) / 1000.0)
+    return uncertainty * scale
 
 
 def dc_standard_deviation(frame, settings):
     values = frame["r_ohm"].to_numpy(float)
     floor = max(settings.dc_noise_floor_fraction * float(np.median(np.abs(values))), 1e-12)
     uncertainty = np.hypot(settings.dc_relative_error * np.abs(values), floor)
+    if REPEAT_SPREAD_DC in frame:
+        uncertainty = np.fmax(uncertainty, frame[REPEAT_SPREAD_DC].to_numpy(float))
     if "r_std_ohm" in frame:
         supplied = frame["r_std_ohm"].to_numpy(float)
         uncertainty = np.where(np.isfinite(supplied) & (supplied > 0), supplied, uncertainty)
     return uncertainty, floor
+
+
+def repeat_spreads(frame, *, line_id=None) -> tuple[np.ndarray, np.ndarray]:
+    """Each reading's spread among the readings of its quadripole on its line: the standard
+    deviation (one degree of freedom taken by their mean) of the resistance of those in the DC
+    fit (``use_dc``) and of the chargeability of those in the IP fit (``use_ip``), NaN for a
+    reading measured once. A frame without a ``line_id`` column is one line, ``line_id``."""
+
+    import pandas as pd
+
+    from .repeats import quadripoles
+
+    lines = (
+        frame["line_id"].astype(str).to_list()
+        if "line_id" in frame
+        else [str(line_id)] * len(frame)
+    )
+    key = pd.Series(
+        [(line, *position) for line, position in zip(lines, quadripoles(frame), strict=True)],
+        index=frame.index,
+    ).astype(str)
+    found = []
+    for column, used in (("r_ohm", "use_dc"), ("m_mv_v", "use_ip")):
+        values = frame[column].where(frame[used].astype(bool)).astype(float)
+        spread = values.groupby(key).transform(lambda group: group.std(ddof=1))
+        counted = values.groupby(key).transform("count")
+        found.append(np.where(frame[used].astype(bool) & (counted > 1), spread, np.nan))
+    return found[0], found[1]
 
 
 def full_scale_chargeability(frame) -> np.ndarray:
@@ -272,6 +313,8 @@ def assess_readings(readings, settings, *, line_id=None):
     frame["ip_error_factor"] = np.where(
         frame["decay_warning"], settings.decay_warning_error_factor, 1.0
     )
+    if settings.repeat_uncertainty:
+        frame[REPEAT_SPREAD_DC], frame[REPEAT_SPREAD_IP] = repeat_spreads(frame, line_id=line_id)
     frame.loc[frame["decay_warning"] & frame["use_ip"], "qc_reason"] = (
         "decay_shape_warning_downweighted"
     )
@@ -294,7 +337,22 @@ def qc_summary(frame):
                     "reason": str(reason),
                 }
             )
+    repeats = {}
+    for column, used, unit in (
+        (REPEAT_SPREAD_DC, "use_dc", "ohm"),
+        (REPEAT_SPREAD_IP, "use_ip", "mV/V"),
+    ):
+        if column in frame:
+            spread = frame.loc[frame[used].astype(bool), column].to_numpy(float)
+            spread = spread[np.isfinite(spread)]
+            repeats[column] = {
+                "readings_with_repeats": int(spread.size),
+                "unit": unit,
+                "p50": float(np.median(spread)) if spread.size else None,
+                "p95": float(np.percentile(spread, 95)) if spread.size else None,
+            }
     return {
+        **({"repeat_spreads": repeats} if repeats else {}),
         "input_readings": len(frame),
         "dc_used": int(frame["use_dc"].sum()),
         "ip_used": int(frame["use_ip"].sum()),
