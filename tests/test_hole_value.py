@@ -21,8 +21,10 @@ from tests.helpers import deposit_runs
 from tests.test_deposit_value import PRIORS, _sourced, economics_document
 
 #: The go rule's minimum value: the porphyry ground is worth more, the open ground and its body
-#: somewhat less, the barren ground far less.
-MINIMUM_VALUE = 5e8
+#: somewhat less, the barren ground far less, each valued at the decision (about USD 400 million
+#: for the porphyry ground, 245 million for the body, 144 million for the open ground and 2 million
+#: for the barren ground).
+MINIMUM_VALUE = 3e8
 TARGETS = [
     ("area", "Porphyry ground", "Porphyry ground", box(0, 0, 1000, 1000), 0.0, 200.0,
      {"intrusion_proximity": ["inside"], "host_rock": ["felsic_intrusive"], "magnetic": ["halo"]}),
