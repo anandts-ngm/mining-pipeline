@@ -123,14 +123,15 @@ def execute(spec_path: Path, output: Path, *, hypotheses_run: Path) -> dict[str,
         def method_of(key: str, depth=depth) -> str:
             return economics.method(key, depth)
 
-        probabilities = run.posteriors(str(target))
-        row = value.target_value(probabilities, types, worthless, method_of)
+        weights = run.posteriors(str(target))
+        row = value.target_value(weights, types, worthless, method_of)
         targets.append(
             {
                 "target": str(target),
                 "kind": str(kind),
                 "depth_to_top_m": depth,
-                "probabilities": probabilities,
+                "weights": weights,
+                "bayes_factors": run.bayes_factors(str(target), compiled.barren),
                 "methods": {key: method_of(key) for key in types},
                 **row,
                 "decision": rule(row),

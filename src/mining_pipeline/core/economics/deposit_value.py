@@ -22,11 +22,14 @@ equally often: the catalogue keeps them as readings it cannot tell apart. Each d
 the declared mine model (``mine_economics``); a draw whose ore does not pay its mining and
 processing is not mined and is worth nothing, so a value is never negative.
 
-A target's value mixes the types of its deposit-hypotheses ranking by their posteriors. A type
-with no commodities (a barren rock unit) is worth nothing; a type whose grade and tonnage the
-library does not model (intrusion-related gold, or a model not yet transcribed) is counted as
-worth nothing in the value and reported apart (``p_not_valued``), so the value is a lower bound
-by that share, and the probability of being economic is given as the bounds that share leaves.
+A target's value mixes the types of its deposit-hypotheses ranking by their relative weights:
+the run's posterior under the catalogue's drafted likelihoods and the licence's priors, which
+ranks explanations and is not a probability of discovery. A type with no commodities (a barren
+rock unit) is worth nothing; a type whose grade and tonnage the library does not model
+(intrusion-related gold, or a model not yet transcribed) is counted as worth nothing in the value
+and reported apart (``weight_not_valued``), so the value is a lower bound by that share. The
+probability of being economic is given as the bounds that share leaves; it is computed over the
+relative weights, so it holds only as far as the drafted likelihoods and the priors do.
 """
 
 from __future__ import annotations
@@ -255,38 +258,36 @@ def _weighted_quantiles(
 
 
 def target_value(
-    probabilities: Mapping[str, float],
+    weights: Mapping[str, float],
     types: Mapping[str, TypeValue],
     worthless: set[str],
     method_of: Callable[[str], str],
 ) -> dict[str, float]:
-    """A target's value over its ranked types: ``probabilities`` its posterior per type,
-    ``types`` the valued types, ``worthless`` the types that hold no deposit, and ``method_of``
-    the mining method of each valued type at this target."""
+    """A target's value over its ranked types: ``weights`` its relative weight per type (the
+    deposit-hypotheses run's posterior), ``types`` the valued types, ``worthless`` the types that
+    hold no deposit, and ``method_of`` the mining method of each valued type at this target."""
 
-    valued = {key: p for key, p in probabilities.items() if key in types}
-    zero = sum(p for key, p in probabilities.items() if key in worthless)
-    not_valued = sum(
-        p for key, p in probabilities.items() if key not in types and key not in worthless
-    )
+    valued = {key: p for key, p in weights.items() if key in types}
+    zero = sum(p for key, p in weights.items() if key in worthless)
+    not_valued = sum(p for key, p in weights.items() if key not in types and key not in worthless)
     economic = sum(
         p * float(types[key].economic[method_of(key)].mean()) for key, p in valued.items()
     )
-    values, weights = [np.zeros(1)], [np.array([zero + not_valued])]
+    values, masses = [np.zeros(1)], [np.array([zero + not_valued])]
     for key, p in valued.items():
         drawn = types[key].value_usd[method_of(key)]
         values.append(drawn)
-        weights.append(np.full(len(drawn), p / len(drawn)))
-    pooled, pooled_weights = np.concatenate(values), np.concatenate(weights)
+        masses.append(np.full(len(drawn), p / len(drawn)))
+    pooled, pooled_weights = np.concatenate(values), np.concatenate(masses)
     quantiles = (
         _weighted_quantiles(pooled, pooled_weights, QUANTILES)
         if pooled_weights.sum() > 0
         else [0.0] * len(QUANTILES)
     )
     return {
-        "p_valued": float(sum(valued.values())),
-        "p_worthless": float(zero),
-        "p_not_valued": float(not_valued),
+        "weight_valued": float(sum(valued.values())),
+        "weight_worthless": float(zero),
+        "weight_not_valued": float(not_valued),
         "p_economic_low": float(economic),
         "p_economic_high": float(economic + not_valued),
         "value_mean_usd": float(
@@ -304,7 +305,7 @@ class Decision:
     """The go/no-go rule: a target is a go where it is economic with at least
     ``minimum_probability`` (counting the types not valued as uneconomic) and its conditional
     value averages at least ``minimum_value_usd``; a no-go where it is not, unless the types not
-    valued hold at least ``minimum_probability`` of its ranking, when it is undecided."""
+    valued hold at least ``minimum_probability`` of its relative weight, when it is undecided."""
 
     minimum_probability: float
     minimum_value_usd: float
@@ -315,6 +316,6 @@ class Decision:
             and row["value_mean_usd"] >= self.minimum_value_usd
         ):
             return "go"
-        if row["p_not_valued"] >= self.minimum_probability:
+        if row["weight_not_valued"] >= self.minimum_probability:
             return "undecided"
         return "no-go"

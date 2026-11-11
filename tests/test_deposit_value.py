@@ -212,14 +212,18 @@ def test_a_target_mixes_its_types_and_bounds_what_the_unvalued_types_leave_open(
     p_pays = pit.summary("open_pit")["p_economic"]
     assert row["p_economic_low"] == pytest.approx(0.4 * p_pays)
     assert row["p_economic_high"] == pytest.approx(0.4 * p_pays + 0.25)
-    assert (row["p_valued"], row["p_worthless"], row["p_not_valued"]) == (0.4, 0.35, 0.25)
+    assert (row["weight_valued"], row["weight_worthless"], row["weight_not_valued"]) == (
+        0.4,
+        0.35,
+        0.25,
+    )
     assert row["value_mean_usd"] == pytest.approx(0.4 * pit.value_usd["open_pit"].mean())
     # Six tenths of the mixture is worth nothing, so its median is zero.
     assert row["value_p50_usd"] == 0.0 and row["value_p90_usd"] > 0
     rule = value.Decision(0.1, 1e6)
     assert rule(row) == "go"
     assert rule({**row, "p_economic_low": 0.05}) == "undecided"
-    assert rule({**row, "p_economic_low": 0.05, "p_not_valued": 0.05}) == "no-go"
+    assert rule({**row, "p_economic_low": 0.05, "weight_not_valued": 0.05}) == "no-go"
 
 
 def _value_inputs(tmp_path: Path):
@@ -288,6 +292,15 @@ def test_every_area_and_body_of_the_run_is_valued_and_ranked(tmp_path):
     summary = (folder / f"{STEM}_Summary.md").read_text(encoding="utf-8")
     assert "Conditional value" in summary and "Intrusion-related gold" in summary
     assert result["status"] == facts["status"]
+    # The types read as relative weights and Bayes factors against barren ground, as the
+    # deposit-hypotheses run presents them, and P(economic) says what it is computed over.
+    assert {"top_weight", "top_bayes_factor", "weight_not_valued"} <= set(areas.columns)
+    assert not any("posterior" in column for column in (*areas.columns, *kinds.columns))
+    assert {"relative_weight", "bayes_factor_vs_barren"} <= set(kinds.columns)
+    barren = kinds[kinds.type == "barren_lithology"]
+    assert set(barren["bayes_factor_vs_barren"]) == {1.0}
+    assert "computed over the relative weights" in summary
+    assert "computed over those relative weights" in facts["qualification"]
 
 
 def test_a_run_ranked_with_other_priors_is_refused(tmp_path):

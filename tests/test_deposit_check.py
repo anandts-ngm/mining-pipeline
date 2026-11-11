@@ -132,8 +132,20 @@ def test_the_skarn_hole_counts_against_a_barren_prediction_and_for_the_skarn(che
     assert skarn["best_alternative"] == "fe_zn_skarn" and skarn["hole_top"] == "fe_zn_skarn"
     assert skarn["type_verdict"] == "against" and skarn["alternative_ratio"] >= 20
     rankings = _table(folder, "hole_rankings")
-    top = rankings[rankings.hole_id == "SKARN"].sort_values("hole_posterior").iloc[-1]
-    assert top["model"] == "fe_zn_skarn"
+    hole = rankings[rankings.hole_id == "SKARN"].set_index("model")
+    top = hole.sort_values("bayes_factor_vs_barren").index[-1]
+    assert top == "fe_zn_skarn" == skarn["hole_top"]
+    # The hole's Bayes factor of a model against barren ground is its weight's odds over the
+    # priors' odds, and the best other model's ratio is the quotient of two of them.
+    barren = hole.loc["barren_lithology"]
+    assert barren["bayes_factor_vs_barren"] == 1.0
+    skarn_row = hole.loc["fe_zn_skarn"]
+    odds = (skarn_row["relative_weight"] / skarn_row["prior"]) / (
+        barren["relative_weight"] / barren["prior"]
+    )
+    assert skarn_row["bayes_factor_vs_barren"] == pytest.approx(odds)
+    assert skarn["alternative_ratio"] == pytest.approx(skarn_row["bayes_factor_vs_barren"])
+    assert skarn["hole_top_bayes_factor"] == pytest.approx(skarn_row["bayes_factor_vs_barren"])
     assert result["predictions"] == 3
 
 
@@ -208,6 +220,14 @@ def test_the_outputs_are_a_package_the_licence_project_files_under_drilling(chec
     assert facts["runs"]["database_run"] == "database"
     summary = (folder / f"{STEM}_Summary.md").read_text(encoding="utf-8")
     assert "## Misses" in summary and "licence priors" in summary
+    # The models read as Bayes factors against barren ground and relative weights.
+    assert "| Bayes factor against barren ground | Relative weight (licence priors) |" in summary
+    assert "not probabilities of discovery" in facts["qualification"]
+    assert facts["licence"]["barren"] == "barren_lithology"
+    verdicts = _table(folder, "hole_verdicts")
+    assert {"predicted_weight", "hole_top_bayes_factor"} <= set(verdicts.columns)
+    columns = [str(column) for column in verdicts.columns]
+    assert not any("posterior" in column or "probability" in column for column in columns)
     package = licence_project.read_package(folder)
     assert (package.kind, package.category) == ("deposit check", "Drilling")
 

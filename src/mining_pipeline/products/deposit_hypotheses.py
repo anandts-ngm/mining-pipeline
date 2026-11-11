@@ -38,7 +38,14 @@ import pandas as pd
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import color_ramps, package_outputs, sheet_package
 
-__all__ = ["FOLDER", "QUALIFICATION", "HypothesesRun", "read_results", "write_results"]
+__all__ = [
+    "FOLDER",
+    "QUALIFICATION",
+    "HypothesesRun",
+    "factor_text",
+    "read_results",
+    "write_results",
+]
 
 FOLDER = package_outputs.FOLDER
 QUALIFICATION = (
@@ -54,15 +61,17 @@ QUALIFICATION = (
 #: How many of a model's strongest contributions against barren ground the summary names, for
 #: and against.
 SUMMARY_CONTRIBUTIONS = 3
-#: The column of the rankings tables holding each model's posterior, by what it is called.
+#: The columns of the rankings tables holding each model's posterior, by what it is called, and
+#: its Bayes factor against barren ground.
 WEIGHT = "relative_weight"
+BAYES_FACTOR = "bayes_factor_vs_barren"
 
 
 def _levels(levels) -> str:
     return " or ".join(levels) if levels else ""
 
 
-def _factor(value: float) -> str:
+def factor_text(value: float) -> str:
     """A Bayes factor for reading: two significant figures, never in scientific notation."""
 
     if not math.isfinite(value):
@@ -98,7 +107,7 @@ def _rows(compiled, results) -> dict[str, list[dict[str, Any]]]:
                     "model": key,
                     "label": model.hypotheses[key]["label"],
                     "prior": model.priors[key],
-                    "bayes_factor_vs_barren": scored["bayes_factors"][key],
+                    BAYES_FACTOR: scored["bayes_factors"][key],
                     WEIGHT: scored["probabilities"][key],
                 }
             )
@@ -229,7 +238,7 @@ def _contributions(compiled, scored, key: str | None) -> tuple[list[str], list[s
 
     def text(items):
         return [
-            f"{name} {_levels(observed)} (x{_factor(factor)})"
+            f"{name} {_levels(observed)} (x{factor_text(factor)})"
             for name, factor, observed in items[:SUMMARY_CONTRIBUTIONS]
         ]
 
@@ -245,7 +254,7 @@ def _ranking_line(compiled, scored) -> str:
         + (
             "(reference)"
             if key == compiled.barren
-            else f"BF {_factor(scored['bayes_factors'][key])}"
+            else f"BF {factor_text(scored['bayes_factors'][key])}"
         )
         for rank, key in enumerate(scored["ranked"], start=1)
     )
@@ -259,7 +268,7 @@ def _ranking_table(compiled, scored) -> list[str]:
     ]
     for rank, key in enumerate(scored["ranked"], start=1):
         factor = (
-            "reference (1)" if key == compiled.barren else _factor(scored["bayes_factors"][key])
+            "reference (1)" if key == compiled.barren else factor_text(scored["bayes_factors"][key])
         )
         lines.append(
             f"| {rank} | {model.hypotheses[key]['label']} | {factor} | "
@@ -298,7 +307,7 @@ def _summary(project: str, compiled, results) -> str:
         lines += [
             "",
             f"Leading deposit model: {leading}, Bayes factor "
-            f"{_factor(scored['bayes_factors'][leading]) if leading else 'none'} against barren "
+            f"{factor_text(scored['bayes_factors'][leading]) if leading else 'none'} against barren "
             "ground.",
             f"For it over barren ground: {'; '.join(favour) or 'nothing'}.",
             f"For barren ground over it: {'; '.join(against) or 'nothing'}.",
@@ -352,6 +361,18 @@ class HypothesesRun:
         return dict(
             zip(rows["model"].astype(str), rows[column].to_numpy(float).tolist(), strict=True)
         )
+
+    def bayes_factors(self, target: str, barren: str) -> dict[str, float]:
+        """Each model's Bayes factor against ``barren`` at ``target``: the package's own column,
+        or, for a run written before it recorded one, the posterior odds over the prior odds,
+        which are the same number."""
+
+        rows = self.rankings[self.rankings["target"] == target]
+        models = rows["model"].astype(str).tolist()
+        if BAYES_FACTOR in rows:
+            return dict(zip(models, rows[BAYES_FACTOR].to_numpy(float).tolist(), strict=True))
+        weight = dict(zip(models, (rows["posterior"] / rows["prior"]).tolist(), strict=True))
+        return {key: value / weight[barren] for key, value in weight.items()}
 
     def check_licence(self, compiled) -> None:
         """Refuse a run that ranked other models or priors than the licence file ``compiled``
@@ -471,7 +492,7 @@ def write_results(
                     "model": key,
                     "label": model.hypotheses[key]["label"],
                     "prior": model.priors[key],
-                    "bayes_factor_vs_barren": scored["bayes_factors"][key],
+                    BAYES_FACTOR: scored["bayes_factors"][key],
                     WEIGHT: scored["probabilities"][key],
                 }
                 for rank, key in enumerate(scored["ranked"], start=1)

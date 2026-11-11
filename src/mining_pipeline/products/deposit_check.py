@@ -10,12 +10,17 @@ Written to ``package/`` beside the operation's records, the way every package wr
   the collar, each body the trace crosses) the predicted type, the model the hole favours, the
   ratio by which the best other model explains the hole better, and the verdicts;
   ``tables/evidence_verdicts.csv``: per hole, prediction and kind of evidence the level shown,
-  the level predicted, their probabilities and the verdict; ``tables/observations.csv``: every
-  kind of evidence of every hole, observed or why not; ``tables/hole_rankings.csv``: each model's
-  prior and posterior on the hole's evidence alone; ``tables/fences.csv`` and
+  the level predicted, the probability the prediction's weights and the drafted likelihoods
+  give each, and the verdict; ``tables/observations.csv``: every kind of evidence of every
+  hole, observed or why not; ``tables/hole_rankings.csv``: each model's prior, its Bayes factor
+  against barren ground on the hole's evidence alone and its relative weight under the
+  licence's priors; ``tables/fences.csv`` and
   ``tables/readings_by_hole.csv``: the core pXRF fences and the readings judged against them;
 - ``<stem>.xlsx``, ``<stem>_Summary.md``, ``<stem>_Facts.json``, ``<stem>_Sources.csv``,
   ``<stem>.qgz`` and ``<stem>_Index.json``.
+
+The deposit types are presented as the deposit-hypotheses package presents them: by Bayes
+factor against barren ground and relative weight, never as a probability of discovery.
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import color_ramps, package_outputs, sheet_package
+from mining_pipeline.products.deposit_hypotheses import factor_text
 
 __all__ = ["FOLDER", "QUALIFICATION", "write_check"]
 
@@ -41,8 +47,10 @@ QUALIFICATION = (
     "catalogue's levels and set against what the catalogue predicted. The pXRF is screening "
     "grade, and the elements it cannot measure are left out. Few drilled intervals are "
     "mineralised, so the check mostly catches gross misses; agreement does not confirm the "
-    "numbers. The deposit-model rankings are drafted expert likelihoods for the owner's review, "
-    "not probabilities of discovery."
+    "numbers. The deposit models are reported by their Bayes factor against barren ground and "
+    "their relative weight (the posterior under the catalogue's drafted likelihoods and the "
+    "licence's priors, conditional on both), for the owner's review, not probabilities of "
+    "discovery."
 )
 VERDICTS = ("agrees", "partly", "miss")
 
@@ -69,7 +77,7 @@ def _tables(evidence, comparisons, compiled, judged, fences) -> dict[str, pd.Dat
                 "hole_id": hole,
                 "prediction_kind": kind,
                 "prediction": name,
-                **{key: value for key, value in summary.items() if not key.endswith("posterior")},
+                **{key: value for key, value in summary.items() if not isinstance(value, Mapping)},
                 **{f"{verdict}_kinds": count for verdict, count in counts.items()},
             }
         )
@@ -83,7 +91,8 @@ def _tables(evidence, comparisons, compiled, judged, fences) -> dict[str, pd.Dat
                     "model": key,
                     "label": model.hypotheses[key]["label"],
                     "prior": model.priors[key],
-                    "hole_posterior": summary["hole_posterior"][key],
+                    "bayes_factor_vs_barren": summary["hole_bayes_factors"][key],
+                    "relative_weight": summary["hole_weights"][key],
                 }
                 for key in model.keys
             ]
@@ -149,6 +158,7 @@ def _layers(collars: pd.DataFrame, verdicts: pd.DataFrame, labels: Mapping[str, 
             {
                 "hole_id": hole,
                 "hole_top": item.get("hole_top"),
+                "hole_top_bayes_factor": item.get("hole_top_bayes_factor"),
                 "type_verdict": item.get("type_verdict"),
                 "observed_kinds": item.get("observed_kinds", 0),
                 "miss_kinds": item.get("miss_kinds", 0),
@@ -205,24 +215,33 @@ def _summary(project, compiled, tables, judged, runs) -> str:
         "",
         "## What each hole's own evidence favours",
         "",
-        "| Hole | Observed kinds | Favoured model | Posterior (licence priors) |",
-        "|---|---|---|---|",
+        "The favoured model is the one the hole's own evidence is likeliest under; its Bayes "
+        "factor is against barren ground, and its relative weight is under the licence's "
+        "priors and the drafted likelihoods, not a probability of discovery.",
+        "",
+        "| Hole | Observed kinds | Favoured model | Bayes factor against barren ground | "
+        "Relative weight (licence priors) |",
+        "|---|---|---|---|---|",
     ]
     rankings = tables["hole_rankings"]
     for hole, group in rankings.groupby("hole_id", sort=False) if len(rankings) else []:
-        top = group.sort_values("hole_posterior", ascending=False).iloc[0]
+        top = group.sort_values("bayes_factor_vs_barren", ascending=False).iloc[0]
         observed = verdicts[
             (verdicts["hole_id"] == hole) & (verdicts["prediction_kind"] == "licence priors")
         ]["observed_kinds"].iloc[0]
-        lines.append(f"| {hole} | {observed} | {top['label']} | {top['hole_posterior']:.0%} |")
+        lines.append(
+            f"| {hole} | {observed} | {top['label']} | "
+            f"{factor_text(top['bayes_factor_vs_barren'])} | {top['relative_weight']:.2f} |"
+        )
     lines += ["", "## Predictions against the holes", ""]
     for row in verdicts.itertuples():
         label = model.hypotheses[row.predicted_top]["label"]
         lines.append(
             f"- {row.hole_id} against {row.prediction}: predicted {label} "
-            f"({row.predicted_probability:.0%}); {row.type_verdict} (the best other model, "
-            f"{row.best_alternative}, explains the hole {row.alternative_ratio:.2g} times as "
-            f"well); {row.agrees_kinds} kinds agree, {row.partly_kinds} partly, "
+            f"(relative weight {row.predicted_weight:.2f}); {row.type_verdict} (the best other "
+            f"model, {row.best_alternative}, explains the hole {row.alternative_ratio:.2g} "
+            f"times as well, its Bayes factor against the predicted type); "
+            f"{row.agrees_kinds} kinds agree, {row.partly_kinds} partly, "
             f"{row.miss_kinds} miss."
         )
     misses = rows[rows["verdict"] == "miss"] if len(rows) else rows
@@ -232,9 +251,9 @@ def _summary(project, compiled, tables, judged, runs) -> str:
     for row in misses.itertuples():
         lines.append(
             f"- {row.hole_id}, {row.evidence} against {row.prediction}: showed {row.observed}, "
-            f"predicted {row.predicted_mode}; the levels shown had probability "
-            f"{row.p_observed:.2f} as predicted and {row.p_observed_held_out:.2f} after the "
-            f"hole's other evidence ({row.reason})."
+            f"predicted {row.predicted_mode}; the prediction's weights and the drafted "
+            f"likelihoods gave the levels shown {row.p_observed:.2f}, and "
+            f"{row.p_observed_held_out:.2f} after the hole's other evidence ({row.reason})."
         )
     own = rows[rows["predicted_top_verdict"] == "miss"] if len(rows) else rows
     lines += ["", "## Levels the predicted type itself rates unlikely", ""]
@@ -310,6 +329,7 @@ def write_check(
         "licence": {
             "path": compiled.paths.get("licence"),
             "priors": dict(compiled.model.priors),
+            "barren": compiled.barren,
         },
         "runs": dict(runs),
         "settings": settings.model_dump(mode="json"),

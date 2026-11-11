@@ -7,14 +7,18 @@ Written to ``package/`` beside the operation's records, the way every package wr
 - ``<stem>.gpkg``: the areas and the bodies' plan footprints of the deposit-hypotheses run, each
   with its value, probability of being economic and decision, styled by the decision;
 - ``tables/area_values.csv`` and ``tables/body_values.csv``: every target ranked by its mean
-  conditional value; ``tables/target_types.csv``: each target's types with their posterior, the
-  mining method, the probability a deposit of the type pays and its mean value;
+  conditional value; ``tables/target_types.csv``: each target's types with their relative weight
+  and Bayes factor against barren ground, the mining method, the share of a type's draws that pay
+  and its mean value;
   ``tables/type_values.csv``: each deposit type's valuation by each method, or why it has none;
   ``tables/economic_inputs.csv``: every declared price, recovery, cost and rate with its source
   and review state;
 - ``<stem>.xlsx``, ``<stem>_Summary.md``, ``<stem>_Facts.json``, ``<stem>_Sources.csv``,
   ``<stem>.qgz`` and ``<stem>_Index.json``.
 
+The types are presented as the deposit-hypotheses package presents them: each by its relative
+weight (the run's posterior) and its Bayes factor against barren ground, never as a probability
+of discovery; the probability of being economic is stated as computed over those weights.
 Nothing here computes a value: the draws and the mixtures are the workflow's.
 """
 
@@ -30,6 +34,7 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import color_ramps, package_outputs, sheet_package
+from mining_pipeline.products.deposit_hypotheses import factor_text
 
 __all__ = ["DECISIONS", "FOLDER", "QUALIFICATION", "write_values"]
 
@@ -40,9 +45,12 @@ QUALIFICATION = (
     "type, never from the target's geophysics, and valued by a simple mine model (recovered metal "
     "at a fixed price, less mining and processing cost and the Mongolian royalty with its surtax; "
     "no capital cost, discounting, income tax or smelter terms; a deposit that does not pay is "
-    "worth nothing). The type probabilities are the run's posteriors: drafted expert likelihoods "
-    "for the owner's review, not probabilities of discovery. Nothing here is a resource or a "
-    "reserve."
+    "worth nothing). The types are mixed by the run's relative weights, its posterior under the "
+    "catalogue's drafted likelihoods and the licence's priors, which rank explanations for the "
+    "owner's review and are not probabilities of discovery; each type also carries its Bayes "
+    "factor against barren ground. The probability of being economic (P(economic), as bounds) is "
+    "computed over those relative weights, so it holds only as far as the drafted likelihoods and "
+    "the priors do. Nothing here is a resource or a reserve."
 )
 DECISIONS = ("go", "undecided", "no-go")
 _VALUE_COLUMNS = (
@@ -52,9 +60,9 @@ _VALUE_COLUMNS = (
     "value_p90_usd",
     "p_economic_low",
     "p_economic_high",
-    "p_valued",
-    "p_worthless",
-    "p_not_valued",
+    "weight_valued",
+    "weight_worthless",
+    "weight_not_valued",
 )
 
 
@@ -67,8 +75,8 @@ def _ranked(targets: Sequence[Mapping[str, Any]], kind: str, labels, areas) -> p
     for item in targets:
         if item["kind"] != kind:
             continue
-        probabilities = item["probabilities"]
-        top = max(probabilities, key=probabilities.__getitem__)
+        weights = item["weights"]
+        top = max(weights, key=weights.__getitem__)
         rows.append(
             {
                 "target": item["target"],
@@ -77,7 +85,8 @@ def _ranked(targets: Sequence[Mapping[str, Any]], kind: str, labels, areas) -> p
                 **{column: item[column] for column in _VALUE_COLUMNS},
                 "top_type": top,
                 "top_label": labels[top],
-                "top_posterior": probabilities[top],
+                "top_weight": weights[top],
+                "top_bayes_factor": item["bayes_factors"][top],
                 "depth_to_top_m": item["depth_to_top_m"],
             }
         )
@@ -91,13 +100,14 @@ def _ranked(targets: Sequence[Mapping[str, Any]], kind: str, labels, areas) -> p
 def _target_types(targets, types, mapped, worthless, labels) -> pd.DataFrame:
     rows = []
     for item in targets:
-        for key, posterior in sorted(item["probabilities"].items(), key=lambda kv: -kv[1]):
+        for key, weight in sorted(item["weights"].items(), key=lambda kv: -kv[1]):
             row: dict[str, Any] = {
                 "target": item["target"],
                 "kind": item["kind"],
                 "type": key,
                 "label": labels[key],
-                "posterior": posterior,
+                "relative_weight": weight,
+                "bayes_factor_vs_barren": item["bayes_factors"][key],
             }
             if key in types:
                 method = item["methods"][key]
@@ -107,7 +117,7 @@ def _target_types(targets, types, mapped, worthless, labels) -> pd.DataFrame:
                     method=method,
                     p_economic_given_type=summary["p_economic"],
                     value_mean_given_type_usd=summary["value_mean_usd"],
-                    contribution_usd=posterior * summary["value_mean_usd"],
+                    contribution_usd=weight * summary["value_mean_usd"],
                 )
             else:
                 row.update(
@@ -195,16 +205,18 @@ def _layer(frame: pd.DataFrame, features, epsg: int):
 def _summary(project, status, rule, areas, bodies, type_values) -> str:
     lines = [f"# {project}: conditional value before drilling", "", status, "", QUALIFICATION, ""]
     lines += [
-        "Decision: go where the target is economic with at least "
-        f"{rule['minimum_probability']['value']:g} probability (types not valued counted as "
-        f"uneconomic) and its mean conditional value is at least USD "
+        "Decision: go where P(economic) is at least "
+        f"{rule['minimum_probability']['value']:g} (types not valued counted as uneconomic) and "
+        f"the mean conditional value is at least USD "
         f"{_millions(rule['minimum_value_usd']['value'])} M; undecided where it is not, but the "
-        "types not valued hold at least that probability; no-go otherwise.",
+        "types not valued hold at least that relative weight; no-go otherwise. P(economic) is "
+        "computed over the relative weights of the deposit-hypotheses run (its posterior under "
+        "drafted likelihoods and the priors), not over probabilities of discovery.",
         "",
         "## Areas, by mean conditional value",
         "",
         "| Rank | Area | Decision | Mean (USD M) | P10-P50-P90 (USD M) | P(economic) | "
-        "Not valued | Top type |",
+        "Weight not valued | Top type (relative weight, Bayes factor against barren ground) |",
         "|---|---|---|---|---|---|---|---|",
     ]
     for row in areas.itertuples():
@@ -212,7 +224,8 @@ def _summary(project, status, rule, areas, bodies, type_values) -> str:
             f"| {row.rank} | {row.target} | {row.decision} | {_millions(row.value_mean_usd)} | "
             f"{_millions(row.value_p10_usd)}-{_millions(row.value_p50_usd)}-"
             f"{_millions(row.value_p90_usd)} | {row.p_economic_low:.2f}-{row.p_economic_high:.2f}"
-            f" | {row.p_not_valued:.2f} | {row.top_label} ({row.top_posterior:.0%}) |"
+            f" | {row.weight_not_valued:.2f} | {row.top_label} ({row.top_weight:.2f}, "
+            f"{factor_text(row.top_bayes_factor)}) |"
         )
     lines += ["", "## Deposit types", ""]
     valued = type_values[type_values["valued"] == "valued"]
@@ -335,7 +348,11 @@ def write_values(
             "path": compiled.paths.get("licence"),
             "status": compiled.licence.status,
             "priors": {key: item.prior for key, item in compiled.licence.models.items()},
+            "barren": compiled.barren,
         },
+        "weights": "Each type's relative weight is the deposit-hypotheses run's posterior under "
+        "the catalogue's drafted likelihoods and the licence's priors, and its Bayes factor is "
+        "taken against barren ground; P(economic) is computed over the relative weights.",
         "catalogue": {"version": compiled.catalogue.version, "status": compiled.catalogue.status},
         "grade_tonnage": {
             "path": str(library.path),

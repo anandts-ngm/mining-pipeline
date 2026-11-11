@@ -27,13 +27,17 @@ directly, and this module reads them from a ``drilling.database`` run as the cat
 Shape, size, depth to top and resistivity are not seen by a hole, and rock chips are not core.
 
 The hole's levels are scored by the catalogue (``deposit_evidence.score``) and set against a
-prediction: the licence's priors, and where a deposit-hypotheses run is given, the posterior of
-the area holding the collar and of every body the trace crosses. For each prediction a kind of
-evidence *agrees* where the level it makes most likely is one the hole shows, and is a *miss*
-where the levels the hole shows had less than the declared probability under it, both as
-predicted and after the hole's other evidence updates it. The predicted deposit type is
-*against* the hole where another model explains the hole's evidence at least the declared ratio
-better. Few drilled intervals are mineralised, so the check mostly catches gross misses.
+prediction: the licence's priors, and where a deposit-hypotheses run is given, the relative
+weights (its posterior) of the area holding the collar and of every body the trace crosses. The
+hole's own evidence is reported as each model's Bayes factor against barren ground and its
+relative weight under the licence's priors, never as a probability of discovery. For each
+prediction a kind of evidence *agrees* where the level it makes most likely is one the hole
+shows, and is a *miss* where the levels the hole shows had less than the declared probability
+under it (the prediction's weights times the drafted likelihoods), both as predicted and after
+the hole's other evidence updates it. The predicted deposit type is *against* the hole where
+another model explains the hole's evidence at least the declared ratio better (a Bayes factor
+between the two). Few drilled intervals are mineralised, so the check mostly catches gross
+misses.
 """
 
 from __future__ import annotations
@@ -50,6 +54,7 @@ from pydantic import Field
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
 from mining_pipeline.core.interpretation.deposit_evidence import (
     Observation,
+    bayes_factors,
     family_weights,
     suite_levels,
 )
@@ -426,8 +431,10 @@ def compare(
     compiled: CompiledHypotheses,
     verdicts: Verdicts,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """The hole's evidence against one prediction (a probability per model): the deposit-type
-    verdict with the hole's posterior, and each observed kind's verdict."""
+    """The hole's evidence against one prediction (a relative weight per model: the licence's
+    priors, or a deposit-hypotheses run's posterior): the deposit-type verdict, the hole's own
+    relative weights under the licence's priors and Bayes factors against barren ground, and
+    each observed kind's verdict."""
 
     model = compiled.model
     observed = {name: item for name, item in evidence.observations.items() if item.observed}
@@ -450,18 +457,22 @@ def compare(
         type_verdict = "supports"
     else:
         type_verdict = "against" if ratio >= against else "weakly against"
+    hole_top = max(weight, key=weight.__getitem__)
+    factors = bayes_factors(licence["log_likelihood"], compiled.barren)
     summary = {
         "predicted_top": top,
-        "predicted_probability": prior[top],
-        "hole_top": max(weight, key=weight.__getitem__),
+        "predicted_weight": prior[top],
+        "hole_top": hole_top,
+        "hole_top_bayes_factor": factors[hole_top],
         "best_alternative": best_other,
         "alternative_ratio": ratio,
         "type_verdict": type_verdict,
         "updated_top": max(updated["probabilities"], key=updated["probabilities"].__getitem__),
-        "updated_probability_of_predicted": updated["probabilities"][top],
+        "updated_weight_of_predicted": updated["probabilities"][top],
         "observed_kinds": len(observed),
-        "hole_posterior": licence["probabilities"],
-        "updated_posterior": updated["probabilities"],
+        "hole_weights": licence["probabilities"],
+        "hole_bayes_factors": factors,
+        "updated_weights": updated["probabilities"],
     }
     rows = []
     miss = verdicts.miss_below.value
