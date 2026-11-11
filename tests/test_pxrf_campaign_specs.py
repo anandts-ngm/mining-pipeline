@@ -2,6 +2,8 @@
 
 A drill calculation or a zonation run reads its surface population from a campaign by name, and
 finds out only after hours of other stages that the name is wrong or the campaign does not load.
+Each specification is loaded as its operation loads it, laid over the processing standard, since
+the standard holds the values (bases and tolerances) a licence's file leaves out.
 """
 
 import json
@@ -14,7 +16,7 @@ from mining_pipeline.core.geochemistry.assay_populations import AssaySpec
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import CampaignSpec
 from mining_pipeline.core.geochemistry.pxrf_readers import ControlKind
 from mining_pipeline.core.geochemistry.surface_indicators import SurfaceSpec
-from mining_pipeline.strict_json import load_json
+from mining_pipeline.core.processing_standard import standard_specification
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
 CAMPAIGNS = sorted((CONFIG / "pxrf").glob("*.json"))
@@ -26,7 +28,7 @@ SPECIFICATIONS = {"pxrf_spec": CampaignSpec, "assay_spec": AssaySpec}
 
 @pytest.mark.parametrize("path", CAMPAIGNS, ids=[path.stem for path in CAMPAIGNS])
 def test_a_campaign_specification_validates(path):
-    spec = CampaignSpec.model_validate(load_json(path))
+    spec = CampaignSpec.load(path)
     for population in spec.populations:
         for source in population.sources:
             if source.sheet is not None and source.native_unit is None:
@@ -35,7 +37,7 @@ def test_a_campaign_specification_validates(path):
 
 @pytest.mark.parametrize("path", ASSAYS, ids=[path.stem for path in ASSAYS])
 def test_an_assay_specification_validates(path):
-    AssaySpec.model_validate(load_json(path))
+    AssaySpec.load(path)
 
 
 @pytest.mark.parametrize("path", DRILLING, ids=[path.stem for path in DRILLING])
@@ -63,13 +65,13 @@ def _named_populations(document):
 def test_every_population_a_specification_names_exists(path):
     document = json.loads(path.read_text(encoding="utf-8"))
     for key, spec_path, population in _named_populations(document):
-        spec = SPECIFICATIONS[key].model_validate(load_json(path.parent / spec_path))
+        spec = SPECIFICATIONS[key].load(path.parent / spec_path)
         assert population in {p.id for p in spec.populations}, (path.name, population)
 
 
 @pytest.mark.licence_config
 def test_the_nergui_undur_soil_assays_read_each_area_from_its_own_certificates():
-    spec = AssaySpec.model_validate(load_json(CONFIG / "assays" / "nergui_undur.json"))
+    spec = AssaySpec.load(CONFIG / "assays" / "nergui_undur.json")
     populations = {population.id: population for population in spec.populations}
     urtiin, sant = populations["urtiin_gol"], populations["sant"]
     assert [path.name for path in urtiin.certificates] == ["UB125399.CSV", "UB125400.CSV"]
@@ -83,7 +85,7 @@ def test_the_nergui_undur_soil_assays_read_each_area_from_its_own_certificates()
 
 @pytest.mark.licence_config
 def test_the_nudengiin_khar_soil_assays_leave_the_pit_contract_jobs_out():
-    spec = AssaySpec.model_validate(load_json(CONFIG / "assays" / "nudengiin_khar.json"))
+    spec = AssaySpec.load(CONFIG / "assays" / "nudengiin_khar.json")
     jobs = {
         population.id: {path.stem.rsplit("_", 1)[-1] for path in population.certificates}
         for population in spec.populations
@@ -140,19 +142,19 @@ def test_the_nudengiin_khar_soil_assays_leave_the_pit_contract_jobs_out():
 @pytest.mark.licence_config
 def test_a_control_basis_explains_only_a_declared_control():
     spec = json.loads((CONFIG / "pxrf" / "nudengiin_khar.json").read_text(encoding="utf-8"))
-    validated = CampaignSpec.model_validate(spec)
+    validated = CampaignSpec.model_validate(standard_specification(CampaignSpec.STANDARD, spec))
     soil = {population.id: population for population in validated.populations}["soil"]
     assert soil.control_aliases["nk26-370-1ss"] == "600c"
     assert "nk26-370-1ss" in soil.control_basis
     declared = next(population for population in spec["populations"] if population["id"] == "soil")
     declared["control_basis"] = {"nk26-999-1ss": "A reading no declaration names."}
     with pytest.raises(ValueError, match="undeclared"):
-        CampaignSpec.model_validate(spec)
+        CampaignSpec.model_validate(standard_specification(CampaignSpec.STANDARD, spec))
 
 
 @pytest.mark.licence_config
 def test_the_nudengiin_khar_soil_logs_keep_rock_chips_and_rejected_readings_out():
-    spec = CampaignSpec.model_validate(load_json(CONFIG / "pxrf" / "nudengiin_khar.json"))
+    spec = CampaignSpec.load(CONFIG / "pxrf" / "nudengiin_khar.json")
     soil = {population.id: population for population in spec.populations}["soil"]
     assert len(soil.sources) == 14
     declared = {sample for source in soil.sources for sample in source.unselected_readings}
@@ -172,7 +174,7 @@ def test_the_nudengiin_khar_soil_logs_keep_rock_chips_and_rejected_readings_out(
 def test_each_calibration_split_off_a_sheet_is_judged_as_its_own_instrument(path):
     # CRM bias is measured and applied per instrument label, so two calibrations of one sheet
     # under one label would be judged by each other's reference readings.
-    spec = CampaignSpec.model_validate(load_json(path))
+    spec = CampaignSpec.load(path)
     labels: dict[tuple, list[str | None]] = {}
     for population in spec.populations:
         for source in population.sources:
