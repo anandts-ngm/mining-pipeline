@@ -106,7 +106,14 @@ def write_scene_html(
                 **_doi_solid(body, elevation_shift),
                 **{
                     key: body[key]
-                    for key in ("shown_despite_exclusion", "scope_area", "scope_method", "run_id")
+                    for key in (
+                        "shown_despite_exclusion",
+                        "leading",
+                        "scope_area",
+                        "scope_lines",
+                        "scope_method",
+                        "run_id",
+                    )
                     if key in body
                 },
                 **scene_body_context(body, epsg=epsg),
@@ -342,6 +349,16 @@ SHELL_POSITIONS: dict[str, tuple[tuple[float, float], tuple[float, ...]]] = {
     "chargeability": ((0.8, 0.94), (0.88, 0.76, 0.98)),
     "conductivity": ((0.3, 0.12), (0.24, 0.16, 0.08)),
     "resistivity": ((0.7, 0.88), (0.76, 0.84, 0.92)),
+    # The chargeable ground split by the resistivity is chargeable ground, so it is drawn on the
+    # chargeability's palette (``SHELL_PALETTES``), away from the chargeability shells' bright
+    # end: the conductive kind deep violet, the resistive kind rose.
+    "chargeable_conductive": ((0.18, 0.18), (0.18,)),
+    "chargeable_resistive": ((0.56, 0.56), (0.56,)),
+}
+#: The palette a quantity's shells are drawn on where it is not the quantity's own.
+SHELL_PALETTES = {
+    "chargeable_conductive": "chargeability",
+    "chargeable_resistive": "chargeability",
 }
 
 
@@ -371,7 +388,7 @@ def shell_colour(
     else:
         core = percentile is not None and float(percentile) >= max(BODY_LEVELS)
         position = positions[0][1] if core else positions[0][0]
-    return color_ramps.sample(color_ramps.palette_of(key), position)
+    return color_ramps.sample(color_ramps.palette_of(SHELL_PALETTES.get(key, key)), position)
 
 
 def _scene_terrain(terrain_of, surfaces, bounds, name: str, cells: int = 192) -> dict | None:

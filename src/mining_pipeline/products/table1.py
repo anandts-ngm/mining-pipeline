@@ -1009,13 +1009,15 @@ def magnetics(c: Any, *, files: Sequence[Any] = (), sources_name: str) -> list[R
 # ---- DC/IP ---------------------------------------------------------------------------------------
 def ip(c: Any, *, files: Sequence[Any] = (), sources_name: str) -> list[Row]:
     """The rows of an IP package from its context (``ip_package._Context``): each line's array,
-    receiver, readings, error model, fits and depth of investigation as its run recorded them,
-    and each joint 3-D model's."""
+    receiver, readings, error model, fits and depth of investigation as its run recorded them;
+    for the IP 3-D package, each joint 3-D model's and each of its chargeability fits'."""
 
     from pyproj import CRS
 
     words = ip_package_outputs
     rows = common(c.epsg, files=files, sources_name=sources_name, geology=c.geology)
+    if c.kind == words.VOLUMES:
+        return complete(rows + _volume_package(c, words))
     for line in c.lines:
         meta, qc = line.metadata, line.metadata.get("qc", {})
         name = next((p.name for p in line.files if p.name.endswith("_Metadata_v01.json")), "")
@@ -1109,17 +1111,13 @@ def ip(c: Any, *, files: Sequence[Any] = (), sources_name: str) -> list[Row]:
         rows.append(fact(VERIFICATION, note, "ip.process run records (quality control)"))
     for note in words.repeat_notes(c):
         rows.append(fact(VERIFICATION, note, "ip.process run records (line support)"))
-    for volume in c.volumes:
-        rows += _volume(volume, words)
     area_names = [name for name, _, _, _ in c.areas]
     text = (
         "Sheets: a summary of the lines and their fits; a plan of every line on the licence; "
-        "each line's chargeability and resistivity sections and its data fit"
+        "each line's chargeability and resistivity sections"
     )
     if area_names:
         text += f"; each detail area's plan and sections at one scale ({_listed(area_names)})"
-    if c.volumes:
-        text += "; each line's joint 3-D model beside its sections, and the 3-D depth slices"
     rows += [
         fact(DIAGRAMS, text + ".", "this package's sheets"),
         fact(
@@ -1154,10 +1152,36 @@ def _error_model(meta: Mapping[str, Any]) -> list[str]:
     return words
 
 
+def _volume_package(c: Any, words: Any) -> list[Row]:
+    """Table 1's rows of the IP 3-D package: each model and fit, and its sheets."""
+
+    rows = [row for volume in c.volumes for row in _volume(volume, words)]
+    area_names = [name for name, _, _, _ in c.areas]
+    text = (
+        "Sheets: a plan of every line on the licence; each line's joint 3-D model beside its "
+        "2.5-D sections; each model's depth slices, each chargeability fit's apart"
+    )
+    if area_names:
+        text += f"; each detail area's plan ({_listed(area_names)})"
+    return rows + [
+        fact(DIAGRAMS, text + ".", "this package's sheets"),
+        fact(
+            BALANCED,
+            "Every joint 3-D model is drawn at every depth its run wrote, each chargeability fit "
+            "and the resistivity on one stretch each over its resolved cells not held at a "
+            "bound, the stretch stated beside its colour bar.",
+            "this package's sheets",
+        ),
+    ]
+
+
 def _volume(volume: Any, words: Any) -> list[Row]:
     meta = volume.metadata
     source = f"ip.process run {volume.run_id}, IP_3D_Inversion_Metadata_v01.json"
-    text = f"Joint 3-D model {volume.run_id} of {_listed(volume.lines)}"
+    name = f"Joint 3-D model {volume.run_id}" + (
+        f", chargeability fit of {_listed(volume.chargeability_lines)}" if volume.fits > 1 else ""
+    )
+    text = f"{name} of {_listed(volume.lines)}"
     if meta.get("method"):
         text += f": {meta['method']}"
     text += (
@@ -1173,9 +1197,13 @@ def _volume(volume: Any, words: Any) -> list[Row]:
         rows.append(
             fact(
                 OTHER_DATA,
-                f"Joint 3-D model {volume.run_id}: {_listed(alone)} inverted for resistivity "
-                "only, as the receiver measured chargeability over another decay window; the "
-                f"model's chargeability is that of {_listed(volume.chargeability_lines)}.",
+                f"{name}: {_listed(alone)} not in its chargeability, "
+                + (
+                    "each decay window being fitted on its own; "
+                    if volume.fits > 1
+                    else "inverted for resistivity only; "
+                )
+                + f"the chargeability is that of {_listed(volume.chargeability_lines)}.",
                 source,
             )
         )
@@ -1183,7 +1211,7 @@ def _volume(volume: Any, words: Any) -> list[Row]:
         rows.append(
             fact(
                 SPACING,
-                f"Joint 3-D model {volume.run_id}: the ground its "
+                f"{name}: the ground its "
                 f"{'chargeability ' if alone else ''}lines constrain is the "
                 f"{meta['footprint_basis']}"
                 + (
@@ -1205,8 +1233,7 @@ def _volume(volume: Any, words: Any) -> list[Row]:
         rows.append(
             fact(
                 SPACING,
-                f"Joint 3-D model {volume.run_id}: nearest distance between its lines: "
-                f"{_listed(separations)}.",
+                f"{name}: nearest distance between its lines: {_listed(separations)}.",
                 source,
             )
         )
@@ -1214,8 +1241,7 @@ def _volume(volume: Any, words: Any) -> list[Row]:
         rows.append(
             fact(
                 AGGREGATION,
-                f"Joint 3-D model {volume.run_id}: chargeable threshold "
-                f"{volume.chargeable_mv_v:.1f} mV/V.",
+                f"{name}: chargeable threshold {volume.chargeable_mv_v:.1f} mV/V.",
                 source,
             )
         )

@@ -1,4 +1,4 @@
-"""``ip.package``: the 2.5-D sections and joint 3-D models of finished IP runs drawn as A4 sheets."""
+"""``ip.package``: the 2.5-D sections of finished IP runs drawn as A4 sheets."""
 
 from __future__ import annotations
 
@@ -25,7 +25,6 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         native_path(operation),
         output,
         ip_runs=operation.paths("ip_runs"),
-        ip_volume_runs=operation.paths("ip_volume_runs"),
     )
 
 
@@ -39,8 +38,8 @@ OPERATION = ScientificOperation(
     id="ip.package",
     phase_id="11",
     run=_run,
-    input_keys=("ip_runs", "ip_volume_runs"),
-    run_folder_inputs=("ip_runs", "ip_volume_runs"),
+    input_keys=("ip_runs",),
+    run_folder_inputs=("ip_runs",),
     native_spec=True,
     native_keys=frozenset(
         {

@@ -13,7 +13,9 @@ geophysics and base, listed from the top so that the base (the licence, its area
 terrain hillshade) is drawn beneath everything else. Within each,
 a group per package holds the package's own groups. A package's outlines (the licence and areas
 every package draws its maps in) go to the context group, hidden, since the base draws the
-licence and areas once. The declared geological maps are filled in the base, beneath every
+licence and areas once; so do the copies a package draws of layers another package owns: the
+mapped structures beside the Geology package, and the IP 3-D package's lines beside the IP
+package. The declared geological maps are filled in the base, beneath every
 package; where a package draws grids, their contacts are drawn again at the top of the context
 group, above every grid, since the grids would hide the fill.
 """
@@ -68,6 +70,7 @@ PACKAGE_CATEGORIES = {
     "geochemistry": "Geochemistry",
     "magnetics": "Geophysics",
     "ip": "Geophysics",
+    "ip-3d": "Geophysics",
     "mineral systems": "Remote sensing",
     "drillholes": "Drilling",
     "model check": "Drilling",
@@ -264,6 +267,8 @@ def write_licence_project(
         for record in package.project["layers"]
     )
     structures = any(package.kind == "geology" for package in packages)
+    # The IP 3-D package draws the same lines as the IP package; beside it, its copy is context.
+    sections = any(package.kind == "ip" for package in packages)
     layers = []
     for category in CATEGORIES:
         if category == BASE:
@@ -277,6 +282,7 @@ def write_licence_project(
                     record["group"] == package_outputs.OUTLINES
                     or (bool(geology) and record["group"] == geology_map.GROUP)
                     or (structures and record["group"] == geology_map.STRUCTURES_GROUP)
+                    or (sections and package.kind == "ip-3d" and record["group"] == "Lines")
                 )
                 if (CONTEXT if outline else package.category) != category:
                     continue

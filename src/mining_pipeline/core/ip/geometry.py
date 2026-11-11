@@ -211,6 +211,35 @@ class DrapedReadings(NamedTuple):
     notes: tuple[str, ...]
 
 
+class DrapedChargeability(NamedTuple):
+    """The readings of one chargeability fit as an IP survey draped on a mesh."""
+
+    #: The readings in the survey's order.
+    readings: Any
+    survey: Any
+    #: Row of each IP datum in the readings the survey was drawn from.
+    indices: np.ndarray
+
+
+def drape_chargeability(
+    frame, rows: np.ndarray, locations_of: Callable[[Any], dict[str, np.ndarray]], mesh, active
+) -> DrapedChargeability:
+    """The IP survey of ``frame``'s ``rows`` (a flag per row), draped on ``mesh``'s active
+    topography. ``frame`` is in the DC survey's order, as ``drape_readings`` returns it, so the
+    rows are located exactly as their DC rows were."""
+
+    indices = np.flatnonzero(np.asarray(rows, dtype=bool))
+    ip_frame = frame.iloc[indices].reset_index(drop=True)
+    ip_dc_survey, ip_order = build_dc_survey(ip_frame, locations_of(ip_frame))
+    if len(ip_frame):
+        ip_dc_survey.drape_electrodes_on_topography(mesh, active, option="top")
+    return DrapedChargeability(
+        ip_frame.iloc[ip_order].reset_index(drop=True),
+        ip_survey_from(ip_dc_survey),
+        indices[ip_order],
+    )
+
+
 def drape_readings(
     frame,
     locations_of: Callable[[Any], dict[str, np.ndarray]],
@@ -228,11 +257,7 @@ def drape_readings(
     survey, order = build_dc_survey(frame, locations_of(frame))
     survey.drape_electrodes_on_topography(mesh, active, option="top")
     frame = frame.iloc[order].reset_index(drop=True)
-    ip_indices = np.flatnonzero(frame["use_ip"].to_numpy(bool))
-    ip_frame = frame.iloc[ip_indices].reset_index(drop=True)
-    ip_dc_survey, ip_order = build_dc_survey(ip_frame, locations_of(ip_frame))
-    if len(ip_frame):
-        ip_dc_survey.drape_electrodes_on_topography(mesh, active, option="top")
+    charge = drape_chargeability(frame, frame["use_ip"].to_numpy(bool), locations_of, mesh, active)
     k = factors_of(frame)
     rho_a = k * frame["r_ohm"].to_numpy(float)
     positive = rho_a > 0
@@ -247,9 +272,9 @@ def drape_readings(
         readings=frame,
         survey=survey,
         order=order,
-        ip_readings=ip_frame.iloc[ip_order].reset_index(drop=True),
-        ip_survey=ip_survey_from(ip_dc_survey),
-        ip_indices=ip_indices[ip_order],
+        ip_readings=charge.readings,
+        ip_survey=charge.survey,
+        ip_indices=charge.indices,
         geometric_factors=k,
         background_rho=float(np.median(rho_a[positive])) if positive.any() else 100.0,
         notes=notes,

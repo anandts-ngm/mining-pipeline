@@ -39,6 +39,7 @@ __all__ = [
     "magnetic_field_drapes",
     "model_check_channels",
     "name_scopes",
+    "name_fits",
     "open_shells",
     "outline_overlay",
     "section_layers",
@@ -303,6 +304,9 @@ IP_DOI_FIELDS = ("sensitivity_doi_ip_index", "doi_ip_index")
 #: conductor and resistor shells (``DC_QUANTITIES``) are judged against.
 DC_DOI_FIELDS = ("sensitivity_doi_dc_index", "doi_dc_index")
 DC_QUANTITIES = frozenset({"conductivity", "resistivity"})
+#: A joint 3-D IP model's chargeable ground split by its resistivity (``ip.contracts``): judged,
+#: as the chargeability is, against the chargeability's depth of investigation.
+CLASS_QUANTITIES = frozenset({"chargeable_conductive", "chargeable_resistive"})
 
 
 #: How many times finer than its display cell a solid and its faint shell are contoured. On a
@@ -320,6 +324,8 @@ QUANTITY_FIELDS = {
     "chargeability": "chargeability_mv_v",
     "conductivity": "conductivity_ms_m",
     "resistivity": "resistivity_ohm_m",
+    "chargeable_conductive": "chargeable_conductive_ratio",
+    "chargeable_resistive": "chargeable_resistive_ratio",
 }
 
 
@@ -376,7 +382,7 @@ def doi_solids(shells: Sequence[dict], terrain, *, magnetic: float, ip: float) -
             values_field = shell.get("quantity_field") or QUANTITY_FIELDS.get(quantity)
             fields, level = (
                 (IP_DOI_FIELDS, ip)
-                if quantity == "chargeability"
+                if quantity == "chargeability" or quantity in CLASS_QUANTITIES
                 else (DC_DOI_FIELDS, ip)
                 if quantity in DC_QUANTITIES
                 else (
@@ -459,6 +465,32 @@ def doi_solids(shells: Sequence[dict], terrain, *, magnetic: float, ip: float) -
         del mesh
 
 
+def name_fits(shells: Sequence[dict], run: Path) -> None:
+    """Give each chargeability shell of a joint 3-D IP model with more than one chargeability
+    fit the lines of its fit (``scope_lines``), so the page tells the fits apart under one area:
+    each fit's lines measured chargeability over their own decay window, and its shells are
+    drawn at its own levels."""
+
+    from mining_pipeline.core.ip.contracts import IP3D_SCOPE, chargeability_views
+
+    path = Path(run) / "inversion" / IP3D_SCOPE / f"{IP3D_SCOPE}_Inversion_Metadata_v01.json"
+    if not path.is_file():
+        return
+    views = chargeability_views(json.loads(path.read_text(encoding="utf-8")))
+    if len(views) < 2:
+        return
+    lines = {
+        str(view["chargeability_scope"]): ", ".join(
+            str(line["line_id"]) for line in view["lines"] if line.get("chargeability_inverted")
+        )
+        for view in views
+    }
+    for shell in shells:
+        scope = str(shell.get("scope") or "").rpartition(": ")[2]
+        if scope in lines:
+            shell["scope_lines"] = lines[scope]
+
+
 def name_scopes(shells: Sequence[dict], areas: Sequence[tuple[str, Any]]) -> None:
     """Name each inversion by the area nearest its shells' centre and the survey it inverted, so
     the page can head a run's shells with words rather than its run and block identifiers."""
@@ -477,6 +509,8 @@ def name_scopes(shells: Sequence[dict], areas: Sequence[tuple[str, Any]]) -> Non
             if quantity == "conductivity"
             else "3-D IP resistors"
             if quantity == "resistivity"
+            else "3-D IP chargeable ground by resistivity"
+            if quantity in CLASS_QUANTITIES
             else "ground magnetics"
             if "GROUND" in scope
             else "airborne magnetics"
@@ -505,7 +539,13 @@ def open_shells(shells: Sequence[dict]) -> None:
     its 90th percentile. These open even where their campaign keeps them from planning; every
     other shell opens hidden. A joint IP model's resistors open with none of their shells shown,
     so the opening view is not crowded around its chargeability and conductor shells; the reader
-    turns them on."""
+    turns them on.
+
+    Each quantity of an inversion also has a leading shell (``leading``), which the layer list
+    shows at the inversion's head, shown or not, while its other levels wait under its further
+    thresholds: the shell at its first fixed level where it has one, else at its 90th
+    percentile. So a resistor shell, which opens hidden, is still one click away rather than
+    behind the further thresholds."""
 
     groups: dict[str, list[dict]] = {}
     for shell in shells:
@@ -538,6 +578,22 @@ def open_shells(shells: Sequence[dict]) -> None:
         if opened is not None:
             opened["visible_default"] = True
             opened["shown_despite_exclusion"] = True
+        for quantity in dict.fromkeys(name for name, _, _ in kind.values()):
+            own = [shell for shell in group if kind[id(shell)][0] == quantity]
+            fixed = sorted(
+                (shell for shell in own if kind[id(shell)][1] == "absolute"),
+                key=lambda shell: int(shell.get("rank") or 0),
+            )
+            lead = next(iter(fixed), None) or next(
+                (
+                    shell
+                    for shell in own
+                    if kind[id(shell)][1] == "percentile" and kind[id(shell)][2] == 90.0
+                ),
+                None,
+            )
+            for shell in own:
+                shell["leading"] = shell is lead
 
 
 def _scope_footprint(scope_dir: Path, scope: str):

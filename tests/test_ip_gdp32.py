@@ -382,26 +382,28 @@ def test_the_row_columns_carry_zonge_s_names_and_the_sem_sets_the_chargeability_
     )
 
 
-def test_lines_under_different_chargeability_definitions_are_not_inverted_together(
-    tmp_path, monkeypatch
-):
-    import pandas as pd
+def test_lines_under_different_chargeability_definitions_are_fitted_apart():
+    """Two decay windows are two quantities: each window's lines are a chargeability fit of
+    their own, the fit of most lines first, and each line's record names its fit."""
 
-    frame = pd.DataFrame({"line_id": ["A", "B"]})
+    from mining_pipeline.core.ip.chargeability_groups import chargeability_groups
+
+    iris = "IRIS M chargeability over 240-1840 ms after turn-off"
     facts = (
         {"line_id": "A", "chargeability": MX.label},
-        {"line_id": "B", "chargeability": "IRIS M chargeability over 240-1840 ms after turn-off"},
+        {"line_id": "B", "chargeability": iris},
+        {"line_id": "C", "chargeability": iris},
     )
-    monkeypatch.setattr(inversion_3d, "_line_readings", lambda support, terrain: (frame, facts))
-    with pytest.raises(ValueError, match="different decay windows"):
-        inversion_3d.invert_lines_3d(
-            SimpleNamespace(lines=[1, 2]),
-            tmp_path,
-            data_prefix="T",
-            target_epsg=32647,
-            terrain_of=None,
-            settings=Settings3D(),
-        )
+    groups = chargeability_groups(facts, frozenset())
+    assert [(group.scope, group.definition, group.lines) for group in groups] == [
+        ("IP_3D", iris, ("B", "C")),
+        ("IP_3D_2", MX.label, ("A",)),
+    ]
+    assert [line["chargeability_group"] for line in facts] == [2, 1, 1]
+    # One window is one fit, and its records are left as they were.
+    alone = ({"line_id": "A", "chargeability": MX.label},)
+    assert len(chargeability_groups(alone, frozenset())) == 1
+    assert "chargeability_group" not in alone[0]
 
 
 def test_a_line_of_another_chargeability_definition_joins_as_resistivity_only(

@@ -192,7 +192,9 @@ def execute(
     for volume_run in ip_volume_runs:
         run_id = _run_id(volume_run)
         runs["ip_volume"].append(run_id)
-        shells += _shells(bodies.load_bodies(Path(volume_run) / "inversion"), run_id)
+        own = _shells(bodies.load_bodies(Path(volume_run) / "inversion"), run_id)
+        licence_scene.name_fits(own, Path(volume_run))
+        shells += own
     licence_scene.doi_solids(
         shells, terrain, magnetic=spec.magnetic_doi_threshold, ip=spec.ip_doi_threshold
     )
@@ -391,6 +393,13 @@ def _notes(
         "logarithmic scale, and a cell the inversion held at a bound it was given (a "
         "resistivity floor or ceiling, the chargeability ceiling) is unknown and inside no "
         "shell.",
+        "A joint 3-D IP model also draws its chargeable ground split by the resistivity around "
+        "it: the chargeability at or above its chargeable threshold in the cells below the "
+        "model's median resistivity (chargeable, conductive) and in those at or above it "
+        "(chargeable, resistive), where both are resolved, hidden until turned on. Where a "
+        "model's lines measured chargeability over two decay windows, each window's lines are "
+        "fitted on their own on the one resistivity, and their shells are named by those lines "
+        "and drawn at their own levels.",
     ]
     if historical:
         notes.append(

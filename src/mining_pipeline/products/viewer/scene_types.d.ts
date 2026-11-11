@@ -69,6 +69,7 @@ type SceneBody = SceneMeshRecord & EvidenceRecord & {
     scope?: string;
     scope_area?: string;
     scope_method?: string;
+    scope_lines?: string;
     quantity?: string;
     unit?: string;
     level?: number | string | null;
@@ -76,6 +77,7 @@ type SceneBody = SceneMeshRecord & EvidenceRecord & {
     level_tag?: string;
     percentile?: number | null;
     visible_default?: boolean;
+    leading?: boolean;
     planning_excluded?: boolean;
     shown_despite_exclusion?: boolean;
     exclusion_reason?: string;

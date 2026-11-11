@@ -810,8 +810,9 @@ def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
     """A resistor shell is contoured from the model's resistivity in ohm m and judged against the
     resistivity's DOI index, not the chargeability's. Its inversion is headed as resistors and
     opens with none of its shells shown, while the conductors and chargeability beside it open on
-    theirs; it is drawn at the bright end of the resistivity palette, brighter at its core, as
-    the conductors are drawn at its dark end, and the view's notes say so."""
+    theirs; its 90th-percentile shell still leads its list rather than waiting under the further
+    thresholds. It is drawn at the bright end of the resistivity palette, brighter at its core,
+    as the conductors are drawn at its dark end, and the view's notes say so."""
 
     import pyvista as pv
     from shapely.geometry import box
@@ -879,6 +880,8 @@ def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
     open_shells(shells)
     assert not any(shell["visible_default"] for shell in resistors)
     assert all(shell["visible_default"] for shell in beside)
+    assert [shell["percentile"] for shell in resistors if shell["leading"]] == [90.0]
+    assert all(shell["leading"] for shell in beside)
     name_scopes(shells, [("Near", box(WEST, SOUTH, WEST + 400, SOUTH + 400))])
     assert {shell["scope_method"] for shell in resistors} == {"3-D IP resistors"}
 

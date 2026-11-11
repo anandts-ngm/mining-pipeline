@@ -921,7 +921,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     S.bodies.forEach((bd, i) => { const k = bd.scope || ''; (byScope[k] = byScope[k] || []).push(i); });
     const shellName = SceneInspection.shellName;
     function scopeTitle(scope) { const bd = S.bodies[byScope[scope][0]]; if (bd.scope_area || bd.scope_method)
-        return [bd.scope_area && say(bd.scope_area), bd.scope_method && say(bd.scope_method)].filter(Boolean).join(' — '); const info = blockInfo[scope]; return info ? say(info.title) : scope.replace(/_/g, ' '); }
+        return [bd.scope_area && say(bd.scope_area), bd.scope_method && say(bd.scope_method)].filter(Boolean).join(' — ') + (bd.scope_lines ? ` (${bd.scope_lines})` : ''); const info = blockInfo[scope]; return info ? say(info.title) : scope.replace(/_/g, ' '); }
     function categoryOf(record, kind) { if (record.category)
         return record.category; if (kind === 'textured')
         return String(record.group || '').startsWith('Surface samples') ? 'geochemistry' : 'geophysics'; return 'context'; }
@@ -1089,7 +1089,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             drilling += `<div class="grpnote">${escapeHTML(say('No display trajectory: collar or trajectory coordinates are incomplete. Inspect source records:'))} ${drillLogData.unlocated_hole_indices.map(i => `<button type="button" data-inspect="hole:${i}">${escapeHTML(S.drillholes[i].id)}</button>`).join(' ')}</div>`;
         html += group('layers-drilling', 'Drilling', drilling, true);
         let geo = '';
-        // Each inversion lists the shells it opens with; its other thresholds wait one click away.
+        // Each inversion lists the shells it opens with and each quantity's leading shell; its other thresholds wait one click away.
         const shellRow = (i) => {
             const bd = S.bodies[i];
             const c = bd.colour.map(v => Math.round(v * 255));
@@ -1111,7 +1111,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             let rows = '';
             Object.keys(byScope).filter(scope => inArea(S.bodies[byScope[scope][0]], area)).forEach(scope => {
                 rows += `<div class="grpnote"><b>${escapeHTML(scopeTitle(scope))}</b></div>`;
-                const first = byScope[scope].filter(i => S.bodies[i].visible_default !== false), rest = byScope[scope].filter(i => S.bodies[i].visible_default === false);
+                const head = (i) => S.bodies[i].visible_default !== false || !!S.bodies[i].leading, first = byScope[scope].filter(head), rest = byScope[scope].filter(i => !head(i));
                 rows += first.map(shellRow).join('');
                 if (rest.length) {
                     const key = 'more-' + scope, open = groupOpen[key] ?? rest.some(i => visible[i]);

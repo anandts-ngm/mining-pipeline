@@ -31,6 +31,72 @@ IP3D_CONDUCTOR_SCOPE = "IP_3D_Conductors"
 #: upper percentiles. Silicification and quartz veining often read resistive in epithermal and
 #: intrusion-related gold systems, so the resistivity's highs are drawn as well as its lows.
 IP3D_RESISTOR_SCOPE = "IP_3D_Resistors"
+#: The body set of its chargeable ground split by the resistivity around it: shells of the
+#: chargeability over its fit's chargeable threshold, one in the cells whose resistivity is
+#: below the model's split (``CHARGEABLE_CONDUCTIVE``, sulphide-rich or graphitic ground) and one
+#: in those at or above it (``CHARGEABLE_RESISTIVE``, sulphides in silicified or quartz-rich
+#: rock), each contoured at 1, the threshold itself, from the model field of its name.
+IP3D_CLASS_SCOPE = "IP_3D_Classes"
+CHARGEABLE_CONDUCTIVE = "chargeable_conductive"
+CHARGEABLE_RESISTIVE = "chargeable_resistive"
+CLASS_FIELDS = {
+    CHARGEABLE_CONDUCTIVE: "chargeable_conductive_ratio",
+    CHARGEABLE_RESISTIVE: "chargeable_resistive_ratio",
+}
+#: The unit the class shells' level is stated in: times the chargeable threshold of the fit
+#: whose ground the cell lies in.
+CLASS_UNIT = "x threshold"
+#: The model field naming, cell by cell, the chargeability fit whose ground the cell lies in
+#: (1 for the first), written where a model holds more than one (``chargeability_views``).
+CHARGEABILITY_GROUP_FIELD = "chargeability_group"
+
+
+def chargeability_scope(group: int) -> str:
+    """The body set of a joint 3-D model's ``group``-th chargeability fit: the first is
+    ``IP3D_SCOPE``, as in a model of one fit, and each further one ``IP_3D_<group>``."""
+
+    return IP3D_SCOPE if group == 1 else f"{IP3D_SCOPE}_{group}"
+
+
+def chargeability_views(metadata: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """A joint 3-D model's record as one record per chargeability fit, each read as the record
+    of a model of that fit alone.
+
+    A model whose lines measured chargeability over more than one decay window fits each
+    window's readings on their own, on its one conductivity, and records each fit under
+    ``chargeability_groups`` (its scope, lines, decay window, readings, fit, depth of
+    investigation, chargeable threshold, cells held at a bound, ground and decision state). Each
+    view is the model's record with those in place of the first fit's and with only that fit's
+    lines marked ``chargeability_inverted``, and names its fit (``chargeability_group``, the
+    value of ``CHARGEABILITY_GROUP_FIELD`` in its ground) and scope (``chargeability_scope``). A
+    model of one fit gives its own record, as the first fit."""
+
+    groups = metadata.get("chargeability_groups") or ()
+    if not groups:
+        return [{**metadata, "chargeability_group": 1, "chargeability_scope": IP3D_SCOPE}]
+    views = []
+    for group in groups:
+        own = {str(line) for line in group.get("lines") or ()}
+        lines = [
+            {**line, "chargeability_inverted": str(line.get("line_id")) in own}
+            for line in metadata.get("lines") or ()
+        ]
+        record = {
+            key: value
+            for key, value in group.items()
+            if key not in ("group", "scope", "lines", "chargeability", "readings")
+        }
+        views.append(
+            {
+                **metadata,
+                **record,
+                "lines": lines,
+                "chargeability_group": int(group["group"]),
+                "chargeability_scope": str(group["scope"]),
+            }
+        )
+    return views
+
 
 DOI_DISPLAY_THRESHOLD = 0.4
 

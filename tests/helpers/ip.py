@@ -86,10 +86,12 @@ def mixed_readings():
 REMOTE = 99999.9921875
 
 
-def _write_bin(path, readings, *, gps=(49.2, 113.5)):
+def _write_bin(path, readings, *, gps=(49.2, 113.5), delay_ms=240.0):
     """An IRIS binary with the layout the reader expects (version 2, moretmeasure 3).
 
     ``gps`` is the latitude and longitude every reading stores; Altan Jim's files store 0, 0.
+    ``delay_ms`` is where its twenty 80 ms windows start, which sets the decay window its
+    chargeability covers.
     """
 
     header = struct.pack(
@@ -102,7 +104,7 @@ def _write_bin(path, readings, *, gps=(49.2, 113.5)):
             1,
             3,
             2000.0,
-            240.0,
+            float(delay_ms),
             1,
             0,
             r["x_a"],

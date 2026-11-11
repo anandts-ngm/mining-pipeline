@@ -13,8 +13,12 @@ const SceneInspection = (() => {
     function levelText(body) { const level = Number(body.level); if (!isFinite(level))
         return ""; const unit = body.unit || ""; return (unit === "SI" ? String(Number(level.toPrecision(2))) : level.toLocaleString("en", { maximumFractionDigits: 1 })) + (unit ? " " + unit : ""); }
     // A shell by its quantity and level, as the layer tree, legend, details and snapshot name it.
+    // The chargeable ground split by the resistivity is drawn at its fit's chargeable threshold.
+    const CLASS_NAMES = { chargeable_conductive: "Chargeable, conductive", chargeable_resistive: "Chargeable, resistive" };
     function shellName(body) {
         const key = String(body.quantity || "").toLowerCase();
+        if (CLASS_NAMES[key])
+            return `${say(CLASS_NAMES[key])} (${say("chargeable threshold")})`;
         if (!QUANTITY_NAMES[key] || body.level == null)
             return body.name;
         const tag = body.level_kind === "absolute" ? say(key === "chargeability" ? "chargeable threshold" : "fixed cutoff") : (body.percentile != null ? `P${Math.round(body.percentile)}` : "");

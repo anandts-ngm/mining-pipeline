@@ -1,13 +1,16 @@
-"""The IP package's standard outputs (``products.package_outputs``), beside its sheets.
+"""The IP packages' standard outputs (``products.package_outputs``), beside their sheets.
 
-The GeoPackage holds the lines, their electrodes with station chainage, the stretches where each
-section reaches its run's chargeable threshold inside its IP depth of investigation, the shell,
-conductor and resistor footprints of each joint 3-D model, the detail areas and the licence.
-``rasters/`` holds the depth slices the sheets draw, each with a layer marking the cells beyond
-the model's depth of investigation, which the sheets fade. The tables are the numbers behind the
-sheets: the lines, the readings set aside, the fits, the colour stretches, the chargeable
-stretches and the depth slices, beside the package's Table 1 (``products.table1``). Everything is
-read from what the package drew; nothing is recalculated.
+The IP package (``SECTIONS``) holds in its GeoPackage the lines, their electrodes with station
+chainage, the stretches where each section reaches its run's chargeable threshold inside its IP
+depth of investigation, the detail areas and the licence; its tables are the lines, the readings
+set aside, the fits, the colour stretches and the chargeable stretches. The IP 3-D package
+(``VOLUMES``) holds the lines and, of each joint 3-D model, the shell, conductor, resistor and
+class footprints, and in ``rasters/`` the depth slices the sheets draw, each with a layer marking
+the cells beyond the model's depth of investigation, which the sheets fade; its tables are the
+lines, the fits, the colour stretches and the depth slices. A model with more than one
+chargeability fit gives each fit its own chargeability slices, footprints and rows. Both close
+with the package's Table 1 (``products.table1``). Everything is read from what the package
+drew; nothing is recalculated.
 
 The words the sheets and Table 1 share for what a run recorded (why readings were set aside, how
 a fit ended, which index judged the depth of investigation, the declared exclusions and repeat
@@ -27,6 +30,9 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.ip.contracts import (
+    CHARGEABLE_CONDUCTIVE,
+    CHARGEABLE_RESISTIVE,
+    IP3D_CLASS_SCOPE,
     IP3D_CONDUCTOR_SCOPE,
     IP3D_RESISTOR_SCOPE,
     IP3D_SCOPE,
@@ -44,6 +50,8 @@ if TYPE_CHECKING:
     from mining_pipeline.products.ip_package import _Context, _Section
 
 __all__ = [
+    "SECTIONS",
+    "VOLUMES",
     "BEYOND_ALPHA",
     "DOI_SHORT",
     "DOI_WORDS",
@@ -63,6 +71,12 @@ __all__ = [
     "write_outputs",
 ]
 
+#: The two IP packages, by the ``package`` their index names: the 2.5-D sections of the lines,
+#: and the joint 3-D models of some of them, which the licence project files beside each other.
+SECTIONS, VOLUMES = "ip", "ip-3d"
+#: The colour each class of chargeable ground is outlined in, where the 3-D view draws its
+#: shells on the chargeability's palette (``scene_compose.SHELL_POSITIONS``).
+CLASS_POSITIONS = {CHARGEABLE_CONDUCTIVE: 0.18, CHARGEABLE_RESISTIVE: 0.56}
 #: The opacity, of 255, a depth sheet gives a slice's cells inside and beyond the model's depth
 #: of investigation. The project draws the slice opaque and lays a white mask over the cells
 #: beyond, at the opacity that leaves them the same share of the colour the cells inside keep.
@@ -89,6 +103,7 @@ SHELL_FOOTPRINTS = {
     IP3D_SCOPE: ("shell_footprints", "shell footprints", "chargeability"),
     IP3D_CONDUCTOR_SCOPE: ("conductor_footprints", "conductor footprints", "conductivity"),
     IP3D_RESISTOR_SCOPE: ("resistor_footprints", "resistor footprints", "resistivity"),
+    IP3D_CLASS_SCOPE: ("class_footprints", "chargeable ground by resistivity", "classes"),
 }
 STRETCH_COLUMNS = (
     "line_id", "run_id", "from_m", "to_m", "length_m", "peak_mv_v", "peak_depth_m",
@@ -113,6 +128,8 @@ def fit_record(fit: dict) -> dict:
 def methods(c: _Context) -> list[str]:
     """What the package does, for its Methods sheet."""
 
+    if c.kind == VOLUMES:
+        return _volume_methods(c)
     charge = color_ramps.PALETTE_NAMES[color_ramps.palette_of("chargeability")]
     rho = color_ramps.PALETTE_NAMES[color_ramps.palette_of("resistivity")]
     statements = [
@@ -133,41 +150,54 @@ def methods(c: _Context) -> list[str]:
         "higher) between the ground and its IP depth of investigation, with the peak value, its "
         "depth and the shallowest depth at the threshold.",
     ]
-    if c.volumes:
+    statements.append(
+        "GeoPackage: the lines, their electrodes with station chainage, the chargeable "
+        "stretches, the detail areas and the licence, each with the style it is drawn in. "
+        "Tables: the lines, the readings set aside, the fits, the colour stretches and the "
+        "chargeable stretches."
+    )
+    return [*statements, *geology_map.statement(c.geology, drawn=geology_map.FILLED)]
+
+
+def _volume_methods(c: _Context) -> list[str]:
+    """What the IP 3-D package does, for its Methods sheet."""
+
+    statements = [
+        "Each joint 3-D model was inverted by ip.process on one topography-following octree: "
+        "the DC readings of every line recover one bounded log-conductivity model, then the "
+        "chargeability is recovered with that conductivity fixed. A model whose lines measured "
+        "chargeability over more than one decay window fits each window's readings on their own "
+        "on that conductivity, each fit with its own chargeable threshold, depth of "
+        "investigation, shells and ground (the lines' electrodes widened by half their spacing, "
+        "split where two fits meet along the line midway between their nearest electrodes); a "
+        "fit's values are never compared with another's.",
+        "Joint 3-D model along a line: the model cell under each point of the vertical plane "
+        "through the line's stations, as inverted, beside the line's 2.5-D sections on the "
+        "line's colour stretch. Depth slices: as the run wrote them, on one stretch per quantity "
+        "and chargeability fit over the cells inside the model's depth of investigation (DOI "
+        "index at or below its level) and not held at a bound, the cells beyond it faded.",
+        "Shell footprints: the outline in plan of each body the run drew at its chargeability "
+        "levels, each fit's apart. Conductor footprints: the same of each conductor shell "
+        "(conductivity at its percentile levels, in mS/m), in the colour its resistivity takes "
+        "on the resistivity slices; resistor footprints the same of each resistor shell "
+        "(resistivity at its percentile levels, in ohm m). Chargeable ground by resistivity: "
+        "the outline of each shell of the chargeability at or above its fit's chargeable "
+        "threshold in the cells below the model's median resistivity (chargeable, conductive) "
+        "and at or above it (chargeable, resistive).",
+    ]
+    if any(volume.unfitted for volume in c.volumes):
         statements.append(
-            "Joint 3-D model: the model cell under each point of the vertical plane through a "
-            "line's stations, as inverted, on the line's colour stretch; and the depth slices its "
-            "run wrote, on one stretch per quantity over the cells inside the model's depth of "
-            "investigation (DOI index at or below its level), the cells beyond it faded. Shell "
-            "footprints: the outline in plan of each body the run drew at its chargeability "
-            "levels, as the run wrote them. Conductor footprints: the same of each conductor "
-            "shell the run drew (conductivity at its percentile levels, in mS/m), in the colour "
-            "its resistivity takes on the resistivity slices. Resistor footprints: the same of "
-            "each resistor shell the run drew (resistivity at its percentile levels, in ohm m), "
-            "in the colour that resistivity takes on the resistivity slices."
-        )
-    if any(volume.resistivity_only for volume in c.volumes):
-        statements.append(
-            "A line a 3-D run inverted for resistivity only, its receiver measuring chargeability "
-            "over another decay window, has no 3-D chargeability panel; the run's chargeability "
-            "slices and shells keep to the ground of the lines whose chargeability it inverted, "
-            "its resistivity slices to the ground of all its lines."
+            "A line a 3-D run inverted for resistivity only has no 3-D chargeability panel; each "
+            "fit's chargeability slices and shells keep to the ground of its own lines, the "
+            "resistivity slices to the ground of every line."
         )
     statements.append(
-        "GeoPackage: the lines, their electrodes with station chainage, the chargeable stretches"
-        + (", the shell, conductor and resistor footprints" if c.volumes else "")
-        + ", the detail areas and the licence, each with the style it is drawn in. "
-        + (
-            "Rasters: the depth slices as their run wrote them, with a layer marking the cells "
-            "beyond the depth of investigation. "
-            if c.volumes
-            else ""
-        )
-        + "Tables: the lines, the readings set aside, the fits, the colour stretches, the "
-        "chargeable stretches" + (" and the depth slices." if c.volumes else ".")
+        "GeoPackage: the lines, the shell, conductor, resistor and class footprints, the detail "
+        "areas and the licence, each with the style it is drawn in. Rasters: the depth slices "
+        "as their run wrote them, with a layer marking the cells beyond the depth of "
+        "investigation. Tables: the lines, the fits, the colour stretches and the depth slices."
     )
-    drawn = SLICE_CONTACTS if c.volumes else geology_map.FILLED
-    return [*statements, *geology_map.statement(c.geology, drawn=drawn)]
+    return [*statements, *geology_map.statement(c.geology, drawn=SLICE_CONTACTS)]
 
 
 # ---- words -------------------------------------------------------------------------------------
@@ -371,17 +401,21 @@ def write_outputs(
     and facts. ``tables`` join the package's own: its Table 1, which the package assembled for
     its sheets."""
 
-    stretches = [
-        item for line in c.lines for item in chargeable_stretches(c.sections[line.line_id])
-    ]
+    stretches = (
+        [item for line in c.lines for item in chargeable_stretches(c.sections[line.line_id])]
+        if c.kind == SECTIONS
+        else []
+    )
     slices = _write_rasters(c, folder)
     layers = _layers(c, stretches)
-    title = f"{c.project}: DC/IP sections"
+    title = f"{c.project}: " + (
+        "DC/IP sections" if c.kind == SECTIONS else "joint 3-D DC/IP models"
+    )
     package_outputs.write_outputs(
         folder, stem, title=title, epsg=c.epsg, layers=layers,
         tables=[*_tables(c, stretches, slices), *tables], files=files, rasters=_rasters(slices),
     )  # fmt: skip
-    package_outputs.write_index(folder, stem, project=c.project, package="ip")
+    package_outputs.write_index(folder, stem, project=c.project, package=c.kind)
 
 
 def _layers(c: _Context, stretches: list[dict]) -> list[package_outputs.Layer]:
@@ -397,7 +431,7 @@ def _layers(c: _Context, stretches: list[dict]) -> list[package_outputs.Layer]:
     )
 
     crs = f"EPSG:{c.epsg}"
-    summary = _line_rows(c, stretches)
+    summary = _line_rows(c, stretches) if c.kind == SECTIONS else _volume_line_rows(c)
     lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         summary, geometry=[line.trace for line in c.lines], crs=crs
     )
@@ -432,33 +466,43 @@ def _layers(c: _Context, stretches: list[dict]) -> list[package_outputs.Layer]:
         package_outputs.Layer(
             "lines", lines, "DC/IP lines", "Lines", style=line_style, label="line_id"
         ),
-        package_outputs.Layer(
-            "chargeable_stretches", stretch_frame, "Chargeable stretches inside the IP DOI",
-            "Lines", style=single_symbol_qml(line_symbol(_rgba(top), 1.4), geometry_type=1),
-        ),
-        package_outputs.Layer(
-            "electrodes", electrodes, "Electrodes (station chainage)", "Lines",
-            style=single_symbol_qml(point_symbol("0,0,0,255", 0.9), geometry_type=0),
-            label="station_m", label_scale=package_outputs.DETAIL_LABEL_SCALE,
-        ),
-    ]  # fmt: skip
+    ]
+    if c.kind == SECTIONS:
+        layers += [
+            package_outputs.Layer(
+                "chargeable_stretches", stretch_frame, "Chargeable stretches inside the IP DOI",
+                "Lines", style=single_symbol_qml(line_symbol(_rgba(top), 1.4), geometry_type=1),
+            ),
+            package_outputs.Layer(
+                "electrodes", electrodes, "Electrodes (station chainage)", "Lines",
+                style=single_symbol_qml(point_symbol("0,0,0,255", 0.9), geometry_type=0),
+                label="station_m", label_scale=package_outputs.DETAIL_LABEL_SCALE,
+            ),
+        ]  # fmt: skip
     for volume in c.volumes:
         for scope, (name, words, quantity) in SHELL_FOOTPRINTS.items():
             shells = read_footprints(volume, c.epsg, scope=scope)
             if shells is None:
                 continue
-            # The chargeability shells keep to the lines whose chargeability was inverted; the
-            # conductors and resistors are the resistivity's, which every line speaks for.
+            # The chargeability shells keep to the lines whose chargeability their fit inverted;
+            # the conductors and resistors are the resistivity's, which every line speaks for.
             charge = quantity == "chargeability"
-            scale = c.volume_scales[(volume.run_id, "chargeability" if charge else "resistivity")]
+            scale = c.volume_scales[(volume.key, "chargeability" if charge else "resistivity")]
             lines = volume.chargeability_lines if charge else volume.lines
+            title = f"Joint 3-D model {words} ({volume.run_id}" + (
+                f", fit of {', '.join(volume.chargeability_lines)})"
+                if charge and volume.fits > 1
+                else ")"
+            )
             layers.append(
                 package_outputs.Layer(
-                    f"{name}_{_table_name(volume.run_id)}",
+                    f"{name}_{_table_name(volume.key)}",
                     shells.assign(run_id=volume.run_id, lines=", ".join(lines)),
-                    f"Joint 3-D model {words} ({volume.run_id})",
+                    title,
                     "Joint 3-D model shells",
-                    style=_shell_style(shells, scale, quantity),
+                    style=_class_style(shells)
+                    if quantity == "classes"
+                    else _shell_style(shells, scale, quantity),
                     visible=False,
                 )  # fmt: skip
             )
@@ -494,6 +538,30 @@ def _layers(c: _Context, stretches: list[dict]) -> list[package_outputs.Layer]:
     # The project opens on a depth slice where it draws any, so the maps are drawn as contacts
     # above the slices; otherwise they are filled beneath the lines, as on the plans.
     return layers + package_outputs.geology_layers(c.geology, fill=not c.volumes)
+
+
+def _class_style(shells) -> str:
+    """Each class's shell outlines in the colour the 3-D view draws its shells in."""
+
+    from mining_pipeline.products.qgis_project import categorized_qml, polygon_outline
+
+    palette = color_ramps.palette_of("chargeability")
+    return categorized_qml(
+        "quantity",
+        [
+            (
+                quantity,
+                quantity.replace("_", ", ", 1).capitalize(),
+                polygon_outline(
+                    ",".join(str(round(v * 255)) for v in color_ramps.sample(palette, position))
+                    + ",255",
+                    0.6,
+                ),
+            )
+            for quantity, position in CLASS_POSITIONS.items()
+        ],
+        geometry_type=2,
+    )
 
 
 def _shell_style(shells, scale: color_ramps.ColorScale, quantity: str = "chargeability") -> str:
@@ -585,10 +653,11 @@ def _write_rasters(c: _Context, folder: Path) -> list[_Slice]:
 
     found = []
     for volume in c.volumes:
-        run = sheet_package.safe_name(volume.run_id, "run")
+        run = sheet_package.safe_name(volume.key, "run")
         for depth, held in volume.slices.items():
             for name, label, index, _ in QUANTITIES:
-                if name not in held:
+                # The model's one resistivity is copied with its first fit.
+                if name not in held or (name == "resistivity" and volume.fit > 1):
                     continue
                 raster = f"rasters/{run}_{label}_{depth:03.0f}m.tif"
                 atomic_bytes(folder / raster, held[name].read_bytes())
@@ -604,8 +673,8 @@ def _write_rasters(c: _Context, folder: Path) -> list[_Slice]:
                     inside = int((np.isfinite(values) & resolved).sum())
                 found.append(
                     _Slice(
-                        run_id=volume.run_id, depth=depth, quantity=name, label=label,
-                        index=index, scale=c.volume_scales[(volume.run_id, name)], raster=raster,
+                        run_id=volume.key, depth=depth, quantity=name, label=label,
+                        index=index, scale=c.volume_scales[(volume.key, name)], raster=raster,
                         mask=mask, cells=int(np.isfinite(values).sum()), cells_inside_doi=inside,
                     )
                 )  # fmt: skip
@@ -728,7 +797,31 @@ def _line_rows(c: _Context, stretches: list[dict]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def _volume_line_rows(c: _Context) -> pd.DataFrame:
+    """One row per line of the IP 3-D package: its area, its run and the joint 3-D models and
+    fits that hold it."""
+
+    return pd.DataFrame(
+        [
+            {
+                "line_id": line.line_id,
+                "run_id": line.run_id,
+                "detail_area": c.area_of(line.line_id),
+                "models": ", ".join(
+                    volume.key for volume in c.volumes if line.line_id in volume.lines
+                ),
+                "chargeability_fits": ", ".join(
+                    volume.key for volume in c.volumes if line.line_id in volume.chargeability_lines
+                ),
+            }
+            for line in c.lines
+        ]
+    )
+
+
 def _tables(c: _Context, stretches: list[dict], slices: list[_Slice]) -> list:
+    if c.kind == VOLUMES:
+        return _volume_tables(c, slices)
     set_aside = [
         {
             "line_id": line.line_id,
@@ -759,24 +852,6 @@ def _tables(c: _Context, stretches: list[dict], slices: list[_Slice]) -> list:
                 _scale_row("2.5-D", line.line_id, line.run_id, s.scales[name])
                 | {"stretched_inside_doi": s.stretched_in_doi[name]}
             )
-    for volume in c.volumes:
-        for name, _, _, quantity in QUANTITIES:
-            # Lines inverted for resistivity only are in the DC fit and not the IP fit.
-            fitted = volume.chargeability_lines if name == "chargeability" else volume.lines
-            fits.append(
-                {
-                    "model": "joint 3-D", "lines": ", ".join(fitted),
-                    "run_id": volume.run_id, "quantity": quantity,
-                    **fit_record(volume.metadata.get(quantity.lower()) or {}),
-                }
-            )  # fmt: skip
-            scales.append(
-                _scale_row(
-                    "joint 3-D", ", ".join(fitted), volume.run_id,
-                    c.volume_scales[(volume.run_id, name)],
-                )
-                | {"stretched_inside_doi": True}
-            )  # fmt: skip
     tables = [
         package_outputs.Table("lines", _line_rows(c, stretches)),
         package_outputs.Table("readings_set_aside", pd.DataFrame(set_aside)),
@@ -786,8 +861,41 @@ def _tables(c: _Context, stretches: list[dict], slices: list[_Slice]) -> list:
             "chargeable_stretches", pd.DataFrame(stretches, columns=list(STRETCH_COLUMNS))
         ),
     ]
+    return tables
+
+
+def _volume_tables(c: _Context, slices: list[_Slice]) -> list:
+    """The IP 3-D package's tables: its lines, each model's DC fit and each chargeability fit,
+    the colour stretches and the depth slices."""
+
+    fits, scales = [], []
+    for volume in c.volumes:
+        for name, _, _, quantity in QUANTITIES:
+            # The model's one DC fit is listed with its first chargeability fit.
+            if name == "resistivity" and volume.fit > 1:
+                continue
+            fitted = volume.chargeability_lines if name == "chargeability" else volume.lines
+            fits.append(
+                {
+                    "model": "joint 3-D", "lines": ", ".join(fitted),
+                    "run_id": volume.run_id, "fit": volume.key, "quantity": quantity,
+                    **fit_record(volume.metadata.get(quantity.lower()) or {}),
+                }
+            )  # fmt: skip
+            scales.append(
+                _scale_row(
+                    "joint 3-D", ", ".join(fitted), volume.key,
+                    c.volume_scales[(volume.key, name)],
+                )
+                | {"stretched_inside_doi": True}
+            )  # fmt: skip
+    tables = [
+        package_outputs.Table("lines", _volume_line_rows(c)),
+        package_outputs.Table("fits", pd.DataFrame(fits)),
+        package_outputs.Table("colour_scales", pd.DataFrame(scales)),
+    ]
     if slices:
-        levels = {volume.run_id: volume.doi_threshold for volume in c.volumes}
+        levels = {volume.key: volume.doi_threshold for volume in c.volumes}
         tables.append(
             package_outputs.Table(
                 "depth_slices",

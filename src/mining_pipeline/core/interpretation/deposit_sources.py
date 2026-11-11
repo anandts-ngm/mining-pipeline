@@ -133,8 +133,11 @@ def ip_volume_cells(
     model, result, metadata: Mapping[str, Any], shells: Mapping[str, float], source: str
 ) -> Cells:
     """A joint 3-D model's lattice cells with chargeability and resistivity, the run's chargeable
-    threshold, its shells, and the median resistivity of the cells its resistivity DOI admits,
-    which divides conductive from resistive chargeable ground."""
+    threshold, its shells, and the resistivity dividing conductive from resistive chargeable
+    ground: the split the run recorded with its chargeable classes (``chargeable_classes``, the
+    median resistivity of its resolved core, by which it drew its class shells), else the median
+    resistivity of the cells its resistivity DOI admits. ``metadata`` is the record of one
+    chargeability fit (``ip.contracts.chargeability_views``)."""
 
     own, cells = lattice_cells(model, result, source)
     rho = np.asarray(
@@ -143,6 +146,14 @@ def ip_volume_cells(
     dc = _dc_keep(model, metadata)[own]
     usable = dc & np.isfinite(rho) & (rho > 0)
     threshold = metadata.get("chargeable_threshold_mv_v")
+    recorded = (metadata.get("chargeable_classes") or {}).get("resistivity_split_ohm_m")
+    split = (
+        float(recorded)
+        if recorded is not None
+        else float(np.median(rho[usable]))
+        if usable.any()
+        else None
+    )
     return Cells(
         source=source,
         method="ip_3d",
@@ -154,7 +165,7 @@ def ip_volume_cells(
         resistivity=rho,
         dc_supported=dc,
         chargeable_mv_v=float(threshold) if threshold is not None else None,
-        resistivity_split_ohm_m=float(np.median(rho[usable])) if usable.any() else None,
+        resistivity_split_ohm_m=split,
         conductor_ms_m=shells.get("conductor_ms_m"),
         resistor_ohm_m=shells.get("resistor_ohm_m"),
         z=cells.z,

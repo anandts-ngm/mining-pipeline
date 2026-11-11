@@ -21,7 +21,13 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .contracts import IP3D_CONDUCTOR_SCOPE, IP3D_RESISTOR_SCOPE, IP3D_SCOPE
+from .contracts import (
+    IP3D_CLASS_SCOPE,
+    IP3D_CONDUCTOR_SCOPE,
+    IP3D_RESISTOR_SCOPE,
+    IP3D_SCOPE,
+    chargeability_views,
+)
 
 __all__ = [
     "PackageLine",
@@ -30,7 +36,7 @@ __all__ = [
     "line_reciprocity",
     "read_footprints",
     "read_runs",
-    "read_volume",
+    "read_volumes",
     "sample_volume",
 ]
 
@@ -273,23 +279,31 @@ VOLUME_SLICES = {
 }
 #: The GeoPackage a 3-D run writes of each of its body sets' shell outlines in plan, one per
 #: connected body, by the set's scope: its chargeability shells, and beside them its conductor
-#: shells (runs since 6 November 2026) and its resistor shells (since 9 November 2026).
+#: shells (runs since 6 November 2026), its resistor shells (since 9 November 2026) and its
+#: chargeable ground split by the resistivity (since 11 November 2026). A model with more than
+#: one chargeability fit writes each fit's chargeability shells under the fit's own scope; a
+#: package volume holds them under ``IP3D_SCOPE``.
 FOOTPRINTS = {
     scope: f"{scope}_Inversion_Body_Footprints_v01.gpkg"
-    for scope in (IP3D_SCOPE, IP3D_CONDUCTOR_SCOPE, IP3D_RESISTOR_SCOPE)
+    for scope in (IP3D_SCOPE, IP3D_CONDUCTOR_SCOPE, IP3D_RESISTOR_SCOPE, IP3D_CLASS_SCOPE)
 }
 
 
 @dataclass
 class PackageVolume:
-    """A joint 3-D DC/IP model of several lines (the ``IP_3D`` scope of an ``ip.process`` run).
+    """One chargeability fit of a joint 3-D DC/IP model of several lines (the ``IP_3D`` scope
+    of an ``ip.process`` run), with the model's one resistivity.
 
     ``model`` is its cell model, ``slices`` its depth slices (depth below ground in metres to the
-    raster of each quantity), ``chargeable_mv_v`` the threshold the run recorded and
-    ``doi_threshold`` the DOI index level it judges by. ``footprints`` holds the GeoPackage of
-    each body set's shell outlines in plan by the set's scope (``FOOTPRINTS``), where the run
-    wrote one. ``resistivity_only`` are the lines the run inverted for resistivity alone: the
-    model holds no chargeability of theirs.
+    raster of each quantity: the fit's chargeability and IP DOI, the model's resistivity and DC
+    DOI), ``chargeable_mv_v`` the fit's threshold and ``doi_threshold`` the DOI index level it
+    judges by; ``metadata`` is the fit's record (``contracts.chargeability_views``).
+    ``footprints`` holds the GeoPackage of each body set's shell outlines in plan by the set's
+    scope (``FOOTPRINTS``), where the run wrote one: the fit's own chargeability shells, and,
+    with the first fit only, the resistivity's sets and the class shells, so each is drawn once.
+    ``resistivity_only`` are the lines whose chargeability this fit does not hold, and
+    ``unfitted`` those the run inverted for resistivity alone. A model of one fit is one volume,
+    as before; ``fit`` numbers the fit, ``fits`` counts them and ``scope`` names its shells.
     """
 
     run_id: str
@@ -303,12 +317,28 @@ class PackageVolume:
     files: list[Path] = field(default_factory=list)
     footprints: dict[str, Path] = field(default_factory=dict)
     resistivity_only: tuple[str, ...] = ()
+    unfitted: tuple[str, ...] = ()
+    fit: int = 1
+    fits: int = 1
+    scope: str = IP3D_SCOPE
 
     @property
     def chargeability_lines(self) -> tuple[str, ...]:
-        """The lines whose chargeability the model was fitted to."""
+        """The lines whose chargeability this fit was fitted to."""
 
         return tuple(line for line in self.lines if line not in self.resistivity_only)
+
+    @property
+    def key(self) -> str:
+        """What tells volumes apart: the run, with the scope of any fit after its first."""
+
+        return self.run_id if self.scope == IP3D_SCOPE else f"{self.run_id} {self.scope}"
+
+    def owns(self, line_id: str) -> bool:
+        """Whether the line's 3-D model is drawn with this fit: a line whose chargeability it
+        holds, and with the first fit a line no fit holds."""
+
+        return line_id in self.chargeability_lines or (self.fit == 1 and line_id in self.unfitted)
 
     def chargeability_of(self, line_id: str) -> str:
         """How the line's receiver defines its chargeability, as the run recorded it."""
@@ -323,8 +353,9 @@ class PackageVolume:
         )
 
 
-def read_volume(run: Path) -> PackageVolume:
-    """The joint 3-D model of one run, read from its verified 3-D collection."""
+def read_volumes(run: Path) -> list[PackageVolume]:
+    """The joint 3-D model of one run, one volume per chargeability fit, read from its verified
+    3-D collection."""
 
     import re
 
@@ -337,40 +368,82 @@ def read_volume(run: Path) -> PackageVolume:
     collection = verify_collection(scope)
     metadata = _json(scope / "IP_3D_Inversion_Metadata_v01.json")
     model = scope / "IP_3D_Chargeability_Model_v01.vtu"
-    slices: dict[float, dict[str, Path]] = {}
+    by_scope: dict[str, dict[float, dict[str, Path]]] = {}
     for name in collection["files"]:
-        found = re.fullmatch(r"IP_3D_(\w+?)_Depth_(\d+)m_v01\.tif", name)
-        if found and found.group(1) in VOLUME_SLICES:
-            depth = float(found.group(2))
-            slices.setdefault(depth, {})[VOLUME_SLICES[found.group(1)]] = scope / name
-    threshold = metadata.get("chargeable_threshold_mv_v")
+        found = re.fullmatch(r"(IP_3D(?:_\d+)?)_([A-Za-z_]+?)_Depth_(\d+)m_v01\.tif", name)
+        if found and found.group(2) in VOLUME_SLICES:
+            depth = float(found.group(3))
+            held = by_scope.setdefault(found.group(1), {}).setdefault(depth, {})
+            held[VOLUME_SLICES[found.group(2)]] = scope / name
     doi = (metadata.get("depth_of_investigation") or {}).get("threshold")
     if doi is None:
         raise ValueError(f"{run} records no DOI threshold for its 3-D model")
-    footprints = {
-        body_set: scope / name
-        for body_set, name in FOOTPRINTS.items()
-        if name in collection["files"]
-    }
     parts = run.parts
-    return PackageVolume(
-        run_id=parts[parts.index("runs") + 1] if "runs" in parts[:-1] else run.name,
-        run=run,
-        metadata=metadata,
-        model=model,
-        lines=tuple(str(line_id) for line_id in collection["line_ids"]),
-        chargeable_mv_v=float(threshold) if threshold is not None else float("nan"),
-        doi_threshold=float(doi),
-        slices=dict(sorted(slices.items())),
-        files=[
-            scope / MANIFEST,
-            scope / "IP_3D_Inversion_Metadata_v01.json",
-            model,
-            *footprints.values(),
-        ],
-        footprints=footprints,
-        resistivity_only=tuple(str(line) for line in metadata.get("resistivity_only_lines") or ()),
-    )
+    run_id = parts[parts.index("runs") + 1] if "runs" in parts[:-1] else run.name
+    lines = tuple(str(line_id) for line_id in collection["line_ids"])
+    views = chargeability_views(metadata)
+    shared = by_scope.get(IP3D_SCOPE, {})
+    volumes = []
+    for view in views:
+        own_scope = str(view["chargeability_scope"])
+        number = int(view["chargeability_group"])
+        own = by_scope.get(own_scope, {})
+        slices = {
+            depth: {
+                **{
+                    k: v for k, v in shared.get(depth, {}).items() if k in ("resistivity", "doi_dc")
+                },
+                **{k: v for k, v in own.get(depth, {}).items() if k in ("chargeability", "doi_ip")},
+            }
+            for depth in sorted(set(shared) | set(own))
+        }
+        names = {IP3D_SCOPE: f"{own_scope}_Inversion_Body_Footprints_v01.gpkg"}
+        if number == 1:
+            names.update({key: name for key, name in FOOTPRINTS.items() if key != IP3D_SCOPE})
+        footprints = {
+            body_set: scope / name
+            for body_set, name in names.items()
+            if name in collection["files"]
+        }
+        unfitted = tuple(str(line) for line in metadata.get("resistivity_only_lines") or ())
+        # A record without its lines' records inverted every line's chargeability but those it
+        # names as resistivity only.
+        records = view.get("lines") or ()
+        inverted = (
+            {
+                str(line["line_id"])
+                for line in records
+                if line.get("chargeability_inverted") is not False
+            }
+            if records
+            else set(lines) - set(unfitted)
+        )
+        threshold = view.get("chargeable_threshold_mv_v")
+        volumes.append(
+            PackageVolume(
+                run_id=run_id,
+                run=run,
+                metadata=view,
+                model=model,
+                lines=lines,
+                chargeable_mv_v=float(threshold) if threshold is not None else float("nan"),
+                doi_threshold=float(doi),
+                slices=slices,
+                files=[
+                    scope / MANIFEST,
+                    scope / "IP_3D_Inversion_Metadata_v01.json",
+                    model,
+                    *footprints.values(),
+                ],
+                footprints=footprints,
+                resistivity_only=tuple(line for line in lines if line not in inverted),
+                unfitted=unfitted,
+                fit=number,
+                fits=len(views),
+                scope=own_scope,
+            )
+        )
+    return volumes
 
 
 def read_footprints(volume: PackageVolume, epsg: int, *, scope: str = IP3D_SCOPE):

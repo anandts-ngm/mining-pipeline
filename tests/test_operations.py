@@ -299,6 +299,7 @@ def test_a_package_binds_the_run_it_draws_and_the_models_its_specification_names
 
 
 def test_an_ip_package_binds_every_run_it_draws_and_refuses_unread_settings(project, monkeypatch):
+    from mining_pipeline.engine.phase_registry import operation_spec
     from mining_pipeline.engine.workflows import ip_package
 
     cfg, register, work = project
@@ -314,8 +315,8 @@ def test_an_ip_package_binds_every_run_it_draws_and_refuses_unread_settings(proj
     native.write_text(json.dumps({"project": "P", "epsg": 32649, "boundary": boundary.name}))
     calls = {}
 
-    def execute(spec, output, *, ip_runs, ip_volume_runs):
-        calls.update(ip_runs=ip_runs, ip_volume_runs=ip_volume_runs)
+    def execute(spec, output, *, ip_runs):
+        calls.update(ip_runs=ip_runs)
         (output / "package").mkdir(parents=True, exist_ok=True)
         for name in (
             "IP_Package.pdf",
@@ -337,8 +338,12 @@ def test_an_ip_package_binds_every_run_it_draws_and_refuses_unread_settings(proj
         *((run / "inversion" / "IP_2D" / "IP_Collection.json").resolve() for run in runs),
     } <= bound
     result = operation.run(_context(cfg, register, operation))
-    # No joint 3-D model given: the package draws the sections alone.
-    assert calls == {"ip_runs": runs, "ip_volume_runs": []}
+    # The IP package draws the sections alone; it takes no joint 3-D models.
+    assert calls == {"ip_runs": runs}
+    assert "ip_volume_runs" not in operation_spec("ip.package").input_keys
+    volumes = operation_spec("ip.volume-package")
+    assert volumes.input_keys == ("ip_runs", "ip_volume_runs")
+    assert all("_IP_3D_Package" in output for output in volumes.required_outputs)
     report = operation.qaqc(_context(cfg, register, operation))
     assert {item.decision for item in report.items} == {Decision.PASS}
     assert result.facts["result"] == {"lines": []}

@@ -419,7 +419,7 @@ const hud=document.getElementById('hud')!;const panel=document.getElementById('p
 const blockInfo: Record<string, SceneBlock>={};(S.blocks||[]).forEach(b=>{blockInfo[b.scope]=b;});
 const byScope: Record<string, number[]>={};S.bodies.forEach((bd,i)=>{const k=bd.scope||'';(byScope[k]=byScope[k]||[]).push(i);});
 const shellName=SceneInspection.shellName;
-function scopeTitle(scope: string){const bd=S.bodies[byScope[scope][0]];if(bd.scope_area||bd.scope_method)return [bd.scope_area&&say(bd.scope_area),bd.scope_method&&say(bd.scope_method)].filter(Boolean).join(' — ');const info=blockInfo[scope];return info?say(info.title):scope.replace(/_/g,' ');}
+function scopeTitle(scope: string){const bd=S.bodies[byScope[scope][0]];if(bd.scope_area||bd.scope_method)return [bd.scope_area&&say(bd.scope_area),bd.scope_method&&say(bd.scope_method)].filter(Boolean).join(' — ')+(bd.scope_lines?` (${bd.scope_lines})`:'');const info=blockInfo[scope];return info?say(info.title):scope.replace(/_/g,' ');}
 function categoryOf(record: {category?: string; group?: string},kind: string){if(record.category)return record.category;if(kind==='textured')return String(record.group||'').startsWith('Surface samples')?'geochemistry':'geophysics';return 'context';}
 // A group's limits are stated only where its members share one stretch; a line or population on
 // its own stretch says so instead of quoting the first member's numbers for all.
@@ -508,7 +508,7 @@ function buildHud(){
  if(drillLogData.unlocated_hole_indices.length)drilling+=`<div class="grpnote">${escapeHTML(say('No display trajectory: collar or trajectory coordinates are incomplete. Inspect source records:'))} ${drillLogData.unlocated_hole_indices.map(i=>`<button type="button" data-inspect="hole:${i}">${escapeHTML(S.drillholes![i].id)}</button>`).join(' ')}</div>`;
  html+=group('layers-drilling','Drilling',drilling,true);
  let geo='';
- // Each inversion lists the shells it opens with; its other thresholds wait one click away.
+ // Each inversion lists the shells it opens with and each quantity's leading shell; its other thresholds wait one click away.
  const shellRow=(i: number)=>{const bd=S.bodies[i];const c=bd.colour.map(v=>Math.round(v*255));const tested=targetsByBody[bd.stem||''],inside=bd.inside_doi_fraction;
     const facts: string[]=[];
     if(inside!=null&&isFinite(inside))facts.push(`${(100*inside).toFixed(0)}% ${escapeHTML(say('within the depth of investigation'))}`);
@@ -516,7 +516,7 @@ function buildHud(){
     if(tested)facts.push(escapeHTML(tested.join(', ')));
     return `<label class="shell"><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(shellName(bd))}${facts.length?` <small>${facts.join(' · ')}</small>`:''}</label>`;};
  const models=(area: string | null)=>{let rows='';Object.keys(byScope).filter(scope=>inArea(S.bodies[byScope[scope][0]],area)).forEach(scope=>{rows+=`<div class="grpnote"><b>${escapeHTML(scopeTitle(scope))}</b></div>`;
-   const first=byScope[scope].filter(i=>S.bodies[i].visible_default!==false),rest=byScope[scope].filter(i=>S.bodies[i].visible_default===false);
+   const head=(i: number)=>S.bodies[i].visible_default!==false||!!S.bodies[i].leading,first=byScope[scope].filter(head),rest=byScope[scope].filter(i=>!head(i));
    rows+=first.map(shellRow).join('');
    if(rest.length){const key='more-'+scope,open=groupOpen[key]??rest.some(i=>visible[i]);rows+=`<details class="more" data-more="${escapeHTML(key)}"${open?' open':''}><summary>${escapeHTML(say('More thresholds'))} (${rest.length})</summary>${rest.map(shellRow).join('')}</details>`;}});
   return rows&&`<div class="grp">${escapeHTML(say('3-D models'))}</div>${rows}`;};

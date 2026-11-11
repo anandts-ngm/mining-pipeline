@@ -181,6 +181,7 @@ def _ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, notes
         section_cells,
         shell_levels,
     )
+    from mining_pipeline.core.ip.contracts import chargeability_views
     from mining_pipeline.core.ip.package import read_runs
     from mining_pipeline.core.model_support import ModelSupport
 
@@ -190,28 +191,35 @@ def _ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, notes
         run_id = _run_id(run)
         scope = run / "inversion" / "IP_3D"
         metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
-        model = inventory.ip_volume_model(scope / "IP_3D_Chargeability_Model_v01.vtu", metadata)
-        if model is None:
+        models = inventory.ip_volume_models(scope / "IP_3D_Chargeability_Model_v01.vtu", metadata)
+        if not models:
             notes.append(f"{run_id}'s joint 3-D model holds no chargeability; it gave no evidence")
             continue
-        label = f"{run_id}:{model.key}"
         shells = shell_levels(scope)
-        withheld = _withheld(label, model.support, notes)
-        result = None if withheld else inventory.volume_inventory(model)
-        if result is not None:
-            cells.append(ip_volume_cells(model, result, metadata, shells, label))
-            bodies += [(label, run_id, body) for body in result.bodies]
-        facts.append(
-            {
-                "run": run_id,
-                "model": "IP_3D",
-                "shells": shells,
-                "bodies": len(result.bodies) if result is not None else 0,
-                "read": not withheld,
-                **model.support.fields(),
-            }
-        )
-        if not withheld and "resistor_ohm_m" not in shells:
+        # Each chargeability fit is read as a model of its own, by its own threshold; the
+        # model's one resistivity (its conductor and resistor shells) is read with the first fit
+        # read, so its cells are counted once.
+        resistivity_read = False
+        for model, view in zip(models, chargeability_views(metadata), strict=True):
+            label = f"{run_id}:{model.key}"
+            withheld = _withheld(label, model.support, notes)
+            result = None if withheld else inventory.volume_inventory(model)
+            if result is not None:
+                own = {} if resistivity_read else shells
+                cells.append(ip_volume_cells(model, result, view, own, label))
+                bodies += [(label, run_id, body) for body in result.bodies]
+                resistivity_read = True
+            facts.append(
+                {
+                    "run": run_id,
+                    "model": model.scope,
+                    "shells": shells,
+                    "bodies": len(result.bodies) if result is not None else 0,
+                    "read": not withheld,
+                    **model.support.fields(),
+                }
+            )
+        if resistivity_read and "resistor_ohm_m" not in shells:
             notes.append(f"{run_id} drew no resistor shell: ground outside its conductors is "
                          "scored as resistive or neutral")  # fmt: skip
     lines = read_runs([Path(run) for run in line_runs], epsg) if line_runs else []

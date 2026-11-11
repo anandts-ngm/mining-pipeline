@@ -25,17 +25,28 @@ def attach_fit(frame, models, ip_indices, geometric_factors):
     frame["dc_normalised_residual"] = (frame["r_ohm"] - models.dc.predicted) / models.dc_uncertainty
     for column in ("m_predicted_mv_v", "m_uncertainty_mv_v", "ip_normalised_residual"):
         frame[column] = np.nan
-    frame.loc[ip_indices, "m_predicted_mv_v"] = models.ip.predicted * 1000
-    frame.loc[ip_indices, "m_uncertainty_mv_v"] = models.ip_uncertainty * 1000
-    frame["ip_normalised_residual"] = (frame["m_mv_v"] - frame["m_predicted_mv_v"]) / frame[
-        "m_uncertainty_mv_v"
-    ]
+    attach_chargeability(frame, models, ip_indices)
+
+
+def attach_chargeability(frame, models, ip_indices):
+    """The chargeability fit of ``models`` on the readings at ``ip_indices``, beside the fit
+    ``attach_fit`` wrote; a model whose readings cover more than one decay window has one fit
+    per window, each on its own readings."""
+
+    rows = ip_indices
+    frame.loc[rows, "m_predicted_mv_v"] = models.ip.predicted * 1000
+    frame.loc[rows, "m_uncertainty_mv_v"] = models.ip_uncertainty * 1000
+    frame.loc[rows, "ip_normalised_residual"] = (
+        frame.loc[rows, "m_mv_v"] - frame.loc[rows, "m_predicted_mv_v"]
+    ) / frame.loc[rows, "m_uncertainty_mv_v"]
     if models.sparse_ip is not None:
-        frame["m_sparse_predicted_mv_v"] = np.nan
-        frame.loc[ip_indices, "m_sparse_predicted_mv_v"] = models.sparse_ip.predicted * 1000
-        frame["ip_sparse_normalised_residual"] = (
-            frame["m_mv_v"] - frame["m_sparse_predicted_mv_v"]
-        ) / frame["m_uncertainty_mv_v"]
+        for column in ("m_sparse_predicted_mv_v", "ip_sparse_normalised_residual"):
+            if column not in frame:
+                frame[column] = np.nan
+        frame.loc[rows, "m_sparse_predicted_mv_v"] = models.sparse_ip.predicted * 1000
+        frame.loc[rows, "ip_sparse_normalised_residual"] = (
+            frame.loc[rows, "m_mv_v"] - frame.loc[rows, "m_sparse_predicted_mv_v"]
+        ) / frame.loc[rows, "m_uncertainty_mv_v"]
 
 
 def inversion_metadata(models, settings, background_rho, core, volumes, *, ip_core=None):

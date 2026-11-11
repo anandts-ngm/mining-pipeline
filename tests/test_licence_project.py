@@ -281,6 +281,28 @@ def test_beside_the_geology_package_another_packages_mapped_structures_are_conte
     }
 
 
+def test_beside_the_ip_package_the_ip_3d_packages_lines_are_context(tmp_path):
+    """The IP 3-D package draws the same lines as the IP package; both are filed under
+    Geophysics, and the 3-D package's copy of the lines waits in Context."""
+
+    folders = [
+        _faults(tmp_path / "ip-r1" / "package", "Lic_IP_Package", "ip", "Lines"),
+        _faults(tmp_path / "ip3d-r1" / "package", "Lic_IP_3D_Package", "ip-3d", "Lines"),
+    ]
+    spec = licence_project.LicenceProjectSpec(project="Lic", epsg=32649, boundary="licence.shp")
+    licence_project.write_licence_project(
+        tmp_path / "out", spec, [licence_project.read_package(f) for f in folders],
+        run_ids=["ip-r1", "ip3d-r1"], boundary=_frame([LICENCE]), areas=[], terrain=None,
+        provenance=([], []),
+    )  # fmt: skip
+    layers = _layers(_project(tmp_path / "out" / licence_project.FOLDER))
+    lines = {key[:-1]: entry.get("checked") for key, (entry, _) in layers.items() if key[-1] == "Mapped fault"}  # fmt: skip
+    assert lines == {
+        ("Geophysics", "Lic: ip", "Lines"): "Qt::Checked",
+        ("Context", "Lic: ip-3d", "Lines"): "Qt::Unchecked",
+    }
+
+
 def test_a_package_file_changed_since_its_index_is_refused(tmp_path, packages):
     gpkg = packages[1] / "Lic_Magnetics_Package.gpkg"
     gpkg.write_bytes(gpkg.read_bytes() + b"\0")

@@ -1,0 +1,219 @@
+"""The chargeability fits of a joint 3-D DC/IP model, one per decay window its lines measured.
+
+Resistivity is one physical quantity whatever receiver measured it, so every line of a joint
+model joins its one DC fit. Chargeability is not: a receiver reports the decay averaged over its
+own window after turn-off, and two windows give two quantities that one fit would mix. The lines
+are therefore grouped by the window their receivers record (each line's ``chargeability``), and
+each group's readings are fitted on their own on the model's one conductivity
+(``inversion.solve_chargeability``).
+
+Each fit speaks for its own ground: the convex hull of its lines' electrodes, widened as a
+model's footprint is and kept within the resistivity's, less, where two fits' grounds overlap,
+the part nearer the other fit's electrodes (``partition``). A model cell takes the chargeability
+of the fit whose ground holds its column, and beyond every ground that of the fit with the
+nearest electrode (``owners``), so the model's chargeability field holds each fit's values in
+that fit's ground. The values of two fits are never compared: each has its own chargeable
+threshold, shells, depth slices and record, and every reader takes the model fit by fit
+(``contracts.chargeability_views``).
+
+The chargeable ground is also split by the resistivity around it (``class_ratios``): the
+chargeability over its own fit's threshold, in the cells below the model's resistivity split and
+in those at or above it, so a shell of either at 1 is the chargeable ground of that kind,
+whichever fit's ground it lies in.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any, NamedTuple
+
+import numpy as np
+
+from mining_pipeline.core.model_support import (
+    DECISION_ELIGIBLE,
+    DIAGNOSTIC_ONLY,
+    ModelSupport,
+)
+
+from .contracts import CHARGEABLE_CONDUCTIVE, CHARGEABLE_RESISTIVE, chargeability_scope
+
+__all__ = [
+    "ChargeabilityGroup",
+    "chargeability_groups",
+    "class_ratios",
+    "merged",
+    "owners",
+    "partition",
+    "resistivity_split",
+    "run_support",
+]
+
+#: How the resistivity split is drawn, as the run records it.
+SPLIT_BASIS = (
+    "volume-weighted median resistivity of the model's core cells inside the resistivity's "
+    "depth of investigation and not held at a bound"
+)
+
+
+class ChargeabilityGroup(NamedTuple):
+    """The lines one chargeability fit takes: those whose receivers measured it over one
+    decay window."""
+
+    number: int
+    scope: str
+    definition: str
+    lines: tuple[str, ...]
+
+
+def chargeability_groups(line_facts, resistivity_only) -> tuple[ChargeabilityGroup, ...]:
+    """The model's chargeability fits: the lines not inverted for resistivity only, grouped by
+    the decay window their chargeability covers, the group of most lines first (ties by the
+    window's words). A model of one window has one fit, under ``IP3D_SCOPE`` as before; where
+    there are several, each line's record names its fit (``chargeability_group``)."""
+
+    windows: dict[str, list[str]] = {}
+    for facts in line_facts:
+        line = str(facts.get("line_id"))
+        if line not in resistivity_only:
+            windows.setdefault(str(facts.get("chargeability") or ""), []).append(line)
+    ordered = sorted(windows.items(), key=lambda item: (-len(item[1]), item[0]))
+    groups = tuple(
+        ChargeabilityGroup(number, chargeability_scope(number), window, tuple(lines))
+        for number, (window, lines) in enumerate(ordered, 1)
+    )
+    if len(groups) > 1:
+        number = {line: group.number for group in groups for line in group.lines}
+        for facts in line_facts:
+            if str(facts.get("line_id")) in number:
+                facts["chargeability_group"] = number[str(facts.get("line_id"))]
+    return groups
+
+
+def partition(outlines: Sequence[Any], electrodes: Sequence[np.ndarray]) -> list[Any]:
+    """Each fit's ground: its ``outline`` less the ground it shares with another fit's outline
+    that lies nearer that fit's electrodes (``electrodes``, easting and northing first, one array
+    per fit). The grounds then meet without overlapping, along the line midway between the two
+    fits' nearest electrodes."""
+
+    if len(outlines) < 2:
+        return list(outlines)
+    from shapely import MultiPoint, voronoi_polygons
+    from shapely.ops import unary_union
+
+    points: list[tuple[float, float]] = []
+    owner: list[int] = []
+    seen: set[tuple[float, float]] = set()
+    for index, positions in enumerate(electrodes):
+        for x, y in np.round(np.asarray(positions, float)[:, :2], 3):
+            if (x, y) not in seen:
+                seen.add((x, y))
+                points.append((float(x), float(y)))
+                owner.append(index)
+    cells = voronoi_polygons(
+        MultiPoint(points), extend_to=unary_union(list(outlines)).envelope, ordered=True
+    )
+    nearer = [
+        unary_union([cell for cell, own in zip(cells.geoms, owner, strict=True) if own == index])
+        for index in range(len(outlines))
+    ]
+    grounds = []
+    for index, outline in enumerate(outlines):
+        taken = [
+            other.difference(nearer[index])
+            for position, other in enumerate(outlines)
+            if position != index
+        ]
+        grounds.append(outline.difference(unary_union(taken)))
+    return grounds
+
+
+def owners(x, y, grounds: Sequence[Any], electrodes: Sequence[np.ndarray]) -> np.ndarray:
+    """The fit each cell takes its chargeability from, numbered from 1: the one whose ground
+    holds the cell's column, else the one with the electrode nearest it."""
+
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    if len(grounds) == 1:
+        return np.ones(len(x), dtype=int)
+    from scipy.spatial import KDTree
+    from shapely import contains_xy
+
+    nearest = np.full(len(x), np.inf)
+    owner = np.zeros(len(x), dtype=int)
+    for number, positions in enumerate(electrodes, 1):
+        distance, _ = KDTree(np.asarray(positions, float)[:, :2]).query(np.c_[x, y])
+        closer = distance < nearest
+        owner[closer], nearest[closer] = number, distance[closer]
+    for number, ground in enumerate(grounds, 1):
+        owner[contains_xy(ground, x, y)] = number
+    return owner
+
+
+def merged(owner: np.ndarray, values: Sequence[np.ndarray | None]) -> np.ndarray | None:
+    """One field from each fit's ``values``, each in the cells the fit owns; ``None`` where a
+    fit has none."""
+
+    if any(value is None for value in values):
+        return None
+    out = np.full(len(owner), np.nan)
+    for number, value in enumerate(values, 1):
+        own = owner == number
+        out[own] = np.asarray(value, float)[own]
+    return out
+
+
+def resistivity_split(resistivity: np.ndarray, keep: np.ndarray, volumes: np.ndarray):
+    """The resistivity dividing conductive from resistive chargeable ground: the
+    volume-weighted median of the ``keep`` cells (``SPLIT_BASIS``), ``None`` without any."""
+
+    rho = np.asarray(resistivity, float)[keep]
+    weights = np.asarray(volumes, float)[keep]
+    usable = np.isfinite(rho) & (rho > 0) & np.isfinite(weights) & (weights > 0)
+    if not usable.any():
+        return None
+    order = np.argsort(rho[usable])
+    cumulative = np.cumsum(weights[usable][order])
+    return float(rho[usable][order][np.searchsorted(cumulative, cumulative[-1] / 2.0)])
+
+
+def class_ratios(
+    chargeability_mv_v: np.ndarray,
+    threshold_mv_v: np.ndarray,
+    resistivity_ohm_m: np.ndarray,
+    split_ohm_m: float,
+    keep: np.ndarray,
+) -> dict[str, np.ndarray]:
+    """Each cell's chargeability over its own fit's chargeable threshold, by the kind of ground
+    it lies in: below the resistivity split (``CHARGEABLE_CONDUCTIVE``) or at or above it
+    (``CHARGEABLE_RESISTIVE``). Every other cell, and every cell outside ``keep``, is blank, which
+    a shell counts as below its level, so a shell closes where the kind of ground changes."""
+
+    ratio = np.asarray(chargeability_mv_v, float) / np.asarray(threshold_mv_v, float)
+    rho = np.asarray(resistivity_ohm_m, float)
+    known = np.asarray(keep, dtype=bool) & np.isfinite(ratio) & np.isfinite(rho)
+    return {
+        CHARGEABLE_CONDUCTIVE: np.where(known & (rho < split_ohm_m), ratio, np.nan),
+        CHARGEABLE_RESISTIVE: np.where(known & (rho >= split_ohm_m), ratio, np.nan),
+    }
+
+
+def run_support(supports: Sequence[ModelSupport]) -> ModelSupport:
+    """The decision state of a model with several chargeability fits: eligible only when every
+    fit is, each fit's state named in turn."""
+
+    if len(supports) == 1:
+        return supports[0]
+    states = [support.doi_state for support in supports]
+    eligible = all(support.eligible for support in supports)
+    named = [
+        f"chargeability fit {number}: {support.decision_basis}"
+        for number, support in enumerate(supports, 1)
+        if eligible or not support.eligible
+    ]
+    return ModelSupport(
+        fit_status="; ".join(
+            f"fit {number}: {support.fit_status}" for number, support in enumerate(supports, 1)
+        ),
+        doi_state=next((state for state in states if state != "computed"), states[0]),
+        decision_use=DECISION_ELIGIBLE if eligible else DIAGNOSTIC_ONLY,
+        decision_basis=" ".join(named),
+    )

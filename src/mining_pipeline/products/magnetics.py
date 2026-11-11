@@ -1167,12 +1167,13 @@ def _ip_3d_qgis_layers(project_path: Path, output_dir, prefix: str):
 
 def _ip_3d_qgis_layers_in_collection(project_path, base, prefix):
     from mining_pipeline.core.ip import inversion_3d as ip_inversion_3d
+    from mining_pipeline.core.ip import volume_outputs
 
     package = base / f"{prefix}{ip_inversion_3d.IP3D_SUFFIX}_v01.gpkg"
     if not package.is_file():
         return ()
     styles = {
-        ip_inversion_3d.LINE_LAYER: _per_line_style(
+        volume_outputs.LINE_LAYER: _per_line_style(
             package,
             "IP line in the 3-D inversion (fit)",
             symbol=qgis_project.line_symbol("100,40,170,255", 1.4),
@@ -1183,7 +1184,7 @@ def _ip_3d_qgis_layers_in_collection(project_path, base, prefix):
                 '[% round("station_vs_dem_elevation_median_m", 1) %] m from the DEM'
             ),
         ),
-        ip_inversion_3d.CELL_LAYER: {
+        volume_outputs.CELL_LAYER: {
             "name": "3-D IP model cell (resistivity, chargeability, DOI)",
             "symbol": qgis_project.point_symbol("100,40,170,140", 1.0),
             "map_tip": (

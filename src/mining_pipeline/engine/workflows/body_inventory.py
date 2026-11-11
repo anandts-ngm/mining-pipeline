@@ -81,8 +81,7 @@ def _electrical(spec: dict[str, Any], base: Path):
     volume = spec.get("ip", {}).get("volume")
     if volume:
         metadata = json.loads(beside(volume["metadata"], base).read_text(encoding="utf-8"))
-        model = inventory.ip_volume_model(beside(volume["model"], base), metadata)
-        if model is not None:
+        for model in inventory.ip_volume_models(beside(volume["model"], base), metadata):
             results.append(inventory.volume_inventory(model))
     return sections, results
 

@@ -13,7 +13,22 @@ import numpy as np
 
 from mining_pipeline.core.datasets.run_artifacts import sha256_file
 
+from .chargeability_groups import (
+    SPLIT_BASIS,
+    ChargeabilityGroup,
+    chargeability_groups,
+    class_ratios,
+    merged,
+    owners,
+    partition,
+    resistivity_split,
+    run_support,
+)
 from .contracts import (
+    CHARGEABILITY_GROUP_FIELD,
+    CLASS_FIELDS,
+    CLASS_UNIT,
+    IP3D_CLASS_SCOPE,
     IP3D_CONDUCTOR_SCOPE,
     IP3D_RESISTOR_SCOPE,
     IP3D_SCOPE,
@@ -22,13 +37,15 @@ from .contracts import (
 )
 from .depth_of_investigation import DoiGeometry
 from .geometry import (
+    DrapedChargeability,
     chainage_mapper,
     classify_array,
+    drape_chargeability,
     drape_readings,
     geometric_factor,
     next_power_of_two,
 )
-from .inversion import solve_models
+from .inversion import ElectricalModels, solve_chargeability, solve_models
 from .model_support import (
     BOUND_RELATIVE_TOLERANCE,
     at_bound,
@@ -38,9 +55,10 @@ from .model_support import (
 )
 from .quality import assess_readings, qc_summary
 from .readers import read_line
-from .results import attach_fit, inversion_metadata
+from .results import attach_chargeability, attach_fit, inversion_metadata
 from .storage import MANIFEST, publish_collection
 from .survey import ambiguous_station_positions, station_geometry
+from .volume_outputs import CAVEAT, write_depth_slices, write_geopackage
 
 __all__ = [
     "IP3D_CONDUCTOR_SCOPE",
@@ -63,16 +81,9 @@ CHARGEABILITY_AT_BOUND = "chargeability_at_bound"
 #: chargeability bodies keep to the linear scale.
 RESISTIVITY_CONTOUR_SCALE = "log10"
 IP3D_SUFFIX = "_Phase11_IP_Inversion_3D"
-LINE_LAYER = "ip3d_line"
-CELL_LAYER = "ip3d_model_cell"
 #: The QC reason of a reading left out of the chargeability fit because its line is inverted
 #: for resistivity only (``Settings3D.resistivity_only_lines``).
 RESISTIVITY_ONLY = "resistivity_only_line"
-CAVEAT = (
-    "3-D DC conductivity followed by linearized IP chargeability with fixed conductivity. "
-    "Separate DC/IP reference-model comparisons measure regularization sensitivity, not resolution. "
-    "Conditional IP DOI does not propagate conductivity uncertainty or establish inter-line continuity."
-)
 
 
 def _line_readings(ip_support, terrain_of):
@@ -240,45 +251,51 @@ def _core_cell_basis(line_facts, settings: Settings3D) -> dict[str, Any]:
     }
 
 
-def _footprints(frame, line_facts, separations, resistivity_only):
-    """The ground each quantity's lines constrain, as ``(outline, basis)`` for the resistivity
-    and for the chargeability: every line's electrodes for the first, those of the lines whose
-    chargeability is inverted for the second, kept within the first. Without resistivity-only
-    lines they are one.
+def _footprints(frame, line_facts, separations, resistivity_only, groups):
+    """The ground each quantity's lines constrain, as ``(outline, basis)``: the resistivity's,
+    from every line's electrodes, and each chargeability fit's (``groups``), from its own lines'
+    electrodes, kept within the resistivity's. A model of one fit without resistivity-only lines
+    has one ground. Where two fits' grounds overlap, each keeps the part nearer its own
+    electrodes (``chargeability_groups.partition``).
 
-    The chargeability's outline is widened by its own lines' spacing, which is wider than the
-    whole set's when a resistivity-only line lies between them, so on its own it could reach
-    past the resistivity's. Every reader of the model core (``in_core``: the cells layer, the
-    target table) keeps to the resistivity's outline, so ground outside it would be in the
-    chargeability's bodies and threshold but in no core reader; the chargeability is therefore
-    kept within it."""
+    A fit's outline is widened by its own lines' spacing, which is wider than the whole set's
+    when another line lies between them, so on its own it could reach past the resistivity's.
+    Every reader of the model core (``in_core``: the cells layer, the target table) keeps to the
+    resistivity's outline, so ground outside it would be in the chargeability's bodies and
+    threshold but in no core reader; the chargeability is therefore kept within it."""
 
     resistivity = _survey_footprint(_electrodes(frame), separations, _electrode_spacing(line_facts))
-    if not resistivity_only:
-        return resistivity, resistivity
-    charged = [facts for facts in line_facts if facts["line_id"] not in resistivity_only]
-    ids = {facts["line_id"] for facts in charged}
-    outline, basis = _survey_footprint(
-        _electrodes(frame[frame["line_id"].isin(ids)]),
-        [pair for pair in separations if set(pair["lines"]) <= ids],
-        _electrode_spacing(charged),
-        named=(
-            "the electrodes of the lines whose chargeability is inverted "
-            f"({', '.join(sorted(ids))})"
-        ),
-    )
-    return resistivity, (
-        outline.intersection(resistivity[0]),
-        f"{basis}; kept within the resistivity's footprint",
-    )
+    if len(groups) == 1 and not resistivity_only:
+        return resistivity, [resistivity]
+    outlines, bases, electrodes = [], [], []
+    for group in groups:
+        ids = set(group.lines)
+        points = _electrodes(frame[frame["line_id"].isin(ids)])
+        outline, basis = _survey_footprint(
+            points,
+            [pair for pair in separations if set(pair["lines"]) <= ids],
+            _electrode_spacing([facts for facts in line_facts if facts["line_id"] in ids]),
+            named=(
+                "the electrodes of the lines whose chargeability is inverted "
+                if len(groups) == 1
+                else f"the electrodes of the lines of chargeability fit {group.number} "
+            )
+            + f"({', '.join(sorted(ids))})",
+        )
+        outlines.append(outline.intersection(resistivity[0]))
+        bases.append(f"{basis}; kept within the resistivity's footprint")
+        electrodes.append(points)
+    if len(groups) > 1:
+        outlines = partition(outlines, electrodes)
+        bases = [f"{basis}; where it meets another fit's, the ground nearer its own electrodes"
+                 for basis in bases]  # fmt: skip
+    return resistivity, list(zip(outlines, bases, strict=True))
 
 
 def _resistivity_only(line_facts, settings: Settings3D) -> frozenset[str]:
-    """The lines inverted for resistivity only, once the run is known to honour them.
-
-    The lines whose chargeability is inverted must all measure it over one decay window: a model
-    fitted to chargeabilities of two windows would mix two quantities. Each line's record says
-    whether its chargeability was inverted."""
+    """The lines inverted for resistivity only, once the run is known to honour them. Each
+    line's record says whether its chargeability was inverted; the lines whose chargeability is
+    inverted are fitted once per decay window they cover (``chargeability_groups``)."""
 
     lines = frozenset(settings.resistivity_only_lines)
     if lines:
@@ -290,14 +307,6 @@ def _resistivity_only(line_facts, settings: Settings3D) -> frozenset[str]:
             raise ValueError(
                 "every line is resistivity only, so no chargeability would be inverted"
             )
-    definitions = {
-        facts.get("chargeability", "") for facts in line_facts if facts.get("line_id") not in lines
-    }
-    if len(definitions) > 1:
-        raise ValueError(
-            "lines whose chargeabilities cover different decay windows are not inverted "
-            f"together: {sorted(definitions)}"
-        )
     for facts in line_facts:
         facts["chargeability_inverted"] = facts.get("line_id") not in lines
     return lines
@@ -555,8 +564,6 @@ def _invert_lines_3d(
     both models share one ground. Returns ``None`` when no line can be read.
     """
 
-    from mining_pipeline.core.magnetics import bodies as iso_bodies
-
     if ip_support is None or not len(ip_support.lines):
         return None
     frame, line_facts = _line_readings(ip_support, terrain_of)
@@ -568,6 +575,12 @@ def _invert_lines_3d(
     if frame.empty:
         return None
     resistivity_only = _resistivity_only(line_facts, settings)
+    groups = chargeability_groups(line_facts, resistivity_only)
+    if settings.sensitivity_ensemble and len(groups) > 1:
+        raise ValueError(
+            "an ensemble perturbs one chargeability fit; these lines measured chargeability over "
+            f"{len(groups)} decay windows, each fitted on its own"
+        )
     notes: list[str] = []
     deliverables = Path(deliverables)
     scope_dir = deliverables / "inversion" / IP3D_SCOPE
@@ -576,6 +589,16 @@ def _invert_lines_3d(
     qc = assess_readings(frame, settings)
     notes += _withhold_ambiguous_stations(qc, line_facts)
     notes += _withhold_chargeability(qc, line_facts, resistivity_only)
+    if len(groups) > 1:
+        notes.append(
+            "Chargeability fitted once per decay window, on the one conductivity: "
+            + "; ".join(
+                f"fit {group.number} ({group.scope}) {', '.join(group.lines)}: "
+                f"{group.definition or 'definition not recorded'}"
+                for group in groups
+            )
+            + "."
+        )
     frame = qc[qc["use_dc"]].copy().reset_index(drop=True)
     if frame.empty:
         raise ValueError("No valid DC readings after QC")
@@ -605,139 +628,109 @@ def _invert_lines_3d(
     ground = np.asarray(terrain_of(centres[:, 0], centres[:, 1]), dtype=float)
     depth_below = ground - centres[:, 2]
     pairwise = _line_separations(ip_support.stations, tuple(f["line_id"] for f in line_facts))
-    (hull, footprint_basis), (ip_hull, ip_footprint_basis) = _footprints(
-        frame, line_facts, pairwise, resistivity_only
+    (hull, footprint_basis), grounds = _footprints(
+        frame, line_facts, pairwise, resistivity_only, groups
     )
     from shapely import contains_xy
 
-    # The resistivity speaks for the ground under every line, the chargeability only for the
-    # ground under the lines whose chargeability is inverted; without resistivity-only lines
-    # the two cores are one.
+    # The resistivity speaks for the ground under every line, each chargeability fit only for
+    # the ground under its own lines; a model of one fit without resistivity-only lines has
+    # one core.
     in_depth = (depth_below[active] >= 0) & (depth_below[active] <= depth)
     under_electrodes = contains_xy(hull, centres[active, 0], centres[active, 1])
     in_core_active = in_depth & under_electrodes
-    under_ip = (
-        contains_xy(ip_hull, centres[active, 0], centres[active, 1])
-        if resistivity_only
-        else under_electrodes
-    )
-    in_ip_core_active = in_depth & under_ip
-
-    fitted = solve_models(
-        mesh,
-        active,
-        draped.survey,
-        draped.ip_survey,
-        frame,
-        draped.ip_readings,
-        settings,
-        background_rho,
-        checkpoint_dir=checkpoint_root / "IP_3D",
-        doi_geometry=DoiGeometry(
+    split = len(groups) > 1 or bool(resistivity_only)
+    under = [
+        contains_xy(outline, centres[active, 0], centres[active, 1]) if split else under_electrodes
+        for outline, _ in grounds
+    ]
+    geometries = [
+        DoiGeometry(
             core=in_core_active,
             depths=depth_below[active],
             survey_columns=under_electrodes,
-            ip_core=in_ip_core_active if resistivity_only else None,
-            ip_survey_columns=under_ip if resistivity_only else None,
-        ),
+            ip_core=in_depth & columns if split else None,
+            ip_survey_columns=columns if split else None,
+        )
+        for columns in under
+    ]
+    surveys, fits = _fit(
+        mesh, active, draped, groups, geometries, settings, checkpoint_root / "IP_3D"
     )
-    sigma, eta = np.exp(fitted.dc.model), fitted.ip.model
-    rho_held, eta_held = _held_at_bounds(fitted, sigma, eta)
-    eta_sparse = fitted.sparse_ip.model if fitted.sparse_ip is not None else None
-    sensitivity_dc, sensitivity_ip = fitted.dc.sensitivity, fitted.ip.sensitivity
-    dc_doi, dc_basis = fitted.judged_doi("dc")
-    doi, ip_basis = fitted.judged_doi("ip")
-    attach_fit(frame, fitted, draped.ip_indices, draped.geometric_factors)
+    fitted = fits[0]
+    sigma = np.exp(fitted.dc.model)
+    attach_fit(frame, fitted, surveys[0].indices, draped.geometric_factors)
+    for fit, survey in zip(fits[1:], surveys[1:], strict=True):
+        attach_chargeability(frame, fit, survey.indices)
     dc_rms = fitted.dc.metadata["normalised_rms"]
     ip_rms = fitted.ip.metadata["normalised_rms"]
     data_path = deliverables / f"{data_prefix}{IP3D_SUFFIX}_Data_v01.parquet"
     frame.to_parquet(data_path, index=False)
 
     # ------------------------------------------------------------------ model on the mesh
-    def full(values: np.ndarray, fill=np.nan) -> np.ndarray:
-        out = np.full(mesh.nC, fill, dtype=float)
-        out[active] = values
-        return out
-
-    models = {
-        "chargeability_mv_v": full(eta * 1000.0),
-        "resistivity_ohm_m": full(1.0 / sigma),
-        "conductivity_s_m": full(sigma),
-        # The conductor shells are contoured from this field, so their levels read in mS/m.
-        "conductivity_ms_m": full(sigma * 1000.0),
-        "sensitivity": full(sensitivity_ip),
-        "sensitivity_dc": full(sensitivity_dc),
-        "doi_index": full(doi),
-        "doi_ip_index": full(doi),
-        "doi_dc_index": full(dc_doi),
-        **{
-            f"sensitivity_doi_{quantity}_index": full(values)
-            for quantity, values in (
-                ("ip", fitted.ip_sensitivity_doi),
-                ("dc", fitted.dc_sensitivity_doi),
-            )
-            if values is not None
-        },
-        "depth_below_surface_m": np.where(active, depth_below, np.nan),
-        "in_core": full(in_core_active.astype(float), 0.0),
-        rho_held.field: full(rho_held.cells.astype(float)),
-        eta_held.field: full(eta_held.cells.astype(float)),
-    }
-    if eta_sparse is not None:
-        models["chargeability_sparse_mv_v"] = full(eta_sparse * 1000.0)
-    for quantity, values in (fitted.ensemble_fields or {}).items():
-        models[quantity] = full(values)
-    # A core cell beyond the chargeability's core lies under resistivity-only lines alone: no
-    # chargeability reading was inverted there, so the model file and the cells layer leave its
-    # chargeability blank, and every reader of the core reads the chargeability only where its
-    # readings speak. Padding cells outside both cores keep their values, as they always have.
+    rho_held = _held_at_bounds(fitted, sigma, fitted.ip.model)[0]
+    charged = []
+    for group, fit, outline, columns in zip(groups, fits, grounds, under, strict=True):
+        held = _held_at_bounds(fit, sigma, fit.ip.model)[1]
+        doi, basis = fit.judged_doi("ip")
+        core = in_depth & columns
+        threshold = _chargeable_threshold(fit.ip.model * 1000.0, doi, core & ~held.cells, settings)
+        charged.append(_Charged(group, fit, outline, core, held, doi, basis, threshold))
+    owner = owners(
+        centres[active, 0],
+        centres[active, 1],
+        [c.ground[0] for c in charged],
+        [_electrodes(frame[frame["line_id"].isin(group.lines)]) for group in groups],
+    )
+    models = _model_fields(
+        mesh, active, charged, owner, rho_held, depth_below, in_core_active, settings, sigma
+    )
+    # ------------------------------------------------------------------ bodies (scene + QGIS)
+    widths = mesh.h_gridded[active]
+    volumes = mesh.cell_volumes[active]
+    records = [
+        inversion_metadata(fit, settings, background_rho, in_core_active, volumes, ip_core=c.core)
+        for fit, c in zip(fits, charged, strict=True)
+    ]
+    support_metadata = records[0]
+    supports = [
+        electrical_model_support(
+            {**record, "scope": IP3D_SCOPE, "lines": _lines_of(line_facts, c.group, len(groups))}
+        )
+        for record, c in zip(records, charged, strict=True)
+    ]
+    contour = _Shells(
+        centres=centres[active],
+        widths=widths,
+        output_dir=scope_dir,
+        cell=cell,
+        depth=depth,
+        epsg=target_epsg,
+        terrain_of=terrain_of,
+        settings=settings,
+    )
+    # The class fields join the model before it is written, so a view contours them again.
+    classes = _write_class_bodies(
+        contour, models, active, charged, owner, rho_held, volumes, in_core_active,
+        run_support(supports),
+    )  # fmt: skip
+    # A core cell beyond every chargeability fit's core lies under resistivity-only lines alone:
+    # no chargeability reading was inverted there, so the model file and the cells layer leave
+    # its chargeability blank, and every reader of the core reads the chargeability only where
+    # its readings speak. Padding cells outside both cores keep their values, as they always
+    # have.
     core_only = np.zeros(mesh.nC, dtype=bool)
-    core_only[active] = in_core_active & ~in_ip_core_active
+    core_only[active] = in_core_active & ~np.logical_or.reduce([c.core for c in charged])
     stored = _blank_chargeability(models, core_only)
     model_path = scope_dir / f"{IP3D_SCOPE}_Chargeability_Model_v01.vtu"
     mesh.to_vtk(models=stored).cast_to_unstructured_grid().save(str(model_path))
 
-    # ------------------------------------------------------------------ bodies (scene + QGIS)
-    chargeability_mv_v = eta * 1000.0
-    threshold = _chargeable_threshold(
-        chargeability_mv_v, doi, in_ip_core_active & ~eta_held.cells, settings
-    )
-    widths = mesh.h_gridded[active]
-    support_metadata = inversion_metadata(
-        fitted,
-        settings,
-        background_rho,
-        in_core_active,
-        mesh.cell_volumes[active],
-        ip_core=in_ip_core_active,
-    )
-    body_outputs = iso_bodies.write_scope_bodies(
-        centres=centres[active],
-        widths=widths,
-        quantities={"chargeability": chargeability_mv_v},
-        output_dir=scope_dir,
-        scope=IP3D_SCOPE,
-        cell=cell,
-        epsg=target_epsg,
-        terrain_of=terrain_of,
-        levels=settings.body_levels,
-        max_depth_m=depth,
-        footprint_geometry=ip_hull,
-        footprint_basis=ip_footprint_basis,
-        sensitivity={"chargeability": sensitivity_ip},
-        min_sensitivity_percentile=settings.body_min_sensitivity_percentile,
-        absolute_levels_si=(threshold,),
-        doi_index=doi if np.isfinite(doi).any() else None,
-        doi_threshold=settings.doi_threshold,
-        doi_basis={"chargeability": ip_basis},
-        level_unit="mV/V",
-        model_support={
-            "chargeability": electrical_model_support(
-                {**support_metadata, "scope": IP3D_SCOPE, "lines": line_facts}
-            )
-        },
-        held_at_bound={"chargeability": (eta_held.field, eta_held.cells)},
-    )
+    body_outputs = [
+        path
+        for c, support in zip(charged, supports, strict=True)
+        for path in _write_chargeability_bodies(contour, c, support)
+    ]
+    body_outputs += classes.outputs
     resistivity_outputs, resistivity_records = _write_resistivity_bodies(
         scope_dir,
         settings,
@@ -751,8 +744,8 @@ def _invert_lines_3d(
         epsg=target_epsg,
         terrain_of=terrain_of,
         footprint=(hull, footprint_basis),
-        sensitivity=sensitivity_dc,
-        doi=(dc_doi, dc_basis),
+        sensitivity=fitted.dc.sensitivity,
+        doi=fitted.judged_doi("dc"),
         support=resistivity_model_support(
             {**support_metadata, "scope": IP3D_SCOPE, "lines": line_facts}
         ),
@@ -760,11 +753,13 @@ def _invert_lines_3d(
     body_outputs += resistivity_outputs
 
     # ------------------------------------------------------------------ depth slices
-    # The slices are read off the model as inverted and kept to each quantity's footprint.
-    slices = _write_depth_slices(
+    # The slices are read off the model as inverted and kept to each quantity's footprint, a
+    # chargeability fit's to its own ground.
+    slices = write_depth_slices(
         mesh,
         models,
-        {"dc": hull, "ip": ip_hull},
+        hull,
+        [(c.group.scope, c.ground[0]) for c in charged],
         ground_of=terrain_of,
         output_dir=scope_dir,
         cell=cell,
@@ -775,7 +770,7 @@ def _invert_lines_3d(
     core = active.copy()
     core[active] = in_core_active
     package = deliverables / f"{data_prefix}{IP3D_SUFFIX}_v01.gpkg"
-    _write_geopackage(
+    write_geopackage(
         package,
         line_facts,
         frame,
@@ -787,6 +782,7 @@ def _invert_lines_3d(
     )
 
     # ------------------------------------------------------------------ metadata
+    first = charged[0]
     metadata = {
         "terrain_source": terrain_source,
         # What the model's heights are measured from, as the terrain declares it.
@@ -796,6 +792,7 @@ def _invert_lines_3d(
             "joint 3-D DC/IP on one topography-following TreeMesh; log-conductivity from V/I with "
             "sensitivity weighting and beta cooling to the configured data-misfit target, then "
             "intrinsic chargeability with conductivity fixed (linearised IP, Li & Oldenburg 2000)"
+            + (", once per decay window the lines measured" if len(groups) > 1 else "")
         ),
         "lines": list(line_facts),
         "line_separations_m": pairwise,
@@ -817,30 +814,43 @@ def _invert_lines_3d(
         "depth_core_m": depth,
         **support_metadata,
         "qc": qc_summary(qc),
-        "body_doi_support": "reported_per_body" if np.isfinite(doi).any() else "unknown",
-        "chargeable_threshold_mv_v": threshold,
+        "body_doi_support": "reported_per_body" if np.isfinite(first.doi).any() else "unknown",
+        "chargeable_threshold_mv_v": first.threshold,
         "body_levels_percentile": list(settings.body_levels),
-        "chargeability_held_at_bound": eta_held.record(in_ip_core_active),
+        "chargeability_held_at_bound": first.held.record(first.core),
         **resistivity_records,
-        # The sensitivity cutoff and footprint the bodies were contoured within: the
-        # chargeability's, which the target table masks the model core with. Resistivity-only
-        # lines widen the ground the resistivity speaks for, recorded beside it.
+        # The sensitivity cutoff and footprint the bodies were contoured within: the first
+        # chargeability fit's, which the target table masks the model core with. Resistivity-
+        # only lines and further fits widen the ground the resistivity speaks for, recorded
+        # beside it.
         "display_cutoff": {"min_sensitivity_percentile": settings.body_min_sensitivity_percentile},
-        "footprint_wkt": ip_hull.wkt,
-        "footprint_basis": ip_footprint_basis,
+        "footprint_wkt": first.ground[0].wkt,
+        "footprint_basis": first.ground[1],
+        **({"resistivity_only_lines": sorted(resistivity_only)} if resistivity_only else {}),
         **(
-            {
-                "resistivity_only_lines": sorted(resistivity_only),
-                "resistivity_footprint_wkt": hull.wkt,
-                "resistivity_footprint_basis": footprint_basis,
-            }
-            if resistivity_only
+            {"resistivity_footprint_wkt": hull.wkt, "resistivity_footprint_basis": footprint_basis}
+            if split
             else {}
         ),
+        **(
+            {
+                "chargeability_groups": [
+                    _group_record(c, record, support, len(survey.readings))
+                    for c, record, support, survey in zip(
+                        charged, records, supports, surveys, strict=True
+                    )
+                ]
+            }
+            if len(groups) > 1
+            else {}
+        ),
+        **classes.record,
         "caveat": CAVEAT,
         "notes": notes,
     }
-    metadata["model_support"] = electrical_model_support(metadata).fields()
+    metadata["model_support"] = (
+        electrical_model_support(metadata) if len(groups) == 1 else run_support(supports)
+    ).fields()
     metadata_path = scope_dir / f"{IP3D_SCOPE}_Inversion_Metadata_v01.json"
     metadata_path.write_text(
         json.dumps(metadata, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf-8"
@@ -860,10 +870,307 @@ def _invert_lines_3d(
         active_cells=n_active,
         dc_normalised_rms=dc_rms,
         ip_normalised_rms=ip_rms,
-        chargeable_threshold_mv_v=threshold,
+        chargeable_threshold_mv_v=first.threshold,
         notes=tuple(notes),
         qc=qc_path,
     )
+
+
+def _fit(mesh, active, draped, groups, geometries, settings, checkpoint_dir):
+    """Every line's DC readings fitted with the first chargeability fit's readings
+    (``solve_models``), then each further fit's readings on that conductivity
+    (``solve_chargeability``), each fit's DOI read where its own ``geometries`` say; returns each
+    fit's draped readings and its models."""
+
+    frame = draped.readings
+    surveys = (
+        [DrapedChargeability(draped.ip_readings, draped.ip_survey, draped.ip_indices)]
+        if len(groups) == 1
+        else [
+            drape_chargeability(
+                frame,
+                frame["use_ip"].to_numpy(bool) & frame["line_id"].isin(group.lines).to_numpy(),
+                _locations,
+                mesh,
+                active,
+            )
+            for group in groups
+        ]
+    )
+    fitted = solve_models(
+        mesh,
+        active,
+        draped.survey,
+        surveys[0].survey,
+        frame,
+        surveys[0].readings,
+        settings,
+        draped.background_rho,
+        checkpoint_dir=checkpoint_dir,
+        doi_geometry=geometries[0],
+    )
+    fits = [fitted] + [
+        solve_chargeability(
+            mesh,
+            active,
+            fitted,
+            survey.survey,
+            survey.readings,
+            settings,
+            checkpoint_dir=checkpoint_dir,
+            doi_geometry=geometry,
+        )
+        for survey, geometry in zip(surveys[1:], geometries[1:], strict=True)
+    ]
+    return surveys, fits
+
+
+class _Charged(NamedTuple):
+    """One chargeability fit as the model draws it: its group, fit, ground (outline and
+    basis), core (its ground to the depth core), cells held at its ceiling, judged DOI index
+    and its basis, and its chargeable threshold."""
+
+    group: ChargeabilityGroup
+    fit: ElectricalModels
+    ground: tuple[Any, str]
+    core: np.ndarray
+    held: HeldCells
+    doi: np.ndarray
+    doi_basis: str | None
+    threshold: float
+
+
+class _Shells(NamedTuple):
+    """What every body set of the model is contoured with."""
+
+    centres: np.ndarray
+    widths: np.ndarray
+    output_dir: Path
+    cell: float
+    depth: float
+    epsg: int
+    terrain_of: Any
+    settings: Settings3D
+
+
+class _Classes(NamedTuple):
+    outputs: tuple[Path, ...]
+    record: dict[str, Any]
+
+
+def _lines_of(line_facts, group: ChargeabilityGroup, count: int) -> list[dict]:
+    """The lines as the record of ``group``'s fit alone sees them: only its own lines'
+    chargeability inverted. A model of one fit sees them as they are."""
+
+    if count == 1:
+        return list(line_facts)
+    return [
+        {**facts, "chargeability_inverted": facts["line_id"] in group.lines} for facts in line_facts
+    ]
+
+
+def _model_fields(
+    mesh, active, charged, owner, rho_held, depth_below, in_core_active, settings, sigma
+) -> dict[str, np.ndarray]:
+    """Every field the model file holds on every mesh cell: each chargeability fit's values in
+    the cells it owns (``owner``), the one resistivity, the DOI indices and the held cells."""
+
+    def full(values: np.ndarray | None, fill=np.nan) -> np.ndarray:
+        out = np.full(mesh.nC, fill, dtype=float)
+        out[active] = values
+        return out
+
+    def by_fit(values) -> np.ndarray | None:
+        return merged(owner, values)
+
+    fitted = charged[0].fit
+    charge_doi = by_fit([c.doi for c in charged])
+    models = {
+        "chargeability_mv_v": full(by_fit([c.fit.ip.model * 1000.0 for c in charged])),
+        "resistivity_ohm_m": full(1.0 / sigma),
+        "conductivity_s_m": full(sigma),
+        # The conductor shells are contoured from this field, so their levels read in mS/m.
+        "conductivity_ms_m": full(sigma * 1000.0),
+        "sensitivity": full(by_fit([c.fit.ip.sensitivity for c in charged])),
+        "sensitivity_dc": full(fitted.dc.sensitivity),
+        "doi_index": full(charge_doi),
+        "doi_ip_index": full(charge_doi),
+        "doi_dc_index": full(fitted.judged_doi("dc")[0]),
+        **{
+            f"sensitivity_doi_{quantity}_index": full(values)
+            for quantity, values in (
+                ("ip", by_fit([c.fit.ip_sensitivity_doi for c in charged])),
+                ("dc", fitted.dc_sensitivity_doi),
+            )
+            if values is not None
+        },
+        "depth_below_surface_m": np.where(active, depth_below, np.nan),
+        "in_core": full(in_core_active.astype(float), 0.0),
+        rho_held.field: full(rho_held.cells.astype(float)),
+        CHARGEABILITY_AT_BOUND: full(by_fit([c.held.cells.astype(float) for c in charged])),
+    }
+    sparse = by_fit(
+        [None if c.fit.sparse_ip is None else c.fit.sparse_ip.model * 1000.0 for c in charged]
+    )
+    if sparse is not None:
+        models["chargeability_sparse_mv_v"] = full(sparse)
+    for quantity, values in (fitted.ensemble_fields or {}).items():
+        models[quantity] = full(values)
+    if len(charged) > 1:
+        models[CHARGEABILITY_GROUP_FIELD] = full(owner.astype(float))
+    return models
+
+
+def _write_chargeability_bodies(shells: _Shells, c: _Charged, support) -> tuple[Path, ...]:
+    """One fit's chargeability shells at its percentiles and its chargeable threshold, within
+    its own ground, under its own scope."""
+
+    from mining_pipeline.core.magnetics import bodies as iso_bodies
+
+    settings = shells.settings
+    return iso_bodies.write_scope_bodies(
+        centres=shells.centres,
+        widths=shells.widths,
+        quantities={"chargeability": c.fit.ip.model * 1000.0},
+        output_dir=shells.output_dir,
+        scope=c.group.scope,
+        cell=shells.cell,
+        epsg=shells.epsg,
+        terrain_of=shells.terrain_of,
+        levels=settings.body_levels,
+        max_depth_m=shells.depth,
+        footprint_geometry=c.ground[0],
+        footprint_basis=c.ground[1],
+        sensitivity={"chargeability": c.fit.ip.sensitivity},
+        min_sensitivity_percentile=settings.body_min_sensitivity_percentile,
+        absolute_levels_si=(c.threshold,),
+        doi_index=c.doi if np.isfinite(c.doi).any() else None,
+        doi_threshold=settings.doi_threshold,
+        doi_basis={"chargeability": c.doi_basis},
+        level_unit="mV/V",
+        model_support={"chargeability": support},
+        held_at_bound={"chargeability": (c.held.field, c.held.cells)},
+    )
+
+
+def _write_class_bodies(
+    shells: _Shells, models, active, charged, owner, rho_held, volumes, in_core_active, support
+) -> _Classes:
+    """The chargeable ground split by the resistivity around it (``IP3D_CLASS_SCOPE``), and the
+    record the run keeps of it; the class fields are added to ``models``.
+
+    The split is the median resistivity of the model's resolved core
+    (``chargeability_groups.SPLIT_BASIS``), the rule the deposit evidence divides chargeable
+    ground by. A cell is classed only where both its values are known: inside a fit's ground,
+    the resistivity's depth of investigation and the fit's sensitivity cutoff, and held at no
+    bound by either fit; every other cell is blank, so a class shell ends where its kind of
+    ground is no longer known. Each class is contoured at 1, its fit's chargeable threshold."""
+
+    from shapely.ops import unary_union
+
+    from mining_pipeline.core.magnetics import bodies as iso_bodies
+
+    settings = shells.settings
+    fitted = charged[0].fit
+    dc_doi, dc_basis = fitted.judged_doi("dc")
+    resolved = (
+        np.isfinite(dc_doi) & (dc_doi <= settings.doi_threshold)
+        if np.isfinite(dc_doi).any()
+        else np.ones(len(dc_doi), dtype=bool)
+    )
+    resistivity = models["resistivity_ohm_m"][active]
+    split = resistivity_split(resistivity, in_core_active & resolved & ~rho_held.cells, volumes)
+    if split is None:
+        return _Classes((), {})
+    keep = resolved & ~rho_held.cells
+    thresholds = np.full(len(owner), np.nan)
+    inside = np.zeros(len(owner), dtype=bool)
+    for number, c in enumerate(charged, 1):
+        own = owner == number
+        thresholds[own] = c.threshold
+        sensitivity = np.asarray(c.fit.ip.sensitivity, float)
+        finite = sensitivity[np.isfinite(sensitivity)]
+        seen = (
+            sensitivity >= np.percentile(finite, settings.body_min_sensitivity_percentile)
+            if finite.size
+            else np.zeros(len(owner), dtype=bool)
+        )
+        inside |= own & c.core & ~c.held.cells & seen
+    ratios = class_ratios(
+        models["chargeability_mv_v"][active], thresholds, resistivity, split, keep & inside
+    )
+    for quantity, values in ratios.items():
+        out = np.full(len(models["resistivity_ohm_m"]), np.nan)
+        out[active] = values
+        models[CLASS_FIELDS[quantity]] = out
+    footprint = unary_union([c.ground[0] for c in charged])
+    basis = (
+        charged[0].ground[1]
+        if len(charged) == 1
+        else "the grounds of the model's chargeability fits, joined"
+    )
+    doi = models["doi_ip_index"][active]
+    bases = {c.doi_basis for c in charged}
+    outputs = iso_bodies.write_scope_bodies(
+        centres=shells.centres,
+        widths=shells.widths,
+        quantities=ratios,
+        output_dir=shells.output_dir,
+        scope=IP3D_CLASS_SCOPE,
+        cell=shells.cell,
+        epsg=shells.epsg,
+        terrain_of=shells.terrain_of,
+        levels=(),
+        max_depth_m=shells.depth,
+        footprint_geometry=footprint,
+        footprint_basis=basis,
+        absolute_levels_si=(1.0,),
+        doi_index=doi if np.isfinite(doi).any() else None,
+        doi_threshold=settings.doi_threshold,
+        doi_basis={
+            quantity: next(iter(bases)) if len(bases) == 1 else "each fit's own"
+            for quantity in ratios
+        },
+        level_unit=CLASS_UNIT,
+        model_support=dict.fromkeys(ratios, support),
+    )
+    return _Classes(
+        tuple(outputs),
+        {
+            "chargeable_classes": {
+                "scope": IP3D_CLASS_SCOPE,
+                "fields": dict(CLASS_FIELDS),
+                "level": 1.0,
+                "unit": CLASS_UNIT,
+                "resistivity_split_ohm_m": split,
+                "resistivity_split_basis": SPLIT_BASIS,
+                "dc_doi_basis": dc_basis,
+                "footprint_wkt": footprint.wkt,
+                "footprint_basis": basis,
+            }
+        },
+    )
+
+
+def _group_record(c: _Charged, record: dict, support, readings: int) -> dict[str, Any]:
+    """What the run records of one chargeability fit of a model with several
+    (``contracts.chargeability_views`` reads it back)."""
+
+    return {
+        "group": c.group.number,
+        "scope": c.group.scope,
+        "lines": list(c.group.lines),
+        "chargeability": c.group.definition,
+        "readings": int(readings),
+        "ip": record["ip"],
+        "ip_sparse": record["ip_sparse"],
+        "depth_of_investigation": record["depth_of_investigation"],
+        "chargeable_threshold_mv_v": c.threshold,
+        "chargeability_held_at_bound": c.held.record(c.core),
+        "footprint_wkt": c.ground[0].wkt,
+        "footprint_basis": c.ground[1],
+        "model_support": support.fields(),
+    }
 
 
 class ResistivityShells(NamedTuple):
@@ -1032,77 +1339,6 @@ def _chargeable_threshold(chargeability_mv_v, doi, core, settings: Settings3D) -
     )
 
 
-def _write_geopackage(package: Path, line_facts, frame, stations, mesh, *, cells, core, epsg):
-    """The lines with their fit and the core cells with their values, in one GeoPackage.
-
-    ``cells`` holds each model field on every mesh cell, chargeability already blank where the
-    run leaves it so; ``core`` selects the cells written. A line inverted for resistivity only
-    has no chargeability misfit."""
-
-    import geopandas as gpd
-    import pandas as pd
-    from shapely.geometry import LineString
-
-    from mining_pipeline.core.spatial import vector_io
-
-    line_rows = []
-    for facts in line_facts:
-        subset = frame[frame["line_id"] == facts["line_id"]]
-        located = stations[stations["line_id"] == facts["line_id"]].sort_values("station_m")
-        line_rows.append(
-            {
-                **{k: v for k, v in facts.items() if k != "instrument"},
-                "dc_normalised_rms": float(np.sqrt(np.mean(subset["dc_normalised_residual"] ** 2))),
-                "ip_normalised_rms": (
-                    float(np.sqrt(np.mean(subset["ip_normalised_residual"] ** 2)))
-                    if facts.get("chargeability_inverted", True)
-                    else None
-                ),
-                "geometry": LineString(
-                    list(zip(located["easting"], located["northing"], strict=True))
-                ),
-            }
-        )
-    package.unlink(missing_ok=True)
-    vector_io.write_layer(
-        gpd.GeoDataFrame(pd.DataFrame(line_rows), geometry="geometry", crs=f"EPSG:{epsg}"),  # ty: ignore[no-matching-overload]
-        package,
-        LINE_LAYER,
-    )
-    centres = mesh.cell_centers[core]
-    table = pd.DataFrame(
-        {
-            "easting": centres[:, 0],
-            "northing": centres[:, 1],
-            "elevation_m": centres[:, 2],
-            "depth_m": cells["depth_m"][core],
-            "cell_m": mesh.h_gridded[core, 0],
-            "resistivity_ohm_m": cells["resistivity_ohm_m"][core],
-            "chargeability_mv_v": cells["chargeability_mv_v"][core],
-            "sensitivity_ip": cells["sensitivity"][core],
-            "doi_index": cells["doi_index"][core],
-            "doi_dc_index": cells["doi_dc_index"][core],
-            "doi_ip_index": cells["doi_ip_index"][core],
-            **{
-                name: cells[name][core]
-                for name in ("sensitivity_doi_ip_index", "sensitivity_doi_dc_index")
-                if name in cells
-            },
-        }
-    )
-    if "chargeability_sparse_mv_v" in cells:
-        table["chargeability_sparse_mv_v"] = cells["chargeability_sparse_mv_v"][core]
-    vector_io.write_layer(
-        gpd.GeoDataFrame(
-            table,
-            geometry=gpd.points_from_xy(table["easting"], table["northing"]),
-            crs=f"EPSG:{epsg}",
-        ),  # ty: ignore[no-matching-overload]
-        package,
-        CELL_LAYER,
-    )
-
-
 def _line_separations(stations, line_ids: tuple[str, ...]) -> list[dict[str, Any]]:
     """Nearest distance between each pair of lines, so a reader knows which pairs share ground."""
 
@@ -1119,91 +1355,3 @@ def _line_separations(stations, line_ids: tuple[str, ...]) -> list[dict[str, Any
         for b in ids[i + 1 :]:
             out.append({"lines": [a, b], "nearest_m": round(float(geoms[a].distance(geoms[b])), 1)})
     return out
-
-
-#: The depth slices a run writes: their label, the model field and the quantity (``dc`` or
-#: ``ip``) whose footprint each keeps to.
-SLICES = (
-    ("Chargeability", "chargeability_mv_v", "ip"),
-    ("Resistivity", "resistivity_ohm_m", "dc"),
-    ("DOI_IP", "doi_ip_index", "ip"),
-    ("DOI_DC", "doi_dc_index", "dc"),
-    ("Chargeability_Sparse", "chargeability_sparse_mv_v", "ip"),
-)
-
-
-def _write_depth_slices(
-    mesh, models, footprints, *, ground_of, output_dir: Path, cell: float, depths, epsg: int
-):
-    """Chargeability and resistivity at fixed depths below ground, as GeoTIFFs on one grid over
-    both footprints, each quantity kept to its own (``footprints``, by ``dc`` and ``ip``)."""
-
-    import rasterio
-    import rasterio.features
-    from affine import Affine
-    from shapely.geometry import mapping
-
-    bounds = np.array([footprint.bounds for footprint in footprints.values()])
-    xmin, ymin = bounds[:, 0].min(), bounds[:, 1].min()
-    xmax, ymax = bounds[:, 2].max(), bounds[:, 3].max()
-    xmin, ymin = np.floor(xmin / cell) * cell, np.floor(ymin / cell) * cell
-    xmax, ymax = np.ceil(xmax / cell) * cell, np.ceil(ymax / cell) * cell
-    width, height = (
-        max(1, int(round((xmax - xmin) / cell))),
-        max(1, int(round((ymax - ymin) / cell))),
-    )
-    transform = Affine(cell, 0.0, xmin, 0.0, -cell, ymax)
-    xx, yy = np.meshgrid(
-        xmin + (np.arange(width) + 0.5) * cell, ymax - (np.arange(height) + 0.5) * cell
-    )
-    flat_x, flat_y = xx.ravel(), yy.ravel()
-    terrain = np.asarray(ground_of(flat_x, flat_y), dtype=float)
-    masks = {
-        quantity: rasterio.features.rasterize(
-            [(mapping(footprint), 1)],
-            out_shape=(height, width),
-            transform=transform,
-            fill=0,
-            dtype="uint8",
-        ).astype(bool)
-        for quantity, footprint in footprints.items()
-    }
-    node_min, node_max = mesh.nodes.min(axis=0), mesh.nodes.max(axis=0)
-    outputs: list[Path] = []
-    for depth in depths:
-        points = np.column_stack((flat_x, flat_y, terrain - depth))
-        inside = np.isfinite(points).all(axis=1) & np.logical_and(
-            points >= node_min, points <= node_max
-        ).all(axis=1)
-        indices = np.zeros(len(points), dtype=int)
-        if inside.any():
-            indices[inside] = np.asarray(mesh.get_containing_cells(points[inside])).reshape(-1)
-        for label, key, quantity in SLICES:
-            if key not in models:
-                continue
-            values = np.full(len(points), np.nan)
-            values[inside] = models[key][indices[inside]]
-            array = values.reshape((height, width)).astype("float32")
-            array[~masks[quantity] | ~np.isfinite(array)] = -9999.0
-            if not np.any(array != -9999.0):
-                continue
-            path = output_dir / f"{IP3D_SCOPE}_{label}_Depth_{int(depth):03d}m_v01.tif"
-            with rasterio.open(
-                path,
-                "w",
-                driver="GTiff",
-                height=height,
-                width=width,
-                count=1,
-                dtype="float32",
-                crs=f"EPSG:{epsg}",
-                transform=transform,
-                nodata=-9999.0,
-                compress="deflate",
-                predictor=3,
-                tiled=True,
-            ) as writer:
-                writer.write(array, 1)
-                writer.update_tags(DEPTH_BELOW_GROUND_M=f"{depth:g}", QUANTITY=key, CAVEAT=CAVEAT)
-            outputs.append(path)
-    return tuple(outputs)

@@ -769,8 +769,7 @@ def test_a_joint_3d_runs_cells_carry_its_threshold_split_and_conductor_shell(tmp
     run, _ = _ip3d_run(tmp_path)
     scope = run / "inversion" / "IP_3D"
     metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
-    model = inventory.ip_volume_model(scope / "IP_3D_Chargeability_Model_v01.vtu", metadata)
-    assert model is not None
+    (model,) = inventory.ip_volume_models(scope / "IP_3D_Chargeability_Model_v01.vtu", metadata)
     result = inventory.volume_inventory(model)
     shells = sources.shell_levels(scope)
     assert shells == {"conductor_ms_m": 10.0}

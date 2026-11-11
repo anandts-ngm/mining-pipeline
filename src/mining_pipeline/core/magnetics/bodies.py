@@ -43,6 +43,10 @@ QUANTITY_UNITS: dict[str, str] = {
     "chargeability": "mV/V",
     "conductivity": "mS/m",
     "resistivity": "ohm m",
+    # A joint IP model's chargeable ground split by its resistivity (``ip.contracts.CLASS_UNIT``):
+    # the chargeability over its fit's chargeable threshold.
+    "chargeable_conductive": "x threshold",
+    "chargeable_resistive": "x threshold",
 }
 #: The scales a quantity can be painted, smoothed, interpolated and contoured on. A quantity
 #: spanning several decades, such as conductivity, is contoured on ``log10``: smoothed on its
@@ -1171,10 +1175,13 @@ def load_bodies(inversion_dir: Path) -> list[dict]:
             ("susceptibility", "Scalar_Susceptibility_Model", "susceptibility_si"),
             ("mvi_amplitude", "MVI_Sparse_Spherical_Model", "magnetization_amplitude_si"),
             ("chargeability", "Chargeability_Model", "chargeability_mv_v"),
-            # A joint 3-D IP model's conductor and resistor shells are contoured from the same
-            # model file.
+            # A joint 3-D IP model's conductor and resistor shells, and its chargeable ground
+            # split by the resistivity (``ip.contracts.CLASS_FIELDS``), are contoured from the
+            # same model file.
             ("conductivity", "Chargeability_Model", "conductivity_ms_m"),
             ("resistivity", "Chargeability_Model", "resistivity_ohm_m"),
+            ("chargeable_conductive", "Chargeability_Model", "chargeable_conductive_ratio"),
+            ("chargeable_resistive", "Chargeability_Model", "chargeable_resistive_ratio"),
         ):
             path = manifest_path.parent / f"{manifest_path.parent.name}_{stem}_v01.vtu"
             if path.is_file():

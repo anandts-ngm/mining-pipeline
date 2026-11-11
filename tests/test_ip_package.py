@@ -1,4 +1,5 @@
-"""ip.package draws finished ip.process runs as they stand, from each run's own records."""
+"""ip.package and ip.volume-package draw finished ip.process runs as they stand, from each run's
+own records: the 2.5-D sections, and the joint 3-D models."""
 
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from pypdf import PdfReader
 
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.ip.package import read_runs
-from mining_pipeline.engine.workflows.ip_package import execute
+from mining_pipeline.engine.workflows.ip_package import execute, execute_volumes
 from mining_pipeline.products import color_ramps
 from mining_pipeline.products.ip_package import _layout
 from mining_pipeline.products.ip_section_display import station_doi_depths
@@ -20,6 +21,8 @@ from mining_pipeline.products.ip_section_display import station_doi_depths
 EPSG = 32649
 PREFIX = "TEST_Area"
 FACTS = "Test_licence_IP_Package_Facts.json"
+VOLUME_FACTS = "Test_licence_IP_3D_Package_Facts.json"
+VOLUME_GPKG = "Test_licence_IP_3D_Package.gpkg"
 E0, N0 = 600000.0, 5400000.0
 GROUND = 1000.0
 #: The display grid's step, the tolerance of a depth read off a section.
@@ -248,8 +251,8 @@ def _spec(tmp_path, *, detail_lines=(), detail_crs=True):
     return path
 
 
-def _facts(out) -> dict:
-    return json.loads((out / "package" / FACTS).read_text(encoding="utf-8"))
+def _facts(out, name: str = FACTS) -> dict:
+    return json.loads((out / "package" / name).read_text(encoding="utf-8"))
 
 
 def test_each_line_carries_its_own_reciprocal_readings_not_its_runs(tmp_path):
@@ -331,16 +334,14 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
         "Summary.png",
         "Licence_Plan.png",
         "Line_L1_Sections.png",
-        "Line_L1_Data_Fit.png",
         "Line_L2_Sections.png",
-        "Line_L2_Data_Fit.png",
         "Area_A_Plan.png",
         "Area_A_Sections.png",
         "Methods.png",
         "Sources.png",
     ]
     # Table 1 stands between the drawn sheets and the Methods and Sources.
-    assert sheets[8] == "Table1.png" and all(s.startswith("Table1") for s in sheets[8:-2])
+    assert sheets[6] == "Table1.png" and all(s.startswith("Table1") for s in sheets[6:-2])
     assert all((out / "package" / page).is_file() for page in pages)
     assert len(PdfReader(out / "package" / facts["pdf"]).pages) == len(pages)
     # The area's own document opens with its plan and sections, then gives its line's sheets,
@@ -350,11 +351,10 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
         for page in PdfReader(out / "package" / facts["area_pdfs"]["Area A"]).pages
     ]
     assert [next(name for name in pages if name in text) for text in area] == [
-        pages[6],
-        pages[7],
+        pages[4],
+        pages[5],
         pages[2],
-        pages[3],
-        *pages[8:],
+        *pages[6:],
     ]
     line = facts["lines"][0]
     assert line["run_id"] == "ip-l1" and line["area"] == "Area A"
@@ -435,7 +435,7 @@ def test_table_1_gathers_each_lines_array_readings_fits_and_the_3d_model(tmp_pat
 
     runs = [_ip_run(tmp_path, "L1"), _ip_run(tmp_path, "L2", northing=N0 + 300.0)]
     out = tmp_path / "out"
-    execute(_spec(tmp_path), out, ip_runs=runs, ip_volume_runs=[_volume_run(tmp_path)])
+    execute(_spec(tmp_path), out, ip_runs=runs)
     package = out / "package"
     index = json.loads((package / "Test_licence_IP_Package_Index.json").read_text("utf-8"))
     assert {item["file"]: item["role"] for item in index["outputs"]}["tables/Table1.csv"] == "table"
@@ -458,14 +458,22 @@ def test_table_1_gathers_each_lines_array_readings_fits_and_the_3d_model(tmp_pat
     # Both lines run east-west.
     assert "L1 bears 090-270 degrees (grid)" in held(table1.ORIENTATION)
     assert "L1: chargeable threshold 10.0 mV/V" in held(table1.AGGREGATION)
-    assert "Joint 3-D model ip-3d: chargeable threshold 17.5 mV/V" in held(table1.AGGREGATION)
     other = held(table1.OTHER_DATA)
     assert "DC fit: nRMS 1.01, target reached" in other and "reference pair index" in other
-    assert "Joint 3-D model ip-3d of L1" in other and "depth slices at 25, 150 m" in other
+    assert "Joint 3-D model" not in " ".join(table.statement)
     sources = table[table.criterion == table1.SAMPLING].source
     assert sources.str.startswith("ip.process run ip-l").all()
     for criterion in (table1.LOGGING, table1.SECURITY, table1.WIDTHS, table1.FURTHER):
         assert held(criterion) == table1.NOT_HELD
+
+    # The IP 3-D package's Table 1 states the joint 3-D model, not the lines' 2.5-D fits.
+    volumes = tmp_path / "volumes"
+    execute_volumes(_spec(tmp_path), volumes, ip_runs=runs, ip_volume_runs=[_volume_run(tmp_path)])
+    table = pd.read_csv(volumes / "package" / "tables" / "Table1.csv").fillna("")
+    assert "Joint 3-D model ip-3d: chargeable threshold 17.5 mV/V" in held(table1.AGGREGATION)
+    other = held(table1.OTHER_DATA)
+    assert "Joint 3-D model ip-3d of L1" in other and "depth slices at 25, 150 m" in other
+    assert "L1: pole-pole array" not in held(table1.SAMPLING)
 
 
 def test_a_chargeable_stretch_is_where_the_section_reaches_its_threshold_inside_its_doi():
@@ -574,12 +582,14 @@ def test_every_panel_of_a_sheet_shares_one_horizontal_scale():
     assert top_a + height_a == pytest.approx(0.86) and top_b + height_b == pytest.approx(0.66)
 
 
-def _volume_run(root, line_ids=("L1",), resistivity_only=(), *, resistors=True):
+def _volume_run(root, line_ids=("L1",), resistivity_only=(), *, resistors=True, second_fit=()):
     """A finished joint 3-D run over the lines: a cell model whose chargeability is 30 mV/V above
     900 m and 5 below, resolved (both DOI indices 0.1) above 850 m and not below (0.9), with two
     depth slices of each quantity and the footprints of two shells of each body set, all listed in
     its verified 3-D collection. ``resistivity_only`` lines entered its resistivity fit alone.
-    Without ``resistors`` it is a run written before the resistor shells, which has none."""
+    Without ``resistors`` it is a run written before the resistor shells, which has none.
+    ``second_fit`` lines measured chargeability over another decay window and are fitted on their
+    own (``IP_3D_2``, threshold 9 mV/V, 12 mV/V at 25 m)."""
 
     import geopandas as gpd
     import pyvista as pv
@@ -614,6 +624,11 @@ def _volume_run(root, line_ids=("L1",), resistivity_only=(), *, resistors=True):
                 scope / f"IP_3D_{name}_Depth_{depth:03d}m_v01.tif", "w", **profile
             ) as out:
                 out.write(np.full((8, 32), value, dtype="float32"), 1)
+            if second_fit and name in ("Chargeability", "DOI_IP"):
+                with rasterio.open(
+                    scope / f"IP_3D_2_{name}_Depth_{depth:03d}m_v01.tif", "w", **profile
+                ) as out:
+                    out.write(np.full((8, 32), 12.0 if name == "Chargeability" else doi), 1)
     metadata: dict[str, object] = {
         "chargeable_threshold_mv_v": 17.5,
         "depth_of_investigation": {"threshold": 0.4},
@@ -635,6 +650,42 @@ def _volume_run(root, line_ids=("L1",), resistivity_only=(), *, resistors=True):
             "is inverted (L1), buffered 50 m",
             "resistivity_footprint_basis": "convex hull of the inverted electrodes, buffered 50 m",
         }
+    if second_fit:
+        metadata |= {
+            "lines": [
+                {
+                    "line_id": line,
+                    "chargeability": IRIS_M if line in second_fit else GDP32_MX,
+                    "chargeability_inverted": True,
+                }
+                for line in line_ids
+            ],
+            "chargeability_groups": [
+                {
+                    "group": 1, "scope": "IP_3D", "chargeability": GDP32_MX, "readings": 10,
+                    "lines": [line for line in line_ids if line not in second_fit],
+                    "chargeable_threshold_mv_v": 17.5, "ip": metadata["ip"],
+                    "depth_of_investigation": {"threshold": 0.4},
+                },
+                {
+                    "group": 2, "scope": "IP_3D_2", "chargeability": IRIS_M, "readings": 10,
+                    "lines": list(second_fit), "chargeable_threshold_mv_v": 9.0,
+                    "ip": {"status": "FIT_TARGET_REACHED", "normalised_rms": 0.6},
+                    "depth_of_investigation": {"threshold": 0.4},
+                },
+            ],
+        }  # fmt: skip
+        gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {
+                "body": ["IP_3D_2_chargeability_p90_Body_v01"],
+                "level": [10.0],
+                "level_kind": ["percentile"],
+                "percentile": [90.0],
+                "depth_to_top_m": [0.0],
+            },
+            geometry=[box(E0, N0 + 40, E0 + 400, N0 + 110)],
+            crs=f"EPSG:{EPSG}",
+        ).to_file(scope / "IP_3D_2_Inversion_Body_Footprints_v01.gpkg")
     (scope / "IP_3D_Inversion_Metadata_v01.json").write_text(json.dumps(metadata), encoding="utf-8")
     gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
@@ -699,17 +750,20 @@ def _volume_run(root, line_ids=("L1",), resistivity_only=(), *, resistors=True):
 
 
 def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path):
-    from mining_pipeline.core.ip.package import read_volume
+    from mining_pipeline.core.ip.package import read_volumes
     from mining_pipeline.products.ip_package import _volume_section, line_section
 
     line_run = _ip_run(tmp_path, "L1")
     volume_run = _volume_run(tmp_path)
     out = tmp_path / "out"
-    result = execute(_spec(tmp_path), out, ip_runs=[line_run], ip_volume_runs=[volume_run])
+    result = execute_volumes(_spec(tmp_path), out, ip_runs=[line_run], ip_volume_runs=[volume_run])
     assert result["volumes"] == ["ip-3d"]
-    facts = _facts(out)
+    assert result["package"] == "package/Test_licence_IP_3D_Package.pdf"
+    facts = _facts(out, VOLUME_FACTS)
     pages = [page.split("_", 3)[-1] for page in facts["pages"]]
-    assert pages[pages.index("Line_L1_Data_Fit.png") + 1] == "Line_L1_3D_Model.png"
+    # The IP 3-D package draws the 3-D model; the 2.5-D sections are the IP package's.
+    assert pages[:2] == ["Licence_Plan.png", "Line_L1_3D_Model.png"]
+    assert not any("Sections" in page or "Summary" in page for page in pages)
     assert {"ip-3d_3D_Depth_025m.png", "ip-3d_3D_Depth_150m.png"} <= set(pages)
     volume = facts["volumes"][0]
     assert volume["lines"] == ["L1"] and volume["depths_m"] == [25.0, 150.0]
@@ -730,7 +784,7 @@ def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path
     # with its DOI where the resolved cells end (850 m) and the 3-D run's threshold.
     line = read_runs([line_run], EPSG)[0]
     s = line_section(line)
-    v = _volume_section(line, s, read_volume(volume_run))
+    v = _volume_section(line, s, read_volumes(volume_run)[0])
     assert v.scales is s.scales and v.line.chargeable_mv_v == 17.5
     column = int(np.argmin(np.abs(s.x - 250.0)))
     upper, lower = np.argmin(np.abs(s.z - 950.0)), np.argmin(np.abs(s.z - 800.0))
@@ -744,20 +798,20 @@ def test_a_line_inverted_for_resistivity_only_has_no_3d_chargeability(tmp_path):
     L2's: its 3-D panel along L2 says why instead, and every record of the model's chargeability
     names L1 alone."""
 
-    from mining_pipeline.core.ip.package import read_volume
+    from mining_pipeline.core.ip.package import read_volumes
     from mining_pipeline.products import table1
     from mining_pipeline.products.ip_package import _volume_section, line_section
 
     runs = [_ip_run(tmp_path, "L1"), _ip_run(tmp_path, "L2", northing=N0 + 75.0)]
     volume_run = _volume_run(tmp_path, ("L1", "L2"), resistivity_only=("L2",))
     out = tmp_path / "out"
-    execute(_spec(tmp_path), out, ip_runs=runs, ip_volume_runs=[volume_run])
-    facts = _facts(out)
+    execute_volumes(_spec(tmp_path), out, ip_runs=runs, ip_volume_runs=[volume_run])
+    facts = _facts(out, VOLUME_FACTS)
     assert facts["volumes"][0]["resistivity_only_lines"] == ["L2"]
     pages = [page.split("_", 3)[-1] for page in facts["pages"]]
     assert {"Line_L1_3D_Model.png", "Line_L2_3D_Model.png"} <= set(pages)
 
-    volume = read_volume(volume_run)
+    (volume,) = read_volumes(volume_run)
     assert volume.resistivity_only == ("L2",) and volume.chargeability_lines == ("L1",)
     assert volume.chargeability_of("L2") == IRIS_M
     lines = {line.line_id: line for line in read_runs(runs, EPSG)}
@@ -780,12 +834,12 @@ def test_a_line_inverted_for_resistivity_only_has_no_3d_chargeability(tmp_path):
         ("conductor_footprints_ip_3d", "L1, L2"),
         ("resistor_footprints_ip_3d", "L1, L2"),
     ):
-        drawn = gpd.read_file(package / "Test_licence_IP_Package.gpkg", layer=layer)
+        drawn = gpd.read_file(package / VOLUME_GPKG, layer=layer)
         assert set(drawn.lines) == {speaking}, layer
     table = pd.read_csv(package / "tables" / "Table1.csv").fillna("")
     other = " ".join(table[table.criterion == table1.OTHER_DATA].statement)
-    assert "ip-3d: L2 inverted for resistivity only" in other
-    assert "model's chargeability is that of L1" in other
+    assert "ip-3d: L2 not in its chargeability, inverted for resistivity only" in other
+    assert "the chargeability is that of L1" in other
     spacing = " ".join(table[table.criterion == table1.SPACING].statement)
     assert "the ground its chargeability lines constrain is the convex hull of the electrodes" in (
         spacing
@@ -793,6 +847,53 @@ def test_a_line_inverted_for_resistivity_only_has_no_3d_chargeability(tmp_path):
     assert "for the resistivity, the ground all its lines constrain is the convex hull of" in (
         spacing
     )
+
+
+def test_each_chargeability_fit_of_a_model_is_drawn_as_its_own(tmp_path):
+    """A model whose lines measured chargeability over two decay windows: each fit is a volume
+    of its own, with its own slices, threshold, stretch, depth sheets and shell outlines, and the
+    model's one resistivity is copied once."""
+
+    import geopandas as gpd
+
+    from mining_pipeline.core.ip.package import read_volumes
+    from mining_pipeline.core.spatial import vector_io
+
+    runs = [_ip_run(tmp_path, "L1"), _ip_run(tmp_path, "L2", northing=N0 + 75.0)]
+    volume_run = _volume_run(tmp_path, ("L1", "L2"), second_fit=("L2",))
+    first, second = read_volumes(volume_run)
+    assert (first.key, second.key) == ("ip-3d", "ip-3d IP_3D_2")
+    assert first.chargeability_lines == ("L1",) and second.chargeability_lines == ("L2",)
+    assert (first.chargeable_mv_v, second.chargeable_mv_v) == (17.5, 9.0)
+    assert second.slices[25.0]["chargeability"].name == "IP_3D_2_Chargeability_Depth_025m_v01.tif"
+    assert second.slices[25.0]["resistivity"] == first.slices[25.0]["resistivity"]
+    assert set(first.footprints) == {"IP_3D", "IP_3D_Conductors", "IP_3D_Resistors"}
+    assert set(second.footprints) == {"IP_3D"}
+    assert first.owns("L1") and not first.owns("L2") and second.owns("L2")
+
+    out = tmp_path / "out"
+    execute_volumes(_spec(tmp_path), out, ip_runs=runs, ip_volume_runs=[volume_run])
+    facts = _facts(out, VOLUME_FACTS)
+    assert [volume["fit"] for volume in facts["volumes"]] == ["ip-3d", "ip-3d IP_3D_2"]
+    scales = [volume["colour_scales"]["chargeability"] for volume in facts["volumes"]]
+    assert scales[0]["minimum"] == pytest.approx(30.0) and scales[1]["minimum"] == pytest.approx(
+        12.0
+    )
+    pages = [page.split("_", 3)[-1] for page in facts["pages"]]
+    assert {"Line_L1_3D_Model.png", "Line_L2_3D_Model.png"} <= set(pages)
+    assert {"ip-3d_3D_Depth_025m.png", "ip-3d_IP_3D_2_3D_Depth_025m.png"} <= set(pages)
+    package = out / "package"
+    rasters = {path.name for path in (package / "rasters").glob("*.tif")}
+    assert "ip-3d_IP_3D_2_Chargeability_025m.tif" in rasters
+    assert "ip-3d_Resistivity_025m.tif" in rasters
+    assert not any(name.startswith("ip-3d_IP_3D_2_Resistivity") for name in rasters)
+    layers = set(vector_io.layer_names(package / VOLUME_GPKG))
+    assert {"shell_footprints_ip_3d", "shell_footprints_ip_3d_ip_3d_2"} <= layers
+    assert "conductor_footprints_ip_3d_ip_3d_2" not in layers
+    second_shells = gpd.read_file(package / VOLUME_GPKG, layer="shell_footprints_ip_3d_ip_3d_2")
+    assert set(second_shells.lines) == {"L2"}
+    fits = pd.read_csv(package / "tables" / "fits.csv")
+    assert list(fits.quantity) == ["IP", "DC", "IP"]
 
 
 def test_a_joint_3d_models_slices_and_shells_are_written_as_rasters_and_layers(tmp_path):
@@ -804,10 +905,11 @@ def test_a_joint_3d_models_slices_and_shells_are_written_as_rasters_and_layers(t
     line_run = _ip_run(tmp_path, "L1")
     volume_run = _volume_run(tmp_path)
     out = tmp_path / "out"
-    execute(_spec(tmp_path), out, ip_runs=[line_run], ip_volume_runs=[volume_run])
+    execute_volumes(_spec(tmp_path), out, ip_runs=[line_run], ip_volume_runs=[volume_run])
     package = out / "package"
     scope = volume_run / "inversion" / "IP_3D"
-    index = json.loads((package / "Test_licence_IP_Package_Index.json").read_text("utf-8"))
+    index = json.loads((package / "Test_licence_IP_3D_Package_Index.json").read_text("utf-8"))
+    assert index["package"] == "ip-3d"
     rasters = {item["file"] for item in index["outputs"] if item["role"] == "raster"}
     assert rasters == {
         f"rasters/ip-3d_{quantity}_{depth}m{mask}.tif"
@@ -828,7 +930,7 @@ def test_a_joint_3d_models_slices_and_shells_are_written_as_rasters_and_layers(t
     slices = pd.read_csv(package / "tables" / "depth_slices.csv")
     assert list(slices.cells_inside_doi) == [256, 256, 0, 0]
 
-    shells = gpd.read_file(package / "Test_licence_IP_Package.gpkg", layer="shell_footprints_ip_3d")
+    shells = gpd.read_file(package / VOLUME_GPKG, layer="shell_footprints_ip_3d")
     assert len(shells) == 2 and set(shells.run_id) == {"ip-3d"}
     assert set(shells.body) == {
         "IP_3D_chargeability_p90_Body_v01",
@@ -836,9 +938,7 @@ def test_a_joint_3d_models_slices_and_shells_are_written_as_rasters_and_layers(t
     }
     # The conductor shells' outlines are a layer of their own, coloured as the resistivity they
     # are on the resistivity slices' stretch: the more conductive (P97) shell the darker.
-    conductors = gpd.read_file(
-        package / "Test_licence_IP_Package.gpkg", layer="conductor_footprints_ip_3d"
-    )
+    conductors = gpd.read_file(package / VOLUME_GPKG, layer="conductor_footprints_ip_3d")
     assert len(conductors) == 2 and set(conductors.run_id) == {"ip-3d"}
     assert list(conductors.level) == [2.7, 5.5]
     from mining_pipeline.products import color_ramps
@@ -854,9 +954,7 @@ def test_a_joint_3d_models_slices_and_shells_are_written_as_rasters_and_layers(t
     assert sum(dark) < sum(light)
     # The resistor shells' outlines are a third layer, each coloured by its level as it stands on
     # the same stretch, with no reciprocal: the more resistive (P97) shell the brighter.
-    resistors = gpd.read_file(
-        package / "Test_licence_IP_Package.gpkg", layer="resistor_footprints_ip_3d"
-    )
+    resistors = gpd.read_file(package / VOLUME_GPKG, layer="resistor_footprints_ip_3d")
     assert len(resistors) == 2 and set(resistors.run_id) == {"ip-3d"}
     assert set(resistors.lines) == {"L1"}
     assert list(resistors.level) == [420.0, 1250.0]
@@ -867,10 +965,10 @@ def test_a_joint_3d_models_slices_and_shells_are_written_as_rasters_and_layers(t
     assert sum(bright) > sum(dim)
     assert "{},{},{},255".format(*bright) in style
 
-    with zipfile.ZipFile(package / "Test_licence_IP_Package.qgz") as archive:
+    with zipfile.ZipFile(package / "Test_licence_IP_3D_Package.qgz") as archive:
         project = archive.read(archive.namelist()[0]).decode("utf-8")
-    assert "Test_licence_IP_Package.gpkg|layername=conductor_footprints_ip_3d" in project
-    assert "Test_licence_IP_Package.gpkg|layername=resistor_footprints_ip_3d" in project
+    assert f"{VOLUME_GPKG}|layername=conductor_footprints_ip_3d" in project
+    assert f"{VOLUME_GPKG}|layername=resistor_footprints_ip_3d" in project
     # Every set of shell footprints is hidden when the project opens.
     from xml.etree import ElementTree as ET
 
@@ -884,19 +982,21 @@ def test_a_joint_3d_models_slices_and_shells_are_written_as_rasters_and_layers(t
     } == {"Qt::Unchecked"}
     from types import SimpleNamespace
 
-    from mining_pipeline.core.ip.package import read_volume
-    from mining_pipeline.products.ip_package_outputs import methods
+    from mining_pipeline.core.ip.package import read_volumes
+    from mining_pipeline.products.ip_package_outputs import VOLUMES, methods
 
-    said = " ".join(methods(SimpleNamespace(volumes=[read_volume(volume_run)], geology=())))  # ty: ignore[invalid-argument-type]
-    assert "Resistor footprints: the same of each resistor shell" in said
-    assert "the shell, conductor and resistor footprints" in said
+    said = " ".join(
+        methods(SimpleNamespace(volumes=read_volumes(volume_run), geology=(), kind=VOLUMES))  # ty: ignore[invalid-argument-type]
+    )
+    assert "resistor footprints the same of each resistor shell" in said
+    assert "the shell, conductor, resistor and class footprints" in said
     # The project holds the GeoPackage's layers and each slice on its sheet's colour scale, with
     # paths relative to it.
-    assert "Test_licence_IP_Package.gpkg|layername=lines" in project
+    assert f"{VOLUME_GPKG}|layername=lines" in project
     assert "rasters/ip-3d_Chargeability_025m.tif" in project
     assert "rasters/ip-3d_Chargeability_025m_beyond_DOI.tif" in project
     assert "Joint 3-D model, 25 m below ground" in project
-    scale = _facts(out)["volumes"][0]["colour_scales"]["chargeability"]
+    scale = _facts(out, VOLUME_FACTS)["volumes"][0]["colour_scales"]["chargeability"]
     assert f'classificationMax="{scale["maximum"]:.6f}"' in project
     assert str(tmp_path.resolve()) not in project and str(tmp_path) not in project
 
@@ -905,17 +1005,19 @@ def test_a_joint_3d_run_written_before_the_resistor_shells_is_packaged_as_before
     """A run from before the resistor shells holds no resistor footprints: it is read and
     packaged with its shell and conductor footprints, and no resistor layer."""
 
-    from mining_pipeline.core.ip.package import read_footprints, read_volume
+    from mining_pipeline.core.ip.package import read_footprints, read_volumes
     from mining_pipeline.core.spatial import vector_io
 
     volume_run = _volume_run(tmp_path, resistors=False)
-    volume = read_volume(volume_run)
+    (volume,) = read_volumes(volume_run)
     assert set(volume.footprints) == {"IP_3D", "IP_3D_Conductors"}
     assert read_footprints(volume, EPSG, scope="IP_3D_Resistors") is None
     assert read_footprints(volume, EPSG, scope="IP_3D_Conductors") is not None
     out = tmp_path / "out"
-    execute(_spec(tmp_path), out, ip_runs=[_ip_run(tmp_path, "L1")], ip_volume_runs=[volume_run])
-    layers = set(vector_io.layer_names(out / "package" / "Test_licence_IP_Package.gpkg"))
+    execute_volumes(
+        _spec(tmp_path), out, ip_runs=[_ip_run(tmp_path, "L1")], ip_volume_runs=[volume_run]
+    )
+    layers = set(vector_io.layer_names(out / "package" / VOLUME_GPKG))
     assert {"shell_footprints_ip_3d", "conductor_footprints_ip_3d"} <= layers
     assert "resistor_footprints_ip_3d" not in layers
 
@@ -962,35 +1064,20 @@ def test_every_joint_3d_model_opens_on_its_shallowest_chargeability_slice():
     }
 
 
-def test_readings_sharing_a_position_show_their_median_or_their_largest_misfit():
-    """A GDP-32 line records two to six readings at one position; the data-fit cell shows all of
-    them, not the last one painted."""
-
-    from mining_pipeline.products.ip_package import _pseudo_grid
-
-    x = np.array([100.0, 100.0, 100.0, 200.0])
-    depth = np.array([25.0, 25.0, 25.0, 25.0])
-    observed = np.array([10.0, 12.0, 30.0, 5.0])
-    misfit = np.array([0.5, -2.8, 1.0, 0.2])
-
-    grid, _ = _pseudo_grid(x, depth, observed, 100.0, 25.0, combine="median")
-    assert grid[0, 0] == 12.0 and grid[0, 1] == 5.0
-    worst, _ = _pseudo_grid(x, depth, misfit, 100.0, 25.0, combine="largest")
-    assert worst[0, 0] == -2.8 and worst[0, 1] == 0.2
-
-
 def test_the_package_reads_the_3d_bodies_without_taking_the_inversion_into_its_code_identity():
     from mining_pipeline.core.datasets.code_identity import static_dependency_records
 
-    modules = {
-        record.module
-        for record in static_dependency_records(
-            ["mining_pipeline.engine.workflows.adapters.ip_package"]
-        )
-    }
-    assert "mining_pipeline.core.ip.contracts" in modules
-    assert not modules & {
-        "mining_pipeline.core.ip.inversion_3d",
-        "mining_pipeline.core.ip.inversion",
-        "mining_pipeline.core.ip.solvers",
-    }
+    for adapter in ("ip_package", "ip_volume_package"):
+        modules = {
+            record.module
+            for record in static_dependency_records(
+                [f"mining_pipeline.engine.workflows.adapters.{adapter}"]
+            )
+        }
+        assert "mining_pipeline.core.ip.contracts" in modules
+        assert not modules & {
+            "mining_pipeline.core.ip.inversion_3d",
+            "mining_pipeline.core.ip.inversion",
+            "mining_pipeline.core.ip.solvers",
+            "mining_pipeline.core.ip.chargeability_groups",
+        }, adapter

@@ -463,7 +463,7 @@ def _write_delivery(
         )
     if profile == OutputProfile.ESSENTIALS:
         from mining_pipeline.core.ip.inversion_2d import CELL_LAYER
-        from mining_pipeline.core.ip.inversion_3d import CELL_LAYER as VOLUME_CELL_LAYER
+        from mining_pipeline.core.ip.volume_outputs import CELL_LAYER as VOLUME_CELL_LAYER
 
         layers = [
             layer

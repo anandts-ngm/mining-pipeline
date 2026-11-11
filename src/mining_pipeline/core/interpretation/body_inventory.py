@@ -68,7 +68,7 @@ __all__ = [
     "SectionModel",
     "VolumeModel",
     "bodies_in_regions",
-    "ip_volume_model",
+    "ip_volume_models",
     "json_safe",
     "magnetic_models",
     "open_base_fraction",
@@ -418,8 +418,33 @@ def magnetic_models(
     return models
 
 
-def ip_volume_model(path: Path, metadata: Mapping) -> VolumeModel | None:
-    """The chargeability of a joint 3-D DC/IP inversion, or ``None`` without its fields."""
+def ip_volume_models(path: Path, metadata: Mapping) -> list[VolumeModel]:
+    """The chargeability of a joint 3-D DC/IP inversion, one model per chargeability fit
+    (``ip.contracts.chargeability_views``), none without its fields. A model whose lines
+    measured chargeability over two decay windows holds each fit's values in its own ground
+    (``ip.contracts.CHARGEABILITY_GROUP_FIELD``); each is read as a model of its own, so the
+    percentiles that draw its bodies are never taken over the other fit's values. The first fit
+    keeps the scope and tag of a model of one fit."""
+
+    from mining_pipeline.core.ip.contracts import CHARGEABILITY_GROUP_FIELD, chargeability_views
+
+    centres, widths, arrays = mesh_cells(Path(path))
+    if "chargeability_mv_v" not in arrays or "depth_below_surface_m" not in arrays:
+        return []
+    models = []
+    for view in chargeability_views(metadata):
+        number = int(view["chargeability_group"])
+        own = dict(arrays)
+        if CHARGEABILITY_GROUP_FIELD in arrays:
+            fit = np.asarray(arrays[CHARGEABILITY_GROUP_FIELD], dtype=float)
+            charge = np.asarray(arrays["chargeability_mv_v"], dtype=float)
+            own["chargeability_mv_v"] = np.where(fit == number, charge, np.nan)
+        models.append(_ip_volume_model(Path(path), view, centres, widths, own, number))
+    return models
+
+
+def _ip_volume_model(path: Path, metadata: Mapping, centres, widths, arrays, number: int):
+    """One chargeability fit of a joint 3-D model, read from the view of its own record."""
 
     from mining_pipeline.core.ip.model_support import (
         electrical_model_support,
@@ -427,9 +452,6 @@ def ip_volume_model(path: Path, metadata: Mapping) -> VolumeModel | None:
         recorded_doi_threshold,
     )
 
-    centres, widths, arrays = mesh_cells(Path(path))
-    if "chargeability_mv_v" not in arrays or "depth_below_surface_m" not in arrays:
-        return None
     basis = ip_doi_basis(metadata)
     dois: dict[str, str] = {}
     judged_field = "doi_ip_index" if "doi_ip_index" in arrays else "doi_index"
@@ -447,15 +469,16 @@ def ip_volume_model(path: Path, metadata: Mapping) -> VolumeModel | None:
         for line in metadata.get("lines", [])
         if line.get("line_id") and line.get("chargeability_inverted") is not False
     ]
+    tag = "IP3D" if number == 1 else f"IP3D{number}"
     return VolumeModel(
-        scope="IP_3D",
-        tag="IP3D",
+        scope=str(metadata.get("chargeability_scope") or "IP_3D"),
+        tag=tag,
         method="electrical",
         quantity="chargeability",
         unit="mV/V",
         field="chargeability_mv_v",
         source="joint 3-D DC/IP inversion",
-        prefix="IP3D-",
+        prefix=f"{tag}-",
         path=Path(path),
         centres=centres,
         widths=widths,

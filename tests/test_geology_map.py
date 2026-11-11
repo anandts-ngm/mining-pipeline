@@ -344,7 +344,7 @@ def test_the_ip_project_fills_the_maps_under_its_lines_and_draws_contacts_over_i
     depth slice is shown when the project opens, so the maps are then drawn as contacts above
     the slices, which a fill would tint away from their colour bars."""
 
-    from mining_pipeline.engine.workflows.ip_package import execute
+    from mining_pipeline.engine.workflows.ip_package import execute, execute_volumes
     from tests.test_ip_package import E0, N0, _ip_run, _spec, _volume_run
 
     def project(name: str, *, volume: bool) -> list[dict]:
@@ -356,10 +356,13 @@ def test_the_ip_project_fills_the_maps_under_its_lines_and_draws_contacts_over_i
         document["geology"] = [{"title": "Licence", "path": "geology.gpkg",
                                 "layer": "geology_lithology", "unit": "unit_code"}]  # fmt: skip
         spec.write_text(json.dumps(document), encoding="utf-8")
-        execute(
-            spec, root / "out", ip_runs=[_ip_run(root, "L1")],
-            ip_volume_runs=[_volume_run(root)] if volume else [],
-        )  # fmt: skip
+        if volume:
+            execute_volumes(
+                spec, root / "out", ip_runs=[_ip_run(root, "L1")],
+                ip_volume_runs=[_volume_run(root)],
+            )  # fmt: skip
+        else:
+            execute(spec, root / "out", ip_runs=[_ip_run(root, "L1")])
         return _index_layers(root / "out" / "package")
 
     lines_only = project("lines", volume=False)

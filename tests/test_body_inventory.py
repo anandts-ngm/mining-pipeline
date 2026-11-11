@@ -736,8 +736,7 @@ def test_a_3d_chargeability_body_is_drawn_and_related_like_a_magnetic_one(tmp_pa
         "depth_core_m": 400.0,
         "lines": [],
     }
-    volume = inventory.ip_volume_model(model_path, metadata)
-    assert volume is not None
+    (volume,) = inventory.ip_volume_models(model_path, metadata)
     assert volume.judged == "reference_pair" and set(volume.dois) == {
         "reference_pair",
         "sensitivity",

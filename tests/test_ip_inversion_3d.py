@@ -16,6 +16,7 @@ import pytest
 
 from mining_pipeline.core.ip import inversion_3d as ip_inversion_3d
 from mining_pipeline.core.ip.iris_binary import REMOTE_M
+from mining_pipeline.core.ip.volume_outputs import CELL_LAYER
 
 # One writer for the receiver-file layout, shared with the 2.5-D test rather than copied.
 from tests.helpers.ip import _write_bin
@@ -24,9 +25,10 @@ EPSG = 32647
 REMOTE = REMOTE_M * 1.1
 
 
-def _two_lines(tmp_path, line_y=None):
+def _two_lines(tmp_path, line_y=None, delays=None):
     """Forward-model pole-pole readings on two parallel lines over a chargeable, conductive block
-    (or on the lines ``line_y`` places, by their northing offset)."""
+    (or on the lines ``line_y`` places, by their northing offset); ``delays`` gives a line's
+    receiver another decay window (``_write_bin``)."""
 
     from discretize import TreeMesh
     from discretize.utils import active_from_xyz
@@ -120,7 +122,7 @@ def _two_lines(tmp_path, line_y=None):
             }
         )
     for line_id, readings in per_line.items():
-        _write_bin(folder / f"{line_id}.bin", readings)
+        _write_bin(folder / f"{line_id}.bin", readings, delay_ms=(delays or {}).get(line_id, 240.0))
     return folder, xe, line_y, (origin_e, origin_n, z0), block, cc
 
 
@@ -138,11 +140,11 @@ def inverted(tmp_path_factory):
     )
 
 
-def _invert(tmp_path, line_y, **settings):
+def _invert(tmp_path, line_y, delays=None, **settings):
     import geopandas as gpd
     from shapely.geometry import LineString, Point
 
-    folder, xe, line_y, (oe, on, z0), block, cc = _two_lines(tmp_path, line_y)
+    folder, xe, line_y, (oe, on, z0), block, cc = _two_lines(tmp_path, line_y, delays)
     station_frames = []
     line_rows = []
     for line_id, y in line_y.items():
@@ -313,8 +315,11 @@ def test_the_chargeability_footprint_stays_within_the_resistivitys():
         {"lines": ["T1", "T3"], "nearest_m": 40.0},
         {"lines": ["T2", "T3"], "nearest_m": 80.0},
     ]
-    (rho, rho_basis), (charge, charge_basis) = ip_inversion_3d._footprints(
-        frame, facts, separations, frozenset({"T3"})
+    from mining_pipeline.core.ip.chargeability_groups import chargeability_groups
+
+    groups = chargeability_groups(facts, frozenset({"T3"}))
+    (rho, rho_basis), [(charge, charge_basis)] = ip_inversion_3d._footprints(
+        frame, facts, separations, frozenset({"T3"}), groups
     )
     assert rho.bounds[1] == pytest.approx(-20.0) and rho.bounds[3] == pytest.approx(140.0)
     assert "buffered 20 m" in rho_basis
@@ -395,6 +400,7 @@ def test_the_products_take_the_shape_the_scene_and_project_read(inverted):
         ip_inversion_3d.IP3D_SCOPE,
         ip_inversion_3d.IP3D_CONDUCTOR_SCOPE,
         ip_inversion_3d.IP3D_RESISTOR_SCOPE,
+        ip_inversion_3d.IP3D_CLASS_SCOPE,
     }
     assert conductors, "no conductor shell was written"
     assert {b["quantity"] for b in conductors} == {"conductivity"}
@@ -826,7 +832,8 @@ def test_the_view_contours_a_resistor_as_its_run_did(ceiling):
 
 def test_a_run_written_before_the_resistor_shells_still_loads(inverted, tmp_path):
     """A joint run from before the resistor shells holds chargeability and conductor bodies
-    only. The view loads it, contours it, heads it and opens it as before."""
+    only (and so none of the later class shells). The view loads it, contours it, heads it and
+    opens it as before."""
 
     import shutil
 
@@ -837,7 +844,9 @@ def test_a_run_written_before_the_resistor_shells_still_loads(inverted, tmp_path
     shutil.copytree(
         out / "inversion" / ip_inversion_3d.IP3D_SCOPE,
         tmp_path / "inversion" / ip_inversion_3d.IP3D_SCOPE,
-        ignore=shutil.ignore_patterns(f"{ip_inversion_3d.IP3D_RESISTOR_SCOPE}_*"),
+        ignore=shutil.ignore_patterns(
+            f"{ip_inversion_3d.IP3D_RESISTOR_SCOPE}_*", f"{ip_inversion_3d.IP3D_CLASS_SCOPE}_*"
+        ),
     )
     shells = bodies.load_bodies(tmp_path / "inversion")
     assert {b["scope"] for b in shells} == {
@@ -938,7 +947,7 @@ def test_each_quantity_keeps_to_the_ground_of_its_own_lines(resistivity_only):
     assert np.isnan(charge[beyond]).all() and np.isfinite(charge[within]).all()
     assert np.isfinite(np.asarray(grid.cell_data["resistivity_ohm_m"])[beyond]).all()
     assert np.isnan(np.asarray(grid.cell_data["sensitivity_doi_ip_index"])[beyond]).all()
-    cells = gpd.read_file(result.geopackage, layer=ip_inversion_3d.CELL_LAYER)
+    cells = gpd.read_file(result.geopackage, layer=CELL_LAYER)
     south = cells.northing < on - 45.0
     assert south.any() and cells[south].chargeability_mv_v.isna().all()
     assert cells[south].resistivity_ohm_m.notna().all()

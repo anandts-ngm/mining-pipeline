@@ -56,6 +56,21 @@ class ElectricalModels:
         return pair, None
 
 
+@dataclass(frozen=True)
+class _Chargeability:
+    """One chargeability fit on a fixed conductivity with its depths of investigation: the
+    reference-pair index and its record (``doi``, ``doi_metadata``), the sensitivity index and
+    its record, and each reading's uncertainty."""
+
+    ip: FitResult
+    sparse_ip: FitResult | None
+    doi: np.ndarray
+    doi_metadata: dict[str, Any]
+    uncertainty: np.ndarray
+    sensitivity_doi: np.ndarray | None
+    sensitivity_metadata: dict[str, Any]
+
+
 def _reference_pair(run, first, second):
     """The two reference fits, each converged at the trade-off that puts it at the target misfit.
 
@@ -105,6 +120,71 @@ def _close_sensitivities(reference):
     simulation = reference()
     if simulation is not None:
         simulation.close_sensitivities()
+
+
+def solve_chargeability(
+    mesh,
+    active,
+    fitted: ElectricalModels,
+    ip_survey,
+    ip_frame,
+    settings,
+    *,
+    checkpoint_dir=None,
+    doi_geometry: DoiGeometry | None = None,
+) -> ElectricalModels:
+    """``fitted`` with its chargeability replaced by that of ``ip_frame``'s readings, fitted on
+    ``fitted``'s conductivity with its own depths of investigation, as ``solve_models`` fits its
+    own readings. A model whose lines measured chargeability over different decay windows fits
+    each window's readings this way, on the one conductivity all its lines were fitted to, since
+    readings of two windows are two quantities and one fit would mix them. The DC fit, its DOI
+    and its record stay ``fitted``'s; an ensemble is not carried over."""
+
+    from .checkpoints import fingerprint
+
+    resolved, storage = admit_sensitivities(mesh, active, ip_survey, ip_survey, settings)
+    _dc_cls, ip_cls, bounded, solver = _simulators(mesh, resolved)
+    key = (
+        fingerprint(
+            resolved,
+            [mesh.cell_centers, mesh.h_gridded, active, np.asarray(fitted.dc.model, float)],
+            (ip_frame,),
+        )
+        if checkpoint_dir is not None
+        else ""
+    )
+    with ExitStack() as resources:
+        charge = _fit_chargeability(
+            mesh,
+            active,
+            ip_survey,
+            ip_frame,
+            resolved,
+            fitted.dc,
+            ip_cls=ip_cls,
+            solver=solver,
+            bounded=bounded,
+            resources=resources,
+            checkpoint_dir=checkpoint_dir,
+            key=key,
+            doi_geometry=doi_geometry or DoiGeometry.whole(mesh, active),
+        )
+    return replace(
+        fitted,
+        ip=charge.ip,
+        sparse_ip=charge.sparse_ip,
+        ip_doi=charge.doi,
+        doi_metadata={**fitted.doi_metadata, "ip": charge.doi_metadata},
+        ip_uncertainty=charge.uncertainty,
+        ip_sensitivity_doi=charge.sensitivity_doi,
+        sensitivity_doi_metadata={
+            **fitted.sensitivity_doi_metadata,
+            "ip": charge.sensitivity_metadata,
+        },
+        ensemble_fields=None,
+        ensemble_metadata=None,
+        resources=storage,
+    )
 
 
 def solve_models(
@@ -168,8 +248,6 @@ def _solve_models(
     from .checkpoints import cached_fit, fingerprint
 
     doi_geometry = doi_geometry or DoiGeometry.whole(mesh, active)
-    from .linear_solver import select_solver
-
     key = (
         fingerprint(
             settings,
@@ -188,21 +266,7 @@ def _solve_models(
 
     count = int(active.sum())
     sigma_map = maps.InjectActiveCells(mesh, active, 1e-8)
-    mode = getattr(settings, "sensitivity_mode", "dense")
-    dc_cls, ip_cls = (
-        simulation_classes(mesh.dim)
-        if mode == "dense"
-        else simulation_classes(mesh.dim, sensitivity_mode=mode)
-    )
-    bounded = (
-        {
-            "sensitivity_batch_rows": settings.sensitivity_batch_rows,
-            "sensitivity_directory": settings.sensitivity_directory,
-        }
-        if mode == "bounded"
-        else {}
-    )
-    solver = select_solver(settings.linear_solver, dimension=mesh.dim)
+    dc_cls, ip_cls, bounded, solver = _simulators(mesh, settings)
     sim = dc_cls(
         mesh,
         survey=survey,
@@ -270,11 +334,8 @@ def _solve_models(
     dc_result = run_dc(background_rho, "dc")
     dc_sensitivity_doi, dc_sensitivity_record = sensitivity_doi(dc_result, "dc")
     sensitivity_records = {"dc": dc_sensitivity_record}
-    dc_doi, ip_doi = np.full(count, np.nan), np.full(count, np.nan)
-    doi_meta: dict[str, Any] = {
-        "dc": {"usable": False, "method": "not computed"},
-        "ip": {"usable": False, "method": "not computed"},
-    }
+    dc_doi = np.full(count, np.nan)
+    doi_meta: dict[str, Any] = {"dc": {"usable": False, "method": "not computed"}}
     if settings.reference_pair_requested:
         factor = settings.doi_reference_factor
         low_ref, high_ref = np.log(1 / (background_rho * factor)), np.log(factor / background_rho)
@@ -292,9 +353,110 @@ def _solve_models(
     # Release completed DC graphs before IP allocates its own solver state.
     gc.collect()
 
+    charge = _fit_chargeability(
+        mesh,
+        active,
+        ip_survey,
+        ip_frame,
+        settings,
+        dc_result,
+        ip_cls=ip_cls,
+        solver=solver,
+        bounded=bounded,
+        resources=resources,
+        checkpoint_dir=checkpoint_dir,
+        key=key,
+        doi_geometry=doi_geometry,
+    )
+    result = ElectricalModels(
+        dc_result,
+        charge.ip,
+        charge.sparse_ip,
+        dc_doi,
+        charge.doi,
+        {**doi_meta, "ip": charge.doi_metadata},
+        dc_std,
+        charge.uncertainty,
+        floor,
+        resources=storage,
+        dc_sensitivity_doi=dc_sensitivity_doi,
+        ip_sensitivity_doi=charge.sensitivity_doi,
+        sensitivity_doi_metadata={**sensitivity_records, "ip": charge.sensitivity_metadata},
+    )
+    # Without chargeability readings there is no IP fit for an ensemble to perturb.
+    if settings.sensitivity_ensemble and len(ip_frame):
+        from .ensemble import run
+
+        fields, metadata = run(
+            mesh,
+            active,
+            survey,
+            ip_survey,
+            frame,
+            ip_frame,
+            requested_settings,
+            background_rho,
+            baseline=result,
+            checkpoint_dir=checkpoint_dir,
+            doi_geometry=doi_geometry,
+        )
+        result = replace(result, ensemble_fields=fields, ensemble_metadata=metadata)
+    return result
+
+
+def _simulators(mesh, settings):
+    """The DC and IP simulation classes for the settings' sensitivity storage, the keyword
+    arguments a bounded storage needs, and the linear solver."""
+
+    from .linear_solver import select_solver
+
+    mode = getattr(settings, "sensitivity_mode", "dense")
+    dc_cls, ip_cls = (
+        simulation_classes(mesh.dim)
+        if mode == "dense"
+        else simulation_classes(mesh.dim, sensitivity_mode=mode)
+    )
+    bounded = (
+        {
+            "sensitivity_batch_rows": settings.sensitivity_batch_rows,
+            "sensitivity_directory": settings.sensitivity_directory,
+        }
+        if mode == "bounded"
+        else {}
+    )
+    return dc_cls, ip_cls, bounded, select_solver(settings.linear_solver, dimension=mesh.dim)
+
+
+def _fit_chargeability(
+    mesh,
+    active,
+    ip_survey,
+    ip_frame,
+    settings,
+    dc_result: FitResult,
+    *,
+    ip_cls,
+    solver,
+    bounded,
+    resources,
+    checkpoint_dir,
+    key: str,
+    doi_geometry: DoiGeometry,
+) -> _Chargeability:
+    """The chargeability of ``ip_frame``'s readings on ``dc_result``'s fixed conductivity, with
+    its sensitivity DOI and, where requested, its reference-pair DOI."""
+
+    from simpeg import data, maps
+
+    from .checkpoints import cached_fit
+
+    count = int(active.sum())
+    volumes = mesh.cell_volumes[active]
+    sigma_map = maps.InjectActiveCells(mesh, active, 1e-8)
     eta_obs = ip_frame["m_mv_v"].to_numpy(float) / 1000.0
     eta_std = _ip_standard_deviation(ip_frame, eta_obs, settings)
     eta_std = eta_std * settings.uncertainty_scale
+    not_computed = {"usable": False, "method": "not computed"}
     if not len(eta_obs):
         absent = FitResult(
             np.full(count, np.nan),
@@ -311,21 +473,14 @@ def _solve_models(
                 "reference_min": float("nan"),
             },
         )
-        return ElectricalModels(
-            dc_result,
+        return _Chargeability(
             absent,
             None,
-            dc_doi,
-            ip_doi,
-            doi_meta,
-            dc_std,
+            np.full(count, np.nan),
+            not_computed,
             eta_std,
-            floor,
-            dc_sensitivity_doi=dc_sensitivity_doi,
-            sensitivity_doi_metadata={
-                **sensitivity_records,
-                "ip": {"status": "NOT_ESTIMATED", "reason": "no IP readings"},
-            },
+            None,
+            {"status": "NOT_ESTIMATED", "reason": "no IP readings"},
         )
     background = float(np.clip(np.median(eta_obs), 1e-4, settings.eta_upper / 2))
     simulation = ip_cls(
@@ -362,12 +517,20 @@ def _solve_models(
         )
 
     ip_result = run_ip(background, "ip")
-    ip_sensitivity_doi, sensitivity_records["ip"] = sensitivity_doi(ip_result, "ip")
+    sensitivity, sensitivity_record = sensitivity_doi_index(
+        ip_result.sensitivity,
+        volumes,
+        mode=settings.doi_sensitivity_mode,
+        cutoff=settings.doi_sensitivity_cutoff,
+        threshold=settings.doi_threshold,
+        population=doi_geometry.of("ip").core,
+    )
     sparse_result = (
         run_ip(background, "ip_sparse", sparse=True, initial=ip_result.model)
         if settings.sparse_ip
         else None
     )
+    ip_doi, doi_record = np.full(count, np.nan), not_computed
     if settings.reference_pair_requested:
         low_ref = background / settings.doi_ip_reference_factor
         high_ref = min(background * settings.doi_ip_reference_factor, settings.eta_upper * 0.9)
@@ -376,45 +539,25 @@ def _solve_models(
             ("ip_reference_low", low_ref),
             ("ip_reference_high", high_ref),
         )
-        ip_doi, doi_meta["ip"] = doi_pair(low, high, low_ref, high_ref, "ip", trade_off)
-        doi_meta["ip"]["conductivity_fit_status"] = dc_result.metadata["status"]
+        ip_doi, doi_record = reference_pair(
+            low,
+            high,
+            low_ref,
+            high_ref,
+            quantity="chargeability",
+            trade_off=trade_off,
+            geometry=doi_geometry.of("ip"),
+            centres=mesh.cell_centers[active],
+            widths=mesh.h_gridded[active],
+            threshold=settings.doi_threshold,
+        )
+        doi_record["conductivity_fit_status"] = dc_result.metadata["status"]
         if dc_result.metadata["status"] != "FIT_TARGET_REACHED":
             ip_doi[:] = np.nan
-            doi_meta["ip"]["usable"] = False
-            doi_meta["ip"]["reason"] = (
+            doi_record["usable"] = False
+            doi_record["reason"] = (
                 "Conductivity background did not achieve the configured fit target."
             )
-    result = ElectricalModels(
-        dc_result,
-        ip_result,
-        sparse_result,
-        dc_doi,
-        ip_doi,
-        doi_meta,
-        dc_std,
-        eta_std,
-        floor,
-        resources=storage,
-        dc_sensitivity_doi=dc_sensitivity_doi,
-        ip_sensitivity_doi=ip_sensitivity_doi,
-        sensitivity_doi_metadata=sensitivity_records,
+    return _Chargeability(
+        ip_result, sparse_result, ip_doi, doi_record, eta_std, sensitivity, sensitivity_record
     )
-    if settings.sensitivity_ensemble:
-        from .ensemble import run
-
-        del run_ip, simulation, ip_data
-        fields, metadata = run(
-            mesh,
-            active,
-            survey,
-            ip_survey,
-            frame,
-            ip_frame,
-            requested_settings,
-            background_rho,
-            baseline=result,
-            checkpoint_dir=checkpoint_dir,
-            doi_geometry=doi_geometry,
-        )
-        result = replace(result, ensemble_fields=fields, ensemble_metadata=metadata)
-    return result

@@ -1,5 +1,5 @@
-"""``ip.package``: A4 sheets of the 2.5-D DC/IP sections, and joint 3-D models, of finished
-``ip.process`` runs.
+"""``ip.package`` and ``ip.volume-package``: A4 sheets of the 2.5-D DC/IP sections of finished
+``ip.process`` runs, and of the joint 3-D models of some of their lines.
 
 The workflow only orchestrates. The runs are read by ``core.ip.package`` and drawn by
 ``products.ip_package``; nothing of the runs' results is recalculated.
@@ -18,17 +18,39 @@ __all__ = ["execute", "source_paths"]
 
 
 def execute(spec_path: Path, output: Path, *, ip_runs, ip_volume_runs=()) -> dict[str, Any]:
-    """Draw the lines of the runs in ``ip_runs`` (their scientific folders) into ``output``, with
-    the joint 3-D models of ``ip_volume_runs`` beside them; ``spec_path`` holds the presentation
-    settings (``products.ip_package.PackageSpec``)."""
+    """The IP package: the 2.5-D sections of the lines of the runs in ``ip_runs`` (their
+    scientific folders) drawn into ``output``; ``spec_path`` holds the presentation settings
+    (``products.ip_package.PackageSpec``). Joint 3-D models (``ip_volume_runs``) go into the IP
+    3-D package (``execute_volumes``) and are refused here."""
 
-    from mining_pipeline.core.ip.package import read_runs, read_volume
+    from mining_pipeline.products.ip_package import SECTIONS
+
+    if ip_volume_runs:
+        raise ValueError(
+            "ip.package draws the 2.5-D sections; joint 3-D models go into ip.volume-package"
+        )
+    return _execute(spec_path, output, ip_runs=ip_runs, ip_volume_runs=(), kind=SECTIONS)
+
+
+def execute_volumes(spec_path: Path, output: Path, *, ip_runs, ip_volume_runs) -> dict[str, Any]:
+    """The IP 3-D package: the joint 3-D models of the runs in ``ip_volume_runs`` drawn into
+    ``output``, each line beside its 2.5-D sections from ``ip_runs``."""
+
+    from mining_pipeline.products.ip_package import VOLUMES
+
+    if not ip_volume_runs:
+        raise ValueError("ip.volume-package needs at least one joint 3-D run in ip_volume_runs")
+    return _execute(spec_path, output, ip_runs=ip_runs, ip_volume_runs=ip_volume_runs, kind=VOLUMES)
+
+
+def _execute(spec_path: Path, output: Path, *, ip_runs, ip_volume_runs, kind: str):
+    from mining_pipeline.core.ip.package import read_runs, read_volumes
     from mining_pipeline.engine.workflows.package_layers import package_lineage
     from mining_pipeline.products import geology_map
     from mining_pipeline.products.ip_package import PackageSpec, write_package
 
     if not ip_runs:
-        raise ValueError("ip.package needs at least one ip.process run in ip_runs")
+        raise ValueError("an IP package needs at least one ip.process run in ip_runs")
     spec_path = Path(spec_path).resolve()
     base = spec_path.parent
     spec = PackageSpec.model_validate(json.loads(spec_path.read_text(encoding="utf-8")))
@@ -54,9 +76,10 @@ def execute(spec_path: Path, output: Path, *, ip_runs, ip_volume_runs=()) -> dic
         boundary=[geometry for geometry in boundary.geometry if geometry is not None],
         terrain=beside(spec.terrain, base) if spec.terrain else None,
         details=details,
-        volumes=[read_volume(Path(run)) for run in ip_volume_runs],
+        volumes=[volume for run in ip_volume_runs for volume in read_volumes(Path(run))],
         provenance=package_lineage(spec, base, runs, own),
         geology=geology_map.read_all(spec.geology, base, spec.epsg),
+        kind=kind,
     )
     return {
         "runs": [run["run_id"] for run in facts["runs"]],
@@ -65,7 +88,7 @@ def execute(spec_path: Path, output: Path, *, ip_runs, ip_volume_runs=()) -> dic
         "package": f"package/{facts['pdf']}",
         "area_packages": {name: f"package/{pdf}" for name, pdf in facts["area_pdfs"].items()},
         "sheets": len(facts["pages"]),
-        "volumes": [volume["run_id"] for volume in facts["volumes"]],
+        "volumes": [volume["fit"] for volume in facts["volumes"]],
         "qualification": facts["qualification"],
     }
 
