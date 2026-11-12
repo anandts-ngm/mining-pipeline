@@ -22,9 +22,11 @@ def test_the_standard_sets_the_inversions_and_differs_by_kind_of_survey_only_whe
     )
     walked, flown = settings.for_kind("ground"), settings.for_kind("airborne")
     assert walked.survey_kind == "ground" and flown.survey_kind == "airborne"
-    # Fits that settle: the caps the owner set, the vector fit given the scalar's CG budget,
+    # Fits that settle: the smooth fit to its target (no sparse stage: on every Nudengiin Khar
+    # area the sparse cycles were still growing the model norm 10-20 % a cycle after 25 of them,
+    # 12 November 2026), the vector fit given the scalar's CG budget,
     # a robust misfit and a band of normalised misfit a settled fit must end in.
-    assert (settings.inversion_irls_iterations, settings.inversion_max_iterations) == (25, 80)
+    assert (settings.inversion_irls_iterations, settings.inversion_max_iterations) == (0, 80)
     assert (
         settings.inversion_vector_cg_max_iterations == settings.inversion_scalar_cg_max_iterations
     )

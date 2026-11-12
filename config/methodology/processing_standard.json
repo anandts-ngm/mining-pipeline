@@ -56,7 +56,7 @@
         "inversion_maximum_nrms": 1.2,
         "inversion_minimum_nrms": 0.9,
         "inversion_max_iterations": 80,
-        "inversion_irls_iterations": 25,
+        "inversion_irls_iterations": 0,
         "inversion_scalar_cg_max_iterations": 30,
         "inversion_vector_cg_max_iterations": 30,
         "inversion_cg_relative_tolerance": 0.001,
