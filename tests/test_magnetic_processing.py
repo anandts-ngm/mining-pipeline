@@ -567,6 +567,29 @@ def test_line_out_rmse_is_pooled_over_squared_residual_energy():
 
     assert metrics["lolo_rmse_nt"] == pytest.approx(np.sqrt((3.0**2 + 3 * 5.0**2) / 4))
     assert metrics["lolo_mean_line_rmse_nt"] == pytest.approx(4.5)
+    # Rows without the survey-mean error (older records) give no skill.
+    assert "lolo_skill" not in metrics
+
+
+def test_the_line_out_check_says_whether_the_grid_beats_the_surveys_mean():
+    from mining_pipeline.products.table1 import line_out_skill_text
+
+    good = _cv_metrics(
+        [
+            {"observations": 2, "rmse_nt": 5.0, "bias_nt": 0.0, "mean_rmse_nt": 50.0},
+            {"observations": 2, "rmse_nt": 5.0, "bias_nt": 0.0, "mean_rmse_nt": 50.0},
+        ]
+    )
+    assert good["lolo_survey_mean_rmse_nt"] == pytest.approx(50.0)
+    assert good["lolo_skill"] == pytest.approx(0.99)
+    assert "explains 99 %" in line_out_skill_text(good["lolo_skill"], "UAV")
+    # A grid further from a withheld line than the survey's mean is has no skill between lines.
+    poor = _cv_metrics(
+        [{"observations": 4, "rmse_nt": 246.5, "bias_nt": 0.0, "mean_rmse_nt": 229.6}]
+    )
+    assert poor["lolo_skill"] < 0
+    assert "interpolation, not measurement" in line_out_skill_text(poor["lolo_skill"], "walking")
+    assert line_out_skill_text(None, "UAV") == ""
 
 
 def test_level_network_parts_are_the_connected_components_of_the_crossovers():

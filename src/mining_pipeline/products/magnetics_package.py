@@ -664,6 +664,8 @@ def _summary_notes(c: _Context) -> list[str]:
                 if g.get("grid_lolo_lines") is not None
                 else "."
             )
+            + table1.line_out_skill_text(m.get("lolo_skill"), "UAV")
+            + table1.line_out_skill_text(g.get("grid_lolo_skill"), "walking")
         )
     if m.get("sensor_noise_p95_nt") is not None:
         notes.append(

@@ -315,6 +315,23 @@ def _sheet(project: str, page: Sequence[_Placed | str], index: int, total: int):
 
 
 # ---- words ---------------------------------------------------------------------------------------
+def line_out_skill_text(skill, survey: str) -> str:
+    """What a leave-one-line-out skill (``magnetics.interpretation._cv_metrics``) says of ``survey``'s grid between its
+    lines, as a sentence for a sheet's notes; empty where no skill was recorded."""
+
+    if skill is None or not np.isfinite(float(skill)):
+        return ""
+    if float(skill) <= 0:
+        return (
+            f" The {survey} grid predicts a withheld line no better than the survey's mean "
+            "does: between its lines it is interpolation, not measurement."
+        )
+    return (
+        f" The {survey} grid explains {100 * float(skill):.0f} % of a withheld line's "
+        "variation about the survey's mean."
+    )
+
+
 def _number(value, digits: int = 0) -> str:
     return f"{float(value):,.{digits}f}"
 
@@ -953,7 +970,9 @@ def magnetics(c: Any, *, files: Sequence[Any] = (), sources_name: str) -> list[R
                 f"; {_of(g['grid_lolo_lines'], 'walking line')}, "
                 f"{_number(g.get('grid_lolo_rmse_nt'), 1)} nT"
             )
-        rows.append(fact(VERIFICATION, text + ".", source))
+        text += "." + line_out_skill_text(m.get("lolo_skill"), "UAV")
+        text += line_out_skill_text(g.get("grid_lolo_skill"), "walking")
+        rows.append(fact(VERIFICATION, text, source))
     if m.get("grid_spacing_m") is not None:
         heights = settings.get("upward_continuations_m") or []
         text = (

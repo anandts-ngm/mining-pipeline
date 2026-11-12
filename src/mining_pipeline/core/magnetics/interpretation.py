@@ -1294,13 +1294,18 @@ def _leave_one_line_out(
                 test["altitude_m"].to_numpy(float),
             )
         )
-        residual = predicted - test["field_nt"].to_numpy(float)
+        measured = test["field_nt"].to_numpy(float)
+        residual = predicted - measured
+        # What the line differs by from the mean of the others: the error of the one
+        # prediction that uses no grid, which the grid's own error is read against.
+        from_mean = measured - float(np.mean(train["field_nt"].to_numpy(float)))
         rows.append(
             {
                 "line_id": str(line_id),
                 "observations": len(test),
                 "rmse_nt": float(np.sqrt(np.mean(np.square(residual)))),
                 "bias_nt": float(np.mean(residual)),
+                "mean_rmse_nt": float(np.sqrt(np.mean(np.square(from_mean)))),
             }
         )
     return rows
@@ -1406,16 +1411,30 @@ def select_equivalent_source_parameters(
 
 
 def _cv_metrics(rows) -> dict[str, float | int]:
+    """The leave-one-line-out check over its lines: the grid's error on a withheld line, the
+    error of predicting that line by the mean of the others, and the skill between them (one
+    less the ratio of their mean squares): 1 for a grid that reproduces a withheld line, 0 or
+    less for one that predicts it no better than the survey's mean, whose cells between the
+    lines are then interpolation and not measurement."""
+
     if not rows:
         return {"lolo_lines": 0, "lolo_rmse_nt": float("nan"), "lolo_bias_nt": float("nan")}
     weights = np.array([row["observations"] for row in rows], dtype=float)
     line_rmse = np.array([row["rmse_nt"] for row in rows], dtype=float)
-    return {
+    rmse = float(np.sqrt(np.average(np.square(line_rmse), weights=weights)))
+    metrics: dict[str, float | int] = {
         "lolo_lines": len(rows),
-        "lolo_rmse_nt": float(np.sqrt(np.average(np.square(line_rmse), weights=weights))),
+        "lolo_rmse_nt": rmse,
         "lolo_mean_line_rmse_nt": float(np.average(line_rmse, weights=weights)),
         "lolo_bias_nt": float(np.average([row["bias_nt"] for row in rows], weights=weights)),
     }
+    from_mean = np.array([row.get("mean_rmse_nt", np.nan) for row in rows], dtype=float)
+    if np.isfinite(from_mean).all():
+        mean_rmse = float(np.sqrt(np.average(np.square(from_mean), weights=weights)))
+        metrics["lolo_survey_mean_rmse_nt"] = mean_rmse
+        if mean_rmse > 0:
+            metrics["lolo_skill"] = float(1.0 - (rmse / mean_rmse) ** 2)
+    return metrics
 
 
 def _prediction_height(observations) -> float:
