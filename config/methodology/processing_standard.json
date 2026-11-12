@@ -50,7 +50,7 @@
         "inversion_tile_size_m": 1000.0,
         "inversion_tile_buffer_m": 250.0,
         "inversion_area_margin_m": 500.0,
-        "inversion_data_reference": "campaign_median",
+        "inversion_data_reference": "scope_median",
         "inversion_data_loss": "huber",
         "inversion_huber_threshold": 1.5,
         "inversion_maximum_nrms": 1.2,

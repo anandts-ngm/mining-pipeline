@@ -273,8 +273,11 @@ class CampaignSettings:
     inversion_area_margin_m: float = 500.0
     #: The level removed from the readings before a fit: ``scope_median``, the median of the
     #: scope's own readings, or ``campaign_median``, one median of every reading of that kind of
-    #: survey in the campaign. Two areas inverted apart under the campaign median share one zero,
-    #: so a fixed body level means the same in both.
+    #: survey in the campaign. Two areas inverted apart under the campaign median share one
+    #: zero, but an area whose readings sit below it can only be fitted by magnetising its
+    #: padding, since susceptibility may not be negative (the share is recorded,
+    #: ``numerical_inversion._outside_core``), and what it shows inside is then measured against
+    #: that invented surround. The processing standard therefore takes each scope's own median.
     inversion_data_reference: str = "scope_median"
     inversion_sensitivity_ensemble: bool = False
     #: Write each 3-D scope's models (with their depth of investigation and any ensemble members),

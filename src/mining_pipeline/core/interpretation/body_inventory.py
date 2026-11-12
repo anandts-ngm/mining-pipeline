@@ -410,6 +410,8 @@ def magnetic_models(
                 ),
                 support=support,
                 depth_caveat=tg.MAGNETIC_DEPTH_CAVEAT,
+                # Models written before 12 November 2026 carry no core and are read whole.
+                in_core=arrays.get("in_core"),
                 acquisition_ids=(f"MAG:{scope.removeprefix('block_')}",),
                 qualification=qualification,
                 doi_notes=tuple(notes),

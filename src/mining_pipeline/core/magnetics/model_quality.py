@@ -22,16 +22,22 @@ MAXIMUM_NRMS = 1.2
 #: (``ip.model_support.BOUND_RELATIVE_TOLERANCE``). It is stated again here rather than imported
 #: so the code identity of a magnetic fit does not take in the electrical modules.
 BOUND_RELATIVE_TOLERANCE = 0.05
-#: A value within this many SI of a bound at zero is held at it, where a relative tolerance is
-#: none: 1e-6 SI in a 25 m cell 15 m below a walker gives about 0.04 nT, far under any reading's
-#: noise.
+#: A value within this many SI of a ceiling at zero is held at it, where a relative tolerance
+#: is none: 1e-6 SI in a 25 m cell 15 m below a walker gives about 0.04 nT, far under any
+#: reading's noise.
 ZERO_BOUND_TOLERANCE_SI = 1e-6
-#: The model fields marking the cells a fit held at a bound it was given (``held_at_bounds``): 1
-#: where held, 0 elsewhere. Such a cell is set by the limit, not by the readings, so the shells
-#: and their percentiles leave it out, and a view contouring the model again reads which cells
-#: to leave out here, as it does the DC/IP models' ``*_at_bound`` fields. Each is keyed in
-#: ``HELD_FIELDS`` by the model fields it marks (the MVI amplitude in either unit).
+#: The model fields marking the cells a fit held at a limit it was given (``held_at_bounds``):
+#: 1 where held, 0 elsewhere. Such a cell is set by the limit, not by the readings, so the
+#: shells and their percentiles leave it out, and a view contouring the model again reads which
+#: cells to leave out here, as it does the DC/IP models' ``*_at_bound`` fields. Each is keyed
+#: in ``HELD_FIELDS`` by the model fields it marks (the MVI amplitude in either unit).
 SUSCEPTIBILITY_AT_BOUND = "susceptibility_at_bound"
+#: The model field marking the cells of a model's core, 1 inside and 0 outside: the ground under
+#: the scope's readings inside its area, within the core depth (``assessment_region``). The
+#: rest of the mesh is padding the fit needs and no reading constrains, so bodies, percentiles
+#: and targets are drawn inside the core alone, as they are for a joint DC/IP model, which
+#: writes the same field.
+IN_CORE = "in_core"
 AMPLITUDE_AT_BOUND = "magnetization_amplitude_at_bound"
 HELD_FIELDS = {
     "susceptibility_si": SUSCEPTIBILITY_AT_BOUND,
@@ -52,20 +58,36 @@ def held_cells(arrays: Mapping[str, np.ndarray], field: str) -> np.ndarray | Non
 
 
 def held_at_bounds(values, lower, upper) -> np.ndarray:
-    """The cells a fit held at a bound it was given: within ``BOUND_RELATIVE_TOLERANCE`` of a
-    bound, or ``ZERO_BOUND_TOLERANCE_SI`` of a bound at zero. ``lower`` and ``upper`` are one
-    value or one per cell (petrophysical constraints bound cells differently). Such a value is
-    set by the limit, not by the readings."""
+    """The cells a fit held at a limit it was given: within ``BOUND_RELATIVE_TOLERANCE`` of a
+    ceiling, or of a floor that lies above zero. ``lower`` and ``upper`` are one value or one
+    per cell (petrophysical constraints bound cells differently). Such a value is set by the
+    limit, not by the readings.
+
+    A value at a floor of zero is not held. Under a positivity bound zero is the physical floor
+    (Li & Oldenburg 1996 impose it "to maintain physical realizability"), it is what ground no
+    more magnetic than the survey's background reads, and the readings put it there: in the six
+    Nudengiin Khar models of 12 November 2026 a cell 50-100 m deep was two to four times as
+    likely to sit at zero under a reading below the datum as under one above it. The DC/IP rule
+    is the same: a chargeability floor counts only where it lies above zero
+    (``ip.model_support``). Nor is a cell held whose two bounds coincide: a measured value pins
+    it (``constraints``), and it is the best-known cell of the model.
+    """
 
     values = np.asarray(values, dtype=float)
+    lower = np.broadcast_to(np.asarray(lower, dtype=float), values.shape)
+    upper = np.broadcast_to(np.asarray(upper, dtype=float), values.shape)
     held = np.zeros(values.shape, dtype=bool)
-    for bound in (lower, upper):
-        bound = np.broadcast_to(np.asarray(bound, dtype=float), values.shape)
+    for bound, limiting in ((lower, lower > 0), (upper, np.ones(values.shape, dtype=bool))):
         tolerance = np.where(
             bound == 0, ZERO_BOUND_TOLERANCE_SI, BOUND_RELATIVE_TOLERANCE * np.abs(bound)
         )
-        held |= np.isfinite(bound) & np.isfinite(values) & (np.abs(values - bound) <= tolerance)
-    return held
+        held |= (
+            limiting
+            & np.isfinite(bound)
+            & np.isfinite(values)
+            & (np.abs(values - bound) <= tolerance)
+        )
+    return held & ~(np.isfinite(lower) & (lower == upper))
 
 
 #: A fit that ran its sparse (IRLS) cycles out before their weights stopped changing; its model

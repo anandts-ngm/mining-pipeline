@@ -511,7 +511,8 @@ def _position_error(points, spacing: float, settings: CampaignSettings) -> dict:
         values,
         epoch_seconds(points["timestamp_utc"]),
         plane_gradients(x, y, values, bin_m),
-        basis_scale=f"plane fitted to the readings of each {bin_m:g} m bin",
+        basis_scale=f"each {bin_m:g} m bin's readings: a plane where they spread across their "
+        "line, else their along-line slope times the square root of two",
     )
     return {**record, "bin_m": bin_m}
 

@@ -125,6 +125,33 @@ def test_readings_of_one_pass_or_a_quiet_survey_estimate_nothing():
     assert record["status"] == "INSUFFICIENT" and record["pairs"] == 0
 
 
+def test_readings_along_one_pass_do_not_measure_the_gradient_across_it():
+    """One pass spreads under a metre across its line, less than the GPS's own error, so a
+    plane fitted to it takes its cross-line slope from that jitter. Such a bin gives the slope
+    along the pass, scaled to a gradient of no preferred direction; readings that do spread
+    across the line give their plane's gradient."""
+
+    from mining_pipeline.core.magnetics.repeat_pairs import bin_planes
+
+    rng = np.random.default_rng(5)
+    along = np.linspace(0.0, 24.0, 60)
+    # The field rises 2 nT/m along the pass and does not change across it.
+    one_pass = (along, rng.normal(0.0, 0.8, 60))
+    crossing = (rng.uniform(0.0, 24.0, 60), rng.uniform(0.0, 24.0, 60))
+    for (x, y), expected in ((one_pass, 2.0 * np.sqrt(2.0)), (crossing, 2.0)):
+        values = 2.0 * x + rng.normal(0.0, 1.0, 60)
+        spread, vector, size = bin_planes(x, y, values, {(0, 0): np.arange(60)})
+        assert size[0] == pytest.approx(expected, rel=0.1)
+        assert vector[0, 0] == pytest.approx(2.0, rel=0.1)
+        assert spread[0] == pytest.approx(1.0, rel=0.3)
+    # The jitter itself, read as a gradient, would be several times the field's.
+    x, y = one_pass
+    values = 2.0 * x + rng.normal(0.0, 1.0, 60)
+    design = np.column_stack((np.ones(60), x - x.mean(), y - y.mean()))
+    plane = np.linalg.lstsq(design, values, rcond=None)[0]
+    assert abs(plane[2]) < 0.6 and np.isfinite(plane[2])
+
+
 def _block_frame(gradient_nt_m: float, *, position_error=None, uncorrected=False):
     import geopandas as gpd
 

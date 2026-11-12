@@ -13,6 +13,7 @@ import numpy as np
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+from mining_pipeline.core.magnetics.receiver_heights import stand_above_ground
 from mining_pipeline.core.magnetics.solver_resources import solver_resources
 from mining_pipeline.core.magnetics.units import field_unit_vector
 
@@ -295,6 +296,13 @@ def validate_original_response(
             frame.geometry.y.iloc[selected],
             frame["gps_altitude_m"].iloc[selected],
         )
+    )
+    if cell_size_m is not None:
+        locations = off_node_planes(locations, mesh, cell_size_m)
+    # The original readings are placed by the rule the fitted bins were, so the two predictions
+    # are compared above the same ground.
+    locations, _raised = stand_above_ground(
+        locations, frame["terrain_m"].iloc[selected].to_numpy(float), mesh, active
     )
     if cell_size_m is not None:
         locations = off_node_planes(locations, mesh, cell_size_m)

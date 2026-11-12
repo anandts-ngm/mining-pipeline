@@ -32,7 +32,7 @@ def test_the_standard_sets_the_inversions_and_differs_by_kind_of_survey_only_whe
     )
     assert settings.inversion_data_loss == "huber" and settings.inversion_minimum_nrms == 0.9
     assert settings.doi_basis == "sensitivity"
-    assert settings.inversion_data_reference == "campaign_median"
+    assert settings.inversion_data_reference == "scope_median"
     assert settings.inversion_area_margin_m >= 500.0
     # A walker's handheld GPS and a drone's receiver place their readings differently.
     assert walked.inversion_position_error_m != flown.inversion_position_error_m
@@ -168,11 +168,29 @@ def test_a_fixed_base_station_is_declared_with_its_datum_and_reaches_the_campaig
     assert CampaignSettings(target_epsg=32647, **settings).base_station_basis
 
 
-def test_held_cells_are_those_at_a_bound_within_its_tolerance():
+def test_held_cells_are_those_at_a_ceiling_or_at_a_floor_above_zero():
     from mining_pipeline.core.magnetics.model_quality import held_at_bounds
 
     values = np.array([0.0, 5e-7, 2e-6, 0.3, 0.96, 1.0])
-    assert held_at_bounds(values, 0.0, 1.0).tolist() == [True, True, False, False, True, True]
-    # Petrophysical constraints bound each cell on its own.
+    # A cell at the zero floor is ground the readings found no more magnetic than their
+    # background, not a cell the limit set.
+    assert held_at_bounds(values, 0.0, 1.0).tolist() == [False, False, False, False, True, True]
+    # Petrophysical constraints bound each cell on its own: a floor above zero does hold a cell,
     lower = np.array([0.0, 0.0, 0.0, 0.3, 0.0, 0.0])
-    assert held_at_bounds(values, lower, 2.0)[3]
+    assert held_at_bounds(values, lower, 2.0).tolist() == [False, False, False, True, False, False]
+    # and a cell whose two bounds coincide is pinned by a measurement, which is no limit.
+    pinned = np.array([0.0, 0.0, 0.0, 0.3, 0.0, 0.0])
+    assert not held_at_bounds(values, pinned, np.where(pinned > 0, pinned, 2.0)).any()
+    assert not held_at_bounds(np.zeros(3), 0.0, 0.0).any()
+
+
+def test_a_record_gives_the_share_of_susceptibility_beside_the_core():
+    from mining_pipeline.core.magnetics.numerical_inversion import _outside_core
+
+    model = np.array([0.02, 0.02, 0.04, 0.5])
+    volumes = np.array([1.0, 1.0, 1.0, 8.0])
+    depths = np.array([10.0, 10.0, 10.0, 900.0])
+    core = np.array([True, False, False, False])
+    # The cell below the core's depth is neither core nor padding beside it.
+    assert _outside_core(model, volumes, depths, core, 400.0)["share"] == pytest.approx(0.75)
+    assert _outside_core(np.zeros(4), volumes, depths, core, 400.0)["share"] == 0.0

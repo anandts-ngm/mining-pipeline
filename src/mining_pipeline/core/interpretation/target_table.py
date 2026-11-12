@@ -370,6 +370,8 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
             doi=arrays.get("doi_index") if doi_basis is not None else None,
             doi_threshold=float((doi_record or {}).get("threshold", 0.2)),
             core_depth=core_depth,
+            # Models written before 12 November 2026 carry no core and are read whole.
+            core_mask=arrays.get("in_core"),
             scope=block,
             tag=tag,
             quantity=quantity,

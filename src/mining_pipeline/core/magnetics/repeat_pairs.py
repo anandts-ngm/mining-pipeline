@@ -33,40 +33,66 @@ MIN_QUIET_PAIRS = 50
 MIN_CLASS_PAIRS = 50
 #: Gradient classes are quantiles of the steep pairs' gradients, at most this many.
 GRADIENT_CLASSES = 8
+#: The least spread (one standard deviation, metres) a bin's readings need across their main
+#: line for a plane to measure the gradient across it. Judgement: the distance within which two
+#: readings count as one place (``PAIR_RADIUS_M``), about twice the handheld GPS's error. The
+#: readings of one pass spread about 0.8 m across it, less than that error, so a plane fitted
+#: to them takes its cross-line slope from the GPS's jitter: at Nudengiin Khar it came out 2.8
+#: times the along-line slope in bins of one pass (1.6 times where passes cross) and roughly
+#: doubled the position term of the inversion's uncertainty.
+MIN_CROSS_SPREAD_M = PAIR_RADIUS_M
 
 _MAD_TO_SD = 1.4826
 
 
-def bin_planes(x, y, values, groups) -> tuple[np.ndarray, np.ndarray]:
-    """Each bin's readings' scatter about a plane fitted to them (nT) and that plane's
-    horizontal gradient vector (nT/m, east and north, shape (bins, 2)). ``groups`` maps each
-    bin to the indices of its readings. A bin with fewer than four finite readings shows no
-    scatter (0) and no gradient (NaN), and so does the gradient of one whose readings lie along
-    one line."""
+def bin_planes(x, y, values, groups) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Each bin's readings' scatter about the trend fitted to them (nT), that trend's
+    horizontal gradient vector (nT/m, east and north, shape (bins, 2)) and the size of the
+    bin's horizontal gradient (nT/m). ``groups`` maps each bin to the indices of its readings.
+
+    Readings that spread across their main line by ``MIN_CROSS_SPREAD_M`` or more are fitted a
+    plane, whose gradient is the vector and its length the size. Readings along one pass
+    resolve only the slope along it: the vector is that slope along the pass, and the size is
+    the slope times the square root of two, what a gradient of no preferred direction is
+    expected to be given one of its components. A bin with fewer than four finite readings
+    shows no scatter (0) and no gradient (NaN).
+    """
 
     spread = np.zeros(len(groups))
     gradient = np.full((len(groups), 2), np.nan)
+    size = np.full(len(groups), np.nan)
     for ordinal, members in enumerate(groups.values()):
         members = np.asarray(members)
         kept = members[np.isfinite(values[members])]
         if len(kept) < 4:
             continue
-        design = np.column_stack(
-            (np.ones(len(kept)), x[kept] - x[kept].mean(), y[kept] - y[kept].mean())
-        )
+        offsets = np.column_stack((x[kept] - x[kept].mean(), y[kept] - y[kept].mean()))
+        variances, axes = np.linalg.eigh(offsets.T @ offsets / len(kept))
+        along = axes[:, 1]
+        if np.sqrt(max(float(variances[0]), 0.0)) >= MIN_CROSS_SPREAD_M:
+            design = np.column_stack((np.ones(len(kept)), offsets))
+        else:
+            design = np.column_stack((np.ones(len(kept)), offsets @ along))
         coefficients, _residuals, rank, _singular = np.linalg.lstsq(
             design, values[kept], rcond=None
         )
         residual = values[kept] - design @ coefficients
-        spread[ordinal] = float(np.sqrt(np.sum(residual**2) / (len(kept) - 3)))
-        if rank == 3:
+        spread[ordinal] = float(np.sqrt(np.sum(residual**2) / (len(kept) - design.shape[1])))
+        if rank < design.shape[1]:
+            continue
+        if design.shape[1] == 3:
             gradient[ordinal] = coefficients[1:3]
-    return spread, gradient
+            size[ordinal] = float(np.hypot(*coefficients[1:3]))
+        else:
+            gradient[ordinal] = coefficients[1] * along
+            size[ordinal] = float(abs(coefficients[1]) * np.sqrt(2.0))
+    return spread, gradient, size
 
 
 def plane_gradients(x, y, values, bin_m: float) -> np.ndarray:
-    """Each reading's horizontal gradient vector, shape (readings, 2): that of the plane fitted
-    to the readings of its ``bin_m`` square bin (:func:`bin_planes`), NaN where its bin has none."""
+    """Each reading's horizontal gradient, shape (readings, 3): the vector (east, north) and the
+    size of the gradient of its ``bin_m`` square bin (:func:`bin_planes`), NaN where its bin has
+    none."""
 
     import pandas as pd
 
@@ -74,10 +100,11 @@ def plane_gradients(x, y, values, bin_m: float) -> np.ndarray:
         {"bx": np.floor(x / bin_m).astype(np.int64), "by": np.floor(y / bin_m).astype(np.int64)}
     )
     groups = keys.groupby(["bx", "by"], sort=False).indices
-    _spread, gradient = bin_planes(x, y, values, groups)
-    out = np.full((len(x), 2), np.nan)
+    _spread, gradient, size = bin_planes(x, y, values, groups)
+    out = np.full((len(x), 3), np.nan)
     for ordinal, members in enumerate(groups.values()):
-        out[members] = gradient[ordinal]
+        out[members, :2] = gradient[ordinal]
+        out[members, 2] = size[ordinal]
     return out
 
 
@@ -109,9 +136,10 @@ def position_error(x, y, values, times_s, gradient, *, basis_scale: str = "") ->
     metres) from its close repeats, with the evidence.
 
     ``values`` are the corrected readings on one datum, ``times_s`` their times in seconds and
-    ``gradient`` each reading's horizontal gradient vector (:func:`plane_gradients`). Each
-    pair's difference less the pair's mean gradient times its recorded separation leaves its
-    noise and its position errors, ``var = 2 s0^2 + 2 g^2 p^2``, where ``s0`` is the per-reading
+    ``gradient`` each reading's horizontal gradient vector and size (:func:`plane_gradients`).
+    Each pair's difference less the pair's mean gradient vector times its recorded separation
+    leaves its noise and its position errors, ``var = 2 s0^2 + 2 g^2 p^2``, where ``g`` is the
+    pair's mean gradient size and ``s0`` is the per-reading
     noise the quiet pairs show. Each class of steep pairs gives ``p`` from its robust spread and
     median gradient, and the estimate is the pair-weighted median of the classes. The record's
     ``status`` is ``ESTIMATED``, or ``INSUFFICIENT`` with the reason where too few quiet or
@@ -119,7 +147,7 @@ def position_error(x, y, values, times_s, gradient, *, basis_scale: str = "") ->
     """
 
     x, y, values, times_s = (np.asarray(item, dtype=float) for item in (x, y, values, times_s))
-    gradient = np.asarray(gradient, dtype=float).reshape(-1, 2)
+    gradient = np.asarray(gradient, dtype=float).reshape(-1, 3)
     record: dict = {
         "method": "close repeats of different passes, less the gradient times their recorded "
         "separation, against the bin-plane gradient",
@@ -133,8 +161,9 @@ def position_error(x, y, values, times_s, gradient, *, basis_scale: str = "") ->
     mean = np.where(both[:, None], 0.5 * (one + other), np.where(np.isfinite(one), one, other))
     known = np.isfinite(mean).all(axis=1)
     separation = np.column_stack((x[first] - x[second], y[first] - y[second]))
-    difference = (values[first] - values[second] - np.sum(mean * separation, axis=1))[known]
-    pair_gradient = np.hypot(mean[known, 0], mean[known, 1])
+    explained = np.sum(mean[:, :2] * separation, axis=1)
+    difference = (values[first] - values[second] - explained)[known]
+    pair_gradient = mean[known, 2]
     record["pairs"] = int(len(difference))
     quiet = pair_gradient < QUIET_GRADIENT_NT_M
     steep = pair_gradient >= STEEP_GRADIENT_NT_M

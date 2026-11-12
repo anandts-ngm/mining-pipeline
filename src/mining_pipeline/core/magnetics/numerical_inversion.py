@@ -31,12 +31,14 @@ from mining_pipeline.core.magnetics.inversion_scopes import (
 from mining_pipeline.core.magnetics.model_quality import (
     AMPLITUDE_AT_BOUND,
     BOUND_RELATIVE_TOLERANCE,
+    IN_CORE,
     SUSCEPTIBILITY_AT_BOUND,
     ZERO_BOUND_TOLERANCE_SI,
     held_at_bounds,
     mvi_model_stage,
     settings_fit_quality,
 )
+from mining_pipeline.core.magnetics.receiver_heights import stand_above_ground
 from mining_pipeline.core.magnetics.repeat_pairs import bin_planes
 from mining_pipeline.core.magnetics.response_validation import (
     off_node_planes,
@@ -216,7 +218,15 @@ def _invert_scope(
     prepared_hash = cache.prepared_digest(prepared, (cell, spacing, agl), depth, scope.geometry)
     padding = _padding(settings, depth, cell)
     mesh, active = _mesh(prepared["locations"], prepared["topography"], cell, depth, padding)
-    prepared["locations"] = off_node_planes(prepared["locations"], mesh, cell)
+    # Off the node planes first, since that settles which column each receiver stands in, and
+    # again after, since a raised receiver can land on a node plane of the cells above the ground.
+    placed, prepared["receiver_heights"] = stand_above_ground(
+        off_node_planes(prepared["locations"], mesh, cell),
+        prepared["topography"][:, 2],
+        mesh,
+        active,
+    )
+    prepared["locations"] = off_node_planes(placed, mesh, cell)
     constraint_model = constraint_models.build_for_scope(
         mesh,
         active,
@@ -377,6 +387,8 @@ def _scalar_models(fit, options, region, outputs, response_validation, metrics) 
         core=core,
     )
     _doi_metrics(metrics, f"{fit.scope}_doi", doi)
+    outside = _outside_core(model, volumes, depths, core, fit.depth)
+    metrics[f"{fit.scope}_susceptibility_outside_core_share"] = outside["share"]
     held = held_at_bounds(model, options["lower"], options["upper"])
     path = _write_model(
         mesh,
@@ -386,6 +398,7 @@ def _scalar_models(fit, options, region, outputs, response_validation, metrics) 
             "sensitivity": sensitivity,
             **doi_fields,
             "depth_below_surface_m": depths,
+            IN_CORE: np.asarray(core, dtype=float),
             SUSCEPTIBILITY_AT_BOUND: held.astype(float),
         },
         fit.scope_dir / f"{fit.scope}_Scalar_Susceptibility_Model_v01.vtu",
@@ -406,6 +419,7 @@ def _scalar_models(fit, options, region, outputs, response_validation, metrics) 
         "doi_fields": doi_fields,
         "held": held,
         "held_record": _held_record(held, core, options["lower"], options["upper"]),
+        "outside_core": outside,
         "path": path,
         "rmse": rmse,
         "nrms": nrms,
@@ -458,7 +472,11 @@ def _vector_models(fit, region, outputs, response_validation, metrics) -> dict:
     )
     _doi_metrics(metrics, f"{fit.scope}_mvi_doi", doi)
     ceiling = float(settings.inversion_mvi_amplitude_upper_si)
-    held = held_at_bounds(amplitude, 0.0, ceiling)
+    spherical = bool((diagnostics.get("spherical") or {}).get("ran", True))  # ty: ignore[unresolved-attribute]
+    # The spherical stage bounds the amplitude; without it the smooth Cartesian fit is the
+    # model, bounded in each component, so a cell is held where its largest component is.
+    limited = amplitude if spherical else np.abs(vector).max(axis=1)
+    held = held_at_bounds(limited, 0.0, ceiling)
     path = _write_model(
         mesh,
         active,
@@ -477,6 +495,7 @@ def _vector_models(fit, region, outputs, response_validation, metrics) -> dict:
             "sensitivity": sensitivity,
             **doi_fields,
             "depth_below_surface_m": depths,
+            IN_CORE: np.asarray(core, dtype=float),
             AMPLITUDE_AT_BOUND: held.astype(float),
         },
         fit.scope_dir / f"{fit.scope}_MVI_Sparse_Spherical_Model_v01.vtu",
@@ -501,7 +520,10 @@ def _vector_models(fit, region, outputs, response_validation, metrics) -> dict:
         "doi": doi,
         "doi_fields": doi_fields,
         "held": held,
-        "held_record": _held_record(held, core, 0.0, ceiling),
+        "held_record": {
+            **_held_record(held, core, 0.0 if spherical else -ceiling, ceiling),
+            "bounded": "amplitude" if spherical else "each Cartesian component",
+        },
         "path": path,
         "rmse": rmse,
         "nrms": nrms,
@@ -534,11 +556,34 @@ def _ensemble(fit, scalar, vector, quality, scalar_options):
     return metadata
 
 
+def _outside_core(model, volumes, depths, core, core_depth_m: float) -> dict:
+    """How much of a scalar model's susceptibility, by volume, lies in the padding beside its
+    core, within the core's depth.
+
+    A susceptibility that may not be negative can only lower the field over the survey by
+    magnetising the ground beside it. Readings that sit below the level removed from them are
+    therefore fitted by filling the padding: with one level for the whole licence, the areas
+    below it held up to three quarters of their susceptibility there (Nudengiin Khar, 12
+    November 2026), and what they showed inside was measured against that invented surround.
+    A large share says the level removed does not suit the scope.
+    """
+
+    shallow = np.isfinite(depths) & (depths >= 0) & (depths <= core_depth_m)
+    weight = np.where(shallow, np.maximum(np.asarray(model, float), 0.0) * volumes, 0.0)
+    total = float(weight.sum())
+    return {
+        "share": float(weight[~np.asarray(core, bool)].sum() / total) if total > 0 else 0.0,
+        "basis": "susceptibility times cell volume beside the core, of all within the core's depth",
+    }
+
+
 def _held_record(held, core, lower, upper) -> dict:
     """What a model's record says of its held cells: the field, the bounds, how many cells."""
 
     return {
         "bounds_si": [float(np.min(lower)), float(np.max(upper))],
+        "rule": "within the tolerance of a ceiling, or of a floor above zero; a cell at a floor "
+        "of zero or pinned by a measurement is not held",
         "relative_tolerance": BOUND_RELATIVE_TOLERANCE,
         "zero_bound_tolerance_si": ZERO_BOUND_TOLERANCE_SI,
         "cells": int(held.sum()),
@@ -585,6 +630,7 @@ def _scope_record(
             if scope.walked
             else "GPS altitude of each reading; terrain from the DEM beneath it"
         ),
+        "receiver_heights": prepared["receiver_heights"],
         "source_observations": len(frame),
         "source_production_lines": int(frame["line_id"].nunique()),
         "observations": len(prepared["observed"]),
@@ -705,12 +751,18 @@ def _scope_record(
         else "Smooth Cartesian inversion cooled to the target misfit; no sparse spherical stage",
         "depth_of_investigation": scalar["doi"],
         "mvi_depth_of_investigation": NO_MVI_DOI if vector is None else vector["doi"],
+        "susceptibility_outside_core": scalar["outside_core"],
         "regularization": {
             "scalar": {
                 "model_bounds_si": scalar["held_record"]["bounds_si"],
                 "bounds_basis": "measured scalar susceptibility where constrained; "
                 "inversion_susceptibility_bounds_si elsewhere",
-                "sparse_norms": [1.0, 1.0, 1.0, 1.0],
+                # Sparse norms act only through IRLS cycles: with none, the fit is least
+                # squares whatever norms the regularisation was built with.
+                "norms": [1.0, 1.0, 1.0, 1.0] if irls else [2.0, 2.0, 2.0, 2.0],
+                "norms_basis": "sparse norms applied through IRLS cycles"
+                if irls
+                else "least squares: no IRLS cycle ran, so no sparse norm was applied",
                 "maximum_iterations": iterations,
                 "maximum_irls_iterations": irls,
                 "cg_max_iterations": settings.inversion_scalar_cg_max_iterations,
@@ -921,8 +973,9 @@ def _prepare_block_averaged(frame, settings: CampaignSettings, *, level=None, po
     times the position error of a reading, and its representation error (:func:`_bin_spread`),
     added in quadrature: the model is evaluated at the bin's mean position, which a bin mean over
     a steep source does not equal, and a reading recorded a few metres from where it was taken
-    reads the field there. The gradient is that of the plane fitted to the bin's readings, the
-    same the position error was measured against (``repeat_pairs``).
+    reads the field there. The gradient is the size ``repeat_pairs.bin_planes`` gives the bin,
+    the same the position error was measured against: a plane's where the bin's readings spread
+    across their line, else the along-line slope scaled to a gradient of no preferred direction.
     """
 
     import pandas as pd
@@ -963,8 +1016,7 @@ def _prepare_block_averaged(frame, settings: CampaignSettings, *, level=None, po
         reading = np.maximum(bin_means("uncertainty_nt"), 0.25)
     if settings.inversion_noise_floor_nt is not None:
         reading = np.maximum(reading, float(settings.inversion_noise_floor_nt))
-    spread, vectors = bin_planes(x, y, frame["levelled_nt"].to_numpy(float), groups)
-    gradient = np.hypot(vectors[:, 0], vectors[:, 1])
+    spread, _vectors, gradient = bin_planes(x, y, frame["levelled_nt"].to_numpy(float), groups)
     gradient = _bin_gradients(gradient, list(groups))
     position = position or {"position_error_m": None, "basis": "none"}
     error_m = position.get("position_error_m")
@@ -1007,8 +1059,9 @@ def _prepare_block_averaged(frame, settings: CampaignSettings, *, level=None, po
             "position_error_m": error_m,
             "position_error_basis": position.get("basis"),
             "position_error_estimate": position.get("estimate"),
-            "gradient_basis": "plane fitted to each bin's readings; the median of its neighbours' "
-            "where a bin has under four readings",
+            "gradient_basis": "plane fitted to each bin's readings where they spread across "
+            "their line, else their along-line slope times the square root of two; the median "
+            "of its neighbours' where a bin has under four readings",
             "bins_with_uncorrected_readings": int((uncorrected > 0).sum()),
             "readings_without_diurnal_correction": int(round(float(np.sum(uncorrected * counts)))),
         },
