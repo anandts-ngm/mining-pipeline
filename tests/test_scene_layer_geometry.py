@@ -237,7 +237,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   expect(meshes[hidden].count===0&&meshes[hidden].geometry==='idle','the hidden shell has geometry at opening');
   expect(textured[1].count===0&&textured[1].geometry==='idle','the hidden section has geometry at opening');
   expect(requests(shellURL)===0&&requests(sectionURL)===0,'a hidden layer was asked for at opening');
-  expect(document.getElementById('beyond'),'the switch for the faint shells is missing');
+  expect(!document.getElementById('beyond'),'a switch draws shells beyond the depth of investigation');
   expect(status()==='','the status speaks at opening');
   __SCENARIO__
   expect(gl.getError()===gl.NO_ERROR,'a WebGL error');

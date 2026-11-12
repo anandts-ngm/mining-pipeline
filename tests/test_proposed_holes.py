@@ -1,0 +1,311 @@
+"""The holes finished drill calculations designed, drawn in the licence's 3-D view: read as the
+drill package selects them, classed and ranked by a hole-value run, and drawn apart from the
+drilled holes."""
+
+from __future__ import annotations
+
+import json
+import math
+
+import numpy as np
+import pytest
+from shapely.geometry import box
+
+from tests.helpers.proposed import drill_run, empty_drill_run, hole_value_run
+
+EPSG = 32649
+E0, N0 = 500_000.0, 4_500_000.0
+AREAS = [("West", box(E0 - 500, N0 - 500, E0 + 30, N0 + 500)), ("East", box(E0 + 30, N0 - 500, E0 + 500, N0 + 500))]  # fmt: skip
+
+
+def _holes(tmp_path, values=None, *, more=()):
+    from mining_pipeline.products.proposed_holes import proposed_holes
+
+    drill = drill_run(tmp_path / "drill", E0, N0, epsg=EPSG)
+    valued = [hole_value_run(tmp_path / "value", drill, values)] if values is not None else []
+    return proposed_holes([drill, *more], valued, epsg=EPSG, areas=AREAS)
+
+
+def test_a_drill_runs_holes_are_read_as_its_package_draws_them(tmp_path):
+    holes, runs = _holes(tmp_path)
+    # The programme in its order, then the Pareto-optimal options by their median utility; the
+    # option off the Pareto front is not drawn.
+    assert [hole["id"] for hole in holes] == ["TH-01", "TH-02", "TV01-0004", "TV01-0003"]
+    assert [hole["proposal"]["rank"] for hole in holes] == [1, 2, 3, 4]
+    assert [hole["proposal"]["best"] for hole in holes] == [True, False, False, False]
+    assert {hole["proposal"]["hole_class"] for hole in holes} == {None}
+    assert {hole["proposal"]["rank_basis"] for hole in holes} == {"programme"}
+    assert [hole["label"] for hole in holes][:2] == ["TH-01 · #1", "TH-02 · #2"]
+    assert [hole["area"] for hole in holes] == ["West", "East", "East", "West"]
+    assert runs == [
+        {
+            "run": "drill",
+            "value_run": None,
+            "designed": ["TH-01", "TH-02", "TV01-0004", "TV01-0003"],
+            "drawn": ["TH-01", "TH-02", "TV01-0004", "TV01-0003"],
+            "not_worth_drilling": [],
+            "note": None,
+        }
+    ]
+    first = holes[0]
+    assert first["kind"] == "proposed"
+    # On its straight planned path from the run's collar: 200 m at -60 towards grid east.
+    assert (first["e"], first["n"], first["z"]) == (E0, N0, 1000.0)
+    assert first["e1"] == pytest.approx(E0 + 100.0)
+    assert first["z1"] == pytest.approx(1000.0 - 200.0 * math.sin(math.radians(60.0)))
+    # A straight planned path from collar to toe: no survey is claimed.
+    assert "surveys" not in first
+    assert first["path_basis"].startswith("planned straight path")
+    intervals = {(row["kind"], row["from_m"]): row for row in first["proposal"]["intervals"]}
+    zone = intervals[("target zone", 40.0)]
+    assert zone["to_m"] == 90.0
+    assert zone["vertical_from_m"] == pytest.approx(34.6, abs=0.05)
+    assert zone["vertical_to_m"] == pytest.approx(77.9, abs=0.05)
+    assert zone["minerals"] == ["chalcopyrite (Cu)", "molybdenite (Mo)"]
+    assert (zone["entry_m"], zone["exit_m"]) == ([30.0, 40.0, 55.0], [75.0, 90.0, 100.0])
+    assert zone["hit_fraction"] == 0.5
+    # The predicted log's target ground (at least half the realisations) and its rock, and the
+    # run's grade interval.
+    ground = intervals[("target ground", 40.0)]
+    assert (ground["to_m"], ground["share"]) == (80.0, [0.6, 0.7])
+    rocks = [row for row in first["proposal"]["intervals"] if row["kind"] == "rock"]
+    assert [(row["rock"], row["from_m"], row["to_m"]) for row in rocks] == [
+        ("volcanic", 20.0, 60.0),
+        ("granite", 60.0, 100.0),
+    ]
+    grade = intervals[("grade", 50.0)]
+    assert (grade["element"], grade["probability"], grade["expected_grade"]) == ("Cu", 0.35, 0.08)
+    # An option has no predicted log: its target zone alone.
+    assert {row["kind"] for row in holes[3]["proposal"]["intervals"]} == {"target zone"}
+
+
+def test_a_hole_value_run_leaves_out_the_holes_not_worth_drilling_and_ranks_the_rest(tmp_path):
+    holes, runs = _holes(
+        tmp_path,
+        {
+            "TV01-0001": ("exploration", 3),
+            "TV01-0002": ("not worth drilling", 4),
+            "TV01-0003": ("resource", 1),
+            "TV01-0004": ("exploration", 2),
+            "TV01-0005": ("resource", 5),
+        },
+    )
+    # Ranked by the hole-value run; the option off the Pareto front stays out, as in the package.
+    assert [hole["id"] for hole in holes] == ["TV01-0003", "TV01-0004", "TH-01"]
+    assert [hole["proposal"]["hole_class"] for hole in holes] == [
+        "resource",
+        "exploration",
+        "exploration",
+    ]
+    assert [hole["proposal"]["rank"] for hole in holes] == [1, 2, 3]
+    assert holes[0]["proposal"]["best"] and holes[0]["proposal"]["rank_basis"] == "value"
+    assert holes[2]["proposal"]["hole_value_rank"] == 3
+    assert holes[2]["proposal"]["candidates"] == 5
+    assert holes[2]["proposal"]["value_of_information_usd"] == pytest.approx(1e6 / 3)
+    assert holes[2]["proposal"]["value_of_information_se_usd"] == 20_000.0
+    assert holes[2]["proposal"]["hole_cost_usd"] == 55_000.0
+    assert holes[2]["proposal"]["value_run"] == "value"
+    assert runs[0]["not_worth_drilling"] == ["TH-02"]
+
+
+def test_a_run_with_nothing_to_draw_says_so_and_the_view_still_draws(tmp_path):
+    empty = empty_drill_run(tmp_path / "empty", epsg=EPSG)
+    holes, runs = _holes(tmp_path, {"TV01-0001": ("not worth drilling", 1)}, more=[empty])
+    assert holes == []
+    assert [(run["run"], run["note"]) for run in runs] == [
+        ("drill", "no designed hole is a resource or exploration hole by value"),
+        ("empty", "designed no hole"),
+    ]
+
+
+def test_hole_values_of_another_run_or_twice_over_are_refused(tmp_path):
+    from mining_pipeline.products.proposed_holes import proposed_holes
+
+    drill = drill_run(tmp_path / "drill", E0, N0, epsg=EPSG)
+    other = drill_run(tmp_path / "other", E0, N0, epsg=EPSG)
+    stray = hole_value_run(tmp_path / "stray", other, {"TV01-0001": ("exploration", 1)})
+    with pytest.raises(ValueError, match="not given"):
+        proposed_holes([drill], [stray], epsg=EPSG)
+    twice = [
+        hole_value_run(tmp_path / name, drill, {"TV01-0001": ("exploration", 1)})
+        for name in ("first", "second")
+    ]
+    with pytest.raises(ValueError, match="both value the holes of drill"):
+        proposed_holes([drill], twice, epsg=EPSG)
+    with pytest.raises(ValueError, match="EPSG"):
+        proposed_holes([drill], [], epsg=32647)
+
+
+def test_the_view_binds_drill_and_hole_value_runs_as_run_folders():
+    from mining_pipeline.engine.workflows.adapters.interpretation_scene import OPERATION
+
+    for key in ("drill_runs", "hole_value_runs"):
+        assert key in OPERATION.input_keys
+        assert key in OPERATION.run_folder_inputs
+
+
+def test_the_proposed_hole_colours_are_far_from_the_traces_and_every_data_palette():
+    """The class colours lie far (CIEDE2000) from the drilled traces' magenta, from the palettes
+    the view draws data in and the geology units, and from one another."""
+
+    import matplotlib
+    from skimage.color import deltaE_ciede2000, rgb2lab
+
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.drill_style import drillhole_style
+
+    def lab(colours):
+        return rgb2lab(np.asarray(colours, float).reshape(-1, 1, 3)).reshape(-1, 3)
+
+    def nearest(colour, colours):
+        return float(
+            deltaE_ciede2000(np.repeat(lab([colour]), len(colours), 0), lab(colours)).min()
+        )
+
+    def ramp(name):
+        return [matplotlib.colormaps[name](t)[:3] for t in np.linspace(0, 1, 65)]
+
+    geology = [
+        matplotlib.colormaps[name](i)[:3]
+        for name in color_ramps.GEOLOGY_PALETTES
+        for i in range(matplotlib.colormaps[name].N)
+    ]
+    terrain = [matplotlib.colormaps["terrain"](0.25 + 0.75 * t)[:3] for t in np.linspace(0, 1, 65)]
+    colours = {
+        name: color_ramps.hex_to_rgb(colour)
+        for name, colour in color_ramps.PROPOSED_HOLE_COLOURS.items()
+    }
+    trace = color_ramps.hex_to_rgb(color_ramps.DRILL_TRACE_COLOUR)
+    for name, colour in colours.items():
+        assert nearest(colour, [trace]) > 25, name
+        for palette in ("viridis", "plasma", "inferno", "RdBu_r", "YlOrRd", "gray"):
+            assert nearest(colour, ramp(palette)) > 12, (name, palette)
+        assert nearest(colour, terrain) > 12, name
+        assert nearest(colour, geology) > 10, name
+        others = [other for key, other in colours.items() if key != name]
+        assert nearest(colour, others) > 40, name
+    style = drillhole_style({})
+    assert style["proposed_colors"] == {name: list(rgb) for name, rgb in colours.items()}
+    assert style["planned_color"] == list(colours["unclassed"])
+    assert style["proposed_best_radius_m"] > style["radius_m"]
+    assert style["proposed_target_radius_m"] > style["proposed_best_radius_m"]
+
+
+def test_the_package_reads_its_designs_through_the_shared_readers(tmp_path):
+    from mining_pipeline.core.drilling.design_records import design_tables, drawn_rows
+
+    drill = drill_run(tmp_path / "drill", E0, N0, epsg=EPSG)
+    tables = design_tables(drill / "06_designs")
+    assert [
+        (row["design_id"], programme)
+        for row, programme in drawn_rows(tables.programme, tables.pareto)
+    ] == [  # fmt: skip
+        ("TV01-0001", True),
+        ("TV01-0002", True),
+        ("TV01-0004", False),
+        ("TV01-0003", False),
+    ]
+    assert len(tables.logs) == 5 and len(tables.grade_intervals) == 1
+    empty = design_tables(empty_drill_run(tmp_path / "empty", epsg=EPSG) / "06_designs")
+    assert empty.programme.empty and empty.pareto.empty
+    assert json.loads((drill / "Operation_Native_Spec.json").read_text())["epsg"] == EPSG
+
+
+PROPOSED_CHECKS = r"""
+setTimeout(()=>{
+ const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
+ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ try{
+  SceneI18n.set('en');showGround=showFloor=false;draw();
+  const colours=drillStyle.proposed_colors;
+  check(same(histMesh.colour,[1,0,1]),'the drilled hole stays neon magenta');
+  check(propMeshes.length&&propMeshes.every(m=>[colours.resource,colours.exploration].some(c=>same(c,m.colour))),'proposed holes take their class colours');
+  check(propMeshes.some(m=>m.radius===drillStyle.proposed_best_radius_m),'the best hole of its area is drawn wider');
+  check(propMeshes.some(m=>m.radius===drillStyle.proposed_target_radius_m),'each predicted target interval is a wider sleeve');
+  check(propMeshes.every(m=>!same(m.colour,[1,0,1])),'no proposed hole is drawn in the trace colour');
+  const first=document.querySelector('#hud details.layer-group');
+  check(first&&first.id==='layers-proposed'&&first.open,'the proposed holes head the layer tree, open');
+  check(first.textContent.includes('Proposed drill holes')&&first.textContent.includes('Resource hole')&&first.textContent.includes('#1'),'the group lists each hole with its rank and class: '+first.textContent);
+  const best=holes.findIndex(o=>o.h.proposal&&o.h.proposal.best);
+  check(document.querySelector('#labels .hole.proposed.best').textContent.includes('TH-01 · #1'),'the best hole is labelled with its id and rank');
+  const legend=document.getElementById('legend-layers').textContent;
+  check(legend.includes('Proposed drill holes')&&legend.includes('Resource hole')&&legend.includes('Exploration hole')&&legend.includes('Dashed: the planned path'),'the legend explains the classes and the drawing: '+legend);
+  // Picked on its path, half way down.
+  const o=holes[best],a=o.path[0],b=o.path[o.path.length-1],at=project((a[0]+b[0])/2,(a[1]+b[1])/2,(a[2]+b[2])/2);
+  check(inspector.pick(at.x,at.y)?.key==='hole:'+best,'a proposed hole is picked on its path');
+  inspector.inspect('hole:'+best);
+  const text=document.getElementById('feature-inspector').textContent;
+  for(const word of ['Proposed drill hole','1 of 3, by the value of its information less its cost','Resource hole','USD 1,000,000 ± USD 20,000 (standard error)','USD 55,000','USD 945,000','0.50 on the planned path; 0.45 over its deviated paths','Predicted intervals','Target zone','40–90 m','34.6–77.9 m','chalcopyrite (Cu)','Target ground','Predicted rock','volcanic','P(Cu > 0.1 %) 0.35; expected 0.08 %','1 of 3 candidates'])check(text.includes(word),'the details name '+word+': '+text);
+  // Each area's proposed holes switch on and off together.
+  const west=document.querySelector('input[data-proposed="West"]');west.click();
+  check(!document.querySelector('#labels .hole.proposed.best'),'the West holes hide');
+  check(holes.every((h,i)=>h.kind!=='proposed'||(layerArea(h.h)==='West')!==holeAreaShown(i)),'only the West holes hide');
+  west.click();check(document.querySelector('#labels .hole.proposed.best'),'and show again');
+  check(gl.getError()===0,'proposed holes leave WebGL clean');result.passed=true;
+ }catch(error){result.error=String(error&&error.stack||error);}
+ const output=document.createElement('pre');output.id='proposed-result';output.textContent=JSON.stringify(result);document.body.append(output);
+},80);
+"""
+
+
+def test_the_view_draws_proposed_holes_apart_from_drilled_ones_and_explains_them(tmp_path):
+    """Proposed holes head the layer tree, each area's with a switch; each is drawn in its
+    class's colour (never the drilled traces' magenta), the best of its area wider, its predicted
+    target interval a wider sleeve, labelled with its id and rank, and picked on its path; its
+    details give its rank, class, value of information with its standard error, cost, net value,
+    hit fractions, predicted intervals along the hole and below the collar, and its runs."""
+
+    from mining_pipeline.products.proposed_holes import proposed_holes
+    from mining_pipeline.products.scene_browser import render_scene_html
+    from tests.helpers.browser import before_first_draw, browser_result, require_browser
+
+    browser = require_browser("proposed drill holes in the 3-D view")
+    drill = drill_run(tmp_path / "drill", E0, N0, epsg=EPSG)
+    valued = hole_value_run(
+        tmp_path / "value",
+        drill,
+        {
+            "TV01-0001": ("resource", 1),
+            "TV01-0003": ("exploration", 2),
+            "TV01-0004": ("exploration", 3),
+        },  # fmt: skip
+    )
+    proposed, _ = proposed_holes([drill], [valued], epsg=EPSG, areas=AREAS)
+    drilled = {
+        "id": "DH-1", "kind": "current", "area": "East", "e": E0 + 120.0, "n": N0 - 60.0,
+        "z": 1000.0, "e1": E0 + 120.0, "n1": N0 - 60.0, "z1": 850.0, "depth_m": 150.0,
+        "path_basis": "Straight display between recorded collar and toe", "logs": [],
+    }  # fmt: skip
+    scene = {
+        "project": "Proposed holes",
+        "method": "licence",
+        "epsg": EPSG,
+        "origin": [E0 + 30.0, N0 + 30.0, 900.0],
+        "bounds": {
+            "emin": E0 - 200,
+            "emax": E0 + 260,
+            "nmin": N0 - 200,
+            "nmax": N0 + 260,
+            "zmin": 750,
+            "zmax": 1010,
+        },  # fmt: skip
+        "view_span_m": 600,
+        "surface_elevation_m": 1000.0,
+        "bodies": [],
+        "surfaces": [],
+        "overlays": [],
+        "boundary": [],
+        "terrain": None,
+        "run_id": "scene-test",
+        "status": "test",
+        "focus_areas": [
+            {"name": name, "bounds": list(shape.bounds), "elevation_m": 1000.0}
+            for name, shape in AREAS
+        ],
+        "drillholes": [drilled, *proposed],
+    }
+    page = before_first_draw(render_scene_html(scene), PROPOSED_CHECKS)
+    report = browser_result(
+        browser, tmp_path, page, "proposed-result", window="1300,900", budget_ms=4000, timeout=90
+    )
+    assert report == {"passed": True}, report

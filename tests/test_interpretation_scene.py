@@ -293,10 +293,16 @@ def test_a_models_only_scope_is_contoured_at_its_own_cutoffs(tmp_path):
         encoding="utf-8",
     )
     shells = model_shells(
-        scope, tmp_path / "shells", lambda e, n: np.full(np.shape(e), 800.0), EPSG
+        scope,
+        tmp_path / "shells",
+        lambda e, n: np.full(np.shape(e), 800.0),
+        EPSG,
+        levels_si=(0.01,),
     )
     assert {shell["quantity"] for shell in shells} == {"susceptibility"}
-    assert {shell["level_kind"] for shell in shells} == {"percentile", "absolute"}
+    # Only fixed levels: its own and the view's, which the view lists, in their order.
+    assert {shell["level_kind"] for shell in shells} == {"absolute"}
+    assert [(shell["level"], shell["rank"]) for shell in shells] == [(0.01, 0), (0.02, 1)]
     assert all(Path(shell["path"]).is_relative_to(tmp_path / "shells") for shell in shells)
     # Each shell carries the qualification the run would have given it, from the scope's own
     # records, not the empty record of a model without metadata.
@@ -336,8 +342,60 @@ def test_the_flown_residual_field_is_drawn_before_a_walking_grid(tmp_path):
     # The walking grid's name also ends in the flown grid's suffix and sorts first; the flown
     # grid is still the one drawn, under its own name.
     (drape,) = magnetic_field_drapes(tmp_path, "run")
-    assert drape["name"] == "run: residual field"
+    assert drape["name"] == "Residual total magnetic intensity (nT) · flown survey · run"
     assert "Ground" not in drape["legend"]["note"]
+
+
+def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_path):
+    """The residual field, its reduction to the pole, first vertical derivative, tilt derivative
+    and analytic signal of a run's walking survey, each in its quantity's palette and stretch as
+    the magnetics package draws it, named by quantity, unit, survey and run; a grid another run
+    of the view already drew is drawn once."""
+
+    import rasterio
+    from rasterio.transform import from_origin
+
+    from mining_pipeline.products import color_ramps, magnetic_grids
+    from mining_pipeline.products.licence_scene import magnetic_field_drapes
+
+    rng = np.random.default_rng(3)
+    grids = {}
+    for run in ("licence", "area"):
+        (tmp_path / run).mkdir()
+        for product in (
+            "residual_tmi",
+            "reduced_to_pole",
+            "first_vertical_derivative",
+            "tilt_derivative",
+            "analytic_signal",
+            "pseudo_gravity",
+        ):
+            grid = grids.setdefault(product, rng.normal(0.0, 30.0, (6, 6)).astype("float32"))
+            grid[0, 0] = np.nan
+            with rasterio.open(
+                tmp_path / run / f"XV_Phase11_Ground_Magnetic_{product}_v01.tif", "w",
+                driver="GTiff", height=6, width=6, count=1, dtype="float32", nodata=np.nan,
+                crs=f"EPSG:{EPSG}", transform=from_origin(WEST, SOUTH + 60, 10, 10),
+            ) as target:  # fmt: skip
+                target.write(grid, 1)
+    seen: set[str] = set()
+    drapes = magnetic_field_drapes(tmp_path / "licence", "mag-r1", seen)
+    assert [drape["name"] for drape in drapes] == [
+        "Residual total magnetic intensity (nT) · walking survey · mag-r1",
+        "Reduced to the pole (nT) · walking survey · mag-r1",
+        "First vertical derivative (nT/m) · walking survey · mag-r1",
+        "Tilt derivative (degrees) · walking survey · mag-r1",
+        "Analytic signal amplitude (nT/m) · walking survey · mag-r1",
+    ]
+    tilt = drapes[3]["legend"]
+    assert (tilt["minimum"], tilt["maximum"]) == (-90.0, 90.0)
+    expected = magnetic_grids.scale("reduced_to_pole", grids["reduced_to_pole"])
+    assert drapes[1]["legend"]["palette"] == color_ramps.PALETTE_NAMES[expected.palette]
+    assert drapes[1]["legend"]["minimum"] == pytest.approx(expected.minimum)
+    # Cells without a value are clear.
+    assert _image(drapes[0])[0, 0, 3] == 0 and _image(drapes[0])[1, 1, 3] == 255
+    # The area run wrote the same grids again: nothing more is drawn.
+    assert magnetic_field_drapes(tmp_path / "area", "mag-r2", seen) == []
 
 
 def _area_specifications(tmp_path: Path) -> tuple[Path, Path]:
@@ -589,6 +647,60 @@ def test_satellite_layers_are_draped_as_their_run_styles_them(tmp_path):
     ]
 
 
+def test_the_clearest_sentinel_scene_is_draped_in_natural_colour(tmp_path):
+    """Bands B4, B3 and B2 of the Sentinel-2 scene whose usable-pixel mask is clearest over the
+    licence, each from 0 to 0.3 reflectance with the same sRGB gamma, clear where a band holds no
+    value, hidden when the page opens; the choice is recorded."""
+
+    import geopandas as gpd
+    from rasterio.transform import from_origin
+    from shapely.geometry import box
+
+    from mining_pipeline.products.scene_imagery import natural_colour_drape
+
+    utm = from_origin(WEST, SOUTH + 400.0, 100.0, 100.0)
+    folder = tmp_path / "satellite"
+    layers = []
+    for scene, cloudy in (("S2_L2A_20260914T043231_T46TGR", 8), ("S2_L2A_20261004T043231_T46TGR", 1)):  # fmt: skip
+        rgb = np.stack([np.full((4, 4), value, dtype="float32") for value in (0.0, 0.1, 0.2)])
+        rgb[:, 0, 0] = -9999.0
+        _raster(folder / scene / "NaturalRGB.tif", rgb, crs=f"EPSG:{EPSG}", transform=utm)
+        usable = np.ones((1, 4, 4), dtype="uint8")
+        usable.reshape(-1)[:cloudy] = 0
+        _raster(folder / scene / "UsablePixelMask.tif", usable, crs=f"EPSG:{EPSG}", transform=utm)
+        layers += [
+            {"scene_id": scene, "name": "NaturalRGB", "path": f"{scene}/NaturalRGB.tif",
+             "bands": [1, 2, 3], "band_limits": [[0.0, 0.2]] * 3, "visible": scene.endswith("TGR")},
+            {"scene_id": scene, "name": "UsablePixelMask", "path": f"{scene}/UsablePixelMask.tif",
+             "bands": [1], "visible": False},
+        ]  # fmt: skip
+    (folder / "Satellite_Layer_Styles.json").write_text(
+        json.dumps({"layers": layers}), encoding="utf-8"
+    )
+    licence = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        geometry=[box(WEST, SOUTH, WEST + 400, SOUTH + 400)], crs=EPSG
+    )
+    drape = natural_colour_drape(folder, "sat-r1", EPSG, within=licence)
+    assert drape is not None
+    assert drape["name"] == "Sentinel-2 natural colour, 2026-10-04"
+    assert drape["visible_default"] is False and drape["group"] == "Satellite (sat-r1)"
+    assert drape["selection"]["scene"] == "S2_L2A_20261004T043231_T46TGR"
+    assert drape["selection"]["usable_share"] == {
+        "S2_L2A_20260914T043231_T46TGR": 0.5,
+        "S2_L2A_20261004T043231_T46TGR": 15 / 16,
+    }
+    # 0, 0.1 and 0.2 of reflectance on one stretch: 0, a third and two thirds of it, sRGB-encoded.
+    image = _image(drape)
+    assert image[1, 1].tolist() == [0, 156, 213, 255] and image[0, 0, 3] == 0
+    assert (drape["legend"]["minimum"], drape["legend"]["maximum"]) == (0.0, 0.3)
+    # A run without a Sentinel-2 natural-colour layer draws none.
+    (tmp_path / "none").mkdir()
+    (tmp_path / "none" / "Satellite_Layer_Styles.json").write_text(
+        json.dumps({"layers": layers[2:2]}), encoding="utf-8"
+    )
+    assert natural_colour_drape(tmp_path / "none", "x", EPSG) is None
+
+
 def test_mineral_system_maps_are_draped_in_their_package_colours(tmp_path):
     from mining_pipeline.products import mineral_systems
     from mining_pipeline.products.color_ramps import hex_to_rgb
@@ -661,7 +773,8 @@ def test_the_view_lists_remote_sensing_by_run_with_class_legends(tmp_path):
         mineral_systems_run=_mineral_systems_run(tmp_path / "minerals"),
     )
     assert facts["runs"]["satellite"] == "satellite"
-    assert facts["layers"]["remote_sensing_drapes"] == 5
+    # The run's three layers shown, its Sentinel-2 natural-colour image, two mineral-system maps.
+    assert facts["layers"]["remote_sensing_drapes"] == 6
     page = tmp_path / "out" / facts["html"]
     browser = require_browser("listing the draped images by run")
     checks = (
@@ -679,7 +792,7 @@ def test_the_view_lists_remote_sensing_by_run_with_class_legends(tmp_path):
     assert result == {
         "groups": [
             ["Base map", 1],
-            ["Satellite (satellite)", 3],
+            ["Satellite (satellite)", 4],
             ["Mineral systems (minerals)", 2],
         ],
         "swatches": 2,
@@ -711,7 +824,11 @@ def test_a_shell_is_drawn_as_the_closed_solid_its_model_resolves(tmp_path):
     model = scope / "block_GROUND_B01_Scalar_Susceptibility_Model_v01.vtu"
     mesh.save(model)
     shells = model_shells(
-        scope, tmp_path / "shells", lambda e, n: np.full(np.shape(e), 800.0), EPSG
+        scope,
+        tmp_path / "shells",
+        lambda e, n: np.full(np.shape(e), 800.0),
+        EPSG,
+        levels_si=(0.01, 0.02),
     )
     # A shell the view contoured itself names the model it came from.
     assert {shell["authoritative_vtu"]["path"] for shell in shells} == {str(model)}
@@ -745,13 +862,13 @@ def test_a_shell_is_drawn_as_the_closed_solid_its_model_resolves(tmp_path):
             points, faces = half[name]
             assert len(faces) and points[:, 0].max() < edge + 20.0
         assert half["inside_doi_fraction"] == pytest.approx(whole["inside_doi_fraction"], abs=0.1)
-    # Each inversion opens with its 90th-percentile susceptibility shell, shown although its
+    # Each inversion opens with its susceptibility shell at 0.01 SI, shown although its
     # campaign keeps it from planning; its other shells open hidden.
-    open_shells(shells)
+    from mining_pipeline.engine.workflows.interpretation_scene import SceneSpec
+
+    open_shells(shells, SceneSpec.model_fields["magnetic_shells"].default)
     opened = [shell for shell in shells if shell["visible_default"]]
-    assert [(shell["level_kind"], shell["percentile"]) for shell in opened] == [
-        ("percentile", 90.0)
-    ]
+    assert [(shell["level_kind"], shell["level"]) for shell in opened] == [("absolute", 0.01)]
     assert opened[0]["shown_despite_exclusion"] is True
     name_scopes(
         shells,
@@ -924,107 +1041,140 @@ def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
     assert "hidden until turned on" in notes
 
 
-def test_the_view_opens_on_the_chargeable_ground_and_the_magnetic_bodies():
-    """The opening view the owner chose on 12 November 2026: each 3-D IP model's chargeability
-    shell at its run's threshold and its chargeable, conductive class shell, and each magnetic
-    model's 90th-percentile susceptibility shell, shown although its campaign or fit is
-    diagnostic only. Conductors, resistors, the chargeable, resistive class, the other thresholds
-    and MVI open hidden, and each quantity's leading shell still heads its inversion's list."""
+def test_the_view_opens_on_all_chargeability_and_its_declared_magnetic_levels():
+    """The opening view the owner chose on 12 November 2026: every chargeability shell of each
+    3-D IP model at every level its run drew and both classes of its chargeable ground by
+    resistivity, and each magnetic model's susceptibility at 0.01 SI, shown although its campaign
+    or fit is diagnostic only. A magnetic model lists only its declared levels (susceptibility at
+    0.01 and 0.05 SI, magnetisation amplitude at 0.01 SI); conductors, resistors and the hidden
+    magnetic levels open hidden, and each quantity's leading shell still heads its inversion's
+    list. A model with no shell at a declared level says so."""
 
     from mining_pipeline.core.datasets.scientific_scene import ScientificScene
-    from mining_pipeline.products.licence_scene import open_shells
+    from mining_pipeline.engine.workflows.interpretation_scene import SceneSpec
+    from mining_pipeline.products.licence_scene import magnetic_levels, open_shells
 
-    def shell(scope, quantity, level_kind, percentile=None, rank=0, **extra):
+    levels = SceneSpec.model_fields["magnetic_shells"].default
+
+    def shell(scope, quantity, level_kind, percentile=None, rank=0, level=None, **extra):
         return {
-            "name": f"{scope} {quantity} {level_kind} {percentile} {rank}",
+            "name": f"{scope} {quantity} {level_kind} {percentile} {rank} {level}",
             "scope": scope,
             "quantity": quantity,
             "level_kind": level_kind,
             "percentile": percentile,
             "rank": rank,
+            "level": level,
+            "scope_area": "North",
             **extra,
         }
 
     diagnostic = {"planning_excluded": True, "exclusion_reason": "diagnostic only"}
     mag = "mag-r1: block_GROUND_A"
     magnetic = [
-        shell(mag, "mvi_amplitude", "percentile", 90.0, **diagnostic),
-        shell(mag, "mvi_amplitude", "absolute", **diagnostic),
-        shell(mag, "susceptibility", "percentile", 97.0, **diagnostic),
-        shell(mag, "susceptibility", "percentile", 90.0, **diagnostic),
-        shell(mag, "susceptibility", "absolute", rank=1, **diagnostic),
-        shell(mag, "susceptibility", "absolute", rank=0, **diagnostic),
+        shell(mag, "mvi_amplitude", "percentile", 90.0, level=0.004, **diagnostic),
+        shell(mag, "mvi_amplitude", "absolute", rank=0, level=0.01, **diagnostic),
+        shell(mag, "mvi_amplitude", "absolute", rank=1, level=0.02, **diagnostic),
+        shell(mag, "susceptibility", "percentile", 97.0, level=0.03, **diagnostic),
+        shell(mag, "susceptibility", "percentile", 90.0, level=0.008, **diagnostic),
+        shell(mag, "susceptibility", "absolute", rank=0, level=0.01, **diagnostic),
+        shell(mag, "susceptibility", "absolute", rank=1, level=0.02, **diagnostic),
+        shell(mag, "susceptibility", "absolute", rank=2, level=0.05, **diagnostic),
     ]
     ip = [
-        shell("ip-r1: IP_3D", "chargeability", "percentile", 90.0),
-        shell("ip-r1: IP_3D", "chargeability", "absolute"),
+        shell("ip-r1: IP_3D", "chargeability", "percentile", 90.0, level=12.0),
+        shell("ip-r1: IP_3D", "chargeability", "percentile", 97.0, level=18.0),
+        shell("ip-r1: IP_3D", "chargeability", "absolute", level=15.0),
         *(shell("ip-r1: IP_3D_Conductors", "conductivity", "percentile", p) for p in (90, 97)),
         *(shell("ip-r1: IP_3D_Resistors", "resistivity", "percentile", p) for p in (90, 97)),
-        shell("ip-r1: IP_3D_Classes", "chargeable_conductive", "absolute"),
-        shell("ip-r1: IP_3D_Classes", "chargeable_resistive", "absolute"),
+        shell("ip-r1: IP_3D_Classes", "chargeable_conductive", "absolute", level=1.0),
+        shell("ip-r1: IP_3D_Classes", "chargeable_resistive", "absolute", level=1.0),
     ]
-    mvi_only = [shell("mag-r2: block_MAG_B", "mvi_amplitude", "percentile", 90.0)]
-    shells = [*magnetic, *ip, *mvi_only]
-    open_shells(shells)
+    # A smooth model in weakly magnetic ground: no shell reaches 0.01 SI.
+    weak = "mag-r2: block_GROUND_B"
+    smooth = [shell(weak, "susceptibility", "absolute", rank=0, level=0.05)]
+    modelled = {
+        mag: {"quantities": {"susceptibility", "mvi_amplitude"}, "run_id": "mag-r1"},
+        weak: {"quantities": {"susceptibility"}, "run_id": "mag-r2", "scope_area": "South"},
+    }
+    shells, absent = magnetic_levels([*magnetic, *ip, *smooth], levels, modelled)
+    open_shells(shells, levels)
 
     def described(selected):
-        return [
-            (s["scope"], s["quantity"], s["level_kind"], s["percentile"], s["rank"])
-            for s in selected
-        ]
+        return [(s["scope"], s["quantity"], s["level_kind"], s["percentile"], s["level"]) for s in selected]  # fmt: skip
 
+    # Of the magnetic shells only the declared levels are listed; nothing else is dropped.
+    assert described(s for s in shells if s["scope"].startswith("mag")) == [
+        (mag, "mvi_amplitude", "absolute", None, 0.01),
+        (mag, "susceptibility", "absolute", None, 0.01),
+        (mag, "susceptibility", "absolute", None, 0.05),
+        (weak, "susceptibility", "absolute", None, 0.05),
+    ]
+    assert len(shells) == 4 + len(ip)
     assert described(s for s in shells if s["visible_default"]) == [
-        (mag, "susceptibility", "percentile", 90.0, 0),
-        ("ip-r1: IP_3D", "chargeability", "absolute", None, 0),
-        ("ip-r1: IP_3D_Classes", "chargeable_conductive", "absolute", None, 0),
+        (mag, "susceptibility", "absolute", None, 0.01),
+        ("ip-r1: IP_3D", "chargeability", "percentile", 90.0, 12.0),
+        ("ip-r1: IP_3D", "chargeability", "percentile", 97.0, 18.0),
+        ("ip-r1: IP_3D", "chargeability", "absolute", None, 15.0),
+        ("ip-r1: IP_3D_Classes", "chargeable_conductive", "absolute", None, 1.0),
+        ("ip-r1: IP_3D_Classes", "chargeable_resistive", "absolute", None, 1.0),
     ]
     assert all(s.get("shown_despite_exclusion") for s in shells if s["visible_default"])
     assert described(s for s in shells if s["leading"]) == [
-        (mag, "mvi_amplitude", "absolute", None, 0),
-        (mag, "susceptibility", "absolute", None, 0),
-        ("ip-r1: IP_3D", "chargeability", "absolute", None, 0),
-        ("ip-r1: IP_3D_Conductors", "conductivity", "percentile", 90, 0),
-        ("ip-r1: IP_3D_Resistors", "resistivity", "percentile", 90, 0),
-        ("ip-r1: IP_3D_Classes", "chargeable_conductive", "absolute", None, 0),
-        ("ip-r1: IP_3D_Classes", "chargeable_resistive", "absolute", None, 0),
-        ("mag-r2: block_MAG_B", "mvi_amplitude", "percentile", 90.0, 0),
+        (mag, "mvi_amplitude", "absolute", None, 0.01),
+        (mag, "susceptibility", "absolute", None, 0.01),
+        ("ip-r1: IP_3D", "chargeability", "absolute", None, 15.0),
+        ("ip-r1: IP_3D_Conductors", "conductivity", "percentile", 90, None),
+        ("ip-r1: IP_3D_Resistors", "resistivity", "percentile", 90, None),
+        ("ip-r1: IP_3D_Classes", "chargeable_conductive", "absolute", None, 1.0),
+        ("ip-r1: IP_3D_Classes", "chargeable_resistive", "absolute", None, 1.0),
+        (weak, "susceptibility", "absolute", None, 0.05),
     ]
-    # A chargeability model without a threshold shell opens on its 90th percentile.
-    fallback = [shell("ip-r2: IP_3D", "chargeability", "percentile", p) for p in (97.0, 90.0)]
-    open_shells(fallback)
-    assert [s["percentile"] for s in fallback if s["visible_default"]] == [90.0]
+    # The weak model shows nothing at 0.01 SI and its list says so, under its area.
+    assert absent == [
+        {
+            "scope": weak,
+            "run_id": "mag-r2",
+            "scope_area": "North",
+            "quantity": "susceptibility",
+            "level": 0.01,
+            "unit": "SI",
+        }
+    ]
     # The diagnostic magnetic model keeps its qualification and its opening shell stays shown.
+    kept = [s for s in shells if s["scope"] == mag]
     scene = ScientificScene.from_portable(
-        {"epsg": EPSG, "origin": [WEST, SOUTH, 0.0], "bodies": magnetic}
+        {"epsg": EPSG, "origin": [WEST, SOUTH, 0.0], "bodies": kept}
     ).payload
     assert all(body["planning_excluded"] for body in scene["bodies"])
     assert [body["visible_default"] for body in scene["bodies"]] == [
-        s["visible_default"] for s in magnetic
+        s["visible_default"] for s in kept
     ]
 
 
-def test_the_view_opens_on_the_licences_geology_map_else_the_hillshade():
-    """One ground image shows at a time: the licence's own geological map (declared for no area)
-    opens, else the terrain hillshade; every other image opens hidden."""
+def test_the_view_opens_on_the_hillshade_at_30_percent_else_the_licences_geology_map():
+    """One ground image shows at a time: the terrain hillshade opens, drawn at 30 % opacity so
+    the shells and sections beneath the ground show; without one the licence's own geological
+    map (declared for no area); every other image opens hidden."""
 
-    from mining_pipeline.products.licence_scene import open_drape
+    from mining_pipeline.products.licence_scene import OPENING_GROUND_OPACITY, open_drape
 
     hillshade = {"name": "Terrain hillshade (sun 315/45)", "role": "terrain_context"}
     area_map = {"name": "Geology: Area map", "group": "Geology", "area": "North"}
     licence_map = {"name": "Geology: Licence map", "group": "Geology"}
     second_map = {"name": "Geology: Second map", "group": "Geology"}
-    field = {"name": "mag-r1: residual field", "role": "observation"}
+    field = {"name": "Reduced to the pole (nT) · walking survey · mag-r1", "role": "observation"}
     satellite = {"name": "S2: ferric index", "group": "Satellite (s2)", "visible_default": False}
     drapes = [hillshade, area_map, licence_map, second_map, field, satellite]
     open_drape(drapes)
     assert [drape["name"] for drape in drapes if drape["visible_default"]] == [
-        "Geology: Licence map"
+        "Terrain hillshade (sun 315/45)"
     ]
-    assert all(drape["visible_default"] is False for drape in drapes if drape is not licence_map)
-    without = [dict(hillshade), dict(area_map), dict(field)]
+    assert OPENING_GROUND_OPACITY == 0.3
+    without = [dict(area_map), dict(licence_map), dict(field)]
     open_drape(without)
     assert [drape["name"] for drape in without if drape["visible_default"]] == [
-        "Terrain hillshade (sun 315/45)"
+        "Geology: Licence map"
     ]
 
 
@@ -1444,8 +1594,8 @@ def test_a_view_without_areas_lists_its_layers_as_before(tmp_path):
     assert result["groups"] == 0 and result["holes"]
     assert result["toggles"] == result["groupsByName"]
     assert result["ground"] == [["Base map", 1], ["Geology", 1]]
-    # The map declared for no area is the licence's own, and the page opens on it.
-    assert result["opening"] == ["Geology: South map", True]
+    # The page opens on the terrain hillshade, the licence's own map one choice away.
+    assert result["opening"] == ["Terrain hillshade (sun 315/45)", True]
     # The trenches and the IP lines straight under their categories, as before.
     assert result["rows"] == ["layers-drilling", "layers-context"]
 

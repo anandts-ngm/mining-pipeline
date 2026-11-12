@@ -473,8 +473,9 @@ def _drillholes(holes: Sequence[dict]) -> Iterator[_Element]:
         "Drillholes",
         "Each hole's trace as the view draws it: the minimum-curvature path through its surveys "
         f"from its collar, in {TRACE_STEP_M:g} m steps; from_m and to_m are depths along the "
-        "hole. kind is current (the drillhole database) or historical (placed by its drilling "
-        "specification).",
+        "hole. kind is current (the drillhole database), historical (placed by its drilling "
+        "specification) or proposed (designed by a drill calculation, on its straight planned "
+        "path; not drilled).",
         np.vstack(vertices),
         np.vstack(segments),
         data={

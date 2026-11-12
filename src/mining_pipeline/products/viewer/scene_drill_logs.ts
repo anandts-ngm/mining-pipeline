@@ -116,6 +116,27 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         }
         return {positions,normals,indices,uvs};
     }
+    // A path's length along it to each of its points.
+    function chainage(path: Vec3[]) {
+        const along=[0];
+        for(let i=1;i<path.length;i++)along.push(along[i-1]+Math.hypot(...subtract(path[i],path[i-1])));
+        return along;
+    }
+    // The stretch of ``path`` from ``fromM`` to ``toM`` along it (its depth along the hole, for a
+    // hole's path), its ends interpolated; null where the stretch has no length on the path.
+    function along(path: Vec3[], fromM: number, toM: number): Vec3[] | null {
+        const at=chainage(path),total=at.at(-1)!,start=Math.max(0,fromM),end=Math.min(total,toM);
+        if(!(end>start))return null;
+        const point=(d: number): Vec3=>{let i=1;while(i<path.length-1&&at[i]<d)i++;const span=at[i]-at[i-1],t=span>0?(d-at[i-1])/span:0;return path[i-1].map((v,k)=>v+(path[i][k]-v)*t) as Vec3;};
+        return [point(start),...path.filter((_,i)=>at[i]>start&&at[i]<end),point(end)];
+    }
+    // A path cut into dashes ``dash`` metres long with ``gap`` metres between them, from its start.
+    function dashes(path: Vec3[], dash: number, gap: number): Vec3[][] {
+        const total=chainage(path).at(-1)!,out: Vec3[][]=[];
+        if(!(dash>0)||!(total>0))return out;
+        for(let start=0;start<total;start+=dash+Math.max(0,gap)){const piece=along(path,start,Math.min(total,start+dash));if(piece)out.push(piece);}
+        return out;
+    }
     function pointGeometry(point: number[], radius: number, thetaResolution: number, phiResolution: number): MeshGeometry {
         if(!Array.isArray(point)||point.length!==3||!point.every(Number.isFinite)||!Number.isFinite(radius)||radius<=0||!Number.isInteger(thetaResolution)||thetaResolution<3||!Number.isInteger(phiResolution)||phiResolution<3)throw Error('Invalid drill point display dimensions');
         const positions: number[]=[],normals: number[]=[],indices: number[]=[];
@@ -376,7 +397,7 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
                     const list=document.createElement('div');list.style.cssText='max-height:220px;overflow:auto';box.append(list);
                     c.categories!.forEach(v=>swatch(category(c,v,style),say(String(v)),list));legend.append(box);
                 }
-                swatch(c?style.missing_color:style.actual_color,say(c?'No value recorded / gap':'Actual / historical hole'));swatch(style.planned_color,say('Planned hole'));
+                swatch(c?style.missing_color:style.actual_color,say(c?'No value recorded / gap':'Actual / historical hole'));
                 if(c&&data.tracks.some(t=>t.channel===active&&t.spans.some(s=>s.status==='conflict')))swatch(style.conflict_color,say('Overlapping results — click for records'));
                 if(c&&data.tracks.some(t=>t.channel===active&&t.spans.some(s=>s.status==='qualified')))swatch(style.qualified_color,say('Qualified result — click for qualifier'));
                 const geometryNote=document.createElement('div');geometryNote.textContent=say('Tube width is a display symbol, not the physical borehole diameter.');legend.append(geometryNote);
@@ -418,5 +439,5 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         }
         return merged;
     }
-    return {create,colour,scale,details,pointDetails,trackDetails,trackColour,classRange,pieces,tubeGeometry,pointGeometry,ribbonGeometry,trackPlace,GLSL,drillLocations,applyView,applyMesh};
+    return {create,colour,scale,details,pointDetails,trackDetails,trackColour,classRange,pieces,tubeGeometry,pointGeometry,ribbonGeometry,trackPlace,along,dashes,GLSL,drillLocations,applyView,applyMesh};
 })();

@@ -181,7 +181,8 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 #labels .depth{color:#ffe08a;background:rgba(16,20,24,.7);padding:1px 4px;border-radius:3px}
 #labels .strike{color:#8ef0a4;background:rgba(16,20,24,.7);padding:1px 4px;border-radius:3px}
 #labels .hole{color:#f6b5f0;background:rgba(16,20,24,.72);padding:1px 4px;border-radius:3px;cursor:help}
-#labels .hole.proposed{color:#ff9d93}
+#labels .hole.proposed{color:#d8fffb;border:1px dashed #7fa8ff}
+#labels .hole.proposed.best{font-weight:700;font-size:12px;border-style:solid}
 #labels .track{color:#f2f2f2;background:rgba(16,20,24,.72);padding:0 3px;border-radius:3px;font-size:10px;transform:translate(-50%,-140%)}
 #labels .floor{color:#e6b98f;background:rgba(16,20,24,.7);padding:1px 4px;border-radius:3px}
 #labels .ground{color:#cfe6ff}

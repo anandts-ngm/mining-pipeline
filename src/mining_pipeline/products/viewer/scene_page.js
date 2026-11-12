@@ -54,8 +54,9 @@
     for (const [method, args] of restoredState?.cameraActions || [])
         if (['rotate', 'pan', 'zoom'].includes(method) && Array.isArray(args) && args.every(Number.isFinite))
             camera[method](...args);
-    // The ground image opens light enough to see the solids beneath it.
-    let vexag = 1.0, surfaceAlpha = 0.4, bodyAlpha = 1.0;
+    // The ground image opens light enough to see the solids beneath it, at the opacity the view
+    // records where it records one.
+    let vexag = 1.0, surfaceAlpha = S.surface_opacity ?? 0.4, bodyAlpha = 1.0;
     const visible = {};
     let showGround = true, showDepths = false, showStrikes = false, labelAll = false, showBoundary = true, labelHistorical = false;
     function shown(p, i) {
@@ -115,9 +116,6 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         geoMeshes.push({ name: gd.name, colour: gd.colour, vb: positionBuffer(v), nb: buf(normals(v, f)), ib: buf(ok ? idx : f, gl.ELEMENT_ARRAY_BUFFER), count: f.length, type: ok ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT });
         geoVisible[i] = gd.visible_default !== false;
     });
-    // A judged shell opens as its solid inside the depth of investigation with the rest of it faint,
-    // so the eye sees where the model's body goes on beyond what the data resolve.
-    let showBeyond = true;
     function surfaceMesh(r, v = surfaceVertices(r)) {
         const f = b64u(r.faces), wide = v.length / 3 > 65535;
         if (wide)
@@ -125,17 +123,15 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         return { vb: positionBuffer(v), nb: buf(normals(v, f)), ib: buf(wide ? f : new Uint16Array(f), gl.ELEMENT_ARRAY_BUFFER), count: f.length, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT };
     }
     // A shell's buffers from its geometry: its surface and, where its model's depth of investigation
-    // judged it, the solid inside it, drawn in the shell's place, and the faint whole contoured with
-    // it where the view drew one, so the two coincide.
+    // judged it, the solid inside it, drawn and picked in the shell's place. No part of a judged
+    // shell beyond the depth of investigation is drawn: the data do not constrain that ground.
     function installBody(m, record) {
         const v = surfaceVertices(record), shell = surfaceMesh(record, v);
         Object.assign(m, shell, { bounds: SceneInspection.vertexBounds(v), uint: shell.type === gl.UNSIGNED_INT, full: shell, geometry: 'ready' });
         if (record.doi_solid) {
             m.solid = surfaceMesh(record.doi_solid);
             m.judged = true;
-            if (record.display_shell)
-                m.full = surfaceMesh(record.display_shell);
-            Object.assign(m, showBeyond ? m.full : m.solid);
+            Object.assign(m, m.solid);
         }
     }
     // A shell that opens hidden may keep its geometry in a file beside the page (its record's
@@ -147,12 +143,6 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         meshes.push(m);
         visible[i] = bd.visible_default !== false && (!bd.planning_excluded || !!bd.shown_despite_exclusion);
     });
-    // Whether a shell's model judged it against its depth of investigation, known from the fields its
-    // geometry file holds before the file is loaded.
-    const judgedShell = (bd) => !!bd.doi_solid || !!bd.geometry?.scene_asset.fields?.includes('doi_solid');
-    // Picking follows what is drawn: the solid, or the whole shell while it shows faint.
-    function applyBeyond() { meshes.forEach(m => { if (m.judged)
-        Object.assign(m, showBeyond ? m.full : m.solid); }); }
     // The layers shown whose geometry is still in its file are loaded once, the first time they are
     // shown, and stay on the graphics card as the layers drawn from the page do. A load that failed is
     // tried again once its layer has been switched off and on.
@@ -652,12 +642,12 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     }
     // A tube is at least trace_minimum_px across however far off, a logged interval's sleeve two
     // pixels more, so it still shows around the trace.
-    function holeMesh(list, colour, radius = drillStyle.radius_m) {
+    function holeMesh(list, colour, radius = drillStyle.radius_m, minimumPx = drillStyle.trace_minimum_px + (radius > drillStyle.radius_m ? 2 : 0)) {
         const mesh = drillMesh(SceneDrillLogs.tubeGeometry(list.filter(o => o.path).map(o => o.path), radius, drillStyle.tube_sides), colour);
         if (mesh) {
             mesh.drill = 1;
             mesh.radius = radius;
-            mesh.minimum_px = drillStyle.trace_minimum_px + (radius > drillStyle.radius_m ? 2 : 0);
+            mesh.minimum_px = minimumPx;
         }
         return mesh;
     }
@@ -672,25 +662,57 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     function pointMesh(point, colour) {
         return drillMesh(SceneDrillLogs.pointGeometry(point, drillStyle.point_radius_m, drillStyle.sphere_theta_resolution, drillStyle.sphere_phi_resolution), colour);
     }
-    // The drill holes switch (showHoles) shows every hole, and each area's holes have a switch of
-    // their own (holeAreaOn); the tubes and logs drawn are rebuilt from the holes shown.
-    const holeAreaOn = {};
-    holes.forEach(o => { holeAreaOn[layerArea(o.h)] = true; });
-    function holeAreaShown(i) { return holeAreaOn[layerArea(holes[i]?.h)] !== false; }
-    let histMesh = holeMesh(holes.filter(o => o.kind !== 'proposed'), drillStyle.actual_color), propMesh = holeMesh(holes.filter(o => o.kind === 'proposed'), drillStyle.planned_color);
-    const holeBuf = (histMesh || propMesh) ? true : null;
+    // The drill holes switch (showHoles) shows every hole; each area's recorded holes have a switch
+    // of their own (holeAreaOn), and so do its proposed holes (proposedAreaOn). The tubes and logs
+    // drawn are rebuilt from the holes shown.
+    const holeAreaOn = {}, proposedAreaOn = {};
+    holes.forEach(o => { (o.kind === 'proposed' ? proposedAreaOn : holeAreaOn)[layerArea(o.h)] = true; });
+    function holeAreaShown(i) { const o = holes[i]; return (o?.kind === 'proposed' ? proposedAreaOn : holeAreaOn)[layerArea(o?.h)] !== false; }
+    const PROPOSED_CLASSES = { resource: 'Resource hole', exploration: 'Exploration hole', unclassed: 'Not classed' };
+    const proposedKey = (p) => p?.hole_class || 'unclassed';
+    const proposedColour = (p) => drillStyle.proposed_colors[proposedKey(p)] || drillStyle.planned_color;
+    // A proposed hole is drawn dashed along its planned path in its class's colour, solid and a
+    // sleeve wider over its predicted target interval, and wider where it is the best-ranked hole of
+    // its area, so a planned path never reads as a drilled one.
+    function proposedMeshes() {
+        const groups = new Map();
+        holes.forEach((o, i) => {
+            if (o.kind !== 'proposed' || !o.path || !holeAreaShown(i))
+                return;
+            const p = o.h.proposal, colour = proposedColour(p);
+            const group = groups.get(colour) ?? { dashes: [], best: [], zones: [] };
+            groups.set(colour, group);
+            (p?.best ? group.best : group.dashes).push(...SceneDrillLogs.dashes(o.path, drillStyle.proposed_dash_m, drillStyle.proposed_gap_m));
+            for (const zone of p?.intervals || [])
+                if (zone.kind === 'target zone') {
+                    const piece = SceneDrillLogs.along(o.path, zone.from_m, zone.to_m);
+                    if (piece)
+                        group.zones.push(piece);
+                }
+        });
+        const out = [];
+        groups.forEach((group, colour) => {
+            for (const mesh of [holeMesh(group.dashes.map(path => ({ path })), colour), holeMesh(group.best.map(path => ({ path })), colour, drillStyle.proposed_best_radius_m),
+                holeMesh(group.zones.map(path => ({ path })), colour, drillStyle.proposed_target_radius_m, drillStyle.trace_minimum_px + 4)])
+                if (mesh)
+                    out.push(mesh);
+        });
+        return out;
+    }
+    let histMesh = holeMesh(holes.filter(o => o.kind !== 'proposed'), drillStyle.actual_color), propMeshes = proposedMeshes();
+    const holeBuf = histMesh ? true : null;
     let showHoles = true;
     const drillLogs = SceneDrillLogs.create(drillLogData, S, holeMesh, gl, pointMesh, drillStyle, holeAreaShown, ribbonMesh);
     // Where the camera was when the drill symbols were last drawn, which picking places them by.
     let drillView = null;
     function rebuildHoles() {
-        for (const mesh of [histMesh, propMesh])
+        for (const mesh of [histMesh, ...propMeshes])
             if (mesh && !contextLost)
                 for (const buffer of [mesh.vb, mesh.nb, mesh.ib, mesh.uvb])
                     if (buffer)
                         gl.deleteBuffer(buffer);
         histMesh = holeMesh(holes.filter((o, i) => o.kind !== 'proposed' && holeAreaShown(i)), drillStyle.actual_color);
-        propMesh = holeMesh(holes.filter((o, i) => o.kind === 'proposed' && holeAreaShown(i)), drillStyle.planned_color);
+        propMeshes = proposedMeshes();
         drillLogs.refresh();
         if (inspector)
             inspector.setIntervals(drillLogs.picks);
@@ -808,9 +830,6 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             if (bodyAlpha < 1)
                 meshes.forEach((m, i) => { if (visible[i])
                     drawMesh(m, bodyAlpha, solid(m)); });
-            if (showBeyond)
-                meshes.forEach((m, i) => { if (visible[i] && m.judged)
-                    drawMesh(m, 0.22 * bodyAlpha, m.full); });
             geoMeshes.forEach((m, i) => { if (geoVisible[i])
                 drawMesh(m, 0.45); });
             const surf = surfaceIndex >= 0 ? surfaces[surfaceIndex] : null;
@@ -939,8 +958,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             const halo = drillStyle.trace_halo_color, stripes = drillStyle.hatch_color;
             gl.uniform3f(U.halo, halo[0], halo[1], halo[2]);
             gl.uniform3f(U.hatchCol, stripes[0], stripes[1], stripes[2]);
-            [histMesh, propMesh, ...drillLogs.meshes].forEach(m => { if (!m)
-                return; gl.depthFunc(m === histMesh || m === propMesh ? gl.LESS : gl.LEQUAL); SceneDrillLogs.applyMesh(gl, DRILL, m, drillStyle); gl.uniform1i(U.rim, m.drill === 1 ? 1 : 0); gl.uniform1i(U.unlit, m.drill ? 1 : 0); gl.uniform4f(U.col, m.colour[0], m.colour[1], m.colour[2], 1); drawDrill(m); });
+            [histMesh, ...propMeshes, ...drillLogs.meshes].forEach(m => { if (!m)
+                return; gl.depthFunc(m === histMesh || propMeshes.includes(m) ? gl.LESS : gl.LEQUAL); SceneDrillLogs.applyMesh(gl, DRILL, m, drillStyle); gl.uniform1i(U.rim, m.drill === 1 ? 1 : 0); gl.uniform1i(U.unlit, m.drill ? 1 : 0); gl.uniform4f(U.col, m.colour[0], m.colour[1], m.colour[2], 1); drawDrill(m); });
             gl.depthFunc(gl.LEQUAL);
             gl.uniform1i(U.rim, 0);
             drillLogs.trackMeshes.forEach(m => { if (!m)
@@ -1006,9 +1025,12 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
                 const a = q.strike_azimuth_deg * Math.PI / 180, r = q.strike_length_m / 2;
                 put('strike', `${fmt(q.strike_azimuth_deg)}&deg;`, project(q.centroid_easting_m + Math.sin(a) * r, q.centroid_northing_m + Math.cos(a) * r, q.centroid_elevation_m));
             });
+        // The best-ranked proposed hole's label is written last, so it stands over the labels of the
+        // other designs collared beside it.
+        const labelOrder = holes.map((_, i) => i).sort((a, b) => (holes[b].h.proposal?.rank ?? 0) - (holes[a].h.proposal?.rank ?? 0));
         if (showHoles)
-            holes.forEach((o, i) => { if (o.path && holeAreaShown(i) && (o.kind !== 'historical' || labelHistorical))
-                put(o.kind === 'proposed' ? 'hole proposed' : 'hole', o.h.label || o.h.id, at(o.h.e, o.h.n, o.z + 6), `hole:${i}`); });
+            labelOrder.forEach(i => { const o = holes[i]; if (o.path && holeAreaShown(i) && (o.kind !== 'historical' || labelHistorical))
+                put(o.kind === 'proposed' ? (o.h.proposal?.best ? 'hole proposed best' : 'hole proposed') : 'hole', o.h.label || o.h.id, at(o.h.e, o.h.n, o.z + 6), `hole:${i}`); });
         if (showHoles && drillView)
             drillLogs.trackLabels(drillView, O).forEach(label => put('track', label.text, at(...label.at)));
         measurePoints.forEach((q, i) => put('measure', i ? 'B' : 'A', project(q[0] + O[0], q[1] + O[1], q[2] + O[2])));
@@ -1121,8 +1143,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     }
     // The layer ticks a group switches, and the selector that finds a tick again once the tree is
     // rebuilt.
-    const LAYER_TICKS = 'input[data-i],input[data-g],input[data-ov],input[data-tx],input[data-holes],input#bnd';
-    function tickSelector(control) { return control.id ? '#' + control.id : ['i', 'g', 'ov', 'tx', 'holes'].filter(key => control.dataset[key] != null).map(key => `input[data-${key}="${control.dataset[key]}"]`)[0]; }
+    const LAYER_TICKS = 'input[data-i],input[data-g],input[data-ov],input[data-tx],input[data-holes],input[data-proposed],input#bnd';
+    function tickSelector(control) { return control.id ? '#' + control.id : ['i', 'g', 'ov', 'tx', 'holes', 'proposed'].filter(key => control.dataset[key] != null).map(key => `input[data-${key}="${control.dataset[key]}"]`)[0]; }
     // A group's tick is on while any of its layers is shown. Switching it off hides them and
     // remembers which they were; switching it on shows those again, or all of them when it
     // remembers none. Ticking a layer of the group yourself forgets what it remembered.
@@ -1177,7 +1199,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             html += note(say('Shells show alternative thresholds of each model. Flat caps can mark the terrain or model limits.'));
         const judgedBases = [...new Set(S.bodies.filter(b => b.inside_doi_basis).map(b => say(b.inside_doi_basis)))];
         if (judgedBases.length)
-            html += note(format("Each shell is drawn as the solid its model makes at the shell's level inside the depth of investigation ({0}, the levels the holes are judged at), closed where the resolved ground ends, ground outside the run's footprint counted as unresolved; the whole shell shows faint around it when the page opens, and the display switch hides it. The share inside is the share of its volume. Each shell's details keep its run's qualification. {1}", judgedBases.join('; '), floorNote()));
+            html += note(format("Each shell is drawn as the solid its model makes at the shell's level inside the depth of investigation ({0}, the levels the holes are judged at), closed where the resolved ground ends, ground outside the run's footprint counted as unresolved; no part of a shell beyond it is drawn, since the data do not constrain that ground, and a shell that lies wholly beyond it says so in its list. The share inside is the share of its volume. Each shell's details keep its run's qualification. {1}", judgedBases.join('; '), floorNote()));
         if (targets.length) {
             html += `<div class="grp">${escapeHTML(format('Where this survey says to test ({0})', targets.length))}</div>`;
             targets.forEach(o => {
@@ -1199,16 +1221,28 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         hud.querySelectorAll('details.layer-group').forEach(d => { groupOpen[d.id] = d.open; });
         hud.querySelectorAll('details[data-more]').forEach(d => { groupOpen[d.dataset.more] = d.open; });
         let html = '<div id="layer-status" class="grpnote" role="status"></div>';
+        // The holes the drill calculations designed head the tree, so they are seen at once: each area's
+        // with a switch, each hole by its id, rank and class, a click away from its details.
+        const proposedRows = (area) => {
+            const own = holes.map((o, i) => ({ o, i })).filter(({ o }) => o.kind === 'proposed' && (area === null || layerArea(o.h) === area));
+            if (!own.length)
+                return '';
+            const key = area ?? layerArea(own[0].o.h);
+            return `<div class="row"><label><input type="checkbox" data-proposed="${escapeHTML(key)}" ${proposedAreaOn[key] !== false ? 'checked' : ''}> ${escapeHTML(say('Proposed holes'))} (${own.length})</label></div>`
+                + own.map(({ o, i }) => { const p = o.h.proposal, c = proposedColour(p).map(v => Math.round(v * 255)); return `<div class="row proposed-hole"><span class="sw" style="background:rgb(${c.join(',')})"></span><button type="button" data-inspect="hole:${i}">${escapeHTML(o.h.id)}</button> #${p?.rank ?? ''} <small>${escapeHTML(say(PROPOSED_CLASSES[proposedKey(p)]))}</small></div>`; }).join('');
+        };
+        if (holes.some(o => o.kind === 'proposed'))
+            html += group('layers-proposed', 'Proposed drill holes', areaGroups('layers-proposed', proposedRows), true);
         const nhist = holes.filter(o => o.kind === 'historical').length;
         let drilling = localHole ? `<div class="grpnote"><b>${escapeHTML(say('LOCAL metres · no geospatial alignment'))}</b></div>` : '';
         drilling += '<div id="drill-log-controls"></div>';
         const holeCount = (own) => { const recorded = own.filter(o => o.kind !== 'proposed').length, proposed = own.length - recorded; return `${escapeHTML(say('Drill holes'))}: ${recorded} ${escapeHTML(say('recorded'))}${proposed ? ` / ${proposed} ${escapeHTML(say('proposed'))}` : ''}`; };
         if (holeBuf && !AREAS.length)
-            drilling += `<div class="row"><label><input id="hol" type="checkbox" ${showHoles ? 'checked' : ''}> ${holeCount(holes)}</label></div>`;
+            drilling += `<div class="row"><label><input id="hol" type="checkbox" ${showHoles ? 'checked' : ''}> ${holeCount(holes.filter(o => o.kind !== 'proposed'))}</label></div>`;
         if (nhist && holeBuf)
             drilling += `<div class="row"><label><input id="hlab" type="checkbox" ${labelHistorical ? 'checked' : ''}> ${escapeHTML(say('Label historical holes'))}</label></div>`;
         drilling += areaGroups('layers-drilling', area => {
-            const own = area === null || !holeBuf ? [] : holes.filter(o => layerArea(o.h) === area);
+            const own = area === null || !holeBuf ? [] : holes.filter(o => layerArea(o.h) === area && o.kind !== 'proposed');
             return (area !== null && own.length ? `<div class="row"><label><input type="checkbox" data-holes="${escapeHTML(area)}" ${holeAreaOn[area] ? 'checked' : ''}> ${holeCount(own)}</label></div>` : '') + overlayRows('drilling', area);
         });
         if (drillLogData.unlocated_hole_indices.length)
@@ -1222,7 +1256,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             const tested = targetsByBody[bd.stem || ''], inside = bd.inside_doi_fraction;
             const facts = [];
             if (inside != null && isFinite(inside))
-                facts.push(`${(100 * inside).toFixed(0)}% ${escapeHTML(say('within the depth of investigation'))}`);
+                facts.push(inside > 0 ? `${(100 * inside).toFixed(0)}% ${escapeHTML(say('within the depth of investigation'))}` : escapeHTML(say('wholly beyond the depth of investigation; not drawn')));
             else {
                 if (bd.depth_to_top_m != null && isFinite(bd.depth_to_top_m))
                     facts.push(escapeHTML(format('top {0} m below ground', bd.depth_to_top_m.toFixed(0))));
@@ -1233,22 +1267,26 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
                 facts.push(escapeHTML(tested.join(', ')));
             return `<label class="shell"><input type="checkbox" data-i="${i}" ${visible[i] ? 'checked' : ''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(shellName(bd))}${facts.length ? ` <small>${facts.join(' · ')}</small>` : ''}</label>`;
         };
+        // A declared magnetic level a model has no shell at is said under the model, in its place.
+        const absentByScope = {};
+        (S.absent_shells || []).forEach(a => { (absentByScope[a.scope] = absentByScope[a.scope] || []).push(a); });
+        const absentTitle = (a) => [a.scope_area && say(a.scope_area), a.scope_method && say(a.scope_method)].filter(Boolean).join(' — ') || a.scope;
+        const absentRows = (scope) => (absentByScope[scope] || []).map(a => `<div class="grpnote">${escapeHTML(format('{0}: no shell in this model', shellName({ quantity: a.quantity, level_kind: 'absolute', level: a.level, unit: a.unit })))}</div>`).join('');
         const models = (area) => {
             let rows = '';
-            Object.keys(byScope).filter(scope => inArea(S.bodies[byScope[scope][0]], area)).forEach(scope => {
-                rows += `<div class="grpnote"><b>${escapeHTML(scopeTitle(scope))}</b></div>`;
-                const head = (i) => S.bodies[i].visible_default !== false || !!S.bodies[i].leading, first = byScope[scope].filter(head), rest = byScope[scope].filter(i => !head(i));
+            [...Object.keys(byScope), ...Object.keys(absentByScope).filter(scope => !byScope[scope])].filter(scope => inArea(byScope[scope] ? S.bodies[byScope[scope][0]] : absentByScope[scope][0], area)).forEach(scope => {
+                rows += `<div class="grpnote"><b>${escapeHTML(byScope[scope] ? scopeTitle(scope) : absentTitle(absentByScope[scope][0]))}</b></div>`;
+                const own = byScope[scope] || [], head = (i) => S.bodies[i].visible_default !== false || !!S.bodies[i].leading, first = own.filter(head), rest = own.filter(i => !head(i));
                 rows += first.map(shellRow).join('');
                 if (rest.length) {
                     const key = 'more-' + scope, open = groupOpen[key] ?? rest.some(i => visible[i]);
                     rows += `<details class="more" data-more="${escapeHTML(key)}"${open ? ' open' : ''}><summary>${escapeHTML(say('More thresholds'))} (${rest.length})</summary>${rest.map(shellRow).join('')}</details>`;
                 }
+                rows += absentRows(scope);
             });
             return rows && `<div class="grp">${escapeHTML(say('3-D models'))}</div>${rows}`;
         };
         let switches = '';
-        if (S.bodies.some(judgedShell))
-            switches += `<div class="row"><label><input id="beyond" type="checkbox" ${showBeyond ? 'checked' : ''}> ${escapeHTML(say('Show shells beyond the depth of investigation (faint)'))}</label></div>`;
         if (parts.length)
             switches += `<div class="row"><button type="button" id="parts-table" aria-pressed="${tableOn}">${escapeHTML(say('Table of shell parts'))}</button></div>`;
         const sections = (area) => { const rows = texturedRows('geophysics', area); return rows && `<div class="grp">${escapeHTML(say('Sections'))}</div>${rows}`; };
@@ -1298,7 +1336,6 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         toggleOf('hol', v => { showHoles = v; });
         toggleOf('hlab', v => { labelHistorical = v; });
         toggleOf('bnd', v => { showBoundary = v; });
-        toggleOf('beyond', v => { showBeyond = v; applyBeyond(); });
         on('parts-table', 'click', () => { tableOn = !tableOn; document.getElementById('parts-table').setAttribute('aria-pressed', String(tableOn)); renderPartsTable(); applyPanels(); });
         hud.querySelectorAll('input[data-ov]').forEach(cb => cb.addEventListener('change', e => { const oi = +e.target.dataset.ov; overlayVisible[oi] = e.target.checked; if (overlayVisible[oi])
             ensureOverlay(oi);
@@ -1306,6 +1343,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             releaseOverlay(oi); updateLegend(); draw(); }));
         hud.querySelectorAll('input[data-g]').forEach(cb => cb.addEventListener('change', e => { geoVisible[parseInt(e.target.dataset.g, 10)] = e.target.checked; draw(); }));
         hud.querySelectorAll('input[data-tx]').forEach(cb => cb.addEventListener('change', e => { texturedVisible[e.target.dataset.tx] = e.target.checked; updateLegend(); draw(); }));
+        hud.querySelectorAll('input[data-proposed]').forEach(cb => cb.addEventListener('change', e => { proposedAreaOn[e.target.dataset.proposed] = e.target.checked; rebuildHoles(); updateLegend(); draw(); }));
         hud.querySelectorAll('input[data-holes]').forEach(cb => cb.addEventListener('change', e => { holeAreaOn[e.target.dataset.holes] = e.target.checked; rebuildHoles(); updateLegend(); draw(); }));
         hud.querySelectorAll('input[data-i]').forEach(cb => cb.addEventListener('change', e => { visible[+e.target.dataset.i] = e.target.checked; updateLegend(); if (tableOn)
             renderPartsTable(); draw(); }));
@@ -1377,6 +1415,16 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             panel.append(details);
         }
     }
+    // What a proposed hole's colour and drawing mean, for the classes of the holes shown.
+    function proposedLegend() {
+        if (!showHoles)
+            return '';
+        const shownHoles = holes.filter((o, i) => o.kind === 'proposed' && o.path && holeAreaShown(i));
+        if (!shownHoles.length)
+            return '';
+        const present = new Set(shownHoles.map(o => proposedKey(o.h.proposal)));
+        return `<div class="entry"><b>${escapeHTML(say('Proposed drill holes'))}</b>${Object.keys(PROPOSED_CLASSES).filter(k => present.has(k)).map(k => { const c = drillStyle.proposed_colors[k].map(v => Math.round(v * 255)); return `<div><span class="sw" style="background:rgb(${c.join(',')})"></span>${escapeHTML(say(PROPOSED_CLASSES[k]))}</div>`; }).join('')}<div><small>${escapeHTML(say('Dashed: the planned path. Solid: the predicted target interval. Wider: the best-ranked hole of its area.'))}</small></div></div>`;
+    }
     // One box for what every shown layer's colours mean.
     // The ground image's entry stays one element, so a reader holding it sees it follow the choice.
     function updateLegend() {
@@ -1407,7 +1455,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
                 classes.push({ ...c }); });
         });
         outlines.forEach((classes, name) => { html += `<div class="entry"><b>${escapeHTML(say(name))}</b>${classes.slice(0, 8).map(c => { const k = c.colour.map(v => Math.round(v * 255)); return `<div><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${escapeHTML(say(c.label))} (${escapeHTML(c.count)})</div>`; }).join('')}</div>`; });
-        html = drillLogs.legendHTML(showHoles && !!holeBuf) + html;
+        html = proposedLegend() + drillLogs.legendHTML(showHoles && !!holeBuf) + html;
         document.getElementById('legend-layers').innerHTML = html;
         updateSurfaceLegend();
         document.getElementById('legend').hidden = !html && !sd;
@@ -1465,7 +1513,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         textured.forEach(m => { if (texturedVisible[m.toggle])
             list.push(m); });
         if (showHoles)
-            [histMesh, propMesh, ...drillLogs.meshes].forEach(m => { if (m)
+            [histMesh, ...propMeshes, ...drillLogs.meshes].forEach(m => { if (m)
                 list.push(m); });
         return list;
     }

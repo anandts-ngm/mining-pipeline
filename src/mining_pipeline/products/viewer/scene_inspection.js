@@ -78,7 +78,54 @@ const SceneInspection = (() => {
         }
         return rows.length ? [{ title: 'Source and qualification', rows }] : [];
     }
+    // A hole a drill calculation designed: how it ranks, what its hole-value run makes of it and
+    // what the calculation predicts along it, each interval along the hole and below its collar.
+    const PROPOSED_CLASSES = { resource: "Resource hole", exploration: "Exploration hole" };
+    const INTERVAL_KINDS = { "target zone": "Target zone", "target ground": "Target ground", rock: "Predicted rock", grade: "Grade" };
+    const usd = (amount) => finite(amount) ? `USD ${Math.round(amount).toLocaleString("en-US")}` : say("Unknown");
+    const fraction = (share) => finite(share) ? share.toFixed(2) : say("Unknown");
+    const percent = (range) => range && range.length === 2 ? `${Math.round(100 * range[0])}–${Math.round(100 * range[1])}%` : say("Unknown");
+    function expected(row) {
+        if (row.kind === "target zone") {
+            const parts = (row.minerals || []).map(mineral => say(mineral));
+            parts.push(format("hit fraction {0}; expected {1} m inside", fraction(row.hit_fraction), number(row.expected_target_m)));
+            const [entryLow, , entryHigh] = row.entry_m || [], [exitLow, , exitHigh] = row.exit_m || [];
+            if (finite(entryLow) && finite(entryHigh) && finite(exitLow) && finite(exitHigh))
+                parts.push(format("entry {0}–{1} m, exit {2}–{3} m (P10–P90)", number(entryLow), number(entryHigh), number(exitLow), number(exitHigh)));
+            return parts.join("; ");
+        }
+        if (row.kind === "target ground")
+            return format("target in {0} of realisations", percent(row.share));
+        if (row.kind === "rock")
+            return format("in {0} of geological models", percent(row.share));
+        return format("P({0} > {1} {2}) {3}; expected {4} {2}", row.element, row.cutoff, row.unit, fraction(row.probability), number(row.expected_grade, 3));
+    }
+    function proposalDetails(hole, epsg) {
+        const p = hole.proposal;
+        const rows = [["Area", hole.area ? say(hole.area) : say("Licence-wide")],
+            ["Rank", format(p.rank_basis === "value" ? "{0} of {1}, by the value of its information less its cost" : "{0} of {1}, in its drill programme's order", p.rank, p.drawn)],
+            ["Class", p.hole_class ? say(PROPOSED_CLASSES[p.hole_class]) : say("Not classed: no hole-value run")]];
+        if (p.value_run)
+            rows.push(["Value of information", format("{0} ± {1} (standard error)", usd(p.value_of_information_usd), usd(p.value_of_information_se_usd))], ["Cost", usd(p.hole_cost_usd)], ["Net value", usd(p.net_value_of_information_usd)]);
+        rows.push(["Hit fraction", finite(p.deviated_hit_fraction) ? format("{0} on the planned path; {1} over its deviated paths", fraction(p.hit_fraction), fraction(p.deviated_hit_fraction)) : fraction(p.hit_fraction)]);
+        if (p.information_target)
+            rows.push(["Target tested", say(p.information_target)]);
+        rows.push(["Azimuth", number(hole.azimuth_deg, 1, "°")], ["Dip", number(hole.dip_deg, 1, "°")], ["Planned length", number(hole.depth_m, 1, "m")]);
+        const intervals = { title: "Predicted intervals", open: true, table: {
+                columns: [["kind", "Interval"], ["along", "Along the hole"], ["vertical", "Vertical depth"], ["expected", "Expected"], ["named", "Model class"]],
+                records: p.intervals.map(row => ({ kind: say(INTERVAL_KINDS[row.kind]), along: `${number(row.from_m)}–${number(row.to_m)} m`,
+                    vertical: `${number(row.vertical_from_m)}–${number(row.vertical_to_m)} m`, expected: expected(row), named: row.rock ?? row.region_id ?? row.element ?? "" }))
+            } };
+        const runs = [["Drill run", p.drill_run], ["Design", p.design_id], ["Target volume", p.region_id],
+            ["Candidate", say(p.candidate === "programme" ? "Programme hole" : "Pareto-optimal option")]];
+        if (p.value_run)
+            runs.push(["Hole-value run", p.value_run], ["Hole-value rank", format("{0} of {1} candidates", p.hole_value_rank, p.candidates)]);
+        const collar = [["CRS", `EPSG:${epsg}`], ["Easting", number(hole.e, 2)], ["Northing", number(hole.n, 2)], ["Elevation", number(hole.z, 2, "m")], ...drillBasis(hole)];
+        return { title: hole.id, subtitle: "Proposed drill hole", rows, sections: [intervals, { title: "Runs", rows: runs }, { title: "Collar details", rows: collar }] };
+    }
     function drillDetails(hole, epsg) {
+        if (hole.proposal)
+            return proposalDetails(hole, epsg);
         const proposed = hole.kind === "proposed", history = proposed ? null : historicalDetails(hole.historical);
         const local = hole.coordinate_mode === 'local_hole';
         const rows = [[local ? 'Logged display extent' : 'Depth', number(local ? (hole.display_extent_m ?? hole.depth_m) : hole.depth_m, 1, "m")], [local ? 'Local X' : 'Easting', number(hole.e, 2)], [local ? 'Local Y' : 'Northing', number(hole.n, 2)]];

@@ -87,6 +87,19 @@ PALETTE_NAMES = {key: palette.name for key, palette in PALETTES.items()}
 DRILL_TRACE_COLOUR = "#ff00ff"
 #: The thin dark rim a trace is drawn with, so it stays legible over bright shells and ground.
 DRILL_TRACE_HALO = "#1a0420"
+#: The holes a drill calculation proposes, in every 3-D view, by the class a hole-value run gives
+#: them: a resource hole neon aquamarine, an exploration hole electric blue, and a hole no
+#: hole-value run has classed amber. They are drawn dashed, so a planned path never reads as a
+#: drilled one, and each lies far (CIEDE2000) from the drilled traces' magenta and from every
+#: palette a view draws data in. Aquamarine: 58 from magenta, 22 from viridis (the pXRF classes
+#: and resistivity), 37 from plasma (chargeability), 31 from inferno (susceptibility), 23 from
+#: RdBu_r (magnetic drapes), 28 from YlOrRd (surface samples), 26 from the hillshade greys, 21
+#: from the terrain palette and 18 from the nearest geology unit colour. Blue: 29, 15, 16, 23,
+#: 16, 39, 32, 36 and 13. Amber: 63, 32, 17, 15, 23, 18, 26, 15 and 11. The three lie at least
+#: 52 from one another. Only the aquamarine and blue hue families are this far from every data
+#: palette, so the drill packages' green best hole is not kept here: green lies 12 from viridis
+#: and 28 from the aquamarine; a view draws the best hole of each area wider instead.
+PROPOSED_HOLE_COLOURS = {"resource": "#00ffea", "exploration": "#3341ff", "unclassed": "#b27700"}
 
 #: Matplotlib's categorical palettes for classes without a legend of their own: the first up to
 #: ten classes, the second beyond.

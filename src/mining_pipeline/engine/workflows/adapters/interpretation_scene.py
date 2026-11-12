@@ -37,6 +37,8 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         satellite_run=operation.path("satellite_run", optional=True),
         mineral_systems_run=operation.path("mineral_systems_run", optional=True),
         zonation_run=operation.path("zonation_run", optional=True),
+        drill_runs=operation.paths("drill_runs"),
+        hole_value_runs=operation.paths("hole_value_runs"),
     )
 
 
@@ -88,6 +90,8 @@ OPERATION = ScientificOperation(
         "satellite_run",
         "mineral_systems_run",
         "zonation_run",
+        "drill_runs",
+        "hole_value_runs",
     ),
     run_folder_inputs=(
         "database_run",
@@ -100,6 +104,8 @@ OPERATION = ScientificOperation(
         "satellite_run",
         "mineral_systems_run",
         "zonation_run",
+        "drill_runs",
+        "hole_value_runs",
     ),
     native_spec=True,
     native_keys=frozenset(
@@ -114,6 +120,7 @@ OPERATION = ScientificOperation(
             "elements",
             "margin_m",
             "terrain_cells",
+            "magnetic_shells",
             "title",
             "focus_area",
             "translations",

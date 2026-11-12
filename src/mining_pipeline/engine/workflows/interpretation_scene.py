@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -39,6 +39,17 @@ PXRF_TRACK_NOTE = (
 )
 
 
+class MagneticShell(BaseModel):
+    """A magnetic model's shell the view lists: its quantity, its fixed level in SI and whether
+    it is shown when the page opens."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    quantity: Literal["susceptibility", "mvi_amplitude"]
+    level_si: float = Field(gt=0)
+    shown: bool = False
+
+
 class SceneSpec(BaseModel):
     """What the view draws beside its runs; every setting is presentation.
 
@@ -47,11 +58,14 @@ class SceneSpec(BaseModel):
     and ``areas`` the named outlines. ``elements`` are the surface sample elements drawn, the first
     shown when the page opens, and the elements a database's core pXRF is offered for as tracks
     on their fixed scales. ``margin_m`` widens the licence for the ground drawn around it.
+    ``magnetic_shells`` are the only shells of a magnetic model the view lists, each at a fixed
+    level in SI, shown or hidden when the page opens (``licence_scene.magnetic_levels``).
     ``focus_area`` is the area the page opens on, the licence when none is named. A shell is drawn
     solid where its model's DOI index is at most the level its own inversion judged its depth of
     investigation at (``licence_scene.recorded_doi_level``). ``translations`` maps a language
     the page offers (``mn``) to the project's own names in it. The processing standard
-    (``interpretation.scene``) sets the elements, the margin and the terrain cells;
+    (``interpretation.scene``) sets the elements, the margin, the terrain cells and the magnetic
+    shells;
     ``standard_exceptions`` names a licence's departures from it.
     """
 
@@ -66,6 +80,11 @@ class SceneSpec(BaseModel):
     elements: tuple[str, ...] = ("Cu", "Zn", "Pb", "Mo")
     margin_m: float = Field(default=500.0, ge=0)
     terrain_cells: int = Field(default=256, ge=16, le=1024)
+    magnetic_shells: tuple[MagneticShell, ...] = (
+        MagneticShell(quantity="susceptibility", level_si=0.01, shown=True),
+        MagneticShell(quantity="susceptibility", level_si=0.05),
+        MagneticShell(quantity="mvi_amplitude", level_si=0.01),
+    )
     title: str | None = None
     focus_area: str | None = None
     translations: dict[str, dict[str, str]] = Field(default_factory=dict)
@@ -101,18 +120,21 @@ def execute(
     satellite_run: Path | None = None,
     mineral_systems_run: Path | None = None,
     zonation_run: Path | None = None,
+    drill_runs: Sequence[Path] = (),
+    hole_value_runs: Sequence[Path] = (),
 ) -> dict[str, Any]:
     """Draw the given sealed runs (their scientific folders) into one view in ``output``.
 
     ``drill_specs`` are drilling specifications whose historical holes and trench centre-lines
     are drawn where each places them (the first given wins a hole or trench two of them read);
     ``trenches`` is an end-point table of further trenches and ``trench_tables`` the folders of
-    trench interval tables their logged zones are read from.
+    trench interval tables their logged zones are read from. ``drill_runs`` are finished drill
+    calculations whose designed holes are drawn as proposed holes, and ``hole_value_runs`` the
+    hole-value runs that class and rank them (``products.proposed_holes``).
     """
 
     from mining_pipeline.core.drilling.hole_support import read_specification_holes
     from mining_pipeline.core.ip.package import read_runs
-    from mining_pipeline.core.magnetics import bodies
     from mining_pipeline.core.spatial.vector_io import read_layer_in
     from mining_pipeline.core.terrain.global_dem import declared_vertical_datum
     from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
@@ -127,6 +149,7 @@ def execute(
     )
     from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
     from mining_pipeline.products.ip_section_display import line_section
+    from mining_pipeline.products.proposed_holes import proposed_holes
     from mining_pipeline.products.sheet_package import safe_name
 
     spec_path = Path(spec_path).resolve()
@@ -161,12 +184,11 @@ def execute(
     drapes += _tagged(scene_imagery.geology_drapes(spec.geology, base, spec.epsg, extent), "base")
     remote: dict[str, str | None] = {"satellite": None, "mineral_systems": None}
     mineral_overlays: list[dict] = []
+    natural = None
     if satellite_run is not None:
         remote["satellite"] = _run_id(satellite_run)
-        drapes += _tagged(
-            scene_imagery.satellite_drapes(Path(satellite_run), remote["satellite"], spec.epsg),
-            "remote_sensing",
-        )
+        satellite, natural = _satellite(Path(satellite_run), remote["satellite"], spec, boundary)
+        drapes += _tagged(satellite, "remote_sensing")
     if mineral_systems_run is not None:
         remote["mineral_systems"] = _run_id(mineral_systems_run)
         drapes += _tagged(
@@ -186,32 +208,14 @@ def execute(
         drapes += _tagged(
             scene_imagery.zonation_drapes(Path(zonation_run), str(zonation)), "geochemistry"
         )
-    shells: list[dict] = []
     runs: dict[str, list[str]] = {"magnetics": [], "ip_lines": [], "ip_volume": []}
-    for run in magnetics_runs:
-        run_id = _run_id(run)
-        runs["magnetics"].append(run_id)
-        drapes += _tagged(licence_scene.magnetic_field_drapes(Path(run), run_id), "geophysics")
-        written = bodies.load_bodies(Path(run) / "inversion")
-        drawn = {record["scope"] for record in written}
-        for scope_dir in sorted(
-            path for path in (Path(run) / "inversion").glob("*") if path.is_dir()
-        ):
-            if scope_dir.name not in drawn:
-                written += licence_scene.model_shells(
-                    scope_dir, output / "Model_Shells" / run_id, terrain, spec.epsg
-                )
-        shells += _shells(written, run_id)
-    for volume_run in ip_volume_runs:
-        run_id = _run_id(volume_run)
-        runs["ip_volume"].append(run_id)
-        own = _shells(bodies.load_bodies(Path(volume_run) / "inversion"), run_id)
-        licence_scene.name_fits(own, Path(volume_run))
-        shells += own
+    shells, grids, modelled = _magnetics(magnetics_runs, output, terrain, spec, areas)
+    drapes += _tagged(grids, "geophysics")
+    runs["magnetics"] = [_run_id(run) for run in magnetics_runs]
+    runs["ip_volume"] = [_run_id(run) for run in ip_volume_runs]
+    shells += _ip_volumes(ip_volume_runs)
     licence_scene.open_drape(drapes)
-    licence_scene.doi_solids(shells, terrain)
-    licence_scene.name_scopes(shells, areas)
-    licence_scene.open_shells(shells)
+    shells, absent = _opening_shells(shells, spec, modelled, areas, terrain)
 
     textured: list[dict] = []
     lines = read_runs([Path(run) for run in ip_runs], spec.epsg) if ip_runs else []
@@ -245,6 +249,9 @@ def execute(
         for path in drill_specs
     ]
     historical, historical_logs, origin = licence_scene.historical_holes(supports)
+    proposed, proposals = proposed_holes(
+        drill_runs, hole_value_runs, epsg=spec.epsg, areas=areas, terrain=terrain
+    )
     drawn_trenches = _trenches(supports, trenches, extent)
     overlays = [
         layer
@@ -280,12 +287,16 @@ def execute(
         remote=satellite_run is not None or mineral_systems_run is not None,
         zonation=zonation_run is not None,
     )
+    notes += _proposal_notes(proposed, proposals)
     layers: dict[str, Any] = {
         "project_name": spec.project,
         "run_id": _run_id(output),
         "epsg": spec.epsg,
         "bodies": shells,
         "surface_rgb": None,
+        "surface_opacity": licence_scene.OPENING_GROUND_OPACITY,
+        "drillholes": proposed,
+        "absent_shells": absent,
         "surface_extent": None,
         "surface_elevation_m": float(np.median(ground)) if ground.size else 0.0,
         "boundary": boundary,
@@ -351,7 +362,11 @@ def execute(
             "model_check": _run_id(model_check_run) if model_check_run is not None else None,
             "zonation": zonation,
             **remote,
+            "drill": [item["run"] for item in proposals],
+            "hole_value": [_run_id(run) for run in hole_value_runs],
         },
+        "proposed_holes": proposals,
+        "natural_colour": natural["selection"] if natural is not None else None,
         "historical": {
             "specifications": [Path(path).name for path in drill_specs],
             "holes": len(historical),
@@ -365,6 +380,7 @@ def execute(
         },
         "layers": {
             "shells": len(shells),
+            "magnetic_levels_absent": absent,
             "drapes": [drape["name"] for drape in drapes],
             "sections": sum(record["group"].startswith("IP sections") for record in textured),
             "sample_layers": sum(
@@ -375,6 +391,7 @@ def execute(
             "log_channels": channels,
             "pxrf_tracks": pxrf,
             "historical_holes": len(historical),
+            "proposed_holes": len(proposed),
             "trenches": len(drawn_trenches),
             "remote_sensing_drapes": sum(
                 str(drape.get("group", "")).startswith(("Satellite", "Mineral systems"))
@@ -413,9 +430,9 @@ def _notes(
         "A joint 3-D IP model also draws its chargeable ground split by the resistivity around "
         "it: the chargeability at or above its chargeable threshold in the cells below the "
         "model's median resistivity (chargeable, conductive) and in those at or above it "
-        "(chargeable, resistive), where both are resolved; the chargeable, conductive ground is "
-        "shown when the page opens and the chargeable, resistive ground is hidden until turned "
-        "on. Where a model's lines measured chargeability over two decay windows, each window's "
+        "(chargeable, resistive), where both are resolved; both are shown when the page opens, "
+        "as is every chargeability shell. Where a model's lines measured chargeability over two "
+        "decay windows, each window's "
         "lines are fitted on their own on the one resistivity, and their shells are named by "
         "those lines and drawn at their own levels.",
     ]
@@ -442,6 +459,104 @@ def _notes(
             "surfaces lie on the ground in the colours of the geochemistry package's zonation "
             "section."
         )
+    return notes
+
+
+def _satellite(run: Path, label: str, spec: SceneSpec, boundary) -> tuple[list[dict], dict | None]:
+    """A satellite run's ground images: its Sentinel-2 natural-colour image first, then every
+    layer the run shows; and the natural-colour image with the record of the scene it chose."""
+
+    from mining_pipeline.products import scene_imagery
+
+    natural = scene_imagery.natural_colour_drape(run, label, spec.epsg, within=boundary)
+    drapes = [] if natural is None else [{k: v for k, v in natural.items() if k != "selection"}]
+    return drapes + scene_imagery.satellite_drapes(run, label, spec.epsg), natural
+
+
+def _magnetics(
+    runs: Sequence[Path], output: Path, terrain, spec: SceneSpec, areas
+) -> tuple[list[dict], list[dict], dict[str, dict[str, Any]]]:
+    """The magnetics runs' shells, their 2-D grids as ground images, a grid two runs wrote drawn
+    once, and each inversion scope with the quantities it modelled. A scope whose run drew no
+    bodies is contoured here at its fixed levels and the view's (``licence_scene.model_shells``)."""
+
+    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.products import licence_scene
+
+    shells: list[dict] = []
+    drapes: list[dict] = []
+    grids: set[str] = set()
+    modelled: dict[str, dict[str, Any]] = {}
+    levels_si = sorted({level.level_si for level in spec.magnetic_shells})
+    for run in runs:
+        run_id = _run_id(run)
+        drapes += licence_scene.magnetic_field_drapes(Path(run), run_id, grids)
+        written = bodies.load_bodies(Path(run) / "inversion")
+        drawn = {record["scope"] for record in written}
+        for scope_dir in sorted(
+            path for path in (Path(run) / "inversion").glob("*") if path.is_dir()
+        ):
+            if scope_dir.name not in drawn:
+                written += licence_scene.model_shells(
+                    scope_dir,
+                    output / "Model_Shells" / run_id,
+                    terrain,
+                    spec.epsg,
+                    levels_si=levels_si,
+                )
+        shells += _shells(written, run_id)
+        modelled |= licence_scene.magnetic_models(Path(run), run_id, areas)
+    return shells, drapes, modelled
+
+
+def _ip_volumes(runs: Sequence[Path]) -> list[dict]:
+    """The shells of each joint 3-D IP run, each fit's headed by its lines
+    (``licence_scene.name_fits``)."""
+
+    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.products import licence_scene
+
+    shells: list[dict] = []
+    for run in runs:
+        own = _shells(bodies.load_bodies(Path(run) / "inversion"), _run_id(run))
+        licence_scene.name_fits(own, Path(run))
+        shells += own
+    return shells
+
+
+def _opening_shells(
+    shells: list[dict], spec: SceneSpec, modelled, areas, terrain
+) -> tuple[list[dict], list[dict]]:
+    """The shells the view lists, each with its solid inside its depth of investigation and
+    opened or hidden as the view opens (``licence_scene.open_shells``), and the declared magnetic
+    levels a model has no shell at. An inversion is headed before its magnetic shells are
+    narrowed to the view's levels, so a model that reaches none of them is still headed by its
+    area in the note saying so."""
+
+    from mining_pipeline.products import licence_scene
+
+    licence_scene.name_scopes(shells, areas)
+    shells, absent = licence_scene.magnetic_levels(shells, spec.magnetic_shells, modelled)
+    licence_scene.doi_solids(shells, terrain)
+    licence_scene.open_shells(shells, spec.magnetic_shells)
+    return shells, absent
+
+
+def _proposal_notes(proposed: Sequence[dict], proposals: Sequence[dict]) -> list[str]:
+    """The notes behind About on the proposed holes: how they are drawn, and each drill run that
+    draws none, with why."""
+
+    from mining_pipeline.products.proposed_holes import PROPOSED_NOTE
+
+    notes = [PROPOSED_NOTE] if proposed else []
+    for item in proposals:
+        if item["note"] == "designed no hole":
+            notes.append(f"{item['run']} designed no hole; no proposed hole of it is drawn.")
+        elif item["note"]:
+            notes.append(
+                f"{item['run']}: no designed hole is a resource or exploration hole by "
+                f"{item['value_run']}; no proposed hole of it is drawn."
+            )
     return notes
 
 

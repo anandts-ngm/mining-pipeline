@@ -479,7 +479,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const frames=[];window.requestAnimationFrame=callback=>frames.push(callback);
  const advanceFrame=()=>frames.splice(0).forEach(callback=>callback(performance.now()));
  try{
-  check(propMesh.mode===gl.TRIANGLES,'drill renders a smooth tube whose width is a display symbol');
+  check(propMeshes.length&&propMeshes.every(m=>m.mode===gl.TRIANGLES),'drill renders a smooth tube whose width is a display symbol');
   check(drillLogs.meshes.every(m=>m.mode===gl.TRIANGLES),'coloured depth intervals use the same tube renderer');
   check(!document.body.dataset.injected && !document.querySelector('#hud img'), 'source labels must be text, never executable HTML');
   check(document.querySelector('#toolbar-title').textContent.includes('<img'), 'source labels remain readable');

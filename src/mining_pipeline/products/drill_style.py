@@ -96,7 +96,22 @@ def drillhole_style(scene: dict) -> dict:
         "track_minimum_px": 6.0,
         "actual_color": list(color_ramps.hex_to_rgb(color_ramps.DRILL_TRACE_COLOUR)),
         "trace_halo_color": list(color_ramps.hex_to_rgb(color_ramps.DRILL_TRACE_HALO)),
-        "planned_color": [239 / 255, 64 / 255, 51 / 255],
+        # A proposed hole no hole-value run classed; the native viewers draw every proposed hole
+        # in it.
+        "planned_color": list(
+            color_ramps.hex_to_rgb(color_ramps.PROPOSED_HOLE_COLOURS["unclassed"])
+        ),
+        # A proposed hole by its class (resource, exploration, unclassed), drawn dashed along
+        # its planned path and solid, a sleeve wider, over its predicted target interval; the
+        # best-ranked hole of each area is drawn wider still.
+        "proposed_colors": {
+            name: list(color_ramps.hex_to_rgb(colour))
+            for name, colour in color_ramps.PROPOSED_HOLE_COLOURS.items()
+        },
+        "proposed_dash_m": radius * 4.0,
+        "proposed_gap_m": radius * 2.5,
+        "proposed_best_radius_m": radius * 1.6,
+        "proposed_target_radius_m": radius * 2.2,
         "inactive_color": [107 / 255, 123 / 255, 141 / 255],
         "missing_color": [168 / 255, 173 / 255, 180 / 255],
         "qualified_color": [168 / 255, 173 / 255, 180 / 255],

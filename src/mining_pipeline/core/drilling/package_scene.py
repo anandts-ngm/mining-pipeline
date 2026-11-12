@@ -28,6 +28,14 @@ from shapely.geometry import LineString, Point, box
 from shapely.ops import unary_union
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.drilling.design_records import (
+    design_tables,
+    drawn_rows,
+    merged_rocks,
+    predicted_log,
+    run_elements,
+    sulphides,
+)
 from mining_pipeline.core.drilling.package_models import (
     CHI_EDGES,
     Grid3D,
@@ -37,7 +45,6 @@ from mining_pipeline.core.drilling.package_models import (
     ip_columns,
     ip_pinned,
     ip_sample,
-    merged_spans,
     nice,
     num,
     read_ip_line,
@@ -50,19 +57,6 @@ from mining_pipeline.core.drilling.trench_tables import endpoint_trenches, trenc
 
 __all__ = ["PackageScene", "PackageSettings", "load_scene"]
 
-# The sulphide (or oxide) that carries each metal the specifications read.
-MINERAL_OF = {
-    "Pb": "galena (Pb)",
-    "Zn": "sphalerite (Zn)",
-    "Cu": "chalcopyrite (Cu)",
-    "Mo": "molybdenite (Mo)",
-    "Ag": "silver in galena and sulphosalts (Ag)",
-    "Au": "gold with pyrite and arsenopyrite (Au)",
-    "W": "scheelite (W)",
-    "Sn": "cassiterite (Sn)",
-    "Bi": "bismuthinite (Bi)",
-    "Fe": "pyrite (Fe)",
-}
 # Words of the 1980s Russian drill logs, each with its short column label and colour: the
 # sulphides and oxides, then the iron oxides of the oxidised zone, crush zones and alteration.
 LOG_WORDS = {
@@ -508,7 +502,7 @@ def _read_targets(S: PackageScene) -> None:
         for el in S.grade_elements
     }
     S.surface_elements = list(S.spec.get("surface", {}).get("elements", {}))
-    S.elements = list(dict.fromkeys([*S.grade_elements, *S.surface_elements]))
+    S.elements = run_elements(S.spec)
     downhole = S.spec.get("targets", {}).get("sources", {}).get("downhole", {}).get("elements", {})
     S.follow_up = {el: float(v["threshold"]) for el, v in downhole.items() if "threshold" in v}
 
@@ -1062,56 +1056,20 @@ def _build_designs(S: PackageScene) -> None:
             return pd.read_csv(path)
         return pd.DataFrame()
 
-    if settings.declared:
-        # Declared holes are drawn as the programme would be, in the order given, and nothing else.
-        declared = read("Declared_Designs.csv")
-        evaluated = (
-            declared[declared.status.astype(str) == "evaluated"].set_index("design_id")
-            if len(declared)
-            else declared
-        )
-        missing = [h for h in settings.declared if h not in evaluated.index]
-        if missing:
-            raise ValueError(f"declared holes not evaluated in the run: {missing}")
-        programme = evaluated.loc[list(settings.declared)].reset_index()
-        programme["drill_hole_id"] = programme.design_id
-        programme["programme_rank"] = range(1, len(programme) + 1)
-        programme["stage"] = "COMPARED"
-        logs = read("Declared_Predicted_Logs.csv")
-        grade_intervals = read("Declared_Predicted_Grade_Intervals.csv")
-        grade_bins = read("Declared_Predicted_Grades.csv")
-        options = pareto = pd.DataFrame()
-    else:
-        programme = read("Drill_Programme.csv")
-        if programme.empty:
-            raise ValueError(
-                f"{S.run_id} designed no hole, so the package has nothing to draw; its "
-                f"{folder.name} stage says why (Designs_Summary.json, Search_Coverage.csv)"
-            )
-        options = read("Design_Options.csv")
-        logs = read("Predicted_Logs.csv")
-        grade_intervals = pd.concat(
-            [read("Predicted_Grade_Intervals.csv"), read("Design_Option_Grade_Intervals.csv")],
-            ignore_index=True,
-        )
-        grade_bins = pd.concat(
-            [read("Predicted_Grades.csv"), read("Design_Option_Grades.csv")], ignore_index=True
-        )
-        pareto = (
-            options[options.pareto_optimal.astype(str).str.lower() == "true"]
-            if len(options)
-            else options
+    tables = design_tables(folder, settings.declared, read)
+    programme, pareto = tables.programme, tables.pareto
+    logs, grade_intervals, grade_bins = tables.logs, tables.grade_intervals, tables.grade_bins
+    if programme.empty:
+        raise ValueError(
+            f"{S.run_id} designed no hole, so the package has nothing to draw; its "
+            f"{folder.name} stage says why (Designs_Summary.json, Search_Coverage.csv)"
         )
     if S.hole_values is not None:
         from mining_pipeline.core.economics.information_value import worth_drilling
 
         programme, pareto = worth_drilling(S.hole_values, S.run_id, programme, pareto)
     programme = renumbered(S, programme)
-    rows = [(r, True) for r in programme.to_dict("records")]
-    taken = set(programme.design_id) if len(programme) else set()
-    if len(pareto) and "utility_median" in pareto:
-        pareto = pareto.sort_values("utility_median", ascending=False)
-    rows += [(r, False) for r in pareto.to_dict("records") if r["design_id"] not in taken]
+    rows = drawn_rows(programme, pareto)
     S.designs = []
     pareto_ids = set(pareto.design_id) if len(pareto) else set()
     for i, (row, in_programme) in enumerate(rows):
@@ -1421,27 +1379,14 @@ def design_expectations(S: PackageScene, d: dict) -> None:
     # Predicted rock: the run's predicted log for a programme hole, else the geological models
     # along the hole.
     if len(d["logs"]):
-        logs = d["logs"]
-        class_columns = [
-            c for c in logs.columns if c.startswith("class_") and c != "class_outside model"
-        ]
-        dominant = logs[class_columns].idxmax(axis=1).str.replace("class_", "")
-        share = logs[class_columns].max(axis=1)
+        rock_rows, targets = predicted_log(d["logs"])
         rock_source = "the run's predicted log"
-        # A bin the geological models do not reach (above their top) carries no class and is left out.
-        rock_rows = [
-            (float(a), float(b), c, float(s))
-            for a, b, c, s in zip(logs.from_m, logs.to_m, dominant, share, strict=True)
-            if s > 0
-        ]
-        target_bins = [(r.from_m, r.to_m) for r in logs.itertuples() if r.target_fraction >= 0.5]
-        for a, b in merged_spans(target_bins):
-            part = logs[(logs.from_m >= a) & (logs.to_m <= b)]
+        for a, b, low, high in targets:
             add(
                 a,
                 b,
                 "target ground",
-                f"target in {rng(part.target_fraction.min(), part.target_fraction.max(), '.0%')} of realisations",
+                f"target in {rng(low, high, '.0%')} of realisations",
                 "the run's predicted log",
             )
     else:
@@ -1462,12 +1407,7 @@ def design_expectations(S: PackageScene, d: dict) -> None:
                         )
                     )
         rock_source = "the run's geological models along the hole"
-    rocks: list[tuple[float, float, str, float, float]] = []
-    for a, b, cls, share in rock_rows:
-        if rocks and rocks[-1][2] == cls:
-            rocks[-1] = (rocks[-1][0], b, cls, min(rocks[-1][3], share), max(rocks[-1][4], share))
-        else:
-            rocks.append((a, b, cls, share, share))
+    rocks = merged_rocks(rock_rows)
     for a, b, cls, lo, hi in rocks:
         unit = S.unit_of_class.get(cls)
         add(
@@ -1564,13 +1504,9 @@ def design_expectations(S: PackageScene, d: dict) -> None:
     d["nearest"] = nearest_holes(S, *middle)
 
     lines, minerals, values_short = [], [], []
-    sulphides = [MINERAL_OF[el] for el in S.elements if el in MINERAL_OF]
-    if sulphides and zone.any():
-        named = (
-            ", ".join(sulphides[:-1]) + " and " + sulphides[-1]
-            if len(sulphides) > 1
-            else sulphides[0]
-        )
+    carried = sulphides(S.elements)
+    if carried and zone.any():
+        named = ", ".join(carried[:-1]) + " and " + carried[-1] if len(carried) > 1 else carried[0]
         text = (
             f"{named} in target volume {vname}: {span(entry, exit_)} (p50 entry to p50 exit; "
             f"p10-p90 entry {d['entry'][0]:.0f}-{d['entry'][2]:.0f} m, exit "
@@ -1600,7 +1536,7 @@ def design_expectations(S: PackageScene, d: dict) -> None:
         if drilled:
             text += f" The area's drilled composites reach {', '.join(drilled)}."
         lines.append(text)
-        minerals.append(", ".join(sulphides))
+        minerals.append(", ".join(carried))
         values_short.append("; ".join(zone_values[:3]))
         if d["soil"]:
             values_short.append(

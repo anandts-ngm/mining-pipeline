@@ -28,7 +28,10 @@ from mining_pipeline.products import color_ramps, map_sheets
 from mining_pipeline.products.scene_compose import png_data_uri, textured_mesh
 
 __all__ = [
+    "MAGNETIC_DRAPE_GRIDS",
     "MODEL_CHECK_TABLE",
+    "OPENING_GROUND_OPACITY",
+    "OPEN_QUANTITIES",
     "assemblage_channels",
     "geochemistry_layers",
     "hillshade_drape",
@@ -38,11 +41,15 @@ __all__ = [
     "layer_area",
     "line_overlay",
     "magnetic_field_drapes",
+    "magnetic_levels",
+    "magnetic_models",
     "model_check_channels",
     "name_scopes",
     "name_fits",
+    "open_drape",
     "open_shells",
     "outline_overlay",
+    "scope_heading",
     "section_layers",
     "trench_overlay",
 ]
@@ -140,57 +147,87 @@ def hillshade_drape(terrain: Path, extent, epsg: int) -> dict | None:
     }
 
 
-def magnetic_field_drapes(run: Path, label: str) -> list[dict]:
-    """The residual magnetic field a magnetics run gridded, on the atlas' diverging stretch."""
+#: The 2-D grids of a magnetics run the view lays on the ground, in this order, whichever the run
+#: writes (``core.magnetics.interpretation.GRID_PRODUCTS``): the residual total magnetic
+#: intensity (the total field less IGRF), its reduction to the pole, the first vertical
+#: derivative, the tilt derivative and the analytic signal amplitude.
+MAGNETIC_DRAPE_GRIDS = (
+    "residual_tmi",
+    "reduced_to_pole",
+    "first_vertical_derivative",
+    "tilt_derivative",
+    "analytic_signal",
+)
+#: The surveys a run's grids are drawn from, the first a run gridded: the merged field, else the
+#: flown survey, else the walking survey. A walking grid's name also ends in the flown grid's
+#: suffix, so a flown grid is one that is not the walking grid.
+MAGNETIC_SURVEYS = (
+    ("_Magnetic_Merged_", "merged field"),
+    ("_Magnetic_", "flown survey"),
+    ("_Ground_Magnetic_", "walking survey"),
+)
+
+
+def magnetic_field_drapes(run: Path, label: str, seen: set[str] | None = None) -> list[dict]:
+    """The ground images of the 2-D grids a magnetics run wrote (``MAGNETIC_DRAPE_GRIDS``) from
+    its first gridded survey (``MAGNETIC_SURVEYS``), each in its quantity's palette and stretch as
+    the magnetics package draws it (``magnetic_grids.scale``) and named by its quantity, unit,
+    survey and run. A grid whose content ``seen`` already holds (the same field another run of
+    the view wrote, as each area's 3-D run writes the licence's walking grids again) is drawn
+    once, from the first run given."""
 
     import rasterio
 
-    from mining_pipeline.products import magnetic_maps
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
+    from mining_pipeline.core.magnetics.interpretation import grid_product
+    from mining_pipeline.products import magnetic_grids
 
+    seen = set() if seen is None else seen
+    walking = MAGNETIC_SURVEYS[-1][0]
+
+    def written(marker: str) -> dict[str, Path]:
+        return {
+            product: path
+            for product in MAGNETIC_DRAPE_GRIDS
+            if (
+                path := next(
+                    (
+                        candidate
+                        for candidate in sorted(Path(run).glob(f"*{marker}{product}_v01.tif"))
+                        if marker == walking or f"{walking}{product}_v01" not in candidate.name
+                    ),
+                    None,
+                )
+            )
+            is not None
+        }
+
+    survey, grids = next(
+        ((survey, grids) for marker, survey in MAGNETIC_SURVEYS if (grids := written(marker))),
+        ("", {}),
+    )
     found = []
-    walking = "_Ground_Magnetic_residual_tmi_v01.tif"
-    for suffix, name in (
-        ("_Magnetic_Merged_residual_tmi_v01.tif", "merged residual field"),
-        ("_Magnetic_residual_tmi_v01.tif", "residual field"),
-        (walking, "residual field, walking survey"),
-    ):
-        # A walking grid's name also ends in the flown grid's suffix, so the flown grid is the
-        # one that is not the walking grid.
-        path = next(
-            (
-                candidate
-                for candidate in sorted(Path(run).glob(f"*{suffix}"))
-                if suffix == walking or not candidate.name.endswith(walking)
-            ),
-            None,
-        )
-        if path is None:
+    for product, path in grids.items():
+        digest = sha256_file(path)
+        if digest in seen:
             continue
+        seen.add(digest)
         with rasterio.open(path) as source:
             grid = source.read(1, masked=True).filled(np.nan).astype(float)
             bounds = source.bounds
-        # The atlas renders a south-row-first grid; a GeoTIFF band is north-row-first.
-        rgba = magnetic_maps.residual_rgba(np.flipud(grid))
-        low, high = color_ramps.stretch_limits(grid, "signed")
-        palette = color_ramps.palette_of("residual_nt")
+        scale = magnetic_grids.scale(product, grid)
+        described = grid_product(product)
+        unit = "degrees" if described.unit == "degrees" else described.unit
         found.append(
             {
-                "name": f"{label}: {name}",
+                "name": f"{described.title} ({unit}) · {survey} · {label}",
                 "extent": [bounds.left, bounds.bottom, bounds.right, bounds.top],
-                "image": png_data_uri(rgba),
+                # A GeoTIFF band is north-row-first, as the drape's image is.
+                "image": png_data_uri(color_ramps.colourize(grid, scale)),
                 "role": "observation",
-                "legend": legend_record(
-                    palette,
-                    minimum=low,
-                    maximum=high,
-                    units="nT",
-                    normalization="symmetric",
-                    note=f"{path.name}, on the magnetic atlas' symmetric stretch.",
-                ),
+                "legend": legend(scale, note=f"{path.name}, as the magnetics package draws it."),
             }
         )
-        if name != "residual field, walking survey":
-            break
     return found
 
 
@@ -201,13 +238,19 @@ MODEL_VOLUMES = (
 )
 
 
-def model_shells(scope_dir: Path, output_dir: Path, terrain, epsg: int) -> list[dict]:
+def model_shells(
+    scope_dir: Path, output_dir: Path, terrain, epsg: int, *, levels_si: Sequence[float] = ()
+) -> list[dict]:
     """The shells of a scope whose run kept its models but drew no bodies, contoured by the body
     code the run itself uses (``bodies.write_scope_bodies``) with what the scope's metadata
     records: its display sensitivity cutoff, absolute levels, core depth, DOI threshold, inducing
     field, fit and DOI support, and the survey coverage of its block, so a shell carries the same
     qualification it would have had the run drawn it. The surfaces are display geometry written
-    beside the view; the sealed run is not touched."""
+    beside the view; the sealed run is not touched.
+
+    Only fixed levels are contoured, since the view lists no percentile shell of a magnetic
+    model (``magnetic_levels``): the metadata's, with any of ``levels_si`` it does not record
+    added, so a level keeps the rank, and so the colour, its run gives it."""
 
     import pyvista as pv
 
@@ -269,7 +312,11 @@ def model_shells(scope_dir: Path, output_dir: Path, terrain, epsg: int) -> list[
         max_depth_m=metadata.get("depth_core_m"),
         sensitivity=sensitivity or None,
         min_sensitivity_percentile=cutoff,
-        absolute_levels_si=metadata.get("body_absolute_levels_si") or (),
+        levels=(),
+        absolute_levels_si=sorted(
+            {float(level) for level in metadata.get("body_absolute_levels_si") or ()}
+            | {float(level) for level in levels_si}
+        ),
         doi_index=doi or None,
         doi_threshold=float((metadata.get("depth_of_investigation") or {}).get("threshold", 0.2)),
         doi_basis={
@@ -524,66 +571,38 @@ def name_scopes(shells: Sequence[dict], areas: Sequence[tuple[str, Any]]) -> Non
     """Name each inversion by the area nearest its shells' centre and the survey it inverted, so
     the page can head a run's shells with words rather than its run and block identifiers."""
 
-    from shapely.geometry import Point
-
     groups: dict[str, list[dict]] = {}
     for shell in shells:
         groups.setdefault(str(shell.get("scope") or ""), []).append(shell)
     for scope, group in groups.items():
-        quantity = str(group[0].get("quantity") or "").casefold()
-        method = (
-            "3-D IP"
-            if quantity == "chargeability"
-            else "3-D IP conductors"
-            if quantity == "conductivity"
-            else "3-D IP resistors"
-            if quantity == "resistivity"
-            else "3-D IP chargeable ground by resistivity"
-            if quantity in CLASS_QUANTITIES
-            else "ground magnetics"
-            if "GROUND" in scope
-            else "airborne magnetics"
-            if "MAG_" in scope
-            else "magnetics"
-        )
         centres = [
             (float(shell["centroid_easting_m"]), float(shell["centroid_northing_m"]))
             for shell in group
             if finite_float(shell.get("centroid_easting_m")) is not None
             and finite_float(shell.get("centroid_northing_m")) is not None
         ]
-        area = None
-        if centres and areas:
-            centre = Point(np.mean(centres, axis=0))
-            area = min(areas, key=lambda item: item[1].distance(centre))[0]
+        heading = scope_heading(scope, str(group[0].get("quantity") or ""), centres, areas)
         for shell in group:
-            shell["scope_method"] = method
-            if area is not None:
-                shell["scope_area"] = area
+            shell.update(heading)
 
 
-#: What an inversion opens with, in order of preference: a quantity, the kind of level and the
-#: percentile (none for a fixed level, where the first by rank is taken). A chargeability model
-#: opens at its run's chargeable threshold, else its 90th percentile; a joint IP model's
-#: chargeable ground by resistivity at its chargeable, conductive class; a magnetic model at its
-#: susceptibility's 90th percentile. Conductors, resistors, the chargeable, resistive class and
-#: magnetisation amplitude (MVI) open with none of their shells shown.
-OPENING_SHELLS: tuple[tuple[str, str, float | None], ...] = (
-    ("chargeability", "absolute", None),
-    ("chargeability", "percentile", 90.0),
-    ("chargeable_conductive", "absolute", None),
-    ("susceptibility", "percentile", 90.0),
-)
+#: The quantities every shell of which the view opens with (the owner's opening view of 12
+#: November 2026): a 3-D IP model's chargeability at every level its run drew, its chargeable
+#: thresholds and its percentiles, and a joint model's chargeable ground split by the resistivity,
+#: both classes. Conductors and resistors open hidden; a magnetic model opens with the levels its
+#: view declares shown (``magnetic_levels``).
+OPEN_QUANTITIES = frozenset({"chargeability", "chargeable_conductive", "chargeable_resistive"})
+#: The magnetic quantities whose shells the view lists only at its declared levels.
+MAGNETIC_QUANTITIES = ("susceptibility", "mvi_amplitude")
 
 
-def open_shells(shells: Sequence[dict]) -> None:
-    """The shells the view opens with, at most one per inversion (``OPENING_SHELLS``): each 3-D
-    IP model's chargeability shell at its run's chargeable threshold, each joint model's
-    chargeable, conductive class shell and each magnetic model's 90th-percentile susceptibility
-    shell. These open even where their campaign or fit keeps them from planning, as a diagnostic
-    magnetic model's does; every other shell opens hidden, so the opening view shows the
-    chargeable ground and the magnetic bodies, and the conductors, resistors, the other
-    thresholds and MVI are one click away.
+def open_shells(shells: Sequence[dict], magnetic: Sequence[Any] = ()) -> None:
+    """The shells the view opens with: every chargeability shell of each 3-D IP model and both
+    classes of its chargeable ground by resistivity (``OPEN_QUANTITIES``), and each magnetic
+    model's shells at the levels ``magnetic`` (the view's ``magnetic_shells``) declares shown.
+    These open even where their campaign or fit keeps them from planning, as a diagnostic
+    magnetic model's does; every other shell opens hidden, so the conductors, the resistors and
+    the magnetic levels declared hidden are one click away.
 
     Each quantity of an inversion also has a leading shell (``leading``), which the layer list
     shows at the inversion's head, shown or not, while its other levels wait under its further
@@ -596,14 +615,13 @@ def open_shells(shells: Sequence[dict]) -> None:
         groups.setdefault(str(shell.get("scope") or ""), []).append(shell)
     for group in groups.values():
         for shell in group:
-            shell["visible_default"] = False
-        opened = next(
-            (shell for rule in OPENING_SHELLS if (shell := _first_shell(group, *rule)) is not None),
-            None,
-        )
-        if opened is not None:
-            opened["visible_default"] = True
-            opened["shown_despite_exclusion"] = True
+            declared = _declared_level(shell, magnetic)
+            shown = _shell_kind(shell)[0] in OPEN_QUANTITIES or bool(
+                declared is not None and declared.shown
+            )
+            shell["visible_default"] = shown
+            if shown:
+                shell["shown_despite_exclusion"] = True
         for quantity in dict.fromkeys(_shell_kind(shell)[0] for shell in group):
             lead = _first_shell(group, quantity, "absolute", None) or _first_shell(
                 group, quantity, "percentile", 90.0
@@ -613,19 +631,154 @@ def open_shells(shells: Sequence[dict]) -> None:
                     shell["leading"] = shell is lead
 
 
+def magnetic_levels(
+    shells: Sequence[dict], magnetic: Sequence[Any], modelled: dict[str, dict[str, Any]]
+) -> tuple[list[dict], list[dict]]:
+    """Of each magnetic model's shells, those at the levels the view declares (``magnetic``, its
+    ``magnetic_shells``: a quantity and a fixed level in SI), and every other shell; a magnetic
+    shell at any other level, a percentile among them, is not listed in the view (it stays in its
+    run, package and QGIS project). Fixed levels in SI read alike in every model, area and licence,
+    where a percentile is relative to its own model.
+
+    ``modelled`` names each magnetic inversion the view draws (its ``scope``) with the quantities
+    it modelled and its heading (``scope_area``, ``scope_method``, ``run_id``). For each declared
+    level of a modelled quantity the inversion has no shell at (a smooth model in a weakly
+    magnetic area may not reach 0.01 SI), a note says so; nothing is drawn in its place."""
+
+    kept, found, headings = [], set(), {}
+    for shell in shells:
+        # The heading its shells gave an inversion stands before the shells are narrowed.
+        headings.setdefault(
+            str(shell.get("scope") or ""),
+            {key: shell[key] for key in ("scope_area", "scope_method") if key in shell},
+        )
+        quantity = _shell_kind(shell)[0]
+        if quantity not in MAGNETIC_QUANTITIES:
+            kept.append(shell)
+            continue
+        declared = _declared_level(shell, magnetic)
+        if declared is not None:
+            kept.append(shell)
+            found.add((str(shell.get("scope") or ""), quantity, float(declared.level_si)))
+    absent = [
+        {
+            "scope": scope,
+            "run_id": heading["run_id"],
+            **{
+                key: value
+                for key, value in (headings.get(scope) or heading).items()
+                if key in ("scope_area", "scope_method")
+            },
+            "quantity": level.quantity,
+            "level": float(level.level_si),
+            "unit": "SI",
+        }
+        for scope, heading in modelled.items()
+        for level in magnetic
+        if level.quantity in heading["quantities"]
+        and (scope, level.quantity, float(level.level_si)) not in found
+    ]
+    return kept, absent
+
+
+def magnetic_models(
+    run: Path, run_id: str, areas: Sequence[tuple[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """Each inversion scope of a magnetics run (its ``scope`` as the view names its shells) with
+    the quantities it modelled (``MODEL_VOLUMES``), its ``run_id`` and the heading its survey
+    coverage gives it (``scope_heading``), which stands where none of its shells is drawn."""
+
+    found = {}
+    for scope_dir in sorted(path for path in (Path(run) / "inversion").glob("*") if path.is_dir()):
+        scope = scope_dir.name
+        quantities = {
+            quantity
+            for quantity, stem, _ in MODEL_VOLUMES
+            if (scope_dir / f"{scope}_{stem}_v01.vtu").is_file()
+        }
+        if not quantities:
+            continue
+        footprint = _scope_footprint(scope_dir, scope)
+        centres = (
+            [footprint.centroid.coords[0]]
+            if footprint is not None and not footprint.is_empty
+            else []
+        )
+        found[f"{run_id}: {scope}"] = {
+            "quantities": quantities,
+            "run_id": run_id,
+            **scope_heading(scope, next(iter(sorted(quantities))), centres, areas),
+        }
+    return found
+
+
+def _declared_level(shell: dict, magnetic: Sequence[Any]):
+    """The view's declared magnetic level a shell is drawn at, or ``None``."""
+
+    quantity, kind, _ = _shell_kind(shell)
+    level = finite_float(shell.get("level"))
+    if kind != "absolute" or level is None:
+        return None
+    return next(
+        (
+            item
+            for item in magnetic
+            if item.quantity == quantity and math.isclose(level, item.level_si, rel_tol=1e-6)
+        ),
+        None,
+    )
+
+
+def scope_heading(scope: str, quantity: str, centres, areas: Sequence[tuple[str, Any]]) -> dict:
+    """How the page heads an inversion: the area nearest its ``centres`` (easting, northing
+    points) and the survey or model it inverted, from its first ``quantity`` and its ``scope``."""
+
+    from shapely.geometry import Point
+
+    quantity = quantity.casefold()
+    method = (
+        "3-D IP"
+        if quantity == "chargeability"
+        else "3-D IP conductors"
+        if quantity == "conductivity"
+        else "3-D IP resistors"
+        if quantity == "resistivity"
+        else "3-D IP chargeable ground by resistivity"
+        if quantity in CLASS_QUANTITIES
+        else "ground magnetics"
+        if "GROUND" in scope
+        else "airborne magnetics"
+        if "MAG_" in scope
+        else "magnetics"
+    )
+    heading: dict[str, Any] = {"scope_method": method}
+    centres = [tuple(point) for point in centres]
+    if centres and areas:
+        centre = Point(np.mean(centres, axis=0))
+        heading["scope_area"] = min(areas, key=lambda item: item[1].distance(centre))[0]
+    return heading
+
+
+#: The opacity the page opens its ground image at, so the shells and sections beneath the
+#: ground show through it; the page's image opacity control changes it.
+OPENING_GROUND_OPACITY = 0.3
+
+
 def open_drape(drapes: Sequence[dict]) -> None:
-    """The one ground image the view opens with, since the page shows one at a time: the
-    licence's own geological map (the first declared for no area), else the terrain hillshade.
-    The draped ground is lit by the terrain's relief whichever image lies on it, so the map
-    reads on the hills. Every other image (the area maps, the magnetic fields, satellite,
-    mineral-system and zonation maps) opens hidden, one choice away in the ground image list."""
+    """The one ground image the view opens with, since the page shows one at a time: the terrain
+    hillshade (the owner's choice of 12 November 2026), drawn at ``OPENING_GROUND_OPACITY``, else
+    the licence's own geological map (the first declared for no area). Every other image (the
+    geological maps, the magnetic grids, satellite, mineral-system and zonation maps) opens
+    hidden, one choice away in the ground image list."""
 
     from mining_pipeline.products.geology_map import GROUP
 
     opening = next(
+        (drape for drape in drapes if drape.get("role") == "terrain_context"), None
+    ) or next(
         (drape for drape in drapes if drape.get("group") == GROUP and not drape.get("area")),
         None,
-    ) or next((drape for drape in drapes if drape.get("role") == "terrain_context"), None)
+    )
     for drape in drapes:
         drape["visible_default"] = drape is opening
 

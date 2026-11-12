@@ -54,6 +54,8 @@ def write_scene_html(
     focus_areas: Sequence[dict] = (),
     translations: dict[str, dict[str, str]] | None = None,
     vertical_datum: str | None = None,
+    surface_opacity: float | None = None,
+    absent_shells: Sequence[dict] = (),
 ) -> Path:
     """An offline WebGL view: bodies at true coordinates beneath the residual-field image.
 
@@ -65,6 +67,9 @@ def write_scene_html(
     points indexing a colour strip. ``focus_areas`` are the named places the page can go to
     (``name``, ``bounds`` as west, south, east, north, ``elevation_m``); ``translations`` maps a
     language code to the page's own words in it, for the project's names the page cannot know.
+    ``surface_opacity`` is the ground image's opacity when the page opens (the page's own
+    default where none is given). ``absent_shells`` name the declared levels an inversion has no
+    shell at, which the page lists under the inversion in place of a shell.
     """
 
     from mining_pipeline.core.datasets.scientific_scene import (
@@ -258,6 +263,8 @@ def write_scene_html(
         "terrain": _scene_terrain(terrain_of, surfaces, bounds, terrain_name, cells=terrain_cells),
         # What the heights are measured from: the terrain's declared datum, or none recorded.
         "vertical_datum": vertical_datum,
+        **({"surface_opacity": float(surface_opacity)} if surface_opacity is not None else {}),
+        "absent_shells": [dict(item) for item in absent_shells],
         "boundary": boundary_lines,
         "overlays": list(overlays),
         # Historical holes: collar, toe and caption, drawn as vertical lines with a
@@ -302,7 +309,8 @@ def _doi_solid(body: dict, elevation_shift: float) -> dict:
     """A shell's solid inside its model's depth of investigation (``doi_solid``, points and
     triangles), encoded as the shell is and shifted with it, with the share of the shell it holds
     and the DOI it was judged against; nothing for a shell no one judged. An empty solid (nothing
-    above the level resolved) is kept, so the page draws nothing rather than the whole shell."""
+    above the level resolved) is kept, so the page draws nothing rather than the whole shell and
+    lists the shell as lying wholly beyond the depth of investigation."""
 
     from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 
@@ -322,12 +330,11 @@ def _doi_solid(body: dict, elevation_shift: float) -> dict:
     solid = body.get("doi_solid")
     if solid is None:
         return {}
-    # The faint whole is contoured with the solid, from the same field, so the two coincide where
-    # both reach; the page draws it in the run's shell's place.
-    whole = body.get("display_shell")
+    # The page draws a judged shell as its solid alone: the data do not constrain the ground
+    # beyond the depth of investigation, so no part of a shell there is drawn, and the whole
+    # contoured beside the solid (``display_shell``) is not carried.
     return {
         "doi_solid": encoded(solid),
-        **({"display_shell": encoded(whole)} if whole is not None and len(whole[1]) else {}),
         "inside_doi_fraction": body.get("inside_doi_fraction"),
         "inside_doi_basis": body.get("inside_doi_basis"),
     }

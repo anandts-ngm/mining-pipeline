@@ -257,6 +257,8 @@ type SceneDrillhole = EvidenceRecord & {
     target_intercept_to_m?: number | null;
     model_intervals?: (DepthInterval & {model?: string})[];
     historical?: HistoricalRecord | null;
+    /** A hole a drill calculation designed (products/proposed_holes.py). */
+    proposal?: SceneProposal;
     logs?: {label: string; unit?: string; intervals?: Record<string, unknown>[]}[];
 };
 
@@ -291,6 +293,68 @@ type SceneDocument = {
     focus_areas?: {name: string; bounds: Extent; elevation_m: number}[];
     scene_notes?: string[];
     translations?: Record<string, Record<string, string>>;
+    /** The ground image's opacity when the page opens. */
+    surface_opacity?: number;
+    /** The declared magnetic levels an inversion has no shell at. */
+    absent_shells?: SceneAbsentShell[];
+};
+
+/** A declared level of a modelled quantity an inversion draws no shell at. */
+type SceneAbsentShell = {
+    scope: string;
+    run_id?: string;
+    scope_area?: string;
+    scope_method?: string;
+    quantity: string;
+    level: number;
+    unit: string;
+};
+
+/** A predicted interval of a proposed hole, along the hole and below its collar. */
+type ProposedInterval = {
+    kind: "target zone" | "target ground" | "rock" | "grade";
+    from_m: number;
+    to_m: number;
+    vertical_from_m: number;
+    vertical_to_m: number;
+    region_id?: string;
+    minerals?: string[];
+    entry_m?: (number | null)[];
+    exit_m?: (number | null)[];
+    hit_fraction?: number | null;
+    expected_target_m?: number | null;
+    share?: number[];
+    rock?: string;
+    element?: string;
+    cutoff?: number | null;
+    unit?: string;
+    probability?: number | null;
+    expected_grade?: number | null;
+};
+
+/** What a drill calculation and its hole-value run say of a proposed hole. */
+type SceneProposal = {
+    drill_run: string;
+    value_run: string | null;
+    design_id: string;
+    region_id: string;
+    candidate: "programme" | "option";
+    rank: number;
+    drawn: number;
+    rank_basis: "value" | "programme";
+    best: boolean;
+    hole_class: "resource" | "exploration" | null;
+    hit_fraction: number | null;
+    deviated_hit_fraction: number | null;
+    expected_target_m: number | null;
+    intervals: ProposedInterval[];
+    hole_value_rank?: number;
+    candidates?: number;
+    information_target?: string | null;
+    value_of_information_usd?: number | null;
+    value_of_information_se_usd?: number | null;
+    hole_cost_usd?: number | null;
+    net_value_of_information_usd?: number | null;
 };
 
 /** One recorded interval or point reading under a drill log channel. */
@@ -422,6 +486,12 @@ type DrillholeStyle = {
     track_minimum_px: number;
     trace_halo_color: Colour;
     hatch_color: Colour;
+    /** A proposed hole's colour by its class: resource, exploration or unclassed. */
+    proposed_colors: Record<string, Colour>;
+    proposed_dash_m: number;
+    proposed_gap_m: number;
+    proposed_best_radius_m: number;
+    proposed_target_radius_m: number;
 };
 
 /** Mesh positions, normals and triangle indices before they reach the GPU; a drill symbol's
@@ -482,7 +552,7 @@ type DrillMesh = {
     hatch?: boolean;
 };
 
-type HoleMeshBuilder = (list: HoleSegment[], colour: Colour, radius?: number) => DrillMesh | null;
+type HoleMeshBuilder = (list: HoleSegment[], colour: Colour, radius?: number, minimumPx?: number) => DrillMesh | null;
 type RibbonMeshBuilder = (geometry: MeshGeometry, colour: Colour, hatch: boolean) => DrillMesh | null;
 
 /** One measured part of a body, ranked by size for labelling. Only parts whose top and ground

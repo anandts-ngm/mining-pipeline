@@ -1,0 +1,317 @@
+"""The holes finished drill calculations designed, read for a licence's 3-D view.
+
+``interpretation.scene`` draws each ``drilling.calculate`` run's holes as its drill package
+selects them (``design_records.design_tables`` and ``drawn_rows``): the programme, then the
+Pareto-optimal options. A ``drilling.hole-value`` run of the drill run leaves out the holes it
+classes as not worth drilling, as the package does, gives each drawn hole its class, value of
+information, cost and net value, and ranks them; without one the holes are drawn unclassed in the
+package's order. A run that designed no hole, or none worth drilling, draws nothing and says so.
+
+Nothing is recalculated. Each hole stands on its straight planned path from the run's collar
+(``package_models.straight_trace``); its entry, exit, hit fractions, predicted log and grade
+intervals are the run's, and its class and values are the hole-value run's.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+__all__ = ["PROPOSED_NOTE", "proposed_holes"]
+
+#: The note behind About where the view draws proposed holes.
+PROPOSED_NOTE = (
+    "Proposed drill holes are the holes the drill calculations designed, as their drill packages "
+    "draw them: each drawn dashed along its planned straight path in the colour of its class "
+    "(aquamarine a resource hole, blue an exploration hole, amber a hole no hole-value run has "
+    "classed) and solid, a sleeve wider, over its predicted target interval, from the run's "
+    "median entry to its median exit. The best-ranked hole of each area is drawn wider. Holes "
+    "a hole-value run classes as not worth drilling are left out. A planned path is not a "
+    "drilled one, and its intervals are predictions over the calculation's plausible models."
+)
+CLASSES = ("resource", "exploration")
+
+
+def proposed_holes(
+    drill_runs: Sequence[Path],
+    hole_value_runs: Sequence[Path] = (),
+    *,
+    epsg: int,
+    areas: Sequence[tuple[str, Any]] = (),
+    terrain=None,
+) -> tuple[list[dict], list[dict]]:
+    """The drawn holes of every run in ``drill_runs`` (scientific folders of ``drilling.calculate``
+    runs) as the view's drill-hole records (``kind`` ``proposed``), and what each run drew.
+
+    A run in ``hole_value_runs`` values one drill run's holes; one that values a run not in
+    ``drill_runs``, or a second one for the same run, is refused. A hole stands where its run
+    collars it (its ``rl_m``; the view's ``terrain`` where the run records none) and is listed
+    under the area holding its collar (``licence_scene.layer_area``)."""
+
+    from shapely.geometry import Point
+
+    from mining_pipeline.core.drilling.design_records import (
+        design_tables,
+        drawn_rows,
+        run_elements,
+        sulphides,
+    )
+    from mining_pipeline.products.hole_value import read_hole_values
+    from mining_pipeline.products.licence_scene import layer_area
+    from mining_pipeline.products.sheet_package import run_folder
+
+    valued: dict[str, Any] = {}
+    for path in hole_value_runs:
+        values = read_hole_values(Path(path))
+        if values.drill_run in valued:
+            raise ValueError(
+                f"{values.run_id} and {valued[values.drill_run].run_id} both value the holes of "
+                f"{values.drill_run}"
+            )
+        valued[values.drill_run] = values
+    holes: list[dict] = []
+    runs: list[dict] = []
+    seen: set[str] = set()
+    for path in drill_runs:
+        folder, run_id = run_folder(Path(path), "drilling.calculate", "Operation_Native_Spec.json")
+        if run_id in seen:
+            raise ValueError(f"drill run {run_id} is given twice")
+        seen.add(run_id)
+        spec = json.loads((folder / "Operation_Native_Spec.json").read_text(encoding="utf-8"))
+        if int(spec.get("epsg", 0)) != int(epsg):
+            raise ValueError(f"{run_id} is drawn in EPSG:{spec.get('epsg')}, the view in {epsg}")
+        values = valued.pop(run_id, None)
+        tables = design_tables(folder / "06_designs")
+        designed = drawn_rows(tables.programme, tables.pareto)
+        record: dict[str, Any] = {
+            "run": run_id,
+            "value_run": values.run_id if values is not None else None,
+            "designed": [_name(row, programme) for row, programme in designed],
+            "drawn": [],
+            "not_worth_drilling": [],
+            "note": None,
+        }
+        runs.append(record)
+        if not designed:
+            record["note"] = "designed no hole"
+            continue
+        if values is not None:
+            table = values.holes.set_index(values.holes["design_id"].astype(str))
+            kept = []
+            for row, programme in designed:
+                design = str(row["design_id"])
+                if design in table.index and table.loc[design, "hole_class"] in CLASSES:
+                    kept.append((row, programme, table.loc[design]))
+                else:
+                    record["not_worth_drilling"].append(_name(row, programme))
+            # The hole-value run's rank orders the holes it classes: by class, then by the value
+            # of their information less their cost, then by the share meeting the target.
+            kept.sort(key=lambda item: int(item[2]["rank"]))
+            if not kept:
+                record["note"] = (
+                    f"no designed hole is a resource or exploration hole by {values.run_id}"
+                )
+                continue
+            candidates = len(values.holes)
+        else:
+            kept = [(row, programme, None) for row, programme in designed]
+            candidates = None
+        minerals = sulphides(run_elements(spec))
+        for rank, (row, programme, value) in enumerate(kept, start=1):
+            hole = _hole(
+                row,
+                programme,
+                tables,
+                terrain,
+                run_id=run_id,
+                rank=rank,
+                drawn=len(kept),
+                value=value,
+                value_run=values.run_id if values is not None else None,
+                candidates=candidates,
+                minerals=minerals,
+            )
+            hole["area"] = layer_area(areas, start=Point(hole["e"], hole["n"]))
+            holes.append(hole)
+            record["drawn"].append(hole["id"])
+    if valued:
+        raise ValueError(
+            "hole-value runs value drill runs the view is not given: "
+            + ", ".join(f"{values.run_id} ({run})" for run, values in valued.items())
+        )
+    return holes, runs
+
+
+def _name(row: dict, programme: bool) -> str:
+    """A design's name in its run and its hole-value run: a programme hole's drill-hole id, an
+    option's design id."""
+
+    return str(row["drill_hole_id"] if programme else row["design_id"])
+
+
+def _text(value) -> str | None:
+    """A table's text cell, or ``None`` where it is empty (pandas reads an empty cell as NaN)."""
+
+    return (value.strip() or None) if isinstance(value, str) else None
+
+
+def _number(value) -> float | None:
+    try:
+        number = float(value)
+    except TypeError, ValueError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _hole(
+    row: dict,
+    programme: bool,
+    tables,
+    terrain,
+    *,
+    run_id: str,
+    rank: int,
+    drawn: int,
+    value,
+    value_run: str | None,
+    candidates: int | None,
+    minerals: list[str],
+) -> dict:
+    """One drawn design as the view's proposed hole record."""
+
+    from mining_pipeline.core.drilling.package_models import straight_trace
+
+    name = _name(row, programme)
+    e, n = float(row["easting"]), float(row["northing"])
+    z = _number(row.get("rl_m"))
+    elevation_basis = "the design's collar RL in its run (rl_m)"
+    if z is None:
+        ground = None if terrain is None else _number(np.atleast_1d(terrain([e], [n]))[0])
+        if ground is None:
+            raise ValueError(
+                f"{run_id} records no collar RL for {name}, and the view's terrain "
+                "does not reach it"
+            )
+        z, elevation_basis = ground, "the view's terrain (the run records no collar RL)"
+    azimuth = float(row["azimuth_deg"]) % 360.0
+    dip = -abs(float(row["dip_deg"]))
+    length = float(row["planned_depth_m"])
+    _, east, north, rl = straight_trace(e, n, z, azimuth, dip, length)
+    key = "drill_hole_id" if programme else "design_id"
+    logs = _rows(tables.logs, key, name)
+    grades = _rows(tables.grade_intervals, key, name)
+    proposal: dict[str, Any] = {
+        "drill_run": run_id,
+        "value_run": value_run,
+        "design_id": str(row["design_id"]),
+        "region_id": str(row.get("region_id", "")),
+        "candidate": "programme" if programme else "option",
+        "programme_rank": _number(row.get("programme_rank")) if programme else None,
+        "rank": rank,
+        "drawn": drawn,
+        "rank_basis": "value" if value is not None else "programme",
+        "best": rank == 1,
+        "hole_class": str(value["hole_class"]) if value is not None else None,
+        "hit_fraction": _number(row.get("hit_fraction")),
+        "deviated_hit_fraction": _number(row.get("deviated_hit_fraction")),
+        "expected_target_m": _number(row.get("expected_target_m")),
+        "intervals": _intervals(row, logs, grades, dip, minerals),
+    }
+    if value is not None:
+        proposal |= {
+            "hole_value_rank": int(value["rank"]),
+            "candidates": candidates,
+            "information_target": _text(value.get("information_target")),
+            "value_of_information_usd": _number(value.get("value_of_information_usd")),
+            "value_of_information_se_usd": _number(value.get("value_of_information_se_usd")),
+            "hole_cost_usd": _number(value.get("hole_cost_usd")),
+            "net_value_of_information_usd": _number(value.get("net_value_of_information_usd")),
+        }
+    return {
+        "id": name,
+        "label": f"{name} · #{rank}",
+        "kind": "proposed",
+        "e": e,
+        "n": n,
+        "z": z,
+        "e1": float(east[-1]),
+        "n1": float(north[-1]),
+        "z1": float(rl[-1]),
+        "depth_m": length,
+        "azimuth_deg": azimuth,
+        "dip_deg": dip,
+        "azimuth_reference": "grid",
+        "position_basis": f"the design's collar in drill calculation {run_id}",
+        "elevation_basis": elevation_basis,
+        "path_basis": "planned straight path at the design's grid azimuth and dip; not drilled",
+        "survey_record": "planned design; no survey",
+        "proposal": proposal,
+    }
+
+
+def _rows(table: pd.DataFrame, key: str, value: str) -> pd.DataFrame:
+    return table[table[key].astype(str) == value] if len(table) and key in table else pd.DataFrame()
+
+
+def _intervals(row: dict, logs: pd.DataFrame, grades: pd.DataFrame, dip: float, minerals):
+    """A design's predicted intervals, as its package states them from the run's records: the
+    target zone (the median entry to the median exit, with their 10th and 90th percentiles), the
+    target ground and rock of a programme hole's predicted log, and the run's grade intervals.
+    Each carries its depths along the hole and below the collar."""
+
+    from mining_pipeline.core.drilling.design_records import merged_rocks, predicted_log
+    from mining_pipeline.core.drilling.package_models import vertical
+
+    def span(kind: str, a, b, **values) -> dict:
+        return {
+            "kind": kind,
+            "from_m": round(float(a), 1),
+            "to_m": round(float(b), 1),
+            "vertical_from_m": round(float(vertical(a, dip)), 1),
+            "vertical_to_m": round(float(vertical(b, dip)), 1),
+            **values,
+        }
+
+    found = []
+    entry = [_number(row.get(f"entry_m_p{q}")) for q in (10, 50, 90)]
+    exit_ = [_number(row.get(f"exit_m_p{q}")) for q in (10, 50, 90)]
+    if entry[1] is not None and exit_[1] is not None and exit_[1] > entry[1]:
+        found.append(
+            span(
+                "target zone",
+                entry[1],
+                exit_[1],
+                region_id=str(row.get("region_id", "")),
+                minerals=list(minerals),
+                entry_m=entry,
+                exit_m=exit_,
+                hit_fraction=_number(row.get("hit_fraction")),
+                expected_target_m=_number(row.get("expected_target_m")),
+            )
+        )
+    if len(logs):
+        rocks, targets = predicted_log(logs.sort_values("from_m"))
+        for a, b, low, high in targets:
+            found.append(span("target ground", a, b, share=[float(low), float(high)]))
+        for a, b, rock, low, high in merged_rocks(rocks):
+            found.append(span("rock", a, b, rock=rock, share=[float(low), float(high)]))
+    for r in grades.itertuples() if len(grades) else []:
+        found.append(
+            span(
+                "grade",
+                r.from_m,
+                r.to_m,
+                element=str(r.element),
+                cutoff=_number(r.cutoff),
+                unit=str(r.unit),
+                probability=_number(r.probability_mean),
+                expected_grade=_number(r.expected_grade),
+            )
+        )
+    return found

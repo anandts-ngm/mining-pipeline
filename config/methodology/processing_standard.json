@@ -404,9 +404,27 @@
           "Au",
           "As",
           "Fe"
+        ],
+        "magnetic_shells": [
+          {
+            "quantity": "susceptibility",
+            "level_si": 0.01,
+            "shown": true
+          },
+          {
+            "quantity": "susceptibility",
+            "level_si": 0.05,
+            "shown": false
+          },
+          {
+            "quantity": "mvi_amplitude",
+            "level_si": 0.01,
+            "shown": false
+          }
         ]
       },
       "basis": {
+        "magnetic_shells": "Owner's decision of 12 November 2026: each magnetic model lists only its susceptibility at 0.01 SI (shown when the view opens), its susceptibility at 0.05 SI and its magnetisation amplitude at 0.01 SI. Fixed levels in SI read alike in every model, area and licence, where a percentile shell is relative to its own model: 0.01 SI is magnetite-bearing rock, 0.05 SI a strongly magnetite-rich core. A model with no shell at a level shows nothing there and says so; its other shells stay in its run, its package and their QGIS projects.",
         "margin_m": "The view draws 500 m of ground around the licence, the margin the magnetic inversions model around a declared area.",
         "terrain_cells": "The ground is drawn as a mesh of 256 cells along its longer side.",
         "elements": "Owner's decision of 11 November 2026: the view's surface and drill-hole elements are the union of the licences' sets, Cu Zn Pb Mo Au As Fe, drawn where a population reports them and the laboratory gate lets a pXRF element through."

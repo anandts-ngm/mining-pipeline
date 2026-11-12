@@ -145,6 +145,35 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         }
         return { positions, normals, indices, uvs };
     }
+    // A path's length along it to each of its points.
+    function chainage(path) {
+        const along = [0];
+        for (let i = 1; i < path.length; i++)
+            along.push(along[i - 1] + Math.hypot(...subtract(path[i], path[i - 1])));
+        return along;
+    }
+    // The stretch of ``path`` from ``fromM`` to ``toM`` along it (its depth along the hole, for a
+    // hole's path), its ends interpolated; null where the stretch has no length on the path.
+    function along(path, fromM, toM) {
+        const at = chainage(path), total = at.at(-1), start = Math.max(0, fromM), end = Math.min(total, toM);
+        if (!(end > start))
+            return null;
+        const point = (d) => { let i = 1; while (i < path.length - 1 && at[i] < d)
+            i++; const span = at[i] - at[i - 1], t = span > 0 ? (d - at[i - 1]) / span : 0; return path[i - 1].map((v, k) => v + (path[i][k] - v) * t); };
+        return [point(start), ...path.filter((_, i) => at[i] > start && at[i] < end), point(end)];
+    }
+    // A path cut into dashes ``dash`` metres long with ``gap`` metres between them, from its start.
+    function dashes(path, dash, gap) {
+        const total = chainage(path).at(-1), out = [];
+        if (!(dash > 0) || !(total > 0))
+            return out;
+        for (let start = 0; start < total; start += dash + Math.max(0, gap)) {
+            const piece = along(path, start, Math.min(total, start + dash));
+            if (piece)
+                out.push(piece);
+        }
+        return out;
+    }
     function pointGeometry(point, radius, thetaResolution, phiResolution) {
         if (!Array.isArray(point) || point.length !== 3 || !point.every(Number.isFinite) || !Number.isFinite(radius) || radius <= 0 || !Number.isInteger(thetaResolution) || thetaResolution < 3 || !Number.isInteger(phiResolution) || phiResolution < 3)
             throw Error('Invalid drill point display dimensions');
@@ -526,7 +555,6 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
                     legend.append(box);
                 }
                 swatch(c ? style.missing_color : style.actual_color, say(c ? 'No value recorded / gap' : 'Actual / historical hole'));
-                swatch(style.planned_color, say('Planned hole'));
                 if (c && data.tracks.some(t => t.channel === active && t.spans.some(s => s.status === 'conflict')))
                     swatch(style.conflict_color, say('Overlapping results — click for records'));
                 if (c && data.tracks.some(t => t.channel === active && t.spans.some(s => s.status === 'qualified')))
@@ -611,5 +639,5 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         }
         return merged;
     }
-    return { create, colour, scale, details, pointDetails, trackDetails, trackColour, classRange, pieces, tubeGeometry, pointGeometry, ribbonGeometry, trackPlace, GLSL, drillLocations, applyView, applyMesh };
+    return { create, colour, scale, details, pointDetails, trackDetails, trackColour, classRange, pieces, tubeGeometry, pointGeometry, ribbonGeometry, trackPlace, along, dashes, GLSL, drillLocations, applyView, applyMesh };
 })();

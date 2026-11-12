@@ -26,12 +26,13 @@ ELEMENTS = [
     "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu", "Hf", "Ta", "Re", "Os", "Ir", "Pt",
     "Au", "Hg", "Tl", "Pb", "Bi", "Th",
 ]  # fmt: skip
-#: Latin words the page keeps on purpose: the units stated with a number, the points of a
-#: measurement, the keys and file format the controls name, the language buttons, acronyms and
+#: Latin words the page keeps on purpose: the units and the currency stated with a number, the
+#: probability of a predicted grade (P), the points of a measurement, the keys and file format the
+#: controls name, the satellite (Sentinel) and the colour space (sRGB) a natural-colour image names, the language buttons, acronyms and
 #: software the dictionary keeps, and the palettes' names.
 KEPT = [
-    "m", "km", "m3", "mV", "V", "mS", "ohm", "SI", "nT", "ppm", "ha", "A", "B", "R", "H", "Shift",
-    "Esc", "PNG", "EN", "MN", "MVI", "pXRF", "EPSG", "RGB", "WebGL", "QGIS", "GemPy", "inferno",
+    "m", "km", "m3", "mV", "V", "mS", "ohm", "SI", "nT", "ppm", "ha", "USD", "P", "A", "B", "R", "H", "Shift",
+    "Esc", "PNG", "EN", "MN", "MVI", "pXRF", "EPSG", "RGB", "sRGB", "WebGL", "QGIS", "GemPy", "Sentinel", "inferno",
     "plasma", "viridis", "cividis", "magma", "twilight", "gray", "terrain", "RdBu_r", "BrBG",
     "YlOrRd",
 ]  # fmt: skip
@@ -182,11 +183,13 @@ TRANSLATIONS = {
 def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
     """Switched to Mongolian, a view of every kind of layer - magnetic and joint 3-D IP shells
     (chargeability, conductors and resistors), IP sections and lines, samples, zonation,
-    historical holes with their logs, trenches, a geological map and sub-areas - shows no
+    historical holes with their logs, proposed holes classed and unclassed, trenches, a geological
+    map and sub-areas - shows no
     English but its data names, in its tree, legends, labels, details, notes, tools, status bar
     and snapshot; the licence's names reach every heading, list and title they appear in."""
 
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from tests.helpers.proposed import drill_run, empty_drill_run, hole_value_run
     from tests.helpers.zonation import zonation_run
     from tests.test_drill_pxrf_tracks import database_run
     from tests.test_interpretation_scene import _area_view
@@ -199,10 +202,25 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
         holes={"DH1": (E0 + 100.0, N0 + 300.0), "DH2": (E0 + 300.0, N0 + 300.0)},
         epsg=EPSG,
     )
+    # Proposed holes in the north: one run classed by a hole-value run, one unclassed, and one
+    # that designed no hole.
+    classed = drill_run(tmp_path / "drill-north", E0 + 150.0, N0 + 250.0, epsg=EPSG)
+    unclassed = drill_run(tmp_path / "drill-east", E0 + 450.0, N0 + 250.0, epsg=EPSG, prefix="UH")
+    valued = hole_value_run(
+        tmp_path / "hole-value",
+        classed,
+        {
+            "TV01-0001": ("resource", 1),
+            "TV01-0003": ("exploration", 2),
+            "TV01-0004": ("exploration", 3),
+        },
+    )
     facts, out = _area_view(
         tmp_path,
         areas=True,
         translations=TRANSLATIONS,
+        drill_runs=[classed, unclassed, empty_drill_run(tmp_path / "drill-none", epsg=EPSG)],
+        hole_value_runs=[valued],
         ip_volume_runs=[_joint_ip_run(tmp_path / "joint")],
         zonation_run=zonation_run(tmp_path / "zonation"),
         database_run=database,
@@ -229,6 +247,13 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
         "Bruker",
         "Vanta",
         "U01",
+    }
+    assert {
+        hole["proposal"]["hole_class"] for hole in scene["drillholes"] if "proposal" in hole
+    } == {
+        "resource",
+        "exploration",
+        None,
     }
     result = _mongolian(tmp_path, out / facts["html"], data)
     assert "error" not in result, result
@@ -344,7 +369,7 @@ def test_a_sentence_keeps_its_data_and_takes_the_licences_names(tmp_path):
 const assert=require('node:assert/strict'),{t,format,letter}=SceneI18n;
 SceneI18n.configure({translations:{mn:{'South':'Өмнөд хэсэг','Soil, Vanta':'Хөрс, Vanta'}}});SceneI18n.set('mn');
 assert.equal(t('Surface samples: W'),'Гадаргын дээж: W');
-assert.equal(t('ip-3d: residual field'),'ip-3d: үлдэгдэл соронзон орон');
+assert.equal(t('Reduced to the pole (nT) · walking survey · mag-r1'),'Туйлд шилжүүлсэн орон (nT) · явган зураглал · mag-r1');
 assert.equal(t('Soil, Vanta: proximity index'),'Хөрс, Vanta: эх үүсвэрт ойр байдлын индекс');
 assert.equal(t('South · Geology'),'Өмнөд хэсэг · Геологи');
 assert.equal(t('doi_dc_index at most 0.4'),'doi_dc_index ≤ 0.4');

@@ -44,13 +44,9 @@ def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
   check(row.textContent.includes('Chargeability ≥ 12.5 mV/V (chargeable threshold)'),'shell named from its quantity and level: '+row.textContent);
   check(row.textContent.includes('50% within the depth of investigation'),'shell names its share inside the DOI');
   check(document.getElementById('hud').textContent.includes('Zuun — 3-D IP'),'shells headed by area and survey');
-  const beyond=document.getElementById('beyond');
-  check(meshes[0].judged&&meshes[0].count===6&&beyond.checked,'the whole shell opens faint around its solid');
-  beyond.checked=false;beyond.dispatchEvent(new Event('change'));
-  check(meshes[0].count===3,'the solid inside the DOI alone on request');
-  beyond.checked=true;beyond.dispatchEvent(new Event('change'));check(meshes[0].count===6,'and the faint shell again');
-  // The checks below read the solid alone.
-  beyond.checked=false;beyond.dispatchEvent(new Event('change'));
+  // A judged shell is drawn as its solid inside the DOI alone, and no switch draws more of it.
+  check(!document.getElementById('beyond'),'a switch draws shells beyond the depth of investigation');
+  check(meshes[0].judged&&meshes[0].count===3,'the solid inside the DOI alone is drawn');
   document.querySelector('[data-view="plan"]').click();
   check(camera.yaw===0&&camera.pitch===0,'plan view looks straight down, north up');
   check(near(compassAngle,0,0.01),'the north arrow points up in plan');
@@ -58,7 +54,7 @@ def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
   check(document.getElementById('coords').textContent.includes('EPSG:32649')&&document.getElementById('coords').textContent.includes('VE ×1.0'),'status bar names the coordinate system and exaggeration');
   const inside=project(50,-50,0),outside=project(-50,50,0);
   check(inspector.pick(inside.x,inside.y)?.key==='body:0','the solid part of a shell is picked');
-  check(inspector.pick(outside.x,outside.y)?.key!=='body:0','the part beyond the DOI is not picked while hidden');
+  check(inspector.pick(outside.x,outside.y)?.key!=='body:0','the part beyond the DOI is never picked');
   const at=depthPicker.pick(pickView(),inside.x,inside.y);
   check(at&&near(at[0],50,2)&&near(at[1],-50,2)&&near(at[2],0,2),'the depth pick finds the drawn point: '+JSON.stringify(at));
   // Measuring: two clicks on the shell; the inspector stays closed while measuring.
