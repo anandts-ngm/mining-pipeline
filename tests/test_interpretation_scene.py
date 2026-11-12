@@ -103,6 +103,14 @@ def test_the_view_draws_the_package_terrain_and_samples_and_opens(tmp_path):
     )
     assert embedded is not None
     assert json.loads(embedded.group(1))["frame"]["vertical_datum"] == "EGM2008"
+    # The surface samples open hidden, one tick away; the hillshade is the opening ground image
+    # where the view declares no geological map.
+    assert not any(
+        record["visible_default"] for record in json.loads(embedded.group(1))["textured"]
+    )
+    assert [
+        surface["visible_default"] for surface in json.loads(embedded.group(1))["surfaces"]
+    ] == [True]
     assert facts["colour_standard"] == color_ramps.STYLE_VERSION
     assert facts["layers"]["drapes"] == ["Terrain hillshade (sun 315/45)"]
     assert facts["layers"]["sample_layers"] == 1 and facts["layers"]["overlays"] == ["Areas"]
@@ -758,7 +766,8 @@ def test_a_shell_is_drawn_as_the_closed_solid_its_model_resolves(tmp_path):
 def test_a_joint_models_conductor_is_solid_where_the_resistivity_is_resolved(tmp_path):
     """A conductor shell is contoured from the model's conductivity in mS/m and judged against the
     resistivity's DOI index, not the chargeability's; its inversion is headed as conductors, opens
-    on its 90th-percentile shell and is drawn on the resistivity palette, darker at its core."""
+    with none of its shells shown and its 90th-percentile shell leading its list, and is drawn on
+    the resistivity palette, darker at its core."""
 
     import pyvista as pv
     from shapely.geometry import box
@@ -803,7 +812,8 @@ def test_a_joint_models_conductor_is_solid_where_the_resistivity_is_resolved(tmp
         assert len(faces) and points[:, 2].min() > 705.0
         assert shell["inside_doi_basis"] == "doi_dc_index at most 0.4"
     open_shells(shells)
-    assert [shell["percentile"] for shell in shells if shell["visible_default"]] == [90.0]
+    assert not any(shell["visible_default"] for shell in shells)
+    assert [shell["percentile"] for shell in shells if shell["leading"]] == [90.0]
     name_scopes(shells, [("Near", box(WEST, SOUTH, WEST + 400, SOUTH + 400))])
     assert {shell["scope_method"] for shell in shells} == {"3-D IP conductors"}
     halo, core = (shell_colour("conductivity", percentile) for percentile in (90.0, 97.0))
@@ -817,9 +827,9 @@ def test_a_joint_models_conductor_is_solid_where_the_resistivity_is_resolved(tmp
 def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
     """A resistor shell is contoured from the model's resistivity in ohm m and judged against the
     resistivity's DOI index, not the chargeability's. Its inversion is headed as resistors and
-    opens with none of its shells shown, while the conductors and chargeability beside it open on
-    theirs; its 90th-percentile shell still leads its list rather than waiting under the further
-    thresholds. It is drawn at the bright end of the resistivity palette, brighter at its core,
+    opens with none of its shells shown, as the conductors beside it do, while the chargeability
+    opens on its threshold; its 90th-percentile shell still leads its list rather than waiting
+    under the further thresholds. It is drawn at the bright end of the resistivity palette, brighter at its core,
     as the conductors are drawn at its dark end, and the view's notes say so."""
 
     import pyvista as pv
@@ -887,7 +897,7 @@ def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
     shells = [*resistors, *beside]
     open_shells(shells)
     assert not any(shell["visible_default"] for shell in resistors)
-    assert all(shell["visible_default"] for shell in beside)
+    assert [shell["quantity"] for shell in beside if shell["visible_default"]] == ["chargeability"]
     assert [shell["percentile"] for shell in resistors if shell["leading"]] == [90.0]
     assert all(shell["leading"] for shell in beside)
     name_scopes(shells, [("Near", box(WEST, SOUTH, WEST + 400, SOUTH + 400))])
@@ -912,6 +922,110 @@ def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
     )
     assert "its resistors, the resistivity in ohm m" in notes
     assert "hidden until turned on" in notes
+
+
+def test_the_view_opens_on_the_chargeable_ground_and_the_magnetic_bodies():
+    """The opening view the owner chose on 12 November 2026: each 3-D IP model's chargeability
+    shell at its run's threshold and its chargeable, conductive class shell, and each magnetic
+    model's 90th-percentile susceptibility shell, shown although its campaign or fit is
+    diagnostic only. Conductors, resistors, the chargeable, resistive class, the other thresholds
+    and MVI open hidden, and each quantity's leading shell still heads its inversion's list."""
+
+    from mining_pipeline.core.datasets.scientific_scene import ScientificScene
+    from mining_pipeline.products.licence_scene import open_shells
+
+    def shell(scope, quantity, level_kind, percentile=None, rank=0, **extra):
+        return {
+            "name": f"{scope} {quantity} {level_kind} {percentile} {rank}",
+            "scope": scope,
+            "quantity": quantity,
+            "level_kind": level_kind,
+            "percentile": percentile,
+            "rank": rank,
+            **extra,
+        }
+
+    diagnostic = {"planning_excluded": True, "exclusion_reason": "diagnostic only"}
+    mag = "mag-r1: block_GROUND_A"
+    magnetic = [
+        shell(mag, "mvi_amplitude", "percentile", 90.0, **diagnostic),
+        shell(mag, "mvi_amplitude", "absolute", **diagnostic),
+        shell(mag, "susceptibility", "percentile", 97.0, **diagnostic),
+        shell(mag, "susceptibility", "percentile", 90.0, **diagnostic),
+        shell(mag, "susceptibility", "absolute", rank=1, **diagnostic),
+        shell(mag, "susceptibility", "absolute", rank=0, **diagnostic),
+    ]
+    ip = [
+        shell("ip-r1: IP_3D", "chargeability", "percentile", 90.0),
+        shell("ip-r1: IP_3D", "chargeability", "absolute"),
+        *(shell("ip-r1: IP_3D_Conductors", "conductivity", "percentile", p) for p in (90, 97)),
+        *(shell("ip-r1: IP_3D_Resistors", "resistivity", "percentile", p) for p in (90, 97)),
+        shell("ip-r1: IP_3D_Classes", "chargeable_conductive", "absolute"),
+        shell("ip-r1: IP_3D_Classes", "chargeable_resistive", "absolute"),
+    ]
+    mvi_only = [shell("mag-r2: block_MAG_B", "mvi_amplitude", "percentile", 90.0)]
+    shells = [*magnetic, *ip, *mvi_only]
+    open_shells(shells)
+
+    def described(selected):
+        return [
+            (s["scope"], s["quantity"], s["level_kind"], s["percentile"], s["rank"])
+            for s in selected
+        ]
+
+    assert described(s for s in shells if s["visible_default"]) == [
+        (mag, "susceptibility", "percentile", 90.0, 0),
+        ("ip-r1: IP_3D", "chargeability", "absolute", None, 0),
+        ("ip-r1: IP_3D_Classes", "chargeable_conductive", "absolute", None, 0),
+    ]
+    assert all(s.get("shown_despite_exclusion") for s in shells if s["visible_default"])
+    assert described(s for s in shells if s["leading"]) == [
+        (mag, "mvi_amplitude", "absolute", None, 0),
+        (mag, "susceptibility", "absolute", None, 0),
+        ("ip-r1: IP_3D", "chargeability", "absolute", None, 0),
+        ("ip-r1: IP_3D_Conductors", "conductivity", "percentile", 90, 0),
+        ("ip-r1: IP_3D_Resistors", "resistivity", "percentile", 90, 0),
+        ("ip-r1: IP_3D_Classes", "chargeable_conductive", "absolute", None, 0),
+        ("ip-r1: IP_3D_Classes", "chargeable_resistive", "absolute", None, 0),
+        ("mag-r2: block_MAG_B", "mvi_amplitude", "percentile", 90.0, 0),
+    ]
+    # A chargeability model without a threshold shell opens on its 90th percentile.
+    fallback = [shell("ip-r2: IP_3D", "chargeability", "percentile", p) for p in (97.0, 90.0)]
+    open_shells(fallback)
+    assert [s["percentile"] for s in fallback if s["visible_default"]] == [90.0]
+    # The diagnostic magnetic model keeps its qualification and its opening shell stays shown.
+    scene = ScientificScene.from_portable(
+        {"epsg": EPSG, "origin": [WEST, SOUTH, 0.0], "bodies": magnetic}
+    ).payload
+    assert all(body["planning_excluded"] for body in scene["bodies"])
+    assert [body["visible_default"] for body in scene["bodies"]] == [
+        s["visible_default"] for s in magnetic
+    ]
+
+
+def test_the_view_opens_on_the_licences_geology_map_else_the_hillshade():
+    """One ground image shows at a time: the licence's own geological map (declared for no area)
+    opens, else the terrain hillshade; every other image opens hidden."""
+
+    from mining_pipeline.products.licence_scene import open_drape
+
+    hillshade = {"name": "Terrain hillshade (sun 315/45)", "role": "terrain_context"}
+    area_map = {"name": "Geology: Area map", "group": "Geology", "area": "North"}
+    licence_map = {"name": "Geology: Licence map", "group": "Geology"}
+    second_map = {"name": "Geology: Second map", "group": "Geology"}
+    field = {"name": "mag-r1: residual field", "role": "observation"}
+    satellite = {"name": "S2: ferric index", "group": "Satellite (s2)", "visible_default": False}
+    drapes = [hillshade, area_map, licence_map, second_map, field, satellite]
+    open_drape(drapes)
+    assert [drape["name"] for drape in drapes if drape["visible_default"]] == [
+        "Geology: Licence map"
+    ]
+    assert all(drape["visible_default"] is False for drape in drapes if drape is not licence_map)
+    without = [dict(hillshade), dict(area_map), dict(field)]
+    open_drape(without)
+    assert [drape["name"] for drape in without if drape["visible_default"]] == [
+        "Terrain hillshade (sun 315/45)"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1244,10 +1358,13 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
   inspector.inspect('hole:'+north);check(!details.hidden,'a shown hole cannot be inspected again');
   // The south's geophysics: off hides every shell and section, on brings back only those shown.
   const geophysics=document.querySelector('#layers-geophysics details.area-group'),geoTick=geophysics.querySelector(':scope>summary>input');
+  // The samples open hidden; shown, they stay shown while another area's geophysics switches.
+  const northSamples=[...document.querySelectorAll('input[data-tx]')].find(i=>i.dataset.tx===textured.find(m=>m.area==='North').toggle);
+  check(!northSamples.checked,'the samples open shown');northSamples.click();
   const before=JSON.stringify([S.bodies.map((_,i)=>visible[i]),texturedVisible]);
   geoTick.click();
   check(S.bodies.every((_,i)=>!visible[i])&&textured.filter(m=>m.area==='South').every(m=>!texturedVisible[m.toggle]),'switching the south off leaves a layer shown');
-  check(texturedVisible[textured.find(m=>m.area==='North').toggle],'switching the south geophysics off hides the north samples');
+  check(texturedVisible[northSamples.dataset.tx],'switching the south geophysics off hides the north samples');
   geoTick.click();
   check(JSON.stringify([S.bodies.map((_,i)=>visible[i]),texturedVisible])===before,'switching the south on changes what it shows');
   // A layer ticked in a group switched off turns the group on, and the group then remembers it.
@@ -1278,7 +1395,7 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
     assert result["tree"] == {
         "drilling": [["North", False, True], ["South", True, True], ["Licence-wide", False, True]],
         "geophysics": [["South", True, True]],
-        "geochemistry": [["North", True, True]],
+        "geochemistry": [["North", True, False]],
         "maps": [],
         "context": [["Licence-wide", True, True]],
     }
@@ -1314,6 +1431,7 @@ def test_a_view_without_areas_lists_its_layers_as_before(tmp_path):
  result.groupsByName=Object.keys(texturedGroups).sort();
  result.ground=[...document.getElementById('drape').querySelectorAll('optgroup')].map(g=>[g.label,g.children.length]);
  result.rows=[...document.querySelectorAll('#layers-drilling input[data-ov], #layers-context input[data-ov]')].map(i=>i.closest('details').id);
+ result.opening=[S.surfaces[surfaceIndex].name,document.getElementById('drape').value===String(surfaceIndex)];
  const output=document.createElement('pre');output.id='flat';output.textContent=JSON.stringify(result);document.body.append(output);
 })();
 """
@@ -1326,6 +1444,8 @@ def test_a_view_without_areas_lists_its_layers_as_before(tmp_path):
     assert result["groups"] == 0 and result["holes"]
     assert result["toggles"] == result["groupsByName"]
     assert result["ground"] == [["Base map", 1], ["Geology", 1]]
+    # The map declared for no area is the licence's own, and the page opens on it.
+    assert result["opening"] == ["Geology: South map", True]
     # The trenches and the IP lines straight under their categories, as before.
     assert result["rows"] == ["layers-drilling", "layers-context"]
 

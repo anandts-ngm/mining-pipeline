@@ -208,6 +208,7 @@ def execute(
         own = _shells(bodies.load_bodies(Path(volume_run) / "inversion"), run_id)
         licence_scene.name_fits(own, Path(volume_run))
         shells += own
+    licence_scene.open_drape(drapes)
     licence_scene.doi_solids(shells, terrain)
     licence_scene.name_scopes(shells, areas)
     licence_scene.open_shells(shells)
@@ -231,8 +232,9 @@ def execute(
         # An element the pXRF run's laboratory gate holds out is drawn nowhere.
         held = set(population.evidence.element)
         elements = [element for element in spec.elements if element in held]
+        # The surface samples open hidden, each element one tick away in the Geochemistry list.
         textured += _tagged(
-            licence_scene.geochemistry_layers(population, elements, terrain, visible=True),
+            licence_scene.geochemistry_layers(population, elements, terrain, visible=False),
             "geochemistry",
             licence_scene.layer_area(areas, within=_samples(population)),
         )
@@ -403,18 +405,19 @@ def _notes(
         "every line speaks for, a line inverted for resistivity only included, solid where the "
         "resistivity's depth of investigation reaches; and its resistors, the resistivity in "
         "ohm m at or above its own 90th and 97th percentiles over the same ground, judged the "
-        "same way and hidden until turned on, since silicification and quartz veining can read "
-        "resistive. Where a run records them, conductivity and resistivity are contoured on a "
-        "logarithmic scale, and a cell the inversion held at a bound it was given (a "
-        "resistivity floor or ceiling, the chargeability ceiling) is unknown and inside no "
-        "shell.",
+        "same way; silicification and quartz veining can read resistive. Conductors and "
+        "resistors are hidden until turned on. Where a run records them, conductivity and "
+        "resistivity are contoured on a logarithmic scale, and a cell the inversion held at a "
+        "bound it was given (a resistivity floor or ceiling, the chargeability ceiling) is "
+        "unknown and inside no shell.",
         "A joint 3-D IP model also draws its chargeable ground split by the resistivity around "
         "it: the chargeability at or above its chargeable threshold in the cells below the "
         "model's median resistivity (chargeable, conductive) and in those at or above it "
-        "(chargeable, resistive), where both are resolved, hidden until turned on. Where a "
-        "model's lines measured chargeability over two decay windows, each window's lines are "
-        "fitted on their own on the one resistivity, and their shells are named by those lines "
-        "and drawn at their own levels.",
+        "(chargeable, resistive), where both are resolved; the chargeable, conductive ground is "
+        "shown when the page opens and the chargeable, resistive ground is hidden until turned "
+        "on. Where a model's lines measured chargeability over two decay windows, each window's "
+        "lines are fitted on their own on the one resistivity, and their shells are named by "
+        "those lines and drawn at their own levels.",
     ]
     if historical:
         notes.append(

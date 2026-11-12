@@ -562,19 +562,34 @@ def name_scopes(shells: Sequence[dict], areas: Sequence[tuple[str, Any]]) -> Non
                 shell["scope_area"] = area
 
 
+#: What an inversion opens with, in order of preference: a quantity, the kind of level and the
+#: percentile (none for a fixed level, where the first by rank is taken). A chargeability model
+#: opens at its run's chargeable threshold, else its 90th percentile; a joint IP model's
+#: chargeable ground by resistivity at its chargeable, conductive class; a magnetic model at its
+#: susceptibility's 90th percentile. Conductors, resistors, the chargeable, resistive class and
+#: magnetisation amplitude (MVI) open with none of their shells shown.
+OPENING_SHELLS: tuple[tuple[str, str, float | None], ...] = (
+    ("chargeability", "absolute", None),
+    ("chargeability", "percentile", 90.0),
+    ("chargeable_conductive", "absolute", None),
+    ("susceptibility", "percentile", 90.0),
+)
+
+
 def open_shells(shells: Sequence[dict]) -> None:
-    """The shells the view opens with, one per inversion: a chargeability model's shell at its
-    run's chargeable threshold, else a model's susceptibility, chargeability or conductor shell at
-    its 90th percentile. These open even where their campaign keeps them from planning; every
-    other shell opens hidden. A joint IP model's resistors open with none of their shells shown,
-    so the opening view is not crowded around its chargeability and conductor shells; the reader
-    turns them on.
+    """The shells the view opens with, at most one per inversion (``OPENING_SHELLS``): each 3-D
+    IP model's chargeability shell at its run's chargeable threshold, each joint model's
+    chargeable, conductive class shell and each magnetic model's 90th-percentile susceptibility
+    shell. These open even where their campaign or fit keeps them from planning, as a diagnostic
+    magnetic model's does; every other shell opens hidden, so the opening view shows the
+    chargeable ground and the magnetic bodies, and the conductors, resistors, the other
+    thresholds and MVI are one click away.
 
     Each quantity of an inversion also has a leading shell (``leading``), which the layer list
     shows at the inversion's head, shown or not, while its other levels wait under its further
     thresholds: the shell at its first fixed level where it has one, else at its 90th
-    percentile. So a resistor shell, which opens hidden, is still one click away rather than
-    behind the further thresholds."""
+    percentile. So a conductor or resistor shell, which opens hidden, is still one click away
+    rather than behind the further thresholds."""
 
     groups: dict[str, list[dict]] = {}
     for shell in shells:
@@ -582,47 +597,60 @@ def open_shells(shells: Sequence[dict]) -> None:
     for group in groups.values():
         for shell in group:
             shell["visible_default"] = False
-        kind = {
-            id(shell): (
-                str(shell.get("quantity") or "").casefold(),
-                str(shell.get("level_kind") or "percentile"),
-                finite_float(shell.get("percentile")),
-            )
-            for shell in group
-        }
         opened = next(
-            (shell for shell in group if kind[id(shell)][:2] == ("chargeability", "absolute")),
-            None,
-        ) or next(
-            (
-                shell
-                for shell in group
-                # Resistivity is left out on purpose: the resistors open hidden.
-                if kind[id(shell)][0] in {"susceptibility", "chargeability", "conductivity"}
-                and kind[id(shell)][1] == "percentile"
-                and kind[id(shell)][2] == 90.0
-            ),
+            (shell for rule in OPENING_SHELLS if (shell := _first_shell(group, *rule)) is not None),
             None,
         )
         if opened is not None:
             opened["visible_default"] = True
             opened["shown_despite_exclusion"] = True
-        for quantity in dict.fromkeys(name for name, _, _ in kind.values()):
-            own = [shell for shell in group if kind[id(shell)][0] == quantity]
-            fixed = sorted(
-                (shell for shell in own if kind[id(shell)][1] == "absolute"),
-                key=lambda shell: int(shell.get("rank") or 0),
+        for quantity in dict.fromkeys(_shell_kind(shell)[0] for shell in group):
+            lead = _first_shell(group, quantity, "absolute", None) or _first_shell(
+                group, quantity, "percentile", 90.0
             )
-            lead = next(iter(fixed), None) or next(
-                (
-                    shell
-                    for shell in own
-                    if kind[id(shell)][1] == "percentile" and kind[id(shell)][2] == 90.0
-                ),
-                None,
-            )
-            for shell in own:
-                shell["leading"] = shell is lead
+            for shell in group:
+                if _shell_kind(shell)[0] == quantity:
+                    shell["leading"] = shell is lead
+
+
+def open_drape(drapes: Sequence[dict]) -> None:
+    """The one ground image the view opens with, since the page shows one at a time: the
+    licence's own geological map (the first declared for no area), else the terrain hillshade.
+    The draped ground is lit by the terrain's relief whichever image lies on it, so the map
+    reads on the hills. Every other image (the area maps, the magnetic fields, satellite,
+    mineral-system and zonation maps) opens hidden, one choice away in the ground image list."""
+
+    from mining_pipeline.products.geology_map import GROUP
+
+    opening = next(
+        (drape for drape in drapes if drape.get("group") == GROUP and not drape.get("area")),
+        None,
+    ) or next((drape for drape in drapes if drape.get("role") == "terrain_context"), None)
+    for drape in drapes:
+        drape["visible_default"] = drape is opening
+
+
+def _shell_kind(shell: dict) -> tuple[str, str, float | None]:
+    return (
+        str(shell.get("quantity") or "").casefold(),
+        str(shell.get("level_kind") or "percentile"),
+        finite_float(shell.get("percentile")),
+    )
+
+
+def _first_shell(
+    group: Sequence[dict], quantity: str, level_kind: str, percentile: float | None
+) -> dict | None:
+    """An inversion's shell of ``quantity`` at the kind of level given: its first fixed level
+    by rank, or the percentile given."""
+
+    matching = [
+        shell
+        for shell in group
+        if _shell_kind(shell)[:2] == (quantity, level_kind)
+        and (percentile is None or _shell_kind(shell)[2] == percentile)
+    ]
+    return min(matching, key=lambda shell: int(shell.get("rank") or 0)) if matching else None
 
 
 def _scope_footprint(scope_dir: Path, scope: str):
