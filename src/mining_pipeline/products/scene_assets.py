@@ -12,6 +12,7 @@ from mining_pipeline.core.datasets.scene_transport import (
     _FIELDS,
     _PREFIX,
     _SUFFIX,
+    GEOMETRY_FIELDS,
     MAX_SCENE_ASSET_PAYLOAD_BYTES,
     _parts,
     _read_part,
@@ -95,6 +96,25 @@ def _pack_field(value, kind, directory):
     return {"scene_asset": {"kind": kind, "parts": parts}} if parts else []
 
 
+def _pack_geometry(record: dict, collection: str, field: str, directory: Path) -> None:
+    """Move a hidden layer's geometry into one asset file the page loads when the layer is
+    first shown. Geometry larger than one asset may hold stays on the record, where the
+    manifest's own budget decides; it is never simplified to fit."""
+
+    held = [name for name in GEOMETRY_FIELDS[collection] if name in record]
+    if not held or field in record:
+        return
+    geometry = {name: record[name] for name in held}
+    _validate_payload(geometry, "layer_geometry")
+    text = _encoded(geometry)
+    if len(text.encode("utf8")) > MAX_SCENE_ASSET_PAYLOAD_BYTES:
+        return
+    reference = _write_part(text, directory)
+    for name in held:
+        del record[name]
+    record[field] = {"scene_asset": {"kind": "layer_geometry", "fields": held, **reference}}
+
+
 def package_scene_assets(
     scene: dict,
     path: Path,
@@ -120,8 +140,15 @@ def package_scene_assets(
                     _copy_part(part, source_parent or path.parent, directory, kind)
                     for part in parts
                 ]
+                fields = record[field]["scene_asset"].get("fields")
                 record[field] = (
-                    {"scene_asset": {"kind": kind, **copied[0]}}
+                    {
+                        "scene_asset": {
+                            "kind": kind,
+                            **({"fields": fields} if fields is not None else {}),
+                            **copied[0],
+                        }
+                    }
                     if len(copied) == 1
                     else {"scene_asset": {"kind": kind, "parts": copied}}
                 )
@@ -131,6 +158,12 @@ def package_scene_assets(
         for record in result.get(collection, []):
             value = record.get(field)
             if _parts(value, kind):
+                continue
+            # A layer that opens hidden keeps its geometry beside the page until it is shown;
+            # one that opens shown is drawn from the page itself.
+            if kind == "layer_geometry":
+                if record.get("visible_default") is False:
+                    _pack_geometry(record, collection, field, directory)
                 continue
             if (
                 kind == "raster_image"

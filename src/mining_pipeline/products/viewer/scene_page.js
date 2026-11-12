@@ -118,40 +118,67 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     // A judged shell opens as its solid inside the depth of investigation with the rest of it faint,
     // so the eye sees where the model's body goes on beyond what the data resolve.
     let showBeyond = true;
-    S.bodies.forEach((bd, i) => {
-        const v = surfaceVertices(bd);
-        const f = b64u(bd.faces);
-        const idx = new Uint16Array(f.length);
-        let ok = v.length / 3 < 65536;
-        for (let k = 0; k < f.length; k++)
-            idx[k] = f[k];
-        if (!ok) {
+    function surfaceMesh(r, v = surfaceVertices(r)) {
+        const f = b64u(r.faces), wide = v.length / 3 > 65535;
+        if (wide)
             gl.getExtension('OES_element_index_uint');
-        }
-        const m = { name: bd.name, colour: bd.colour, bounds: SceneInspection.vertexBounds(v), vb: positionBuffer(v), nb: buf(normals(v, f)), ib: buf(ok ? idx : f, gl.ELEMENT_ARRAY_BUFFER), count: f.length, type: ok ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT, visible: true, uint: !ok };
-        m.full = { vb: m.vb, nb: m.nb, ib: m.ib, count: m.count, type: m.type };
-        const surfaceMesh = (r) => {
-            const sv = surfaceVertices(r), sf = b64u(r.faces), wide = sv.length / 3 > 65535;
-            if (wide)
-                gl.getExtension('OES_element_index_uint');
-            return { vb: positionBuffer(sv), nb: buf(normals(sv, sf)), ib: buf(wide ? sf : new Uint16Array(sf), gl.ELEMENT_ARRAY_BUFFER), count: sf.length, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT };
-        };
-        // The solid the model makes inside its depth of investigation, drawn in the shell's place, and
-        // the faint whole contoured with it where the view drew one, so the two coincide.
-        if (bd.doi_solid) {
-            m.solid = surfaceMesh(bd.doi_solid);
+        return { vb: positionBuffer(v), nb: buf(normals(v, f)), ib: buf(wide ? f : new Uint16Array(f), gl.ELEMENT_ARRAY_BUFFER), count: f.length, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT };
+    }
+    // A shell's buffers from its geometry: its surface and, where its model's depth of investigation
+    // judged it, the solid inside it, drawn in the shell's place, and the faint whole contoured with
+    // it where the view drew one, so the two coincide.
+    function installBody(m, record) {
+        const v = surfaceVertices(record), shell = surfaceMesh(record, v);
+        Object.assign(m, shell, { bounds: SceneInspection.vertexBounds(v), uint: shell.type === gl.UNSIGNED_INT, full: shell, geometry: 'ready' });
+        if (record.doi_solid) {
+            m.solid = surfaceMesh(record.doi_solid);
             m.judged = true;
-            Object.assign(m, m.solid);
-            if (bd.display_shell)
-                m.full = surfaceMesh(bd.display_shell);
+            if (record.display_shell)
+                m.full = surfaceMesh(record.display_shell);
+            Object.assign(m, showBeyond ? m.full : m.solid);
         }
+    }
+    // A shell that opens hidden may keep its geometry in a file beside the page (its record's
+    // geometry) until it is first shown (ensureBody); until then it has no buffers and draws nothing.
+    S.bodies.forEach((bd, i) => {
+        const m = { name: bd.name, colour: bd.colour, bounds: null, vb: null, nb: null, ib: null, count: 0, type: gl.UNSIGNED_SHORT, visible: true, uint: false, full: { vb: null, count: 0 }, geometry: 'idle' };
+        if (!bd.geometry)
+            installBody(m, bd);
         meshes.push(m);
         visible[i] = bd.visible_default !== false && (!bd.planning_excluded || !!bd.shown_despite_exclusion);
     });
+    // Whether a shell's model judged it against its depth of investigation, known from the fields its
+    // geometry file holds before the file is loaded.
+    const judgedShell = (bd) => !!bd.doi_solid || !!bd.geometry?.scene_asset.fields?.includes('doi_solid');
     // Picking follows what is drawn: the solid, or the whole shell while it shows faint.
     function applyBeyond() { meshes.forEach(m => { if (m.judged)
         Object.assign(m, showBeyond ? m.full : m.solid); }); }
-    applyBeyond();
+    // The layers shown whose geometry is still in its file are loaded once, the first time they are
+    // shown, and stay on the graphics card as the layers drawn from the page do. A load that failed is
+    // tried again once its layer has been switched off and on.
+    function ensureBody(i) {
+        const m = meshes[i], bd = S.bodies[i];
+        if (!visible[i]) {
+            if (m.geometry === 'error')
+                m.geometry = 'idle';
+            return;
+        }
+        if (m.geometry !== 'idle' || !bd.geometry || contextLost)
+            return;
+        const generation = textureGeneration;
+        m.geometry = 'loading';
+        SceneAssets.load(bd.geometry).then(geometry => { if (contextLost || generation !== textureGeneration)
+            return; installBody(m, { ...bd, ...geometry }); layerLoadStatus(); draw(); })
+            .catch(() => { if (generation !== textureGeneration)
+            return; m.geometry = 'error'; layerLoadStatus(); });
+    }
+    function layerLoadStatus() {
+        const states = [...meshes.filter((_, i) => visible[i]), ...textured.filter(m => texturedVisible[m.toggle])].map(m => m.geometry);
+        const text = states.includes('error') ? say('A layer switched on could not be loaded or verified. Switch it off and on to retry.') : states.includes('loading') ? say('Loading the layers switched on…') : '';
+        const panel = document.getElementById('layer-status');
+        if (panel && panel.textContent !== text)
+            panel.textContent = text;
+    }
     const SZ = S.surface_elevation_m;
     // The ground. With a terrain grid every drape, outline and grid line follows the real
     // topography, so a body's depth below ground is what the eye measures; without one they fall
@@ -317,18 +344,34 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     // points indexing a colour strip. Each toggles with its group within its area (its toggle), and
     // its image is decoded only while that toggle is on. The legend reads a group across its areas.
     const texturedGroups = {}, texturedToggles = {};
-    const textured = (S.textured || []).map((td, i) => {
-        const v = surfaceVertices(td);
-        const f = b64u(td.faces);
-        const wide = v.length / 3 > 65535;
+    // A mesh whose layer opens hidden may keep its geometry in a file beside the page until the layer
+    // is first shown (ensureTexturedGeometry), as a shell does.
+    function installTextured(m, record) {
+        const v = surfaceVertices(record), f = b64u(record.faces), wide = v.length / 3 > 65535;
         if (wide)
             gl.getExtension('OES_element_index_uint');
+        Object.assign(m, { vb: positionBuffer(v), nb: buf(normals(v, f)), uvb: buf(b64f(record.uv)), ib: buf(wide ? f : new Uint16Array(f), gl.ELEMENT_ARRAY_BUFFER), count: f.length, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, geometry: 'ready' });
+    }
+    const textured = (S.textured || []).map((td, i) => {
         const group = td.group || td.name, area = layerArea(td);
-        const m = { name: td.name, group, area, toggle: area ? `${area} / ${group}` : group, vb: positionBuffer(v), nb: buf(normals(v, f)), uvb: buf(b64f(td.uv)), ib: buf(wide ? f : new Uint16Array(f), gl.ELEMENT_ARRAY_BUFFER), count: f.length, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, tex: null, image: null, status: 'idle', index: i, alpha: td.alpha == null ? 1 : td.alpha };
+        const m = { name: td.name, group, area, toggle: area ? `${area} / ${group}` : group, vb: null, nb: null, uvb: null, ib: null, count: 0, type: gl.UNSIGNED_SHORT, tex: null, image: null, status: 'idle', index: i, alpha: td.alpha == null ? 1 : td.alpha, geometry: 'idle' };
+        if (!td.geometry)
+            installTextured(m, td);
         (texturedGroups[m.group] = texturedGroups[m.group] || []).push(i);
         (texturedToggles[m.toggle] = texturedToggles[m.toggle] || []).push(i);
         return m;
     });
+    function ensureTexturedGeometry(m) {
+        const record = S.textured[m.index];
+        if (m.geometry !== 'idle' || !record.geometry || contextLost)
+            return;
+        const generation = textureGeneration;
+        m.geometry = 'loading';
+        SceneAssets.load(record.geometry).then(geometry => { if (contextLost || generation !== textureGeneration)
+            return; installTextured(m, { ...record, ...geometry }); layerLoadStatus(); draw(); })
+            .catch(() => { if (generation !== textureGeneration)
+            return; m.geometry = 'error'; layerLoadStatus(); });
+    }
     const texturedVisible = {};
     Object.keys(texturedToggles).forEach(t => { texturedVisible[t] = texturedToggles[t].some(i => S.textured[i].visible_default !== false); });
     function releaseTexturedTexture(m) { m.loadToken = null; if (m.image) {
@@ -391,10 +434,21 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         else
             loadImage(source);
     }
-    function syncTexturedTextures() { textured.forEach(m => { if (texturedVisible[m.toggle])
-        ensureTexturedTexture(m);
-    else if (m.tex || m.image || m.status === 'loading')
-        releaseTexturedTexture(m); }); }
+    function syncTexturedTextures() {
+        textured.forEach(m => {
+            if (texturedVisible[m.toggle]) {
+                ensureTexturedGeometry(m);
+                ensureTexturedTexture(m);
+            }
+            else {
+                if (m.geometry === 'error')
+                    m.geometry = 'idle';
+                if (m.tex || m.image || m.status === 'loading')
+                    releaseTexturedTexture(m);
+            }
+        });
+    }
+    function syncBodies() { meshes.forEach((_, i) => ensureBody(i)); layerLoadStatus(); }
     // Ground elevation for anything drawn on the surface; without terrain or a drape, the model top.
     const GZ = (TER || surfaces.length) ? terrainZ : function () { return B.zmax; };
     // A trace on the ground is densified to about one terrain cell, so it follows the relief
@@ -705,6 +759,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             return;
         syncSurfaceTexture();
         syncTexturedTextures();
+        syncBodies();
         sceneRevision++;
         if (inspector)
             inspector.changed();
@@ -779,7 +834,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             }
             // Sections and sample points keep the colours of their images: no shading.
             gl.uniform1i(U.unlit, 1);
-            textured.forEach(m => { if (!texturedVisible[m.toggle] || !m.tex)
+            textured.forEach(m => { if (!texturedVisible[m.toggle] || !m.tex || !m.count)
                 return; gl.uniform1i(U.useTex, 1); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, m.tex); gl.uniform1i(U.tex, 0); gl.uniform1f(U.alpha, m.alpha); gl.bindBuffer(gl.ARRAY_BUFFER, m.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.nb); gl.enableVertexAttribArray(A.n); gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.uvb); gl.enableVertexAttribArray(A.uv); gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib); gl.drawElements(gl.TRIANGLES, m.count, m.type, 0); });
             gl.uniform1i(U.unlit, 0);
             gl.disableVertexAttribArray(A.uv);
@@ -1143,7 +1198,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     function buildHud() {
         hud.querySelectorAll('details.layer-group').forEach(d => { groupOpen[d.id] = d.open; });
         hud.querySelectorAll('details[data-more]').forEach(d => { groupOpen[d.dataset.more] = d.open; });
-        let html = '';
+        let html = '<div id="layer-status" class="grpnote" role="status"></div>';
         const nhist = holes.filter(o => o.kind === 'historical').length;
         let drilling = localHole ? `<div class="grpnote"><b>${escapeHTML(say('LOCAL metres · no geospatial alignment'))}</b></div>` : '';
         drilling += '<div id="drill-log-controls"></div>';
@@ -1192,7 +1247,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             return rows && `<div class="grp">${escapeHTML(say('3-D models'))}</div>${rows}`;
         };
         let switches = '';
-        if (meshes.some(m => m.judged))
+        if (S.bodies.some(judgedShell))
             switches += `<div class="row"><label><input id="beyond" type="checkbox" ${showBeyond ? 'checked' : ''}> ${escapeHTML(say('Show shells beyond the depth of investigation (faint)'))}</label></div>`;
         if (parts.length)
             switches += `<div class="row"><button type="button" id="parts-table" aria-pressed="${tableOn}">${escapeHTML(say('Table of shell parts'))}</button></div>`;
@@ -1264,6 +1319,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         drillLogs.controls(document.getElementById('drill-log-controls'), () => { if (inspector)
             inspector.setIntervals(drillLogs.picks); updateLegend(); draw(); });
         areaSwitches();
+        layerLoadStatus();
     }
     function updateSurfaceLegend() {
         const panel = document.getElementById('surface-legend');

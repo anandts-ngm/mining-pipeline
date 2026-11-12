@@ -14,7 +14,12 @@ type Extent = [number, number, number, number];
 /** A payload kept in a hashed script beside the page; scene_asset_loader verifies it on load. */
 type SceneAssetFile = {path: string; sha256: string; payload_sha256: string};
 type SceneAssetReference = {
-    scene_asset: {kind: "raster_image" | "vector_rings"; parts?: SceneAssetFile[]} & Partial<SceneAssetFile>;
+    scene_asset: {
+        kind: "raster_image" | "vector_rings" | "layer_geometry";
+        parts?: SceneAssetFile[];
+        /** The record fields a layer's geometry file holds. */
+        fields?: string[];
+    } & Partial<SceneAssetFile>;
 };
 
 /** The fields of a record that say where it came from and how far it can be trusted. */
@@ -62,7 +67,19 @@ type SceneBodyPart = {
     orientation_basis_description?: string;
 };
 
-type SceneBody = SceneMeshRecord & EvidenceRecord & {
+/** The geometry a layer that opens hidden keeps in a file beside the page until it is shown. */
+type SceneLayerGeometry = {
+    vertices?: string;
+    faces?: string;
+    uv?: string;
+    doi_solid?: SceneMeshRecord;
+    display_shell?: SceneMeshRecord;
+};
+
+/** A shell's vertices, faces, solid and faint whole are on the record, or in the file its
+    ``geometry`` names until the shell is first shown. */
+type SceneBody = Partial<SceneMeshRecord> & EvidenceRecord & {
+    geometry?: SceneAssetReference;
     name: string;
     colour: Colour;
     stem?: string;
@@ -158,14 +175,17 @@ type TexturedLegend = {
     note?: string;
 };
 
-type SceneTextured = SceneMeshRecord & {
+/** A textured mesh's vertices, faces and texture coordinates are on the record, or in the file
+    its ``geometry`` names until its layer is first shown. */
+type SceneTextured = Partial<SceneMeshRecord> & {
+    geometry?: SceneAssetReference;
     name: string;
     group?: string;
     category?: string;
     /** The sub-area the layer tree lists it under; licence-wide without one. */
     area?: string;
     /** Texture coordinates as base64 float32. */
-    uv: string;
+    uv?: string;
     image: string | SceneAssetReference;
     interpolation?: string;
     alpha?: number | null;
@@ -550,12 +570,13 @@ type InspectionOptions = {
     onClose?: () => void;
 };
 
-/** An embedded image as a data URI, or vector rings. */
-type SceneAssetPayload = string | OverlayRing[];
+/** An embedded image as a data URI, vector rings, or a layer's geometry. */
+type SceneAssetPayload = string | OverlayRing[] | SceneLayerGeometry;
 
 declare var SceneAssets: {
     /** ``T`` is the payload the reference's kind declares: a data URI for ``raster_image``,
-        rings for ``vector_rings``. An inline value resolves as it is. */
-    load<T extends SceneAssetPayload = SceneAssetPayload>(value: SceneAssetPayload | SceneAssetReference): Promise<T>;
+        rings for ``vector_rings``, the geometry fields for ``layer_geometry``. An inline value
+        resolves as it is. */
+    load<T extends SceneAssetPayload = SceneAssetPayload>(value: string | OverlayRing[] | SceneAssetReference): Promise<T>;
     receive(payloadHash: unknown, jsonText: unknown): void;
 };

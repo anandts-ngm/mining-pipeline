@@ -19,7 +19,21 @@ _FIELDS = (
     ("surfaces", "image", "raster_image"),
     ("textured", "image", "raster_image"),
     ("overlays", "rings", "vector_rings"),
+    ("bodies", "geometry", "layer_geometry"),
+    ("textured", "geometry", "layer_geometry"),
 )
+#: The record fields a ``layer_geometry`` asset holds, by collection: a shell's surface, its
+#: solid inside the depth of investigation and its faint whole, and a textured mesh's vertices,
+#: triangles and texture coordinates. The asset's reference names the ones it holds (``fields``),
+#: and reading the scene puts them back on the record in place of the reference.
+GEOMETRY_FIELDS = {
+    "bodies": ("vertices", "faces", "doi_solid", "display_shell"),
+    "textured": ("vertices", "faces", "uv"),
+}
+_SURFACE_FIELDS = ("doi_solid", "display_shell")
+_BASE64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
+#: Every record field that may hold a scene asset reference, for code that rewrites their paths.
+ASSET_FIELDS = tuple(dict.fromkeys(field for _, field, _ in _FIELDS))
 
 
 def _digest(value):
@@ -45,13 +59,30 @@ def _parts(value, kind):
         if not isinstance(parts, list) or not parts:
             raise ValueError("multipart scene asset requires ordered nonempty parts")
     else:
-        parts = [{key: item for key, item in asset.items() if key != "kind"}]
+        if kind == "layer_geometry":
+            declared_fields(asset)
+        parts = [{key: item for key, item in asset.items() if key not in ("kind", "fields")}]
     for part in parts:
         if not isinstance(part, dict) or set(part) != {"path", "sha256", "payload_sha256"}:
             raise ValueError("scene asset reference requires path and file/payload identities")
         _digest(part["sha256"])
         _digest(part["payload_sha256"])
     return parts
+
+
+def declared_fields(asset: dict) -> tuple[str, ...]:
+    """The record fields a ``layer_geometry`` asset reference says its file holds."""
+
+    fields = asset.get("fields")
+    known = {field for held in GEOMETRY_FIELDS.values() for field in held}
+    if (
+        not isinstance(fields, list)
+        or not fields
+        or len(set(fields)) != len(fields)
+        or not all(isinstance(field, str) and field in known for field in fields)
+    ):
+        raise ValueError("layer geometry asset must name the geometry fields it holds")
+    return tuple(fields)
 
 
 def _local_path(parent, reference):
@@ -63,7 +94,29 @@ def _local_path(parent, reference):
     return (Path(parent) / unquote(link.path)).resolve(strict=True)
 
 
+def _validate_geometry(value):
+    known = {field for held in GEOMETRY_FIELDS.values() for field in held}
+    if not isinstance(value, dict) or not value or not set(value) <= known:
+        raise ValueError("layer geometry asset requires a layer's own geometry fields")
+    for key, item in value.items():
+        # A solid or a faint whole is a surface of its own: its points and triangles with the
+        # origin they are relative to. An empty solid (nothing resolved) keeps empty arrays.
+        surface = item if key in _SURFACE_FIELDS else {key: item}
+        if not isinstance(surface, dict) or (
+            key in _SURFACE_FIELDS and not {"vertices", "faces"} <= set(surface)
+        ):
+            raise ValueError("layer geometry asset requires each surface's points and triangles")
+        for name in ("vertices", "faces", "uv"):
+            if name in surface and (
+                not isinstance(surface[name], str) or not _BASE64.fullmatch(surface[name])
+            ):
+                raise ValueError("layer geometry arrays must be base64 text")
+
+
 def _validate_payload(value, kind):
+    if kind == "layer_geometry":
+        _validate_geometry(value)
+        return
     if kind == "raster_image":
         if not isinstance(value, str) or not re.fullmatch(
             r"data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/]+={0,2}", value
@@ -130,17 +183,36 @@ def scene_asset_dependencies(scene: dict, parent: Path) -> list[Path]:
     return sorted(paths)
 
 
+def _restore_geometry(record: dict, field: str, collection: str, part: dict, parent) -> None:
+    """Put a layer's geometry back on its record in place of the asset reference."""
+
+    fields = declared_fields(record.pop(field)["scene_asset"])
+    _, loaded = _read_part(part, parent, "layer_geometry")
+    if set(loaded) != set(fields) or not set(fields) <= set(GEOMETRY_FIELDS[collection]):
+        raise ValueError("layer geometry asset differs from the fields its reference names")
+    if set(fields) & set(record):
+        raise ValueError("layer geometry asset repeats a field its record holds inline")
+    record.update({name: loaded[name] for name in fields})
+
+
 def resolve_scene_assets(scene: dict, parent: Path) -> dict:
     """Restore original field values without retaining transport-only references."""
     result = dict(scene)
-    for collection, field, kind in _FIELDS:
+    for collection in dict.fromkeys(collection for collection, _, _ in _FIELDS):
         if collection not in scene:
             continue
         records = []
         for source in scene[collection]:
             record = dict(source)
-            parts = _parts(record.get(field), kind)
-            if parts:
+            for own, field, kind in _FIELDS:
+                if own != collection:
+                    continue
+                parts = _parts(record.get(field), kind)
+                if not parts:
+                    continue
+                if kind == "layer_geometry":
+                    _restore_geometry(record, field, collection, parts[0], parent)
+                    continue
                 values = []
                 for part in parts:
                     _, loaded = _read_part(part, parent, kind)

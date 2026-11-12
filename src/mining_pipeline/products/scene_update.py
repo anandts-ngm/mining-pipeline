@@ -7,6 +7,8 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
+from mining_pipeline.core.datasets.scene_transport import ASSET_FIELDS
+
 
 def _map_links(scene: dict, relink: Callable[[str, str], str]) -> dict:
     """A copy of ``scene`` with every local relative link replaced by ``relink(path, kind)``.
@@ -53,10 +55,18 @@ def _map_links(scene: dict, relink: Callable[[str, str], str]) -> dict:
         for channel in hole.get("logs", []):
             for interval in channel.get("intervals", []):
                 rebase(interval, "photo")
-    for collection in ("bodies", "geology", "nodes", "surfaces", "overlays", "drillholes"):
+    for collection in (
+        "bodies",
+        "geology",
+        "nodes",
+        "surfaces",
+        "overlays",
+        "drillholes",
+        "textured",
+    ):
         for record in result.get(collection, []):
             scene_assets(record)
-            for field in ("image", "rings"):
+            for field in ASSET_FIELDS:
                 value = record.get(field)
                 if isinstance(value, dict) and isinstance(value.get("scene_asset"), dict):
                     asset = value["scene_asset"]

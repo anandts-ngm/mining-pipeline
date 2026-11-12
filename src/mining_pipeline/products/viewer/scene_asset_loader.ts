@@ -8,7 +8,13 @@ window.SceneAssets = (() => {
         promise: Promise<unknown>; finish: (error: unknown, value?: unknown) => void; timeout: ReturnType<typeof setTimeout>;
     };
     const pending = new Map<string, Entry>(), scripts = new WeakMap<object, Entry>();
-    const kinds = new Set(["raster_image", "vector_rings"]);
+    const kinds = new Set(["raster_image", "vector_rings", "layer_geometry"]);
+    // The record fields a layer's geometry asset may hold (scene_transport.GEOMETRY_FIELDS): a
+    // shell's surface, its solid inside the depth of investigation and its faint whole, a
+    // textured mesh's vertices, triangles and texture coordinates.
+    const geometryFields = new Set(["vertices", "faces", "uv", "doi_solid", "display_shell"]);
+    const surfaceFields = new Set(["doi_solid", "display_shell"]);
+    const base64Pattern = /^[A-Za-z0-9+/]*={0,2}$/;
     const hashPattern = /^[0-9a-f]{64}$/;
     const maximumPayloadBytes = 16 * 1024 * 1024;
 
@@ -91,7 +97,23 @@ window.SceneAssets = (() => {
             Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join(""));
     }
 
+    function validGeometry(value: unknown) {
+        if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+        const entries = Object.entries(value);
+        return entries.length > 0 && entries.every(([key, item]) => {
+            if (!geometryFields.has(key)) return false;
+            if (!surfaceFields.has(key)) return typeof item === "string" && base64Pattern.test(item);
+            const surface = item as Record<string, unknown> | null;
+            return !!surface && typeof surface === "object" && !Array.isArray(surface) &&
+                ["vertices", "faces"].every(name => typeof surface[name] === "string" && base64Pattern.test(surface[name] as string));
+        });
+    }
+
     function validateShape(value: unknown, kind: string) {
+        if (kind === "layer_geometry") {
+            if (!validGeometry(value)) throw new Error("Scene layer geometry payload has an invalid shape");
+            return value;
+        }
         if (kind === "raster_image") {
             if (typeof value !== "string" || !/^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) {
                 throw new Error("Scene raster image payload must be an embedded image with a valid shape");
@@ -187,7 +209,7 @@ window.SceneAssets = (() => {
         return records;
     }
 
-    function load<T extends SceneAssetPayload = SceneAssetPayload>(value: SceneAssetPayload | SceneAssetReference): Promise<T> {
+    function load<T extends SceneAssetPayload = SceneAssetPayload>(value: string | OverlayRing[] | SceneAssetReference): Promise<T> {
         if (typeof value === "string" || Array.isArray(value)) return Promise.resolve(value) as Promise<T>;
         try {
             const reference = value?.scene_asset;
@@ -198,6 +220,22 @@ window.SceneAssets = (() => {
                     throw new Error("Scene vector rings multipart declaration has an invalid shape");
                 }
                 return orderedParts(reference.parts.map(descriptor)) as Promise<T>;
+            }
+            if (reference.kind === "layer_geometry") {
+                // The reference names the record fields its file holds; the file must hold
+                // exactly those, so a layer is never drawn from another layer's geometry.
+                const fields = reference.fields;
+                if (!Array.isArray(fields) || !fields.length || new Set(fields).size !== fields.length ||
+                    fields.some(field => !geometryFields.has(field))) {
+                    throw new Error("Scene layer geometry declaration must name the fields it holds");
+                }
+                return request(descriptor(reference as SceneAssetFile), reference.kind).then(value => {
+                    const held = Object.keys(value as object);
+                    if (held.length !== fields.length || held.some(field => !fields.includes(field))) {
+                        throw new Error("Scene layer geometry payload differs from its declared fields");
+                    }
+                    return value;
+                }) as Promise<T>;
             }
             return request(descriptor(reference as SceneAssetFile), reference.kind) as Promise<T>;
         } catch (error) {

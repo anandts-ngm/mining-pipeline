@@ -255,7 +255,8 @@ const SceneInspection = (() => {
                 for (const priority of [false, true]) {
                     if (priority) gl.clear(gl.DEPTH_BUFFER_BIT);
                     for (const entry of entries.slice(1) as Entry[]) {
-                        if (entry.priority !== priority || !entry.shown() || !entry.mesh) continue;
+                        // A shell shown while its geometry is still loading has nothing to pick yet.
+                        if (entry.priority !== priority || !entry.shown() || !entry.mesh?.count) continue;
                         gl.depthFunc(entry.key.startsWith('interval:')||entry.key.startsWith('point:')?gl.LEQUAL:gl.LESS);
                         const mesh = entry.mesh, id = entry.id!;
                         gl.uniform3f(identity, (id & 255) / 255, ((id >> 8) & 255) / 255, ((id >> 16) & 255) / 255);

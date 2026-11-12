@@ -144,9 +144,11 @@ def browser_result(
     timeout: float = 50,
     path: Path | None = None,
     headless: str = "--headless",
+    url: str | None = None,
 ) -> Any:
     """Load ``page`` in headless Chromium and return the JSON it writes to ``<pre id=result_id>``.
 
+    The page is written to ``path`` and opened from disk, or from ``url`` where a test serves it.
     SwiftShader gives every machine the same software WebGL, so rendered pixels and picking do
     not depend on the local graphics driver.
     """
@@ -166,7 +168,7 @@ def browser_result(
             f"--window-size={window}",
             f"--virtual-time-budget={budget_ms}",
             "--dump-dom",
-            path.as_uri(),
+            url or path.as_uri(),
         ],
         capture_output=True,
         timeout=timeout,

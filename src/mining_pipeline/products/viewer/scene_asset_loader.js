@@ -2,7 +2,13 @@
 "use strict";
 window.SceneAssets = (() => {
     const pending = new Map(), scripts = new WeakMap();
-    const kinds = new Set(["raster_image", "vector_rings"]);
+    const kinds = new Set(["raster_image", "vector_rings", "layer_geometry"]);
+    // The record fields a layer's geometry asset may hold (scene_transport.GEOMETRY_FIELDS): a
+    // shell's surface, its solid inside the depth of investigation and its faint whole, a
+    // textured mesh's vertices, triangles and texture coordinates.
+    const geometryFields = new Set(["vertices", "faces", "uv", "doi_solid", "display_shell"]);
+    const surfaceFields = new Set(["doi_solid", "display_shell"]);
+    const base64Pattern = /^[A-Za-z0-9+/]*={0,2}$/;
     const hashPattern = /^[0-9a-f]{64}$/;
     const maximumPayloadBytes = 16 * 1024 * 1024;
     function descriptor(reference) {
@@ -93,7 +99,26 @@ window.SceneAssets = (() => {
             return Promise.resolve().then(() => sha256(bytes));
         return Promise.resolve().then(() => subtle.digest("SHA-256", bytes)).then(hash => Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join(""));
     }
+    function validGeometry(value) {
+        if (!value || typeof value !== "object" || Array.isArray(value))
+            return false;
+        const entries = Object.entries(value);
+        return entries.length > 0 && entries.every(([key, item]) => {
+            if (!geometryFields.has(key))
+                return false;
+            if (!surfaceFields.has(key))
+                return typeof item === "string" && base64Pattern.test(item);
+            const surface = item;
+            return !!surface && typeof surface === "object" && !Array.isArray(surface) &&
+                ["vertices", "faces"].every(name => typeof surface[name] === "string" && base64Pattern.test(surface[name]));
+        });
+    }
     function validateShape(value, kind) {
+        if (kind === "layer_geometry") {
+            if (!validGeometry(value))
+                throw new Error("Scene layer geometry payload has an invalid shape");
+            return value;
+        }
         if (kind === "raster_image") {
             if (typeof value !== "string" || !/^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) {
                 throw new Error("Scene raster image payload must be an embedded image with a valid shape");
@@ -206,6 +231,22 @@ window.SceneAssets = (() => {
                     throw new Error("Scene vector rings multipart declaration has an invalid shape");
                 }
                 return orderedParts(reference.parts.map(descriptor));
+            }
+            if (reference.kind === "layer_geometry") {
+                // The reference names the record fields its file holds; the file must hold
+                // exactly those, so a layer is never drawn from another layer's geometry.
+                const fields = reference.fields;
+                if (!Array.isArray(fields) || !fields.length || new Set(fields).size !== fields.length ||
+                    fields.some(field => !geometryFields.has(field))) {
+                    throw new Error("Scene layer geometry declaration must name the fields it holds");
+                }
+                return request(descriptor(reference), reference.kind).then(value => {
+                    const held = Object.keys(value);
+                    if (held.length !== fields.length || held.some(field => !fields.includes(field))) {
+                        throw new Error("Scene layer geometry payload differs from its declared fields");
+                    }
+                    return value;
+                });
             }
             return request(descriptor(reference), reference.kind);
         }

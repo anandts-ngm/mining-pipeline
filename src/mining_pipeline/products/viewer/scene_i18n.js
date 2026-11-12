@@ -50,6 +50,8 @@ const SceneI18n = (() => {
         'The selected draped image could not be displayed. Select it again to retry.': 'Сонгосон газрын зургийг харуулж чадсангүй. Дахин оролдохын тулд дахин сонгоно уу.',
         'Loading selected context…': 'Сонгосон давхаргыг ачаалж байна…',
         'The selected context could not be loaded or verified. Toggle it off and on to retry.': 'Сонгосон давхаргыг ачаалж эсвэл шалгаж чадсангүй. Дахин оролдохын тулд унтрааж асаана уу.',
+        'Loading the layers switched on…': 'Асаасан давхаргуудыг ачаалж байна…',
+        'A layer switched on could not be loaded or verified. Switch it off and on to retry.': 'Асаасан давхаргыг ачаалж эсвэл шалгаж чадсангүй. Дахин оролдохын тулд унтрааж асаана уу.',
         // Models
         'Magnetic susceptibility': 'Соронзон мэдрэмж', 'Magnetisation amplitude (MVI)': 'Соронзлолын далайц (MVI)',
         'Chargeability': 'Цэнэглэгдэх чадвар', 'Resistivity': 'Хувийн цахилгаан эсэргүүцэл',
