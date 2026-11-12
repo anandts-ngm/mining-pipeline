@@ -221,6 +221,20 @@ class DrapedChargeability(NamedTuple):
     indices: np.ndarray
 
 
+def _drape(survey, mesh, active) -> None:
+    """Stand ``survey``'s electrodes on the top of ``mesh``'s active cells, at their stations.
+
+    Only the elevation changes. SimPEG's default also moves each electrode sideways over the
+    centre of its cell, which changes the lengths of the dipoles the readings, their geometric
+    factors and their uncertainties were worked out for: by a quarter on a line mesh, whose
+    electrodes lie on cell faces, and by up to 0.7 of a cell on a 3-D mesh.
+    """
+
+    survey.drape_electrodes_on_topography(
+        mesh, active, topo_cell_cutoff="top", shift_horizontal=False
+    )
+
+
 def drape_chargeability(
     frame, rows: np.ndarray, locations_of: Callable[[Any], dict[str, np.ndarray]], mesh, active
 ) -> DrapedChargeability:
@@ -232,7 +246,7 @@ def drape_chargeability(
     ip_frame = frame.iloc[indices].reset_index(drop=True)
     ip_dc_survey, ip_order = build_dc_survey(ip_frame, locations_of(ip_frame))
     if len(ip_frame):
-        ip_dc_survey.drape_electrodes_on_topography(mesh, active, option="top")
+        _drape(ip_dc_survey, mesh, active)
     return DrapedChargeability(
         ip_frame.iloc[ip_order].reset_index(drop=True),
         ip_survey_from(ip_dc_survey),
@@ -255,7 +269,7 @@ def drape_readings(
     """
 
     survey, order = build_dc_survey(frame, locations_of(frame))
-    survey.drape_electrodes_on_topography(mesh, active, option="top")
+    _drape(survey, mesh, active)
     frame = frame.iloc[order].reset_index(drop=True)
     charge = drape_chargeability(frame, frame["use_ip"].to_numpy(bool), locations_of, mesh, active)
     k = factors_of(frame)

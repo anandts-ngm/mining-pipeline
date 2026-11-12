@@ -69,7 +69,9 @@ def _two_lines(tmp_path, line_y=None, delays=None):
             sources.append(dc.sources.Pole([rx], np.r_[origin_e + xa, origin_n + y, z0]))
             pairs.extend((line_id, i, j) for j in locs)
     survey = dc.Survey(sources)
-    survey.drape_electrodes_on_topography(mesh, active, option="top")
+    survey.drape_electrodes_on_topography(
+        mesh, active, topo_cell_cutoff="top", shift_horizontal=False
+    )
 
     cc = mesh.cell_centers
     sigma = np.full(mesh.nC, 1.0 / 200.0)

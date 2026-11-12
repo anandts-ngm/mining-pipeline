@@ -113,7 +113,9 @@ def _synthetic_line(tmp_path):
     )
     mesh.finalize()
     active = active_from_xyz(mesh, topo)
-    survey.drape_electrodes_on_topography(mesh, active, option="top")
+    survey.drape_electrodes_on_topography(
+        mesh, active, topo_cell_cutoff="top", shift_horizontal=False
+    )
     cc = mesh.cell_centers
     sigma = np.full(mesh.nC, 1.0 / 200.0)
     block = (cc[:, 0] > 150) & (cc[:, 0] < 250) & (cc[:, 1] > 740) & (cc[:, 1] < 780)

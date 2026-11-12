@@ -247,7 +247,9 @@ def _pole_pole_line():
     )
     mesh.finalize()
     active = active_from_xyz(mesh, topo)
-    survey.drape_electrodes_on_topography(mesh, active, option="top")
+    survey.drape_electrodes_on_topography(
+        mesh, active, topo_cell_cutoff="top", shift_horizontal=False
+    )
     centres = mesh.cell_centers
     depth = ground - centres[:, 1]
     sigma, eta = np.full(mesh.nC, 1 / 300.0), np.full(mesh.nC, 0.005)
