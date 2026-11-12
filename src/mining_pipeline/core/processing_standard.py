@@ -11,8 +11,11 @@ a stale reason cannot hide a later change.
 
 An operation's section holds the values laid under its specification (``specification``) and,
 beside them, the reason for each (``basis``, by the same dotted path), which are never laid
-under anything. The pXRF laboratory gate is read by the code that applies it, and ``pending``
-holds values decided for operations that do not read them yet, laid under nothing.
+under anything. The reasons for the ``area`` values stand in ``area_basis``, by their dotted
+path under ``area``, outside the sections a config is laid over. A value without a published
+source says so: its reason begins "Judgement:". The pXRF laboratory gate is read by the code
+that applies it, and ``pending`` holds values decided for operations that do not read them
+yet, laid under nothing.
 """
 
 from __future__ import annotations
@@ -58,6 +61,9 @@ def processing_standard() -> dict[str, Any]:
     document = json.loads(methodology_resource_bytes(STANDARD_FILE))
     if not isinstance(document.get("area"), dict):
         raise ValueError(f"{STANDARD_FILE} holds no area sections")
+    if not isinstance(document.get("area_basis"), dict):
+        raise ValueError(f"{STANDARD_FILE}: area_basis must give the reason for each area value")
+    _check_bases("area", document["area"], document["area_basis"])
     operations = document.get("operations", {})
     if not isinstance(operations, dict):
         raise ValueError(f"{STANDARD_FILE}: operations must map operation ids to sections")
@@ -83,16 +89,21 @@ def _check_section(operation: str, section: object) -> None:
     values, basis = declared["specification"], declared["basis"]
     if not isinstance(values, dict) or not isinstance(basis, dict):
         raise ValueError(f"{STANDARD_FILE}: the {operation} specification and basis are mappings")
-    values, basis = cast(dict[str, Any], values), cast(dict[str, Any], basis)
+    _check_bases(operation, cast(dict[str, Any], values), cast(dict[str, Any], basis))
+
+
+def _check_bases(label: str, values: Mapping[str, Any], basis: Mapping[str, Any]) -> None:
+    """Every value of ``values`` has its reason in ``basis`` by its dotted path, and every
+    reason names a value that is there."""
+
     for path, reason in basis.items():
         if not (isinstance(reason, str) and reason.strip()):
-            raise ValueError(f"{STANDARD_FILE}: the basis of {operation} {path} is blank")
+            raise ValueError(f"{STANDARD_FILE}: the basis of {label} {path} is blank")
         try:
             standard_value(values, path)
         except KeyError:
             raise ValueError(
-                f"{STANDARD_FILE}: the basis of {operation} names {path}, which its "
-                "specification does not hold"
+                f"{STANDARD_FILE}: the basis of {label} names {path}, which it does not hold"
             ) from None
     # A value that is itself an explanation (``basis``, ``judging_basis``) needs none, and one
     # basis may explain a whole block (``fences``) by naming the block.
@@ -103,7 +114,7 @@ def _check_section(operation: str, section: object) -> None:
         and not any(path == named or path.startswith(f"{named}.") for named in basis)
     )
     if missing:
-        raise ValueError(f"{STANDARD_FILE}: {operation} values without a basis: {missing}")
+        raise ValueError(f"{STANDARD_FILE}: {label} values without a basis: {missing}")
 
 
 def _leaf_paths(values: Mapping[str, Any], prefix: str = "") -> list[str]:

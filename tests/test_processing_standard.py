@@ -136,16 +136,55 @@ def _shipped(monkeypatch, document):
 
 def test_every_value_of_an_operation_section_has_its_basis(monkeypatch):
     section = {"specification": {"grid": {"cell": 1.0, "lag": 2.0}}, "basis": {"grid.cell": "x"}}
-    _shipped(monkeypatch, {"area": {}, "operations": {"op": section}})
+    _shipped(monkeypatch, {"area": {}, "area_basis": {}, "operations": {"op": section}})
     try:
         with pytest.raises(ValueError, match=r"without a basis: \['grid.lag'\]"):
             standard_module.processing_standard()
         section["basis"] = {"grid.cell": "x", "grid.lag": "y", "grid.other": "z"}
-        _shipped(monkeypatch, {"area": {}, "operations": {"op": section}})
+        _shipped(monkeypatch, {"area": {}, "area_basis": {}, "operations": {"op": section}})
         with pytest.raises(ValueError, match="does not hold"):
             standard_module.processing_standard()
     finally:
         standard_module.processing_standard.cache_clear()
+
+
+def test_every_area_value_has_its_basis_beside_the_sections(monkeypatch):
+    """The area sections are laid under every licence config, so their reasons stand outside
+    them, by dotted path; a block's reason covers the values inside it."""
+
+    area = {"ip_survey": {"inversion_settings": {"floor": 0.2, "bounds": {"low": 0.0}}}}
+    try:
+        _shipped(monkeypatch, {"area": area})
+        with pytest.raises(ValueError, match="area_basis"):
+            standard_module.processing_standard()
+        basis = {"ip_survey.inversion_settings.floor": "Judgement: a floor."}
+        _shipped(monkeypatch, {"area": area, "area_basis": basis})
+        with pytest.raises(ValueError, match=r"area values without a basis: .*bounds\.low"):
+            standard_module.processing_standard()
+        basis["ip_survey.inversion_settings.bounds"] = "Physical limits."
+        _shipped(monkeypatch, {"area": area, "area_basis": basis})
+        assert standard_module.processing_standard()["area"] == area
+        basis["ip_survey.inversion_settings.gone"] = "A value no longer there."
+        _shipped(monkeypatch, {"area": area, "area_basis": basis})
+        with pytest.raises(ValueError, match="does not hold"):
+            standard_module.processing_standard()
+    finally:
+        standard_module.processing_standard.cache_clear()
+
+
+def test_the_shipped_area_values_each_state_a_basis_and_label_their_judgements():
+    standard = processing_standard()
+    basis = standard["area_basis"]
+    assert all(reason.strip() for reason in basis.values())
+    # A value with no published source says so, so it can be found and replaced.
+    assert basis["ip_survey.inversion_settings.doi_threshold"].startswith("Judgement: ")
+    assert basis["magnetic_survey.inversion_settings.body_absolute_levels_si"].startswith(
+        "Judgement: "
+    )
+    assert (
+        "Li & Oldenburg 1996"
+        in basis["magnetic_survey.inversion_settings.inversion_data_reference"]
+    )
 
 
 def test_the_shipped_operation_sections_load():
