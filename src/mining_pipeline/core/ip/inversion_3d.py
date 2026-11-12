@@ -186,18 +186,19 @@ def _survey_footprint(
     outer line as the ground midway between two lines is from either of them.
 
     A line's spacing is its distance to the nearest line apart from it (``separations``); a
-    line that crosses or touches another (a tie line) is at no distance from it, which says
-    nothing of the spacing, so those pairs are left out. The widening stays between half an
-    electrode spacing, so lines in one row (a traverse split between files) still enclose
-    cells, and two electrode spacings, beyond which no reading of an outer line reaches. Lines
-    with no separated neighbour are widened by one electrode spacing. ``named`` says in the
-    basis which electrodes these are."""
+    line that crosses or touches another (a tie line), or passes within half an electrode
+    spacing of it (two lines of one traverse, as Altan Jim's AJ-2-L1 and AJ-1-L1, 9 m apart),
+    says nothing of the spacing, so those pairs are left out. The widening stays between half an
+    electrode spacing and two, beyond which no reading of an outer line reaches. Lines with no
+    separated neighbour (one line, or one traverse split between files) are widened by one
+    electrode spacing, so they still enclose cells. ``named`` says in the basis which
+    electrodes these are."""
 
     from shapely.geometry import MultiPoint
 
     nearest: dict[str, float] = {}
     for pair in separations:
-        if float(pair["nearest_m"]) > 0:
+        if float(pair["nearest_m"]) >= spacing / 2.0:
             for line in pair["lines"]:
                 nearest[line] = min(nearest.get(line, np.inf), float(pair["nearest_m"]))
     hull = MultiPoint([tuple(p) for p in electrodes[:, :2]]).convex_hull

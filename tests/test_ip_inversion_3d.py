@@ -233,17 +233,28 @@ def test_the_footprint_reaches_half_a_line_spacing_beside_the_outer_lines():
     hull, basis = ip_inversion_3d._survey_footprint(electrodes, separations, 50.0)
     assert hull.contains(Point(250, 245)) and not hull.contains(Point(250, 255))
     assert "buffered 50 m: half the 100 m spacing between lines" in basis
+    # Two lines that pass 9 m apart without crossing are one traverse, not a 9 m line spacing.
+    near = [*separations, {"lines": ["A", "D"], "nearest_m": 9.0}]
+    hull, basis = ip_inversion_3d._survey_footprint(electrodes, near, 50.0)
+    assert hull.contains(Point(250, 245)) and not hull.contains(Point(250, 255))
+    assert "half the 100 m spacing between lines" in basis
     # A tie line crossing all three is at no distance from them, which says nothing of their
     # spacing: the parallel lines keep theirs.
     crossed = [*separations, *({"lines": [line, "TIE"], "nearest_m": 0.0} for line in "ABC")]
     tied, _ = ip_inversion_3d._survey_footprint(electrodes, crossed, 50.0)
     assert tied.equals(hull)
-    # Half the spacing stays between half and two electrode spacings: lines in one row 10 m
-    # apart still enclose cells, lines 1 km apart are trusted no further than two spacings out.
+    # Half the spacing stays between half and two electrode spacings: lines 30 m apart are
+    # widened by 25 m, lines 1 km apart are trusted no further than two spacings out.
+    close, basis = ip_inversion_3d._survey_footprint(
+        electrodes, [{"lines": ["A", "B"], "nearest_m": 30.0}], 50.0
+    )
+    assert close.contains(Point(250, 220)) and "buffered 25 m" in basis
+    # Lines in one row 10 m apart are one traverse split between files: widened as one line is,
+    # so they still enclose cells.
     row, basis = ip_inversion_3d._survey_footprint(
         electrodes, [{"lines": ["A", "B"], "nearest_m": 10.0}], 50.0
     )
-    assert row.contains(Point(250, 220)) and "buffered 25 m" in basis
+    assert row.contains(Point(250, 245)) and "one electrode spacing" in basis
     wide, basis = ip_inversion_3d._survey_footprint(
         electrodes, [{"lines": ["A", "B"], "nearest_m": 1000.0}], 50.0
     )
