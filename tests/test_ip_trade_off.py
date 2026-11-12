@@ -43,6 +43,36 @@ def test_only_a_fit_on_the_flat_arm_takes_the_corner():
     assert not l_curve_flat([120.0, 119.0], [1.0, 3.0])
 
 
+def test_a_path_that_has_yet_to_fall_has_turned_no_corner():
+    """A trade-off still too large for the data to move the model gives a flat path as well:
+    the model norm grows from nothing while the misfit has yet to fall. Only a path that fell
+    and then went flat has passed its corner."""
+
+    from mining_pipeline.core.ip.solvers import l_curve_flat, l_curve_turned
+
+    not_yet = ([1000.0, 999.0, 998.0, 996.0, 993.0], [1e-6, 4e-6, 1.6e-5, 6.4e-5, 2.6e-4])
+    turned = (
+        [1000.0, 300.0, 90.0, 30.0, 12.0, 11.5, 11.3, 11.2, 11.15],
+        [1.0, 1.3, 1.7, 2.2, 2.9, 9.0, 27.0, 81.0, 243.0],
+    )
+    assert l_curve_flat(*not_yet) and not l_curve_turned(*not_yet)
+    assert l_curve_flat(*turned) and l_curve_turned(*turned)
+
+
+def test_the_corner_ignores_iterates_that_coincide_and_the_turn_out_of_a_stalled_start():
+    """Once the trade-off no longer holds the model, successive iterates coincide, and three
+    nearly coincident points have an unbounded curvature; and a path leaving a trade-off too
+    large to move its model turns the other way. Neither is the corner."""
+
+    betas = [1.0 / 2.0**k for k in range(12)]
+    phi_d = [1000.0, 999.0, 300.0, 90.0, 30.0, 12.0, 11.5, 11.3, 11.3001, 11.3002, 11.3003, 11.2]
+    phi_m = [1e-4, 1.0, 1.3, 1.7, 2.2, 2.9, 9.0, 27.0, 27.0001, 27.0002, 27.0003, 81.0]
+    corner = l_curve_corner(betas, phi_d, phi_m)
+    assert corner is not None
+    index, beta = corner
+    assert index == 5 and beta == pytest.approx(betas[5])
+
+
 def test_a_fit_that_cannot_reach_its_target_takes_the_corner(tmp_path):
     """Readings given far less uncertainty than their noise cannot be fitted to it; the fit is
     then made at its L-curve corner, a trade-off well above where the halving ended, and its
@@ -85,7 +115,7 @@ def test_a_fit_that_cannot_reach_its_target_takes_the_corner(tmp_path):
     dc = result.lines[0].metadata["dc"]
     trade_off = dc["trade_off"]
     assert trade_off["rule"] == "l_curve_corner"
-    assert "did not reach its target in 20 cooling iterations" in trade_off["reason"]
+    assert "stopped falling above its target after 20 cooling iterations" in trade_off["reason"]
     cooled = trade_off["cooled"]["beta"]
     assert len(cooled) == 20 and trade_off["corner_iteration"] < 19
     assert trade_off["beta"] > min(cooled)

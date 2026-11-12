@@ -1,4 +1,5 @@
-"""Sparse regularisation with a final data-misfit check, and a fixed trade-off to convergence.
+"""Sparse regularisation with a final data-misfit check, a fixed trade-off to convergence, and
+the record of a cooling fit's path.
 
 Each directive records why it ended its fit (``stop_reason``), so a fit's record can say whether
 it settled or ran out of a budget (``solvers.stop_reason``).
@@ -92,6 +93,39 @@ class ObjectiveSettled(InversionDirective):
             self.opt.stopNextIteration = True
             self.stop_reason = OBJECTIVE_SETTLED
         self._last = (value, misfit)
+
+
+class CoolingPath(InversionDirective):
+    """What each iteration of a cooling fit was fitted at and what it reached: its trade-off,
+    data misfit and model norm, and its model where ``keep_models`` asks for them.
+
+    It stands before the directive that cools the trade-off, so it reads the trade-off the
+    iteration used. A directive standing after reads the one already halved for the next
+    iteration, which is what ``SaveOutputEveryIteration`` records beside the same misfit.
+    """
+
+    def __init__(self, *, keep_models: bool = False, **kwargs):
+        super().__init__(**kwargs)
+        self.keep_models = keep_models
+        self.initialize()
+
+    def initialize(self):
+        self.beta: list[float] = []
+        self.phi_d: list[float] = []
+        self.phi_m: list[float] = []
+        self.models: list[np.ndarray] = []
+
+    def endIter(self):
+        self.beta.append(float(self.invProb.beta))
+        self.phi_d.append(float(self.invProb.phi_d))
+        self.phi_m.append(float(self.invProb.phi_m))
+        if self.keep_models:
+            # Single precision: a path holds one model per iteration, and each is only the
+            # starting point of a fit that settles in double precision.
+            self.models.append(np.asarray(self.opt.xc, dtype=np.float32).copy())
+
+    def record(self) -> dict[str, list[float]]:
+        return {"beta": list(self.beta), "phi_d": list(self.phi_d), "phi_m": list(self.phi_m)}
 
 
 def stop_reason(optimizer, schedule) -> dict:

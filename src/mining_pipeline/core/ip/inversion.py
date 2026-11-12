@@ -74,9 +74,10 @@ class _Chargeability:
 def _reference_pair(run, first, second):
     """The two reference fits, each converged at the trade-off that puts it at the target misfit.
 
-    The first fit cools its trade-off to the target misfit; its trade-off is then moved until
-    the converged fit sits at the target. The second fit starts from that model and trade-off
-    and is moved the same way (``core/reference_doi.py`` explains why). Returns the two fits
+    The first fit cools its trade-off to the target misfit and is converged at the trade-off
+    that puts it there (``solvers.solve`` does both; a fit it could not land is searched for
+    here). The second fit starts from that model and trade-off and is moved the same way
+    (``core/reference_doi.py`` explains why). Returns the two fits
     and the record of how each trade-off was found. ``run(value, stage, **options)`` runs one
     fit.
     """
@@ -95,10 +96,16 @@ def _reference_pair(run, first, second):
 
         return trade_off_at_target(converge, beta, initial, target_phi=target)
 
-    first_beta, first_fit, first_search = at_target(
-        first_value, first_stage, cooled.metadata["beta"], cooled.model
-    )
-    first_fit = first_fit if first_fit is not None else cooled
+    landed = cooled.metadata.get("trade_off", {})
+    if landed.get("rule") == "landed_at_target":
+        # The solver has already converged this fit at the trade-off that puts it at the target.
+        first_beta, first_fit = landed["beta"], cooled
+        first_search = {"reached": landed["reached"], "fits": landed["fits"]}
+    else:
+        first_beta, first_fit, first_search = at_target(
+            first_value, first_stage, cooled.metadata["beta"], cooled.model
+        )
+        first_fit = first_fit if first_fit is not None else cooled
     second_beta, second_fit, second_search = at_target(
         second_value, second_stage, first_beta, first_fit.model
     )

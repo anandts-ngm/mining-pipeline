@@ -171,6 +171,23 @@ def test_bounded_jacobian_products_diagonal_and_derivative_match_pinned_solver(
     assert list(tmp_path.iterdir()) == []
 
 
+def _assert_records_close(new, old, rtol: float) -> None:
+    """Two records alike in shape, their numbers equal to ``rtol``."""
+
+    if isinstance(old, dict):
+        assert new.keys() == old.keys()
+        for key, value in old.items():
+            _assert_records_close(new[key], value, rtol)
+    elif isinstance(old, list):
+        assert len(new) == len(old)
+        for new_item, old_item in zip(new, old, strict=True):
+            _assert_records_close(new_item, old_item, rtol)
+    elif isinstance(old, float):
+        assert new == pytest.approx(old, rel=rtol, abs=1e-10)
+    else:
+        assert new == old
+
+
 @pytest.mark.parametrize("loss", ["l2", "huber"])
 @pytest.mark.parametrize("solver_name", ["scipy", "auto"])
 def test_public_eight_fits_and_distinct_doi_match_dense(
@@ -243,6 +260,9 @@ def test_public_eight_fits_and_distinct_doi_match_dense(
                     )
             elif isinstance(value, float):
                 assert new.metadata[key] == pytest.approx(value, rel=misfit_rtol, abs=1e-10)
+            elif key == "trade_off":
+                # The search for the trade-off records the misfits and trade-offs it tried.
+                _assert_records_close(new.metadata[key], value, misfit_rtol)
             else:
                 assert new.metadata[key] == value
     for name in ("dc_doi", "ip_doi", "dc_uncertainty", "ip_uncertainty"):

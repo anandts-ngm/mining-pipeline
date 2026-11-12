@@ -5,9 +5,12 @@ from __future__ import annotations
 import gc
 import logging
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 import numpy as np
+
+from mining_pipeline.core.reference_doi import trade_off_at_target
 
 
 @dataclass(frozen=True)
@@ -77,17 +80,24 @@ def solve(
     ``beta`` fixes the trade-off instead of cooling it to the target misfit, and the fit runs
     until its objective stops changing.
 
-    A cooling fit halves its trade-off every iteration until its misfit reaches the target. One
-    that cannot reach it would go on halving until the model is held by the data alone, fitting
-    noise the error model does not allow for and pushing cells to their bounds. A fit that ends
-    at ``max_iterations`` above its target on the flat arm of its L-curve (``l_curve_flat``: its
-    misfit no longer falls as its model norm grows) takes its trade-off at the curve's corner
-    instead (the point of greatest curvature of its misfit against its model norm, both
-    logarithmic, over the iterations it ran; Hansen 1992, Farquharson and Oldenburg 2004) and is
-    fitted again at that trade-off until its objective settles. Its record says so
-    (``trade_off``). A fit that reaches its target is unchanged, and so is one cut short while
-    its misfit is still falling: it keeps its last model and is recorded as stopped at the limit,
-    since more iterations, not a smoother model, would serve it.
+    A cooling fit halves its trade-off every iteration until its misfit first falls to the
+    target. That iterate has taken one step at its trade-off and has not settled, and settled
+    at the same trade-off it fits well under the target: the first models of the Nudengiin Khar
+    lines ended anywhere from 0.12 to 1.0 of theirs, ten of them after one iteration. The fit
+    kept is the one converged at the trade-off whose converged misfit is the target
+    (``reference_doi.trade_off_at_target``, the search the reference-model pairs are built by),
+    which raises the trade-off of a fit already under its target as readily as it lowers it.
+    Its record (``trade_off``) lists the search and says whether it reached the target.
+
+    A fit that cannot reach its target would go on halving until the model is held by the data
+    alone, fitting noise the error model does not allow for and pushing cells to their bounds.
+    One that ends above its target on the flat arm of its L-curve (``l_curve_turned``: its
+    misfit fell and has stopped falling while its model norm still grows) takes its trade-off
+    at the curve's corner instead (``l_curve_corner``; Hansen 1992, Farquharson and Oldenburg
+    2004) and is fitted again there, from the model it held at the corner, until its objective
+    settles. Its record says so. A fit cut short while its misfit is still falling keeps its
+    last model and is recorded as stopped at the limit, since more iterations, not a smoother
+    model, would serve it.
     """
 
     from simpeg import (
@@ -98,7 +108,11 @@ def solve(
         regularization,
     )
 
-    from mining_pipeline.core.magnetics.regularization import ObjectiveSettled, TargetMisfitIRLS
+    from mining_pipeline.core.magnetics.regularization import (
+        CoolingPath,
+        ObjectiveSettled,
+        TargetMisfitIRLS,
+    )
     from mining_pipeline.core.simpeg_runtime import (
         cache_constant_derivatives,
         without_evaluation_gc,
@@ -160,12 +174,16 @@ def solve(
             )
 
     history = IterationHistory(on_disk=False)
+    cooled = beta is None and not sparse
+    unreachable = None
+    cooling = CoolingPath(keep_models=True)
     schedule = (
         [TargetMisfitIRLS(max_irls_iterations=10, f_min_change=1e-3, chifact_target=1.0)]
         if sparse
         else [ObjectiveSettled()]
         if beta is not None
         else [
+            cooling,
             directives.BetaSchedule(coolingFactor=2.0, coolingRate=1),
             directives.TargetMisfit(chifact=1.0),
         ]
@@ -199,34 +217,26 @@ def solve(
     simulation.model = start
     with without_evaluation_gc():
         model = runner.run(start)
-    cooled = beta is None and not sparse
-    path = {
-        name: [float(v) for v in getattr(history, name, [])] for name in ("beta", "phi_d", "phi_m")
-    }
-    if (
-        cooled
-        and int(opt.iter) >= limit
-        and float(problem.phi_d) > observed.nD
-        and l_curve_flat(path["phi_d"], path["phi_m"])
-    ):
-        corner = l_curve_corner(path["beta"], path["phi_d"], path["phi_m"])
-        if corner is not None:
-            index, trade_off = corner
-            settled = solve(
-                simulation, observed, mesh, active, reference, settings, kind=kind,
-                sensitivity_weighting=sensitivity_weighting, beta=trade_off,
-            )  # fmt: skip
-            settled.metadata["trade_off"] = {
-                "rule": "l_curve_corner",
-                "reason": (
-                    f"the misfit did not reach its target in {limit} cooling iterations "
-                    f"(phi_d {float(problem.phi_d):.4g} against {observed.nD})"
-                ),
-                "corner_iteration": index + 1,
-                "beta": trade_off,
-                "cooled": path,
-            }
-            return settled
+    if cooled:
+        again = partial(
+            solve, simulation, observed, mesh, active, reference, settings,
+            kind=kind, sensitivity_weighting=sensitivity_weighting,
+        )  # fmt: skip
+        target = float(observed.nD)
+        if float(problem.phi_d) > target:
+            chosen = (
+                _at_corner(again, cooling, target)
+                if l_curve_turned(cooling.phi_d, cooling.phi_m)
+                else None
+            )
+        elif float(misfit(np.clip(reference, lower, upper))) <= target:
+            # However large the trade-off, the fit then stays under its target: the cooled fit,
+            # a step from the reference, stands.
+            chosen, unreachable = None, REFERENCE_FITS
+        else:
+            chosen = _landed(again, cooling, model, target)
+        if chosen is not None:
+            return chosen
     predicted = simulation.dpred(model)
     if hasattr(simulation, "getJtJdiag"):
         diagonal = simulation.getJtJdiag(model, W=misfit.W)
@@ -255,11 +265,65 @@ def solve(
             "bounds": [float(lower), float(upper)],
             "beta": float(problem.beta),
             "trade_off": {
-                "rule": "fixed" if beta is not None else "irls" if sparse else "cooled_to_target"
+                "rule": "fixed" if beta is not None else "irls" if sparse else "cooled_to_target",
+                **({"landing": unreachable} if unreachable else {}),
             },
         }
     )
     return FitResult(model, predicted, sensitivity, metrics)
+
+
+#: Why a cooled fit under its target was not converged at the target.
+REFERENCE_FITS = (
+    "the reference model already fits the readings within their uncertainty, so no trade-off "
+    "puts the fit at its target"
+)
+
+
+def _landed(again, cooling, model, target: float) -> FitResult | None:
+    """The fit converged at the trade-off that puts it at its target misfit, searched from the
+    cooled fit that has just crossed the target; ``None`` where no converged fit could be
+    judged, when the cooled fit stands."""
+
+    def converge(trial, start):
+        fit = again(beta=trial, initial=start)
+        return fit, fit.metadata["phi_d"], fit.model, not fit.metadata["iteration_limit_reached"]
+
+    trade_off, fit, search = trade_off_at_target(
+        converge, cooling.beta[-1], model, target_phi=target
+    )
+    if fit is None:
+        return None
+    fit.metadata["trade_off"] = {
+        "rule": "landed_at_target",
+        **search,
+        "beta": trade_off,
+        "cooled_normalised_rms": float(np.sqrt(cooling.phi_d[-1] / target)),
+        "cooled": cooling.record(),
+    }
+    return fit
+
+
+def _at_corner(again, cooling, target: float) -> FitResult | None:
+    """The fit settled at the corner of a cooling path that stopped falling above its target,
+    started from the model the path held there; ``None`` where the path shows no corner."""
+
+    corner = l_curve_corner(cooling.beta, cooling.phi_d, cooling.phi_m)
+    if corner is None:
+        return None
+    index, trade_off = corner
+    settled = again(beta=trade_off, initial=cooling.models[index].astype(float))
+    settled.metadata["trade_off"] = {
+        "rule": "l_curve_corner",
+        "reason": (
+            f"the misfit stopped falling above its target after {len(cooling.beta)} cooling "
+            f"iterations (phi_d {cooling.phi_d[-1]:.4g} against {target:g})"
+        ),
+        "corner_iteration": index + 1,
+        "beta": trade_off,
+        "cooled": cooling.record(),
+    }
+    return settled
 
 
 #: The L-curve's slope, |d log misfit / d log model norm| over a fit's last iterations, below
@@ -267,43 +331,78 @@ def solve(
 #: than a tenth of the relative misfit it costs in model norm.
 FLAT_SLOPE = 0.1
 FLAT_ITERATIONS = 3
+#: The slope a path must have shown, over some ``FLAT_ITERATIONS`` steps before its flat end,
+#: to have turned a corner. Judgement: on the four Nudengiin Khar joint models of 11 November
+#: 2026 the falling arm ran at 0.9 to 3.3 and the flat arm under 0.1. A fit whose trade-off is
+#: still too large for its data to move the model also shows a flat path, its model norm
+#: growing from nothing while its misfit has yet to fall, and that fit has turned no corner.
+STEEP_SLOPE = 0.5
+#: The least distance, in the plane of log10 model norm and log10 misfit, between two iterates
+#: the corner is measured on. Judgement: about 5 % in either quantity. Once the trade-off no
+#: longer holds the model, successive iterates coincide to four digits, and the curvature of
+#: three nearly coincident points is unbounded (Hansen, Jensen and Rodriguez 2007 prune such
+#: points before they look for the corner).
+MINIMUM_STEP = 0.02
+
+
+def _slopes(phi_d, phi_m) -> np.ndarray:
+    """The L-curve's slope over every ``FLAT_ITERATIONS`` consecutive steps of a path: how much
+    the log misfit fell for each unit the log model norm rose, NaN where the norm did not
+    rise or a value is not positive."""
+
+    d, m = np.asarray(phi_d, dtype=float), np.asarray(phi_m, dtype=float)
+    if len(d) <= FLAT_ITERATIONS:
+        return np.empty(0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        fall = np.log(d[:-FLAT_ITERATIONS]) - np.log(d[FLAT_ITERATIONS:])
+        rise = np.log(m[FLAT_ITERATIONS:]) - np.log(m[:-FLAT_ITERATIONS])
+        return np.where(np.isfinite(fall) & np.isfinite(rise) & (rise > 0), fall / rise, np.nan)
 
 
 def l_curve_flat(phi_d, phi_m) -> bool:
-    """Whether a cooling fit ended on the flat arm of its L-curve: over its last
+    """Whether a cooling fit ended on a flat stretch of its L-curve: over its last
     ``FLAT_ITERATIONS`` steps its log misfit fell less than ``FLAT_SLOPE`` times as much as its
     log model norm rose."""
 
-    d = np.asarray(phi_d, dtype=float)[-(FLAT_ITERATIONS + 1) :]
-    m = np.asarray(phi_m, dtype=float)[-(FLAT_ITERATIONS + 1) :]
-    if len(d) <= FLAT_ITERATIONS or not (np.all(d > 0) and np.all(m > 0)):
-        return False
-    rise = float(np.log(m[-1]) - np.log(m[0]))
-    fall = float(np.log(d[0]) - np.log(d[-1]))
-    return rise > 0 and fall < FLAT_SLOPE * rise
+    slopes = _slopes(phi_d, phi_m)
+    return bool(len(slopes) and np.isfinite(slopes[-1]) and slopes[-1] < FLAT_SLOPE)
+
+
+def l_curve_turned(phi_d, phi_m) -> bool:
+    """Whether a cooling fit ended on the flat arm past the corner of its L-curve: flat at its
+    end (``l_curve_flat``) after a stretch that fell at ``STEEP_SLOPE`` or more."""
+
+    slopes = _slopes(phi_d, phi_m)
+    earlier = slopes[:-1][np.isfinite(slopes[:-1])]
+    return l_curve_flat(phi_d, phi_m) and bool(len(earlier) and earlier.max() >= STEEP_SLOPE)
 
 
 def l_curve_corner(betas, phi_d, phi_m) -> tuple[int, float] | None:
-    """The iteration at the corner of a cooling fit's L-curve and its trade-off: the point of
-    greatest curvature of log misfit against log model norm (the Menger curvature of each
-    point with its neighbours), ``None`` with fewer than three usable iterations."""
+    """The iteration at the corner of a cooling fit's L-curve and its trade-off: the point where
+    the curve of log misfit against log model norm turns most sharply from falling to flat (the
+    greatest signed Menger curvature of a point with its neighbours), over iterates at least
+    ``MINIMUM_STEP`` apart. ``None`` where fewer than three such iterates remain or the path
+    never turns that way."""
 
     points = [
-        (index, float(np.log10(m)), float(np.log10(d)), b)
+        (index, float(np.log10(m)), float(np.log10(d)), float(b))
         for index, (b, d, m) in enumerate(zip(betas, phi_d, phi_m, strict=False))
         if b > 0 and d > 0 and m > 0 and np.isfinite(b) and np.isfinite(d) and np.isfinite(m)
     ]
-    if len(points) < 3:
-        return None
-    best, best_curvature = None, -1.0
+    apart = points[:1]
+    for point in points[1:]:
+        if np.hypot(point[1] - apart[-1][1], point[2] - apart[-1][2]) >= MINIMUM_STEP:
+            apart.append(point)
+    best, best_curvature = None, 0.0
     for (_i0, x0, y0, _b0), (i1, x1, y1, b1), (_i2, x2, y2, _b2) in zip(
-        points, points[1:], points[2:], strict=False
+        apart, apart[1:], apart[2:], strict=False
     ):
         sides = (np.hypot(x1 - x0, y1 - y0), np.hypot(x2 - x1, y2 - y1), np.hypot(x2 - x0, y2 - y0))
-        if min(sides) <= 0:
-            continue
-        area = abs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)) / 2.0
-        curvature = 4.0 * area / (sides[0] * sides[1] * sides[2])
+        # Positive where the path turns anticlockwise: from the arm on which the misfit falls
+        # to the one on which only the model norm grows. The turn the other way, where a fit
+        # leaves a trade-off too large to move its model, is no corner to stop at.
+        turn = (x1 - x0) * (y2 - y1) - (y1 - y0) * (x2 - x1)
+        curvature = 2.0 * turn / (sides[0] * sides[1] * sides[2])
         if curvature > best_curvature:
             best, best_curvature = (i1, b1), curvature
     return best

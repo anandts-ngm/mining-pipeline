@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import gc
 from collections.abc import Sequence
+from dataclasses import dataclass
+from functools import partial
+from typing import Any
 
 import numpy as np
 
@@ -13,6 +16,7 @@ from mining_pipeline.core.magnetics.solver_resources import (
     admit_sensitivity_memory,
     solver_resources,
 )
+from mining_pipeline.core.reference_doi import trade_off_at_target
 
 
 def _iterations(settings: CampaignSettings | None, default: int) -> int:
@@ -258,6 +262,7 @@ def _scalar_fit(
 
     # SimPEG's problem/directive cycles can otherwise retain the previous scope's dense kernel.
     from mining_pipeline.core.magnetics.regularization import (
+        CoolingPath,
         ObjectiveSettled,
         TargetMisfitIRLS,
         stop_reason,
@@ -293,59 +298,84 @@ def _scalar_fit(
             )
         )
     misfit = _data_misfit(simulation, observed, settings)
-    regularizer = cache_constant_derivatives(
-        regularization.Sparse(
-            mesh,
-            active_cells=active,
-            mapping=mapping,
-            reference_model=np.zeros(count)
-            if reference_model is None
-            else np.asarray(reference_model),
-            norms=list(norms),
-            **_length_scales(settings),
-        )
-    )
-    optimizer = optimization.ProjectedGNCG(
-        maxIter=max_iterations or _iterations(settings, 8),
-        lower=lower,
-        upper=upper,
-        **_optimizer_options(settings, vector=False),
-    )
-    problem = inverse_problem.BaseInvProblem(
-        misfit, regularizer, optimizer, **({"beta": float(beta)} if beta is not None else {})
-    )
     irls = _irls_iterations(settings, 2) if irls_iterations is None else int(irls_iterations)
-    history = directives.SaveOutputEveryIteration(on_disk=False)
-    if beta is not None:
-        # A bounded magnetic fit at a fixed trade-off creeps: the Skarn MAG_B01 zero-reference
-        # fit's misfit fell from NRMS 1.00 to 0.76 over 116 iterations by changes of about
-        # 0.25 % each, which a 1 % test stops at once.
-        schedule = [ObjectiveSettled(misfit_change=1e-3)]
-    elif irls > 0:
-        schedule = [TargetMisfitIRLS(max_irls_iterations=irls, f_min_change=1e-3)]
-    else:
-        # Smooth: cool beta until the target misfit is met, then stop.
-        schedule = [
-            directives.BetaSchedule(coolingFactor=2.0, coolingRate=1),
-            directives.TargetMisfit(chifact=1.0),
-        ]
-    runner = inversion.BaseInversion(
-        problem,
-        directiveList=[
-            *([directives.UpdateSensitivityWeights()] if sensitivity_weighting else []),
-            *(
-                [directives.BetaEstimate_ByEig(beta0_ratio=2.0, random_seed=0)]
-                if beta is None
-                else []
-            ),
-            *schedule,
-            directives.UpdatePreconditioner(),
-            history,
-        ],
+    iterations = max_iterations or _iterations(settings, 8)
+
+    def fit_at(trade_off, start, *, budget=iterations) -> _Run:
+        regularizer = cache_constant_derivatives(
+            regularization.Sparse(
+                mesh,
+                active_cells=active,
+                mapping=mapping,
+                reference_model=np.zeros(count)
+                if reference_model is None
+                else np.asarray(reference_model),
+                norms=list(norms),
+                **_length_scales(settings),
+            )
+        )
+        optimizer = optimization.ProjectedGNCG(
+            maxIter=budget,
+            lower=lower,
+            upper=upper,
+            **_optimizer_options(settings, vector=False),
+        )
+        problem = inverse_problem.BaseInvProblem(
+            misfit,
+            regularizer,
+            optimizer,
+            **({"beta": float(trade_off)} if trade_off is not None else {}),
+        )
+        path = None
+        if trade_off is not None:
+            # A bounded magnetic fit at a fixed trade-off creeps: the Skarn MAG_B01
+            # zero-reference fit's misfit fell from NRMS 1.00 to 0.76 over 116 iterations by
+            # changes of about 0.25 % each, which a 1 % test stops at once.
+            schedule = [ObjectiveSettled(misfit_change=1e-3)]
+        elif irls > 0:
+            schedule = [TargetMisfitIRLS(max_irls_iterations=irls, f_min_change=1e-3)]
+        else:
+            # Smooth: cool beta until the target misfit is first met; the fit kept is then
+            # converged at the trade-off that puts it there (``_landed``).
+            path = CoolingPath()
+            schedule = [
+                path,
+                directives.BetaSchedule(coolingFactor=2.0, coolingRate=1),
+                directives.TargetMisfit(chifact=1.0),
+            ]
+        history = directives.SaveOutputEveryIteration(on_disk=False)
+        runner = inversion.BaseInversion(
+            problem,
+            directiveList=[
+                *([directives.UpdateSensitivityWeights()] if sensitivity_weighting else []),
+                *(
+                    [directives.BetaEstimate_ByEig(beta0_ratio=2.0, random_seed=0)]
+                    if trade_off is None
+                    else []
+                ),
+                *schedule,
+                directives.UpdatePreconditioner(),
+                history,
+            ],
+        )
+        with without_evaluation_gc():
+            fitted = runner.run(start)
+        return _Run(fitted, optimizer, problem, schedule, history, path)
+
+    run = fit_at(
+        beta, np.full(count, 1e-4) if initial_model is None else np.asarray(initial_model, float)
     )
-    start = np.full(count, 1e-4) if initial_model is None else np.asarray(initial_model, float)
-    with without_evaluation_gc():
-        model = runner.run(start)
+    run, trade_off = _landed(
+        partial(fit_at, budget=max(50, 2 * iterations)),
+        run,
+        float(observed.nD),
+        reference_misfit=lambda: float(
+            misfit(np.zeros(count) if reference_model is None else np.asarray(reference_model))
+        ),
+        fixed=beta is not None,
+        sparse=irls > 0,
+    )
+    model, optimizer, problem, schedule = run.model, run.optimizer, run.problem, run.schedule
     predicted = _restore_order(simulation.dpred(model), order)
     sensitivity = _weighted_sensitivity(simulation, model, misfit)
     if diagnostics is not None:
@@ -355,8 +385,74 @@ def _scalar_fit(
         diagnostics["norms"] = [float(value) for value in norms]
         diagnostics["bounds_si"] = _bounds_record(lower, upper)
         diagnostics["data_loss"] = getattr(settings, "inversion_data_loss", "l2")
-        diagnostics["history"] = _history(history)
+        diagnostics["trade_off"] = trade_off
+        diagnostics["history"] = run.history_record()
     return model, predicted, sensitivity
+
+
+@dataclass
+class _Run:
+    """One run of a fit: its model and what its record is read from. ``path`` is the cooling
+    path of a fit that halved its trade-off towards the target."""
+
+    model: np.ndarray
+    optimizer: Any
+    problem: Any
+    schedule: list
+    history: Any
+    path: Any = None
+
+    def history_record(self) -> dict[str, list[float]]:
+        """Per-iteration trade-off, data misfit and model norm of this run."""
+
+        return _history(self.history)
+
+
+def _landed(
+    fit_at, run: _Run, target: float, *, reference_misfit, fixed=False, sparse=False
+) -> tuple[_Run, dict]:
+    """``run`` and the record of how its trade-off was chosen, with a smooth fit that has just
+    cooled past its target replaced by the fit converged at the trade-off that puts it there.
+
+    A cooling fit stops at the first iterate under the target, one step into a trade-off it
+    has not settled at, and how far under depends on where the last halving happened to land:
+    the six Nudengiin Khar area models of 12 November 2026 ended between 0.71 and 0.99 of their
+    target, five of the twelve below the misfit floor. ``reference_doi.trade_off_at_target``
+    searches for the trade-off whose converged fit sits at the target, as the reference-model
+    pairs are built. ``fit_at(trade_off, start)`` converges one fit. A fit at a fixed trade-off,
+    a sparse fit and a fit that ended above its target stand as they are, and so does one whose
+    reference model already fits the readings (``reference_misfit()`` is its misfit): however
+    large the trade-off, that fit stays under its target.
+    """
+
+    if fixed or sparse:
+        return run, {"rule": "fixed" if fixed else "irls"}
+    if run.path is None or not run.path.phi_d or float(run.problem.phi_d) > target:
+        return run, {"rule": "cooled_to_target"}
+    if reference_misfit() <= target:
+        return run, {
+            "rule": "cooled_to_target",
+            "landing": "the reference model already fits the readings within their "
+            "uncertainty, so no trade-off puts the fit at its target",
+        }
+
+    def converge(trial, start):
+        fitted = fit_at(trial, start)
+        settled = int(fitted.optimizer.iter) < int(fitted.optimizer.maxIter)
+        return fitted, float(fitted.problem.phi_d), fitted.model, settled
+
+    trade_off, fitted, search = trade_off_at_target(
+        converge, run.path.beta[-1], run.model, target_phi=target
+    )
+    if fitted is None:
+        return run, {"rule": "cooled_to_target", "landing": "no converged fit could be judged"}
+    return fitted, {
+        "rule": "landed_at_target",
+        **search,
+        "beta": trade_off,
+        "cooled_normalised_rms": float(np.sqrt(run.path.phi_d[-1] / target)),
+        "cooled": run.path.record(),
+    }
 
 
 def _bounds_record(lower, upper) -> list[float]:
@@ -423,7 +519,8 @@ def _vector_fit(
     """Magnetisation vector inversion: a smooth Cartesian fit cooled to the target misfit, then a
     sparse spherical fit started from it when ``inversion_irls_iterations`` allows sparse cycles.
 
-    With no sparse cycles the smooth Cartesian model is the vector model, and the record's
+    With no sparse cycles the smooth Cartesian model is the vector model, converged at the
+    trade-off that puts it at the target misfit (``_landed``), and the record's
     ``spherical`` entry says that stage did not run (``model_quality.mvi_model_stage`` reads the
     stage that made the model). ``amplitude_upper`` bounds the spherical amplitude, so it needs
     that stage.
@@ -438,7 +535,11 @@ def _vector_fit(
         regularization,
     )
 
-    from mining_pipeline.core.magnetics.regularization import stop_reason
+    from mining_pipeline.core.magnetics.regularization import (
+        CoolingPath,
+        ObjectiveSettled,
+        stop_reason,
+    )
     from mining_pipeline.core.magnetics.sensitivity import TmiVectorSimulation
     from mining_pipeline.core.simpeg_runtime import (
         cache_constant_derivatives,
@@ -500,34 +601,67 @@ def _vector_fit(
     )
     regularizer = cache_constant_derivatives(reg_x + reg_y + reg_z)
     regularizer.reference_model = np.zeros(3 * count)
-    optimizer = optimization.ProjectedGNCG(
-        maxIter=_iterations(settings, 8),
-        lower=-ceiling,
-        upper=ceiling,
-        **_optimizer_options(settings, vector=True),
-    )
-    problem = inverse_problem.BaseInvProblem(misfit, regularizer, optimizer)
-    cooling = [
-        directives.BetaSchedule(coolingFactor=2.0, coolingRate=1),
-        directives.TargetMisfit(chifact=1.0),
-    ]
-    history = directives.SaveOutputEveryIteration(on_disk=False)
-    runner = inversion.BaseInversion(
-        problem,
-        directiveList=[
-            directives.UpdateSensitivityWeights(),
-            directives.BetaEstimate_ByEig(beta0_ratio=10.0, random_seed=0),
-            *cooling,
-            directives.UpdatePreconditioner(),
-            history,
-        ],
-    )
-    with without_evaluation_gc():
-        cartesian = runner.run(np.full(3 * count, 1e-4))
+    iterations = _iterations(settings, 8)
+
+    def fit_at(trade_off, start, *, budget=iterations) -> _Run:
+        optimizer = optimization.ProjectedGNCG(
+            maxIter=budget,
+            lower=-ceiling,
+            upper=ceiling,
+            **_optimizer_options(settings, vector=True),
+        )
+        problem = inverse_problem.BaseInvProblem(
+            misfit,
+            regularizer,
+            optimizer,
+            **({"beta": float(trade_off)} if trade_off is not None else {}),
+        )
+        path = None
+        if trade_off is not None:
+            schedule = [ObjectiveSettled(misfit_change=1e-3)]
+        else:
+            path = CoolingPath()
+            schedule = [
+                path,
+                directives.BetaSchedule(coolingFactor=2.0, coolingRate=1),
+                directives.TargetMisfit(chifact=1.0),
+            ]
+        history = directives.SaveOutputEveryIteration(on_disk=False)
+        runner = inversion.BaseInversion(
+            problem,
+            directiveList=[
+                directives.UpdateSensitivityWeights(),
+                *(
+                    [directives.BetaEstimate_ByEig(beta0_ratio=10.0, random_seed=0)]
+                    if trade_off is None
+                    else []
+                ),
+                *schedule,
+                directives.UpdatePreconditioner(),
+                history,
+            ],
+        )
+        with without_evaluation_gc():
+            fitted = runner.run(start)
+        return _Run(fitted, optimizer, problem, schedule, history, path)
+
+    run = fit_at(None, np.full(3 * count, 1e-4))
+    trade_off = {"rule": "cooled_to_target"}
+    if irls == 0:
+        # The smooth Cartesian fit is the model, so it is converged at its target. Before a
+        # sparse spherical stage it is only that stage's starting point and stays as cooled.
+        run, trade_off = _landed(
+            partial(fit_at, budget=max(50, 2 * iterations)),
+            run,
+            float(observed.nD),
+            reference_misfit=lambda: float(misfit(np.zeros(3 * count))),
+        )
+    cartesian, optimizer, problem = run.model, run.optimizer, run.problem
     cartesian_diagnostics = {
         **_optimizer_diagnostics(optimizer, problem),
-        **stop_reason(optimizer, cooling),
-        "history": _history(history),
+        **stop_reason(optimizer, run.schedule),
+        "trade_off": trade_off,
+        "history": run.history_record(),
     }
     # Cartesian derivatives share physical units; spherical amplitude and angle derivatives do not.
     sensitivity = _weighted_sensitivity(simulation, cartesian, misfit, components=3)

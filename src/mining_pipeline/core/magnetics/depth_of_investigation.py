@@ -98,7 +98,14 @@ def estimate_scalar_doi(mesh, active, prepared, *, settings, lower, upper, footp
 
         return trade_off_at_target(converge, beta, initial, target_phi=observations)
 
-    first_beta, fitted, search = at_target(0.0, cooled_run.get("beta"), cooled)
+    landed = cooled_run.get("trade_off", {})
+    if landed.get("rule") == "landed_at_target":
+        # The solver has already converged the cooled fit at the trade-off that puts it at
+        # the target (``solvers._landed``).
+        first_beta, fitted = landed["beta"], (cooled_run, cooled)
+        search = {"reached": landed["reached"], "fits": landed["fits"]}
+    else:
+        first_beta, fitted, search = at_target(0.0, cooled_run.get("beta"), cooled)
     metadata["trade_off"]["first"] = {"beta": first_beta, **search}
     if not search["reached"] or fitted is None:
         metadata["reason"] = (

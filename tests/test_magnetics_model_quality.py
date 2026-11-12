@@ -136,7 +136,10 @@ def test_a_fit_allowed_no_irls_cycles_does_not_end_on_their_limit(
 
 @pytest.mark.parametrize(
     ("cycles", "status", "reason"),
-    [(0, "FIT_TARGET_REACHED", "target_misfit"), (1, "IRLS_CYCLE_LIMIT", "irls_cycle_limit")],
+    [
+        (0, "FIT_TARGET_REACHED", "objective_settled"),
+        (1, "IRLS_CYCLE_LIMIT", "irls_cycle_limit"),
+    ],
 )
 def test_mvi_without_sparse_cycles_is_the_smooth_cartesian_model(cycles, status, reason):
     from mining_pipeline.core.magnetics.model_quality import (
@@ -158,7 +161,14 @@ def test_mvi_without_sparse_cycles_is_the_smooth_cartesian_model(cycles, status,
     )
     assert quality["status"] == status and quality["stop_reason"] == reason
     assert diagnostics["spherical"]["ran"] is bool(cycles)
-    assert diagnostics["cartesian"]["stop_reason"] == "target_misfit"
+    # Before a sparse stage the Cartesian fit is left where its cooling crossed the target;
+    # as the model itself it is converged at the trade-off that puts it there.
+    assert diagnostics["cartesian"]["stop_reason"] == (
+        "target_misfit" if cycles else "objective_settled"
+    )
+    assert diagnostics["cartesian"]["trade_off"]["rule"] == (
+        "cooled_to_target" if cycles else "landed_at_target"
+    )
     assert diagnostics["cartesian"]["history"]["phi_d"]
     assert vector.shape == (int(active.sum()), 3) and np.isfinite(vector).all()
     if cycles:
@@ -167,10 +177,10 @@ def test_mvi_without_sparse_cycles_is_the_smooth_cartesian_model(cycles, status,
     assert stage is diagnostics["cartesian"]
     assert "smooth Cartesian fit is the model" in diagnostics["spherical"]["reason"]
     # The prediction is the smooth model's own: its misfit is the one the Cartesian stage
-    # cooled to its target.
+    # was converged at, its target.
     misfit = float(np.sum(((prepared["observed"] - predicted) / prepared["uncertainty"]) ** 2))
     assert misfit == pytest.approx(stage["phi_d"], rel=1e-6)
-    assert misfit <= len(predicted)
+    assert misfit == pytest.approx(len(predicted), rel=0.11)
     with pytest.raises(ValueError, match="amplitude bound"):
         _vector_inversion(
             mesh, active, prepared, settings=settings, amplitude_upper=np.ones(int(active.sum()))

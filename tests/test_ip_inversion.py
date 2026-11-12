@@ -278,6 +278,13 @@ def test_inversion_recovers_the_chargeable_block_and_writes_its_products(inverte
     assert workflow.load_ip_inversion(out, "nobody") is None
     history = line.metadata["dc"]["history"]
     assert len(history["phi_d"]) == line.metadata["dc"]["iterations"] >= 1
+    # The resistivity fit is the one converged at the trade-off that puts it at its target: the
+    # cooling that found the trade-off first crossed the target somewhere under it.
+    search = line.metadata["dc"]["trade_off"]
+    assert search["rule"] == "landed_at_target" and search["reached"]
+    assert search["cooled_normalised_rms"] <= 1.0 and len(search["cooled"]["phi_d"]) >= 1
+    assert line.metadata["dc"]["objective_normalised_rms"] == pytest.approx(1.0, abs=0.05)
+    assert line.metadata["dc"]["beta"] == pytest.approx(search["beta"])
 
 
 def test_each_section_carries_conductivity_scaled_quantities_and_a_class(inverted):
