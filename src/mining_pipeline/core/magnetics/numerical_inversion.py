@@ -34,6 +34,7 @@ from mining_pipeline.core.magnetics.model_quality import (
     SUSCEPTIBILITY_AT_BOUND,
     ZERO_BOUND_TOLERANCE_SI,
     held_at_bounds,
+    mvi_model_stage,
     settings_fit_quality,
 )
 from mining_pipeline.core.magnetics.repeat_pairs import bin_planes
@@ -495,7 +496,7 @@ def _vector_models(fit, region, outputs, response_validation, metrics) -> dict:
             prepared["observed"],
             predicted,
             prepared["uncertainty"],
-            diagnostics["spherical"],
+            mvi_model_stage(diagnostics),
         ),
         "doi": doi,
         "doi_fields": doi_fields,
@@ -699,7 +700,9 @@ def _scope_record(
         "uncertainty_median_nt": float(np.median(prepared["uncertainty"])),
         "uncertainty_max_nt": float(np.max(prepared["uncertainty"])),
         "scalar_assumption": "induced magnetization parallel to IGRF-14",
-        "mvi": "Cartesian smooth start followed by sparse spherical inversion",
+        "mvi": "Cartesian smooth start followed by sparse spherical inversion"
+        if irls
+        else "Smooth Cartesian inversion cooled to the target misfit; no sparse spherical stage",
         "depth_of_investigation": scalar["doi"],
         "mvi_depth_of_investigation": NO_MVI_DOI if vector is None else vector["doi"],
         "regularization": {
@@ -724,6 +727,7 @@ def _scope_record(
                 "beta0_ratio": 10.0,
             },
             "mvi_spherical": {
+                "ran": bool(irls),
                 "amplitude_sparse_norms": [0.0, 1.0, 1.0, 1.0],
                 "amplitude_lower_bound_si": 0.0,
                 "amplitude_upper_bound_si": settings.inversion_mvi_amplitude_upper_si,

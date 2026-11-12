@@ -29,6 +29,7 @@ from mining_pipeline.core.magnetics import euler as euler_module
 from mining_pipeline.core.magnetics import sections as section_module
 from mining_pipeline.core.magnetics import units
 from mining_pipeline.core.magnetics.anomalies import grid_axes
+from mining_pipeline.core.magnetics.model_quality import mvi_model_stage
 from mining_pipeline.products import color_ramps, map_sheets, pdf_map
 
 PAGE_WIDTH, PAGE_HEIGHT = 842.0, 595.0
@@ -408,9 +409,9 @@ def inversion_qc_pages(
         if not metadata:
             continue
         scope = scope_dir.name
-        for label, stem, history_path, fit_key in (
-            ("scalar susceptibility", "Scalar", ("scalar",), "scalar"),
-            ("magnetisation vector (MVI)", "MVI", ("mvi", "spherical"), "mvi"),
+        for label, stem, fit_key in (
+            ("scalar susceptibility", "Scalar", "scalar"),
+            ("magnetisation vector (MVI)", "MVI", "mvi"),
         ):
             if fit_key not in kinds:
                 continue
@@ -430,7 +431,6 @@ def inversion_qc_pages(
                     label,
                     frame,
                     metadata,
-                    history_path,
                     fit_key,
                     subtitle,
                     first_page + len(pages),
@@ -454,10 +454,18 @@ def _bin_image(x, y, values, side: float, ramp, vmin: float, vmax: float):
     return image, (xmin, ymin, xmin + columns * side, ymin + rows * side)
 
 
-def _history_of(metadata: dict, path: tuple[str, ...]) -> dict[str, Any]:
-    node: Any = metadata.get("convergence", {})
-    for key in path:
-        node = node.get(key, {}) if isinstance(node, dict) else {}
+def _fit_stage(metadata: dict, kind: str) -> Any:
+    """The convergence record of the fit that made the ``scalar`` or ``mvi`` model."""
+
+    convergence = metadata.get("convergence")
+    record = convergence.get(kind) if isinstance(convergence, dict) else None
+    if kind == "mvi" and isinstance(record, dict):
+        return mvi_model_stage(record)
+    return record
+
+
+def _history_of(metadata: dict, kind: str) -> dict[str, Any]:
+    node = _fit_stage(metadata, kind)
     if not isinstance(node, dict):
         return {}
     history = node.get("history")
@@ -469,7 +477,7 @@ def _history_of(metadata: dict, path: tuple[str, ...]) -> dict[str, Any]:
     return {"final": node} if node else {}
 
 
-def _qc_page(scope, label, frame, metadata, history_path, fit_key, subtitle, page_number):
+def _qc_page(scope, label, frame, metadata, fit_key, subtitle, page_number):
     atlas = _maps()
     x = frame["easting_m"].to_numpy(float)
     y = frame["northing_m"].to_numpy(float)
@@ -581,7 +589,7 @@ def _qc_page(scope, label, frame, metadata, history_path, fit_key, subtitle, pag
             8.5,
         )
     )
-    history = _history_of(metadata, history_path)
+    history = _history_of(metadata, fit_key)
     target = float(metadata.get("observations") or count)
     phi_d = history.get("phi_d") or []
     content.extend(_rect(cx, cy, cw, ch))

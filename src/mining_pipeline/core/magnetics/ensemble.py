@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-from .model_quality import settings_fit_quality
+from .model_quality import mvi_model_stage, settings_fit_quality
 from .solvers import _scalar_inversion, _vector_inversion
 
 
@@ -45,7 +45,7 @@ def run(mesh, active, prepared, settings, *, scalar, vector, baseline_quality, s
                         observations["observed"],
                         predicted,
                         observations["uncertainty"],
-                        diagnostics if kind == "scalar" else diagnostics["spherical"],
+                        diagnostics if kind == "scalar" else mvi_model_stage(diagnostics),
                     )
                 if not np.isfinite(model).all():
                     quality[kind] = dict(quality[kind], status="NONFINITE_MODEL")

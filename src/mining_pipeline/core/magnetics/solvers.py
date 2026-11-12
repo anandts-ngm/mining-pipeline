@@ -420,6 +420,15 @@ def _vector_inversion(
 def _vector_fit(
     mesh, active, prepared, *, tiles=None, resources, diagnostics, settings, amplitude_upper
 ):
+    """Magnetisation vector inversion: a smooth Cartesian fit cooled to the target misfit, then a
+    sparse spherical fit started from it when ``inversion_irls_iterations`` allows sparse cycles.
+
+    With no sparse cycles the smooth Cartesian model is the vector model, and the record's
+    ``spherical`` entry says that stage did not run (``model_quality.mvi_model_stage`` reads the
+    stage that made the model). ``amplitude_upper`` bounds the spherical amplitude, so it needs
+    that stage.
+    """
+
     from simpeg import (
         directives,
         inverse_problem,
@@ -427,16 +436,21 @@ def _vector_fit(
         maps,
         optimization,
         regularization,
-        utils,
     )
 
-    from mining_pipeline.core.magnetics.regularization import TargetMisfitIRLS, stop_reason
+    from mining_pipeline.core.magnetics.regularization import stop_reason
     from mining_pipeline.core.magnetics.sensitivity import TmiVectorSimulation
     from mining_pipeline.core.simpeg_runtime import (
         cache_constant_derivatives,
         without_evaluation_gc,
     )
 
+    irls = _irls_iterations(settings, 2)
+    if irls == 0 and amplitude_upper is not None:
+        raise ValueError(
+            "an MVI amplitude bound applies to the sparse spherical stage, which does not run "
+            "when inversion_irls_iterations is 0"
+        )
     gc.collect()
     count = int(active.sum())
     storage = resources.storage
@@ -497,6 +511,7 @@ def _vector_fit(
         directives.BetaSchedule(coolingFactor=2.0, coolingRate=1),
         directives.TargetMisfit(chifact=1.0),
     ]
+    history = directives.SaveOutputEveryIteration(on_disk=False)
     runner = inversion.BaseInversion(
         problem,
         directiveList=[
@@ -504,6 +519,7 @@ def _vector_fit(
             directives.BetaEstimate_ByEig(beta0_ratio=10.0, random_seed=0),
             *cooling,
             directives.UpdatePreconditioner(),
+            history,
         ],
     )
     with without_evaluation_gc():
@@ -511,10 +527,79 @@ def _vector_fit(
     cartesian_diagnostics = {
         **_optimizer_diagnostics(optimizer, problem),
         **stop_reason(optimizer, cooling),
+        "history": _history(history),
     }
     # Cartesian derivatives share physical units; spherical amplitude and angle derivatives do not.
     sensitivity = _weighted_sensitivity(simulation, cartesian, misfit, components=3)
-    beta = problem.beta
+    if irls == 0:
+        vector = cartesian.reshape((count, 3), order="F")
+        predicted = _restore_order(simulation.dpred(cartesian), order)
+        spherical_record: dict = {
+            "ran": False,
+            "reason": "inversion_irls_iterations is 0: the smooth Cartesian fit is the model",
+        }
+    else:
+        vector, predicted, spherical_record = _spherical_fit(
+            mesh,
+            active,
+            simulation,
+            misfit,
+            cartesian,
+            problem.beta,
+            tiles=tiles,
+            order=order,
+            settings=settings,
+            irls=irls,
+            ceiling=ceiling,
+            amplitude_upper=amplitude_upper,
+        )
+    if diagnostics is not None:
+        diagnostics.update(
+            {
+                **storage,
+                "cartesian": cartesian_diagnostics,
+                "spherical": spherical_record,
+                "sensitivity_diagonal": simulation.sensitivity_diagonal_metadata,
+            }
+        )
+    return vector, predicted, sensitivity
+
+
+def _spherical_fit(
+    mesh,
+    active,
+    simulation,
+    misfit,
+    cartesian,
+    beta,
+    *,
+    tiles,
+    order,
+    settings,
+    irls,
+    ceiling,
+    amplitude_upper,
+):
+    """The sparse spherical stage of an MVI fit, started from the smooth Cartesian model at the
+    trade-off that model reached; returns the vector model, its prediction and its record."""
+
+    from simpeg import (
+        directives,
+        inverse_problem,
+        inversion,
+        maps,
+        optimization,
+        regularization,
+        utils,
+    )
+
+    from mining_pipeline.core.magnetics.regularization import TargetMisfitIRLS, stop_reason
+    from mining_pipeline.core.simpeg_runtime import (
+        cache_constant_derivatives,
+        without_evaluation_gc,
+    )
+
+    count = int(active.sum())
     spherical_map = maps.SphericalSystem()
     start = utils.mat_utils.cartesian2spherical(cartesian.reshape((count, 3), order="F")).reshape(
         -1, order="F"
@@ -579,7 +664,7 @@ def _vector_fit(
         misfit, spherical_regularizer, optimizer, beta=beta
     )
     history = directives.SaveOutputEveryIteration(on_disk=False)
-    sparse = TargetMisfitIRLS(max_irls_iterations=_irls_iterations(settings, 2), f_min_change=1e-4)
+    sparse = TargetMisfitIRLS(max_irls_iterations=irls, f_min_change=1e-4)
     runner = inversion.BaseInversion(
         spherical_problem,
         directiveList=[
@@ -600,22 +685,18 @@ def _vector_fit(
     vector = utils.mat_utils.spherical2cartesian(spherical.reshape((count, 3), order="F")).reshape(
         (count, 3), order="F"
     )
-    if diagnostics is not None:
-        diagnostics.update(
-            {
-                **storage,
-                "cartesian": cartesian_diagnostics,
-                "spherical": {
-                    **_optimizer_diagnostics(optimizer, spherical_problem),
-                    **stop_reason(optimizer, [sparse]),
-                    "data_loss": getattr(settings, "inversion_data_loss", "l2"),
-                    "amplitude_bounds_si": [0.0, ceiling],
-                    "history": _history(history),
-                },
-                "sensitivity_diagonal": simulation.sensitivity_diagonal_metadata,
-            }
-        )
-    return vector, predicted, sensitivity
+    return (
+        vector,
+        predicted,
+        {
+            "ran": True,
+            **_optimizer_diagnostics(optimizer, spherical_problem),
+            **stop_reason(optimizer, [sparse]),
+            "data_loss": getattr(settings, "inversion_data_loss", "l2"),
+            "amplitude_bounds_si": [0.0, ceiling],
+            "history": _history(history),
+        },
+    )
 
 
 def _optimizer_diagnostics(optimizer, problem) -> dict[str, float | int | bool | None]:

@@ -116,6 +116,85 @@ def test_irls_cycle_limit_does_not_finish_an_underfit_model(monkeypatch, phi_d, 
     assert optimizer.maxIter == 40
 
 
+@pytest.mark.parametrize(
+    ("cycles", "count", "reason"),
+    [(0, 0, "target_misfit"), (3, 3, "irls_cycle_limit"), (3, 2, "irls_converged")],
+)
+def test_a_fit_allowed_no_irls_cycles_does_not_end_on_their_limit(
+    monkeypatch, cycles, count, reason
+):
+    from simpeg.directives import UpdateIRLS
+
+    from mining_pipeline.core.magnetics.regularization import TargetMisfitIRLS
+
+    monkeypatch.setattr(UpdateIRLS, "stopping_criteria", lambda self: True)
+    directive = TargetMisfitIRLS(max_irls_iterations=cycles)
+    directive.metrics.irls_iteration_count = count
+    assert directive.stopping_criteria()
+    assert directive.stop_reason == reason
+
+
+@pytest.mark.parametrize(
+    ("cycles", "status", "reason"),
+    [(0, "FIT_TARGET_REACHED", "target_misfit"), (1, "IRLS_CYCLE_LIMIT", "irls_cycle_limit")],
+)
+def test_mvi_without_sparse_cycles_is_the_smooth_cartesian_model(cycles, status, reason):
+    from mining_pipeline.core.magnetics.model_quality import (
+        mvi_model_stage,
+        settings_fit_quality,
+    )
+    from mining_pipeline.core.magnetics.solvers import _vector_inversion
+    from tests.helpers.magnetics import synthetic_block
+
+    mesh, active, prepared = synthetic_block()
+    settings = CampaignSettings(target_epsg=32649, inversion_irls_iterations=cycles)
+    diagnostics: dict = {}
+    vector, predicted, _sensitivity = _vector_inversion(
+        mesh, active, prepared, diagnostics=diagnostics, settings=settings
+    )
+    stage = mvi_model_stage(diagnostics)
+    quality = settings_fit_quality(
+        settings, prepared["observed"], predicted, prepared["uncertainty"], stage
+    )
+    assert quality["status"] == status and quality["stop_reason"] == reason
+    assert diagnostics["spherical"]["ran"] is bool(cycles)
+    assert diagnostics["cartesian"]["stop_reason"] == "target_misfit"
+    assert diagnostics["cartesian"]["history"]["phi_d"]
+    assert vector.shape == (int(active.sum()), 3) and np.isfinite(vector).all()
+    if cycles:
+        assert stage is diagnostics["spherical"] and stage["irls_cycles"] == 1
+        return
+    assert stage is diagnostics["cartesian"]
+    assert "smooth Cartesian fit is the model" in diagnostics["spherical"]["reason"]
+    # The prediction is the smooth model's own: its misfit is the one the Cartesian stage
+    # cooled to its target.
+    misfit = float(np.sum(((prepared["observed"] - predicted) / prepared["uncertainty"]) ** 2))
+    assert misfit == pytest.approx(stage["phi_d"], rel=1e-6)
+    assert misfit <= len(predicted)
+    with pytest.raises(ValueError, match="amplitude bound"):
+        _vector_inversion(
+            mesh, active, prepared, settings=settings, amplitude_upper=np.ones(int(active.sum()))
+        )
+
+
+def test_an_mvi_record_is_read_at_the_stage_that_made_its_model():
+    from mining_pipeline.core.magnetics.model_quality import mvi_model_stage
+    from mining_pipeline.products.inversion_figures import _history_of
+
+    cartesian = {"stop_reason": "target_misfit", "history": {"phi_d": [90.0, 8.0]}}
+    spherical = {"stop_reason": "irls_cycle_limit", "history": {"phi_d": [8.0, 7.0]}}
+    smooth = {"cartesian": cartesian, "spherical": {"ran": False, "reason": "no cycles"}}
+    sparse = {"cartesian": cartesian, "spherical": {"ran": True, **spherical}}
+    assert mvi_model_stage(smooth) is cartesian
+    assert mvi_model_stage(sparse) is sparse["spherical"]
+    # Records from before the spherical stage could be skipped say nothing of whether it ran,
+    # and the oldest hold its entries at their top level.
+    assert mvi_model_stage({"cartesian": cartesian, "spherical": spherical}) is spherical
+    assert mvi_model_stage(spherical) is spherical
+    assert _history_of({"convergence": {"mvi": smooth}}, "mvi")["phi_d"] == [90.0, 8.0]
+    assert _history_of({"convergence": {"mvi": sparse}}, "mvi")["phi_d"] == [8.0, 7.0]
+
+
 def test_doi_weights_octree_cell_volume_and_includes_last_depth_bin():
     result = doi.doi_depth_summary(
         np.array([0.1, 0.9]),

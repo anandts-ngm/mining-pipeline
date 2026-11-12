@@ -218,12 +218,16 @@ def test_tiled_disk_kernels_match_ram_and_are_removed(setup, tmp_path, kind):
             inversion_tile_size_m=200.0,
             inversion_tile_buffer_m=40.0,
             inversion_max_iterations=2,
-            inversion_irls_iterations=0,
+            # A vector fit's spherical stage, mapped through the tiles' global map, runs only
+            # with sparse cycles.
+            inversion_irls_iterations=0 if kind == "scalar" else 1,
             inversion_numba_threads=1,
         )
         diagnostics = {}
         results.append(solve(mesh, active, survey, settings=settings, diagnostics=diagnostics))
         assert diagnostics["tiles"] == 4
+        if kind == "vector":
+            assert diagnostics["spherical"]["ran"]
         if mode == "disk":
             assert diagnostics["sensitivity_disk_cleanup"] == "COMPLETED"
     for disk, ram in zip(results[1], results[0], strict=True):

@@ -15,6 +15,11 @@ from mining_pipeline.core.magnetics.solvers import (
     sensitivity_storage,
 )
 
+#: Sparse cycles for each solver's storage checks: the scalar fit's smooth path takes none, and a
+#: vector fit takes one because without sparse cycles its spherical stage, the one that maps
+#: through ``SphericalSystem``, does not run.
+_SPHERICAL_STAGE_CYCLES = {"scalar": 0, "vector": 1}
+
 
 def _fixture():
     from discretize import TensorMesh
@@ -73,7 +78,7 @@ def test_auto_pressure_spill_preserves_actual_ram_solution(monkeypatch, tmp_path
         target_epsg=32649,
         inversion_sensitivity_directory=tmp_path,
         inversion_max_iterations=2,
-        inversion_irls_iterations=0,
+        inversion_irls_iterations=_SPHERICAL_STAGE_CYCLES[kind],
         inversion_numba_threads=1,
     )
     solve = _scalar_inversion if kind == "scalar" else _vector_inversion
@@ -178,7 +183,7 @@ def test_disk_solver_matches_ram_result_and_closes_file(tmp_path, kind):
             inversion_sensitivity_storage=mode,
             inversion_sensitivity_directory=tmp_path,
             inversion_max_iterations=2,
-            inversion_irls_iterations=0,
+            inversion_irls_iterations=_SPHERICAL_STAGE_CYCLES[kind],
             inversion_numba_threads=1,
         )
         diagnostics = {}
@@ -342,7 +347,7 @@ def test_public_vector_stored_kernel_budget_excludes_diagonal_workspace():
         target_epsg=32649,
         inversion_sensitivity_memory_gib=1e-9,
         inversion_max_iterations=2,
-        inversion_irls_iterations=0,
+        inversion_irls_iterations=_SPHERICAL_STAGE_CYCLES["vector"],
         inversion_numba_threads=1,
     )
     diagnostics = {}

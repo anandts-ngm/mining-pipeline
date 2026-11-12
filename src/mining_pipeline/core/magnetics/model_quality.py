@@ -146,6 +146,18 @@ def fit_quality(
     }
 
 
+def mvi_model_stage(record: Mapping) -> Mapping:
+    """The convergence record of the MVI stage that made the vector model, which its fit is
+    judged on: the sparse spherical stage, or the smooth Cartesian stage where the spherical
+    stage did not run because no sparse cycles were asked for (``solvers._vector_fit``). The
+    oldest records hold the spherical stage's entries at their top level."""
+
+    stage = record.get("spherical", record)
+    if isinstance(stage, Mapping) and stage.get("ran") is False:
+        stage = record.get("cartesian")
+    return stage if isinstance(stage, Mapping) else {}
+
+
 def settings_fit_quality(settings, observed, predicted, uncertainty, diagnostics):
     """:func:`fit_quality` with the misfit band and data loss ``settings`` declare."""
 
@@ -275,7 +287,7 @@ def _magnetic_fit(metadata: Mapping, kind: str) -> tuple[str, bool]:
     convergence = metadata.get("convergence")
     run = convergence.get(kind) if isinstance(convergence, Mapping) else None
     if kind == "mvi" and isinstance(run, Mapping):
-        run = run.get("spherical", run)
+        run = mvi_model_stage(run)
     limit = isinstance(run, Mapping) and bool(run.get("iteration_limit_reached", False))
     # Records written before statuses existed hold the misfit and the stopping state, which are
     # everything fit_quality judges a model on.

@@ -21,7 +21,9 @@ class TargetMisfitIRLS(UpdateIRLS):
 
     ``stop_reason`` is ``irls_converged`` once the sparse weights stopped changing at the target
     misfit, and ``irls_cycle_limit`` once the cycles ran out first: the weights were then frozen
-    unsettled, whatever misfit the fit went on to reach.
+    unsettled, whatever misfit the fit went on to reach. Allowed no cycles, the directive stops
+    the fit where its smooth stage first reaches the target misfit, before any sparse weights
+    apply, so its reason is ``target_misfit``.
     """
 
     stop_reason: str | None = None
@@ -30,7 +32,9 @@ class TargetMisfitIRLS(UpdateIRLS):
         stop = super().stopping_criteria()
         if stop:
             self.stop_reason = (
-                IRLS_CYCLE_LIMIT
+                TARGET_MISFIT
+                if self.max_irls_iterations == 0
+                else IRLS_CYCLE_LIMIT
                 if self.metrics.irls_iteration_count == self.max_irls_iterations
                 else IRLS_CONVERGED
             )
