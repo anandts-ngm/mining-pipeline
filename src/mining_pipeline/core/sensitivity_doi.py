@@ -1,4 +1,4 @@
-"""Depth of investigation from the data-weighted Jacobian (Christiansen & Auken 2012).
+"""Depth of investigation from the data-weighted Jacobian, cut relative to the model's core.
 
 A cell is constrained by the data where the readings, each weighted by its own uncertainty, are
 sensitive to it: ``||j|| = sqrt(sum_n (J_nj / sigma_n)^2)``. Divided by the cell's volume, the
@@ -21,6 +21,15 @@ consumer reads both the same way.
 
 The index needs no inversion beyond the one it describes. It measures how strongly the data see
 a cell, not how well the model there is resolved or whether another model would fit as well.
+
+The measure, sensitivity weighted by each reading's uncertainty, is that of Christiansen & Auken
+(2012, Geophysics 77(4), WB171-WB177). Their depth of investigation is not this one: they
+cumulate the sensitivity upward from the bottom of the model and cut it at one absolute
+threshold for every model, "contrary to defining a relative (such as 5%), sensitivity limit",
+so that noisier data give a shallower depth. A cut relative to the core's own range has
+neither property: scaling every uncertainty leaves the index unchanged, and the depth it gives
+moves with the depth of the core it is scored against. It ranks the ground of one model; it
+does not compare two models, or say how deep either sees in absolute terms.
 """
 
 from __future__ import annotations
@@ -50,7 +59,11 @@ DOI_METHODS = ("reference_pair", "both", "sensitivity")
 DEFAULT_MODE = "log_percent"
 MAGNETIC_CUTOFF = 37.5
 ELECTRICAL_CUTOFF = 62.5
-METHOD = "Data-weighted Jacobian sensitivity per unit cell volume (Christiansen & Auken 2012)"
+METHOD = (
+    "Data-weighted Jacobian sensitivity per unit cell volume, cut relative to the range over "
+    "the model's own core (the measure after Christiansen & Auken 2012; their threshold is "
+    "absolute, this one is not)"
+)
 
 
 def validate_sensitivity_doi(mode: str, cutoff: float) -> None:

@@ -314,7 +314,7 @@ def _write_delivery(
     facts.extend(_repeat_fact(record) for record in getattr(support, "repeats", ()))
     facts += [
         "nRMS uses exactly the solver's per-reading uncertainties. For Huber loss, fit status uses the robust objective; ordinary nRMS is still reported. A numerical fit is not geological validation.",
-        "Separate DC and IP DOI indices describe reference-model dependence where a usable reference pair was run, and data-weighted sensitivity otherwise (Christiansen & Auken 2012). IP DOI is conditional on conductivity; its reference pair is unavailable when conductivity or reference fits are inadequate. Neither index proves resolution, depth accuracy, or continuity between lines.",
+        "Separate DC and IP DOI indices describe reference-model dependence where a usable reference pair was run, and data-weighted sensitivity cut relative to the model's own core otherwise (the measure after Christiansen & Auken 2012; the cut is relative, so it ranks the ground of one model and does not compare two). IP DOI is conditional on conductivity; its reference pair is unavailable when conductivity or reference fits are inadequate. Neither index proves resolution, depth accuracy, or continuity between lines.",
         "Reference: Li & Oldenburg (2000), 3-D inversion of induced polarization data, Geophysics 65, 1931-1945; doi:10.1190/1.1444877. This implements the two-stage DC-to-IP approach through SimPEG. RES2DINV / RES3DINV remain comparison references; numerical equivalence has not been established.",
     ]
     if reciprocity:

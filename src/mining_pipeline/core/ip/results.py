@@ -12,7 +12,8 @@ from .depth_of_investigation import volume_fraction
 
 _DOI_METHODS = {
     "reference_pair": "reference-model comparison",
-    "sensitivity": "data-weighted sensitivity (Christiansen & Auken 2012)",
+    "sensitivity": "data-weighted sensitivity cut relative to the model's own core "
+    "(the measure after Christiansen & Auken 2012)",
 }
 
 
