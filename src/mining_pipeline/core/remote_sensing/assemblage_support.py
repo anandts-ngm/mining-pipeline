@@ -28,7 +28,7 @@ from mining_pipeline.core.remote_sensing.mineral_systems import (
     array_on_grid,
 )
 
-__all__ = ["BELIEF_RULE", "SatelliteSource", "assemblage_columns"]
+__all__ = ["BELIEF_RULE", "SatelliteSource", "assemblage_columns", "read_assemblage"]
 
 #: How the source turns a column's support into belief; every record it writes repeats it.
 BELIEF_RULE = (
@@ -110,6 +110,28 @@ def _declared_groups(block: SatelliteSource, summary: dict[str, Any], record: Pa
     return groups
 
 
+def read_assemblage(block: SatelliteSource, folder: Path) -> tuple[list[str], dict[str, Any]]:
+    """The groups of ``block``'s assemblage and the record of the mineral-systems run in
+    ``folder`` that maps them.
+
+    Everything that can be known of the block without reading a raster is checked here, so a
+    calculation can refuse it before it starts: a folder without the record or the assemblage's
+    rasters, a system or group the run did not map, and a ``minimum_groups`` above the number of
+    groups the assemblage has.
+    """
+
+    folder = Path(folder)
+    record_path = folder / SUMMARY_FILE
+    if not record_path.is_file():
+        raise FileNotFoundError(f"the mineral-systems folder {folder} has no {SUMMARY_FILE}")
+    summary = json.loads(record_path.read_text(encoding="utf-8"))
+    groups = _declared_groups(block, summary, record_path)
+    missing = [str(path) for path in block.rasters(folder) if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"the mineral-systems folder {folder} lacks {missing}")
+    return groups, summary
+
+
 def _anomalous_groups(block: SatelliteSource, folder: Path, groups: list[str]):
     """Per mineral-systems cell, how many declared groups are anomalous and whether any is
     observed, with the cells' transform and CRS."""
@@ -163,14 +185,7 @@ def assemblage_columns(
     from rasterio.transform import from_origin
 
     folder = Path(folder)
-    record_path = folder / SUMMARY_FILE
-    if not record_path.is_file():
-        raise FileNotFoundError(f"the mineral-systems folder {folder} has no {SUMMARY_FILE}")
-    summary = json.loads(record_path.read_text(encoding="utf-8"))
-    groups = _declared_groups(block, summary, record_path)
-    missing = [str(path) for path in block.rasters(folder) if not path.is_file()]
-    if missing:
-        raise FileNotFoundError(f"the mineral-systems folder {folder} lacks {missing}")
+    groups, summary = read_assemblage(block, folder)
     count, observed, transform, crs = _anomalous_groups(block, folder, groups)
     cell_support = np.where(count >= block.minimum_groups, count / len(groups), 0.0)
     cell_support[~observed] = np.nan

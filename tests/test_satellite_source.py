@@ -404,3 +404,58 @@ def test_the_stage_reads_the_folder_records_it_and_binds_its_files(tmp_path):
         folder / "Mineral_Systems.json",
         folder / "systems" / "porphyry.tif",
     ]
+
+
+def test_a_variant_that_could_not_run_is_refused_before_the_run_starts(tmp_path):
+    _mineral_systems(tmp_path / "ms", ANOMALOUS)
+    record = json.loads((tmp_path / "ms" / "Mineral_Systems.json").read_text())
+    record["systems"]["veins"] = {"groups": ["sericite"], "minimum_groups": 1}
+    (tmp_path / "ms" / "Mineral_Systems.json").write_text(json.dumps(record), encoding="utf-8")
+    write_index_raster(
+        np.zeros((SIZE, SIZE), np.uint8),
+        {"crs": CRS.from_epsg(EPSG), "transform": from_origin(X0, Y0 + SIZE * CELL, CELL, CELL)},
+        tmp_path / "ms" / "systems" / "veins.tif",
+    )
+    block = {
+        "folder": "ms",
+        "system": "porphyry",
+        "minimum_groups": 2,
+        "decay_lengths_m": [0.0],
+        "reliability": 0.2,
+        "fit_prior_count": 10,
+        "basis": "test",
+    }
+
+    def ctx(overrides):
+        return drill_targeting.Context(
+            spec={
+                "epsg": EPSG,
+                "grid": {"cell_m": 25.0},
+                "targets": {"sources": {"satellite": block}},
+                "sensitivity": {"variants": [{"name": "other_reading", "overrides": overrides}]},
+            },
+            spec_dir=tmp_path,
+            output=tmp_path / "run",
+            rng=np.random.default_rng(0),
+        )
+
+    # A one-group system under the base's minimum of two groups: the run that prompted the
+    # check found this only when the variant ran, after every other stage.
+    with pytest.raises(ValueError, match="'other_reading' cannot run: .*minimum_groups 2 exceeds"):
+        drill_holdout.check_variants(ctx({"targets.sources.satellite.system": "veins"}))
+    drill_holdout.check_variants(
+        ctx(
+            {
+                "targets.sources.satellite.system": "veins",
+                "targets.sources.satellite.minimum_groups": 1,
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="'other_reading' cannot run: .*not a system"):
+        drill_holdout.check_variants(ctx({"targets.sources.satellite.system": "skarn"}))
+    with pytest.raises(ValueError, match="'other_reading' cannot run: .*undeclared setting"):
+        drill_holdout.check_variants(ctx({"targets.sources.satellite.trust": 0.1}))
+    with pytest.raises(ValueError, match="'other_reading' cannot run: .*built once and shared"):
+        drill_holdout.check_variants(ctx({"grid.cell_m": 50.0}))
+    drill_holdout.check_variants(ctx({"targets.sources.satellite": None}))
+    assert not (tmp_path / "run").exists()

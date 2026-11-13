@@ -15,6 +15,7 @@ import numpy as np
 
 from mining_pipeline.engine.workflows.drill_holdout import (
     blind_tests,
+    check_variants,
     historical_holdout,
     sensitivity_runs,
 )
@@ -48,8 +49,10 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
         output=output,
         rng=np.random.default_rng(int(spec.get("seed", 20261012))),
     )
-    build_grid(ctx)
     wanted = set(stages or ("holes", "geology", "surface", "targets", "designs", "holdout"))
+    if "sensitivity" in wanted:
+        check_variants(ctx)
+    build_grid(ctx)
     holes = prepare_holes(ctx)
     result: dict[str, Any] = {"holes": holes.summary}
     satellite = None

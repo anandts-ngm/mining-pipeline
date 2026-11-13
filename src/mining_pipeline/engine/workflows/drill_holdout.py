@@ -34,6 +34,7 @@ from mining_pipeline.engine.workflows.drill_targeting import (
 
 __all__ = [
     "blind_tests",
+    "check_variants",
     "historical_holdout",
     "holdout_predictions",
     "sensitivity_runs",
@@ -421,6 +422,36 @@ def _paired_blind(ctx, base: dict[str, Any] | None, variant: dict[str, Any]) -> 
     found["blind_gain_interval"] = paired.get("gain_interval")
     found["blind_share_of_draws_with_gain"] = paired.get("share_of_draws_with_gain")
     return found
+
+
+def check_variants(ctx: Context) -> None:
+    """Refuse, before the run calculates anything, a sensitivity variant that could not run.
+
+    The variants run last, after every other stage, so a variant found wrong only then costs the
+    whole run. What can be known of one from the specification and the records it names is
+    checked here: its overrides name declared settings and no block every variant shares, and a
+    satellite block it changes names an assemblage its mineral-systems run maps, with no more
+    ``minimum_groups`` than that assemblage has groups.
+    """
+
+    from mining_pipeline.core.remote_sensing.assemblage_support import (
+        SatelliteSource,
+        read_assemblage,
+    )
+
+    for variant in ctx.spec.get("sensitivity", {}).get("variants", []):
+        overrides = variant["overrides"]
+        try:
+            changed = _with_overrides(ctx.spec, overrides)
+            declared = changed.get("targets", {}).get("sources", {}).get("satellite")
+            if "satellite" in variant_rebuilds(overrides) and declared is not None:
+                block = SatelliteSource.model_validate(declared)
+                read_assemblage(block, ctx.path(block.folder))
+        except (KeyError, ValueError, FileNotFoundError) as error:
+            reason = error.args[0] if isinstance(error, KeyError) and error.args else error
+            raise ValueError(
+                f"sensitivity variant {variant['name']!r} cannot run: {reason}"
+            ) from error
 
 
 def variant_context(ctx: Context, variant: dict[str, Any], *, index: int, root: Path) -> Context:
