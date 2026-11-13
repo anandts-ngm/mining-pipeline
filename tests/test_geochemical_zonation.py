@@ -124,6 +124,45 @@ def test_censored_readings_enter_as_intervals_and_pull_their_ground_low():
     assert np.nanmedian(surface.layers["p50"][:, western_cells]) < np.nanmin((cu / zn)[~west]) * 1.5
 
 
+@pytest.mark.parametrize(("share", "censored_score"), [(0.25, -1.27), (0.5, -0.80)])
+def test_results_below_detection_are_part_of_the_distribution_the_scores_come_from(
+    share, censored_score
+):
+    """225 stations of a lognormal population, read below a limit at its 25th or 50th
+    percentile. A censored station scores as the mean of the standard normal below that share
+    (-1.27 and -0.80), not as the far tail of the detections; the scores have mean 0 and, with
+    the intervals' own variance, variance 1, as simple kriging about zero assumes; and the
+    median is the population's, not the detections'."""
+
+    from scipy.stats import norm
+
+    rng = np.random.default_rng(11)
+    x, y = np.meshgrid(np.arange(15) * 100.0, np.arange(15) * 100.0)
+    xy = np.column_stack([x.ravel(), y.ravel()])
+    true = 50.0 * rng.lognormal(0.0, 0.8, len(xy))
+    limit = float(np.quantile(true, share))
+    below = true < limit
+    reported = np.where(below, limit, true)
+    transform = zonation._population_transform(
+        reported[~below], reported[below], np.ones((~below).sum()), np.ones(below.sum())
+    )
+    # The limit's score is the normal quantile of the share of the population below it.
+    assert float(transform.forward(limit)) == pytest.approx(norm.ppf(below.mean()), abs=0.02)
+    scores, variance = transform.interval(np.where(below, 0.0, reported), reported)
+    assert scores[below] == pytest.approx(censored_score, abs=0.03)
+    assert float(scores.mean()) == pytest.approx(0.0, abs=0.05)
+    assert float(scores.var() + variance.mean()) == pytest.approx(1.0, abs=0.05)
+
+    quantity = zonation.Quantity("Cu", element="Cu")
+    bounds = zonation.quantity_bounds(_wide({"Cu": list(reported)}, {"Cu": list(below)}), quantity)
+    settings = zonation.SurfaceSettings(cell_m=50.0, reach_m=150.0, lag_m=100.0, max_lag_m=700.0)
+    xs, ys = zonation.grid_axes(xy, settings)
+    record = zonation.map_quantity(xy, bounds, quantity, settings, xs, ys).summary["transform"]
+    assert record["declustered_median"] == pytest.approx(float(np.median(true)), rel=0.1)
+    assert (record["measured"], record["below_a_limit"]) == (int((~below).sum()), int(below.sum()))
+    assert record["minimum"] == pytest.approx(reported[~below].min())
+
+
 def test_a_sparse_element_maps_as_an_exceedance_probability_only_when_declared():
     xy, cu, _ = _grid_samples()
     measured = np.zeros(len(xy), dtype=bool)
@@ -245,6 +284,29 @@ def test_an_instrument_beyond_the_declared_bias_is_not_quantitative():
     assert reason is not None and "not quantitative" in reason
 
 
+def test_the_bias_limit_holds_an_element_out_on_the_low_side_as_on_the_high():
+    """A limit of 100 % is a recovery between half and twice the certified value, so an element
+    read at 40 % of its certificates is held out as one read at 2.5 times them is."""
+
+    crm = pd.DataFrame(
+        {
+            "population": ["p"] * 6,
+            "code": ["502d"] * 6,
+            "element": ["Fe", "Mn", "Sn", "Mo", "Zn", "Bi"],
+            "bias_pct": [-50.0, -60.0, 150.0, 100.0, -99.0, 101.0],
+            "verdict": ["FAIL"] * 6,
+        }
+    )
+    table = zonation_sources.crm_calibration(crm, maximum_bias_pct=100.0).set_index("element")
+    assert table.quantitative.astype(bool).to_dict() == {
+        "Fe": True, "Mn": False, "Sn": False, "Mo": True, "Zn": False, "Bi": False,
+    }  # fmt: skip
+    assert "between 0.5 and 2 times the certified value" in str(table.loc["Mn", "basis"])
+    # A tighter limit is two-sided as well: 25 % is a recovery between 0.8 and 1.25.
+    tight = zonation_sources.crm_calibration(crm.assign(bias_pct=-22.0), maximum_bias_pct=25.0)
+    assert not tight.quantitative.any()
+
+
 def _flat(easting, northing):
     return np.zeros(np.broadcast_shapes(np.shape(easting), np.shape(northing)))
 
@@ -351,6 +413,16 @@ def test_the_operation_delivers_its_package_sheets_and_summary(tmp_path):
     population = summary["surface"][0]
     assert population["station_spacing_m"] == pytest.approx(100.0)
     assert population["reach_m"] == pytest.approx(150.0)
+    # The grid is 1,556 m from corner to corner, so its variograms stop at seven lags, not at
+    # the nine its specification asks for, and no fitted range reaches beyond the lags used.
+    assert population["extent_m"] == pytest.approx(1100.0 * np.sqrt(2.0))
+    assert (population["max_lag_m"], population["max_lag_limit"]) == (700.0, "extent")
+    for quantity in population["quantities"].values():
+        variogram = quantity["variogram"]
+        assert variogram["range_m"] <= variogram["longest_lag_m"] * (1 + 1e-9) <= 700.0
+        assert variogram["range_reaches_longest_lag"] == (
+            variogram["range_m"] >= variogram["longest_lag_m"] * (1 - 1e-6)
+        )
     assert set(population["proximity_index"]["quantities"]) == {"Cu_Zn", "Zn_Pb"}
     highs = population["vectors"]["proximity_index"]["highs"]
     assert highs and highs[0]["rank"] == 1
@@ -403,7 +475,11 @@ def test_a_surface_element_the_laboratory_does_not_support_is_not_mapped(tmp_pat
     gate = summary["laboratory_gate"]
     assert gate["assay_run"] == "assay_run" and gate["rule"]["minimum_r"] == 0.7
     assert gate["populations"]["soil"]["elements"]["Pb"]["passes"] is False
-    assert gate["populations"]["soil"]["elements"]["Cu"]["level"] == "screening"
+    copper = gate["populations"]["soil"]["elements"]["Cu"]
+    assert copper["level"] == "screening"
+    # The summary carries each verdict's interval of r and whether the pairs settle it.
+    assert copper["r_low"] <= copper["r"] <= copper["r_high"] and copper["marginal"] is False
+    assert (gate["r_interval_confidence"], gate["borrow_coverage"]) == (0.95, 0.9)
     reason = summary["surface"][0]["not_quantitative"]["Pb"]
     assert reason.startswith("held out by the laboratory gate: r ")
     # A population naming its laboratory populations is not mapped without their run.
@@ -626,13 +702,55 @@ def test_a_grid_is_ruled_by_its_population_s_station_spacing():
         operation_standard("interpretation.geochemical-zonation")["grid"]
     )
     for spacing in (48.5, 99.4):
-        settings = grid.settings(spacing)
+        # A population forty spacings across: fifteen spacings lie within half of it.
+        settings = grid.settings(spacing, 40 * spacing)
         assert settings.cell_m == pytest.approx(spacing / 4)
         assert settings.reach_m == pytest.approx(1.5 * spacing)
         assert settings.lag_m == pytest.approx(spacing)
         assert settings.max_lag_m == pytest.approx(15 * spacing)
+        assert grid.longest_lag(spacing, 40 * spacing)[1] == "station spacing"
         assert settings.declustering_cell_m == pytest.approx(2 * spacing)
-    assert GridSpec(declustering_spacing_factor=None).settings(50.0).declustering_cell_m is None
+    undeclustered = GridSpec(declustering_spacing_factor=None).settings(50.0, 2000.0)
+    assert undeclustered.declustering_cell_m is None
+
+
+def test_a_variogram_is_read_no_further_than_half_its_population_s_extent():
+    from mining_pipeline.core.processing_standard import operation_standard
+    from mining_pipeline.engine.workflows.geochemical_zonation import GridSpec
+
+    grid = GridSpec.model_validate(
+        operation_standard("interpretation.geochemical-zonation")["grid"]
+    )
+    assert grid.max_lag_extent_fraction == 0.5
+    # Twelve by twelve stations at 100 m are 1,556 m from corner to corner.
+    x, y = np.meshgrid(np.arange(12) * 100.0, np.arange(12) * 100.0)
+    xy = np.column_stack([x.ravel(), y.ravel()])
+    extent = zonation.population_extent(np.vstack([xy, [[np.nan, 50.0]]]))
+    assert extent == pytest.approx(1100.0 * np.sqrt(2.0))
+    # Half of it is 778 m, which holds seven whole lags; fifteen spacings would be 1,500 m.
+    assert grid.longest_lag(100.0, extent) == (pytest.approx(700.0), "extent")
+    assert grid.settings(100.0, extent).max_lag_m == pytest.approx(700.0)
+    assert grid.longest_lag(100.0, 3000.0) == (pytest.approx(1500.0), "station spacing")
+    # Half an extent shorter than two lags leaves two, too few for any variogram to be fitted.
+    assert grid.longest_lag(100.0, 250.0) == (pytest.approx(200.0), "extent")
+    with pytest.raises(ValueError, match="two located samples"):
+        zonation.population_extent(xy[:1])
+    # The lag bins run on to a whole number of lags, here to 700 m; a bin whose pairs lie
+    # beyond the longest lag is not read.
+    values = np.random.default_rng(8).normal(size=len(xy))
+    short = zonation.SurfaceSettings(lag_m=100.0, max_lag_m=610.0)
+    experimental, _, _ = zonation._fit(xy, values, short, total=1.0)
+    assert 500.0 < experimental.lag_m.max() <= 610.0
+    # A sheet states a range that lies at the longest lag as the least the structure reaches.
+    from mining_pipeline.products.zonation_sheets import range_text
+
+    capped = {"range_m": 700.0, "longest_lag_m": 700.0, "range_reaches_longest_lag": True}
+    assert range_text(capped) == "at least 700 m, the longest lag read"
+    assert range_text(capped | {"range_m": 1900.0}) == (
+        "1,900 m, beyond the longest lag read (700 m)"
+    )
+    assert range_text({"range_m": 412.3, "range_reaches_longest_lag": False}) == "412 m"
+    assert range_text({"range_m": 1400.0}) == "1,400 m"
 
 
 def test_a_zonation_run_from_before_the_laboratory_gate_is_drawn_nowhere(tmp_path):

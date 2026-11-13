@@ -34,6 +34,81 @@ def test_the_shipped_standard_holds_the_rule_with_its_reference():
     rule = gate.standard_rule()
     assert (rule.minimum_pairs, rule.minimum_r, rule.log_transform_span) == (10, 0.7, 10.0)
     assert any("Method 6200" in reference for reference in rule.references)
+    # The method gives the level of r, not how many pairs it takes: the ten are a judgement,
+    # resting on the fewest standards its section 10.3 asks of an empirical calibration.
+    assert "Judgement: ten pairs" in rule.basis and "section 10.3" in rule.basis
+
+
+def _correlated(target: float, count: int, element: str = "Cu", seed: int = 4):
+    """``count`` pairs whose least-squares line has exactly the correlation ``target``."""
+
+    lab = np.linspace(50.0, 150.0, count)
+    centred = lab - lab.mean()
+    noise = np.random.default_rng(seed).normal(0.0, 1.0, count)
+    noise -= noise.mean() + (noise - noise.mean()) @ centred / (centred**2).sum() * centred
+    spread = np.std(lab) * np.sqrt(1 / target**2 - 1) / np.std(noise) if target < 1 else 0.0
+    return _pairs(lab, lab + spread * noise, element)
+
+
+def test_r_is_recorded_with_its_confidence_interval_and_a_verdict_it_spans_is_marginal():
+    """Fisher's z transform: artanh(r) is nearly normal with standard error 1/sqrt(n - 3). With
+    r 0.75 on 60 pairs the 95 % interval is 0.61-0.84, which spans 0.7, so the element passes
+    but the pairs do not settle it; on 400 pairs the same r is settled."""
+
+    rows = [
+        gate.accuracy(*_correlated(0.75, 60, "Cu"), rule=RULE),
+        gate.accuracy(*_correlated(0.75, 400, "Zn"), rule=RULE),
+        gate.accuracy(*_correlated(0.6, 60, "Pb"), rule=RULE),
+        gate.accuracy(*_correlated(0.4, 60, "Mo"), rule=RULE),
+        gate.accuracy(*_correlated(1.0, 12, "Fe"), rule=RULE),
+    ]
+    compared = pd.concat(rows, ignore_index=True).assign(laboratory_population="lab")
+    by_element = compared.set_index("element")
+    half = 1.959964 / np.sqrt(60 - 3)
+    assert by_element.r["Cu"] == pytest.approx(0.75)
+    assert by_element.r_low["Cu"] == pytest.approx(np.tanh(np.arctanh(0.75) - half), abs=1e-6)
+    assert by_element.r_high["Cu"] == pytest.approx(np.tanh(np.arctanh(0.75) + half), abs=1e-6)
+    assert (by_element.r_low["Cu"], by_element.r_high["Cu"]) == pytest.approx(
+        (0.613, 0.843), abs=1e-3
+    )
+    assert by_element.marginal.to_dict() == {
+        "Cu": True, "Zn": False, "Pb": True, "Mo": False, "Fe": False,
+    }  # fmt: skip
+    assert (by_element.r_low["Fe"], by_element.r_high["Fe"]) == pytest.approx((1.0, 1.0))
+    judged = gate.element_gate(compared, list(by_element.index), rule=RULE).set_index("element")
+    assert judged.passes.to_dict() == {
+        "Cu": True, "Zn": True, "Pb": False, "Mo": False, "Fe": True,
+    }  # fmt: skip
+    assert judged.marginal.to_dict() == by_element.marginal.to_dict()
+    assert judged.r_low["Cu"] == pytest.approx(by_element.r_low["Cu"])
+    assert "95 % interval 0.61 to 0.84" in judged.reason["Cu"]
+    assert "marginal" in judged.reason["Cu"] and "marginal" in judged.reason["Pb"]
+    assert "marginal" not in judged.reason["Zn"] and "marginal" not in judged.reason["Mo"]
+    # An element no comparison judges has no interval and nothing marginal about it.
+    unjudged = gate.element_gate(compared, ["Bi"], rule=RULE).iloc[0]
+    assert unjudged.r_low is None and not unjudged.marginal
+    # Three pairs leave no degree of freedom for the interval: it is the whole range.
+    three = gate.GateRule(minimum_pairs=3, minimum_r=0.7, log_transform_span=10.0, basis="t")
+    few = gate.accuracy(*_pairs(np.array([1.0, 2.0, 4.0]), np.array([1.0, 2.5, 3.0])), rule=three)
+    assert (few.r_low[0], few.r_high[0]) == (-1.0, 1.0) and bool(few.marginal[0])
+
+
+def test_an_element_judged_by_two_comparisons_is_marginal_where_its_verdict_could_change():
+    settled = gate.accuracy(*_correlated(0.95, 60), rule=RULE).assign(laboratory_population="a")
+    close = gate.accuracy(*_correlated(0.75, 60), rule=RULE).assign(laboratory_population="b")
+    failed = gate.accuracy(*_correlated(0.4, 60), rule=RULE).assign(laboratory_population="c")
+    near = gate.accuracy(*_correlated(0.6, 60), rule=RULE).assign(laboratory_population="d")
+
+    def judged(*parts):
+        return gate.element_gate(pd.concat(parts, ignore_index=True), ["Cu"], rule=RULE).iloc[0]
+
+    # Passing on both, but one comparison's interval reaches below the level.
+    assert judged(settled, close).passes and judged(settled, close).marginal
+    # Failing on a comparison whose interval lies wholly below the level is settled.
+    assert not judged(settled, failed).passes and not judged(settled, failed).marginal
+    assert not judged(near, failed).marginal
+    # Failing only on comparisons whose intervals reach the level could still pass.
+    assert not judged(settled, near).passes and judged(settled, near).marginal
 
 
 def test_the_line_is_fitted_to_logarithms_only_where_the_laboratory_spans_an_order_of_magnitude():
@@ -209,9 +284,10 @@ def test_the_pxrf_operation_binds_its_laboratory_run_and_the_assay_operation_non
     assert assays_process.OPERATION.run_folder_inputs == ()
 
 
-def _west(tmp_path: Path, serial: int | None, **declared):
+def _west(tmp_path: Path, serial: int | None, *, high: tuple[float, ...] = (5000.0,), **declared):
     """A second soil population without laboratory pairs, read by the instrument ``serial``
-    (none recorded where ``None``), borrowing the soil population's gate as ``declared``."""
+    (none recorded where ``None``), borrowing the soil population's gate as ``declared``. Its
+    30 copper values run from 10 to 100 ppm, the last of them replaced by ``high``."""
 
     from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
         LaboratoryGateFrom,
@@ -222,7 +298,7 @@ def _west(tmp_path: Path, serial: int | None, **declared):
     tmp_path.mkdir(parents=True, exist_ok=True)
     ids = [f"W{n:02d}" for n in range(30)]
     copper = np.round(np.geomspace(10.0, 100.0, 30), 1)
-    copper[-1] = 5000.0
+    copper[-len(high) :] = high
     _export(tmp_path / "west.xlsx", ids, copper, np.full(30, 20.0), serial=serial)
     return Population(
         id="west",
@@ -261,6 +337,53 @@ def test_a_population_without_pairs_takes_another_s_verdicts_only_as_declared(tm
     )
     with pytest.raises(ValueError, match="record instrument serials"):
         process_campaign(spec, laboratory_results(assay_run))
+
+
+def test_a_gate_is_borrowed_only_within_the_range_its_laboratory_pairs_cover(tmp_path):
+    """The soil population's laboratory pairs read copper from 10 to 6,000 ppm. The west soil
+    takes its copper verdict where at least nine in ten of its detected values lie in that
+    range, both ranges recorded; with four of thirty at 9,000 ppm, beyond any pair, the verdict
+    is refused with the reason and its copper is not fenced."""
+
+    from mining_pipeline.core.geochemistry.pxrf_campaign import process_campaign
+    from mining_pipeline.engine.workflows.assay_process import laboratory_results
+
+    assert gate.BORROW_COVERAGE == 0.9
+
+    def borrowed(folder: str, high: tuple[float, ...]):
+        west = _west(tmp_path / folder, 801119, high=high, medium="soil")
+        spec, assay_run = _campaign(
+            tmp_path / folder, others=(west,), laboratory_populations=("soil_lab",), medium="soil"
+        )
+        data = process_campaign(spec, laboratory_results(assay_run))
+        gates = data.element_gate[data.element_gate.pxrf_population == "west"]
+        fences = data.thresholds[data.thresholds.population == "west"]
+        return gates.set_index("element").loc["Cu"], fences.set_index("element").loc["Cu"], data
+
+    taken, fence, data = borrowed("within", (9000.0,) * 3)
+    assert taken.passes and taken.share_in_range == pytest.approx(0.9)
+    assert (taken.paired_low_ppm, taken.paired_high_ppm) == (10.0, 6000.0)
+    assert (taken.own_low_ppm, taken.own_high_ppm) == (10.0, 9000.0)
+    assert fence.screenable
+    source = data.element_gate[data.element_gate.pxrf_population == "soil"].set_index("element")
+    assert (source.paired_low_ppm["Cu"], source.paired_high_ppm["Cu"]) == (10.0, 6000.0)
+    assert pd.isna(source.share_in_range["Cu"])
+    assert data.provenance["laboratory_gate"]["borrow_coverage"] == 0.9
+
+    refused, fence, data = borrowed("beyond", (9000.0,) * 4)
+    assert not refused.passes and refused.level == "below screening"
+    assert refused.share_in_range == pytest.approx(26 / 30)
+    assert refused.borrowed_from == "soil"
+    assert refused.reason.startswith(
+        "not taken from soil: 87 % of its 30 detected values lie within the 10 to 6000 ppm"
+    )
+    assert "fewer than the 90 %" in refused.reason
+    assert not fence.screenable
+    assert fence.reason.startswith("held out by the laboratory gate: not taken from soil")
+    assert set(data.provenance["populations"]["west"]["elements_held_out"]) == {"Cu", "Mo"}
+    # A verdict that already holds the element out is taken as it is, whatever the range.
+    molybdenum = data.element_gate[data.element_gate.pxrf_population == "west"].set_index("element")
+    assert molybdenum.reason["Mo"].startswith("taken from soil (the same Vanta): r ")
 
 
 def test_a_borrowing_is_refused_across_media_sources_without_pairs_and_unproven_instruments(

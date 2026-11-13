@@ -107,6 +107,37 @@ def test_crm_verdicts_follow_the_certificate_windows():
     assert fail["bias_pct"] == pytest.approx(20.0)
 
 
+def test_two_successive_readings_beyond_2sd_on_one_side_fail_the_second():
+    """The 2-2s rule of Westgard et al. (1981): one reading between 2 and 3 SD warns, and the
+    next reading of the same material beyond 2SD on the same side fails."""
+
+    certified = (_certified(),)  # 2SD window 900-1100, 3SD window 850-1150
+
+    def judged(values, **columns):
+        measured = pd.DataFrame({"code": "STD-1", "element": "Cu", "value_ppm": values} | columns)
+        return qc_controls.crm_assessment(measured, certified)
+
+    run = judged([1120.0, 1130.0, 1125.0, 1000.0, 1120.0])
+    assert run.verdict.tolist() == ["WARNING", "FAIL", "FAIL", "PASS", "WARNING"]
+    assert run.criterion[1].startswith(qc_controls.TWO_OF_TWO_RULE) and "above" in run.criterion[1]
+    assert "beyond 3SD failure" in run.criterion[0]
+    assert judged([1120.0, 880.0, 1120.0, 880.0]).verdict.tolist() == ["WARNING"] * 4
+    assert judged([1000.0, 1120.0, 1000.0]).verdict.tolist() == ["PASS", "WARNING", "PASS"]
+    # A reading beyond 3SD lies beyond 2SD too, so the warning after it on its side fails.
+    low = judged([800.0, 880.0], sample_id=["C1", "C2"])
+    assert low.verdict.tolist() == ["FAIL", "FAIL"]
+    assert "(C1) both lie below" in low.criterion[1]
+    # Each method's readings are a series of their own, and so are each material's.
+    by_method = judged([1120.0, 1120.0, 1120.0], method=["IC40A", "ICP90A", "IC40A"])
+    assert by_method.verdict.tolist() == ["WARNING", "WARNING", "FAIL"]
+    # A reading below a limit inside the window could lie on either side, so it breaks the
+    # succession; a control not read for the element is no observation and is passed over.
+    bounded = judged([1120.0, 1000.0, 1120.0], censored=[False, True, False])
+    assert bounded.verdict.tolist() == ["WARNING", "UNASSESSABLE", "WARNING"]
+    unread = judged([1120.0, float("nan"), 1120.0])
+    assert unread.verdict.tolist() == ["WARNING", "UNASSESSABLE", "FAIL"]
+
+
 def test_crm_without_a_window_falls_back_to_the_named_bias_rule():
     certified = (_certified(low_2sd_ppm=None, high_2sd_ppm=None),)
     passing = qc_controls.crm_assessment(
@@ -118,6 +149,26 @@ def test_crm_without_a_window_falls_back_to_the_named_bias_rule():
         pd.DataFrame([{"code": "STD-1", "element": "Cu", "value_ppm": 1400.0}]), certified
     ).iloc[0]
     assert failing["verdict"] == "FAIL"
+
+
+def test_a_field_pxrf_reading_without_a_window_is_held_to_method_6200_s_twenty_per_cent():
+    certified = (_certified(low_2sd_ppm=None, high_2sd_ppm=None),)
+    assert (qc_controls.PXRF_BIAS_LIMIT.pct, qc_controls.LABORATORY_BIAS_LIMIT.pct) == (20.0, 30.0)
+
+    def judged(value_ppm: float, **flags):
+        reading = pd.DataFrame([{"code": "STD-1", "element": "Cu", "value_ppm": value_ppm} | flags])
+        return qc_controls.crm_assessment(
+            reading, certified, bias_limit=qc_controls.PXRF_BIAS_LIMIT
+        ).iloc[0]
+
+    # 25 % high passes the laboratory's window and fails the field instrument's.
+    high = judged(1250.0)
+    assert high["verdict"] == "FAIL"
+    assert "±20%" in high["criterion"] and "Method 6200" in high["criterion"]
+    assert judged(1190.0)["verdict"] == "PASS" and judged(790.0)["verdict"] == "FAIL"
+    # A reading below a limit under the window's low end (800 ppm) cannot be the material.
+    assert judged(750.0, censored=True)["verdict"] == "FAIL"
+    assert judged(850.0, censored=True)["verdict"] == "UNASSESSABLE"
 
 
 def test_blank_upper_bound_and_uncertified_element_are_their_own_verdicts():

@@ -356,7 +356,7 @@ def _surface_notes(population: PopulationZonation, surface: Surface, counts: dic
         notes.append(
             f"Normal-score simple kriging on a {variogram.get('model', 'spherical')} variogram "
             f"with a nugget share of {variogram.get('nugget_share', float('nan')):.2f} and a range "
-            f"of {variogram.get('range_m', float('nan')):,.0f} m. Leave-one-out skill "
+            f"of {drawing.range_text(variogram)}. Leave-one-out skill "
             f"{check.get('skill', float('nan')):.2f}: the share of a withheld sample's score "
             "variance the kriging explains."
         )

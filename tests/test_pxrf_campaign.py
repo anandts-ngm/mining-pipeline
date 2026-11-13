@@ -245,6 +245,95 @@ def test_configured_qa_source_and_certificates_are_used(tmp_path):
     assert data.blanks.verdict.tolist() == ["ABOVE_CERTIFIED"]
 
 
+def test_a_reference_reading_whose_certificate_states_no_sd_is_held_to_twenty_per_cent(tmp_path):
+    """The 502d reading of 200 ppm is 25 % above a certified 160 ppm: within the laboratory's
+    30 % window, beyond the 20 % a field pXRF calibration check allows (Method 6200)."""
+
+    spec = spec_for(tmp_path).model_copy(
+        update={"certificates": TableSource(path=Path("cert.csv"))}
+    )
+    verdicts = {}
+    for certified in (160.0, 170.0):
+        pd.DataFrame([{"code": "502d", "element": "Cu", "unit": "ppm", "value": certified}]).to_csv(
+            tmp_path / "cert.csv", index=False
+        )
+        (row,) = process_campaign(spec).crm.to_dict("records")
+        verdicts[certified] = row["verdict"]
+        assert "±20%" in row["criterion"]
+    assert verdicts == {160.0: "FAIL", 170.0: "PASS"}
+
+
+def _censored_population(share: float, *, limit_recorded: bool):
+    """400 samples of a lognormal background with three high ones, read below a detection limit
+    at the given share: as a pXRF sample table and as the laboratory results of the same
+    samples. Without a recorded limit the pXRF table says only ``<LOD``, and the laboratory
+    table states the limit the pXRF rule assumes, the smallest detected value."""
+
+    rng = np.random.default_rng(5)
+    true = np.r_[rng.lognormal(np.log(40.0), 0.5, 400), 900.0, 1200.0, 2500.0]
+    limit = float(np.quantile(true, share))
+    below = true < limit
+    stated = limit if limit_recorded else float(true[~below].min())
+    samples = pd.DataFrame(
+        {
+            "sample_id": [f"S{n}" for n in range(len(true))],
+            "Cu_ppm": np.where(below, np.nan, true),
+            "Cu_raw": np.where(below, "<LOD", "value"),
+            "Cu_detection_limit_ppm": np.where(below & limit_recorded, limit, np.nan),
+        }
+    )
+    laboratory = pd.DataFrame(
+        {
+            "element": "Cu",
+            "method": "IC40A",
+            "value_ppm": np.where(below, np.nan, true),
+            "censored": below,
+            "detection_limit_ppm": np.where(below, stated, np.nan),
+            "over_limit": False,
+        }
+    )
+    return true, samples, laboratory
+
+
+@pytest.mark.parametrize("limit_recorded", [True, False])
+def test_a_pxrf_fence_counts_its_samples_below_detection_as_a_laboratory_fence_does(
+    limit_recorded,
+):
+    """A fence drawn from the detections alone sits low, because the lowest part of the
+    background is missing from its quartiles. The pXRF fence counts the samples below detection
+    under their limits, or under the smallest detected value where no limit was recorded, by
+    the rule the laboratory populations are fenced by, and refuses a fence where its lower
+    quartile lies below detection."""
+
+    from mining_pipeline.core.geochemistry import geochem
+    from mining_pipeline.core.geochemistry.assay_populations import element_fences
+    from mining_pipeline.core.geochemistry.pxrf_campaign.workflow import screen_samples
+
+    true, samples, laboratory = _censored_population(0.2, limit_recorded=limit_recorded)
+    (pxrf,) = screen_samples(samples, ("Cu",), "soil").to_dict("records")
+    (lab,) = element_fences(laboratory).to_dict("records")
+    assert pxrf["threshold_ppm"] == pytest.approx(lab["threshold_ppm"])
+    assert (pxrf["detections"], pxrf["below_detection"]) == (322, 81)
+    assert pxrf["limits_assumed"] == (0 if limit_recorded else 81)
+    whole, _ = geochem.background_fence(true)
+    detections_alone, _ = geochem.background_fence(true[true >= np.quantile(true, 0.2)])
+    assert whole is not None and detections_alone is not None
+    assert pxrf["threshold_ppm"] == pytest.approx(whole, rel=0.03)
+    assert detections_alone < 0.95 * whole
+    # The three high samples and the two highest of the background lie above the fence.
+    assert pxrf["anomalies"] == int((true > pxrf["threshold_ppm"]).sum()) == 5
+    assert samples.Cu_anomalous.sum() == 5
+    assert samples.Cu_anomalous[samples.Cu_ppm.isna()].isna().all()
+    for share in (0.25, 0.5, 0.75):
+        _, samples, laboratory = _censored_population(share, limit_recorded=limit_recorded)
+        (pxrf,) = screen_samples(samples, ("Cu",), "soil").to_dict("records")
+        (lab,) = element_fences(laboratory).to_dict("records")
+        assert not pxrf["screenable"] and pd.isna(lab["threshold_ppm"])
+        assert pxrf["reason"] == lab["reason"]
+        assert "below detection limits" in pxrf["reason"]
+        assert samples.Cu_anomalous.isna().all()
+
+
 def test_qgis_sample_colours_cover_extreme_detected_values(tmp_path):
     from mining_pipeline.core.geochemistry.pxrf_accuracy import GateRule
     from mining_pipeline.engine.workflows.assay_process import laboratory_results

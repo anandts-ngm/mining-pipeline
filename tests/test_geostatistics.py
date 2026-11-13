@@ -110,6 +110,25 @@ def test_weighted_fit_recovers_a_known_structure_and_respects_the_nugget_floor()
     assert 0.6 < fitted.total < 1.8
 
 
+def test_a_range_fitted_under_a_known_total_reaches_no_further_than_the_lags_used():
+    """The scores' structure reaches 900 m and the lags stop at 300 m, where the variogram is
+    still far below its sill of one: the fit may not say the sill is reached at a distance no
+    pair was measured at, so the range stops at the longest lag used."""
+
+    rng = np.random.default_rng(21)
+    points = rng.uniform(0, 1000, size=(500, 2))
+    truth = CovarianceModel("spherical", sill=0.9, range_m=900.0, nugget=0.1)
+    values = _field(truth, points, seed=22)
+    experimental = experimental_variogram(points, values, lag_m=50.0, max_distance_m=300.0)
+    longest = float(experimental.lag_m.max())
+    fitted = fit_variogram(experimental, kind="spherical", total=1.0)
+    assert fitted.range_m <= longest * (1 + 1e-9)
+    assert fitted.total == pytest.approx(1.0)
+    # Only lags with enough pairs are used, so they are the ones that bound the range.
+    few = experimental.assign(pairs=np.where(experimental.lag_m > 200.0, 5, experimental.pairs))
+    assert fit_variogram(few, total=1.0, minimum_pairs=30).range_m <= 200.0
+
+
 def test_censored_readings_are_zero_only_when_their_limit_rules_out_exceeding():
     values = np.array([500.0, 20.0, np.nan, np.nan, np.nan])
     censored = np.array([False, False, True, True, False])

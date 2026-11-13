@@ -99,8 +99,10 @@ class Population:
     #: The id of the ``assays.process`` run ``accuracy`` was measured against.
     compared_with: str | None = None
     #: A pXRF population's laboratory gate, one row per element (``passes``, ``level``,
-    #: ``pairs``, ``r``, ``r2``, ``reason`` and ``borrowed_from``; ``pXRF_element_gate.csv``);
-    #: empty for a laboratory population, whose results are the reference.
+    #: ``pairs``, ``r``, ``r2``, the interval ``r_low`` to ``r_high``, ``marginal``, ``reason``,
+    #: ``borrowed_from`` and the value ranges a borrowed verdict was checked on;
+    #: ``pXRF_element_gate.csv``); empty for a laboratory population, whose results are the
+    #: reference.
     gate: pd.DataFrame = field(default_factory=pd.DataFrame)
     #: What the run recorded of the population beside its tables, for the package's Table 1:
     #: the assay run's population facts (``Assay_Summary.json``), or the pXRF run's provenance
@@ -876,6 +878,8 @@ def _held_out_note(population: Population, held: dict[str, str]) -> str:
 # ---- pXRF against the laboratory -------------------------------------------------------------
 #: Table rows a pXRF-against-laboratory sheet holds above its notes.
 ACCURACY_ROWS = 36
+#: What follows an r whose confidence interval spans the gate's level (the run's ``marginal``).
+MARGINAL_MARK = "*"
 
 
 def _accuracy_blocks(c: _Context) -> list[list[tuple[str, ...]]]:
@@ -903,7 +907,13 @@ def _accuracy_blocks(c: _Context) -> list[list[tuple[str, ...]]]:
         number = finite_float(row.get("r"))
         if np.isnan(number):
             return map_sheets.MISSING
-        return f"{number:.2f}" + (" (log)" if row.get("regression_scale") == "log10" else "")
+        # A run made before the interval was recorded has no such column, and marks nothing.
+        marginal = str(row.get("marginal")).strip().casefold() == "true"
+        return (
+            f"{number:.2f}"
+            + (MARGINAL_MARK if marginal else "")
+            + (" (log)" if row.get("regression_scale") == "log10" else "")
+        )
 
     blocks = []
     for population in c.populations:
@@ -995,7 +1005,10 @@ def _gate_note(c: _Context) -> str:
         f"comparison with at least {int(rule['minimum_pairs'])} pairs judges it and every such "
         f"comparison reaches r {float(rule['minimum_r']):g}; otherwise it is held out (the "
         "laboratory gate of the company processing standard). Definitive level is not claimed: "
-        "the equivalence test Method 6200 asks for it is not run."
+        "the equivalence test Method 6200 asks for it is not run. "
+        f"{MARGINAL_MARK} marks an r whose 95 % confidence interval (Fisher's z transform) spans "
+        "that level: the pairs do not settle which side of it the element lies on, and the run's "
+        "gate table gives the interval."
     )
 
 

@@ -175,7 +175,9 @@ class LaboratoryGateFrom(Contract):
     """The population of the same campaign whose laboratory verdicts a population without
     laboratory pairs of its own takes, and why it may: the same instrument (the same serial
     number where the readings record one, else the same model, which ``basis`` must justify)
-    on the same sample medium."""
+    on the same sample medium. When the readings are read, a passing verdict is taken only for
+    an element whose values here lie within the range that population's laboratory pairs cover
+    (``pxrf_accuracy.borrowed_gate``)."""
 
     population: str
     basis: str = Field(min_length=1)

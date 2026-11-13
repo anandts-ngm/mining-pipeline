@@ -9,7 +9,9 @@ control material from a declared sample register.
 
 Each certificate is one batch. A reference material is judged on accuracy against its
 certified values (``qc_controls.crm_assessment``: within 2SD passes, 2-3SD warns, beyond 3SD
-fails), and judges its batch only where its certified value exceeds
+fails, and so does the second of two successive readings of one material by one method beyond
+2SD on the same side, in the order the certificates are declared and list their samples), and
+judges its batch only where its certified value exceeds
 ``judging_detection_multiple`` times the laboratory's detection limit; closer to the limit a
 certified value lies within the laboratory's reporting step and counting error. A blank is
 judged on contamination instead (``qc_controls.blank_contamination``): it fails where it reads
@@ -789,7 +791,11 @@ def _assessment(primary: pd.DataFrame, certified, spec: AssaySpec) -> pd.DataFra
     parts = []
     references = controls[controls.kind.eq(ControlKind.CRM.value)]
     if len(references):
-        parts.append(qc_controls.crm_assessment(references, certified))
+        parts.append(
+            qc_controls.crm_assessment(
+                references, certified, bias_limit=qc_controls.LABORATORY_BIAS_LIMIT
+            )
+        )
     blanks = controls[controls.kind.eq(ControlKind.BLANK.value)]
     if len(blanks):
         parts.append(
@@ -833,6 +839,11 @@ def _failure_text(row) -> str:
         return f"{reading} above its contamination ceiling of {ceiling:.4g} ppm"
     level = float(row.certified_level_ppm)
     if row.certified_ppm is not None and not pd.isna(row.certified_ppm):
+        if str(row.criterion).startswith(qc_controls.TWO_OF_TWO_RULE):
+            return (
+                f"{reading} against {level:.4g} ppm certified, the second successive reading "
+                f"of the material beyond its 2SD window on one side ({qc_controls.TWO_OF_TWO_RULE})"
+            )
         return f"{reading} against {level:.4g} ppm certified, beyond its 3SD window"
     return f"{reading} against a certified bound of {level:.4g} ppm"
 

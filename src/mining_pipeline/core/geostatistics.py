@@ -269,7 +269,11 @@ def fit_variogram(
     the repeat precision of the instrument, so the fit cannot claim the data are more precise
     than their own repeats. A known ``total`` variance (one, for normal scores) fixes the sill
     at ``total - nugget``, as :func:`fit_anisotropic_variogram` does, so only the nugget share
-    and the range are fitted.
+    and the range are fitted. The range then reaches no further than the longest lag used: with
+    the sill fixed, a longer range would state where the variogram reaches that sill from
+    distances at which no pair was measured. With a free sill the range may reach three times
+    the longest lag, so a variogram still rising there is fitted as the start of a longer
+    structure whose sill is fitted with it.
     """
 
     from scipy.optimize import least_squares
@@ -300,7 +304,7 @@ def fit_variogram(
             x0=np.asarray([min(max(floor, 0.1 * known), ceiling * 0.999), float(np.median(h))]),
             bounds=(
                 np.asarray([floor, float(h.min())]),
-                np.asarray([ceiling, float(h.max()) * 3.0]),
+                np.asarray([ceiling, float(h.max())]),
             ),
         )
         nugget, range_m = (float(v) for v in solution.x)
@@ -642,7 +646,8 @@ def _tail_slope(values: np.ndarray, scores: np.ndarray) -> float:
 
 @dataclass(frozen=True)
 class NormalScore:
-    """A monotone map between values and standard normal scores, fitted to a sample.
+    """A monotone map between values and standard normal scores, fitted to a sample
+    (:meth:`fit`) or taken from a distribution's shares (:meth:`from_distribution`).
 
     Each distinct value takes the score of the middle of its share of the weighted cumulative
     distribution, so tied values (a detection limit, a rounded reading) share one score. Between
@@ -658,8 +663,6 @@ class NormalScore:
 
     @classmethod
     def fit(cls, values, weights=None) -> NormalScore:
-        from scipy.stats import norm
-
         v = np.asarray(values, dtype=float).reshape(-1)
         w = np.ones(len(v)) if weights is None else np.asarray(weights, dtype=float).reshape(-1)
         if w.shape != v.shape:
@@ -673,14 +676,36 @@ class NormalScore:
             raise ValueError("a normal-score transform needs at least two distinct values")
         cumulative = np.cumsum(w) / w.sum()
         end = cumulative[np.append(first[1:], len(v)) - 1]
-        start = np.append(0.0, end[:-1])
+        return cls.from_distribution(distinct, np.append(0.0, end[:-1]), end)
+
+    @classmethod
+    def from_distribution(cls, values, below, at_or_below) -> NormalScore:
+        """The map of a distribution given by its increasing ``values`` and the shares of the
+        population ``below`` each and ``at_or_below`` each.
+
+        A sample is one such distribution (:meth:`fit`), and a population with results below
+        detection another, whose shares come from a censored-data estimate. A value with no
+        share of its own (the same share below it as at or below it, as at a detection limit
+        under every detection) takes the normal quantile of that share.
+        """
+
+        from scipy.stats import norm
+
+        v = np.asarray(values, dtype=float).reshape(-1)
+        start = np.asarray(below, dtype=float).reshape(-1)
+        end = np.asarray(at_or_below, dtype=float).reshape(-1)
+        if len(v) < 2 or not (v.shape == start.shape == end.shape):
+            raise ValueError("a normal-score transform needs at least two distinct values")
         scores = norm.ppf((start + end) / 2.0)
-        tail = max(2, math.ceil(len(distinct) / 10))
+        rising = (np.diff(v) > 0).all() and (np.diff(scores) >= 0).all()
+        if not (rising and np.isfinite(scores).all()):
+            raise ValueError("a distribution's values and shares must rise together, within (0, 1)")
+        tail = max(2, math.ceil(len(v) / 10))
         return cls(
-            distinct,
+            v,
             scores,
-            _tail_slope(distinct[:tail], scores[:tail]),
-            _tail_slope(distinct[-tail:], scores[-tail:]),
+            _tail_slope(v[:tail], scores[:tail]),
+            _tail_slope(v[-tail:], scores[-tail:]),
         )
 
     def forward(self, values) -> np.ndarray:

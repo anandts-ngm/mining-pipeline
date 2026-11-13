@@ -61,14 +61,16 @@ def laboratory(
     cu=None,
     mo=None,
     crm_copper="1000",
+    second_crm_copper="1000",
     blank=None,
     accepted=None,
     ore_grade=None,
 ) -> Path:
     """Two SGS batches of 30 soil samples each, with their controls, register and certificates.
 
-    ``ore_grade`` adds a second copper method to both certificates, which reads only the
-    laboratory ids it names, with the value given.
+    ``crm_copper`` is the first batch's reference reading of copper and ``second_crm_copper``
+    the second batch's. ``ore_grade`` adds a second copper method to both certificates, which
+    reads only the laboratory ids it names, with the value given.
     """
 
     tmp_path.mkdir(parents=True, exist_ok=True)
@@ -89,7 +91,7 @@ def laboratory(
     ]
     second = [(f"S{n}-SS", soil[n]) for n in range(31, STATIONS + 1)]
     second += [
-        ("C2-SS", ["1000", "51", "301", "-", "-"]),
+        ("C2-SS", [second_crm_copper, "51", "301", "-", "-"]),
         ("D31-SS", [soil[31][0], soil[31][1], soil[31][2], "-", "-"]),
         ("X1-SS", ["11", "1.1", "41", "-", "-"]),
     ]

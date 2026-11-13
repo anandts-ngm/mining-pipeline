@@ -130,9 +130,14 @@ def surface_population(
 def crm_calibration(crm: pd.DataFrame, *, maximum_bias_pct: float) -> pd.DataFrame:
     """Per population and element: the median recovery bias on certified material and its verdict.
 
-    ``quantitative`` is True where the median bias lies within ``maximum_bias_pct``, False
-    beyond it, and missing where no certified value of the element was read.
+    ``maximum_bias_pct`` is judged on the recovery factor, the reading over the certified value,
+    both ways: a limit of 100 % is the factor 2, so ``quantitative`` is True where the median
+    recovery lies between a half and twice the certified value, False beyond either, and
+    missing where no certified value of the element was read. A bias in per cent cannot fall
+    below -100, so the same number of per cent on the low side would never hold an element out.
     """
+
+    factor = 1.0 + maximum_bias_pct / 100.0
 
     columns = [
         "population",
@@ -151,7 +156,7 @@ def crm_calibration(crm: pd.DataFrame, *, maximum_bias_pct: float) -> pd.DataFra
     for (population, element), group in crm.groupby(["population", "element"]):
         bias = pd.to_numeric(group["bias_pct"], errors="coerce").dropna()
         median = float(bias.median()) if len(bias) else None
-        quantitative = None if median is None else abs(median) <= maximum_bias_pct
+        recovery = None if median is None else 1.0 + median / 100.0
         rows.append(
             {
                 "population": population,
@@ -159,13 +164,14 @@ def crm_calibration(crm: pd.DataFrame, *, maximum_bias_pct: float) -> pd.DataFra
                 "crm_readings": len(bias),
                 "crm_codes": ";".join(sorted(group.loc[bias.index, "code"].astype(str).unique())),
                 "median_bias_pct": median,
-                "recovery_factor": None if median is None else 1.0 + median / 100.0,
+                "recovery_factor": recovery,
                 "verdicts": ";".join(sorted(group["verdict"].astype(str).unique())),
-                "quantitative": quantitative,
+                "quantitative": None if recovery is None else 1.0 / factor <= recovery <= factor,
                 "basis": "no certified value read"
-                if median is None
-                else f"median bias {median:+.0f}% against a declared limit of "
-                f"{maximum_bias_pct:g}%",
+                if recovery is None
+                else f"median bias {median:+.0f}% (recovery {recovery:.2f}) against a declared "
+                f"limit of {maximum_bias_pct:g}%: between {1.0 / factor:.3g} and {factor:.3g} "
+                "times the certified value",
             }
         )
     return pd.DataFrame(rows, columns=columns)

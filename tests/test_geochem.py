@@ -25,6 +25,37 @@ def test_reverse_km_retains_censored_mass_and_handles_tied_detection_limits():
     np.testing.assert_allclose(geochem.reverse_km_quantiles([2, 3], [3], [0.5, 1]), [2, 3])
 
 
+def test_the_reverse_km_distribution_gives_each_detection_its_share_and_takes_weights():
+    """The estimate of the first case above, as shares: half the population at 2, a quarter at
+    4 and at 8. A weight counts as that many equal observations, and unit weights reproduce
+    scipy's Kaplan-Meier estimate of the reflected data."""
+
+    from scipy.stats import CensoredData, ecdf
+
+    distribution = geochem.reverse_km_distribution([2, 4, 8], [3])
+    np.testing.assert_allclose(distribution.values, [2, 4, 8])
+    np.testing.assert_allclose(distribution.below, [0, 0.5, 0.75])
+    np.testing.assert_allclose(distribution.at_or_below, [0.5, 0.75, 1])
+    # Two <5 records under two detections: half the population lies below the first detection.
+    assert geochem.reverse_km_distribution([10, 20], [5, 5]).below[0] == pytest.approx(0.5)
+    weighted = geochem.reverse_km_distribution(
+        [2, 4, 8], [3, 5], detected_weights=[2, 1, 3], limit_weights=[1, 2]
+    )
+    repeated = geochem.reverse_km_distribution([2, 2, 4, 8, 8, 8], [3, 5, 5])
+    np.testing.assert_allclose(weighted.at_or_below, repeated.at_or_below)
+    np.testing.assert_allclose(weighted.below, repeated.below)
+    rng = np.random.default_rng(2)
+    detected, limits = rng.lognormal(3, 1, 80).round(1), rng.lognormal(2.5, 0.5, 40).round(1)
+    survival = ecdf(CensoredData(uncensored=-detected, right=-limits)).sf
+    at_detections = np.isin(-survival.quantiles, detected)
+    np.testing.assert_allclose(
+        geochem.reverse_km_distribution(detected, limits).below,
+        survival.probabilities[at_detections][::-1],
+    )
+    with pytest.raises(ValueError, match="one positive weight"):
+        geochem.reverse_km_distribution([2, 4], [3], detected_weights=[1, 0])
+
+
 def test_censor_aware_fence_reports_unidentified_quartiles_without_substitution():
     detected = np.arange(10.0, 20.0)
     fence, reason = geochem.background_fence(detected, detection_limits=np.ones(10) * 5)

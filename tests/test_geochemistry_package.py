@@ -458,10 +458,38 @@ def test_a_pxrf_population_is_compared_with_the_laboratory_of_the_same_samples(t
     rows = _accuracy_blocks(context)[0]  # ty: ignore[invalid-argument-type]
     assert rows[0][:6] == (soil.name, "Field (Bruker)", "Cu", "IC40A", str(len(copper)), "0.70")
     assert rows[0][-2:] == ("1.00", "used")
+    # An r whose confidence interval spans the gate's level is marked on the sheet.
+    field.accuracy = field.accuracy.assign(r=0.72, marginal=True)
+    assert _accuracy_blocks(context)[0][0][-2] == "0.72*"  # ty: ignore[invalid-argument-type]
     # The package draws the comparison only beside the laboratory run it was measured against.
     soil.run_id = "another_assay_run"
     with pytest.raises(ValueError, match="compared with assay run assay_run, but the package"):
         write_package(tmp_path / "package", None, [field, soil])  # ty: ignore[invalid-argument-type]
+
+
+def test_table_1_states_each_comparison_s_r_with_its_interval_and_says_where_it_is_marginal():
+    from types import SimpleNamespace
+
+    from mining_pipeline.products import table1
+
+    accuracy = pd.DataFrame(
+        [
+            {
+                "laboratory_population": "soil", "element": "Cu", "method": "IC40A", "pairs": 12,
+                "pxrf_over_laboratory": 0.9, "within_window": 0.5,
+                "within_window_after_factor": 0.75, "rank_correlation": 0.8,
+                "regression_scale": "log10", "r": 0.72, "r2": 0.5184, "r_low": 0.25,
+                "r_high": 0.92, "marginal": True,
+            }
+        ]
+    )  # fmt: skip
+    population = SimpleNamespace(name="Field", accuracy=accuracy, compared_with="assay_run")
+    (row,) = table1._accuracy(population, "pxrf.process run r1", ["Cu"], {})
+    assert "r 0.72 (r2 0.52, 95 % interval 0.25 to 0.92) on logarithms, marginal" in row.statement
+    # A run made before the interval was recorded states r alone.
+    population.accuracy = accuracy.drop(columns=["r_low", "r_high", "marginal"])
+    (row,) = table1._accuracy(population, "pxrf.process run r1", ["Cu"], {})
+    assert row.statement.endswith("r 0.72 (r2 0.52) on logarithms.")
 
 
 def test_the_comparison_runs_onto_further_sheets_keeping_each_pair_together():

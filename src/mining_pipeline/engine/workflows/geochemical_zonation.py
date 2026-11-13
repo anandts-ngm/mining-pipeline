@@ -18,6 +18,7 @@ The registered operation ``interpretation.geochemical-zonation`` reads a native 
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -33,6 +34,7 @@ from mining_pipeline.core.geochemistry.zonation import (
     grid_axes,
     map_quantity,
     nearest_spacing,
+    population_extent,
     proximal_vector,
     proximity_index,
     quantity_bounds,
@@ -99,12 +101,15 @@ class GridSpec(_Contract):
     (``zonation.nearest_spacing``, the median distance from a sample to its nearest neighbour):
     the cell, the reach, the variogram's lag and longest lag and the declustering cell are each
     a declared multiple of it, so two licences sampled at different spacings are gridded alike.
-    The processing standard sets them; ``basis`` may add a licence's own words."""
+    The longest lag also stops at a declared fraction of the population's extent
+    (``zonation.population_extent``), whichever is the shorter. The processing standard sets
+    them; ``basis`` may add a licence's own words."""
 
     cell_spacing_fraction: float = Field(default=0.25, gt=0)
     reach_spacing_factor: float = Field(default=1.5, gt=0)
     lag_spacing_factor: float = Field(default=1.0, gt=0)
     max_lag_spacing_factor: float = Field(default=15.0, gt=0)
+    max_lag_extent_fraction: float = Field(default=0.5, gt=0, le=1)
     #: None leaves the samples undeclustered.
     declustering_spacing_factor: float | None = Field(default=2.0, gt=0)
     informed_relative_variance: float = Field(default=0.75, gt=0, lt=1)
@@ -116,15 +121,31 @@ class GridSpec(_Contract):
     minimum_index_skill: float = Field(default=0.1, ge=0, lt=1)
     basis: str = ""
 
-    def settings(self, spacing_m: float) -> SurfaceSettings:
-        """The settings of one population whose station spacing is ``spacing_m``."""
+    def longest_lag(self, spacing_m: float, extent_m: float) -> tuple[float, str]:
+        """The longest variogram lag of a population and which rule set it: its ``station
+        spacing`` (``max_lag_spacing_factor`` spacings) or its ``extent`` (the whole lags within
+        ``max_lag_extent_fraction`` of the longest distance between two of its samples),
+        whichever is the shorter."""
+
+        lag = self.lag_spacing_factor * spacing_m
+        by_spacing = self.max_lag_spacing_factor * spacing_m
+        by_extent = math.floor(self.max_lag_extent_fraction * extent_m / lag) * lag
+        if by_spacing <= by_extent:
+            return by_spacing, "station spacing"
+        # A variogram is fitted to three lags or more, so a population whose extent holds
+        # fewer than two keeps two: its settings stay valid and no variogram is fitted to it.
+        return max(by_extent, 2.0 * lag), "extent"
+
+    def settings(self, spacing_m: float, extent_m: float) -> SurfaceSettings:
+        """The settings of one population whose station spacing is ``spacing_m`` and whose
+        samples lie at most ``extent_m`` apart."""
 
         return SurfaceSettings(
             cell_m=self.cell_spacing_fraction * spacing_m,
             reach_m=self.reach_spacing_factor * spacing_m,
             informed_relative_variance=self.informed_relative_variance,
             lag_m=self.lag_spacing_factor * spacing_m,
-            max_lag_m=self.max_lag_spacing_factor * spacing_m,
+            max_lag_m=self.longest_lag(spacing_m, extent_m)[0],
             variogram=self.variogram,
             minimum_pairs=self.minimum_pairs,
             minimum_measured=self.minimum_measured,
@@ -404,7 +425,8 @@ def _surface_population(
     samples = source.samples
     xy = samples[["easting", "northing"]].to_numpy(float)
     spacing = nearest_spacing(xy)
-    settings = spec.grid.settings(spacing)
+    extent = population_extent(xy)
+    settings = spec.grid.settings(spacing, extent)
     xs, ys = grid_axes(xy, settings)
     surfaces = []
     for quantity in quantities:
@@ -460,10 +482,12 @@ def _surface_population(
             "instrument": item.instrument,
             "samples": len(samples),
             "station_spacing_m": spacing,
+            "extent_m": extent,
             "cell_m": settings.cell_m,
             "reach_m": settings.reach_m,
             "lag_m": settings.lag_m,
             "max_lag_m": settings.max_lag_m,
+            "max_lag_limit": spec.grid.longest_lag(spacing, extent)[1],
             "declustering_cell_m": settings.declustering_cell_m,
             "not_quantitative": excluded,
             "quantities": {s.quantity.name: s.summary for s in surfaces},
@@ -725,7 +749,11 @@ def _laboratory_gate(spec: ZonationSpec, campaign, populations, elements, assay_
     trench wall, so drilled and trench readings keep their reference-material check alone."""
 
     from mining_pipeline.core.datasets.values import optional_finite
-    from mining_pipeline.core.geochemistry.pxrf_accuracy import standard_rule
+    from mining_pipeline.core.geochemistry.pxrf_accuracy import (
+        BORROW_COVERAGE,
+        CONFIDENCE,
+        standard_rule,
+    )
     from mining_pipeline.core.geochemistry.pxrf_campaign.workflow import laboratory_gates
     from mining_pipeline.engine.workflows.assay_process import laboratory_results
 
@@ -753,6 +781,9 @@ def _laboratory_gate(spec: ZonationSpec, campaign, populations, elements, assay_
                     "passes": bool(row["passes"]),
                     "level": str(row["level"]),
                     "r": optional_finite(row["r"]),
+                    "r_low": optional_finite(row["r_low"]),
+                    "r_high": optional_finite(row["r_high"]),
+                    "marginal": bool(row["marginal"]),
                     "pairs": int(optional_finite(row["pairs"]) or 0),
                     "reason": str(row["reason"]),
                 }
@@ -762,6 +793,8 @@ def _laboratory_gate(spec: ZonationSpec, campaign, populations, elements, assay_
     return held, {
         "assay_run": laboratory.run_id if laboratory is not None else None,
         "rule": rule.model_dump(mode="json"),
+        "r_interval_confidence": CONFIDENCE,
+        "borrow_coverage": BORROW_COVERAGE,
         "populations": record,
         "basis": "Surface pXRF elements are mapped only where the laboratory results of the same "
         "samples support them; drilled and trench pXRF keep the reference-material check alone.",

@@ -97,7 +97,7 @@ def _surface_notes(surface: Surface, population: PopulationZonation) -> list[str
     cv = summary["cross_validation"]
     notes.append(
         f"Method: {summary['method']}; spherical variogram, nugget share "
-        f"{variogram['nugget_share']:.2f}, range {variogram['range_m']:,.0f} m."
+        f"{variogram['nugget_share']:.2f}, range {drawing.range_text(variogram)}."
     )
     if "skill" in cv:
         notes.append(

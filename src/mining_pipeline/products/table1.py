@@ -747,7 +747,17 @@ def _accuracy(p: Any, run: str, elements: Sequence[str], names: Mapping[str, str
             r = pd.to_numeric(row.get("r"), errors="coerce")
             if pd.notna(r):
                 scale = " on logarithms" if row.get("regression_scale") == "log10" else ""
-                text += f", r {r:.2f} (r2 {r * r:.2f}){scale}"
+                low = pd.to_numeric(row.get("r_low"), errors="coerce")
+                high = pd.to_numeric(row.get("r_high"), errors="coerce")
+                interval = (
+                    f", 95 % interval {low:.2f} to {high:.2f}"
+                    if pd.notna(low) and pd.notna(high)
+                    else ""
+                )
+                marginal = str(row.get("marginal")).strip().casefold() == "true"
+                text += f", r {r:.2f} (r2 {r * r:.2f}{interval}){scale}" + (
+                    ", marginal" if marginal else ""
+                )
             parts.append(text)
         if parts:
             name = names.get(str(laboratory), str(laboratory))

@@ -15,11 +15,13 @@ Five judgements carry the method.
   interpolation as the interval it is; a ratio with two limits, or with an element that was not
   analysed, is absent. Nothing is computed from a zero.
 * **Transform.** Concentrations and their ratios are skewed, so a quantity is kriged as normal
-  scores (:class:`~mining_pipeline.core.geostatistics.NormalScore`) fitted to its measured values
-  with cell declustering. A bound enters as the standard normal truncated to its interval, at the
-  interval's mean with the interval's variance as extra error, as the drilled grade model does
-  in three dimensions. One variogram of the scores, with its sill fixed at one, serves the median
-  and the P10 and P90 alike.
+  scores (:class:`~mining_pipeline.core.geostatistics.NormalScore`) of its population's
+  distribution: the measured values and the results below a limit together, by the reverse
+  Kaplan-Meier estimate with cell-declustering weights, so that a limit scores as the normal
+  quantile of the share of the population below it. A bound enters as the standard normal
+  truncated to its interval, at the interval's mean with the interval's variance as extra
+  error, as the drilled grade model does in three dimensions. One variogram of the scores,
+  with its sill fixed at one, serves the median and the P10 and P90 alike.
 * **Sparse elements.** Where too few values are measured to describe a distribution (portable
   XRF reads W, Sn and Bi below detection almost everywhere), the element is mapped instead as the
   probability of exceeding a level, by indicator kriging: a reading whose limit lies under the
@@ -47,6 +49,7 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.geochemistry import geochem
 from mining_pipeline.core.geostatistics import (
     CovarianceModel,
     Kind,
@@ -67,6 +70,7 @@ __all__ = [
     "grid_axes",
     "map_quantity",
     "nearest_spacing",
+    "population_extent",
     "proximal_highs",
     "proximal_vector",
     "proximity_index",
@@ -231,6 +235,23 @@ def nearest_spacing(xy) -> float:
     return spacing
 
 
+def population_extent(xy) -> float:
+    """The longest distance between two located samples: how far the population reaches.
+
+    A variogram is read to half of it at most. At a longer lag every pair joins the opposite
+    edges of the sampled ground and the samples in its middle have no partner, so the lag
+    describes the edges, not the population.
+    """
+
+    from scipy.spatial.distance import pdist
+
+    points = np.asarray(xy, dtype=float)
+    points = points[np.isfinite(points).all(axis=1)]
+    if len(points) < 2:
+        raise ValueError("an extent needs at least two located samples")
+    return float(pdist(points).max())
+
+
 def quantity_bounds(wide: pd.DataFrame, quantity: Quantity) -> pd.DataFrame:
     """Per sample: the quantity's value, the interval holding its true value, and its state.
 
@@ -383,6 +404,9 @@ def _fit(points, values, settings: SurfaceSettings, *, total: float | None):
     experimental = experimental_variogram(
         points, values, lag_m=settings.lag_m, max_distance_m=settings.max_lag_m
     )
+    # The bins end at a whole number of lags, and rounding can open one more beyond the longest
+    # lag, which the population's extent may not support.
+    experimental = experimental[experimental.lag_m <= settings.max_lag_m].reset_index(drop=True)
     try:
         model = fit_variogram(
             experimental,
@@ -397,21 +421,69 @@ def _fit(points, values, settings: SurfaceSettings, *, total: float | None):
     return experimental, model, ""
 
 
-def _variogram_record(model: CovarianceModel) -> dict[str, Any]:
+def _variogram_record(
+    model: CovarianceModel, experimental: pd.DataFrame, settings: SurfaceSettings
+) -> dict[str, Any]:
+    """The fitted model with the longest lag its fit used, and whether its range lies there.
+
+    A range at the longest lag (or, for an indicator's free sill, beyond it) says the structure
+    was still rising where the lags stop, so the range is a lower limit, not a measurement.
+    """
+
+    used = experimental.lag_m[experimental.pairs >= settings.minimum_pairs]
+    longest = float(used.max())
     return {
         "kind": model.kind,
         "nugget": model.nugget,
         "sill": model.sill,
         "range_m": model.range_m,
         "nugget_share": model.nugget / model.total,
+        "longest_lag_m": longest,
+        "range_reaches_longest_lag": bool(model.range_m >= longest * (1.0 - 1e-6)),
     }
+
+
+def _population_transform(measured, limits, measured_weights, limit_weights) -> NormalScore:
+    """Normal scores of a whole population: its measured values and its results below a limit.
+
+    The shares are the reverse Kaplan-Meier estimate's, so the results below detection hold
+    their part of the distribution, and a limit scores as the normal quantile of the share of
+    the population below it. A transform of the measured values alone would give the smallest
+    of them the lowest scores of all and send every result below detection far beneath them.
+    """
+
+    limits = np.asarray(limits, dtype=float)
+    distribution = geochem.reverse_km_distribution(
+        measured, limits, detected_weights=measured_weights, limit_weights=limit_weights
+    )
+    values, below, at_or_below = distribution.values, distribution.below, distribution.at_or_below
+    # The share below the smallest measured value belongs to results below limits no higher
+    # than it, so all of it lies under the highest of those limits and no value was measured
+    # between that limit and the smallest one: the limit has exactly that share below it.
+    if below[0] > 0:
+        limit = float(np.max(limits[limits <= values[0]]))
+        if limit < values[0]:
+            values = np.r_[limit, values]
+            at_or_below = np.r_[below[0], at_or_below]
+            below = np.r_[below[0], below]
+    return NormalScore.from_distribution(values, below, at_or_below)
 
 
 def _normal_score_surface(
     points, located, lower, upper, measured, quantity, settings, xs, ys, summary
 ) -> Surface:
-    weights = _declustering_weights(points[measured], settings.declustering_cell_m)
-    transform = NormalScore.fit(lower[measured], weights)
+    # A result bounded above alone lies below a limit (an element below detection, or a ratio
+    # whose numerator is). One bounded below alone is open upwards, which the reverse
+    # Kaplan-Meier estimate cannot place, so it enters as its interval on the others' transform.
+    below_limit = located & ~measured & np.isfinite(upper) & (upper > 0)
+    counted = measured | below_limit
+    weights = _declustering_weights(points[counted], settings.declustering_cell_m)
+    transform = _population_transform(
+        lower[measured],
+        upper[below_limit],
+        weights[measured[counted]],
+        weights[below_limit[counted]],
+    )
     usable = located & (np.isfinite(lower) | np.isfinite(upper))
     low = np.where(np.isfinite(lower), lower, 0.0)
     scores, censor_variance = transform.interval(low[usable], upper[usable])
@@ -419,12 +491,14 @@ def _normal_score_surface(
     is_measured = measured[usable]
     experimental, model, failure = _fit(xy[is_measured], scores[is_measured], settings, total=1.0)
     summary["transform"] = {
-        "basis": "normal scores of the measured values, cell-declustered",
+        "basis": "normal scores of the population's distribution, cell-declustered: its "
+        "measured values and its results below a limit, by the reverse Kaplan-Meier estimate",
         "declustering_cell_m": settings.declustering_cell_m,
         "measured": int(is_measured.sum()),
         "bounded": int((~is_measured).sum()),
-        "minimum": float(transform.values[0]),
-        "maximum": float(transform.values[-1]),
+        "below_a_limit": int(below_limit.sum()),
+        "minimum": float(lower[measured].min()),
+        "maximum": float(lower[measured].max()),
         "declustered_median": float(transform.back(np.asarray(0.0))),
     }
     if model is None:
@@ -462,7 +536,7 @@ def _normal_score_surface(
     summary.update(
         status="mapped",
         method="normal-score simple kriging",
-        variogram=_variogram_record(model),
+        variogram=_variogram_record(model, experimental, settings),
         cross_validation={
             "basis": "leave-one-out ordinary kriging of the measured scores (Dubrule 1983)",
             "mean_squared_error": mse,
@@ -530,7 +604,7 @@ def _indicator_surface(points, located, bounds, quantity, settings, xs, ys, summ
     summary.update(
         status="mapped",
         method=f"indicator kriging of P({quantity.label} > {level:g} ppm)",
-        variogram=_variogram_record(model),
+        variogram=_variogram_record(model, experimental, settings),
         cross_validation={
             "basis": "leave-one-out ordinary kriging of the indicators (Dubrule 1983)",
             "brier": float(np.mean((np.clip(cv.predicted, 0, 1) - cv.observed) ** 2)),

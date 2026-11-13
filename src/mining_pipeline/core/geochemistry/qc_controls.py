@@ -14,7 +14,9 @@ one - so the parser here speaks that grammar and normalises everything to ppm.
 Verdict conventions are stamped onto every row they produce, because neither is methodology:
 the two-and-three-sigma CRM windows follow the certificates' own tolerance statements, and the
 30% duplicate tolerance follows the campaign's ``BK26_CRM_30pct_QC`` convention. A consumer
-reading a verdict can always see which rule made it.
+reading a verdict can always see which rule made it: the certificate's window, the 2-2s rule
+for two successive readings beyond 2SD on one side, or, where a certificate states no window,
+the bias limit of a laboratory result or of a field pXRF reading (:class:`BiasLimit`).
 """
 
 from __future__ import annotations
@@ -29,6 +31,10 @@ from mining_pipeline.core.datasets.ingestion import IngestFailure
 from mining_pipeline.core.geochemistry.units import PPM_PER_UNIT
 
 __all__ = [
+    "LABORATORY_BIAS_LIMIT",
+    "PXRF_BIAS_LIMIT",
+    "TWO_OF_TWO_RULE",
+    "BiasLimit",
     "CertifiedValue",
     "CertifiedValueSource",
     "PrecisionModel",
@@ -182,18 +188,59 @@ def _parse_tolerances(text: str) -> dict[str, tuple[float | None, float | None]]
     return out
 
 
+@dataclass(frozen=True)
+class BiasLimit:
+    """How far a reference material may read from its certified value where its certificate
+    states no standard deviation: ``pct`` per cent either side. ``basis`` says where the number
+    comes from and is stamped on every verdict it makes."""
+
+    pct: float
+    basis: str
+
+
+#: A field pXRF reading. US EPA Method 6200 (Revision 0, February 2007) accepts an instrument's
+#: check on a reference material within 20 per cent of its value: section 9.4, "The measured
+#: value for each target analyte should be within ±20 percent (%D) of the true value for the
+#: calibration verification check to be acceptable", and section 10.2.1, "The %D should be
+#: within ±20 percent of the certified value for each analyte".
+PXRF_BIAS_LIMIT = BiasLimit(20.0, "US EPA Method 6200 calibration check, sections 9.4 and 10.2.1")
+#: A laboratory result. Judgement: no published limit is held for a laboratory control whose
+#: certificate states no standard deviation, so 30 per cent stands as the field programme's own
+#: QC convention, which is not a standard.
+LABORATORY_BIAS_LIMIT = BiasLimit(30.0, "campaign convention")
+
+#: What the criterion of a reading failed by the 2-2s rule starts with, so a consumer can tell
+#: that failure from one beyond the 3SD window.
+TWO_OF_TWO_RULE = "Westgard 2-2s rule"
+
+
 def crm_assessment(
-    measured, certified: tuple[CertifiedValue, ...], *, bias_limit_pct: float = 30.0
+    measured,
+    certified: tuple[CertifiedValue, ...],
+    *,
+    bias_limit: BiasLimit = LABORATORY_BIAS_LIMIT,
 ):
     """Per control insertion: recovery against the certificate, with the rule that judged it.
 
-    ``measured`` is one row per control reading with ``code``, ``element`` and ``value_ppm``.
-    Verdicts follow the certificate where it speaks: inside the 2SD window is PASS, inside 3SD
-    is WARNING, beyond is FAIL - the convention the methodology's laboratory guide states. Where
-    the certificate gives no window, the campaign's ±30% bias rule applies; where it gives only
-    an upper bound (a blank), staying under it is the whole test. An element measured against a
-    standard that never certified it is NOT_CERTIFIED, not silently dropped - reading a control
-    for the wrong analyte is itself a finding.
+    ``measured`` is one row per control reading with ``code``, ``element`` and ``value_ppm``,
+    in the order the readings were made. Verdicts follow the certificate where it speaks:
+    inside the 2SD window is PASS, inside 3SD is WARNING, beyond is FAIL - the convention the
+    methodology's laboratory guide states. A WARNING also fails where the reading before it of
+    the same material and element (and ``method``, where ``measured`` has that column) lies
+    beyond 2SD on the same side. That is the 2-2s rule of Westgard, Barry, Hunt and Groth (1981,
+    Clinical Chemistry 27(3), 493-501): "the run is rejected when two consecutive control
+    observations exceed the same limit", the mean plus two standard deviations or the mean
+    minus two, a rule that "can also be applied to two consecutive observations on the same
+    control material, one from each of two consecutive runs". One reading beyond 2SD is random
+    scatter about one time in twenty; two running on one side are a shift of the whole method.
+    The earlier reading stays a WARNING, as the rule rejects the run that completes the pair,
+    and the failure's ``criterion`` starts with :data:`TWO_OF_TWO_RULE`.
+
+    Where the certificate gives no window, ``bias_limit`` applies, the laboratory's unless the
+    caller passes the field pXRF one; where it gives only an upper bound (a blank), staying
+    under it is the whole test. An element measured against a standard that never certified it
+    is NOT_CERTIFIED, not silently dropped - reading a control for the wrong analyte is itself
+    a finding.
 
     A reading below detection or over range carries its limit or ceiling in ``value_ppm``, as
     the laboratory reader holds it. It fails where that bound alone puts it beyond the
@@ -208,6 +255,10 @@ def crm_assessment(
 
     by_key = {(item.code.casefold(), item.element): item for item in certified}
     rows = []
+    # Which side of its certificate's 2SD window each reading lies on (1 above, -1 below, 0
+    # inside), NaN where a bounded reading leaves that open, and None where the reading is no
+    # observation against such a window.
+    sides: list[float | None] = []
     for source in measured.to_dict("records"):
         code, element = source["code"], source["element"]
         value = pd.to_numeric(source["value_ppm"], errors="coerce")
@@ -227,19 +278,22 @@ def crm_assessment(
             "criterion": "no certified value for this element on this standard",
         }
         absent = _flagged(source, "not_analysed") or _flagged(source, "missing")
+        rows.append(row)
+        sides.append(None)
         if not valid or absent or ((censored or over) and record is None):
             row["verdict"] = "UNASSESSABLE"
             row["criterion"] = "a finite measured control concentration is required"
-            rows.append(row)
             continue
         if record is None:
-            rows.append(row)
             continue
+        windowed = record.value_ppm is not None and bool(record.sd1_ppm)
         if censored or over:
             row["verdict"], row["criterion"] = _bounded_verdict(
-                record, float(value), above=over, bias_limit_pct=bias_limit_pct
+                record, float(value), above=over, bias_limit=bias_limit
             )
-            rows.append(row)
+            if windowed:
+                failed = row["verdict"] == "FAIL"
+                sides[-1] = (1.0 if over else -1.0) if failed else math.nan
             continue
         if record.value_ppm is not None:
             assert mean is not None
@@ -258,15 +312,16 @@ def crm_assessment(
                 else:
                     row["verdict"] = "FAIL"
                 row["criterion"] = "certificate 2SD window; 2-3SD warning, beyond 3SD failure"
+                sides[-1] = float((mean > record.high_2sd_ppm) - (mean < record.low_2sd_ppm))
             else:
                 within = (
-                    abs(row["bias_pct"]) <= bias_limit_pct
+                    abs(row["bias_pct"]) <= bias_limit.pct
                     if row["bias_pct"] is not None
                     else mean == record.value_ppm
                 )
                 row["verdict"] = "PASS" if within else "FAIL"
                 row["criterion"] = (
-                    f"±{bias_limit_pct:g}% bias (campaign convention; certificate states no 2SD)"
+                    f"±{bias_limit.pct:g}% bias ({bias_limit.basis}; certificate states no 2SD)"
                 )
         elif record.upper_limit_ppm is not None:
             assert mean is not None
@@ -274,8 +329,35 @@ def crm_assessment(
             row["criterion"] = (
                 f"certified upper bound {record.upper_limit_ppm:g} ppm (blank contamination)"
             )
-        rows.append(row)
+    _fail_two_of_two(rows, sides)
     return pd.DataFrame(rows)
+
+
+def _fail_two_of_two(rows: list[dict], sides: list[float | None]) -> None:
+    """Fail each warning whose predecessor in its series lies beyond 2SD on the same side.
+
+    A series is the readings of one material and element (and method, where the rows carry
+    one) in their given order. A reading that is no observation against a 2SD window is passed
+    over; one whose side a bound leaves open breaks the succession, since nothing shows that
+    two running readings exceeded the limit.
+    """
+
+    before: dict[tuple[str, str, str], tuple[float, dict]] = {}
+    for row, side in zip(rows, sides, strict=True):
+        if side is None:
+            continue
+        series = (str(row["code"]).casefold(), str(row["element"]), str(row.get("method", "")))
+        previous = before.get(series)
+        before[series] = (side, row)
+        if previous is None or side == 0 or previous[0] != side or row["verdict"] != "WARNING":
+            continue
+        row["verdict"] = "FAIL"
+        named = previous[1].get("sample_id")
+        row["criterion"] = (
+            f"{TWO_OF_TWO_RULE}: this reading and the one before it of the same material"
+            + (f" ({named})" if isinstance(named, str) and named else "")
+            + f" both lie {'above' if side > 0 else 'below'} the certificate's 2SD window"
+        )
 
 
 def _flagged(source, flag: str) -> bool:
@@ -285,7 +367,7 @@ def _flagged(source, flag: str) -> bool:
     return bool(pd.notna(value) and bool(value))
 
 
-def _bounded_verdict(record: CertifiedValue, bound: float, *, above: bool, bias_limit_pct: float):
+def _bounded_verdict(record: CertifiedValue, bound: float, *, above: bool, bias_limit: BiasLimit):
     """The verdict a limit (``above`` False) or ceiling (``above`` True) alone settles."""
 
     if record.value_ppm is not None:
@@ -295,9 +377,9 @@ def _bounded_verdict(record: CertifiedValue, bound: float, *, above: bool, bias_
             low, high = record.low_2sd_ppm - sd1, record.high_2sd_ppm + sd1
             window = "the certificate's 3SD window"
         else:
-            low = record.value_ppm * (1.0 - bias_limit_pct / 100.0)
-            high = record.value_ppm * (1.0 + bias_limit_pct / 100.0)
-            window = f"±{bias_limit_pct:g}% of the certified value"
+            low = record.value_ppm * (1.0 - bias_limit.pct / 100.0)
+            high = record.value_ppm * (1.0 + bias_limit.pct / 100.0)
+            window = f"±{bias_limit.pct:g}% of the certified value ({bias_limit.basis})"
         if above and bound >= high:
             return "FAIL", f"over range at {bound:g} ppm, above {window} ({high:g} ppm)"
         if not above and bound <= low:

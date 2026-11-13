@@ -183,6 +183,33 @@ def test_a_failing_control_sets_its_batch_aside_for_that_element_only(tmp_path):
     ).all()
 
 
+def test_a_second_successive_reading_beyond_2sd_on_one_side_fails_its_batch(tmp_path):
+    """The material is certified at 1,000 ppm with a 2SD window of 950-1,050 and a 3SD window
+    of 925-1,075. One reading between them only warns; the next batch's reading of the same
+    material on the same side fails that batch by the Westgard 2-2s rule, and says so."""
+
+    data = _read(laboratory(tmp_path / "run", crm_copper="1060", second_crm_copper="1065"))
+    batches = data.tables["QC_Batches"].set_index(["job", "element"])
+    assert batches.status[("UB000001", "Cu")] == "passed"
+    assert batches.status[("UB000002", "Cu")] == "failed"
+    assert batches.reason[("UB000002", "Cu")] == (
+        "C2 (999x) read 1065 ppm against 1000 ppm certified, the second successive reading of "
+        "the material beyond its 2SD window on one side (Westgard 2-2s rule)"
+    )
+    copper = data.tables["QC_Controls"].query("element == 'Cu' and kind == 'crm'")
+    assert copper.verdict.tolist() == ["WARNING", "FAIL"]
+    assert "(C1) both lie above" in copper.criterion.iloc[1]
+    assert set(data.observations.sample_id[data.observations.element == "Cu"]) == {
+        f"S{n}" for n in range(1, 31)
+    }
+    # Readings on opposite sides are scatter, and one reading alone is a warning.
+    for name, second in (("alternating", "940"), ("single", "1000")):
+        data = _read(laboratory(tmp_path / name, crm_copper="1060", second_crm_copper=second))
+        batches = data.tables["QC_Batches"]
+        assert set(batches.status[batches.element == "Cu"]) == {"passed"}
+        assert len(data.observations[data.observations.element == "Cu"]) == STATIONS
+
+
 def test_a_reference_material_read_below_detection_fails_its_batch(tmp_path):
     data = _read(laboratory(tmp_path, crm_copper="<0.5"))
     batch = data.tables["QC_Batches"].set_index(["job", "element"]).loc[("UB000001", "Cu")]

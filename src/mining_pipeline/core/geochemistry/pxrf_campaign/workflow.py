@@ -168,9 +168,16 @@ def screen_samples(
     held_out: Mapping[str, str] | None = None,
     rule: geochem.FenceRule = geochem.FenceRule(),
 ):
-    """Each element's fence (``rule``) over the population's detected sample values, and each
-    sample's flag against it. An element in ``held_out`` (element: why) gets no fence and that
-    reason, so no sample is anomalous in it."""
+    """Each element's fence (``rule``) over the population's sample values, and each sample's
+    flag against it. An element in ``held_out`` (element: why) gets no fence and that reason,
+    so no sample is anomalous in it.
+
+    A sample read without detecting the element (its ``<El>_raw`` is ``<LOD``) is part of the
+    background the fence describes. It is counted under its recorded limit by the reverse
+    Kaplan-Meier rule the laboratory populations are fenced by (``geochem.background_fence``
+    with limits), so the fence is refused where the lower quartile lies below detection. A
+    sample the element was never read in (no value and no ``<LOD``) is not counted.
+    """
 
     held_out = held_out or {}
     rows = []
@@ -179,10 +186,25 @@ def screen_samples(
             samples.get(f"{element}_ppm", pd.Series(dtype=float)), errors="coerce"
         )
         detected = values.dropna()
+        raw = samples.get(f"{element}_raw", pd.Series(pd.NA, samples.index))
+        below = raw.astype("string").eq("<LOD").fillna(False).astype(bool) & values.isna()
+        limits = pd.to_numeric(
+            samples.get(f"{element}_detection_limit_ppm", pd.Series(np.nan, samples.index)),
+            errors="coerce",
+        )[below]
+        recorded = limits.notna() & (limits > 0)
+        # Some instruments write only "< LOD", with no limit. Such a sample is taken to lie
+        # below the population's smallest detected value, the lowest level the instrument is
+        # seen to resolve there. Leaving it out would draw the quartiles from the upper part
+        # of the background alone and set the fence low.
+        positive = detected[detected > 0]
+        limits = limits.where(recorded, positive.min() if len(positive) else np.nan)
         if element in held_out:
             fence, reason = None, f"held out by the laboratory gate: {held_out[element]}"
         else:
-            fence, reason = geochem.background_fence(detected, rule=rule)
+            fence, reason = geochem.background_fence(
+                detected, detection_limits=limits.dropna().to_numpy(float), rule=rule
+            )
         samples[f"{element}_anomalous"] = pd.array(
             (values > fence).where(values.notna()) if fence is not None else [pd.NA] * len(samples),
             dtype="boolean",
@@ -193,6 +215,8 @@ def screen_samples(
                 "element": element,
                 "samples": len(samples),
                 "detections": len(detected),
+                "below_detection": int(below.sum()),
+                "limits_assumed": int((~recorded).sum()),
                 "screenable": fence is not None,
                 "threshold_ppm": fence,
                 "max_ppm": float(detected.max()) if len(detected) else None,
@@ -228,7 +252,7 @@ def quality_tables(pop: PopulationReadings, spec: CampaignSpec, certified):
         columns={"concentration_ppm": "value_ppm"}
     )
     crm = (
-        qc_controls.crm_assessment(crms, certified)
+        qc_controls.crm_assessment(crms, certified, bias_limit=qc_controls.PXRF_BIAS_LIMIT)
         if len(crms)
         else pd.DataFrame(columns=["code", "element", "verdict"])
     )
@@ -351,7 +375,9 @@ def laboratory_gates(
     ``samples`` must then hold too. Its readings and its source's must record the same
     instrument serial numbers where both record any; where either records none, both must
     declare the same instrument model, and the declaration's basis is the reason they are one
-    instrument. The sample medium was checked when the campaign was loaded.
+    instrument. The sample medium was checked when the campaign was loaded. A passing verdict
+    is taken element by element only where the population's own detected values lie within
+    the range of the source's paired pXRF values (``pxrf_accuracy.borrowed_gate``).
     """
 
     out: dict[str, tuple[pd.DataFrame, pd.DataFrame, dict]] = {}
@@ -397,13 +423,21 @@ def laboratory_gates(
                     "same instrument model"
                 )
             instrument = f"model {', '.join(sorted(models[0]))}, no serial recorded on both"
+        theirs_gate = out[source.id][1]
         gate = pxrf_accuracy.borrowed_gate(
-            out[source.id][1], source_population=source.id, basis=declared.basis
+            theirs_gate,
+            sample_values(samples[population.id]),
+            source_population=source.id,
+            basis=declared.basis,
         ).assign(pxrf_population=population.id)
         compared = out[source.id][0].iloc[0:0]
+        passing_there = set(theirs_gate.element[theirs_gate.passes.astype(bool)])
         out[population.id] = (compared, gate, {
             "laboratory_gate_from": source.id, "basis": declared.basis,
             "instrument": instrument, "medium": population.medium,
+            "refused_beyond_the_source_range": sorted(
+                str(e) for e in gate.element[~gate.passes.astype(bool)] if e in passing_there
+            ),
         })  # fmt: skip
     return out
 
@@ -449,10 +483,14 @@ def process_campaign(
         "sources": [],
         "populations": {},
         "screening_basis": "one sample mean per population; detected repeat values only; "
-        "an element is fenced only where the laboratory results of the same samples support it",
+        "an element is fenced only where the laboratory results of the same samples support it; "
+        "a sample below detection is counted in the fence under its limit, or under the "
+        "population's smallest detected value where no limit was recorded",
         "laboratory_gate": {
             "assay_run": laboratory.run_id if laboratory is not None else None,
             "rule": rule.model_dump(mode="json"),
+            "r_interval_confidence": pxrf_accuracy.CONFIDENCE,
+            "borrow_coverage": pxrf_accuracy.BORROW_COVERAGE,
         },
         "live_ai_provider_used": False,
     }

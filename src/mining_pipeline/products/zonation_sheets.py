@@ -50,6 +50,7 @@ __all__ = [
     "measured_values",
     "population_frame",
     "quantity_figure",
+    "range_text",
     "uncertainty_scale",
     "value_scale",
 ]
@@ -723,3 +724,20 @@ def affinity_by_hole(affinity: dict) -> list[str]:
             f"({record['corrected'].get(leading, 0)})"
         )
     return lines
+
+
+def range_text(variogram: dict) -> str:
+    """A fitted variogram's range as a sheet states it. A range lying at the longest lag read
+    (the run's ``range_reaches_longest_lag``) is the least the structure reaches and not a
+    measured range, and one beyond it (an indicator's, whose sill is fitted too) was not seen
+    by any lag, so each is stated as that; a run made before this was recorded states the range
+    alone."""
+
+    range_m = float(variogram.get("range_m", float("nan")))
+    text = f"{range_m:,.0f} m"
+    if not variogram.get("range_reaches_longest_lag"):
+        return text
+    longest = float(variogram["longest_lag_m"])
+    if range_m > longest * (1.0 + 1e-6):
+        return f"{text}, beyond the longest lag read ({longest:,.0f} m)"
+    return f"at least {text}, the longest lag read"

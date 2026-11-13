@@ -14,14 +14,21 @@ tidy frames; judgements about what a value *is* belong to the reader that produc
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import numpy as np
 
 __all__ = [
     "PHYSICAL_CEILING_PPM",
+    "CensoredDistribution",
     "RatioConversion",
     "background_fence",
     "element_thresholds",
     "flag_anomalies",
     "median_ratio_conversion",
+    "reverse_km_distribution",
+    "reverse_km_quantiles",
 ]
 
 #: One million ppm is 100 wt%. A threshold above it is an artefact of extrapolating a fence, not
@@ -144,14 +151,69 @@ def background_fence(
     return fence, ""
 
 
+@dataclass(frozen=True)
+class CensoredDistribution:
+    """The distribution of a population some of whose results lie below a detection limit.
+
+    ``values`` are the distinct detected values in increasing order; ``below`` and
+    ``at_or_below`` are the shares of the whole population below each and at or below each.
+    The share below the smallest detected value (``below[0]``) belongs to results below limits
+    no higher than it, and no detection says where under those limits it lies.
+    """
+
+    values: np.ndarray
+    below: np.ndarray
+    at_or_below: np.ndarray
+
+
+def reverse_km_distribution(
+    detected, detection_limits, *, detected_weights=None, limit_weights=None
+) -> CensoredDistribution:
+    """The reverse Kaplan-Meier estimate of a left-censored population's distribution.
+
+    Negating concentrations turns upper limits into right censoring, which the Kaplan-Meier
+    product-limit estimate handles: going down from the largest detected value, the share
+    below each is the share at or below it times one minus its own count over the count at
+    risk there, the detections at or below it with the results whose limit is at or below it.
+    A result below a limit is so counted among the values under its limit without being given
+    one, and tied values keep their joint share. A weight counts its result as that many equal
+    ones (a declustering weight, say); without weights every result counts once.
+    """
+
+    import numpy as np
+
+    detected, limits = (np.asarray(v, dtype=float) for v in (detected, detection_limits))
+    if detected.ndim != 1 or limits.ndim != 1:
+        raise ValueError("concentrations and limits must be vectors")
+    if not (np.isfinite(detected).all() and np.isfinite(limits).all()):
+        raise ValueError("concentrations and detection limits must be finite")
+    weights = []
+    for given, values in ((detected_weights, detected), (limit_weights, limits)):
+        weight = np.ones(len(values)) if given is None else np.asarray(given, dtype=float)
+        if weight.shape != values.shape or not (np.isfinite(weight).all() and (weight > 0).all()):
+            raise ValueError("each concentration and each limit takes one positive weight")
+        weights.append(weight)
+    values, index = np.unique(detected, return_inverse=True)
+    if not len(values):
+        return CensoredDistribution(values, np.empty(0), np.empty(0))
+    own = np.bincount(index, weights=weights[0], minlength=len(values))
+    order = np.argsort(limits, kind="stable")
+    limits_at_or_below = np.r_[0.0, np.cumsum(weights[1][order])][
+        np.searchsorted(limits[order], values, side="right")
+    ]
+    at_risk = np.cumsum(own) + limits_at_or_below
+    below = np.cumprod((1.0 - own / at_risk)[::-1])[::-1]
+    return CensoredDistribution(values, below, np.r_[below[1:], 1.0])
+
+
 def reverse_km_quantiles(detected, detection_limits, probabilities):
     """Estimate left-censored quantiles; unidentified lower-tail quantiles remain NaN.
 
-    Negating concentrations turns upper limits into right censoring. Reflecting the
-    Kaplan–Meier event masses back preserves ties without assigning values to nondetects.
+    The quantiles of :func:`reverse_km_distribution`: the smallest detected value with at least
+    the asked share at or below it. A share that lies wholly below the smallest detected value
+    has no value, because only limits say anything of it.
     """
     import numpy as np
-    from scipy.stats import CensoredData, ecdf
 
     detected, limits, probabilities = (
         np.asarray(v, dtype=float) for v in (detected, detection_limits, probabilities)
@@ -162,19 +224,18 @@ def reverse_km_quantiles(detected, detection_limits, probabilities):
         raise ValueError("concentrations and detection limits must be positive and finite")
     if not np.isfinite(probabilities).all() or ((probabilities <= 0) | (probabilities > 1)).any():
         raise ValueError("quantile probabilities must be in (0, 1]")
+    distribution = reverse_km_distribution(detected, limits)
     result = np.full(probabilities.shape, np.nan)
-    if not len(detected):
+    values = distribution.values
+    if not len(values):
         return result
-    survival = ecdf(CensoredData(uncensored=-detected, right=-limits)).sf
-    masses = np.r_[1.0, survival.probabilities[:-1]] - survival.probabilities
-    events = masses > 0
-    values = -survival.quantiles[events][::-1]
-    unresolved = float(survival.probabilities[-1])
-    cumulative = unresolved + np.cumsum(masses[events][::-1])
     for i, probability in enumerate(probabilities):
-        if probability > unresolved + 1e-12:
+        if probability > distribution.below[0] + 1e-12:
             result[i] = values[
-                min(np.searchsorted(cumulative + 1e-12, probability), len(values) - 1)
+                min(
+                    np.searchsorted(distribution.at_or_below + 1e-12, probability),
+                    len(values) - 1,
+                )
             ]
     return result
 

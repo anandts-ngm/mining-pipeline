@@ -18,10 +18,17 @@ applies the company processing standard's rule (``pxrf_laboratory_gate`` in
 tables but drawn into no fence, map, index or evidence. Method 6200 calls data with r of 0.9 or
 more definitive-level only where an equivalence test also holds; no such test is run here, so no
 element is called more than screening level.
+
+The method decides on r as measured, and so does the gate. How well a few pairs fix r is
+recorded beside it: its confidence interval by Fisher's z transform, and ``marginal`` where that
+interval spans the level, so a reader sees which verdicts more pairs could change. The pairs
+also say nothing of readings beyond the values they cover, so a population that takes another's
+verdicts (:func:`borrowed_gate`) takes them only where its own values lie within that cover.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -32,6 +39,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from mining_pipeline.core.geochemistry import geochem, sample_ids
 
 __all__ = [
+    "BORROW_COVERAGE",
+    "CONFIDENCE",
     "WINDOW",
     "GateRule",
     "Laboratory",
@@ -44,6 +53,15 @@ __all__ = [
 
 #: The relative window a pXRF reading must fall within of its laboratory result.
 WINDOW = 0.2
+#: The confidence of the interval recorded beside each correlation coefficient.
+CONFIDENCE = 0.95
+#: The share of a population's detected values that must lie within the range of the pXRF
+#: values of another population's laboratory pairs for it to take that population's verdict.
+#: Judgement: no published figure is held. The pairs show how the instrument follows the
+#: laboratory only between their lowest and highest reading; nine in ten leaves room for the
+#: few highest samples of an anomaly, which no set of pairs can be asked to cover, while
+#: refusing a population that mostly reads where no pair was measured.
+BORROW_COVERAGE = 0.9
 #: The key of the rule in the processing standard.
 STANDARD_KEY = "pxrf_laboratory_gate"
 #: The data-quality level Method 6200 gives readings whose correlation reaches the rule's r.
@@ -53,12 +71,14 @@ BELOW_SCREENING = "below screening"
 #: The columns of one comparison (:func:`accuracy`).
 ACCURACY_COLUMNS = (
     "element", "method", "pairs", "pxrf_over_laboratory", "log_sd", "within_window",
-    "within_window_after_factor", "rank_correlation", "regression_scale", "r", "r2",
+    "within_window_after_factor", "rank_correlation", "regression_scale", "r", "r2", "r_low",
+    "r_high", "marginal", "paired_low_ppm", "paired_high_ppm",
 )  # fmt: skip
-#: The columns of a gate (:func:`element_gate`).
+#: The columns of a gate (:func:`element_gate`, :func:`borrowed_gate`).
 GATE_COLUMNS = (
-    "element", "passes", "level", "judging_comparisons", "pairs", "r", "r2", "reason",
-    "borrowed_from",
+    "element", "passes", "level", "judging_comparisons", "pairs", "r", "r2", "r_low", "r_high",
+    "marginal", "reason", "borrowed_from", "paired_low_ppm", "paired_high_ppm", "own_low_ppm",
+    "own_high_ppm", "share_in_range",
 )  # fmt: skip
 
 
@@ -143,12 +163,32 @@ def _fit(reading: np.ndarray, reference: np.ndarray, rule: GateRule) -> tuple[st
     return scale, float(np.corrcoef(x, y)[0, 1])
 
 
+def _interval(r: float, pairs: int) -> tuple[float, float]:
+    """The confidence interval of a correlation coefficient ``r`` of ``pairs`` pairs, by
+    Fisher's z transform: artanh(r) is close to normal with standard error 1 / sqrt(pairs - 3),
+    so the interval is taken about it and transformed back. Three pairs leave no degree of
+    freedom, and the interval is the whole range."""
+
+    from scipy.stats import norm
+
+    if not math.isfinite(r):
+        return float("nan"), float("nan")
+    if pairs <= 3:
+        return -1.0, 1.0
+    with np.errstate(divide="ignore"):
+        z = float(np.arctanh(np.clip(r, -1.0, 1.0)))
+    half = float(norm.ppf(0.5 + CONFIDENCE / 2.0)) / math.sqrt(pairs - 3)
+    return math.tanh(z - half), math.tanh(z + half)
+
+
 def accuracy(pxrf: pd.DataFrame, laboratory: pd.DataFrame, *, rule: GateRule) -> pd.DataFrame:
     """One row per element the pXRF reads and laboratory method that reports it: the pairs, the
     pXRF reading over the laboratory result (median), its scatter, the shares within the window
     as read and after a factor fitted on the other pairs, the rank correlation, and the
-    regression's scale, correlation coefficient r and r2 that :func:`element_gate` judges;
-    fewer pairs than the rule's minimum give the count alone.
+    regression's scale, correlation coefficient r and r2 that :func:`element_gate` judges, with
+    r's confidence interval (``r_low``, ``r_high``), whether it spans the rule's level
+    (``marginal``) and the lowest and highest pXRF value among the pairs; fewer pairs than the
+    rule's minimum give the count alone.
 
     ``pxrf`` holds ``sample_id``, ``element``, ``value_ppm`` and ``censored``, one row per sample
     and element. ``laboratory`` holds the same with ``method`` and, where the run records them,
@@ -181,6 +221,7 @@ def accuracy(pxrf: pd.DataFrame, laboratory: pd.DataFrame, *, rule: GateRule) ->
                 [np.median(np.delete(log_ratio, index)) for index in range(len(log_ratio))]
             )
             scale, r = _fit(reading, reference, rule)
+            r_low, r_high = _interval(r, len(both))
             row |= {
                 "pxrf_over_laboratory": float(10**-conversion.log10_factor),
                 "log_sd": conversion.log_sd,
@@ -194,6 +235,11 @@ def accuracy(pxrf: pd.DataFrame, laboratory: pd.DataFrame, *, rule: GateRule) ->
                 "regression_scale": scale,
                 "r": r,
                 "r2": r * r,
+                "r_low": r_low,
+                "r_high": r_high,
+                "marginal": bool(r_low < rule.minimum_r <= r_high),
+                "paired_low_ppm": float(reading.min()),
+                "paired_high_ppm": float(reading.max()),
             }
         rows.append(row)
     return pd.DataFrame(rows).reindex(columns=list(ACCURACY_COLUMNS))
@@ -202,6 +248,20 @@ def accuracy(pxrf: pd.DataFrame, laboratory: pd.DataFrame, *, rule: GateRule) ->
 def _number(value) -> str:
     number = pd.to_numeric(value, errors="coerce")
     return "undefined" if pd.isna(number) else f"{float(number):.2f}"
+
+
+def _fit_text(row) -> str:
+    """One comparison's r with its interval, as a gate's reason states it."""
+
+    interval = ""
+    if _finite(row.get("r_low")) is not None and _finite(row.get("r_high")) is not None:
+        interval = (
+            f", {100 * CONFIDENCE:g} % interval {_number(row['r_low'])} to {_number(row['r_high'])}"
+        )
+    return (
+        f"r {_number(row['r'])} (r2 {_number(row['r2'])}{interval}) on {int(row['pairs'])} pairs "
+        f"({row['laboratory_population']} {row['method']}, {row['regression_scale']})"
+    )
 
 
 def element_gate(
@@ -214,7 +274,15 @@ def element_gate(
     as screening-level data, only where at least one judges it and every one that judges it
     reaches the rule's r. One with fewer pairs judges nothing; an element no comparison reports,
     or that only such comparisons report, does not pass, for nothing then shows that the
-    readings follow the element. ``r`` and ``r2`` are the weakest judging comparison's.
+    readings follow the element. ``r``, ``r2`` and the interval ``r_low`` to ``r_high`` are the
+    weakest judging comparison's.
+
+    ``marginal`` says the pairs do not settle the verdict: it could change within the
+    comparisons' confidence intervals. A passing element is marginal where a judging
+    comparison's interval reaches below the rule's r; a failing one where every comparison
+    that fails it has an interval reaching that r. The verdict itself is not changed by it.
+    ``paired_low_ppm`` and ``paired_high_ppm`` are the lowest and highest pXRF value among the
+    judging comparisons' pairs, the range over which the verdict was measured.
     """
 
     rows = []
@@ -226,6 +294,7 @@ def element_gate(
         )
         judging = mine[pd.to_numeric(mine.pairs, errors="coerce") >= rule.minimum_pairs]
         weakest = None
+        marginal = False
         if mine.empty:
             passes, reason = False, "no laboratory result of the same samples"
         elif judging.empty:
@@ -241,14 +310,24 @@ def element_gate(
             failing = judging[~(r >= rule.minimum_r)]
             passes = failing.empty
             shown = judging if passes else failing
-            reason = "; ".join(
-                f"r {_number(row['r'])} (r2 {_number(row['r2'])}) on {int(row['pairs'])} pairs "
-                f"({row['laboratory_population']} {row['method']}, {row['regression_scale']})"
-                for row in shown.to_dict("records")
-            ) + (
-                f", reaching {rule.minimum_r:g}: screening-level data"
+            marginal = bool(
+                (_column(judging, "r_low") < rule.minimum_r).any()
                 if passes
-                else f", below {rule.minimum_r:g}: not screening-level data"
+                else (_column(failing, "r_high") >= rule.minimum_r).all()
+            )
+            reason = (
+                "; ".join(_fit_text(row) for row in shown.to_dict("records"))
+                + (
+                    f", reaching {rule.minimum_r:g}: screening-level data"
+                    if passes
+                    else f", below {rule.minimum_r:g}: not screening-level data"
+                )
+                + (
+                    f"; marginal: the interval spans {rule.minimum_r:g}, so these pairs do not "
+                    "settle it"
+                    if marginal
+                    else ""
+                )
             )
         rows.append(
             {
@@ -261,8 +340,16 @@ def element_gate(
                 else 0,
                 "r": None if weakest is None else _finite(weakest["r"]),
                 "r2": None if weakest is None else _finite(weakest["r2"]),
+                "r_low": None if weakest is None else _finite(weakest.get("r_low")),
+                "r_high": None if weakest is None else _finite(weakest.get("r_high")),
+                "marginal": marginal,
                 "reason": reason,
                 "borrowed_from": None,
+                "paired_low_ppm": _finite(_column(judging, "paired_low_ppm").min()),
+                "paired_high_ppm": _finite(_column(judging, "paired_high_ppm").max()),
+                "own_low_ppm": None,
+                "own_high_ppm": None,
+                "share_in_range": None,
             }
         )
     return pd.DataFrame(rows, columns=list(GATE_COLUMNS))
@@ -273,16 +360,58 @@ def _finite(value) -> float | None:
     return None if pd.isna(number) else float(number)
 
 
-def borrowed_gate(source: pd.DataFrame, *, source_population: str, basis: str) -> pd.DataFrame:
+def _column(frame: pd.DataFrame, name: str) -> pd.Series:
+    """A numeric column of a comparison table, empty of values where the table has none."""
+
+    return pd.to_numeric(frame.get(name, pd.Series(np.nan, frame.index)), errors="coerce")
+
+
+def borrowed_gate(
+    source: pd.DataFrame, values: pd.DataFrame, *, source_population: str, basis: str
+) -> pd.DataFrame:
     """The verdicts of ``source``, another population's gate, taken by a population without
     laboratory pairs of its own whose specification declares the borrowing (same instrument,
     same medium; ``pxrf_campaign.contracts.LaboratoryGateFrom``). Each keeps its level, r and
-    pairs, and says where it came from."""
+    pairs, and says where it came from.
 
-    return source.assign(
-        reason=f"taken from {source_population} ({basis}): " + source.reason.astype(str),
-        borrowed_from=source_population,
-    ).reindex(columns=list(GATE_COLUMNS))
+    ``values`` are the borrowing population's own sample values (one row per sample and
+    element). The source's pairs show how the instrument follows the laboratory only between
+    the lowest and highest pXRF value among them, so a passing verdict is taken only where at
+    least :data:`BORROW_COVERAGE` of the borrower's detected values of the element lie in that
+    range; otherwise the element does not pass, with the reason. Both ranges and the share are
+    recorded (``paired_low_ppm``, ``paired_high_ppm``, ``own_low_ppm``, ``own_high_ppm``,
+    ``share_in_range``). A verdict that already holds the element out is taken as it is.
+    """
+
+    detected = _measured(values, ["element"])
+    rows = []
+    for row in source.to_dict("records"):
+        own = detected.value_ppm[detected.element == row["element"]].to_numpy(float)
+        low, high = _finite(row.get("paired_low_ppm")), _finite(row.get("paired_high_ppm"))
+        share = None
+        if len(own) and low is not None and high is not None:
+            share = float(np.mean((own >= low) & (own <= high)))
+        taken = row | {
+            "reason": f"taken from {source_population} ({basis}): {row['reason']}",
+            "borrowed_from": source_population,
+            "own_low_ppm": float(own.min()) if len(own) else None,
+            "own_high_ppm": float(own.max()) if len(own) else None,
+            "share_in_range": share,
+        }
+        if bool(row["passes"]) and share is not None and share < BORROW_COVERAGE:
+            taken |= {
+                "passes": False,
+                "level": BELOW_SCREENING,
+                "reason": (
+                    f"not taken from {source_population}: {100 * share:.0f} % of its {len(own)} "
+                    f"detected values lie within the {low:g} to {high:g} ppm that the pXRF "
+                    f"values of {source_population}'s laboratory pairs span, fewer than the "
+                    f"{100 * BORROW_COVERAGE:g} % a borrowed verdict needs; no pair shows how "
+                    "the instrument reads beyond them"
+                ),
+            }
+        rows.append(taken)
+    return pd.DataFrame(rows, columns=list(GATE_COLUMNS))
 
 
 def judge_population(
