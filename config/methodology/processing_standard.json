@@ -290,8 +290,8 @@
         "vegetation_ndvi": 0.3
       },
       "basis": {
-        "spectral_percentile": "An ASTER index is outlined above its 95th percentile inside the analysis area, the relatively strongest twentieth of the area's responses.",
-        "minimum_polygon_area_m2": "An outline smaller than 2 ha (about 22 ASTER SWIR cells at 30 m) is dropped as speckle.",
+        "spectral_percentile": "Judgement: an ASTER index is outlined above its 95th percentile inside the analysis area, the relatively strongest twentieth of the area's responses; no published source sets the share, and every area has a strongest twentieth whatever it holds. The same operation classes its thermal lithology above the 75th percentile and its alteration responses above the 90th (lithology_percentile and response_percentile, defaults of the mapping that this standard does not set).",
+        "minimum_polygon_area_m2": "Judgement: an outline smaller than 2 ha (about 22 ASTER SWIR cells at 30 m) is dropped as speckle; no published source sets the area.",
         "output_profile": "Every licence keeps the technical products, not only the essentials.",
         "vegetation_ndvi": "Owner's decision of 11 November 2026: one NDVI vegetation cut-off, 0.3, everywhere: the ASTER VNIR quality flag, the Sentinel-2 vegetation mask and the mineral-system mapping's ASTER mask. It was 0.35 for the ASTER flag alone."
       }
@@ -347,11 +347,11 @@
       },
       "basis": {
         "resolution_m": "One 30 m grid, the ASTER SWIR and Sentinel-2 SWIR support.",
-        "percentile": "An indicator is anomalous above its 95th percentile inside the area, and above its physical floor (the library's anomaly).",
-        "minimum_polygon_area_m2": "A candidate area is at least 2 ha.",
+        "percentile": "Judgement: an indicator is anomalous above its 95th percentile inside the area, the strongest twentieth of its own values, and above its physical floor (the library's anomaly). No published source sets the share; the floor, each group's recorded anomalous share and the chance test show what the choice gives in an area.",
+        "minimum_polygon_area_m2": "Judgement: a candidate area is at least 2 ha, about 22 cells of the 30 m grid and two and a half 90 m thermal pixels, so that one thermal pixel or a few scattered cells do not make an area; no published source sets the area.",
         "vegetation_ndvi": "Owner's decision of 11 November 2026: one NDVI vegetation cut-off, 0.3, everywhere. An ASTER L1B indicator is masked where its own scene's NDVI exceeds it.",
-        "minimum_valid_pixels": "An indicator with fewer than 100 cells in the area describes no distribution and is not used.",
-        "silica_trend": "A silica anomaly is an elongate trend where its principal axis is at least 300 m long and three times its width."
+        "minimum_valid_pixels": "Judgement: an indicator with fewer than 100 cells in the area is not used, because its 95th percentile would then rest on fewer than five cells; no published source sets the number.",
+        "silica_trend": "Judgement: a silica anomaly is an elongate trend where its principal axis is at least 300 m long and three times its width; no published source sets either limit. Four 90 m thermal pixels in a row or on a diagonal already pass them, so randomly placed anomalies draw trends too, and the mapping records the count beside the counts that as many randomly placed thermal pixels draw (silica_trend_null)."
       }
     },
     "geology.package": {

@@ -1,6 +1,6 @@
 {
-  "version": "1.1.0",
-  "basis": "Surface mineral groups that VNIR, SWIR and TIR satellite sensors can detect, and the assemblages that characterise the ore-forming systems sought. An indicator counts as anomalous where its value lies in the top of its own values inside the area and above its physical floor (anomaly), so every area shows its relatively strongest responses that rise above the scene's noise; a map says where in the area each assemblage is best expressed, not that a deposit exists there. Indicators of one group from different sensors or dates are alternatives: the group is anomalous where any of them is. Each indicator measures one absorption or emissivity feature, and groups seen only through one shared feature count once.",
+  "version": "1.2.0",
+  "basis": "Surface mineral groups that VNIR, SWIR and TIR satellite sensors can detect, and the assemblages that characterise the ore-forming systems sought. An indicator counts as anomalous where its value lies in the top of its own values inside the area and above its physical floor (anomaly), so every area shows its relatively strongest responses that rise above the scene's noise; a map says where in the area each assemblage is best expressed, not that a deposit exists there. One indicator read on several dates is anomalous where at least half of the dates observing the cell, and at least two where two or more observe it, call it so. Judgement: each date calls up to its own top share of cells, so a union over the dates would grow with every date added and a response seen once would count as much as one seen every time; a mineral at the surface returns on every clear date, and half the dates allows one poor date in two or three. Indicators of one group are alternatives: the group is anomalous where any of them is. Each indicator names the absorption or emissivity feature it is built to measure (feature) and every other feature its formula rises on (also_responds_to), and groups seen only through indicators that share a feature count once.",
   "features": {
     "fe3_charge_transfer": {"label": "Fe3+ charge transfer below 0.55 um (red over green or blue)", "basis": "Hematite and goethite absorb strongly below 0.55 um, which steepens the visible slope that ASTER R2/R1 and Sentinel-2 B04/B02 read (Hunt 1977)."},
     "fe_crystal_field_0p9um": {"label": "Fe crystal field 0.85-1.1 um (Fe3+ near 0.9 um, Fe2+ near 1.0 um)", "basis": "Ferric iron absorbs near 0.85-0.90 um and ferrous iron in a broad band centred near 1.0 um (Hunt 1977); Sentinel-2 B08 (0.84 um) lies on both, and the ferric index B11/B08 and the ferrous index B12/B08 both rise where B08 is depressed, whichever iron depresses it. At Nergui Undur (Sentinel-2, 11 October 2025) the two correlate at Spearman 0.52 and share 38 % of their top 5 % of cells, against 5 % by chance, so they are one measurement; the EMIT 0.88 um depth reads the same interval."},
@@ -14,12 +14,12 @@
   },
   "anomaly": {
     "noise_multiple": 3,
-    "basis": "A cell is anomalous only where its indicator exceeds both the area percentile and a physical floor: the indicator's featureless value (0 for a continuum band depth, 1 for a band ratio built so that the absorption raises it; where an indicator has none, as a radiance ratio whose level follows the surface temperature, the area median) plus three times the scene's noise. Three standard deviations of the noise is the conventional limit of detection (Long and Winefordner 1983). The noise is measured on the indicator's own pixels inside the grid's extent: the robust standard deviation (1.4826 times the median absolute deviation) of the differences between horizontally and vertically neighbouring pixels, over the square root of two, the shift-difference estimate of Green et al. (1988), with exact repeats left out because nearest-neighbour and GLT resampling copy pixels. A band depth below its noise is not an absorption however high it ranks: Tetracorder accepts a feature only on a positive continuum-removed depth with a fit above its threshold (Clark et al. 2003)."
+    "basis": "A cell is anomalous only where its indicator exceeds both the area percentile and a physical floor: the indicator's featureless value plus three times the scene's noise. The featureless value is 0 for a continuum band depth and 1 for a band ratio whose shoulder bands lie beside the absorbed band, where a spectrum without the absorption gives a ratio of 1. An indicator has none, and its floor stands on the area median instead, where its level follows something else: a radiance ratio follows the surface temperature, and a ratio whose shoulder bands lie far from the absorbed band (ASTER band 4 at 1.65 um against band 5 at 2.17 um; Sentinel-2 B11 or B12 against B08; red against blue) follows the slope of the whole spectrum, so it is not 1 on ground without the absorption (the ASTER argillic and alunite indices have medians of 1.22 to 1.33 in the three Nergui Undur L1B scenes). Three standard deviations of the noise is the conventional limit of detection (Long and Winefordner 1983). The noise is measured on the indicator's own pixels inside the grid's extent: the robust standard deviation (1.4826 times the median absolute deviation) of the differences between horizontally and vertically neighbouring pixels, over the square root of two, the shift-difference estimate of Green et al. (1988), with exact repeats left out because nearest-neighbour and GLT resampling copy pixels. A band depth below its noise is not an absorption however high it ranks: Tetracorder accepts a feature only on a positive continuum-removed depth with a fit above its threshold (Clark et al. 2003)."
   },
   "null": {
-    "shifts": 199,
+    "shifts": 999,
     "seed": 0,
-    "basis": "Each absorption feature's anomaly map is shifted as a whole by its own random offset on a torus the size of the grid, keeping its size, shape and clustering and losing only its alignment with the other features (a toroidal shift test; Upton and Fingleton 1985); cells outside the area first take the value of the nearest cell inside it. A system's coverage (the share of the area's observed cells reaching its minimum) and each zone's share for its best match are recomputed on 199 shifted sets, so 1 in 200 is the smallest chance that can be reported."
+    "basis": "Each absorption feature's anomaly maps are shifted by its own random offset on a torus the size of the grid, keeping their size, shape and clustering and losing only their alignment with the other features (a toroidal shift test; Upton and Fingleton 1985); an indicator moves with the feature it is built to measure. What is shifted is each indicator's map as combined over its dates, separately within each part of the area that the same dates see: before the shift the part's map is continued over the rest of the grid, each cell taking the value of the cell that mirrors it across the nearest cell of the part, and after it the map is cut to the part. Unseen ground (outside the area, masked, or beyond a swath) is then not shifted in as ground without anomalies, and ground that fewer dates see keeps its own, denser share of anomalies. Judgement: the mirrored continuation and the split by dates have no published source; on unrelated synthetic maps they hold a system's coverage at chance where a group is observed over part of the area or its dates cover different ground. A system's coverage (the share of the area's observed cells reaching its minimum) and each zone's share for its best match are recomputed on 999 shifted sets, so 1 in 1,000 is the smallest chance that can be reported for a system. Several systems and every zone are tested at once, so each p-value is recorded beside its Benjamini-Hochberg adjusted value, the smallest false discovery rate at which the test would still be called (Benjamini and Hochberg 1995, who prove the procedure for independent tests; the systems share groups, so the adjusted values are a guide), and the number of zones above the null's 95th percentile beside the number chance alone would put there. Judgement: 999 shifts, so that a system's smallest p-value, 0.001, stays well below 0.05 after adjustment over seven systems. The elongate silica trends are counted on as many maps of randomly placed thermal pixels, because a shift keeps a map's shapes."
   },
   "dry_vegetation": {
     "product": "EMIT_Cellulose_2p10um",
@@ -33,49 +33,49 @@
       "label": "Ferric iron oxides: hematite, goethite (gossans, leached caps, oxidised iron formation)",
       "indicators": [
         {"source": "geology", "product": "VNIR_Ferric_Proxy", "feature": "fe3_charge_transfer", "featureless": 1, "basis": "ASTER R2/R1, ferric charge-transfer slope (Rowan and Mars 2003)"},
-        {"source": "satellite", "product": "IronOxideIndex_B04B02", "feature": "fe3_charge_transfer", "featureless": 1, "basis": "Sentinel-2 B04/B02 (van der Werff and van der Meer 2016)"},
-        {"source": "satellite", "product": "FerricIndex_B11B08", "feature": "fe_crystal_field_0p9um", "featureless": 1, "basis": "Sentinel-2 B11/B08, ferric absorption near 0.9 um"},
-        {"source": "satellite", "product": "EMIT_Ferric_0p88um", "feature": "fe_crystal_field_0p9um", "featureless": 0, "basis": "EMIT continuum band depth at 0.88 um"}
+        {"source": "satellite", "product": "IronOxideIndex_B04B02", "feature": "fe3_charge_transfer", "featureless": null, "basis": "Sentinel-2 B04/B02, the ratio for all iron oxides (van der Werff and van der Meer 2016, Table 2: the analogue of Landsat TM 3/1). It follows the visible slope of the whole spectrum, so it has no featureless value"},
+        {"source": "satellite", "product": "FerricIndex_B11B08", "feature": "fe_crystal_field_0p9um", "featureless": null, "basis": "Sentinel-2 B11/B08, the ratio for ferric oxides (van der Werff and van der Meer 2016, Table 2: the analogue of ASTER 4/3). B11 at 1.61 um lies far from B08, so the ratio follows the slope of the whole spectrum and has no featureless value"},
+        {"source": "satellite", "product": "EMIT_Ferric_0p88um", "feature": "fe_crystal_field_0p9um", "featureless": 0, "basis": "EMIT continuum band depth at 0.88 um: one less the reflectance at the band centre over a straight continuum between two shoulder bands (continuum removal by division, Clark and Roush 1984). Judgement: the shoulders are those the satellite specification declares (0.75 and 1.05 um in the specifications the pipeline drafts); no published source sets them"}
       ]
     },
     "ferrous_iron": {
       "label": "Ferrous iron: pyroxene, garnet, chlorite, siderite, magnetite-bearing iron formation",
       "indicators": [
-        {"source": "satellite", "product": "FerrousIndex_B12B08", "feature": "fe_crystal_field_0p9um", "featureless": 1, "basis": "Sentinel-2 B12/B08, broad ferrous absorption 1.0-1.3 um"}
+        {"source": "satellite", "product": "FerrousIndex_B12B08", "feature": "fe_crystal_field_0p9um", "featureless": null, "basis": "Sentinel-2 B12/B08, the first term of the ratio for ferrous iron, 12/8 + 3/4 (van der Werff and van der Meer 2016, Table 2: the analogue of ASTER 5/3 + 1/2). Judgement: the second term, B03/B04, is left out, because it falls with the ferric charge-transfer slope that B04/B02 already reads and an indicator here measures one feature. B12 at 2.19 um lies far from B08, so the ratio follows the slope of the whole spectrum and has no featureless value"}
       ]
     },
     "sericite": {
       "label": "White mica, sericite, illite (phyllic; AlOH 2.20 um)",
       "indicators": [
         {"source": "geology", "product": "SWIR_AlOH_Proxy", "feature": "aloh_2p20um", "featureless": 1, "basis": "ASTER (R5+R7)/(2 R6) (Rowan and Mars 2003)"},
-        {"source": "satellite", "product": "EMIT_AlOH_Sericite_2p20um", "feature": "aloh_2p20um", "featureless": 0, "basis": "EMIT continuum band depth at 2.20 um"}
+        {"source": "satellite", "product": "EMIT_AlOH_Sericite_2p20um", "feature": "aloh_2p20um", "featureless": 0, "basis": "EMIT continuum band depth at 2.20 um, as the depth at 0.88 um is measured (Clark and Roush 1984). Judgement: shoulders at 2.12 and 2.25 um in the specifications the pipeline drafts"}
       ]
     },
     "kaolinite": {
       "label": "Kaolinite, dickite (argillic; 2.165 and 2.205 um doublet)",
       "indicators": [
-        {"source": "geology", "product": "SWIR_Kaolinite_Index", "feature": "aloh_2p17um", "featureless": 1, "basis": "ASTER (R4/R5)(R8/R6), Ninomiya (2003)"},
-        {"source": "geology", "product": "SWIR_Argillic_Proxy", "feature": "aloh_2p17um", "featureless": 1, "basis": "ASTER (R4+R6)/(2 R5) (Mars and Rowan 2006)"},
-        {"source": "satellite", "product": "EMIT_Kaolinite_2p165um", "feature": "aloh_2p17um", "featureless": 0, "basis": "EMIT continuum band depth at 2.165 um"}
+        {"source": "geology", "product": "SWIR_Kaolinite_Index", "feature": "aloh_2p17um", "also_responds_to": ["aloh_2p20um"], "featureless": 1, "basis": "ASTER (R4/R5)(R8/R6), Ninomiya (2003). It divides by band 6 as well as band 5, so a 2.20 um absorption raises it as a 2.17 um one does: white mica alone makes it anomalous"},
+        {"source": "geology", "product": "SWIR_Argillic_Proxy", "feature": "aloh_2p17um", "featureless": null, "basis": "ASTER (R4+R6)/(2 R5) (Mars and Rowan 2006). Its shoulder band 4 at 1.65 um lies far from band 5, so the ratio follows the slope of the whole spectrum and has no featureless value"},
+        {"source": "satellite", "product": "EMIT_Kaolinite_2p165um", "feature": "aloh_2p17um", "featureless": 0, "basis": "EMIT continuum band depth at 2.165 um, as the depth at 0.88 um is measured (Clark and Roush 1984). Judgement: shoulders at 2.12 and 2.185 um in the specifications the pipeline drafts"}
       ]
     },
     "alunite": {
       "label": "Alunite (advanced argillic, acid sulphate; 2.17 um)",
       "indicators": [
-        {"source": "geology", "product": "SWIR_Alunite_Index", "feature": "aloh_2p17um", "featureless": 1, "basis": "ASTER (R7/R5)(R7/R8), Ninomiya (2003)"}
+        {"source": "geology", "product": "SWIR_Alunite_Index", "feature": "aloh_2p17um", "also_responds_to": ["mgoh_co3_2p33um"], "featureless": null, "basis": "ASTER (R7/R5)(R7/R8), Ninomiya (2003). It divides by band 8 as well as band 5, so a 2.33 um absorption raises it as a 2.17 um one does: chlorite or calcite alone makes it anomalous. Its values lie above 1 over almost the whole of an area (the anomaly basis gives the Nergui Undur medians), so 1 is not its value on ground without the absorption and it has no featureless value"}
       ]
     },
     "jarosite": {
       "label": "Jarosite, Fe-rich chlorite (FeOH 2.26 um; acid weathering of sulphides)",
       "indicators": [
-        {"source": "satellite", "product": "EMIT_FeOH_2p26um", "feature": "feoh_2p26um", "featureless": 0, "basis": "EMIT continuum band depth at 2.26 um"}
+        {"source": "satellite", "product": "EMIT_FeOH_2p26um", "feature": "feoh_2p26um", "featureless": 0, "basis": "EMIT continuum band depth at 2.26 um, as the depth at 0.88 um is measured (Clark and Roush 1984). Judgement: shoulders at 2.22 and 2.29 um in the specifications the pipeline drafts"}
       ]
     },
     "chlorite_epidote": {
       "label": "Chlorite, epidote (propylitic; MgOH 2.33-2.35 um, overlapping carbonate)",
       "indicators": [
         {"source": "geology", "product": "SWIR_MgOH_Carbonate_Proxy", "feature": "mgoh_co3_2p33um", "featureless": 1, "basis": "ASTER (R7+R9)/(2 R8) (Rowan and Mars 2003)"},
-        {"source": "satellite", "product": "EMIT_MgOH_Carbonate_2p335um", "feature": "mgoh_co3_2p33um", "featureless": 0, "basis": "EMIT continuum band depth at 2.335 um"}
+        {"source": "satellite", "product": "EMIT_MgOH_Carbonate_2p335um", "feature": "mgoh_co3_2p33um", "featureless": 0, "basis": "EMIT continuum band depth at 2.335 um, as the depth at 0.88 um is measured (Clark and Roush 1984). Judgement: shoulders at 2.29 and 2.38 um in the specifications the pipeline drafts"}
       ]
     },
     "carbonate": {
@@ -106,46 +106,55 @@
       "label": "Porphyry Cu-Mo-Au",
       "groups": ["sericite", "kaolinite", "chlorite_epidote", "silica", "ferric_oxide", "jarosite"],
       "minimum_groups": 3,
+      "minimum_groups_basis": "Judgement: three, half of the six declared groups, so that a candidate area shows more of the assemblage than any pair of its groups; no published rule sets the count. The chance test reports what the count gives against shifted maps.",
       "basis": "A phyllic (sericite) and argillic (kaolinite) core with quartz stockwork, a propylitic (chlorite, epidote) halo and a leached cap of ferric oxides and jarosite (Sillitoe 2010; Mars and Rowan 2006)."
     },
     "epithermal": {
       "label": "Epithermal Au-Ag (high and low sulphidation)",
       "groups": ["alunite", "kaolinite", "silica", "sericite", "ferric_oxide"],
       "minimum_groups": 2,
+      "minimum_groups_basis": "Judgement: two of the five declared groups. The list joins two styles, neither of which shows all of it (the basis names each style's groups), so asking for more would leave one style out; one group alone is only an indicator's own top share of the area. No published rule sets the count.",
       "basis": "High sulphidation: advanced argillic alunite and kaolinite around silica caps and vuggy silica; low sulphidation: quartz veins and sinter with illite-sericite (Hedenquist et al. 2000)."
     },
     "skarn": {
       "label": "Skarn (Cu, Fe, Zn-Pb, W, Au)",
       "groups": ["carbonate", "chlorite_epidote", "ferrous_iron", "ferric_oxide"],
       "minimum_groups": 2,
+      "minimum_groups_basis": "Judgement: two, half of the four declared groups; one group alone is only an indicator's own top share of the area. Carbonate and chlorite-epidote seen only at 2.33 um count as one, so the two must come from different features. No published rule sets the count.",
       "basis": "Calc-silicate garnet and pyroxene (ferrous iron) with retrograde epidote and chlorite against carbonate host rock, oxidised at surface (Meinert et al. 2005; Rowan and Mars 2003)."
     },
     "vms": {
       "label": "Volcanogenic massive sulphide (VMS)",
       "groups": ["chlorite_epidote", "sericite", "ferric_oxide", "jarosite", "ferrous_iron", "mafic"],
       "minimum_groups": 3,
+      "minimum_groups_basis": "Judgement: three, half of the six declared groups, as for the porphyry assemblage; no published rule sets the count.",
       "basis": "Chlorite- and sericite-altered footwall in mafic to felsic volcanic hosts, with gossans of ferric oxides and jarosite over the sulphides (Franklin et al. 2005)."
     },
     "bif": {
       "label": "Iron formation-hosted (BIF and related)",
       "groups": ["ferric_oxide", "ferrous_iron", "silica"],
       "minimum_groups": 2,
+      "minimum_groups_basis": "Judgement: two of the three declared groups; one group alone is only an indicator's own top share of the area, and all three would leave out iron formation whose iron is all ferric or all ferrous at surface. No published rule sets the count.",
       "basis": "Banded hematite, goethite and magnetite with chert or quartz bands; enrichment oxidises ferrous iron to ferric (Clout and Simonson 2005)."
     },
     "greisen": {
       "label": "Greisen Sn-W",
       "groups": ["sericite", "silica", "kaolinite"],
       "minimum_groups": 2,
+      "minimum_groups_basis": "Judgement: two of the three declared groups, so that the greisen's own quartz and white mica make a candidate area without its argillic overprint; one group alone is only an indicator's own top share of the area. White mica and the kaolinite index it raises at 2.20 um count as one, so the two must come from different features. No published rule sets the count.",
       "basis": "Quartz-muscovite greisen in granite cupolas, with argillic overprint; topaz, fluorite and tourmaline are not resolved by these sensors (Pirajno 2009)."
     },
     "quartz_veins": {
       "label": "Quartz veins and silicification",
       "groups": ["silica"],
       "minimum_groups": 1,
+      "minimum_groups_basis": "The system has one group, so its candidate areas are the silica anomalies themselves.",
       "basis": "Thermal quartz reststrahlen. At 70-100 m thermal pixels this resolves silicified zones and vein swarms; a single vein metres wide is seen only where it silicifies its wall rock or crops out in a swarm."
     }
   },
   "references": [
+    "Benjamini, Y. and Hochberg, Y. (1995) Controlling the false discovery rate: a practical and powerful approach to multiple testing. Journal of the Royal Statistical Society Series B 57(1), 289-300.",
+    "Clark, R.N. and Roush, T.L. (1984) Reflectance spectroscopy: quantitative analysis techniques for remote sensing applications. Journal of Geophysical Research 89(B7), 6329-6340.",
     "Clark, R.N., Swayze, G.A., Livo, K.E., Kokaly, R.F., Sutley, S.J., Dalton, J.B., McDougal, R.R. and Gent, C.A. (2003) Imaging spectroscopy: Earth and planetary remote sensing with the USGS Tetracorder and expert systems. Journal of Geophysical Research 108(E12), 5131.",
     "Clout, J.M.F. and Simonson, B.M. (2005) Precambrian iron formations and iron formation-hosted iron ore deposits. Economic Geology 100th Anniversary Volume, 643-679.",
     "Daughtry, C.S.T. (2001) Discriminating crop residues from soil by shortwave infrared reflectance. Agronomy Journal 93, 125-131.",

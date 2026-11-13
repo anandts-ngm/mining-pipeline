@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any, cast
 
 import geopandas as gpd
 import numpy as np
@@ -34,7 +35,9 @@ def _raster(tmp_path, name, values):
 def _scene(tmp_path):
     """Background near 1 everywhere; a porphyry block (rows and columns 20-34) high in white mica,
     kaolinite, chlorite and ferric iron; an east-west silica strip (rows 70-72, columns 40-79);
-    and a vegetated patch (rows 80-94, columns 5-19) high in white mica that NDVI must remove."""
+    and a vegetated patch (rows 80-94, columns 5-19) high in white mica that NDVI must remove.
+    The kaolinite is seen through the argillic proxy, which reads band 5 alone: the kaolinite
+    index also rises on white mica and would not be a group of its own beside it."""
 
     rng = np.random.default_rng(1)
 
@@ -45,7 +48,7 @@ def _scene(tmp_path):
     products = []
     for name in (
         "SWIR_AlOH_Proxy",
-        "SWIR_Kaolinite_Index",
+        "SWIR_Argillic_Proxy",
         "SWIR_MgOH_Carbonate_Proxy",
         "VNIR_Ferric_Proxy",
     ):
@@ -80,6 +83,29 @@ def test_the_shipped_library_declares_every_system_the_owner_named():
         library.systems
     )
     assert library.systems["porphyry"].minimum_groups == 3
+    # No published rule sets how many groups make a candidate area, and each count says so.
+    for name, system in library.systems.items():
+        assert system.minimum_groups_basis.startswith("Judgement: ") or len(system.groups) == 1, (
+            name
+        )
+    # The Sentinel-2 ratios and the EMIT depths name the source their method was checked in.
+    cited = {
+        "IronOxideIndex_B04B02": "van der Werff and van der Meer 2016",
+        "FerricIndex_B11B08": "van der Werff and van der Meer 2016",
+        "FerrousIndex_B12B08": "van der Werff and van der Meer 2016",
+        **{
+            i.key: "Clark and Roush 1984"
+            for g in library.groups.values()
+            for i in g.indicators
+            if i.key.startswith("EMIT_")
+        },
+    }
+    assert len(cited) == 8
+    bases = {i.key: i.basis for g in library.groups.values() for i in g.indicators}
+    for key, source in cited.items():
+        assert source in bases[key], key
+    for author in ("van der Werff", "Clark, R.N. and Roush", "Benjamini"):
+        assert any(reference.startswith(author) for reference in library.references)
 
 
 def test_a_system_naming_an_undeclared_group_is_refused():
@@ -126,6 +152,13 @@ def test_the_porphyry_block_the_silica_strip_and_the_ranking_are_found(tmp_path)
     assert len(trends) == 1
     assert trends.grid_azimuth_deg.iloc[0] == pytest.approx(90.0, abs=5.0)
     assert trends.length_m.iloc[0] == pytest.approx(40 * CELL, rel=0.1)
+    # As many anomalous cells placed at random draw no trend, so this one is not chance; the
+    # rasters are at the grid's own 30 m, so a random map is placed cell by cell.
+    chance = summary["silica_trend_null"]
+    assert (chance["trends"], chance["block_cells"], chance["null_p95"]) == (1, 1, 0.0)
+    assert chance["p_value"] == pytest.approx(1 / (chance["draws"] + 1))
+    assert "not evidence of structure" in chance["reading"]
+    assert chance["reading"] in summary["qualification"]
     # The ranking calls the block's assemblage most like porphyry and keeps it a ranking.
     zone = summary["assemblage_zones"][0]
     # The zone shows white mica, kaolinite, chlorite and ferric iron: four of porphyry's six
@@ -207,11 +240,12 @@ def test_groups_seen_only_through_one_shared_feature_count_once(tmp_path):
     """Chlorite and calcite both absorb at 2.33 um (ASTER band 8): anomalous only there they are
     one group, and two only where the calcite also shows its 11.3 um emissivity minimum."""
 
-    assert ms.independent_count({"chlorite_epidote": {"m"}, "carbonate": {"m"}}) == 1
-    assert ms.independent_count({"chlorite_epidote": {"m"}, "carbonate": {"m", "c"}}) == 2
-    assert ms.independent_count({"a": {"f"}, "b": {"f"}, "c": {"g", "h"}}) == 2
+    m, c = ("m",), ("c",)
+    assert ms.independent_count({"chlorite_epidote": {m}, "carbonate": {m}}) == 1
+    assert ms.independent_count({"chlorite_epidote": {m}, "carbonate": {m, c}}) == 2
+    assert ms.independent_count({"a": {("f",)}, "b": {("f",)}, "c": {("g",), ("h",)}}) == 2
     skarn = ["carbonate", "chlorite_epidote", "ferrous_iron", "ferric_oxide"]
-    share, matched = ms.zone_share(skarn, {"chlorite_epidote": {"m"}, "carbonate": {"m"}})
+    share, matched = ms.zone_share(skarn, {"chlorite_epidote": {m}, "carbonate": {m}})
     assert (share, matched) == (pytest.approx(1 / 4), 1)
     rng = np.random.default_rng(4)
 
@@ -240,6 +274,181 @@ def test_groups_seen_only_through_one_shared_feature_count_once(tmp_path):
     assert frame.shared_features.iloc[0] == "mgoh_co3_2p33um (carbonate, chlorite_epidote)"
 
 
+def _aster_scene(shape, rng, depressed: dict[str, float], block):
+    """The ASTER SWIR indices of a flat spectrum with 1 % noise in each band, each band of
+    ``depressed`` lowered by its share inside ``block``."""
+
+    from mining_pipeline.core.remote_sensing.aster_spectral import spectral_indices
+
+    bands = {band: 0.3 * (1.0 + 0.01 * rng.standard_normal(shape)) for band in "456789"}
+    for band, share in depressed.items():
+        bands[band][block] *= 1.0 - share
+    return {
+        name: values
+        for name, (values, _, _) in spectral_indices(bands, telescopes=("SWIR",)).items()
+    }
+
+
+def test_white_mica_alone_is_one_group_though_it_raises_the_kaolinite_index(tmp_path):
+    """The kaolinite index (R4/R5)(R8/R6) divides by band 6, so a 2.20 um absorption with band
+    5 untouched raises it as it raises the AlOH proxy: one absorption, one group."""
+
+    library = ms.load_library(LIBRARY)
+    declared = {i.key: i.responds_to for g in library.groups.values() for i in g.indicators}
+    assert declared["SWIR_Kaolinite_Index"] == ("aloh_2p17um", "aloh_2p20um")
+    assert declared["SWIR_Alunite_Index"] == ("aloh_2p17um", "mgoh_co3_2p33um")
+    assert declared["SWIR_AlOH_Proxy"] == ("aloh_2p20um",)
+    block = (slice(20, 35), slice(20, 35))
+    indices = _aster_scene((SIZE, SIZE), np.random.default_rng(6), {"6": 0.08}, block)
+    # The formulas do what the library declares of them.
+    assert np.median(indices["SWIR_Kaolinite_Index"][block]) > 1.05
+    assert np.median(indices["SWIR_Argillic_Proxy"][block]) < 1.0
+    products = [
+        _raster(tmp_path, name, indices[name]) for name in ("SWIR_AlOH_Proxy", "SWIR_Kaolinite_Index")
+    ]  # fmt: skip
+    out = tmp_path / "out"
+    summary = ms.map_mineral_systems(
+        _spec(systems=["greisen"]), library, _area(), products, out, read_vector=None
+    )
+    import rasterio
+
+    with rasterio.open(out / "groups" / "sericite.tif") as raster:
+        assert (raster.read(1)[block] == 1).mean() > 0.95
+    with rasterio.open(out / "groups" / "kaolinite.tif") as raster:
+        assert (raster.read(1)[block] == 1).mean() > 0.7
+    greisen = summary["systems"]["greisen"]
+    assert greisen["candidates"] == 0 and set(greisen["area_ha_by_groups_anomalous"]) == {"1"}
+    assert _record(summary, "SWIR_Kaolinite_Index")["also_responds_to"] == ["aloh_2p20um"]
+    # A response to two features is taken by either: it adds a group only where the group it
+    # shares a feature with has another response of its own.
+    white_mica, kaolinite_index = ("aloh_2p20um",), ("aloh_2p17um", "aloh_2p20um")
+    argillic, alunite_index = ("aloh_2p17um",), ("aloh_2p17um", "mgoh_co3_2p33um")
+    count = ms.independent_count
+    assert count({"sericite": {white_mica}, "kaolinite": {kaolinite_index}}) == 1
+    assert count({"sericite": {white_mica}, "kaolinite": {kaolinite_index, argillic}}) == 2
+    assert count({"alunite": {alunite_index}, "chlorite_epidote": {("mgoh_co3_2p33um",)}}) == 1
+    assert count({"alunite": {alunite_index}, "kaolinite": {argillic}}) == 1
+    # A chlorite or calcite absorption in band 8 raises the alunite index as band 5 would.
+    chlorite = _aster_scene((SIZE, SIZE), np.random.default_rng(7), {"8": 0.08}, block)
+    assert np.median(chlorite["SWIR_Alunite_Index"][block]) > 1.05
+    undeclared = json.loads(LIBRARY.read_text(encoding="utf-8"))
+    undeclared["groups"]["kaolinite"]["indicators"][0]["also_responds_to"] = ["aloh_2p19um"]
+    with pytest.raises(ValueError, match="undeclared features"):
+        ms.Library.model_validate(undeclared)
+
+
+def test_a_ratio_with_distant_shoulders_stands_on_the_area_median_not_on_one(tmp_path):
+    """The argillic proxy (R4+R6)/(2 R5) lies near 1.25 on ground with no absorption, because
+    band 4 is far from band 5: a floor of 1 plus the noise would lie below every value and
+    leave the percentile alone to call the top of a featureless scene anomalous."""
+
+    library = ms.load_library(LIBRARY)
+    without = {
+        i.key for g in library.groups.values() for i in g.indicators if i.featureless is None
+    }
+    assert {
+        "SWIR_Argillic_Proxy", "SWIR_Alunite_Index", "IronOxideIndex_B04B02",
+        "FerricIndex_B11B08", "FerrousIndex_B12B08",
+    } <= without  # fmt: skip
+    rng = np.random.default_rng(8)
+    flat = 1.25 + 0.01 * rng.standard_normal((SIZE, SIZE))
+    summary = ms.map_mineral_systems(
+        _spec(systems=["greisen"]), library, _area(),
+        [_raster(tmp_path, "SWIR_Argillic_Proxy", flat)], tmp_path / "out", read_vector=None,
+    )  # fmt: skip
+    record = _record(summary, "SWIR_Argillic_Proxy")
+    assert record["featureless"] is None and record["binding"] == "noise floor"
+    assert record["floor_baseline"] == pytest.approx(1.25, abs=0.001)
+    assert record["floor"] == pytest.approx(1.25 + 3 * 0.01, abs=0.003)
+    # Three noise deviations above the median leave the 0.13 % a normal tail holds, not the
+    # top 3 % the percentile alone would call.
+    assert record["anomalous_cells"] < 0.004 * SIZE * SIZE
+    assert summary["groups"]["kaolinite"]["anomalous_fraction"] < 0.004
+
+
+def _dated(tmp_path, scene, values):
+    path = tmp_path / f"{scene}.tif"
+    write_raster(
+        path,
+        values.astype("float32"),
+        crs=EPSG,
+        transform=from_origin(X0, Y1, CELL, CELL),
+        nodata=np.nan,
+    )
+    return ms.Product("geology", scene, "ASTER L1B", "SWIR_AlOH_Proxy", path, "0" * 64)
+
+
+def test_an_indicator_read_on_several_dates_needs_half_of_them_and_at_least_two(tmp_path):
+    """Each date calls its own top share of cells, so a union over three dates would call up to
+    three times as many and count a response seen once like one seen every time."""
+
+    rng = np.random.default_rng(9)
+    once, twice = (slice(10, 17), slice(10, 17)), (slice(30, 37), slice(30, 37))
+    alone, of_two, both = (
+        (slice(60, 67), slice(10, 17)),
+        (slice(60, 67), slice(40, 47)),
+        (slice(60, 67), slice(70, 77)),
+    )
+    # The background lies below 1, the proxy's featureless value, so only the blocks rise
+    # above the floor.
+    first, second, third = (0.9 + 0.02 * rng.random((SIZE, SIZE)) for _ in range(3))
+    for block in (once, twice, alone, of_two, both):
+        first[block] = 2.0
+    second[twice] = second[both] = 2.0
+    # Only the first date observes the columns of ``alone``; the third misses ``of_two`` and
+    # ``both`` as well.
+    second[55:75, :25] = third[55:75, :25] = np.nan
+    third[55:75, 25:] = np.nan
+    products = [
+        _dated(tmp_path, scene, values)
+        for scene, values in (("ASTER_2001", first), ("ASTER_2004", second), ("ASTER_2005", third))
+    ]
+    out = tmp_path / "out"
+    summary = ms.map_mineral_systems(
+        _spec(systems=["greisen"]), ms.load_library(LIBRARY), _area(), products, out,
+        read_vector=None,
+    )  # fmt: skip
+    import rasterio
+
+    with rasterio.open(out / "groups" / "sericite.tif") as raster:
+        sericite = raster.read(1)
+    # Seen on one date of three, and on one of the two that observe the cell: not anomalous.
+    assert (sericite[once] == 0).all() and (sericite[of_two] == 0).all()
+    # Seen on two of three, on both of two, and on the only date that observes the cell.
+    assert (sericite[twice] == 1).all() and (sericite[both] == 1).all()
+    assert (sericite[alone] == 1).all()
+    # Each date's own record still counts what that date called anomalous.
+    cells = {item["scene"]: item["anomalous_cells"] for item in summary["indicators"]}
+    assert cells == {"ASTER_2001": 5 * 49, "ASTER_2004": 2 * 49, "ASTER_2005": 0}
+    group = summary["groups"]["sericite"]
+    assert group["anomalous_cells"] == 3 * 49
+    assert group["anomalous_fraction"] == pytest.approx(3 * 49 / SIZE**2, abs=1e-4)
+    assert "at least two" in summary["qualification"]
+
+
+def test_a_system_no_indicator_observes_is_recorded_as_untested_not_as_nan(tmp_path):
+    """A coverage that cannot be computed is null with its reason; a bare NaN in the summary
+    would stop every reader that loads it strictly."""
+
+    from mining_pipeline.strict_json import load_json
+
+    rng = np.random.default_rng(10)
+    values = 1.0 + 0.05 * rng.random((SIZE, SIZE))
+    values[20:35, 20:35] = 2.0
+    out = tmp_path / "out"
+    summary = ms.map_mineral_systems(
+        _spec(systems=["greisen", "skarn"]), ms.load_library(LIBRARY), _area(),
+        [_raster(tmp_path, "SWIR_AlOH_Proxy", values)], out, read_vector=None,
+    )  # fmt: skip
+    skarn = summary["systems"]["skarn"]["coverage"]
+    assert skarn["coverage"] is None and "none of the system's groups" in skarn["not_tested"]
+    assert skarn["p_value"] is None and skarn["p_value_adjusted"] is None
+    assert summary["systems"]["greisen"]["coverage"]["not_tested"] is None
+    assert summary["groups"]["carbonate"]["anomalous_fraction"] is None
+    written = cast("dict[str, Any]", load_json(out / ms.SUMMARY_FILE))
+    assert written["systems"]["skarn"]["coverage"] == skarn
+
+
 def test_coverage_and_zones_are_reported_against_shifted_feature_maps(tmp_path):
     """Aligned anomalies cover more than shifted ones; the record says by how much, where the
     observed value falls among the shifted sets, and the same seed gives the same answer."""
@@ -259,6 +468,16 @@ def test_coverage_and_zones_are_reported_against_shifted_feature_maps(tmp_path):
     assert null["zones"] == len(summary["assemblage_zones"]) >= 1
     zone = summary["assemblage_zones"][0]
     assert zone["null_percentile"] is not None and zone["null_median_share"] is not None
+    # Two systems and every zone are tested at once: each p-value stands beside its value
+    # adjusted for the tests made together, and the zones above the null's 95th percentile
+    # beside the number chance alone would put there.
+    greisen = summary["systems"]["greisen"]["coverage"]
+    assert porphyry["p_value"] <= porphyry["p_value_adjusted"] <= 2 * porphyry["p_value"]
+    assert greisen["p_value"] <= greisen["p_value_adjusted"] <= 1.0
+    assert zone["p_value"] <= zone["p_value_adjusted"] <= 1.0
+    assert 0 <= null["zones_expected_above_null_p95"] <= 0.05 * null["zones"] + 0.05
+    ranked = gpd.read_file(tmp_path / "out" / "Mineral_Systems.gpkg", layer="assemblage_ranking")
+    assert {"p_value", "p_value_adjusted"} <= set(ranked.columns)
     again = ms.map_mineral_systems(
         _spec(systems=["porphyry", "greisen"]), library, _area(), _scene(tmp_path),
         tmp_path / "again", read_vector=None,

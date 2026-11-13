@@ -6,18 +6,21 @@ alunite, jarosite, chlorite-epidote, carbonate, silica, mafic silicates) come fr
 indicator is put on one grid over the area and counts as anomalous where its value lies in the
 top of its own values inside the area and above its physical floor: its featureless value plus
 a declared multiple of the scene's own noise, so a scene with no absorption above its noise has
-no anomaly however its values rank. A mineral group is observed where any of its indicators has
-a value and anomalous where any of them is anomalous; indicators of one group from different
-sensors or dates are alternatives, never extra votes. A mineral system (porphyry, epithermal,
-skarn, VMS, iron formation, greisen, quartz veins) is the set of groups its declared assemblage
-holds, and its map counts, per cell, how many of them are anomalous through absorption features
-that no other counted group uses there: groups seen through one shared feature (chlorite and
-calcite at 2.33 um) count once.
+no anomaly however its values rank. One indicator read on several dates is anomalous where at
+least half of the dates observing the cell, and at least two where two or more observe it, call
+it so. A mineral group is observed where any of its indicators has a value and anomalous where
+any of them is anomalous; indicators of one group are alternatives, never extra votes. A mineral
+system (porphyry, epithermal, skarn, VMS, iron formation, greisen, quartz veins) is the set of
+groups its declared assemblage holds, and its map counts, per cell, how many of them are
+anomalous through absorption features that no other counted group uses there: groups seen
+through one shared feature (chlorite and calcite at 2.33 um; white mica and the kaolinite index
+it raises at 2.20 um) count once.
 
 The anomaly is relative to the area, so every area shows its relatively strongest responses: a
 map says where in the area an assemblage is best expressed, never that a deposit exists. How far
 each system's coverage and each zone's ranking exceed chance is measured against a permutation
-null (``core.remote_sensing.mineral_systems_null``). A drill calculation reads a system's map
+null (``core.remote_sensing.mineral_systems_null``), and the count of elongate silica trends
+against randomly placed thermal pixels. A drill calculation reads a system's map
 only as a tested source whose reliability it fits on drilled holes
 (``core.remote_sensing.assemblage_support``).
 """
@@ -36,7 +39,11 @@ from pydantic import Field, model_validator
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
 from mining_pipeline.core.remote_sensing.mineral_features import (
     GROUP_PRESENCE_SHARE,
+    SHARE_DECIMALS,
     GroupMap,
+    Reading,
+    Response,
+    elongate_parts,
     feature_support,
     independent_count,
     present_in,
@@ -69,17 +76,22 @@ class Indicator(Contract):
     ``product`` names a product by the file stem it is published under in its run;
     ``emissivity_index`` names an index computed here from ASTER-band emissivities (ASTER GED,
     AST05), which their runs publish as bands rather than indices. ``feature`` names the
-    absorption feature the indicator measures (a key of the library's ``features``), and
-    ``featureless`` the value it takes on a spectrum without that feature: 0 for a continuum
-    band depth, 1 for a ratio built so that the absorption raises it, and none where the
-    indicator has no such value (a radiance ratio, whose level follows the surface
-    temperature), so its floor stands on the area's median instead.
+    absorption feature the indicator is built to measure (a key of the library's ``features``)
+    and ``also_responds_to`` every other feature its formula rises on: the ASTER kaolinite
+    index (R4/R5)(R8/R6) divides by band 6 as well as band 5, so a 2.20 um absorption raises
+    it as a 2.17 um one does. ``featureless`` is the value the indicator takes on a spectrum
+    without its feature: 0 for a continuum band depth, 1 for a ratio whose shoulder bands lie
+    beside the absorbed band, and none where the indicator has no such value, so its floor
+    stands on the area's median instead: a radiance ratio, whose level follows the surface
+    temperature, and a ratio whose shoulders lie far from the absorbed band, whose level
+    follows the slope of the whole spectrum.
     """
 
     source: Literal["satellite", "geology"]
     product: str | None = None
     emissivity_index: Literal["quartz", "carbonate", "mafic"] | None = None
     feature: str = Field(min_length=1)
+    also_responds_to: list[str] = Field(default_factory=list)
     featureless: float | None = None
     basis: str = Field(min_length=1)
 
@@ -89,11 +101,19 @@ class Indicator(Contract):
             raise ValueError("an indicator names either a product or an emissivity index")
         if self.emissivity_index is not None and self.source != "satellite":
             raise ValueError("emissivity indices are computed from the satellite run's bands")
+        if len({self.feature, *self.also_responds_to}) != 1 + len(self.also_responds_to):
+            raise ValueError("an indicator names each feature it responds to once")
         return self
 
     @property
     def key(self) -> str:
         return self.product or f"emissivity_{self.emissivity_index}_index"
+
+    @property
+    def responds_to(self) -> Response:
+        """Every feature the indicator's formula rises on, the one it measures first."""
+
+        return (self.feature, *sorted(self.also_responds_to))
 
 
 class Group(Contract):
@@ -102,9 +122,13 @@ class Group(Contract):
 
 
 class System(Contract):
+    """A mineral system: the groups of its surface assemblage (``basis``) and how many of them
+    must be anomalous together to make a candidate area (``minimum_groups_basis``)."""
+
     label: str = Field(min_length=1)
     groups: list[str] = Field(min_length=1)
     minimum_groups: int = Field(ge=1)
+    minimum_groups_basis: str = Field(min_length=1)
     basis: str = Field(min_length=1)
 
 
@@ -124,7 +148,8 @@ class AnomalyRule(Contract):
 
 
 class NullModel(Contract):
-    """How many random toroidal shifts the permutation null draws, from which seed."""
+    """How many random toroidal shifts the permutation null draws, from which seed; the
+    silica trends are counted on as many random maps."""
 
     shifts: int = Field(ge=19)
     seed: int = Field(ge=0)
@@ -162,7 +187,8 @@ class Library(Contract):
             if system.minimum_groups > len(system.groups):
                 raise ValueError(f"mineral system {name} needs more groups than it holds")
         for name, group in self.groups.items():
-            unknown = sorted({i.feature for i in group.indicators} - set(self.features))
+            named = {f for i in group.indicators for f in i.responds_to}
+            unknown = sorted(named - set(self.features))
             if unknown:
                 raise ValueError(f"mineral group {name} names undeclared features {unknown}")
         return self
@@ -298,6 +324,20 @@ def native_window(path: Path, grid: Grid) -> np.ndarray:
         return read_physical(source, window=window).filled(np.nan).astype("float64")
 
 
+def native_pixel_m(path: Path, grid: Grid) -> float:
+    """The size of a raster's own pixels in the grid's units, as its pixels would measure were
+    the raster brought to the grid's CRS without being sampled finer or coarser."""
+
+    import rasterio
+    from rasterio.warp import calculate_default_transform
+
+    with rasterio.open(path) as source:
+        transform, _, _ = calculate_default_transform(
+            source.crs, grid.crs, source.width, source.height, *source.bounds
+        )
+    return float(abs(transform.a))
+
+
 def native_noise(values: np.ndarray) -> float:
     """The noise of an indicator on its own pixels: the robust standard deviation of the
     differences between horizontally and vertically neighbouring pixels, over the square root
@@ -410,7 +450,8 @@ class Observation:
     """One indicator from one scene on the grid, with the cells it calls anomalous.
 
     ``threshold`` is the higher of ``percentile_threshold`` (the area percentile) and the
-    physical ``floor``; ``screened_cells`` counts the cells the dry-vegetation screen removed.
+    physical ``floor``; ``screened_cells`` counts the cells the dry-vegetation screen removed;
+    ``pixel_m`` is the size of the scene's own pixels (:func:`native_pixel_m`).
     """
 
     group: str
@@ -425,6 +466,7 @@ class Observation:
     percentile_threshold: float = math.nan
     floor: Floor | None = None
     screened_cells: int = 0
+    pixel_m: float = math.nan
 
     @property
     def binding(self) -> str:
@@ -467,6 +509,7 @@ class _Candidate:
     values: np.ndarray
     noise: float
     sources: list[dict[str, str]]
+    pixel_m: float
 
 
 def _emissivity_candidates(indicator, products, by_key, grid) -> list[_Candidate]:
@@ -501,6 +544,7 @@ def _emissivity_candidates(indicator, products, by_key, grid) -> list[_Candidate
                 emissivity_index(index, {band: on_grid(p.path, grid) for band, p in found.items()}),
                 noise,
                 [_source(p) for p in found.values()],
+                native_pixel_m(next(iter(found.values())).path, grid),
             )
         )
     return out
@@ -570,6 +614,7 @@ def observations(
                     _Candidate(
                         p.scene, p.sensor, p, on_grid(p.path, grid),
                         native_noise(native_window(p.path, grid)), [_source(p)],
+                        native_pixel_m(p.path, grid),
                     )
                     for p in by_key.get((indicator.source, indicator.product), [])
                 ]  # fmt: skip
@@ -618,6 +663,7 @@ def observations(
                         percentile_threshold,
                         floor,
                         screened,
+                        c.pixel_m,
                     )
                 )
     return out
@@ -634,18 +680,24 @@ def _source(product: Product) -> dict[str, str]:
 
 # ---- maps ----------------------------------------------------------------------------------------
 def group_maps(groups: list[str], found: list[Observation], grid: Grid) -> dict[str, GroupMap]:
-    shape = (grid.height, grid.width)
+    """Each group's map from its indicators (``mineral_features.GroupMap.of``): the scenes of
+    one indicator are its dates, combined first, and the group's indicators are alternatives."""
+
     maps = {}
     for group in groups:
-        mine = [o for o in found if o.group == group]
-        observed, anomalous = np.zeros(shape, bool), np.zeros(shape, bool)
-        features: dict[str, np.ndarray] = {}
-        for o in mine:
-            observed |= np.isfinite(o.values)
-            anomalous |= o.anomalous
-            features.setdefault(o.indicator.feature, np.zeros(shape, bool))
-            features[o.indicator.feature] |= o.anomalous & grid.inside
-        maps[group] = GroupMap(observed & grid.inside, anomalous & grid.inside, features)
+        dates: dict[str, list[Observation]] = {}
+        for o in found:
+            if o.group == group:
+                dates.setdefault(o.indicator.key, []).append(o)
+        readings = [
+            Reading(
+                scenes[0].indicator.responds_to,
+                [np.isfinite(o.values) & grid.inside for o in scenes],
+                [o.anomalous for o in scenes],
+            )
+            for scenes in dates.values()
+        ]
+        maps[group] = GroupMap.of((grid.height, grid.width), readings)
     return maps
 
 
@@ -720,6 +772,18 @@ def candidate_polygons(name: str, system: System, raster, maps, grid: Grid, mini
     return gpd.GeoDataFrame(records, columns=columns, geometry="geometry", crs=grid.crs)  # ty: ignore[no-matching-overload]
 
 
+def trend_limits(grid: Grid, trend: SilicaTrend, minimum_area: float) -> tuple[int, float, float]:
+    """The limits of an elongate silica trend in grid cells, as
+    :func:`mineral_features.elongate_parts` takes them: its fewest cells, its least length and
+    its least elongation."""
+
+    return (
+        max(2, math.ceil(minimum_area / grid.cell_area)),
+        trend.minimum_length_m / abs(grid.transform.a),
+        trend.minimum_elongation,
+    )
+
+
 def silica_trends(silica: GroupMap, grid: Grid, trend: SilicaTrend, minimum_area: float):
     """Elongate silica anomalies: connected anomalous cells whose principal-axis length reaches
     ``minimum_length_m`` and is at least ``minimum_elongation`` times their width. Such a body
@@ -728,32 +792,21 @@ def silica_trends(silica: GroupMap, grid: Grid, trend: SilicaTrend, minimum_area
 
     import geopandas as gpd
     from rasterio.features import shapes
-    from scipy.ndimage import label
     from shapely.geometry import LineString, shape
 
-    components, count = label(silica.anomalous, structure=np.ones((3, 3)))
-    minimum_cells = max(2, math.ceil(minimum_area / grid.cell_area))
+    components, parts = elongate_parts(silica.anomalous, *trend_limits(grid, trend, minimum_area))
     size = abs(grid.transform.a)
     records: list[dict[str, Any]] = []
-    for k in range(1, count + 1):
-        rows, cols = np.nonzero(components == k)
-        if len(rows) < minimum_cells:
-            continue
-        x, y = grid.transform * (cols + 0.5, rows + 0.5)
-        xy = np.c_[x, y]
-        centre = xy.mean(axis=0)
-        variances, vectors = np.linalg.eigh(np.cov((xy - centre).T))
-        major = vectors[:, 1]
-        # A uniform bar of length L has variance L^2/12 along it; a cell adds its own width.
-        length = math.sqrt(12.0 * max(variances[1], 0.0)) + size
-        width = math.sqrt(12.0 * max(variances[0], 0.0)) + size
-        if length < trend.minimum_length_m or length / width < trend.minimum_elongation:
-            continue
-        cells = components == k
+    for part in parts:
+        cells = components == part.label
         polygon = None
         for geometry, _ in shapes(cells.astype("uint8"), mask=cells, transform=grid.transform):
-            part = shape(geometry)
-            polygon = part if polygon is None else polygon.union(part)
+            piece = shape(geometry)
+            polygon = piece if polygon is None else polygon.union(piece)
+        centre = np.array(grid.transform * (part.centre[0] + 0.5, part.centre[1] + 0.5))
+        # Rows run south on the north-up grid, so the long axis turns over into map coordinates.
+        major = np.array([part.axis[0], -part.axis[1]])
+        length, width = part.length * size, part.width * size
         half = major * length / 2.0
         records.append(
             {
@@ -763,7 +816,7 @@ def silica_trends(silica: GroupMap, grid: Grid, trend: SilicaTrend, minimum_area
                 "grid_azimuth_deg": round(
                     float(math.degrees(math.atan2(major[0], major[1])) % 180.0), 1
                 ),
-                "area_ha": float(len(rows) * grid.cell_area / 10000.0),
+                "area_ha": float(part.cells * grid.cell_area / 10000.0),
                 "axis": LineString([tuple(centre - half), tuple(centre + half)]),
                 "geometry": polygon,
             }
@@ -903,7 +956,7 @@ def assemblage_ranking(
             {
                 "most_like": best[2],
                 "most_like_label": library.systems[best[2]].label,
-                "most_like_share": round(best[0], 3),
+                "most_like_share": round(best[0], SHARE_DECIMALS),
                 "most_like_groups": ", ".join(best[3]),
                 "runner_up": second[2] if second else "",
                 "runner_up_share": round(second[0], 3) if second else None,
@@ -948,6 +1001,7 @@ def indicator_record(o: Observation) -> dict[str, Any]:
         "group": o.group,
         "indicator": o.indicator.key,
         "feature": o.indicator.feature,
+        "also_responds_to": sorted(o.indicator.also_responds_to),
         "basis": o.indicator.basis,
         "scene": o.scene,
         "sensor": o.sensor,
@@ -963,6 +1017,51 @@ def indicator_record(o: Observation) -> dict[str, Any]:
         "valid_cells": int(np.isfinite(o.values).sum()),
         "anomalous_cells": int(o.anomalous.sum()),
         "sources": o.sources,
+    }
+
+
+def group_record(group: Group, found: GroupMap, grid: Grid) -> dict[str, Any]:
+    """What the summary records of one group: the share of the area that observes it, its
+    anomalous cells and their share of its observed cells, which says how much of the group's
+    own ground the anomaly rule calls anomalous once its indicators and dates are combined."""
+
+    observed, anomalous = int(found.observed.sum()), int(found.anomalous.sum())
+    return {
+        "label": group.label,
+        "observed_fraction": round(observed / int(grid.inside.sum()), 4),
+        "anomalous_cells": anomalous,
+        "anomalous_fraction": round(anomalous / observed, 4) if observed else None,
+    }
+
+
+def silica_trend_chance(
+    silica: GroupMap, found: list[Observation], grid: Grid, spec: MineralSystemsSpec, null
+) -> dict[str, Any]:
+    """The count of elongate silica trends against as many anomalous thermal pixels placed at
+    random (``mineral_systems_null.trend_null``), with its reading in words. A thermal pixel is
+    the coarsest of the silica indicators' own pixels, in whole grid cells."""
+
+    from mining_pipeline.core.remote_sensing.mineral_systems_null import trend_null
+
+    sizes = [o.pixel_m for o in found if o.group == "silica" and math.isfinite(o.pixel_m)]
+    record = trend_null(
+        silica,
+        trend_limits(grid, spec.silica_trend, spec.minimum_polygon_area_m2),
+        max(1, round(max(sizes, default=spec.resolution_m) / spec.resolution_m)),
+        null.shifts,
+        null.seed,
+    )
+    if record["p_value"] is None:
+        return record | {"reading": "No silica anomaly, so no elongate silica trend to test."}
+    return record | {
+        "reading": (
+            f"{record['trends']} elongate silica trends, where {record['draws']} maps of as "
+            "many anomalous thermal pixels placed at random draw a median of "
+            f"{record['null_median']:g} and a 95th percentile of {record['null_p95']:g} "
+            f"(p {record['p_value']:g}). A count within the random maps' range is not evidence "
+            "of structure; a count above it says only that the anomalies are more connected and "
+            "elongate than random pixels."
+        )
     }
 
 
@@ -1043,6 +1142,7 @@ def map_mineral_systems(
             "groups_observed": [g for g in system.groups if maps[g].observed.any()],
             "groups_not_observed": [g for g in system.groups if not maps[g].observed.any()],
             "minimum_groups": system.minimum_groups,
+            "minimum_groups_basis": system.minimum_groups_basis,
             "basis": system.basis,
             "area_observed_fraction": round(
                 float(((observable > 0) & grid.inside).sum()) / inside, 4
@@ -1085,10 +1185,11 @@ def map_mineral_systems(
         ("null_p95_share", "null_p95"),
         ("null_percentile", "null_percentile"),
         ("p_value", "p_value"),
+        ("p_value_adjusted", "p_value_adjusted"),
     ):
         zones[column] = [item[key] for item in null.zones]
     frames["assemblage_ranking"] = zones
-    trends = axes = None
+    trends = axes = trend_chance = None
     attribution = []
     if "silica" in maps:
         trends, axes = silica_trends(
@@ -1096,6 +1197,7 @@ def map_mineral_systems(
         )
         frames["silica_trends"] = trends
         frames["silica_trend_axes"] = axes
+        trend_chance = silica_trend_chance(maps["silica"], found, grid, spec, library.null)
         if spec.structures:
             attribution = structure_attribution(spec.structures, maps["silica"], grid, read_vector)
     from mining_pipeline.core.spatial.vector_io import write_layer
@@ -1133,20 +1235,12 @@ def map_mineral_systems(
         "dry_vegetation": library.dry_vegetation.model_dump(),
         "null": null.summary,
         "systems": summary_systems,
-        "groups": {
-            g: {
-                "label": library.groups[g].label,
-                "observed_fraction": round(
-                    float(maps[g].observed.sum()) / int(grid.inside.sum()), 4
-                ),
-                "anomalous_cells": int(maps[g].anomalous.sum()),
-            }
-            for g in groups
-        },
+        "groups": {g: group_record(library.groups[g], maps[g], grid) for g in groups},
         "indicators": indicators,
         "indicators_not_found": missing,
         "silica_trend": spec.silica_trend.model_dump(),
         "silica_trends": 0 if trends is None else len(trends),
+        "silica_trend_null": trend_chance,
         "assemblage_zones": [
             {
                 key: row[key]
@@ -1160,6 +1254,8 @@ def map_mineral_systems(
                     "shared_features",
                     "null_median_share",
                     "null_percentile",
+                    "p_value",
+                    "p_value_adjusted",
                     "area_ha",
                 )
             }
@@ -1171,14 +1267,19 @@ def map_mineral_systems(
             "Review context, and in a drill calculation only a tested source whose reliability "
             "is fitted on drilled holes: an indicator is anomalous in the top "
             f"{100 - spec.percentile:g} % of its own values inside the area and above its "
-            f"featureless value plus {library.anomaly.noise_multiple:g} times its scene's noise, "
-            "so every area shows its relatively strongest responses that rise above the noise. "
-            "Groups seen only through one shared absorption feature count once. Each system's "
-            "coverage and each zone's ranking are reported against a permutation null of "
-            f"{library.null.shifts} toroidal shifts. A system map says where in the area its "
-            "surface assemblage is best expressed, never that a deposit exists. "
-            f"{library.dry_vegetation.unscreened} Thermal pixels of 70-100 m resolve silicified "
-            "zones and vein swarms, not single narrow veins."
+            "floor, its featureless value (the area's median where it has none) plus "
+            f"{library.anomaly.noise_multiple:g} times its scene's noise, so every area shows "
+            "its relatively strongest responses that rise above the noise. An indicator read on "
+            "several dates counts where at least half of the dates observing a cell, and at "
+            "least two where two or more observe it, call it anomalous. Groups seen only "
+            "through one shared absorption feature count once. Each system's coverage and each "
+            "zone's ranking are reported against a permutation null of "
+            f"{library.null.shifts} toroidal shifts, with p-values adjusted for the number of "
+            "systems and of zones tested together (Benjamini-Hochberg). "
+            + ("" if trend_chance is None else f"{trend_chance['reading']} ")
+            + "A system map says where in the area its surface assemblage is best expressed, "
+            f"never that a deposit exists. {library.dry_vegetation.unscreened} Thermal pixels "
+            "of 70-100 m resolve silicified zones and vein swarms, not single narrow veins."
         ),
         # Relative to the output folder: the run is written to a staging folder and then moved.
         "rasters": [
@@ -1190,5 +1291,9 @@ def map_mineral_systems(
         ],
         "package": package.name,
     }
-    (output / SUMMARY_FILE).write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
+    # A number that could not be computed is written as null with its reason, never as NaN,
+    # which the strict loader every reader of the summary uses refuses.
+    (output / SUMMARY_FILE).write_text(
+        json.dumps(summary, indent=2, default=str, allow_nan=False), encoding="utf-8"
+    )
     return summary

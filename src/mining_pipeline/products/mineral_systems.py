@@ -340,6 +340,7 @@ def tables(
                 "coverage_over_chance": chance.get("coverage_over_chance"),
                 "coverage_null_percentile": chance.get("null_percentile"),
                 "coverage_p_value": chance.get("p_value"),
+                "coverage_p_value_adjusted": chance.get("p_value_adjusted"),
             }
         )  # fmt: skip
         by_count += [
@@ -353,10 +354,13 @@ def tables(
             "group": name, "label": item["label"], "observed_fraction": item["observed_fraction"],
             "anomalous_cells": item["anomalous_cells"],
             "anomalous_ha": round(item["anomalous_cells"] * cell_ha, 2),
+            "anomalous_fraction": item.get("anomalous_fraction"),
         }
         for name, item in summary["groups"].items()
     ]  # fmt: skip
     indicators = pd.DataFrame(summary["indicators"]).drop(columns="sources", errors="ignore")
+    if "also_responds_to" in indicators:
+        indicators["also_responds_to"] = indicators["also_responds_to"].map(", ".join)
     found = [
         package_outputs.Table("systems", pd.DataFrame(systems)),
         package_outputs.Table("system_area_by_groups_anomalous", pd.DataFrame(by_count)),

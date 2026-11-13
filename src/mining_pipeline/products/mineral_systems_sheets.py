@@ -269,10 +269,12 @@ def _methods(summary: dict[str, Any]) -> list[str]:
         f"{len(summary['indicators'])} indicators ({', '.join(sensors)}) are averaged onto one "
         f"{summary['grid']['resolution_m']:g} m grid over the area. An indicator is anomalous "
         f"where its value lies in the top {100 - summary['percentile']:g} % of its own values "
-        f"inside the area and above its floor: its featureless value plus "
-        f"{_multiple(summary)} times its scene's noise, the spread of the differences between "
-        "neighbouring pixels. A mineral group is anomalous where any of its indicators is, and "
-        "its indicators from several sensors or dates count once.",
+        f"inside the area and above its floor: its featureless value, or the area's median "
+        f"where it has none, plus {_multiple(summary)} times its scene's noise, the spread of "
+        "the differences between neighbouring pixels. An indicator read on several dates is "
+        "anomalous where at least half of the dates observing a cell, and at least two where "
+        "two or more observe it, call it so. A mineral group is anomalous where any of its "
+        "indicators is, and its indicators count once.",
         "A system's map counts the anomalous groups of its assemblage in each cell, each "
         "absorption feature once: groups seen only through one shared feature count as one. A "
         "candidate area is a connected patch where the count reaches the system's minimum, of at "
@@ -285,8 +287,9 @@ def _methods(summary: dict[str, Any]) -> list[str]:
         str((summary.get("dry_vegetation") or {}).get("unscreened") or ""),
         "An elongate silica anomaly is a connected silica anomaly at least "
         f"{trend['minimum_length_m']:g} m long and {trend['minimum_elongation']:g} times longer "
-        "than wide; its axis is the long direction of its cells. Each mapped structure layer is "
-        "measured for the share of its length within one cell of a silica anomaly.",
+        "than wide; its axis is the long direction of its cells. "
+        f"{(summary.get('silica_trend_null') or {}).get('reading', '')} Each mapped structure "
+        "layer is measured for the share of its length within one cell of a silica anomaly.",
         "A system's map colours each count of its groups anomalous on one ordinal ramp, counts "
         "short of the system's minimum faint and cells no indicator observes grey; a group's map "
         "shows its anomalous, observed and unobserved cells. The GeoPackage holds every outline, "
@@ -304,9 +307,10 @@ def _summary_sheet(c: _Context):
     method = [
         f"Each satellite indicator is resampled to a {s['grid']['resolution_m']:g} m grid over the "
         f"area and is anomalous in the top {100 - s['percentile']:g} % of its own values inside "
-        f"the area where it also exceeds its featureless value by {_multiple(s)} times its "
-        "scene's noise. A mineral group is anomalous where any of its indicators is; indicators "
-        "of one group from different sensors or dates are alternatives, not extra votes.",
+        f"the area where it also exceeds its featureless value, or the area's median, by "
+        f"{_multiple(s)} times its scene's noise; read on several dates, where at least half of "
+        "them and at least two call it so. A mineral group is anomalous where any of its "
+        "indicators is; the indicators of one group are alternatives, not extra votes.",
         "A system's map counts its anomalous groups in every cell, each absorption feature once. "
         "A candidate area is a connected patch where the count reaches the system's minimum, at "
         f"least {_hectares(s.get('minimum_polygon_area_m2'))}.",
@@ -502,6 +506,7 @@ def _silica_sheet(c: _Context):
     notes = [
         f"{s['groups']['silica']['label']}. A trend is an anomaly at least "
         "three times longer than wide; its axis is the long direction of its cells.",
+        *([s["silica_trend_null"]["reading"]] if s.get("silica_trend_null") else []),
         *(
             f"{item['description']}: {item['features']} features, "
             f"{item['length_m'] / 1000:.1f} km, {100 * (item['share_within_silica'] or 0):.1f} % "
@@ -684,14 +689,17 @@ def _null_statement(summary: dict[str, Any]) -> str:
     if not null:
         return ""
     share = null.get("null_best_share_p95")
+    expected = null.get("zones_expected_above_null_p95")
     return (
         f"Against chance: each feature's anomaly map was shifted at random as a whole "
         f"{null['shifts']} times (seed {null['seed']}) and the mapping repeated. A system's "
         "coverage is given as a multiple of the shifted sets' median with the percentile of the "
         "shifted sets it beats; each zone's best share is placed among the best shares of the "
         f"zones chance draws (95th percentile {'-' if share is None else f'{share:.2f}'}). "
-        f"{null['zones_above_null_p95']} of {null['zones']} zones exceed it; chance draws "
-        f"{null['null_zones_median']:g} zones in the median set."
+        f"{null['zones_above_null_p95']} of {null['zones']} zones exceed it"
+        + ("" if expected is None else f", where chance alone would put {expected:g} there")
+        + f"; chance draws {null['null_zones_median']:g} zones in the median set. The tables "
+        "give each p-value beside its value adjusted for the systems or zones tested together."
     )
 
 

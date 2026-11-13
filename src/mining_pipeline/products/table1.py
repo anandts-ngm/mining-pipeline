@@ -1354,8 +1354,10 @@ def mineral_systems(c: Any, *, files: Sequence[Any] = (), sources_name: str) -> 
         fact(
             AGGREGATION,
             f"An indicator is anomalous in the top {100 - s['percentile']:g} % of its own values "
-            f"inside the area{floor}; a mineral group is anomalous where any of its indicators "
-            "is; a system's map counts its anomalous groups in each cell"
+            f"inside the area{floor}; an indicator read on several dates where at least half of "
+            "the dates observing a cell, and at least two, call it so; a mineral group is "
+            "anomalous where any of its indicators is; a system's map counts its anomalous "
+            "groups in each cell"
             + (", each absorption feature once" if s.get("features") else "")
             + ", and a candidate area is a connected patch where the count reaches the system's "
             f"minimum, of at least {_number(s.get('minimum_polygon_area_m2') or 0)} square metres.",
@@ -1393,7 +1395,11 @@ def mineral_systems(c: Any, *, files: Sequence[Any] = (), sources_name: str) -> 
         fact(
             OTHER_DATA,
             f"Mineral-system library {s['library']['version']}. {systems}. "
-            f"{_of(s.get('silica_trends') or 0, 'elongate silica anomaly', 'elongate silica anomalies')}.",
+            + (
+                str(s["silica_trend_null"]["reading"])
+                if s.get("silica_trend_null")
+                else f"{_of(s.get('silica_trends') or 0, 'elongate silica anomaly', 'elongate silica anomalies')}."
+            ),
             source,
         )
     )
@@ -1422,8 +1428,13 @@ def mineral_systems(c: Any, *, files: Sequence[Any] = (), sources_name: str) -> 
         balanced += (
             f" Against {null['shifts']} random shifts of the feature maps, "
             f"{null['zones_above_null_p95']} of {null['zones']} zones have a best share above "
-            "the 95th percentile of the zones chance draws; chance draws "
-            f"{null['null_zones_median']:g} zones in the median set."
+            "the 95th percentile of the zones chance draws"
+            + (
+                f", where chance alone would put {null['zones_expected_above_null_p95']:g}"
+                if null.get("zones_expected_above_null_p95") is not None
+                else ""
+            )
+            + f"; chance draws {null['null_zones_median']:g} zones in the median set."
         )
     rows.append(fact(BALANCED, balanced, "this package's sheets"))
     return complete(rows)

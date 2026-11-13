@@ -214,6 +214,23 @@ def test_a_pending_value_is_checked_and_laid_under_nothing():
     assert standard_specification("drilling.database-package", spec) == spec
 
 
+def test_a_satellite_threshold_with_no_published_source_says_it_is_a_judgement():
+    operations = processing_standard()["operations"]
+    systems = operations["interpretation.mineral-systems"]["basis"]
+    mapping = operations["interpretation.geological-mapping"]["basis"]
+    for basis in (
+        systems["percentile"],
+        systems["minimum_polygon_area_m2"],
+        systems["minimum_valid_pixels"],
+        systems["silica_trend"],
+        mapping["spectral_percentile"],
+        mapping["minimum_polygon_area_m2"],
+    ):
+        assert basis.startswith("Judgement: ")
+    # The mapping's own percentiles differ from the standard's 95 and are named beside it.
+    assert "75th" in mapping["spectral_percentile"] and "90th" in mapping["spectral_percentile"]
+
+
 def test_the_decisions_stand_in_the_standard():
     operations = processing_standard()["operations"]
     assert operations["pxrf.process"]["specification"]["take_all_elements"] is True
