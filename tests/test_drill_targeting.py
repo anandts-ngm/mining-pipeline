@@ -147,9 +147,30 @@ def test_an_unconfigured_element_never_counts_as_evidence():
 def test_line_ranks_ignore_unsupported_cells():
     values = np.array([5.0, 1.0, 100.0, 3.0])
     supported = np.array([True, True, False, True])
-    ranks = within_line_ranks(values, supported)
+    ranks = within_line_ranks(values, supported, np.full(4, 25.0))
     assert np.isnan(ranks[2])
     assert ranks[[1, 3, 0]].tolist() == pytest.approx([1 / 3, 2 / 3, 1.0])
+
+
+def test_line_ranks_are_shares_of_the_section_area_not_of_the_cell_count():
+    # Forty 5 m cells near the electrodes hold the highest chargeabilities, above nine 31.6 m
+    # cells at depth: a tenth of the section's area in four-fifths of its cells.
+    area = np.concatenate([np.full(40, 25.0), np.full(9, 1000.0)])
+    values = np.concatenate([np.linspace(60.0, 99.0, 40), np.linspace(1.0, 9.0, 9)])
+    order = np.random.default_rng(4).permutation(49)
+    area, values = area[order], values[order]
+    ranks = within_line_ranks(values, np.ones(49, bool), area)
+    top_tenth = ranks > 0.9
+    # Ranked by count, the top tenth was the four highest cells: a hundredth of the area.
+    assert area[top_tenth].sum() / area.sum() == pytest.approx(0.1)
+    assert top_tenth.sum() == 40
+    assert ranks.max() == 1.0
+    # A cell's rank is the share of the area at or below its own value, so equal values share
+    # one rank and the lowest cell's rank is its own share.
+    tied = within_line_ranks(np.array([2.0, 2.0, 5.0]), np.ones(3, bool), np.array([1.0, 3.0, 4.0]))
+    assert tied.tolist() == pytest.approx([0.5, 0.5, 1.0])
+    with pytest.raises(ValueError, match="area"):
+        within_line_ranks(np.array([1.0, 2.0]), np.ones(2, bool), np.array([1.0, 0.0]))
 
 
 def _structure_context(tmp_path, **structure_changes):
@@ -471,6 +492,112 @@ def test_a_section_cell_beyond_the_electrodes_or_at_a_chosen_limit_is_unknown(tm
     assert any("20 to 80 m along" in note and "8/8 lie outside" in note for note in notes)
     assert any("member_02 record no inversion bounds" in note for note in notes)
     assert any("zero chargeability stays evidence" in note for note in notes)
+
+
+def _write_line(folder, line_id, northing, chargeability, *, unseen=(), cell_m=10.0):
+    """One line running east at ``northing``: ten section cells 5 m below ground, 5 to 95 m
+    along, measured from end to end, with one accepted member. The cells at the ``unseen``
+    positions along lie below its depth of investigation."""
+
+    along = np.arange(5.0, 100.0, 10.0)
+    pd.DataFrame(
+        {
+            "line_id": line_id,
+            "along_m": along,
+            "easting": along,
+            "northing": northing,
+            "elevation_m": -5.0,
+            "cell_m": cell_m,
+            "in_core": True,
+            "doi_ip_index": np.where(np.isin(along, unseen), 0.9, 0.1),
+            "doi_dc_index": 0.1,
+            "chargeability_mv_v_member_01": chargeability,
+            "resistivity_ohm_m_member_01": 100.0,
+        }
+    ).to_parquet(folder / f"{line_id}_Model_v01.parquet")
+    pd.DataFrame(
+        {
+            "x_a": [0.0],
+            "x_m": [100.0],
+            "x_b": 99999.99,
+            "x_n": 99999.99,
+            "remote_b": True,
+            "remote_n": True,
+            "use_ip": [True],
+        }
+    ).to_parquet(folder / f"{line_id}_Data_v01.parquet")
+    members = [{"accepted": True, "member_field_suffix": "member_01"}]
+    (folder / f"{line_id}_Metadata_v01.json").write_text(
+        json.dumps(
+            {
+                "dc": {"status": "FIT_TARGET_REACHED"},
+                "ip": {"status": "FIT_TARGET_REACHED"},
+                "sensitivity_ensemble": {"members": members},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _line_member(folder, patterns, shape=(10, 4, 1)):
+    """The one option of the lines under ``folder``, as (east, north) tables of its ranks and
+    its support on a grid of 10 m cells whose single layer is the sections' own."""
+
+    from mining_pipeline.core.interpretation.geophysical_members import ip_section_members
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+
+    found = ip_section_members(
+        {"section_models": patterns, "lateral_support_m": 20.0, "doi_threshold": 0.4},
+        VoxelGrid(origin=(0.0, 0.0, -10.0), cell=10.0, shape=shape),
+        np.zeros(shape[:2]),
+        resolve=lambda pattern: folder / pattern,
+        notes=[],
+    )
+    (member,) = found["members"]
+    return member.values.reshape(shape[:2]), member.supported.reshape(shape[:2])
+
+
+@pytest.mark.parametrize("second_northing", [28.0, 25.0])
+def test_where_two_corridors_overlap_a_cell_keeps_the_nearer_line_that_sees_it(
+    tmp_path, second_northing
+):
+    # L1 runs along the grid's first row of cells and L2 beside its third, each reaching 20 m
+    # to either side, so both reach the second and third rows. L1 is the nearer in the second
+    # row and L2 in the third. With L2 at 25 m the second row is as near to one as the other
+    # and goes to L1, whose id sorts first, and L2 just reaches the first row too.
+    # Chargeability rises along L1 and falls along L2, so a cell's rank says which line it was
+    # read from.
+    _write_line(tmp_path, "L1", 5.0, np.arange(1.0, 11.0), unseen=(45.0, 55.0, 95.0))
+    falling = np.arange(10.0, 0.0, -1.0)
+    _write_line(tmp_path, "L2", second_northing, falling, unseen=(75.0, 85.0, 95.0))
+    nan = np.nan
+    first = np.array([1, 2, 3, 4, nan, nan, 5, 6, 7, nan]) / 7.0
+    second = np.array([7, 6, 5, 4, 3, 2, 1, nan, nan, nan]) / 7.0
+    # Where the nearer line cannot see, the farther one that can is read.
+    first_nearer = np.where(np.isnan(first), second, first)
+    expected = np.column_stack(
+        [
+            first_nearer if second_northing == 25.0 else first,
+            first_nearer,
+            np.where(np.isnan(second), first, second),
+            second,
+        ]
+    )
+    listed = ["L1_Model_v01.parquet", "L2_Model_v01.parquet"]
+    # The result is the same whichever line the specification lists first.
+    for patterns in (listed, listed[::-1]):
+        values, supported = _line_member(tmp_path, patterns)
+        assert np.array_equal(supported, np.isfinite(expected)), patterns
+        assert values[supported] == pytest.approx(expected[supported]), patterns
+
+
+def test_a_section_of_mixed_cell_sizes_is_ranked_by_area(tmp_path):
+    # Five 10 m cells, then five 20 m cells with four times their area, chargeability rising.
+    sizes = np.repeat([10.0, 20.0], 5)
+    _write_line(tmp_path, "L1", 5.0, np.arange(1.0, 11.0), cell_m=sizes)
+    values, supported = _line_member(tmp_path, ["L1_Model_v01.parquet"], shape=(10, 1, 1))
+    assert supported.all()
+    assert values[:, 0] == pytest.approx(np.cumsum(sizes**2) / np.sum(sizes**2))
 
 
 def test_a_section_run_without_an_ensemble_is_refused(tmp_path):

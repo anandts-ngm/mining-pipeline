@@ -25,6 +25,7 @@ searched for holes.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import threading
 from collections.abc import Callable, Sequence
@@ -41,6 +42,8 @@ from mining_pipeline.core.interpretation.volume_stack import (
 )
 
 __all__ = [
+    "ActiveCells",
+    "PackedTargets",
     "PersistenceRule",
     "RealisationSet",
     "SourceModel",
@@ -133,6 +136,28 @@ def persistence_rule(targets=None) -> PersistenceRule:
     )
 
 
+@dataclass(frozen=True, eq=False)
+class ActiveCells:
+    """The cells a model build combines: their flat indices and a digest that names the set.
+
+    A source holds its options' masses on one set of cells at a time
+    (:meth:`SourceModel.compact`) and must tell another set from it. The digest is taken once
+    here, when the set is made: taken in every lookup, hashing the whole index cost more than
+    the lookups themselves on a large grid.
+    """
+
+    index: np.ndarray
+    key: tuple[int, str]
+
+    @classmethod
+    def where(cls, mask) -> ActiveCells:
+        """The cells at which the flat ``mask`` holds."""
+
+        index = np.flatnonzero(np.asarray(mask, dtype=bool))
+        digest = hashlib.blake2b(index.tobytes(), digest_size=16).hexdigest()
+        return cls(index, (index.size, digest))
+
+
 @dataclass
 class SourceModel:
     """One independent source and its mutually exclusive plausible options.
@@ -155,8 +180,10 @@ class SourceModel:
     scale: float = 1.0
     _cache: dict[int, BeliefLayer] = field(default_factory=dict, repr=False)
     cache_limit: int = 64
-    _compact: dict[int, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict, repr=False)
-    _compact_key: tuple | None = field(default=None, repr=False)
+    #: Compact layers by (cell set, option); see :meth:`_hold`.
+    _compact: dict[tuple[tuple[int, str], int], tuple[np.ndarray, np.ndarray]] = field(
+        default_factory=dict, repr=False
+    )
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
@@ -182,7 +209,7 @@ class SourceModel:
                 self._cache[index] = option()
             return self._cache[index]
 
-    def compact(self, index: int, active: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def compact(self, index: int, active: ActiveCells) -> tuple[np.ndarray, np.ndarray]:
         """An option's (target, against) masses on the ``active`` cells only, as float32.
 
         Every option is kept this way once built, so a large grid holds each layer at a fraction
@@ -190,21 +217,48 @@ class SourceModel:
         layer is not kept. A different ``active`` set clears the store.
         """
 
-        import hashlib
-
-        key = (active.size, hashlib.blake2b(active.tobytes(), digest_size=16).hexdigest())
         with self._lock:
-            if self._compact_key != key:
-                self._compact.clear()
-                self._compact_key = key
-            if index not in self._compact:
+            if (active.key, index) not in self._compact:
                 option = self.options[index]
-                layer = option if isinstance(option, BeliefLayer) else option()
-                self._compact[index] = (
-                    np.asarray(layer.target, dtype=float).reshape(-1)[active].astype(np.float32),
-                    np.asarray(layer.against, dtype=float).reshape(-1)[active].astype(np.float32),
-                )
-            return self._compact[index]
+                self._hold(index, option if isinstance(option, BeliefLayer) else option(), active)
+            return self._compact[active.key, index]
+
+    def full_layer(self, index: int, *, keep_for: ActiveCells | None = None) -> BeliefLayer:
+        """An option's layer on the whole grid, built for this call and not held here.
+
+        With ``keep_for`` the layer's masses on those cells go into the compact store as it is
+        built. A reader that needs the whole layer once (a reliability measured at drilled
+        intervals, which can lie outside the cells combined) then does not leave the
+        realisations that follow to build the option a second time.
+        """
+
+        option = self.options[index]
+        if isinstance(option, BeliefLayer):
+            return option
+        if keep_for is None:
+            return option()
+        with self._lock:
+            layer = option()
+            if (keep_for.key, index) not in self._compact:
+                self._hold(index, layer, keep_for)
+            return layer
+
+    def _hold(self, index: int, layer: BeliefLayer, active: ActiveCells) -> None:
+        """Keep a built layer's masses on the ``active`` cells; the caller holds the lock.
+
+        The store holds one set of cells at a time, so layers kept for another set are dropped
+        first. Which set it holds is read from its own keys, not from a field of this object: a
+        rescaled copy shares the store, and a field would be copied with whatever it held when
+        the copy was made, so a copy made before the first layer was stored would empty the
+        store the first time it was used.
+        """
+
+        if self._compact and next(iter(self._compact))[0] != active.key:
+            self._compact.clear()
+        self._compact[active.key, index] = (
+            np.asarray(layer.target, dtype=float).reshape(-1)[active.index].astype(np.float32),
+            np.asarray(layer.against, dtype=float).reshape(-1)[active.index].astype(np.float32),
+        )
 
 
 def draw_options(
@@ -246,11 +300,59 @@ def grid_cell_index(grid: VoxelGrid, xyz) -> np.ndarray:
     return flat
 
 
+@dataclass(frozen=True, eq=False)
+class PackedTargets:
+    """Whether each cell is a target in each realisation, held as one bit per cell.
+
+    As booleans the table takes a byte per cell per realisation, 2.5 GB for a million cells
+    and 2,500 realisations; packed it takes an eighth of that. It is read like the
+    (realisations, cells) boolean array it stands for: ``targets[rows, cells]`` takes any row
+    index numpy does with an array of flat cell indices, and returns booleans.
+    """
+
+    #: (R, ceil(cells / 8)) uint8: bit ``c % 8`` of byte ``c // 8`` is cell ``c``.
+    bits: np.ndarray
+    cells: int
+
+    @classmethod
+    def empty(cls, count: int, cells: int) -> PackedTargets:
+        return cls(np.zeros((count, (cells + 7) // 8), dtype=np.uint8), cells)
+
+    def set_row(self, row: int, target: np.ndarray) -> None:
+        """Store one realisation's (cells,) booleans."""
+
+        self.bits[row] = np.packbits(target, bitorder="little")
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        return int(self.bits.shape[0]), self.cells
+
+    def __getitem__(self, key) -> np.ndarray:
+        if not isinstance(key, tuple) or len(key) != 2:
+            raise TypeError("a realisation table is read as targets[rows, cells]")
+        rows, cells = key
+        cells = np.asarray(cells)
+        if cells.dtype == bool:
+            cells = np.flatnonzero(cells)
+        # A dense array would wrap a negative index round to the last cells; here it would read
+        # a padding bit of the last byte, so it is refused.
+        if cells.size and (cells.min() < 0 or cells.max() >= self.cells):
+            raise IndexError("cell indices must lie within the grid")
+        bit = np.left_shift(np.uint8(1), (cells & 7).astype(np.uint8))
+        return (self.bits[rows, cells >> 3] & bit) != 0
+
+    def __array__(self, dtype=None, copy=None) -> np.ndarray:
+        """The whole table as booleans, for comparing small models."""
+
+        dense = np.unpackbits(self.bits, axis=1, count=self.cells, bitorder="little")
+        return dense.astype(bool if dtype is None else dtype)
+
+
 @dataclass(frozen=True)
 class RealisationSet:
     grid: VoxelGrid
     #: (R, cells): whether each realisation's combined belief reaches ``belief_threshold``.
-    target: np.ndarray
+    target: PackedTargets
     #: (R,): the geological model each realisation used; indexes ``classes``.
     geology_index: np.ndarray
     #: (G, cells): the loggable class each geological model puts in each cell, -1 where none.
@@ -337,13 +439,15 @@ def build_realisations(
     group_names, groups = np.unique(np.asarray(group_labels), return_inverse=True)
     # Only cells below ground are combined; everything above stays uncommitted. Working on
     # them alone keeps a large grid's layers and sums in memory.
-    active = np.flatnonzero(below)
-    target = np.zeros((count, cells), dtype=bool)
-    belief_sum = np.zeros(active.size)
-    plausibility_sum = np.zeros(active.size)
-    conflict_sum = np.zeros(active.size)
-    target_means = {name: np.zeros(active.size) for name in names}
-    against_means = {name: np.zeros(active.size) for name in names}
+    active = ActiveCells.where(below)
+    target = PackedTargets.empty(count, cells)
+    reached = np.zeros(cells, dtype=bool)
+    reached_sum = np.zeros(active.index.size, dtype=np.int64)
+    belief_sum = np.zeros(active.index.size)
+    plausibility_sum = np.zeros(active.index.size)
+    conflict_sum = np.zeros(active.index.size)
+    target_means = {name: np.zeros(active.index.size) for name in names}
+    against_means = {name: np.zeros(active.index.size) for name in names}
     largest = dict.fromkeys(names, 0.0)
     for r in range(count):
         layers = []
@@ -363,7 +467,11 @@ def build_realisations(
             if flat_target.size:
                 largest[source.name] = max(largest[source.name], float(flat_target.max()))
         combined = combine_sources(layers, dependent=dependent)
-        target[r, active] = combined.belief >= belief_threshold
+        hit = combined.belief >= belief_threshold
+        # The cells that are not combined are never written, so they stay false throughout.
+        reached[active.index] = hit
+        target.set_row(r, reached)
+        reached_sum += hit
         belief_sum += combined.belief
         plausibility_sum += combined.plausibility
         conflict_sum += combined.conflict
@@ -372,7 +480,7 @@ def build_realisations(
 
     def full(values: np.ndarray) -> np.ndarray:
         out = np.zeros(cells)
-        out[active] = values / count
+        out[active.index] = values / count
         return out
 
     weights = np.full(count, 1.0 / count)
@@ -388,7 +496,7 @@ def build_realisations(
         belief_mean=full(belief_sum),
         plausibility_mean=full(plausibility_sum),
         conflict_mean=full(conflict_sum),
-        persistence=target.mean(axis=0),
+        persistence=full(reached_sum),
         below_ground=below,
         source_target_mean={k: full(v) for k, v in target_means.items()},
         source_against_mean={k: full(v) for k, v in against_means.items()},

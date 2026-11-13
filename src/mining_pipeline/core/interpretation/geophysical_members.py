@@ -69,15 +69,26 @@ def ground_of_cells(grid: VoxelGrid, ground: np.ndarray) -> np.ndarray:
     return np.repeat(np.asarray(ground).reshape(-1, 1), grid.shape[2], axis=1).ravel()
 
 
-def within_line_ranks(values, supported):
-    """Each value's rank among the supported values of its own line, in (0, 1]."""
+def within_line_ranks(values, supported, area):
+    """Each value's rank among the supported values of its own line, in (0, 1].
 
-    from scipy.stats import rankdata
+    A cell's rank is the share of the supported section ``area`` whose values are at or below
+    its own, so cells of equal value share a rank. A section's cells grow with depth and away
+    from the electrodes, and each line's mesh mixes the sizes differently. Ranked by cell
+    count, the many small cells near the surface would crowd the ranks, and the ground above
+    one percentile would be a different share of the section on every line.
+    """
 
     out = np.full(len(values), np.nan)
     ok = supported & np.isfinite(values)
     if ok.any():
-        out[ok] = rankdata(values[ok]) / ok.sum()
+        chosen, weight = values[ok], np.asarray(area, dtype=float)[ok]
+        if not (weight > 0).all():
+            raise ValueError("every supported section cell needs a positive area to be ranked by")
+        order = np.argsort(chosen, kind="stable")
+        below = np.cumsum(weight[order])
+        last_equal = np.searchsorted(chosen[order], chosen, side="right") - 1
+        out[ok] = below[last_equal] / below[-1]
     return out
 
 
@@ -105,24 +116,42 @@ class _BoundPiece:
     #: rising, for turning a rank threshold into a chargeability; empty for magnetics.
     ranks: np.ndarray = field(default_factory=lambda: np.zeros(0))
     values: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    #: Each cell's horizontal distance from the line that tested it, which decides between
+    #: two lines that both reach the cell; ``None`` where pieces are told apart by their order.
+    distance: np.ndarray | None = None
 
 
 def _pooled_bound(pieces: list[_BoundPiece], supported: np.ndarray) -> BodyBound | None:
-    """One member's bound from its pieces, leaving out cells it supports or an earlier piece
-    already holds."""
+    """One member's bound from its pieces, leaving out the cells it supports.
 
-    taken = np.asarray(supported, dtype=bool).copy()
-    kept: list[tuple[_BoundPiece, np.ndarray]] = []
-    for piece in pieces:
-        fresh = ~taken[piece.cells]
-        # A cell listed twice within one piece keeps its first entry.
-        _, first = np.unique(piece.cells, return_index=True)
-        once = np.zeros(len(piece.cells), dtype=bool)
-        once[first] = True
-        fresh &= once
-        if fresh.any():
-            kept.append((piece, fresh))
-            taken[piece.cells[fresh]] = True
+    A cell several pieces hold goes to the piece nearest it (``_BoundPiece.distance``), and
+    between pieces as near, or without distances, to the earliest; a cell listed twice within
+    one piece keeps its first entry.
+    """
+
+    if not pieces:
+        return None
+    lengths = [len(piece.cells) for piece in pieces]
+    cells = np.concatenate([piece.cells for piece in pieces])
+    distance = np.concatenate(
+        [
+            np.zeros(length) if piece.distance is None else piece.distance
+            for piece, length in zip(pieces, lengths, strict=True)
+        ]
+    )
+    # Entries sorted by cell, then nearest first, then in the order given: the first entry of
+    # each cell is the one that keeps it.
+    order = np.lexsort((np.arange(len(cells)), distance, cells))
+    leads = np.ones(len(order), dtype=bool)
+    leads[1:] = cells[order][1:] != cells[order][:-1]
+    keeps = np.zeros(len(cells), dtype=bool)
+    keeps[order[leads]] = True
+    keeps &= ~np.asarray(supported, dtype=bool)[cells]
+    kept = [
+        (piece, fresh)
+        for piece, fresh in zip(pieces, np.split(keeps, np.cumsum(lengths)[:-1]), strict=True)
+        if fresh.any()
+    ]
     if not kept:
         return None
     ranked = [piece for piece, _ in kept if len(piece.ranks)]
@@ -146,6 +175,58 @@ def _pooled_bound(pieces: list[_BoundPiece], supported: np.ndarray) -> BodyBound
         information=np.concatenate([piece.information[fresh] for piece, fresh in kept]),
         absolute=absolute if ranked else None,
     )
+
+
+@dataclass(frozen=True, eq=False)
+class _LineCells:
+    """One IP line on the grid: the cells its corridor reaches and what its members say there."""
+
+    #: The line's id and file, which order two lines exactly as near to a cell.
+    key: tuple[str, str]
+    #: The corridor's flat grid cells, the section cell nearest each, and each cell's
+    #: horizontal distance from the line.
+    cells: np.ndarray
+    picked: np.ndarray
+    across: np.ndarray
+    #: Per accepted member, over the section's cells: chargeability ranks and support.
+    ranks: list[np.ndarray]
+    supports: list[np.ndarray]
+    #: Per accepted member, its part of the body bound; empty without a body test.
+    pieces: list[_BoundPiece]
+
+
+def _line_options(lines: list[_LineCells], count: int) -> list[GridMember]:
+    """One grid member per option over ``count`` grid cells, each cell read from one line.
+
+    Lines are independent inversions, so an option pairs one accepted member of every line; a
+    line with fewer accepted members cycles through them rather than dropping out.
+
+    Where the corridors of two lines overlap, a cell is read from the nearest line whose member
+    sees it there, so a line that cannot see a cell never hides what another sees. A cell no
+    line sees is bounded by the nearest line that tested it. Two lines exactly as near go to
+    the one whose id sorts first: the result does not depend on the order the specification
+    lists the lines in.
+    """
+
+    options = max((len(line.ranks) for line in lines), default=0)
+    ordered = sorted(lines, key=lambda line: line.key)
+    members = []
+    for number in range(options):
+        value = np.full(count, np.nan)
+        support = np.zeros(count, dtype=bool)
+        distance = np.full(count, np.inf)
+        for line in ordered:
+            rank = line.ranks[number % len(line.ranks)][line.picked]
+            seen = line.supports[number % len(line.supports)][line.picked] & np.isfinite(rank)
+            held = support[line.cells]
+            take = (seen & ~held) | ((seen == held) & (line.across < distance[line.cells]))
+            chosen = line.cells[take]
+            value[chosen], support[chosen] = rank[take], seen[take]
+            distance[chosen] = line.across[take]
+        pieces = [line.pieces[number % len(line.pieces)] for line in ordered if line.pieces]
+        bound = _pooled_bound(pieces, support)
+        members.append(GridMember(f"ip-option-{number + 1:02d}", value, support, bound))
+    return members
 
 
 #: Fitted line and block tests, keyed by their inputs, so sensitivity variants that rebuild the
@@ -281,9 +362,11 @@ def ip_section_members(
     chargeability it held at the ceiling, is unknown in that member too, because a chosen limit
     set it, not the readings. A cell held at zero chargeability keeps its evidence: zero is the
     physical floor, and the readings asked for no chargeability there. Chargeability is
-    replaced by its rank within the line and member among the cells left: lines whose
-    instruments state no chargeability unit, or whose levels differ, are then compared on where
-    a cell stands in its own line, not on absolute numbers. ``spec`` is the specification's
+    replaced by its rank within the line and member among the cells left, by section area
+    (:func:`within_line_ranks`): lines whose instruments state no chargeability unit, or whose
+    levels differ, are then compared on where a cell stands in its own line, not on absolute
+    numbers. Where the corridors of two lines overlap, a cell is read from the nearest line
+    that sees it (:func:`_line_options`). ``spec`` is the specification's
     ``geophysics.ip`` block, ``None`` for an area no IP line crosses, which declares none and has
     no member; its ``member_doi`` (:data:`MEMBER_DOI_CHOICES`) says which depth of investigation
     judges the members.
@@ -313,8 +396,7 @@ def ip_section_members(
     # Cubes are tested at every half body size across the line, out to the lateral limit.
     step = float(body_test["body_size_m"]) / 2.0 if body_test else 0.0
     offsets = np.arange(0.0, lateral_limit + step / 2.0, step) if body_test else np.zeros(0)
-    per_line: list[tuple[np.ndarray, np.ndarray, list[np.ndarray], list[np.ndarray]]] = []
-    bound_pieces: list[list[_BoundPiece]] = []
+    corridors: list[_LineCells] = []
     lines_used = []
     footprints = []
     for pattern in spec["section_models"]:
@@ -426,16 +508,18 @@ def ip_section_members(
                     f"IP {line_id}: {', '.join(unbounded)} record no inversion bounds, so no cell "
                     "of theirs is set aside for sitting at one"
                 )
+            # The section's cells are squares ``cell_m`` on a side.
+            area = model.cell_m.to_numpy(float) ** 2
             ranks = [
                 within_line_ranks(
                     model[f"chargeability_mv_v_{item['member_field_suffix']}"].to_numpy(float),
                     ok,
+                    area,
                 )
                 for item, ok in zip(accepted_members, supports, strict=True)
             ]
             cells = np.flatnonzero(near)[inside]
             picked = nearest[inside]
-            per_line.append((cells, picked, ranks, supports))
             pieces: list[_BoundPiece] = []
             line_test = None
             if body_test:
@@ -460,9 +544,12 @@ def ip_section_members(
                             line_test["information"][offset_index[open_], picked[open_]],
                             rank[seen][order],
                             value[seen][order],
+                            across[cells][open_],
                         )
                     )
-            bound_pieces.append(pieces)
+            corridors.append(
+                _LineCells((line_id, path), cells, picked, across[cells], ranks, supports, pieces)
+            )
             lines_used.append(
                 {
                     "line_id": line_id,
@@ -489,26 +576,11 @@ def ip_section_members(
                     ),
                 }
             )
-    # Lines are independent inversions, so an option pairs one accepted member of every line;
-    # a line with fewer accepted members cycles through them rather than dropping out.
-    options = max((len(ranks) for _, _, ranks, _ in per_line), default=0)
-    grid_members = []
-    for number in range(options):
-        value = np.full(grid.count, np.nan)
-        support = np.zeros(grid.count, dtype=bool)
-        for cells, picked, ranks, supports in per_line:
-            chosen = ranks[number % len(ranks)]
-            value[cells] = chosen[picked]
-            support[cells] = supports[number % len(supports)][picked] & np.isfinite(chosen[picked])
-        bound = (
-            _pooled_bound(
-                [pieces[number % len(pieces)] for pieces in bound_pieces if pieces], support
-            )
-            if body_test
-            else None
-        )
-        grid_members.append(GridMember(f"ip-option-{number + 1:02d}", value, support, bound))
-    return {"members": grid_members, "lines": lines_used, "footprints": footprints}
+    return {
+        "members": _line_options(corridors, grid.count),
+        "lines": lines_used,
+        "footprints": footprints,
+    }
 
 
 def magnetic_members(

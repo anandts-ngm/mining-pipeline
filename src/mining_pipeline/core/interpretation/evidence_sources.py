@@ -23,7 +23,11 @@ import pandas as pd
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
 from mining_pipeline.core.drilling.logged_holes import favour
 from mining_pipeline.core.drilling.positions import position_draws
-from mining_pipeline.core.interpretation.target_model import SourceModel, grid_cell_index
+from mining_pipeline.core.interpretation.target_model import (
+    ActiveCells,
+    SourceModel,
+    grid_cell_index,
+)
 from mining_pipeline.core.interpretation.volume_stack import BeliefLayer, VoxelGrid
 
 __all__ = [
@@ -68,18 +72,27 @@ def outcome_intervals(holes: HoleEvidence, spec: dict[str, Any]) -> pd.DataFrame
 
 
 def measured_support(
-    sources: list[SourceModel], sources_spec: dict[str, Any], cells: np.ndarray
+    sources: list[SourceModel],
+    sources_spec: dict[str, Any],
+    cells: np.ndarray,
+    *,
+    below: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
-    """Support at the outcome intervals of every source that declares a fitted reliability."""
+    """Support at the outcome intervals of every source that declares a fitted reliability.
+
+    ``below`` is the mask of the cells the realisations will combine; given it, the layers
+    built to be measured are kept for the realisations (``source_calibration.unit_support``).
+    """
 
     from mining_pipeline.core.interpretation.source_calibration import unit_support
 
+    active = None if below is None else ActiveCells.where(below)
     out = {}
     for source in sources:
         declared_spec = sources_spec.get(source.name, {})
         if declared_spec.get("fit_prior_count") is not None and len(cells):
             out[source.name] = unit_support(
-                source, cells, reliability=float(declared_spec["reliability"])
+                source, cells, reliability=float(declared_spec["reliability"]), active=active
             )
     return out
 
@@ -92,14 +105,17 @@ def calibrated_sources(
     *,
     exclude_holes: Iterable[str] = (),
     measured: dict[str, np.ndarray] | None = None,
+    below: np.ndarray | None = None,
 ):
     """Each source that declares ``fit_prior_count`` discounted to its fitted reliability.
 
     The fit uses only intervals of holes outside ``exclude_holes``, so a held-out hole never
-    chooses the reliability it is graded with. ``measured`` holds the support already measured
-    for sources that do not change between folds (see :func:`measured_support`); any other
-    fitted source is measured here. Returns the sources (fitted ones replaced by discounted
-    copies sharing their layers) and the fits made.
+    chooses the reliability it is graded with, and the base rate it measures the source
+    against is the mineralised share of those same intervals. ``measured`` holds the support
+    already measured for sources that do not change between folds (see
+    :func:`measured_support`); any other fitted source is measured here, and with ``below``
+    its layers are kept for the realisations as there. Returns the sources (fitted ones
+    replaced by discounted copies sharing their layers) and the fits made.
     """
 
     from mining_pipeline.core.interpretation.source_calibration import (
@@ -108,6 +124,7 @@ def calibrated_sources(
         unit_support,
     )
 
+    active = None
     excluded = set(exclude_holes)
     keep = ~intervals.hole_id.isin(excluded).to_numpy() if len(intervals) else np.zeros(0, bool)
     mineralised = intervals.mineralised.to_numpy(bool) if len(intervals) else np.zeros(0, bool)
@@ -122,7 +139,9 @@ def calibrated_sources(
         if measured is not None and source.name in measured:
             support = measured[source.name]
         else:
-            support = unit_support(source, cells, reliability=declared)
+            if active is None and below is not None:
+                active = ActiveCells.where(below)
+            support = unit_support(source, cells, reliability=declared, active=active)
         fit = fit_reliability(
             source.name,
             support[keep],
@@ -315,6 +334,7 @@ def fixed_sources(
     from mining_pipeline.core.interpretation.target_sources import (
         geophysical_source,
         halo_values,
+        indicator_source,
         satellite_source,
         surface_source,
     )
@@ -356,13 +376,7 @@ def fixed_sources(
             )
             for member in magnetic_members
         ]
-        halo = geophysical_source(
-            "magnetics",
-            halos,
-            threshold_percentiles=[50.0],
-            reliability=float(mag_spec["reliability"]),
-            width_fraction=1.0,
-        )
+        halo = indicator_source("magnetics", halos, reliability=float(mag_spec["reliability"]))
         prior = magnetic_hypothesis_prior(mag_spec["hypothesis_prior"])
         parts = [
             (direct, prior["direct"], "magnetite-bearing core"),

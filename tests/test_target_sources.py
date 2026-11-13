@@ -10,6 +10,7 @@ from mining_pipeline.core.interpretation.target_sources import (
     geophysical_source,
     halo_values,
     host_rock_source,
+    indicator_source,
     plane_normal,
     structural_source,
     surface_source,
@@ -148,6 +149,80 @@ def test_a_non_magnetic_reading_commits_nothing_so_quiet_ground_counts_less_agai
     assert not layer.target.any() and not layer.against.any()
 
 
+def test_under_the_halo_reading_ground_that_is_not_halo_commits_nothing_for_the_target():
+    from mining_pipeline.core.interpretation.evidence_sources import fixed_sources
+    from mining_pipeline.core.interpretation.volume_stack import BeliefLayer, combine_sources
+
+    # A magnetic high in quiet ground: the halo is the quiet ground within 15 m of the high,
+    # far less than half of the cells.
+    values = np.zeros(GRID.shape)
+    values[4:6, 4:6, 4:6] = 10.0
+    supported = np.ones(GRID.count, bool)
+    unseen = int(np.ravel_multi_index((9, 0, 0), GRID.shape))
+    supported[unseen] = False
+    (source,) = fixed_sources(
+        {
+            "magnetics": {
+                **MAGNETIC_SPEC,
+                "reliability": 0.3,
+                "halo": {"high_percentile": 99.5, "low_percentile": 60.0, "distance_m": 15.0},
+                "hypothesis_prior": {"direct": 0.5, "halo": 0.5},
+            }
+        },
+        GRID,
+        depth=np.ones(GRID.count),
+        geophysics={
+            "ip": {"members": []},
+            "magnetics": {
+                "members": {"scalar": [GridMember("scalar", values.ravel(), supported)], "mvi": []}
+            },
+        },
+        surface={"results": {}},
+    )
+    (index,) = [
+        i
+        for i, group in enumerate(source.option_groups or [])
+        if group == "magnetite-destructive halo"
+    ]
+    assert source.option_weights[index] == pytest.approx(0.5)
+    layer = source.layer(index)
+    halo, quiet = (int(np.ravel_multi_index(cell, GRID.shape)) for cell in ((3, 4, 4), (0, 9, 9)))
+    assert (layer.target[halo], layer.against[halo]) == pytest.approx((0.3, 0.0))
+    # Ground that is not halo is against the target with the whole reliability, never half
+    # for it.
+    assert layer.target[quiet] == 0.0 and layer.against[quiet] == pytest.approx(0.3)
+    assert layer.target[unseen] == 0.0 and layer.against[unseen] == 0.0
+
+    # Chargeable ground under a satellite anomaly that the halo reading counts against stays
+    # below a cutoff of one half; with half the magnetic reliability for the target it passed.
+    def lone(name, target, against):
+        return BeliefLayer(name, name, "volume", np.array([target]), np.array([against]))
+
+    combined = combine_sources(
+        [
+            lone("ip", 0.4, 0.0),
+            lone("satellite", 0.2, 0.0),
+            lone("magnetics", layer.target[quiet], layer.against[quiet]),
+        ]
+    )
+    assert combined.belief[0] == pytest.approx(0.431, abs=5e-4)
+
+
+def test_an_indicator_must_lie_between_zero_and_one_where_its_member_is_supported():
+    supported = np.array([True, True, False])
+    source = indicator_source(
+        "magnetics", [GridMember("m", np.array([1.0, 0.25, 7.0]), supported)], reliability=0.4
+    )
+    layer = source.layer(0)
+    assert layer.target == pytest.approx([0.4, 0.1, 0.0])
+    assert layer.against == pytest.approx([0.0, 0.3, 0.0])
+    assert source.option_labels == ["m"]
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        indicator_source(
+            "magnetics", [GridMember("m", np.array([1.5, 0.0, 0.0]), supported)], reliability=0.4
+        ).layer(0)
+
+
 def test_a_specification_without_the_non_magnetic_reading_builds_the_same_source():
     from mining_pipeline.core.interpretation.evidence_sources import merged_source
 
@@ -160,12 +235,10 @@ def test_a_specification_without_the_non_magnetic_reading_builds_the_same_source
         reliability=0.4,
         width_fraction=0.25,
     )
-    halo = geophysical_source(
+    halo = indicator_source(
         "magnetics",
         [halo_values(member, GRID, high_percentile=95.0, low_percentile=50.0, distance_m=15.0)],
-        threshold_percentiles=[50.0],
         reliability=0.4,
-        width_fraction=1.0,
     )
     # The source as built before the non-magnetic reading existed.
     before = merged_source(
@@ -419,6 +492,68 @@ def test_reach_options_are_grouped_and_equally_weighted():
     assert len(source.options) == 8
     assert source.option_groups == ["reach 50 m"] * 4 + ["reach 100 m"] * 4
     assert source.layer(0).target.max() <= 0.5
+
+
+def _support_masking_the_whole_grid(grid, zones, reach, minimum_half_width_m):
+    """Measured, bounded zones' support with every cell of the grid tested against every zone,
+    its centre rounded to single precision: how the source was built before each zone was
+    confined to the box around it."""
+
+    x, y, z = np.meshgrid(*grid.centres(), indexing="ij")
+    centres = np.column_stack((x.ravel(), y.ravel(), z.ravel())).astype(np.float32)
+    normals = plane_normal(
+        np.array([zone.dip_azimuth_deg for zone in zones]) % 360.0,
+        np.array([zone.dip_deg for zone in zones]),
+    )
+    support = np.zeros(grid.count)
+    for zone, normal in zip(zones, normals, strict=True):
+        start, end = zone.at([zone.along_m[0], zone.along_m[-1]])
+        centre, span = (start + end) / 2.0, end - start
+        across_span = float(span @ normal)
+        width = max(abs(across_span) / 2.0, minimum_half_width_m) + zone.position_sd_m
+        in_plane = float(np.linalg.norm(span - across_span * normal)) / 2.0
+        near = np.all(np.abs(centres - centre) <= reach + in_plane + 3.0 * width, axis=1)
+        offset = centres[near] - centre
+        across = offset @ normal
+        along = np.linalg.norm(offset - np.outer(across, normal), axis=1)
+        value = np.exp(-0.5 * (across / width) ** 2) * wendland(
+            np.maximum(along - in_plane, 0.0), reach
+        )
+        support[near] = np.maximum(support[near], value)
+    return support
+
+
+def test_a_zone_confined_to_its_own_box_supports_exactly_what_a_whole_grid_mask_gave():
+    # UTM-sized coordinates, where single precision rounds a northing to the nearest half metre.
+    grid = VoxelGrid(origin=(601_003.0, 5_449_700.5, 880.0), cell=10.0, shape=(14, 11, 8))
+    e, n, z = grid.origin
+    zones = [
+        _zone(points, group, attitude=attitude, sd=2.5)
+        for group, attitude, points in (
+            ("T-1", (80.0, 70.0), [(e + 53, n + 45, z + 55), (e + 57, n + 46, z + 50)]),
+            # Beside a corner of the grid, across an edge of it, and too far away to reach it.
+            ("DH-1", (250.0, 35.0), [(e + 8, n + 6, z + 70), (e + 9, n + 7, z + 40)]),
+            ("T-2", (10.0, 88.0), [(e - 6, n + 60, z + 30), (e + 5, n + 61, z + 28)]),
+            ("DH-2", (0.0, 45.0), [(e + 900, n + 900, z), (e + 900, n + 900, z - 9)]),
+        )
+    ]
+    reaches = [15.0, 60.0, 400.0]
+    source = structural_source(
+        "structure",
+        grid,
+        zones,
+        attitudes=np.zeros((0, 2)),
+        attitude_sd_deg=0.0,
+        reach_m=reaches,
+        draws=1,
+        reliability=0.5,
+        minimum_half_width_m=5.0,
+    )
+    for index, reach in enumerate(reaches):
+        expected = _support_masking_the_whole_grid(grid, zones, reach, 5.0)
+        # The two short reaches leave part of the grid outside every zone's box.
+        assert expected.any() and (reach > 100 or (expected == 0).any())
+        assert np.array_equal(source.layer(index).target, 0.5 * expected), reach
 
 
 def test_downhole_samples_share_their_mass_between_the_cells_their_draws_reach():

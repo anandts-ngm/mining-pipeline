@@ -287,7 +287,13 @@ def test_where_no_drilled_interval_lies_under_it_the_run_says_its_reliability_is
 
 def test_a_specification_without_the_block_gives_the_results_it_gave_before(tmp_path):
     """The grade-model holes with a soil source and no satellite block, pinned to the results
-    of the calculation before the satellite source existed."""
+    of the calculation without a satellite source.
+
+    The soil anomaly lies beside the vein: 0.139 of the intervals under it are mineralised
+    against 0.149 of them all, so the fit over every hole gives the source no reliability and
+    the model commits nothing. The folds that withhold H3 or H6 fit it just above zero, and
+    the hold-out's beliefs are theirs.
+    """
 
     nx, ny = GRID.shape[:2]
     east = GRID.origin[0] + (np.arange(nx) + 0.5) * GRID.cell
@@ -313,14 +319,17 @@ def test_a_specification_without_the_block_gives_the_results_it_gave_before(tmp_
             ctx, evidence, shared, rng=np.random.default_rng(5), write=False
         )
         (fit,) = model["fits"]
-        assert fit.fitted == pytest.approx(0.1313499422385709, rel=1e-9)
+        assert fit.precision == pytest.approx(0.13856413556430003, rel=1e-9)
+        assert fit.base_rate == pytest.approx(58 / 390)
+        assert fit.lift == pytest.approx(-0.011927672078081292, rel=1e-9)
+        assert fit.fitted == 0.0
         assert fit.support == pytest.approx(56.84389938132924, rel=1e-9)
-        assert model["model"].belief_mean.sum() == pytest.approx(36.263025717576966, rel=1e-9)
+        assert model["model"].belief_mean.sum() == 0.0
         table = drill_holdout.holdout_predictions(ctx, evidence, shared)
         assert len(table) == 390 and int(table.mineralised.sum()) == 58
-        assert table.belief_without_hole.sum() == pytest.approx(7.913041709456593, rel=1e-9)
+        assert table.belief_without_hole.sum() == pytest.approx(0.1938695595599711, rel=1e-9)
         assert sorted(set(table.reliability_surface.round(12))) == pytest.approx(
-            [0.128287671265, 0.132470855163, 0.147761999951]
+            [0.0, 0.007389547444]
         )
     assert not (tmp_path / "run" / "04_surface").exists()
 

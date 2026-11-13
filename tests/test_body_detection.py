@@ -212,6 +212,51 @@ def test_pooled_bounds_skip_supported_cells_and_keep_the_first_line_that_holds_a
     assert bound.absolute(0.75).tolist() == [6.5, 6.5, 20.0]
 
 
+def test_a_cell_two_lines_reach_is_read_and_bounded_by_the_nearer_whichever_is_listed_first():
+    from mining_pipeline.core.interpretation.geophysical_members import (
+        _BoundPiece,
+        _line_options,
+        _LineCells,
+    )
+
+    nan = np.nan
+    seen = np.array([True, True, False, False])
+    # Line A reaches grid cells 0-3 from 1 m away and sees the first two; line B reaches cells
+    # 1-4, sees the first and last of them, and is 3 m from cells 1-2 and 0.5 m from cells 3-4.
+    first = _LineCells(
+        ("A", "a"),
+        np.arange(4),
+        np.arange(4),
+        np.ones(4),
+        [np.array([0.25, 0.5, nan, nan])],
+        [seen],
+        [_BoundPiece(np.array([2, 3]), 5.0, np.array([0.2, 0.3]), np.ones(2), distance=np.ones(2))],
+    )
+    second = _LineCells(
+        ("B", "b"),
+        np.arange(1, 5),
+        np.arange(4),
+        np.array([3.0, 3.0, 0.5, 0.5]),
+        [np.array([1.0, nan, nan, 0.75])],
+        [seen[[0, 2, 3, 1]]],
+        [
+            _BoundPiece(
+                np.array([2, 3]), 7.0, np.array([0.7, 0.8]), np.ones(2), distance=np.array([3, 0.5])
+            )
+        ],
+    )
+    for lines in ([first, second], [second, first]):
+        (member,) = _line_options(lines, 6)
+        assert member.supported.tolist() == [True, True, False, False, True, False]
+        # Both lines see cell 1: it is read from A, the nearer.
+        assert member.values[member.supported].tolist() == [0.25, 0.5, 0.75]
+        bound = member.bound
+        assert bound is not None
+        # Neither sees cells 2 and 3: each is bounded by the line nearer to it.
+        held = sorted(zip(bound.cells, bound.background, bound.estimate, strict=True))
+        assert held == [(2, 5.0, 0.2), (3, 7.0, 0.8)]
+
+
 def test_a_cube_far_from_the_readings_looks_like_a_dipole():
     from mining_pipeline.core.magnetics.body_response import (
         BlockReadings,

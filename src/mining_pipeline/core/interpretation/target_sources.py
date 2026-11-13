@@ -29,6 +29,7 @@ __all__ = [
     "grade_source",
     "halo_values",
     "host_rock_source",
+    "indicator_source",
     "plane_normal",
     "satellite_source",
     "structural_source",
@@ -144,6 +145,51 @@ def geophysical_source(
     )
 
 
+def indicator_source(
+    name: str, members: Sequence[GridMember], *, reliability: float
+) -> SourceModel:
+    """Options are every member whose values already say whether a cell is the target.
+
+    Each member's values are an indicator between 0 and 1 (:func:`halo_values`: 1 in halo
+    ground, 0 elsewhere). On its supported cells the target takes ``reliability * indicator``
+    and the mass against ``reliability * (1 - indicator)``, so ground the reading rules out
+    counts wholly against the target; elsewhere nothing is committed.
+
+    An indicator has no threshold to bracket, so it is not stepped through a percentile of its
+    own values (:func:`geophysical_source`). That threshold would be the indicator's median,
+    which is 0 wherever less than half of the ground is favourable; every unfavourable cell
+    then sits exactly on the step and commits half the reliability for the target.
+    """
+
+    if not members:
+        raise ValueError(f"{name}: at least one member is needed")
+    if not 0.0 <= reliability <= 1.0:
+        raise ValueError(f"{name}: reliability must lie in [0, 1]")
+
+    def make(member: GridMember):
+        def build():
+            seen = np.asarray(member.supported, bool)
+            indicator = np.where(seen, np.asarray(member.values, float), 0.0)
+            if not ((indicator >= 0.0) & (indicator <= 1.0)).all():
+                raise ValueError(f"{name}: {member.label} is not an indicator between 0 and 1")
+            return BeliefLayer(
+                f"{name}:{member.label}",
+                name,
+                "volume",
+                reliability * indicator,
+                np.where(seen, reliability * (1.0 - indicator), 0.0),
+            )
+
+        return build
+
+    return SourceModel(
+        name,
+        [make(member) for member in members],
+        np.ones(len(members)),
+        [member.label for member in members],
+    )
+
+
 def halo_values(
     member: GridMember,
     grid: VoxelGrid,
@@ -156,7 +202,8 @@ def halo_values(
 
     For a magnetite-destructive alteration halo around a magnetic core, the favourable ground
     is not the high itself but the low-susceptibility shell within ``distance_m`` of it. The
-    result is an indicator (1 favourable, 0 not) on the member's own support.
+    result is an indicator (1 favourable, 0 not) on the member's own support, read by
+    :func:`indicator_source`.
     """
 
     from scipy import ndimage
@@ -499,6 +546,31 @@ def plane_normal(dip_azimuth_deg, dip_deg) -> np.ndarray:
     )
 
 
+def _box_cells(
+    axes: Sequence[np.ndarray], shape: tuple[int, int, int], centre: np.ndarray, reach: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """The cells whose centres lie within ``reach`` of ``centre`` along every axis.
+
+    ``axes`` are the grid's cell-centre coordinates along east, north and up. Returns the
+    cells' flat indices, rising, and their (cells, 3) offsets from ``centre``. Each axis is
+    searched on its own, so the work grows with the box and not with the grid, however many
+    zones and options a large grid holds.
+    """
+
+    inside, offsets = [], []
+    for axis, middle in zip(axes, centre, strict=True):
+        offset = axis - middle
+        within = np.flatnonzero(np.abs(offset) <= reach)
+        if not within.size:
+            return np.zeros(0, dtype=np.int64), np.zeros((0, 3))
+        inside.append(within)
+        offsets.append(offset[within])
+    cells = np.ravel_multi_index(
+        tuple(index.ravel() for index in np.meshgrid(*inside, indexing="ij")), shape
+    )
+    return cells, np.column_stack([o.ravel() for o in np.meshgrid(*offsets, indexing="ij")])
+
+
 def structural_source(
     name: str,
     grid: VoxelGrid,
@@ -534,8 +606,10 @@ def structural_source(
     pool = np.asarray(attitudes, dtype=float).reshape(-1, 2)
     if not len(pool) and any(zone.dip_deg is None for zone in zones):
         raise ValueError("unoriented zones need a measured attitude population to draw from")
-    x, y, z = np.meshgrid(*grid.centres(), indexing="ij")
-    centres = np.column_stack((x.ravel(), y.ravel(), z.ravel())).astype(np.float32)
+    # Cell centres rounded to single precision, which at UTM northings is the nearest half
+    # metre. The supports built so far used centres rounded so, and exact ones would shift
+    # every zone's support a little, so the rounding is kept to leave results as they are.
+    axes = [axis.astype(np.float32).astype(float) for axis in grid.centres()]
 
     def realised(draw: int):
         """Each zone's plane normal and observed crushed segment in one attitude draw."""
@@ -577,10 +651,9 @@ def structural_source(
                 # How far the observed span itself runs along the plane: the zone is known
                 # there, and the reach is counted beyond it.
                 in_plane = float(np.linalg.norm(span - across_span * normal)) / 2.0
-                near = np.all(np.abs(centres - centre) <= reach + in_plane + 3.0 * width, axis=1)
-                if not near.any():
+                near, offset = _box_cells(axes, grid.shape, centre, reach + in_plane + 3.0 * width)
+                if not near.size:
                     continue
-                offset = centres[near] - centre
                 across = offset @ normal
                 along = np.linalg.norm(offset - np.outer(across, normal), axis=1)
                 value = np.exp(-0.5 * (across / width) ** 2) * wendland(

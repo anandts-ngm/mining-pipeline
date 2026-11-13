@@ -453,7 +453,7 @@ def shared_evidence(
         draws=draws,
         rng=np.random.default_rng((ctx.seed, 11)),
     )
-    support = measured_support(fixed, sources_spec, cells) if len(intervals) else {}
+    support = measured_support(fixed, sources_spec, cells, below=below) if len(intervals) else {}
     return SharedEvidence(geology, geology_layer, fixed, depth, below, intervals, cells, support)
 
 
@@ -499,11 +499,17 @@ def _satellite_fit_note(fit) -> str:
             "Satellite source: no drilled interval lies under its support, so the drilling "
             f"cannot test it and its declared reliability {fit.declared:g} stands."
         )
+    if fit.lift is None:
+        return (
+            "Satellite source: every drilled interval is mineralised, so the drilling cannot "
+            f"tell it from chance and its declared reliability {fit.declared:g} stands."
+        )
     return (
         f"Satellite source: reliability fitted to {fit.fitted:.3f} from the declared "
         f"{fit.declared:g} on {fit.support:.1f} intervals' worth of support, "
-        f"{fit.mineralised_support:.1f} of it on mineralised intervals; every hold-out fold "
-        "refits it from the holes it keeps."
+        f"{fit.mineralised_support:.1f} of it on mineralised intervals: a precision of "
+        f"{fit.precision:.3f} against a base rate of {fit.base_rate:.3f} over all the "
+        "intervals; every hold-out fold refits it from the holes it keeps."
     )
 
 
@@ -587,6 +593,7 @@ def target_model(
         shared.cells,
         exclude_holes=exclude_holes,
         measured=measured,
+        below=shared.below,
     )
     if write and not tuple(exclude_holes):
         ctx.notes.extend(_satellite_fit_note(fit) for fit in fits if fit.source == "satellite")
