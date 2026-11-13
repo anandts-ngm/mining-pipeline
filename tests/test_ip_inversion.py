@@ -410,7 +410,8 @@ def test_sheets_and_project_layers_read_the_inversion(inverted):
 
 
 def test_chargeable_zones_group_contiguous_columns_inside_the_doi():
-    along = np.arange(0, 300, 10)
+    # 36 of the 39 cells inside the DOI are quiet, more than nine tenths of the line's area.
+    along = np.arange(0, 400, 10)
     chargeability = np.full(len(along), 2.0)
     chargeability[2:5] = [12.0, 15.0, 14.0]  # three adjacent hot columns at 20-40 m
     chargeability[10] = 20.0  # hotter still, but outside the depth of investigation

@@ -47,6 +47,7 @@ __all__ = [
     "VolumeTarget",
     "connected_bodies",
     "ip_line_relation",
+    "label_regions",
     "mean_thickness_across",
     "measure_body",
     "measure_section",
@@ -83,10 +84,15 @@ DEPTH_TO_TOP_MEANING = (
 )
 #: Beyond this many electrode spacings from every measured line, a joint 3-D DC/IP model is
 #: carried by its regularisation rather than by the readings; within it a line still senses the
-#: ground beside it. Used with the array's own spacing, never as a fixed distance.
+#: ground beside it. Used with the array's own spacing, never as a fixed distance. Judgement:
+#: three spacings is a round reach, not one taken from a published rule or a sensitivity model.
 IP_LINE_REACH_SPACINGS = 3.0
-#: The reach when no electrode spacing is recorded: three spacings of a typical 50 m array.
+#: The reach when no electrode spacing is recorded. Judgement: three spacings of a 50 m array,
+#: taken as the typical one.
 IP_LINE_REACH_FALLBACK_M = 150.0
+#: A body whose volume grows at least this many times between its bracketing levels is not
+#: separable at its threshold. Judgement: a tenfold growth is read as the body merging with
+#: the ground around it, not as an uncertain edge; no published criterion sets the number.
 THRESHOLD_VOLUME_RATIO_LIMIT = 10.0
 #: How to read a body that is not separable at its threshold. Shared by each body's own warning
 #: and the report's single statement covering every such body, so the two cannot drift apart.
@@ -129,6 +135,8 @@ class Orientation:
 
         if not math.isfinite(self.length_to_width) or not math.isfinite(self.width_to_thickness):
             return "indeterminate"
+        # Judgement: a span three times the next shorter one is taken as the least at which a
+        # body a few model cells thick reads as a sheet or a rod; no published class sets it.
         if self.width_to_thickness >= 3.0:
             return "tabular (geometric plane orientation; geological support separate)"
         if self.length_to_width >= 3.0:
@@ -351,8 +359,9 @@ def _axis_centres(origin, cell: float, shape) -> tuple[np.ndarray, np.ndarray, n
     return xs, ys, zs
 
 
-def connected_bodies(grid: np.ndarray, level: float, *, min_cells: int = 8) -> list[np.ndarray]:
-    """Connected voxel regions at or above ``level``, largest first.
+def label_regions(grid: np.ndarray, level: float) -> tuple[np.ndarray, int]:
+    """The connected regions of a volume or a section plane at or above ``level``: each cell's
+    region number (0 below the level) and how many regions there are.
 
     Face connectivity, not corner: two lobes touching at one corner are not one body, and
     treating them as one would merge two targets into a single misleading volume.
@@ -361,18 +370,17 @@ def connected_bodies(grid: np.ndarray, level: float, *, min_cells: int = 8) -> l
     from scipy import ndimage
 
     above = np.isfinite(grid) & (grid >= float(level))
-    if not above.any():
-        return []
-    structure = ndimage.generate_binary_structure(3, 1)
-    labels, count = ndimage.label(above, structure=structure)
-    masks = []
-    for index in range(1, count + 1):
-        mask = labels == index
-        size = int(mask.sum())
-        if size >= int(min_cells):
-            masks.append((size, mask))
-    masks.sort(key=lambda item: -item[0])
-    return [mask for _size, mask in masks]
+    return ndimage.label(above, structure=ndimage.generate_binary_structure(grid.ndim, 1))
+
+
+def connected_bodies(grid: np.ndarray, level: float, *, min_cells: int = 8) -> list[np.ndarray]:
+    """Connected regions at or above ``level`` (:func:`label_regions`), largest first."""
+
+    labels, count = label_regions(grid, level)
+    sizes = np.bincount(labels.ravel(), minlength=count + 1)
+    kept = [index for index in range(1, count + 1) if sizes[index] >= int(min_cells)]
+    kept.sort(key=lambda index: -int(sizes[index]))
+    return [labels == index for index in kept]
 
 
 def principal_frame(
@@ -822,9 +830,12 @@ def volume_targets(
     if not bodies:
         return []
     brackets = [float(value) for value in bracket]
-    targets: list[VolumeTarget] = []
-    for rank, mask in enumerate(bodies, start=1):
-        measured = measure_body(
+    # Each bracket level is labelled once, for every body: the regions of a level are the same
+    # whichever body asks, and labelling a large grid is the slow step.
+    labelled = [label_regions(grid, other)[0] for other in brackets]
+
+    def measure(mask: np.ndarray) -> dict:
+        return measure_body(
             mask,
             grid,
             origin=origin,
@@ -837,31 +848,18 @@ def volume_targets(
             interpreted_plane_basis=interpreted_plane_basis,
             terrain_reference_problem=terrain_reference_problem,
         )
+
+    targets: list[VolumeTarget] = []
+    for rank, mask in enumerate(bodies, start=1):
+        measured = measure(mask)
         bands: dict[str, tuple[float, float]] = {}
         if brackets:
-            alternates = []
-            for other in brackets:
-                # The same body at another threshold is whichever region still contains this
-                # body's peak cell: regions split and merge as the level moves, and matching
-                # by rank would silently compare one body against a different one.
-                for candidate in connected_bodies(grid, other, min_cells=1):
-                    if _contains(candidate, grid, origin, cell, measured):
-                        alternates.append(
-                            measure_body(
-                                candidate,
-                                grid,
-                                origin=origin,
-                                cell=cell,
-                                terrain_of=terrain_of,
-                                doi=doi,
-                                doi_threshold=doi_threshold,
-                                depth_below_surface=depth_below_surface,
-                                interpreted_plane_normal=plane_normal,
-                                interpreted_plane_basis=interpreted_plane_basis,
-                                terrain_reference_problem=terrain_reference_problem,
-                            )
-                        )
-                        break
+            # The same body at another threshold is whichever region still contains this
+            # body's peak cell: regions split and merge as the level moves, and matching
+            # by rank would silently compare one body against a different one.
+            peak = _peak_cell(grid, origin, cell, measured)
+            regions = [(labels, int(labels[peak])) for labels in labelled]
+            alternates = [measure(labels == region) for labels, region in regions if region]
             for name in _BANDED:
                 spread = [measured[name]] + [item[name] for item in alternates]
                 finite = [value for value in spread if value is not None and math.isfinite(value)]
@@ -912,14 +910,14 @@ def threshold_extent_record(bands: dict[str, tuple[float, float]]) -> dict[str, 
     }
 
 
-def _contains(mask: np.ndarray, grid: np.ndarray, origin, cell: float, measured: dict) -> bool:
-    """Whether ``mask`` covers the cell that was this body's peak."""
+def _peak_cell(grid: np.ndarray, origin, cell: float, measured: dict) -> tuple[int, int, int]:
+    """The grid index (z, y, x) of the cell that was this body's peak."""
 
     xs, ys, zs = _axis_centres(origin, cell, grid.shape)
     ix = int(np.argmin(np.abs(xs - measured["peak_easting_m"])))
     iy = int(np.argmin(np.abs(ys - measured["peak_northing_m"])))
     iz = int(np.argmin(np.abs(zs - measured["peak_elevation_m"])))
-    return bool(mask[iz, iy, ix])
+    return iz, iy, ix
 
 
 def paint_section(frame, columns: Sequence[str]) -> tuple[dict, np.ndarray, np.ndarray, float]:
@@ -975,16 +973,7 @@ def paint_section(frame, columns: Sequence[str]) -> tuple[dict, np.ndarray, np.n
 def section_regions(plane, level: float, min_cells: int):
     """Connected in-plane regions at or above ``level``, largest first. Edge connectivity."""
 
-    from scipy import ndimage
-
-    above = np.isfinite(plane) & (plane >= level)
-    if not above.any():
-        return []
-    labels, count = ndimage.label(above, structure=ndimage.generate_binary_structure(2, 1))
-    found = [labels == index for index in range(1, count + 1)]
-    found = [mask for mask in found if int(mask.sum()) >= int(min_cells)]
-    found.sort(key=lambda mask: -int(mask.sum()))
-    return found
+    return connected_bodies(np.asarray(plane), level, min_cells=min_cells)
 
 
 def measure_section(

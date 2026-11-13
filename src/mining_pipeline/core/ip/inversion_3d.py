@@ -56,6 +56,7 @@ from .model_support import (
 from .quality import assess_readings, qc_summary
 from .readers import read_line
 from .results import attach_chargeability, attach_fit, inversion_metadata
+from .section_products import chargeable_level
 from .storage import MANIFEST, publish_collection
 from .survey import ambiguous_station_positions, station_geometry
 from .volume_outputs import CAVEAT, write_depth_slices, write_geopackage
@@ -691,12 +692,14 @@ def _invert_lines_3d(
 
     # ------------------------------------------------------------------ model on the mesh
     rho_held = _held_at_bounds(fitted, sigma, fitted.ip.model)[0]
+    volumes = mesh.cell_volumes[active]
     charged = []
     for group, fit, outline, columns in zip(groups, fits, grounds, under, strict=True):
         held = _held_at_bounds(fit, sigma, fit.ip.model)[1]
         doi, basis = fit.judged_doi("ip")
         core = in_depth & columns
-        threshold = _chargeable_threshold(fit.ip.model * 1000.0, doi, core & ~held.cells, settings)
+        free = core & ~held.cells
+        threshold = _chargeable_threshold(fit.ip.model * 1000.0, doi, free, volumes, settings)
         charged.append(_Charged(group, fit, outline, core, held, doi, basis, threshold))
     owner = owners(
         centres[active, 0],
@@ -709,7 +712,6 @@ def _invert_lines_3d(
     )
     # ------------------------------------------------------------------ bodies (scene + QGIS)
     widths = mesh.h_gridded[active]
-    volumes = mesh.cell_volumes[active]
     records = [
         inversion_metadata(fit, settings, background_rho, in_core_active, volumes, ip_core=c.core)
         for fit, c in zip(fits, charged, strict=True)
@@ -1342,10 +1344,11 @@ def _held_at_bounds(fitted, sigma: np.ndarray, eta: np.ndarray) -> tuple[HeldCel
     )
 
 
-def _chargeable_threshold(chargeability_mv_v, doi, core, settings: Settings3D) -> float:
-    """The run's chargeable threshold: the 90th percentile of the chargeability over ``core``
-    inside the IP depth of investigation (over all of ``core`` where the model has no DOI
-    index), never below ``settings.chargeable_min_mv_v``. ``core`` leaves out the cells the fit
+def _chargeable_threshold(chargeability_mv_v, doi, core, volumes, settings: Settings3D) -> float:
+    """The run's chargeable threshold: the chargeability nine tenths of the volume of ``core``
+    inside the IP depth of investigation lies at or below (of all of ``core`` where the model
+    has no DOI index), never below ``settings.chargeable_min_mv_v``, as the sections' rule takes
+    it by area (``section_products.chargeable_level``). ``core`` leaves out the cells the fit
     held at its ceiling, whose value is the limit's."""
 
     constrained = (
@@ -1353,12 +1356,8 @@ def _chargeable_threshold(chargeability_mv_v, doi, core, settings: Settings3D) -
         if np.isfinite(doi).any()
         else np.ones(len(chargeability_mv_v), bool)
     )
-    good = chargeability_mv_v[constrained & core]
-    return (
-        float(max(settings.chargeable_min_mv_v, np.percentile(good, 90)))
-        if good.size
-        else settings.chargeable_min_mv_v
-    )
+    good = constrained & core
+    return chargeable_level(chargeability_mv_v[good], volumes[good], settings.chargeable_min_mv_v)
 
 
 def _line_separations(stations, line_ids: tuple[str, ...]) -> list[dict[str, Any]]:

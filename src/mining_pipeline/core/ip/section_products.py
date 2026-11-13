@@ -89,8 +89,39 @@ def doi_constrained(cells, doi_threshold: float, *, quantities=("ip", "dc")) -> 
     return inside
 
 
+def weighted_percentile(values: np.ndarray, weights: np.ndarray, percentile: float) -> float:
+    """The smallest value at or below which ``percentile`` percent of the weight lies.
+
+    A model cell holds one value over its whole area or volume, so with each cell weighted by
+    its size this is the level that share of the ground lies at or below, however the mesh is
+    refined. It is always a cell's own value: nothing is interpolated between two cells.
+    """
+
+    order = np.argsort(values, kind="stable")
+    cumulative = np.cumsum(weights[order])
+    index = int(np.searchsorted(cumulative, percentile / 100.0 * cumulative[-1]))
+    return float(values[order][min(index, len(order) - 1)])
+
+
+def chargeable_level(values: np.ndarray, sizes: np.ndarray, minimum: float) -> float:
+    """The chargeable-zone rule on the cells given: ``minimum``, or their P90 if that is higher.
+
+    ``sizes`` are the cells' areas (a section) or volumes (a joint 3-D model). The P90 is the
+    level nine tenths of that ground lies at or below, because a mesh refined towards the
+    electrodes has many small cells there: by cell count they would set the threshold of ground
+    they are a small part of.
+    """
+
+    values, sizes = np.asarray(values, dtype=float), np.asarray(sizes, dtype=float)
+    good = np.isfinite(values) & np.isfinite(sizes) & (sizes > 0)
+    if not good.any():
+        return float(minimum)
+    return float(max(minimum, weighted_percentile(values[good], sizes[good], 90.0)))
+
+
 def chargeable_threshold(cells, settings) -> float:
-    """The chargeable-zone rule: ``chargeable_min_mv_v`` or the line's P90 if that is higher.
+    """The chargeable-zone rule: ``chargeable_min_mv_v`` or the line's P90 by area if that is
+    higher (:func:`chargeable_level`).
 
     The P90 is taken over cells within the IP depth of investigation when it was assessed, and
     over every cell otherwise, leaving out the cells the fit held at its chargeability ceiling
@@ -102,19 +133,10 @@ def chargeable_threshold(cells, settings) -> float:
 
     assessed = "doi_index" in cells and np.isfinite(cells["doi_index"]).any()
     good = cells[cells["doi_index"] <= settings.doi_threshold] if assessed else cells
-    values = good["chargeability_mv_v"].to_numpy(float) if len(good) else np.array([])
-    values = values[np.isfinite(values) & ~at_bound(values, (settings.eta_upper * 1000.0,))]
-    return (
-        float(max(settings.chargeable_min_mv_v, np.percentile(values, 90)))
-        if values.size
-        else float(settings.chargeable_min_mv_v)
-    )
-
-
-def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float:
-    order = np.argsort(values, kind="stable")
-    cumulative = np.cumsum(weights[order])
-    return float(values[order][np.searchsorted(cumulative, 0.5 * cumulative[-1])])
+    values = good["chargeability_mv_v"].to_numpy(float)
+    free = ~at_bound(values, (settings.eta_upper * 1000.0,))
+    areas = good["cell_m"].to_numpy(float) ** 2
+    return chargeable_level(values[free], areas[free], settings.chargeable_min_mv_v)
 
 
 def resistivity_split(sections: Iterable[tuple[str, Any]], settings) -> dict[str, Any]:
@@ -148,8 +170,8 @@ def resistivity_split(sections: Iterable[tuple[str, Any]], settings) -> dict[str
             "lines": [],
         }
     return {
-        "resistivity_split_ohm_m": _weighted_median(
-            np.concatenate(values), np.concatenate(weights)
+        "resistivity_split_ohm_m": weighted_percentile(
+            np.concatenate(values), np.concatenate(weights), 50.0
         ),
         "basis": (
             "area-weighted median model resistivity of the cells inside the resistivity DOI of "
@@ -193,8 +215,8 @@ def classify(cells, *, threshold_mv_v: float, split_ohm_m: float | None, setting
         "classes": dict(IP_CLASSES),
         "chargeable_threshold_mv_v": threshold_mv_v,
         "chargeable_threshold_basis": (
-            "chargeable_min_mv_v or the P90 of the line's cells inside its IP DOI, whichever is "
-            "higher (the chargeable-zone rule)"
+            "chargeable_min_mv_v or the P90 by area of the line's cells inside its IP DOI, "
+            "whichever is higher (the chargeable-zone rule)"
         ),
         "weakly_chargeable_threshold_mv_v": weak,
         "weakly_chargeable_basis": (

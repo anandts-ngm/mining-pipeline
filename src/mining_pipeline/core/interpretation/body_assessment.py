@@ -107,7 +107,9 @@ def body_observations(
     A 2.5-D zone shows neither shape nor size: one line sees nothing across itself, and the
     width it crosses depends on the angle it crosses at. A chargeable body without a
     resistivity (a 3-D chargeability body) is conductive or resistive, and is scored as
-    allowing both.
+    allowing both. Only a ``separate`` body, one the other method tested over at least half of
+    it and found nothing in, is scored as not chargeable or not magnetic; a body it reached in
+    part (``partly_tested``) or not at all is left unobserved by that method.
     """
 
     geometry = geometry or {}

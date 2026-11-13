@@ -205,6 +205,67 @@ def test_the_threshold_band_is_the_estimate_and_it_widens_as_the_body_softens():
     assert "dominant uncertainty" in target.band_basis
 
 
+def _bands_by_relabelling(grid, level, bracket) -> list[dict]:
+    """Each body's bands as they were measured while every body relabelled the whole grid at
+    every bracket level: the first region, largest first, that holds the body's peak cell."""
+
+    measure = partial(
+        tg.measure_body,
+        grid=grid,
+        origin=ORIGIN,
+        cell=CELL,
+        terrain_of=None,
+        doi=None,
+        doi_threshold=0.2,
+        depth_below_surface=None,
+    )
+    xs, ys, zs = tg._axis_centres(ORIGIN, CELL, grid.shape)
+    found = []
+    for mask in tg.connected_bodies(grid, level, min_cells=8):
+        measured = measure(mask)
+        peak = (
+            int(np.argmin(np.abs(zs - measured["peak_elevation_m"]))),
+            int(np.argmin(np.abs(ys - measured["peak_northing_m"]))),
+            int(np.argmin(np.abs(xs - measured["peak_easting_m"]))),
+        )
+        alternates = []
+        for other in bracket:
+            for candidate in tg.connected_bodies(grid, other, min_cells=1):
+                if candidate[peak]:
+                    alternates.append(measure(candidate))
+                    break
+        bands = {}
+        for name in tg._BANDED:
+            spread = [measured[name]] + [item[name] for item in alternates]
+            finite = [value for value in spread if value is not None and math.isfinite(value)]
+            if finite and not (name == "true_thickness_m" and len(finite) != len(spread)):
+                bands[name] = (min(finite), max(finite))
+        found.append(bands)
+    return found
+
+
+def test_labelling_each_bracket_level_once_measures_the_same_bands(monkeypatch):
+    from scipy import ndimage
+
+    # A smooth field with bodies that merge at the looser level and split or vanish at the
+    # tighter one, so the same body is a different region at each level.
+    noise = np.random.default_rng(7).normal(size=SHAPE)
+    grid = ndimage.gaussian_filter(noise, sigma=2.0)
+    level, *bracket = (float(np.percentile(grid, q)) for q in (90, 80, 95))
+    expected = _bands_by_relabelling(grid, level, bracket)
+    assert len(expected) >= 4
+
+    calls = []
+    label = ndimage.label
+    monkeypatch.setattr(ndimage, "label", lambda *a, **k: calls.append(1) or label(*a, **k))
+    targets = _volume_targets(grid, level=level, bracket=bracket)
+    assert [target.bands for target in targets] == expected
+    # Once for the bodies and once for each bracket level, however many bodies there are.
+    assert len(calls) == 1 + len(bracket)
+    spans = [target.bands["volume_m3"] for target in targets]
+    assert any(high > low for low, high in spans)
+
+
 def test_no_bracket_says_so_rather_than_passing_silence_off_as_confidence():
     grid = _empty()
     grid[5:9, 10:16, 20:30] = 1.0

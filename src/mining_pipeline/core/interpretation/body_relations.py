@@ -7,9 +7,11 @@ A pair of bodies, one magnetic and one chargeable, is:
   declared ``adjacent_distance_m``.
 
 A body with no overlapping or adjacent partner is ``separate`` when the other method's models
-constrain ground within that same distance of it and found no body there, and ``untested`` when
-they do not: an IP line that never came near a magnetic body says nothing about it, and that is
-not the same as saying it carries no sulphide. Overlap is counted between model cells as the
+constrain ground within that same distance of at least half of its cells and found no body
+there, ``partly_tested`` when they reach less of it, and ``untested`` when they reach none: an
+IP line that never came near a magnetic body, or that crossed one end of it, says nothing about
+the body, and that is not the same as saying it carries no sulphide. The share of its cells
+they reach is recorded (``tested_share``). Overlap is counted between model cells as the
 models were drawn; a 2.5-D zone shares only its own plane with a 3-D body, so the overlap is
 the part of that plane inside the body, never a shared volume.
 """
@@ -25,10 +27,15 @@ import numpy as np
 
 from mining_pipeline.core.interpretation.body_inventory import InventoryBody, ModelBodies
 
-__all__ = ["RELATIONS", "RelationRule", "relate_bodies"]
+__all__ = ["RELATIONS", "TESTED_SHARE", "RelationRule", "relate_bodies"]
 
-RELATIONS = ("overlapping", "adjacent", "separate", "untested")
+RELATIONS = ("overlapping", "adjacent", "separate", "partly_tested", "untested")
 _RANK = {name: rank for rank, name in enumerate(RELATIONS)}
+#: The least share of a body's cells the other method must have reached, finding nothing, for
+#: the body to count as tested and so as ``separate``. Judgement, not a published rule: at one
+#: half the tested part is no smaller than the part nothing is known about; below it a line
+#: that crossed one end of a long body would speak for the whole of it.
+TESTED_SHARE = 0.5
 
 
 @dataclass(frozen=True)
@@ -49,7 +56,9 @@ class RelationRule:
             f"overlapping where cells of one body lie inside the other's; adjacent where the "
             f"gap between their nearest cell faces is at most {self.adjacent_distance_m:g} m; "
             f"separate where the other method constrains ground within {self.adjacent_distance_m:g} m "
-            "and found no body; untested where it does not (" + self.basis + ")"
+            f"of at least {100 * TESTED_SHARE:g} % of the body's cells and found no body; partly "
+            "tested where it reaches less of the body, which is scored as untested; untested "
+            "where it reaches none (" + self.basis + ")"
         )
 
 
@@ -155,10 +164,14 @@ def _constrained_points(model: ModelBodies, lower: np.ndarray, upper: np.ndarray
     return points[keep]
 
 
-def _covers(models: Sequence[ModelBodies], body: _Indexed, distance: float) -> list[str]:
-    """The models that constrain ground within ``distance`` of the body."""
+def _coverage(
+    models: Sequence[ModelBodies], body: _Indexed, distance: float
+) -> tuple[list[str], float]:
+    """The models that constrain ground within ``distance`` of the body, and the share of the
+    body's cells that lie within that distance of ground any of them constrains."""
 
     found = []
+    reached = np.zeros(len(body.body.points), dtype=bool)
     for model in models:
         cell = (
             model.lattice.cell
@@ -169,10 +182,11 @@ def _covers(models: Sequence[ModelBodies], body: _Indexed, distance: float) -> l
         points = _constrained_points(model, body.bounds[0] - reach, body.bounds[1] + reach)
         if not len(points):
             continue
-        nearest, _index = body.kd().query(points, k=1, distance_upper_bound=reach)
+        nearest, _index = _tree(points).query(body.body.points, k=1, distance_upper_bound=reach)
         if np.isfinite(nearest).any():
             found.append(model.key)
-    return found
+            reached |= np.isfinite(nearest)
+    return found, float(reached.mean())
 
 
 def relate_bodies(
@@ -181,7 +195,8 @@ def relate_bodies(
     """Every overlapping or adjacent magnetic-chargeable pair, and each body's own relation.
 
     Returns ``(pairs, relations)``: ``relations`` maps each body id to its relation to the other
-    method, its partners, the smallest gap and the models whose coverage made it separate.
+    method, its partners, the smallest gap, the models that constrain ground near it and, for a
+    body without a partner, the share of its cells they reach (``tested_share``).
     """
 
     distance = float(rule.adjacent_distance_m)
@@ -208,13 +223,20 @@ def relate_bodies(
     ):
         partner_side = "ip_body" if side == "magnetic_body" else "magnetic_body"
         own = [pair for pair in pairs if pair[side] == indexed.body.body_id]
+        covering: list[str] = []
+        share: float | None = None
         if own:
             best = min(own, key=lambda pair: (_RANK[pair["relation"]], pair["gap_m"]))
             relation = best["relation"]
-            covering: list[str] = []
         else:
-            covering = _covers(others, indexed, distance)
-            relation = "separate" if covering else "untested"
+            covering, share = _coverage(others, indexed, distance)
+            relation = (
+                "untested"
+                if not covering
+                else "separate"
+                if share >= TESTED_SHARE
+                else "partly_tested"
+            )
         relations[indexed.body.body_id] = {
             "relation": relation,
             "partners": sorted(
@@ -225,6 +247,7 @@ def relate_bodies(
             ),
             "gap_m": min((pair["gap_m"] for pair in own), default=None),
             "covering_models": covering,
+            "tested_share": share,
             "rule": rule.statement(),
         }
     return pairs, relations

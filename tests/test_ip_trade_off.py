@@ -127,9 +127,11 @@ def test_a_sections_threshold_leaves_out_the_cells_held_at_the_ceiling():
     cells = pd.DataFrame(
         {
             "chargeability_mv_v": [500.0, 500.0, 500.0, 10.0, 12.0, 11.0],
+            "cell_m": 25.0,
             "doi_index": 0.1,
         }
     )
     settings = InversionSettings(chargeable_min_mv_v=8.0)
     threshold = section_products.chargeable_threshold(cells, settings)
-    assert threshold == pytest.approx(np.percentile([10.0, 12.0, 11.0], 90))
+    # Nine tenths of the area of the three cells left lie at or below the highest of them.
+    assert threshold == pytest.approx(12.0)

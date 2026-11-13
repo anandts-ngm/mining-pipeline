@@ -68,6 +68,46 @@ def test_cells_are_classed_by_the_zone_threshold_the_split_and_the_doi():
     assert set(cells["ip_class"]) == {"unconstrained"}
 
 
+def test_a_weighted_percentile_is_the_level_a_share_of_the_weight_lies_at_or_below():
+    values = np.array([20.0] * 8 + [4.0, 6.0])
+    areas = np.array([12.5**2] * 8 + [50.0**2] * 2)
+    # The eight fine cells are four fifths of the cells and a fifth of the area.
+    assert np.percentile(values, 50) == 20.0
+    assert section_products.weighted_percentile(values, areas, 50.0) == 6.0
+    assert section_products.weighted_percentile(values, areas, 90.0) == 20.0
+    # On cells of one size it is a cell's own value, never one interpolated between two cells.
+    assert section_products.weighted_percentile(np.arange(1.0, 11.0), np.ones(10), 90.0) == 9.0
+    assert section_products.weighted_percentile(np.array([7.0]), np.array([2.0]), 90.0) == 7.0
+
+
+def test_the_chargeable_threshold_is_the_p90_of_the_sections_area_not_of_its_cell_count():
+    settings = InversionSettings(chargeable_min_mv_v=8.0)
+    # Four fine cells near the electrodes are half the cells and 625 of 10,625 m2: by count the
+    # P90 is theirs, by area it is the most chargeable coarse cell.
+    shallow_hot = pd.DataFrame(
+        {
+            "chargeability_mv_v": [30.0] * 4 + [9.0, 10.0, 11.0, 12.0],
+            "cell_m": [12.5] * 4 + [50.0] * 4,
+            "doi_index": 0.1,
+        }
+    )
+    assert np.percentile(shallow_hot["chargeability_mv_v"], 90) == pytest.approx(30.0)
+    assert section_products.chargeable_threshold(shallow_hot, settings) == pytest.approx(12.0)
+    # Twelve quiet fine cells outvote two chargeable coarse ones by count and leave the line at
+    # its floor, although the coarse cells are most of its area.
+    deep_hot = pd.DataFrame(
+        {
+            "chargeability_mv_v": [2.0] * 12 + [10.0, 12.0],
+            "cell_m": [12.5] * 12 + [50.0] * 2,
+            "doi_index": 0.1,
+        }
+    )
+    assert np.percentile(deep_hot["chargeability_mv_v"], 90) < settings.chargeable_min_mv_v
+    assert section_products.chargeable_threshold(deep_hot, settings) == pytest.approx(12.0)
+    quiet = deep_hot.assign(chargeability_mv_v=2.0)
+    assert section_products.chargeable_threshold(quiet, settings) == settings.chargeable_min_mv_v
+
+
 def test_the_resistivity_split_is_shared_by_the_lines_inverted_together_or_declared():
     settings = InversionSettings()
     fine = _cells(resistivity_ohm_m=[10.0] * 5, cell_m=1.0)

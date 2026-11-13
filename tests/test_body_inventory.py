@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -60,7 +61,13 @@ def _write_scope(
     values=None,
     constrained_m: float = 300.0,
     held: Callable[[np.ndarray], np.ndarray] | None = None,
+    record: dict | None = None,
+    kept_pair: Callable[[np.ndarray], np.ndarray] | None = None,
 ) -> dict[str, Path]:
+    """One scalar model and its inversion record. ``record`` adds to the record. ``kept_pair``
+    writes the model as a run judged on its sensitivity DOI does: ``doi_index`` holds the
+    sensitivity index and the usable pair's index is kept as ``reference_pair_doi_index``."""
+
     import pyvista as pv
 
     folder = root / "inversion" / scope
@@ -77,25 +84,30 @@ def _write_scope(
     # Only ground near the sheet is constrained; at 300 m the sheet is about a sixth of the
     # cells the body is cut from.
     pair = np.where(offset <= constrained_m, 0.1, 0.9)
-    grid.cell_data["doi_index"] = pair
-    grid.cell_data["sensitivity_doi_index"] = (
-        pair if sensitivity_doi is None else sensitivity_doi(centres)
-    )
+    sensitivity = pair if sensitivity_doi is None else sensitivity_doi(centres)
+    grid.cell_data["sensitivity_doi_index"] = sensitivity
+    grid.cell_data["doi_index"] = pair if kept_pair is None else sensitivity
+    if kept_pair is not None:
+        grid.cell_data["reference_pair_doi_index"] = kept_pair(centres)
     for name, member in (members or {}).items():
         grid.cell_data[f"susceptibility_si_{name}"] = member(centres)
     if held is not None:
         grid.cell_data["susceptibility_at_bound"] = held(centres).astype(float)
     path = folder / f"{scope}_Scalar_Susceptibility_Model_v01.vtu"
     grid.cast_to_unstructured_grid().save(str(path))
+    doi: dict[str, Any] = {
+        "status": "ESTIMATED",
+        "threshold": 0.2,
+        "basis": "reference_pair" if reference_pair else "sensitivity",
+    }
+    if kept_pair is not None:
+        doi.update(basis="sensitivity", reference_pair={"status": "ESTIMATED"})
     metadata = {
         "mesh": {"depth_core_m": 400.0},
-        "depth_of_investigation": {
-            "status": "ESTIMATED",
-            "threshold": 0.2,
-            "basis": "reference_pair" if reference_pair else "sensitivity",
-        },
+        "depth_of_investigation": doi,
         "model_quality": {"scalar": {"status": "FIT_TARGET_REACHED"}},
         "scalar_assumption": "induced magnetization parallel to IGRF-14",
+        **(record or {}),
     }
     meta = folder / f"{scope}_Inversion_Metadata_v01.json"
     meta.write_text(json.dumps(metadata), encoding="utf-8")
@@ -151,6 +163,22 @@ def test_the_base_bodies_are_the_interpreted_body_tables_bodies(tmp_path):
         assert body.record["depth_to_top_m"] == pytest.approx(target.depth_to_top_m)
         assert body.ranges["length_m"]["base"] == pytest.approx(target.length_m)
         assert body.record["centroid_easting_m"] == pytest.approx(target.centroid_easting_m)
+
+
+def test_the_interpreted_body_table_reads_each_model_file_once(tmp_path, monkeypatch):
+    from mining_pipeline.core.interpretation import target_table
+
+    _write_scope(tmp_path)
+    read: list[str] = []
+    original = target_table.mesh_cells
+
+    def counted(path):
+        read.append(Path(path).name)
+        return original(path)
+
+    monkeypatch.setattr(target_table, "mesh_cells", counted)
+    targets, _masks, _lattices, _facts = target_table._volume_targets_for(tmp_path, "MAG_B01")
+    assert targets and read == ["block_MAG_B01_Scalar_Susceptibility_Model_v01.vtu"]
 
 
 def test_cells_a_fit_held_at_a_bound_are_left_out_of_the_bodies_and_their_level(tmp_path):
@@ -235,6 +263,270 @@ def test_a_scope_that_declares_its_reference_pair_unusable_is_judged_by_sensitiv
     (default,) = _models(paths)
     assert default.judged == "reference_pair"
     assert set(default.dois) == {"reference_pair", "sensitivity"}
+
+
+def _weak_eighth(centres):
+    """An eighth of the ground at 0.006 SI in ground of 0.001 SI: 0.006 is its 90th percentile."""
+
+    return np.where(centres[:, 0] >= ORIGIN[0] + 28 * CELL, 0.006, 0.001)
+
+
+def test_a_magnetic_body_is_never_drawn_below_the_lowest_fixed_level_of_its_run(tmp_path):
+    from mining_pipeline.core.interpretation import target_table
+
+    # The whole grid is constrained, so the eighth at 0.006 SI is an eighth of the population.
+    older_paths = _write_scope(tmp_path / "older", values=_weak_eighth, constrained_m=10_000.0)
+    (older,) = _models(older_paths)
+    drawn = inventory.volume_inventory(older)
+    assert drawn.bodies and drawn.level == pytest.approx(0.006)
+    assert drawn.facts["level_floor"] is None and drawn.facts["level_set_by"] == "percentile"
+    assert "no floor applies" in drawn.facts["level_floor_basis"]
+
+    fixed = {"body_absolute_levels_si": [0.05, 0.01, 0.02]}
+    paths = _write_scope(tmp_path, values=_weak_eighth, constrained_m=10_000.0, record=fixed)
+    (model,) = _models(paths)
+    result = inventory.volume_inventory(model)
+    facts = result.facts
+    assert result.bodies == [] and result.level == pytest.approx(0.01)
+    assert facts["level_percentile_value"] == pytest.approx(0.006)
+    assert (facts["level_floor"], facts["level_set_by"]) == (pytest.approx(0.01), "floor")
+    assert "judgement" in facts["level_floor_basis"].lower()
+    # Strong ground is never weaker than a body, and no variant is drawn below the floor.
+    assert result.strong_level == pytest.approx(0.01)
+    assert facts["variants"] and all(item["level"] >= 0.01 for item in facts["variants"])
+    # The interpreted-body table draws the same bodies, here none, by the same rule.
+    targets, _masks, _lattices, table = target_table._volume_targets_for(tmp_path, "MAG_B01")
+    scalar = table["MAG_B01:SCALAR"]
+    assert targets == [] and scalar["level"] == pytest.approx(0.01)
+    assert scalar["level_set_by"] == "floor" and scalar["level_floor"] == pytest.approx(0.01)
+    assert all(level >= 0.01 for level in scalar["bracket"])
+
+
+def test_a_percentile_above_the_floor_still_sets_the_level(tmp_path):
+    from mining_pipeline.core.interpretation import target_table
+
+    fixed = {"body_absolute_levels_si": [0.01, 0.02, 0.05]}
+    (plain,) = _models(_write_scope(tmp_path / "plain"))
+    (model,) = _models(_write_scope(tmp_path, record=fixed))
+    expected, result = inventory.volume_inventory(plain), inventory.volume_inventory(model)
+    assert result.level == expected.level and result.strong_level == expected.strong_level
+    assert [body.body_id for body in result.bodies] == [body.body_id for body in expected.bodies]
+    facts = result.facts
+    assert facts["level_set_by"] == "percentile" and facts["level_floor"] == pytest.approx(0.01)
+    assert facts["level_percentile_value"] == pytest.approx(result.level)
+    assert "0.01 SI" in result.bodies[0].record["level_basis"]
+    targets, _masks, _lattices, table = target_table._volume_targets_for(tmp_path, "MAG_B01")
+    assert table["MAG_B01:SCALAR"]["level_set_by"] == "percentile"
+    assert [target.target_id for target in targets] == [body.body_id for body in result.bodies]
+
+
+def test_the_floor_of_an_amplitude_in_a_per_m_is_the_si_floor_in_the_inducing_field():
+    from mining_pipeline.core.interpretation import target_table
+
+    record = {"body_absolute_levels_si": [0.02, 0.01], "inducing_field": {"h_a_per_m": 45.0}}
+    assert target_table.magnetic_level_floor(record, "SI").value == pytest.approx(0.01)
+    assert target_table.magnetic_level_floor(record, "A/m").value == pytest.approx(0.45)
+    assert target_table.magnetic_level_floor({}, "A/m").value is None
+    with pytest.raises(ValueError, match="inducing field"):
+        target_table.magnetic_level_floor({"body_absolute_levels_si": [0.01]}, "A/m")
+
+
+def test_a_model_judged_on_its_sensitivity_doi_keeps_its_usable_pair_as_the_doi_variant(tmp_path):
+    def upper_half(centres):
+        return np.where(centres[:, 2] >= CENTRE[2], 0.1, 0.9)
+
+    paths = _write_scope(tmp_path, kept_pair=upper_half)
+    (model,) = _models(paths)
+    assert model.judged == "sensitivity"
+    assert model.dois == {
+        "reference_pair": "reference_pair_doi_index",
+        "sensitivity": "sensitivity_doi_index",
+    }
+    result = inventory.volume_inventory(model)
+    body = result.bodies[0]
+    (doi,) = [item for item in body.variants if item["family"] == "doi"]
+    assert doi["name"] == "doi reference_pair" and doi["present"]
+    # The pair keeps the upper half of the sheet: the body is present, and half of it is left.
+    assert doi["base_cells_kept_share"] == pytest.approx(0.5, abs=0.1)
+    (looser,) = [item for item in body.variants if item["name"] == "cutoff p80"]
+    assert looser["base_cells_kept_share"] == pytest.approx(1.0)
+    assert "one cell" in result.facts["variant_presence"]
+    assert body.record["doi_constrained_fraction_reference_pair"] == pytest.approx(0.5, abs=0.1)
+
+    # A pair its record does not call usable is not read, whatever the file holds.
+    metadata = json.loads(paths["metadata"].read_text(encoding="utf-8"))
+    metadata["depth_of_investigation"]["reference_pair"] = {"status": "NOT_ESTIMATED"}
+    (refused,) = inventory.magnetic_models("block_MAG_B01", {"scalar": paths["scalar"]}, metadata)
+    assert set(refused.dois) == {"sensitivity"}
+    (declared,) = _models(paths, reference_pair={"usable": False, "basis": "rewritten"})
+    assert set(declared.dois) == {"sensitivity"}
+
+
+def test_a_variant_that_removes_a_body_keeps_none_of_it(tmp_path):
+    def nowhere(centres):
+        return np.full(len(centres), 0.9)
+
+    (model,) = _models(_write_scope(tmp_path, kept_pair=nowhere))
+    body = inventory.volume_inventory(model).bodies[0]
+    (doi,) = [item for item in body.variants if item["family"] == "doi"]
+    assert not doi["present"] and doi["base_cells_kept_share"] == 0.0
+
+
+def test_the_base_bodies_alone_are_the_bodies_of_the_full_inventory(tmp_path):
+    from mining_pipeline.core.interpretation.deposit_sources import body_target
+
+    paths = _write_scope(
+        tmp_path,
+        members={"member_01": lambda centres: 1.05 * _slab_values(centres)},
+        sensitivity_doi=lambda centres: np.where(centres[:, 2] >= CENTRE[2], 0.1, 0.9),
+    )
+    (model,) = _models(paths)
+    full = inventory.volume_inventory(model)
+    base = inventory.volume_inventory(model, variants=False)
+    assert full.bodies and len(base.bodies) == len(full.bodies)
+    assert base.keep is not None and full.keep is not None
+    assert base.owner is not None and full.owner is not None
+    assert np.array_equal(base.keep, full.keep) and np.array_equal(base.owner, full.owner)
+    assert (base.level, base.strong_level) == (full.level, full.strong_level)
+    assert base.lattice == full.lattice and base.facts["variants"] == []
+    for alone, drawn in zip(base.bodies, full.bodies, strict=True):
+        assert alone.variants == [] and drawn.variants
+        assert np.array_equal(alone.points, drawn.points)
+        # Separability is judged across the cutoffs, which the base bodies alone do not draw.
+        judged = {key for key in drawn.record if key.startswith("threshold_")}
+        assert {k: v for k, v in alone.record.items() if k not in judged} == {
+            k: v for k, v in drawn.record.items() if k not in judged
+        }
+        assert alone.record["threshold_extent_status"] == "unassessed"
+        assert {name: span["base"] for name, span in alone.ranges.items()} == {
+            name: span["base"] for name, span in drawn.ranges.items()
+        }
+        one, other = body_target(alone, "k", None), body_target(drawn, "k", None)
+        assert one.geometry == other.geometry and one.footprint.equals(other.footprint)
+        assert (one.depth_from_m, one.depth_to_m) == (other.depth_from_m, other.depth_to_m)
+
+
+def test_a_members_chargeable_threshold_weights_its_cells_by_their_area():
+    from mining_pipeline.core.model_support import ModelSupport
+
+    charge = [30.0] * 4 + [9.0, 10.0, 11.0, 12.0]
+    cells = pd.DataFrame(
+        {
+            "chargeability_mv_v": charge,
+            "chargeability_mv_v_member_01": charge,
+            "cell_m": [12.5] * 4 + [50.0] * 4,
+            "doi_ip_index": 0.1,
+        }
+    )
+    section = inventory.SectionModel(
+        line_id="T-L1",
+        path=Path("T-L1_Model_v01.parquet"),
+        metadata={},
+        cells=cells,
+        threshold_mv_v=12.0,
+        chargeable_min_mv_v=8.0,
+        dois={"reference_pair": "doi_ip_index"},
+        judged="reference_pair",
+        doi_threshold=0.4,
+        members=("member_01",),
+        support=ModelSupport.from_fields({}),
+        electrode_spacing_m=25.0,
+        resistivity_split_ohm_m=None,
+    )
+    (member,) = [
+        level
+        for variant, _values, level in inventory._section_variants(section)
+        if variant.family == "member"
+    ]
+    # Half the cells read 30 mV/V in 625 of the section's 10,625 m2.
+    assert np.percentile(charge, 90) == pytest.approx(30.0)
+    assert member == pytest.approx(12.0)
+
+
+def _row_body(body_id: str, cells: int, east: float = 0.0) -> inventory.ModelBodies:
+    """A magnetic model whose one body is a row of 25 m cells running east from ``east``."""
+
+    lattice = inventory.Lattice((east, 0.0, 0.0), CELL, (1, 1, cells))
+    owner = np.arange(cells).reshape(lattice.shape)
+    body = inventory.InventoryBody(
+        body_id=body_id,
+        kind="3-D volume",
+        method="magnetic",
+        model_key=f"MAG:{body_id}",
+        model="SCALAR",
+        scope=body_id,
+        record={},
+        variants=[],
+        ranges={"length_m": {"base": cells * CELL}, "depth_to_top_m": {"base": 10.0}},
+        points=lattice.centres(owner >= 0),
+        cell=CELL,
+        attitude={"shape": "volume", "shape_class": "blob-like"},
+    )
+    return inventory.ModelBodies(
+        key=body.model_key,
+        bodies=[body],
+        facts={},
+        lattice=lattice,
+        owner=owner,
+        keep=np.ones(cells, dtype=bool),
+    )
+
+
+def _crossing_line(east: float) -> inventory.ModelBodies:
+    """A 2.5-D line running north at ``east`` that constrains its whole plane and found no
+    chargeable zone."""
+
+    north = np.arange(-100.0 + SECTION_CELL / 2, 100.0, SECTION_CELL)
+    elevation = np.arange(-50.0 + SECTION_CELL / 2, 50.0, SECTION_CELL)
+    shape = (len(elevation), len(north))
+    return inventory.ModelBodies(
+        key="IP2D:T-L1",
+        bodies=[],
+        facts={},
+        painted={
+            "_v0": np.full(shape, 2.0),
+            "easting": np.full(shape, east),
+            "northing": np.broadcast_to(north[None, :], shape),
+            "elevation_axis": elevation,
+            "cell": SECTION_CELL,
+        },
+    )
+
+
+def test_a_body_the_other_method_reached_in_part_is_partly_tested_not_separate():
+    from mining_pipeline.core.interpretation.body_assessment import body_observations
+    from mining_pipeline.core.interpretation.body_relations import (
+        TESTED_SHARE,
+        RelationRule,
+        relate_bodies,
+    )
+
+    # One line crosses near the west end of each row and found nothing. Within 50 m of its
+    # plane lie six cells: three quarters of the short row and 15 % of the long one.
+    short, long, far = _row_body("SHORT", 8), _row_body("LONG", 40), _row_body("FAR", 8, 5_000.0)
+    rule = RelationRule(adjacent_distance_m=50.0, basis="test")
+    _pairs, relations = relate_bodies([short, long, far], [_crossing_line(100.0)], rule)
+    assert TESTED_SHARE == 0.5
+    assert relations["SHORT"]["relation"] == "separate"
+    assert relations["SHORT"]["tested_share"] == pytest.approx(0.75)
+    assert relations["LONG"]["relation"] == "partly_tested"
+    assert relations["LONG"]["tested_share"] == pytest.approx(0.15)
+    assert relations["LONG"]["covering_models"] == ["IP2D:T-L1"]
+    assert relations["FAR"]["relation"] == "untested"
+    assert relations["FAR"]["tested_share"] == 0.0 and relations["FAR"]["covering_models"] == []
+    assert "at least 50 %" in rule.statement() and "partly tested" in rule.statement()
+
+    # Only the body the line tested is scored as not chargeable; a part says nothing of the rest.
+    cuts = {
+        "shape": {},
+        "size": {"small_below_m": 100.0, "large_from_m": 500.0},
+        "top": {"buried_from_m": 50.0},
+    }
+    scored = {
+        key: body_observations(model.bodies[0], relations[key], {}, None, cuts)["ip"]
+        for key, model in (("SHORT", short), ("LONG", long), ("FAR", far))
+    }
+    assert scored == {"SHORT": ("not_chargeable",), "LONG": None, "FAR": None}
 
 
 # --------------------------------------------------------------------------- the whole inventory

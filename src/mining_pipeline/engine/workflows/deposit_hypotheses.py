@@ -149,7 +149,8 @@ def _magnetics(runs: Sequence[Path], tags: Sequence[str], notes: list[str]):
                     continue
                 label = f"{run_id}:{model.key}"
                 withheld = _withheld(label, model.support, notes)
-                result = None if withheld else inventory.volume_inventory(model)
+                # The evidence reads the base bodies and the interpretable mask, no variant.
+                result = None if withheld else inventory.volume_inventory(model, variants=False)
                 if result is not None:
                     cells.append(lattice_cells(model, result, label)[1])
                     bodies += [(label, run_id, body) for body in result.bodies]

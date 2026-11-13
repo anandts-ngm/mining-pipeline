@@ -16,13 +16,17 @@ covering the whole block.
 
 **Where the body ends.** There is no contact in an inversion, so the level is the 90th
 percentile of the masked population, bracketed by the 80th and 95th. Every geometric quantity
-is reported as the span across those three, because that span is the estimate.
+is reported as the span across those three, because that span is the estimate. A magnetic level
+is never below the lowest fixed body level its run was given (:class:`LevelFloor`), so a model
+without contrast draws no body.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -42,24 +46,126 @@ from mining_pipeline.core.magnetics.model_quality import (
 __all__ = [
     "BodyCells",
     "CampaignTargets",
+    "LevelFloor",
     "block_models",
     "discover_blocks",
     "interpret_campaign",
+    "magnetic_level_floor",
     "mesh_cells",
     "target_row",
 ]
 
 log = logging.getLogger(__name__)
 
-#: The inversion base cell, so the table claims the model's own resolution and no finer.
+#: The lattice the models are painted on. Judgement: 25 m is taken as the inversions' base
+#: cell, so the table claims the models' own resolution and no finer; it is not read from each
+#: run's mesh.
 CELL_M = 25.0
+#: The least sensitive quarter of a model's cells is left out before a body is drawn.
+#: Judgement: the share is the magnetic campaigns' own display cutoff
+#: (``voxel_min_sensitivity_percentile``), so the bodies lie in the ground the shells are drawn
+#: in.
 SENSITIVITY_PERCENTILE = 25.0
+#: Where a body ends. Judgement: a smooth model has no contact, so a body is the highest tenth
+#: of the interpretable ground, the looser of the two shells a campaign draws
+#: (``bodies.BODY_LEVELS``). The level comes from each model's own values because their
+#: scale depends on the survey and the regularisation; :class:`LevelFloor` keeps a model
+#: without contrast from drawing bodies all the same.
 LEVEL_PERCENTILE = 90.0
+#: Judgement: the highest fifth and the highest twentieth, twice and half the body's share,
+#: show how far each dimension moves with the choice of level.
 BRACKET_PERCENTILES = (80.0, 95.0)
-#: Fewer connected grid cells than this is a couple of voxels, not a body.
+#: Fewer connected grid cells than this is a couple of voxels, not a body. Judgement: eight
+#: 25 m cells are a block two cells on a side, the least that has an extent on every axis.
 MIN_BODY_CELLS = 8
-#: 2,500 m2 in section: below that is a couple of refined cells, not a target.
+#: Below this area a zone in section is a couple of refined cells, not a target. Judgement:
+#: 2,500 m2 is a 50 m square, two 25 m cells on a side as for a body.
 MIN_SECTION_AREA_M2 = 2500.0
+
+
+@dataclass(frozen=True)
+class LevelFloor:
+    """The lowest level a model's bodies may be drawn at (``None``: none applies), and why.
+
+    A percentile of a model's own values is met by a tenth of any model, so a model without
+    contrast would draw bodies, and strong ones, like any other. The floor is absolute: a
+    body's level is its percentile's value or the floor, whichever is higher.
+    """
+
+    value: float | None
+    basis: str
+
+    def level(self, population: np.ndarray, percentile: float) -> float:
+        """The level drawn at one percentile of ``population``, never below the floor."""
+
+        found = float(np.percentile(population, percentile))
+        return found if self.value is None else max(found, self.value)
+
+    def facts(self, population: np.ndarray) -> dict[str, Any]:
+        """What set the body level: the percentile's value, the floor, and which of the two."""
+
+        found = float(np.percentile(population, LEVEL_PERCENTILE))
+        return {
+            "level_percentile_value": found,
+            "level_floor": self.value,
+            "level_floor_basis": self.basis,
+            "level_set_by": "percentile" if self.value is None or found >= self.value else "floor",
+        }
+
+    def lead(self, population: np.ndarray, unit: str) -> str:
+        """How a level basis opens: the level, and the percentile and floor it comes from."""
+
+        found = float(np.percentile(population, LEVEL_PERCENTILE))
+        name = f"p{LEVEL_PERCENTILE:g}"
+        if self.value is None:
+            return f"{name} = {found:.5g} {unit}"
+        if found >= self.value:
+            return f"{name} = {found:.5g} {unit} (not below the floor of {self.value:.5g} {unit})"
+        return f"the floor of {self.value:.5g} {unit} (above the {name} = {found:.5g} {unit})"
+
+
+#: A model of a quantity no floor is declared for, the joint 3-D models' chargeability.
+NO_FLOOR = LevelFloor(None, "no floor is declared for this quantity, so no floor applies")
+
+
+def magnetic_level_floor(metadata: Mapping[str, Any], unit: str = "SI") -> LevelFloor:
+    """The floor of a magnetic model's body level in ``unit``, from its inversion record.
+
+    It is the lowest of the fixed body levels the model's own run was given
+    (``body_absolute_levels_si``, in SI effective susceptibility for the scalar and the MVI
+    amplitude alike); the processing standard's are 0.01, 0.02 and 0.05 SI. Judgement: that
+    lowest level, 0.01 SI in the standard, is read as rock that carries magnetite; no published
+    susceptibility classification was checked for it. A record without the levels (a run from
+    before they were recorded) gives no floor. An amplitude in A/m is the SI value times the
+    inducing field's H, which the record holds beside the levels.
+    """
+
+    levels = [float(value) for value in metadata.get("body_absolute_levels_si") or ()]
+    levels = [value for value in levels if math.isfinite(value) and value > 0]
+    if not levels:
+        return LevelFloor(
+            None,
+            "the model's inversion record holds no fixed body levels (a run from before they "
+            "were recorded), so no floor applies",
+        )
+    basis = (
+        f"{min(levels):g} SI, the lowest fixed body level the model's run was given "
+        "(body_absolute_levels_si); judgement: read as magnetite-bearing rock, with no "
+        "published classification checked"
+    )
+    if unit == "SI":
+        return LevelFloor(min(levels), basis)
+    strength = (metadata.get("inducing_field") or {}).get("h_a_per_m")
+    if unit != "A/m" or not isinstance(strength, int | float) or not strength > 0:
+        raise ValueError(
+            f"a floor in {unit} needs the inducing field strength (inducing_field.h_a_per_m) "
+            "of the model's record, and A/m as the unit"
+        )
+    return LevelFloor(
+        min(levels) * float(strength),
+        f"{basis}; in A/m it is that times the inducing field's {float(strength):.4g} A/m",
+    )
+
 
 #: (model file stem, cell array, quantity, unit, tag) for each inversion the table reads.
 QUANTITIES = (
@@ -161,11 +267,13 @@ def _targets_for_model(
     core_mask: np.ndarray | None = None,
     spatial: SpatialDeclaration | None = None,
     held: np.ndarray | None = None,
+    level_floor: LevelFloor = NO_FLOOR,
 ) -> tuple[list, dict, tuple | None, dict | None]:
     """Mask one voxel model to its interpretable core, grid it, and contour its bodies.
 
     ``held`` marks the cells the fit held at a bound, which the mask leaves out as the body
-    inventory's does (``body_inventory._keep``). Returns ``(targets, masks, lattice, facts)``;
+    inventory's does (``body_inventory._keep``), and no level, the bracket's included, is drawn
+    below ``level_floor``, as in the inventory. Returns ``(targets, masks, lattice, facts)``;
     the lattice is ``None`` when nothing survives the mask, so the caller records the fact
     instead of contouring padding.
     """
@@ -234,8 +342,8 @@ def _targets_for_model(
         else None
     )
     population = grid[np.isfinite(grid)]
-    level = float(np.percentile(population, LEVEL_PERCENTILE))
-    bracket = [float(np.percentile(population, q)) for q in BRACKET_PERCENTILES]
+    level = level_floor.level(population, LEVEL_PERCENTILE)
+    bracket = [level_floor.level(population, q) for q in BRACKET_PERCENTILES]
     doi_mask = f"DOI <= {doi_threshold}" if doi is not None else "no DOI mask"
     found = tg.volume_targets(
         grid,
@@ -246,7 +354,7 @@ def _targets_for_model(
         unit=unit,
         source=source,
         level_basis=(
-            f"p{LEVEL_PERCENTILE:g} = {level:.5g} {unit} of the interpretable model "
+            f"{level_floor.lead(population, unit)} of the interpretable model "
             f"(sensitivity >= p{SENSITIVITY_PERCENTILE:g}, {doi_mask}, "
             f"0-{core_depth:g} m depth core), {population.size:,} cells; bracketed at "
             f"p{BRACKET_PERCENTILES[0]:g}/p{BRACKET_PERCENTILES[1]:g}"
@@ -285,6 +393,7 @@ def _targets_for_model(
         "depth_core_m": core_depth,
         "grid_cells": int(population.size),
         "level": level,
+        **level_floor.facts(population),
         "bracket": bracket,
         "body_count": len(found),
         "geometry_basis": "common-grid approximation; centre sampling of native cells",
@@ -329,9 +438,9 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
     # Older runs wrote per-cell depth below surface into the scalar model only. Both models
     # are the same TreeMesh, so an MVI without it borrows the scalar's rather than re-deriving
     # depth from a DEM that would not agree with the mesh the inversion was built on.
-    scalar_centres, _widths, scalar_arrays = mesh_cells(
-        directory / f"block_{block}_Scalar_Susceptibility_Model_v01.vtu"
-    )
+    scalar_path = directory / f"block_{block}_Scalar_Susceptibility_Model_v01.vtu"
+    scalar = mesh_cells(scalar_path)
+    scalar_centres, _widths, scalar_arrays = scalar
 
     targets: list[tg.VolumeTarget] = []
     masks: dict[str, np.ndarray] = {}
@@ -342,7 +451,7 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
         if not path.is_file():
             log.info("%s %s: no %s, skipped", block, tag, path.name)
             continue
-        centres, widths, arrays = mesh_cells(path)
+        centres, widths, arrays = scalar if path == scalar_path else mesh_cells(path)
         if array_name not in arrays:
             log.info("%s %s: no %s array, skipped", block, tag, array_name)
             continue
@@ -362,6 +471,7 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
         )
         found, found_masks, lattice, found_facts = _targets_for_model(
             held=held_cells(arrays, array_name),
+            level_floor=magnetic_level_floor(meta, unit),
             centres=centres,
             widths=widths,
             values=arrays[array_name],

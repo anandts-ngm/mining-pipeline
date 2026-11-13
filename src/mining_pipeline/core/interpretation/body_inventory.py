@@ -3,7 +3,8 @@
 A body is drawn exactly as the interpreted-body table draws it (:mod:`target_table`): a
 3-D model is masked to the ground the data constrain (its own judged depth of investigation,
 the 25th-percentile sensitivity floor and the depth core), painted on a 25 m lattice and cut at
-the 90th percentile of what is left; a 2.5-D section zone is the line's chargeable cells at its
+the 90th percentile of what is left, or at the model's floor where that is higher
+(``target_table.LevelFloor``); a 2.5-D section zone is the line's chargeable cells at its
 recorded chargeable threshold, within the line's judged chargeability depth of investigation.
 That base body keeps its identifier.
 
@@ -19,7 +20,8 @@ No single cut is the body, so every body is redrawn in variants that each change
 
 The same body in a variant is the connected region holding the base body's peak cell, or failing
 that the region overlapping most of it. A body no variant region meets is absent there, and the
-share of variants it is present in is its persistence. Each geometric quantity is reported as
+share of variants it is present in is its persistence; one shared cell makes it present, so each
+variant also records the share of the body's cells it keeps. Each geometric quantity is reported as
 its base value with the lowest and highest value over the variants it is present in, and the
 span of each family separately, so a reader sees which choice moves it.
 
@@ -52,13 +54,21 @@ from mining_pipeline.core.interpretation.target_table import (
     LEVEL_PERCENTILE,
     MIN_BODY_CELLS,
     MIN_SECTION_AREA_M2,
+    NO_FLOOR,
     SENSITIVITY_PERCENTILE,
+    LevelFloor,
     block_prefix,
+    magnetic_level_floor,
     mesh_cells,
     target_row,
 )
 from mining_pipeline.core.magnetics.bodies import build_regular_grid
-from mining_pipeline.core.model_support import ModelSupport
+from mining_pipeline.core.magnetics.model_quality import (
+    held_cells,
+    magnetic_doi_basis,
+    magnetic_model_support,
+)
+from mining_pipeline.core.model_support import ModelSupport, doi_supported_fraction
 
 __all__ = [
     "NO_RESOURCE_STATEMENT",
@@ -81,16 +91,26 @@ __all__ = [
     "volume_inventory",
 ]
 
-#: The magnetisation strength a body must reach to count as strong: the tighter of the two
-#: percentile shells the magnetic campaign draws (``bodies.BODY_LEVELS``).
+#: The magnetisation strength a body must reach to count as strong. Judgement: the tighter of
+#: the two percentile shells the magnetic campaign draws (``bodies.BODY_LEVELS``), never below
+#: the body level its floor sets.
 STRONG_PERCENTILE = 97.0
-#: Section zones are cut at the line's chargeable threshold; the bracket moves it by a fifth
-#: either way, as the interpreted-body table does.
+#: Section zones are cut at the line's chargeable threshold. Judgement: the bracket moves it by
+#: a fifth either way, as the interpreted-body table does, because the zone's edge is a choice.
 SECTION_BRACKET_FACTORS = (0.8, 1.2)
 #: A body is open at depth where at least this share of its columns ends on ground the model
-#: does not interpret, and its plane is kept only if it dips at least this steeply.
+#: does not interpret. Judgement: half, the share at which most of its base is where the data
+#: stop seeing and not where the model closes it.
 OPEN_BASE_SHARE = 0.5
+#: An open body keeps its plane only if it dips at least this steeply. Judgement: at 45 degrees
+#: a level cut runs as much along a plane as across it; flatter, the cut sets the thickness.
 OPEN_PLANE_MIN_DIP_DEG = 45.0
+#: Why a body counts as present in a variant, recorded with every model's variants.
+PRESENCE_BASIS = (
+    "a body is present in a variant where the variant's region holds its peak cell or, failing "
+    "that, shares at least one cell with it; base_cells_kept_share is the share of the base "
+    "body's cells that region holds, so a body can be present with little of it left"
+)
 #: Geometry carried as a range for a 3-D body. The volume is measured to judge separability
 #: across the cutoffs but never exported, so no figure in the inventory reads as a resource.
 VOLUME_RANGES = (
@@ -177,9 +197,9 @@ class VolumeModel:
     """One 3-D model: a magnetic scalar or MVI model, or a 3-D chargeability volume.
 
     ``dois`` maps each available depth-of-investigation measure (``reference_pair``,
-    ``sensitivity``) to its cell array; ``judged`` names the one the model is judged by, the
-    reference pair where usable, else the sensitivity DOI. ``members`` are the cell arrays of the
-    accepted ensemble members.
+    ``sensitivity``) to its cell array; ``judged`` names the one its run judged the model by.
+    ``members`` are the cell arrays of the accepted ensemble members. No body of the model is
+    drawn below ``level_floor``.
     """
 
     scope: str
@@ -206,6 +226,7 @@ class VolumeModel:
     acquisition_ids: tuple[str, ...] = ()
     qualification: tuple[str, ...] = ()
     doi_notes: tuple[str, ...] = ()
+    level_floor: LevelFloor = NO_FLOOR
 
     @property
     def key(self) -> str:
@@ -288,28 +309,31 @@ class InventoryBody:
 
 
 def _magnetic_doi_fields(
-    metadata: Mapping, kind: str, arrays: Mapping[str, np.ndarray], declared: Mapping | None
+    basis: str | None, record: Any, arrays: Mapping[str, np.ndarray], declared: Mapping | None
 ) -> tuple[dict[str, str], str | None, list[str]]:
-    """The DOI measures a magnetic model carries and the one it is judged by.
+    """The DOI measures a magnetic model carries and the one it is judged by (``basis``, from
+    its DOI ``record``).
 
     ``doi_index`` is the reference pair only where the model's record says it was judged by a
-    usable pair; a scope may declare its pair unusable (a model rewritten after its record),
-    and then only its sensitivity DOI stands.
+    usable pair. A model judged on its sensitivity DOI by declaration (``doi_basis``
+    ``sensitivity``, the standard) keeps a usable pair's index as ``reference_pair_doi_index``,
+    which is then the model's other measure. A scope may declare its pair unusable (a model
+    rewritten after its record), and then only its sensitivity DOI stands.
     """
-
-    from mining_pipeline.core.magnetics.model_quality import magnetic_doi_basis
 
     notes: list[str] = []
     dois: dict[str, str] = {}
-    basis = magnetic_doi_basis(metadata, kind)
-    pair_unusable = declared is not None and declared.get("usable") is False
-    if basis == "reference_pair" and "doi_index" in arrays and not pair_unusable:
-        dois["reference_pair"] = "doi_index"
-    elif pair_unusable:
+    pair = record.get("reference_pair") if isinstance(record, Mapping) else None
+    kept = isinstance(pair, Mapping) and pair.get("status") == "ESTIMATED"
+    if declared is not None and declared.get("usable") is False:
         notes.append(f"Reference pair declared unusable: {declared.get('basis', '')}".strip())
+    elif basis == "reference_pair" and "doi_index" in arrays:
+        dois["reference_pair"] = "doi_index"
+    elif basis == "sensitivity" and kept and "reference_pair_doi_index" in arrays:
+        dois["reference_pair"] = "reference_pair_doi_index"
     if "sensitivity_doi_index" in arrays:
         dois["sensitivity"] = "sensitivity_doi_index"
-    judged = "reference_pair" if "reference_pair" in dois else next(iter(dois), None)
+    judged = basis if basis in dois else next(iter(dois), None)
     return dois, judged, notes
 
 
@@ -336,10 +360,8 @@ def magnetic_models(
     ``paths`` maps ``scalar`` and ``mvi`` to the scope's model files and ``metadata`` is its
     inversion record. The MVI body is drawn on the amplitude in SI (effective susceptibility),
     the unit its ensemble members are stored in; A/m is that times the inducing field's H, and
-    the percentile cut, hence every body, is the same in either unit.
+    the cut, hence every body, is the same in either unit.
     """
-
-    from mining_pipeline.core.magnetics.model_quality import magnetic_model_support
 
     specs = (
         ("scalar", "SCALAR", "susceptibility", "susceptibility_si"),
@@ -362,9 +384,11 @@ def magnetic_models(
             depth = scalar_depth[1]
         if kind == "scalar":
             scalar_depth = (centres, depth)
-        dois, judged, notes = _magnetic_doi_fields(metadata, kind, arrays, reference_pair)
         record = metadata.get(
             "depth_of_investigation" if kind == "scalar" else "mvi_depth_of_investigation"
+        )
+        dois, judged, notes = _magnetic_doi_fields(
+            magnetic_doi_basis(metadata, kind), record, arrays, reference_pair
         )
         support = magnetic_model_support(metadata, kind)
         if reference_pair is not None and reference_pair.get("usable") is False and judged:
@@ -415,6 +439,7 @@ def magnetic_models(
                 acquisition_ids=(f"MAG:{scope.removeprefix('block_')}",),
                 qualification=qualification,
                 doi_notes=tuple(notes),
+                level_floor=magnetic_level_floor(metadata),
             )
         )
     return models
@@ -445,6 +470,21 @@ def ip_volume_models(path: Path, metadata: Mapping) -> list[VolumeModel]:
     return models
 
 
+def _ip_doi_fields(basis: str | None, fields) -> tuple[dict[str, str], str | None]:
+    """The chargeability DOI measures among a DC/IP model's ``fields`` (a volume's arrays or a
+    section's columns) and the one it is judged by, from the ``basis`` its record names."""
+
+    dois: dict[str, str] = {}
+    judged_field = "doi_ip_index" if "doi_ip_index" in fields else "doi_index"
+    if basis == "reference_pair" and judged_field in fields:
+        dois["reference_pair"] = judged_field
+    if "sensitivity_doi_ip_index" in fields:
+        dois["sensitivity"] = "sensitivity_doi_ip_index"
+    elif basis == "sensitivity" and judged_field in fields:
+        dois["sensitivity"] = judged_field
+    return dois, "reference_pair" if "reference_pair" in dois else next(iter(dois), None)
+
+
 def _ip_volume_model(path: Path, metadata: Mapping, centres, widths, arrays, number: int):
     """One chargeability fit of a joint 3-D model, read from the view of its own record."""
 
@@ -454,16 +494,7 @@ def _ip_volume_model(path: Path, metadata: Mapping, centres, widths, arrays, num
         recorded_doi_threshold,
     )
 
-    basis = ip_doi_basis(metadata)
-    dois: dict[str, str] = {}
-    judged_field = "doi_ip_index" if "doi_ip_index" in arrays else "doi_index"
-    if basis == "reference_pair" and judged_field in arrays:
-        dois["reference_pair"] = judged_field
-    if "sensitivity_doi_ip_index" in arrays:
-        dois["sensitivity"] = "sensitivity_doi_ip_index"
-    elif basis == "sensitivity" and judged_field in arrays:
-        dois["sensitivity"] = judged_field
-    judged = "reference_pair" if "reference_pair" in dois else next(iter(dois), None)
+    dois, judged = _ip_doi_fields(ip_doi_basis(metadata), arrays)
     threshold = recorded_doi_threshold(metadata)
     # The chargeability comes from the lines whose chargeability was inverted.
     lines = [
@@ -521,16 +552,7 @@ def section_model(path: Path) -> SectionModel:
     line_id = str(metadata.get("line_id") or cells["line_id"].iloc[0])
     if "in_core" in cells:
         cells = cells[cells["in_core"].eq(True)].reset_index(drop=True)
-    basis = ip_doi_basis(metadata)
-    judged_field = "doi_ip_index" if "doi_ip_index" in cells else "doi_index"
-    dois: dict[str, str] = {}
-    if basis == "reference_pair" and judged_field in cells:
-        dois["reference_pair"] = judged_field
-    if "sensitivity_doi_ip_index" in cells:
-        dois["sensitivity"] = "sensitivity_doi_ip_index"
-    elif basis == "sensitivity" and judged_field in cells:
-        dois["sensitivity"] = judged_field
-    judged = "reference_pair" if "reference_pair" in dois else next(iter(dois), None)
+    dois, judged = _ip_doi_fields(ip_doi_basis(metadata), cells)
     settings = metadata.get("settings") or {}
     classes = metadata.get("class_section") or {}
     threshold = (metadata.get("chargeable_zones") or {}).get("threshold_mv_v")
@@ -577,8 +599,9 @@ class _Variant:
 
 
 def _volume_variants(model: VolumeModel) -> list[_Variant]:
-    variants = [_Variant("base", "base", model.field, model.judged, LEVEL_PERCENTILE)]
-    variants += [
+    """Every variant of a 3-D model's bodies; the base bodies themselves are no variant."""
+
+    variants = [
         _Variant(f"cutoff p{q:g}", "cutoff", model.field, model.judged, q)
         for q in BRACKET_PERCENTILES
     ]
@@ -646,8 +669,6 @@ def _keep(model: VolumeModel, field: str, doi: str | None) -> np.ndarray:
     the readings', so it is left out where the model marks it (``model_quality.held_cells``), as
     the model's own shells and their percentiles leave it out."""
 
-    from mining_pipeline.core.magnetics.model_quality import held_cells
-
     values = np.asarray(model.arrays[field], dtype=float)
     finite = np.isfinite(model.arrays[model.field])
     keep = finite & np.isfinite(values)
@@ -666,16 +687,9 @@ def _keep(model: VolumeModel, field: str, doi: str | None) -> np.ndarray:
     return keep & ~held if held is not None else keep
 
 
-def _labels(grid: np.ndarray, level: float) -> np.ndarray:
-    from scipy import ndimage
-
-    above = np.isfinite(grid) & (grid >= level)
-    labels, _count = ndimage.label(above, structure=ndimage.generate_binary_structure(grid.ndim, 1))
-    return labels
-
-
 def _matched(labels: np.ndarray, peak: tuple[int, ...], base_mask: np.ndarray) -> int:
-    """The variant region that is the same body: the one at its peak, else the largest overlap."""
+    """The variant region that is the same body: the one at its peak, else the largest overlap.
+    One shared cell is enough, so :func:`_kept` says how much of the body the region holds."""
 
     at_peak = int(labels[peak])
     if at_peak:
@@ -685,6 +699,12 @@ def _matched(labels: np.ndarray, peak: tuple[int, ...], base_mask: np.ndarray) -
     if not shared.size:
         return 0
     return int(np.argmax(np.bincount(shared)))
+
+
+def _kept(region: np.ndarray, base_mask: np.ndarray) -> float:
+    """The share of a base body's cells that a variant's region holds."""
+
+    return float(np.count_nonzero(region & base_mask) / np.count_nonzero(base_mask))
 
 
 def persistence(body: InventoryBody) -> float | None:
@@ -846,14 +866,16 @@ def _plan_area(mask: np.ndarray, cell: float) -> float:
     return float(np.count_nonzero(mask.any(axis=0)) * cell * cell)
 
 
-def volume_inventory(model: VolumeModel, *, cell: float = CELL_M) -> ModelBodies:
+def volume_inventory(
+    model: VolumeModel, *, cell: float = CELL_M, variants: bool = True
+) -> ModelBodies:
     """Every body of one 3-D model, with its variants and ranges.
 
     The base bodies are those the interpreted-body table draws from the same model and mask,
-    with the same identifiers; the variants are drawn on the same lattice.
+    with the same identifiers; the variants are drawn on the same lattice. Without ``variants``
+    only the base bodies are drawn, for a reader of their cells and base geometry alone: every
+    range is then its base value and separability across the cutoffs is not assessed.
     """
-
-    from mining_pipeline.core.magnetics.model_quality import held_cells
 
     owner, lattice, depth_cube = _owner_lattice(model, cell)
     base_values = np.asarray(model.arrays[model.field], dtype=float)
@@ -881,6 +903,7 @@ def volume_inventory(model: VolumeModel, *, cell: float = CELL_M) -> ModelBodies
         "population_cells": int(population.size),
         "cells_held_at_bound": int(held.sum()) if held is not None else None,
         "variants": [],
+        "variant_presence": PRESENCE_BASIS,
         **model.support.fields(),
     }
     result = ModelBodies(
@@ -895,12 +918,16 @@ def volume_inventory(model: VolumeModel, *, cell: float = CELL_M) -> ModelBodies
     if population.size < MIN_BODY_CELLS:
         facts["empty_reason"] = "Too few interpretable cells to draw a body."
         return result
-    level = float(np.percentile(population, LEVEL_PERCENTILE))
-    strong = float(np.percentile(population, STRONG_PERCENTILE))
+    # No level is drawn below the model's floor: the body level, the strong level (so strong
+    # ground is never weaker than a body) and every cutoff and member level alike.
+    floor = model.level_floor
+    level = floor.level(population, LEVEL_PERCENTILE)
+    strong = floor.level(population, STRONG_PERCENTILE)
     result.level, result.strong_level = level, strong
     facts.update(
         level=level,
         strong_level=strong,
+        **floor.facts(population),
         population_percentiles={
             f"p{q:g}": float(np.percentile(population, q)) for q in (50, 80, 90, 95, 97, 99)
         },
@@ -908,7 +935,7 @@ def volume_inventory(model: VolumeModel, *, cell: float = CELL_M) -> ModelBodies
     dois = {basis: _lookup(owner, model.arrays[name]) for basis, name in model.dois.items()}
     judged_cube = dois.get(model.judged) if model.judged else None
     level_basis = (
-        f"p{LEVEL_PERCENTILE:g} = {level:.5g} {model.unit} of the interpretable model "
+        f"{floor.lead(population, model.unit)} of the interpretable model "
         f"(sensitivity >= p{SENSITIVITY_PERCENTILE:g}, "
         + (
             f"{_DOI_LABEL[model.judged]} <= {model.doi_threshold:g}"
@@ -938,42 +965,30 @@ def volume_inventory(model: VolumeModel, *, cell: float = CELL_M) -> ModelBodies
     masks = tg.connected_bodies(base_grid, level, min_cells=MIN_BODY_CELLS)
     peaks = [_peak(base_grid, mask) for mask in masks]
     measured_variants: list[list[dict[str, Any]]] = [[] for _ in masks]
-    for variant in _volume_variants(model):
-        if variant.family == "base":
-            continue
+    for variant in _volume_variants(model) if variants else ():
         values = np.asarray(model.arrays[variant.field], dtype=float)
         if variant.family == "cutoff":
             grid = base_grid
-            variant_level = float(np.percentile(population, float(variant.percentile or 90.0)))
+            variant_level = floor.level(population, float(variant.percentile or 90.0))
         else:
             grid = _lookup(owner, values, _keep(model, variant.field, variant.doi))
             finite = grid[np.isfinite(grid)]
             variant_level = (
                 level
                 if variant.family == "doi"
-                else float(np.percentile(finite, float(variant.percentile or 90.0)))
+                else floor.level(finite, float(variant.percentile or 90.0))
                 if finite.size
                 else float("nan")
             )
-        facts["variants"].append(
-            {
-                "name": variant.name,
-                "family": variant.family,
-                "level": variant_level,
-                "doi": variant.doi,
-            }
-        )
-        labels = _labels(grid, variant_level)
+        entry = {"name": variant.name, "family": variant.family, "level": variant_level}
+        facts["variants"].append({**entry, "doi": variant.doi})
+        labels = tg.label_regions(grid, variant_level)[0]
         peak_labels = [int(labels[peak]) for peak in peaks]
         for index, mask in enumerate(masks):
             region = _matched(labels, peaks[index], mask)
-            entry: dict[str, Any] = {
-                "name": variant.name,
-                "family": variant.family,
-                "level": variant_level,
-            }
             if not region:
-                measured_variants[index].append({**entry, "present": False})
+                absent = {**entry, "present": False, "base_cells_kept_share": 0.0}
+                measured_variants[index].append(absent)
                 continue
             region_mask = labels == region
             measured = tg.measure_body(
@@ -996,6 +1011,7 @@ def volume_inventory(model: VolumeModel, *, cell: float = CELL_M) -> ModelBodies
                 {
                     **entry,
                     "present": True,
+                    "base_cells_kept_share": _kept(region_mask, mask),
                     "merged_with": sum(
                         1
                         for other, label in enumerate(peak_labels)
@@ -1015,11 +1031,12 @@ def volume_inventory(model: VolumeModel, *, cell: float = CELL_M) -> ModelBodies
         variants_here = measured_variants[index]
         cutoff = [item for item in variants_here if item["family"] == "cutoff" and item["present"]]
         volumes = [target.volume_m3, *(item["volume_m3"] for item in cutoff)]
+        spans = {"volume_m3": (min(volumes), max(volumes))} if variants else {}
         target = replace(
             target,
             acquisition_ids=model.acquisition_ids,
             qualification=(*target.qualification, *model.qualification),
-            **tg.threshold_extent_record({"volume_m3": (min(volumes), max(volumes))}),
+            **tg.threshold_extent_record(spans),
             **model.support.fields(),
         )
         points = lattice.centres(mask)
@@ -1105,20 +1122,11 @@ def _peak(grid: np.ndarray, mask: np.ndarray) -> tuple[int, ...]:
 
 
 def _fraction(cube: np.ndarray, mask: np.ndarray, threshold: float) -> float | None:
-    from mining_pipeline.core.model_support import doi_supported_fraction
-
     value = doi_supported_fraction(cube[mask], threshold)
     return value if math.isfinite(value) else None
 
 
 # --------------------------------------------------------------------------- 2.5-D sections
-
-
-def _member_threshold(values: np.ndarray, constrained: np.ndarray, minimum: float) -> float:
-    """The chargeable-zone rule on one member: the floor or its P90 inside the DOI."""
-
-    inside = values[constrained & np.isfinite(values)]
-    return float(max(minimum, np.percentile(inside, 90))) if inside.size else float(minimum)
 
 
 def section_doi(section: SectionModel, basis: str | None) -> np.ndarray:
@@ -1132,6 +1140,8 @@ def section_doi(section: SectionModel, basis: str | None) -> np.ndarray:
 
 
 def _section_variants(section: SectionModel) -> list[tuple[_Variant, np.ndarray, float]]:
+    from mining_pipeline.core.ip.section_products import chargeable_level
+
     charge = section.cells["chargeability_mv_v"].to_numpy(float)
     judged = section_doi(section, section.judged)
     base = np.where(judged, charge, np.nan)
@@ -1159,8 +1169,12 @@ def _section_variants(section: SectionModel) -> list[tuple[_Variant, np.ndarray,
         for basis in section.dois
         if basis != section.judged
     ]
+    areas = section.cells["cell_m"].to_numpy(float) ** 2
     for suffix in section.members:
         values = section.cells[f"chargeability_mv_v_{suffix}"].to_numpy(float)
+        # A member's own chargeable-zone threshold: the line's floor, or the P90 by area of the
+        # member's cells inside the judged DOI.
+        own = chargeable_level(values[judged], areas[judged], section.chargeable_min_mv_v)
         found.append(
             (
                 _Variant(
@@ -1170,7 +1184,7 @@ def _section_variants(section: SectionModel) -> list[tuple[_Variant, np.ndarray,
                     section.judged,
                 ),
                 np.where(judged, values, np.nan),
-                _member_threshold(values, judged, section.chargeable_min_mv_v),
+                own,
             )
         )
     return found
@@ -1216,6 +1230,7 @@ def section_inventory(section: SectionModel) -> ModelBodies:
             {"name": variant.name, "family": variant.family, "level": level, "doi": variant.doi}
             for variant, _values, level in variants
         ],
+        "variant_presence": PRESENCE_BASIS,
         **section.support.fields(),
     }
     base_plane = painted["_v0"]
@@ -1237,13 +1252,14 @@ def section_inventory(section: SectionModel) -> ModelBodies:
     for number, (variant, _values, level) in enumerate(variants):
         if variant.family == "base":
             continue
-        labels = _labels(painted[f"_v{number}"], level)
+        labels = tg.label_regions(painted[f"_v{number}"], level)[0]
         peak_labels = [int(labels[peak]) for peak in peaks]
         for index, mask in enumerate(masks):
             region = _matched(labels, peaks[index], mask)
             entry = {"name": variant.name, "family": variant.family, "level": level}
             if not region:
-                measured_variants[index].append({**entry, "present": False})
+                absent = {**entry, "present": False, "base_cells_kept_share": 0.0}
+                measured_variants[index].append(absent)
                 continue
             measured = tg.measure_section(
                 labels == region, painted, along_axis, elevation_axis, pixel, f"_v{number}", None
@@ -1252,6 +1268,7 @@ def section_inventory(section: SectionModel) -> ModelBodies:
                 {
                     **entry,
                     "present": True,
+                    "base_cells_kept_share": _kept(labels == region, mask),
                     "merged_with": sum(
                         1
                         for other, label in enumerate(peak_labels)
@@ -1344,8 +1361,6 @@ def section_inventory(section: SectionModel) -> ModelBodies:
 
 
 def _section_fraction(section: SectionModel, basis: str, rows: np.ndarray) -> float | None:
-    from mining_pipeline.core.model_support import doi_supported_fraction
-
     if not len(rows):
         return None
     value = doi_supported_fraction(
