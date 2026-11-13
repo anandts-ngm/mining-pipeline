@@ -4,7 +4,8 @@ by the value of what it would learn about the targets it tests, less what it cos
 The workflow only orchestrates. The candidates and their forecasts are the drill calculation's
 (``06_designs``); the targets, their relative weights and values the deposit-value run's, read
 back from its package (``products.deposit_value.read_results``), with the deposit-hypotheses run
-it valued for the bodies' depths; the licence's compiled hypotheses give the likelihood rows a
+it valued for the bodies' depths and for the evidence each target has already shown, which a
+hole is not credited with again; the licence's compiled hypotheses give the likelihood rows a
 hole's results are drawn from. The value of information is ``core.economics.information_value``'s
 and the outputs ``products.hole_value``'s.
 
@@ -168,8 +169,40 @@ def _check_economics(economics, value_run) -> None:
         )
 
 
-def _targets(value_run, rule) -> dict[tuple[str, str], Any]:
-    """Each valued target's economics, checked against the run's own value and decision."""
+def _evidence_held(hypotheses) -> dict[tuple[str, str], tuple[frozenset[str], dict]]:
+    """What each target's relative weights already hold, by ``(kind, name)``: the evidence the
+    deposit-hypotheses run observed at it, and for a body the kind of evidence it was drawn for
+    with the levels that implies. A target the run observed nothing at is not listed."""
+
+    from mining_pipeline.products.deposit_hypotheses import FOLDER
+
+    try:
+        table = pd.read_csv(hypotheses.folder / FOLDER / "tables" / "evidence_observed.csv")
+    except pd.errors.EmptyDataError:
+        table = pd.DataFrame(columns=["kind", "target", "evidence", "status"])
+    observed = table[table["status"] == "observed"]
+    names = {
+        (str(kind), str(name)): frozenset(rows["evidence"].astype(str))
+        for (kind, name), rows in observed.groupby(["kind", "target"])
+    }
+    selected = {}
+    for body in hypotheses.facts["bodies"]:
+        if "drawn_as" not in body:
+            raise ValueError(
+                f"{hypotheses.run_id} does not record what its bodies were drawn for, so a hole "
+                "could be credited with it again: score the licence's hypotheses again first"
+            )
+        selected["body", str(body["name"])] = {
+            kind: tuple(levels) for kind, levels in body["drawn_as"].items()
+        }
+    return {
+        key: (names.get(key, frozenset()), selected.get(key, {})) for key in {*names, *selected}
+    }
+
+
+def _targets(value_run, rule, held) -> dict[tuple[str, str], Any]:
+    """Each valued target's economics, checked against the run's own value and decision, with
+    what its weights already hold (``held``, from ``_evidence_held``)."""
 
     from mining_pipeline.core.economics.information_value import TargetEconomics
 
@@ -177,6 +210,7 @@ def _targets(value_run, rule) -> dict[tuple[str, str], Any]:
     types = value_run.target_types
     for row in value_run.targets.to_dict("records"):
         key = (str(row["kind"]), str(row["target"]))
+        observed, selected = held.get(key, (frozenset(), {}))
         mine = types[(types["kind"] == key[0]) & (types["target"].astype(str) == key[1])]
         if mine.empty:
             raise ValueError(f"{value_run.run_id} lists no deposit types for {key[1]}")
@@ -194,6 +228,8 @@ def _targets(value_run, rule) -> dict[tuple[str, str], Any]:
             ),
             not_valued=frozenset(mine["type"][mine["valued"] == "not valued"]),
             decision=str(row["decision"]),
+            observed=observed,
+            selected=selected,
         )
         keys = list(weights)
         now = target.row(np.array([weights[k] for k in keys])[None, :], keys)
@@ -338,9 +374,8 @@ def execute(
     decided = decided_regions(drill)
     if found.empty:
         raise ValueError(f"{drill_id} designed no hole, so there is no candidate to value")
-    rule_settings = values.decision_rule()
-    rule = Decision(rule_settings["minimum_probability"], rule_settings["minimum_value_usd"])
-    targets = _targets(values, rule)
+    rule = Decision(**values.decision_rule())
+    targets = _targets(values, rule, _evidence_held(hypotheses))
     tested = tested_targets(found, hypotheses.areas, hypotheses.bodies)
     wanted = sorted({key for keys in tested.values() for key in keys if key in targets})
     information = {
@@ -419,13 +454,27 @@ METHOD = (
     "A crossing hole's results are drawn from the catalogue's likelihood rows for the kinds of "
     "evidence a drilled hole shows (host rock, inside an intrusion or not, logged magnetite and "
     "sulphides, the alteration of each mineral system, each model's suite in the core), under a "
-    "deposit type drawn by the target's relative weight; each result updates the weights as "
-    "drilling.deposit-check updates a prediction with a drilled hole.",
+    "deposit type drawn by the target's relative weight; each result updates the weights as the "
+    "deposit-hypotheses scorer does.",
+    "A hole counts only the evidence its target's relative weights do not already hold: a kind "
+    "the deposit-hypotheses run observed at the target is not read again (nor any suite or "
+    "system once one of them was observed, since each family counts as one kind), and a body's "
+    "reading of the kind it was drawn for is taken given that selection, so the logged "
+    "magnetite of a magnetic body says nothing more. Each target's row names the evidence a "
+    "hole reads (evidence_read).",
+    "The results are drawn with every suite and system independent and applied with each "
+    "weighted one over its family, so the updated weights do not average back to the weights "
+    "now as an exact Bayes update's would; the largest difference over the deposit types is "
+    "recorded with each target (largest_weight_drift).",
     "The target's value and decision are recomputed from the updated weights with the deposit-"
     "value run's mean value and share paying of each type and its go rule. The rule's minimum "
-    "value is read as the cost of pursuing a target: a result turning a target that is not a go "
-    "into a go gains its value above that minimum; one turning a go away because its value falls "
-    "below the minimum saves the shortfall; any other result gains nothing.",
+    "value is read as the cost of pursuing a target, so pursuing one pays its value less that "
+    "minimum and leaving it pays nothing. A target worth less than the minimum pays nothing "
+    "now: a result gains the payoff the target has after it where the rule then says go. A "
+    "target already worth the minimum has that payoff now, whether or not the floor on "
+    "P(economic) holds it back from a go (held_back_by_probability_floor_alone): a result "
+    "gains only the shortfall it saves by showing the target worth less than the minimum. Any "
+    "other result gains nothing, so the value of information is never negative.",
     "The value of a hole's information is the largest over its tested targets of the mean gain "
     "times the share of the drill calculation's plausible models in which the hole meets its "
     "target (over its deviated paths where the run forecast them), since a hole that misses logs "

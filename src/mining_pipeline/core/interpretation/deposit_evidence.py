@@ -262,14 +262,16 @@ def magnetic_level(
     cells under the target (``deposit_models`` evidence ``magnetic`` states the rule).
 
     Each cell is high or low against its own run's percentiles, and the target's shares of high
-    ground and of halo ground are judged against the shares its runs hold over their whole
-    interpretable core (:func:`magnetic_background`): a percentile leaves a fixed share of every
-    run above it, so only a share above the run's own says the target stands out. The levels,
-    the runs' shares and the ratios are recorded with the observation. A cell its fit held at a
-    bound lies outside the inventory's interpretable mask (``body_inventory._keep``), so it is
-    unknown here: neither high nor low (halo) ground, and out of the run's percentiles. ``cache``
-    keeps each run's background, its high cells and the search tree over the runs' high cells
-    between targets, since none of them depends on the target.
+    ground and of halo ground are judged against the shares its runs hold in their interpretable
+    core outside the target (:func:`magnetic_background`): a percentile leaves a fixed share of
+    every run above it, so only a share above that of the run's other ground says the target
+    stands out. A run of which the target holds more than half cannot judge it
+    (:func:`_holds_most`) and is left out; where no run can, the level is not observed. The
+    levels, the runs' shares and the ratios are recorded with the observation. A cell its fit
+    held at a bound lies outside the inventory's interpretable mask (``body_inventory._keep``),
+    so it is unknown here: neither high nor low (halo) ground, and out of the run's percentiles.
+    ``cache`` keeps each run's levels, its high and halo cells and the search tree over the
+    runs' high cells between targets, since none of them depends on the target.
     """
 
     from scipy.spatial import KDTree
@@ -278,6 +280,7 @@ def magnetic_level(
     highs_under, lows_under, points, highs, near_high = [], [], [], [], 0
     expected_direct = expected_halo = 0.0
     record: list[dict[str, Any]] = []
+    apart: list[dict[str, Any]] = []
     cache = {} if cache is None else cache
     run_keys = []
     for cells in models:
@@ -285,24 +288,40 @@ def magnetic_level(
         if not keep.any():
             continue
         key = (id(cells), cells.source, *(cuts[name] for name in _MAGNETIC_BACKGROUND))
-        run_keys.append(key)
         if key not in cache:
             found = magnetic_background(cells, cuts)
-            high_cells = keep & found.is_high(cells)
-            cache[key] = (found, high_cells, _xyz(cells, high_cells))
-        background, high, high_xyz = cache[key]
+            cache[key] = (found, _xyz(cells, found.high))
+        background, high_xyz = cache[key]
         under = _under(cells, target, keep)
+        count = int(under.sum())
+        held = count / background.cells
+        if _holds_most(count, background.cells):
+            apart.append({"model": cells.source, "cells": count, "share_of_run": held})
+            continue
+        run_keys.append(key)
         highs.append(high_xyz)
-        near_high += int(_near(cells, target, high, cuts["adjacent_within_m"]).sum())
-        if under.any():
-            count = int(under.sum())
-            highs_under.append(high[under])
+        near_high += int(_near(cells, target, background.high, cuts["adjacent_within_m"]).sum())
+        if count:
+            run_direct, run_halo = background.outside(under)
+            highs_under.append(background.high[under])
             lows_under.append(cells.value[under] < background.halo_below)
             points.append(_xyz(cells, under))
-            expected_direct += count * background.direct_share
-            expected_halo += count * background.halo_share
-            record.append({"model": cells.source, **background.record(), "cells": count})
+            expected_direct += count * run_direct
+            expected_halo += count * run_halo
+            record.append(
+                {
+                    "model": cells.source,
+                    "direct_from": background.direct_from,
+                    "halo_below": background.halo_below,
+                    "run_direct_share": run_direct,
+                    "run_halo_share": run_halo,
+                    "cells": count,
+                    "share_of_run": held,
+                }
+            )
     if not points:
+        if apart:
+            return _none_judges("magnetic model", apart, "share_of_run", "models_not_judging")
         return _unobserved("no magnetic model interprets the ground under it")
     high_flag, low_flag = np.concatenate(highs_under), np.concatenate(lows_under)
     point = np.concatenate(points)
@@ -314,6 +333,7 @@ def magnetic_level(
         "direct_from_percentile": direct_q,
         "halo_below_percentile": low_q,
         "models": record,
+        "models_not_judging": apart,
         "direct_share": direct_share,
         "run_direct_share": expected_direct,
         "direct_ratio": direct_ratio,
@@ -322,8 +342,8 @@ def magnetic_level(
         return Observation(
             ("direct",),
             f"{100 * direct_share:.0f} % of {high_flag.size} interpreted cells at or above their "
-            f"run's P{direct_q:g}, {direct_ratio:.1f} times the run's own "
-            f"{100 * expected_direct:.0f} %",
+            f"run's P{direct_q:g}, {direct_ratio:.1f} times the {100 * expected_direct:.0f} % of "
+            "the same runs' ground outside it",
             measure,
         )
     halo = 0
@@ -343,8 +363,8 @@ def magnetic_level(
         return Observation(
             ("halo",),
             f"{100 * halo_share:.0f} % of its cells lie below their run's P{low_q:g} within "
-            f"{cuts['halo_within_m']:g} m of a high cell, {halo_ratio:.1f} times the run's own "
-            f"{100 * expected_halo:.0f} %",
+            f"{cuts['halo_within_m']:g} m of a high cell, {halo_ratio:.1f} times the "
+            f"{100 * expected_halo:.0f} % of the same runs' ground outside it",
             measure,
         )
     measure["cells_reaching_direct_nearby"] = near_high
@@ -376,36 +396,62 @@ def _ratio(share: float, expected: float) -> float:
     return math.inf if share > 0 else 0.0
 
 
+def _holds_most(count: int, total: int) -> bool:
+    """Whether a target's ``count`` cells are more than half of the ``total`` a model interprets.
+
+    Such a model cannot say whether the target stands out. A target is judged by how many times
+    the model's ordinary share of high or chargeable ground it holds, and that ordinary share
+    is read in the model's ground outside the target; with most of the model inside the target,
+    too little is left outside to stand for ordinary ground. Reading the ordinary share over
+    the whole model instead would be no remedy: a target holding the share f of a model can
+    hold at most 1/f times the model's own share of anything, so above one half it could never
+    reach twice it, whatever lay in it."""
+
+    return 2 * count > total
+
+
+def _none_judges(what: str, apart: Sequence[Mapping[str, Any]], share: str, key: str):
+    """The level is not observed: the target holds most of every model that reaches it
+    (``apart``, each with the share of it the target holds under ``share``)."""
+
+    # Shares are written as fractions: the deposit-hypotheses summary prints these reasons and
+    # keeps every percentage out, so that none is read as a probability of a deposit.
+    held = ", ".join(f"{item[share]:.2f} of {item['model']}" for item in apart)
+    return _unobserved(
+        f"it holds more than half of the interpreted cells of every {what} that reaches it "
+        f"({held}), which leaves too little of their ground outside it to judge it against",
+        **{key: list(apart)},
+    )
+
+
 @dataclass(frozen=True)
 class MagneticBackground:
-    """One magnetic run's levels in its own quantity's unit and the shares of its whole
-    interpretable core that are high (``direct_share``) and that are halo ground
-    (``halo_share``: low and within the halo distance of a high cell)."""
+    """One magnetic run's levels in its own quantity's unit, and which of its interpretable
+    core cells (``cells`` of them) are high (``high``) and which are halo ground (``halo``: low
+    and within the halo distance of a high cell)."""
 
     direct_from: float
     halo_below: float
-    direct_share: float
-    halo_share: float
+    high: np.ndarray
+    halo: np.ndarray
+    cells: int
 
-    def is_high(self, cells: Cells) -> np.ndarray:
-        """Cells at or above the high level and above the low one: a run without contrast,
-        whose percentiles coincide, has no high ground."""
+    def outside(self, under: np.ndarray) -> tuple[float, float]:
+        """The shares of the run's interpretable core outside ``under`` (a target's own cells)
+        that are high and that are halo ground: the run's ordinary ground, against which the
+        target's own shares are judged."""
 
-        return (cells.value >= self.direct_from) & (cells.value > self.halo_below)
-
-    def record(self) -> dict[str, float]:
-        return {
-            "direct_from": self.direct_from,
-            "halo_below": self.halo_below,
-            "run_direct_share": self.direct_share,
-            "run_halo_share": self.halo_share,
-        }
+        rest = self.cells - int(under.sum())
+        high = int(self.high.sum()) - int(self.high[under].sum())
+        halo = int(self.halo.sum()) - int(self.halo[under].sum())
+        return high / rest, halo / rest
 
 
 def magnetic_background(cells: Cells, cuts: Mapping[str, float]) -> MagneticBackground:
     """The high and low levels of one magnetic run, the declared percentiles of its
-    interpretable core cells, and the shares of that core that are high and that are halo
-    ground, against which a target's own shares are judged."""
+    interpretable core cells, and which of those cells are high and which are halo ground. A
+    cell is high at or above the high level and above the low one, so a run without contrast,
+    whose percentiles coincide, has no high ground."""
 
     from scipy.spatial import KDTree
 
@@ -413,27 +459,21 @@ def magnetic_background(cells: Cells, cuts: Mapping[str, float]) -> MagneticBack
     values = cells.value[keep]
     direct_from = float(np.percentile(values, cuts["direct_from_percentile"]))
     halo_below = float(np.percentile(values, cuts["halo_below_percentile"]))
-    background = MagneticBackground(direct_from, halo_below, 0.0, 0.0)
-    high = keep & background.is_high(cells)
+    high = keep & (cells.value >= direct_from) & (cells.value > halo_below)
     low = keep & (cells.value < halo_below)
-    halo = 0
+    halo = np.zeros(keep.size, dtype=bool)
     if high.any() and low.any():
         distance, _ = KDTree(_xyz(cells, high)).query(
             _xyz(cells, low), k=1, distance_upper_bound=cuts["halo_within_m"]
         )
-        halo = int(np.isfinite(distance).sum())
-    return replace(
-        background,
-        direct_share=float(high.sum()) / values.size,
-        halo_share=halo / values.size,
-    )
+        halo[np.flatnonzero(low)[np.isfinite(distance)]] = True
+    return MagneticBackground(direct_from, halo_below, high, halo, int(values.size))
 
 
 def ip_level(
     target: Target,
     models: Sequence[Cells],
     cuts: Mapping[str, float],
-    cache: dict | None = None,
     *,
     adjacency: bool = True,
 ):
@@ -443,10 +483,11 @@ def ip_level(
     Each fit's threshold is the 90th percentile of its own constrained cells, so about a tenth
     of every fit's ground is chargeable by construction, and a target holding that share is
     ordinary ground of its fit. As for the magnetic evidence, the target's chargeable share is
-    therefore judged against the share its fits hold over their whole interpretable core (a
-    2.5-D line being a fit of its own): chargeable only where it is at least
+    therefore judged against the share its fits hold in their interpretable ground outside the
+    target (a 2.5-D line being a fit of its own): chargeable only where it is at least
     ``chargeable_from_ratio`` times that background and at least ``chargeable_minimum_share``.
-    ``cache`` keeps each fit's background between targets.
+    A fit of which the target holds more than half cannot judge it (:func:`_holds_most`) and is
+    left out; where no fit can, the level is not observed.
 
     Without ``adjacency`` (an area), a target that is not chargeable is not told apart into
     ``adjacent_chargeable`` and ``not_chargeable``: an area of hundreds of cells always holds
@@ -455,24 +496,23 @@ def ip_level(
     one minus the model's chargeable levels, the catalogue's own rows with no new number.
     """
 
-    charged, ratios, near, cells_seen, record, unjudged = [], [], 0, 0, [], []
+    charged, ratios, near, cells_seen, record, unjudged, apart = [], [], 0, 0, [], [], []
     expected = 0.0
-    cache = {} if cache is None else cache
     for cells in models:
         if cells.chargeable_mv_v is None or not math.isfinite(cells.chargeable_mv_v):
             unjudged.append(cells.source)
             continue
         keep = cells.supported & np.isfinite(cells.value)
         flag = keep & (cells.value >= cells.chargeable_mv_v)
-        key = ("ip background", id(cells), cells.source)
-        if key not in cache:
-            cache[key] = float(flag.sum()) / keep.sum() if keep.any() else 0.0
-        background = cache[key]
         under = _under(cells, target, keep)
-        near += int(_near(cells, target, flag, cuts["adjacent_within_m"]).sum())
-        if not under.any():
+        count, total = int(under.sum()), int(keep.sum())
+        if _holds_most(count, total):
+            apart.append({"model": cells.source, "cells": count, "share_of_fit": count / total})
             continue
-        count = int(under.sum())
+        near += int(_near(cells, target, flag, cuts["adjacent_within_m"]).sum())
+        if not count:
+            continue
+        background = float(flag.sum() - flag[under].sum()) / (total - count)
         cells_seen += count
         expected += count * background
         record.append(
@@ -481,6 +521,7 @@ def ip_level(
                 "chargeable_mv_v": cells.chargeable_mv_v,
                 "run_chargeable_share": background,
                 "cells": count,
+                "share_of_fit": count / total,
             }
         )
         charged.append(flag[under])
@@ -490,6 +531,8 @@ def ip_level(
             rho = rho[np.isfinite(rho) & (rho > 0)]
             ratios.append(rho / split)
     if not charged:
+        if apart:
+            return _none_judges("IP fit", apart, "share_of_fit", "fits_not_judging")
         why = "no IP cell inside its depth of investigation lies under it"
         if unjudged:
             why += f" ({', '.join(unjudged)} record no chargeable threshold)"
@@ -500,13 +543,14 @@ def ip_level(
     measure: dict[str, Any] = {
         "cells": cells_seen,
         "models": record,
+        "fits_not_judging": apart,
         "chargeable_share": share,
         "run_chargeable_share": expected,
         "chargeable_ratio": ratio,
     }
     against = (
         f"{100 * share:.0f} % of {cells_seen} cells at or above their fit's chargeable threshold, "
-        f"{ratio:.1f} times the fits' own {100 * expected:.0f} %"
+        f"{ratio:.1f} times the {100 * expected:.0f} % of the same fits' ground outside it"
     )
     if ratio >= cuts["chargeable_from_ratio"] and share >= cuts["chargeable_minimum_share"]:
         values = np.concatenate(ratios) if ratios else np.empty(0)
@@ -968,7 +1012,7 @@ def assemble(
     found["ip"] = windowed(
         "ip",
         inputs.ip,
-        lambda window, models, cuts: ip_level(window, models, cuts, inputs.cache, adjacency=body),
+        lambda window, models, cuts: ip_level(window, models, cuts, adjacency=body),
     )
     found["resistivity"] = windowed("resistivity", inputs.ip, resistivity_level)
     suites = {key: compiled.suites[key] for key in compiled.suites}

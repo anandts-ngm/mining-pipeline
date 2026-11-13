@@ -183,7 +183,10 @@ def test_every_area_and_body_is_ranked_from_all_the_evidence_its_runs_hold(score
     # area conductive; with no resistor shell drawn the rest is resistive or neutral.
     assert observed.loc[("Slab", "resistivity"), "levels"] == "resistive or neutral"
     assert observed.loc[("Soils", "magnetic"), "status"] == "not observed"
-    assert observed.loc[("Soils", "ip"), "status"] == "observed"
+    # The area holds the whole of its IP line, which leaves the line no ground outside the area
+    # to judge it against.
+    assert observed.loc[("Soils", "ip"), "status"] == "not observed"
+    assert "more than half" in str(observed.loc[("Soils", "ip"), "reason"])
     assert observed.loc[("Soils", "resistivity"), "status"] == "not observed"
     assert observed.loc[("Soils", "geochemistry:porphyry_cu_mo"), "status"] == "observed"
     # The rock chips are read apart from the soils, and two chips are too few for percentiles.

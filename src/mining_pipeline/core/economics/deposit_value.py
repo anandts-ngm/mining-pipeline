@@ -8,7 +8,7 @@ type were. Tonnage and each grade are drawn independently, as the USGS simulator
 
 - **Tonnage, and a grade every deposit reports**: a two-piece lognormal through the printed
   10th, 50th and 90th percentiles (one log standard deviation below the median, another above
-  it), so the draws reproduce the three printed values exactly.
+  it), so the draws reproduce every printed value that lies below the quantity's ceiling.
 - **A by-product only some deposits report**: reported by the share of deposits that report it,
   else zero, as the USGS counts a grade a deposit does not report. A reported grade is drawn from
   the lognormal of the deposits that report it: Appendix B's log mean and standard deviation where
@@ -18,9 +18,12 @@ type were. Tonnage and each grade are drawn independently, as the USGS simulator
   and the value it would add is left out (recorded with the reason).
 - **Truncation**: no draw passes its quantity's ceiling (``grade_tonnage.Ceiling``), the largest
   recorded deposit of the model where the source gives it, else the declared percentile of the
-  fitted distribution. A draw beyond it is redrawn from the fitted distribution below it, not
-  clipped to it, so the draws follow the fitted distribution truncated at the ceiling and none
-  piles up at the largest deposit. Tonnage and grades stay independent.
+  fitted distribution. A draw beyond it is drawn again from the top of the fitted distribution
+  only: between the highest printed percentile that lies below the ceiling and the ceiling. It
+  is neither clipped to the ceiling, which would pile draws at the largest deposit, nor redrawn
+  from the whole distribution below it, which would move every percentile under the printed
+  one. So the share of deposits the source prints above a percentile stays above it, and every
+  printed percentile below the ceiling is reproduced. Tonnage and grades stay independent.
 
 A deposit model with several USGS models (Zn-Pb and Fe skarn for the Fe-Zn skarn, say) draws each
 equally often: the catalogue keeps them as readings it cannot tell apart. Each draw is valued as
@@ -75,6 +78,8 @@ __all__ = [
 
 _NORMAL = NormalDist()
 _LEVELS = {"p10": 0.1, "p50": 0.5, "p90": 0.9}
+#: The standard normal value of each printed percentile of a quantity every deposit reports.
+_PRINTED_Z = {name: _NORMAL.inv_cdf(level) for name, level in _LEVELS.items()}
 #: The quantiles every value is reported at.
 QUANTILES = (0.1, 0.5, 0.9)
 
@@ -120,21 +125,57 @@ def _ceiling_z(ceiling: Ceiling, z_of: Callable[[float], float]) -> tuple[float,
     return _NORMAL.inv_cdf(percentile), f"truncated at {ceiling.source}"
 
 
-def _truncated(z: np.ndarray, ceiling: float, rng: np.random.Generator) -> tuple[np.ndarray, int]:
-    """``z`` with every value above ``ceiling`` redrawn from the standard normal below it, by
-    its inverse distribution function. The draws within the ceiling are kept as they are and the
-    redraws come from a generator of their own, so truncating changes no other draw; together
-    they are the standard normal truncated at the ceiling."""
+def _redrawn_from(printed: Mapping[str, float], ceiling: float) -> tuple[float, str]:
+    """Where the redraws of a quantity truncated at ``ceiling`` start, and that in words.
+
+    ``printed`` gives the standard normal value of each printed percentile. The redraws start at
+    the highest one below the ceiling, so that percentile and every one under it stay where the
+    source prints them; where none lies below the ceiling they come from the whole distribution
+    below it."""
+
+    below = {name: z for name, z in printed.items() if z < ceiling}
+    if not below:
+        return -math.inf, "anywhere below the ceiling"
+    name = max(below, key=below.__getitem__)
+    return below[name], (
+        f"between the printed {name.removeprefix('p')}th percentile and the ceiling"
+    )
+
+
+def _truncated(
+    z: np.ndarray, floor: float, ceiling: float, rng: np.random.Generator
+) -> tuple[np.ndarray, int]:
+    """``z`` with every value above ``ceiling`` redrawn from the standard normal between
+    ``floor`` and ``ceiling``, by its inverse distribution function. The draws within the
+    ceiling are kept as they are and the redraws come from a generator of their own, so
+    truncating changes no other draw, and the share of draws at or below ``floor`` stays what
+    the standard normal gives it."""
 
     beyond = z > ceiling
     count = int(beyond.sum())
     if not count:
         return z, 0
-    top = _NORMAL.cdf(ceiling)
-    levels = (1.0 - rng.random(count)) * top
+    bottom, top = _NORMAL.cdf(floor), _NORMAL.cdf(ceiling)
+    # random() never returns 1, so a level never reaches ``bottom``, whose normal value is
+    # minus infinity when the redraws span the whole distribution.
+    levels = top - rng.random(count) * (top - bottom)
     z = z.copy()
     z[beyond] = [_NORMAL.inv_cdf(float(level)) for level in levels]
     return z, count
+
+
+def _reporting_percentiles(grade: Distribution, share: float) -> dict[str, tuple[float, float]]:
+    """Each printed percentile of a by-product that lies above the zeros of the deposits not
+    reporting it: the standard normal value of its rank among the deposits that do report it
+    (``share`` of all), and the log10 of its grade."""
+
+    found = {}
+    for name, level in _LEVELS.items():
+        value = grade.percentiles.get(name)
+        rank = (level - (1.0 - share)) / share
+        if value is not None and value > 0 and 0.0 < rank < 1.0:
+            found[name] = (_NORMAL.inv_cdf(rank), math.log10(value))
+    return found
 
 
 def _reporting_lognormal(
@@ -145,12 +186,7 @@ def _reporting_lognormal(
     statistics = grade.statistics
     if statistics is not None and statistics["scale"] == "log10" and statistics["sd"]:
         return float(statistics["mean"]), float(statistics["sd"]), "Appendix B log statistics"
-    points = []
-    for name, level in _LEVELS.items():
-        value = grade.percentiles.get(name)
-        rank = (level - (1.0 - share)) / share
-        if value is not None and value > 0 and 0.0 < rank < 1.0:
-            points.append((_NORMAL.inv_cdf(rank), math.log10(value)))
+    points = list(_reporting_percentiles(grade, share).values())
     if len(points) < 2:
         return None, None, "fewer than two printed percentiles above the zeros and no statistics"
     z = np.array([p[0] for p in points])
@@ -164,17 +200,21 @@ def _reporting_lognormal(
 def draw_deposits(model: GradeTonnageModel, count: int, seed: int) -> DepositDraws:
     """``count`` deposits of ``model``. The generator is seeded from ``seed`` and the model's
     key, so a model's draws do not depend on which other models are drawn beside it. Each
-    quantity is truncated at its ceiling (``_truncated``), whose redraws have a generator of
-    their own seeded also from the quantity's name."""
+    quantity is truncated at its ceiling: a draw beyond it is drawn again between the highest
+    printed percentile below the ceiling and the ceiling (``_redrawn_from``, ``_truncated``),
+    by a generator of its own seeded also from the quantity's name."""
 
     key = zlib.crc32(model.key.encode("utf-8"))
     rng = np.random.default_rng([seed, key])
 
-    def bounded(name: str, z: np.ndarray, ceiling: Ceiling, z_of) -> tuple[np.ndarray, str]:
+    def bounded(
+        name: str, z: np.ndarray, ceiling: Ceiling, z_of, printed: Mapping[str, float]
+    ) -> tuple[np.ndarray, str]:
         top, how = _ceiling_z(ceiling, z_of)
+        floor, where = _redrawn_from(printed, top)
         redraws = np.random.default_rng([seed, key, zlib.crc32(name.encode("utf-8"))])
-        z, count = _truncated(z, top, redraws)
-        return z, f"{how}; {count} of {len(z)} draws redrawn below it"
+        z, count = _truncated(z, floor, top, redraws)
+        return z, f"{how}; {count} of {len(z)} draws redrawn {where}"
 
     tonnage = model.tonnage
     z, truncated = bounded(
@@ -182,6 +222,7 @@ def draw_deposits(model: GradeTonnageModel, count: int, seed: int) -> DepositDra
         rng.standard_normal(count),
         tonnage.ceiling,
         lambda value: _two_piece_z(tonnage.percentiles, value),
+        _PRINTED_Z,
     )
     drawn_as = {"tonnage": f"two-piece lognormal through the printed percentiles, {truncated}"}
     tonnage_mt = _two_piece(tonnage.percentiles, z)
@@ -198,6 +239,7 @@ def draw_deposits(model: GradeTonnageModel, count: int, seed: int) -> DepositDra
                 z,
                 grade.ceiling,
                 lambda value, grade=grade: _two_piece_z(grade.percentiles, value),
+                _PRINTED_Z,
             )
             grades[commodity] = _two_piece(grade.percentiles, z)
             drawn_as[commodity] = (
@@ -213,6 +255,7 @@ def draw_deposits(model: GradeTonnageModel, count: int, seed: int) -> DepositDra
             z,
             grade.ceiling,
             lambda value, mean=mean, sd=sd: (math.log10(value) - mean) / sd,
+            {name: rank for name, (rank, _) in _reporting_percentiles(grade, share).items()},
         )
         grades[commodity] = np.where(reported, 10 ** (mean + sd * z), 0.0)
         drawn_as[commodity] = f"reported by {100 * share:.0f} % of deposits; {how}, {truncated}"
@@ -453,25 +496,72 @@ def target_value(
 
 @dataclass(frozen=True)
 class Decision:
-    """The go/no-go rule (``mine_economics.GoRule``): a target is a go where its after-tax net
-    present value is positive with at least ``minimum_probability`` (counting the types not valued
-    as uneconomic) and its conditional value averages at least ``minimum_value_usd``; a no-go
-    where it is not, unless the types not valued hold at least ``minimum_probability`` of its
-    relative weight, when it is undecided."""
+    """The go/no-go rule (``mine_economics.GoRule``) on a target's lower P(economic) (the types
+    not valued counted as uneconomic) and its mean conditional value, in three states:
 
-    minimum_probability: float
+    - **go** (a target for drilling a resource): P(economic) at least the go floor, the resource
+      floor plus its margin, and a mean of at least ``minimum_value_usd``;
+    - **undecided** (explored further, not drilled for a resource): P(economic) in the
+      exploration band, from ``exploration_floor`` up to the go floor; or at least the go floor
+      with a mean below the minimum; or below the exploration floor while the types not valued
+      hold at least that share of the relative weight, so valuing them could lift it;
+    - **no-go**: anything else."""
+
+    resource_floor: float
+    margin: float
+    exploration_floor: float
     minimum_value_usd: float
+
+    @property
+    def go_floor(self) -> float:
+        return self.resource_floor + self.margin
 
     def is_go(self, p_economic_low, value_mean_usd):
         """Whether the rule says go, for one target or for arrays of them."""
 
-        return (np.asarray(p_economic_low) >= self.minimum_probability) & (
+        return (np.asarray(p_economic_low) >= self.go_floor) & (
             np.asarray(value_mean_usd) >= self.minimum_value_usd
         )
 
+    def judge(self, row: Mapping[str, float]) -> tuple[str, str]:
+        """The decision on one target and the condition that decided it."""
+
+        low = row["p_economic_low"]
+        go, explore = f"{self.go_floor:g}", f"{self.exploration_floor:g}"
+        if low >= self.go_floor:
+            if row["value_mean_usd"] >= self.minimum_value_usd:
+                return "go", f"P(economic) at or above the go floor {go}, mean at least the minimum"
+            return "undecided", f"P(economic) at or above the go floor {go}, mean below the minimum"
+        if low >= self.exploration_floor:
+            return "undecided", f"P(economic) in the exploration band, {explore} to below {go}"
+        if row["weight_not_valued"] >= self.exploration_floor:
+            return "undecided", (
+                f"P(economic) below the exploration floor {explore}, but the types not valued "
+                "hold at least that share of the relative weight"
+            )
+        return "no-go", f"P(economic) below the exploration floor {explore}"
+
     def __call__(self, row: Mapping[str, float]) -> str:
-        if self.is_go(row["p_economic_low"], row["value_mean_usd"]):
-            return "go"
-        if row["weight_not_valued"] >= self.minimum_probability:
-            return "undecided"
-        return "no-go"
+        return self.judge(row)[0]
+
+    def describe(self) -> dict[str, Any]:
+        """The go floor, the exploration band (from its lower end up to, not including, the go
+        floor) and each decision with the condition it is given on, in words."""
+
+        go, explore = f"{self.go_floor:g}", f"{self.exploration_floor:g}"
+        minimum = f"USD {self.minimum_value_usd / 1e6:,.0f} M"
+        return {
+            "go_floor": self.go_floor,
+            "exploration_band": [self.exploration_floor, self.go_floor],
+            "states": {
+                "go": f"P(economic) at least {go} (the resource floor {self.resource_floor:g} "
+                f"plus a margin of {self.margin:g}) and a mean conditional value of at least "
+                f"{minimum}: a target for drilling a resource",
+                "undecided": f"P(economic) in the exploration band, at least {explore} and "
+                f"below {go}; or at least {go} with a mean below {minimum}; or below {explore} "
+                f"while the types not valued hold at least {explore} of the relative weight: "
+                "explored further, not drilled for a resource",
+                "no-go": f"P(economic) below {explore}, the types not valued holding less than "
+                f"{explore} of the relative weight",
+            },
+        }

@@ -21,8 +21,8 @@ from tests.helpers import deposit_runs
 from tests.test_deposit_value import PRIORS, _sourced, economics_document
 
 #: The go rule's minimum value: the porphyry ground is worth more, the open ground and its body
-#: somewhat less, the barren ground far less, each valued at the decision (about USD 400 million
-#: for the porphyry ground, 245 million for the body, 144 million for the open ground and 2 million
+#: somewhat less, the barren ground far less, each valued at the decision (about USD 408 million
+#: for the porphyry ground, 251 million for the body, 148 million for the open ground and 2 million
 #: for the barren ground).
 MINIMUM_VALUE = 3e8
 TARGETS = [
@@ -37,9 +37,9 @@ TARGETS = [
 ]  # fmt: skip
 
 
-def _economics(drilling: bool = True) -> dict:
+def _economics(drilling: bool = True, minimum_value: float = MINIMUM_VALUE) -> dict:
     document = economics_document()
-    document["decision"]["minimum_value_usd"] = _sourced(MINIMUM_VALUE)
+    document["decision"]["minimum_value_usd"] = _sourced(minimum_value)
     if drilling:
         document["drilling"] = {
             "cost_per_m": _sourced(275.0),
@@ -188,7 +188,13 @@ def _drill_run(folder: Path) -> Path:
     return folder
 
 
-def _inputs(tmp_path: Path, *, drilling: bool = True):
+def _inputs(
+    tmp_path: Path,
+    *,
+    drilling: bool = True,
+    minimum_value: float = MINIMUM_VALUE,
+    selected=None,
+):
     """A deposit-hypotheses run, its valuation, a drill calculation and a hole-value
     specification."""
 
@@ -196,9 +202,9 @@ def _inputs(tmp_path: Path, *, drilling: bool = True):
 
     catalogue = deposit_runs.catalogue_with_library(tmp_path)
     licence = deposit_runs.licence(tmp_path, PRIORS, catalogue)
-    hypotheses = deposit_runs.hypotheses_run(tmp_path / "hypotheses", licence, TARGETS)
+    hypotheses = deposit_runs.hypotheses_run(tmp_path / "hypotheses", licence, TARGETS, selected)
     economics = tmp_path / "mine_economics.json"
-    economics.write_text(json.dumps(_economics(drilling)), encoding="utf-8")
+    economics.write_text(json.dumps(_economics(drilling, minimum_value)), encoding="utf-8")
     spec = {
         "project": "Test licence",
         "epsg": deposit_runs.EPSG,
@@ -249,47 +255,157 @@ def test_a_hole_reads_what_deposit_check_reads_and_no_more(tmp_path):
         )
 
 
-def _target(decision: str, weights: dict[str, float]) -> iv.TargetEconomics:
+@pytest.fixture
+def compiled(tmp_path):
+    catalogue = deposit_runs.catalogue_with_library(tmp_path)
+    return load_licence(deposit_runs.licence(tmp_path, PRIORS, catalogue))
+
+
+VOI = "value_of_information_given_crossing_usd"
+FLOOR_ALONE = "held_back_by_probability_floor_alone"
+
+
+def _target(decision: str = "go", *, observed=(), selected=None) -> iv.TargetEconomics:
+    """A target worth USD 2.83 billion whose lower P(economic) is 0.48, which has shown the
+    evidence ``observed`` and was drawn for ``selected``. Every such target has one key, so the
+    same seed draws it the same results whatever the rule."""
+
     return iv.TargetEconomics(
-        key=f"area:{decision}",
+        key="area:A",
         kind="area",
-        weights=weights,
+        weights={
+            "porphyry_cu_mo": 0.4,
+            "polymetallic_vein": 0.2,
+            "intrusion_related_gold": 0.1,
+            "barren_lithology": 0.3,
+        },
         value_given_type={"porphyry_cu_mo": 7e9, "polymetallic_vein": 1.6e8},
         paying_given_type={"porphyry_cu_mo": 0.99, "polymetallic_vein": 0.44},
         not_valued=frozenset({"intrusion_related_gold"}),
         decision=decision,
+        observed=frozenset(observed),
+        selected=selected or {},
     )
 
 
-def test_a_result_that_cannot_change_the_decision_is_worth_nothing(tmp_path):
-    catalogue = deposit_runs.catalogue_with_library(tmp_path)
-    compiled = load_licence(deposit_runs.licence(tmp_path, PRIORS, catalogue))
-    weights = {
-        "porphyry_cu_mo": 0.4,
-        "polymetallic_vein": 0.2,
-        "intrusion_related_gold": 0.1,
-        "barren_lithology": 0.3,
-    }
+def test_a_result_that_cannot_change_the_decision_is_worth_nothing(compiled):
     # No result takes every weight off the porphyry, so the value never falls to a dollar.
     certain = iv.information_value(
-        compiled, _target("go", weights), Decision(0.0, 1.0), draws=2_000, seed=1
+        compiled, _target("go"), Decision(0.0, 0.0, 0.0, 1.0), draws=2_000, seed=1
     )
-    assert certain["value_of_information_given_crossing_usd"] == 0.0
+    assert certain[VOI] == 0.0
     assert certain["share_changing_decision"] == 0.0
     # Just below the minimum, the results that raise the porphyry's weight make it a go.
-    rule = Decision(0.1, 3.2e9)
-    near = iv.information_value(compiled, _target("no-go", weights), rule, draws=4_000, seed=1)
+    rule = Decision(0.2, 0.05, 0.1, 3.2e9)
+    near = iv.information_value(compiled, _target("no-go"), rule, draws=4_000, seed=1)
     assert near["value_mean_now_usd"] < 3.2e9
     assert 0.0 < near["share_changing_decision"] < 1.0
-    assert near["value_of_information_given_crossing_usd"] > 0.0
+    assert near[VOI] > 0.0 and not near[FLOOR_ALONE]
     # The same target from the same seed gives the same value.
-    again = iv.information_value(compiled, _target("no-go", weights), rule, draws=4_000, seed=1)
+    again = iv.information_value(compiled, _target("no-go"), rule, draws=4_000, seed=1)
     assert again == near
     # A go target the same results could turn away saves the shortfall below the minimum.
     turned = iv.information_value(
-        compiled, _target("go", weights), Decision(0.1, 2.6e9), draws=4_000, seed=1
+        compiled, _target("go"), Decision(0.2, 0.05, 0.1, 2.6e9), draws=4_000, seed=1
     )
-    assert turned["value_of_information_given_crossing_usd"] > 0.0
+    assert turned[VOI] > 0.0
+
+
+def test_a_target_already_worth_the_minimum_is_not_credited_with_the_value_it_has(compiled):
+    # The target's value clears a minimum of a dollar; only a floor of 0.55 on P(economic),
+    # above its 0.48, holds it back. Results that lift it over the floor change the decision,
+    # but add nothing to a payoff its value already gave, and none takes the value below a dollar.
+    held = iv.information_value(
+        compiled, _target("undecided"), Decision(0.5, 0.05, 0.1, 1.0), draws=4_000, seed=1
+    )
+    assert held[FLOOR_ALONE]
+    assert held["share_changing_decision"] > 0.0
+    assert held[VOI] == 0.0
+    # Against a minimum of USD 2.6 billion the same results are worth the shortfall they save,
+    # the same as for the target were it a go: the floor is a screen, not a payoff.
+    floor = iv.information_value(
+        compiled, _target("undecided"), Decision(0.5, 0.05, 0.1, 2.6e9), draws=4_000, seed=1
+    )
+    free = iv.information_value(
+        compiled, _target("go"), Decision(0.0, 0.0, 0.0, 2.6e9), draws=4_000, seed=1
+    )
+    assert floor[FLOOR_ALONE] and not free[FLOOR_ALONE]
+    assert floor[VOI] == free[VOI] > 0.0
+
+
+@pytest.mark.parametrize("minimum", [1.0, 1e9, 2.6e9, 2.9e9, 3.2e9, 1e10])
+@pytest.mark.parametrize("floors", [(0.0, 0.0, 0.0), (0.2, 0.05, 0.1), (0.5, 0.05, 0.1)])
+def test_the_value_of_information_is_never_negative(compiled, floors, minimum):
+    resource, margin, exploration = floors
+    rule = Decision(resource, margin, exploration, minimum)
+    found = iv.information_value(compiled, _target(), rule, draws=2_000, seed=3)
+    assert found[VOI] >= 0.0 and found["value_of_information_se_usd"] >= 0.0
+
+
+def test_a_hole_counts_only_what_its_target_has_not_already_shown(compiled):
+    everything = iv.hole_readings(compiled)
+    assert iv.new_readings(compiled, _target()) == everything
+    # The map already gave the host rock and the distance to the intrusion: they are in the
+    # target's weights, and a hole logging them again would count them twice.
+    mapped = _target(observed=["host_rock", "intrusion_proximity"])
+    assert set(iv.new_readings(compiled, mapped)) == set(everything) - set(mapped.observed)
+    # The suites are one kind of evidence read from the same samples: one suite observed in the
+    # soils and the hole reads no suite, while it still reads the alteration.
+    suite = next(name for name in everything if name.startswith("geochemistry:"))
+    read = iv.new_readings(compiled, _target(observed=[suite]))
+    assert not any(name.startswith("geochemistry:") for name in read)
+    assert any(name.startswith("mineral_system:") for name in read)
+    # A body drawn for its magnetism or its chargeability shows it whatever the deposit model:
+    # its logged magnetite or sulphides say nothing more, even where the run left that kind out.
+    magnetic = iv.new_readings(compiled, _target(selected={"magnetic": ("direct",)}))
+    assert set(magnetic) == set(everything) - {"magnetic"}
+    chargeable = _target(selected={"ip": ("chargeable_conductive", "chargeable_resistive")})
+    assert set(iv.new_readings(compiled, chargeable)) == set(everything) - {"ip"}
+
+    rule = Decision(0.2, 0.05, 0.1, 3.2e9)
+    fresh = iv.information_value(compiled, _target("no-go"), rule, draws=4_000, seed=1)
+    assert fresh["kinds_read"] == len(everything) and fresh[VOI] > 0.0
+    fewer = iv.information_value(compiled, mapped, rule, draws=4_000, seed=1)
+    assert fewer["kinds_read"] == len(everything) - 2
+    assert "host_rock" not in fewer["evidence_read"].split("; ")
+    # A target that has shown every kind a hole reads learns nothing from one.
+    shown = iv.information_value(
+        compiled, _target("no-go", observed=everything), rule, draws=4_000, seed=1
+    )
+    assert shown[VOI] == 0.0 and shown["share_changing_decision"] == 0.0
+    assert (shown["kinds_read"], shown["evidence_read"]) == (0, "")
+
+
+def test_a_reading_of_what_a_body_was_drawn_for_is_scored_given_its_selection(compiled):
+    from mining_pipeline.core.interpretation.deposit_hypotheses import posterior
+
+    # A selection that leaves a hole two levels to tell apart: its reading is scored among the
+    # selected levels only, as the scorer scores an observation given its selection.
+    selection = tuple(compiled.model.levels["host_rock"][:2])
+    sets = iv.new_readings(compiled, _target(selected={"host_rock": selection}))["host_rock"]
+    assert sets == tuple((level,) for level in selection)
+    table = iv.reading_likelihoods(compiled, "host_rock", sets, selection)
+    assert table.sum(axis=1) == pytest.approx(np.ones(len(compiled.model.keys)))
+    for column, levels in enumerate(sets):
+        scored = posterior(compiled.model, {"host_rock": levels}, given={"host_rock": selection})
+        likelihood = scored["contributions"]["host_rock"]["likelihood"]
+        assert table[:, column] == pytest.approx([likelihood[key] for key in compiled.model.keys])
+
+
+def test_the_drift_of_the_family_weighted_update_is_recorded(compiled):
+    rule = Decision(0.2, 0.05, 0.1, 3.2e9)
+    everything = iv.hole_readings(compiled)
+    families = [name for name in everything if ":" in name]
+    # With the suites and systems already shown, a hole reads kinds that each count once: the
+    # update is an exact Bayes update, and the updated weights average back to the weights now.
+    exact = iv.information_value(
+        compiled, _target("no-go", observed=families), rule, draws=20_000, seed=1
+    )
+    assert exact["largest_weight_drift"] < 0.005
+    # Reading the suites and systems, drawn one by one and applied as shares of one kind each,
+    # the updated weights no longer average back; how far they move is recorded.
+    drawn = iv.information_value(compiled, _target("no-go"), rule, draws=20_000, seed=1)
+    assert 0.005 < drawn["largest_weight_drift"] < 0.5
 
 
 def _run(tmp_path, **kwargs):
@@ -333,6 +449,11 @@ def test_every_candidate_is_classed_and_ranked_by_what_it_would_learn_less_its_c
     best = targets.loc[second["information_target"], "value_of_information_given_crossing_usd"]
     assert second["value_of_information_usd"] == pytest.approx(0.75 * best)
     assert second["value_of_information_usd"] > second["hole_cost_usd"]
+    # A hole counts only the evidence its target has not already shown: the porphyry ground's
+    # weights hold its host rock, its distance to the intrusion and its magnetic level.
+    read = set(str(targets.loc["Porphyry ground", "evidence_read"]).split("; "))
+    assert not read & {"host_rock", "intrusion_proximity", "magnetic"} and "ip" in read
+    assert {"largest_weight_drift", "held_back_by_probability_floor_alone"} <= set(targets.columns)
     # The inclined option passes through the body within its predicted interval.
     assert "body:open body" in holes.loc["TV02-0002", "targets_tested"]
     # A hole that meets no target in any plausible model tests nothing and learns nothing.
@@ -348,6 +469,50 @@ def test_every_candidate_is_classed_and_ranked_by_what_it_would_learn_less_its_c
     assert result["classes"] == {"resource": 1, "exploration": 2, "not worth drilling": 2}
     summary = (tmp_path / "out" / "Hole_Value_Summary.md").read_text(encoding="utf-8")
     assert "not probabilities of discovery" in summary and "Eidsvik" in summary
+    # The targets' values are after-tax net present values, with capital and discounting.
+    assert "after-tax net present value" in facts["qualification"]
+    assert "undiscounted" not in facts["qualification"]
+    assert "no capital cost" not in facts["qualification"]
+
+
+def test_a_hole_through_a_target_in_the_exploration_band_is_not_a_resource_hole(tmp_path):
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    # At a minimum of USD 100 million the open ground is worth more than the minimum, but its
+    # lower P(economic) lies in the exploration band, below the go floor of 0.25: it is
+    # undecided, where a single floor of 0.1 called it a go.
+    spec, inputs = _inputs(tmp_path, minimum_value=1e8)
+    options = inputs["drill_run"] / "06_designs" / "Design_Options.csv"
+    beside = _design(
+        "TV02-0003", 2100.0, 100.0, entry=80.0, exit_=150.0, hit=0.5, pareto_optimal=True
+    )
+    pd.concat([pd.read_csv(options), pd.DataFrame([beside])]).to_csv(options, index=False)
+    execute(spec, tmp_path / "out", **inputs)
+    areas = pd.read_csv(inputs["value_run"] / "package" / "tables" / "area_values.csv")
+    ground = areas.set_index("target").loc["Open ground"]
+    assert ground["value_mean_usd"] >= 1e8 and 0.1 <= ground["p_economic_low"] < 0.25
+    assert ground["decision"] == "undecided"
+    holes = pd.read_csv(tmp_path / "out" / "Hole_Values.csv").set_index("hole_id")
+    # A hole through the open ground beside its body explores; only the hole through the body,
+    # a go at this minimum, is drilled for a resource.
+    assert holes.loc["TV02-0003", "targets_tested"] == "area:Open ground"
+    assert holes.loc["TV02-0003", "hole_class"] == "exploration"
+    assert holes.loc["TH-02", "hole_class"] == "resource"
+
+
+def test_a_body_is_not_credited_again_with_what_it_was_drawn_for(tmp_path):
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    # The open body is a magnetic body whose own magnetic evidence its run left out, and whose
+    # chargeability the run observed.
+    spec, inputs = _inputs(tmp_path, selected={"open body": {"magnetic": ("direct",)}})
+    execute(spec, tmp_path / "out", **inputs)
+    targets = pd.read_csv(tmp_path / "out" / "Target_Information.csv").set_index("target")
+    read = {name: set(kinds.split("; ")) for name, kinds in targets["evidence_read"].items()}
+    assert not read["open body"] & {"magnetic", "ip"} and "host_rock" in read["open body"]
+    # The area it lies in was drawn for nothing and has shown only its distance to an intrusion.
+    assert {"magnetic", "ip", "host_rock"} <= read["Open ground"]
+    assert "intrusion_proximity" not in read["Open ground"]
 
 
 def test_a_hole_aimed_at_an_undecided_target_volume_is_never_a_resource_hole(tmp_path):

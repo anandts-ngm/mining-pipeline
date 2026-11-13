@@ -117,12 +117,51 @@ def test_the_magnetic_level_is_read_against_the_runs_own_percentiles(value, leve
     assert record["direct_from"] == pytest.approx(np.percentile(supported, 90))
     assert record["halo_below"] == pytest.approx(np.percentile(supported, 50))
     assert found.measure["direct_from_percentile"] == 90.0
-    # So do the run's own shares and the ratios the target's shares bear to them.
-    high = (supported >= record["direct_from"]) & (supported > record["halo_below"])
-    assert record["run_direct_share"] == pytest.approx(high.mean())
+    # So do the shares of the run's ground outside the area and the ratios the area's own
+    # shares bear to them.
+    high = (cells.value >= record["direct_from"]) & (cells.value > record["halo_below"])
+    outside = ~(_band(cells.x, 400, 600) & _band(cells.y, 400, 600))
+    assert record["run_direct_share"] == pytest.approx(high[outside].mean())
+    assert record["share_of_run"] == pytest.approx(0.04)
     assert found.measure["direct_ratio"] == pytest.approx(
         found.measure["direct_share"] / found.measure["run_direct_share"]
     )
+
+
+def _strip(share: float) -> Target:
+    """An area holding ``share`` of the test model's cells: a strip across the square, centred
+    on its middle."""
+
+    half = 500.0 * share
+    return Target(
+        "area:S", evidence.AREA, "S", "S", box(500 - half, 0, 500 + half, 1000), 0.0, 200.0
+    )
+
+
+@pytest.mark.parametrize("share", [1.0, 0.8, 0.6])
+def test_an_area_holding_most_of_a_magnetic_run_is_not_judged_by_it(share):
+    # A magnetic body fills a tenth of the run, and the area holds most of the run: the ground
+    # left outside it is too little to say what the run's ordinary ground is.
+    cells = _cells(_with_body(450, 550))
+    found = evidence.magnetic_level(_strip(share), [cells], CUTS.kind_cuts("magnetic"))
+    assert found.levels is None and "more than half" in found.reason
+    (run,) = found.measure["models_not_judging"]
+    assert run["share_of_run"] == pytest.approx(share)
+
+
+def test_magnetic_ground_is_judged_against_the_runs_ground_outside_the_area():
+    # The area holds half the run and four fifths of its magnetic ground: a tenth of the run in
+    # a body under it, and a column beside it. Against the whole run, the area included, its
+    # 20 % of high ground is 1.6 times the run's 12.5 % and never twice it; against the ground
+    # outside it, it is four times the 5 % there.
+    def value(x, y, d):
+        return np.where(_band(x, 450, 550) | _band(x, 900, 925), 0.05, _ground(x, y, d))
+
+    found = evidence.magnetic_level(_strip(0.5), [_cells(value)], CUTS.kind_cuts("magnetic"))
+    assert found.levels == ("direct",)
+    assert found.measure["direct_share"] == pytest.approx(0.2)
+    assert found.measure["run_direct_share"] == pytest.approx(0.05)
+    assert found.measure["direct_ratio"] == pytest.approx(4.0)
 
 
 def test_a_uniform_model_shows_no_magnetic_enrichment():
@@ -266,12 +305,79 @@ def test_an_area_holding_its_fits_own_share_of_chargeable_ground_is_not_chargeab
     assert found.levels == ("adjacent_chargeable",)
     (record,) = found.measure["models"]
     assert record["run_chargeable_share"] == pytest.approx(0.1, abs=0.01)
-    # Twice the fit's own share under the area makes it chargeable.
+    # Twice the share of the fit's ground outside the area makes it chargeable: half the area
+    # against a twelfth of the ground outside it.
     hot = _ip(lambda x, y, d: np.where(_band(x, 400, 500), 30.0, 2.0), lambda *a: 100.0)
     rich = evidence.ip_level(AREA, [hot], CUTS.kind_cuts("ip"))
-    assert rich.measure["run_chargeable_share"] == pytest.approx(4 / 40)
-    assert rich.measure["chargeable_ratio"] == pytest.approx(5.0)
+    assert rich.measure["run_chargeable_share"] == pytest.approx(1 / 12)
+    assert rich.measure["chargeable_ratio"] == pytest.approx(6.0)
     assert rich.levels == ("chargeable_conductive",)
+
+
+def _survey_body(x, y, d):
+    """A 60 mV/V body filling a tenth of the survey, in 5 mV/V ground."""
+
+    return np.where(_band(x, 450, 550), 60.0, 5.0)
+
+
+@pytest.mark.parametrize("share", [1.0, 0.8, 0.6])
+def test_an_area_holding_most_of_an_ip_fit_is_not_judged_by_it(share):
+    # Against the whole fit, the area included, the area's chargeable share can be at most
+    # 1/share times the fit's own: never twice it, whatever the area holds, so it could only
+    # read not chargeable, and that counted against every sulphide model. The fit says nothing
+    # of the area instead.
+    found = evidence.ip_level(
+        _strip(share), [_ip(_survey_body, lambda *a: 100.0)], CUTS.kind_cuts("ip"), adjacency=False
+    )
+    assert found.levels is None and "more than half" in found.reason
+    (fit,) = found.measure["fits_not_judging"]
+    assert fit["share_of_fit"] == pytest.approx(share)
+    # Evidence not observed leaves the models' weights where the priors put them.
+    assert evidence.score(CUTS, {"ip": found})["probabilities"] == pytest.approx(CUTS.model.priors)
+
+
+def test_chargeable_ground_is_judged_against_the_fits_ground_outside_the_area():
+    # The area holds half its survey and four fifths of the chargeable ground: the body under
+    # it, and a column beside it. Against the whole fit its 20 % is 1.6 times the fit's 12.5 %;
+    # against the ground outside it, four times the 5 % there.
+    def charge(x, y, d):
+        return np.where(_band(x, 450, 550) | _band(x, 900, 925), 60.0, 5.0)
+
+    cuts = CUTS.kind_cuts("ip")
+    found = evidence.ip_level(_strip(0.5), [_ip(charge, lambda *a: 100.0)], cuts, adjacency=False)
+    assert found.levels == ("chargeable_conductive",)
+    assert found.measure["chargeable_share"] == pytest.approx(0.2)
+    assert found.measure["run_chargeable_share"] == pytest.approx(0.05)
+    assert found.measure["chargeable_ratio"] == pytest.approx(4.0)
+    # The body alone, wholly inside the area: no chargeable ground lies outside to compare with.
+    alone = evidence.ip_level(
+        _strip(0.5), [_ip(_survey_body, lambda *a: 100.0)], cuts, adjacency=False
+    )
+    assert alone.levels == ("chargeable_conductive",)
+    assert alone.measure["chargeable_ratio"] == math.inf
+
+
+def test_an_area_is_judged_only_by_the_fits_that_reach_beyond_it():
+    from dataclasses import replace
+
+    # A line lying wholly inside the area cannot judge it; a survey reaching well beyond it can,
+    # and the area is read from that survey's cells alone.
+    line = replace(
+        _ip(
+            _hot,
+            lambda *a: 100.0,
+            supported=lambda x, y, d: _band(x, 400, 600) & _band(y, 400, 600),
+        ),
+        source="line L1",
+    )
+    cuts = CUTS.kind_cuts("ip")
+    found = evidence.ip_level(AREA, [line, _ip(_hot, lambda *a: 100.0)], cuts)
+    assert found.levels == ("chargeable_conductive",)
+    assert found.measure["cells"] == 512
+    assert [item["model"] for item in found.measure["models"]] == ["model"]
+    assert [item["model"] for item in found.measure["fits_not_judging"]] == ["line L1"]
+    alone = evidence.ip_level(AREA, [line], cuts)
+    assert alone.levels is None and "line L1" in alone.reason
 
 
 def test_an_area_reads_only_chargeable_or_not_and_a_body_keeps_its_neighbours():
@@ -305,7 +411,7 @@ def test_each_line_is_judged_against_its_own_background():
 
     # Two fits under the area: one chargeable over its whole interpretable core (its background
     # is everything) and one with a narrow chargeable band under the area. The area's share is
-    # judged against the share its cells' fits would give it.
+    # judged against the share its cells' fits hold outside it.
     everywhere = _ip(lambda x, y, d: np.full(x.shape, 30.0), lambda *a: 100.0)
     band = replace(
         _ip(lambda x, y, d: np.where(_band(x, 450, 550), 30.0, 2.0), lambda *a: 100.0),
@@ -315,8 +421,8 @@ def test_each_line_is_judged_against_its_own_background():
     assert alone.levels == ("chargeable_conductive",)
     both = evidence.ip_level(AREA, [everywhere, band], CUTS.kind_cuts("ip"))
     shares = {item["model"]: item["run_chargeable_share"] for item in both.measure["models"]}
-    assert shares == pytest.approx({"model": 1.0, "line L2": 4 / 40})
-    expected = (1.0 * 512 + 0.1 * 512) / 1024
+    assert shares == pytest.approx({"model": 1.0, "line L2": 1 / 12})
+    expected = (1.0 * 512 + 512 / 12) / 1024
     assert both.measure["run_chargeable_share"] == pytest.approx(expected)
     assert both.measure["chargeable_ratio"] == pytest.approx(0.75 / expected)
     assert both.levels == ("adjacent_chargeable",)
@@ -800,17 +906,19 @@ def test_a_magnetic_runs_lattice_cells_and_bodies_give_their_levels(tmp_path):
     (body,) = result.bodies
     target = sources.body_target(body, "body:slab", "slab")
     assert target.footprint.contains(over.footprint.centroid)
-    # The run's own body, read in its own cells, is its high ground; read as the prism of its
-    # footprint between its top and base, the dipping sheet would be diluted by the ground
-    # above and below it.
+    # The run's own body, read in its own cells, is all of the run's high ground: none lies
+    # outside it. Read as the prism of its footprint between its top and base, the dipping
+    # sheet would take in most of the run's core, the ground above and below it, and the run
+    # could not judge it.
     own = evidence.magnetic_level(target, [cells], CUTS.kind_cuts("magnetic"))
     assert own.levels == ("direct",) and own.measure["direct_share"] == 1.0
+    assert own.measure["run_direct_share"] == 0.0
     from dataclasses import replace
 
     prism = evidence.magnetic_level(
         replace(target, points=None), [cells], CUTS.kind_cuts("magnetic")
     )
-    assert prism.measure["direct_ratio"] < own.measure["direct_ratio"] / 2
+    assert prism.levels is None and "more than half" in prism.reason
     levels = evidence.body_levels(target, CUTS)
     assert levels["shape"].levels == ("tabular_moderate",)
 
@@ -951,9 +1059,12 @@ def test_a_section_judges_its_own_cells_by_its_own_threshold(tmp_path):
     assert cells.chargeable_mv_v == 10.0
     assert cells.supported.sum() == np.count_nonzero(line.admitted("ip"))
     assert cells.resistivity_split_ohm_m is not None
-    over = Target("area:l", evidence.AREA, "l", "l", box(E0, N0 - 50, E0 + 500, N0 + 50), 0, 200)
+    over = Target("area:l", evidence.AREA, "l", "l", box(E0, N0 - 50, E0 + 300, N0 + 50), 0, 200)
     found = evidence.ip_level(over, [cells], CUTS.kind_cuts("ip"))
     assert found.levels is not None and found.measure["cells"] > 0
+    # An area over most of the line leaves too little of the line outside it to judge it by.
+    most = Target("area:l", evidence.AREA, "l", "l", box(E0, N0 - 50, E0 + 500, N0 + 50), 0, 200)
+    assert evidence.ip_level(most, [cells], CUTS.kind_cuts("ip")).levels is None
     # A line draws no shells, so it says nothing of the resistivity evidence.
     assert evidence.resistivity_level(over, [cells], CUTS.kind_cuts("resistivity")).levels is None
 

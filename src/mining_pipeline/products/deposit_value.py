@@ -5,7 +5,9 @@ Written to ``package/`` beside the operation's records, the way every package wr
 (``package_outputs``):
 
 - ``<stem>.gpkg``: the areas and the bodies' plan footprints of the deposit-hypotheses run, each
-  with its value, probability of being economic and decision, styled by the decision;
+  with its value, probability of being economic, decision and the condition that decided it
+  (``decision_basis``: the go floor, the exploration band or the exploration floor), styled by
+  the decision;
 - ``tables/area_values.csv`` and ``tables/body_values.csv``: every target ranked by its mean
   conditional value; ``tables/target_types.csv``: each target's types with their relative weight
   and Bayes factor against barren ground, the mining method, the share of a type's draws that pay
@@ -90,8 +92,9 @@ MINE_MODEL = (
     "for the life, and the closure cost (a share of the initial capital) at its end; real terms, "
     "each cash flow at the end of its year, discounted at the real rate to the decision.",
     "Draws: tonnage and each grade from the model's fitted distribution, independently, each "
-    "truncated at its ceiling (the largest recorded deposit, else the declared percentile) by "
-    "redrawing what lies beyond it.",
+    "truncated at its ceiling (the largest recorded deposit, else the declared percentile): a "
+    "draw beyond it is drawn again between the highest printed percentile below the ceiling and "
+    "the ceiling, so every printed percentile below the ceiling is reproduced.",
     "Value of a draw: its after-tax net present value where positive, zero where the deposit "
     "would not be built; economic where the after-tax net present value is positive.",
 )
@@ -125,6 +128,7 @@ def _ranked(targets: Sequence[Mapping[str, Any]], kind: str, labels, areas) -> p
                 "target": item["target"],
                 "area": areas.get(item["target"], item["target"] if kind == "area" else None),
                 "decision": item["decision"],
+                "decision_basis": item["decision_basis"],
                 **{column: item[column] for column in _VALUE_COLUMNS},
                 "top_type": top,
                 "top_label": labels[top],
@@ -266,26 +270,29 @@ def _layer(frame: pd.DataFrame, features, epsg: int):
 def _summary(project, status, rule, areas, bodies, type_values) -> str:
     lines = [f"# {project}: conditional value before drilling", "", status, "", QUALIFICATION, ""]
     lines += [
-        "Decision: go where P(economic), the share of the relative weight on deposits whose "
-        "after-tax net present value is positive, is at least "
-        f"{rule['minimum_probability']['value']:g} (types not valued counted as uneconomic) and "
-        f"the mean conditional value is at least USD "
-        f"{_millions(rule['minimum_value_usd']['value'])} M; undecided where it is not, but the "
-        "types not valued hold at least that relative weight; no-go otherwise. A deposit's value "
-        "is its after-tax net present value where positive and zero where it would not be "
-        "built. P(economic) is computed over the relative weights of the deposit-hypotheses run "
-        "(its posterior under drafted likelihoods and the priors), not over probabilities of "
-        "discovery.",
+        "Decision, on P(economic), the share of the relative weight on deposits whose after-tax "
+        "net present value is positive (types not valued counted as uneconomic), and on the mean "
+        "conditional value:",
+        "",
+        *(f"- **{name}**: {text}." for name, text in rule["states"].items()),
+        "",
+        "Resource definition asks for stronger support than further exploration, and the margin "
+        "keeps a go from resting on a P(economic) that a small change in the inputs would take "
+        "back below the resource floor. A deposit's value is its after-tax net present value "
+        "where positive and zero where it would not be built. P(economic) is computed over the "
+        "relative weights of the deposit-hypotheses run (its posterior under drafted likelihoods "
+        "and the priors), not over probabilities of discovery.",
         "",
         "## Areas, by mean conditional value",
         "",
-        "| Rank | Area | Decision | Mean (USD M) | P10-P50-P90 (USD M) | P(economic) | "
+        "| Rank | Area | Decision | Why | Mean (USD M) | P10-P50-P90 (USD M) | P(economic) | "
         "Weight not valued | Top type (relative weight, Bayes factor against barren ground) |",
-        "|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for row in areas.itertuples():
         lines.append(
-            f"| {row.rank} | {row.target} | {row.decision} | {_millions(row.value_mean_usd)} | "
+            f"| {row.rank} | {row.target} | {row.decision} | {row.decision_basis} | "
+            f"{_millions(row.value_mean_usd)} | "
             f"{_millions(row.value_p10_usd)}-{_millions(row.value_p50_usd)}-"
             f"{_millions(row.value_p90_usd)} | {row.p_economic_low:.2f}-{row.p_economic_high:.2f}"
             f" | {row.weight_not_valued:.2f} | {row.top_label} ({row.top_weight:.2f}, "
@@ -406,7 +413,9 @@ def write_values(
     _draws(types).to_parquet(folder / f"{stem}_Draws.parquet", index=False)
     atomic_bytes(
         folder / f"{stem}_Summary.md",
-        _summary(project, status, settings["decision"], areas, bodies, type_values).encode("utf-8"),
+        _summary(project, status, settings["decision_rule"], areas, bodies, type_values).encode(
+            "utf-8"
+        ),
     )
     facts = {
         "project": project,
@@ -453,6 +462,7 @@ def write_values(
                 "name": row["target"],
                 "rank": int(row["rank"]),
                 "decision": row["decision"],
+                "decision_basis": row["decision_basis"],
                 **{column: row[column] for column in _VALUE_COLUMNS},
             }
             for row in areas.to_dict("records")
@@ -477,6 +487,7 @@ def write_values(
             {
                 "name": row["target"],
                 "decision": row["decision"],
+                "decision_basis": row["decision_basis"],
                 "value_mean_usd_m": round(row["value_mean_usd"] / 1e6, 1),
                 "p_economic": [round(row["p_economic_low"], 3), round(row["p_economic_high"], 3)],
             }
@@ -509,14 +520,14 @@ class ValueRun:
     economic_inputs: pd.DataFrame
 
     def decision_rule(self) -> dict[str, float]:
-        """The go rule the run decided by: ``minimum_probability`` and ``minimum_value_usd``."""
+        """The go rule the run decided by: its thresholds (``DECISION_SETTINGS``) by name."""
 
         rule = self.facts["settings"]["decision"]
         return {name: float(rule[name]["value"]) for name in DECISION_SETTINGS}
 
 
 #: The go rule's settings, as the facts record them.
-DECISION_SETTINGS = ("minimum_probability", "minimum_value_usd")
+DECISION_SETTINGS = ("resource_floor", "margin", "exploration_floor", "minimum_value_usd")
 
 
 def read_results(folder: Path) -> ValueRun:

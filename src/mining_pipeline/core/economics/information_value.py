@@ -12,21 +12,41 @@ made once the hole's result is known than now, averaged over the results the hol
 - **What a hole would show.** A hole that crosses a target logs the kinds of evidence a drilled
   hole shows, as ``drilling.deposit-check`` reads them (``hole_readings``): host rock, whether it
   is inside an intrusion, logged magnetite and sulphides, the alteration of each mineral system
-  and each model's pathfinder suite in the core. Its possible results are drawn from the
-  catalogue's own likelihood rows: a type drawn by its relative weight, then a level of each kind
-  from that type's row. Each result updates the weights exactly as ``drilling.deposit-check``
-  updates a prediction with a drilled hole (``deposit_hypotheses.posterior`` with the family
-  weights), and the target's value and decision are recomputed with the updated weights.
-- **The gain.** The go rule's minimum value is read as what pursuing a target costs: a target
-  worth less is not worth pursuing, and pursuing one loses the difference. Where a result would
-  turn a target that is not a go into a go, the hole gains the value the target then has above
-  that minimum; where it would turn a go away because the target is then worth less than the
-  minimum, the hole saves the shortfall. A result that leaves the decision as it is gains
-  nothing, and so does one that turns a go away by the rule's probability floor while its value
-  still clears the minimum: the floor is a screen on how the value is spread, not a payoff. The
-  value of the hole's information about the target is the mean gain over the drawn results.
-  With the value threshold alone and an exact Bayes update this is the textbook value of
-  information, the expected value of deciding after the result less that of deciding now.
+  and each model's pathfinder suite in the core.
+- **What it adds.** Of these a hole counts only what the target's relative weights do not
+  already hold (``new_readings``). A kind the deposit-hypotheses run observed at the target is
+  in its weights, so a hole reading it again would count it twice; the suites, and the systems,
+  count together as one kind, so a hole reads none of a family the run observed any member of.
+  A body is not credited again with the property it was drawn for: a hole's reading of that
+  kind is taken given the body's selection, as the scorer takes it (``posterior(...,
+  given=...)``), and the logged magnetite of a body drawn for its magnetism then says nothing.
+- **Results.** The hole's possible results are drawn from the catalogue's own likelihood rows:
+  a type by its relative weight, then a level of each kind it reads from that type's row. Each
+  result updates the weights as the scorer does (``deposit_hypotheses.posterior`` with the
+  family weights), and the target's value and decision are recomputed with the updated weights.
+- **An approximation.** The results are drawn with every suite and every system independent
+  given the type, and then applied with each weighted one over the members of its family (the
+  scorer's rule, which keeps members read from the same samples from counting several times).
+  No one probability model both draws and scores them, so the updated weights do not average
+  back to the weights now, as they would under an exact Bayes update. The largest difference
+  over the types is recorded with every target (``largest_weight_drift``), and the gain is
+  measured so that this drift cannot make it negative.
+- **The gain.** The go rule's minimum value is read as what pursuing a target costs, so the
+  payoff of pursuing a target is its value less that minimum and the payoff of leaving it is
+  nothing: a target's value gives it the larger of the two now. The value of information is
+  the expected best payoff after the result less the best payoff now. A target worth less than
+  the minimum pays nothing now, and a result gains the payoff the target has after it where
+  the rule then says go. A target already worth the minimum has that payoff now, whether or not
+  the rule's floor on P(economic) holds it back from a go, so a result that makes it a go adds
+  nothing it did not have: a result gains only the shortfall it saves by showing the target
+  worth less than the minimum. A result that turns a target away by the floor alone, its value
+  still clearing the minimum, gains nothing either: the floor is a screen on how the value is
+  spread, not a payoff. Each result's gain is taken against what the present choice would pay
+  under that same result, which under an exact Bayes update has the mean of the payoff now; so
+  no result's gain is negative, and a target whose choice no result changes has exactly no
+  value. The value of the hole's information about the target is the mean gain over the drawn
+  results. Whether the floor alone holds a target back is recorded with it
+  (``held_back_by_probability_floor_alone``).
 - **Crossing.** A hole learns about a target only where it crosses it, so the gain is taken
   times the weighted share of the drill calculation's plausible models in which the hole meets
   its target (its hit fraction, over the drilling deviation where the run forecast one). A miss
@@ -43,6 +63,7 @@ import math
 import zlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -55,6 +76,8 @@ __all__ = [
     "classify",
     "hole_readings",
     "information_value",
+    "new_readings",
+    "reading_likelihoods",
     "tested_targets",
     "worth_drilling",
 ]
@@ -97,7 +120,11 @@ def hole_readings(compiled) -> dict[str, tuple[tuple[str, ...], ...]]:
 class TargetEconomics:
     """One valued target of a deposit-value run: each type's relative weight, the mean value of a
     deposit of the type at this target (USD; zero for a type worth nothing or not valued) and the
-    share of its draws that pay, which types are not valued, and the run's decision."""
+    share of its draws that pay, which types are not valued, and the run's decision.
+
+    ``observed`` names the evidence its deposit-hypotheses run observed at it, which its weights
+    therefore hold, and ``selected`` the kind of evidence a body was drawn for with the levels
+    that implies (``deposit_sources.SELECTED_BY``; empty for an area)."""
 
     key: str
     kind: str
@@ -106,6 +133,8 @@ class TargetEconomics:
     paying_given_type: Mapping[str, float]
     not_valued: frozenset[str]
     decision: str
+    observed: frozenset[str]
+    selected: Mapping[str, tuple[str, ...]]
 
     def row(self, weights: np.ndarray, keys: Sequence[str]) -> dict[str, np.ndarray]:
         """The target's value, its lower probability of being economic and the weight of the
@@ -122,11 +151,59 @@ class TargetEconomics:
         }
 
 
+def new_readings(compiled, target: TargetEconomics) -> dict[str, tuple[tuple[str, ...], ...]]:
+    """The readings of a hole (``hole_readings``) that ``target``'s relative weights do not
+    already hold, each with the sets of levels the hole can still tell apart.
+
+    Left out are a kind the target's deposit-hypotheses run observed, and every member of a
+    family (the suites, the systems) of which it observed one: the members of a family count
+    together as one kind of evidence (``deposit_evidence.family_weights``), which the weights
+    then hold. Of the kind a body was drawn for, a hole can tell apart only the levels inside
+    the body's selection; where they fall in one set, as the logged magnetite of a magnetic
+    body does, the hole says nothing the selection did not, and the kind is left out."""
+
+    families = {name.split(":", 1)[0] for name in target.observed if ":" in name}
+    found: dict[str, tuple[tuple[str, ...], ...]] = {}
+    for name, sets in hole_readings(compiled).items():
+        kind = name.split(":", 1)[0]
+        if name in target.observed or (":" in name and kind in families):
+            continue
+        selection = target.selected.get(kind)
+        if selection is not None:
+            sets = tuple(
+                kept for levels in sets if (kept := tuple(v for v in levels if v in selection))
+            )
+            if len(sets) < 2:
+                continue
+        found[name] = sets
+    return found
+
+
+def reading_likelihoods(
+    compiled, name: str, sets: Sequence[Sequence[str]], given: Sequence[str] | None = None
+) -> np.ndarray:
+    """The probability of each of ``sets`` (the level sets a hole tells apart of the evidence
+    ``name``) under each model, one row per model in the order of ``compiled.model.keys``: the
+    catalogue's row summed over the set. Where the target was drawn for the levels ``given``,
+    it is the probability among those levels, as the scorer conditions an observation on its
+    selection (``deposit_hypotheses.posterior``); a model that never yields a target drawn
+    that way gives every set nothing."""
+
+    rows = compiled.model.likelihoods[name]
+    keys = compiled.model.keys
+    table = np.array([[sum(rows[key][level] for level in s) for s in sets] for key in keys])
+    if given is None:
+        return table
+    selected = np.array([[sum(rows[key][level] for level in given)] for key in keys])
+    return np.divide(table, selected, out=np.zeros_like(table), where=selected > 0)
+
+
 def information_value(
     compiled, target: TargetEconomics, rule: Decision, *, draws: int, seed: int
-) -> dict[str, float]:
+) -> dict[str, Any]:
     """The value of a crossing hole's information about ``target`` (USD), with how often its
-    result would change the decision and the spread of the value after it.
+    result would change the decision, the spread of the value after it, the evidence the hole
+    reads and how far the family-weighted update drifts from an exact one.
 
     ``compiled`` is the licence's compiled hypotheses (the catalogue's rows and levels) and
     ``rule`` the deposit-value run's go rule. The results are drawn from a generator seeded by
@@ -141,15 +218,15 @@ def information_value(
     if prior.sum() <= 0:
         raise ValueError(f"{target.key} gives no relative weight to any of the licence's models")
     prior = prior / prior.sum()
-    readings = hole_readings(compiled)
+    readings = new_readings(compiled, target)
     weights = family_weights({name: Observation(sets[0], "") for name, sets in readings.items()})
     rng = np.random.default_rng([int(seed), zlib.crc32(target.key.encode("utf-8"))])
     truth = rng.choice(len(keys), size=int(draws), p=prior)
     with np.errstate(divide="ignore"):
         score = np.tile(np.log(prior), (int(draws), 1))
         for name, sets in readings.items():
-            rows = compiled.model.likelihoods[name]
-            table = np.array([[sum(rows[key][level] for level in s) for s in sets] for key in keys])
+            given = target.selected.get(name.split(":", 1)[0])
+            table = reading_likelihoods(compiled, name, sets, given)
             cumulative = np.cumsum(table[truth], axis=1)
             pick = rng.random(int(draws))[:, None] * cumulative[:, -1:]
             shown = np.minimum((pick > cumulative).sum(axis=1), len(sets) - 1)
@@ -160,23 +237,29 @@ def information_value(
     after = target.row(updated, keys)
     before = target.row(prior[None, :], keys)
     minimum = rule.minimum_value_usd
-    go_now = target.decision == "go"
+    value_now = float(before["value_mean_usd"][0])
+    go_now = bool(rule.is_go(before["p_economic_low"][0], value_now))
     go_after = rule.is_go(after["p_economic_low"], after["value_mean_usd"])
     value = after["value_mean_usd"]
-    if go_now:
-        gain = np.where(~go_after, np.maximum(minimum - value, 0.0), 0.0)
+    if value_now >= minimum:
+        # Pursuing the target already pays, so a result gains only what it saves by showing
+        # the target worth less than the minimum. The rule never calls such a result a go, so
+        # this is every result the rule turns away on its value, and no other.
+        gain = np.maximum(minimum - value, 0.0)
     else:
         gain = np.where(go_after, value - minimum, 0.0)
-    changed = go_after != go_now
     return {
         "value_of_information_given_crossing_usd": float(gain.mean()),
         "value_of_information_se_usd": float(gain.std(ddof=1) / math.sqrt(len(gain))),
-        "share_changing_decision": float(changed.mean()),
-        "value_mean_now_usd": float(before["value_mean_usd"][0]),
+        "share_changing_decision": float((go_after != go_now).mean()),
+        "held_back_by_probability_floor_alone": value_now >= minimum and not go_now,
+        "value_mean_now_usd": value_now,
         "value_mean_after_p10_usd": float(np.quantile(value, 0.1)),
         "value_mean_after_p50_usd": float(np.quantile(value, 0.5)),
         "value_mean_after_p90_usd": float(np.quantile(value, 0.9)),
+        "largest_weight_drift": float(np.abs(updated.mean(axis=0) - prior).max()),
         "kinds_read": len(readings),
+        "evidence_read": "; ".join(readings),
         "draws": int(draws),
     }
 

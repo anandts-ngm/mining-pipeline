@@ -122,12 +122,19 @@ def catalogue_with_library(folder: Path, document: dict[str, Any] | None = None)
     return path
 
 
-def hypotheses_run(folder: Path, licence_path: Path, targets) -> Path:
+def hypotheses_run(folder: Path, licence_path: Path, targets, selected=None) -> Path:
     """A deposit-hypotheses run of ``targets`` (``(kind, name, area, polygon, top, base,
     {evidence: levels})``), written by the operation's own product writer, with the operation
-    facts a sealed run carries."""
+    facts a sealed run carries. ``selected`` names, for a body, the kind of evidence it was
+    drawn for and the levels that implies; what it shows of that kind is scored given them, as
+    the operation scores it."""
 
-    from mining_pipeline.core.interpretation.deposit_evidence import Observation, Target, score
+    from mining_pipeline.core.interpretation.deposit_evidence import (
+        Observation,
+        Target,
+        given_selection,
+        score,
+    )
     from mining_pipeline.core.interpretation.deposit_models import load_licence
     from mining_pipeline.products.deposit_hypotheses import write_results
 
@@ -135,7 +142,21 @@ def hypotheses_run(folder: Path, licence_path: Path, targets) -> Path:
     results = []
     for kind, name, area, polygon, top, base, levels in targets:
         observations = {key: Observation(tuple(value), "test") for key, value in levels.items()}
-        target = Target(f"{kind}:{name}", kind, name, area, polygon, top, base, {"method": "test"})
+        drawn_for = (selected or {}).get(name, {})
+        for drawn, drawn_levels in drawn_for.items():
+            if drawn in observations:
+                observations[drawn] = given_selection(observations[drawn], drawn, drawn_levels)
+        target = Target(
+            f"{kind}:{name}",
+            kind,
+            name,
+            area,
+            polygon,
+            top,
+            base,
+            {"method": "test"},
+            selected=drawn_for,
+        )
         results.append((target, observations, score(compiled, observations)))
     folder.mkdir(parents=True, exist_ok=True)
     write_results(

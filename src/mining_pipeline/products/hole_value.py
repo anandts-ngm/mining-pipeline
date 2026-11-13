@@ -5,8 +5,10 @@ Written beside the operation's records, as the drill calculation writes its tabl
 
 - ``Hole_Values.csv``: every candidate (programme holes, the other searched options and the
   declared holes), ranked by class and then by the value of its information less its cost;
-- ``Target_Information.csv``: every target a candidate tests, with its value and decision and
-  the value of a crossing hole's information about it;
+- ``Target_Information.csv``: every target a candidate tests, with its value and decision, the
+  value of a crossing hole's information about it, the evidence a hole reads that the target
+  has not already shown, whether the floor on P(economic) alone holds it back, and how far the
+  family-weighted update drifts from an exact one;
 - ``Hole_Value_Facts.json`` (everything above with every setting, cost and source) and
   ``Hole_Value_Summary.md``.
 
@@ -45,14 +47,17 @@ SUMMARY = "Hole_Value_Summary.md"
 QUALIFICATION = (
     "Value of information before drilling. Each target's value is the deposit-value run's "
     "conditional value: what a deposit of each type its deposit-hypotheses run ranks would be "
-    "worth, from the published USGS grade-tonnage models and a simple undiscounted mine model "
-    "with no capital cost, mixed by the run's relative weights (its posterior under the "
-    "catalogue's drafted likelihoods and the licence's priors), which are not probabilities of "
-    "discovery. What a hole would learn is drawn from the same drafted likelihoods for the kinds "
-    "of evidence a drilled hole shows, and the share of plausible models in which the hole meets "
-    "its target is the drill calculation's hit fraction, a frequency over the stated models. The "
-    "go rule's minimum value is read as the cost of pursuing a target. Nothing here is a "
-    "resource or a reserve, and no tonnage comes from geophysics."
+    "worth, each deposit drawn from the published USGS grade-tonnage models and valued as a "
+    "mine by its after-tax net present value at the decision to pursue the target (initial and "
+    "sustaining capital, operating costs, royalty and income tax, discounted at a real rate; "
+    "nothing where that value is not positive), mixed by the run's relative weights (its "
+    "posterior under the catalogue's drafted likelihoods and the licence's priors), which are "
+    "not probabilities of discovery. What a hole would learn is drawn from the same drafted "
+    "likelihoods for the kinds of evidence a drilled hole shows and its target has not already "
+    "shown, and the share of plausible models in which the hole meets its target is the drill "
+    "calculation's hit fraction, a frequency over the stated models. The go rule's minimum "
+    "value is read as the cost of pursuing a target. Nothing here is a resource or a reserve, "
+    "and no tonnage comes from geophysics."
 )
 
 
@@ -117,15 +122,16 @@ def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFram
             "## Targets tested",
             "",
             "| Target | Kind | Decision | Mean value, USD M | Value of a crossing hole's "
-            "information, USD M | Share of results changing the decision |",
-            "|---|---|---|---|---|---|",
+            "information, USD M | Share of results changing the decision | Evidence a hole "
+            "reads that the target has not shown |",
+            "|---|---|---|---|---|---|---|",
         ]
         for row in targets.itertuples():
             lines.append(
                 f"| {row.target} | {row.kind} | {row.decision} | "
                 f"{_millions(row.value_mean_usd)} | "
                 f"{_millions(row.value_of_information_given_crossing_usd)} | "
-                f"{row.share_changing_decision:.3f} |"
+                f"{row.share_changing_decision:.3f} | {row.evidence_read or 'none'} |"
             )
     return "\n".join(lines) + "\n"
 

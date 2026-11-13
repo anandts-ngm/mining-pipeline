@@ -123,7 +123,9 @@ def economics_document() -> dict:
             "exchange_rate_per_usd": _sourced(3_000.0),
         },
         "decision": {
-            "minimum_probability": _sourced(0.1),
+            "resource_floor": _sourced(0.2),
+            "margin": _sourced(0.05),
+            "exploration_floor": _sourced(0.1),
             "minimum_value_usd": _sourced(1e8),
         },
         "deposit_models": {
@@ -193,14 +195,49 @@ def test_no_draw_passes_its_ceiling_and_draws_beyond_it_are_redrawn_not_clipped(
     )
     capped = bounded.tonnage_mt
     within = free <= 1000.0
-    # The draws within the ceiling are kept; those beyond it are drawn again below it, spread
-    # over the truncated distribution rather than piled at the ceiling.
+    # The draws within the ceiling are kept; those beyond it are drawn again between the printed
+    # 90th percentile (800 Mt) and the ceiling, spread there rather than piled at the ceiling.
     assert np.array_equal(capped[within], free[within]) and capped.max() <= 1000.0
     assert 0.03 < (~within).mean() < 0.15
+    assert (capped[~within] > 800.0).all()
     assert (capped[~within] > 999.0).mean() < 0.01
-    share = (free < 400.0).mean() / within.mean()
-    assert (capped < 400.0).mean() == pytest.approx(share, abs=0.01)
     assert "largest recorded deposit (the largest deposit)" in bounded.drawn_as["tonnage"]
+    assert "printed 90th percentile" in bounded.drawn_as["tonnage"]
+
+
+def test_truncating_keeps_every_printed_percentile_below_the_ceiling():
+    from mining_pipeline.core.economics.grade_tonnage import load_grade_tonnage
+
+    library = load_grade_tonnage(ROOT / "config" / "methodology" / "grade_tonnage_models.json")
+    # Low-F porphyry Mo: the largest deposit (1,510 Mt, 0.181 % Mo) lies above the printed 90th
+    # percentile, so all three printed percentiles of tonnage and grade are reproduced.
+    low_f = value.draw_deposits(library.models["porphyry_mo_low_f"], 100_000, 1)
+    assert np.quantile(low_f.tonnage_mt, [0.1, 0.5, 0.9]) == pytest.approx([16, 94, 560], rel=0.02)
+    assert low_f.tonnage_mt.max() <= 1510
+    assert np.quantile(low_f.grades["Mo"], [0.1, 0.5, 0.9]) == pytest.approx(
+        [0.055, 0.085, 0.13], rel=0.01
+    )
+    assert low_f.grades["Mo"].max() <= 0.181
+    # Climax Mo: the largest deposit (800 Mt) lies below the curve's printed 90th percentile
+    # (890 Mt), so the 10th and 50th are reproduced and the 90th falls under the ceiling.
+    climax = value.draw_deposits(library.models["climax_mo"], 100_000, 1)
+    assert np.quantile(climax.tonnage_mt, [0.1, 0.5]) == pytest.approx([46, 200], rel=0.02)
+    assert climax.tonnage_mt.max() <= 800
+    assert 200 < np.quantile(climax.tonnage_mt, 0.9) < 800
+    assert "printed 50th percentile" in climax.drawn_as["tonnage"]
+
+    # A by-product a third of the deposits report, stopped at a largest deposit of 7 % Pb: the
+    # printed 90th percentile of all deposits is the 70th of those reporting, and the grades up
+    # to it are those of the fitted lognormal (log10 mean 0.6, standard deviation 0.3).
+    document = deposit_runs.grade_tonnage_document()
+    lead = document["models"]["polymetallic_veins"]["grades"]["Pb"]
+    lead["maximum"] = {"value": 7.0, "source": "the largest deposit"}
+    vein = value.draw_deposits(grade_tonnage_from(document).models["polymetallic_veins"], 60_000, 1)
+    reported = vein.grades["Pb"][vein.grades["Pb"] > 0]
+    assert reported.max() <= 7.0
+    assert np.quantile(reported, [0.5, 0.7]) == pytest.approx(
+        [10**0.6, 10 ** (0.6 + 0.3 * 0.5244)], rel=0.03
+    )
 
 
 def test_a_by_product_with_one_percentile_above_the_zeros_and_no_statistics_is_not_drawn():
@@ -364,6 +401,27 @@ def _broken(change):
         (_broken(lambda d: d["prices"]["Ag"].update(review="maybe")), "review"),
         (_broken(lambda d: d.pop("production")), "production"),
         (_broken(lambda d: d.pop("decision")), "decision"),
+        (_broken(lambda d: d["decision"].pop("resource_floor")), "resource_floor"),
+        (_broken(lambda d: d["decision"].pop("margin")), "margin"),
+        (_broken(lambda d: d["decision"].pop("exploration_floor")), "exploration_floor"),
+        (_broken(lambda d: d["decision"]["resource_floor"].pop("source")), "source"),
+        (_broken(lambda d: d["decision"]["margin"].update(value=-0.05)), "between 0 and 1"),
+        (
+            _broken(lambda d: d["decision"]["exploration_floor"].update(value=0.2)),
+            "exploration floor must lie below the resource floor",
+        ),
+        (
+            _broken(lambda d: d["decision"]["exploration_floor"].update(value=0.3)),
+            "exploration floor must lie below the resource floor",
+        ),
+        (
+            _broken(lambda d: d["decision"]["resource_floor"].update(value=0.98)),
+            "plus its margin must not exceed 1",
+        ),
+        (
+            _broken(lambda d: d["decision"].update(minimum_probability=_sourced(0.1))),
+            "minimum_probability",
+        ),
         (_broken(lambda d: d["capital"]["mining"].pop("open_pit")), "open_pit"),
         (
             _broken(lambda d: d["capital"]["processing"]["flotation"]["capital_usd"].pop("source")),
@@ -446,13 +504,58 @@ def test_a_target_mixes_its_types_and_bounds_what_the_unvalued_types_leave_open(
     assert row["value_mean_usd"] == pytest.approx(0.4 * pit.value_usd["open_pit"].mean())
     # Six tenths of the mixture is worth nothing, so its median is zero.
     assert row["value_p50_usd"] == 0.0 and row["value_p90_usd"] > 0
-    rule = value.Decision(0.1, 1e6)
-    assert rule(row) == "go"
-    assert rule({**row, "p_economic_low": 0.05}) == "undecided"
-    assert rule({**row, "p_economic_low": 0.05, "weight_not_valued": 0.05}) == "no-go"
 
 
-def _value_inputs(tmp_path: Path):
+def test_a_go_needs_the_resource_floor_and_its_margin_and_the_band_below_stays_undecided():
+    rule = value.Decision(
+        resource_floor=0.2, margin=0.05, exploration_floor=0.1, minimum_value_usd=5e7
+    )
+    declared = MineEconomics.model_validate(economics_document()).decision.thresholds()
+    assert value.Decision(**declared) == value.Decision(0.2, 0.05, 0.1, 1e8)
+
+    def judged(low: float, mean: float = 6e7, not_valued: float = 0.0) -> str:
+        return rule(
+            {"p_economic_low": low, "value_mean_usd": mean, "weight_not_valued": not_valued}
+        )
+
+    # A go from the go floor, the resource floor plus its margin, up; undecided in the band from
+    # the exploration floor up to it; a no-go below the exploration floor.
+    assert [judged(low) for low in (1.0, 0.25, 0.2499, 0.2, 0.107, 0.1, 0.0999, 0.0)] == [
+        "go",
+        "go",
+        "undecided",
+        "undecided",
+        "undecided",
+        "undecided",
+        "no-go",
+        "no-go",
+    ]
+    # Clearing the go floor is not enough when the target is worth less than the minimum.
+    assert judged(0.9, mean=4.99e7) == "undecided" and judged(0.25, mean=5e7) == "go"
+    assert judged(0.05, mean=1e10) == "no-go"
+    # Below the exploration floor, types not valued holding at least that share of the weight
+    # keep the target open.
+    assert judged(0.05, not_valued=0.1) == "undecided"
+    assert judged(0.05, not_valued=0.0999) == "no-go"
+    # drilling.hole-value asks the same question of arrays of updated targets.
+    assert rule.is_go([0.2499, 0.25, 0.9], [6e7, 6e7, 4e7]).tolist() == [False, True, False]
+    # Each decision names the condition it was given on.
+    reasons = {
+        low: rule.judge({"p_economic_low": low, "value_mean_usd": 6e7, "weight_not_valued": 0.0})
+        for low in (0.3, 0.15, 0.05)
+    }
+    assert reasons[0.3] == (
+        "go",
+        "P(economic) at or above the go floor 0.25, mean at least the minimum",
+    )
+    assert reasons[0.15] == ("undecided", "P(economic) in the exploration band, 0.1 to below 0.25")
+    assert reasons[0.05] == ("no-go", "P(economic) below the exploration floor 0.1")
+    described = rule.describe()
+    assert described["go_floor"] == 0.25 and described["exploration_band"] == [0.1, 0.25]
+    assert set(described["states"]) == {"go", "undecided", "no-go"}
+
+
+def _value_inputs(tmp_path: Path, further=()):
     catalogue = deposit_runs.catalogue_with_library(tmp_path)
     licence = deposit_runs.licence(tmp_path, PRIORS, catalogue)
     targets = [
@@ -462,6 +565,7 @@ def _value_inputs(tmp_path: Path):
          {"intrusion_proximity": ["distal"], "ip": ["chargeable_conductive"]}),
         ("body", "deep body", "Porphyry ground", box(100, 100, 300, 300), 400.0, 700.0,
          {"magnetic": ["halo"]}),
+        *further,
     ]  # fmt: skip
     run = deposit_runs.hypotheses_run(tmp_path / "hypotheses", licence, targets)
     economics = tmp_path / "mine_economics.json"
@@ -505,7 +609,16 @@ def test_every_area_and_body_of_the_run_is_valued_and_ranked(tmp_path):
     assert inputs["source"].notna().all() and "prices.Cu" in set(inputs["input"])
     facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
     assert facts["status"].startswith("PROVISIONAL")
-    assert "decision.minimum_value_usd" in facts["economics"]["unconfirmed"]
+    assert {
+        "decision.resource_floor",
+        "decision.margin",
+        "decision.exploration_floor",
+        "decision.minimum_value_usd",
+    } <= set(facts["economics"]["unconfirmed"])
+    # Every target says which condition decided it, and the facts and summary name the band.
+    assert "decision_basis" in areas.columns and areas["decision_basis"].notna().all()
+    assert facts["settings"]["decision_rule"]["exploration_band"] == [0.1, 0.25]
+    assert all("decision_basis" in area for area in facts["areas"])
     assert "not probabilities of discovery" in facts["qualification"]
     assert facts["types"]["polymetallic_vein"]["models"] == [
         "polymetallic_veins",
@@ -513,6 +626,7 @@ def test_every_area_and_body_of_the_run_is_valued_and_ranked(tmp_path):
     ]
     summary = (folder / f"{STEM}_Summary.md").read_text(encoding="utf-8")
     assert "Conditional value" in summary and "Intrusion-related gold" in summary
+    assert "exploration band, at least 0.1 and below 0.25" in summary
     assert result["status"] == facts["status"]
     # The types read as relative weights and Bayes factors against barren ground, as the
     # deposit-hypotheses run presents them, and P(economic) says what it is computed over.
@@ -545,9 +659,65 @@ def test_each_draw_is_written_with_its_mine_and_the_go_rule_comes_from_the_econo
         "from 0 MNT: 0.1; from 6e+09 MNT: 0.15; from 1e+10 MNT: 0.25"
     )
     document = json.loads(spec.read_text(encoding="utf-8"))
-    document["decision"] = {"minimum_probability": _sourced(0.1)}
+    document["decision"] = {"resource_floor": _sourced(0.2)}
     with pytest.raises(ValidationError, match="declared in the economic inputs"):
         DepositValueSpec.model_validate(document)
+
+
+def test_ground_with_no_evidence_keeps_its_priors_and_is_not_a_go(tmp_path):
+    from mining_pipeline.engine.workflows.deposit_value import execute
+
+    untested = ("area", "Untested", "Untested", box(4000, 0, 5000, 1000), 0.0, 200.0, {})
+    spec, run = _value_inputs(tmp_path, [untested])
+    execute(spec, tmp_path / "out", hypotheses_run=run)
+    tables = tmp_path / "out" / "package" / "tables"
+    kinds = pd.read_csv(tables / "target_types.csv")
+    kinds = kinds[kinds.target == "Untested"]
+    # Nothing was observed, so no model explains the ground better than barren rock and the
+    # relative weights are the licence's priors.
+    assert (kinds["bayes_factor_vs_barren"] == 1.0).all()
+    assert dict(zip(kinds["type"], kinds["relative_weight"], strict=True)) == pytest.approx(PRIORS)
+    areas = pd.read_csv(tables / "area_values.csv").set_index("target")
+    area = areas.loc["Untested"]
+    # The priors alone are worth more than the minimum and clear the exploration floor, so a
+    # single floor there would call ground nobody has looked at a resource target. The resource
+    # floor and its margin keep it undecided.
+    assert area["value_mean_usd"] >= 1e8
+    assert 0.1 <= area["p_economic_low"] < 0.25
+    assert area["decision"] == "undecided"
+    assert "exploration band" in area["decision_basis"]
+
+
+@pytest.mark.licence_config
+def test_the_installed_priors_alone_are_never_a_go_by_the_declared_inputs():
+    """A target of an installed licence with no evidence at all keeps the licence's priors.
+    By the declared prices, costs and go rule it must not be a go, at the surface or too deep
+    for an open pit: a go has to come from evidence, never from the priors."""
+
+    from mining_pipeline.core.economics.grade_tonnage import load_grade_tonnage
+    from mining_pipeline.core.interpretation.deposit_models import load_licence
+
+    economics = load_economics(REAL_ECONOMICS)
+    rule = value.Decision(**economics.decision.thresholds())
+    library = load_grade_tonnage(ROOT / "config" / "methodology" / "grade_tonnage_models.json")
+    licences = sorted((ROOT / "config" / "interpretation").glob("*_deposit_priors.json"))
+    assert licences
+    for path in licences:
+        model = load_licence(path).model
+        types = {
+            key: value.value_type(key, models, economics, count=20_000, seed=1)
+            for key, (models, _basis) in value.type_models(model.hypotheses, library).items()
+            if models
+        }
+        worthless = {key for key, item in model.hypotheses.items() if not item["commodities"]}
+        for depth in (None, economics.mining.open_pit_maximum_depth_m.value):
+            row = value.target_value(
+                dict(model.priors),
+                types,
+                worthless,
+                lambda key, depth=depth: economics.method(key, depth),
+            )
+            assert rule(row) != "go", (path.name, depth, row)
 
 
 def test_a_run_ranked_with_other_priors_is_refused(tmp_path):

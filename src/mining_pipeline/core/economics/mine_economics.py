@@ -318,12 +318,33 @@ class Finance(Contract):
 
 
 class GoRule(Contract):
-    """The go/no-go thresholds (``deposit_value.Decision``): the least share of a target's
-    relative weight on deposits whose after-tax value is positive, and the least mean
-    conditional value."""
+    """The go/no-go thresholds (``deposit_value.Decision``), on the share of a target's relative
+    weight on deposits whose after-tax value is positive (P(economic)) and on its mean
+    conditional value.
 
-    minimum_probability: Rate
+    Drilling to define a resource commits more than exploring further, so it asks for stronger
+    support: a target is a go (a resource target) only where P(economic) reaches
+    ``resource_floor`` plus ``margin`` and the mean reaches ``minimum_value_usd``, and below
+    ``exploration_floor`` it is not worth exploring. The margin keeps a go from resting on a
+    P(economic) that a small change in the inputs would take back below the resource floor."""
+
+    resource_floor: Rate
+    margin: Rate
+    exploration_floor: Rate
     minimum_value_usd: Cost
+
+    @model_validator(mode="after")
+    def _ordered(self):
+        if self.exploration_floor.value >= self.resource_floor.value:
+            raise ValueError("the exploration floor must lie below the resource floor")
+        if self.resource_floor.value + self.margin.value > 1.0:
+            raise ValueError("the resource floor plus its margin must not exceed 1")
+        return self
+
+    def thresholds(self) -> dict[str, float]:
+        """The four thresholds as numbers, by name."""
+
+        return {name: getattr(self, name).value for name in type(self).model_fields}
 
 
 class Drilling(Contract):
@@ -463,8 +484,8 @@ class MineEconomics(Contract):
             "exchange_rate_per_usd",
         ):
             found[f"finance.{name}"] = getattr(self.finance, name)
-        found["decision.minimum_probability"] = self.decision.minimum_probability
-        found["decision.minimum_value_usd"] = self.decision.minimum_value_usd
+        for name in GoRule.model_fields:
+            found[f"decision.{name}"] = getattr(self.decision, name)
         return found
 
     def unconfirmed(self) -> list[str]:

@@ -106,9 +106,7 @@ def execute(spec_path: Path, output: Path, *, hypotheses_run: Path) -> dict[str,
         for key, (models, _basis) in mapped.items()
         if models
     }
-    rule = value.Decision(
-        economics.decision.minimum_probability.value, economics.decision.minimum_value_usd.value
-    )
+    rule = value.Decision(**economics.decision.thresholds())
     depths = {
         str(row.target): float(row.depth_from_m)
         for row in run.bodies.itertuples()
@@ -123,6 +121,7 @@ def execute(spec_path: Path, output: Path, *, hypotheses_run: Path) -> dict[str,
 
         weights = run.posteriors(str(target))
         row = value.target_value(weights, types, worthless, method_of)
+        decision, basis = rule.judge(row)
         targets.append(
             {
                 "target": str(target),
@@ -132,7 +131,8 @@ def execute(spec_path: Path, output: Path, *, hypotheses_run: Path) -> dict[str,
                 "bayes_factors": run.bayes_factors(str(target), compiled.barren),
                 "methods": {key: method_of(key) for key in types},
                 **row,
-                "decision": rule(row),
+                "decision": decision,
+                "decision_basis": basis,
             }
         )
     own = [spec_path, *source_paths(spec.model_dump(exclude={"provenance"}), base)]
@@ -152,6 +152,7 @@ def execute(spec_path: Path, output: Path, *, hypotheses_run: Path) -> dict[str,
             "draws": spec.draws,
             "seed": spec.seed,
             "decision": economics.decision.model_dump(mode="json"),
+            "decision_rule": rule.describe(),
         },
         provenance=package_lineage(spec, base, [Path(hypotheses_run)], own),
     )
