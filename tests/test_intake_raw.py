@@ -465,6 +465,81 @@ def test_a_registered_file_name_is_not_made_ambiguous(tmp_path, layout):
     assert "a different file of this name is held at 9. Drilling/collar.csv" in noted.reason
 
 
+def test_a_dated_version_of_a_registered_input_is_filed_and_the_input_keeps_its_file(
+    tmp_path, layout
+):
+    drive, archive = layout
+    earlier = _write(archive / "5. Geophysics/5.1 Magnetics/Raw/Base/base_0802.txt", "older\n")
+    mapping = _mapping(tmp_path, changed_files="dated-version")
+    plan = plan_pull(mapping, registered_names=("Base_0802.txt",), retry=NO_WAIT, today=TODAY)
+    base = _row(plan, "Magnetics/Base/base_0802.txt")
+    # The dated name is another name, so the registered one still resolves to one file.
+    assert base.action == "would-pull" and not plan.blocking
+    assert base.destination is not None
+    assert base.destination.name == "base_0802 (2026-11-04).txt"
+    assert (
+        "a registered input resolves by the name base_0802.txt and keeps resolving to the "
+        "version already held" in base.reason
+    )
+    carry_out(plan, tmp_path / "staging", today=TODAY)
+    named = [path for path in archive.rglob("*") if path.name.casefold() == "base_0802.txt"]
+    assert named == [earlier] and earlier.read_text(encoding="utf-8") == "older\n"
+
+
+def test_a_file_filed_under_a_registered_name_held_with_other_bytes_is_still_refused(
+    tmp_path, layout
+):
+    drive, archive = layout
+    mapping = _mapping(tmp_path, changed_files="dated-version")
+    # Its own destination is free, so it would be filed under the registered name itself.
+    _write(drive / "Geology/collar.csv", "hole,x\nA,1\n")
+    _write(archive / "9. Drilling/collar.csv", "hole,x\nB,2\n")
+    # The name judged is the one a file is filed under: here the dated name is the registered one.
+    _write(archive / "5. Geophysics/5.1 Magnetics/Raw/Base/base_0802.txt", "older\n")
+    _write(archive / "elsewhere/base_0802 (2026-11-04).txt", "another file of the dated name\n")
+    plan = plan_pull(
+        mapping,
+        registered_names=("collar.csv", "base_0802 (2026-11-04).txt"),
+        retry=NO_WAIT,
+        today=TODAY,
+    )
+    assert {row.relative.name for row in plan.blocking} == {"collar.csv", "base_0802.txt"}
+    assert {row.action for row in plan.blocking} == {"refused"}
+    dated = _row(plan, "Magnetics/Base/base_0802.txt")
+    assert "elsewhere/base_0802 (2026-11-04).txt already holds different bytes" in dated.reason
+    assert "keeps resolving" not in dated.reason
+
+
+def test_a_dataset_member_filed_over_a_destination_holding_other_bytes_stops_the_pull(
+    tmp_path, layout
+):
+    drive, archive = layout
+    for suffix, data in ((".shp", b"shp"), (".dbf", b"dbf"), (".prj", b"old projection")):
+        _write(archive / f"3. Field Geology/contacts{suffix}", data)
+        _write(drive / f"Geology/contacts{suffix}", data)
+    # The shapefile gains a .cpg, and its .prj changes to bytes another dataset already holds.
+    _write(drive / "Geology/contacts.cpg", b"UTF-8")
+    _write(drive / "Geology/contacts.prj", b"new projection")
+    _write(archive / "other/roads.prj", b"new projection")
+    before = _tree(archive)
+    plan = plan_pull(_mapping(tmp_path), retry=NO_WAIT)
+    assert _row(plan, "Geology/contacts.cpg").action == "would-pull"
+    prj = _row(plan, "Geology/contacts.prj")
+    assert prj.action == "collision" and plan.blocking == [prj]
+    assert "DESTINATION HOLDS DIFFERENT BYTES" in prj.reason
+    with pytest.raises(IntakeError, match="nothing was written"):
+        carry_out(plan, tmp_path / "staging", today=TODAY)
+    assert _tree(archive) == before
+    dated = plan_pull(_mapping(tmp_path, changed_files="dated-version"), retry=NO_WAIT, today=TODAY)
+    assert [row.relative.name for row in dated.blocking] == ["contacts.prj"]
+    assert "not given dated names one by one" in dated.blocking[0].reason
+
+    # With nothing new in the dataset nothing would be written, so the changed .prj is only noted.
+    (drive / "Geology/contacts.cpg").unlink()
+    settled = plan_pull(_mapping(tmp_path), retry=NO_WAIT)
+    assert _row(settled, "Geology/contacts.prj").action == "held" and not settled.blocking
+
+
 def test_unreadable_folders_are_retried_with_a_growing_pause_then_stop_the_plan(
     tmp_path, layout, monkeypatch
 ):

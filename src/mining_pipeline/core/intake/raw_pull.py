@@ -140,6 +140,9 @@ class Row:
     dataset: PurePosixPath | None = None
     state: str = ""
     held: list[str] = field(default_factory=list)
+    #: Its destination holds other bytes while its own bytes are held elsewhere. Held, it writes
+    #: nothing; it can never be filed at that destination.
+    destination_taken: bool = False
     #: Excluded by its name alone (a shortcut, a PDF): no dataset or rule can take it.
     by_name: bool = False
     #: Where the bytes are read when not at ``relative`` below the source root: the export of a
@@ -371,6 +374,15 @@ def _same_bytes(target: Path, row: Row) -> bool | None:
     return _os(target).stat().st_size == row.size and _sha256(target)[0] == row.sha256
 
 
+def _collide(row: Row, mapping: IntakeMapping) -> None:
+    """Stop the pull at a file that would be filed where other bytes already lie."""
+
+    row.state = "collision"
+    row.reason += "; DESTINATION HOLDS DIFFERENT BYTES: the pull stops"
+    if row.dataset is not None and mapping.changed_files == "dated-version":
+        row.reason += " (a dataset's files are not given dated names one by one)"
+
+
 def _destination_states(
     takes: list[Row], mapping: IntakeMapping, archive: _Archive, today: date
 ) -> None:
@@ -386,6 +398,7 @@ def _destination_states(
         elif held:
             # Nothing would be written, so the different file under its name is only noted.
             row.state = "held"
+            row.destination_taken = True
             row.reason += "; its destination holds other bytes under this name"
         elif mapping.changed_files == "dated-version" and row.dataset is None:
             original = row.destination.name
@@ -399,10 +412,7 @@ def _destination_states(
             if again is False:
                 row.reason += ", WHICH ALSO HOLDS DIFFERENT BYTES: the pull stops"
         else:
-            row.state = "collision"
-            row.reason += "; DESTINATION HOLDS DIFFERENT BYTES: the pull stops"
-            if row.dataset is not None and mapping.changed_files == "dated-version":
-                row.reason += " (a dataset's files are not given dated names one by one)"
+            _collide(row, mapping)
     by_destination: dict[tuple[str, ...], list[Row]] = defaultdict(list)
     for row in takes:
         assert row.destination is not None
@@ -420,22 +430,32 @@ def _destination_states(
                 row.reason += "; several source files with different bytes map to this destination"
 
 
-def _datasets_whole(takes: list[Row]) -> None:
-    """A dataset with any new file is filed whole; one whose files are all held is not."""
+def _datasets_whole(takes: list[Row], mapping: IntakeMapping) -> None:
+    """A dataset with any new file is filed whole; one whose files are all held is not.
+
+    Filing it whole files its held files too. One whose destination holds other bytes cannot be
+    filed there, so it stops the pull in the plan; left as new, the copy would write the
+    dataset's other files and then fail on this one.
+    """
 
     datasets: dict[PurePosixPath, list[Row]] = defaultdict(list)
     for row in takes:
         if row.dataset is not None:
             datasets[row.dataset].append(row)
     for members in datasets.values():
-        if any(row.state == "new" for row in members):
-            for row in members:
-                if row.state == "held":
-                    row.state = "new"
-                    row.reason += (
-                        f"; its bytes are also held at {row.held[0]}; filed so the dataset stays "
-                        "whole"
-                    )
+        if not any(row.state == "new" for row in members):
+            continue
+        for row in members:
+            if row.state != "held":
+                continue
+            if row.destination_taken:
+                row.reason += "; its dataset has a new file and is filed whole"
+                _collide(row, mapping)
+            else:
+                row.state = "new"
+                row.reason += (
+                    f"; its bytes are also held at {row.held[0]}; filed so the dataset stays whole"
+                )
 
 
 def _duplicates_in_pull(takes: list[Row]) -> None:
@@ -467,24 +487,39 @@ def _duplicates_in_pull(takes: list[Row]) -> None:
 def _refuse_registered(
     takes: list[Row], archive: _Archive, registered_names: Collection[str]
 ) -> None:
-    """Inputs resolve by file name: a second, different file of a registered name is refused."""
+    """Inputs resolve by file name: a second, different file of a registered name is refused.
+
+    The name judged is the one the file is filed under. A changed file filed under a dated name
+    leaves the registered name to the one file that had it, so it is filed, and its reason says
+    that the input still reads the earlier version.
+    """
 
     registered = {name.casefold() for name in registered_names}
     for row in takes:
         if row.state != "new":
             continue
-        others = archive.by_name.get(row.relative.name.casefold(), [])
-        if not others:
-            continue
-        where = archive.relative(others[0])
-        if row.relative.name.casefold() in registered:
+        assert row.destination is not None
+        received, filed = row.relative.name.casefold(), row.destination.name.casefold()
+        others = archive.by_name.get(filed, [])
+        if others and filed in registered:
             row.state = "refused"
             row.reason += (
-                f"; a registered input resolves by this file name and {where} already holds "
-                "different bytes under it, so filing this would make the input ambiguous"
+                "; a registered input resolves by this file name and "
+                f"{archive.relative(others[0])} already holds different bytes under it, so "
+                "filing this would make the input ambiguous"
             )
-        else:
-            row.reason += f"; a different file of this name is held at {where}"
+            continue
+        if others:
+            row.reason += (
+                f"; a different file of this name is held at {archive.relative(others[0])}"
+            )
+        earlier = archive.by_name.get(received, [])
+        if filed != received and received in registered and earlier:
+            row.reason += (
+                f"; a registered input resolves by the name {row.relative.name} and keeps "
+                f"resolving to the version already held at {archive.relative(earlier[0])}: point "
+                "the register at this version by hand for a run to read it"
+            )
 
 
 def _actions(rows: list[Row]) -> None:
@@ -650,7 +685,7 @@ def plan_pull(
     archive = _Archive(mapping.archive.search_root)
     takes = [row for row in rows if row.take]
     _destination_states(takes, mapping, archive, today or date.today())
-    _datasets_whole(takes)
+    _datasets_whole(takes, mapping)
     _duplicates_in_pull(takes)
     _refuse_registered(takes, archive, registered_names)
     _actions(rows)

@@ -111,8 +111,8 @@ def intake_raw(
         "--config",
         exists=True,
         dir_okay=False,
-        help="Project configuration: a file whose name a registered input resolves by is "
-        "refused when the archive already holds different bytes under that name.",
+        help="Project configuration: a file filed under a name a registered input resolves by "
+        "is refused when the archive already holds different bytes under that name.",
     ),
 ) -> None:
     """Inventory a source tree, classify every file, and copy what it takes into the archive.
