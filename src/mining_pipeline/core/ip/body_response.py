@@ -147,7 +147,9 @@ def _overlap(low, high, start, end):
 
 
 def _electrodes(readings):
-    """Per reading, each electrode's chainage and sign; a remote electrode is left out."""
+    """Per reading, each electrode's chainage and sign; a remote electrode is left out, as the
+    section's own operator leaves it, whether or not its line declares where it stood: a
+    section's plane cannot hold an electrode off its line."""
 
     out = []
     for end, sign, remote in (("a", 1.0, None), ("b", -1.0, "remote_b")):

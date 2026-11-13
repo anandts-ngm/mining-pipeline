@@ -59,6 +59,32 @@ def fit_metrics(observed, predicted, uncertainty, *, iterations, limit, settings
     }
 
 
+def smoothness_weights(mesh, settings) -> dict[str, float]:
+    """The weight of the smoothness term along each of ``mesh``'s axes (``alpha_x`` ...).
+
+    The smoothing length, the square root of a smoothness weight over the smallness weight,
+    is ``regularization_length_cells`` of the mesh's smallest cells, times the axis's own
+    factor in ``regularization_lengths``. SimPEG's ``length_scale_x`` counts it the same way,
+    in the smallest cell edge, against a smallness weight of one; here it is taken against
+    the settings' own smallness weight, so the length is the one stated whatever that weight.
+
+    Counted in cells, the two terms weigh a contrast between neighbouring cells alike on every
+    mesh: its smoothness term is the squared length in cells times its smallness term. With
+    the length fixed at 10 m that was 0.64 on a 12.5 m section, 0.16 on a 25 m model and 0.04
+    on a 50 m one, where the smoothness term hardly acted. In metres the length now differs
+    from mesh to mesh, which is the intent: each mesh is smoothed at the scale it resolves.
+    """
+
+    cell = float(mesh.edge_lengths.min())
+    return {
+        f"alpha_{axis}": float(
+            settings.regularization_alpha_s
+            * (settings.regularization_length_cells * factor * cell) ** 2
+        )
+        for axis, factor in zip("xyz"[: mesh.dim], settings.regularization_lengths, strict=True)
+    }
+
+
 def solve(
     simulation,
     observed,
@@ -132,9 +158,8 @@ def solve(
         "active_cells": active,
         "reference_model": reference,
         "alpha_s": settings.regularization_alpha_s,
+        **smoothness_weights(mesh, settings),
     }
-    for axis, length in zip("xyz"[: mesh.dim], settings.regularization_lengths, strict=True):
-        reg_kwargs[f"alpha_{axis}"] = float(length) ** 2
     reg = cache_constant_derivatives(
         regularization.Sparse(mesh, norms=list(settings.sparse_norms), **reg_kwargs)
         if sparse

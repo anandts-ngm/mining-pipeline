@@ -10,6 +10,7 @@ import numpy as np
 from mining_pipeline.core.sensitivity_doi import doi_agreement
 
 from .depth_of_investigation import volume_fraction
+from .geometry import remote_located
 from .model_support import held_core_cells
 
 _DOI_METHODS = {
@@ -19,13 +20,81 @@ _DOI_METHODS = {
 }
 
 
-def attach_fit(frame, models, ip_indices, geometric_factors):
+#: How a run treats a remote electrode whose position its line does not declare.
+REMOTE_AT_INFINITY = "taken to lie at infinity, an assumption: no position was delivered for it"
+#: How a joint 3-D model treats a remote electrode its line placed.
+REMOTE_MODELLED = (
+    "modelled as an electrode at its declared position, standing on the model's ground there: "
+    "the source is the dipole A-B (the receiver the dipole M-N), on a mesh extended to hold it "
+    "with the model's padding beyond"
+)
+#: How a 2.5-D section treats one, and what that leaves out.
+REMOTE_CORRECTED = (
+    "a section cannot hold an electrode off its line, so it models a pole and fits each "
+    "reading's V/I times the ratio of its geometric factor with the remote at its declared "
+    "place to the factor with it at infinity; the readings, predictions and uncertainties are "
+    "written as measured. Uniform ground then reads its own resistivity. Ground between the "
+    "remote and the line that differs from the reading's apparent resistivity is not accounted "
+    "for: the error is about that relative difference times the remote's share of the reading "
+    "(the ratio less one). The chargeability is not corrected, which takes the remote's share "
+    "to be as chargeable as the rest of the reading"
+)
+#: What the recorded ratio of a placed remote electrode is.
+REMOTE_RATIO = (
+    "geometric factor with the remote electrode at its declared place over the factor with it "
+    "at infinity, over the fitted readings that use it"
+)
+
+
+def remote_electrodes_record(placed, frame, ratio, *, treatment: str) -> dict:
+    """What a run records of a line's remote electrodes: ``placed``
+    (``geometry.PlacedRemotes.record``) with how each is treated and, for one standing at a
+    declared position, the size of its effect on the line's fitted readings. ``frame`` holds
+    those readings and ``ratio`` each one's geometric factor with its remote electrodes placed
+    over the factor with them at infinity."""
+
+    record = {}
+    for end, item in placed.items():
+        if not item["placed"]:
+            record[end] = {**item, "treatment": REMOTE_AT_INFINITY}
+            continue
+        values = np.asarray(ratio, dtype=float)[remote_located(frame, end)]
+        record[end] = {
+            **item,
+            "treatment": treatment,
+            "geometric_factor_ratio": {
+                "definition": REMOTE_RATIO,
+                "readings": int(values.size),
+                **(
+                    {
+                        "min": float(values.min()),
+                        "median": float(np.median(values)),
+                        "max": float(values.max()),
+                    }
+                    if values.size
+                    else {}
+                ),
+            },
+        }
+    return record
+
+
+def attach_fit(frame, models, ip_indices, geometric_factors, *, pole_ratio=None):
+    """The fit of ``models`` beside the readings it was made to.
+
+    ``pole_ratio`` is given for a section whose remote electrode stands at a declared position:
+    the section fitted each V/I times that ratio (``REMOTE_CORRECTED``), so its predictions and
+    uncertainties are divided by it to stand beside the V/I as measured."""
+
+    predicted, uncertainty = models.dc.predicted, models.dc_uncertainty
+    if pole_ratio is not None:
+        predicted, uncertainty = predicted / pole_ratio, uncertainty / pole_ratio
     frame["k_geometric"] = geometric_factors
     frame["rho_a_ohm_m"] = geometric_factors * frame["r_ohm"].to_numpy(float)
-    frame["r_predicted_ohm"] = models.dc.predicted
-    frame["rho_a_predicted_ohm_m"] = geometric_factors * models.dc.predicted
-    frame["r_uncertainty_ohm"] = models.dc_uncertainty
-    frame["dc_normalised_residual"] = (frame["r_ohm"] - models.dc.predicted) / models.dc_uncertainty
+    frame["r_predicted_ohm"] = predicted
+    frame["rho_a_predicted_ohm_m"] = geometric_factors * predicted
+    frame["r_uncertainty_ohm"] = uncertainty
+    frame["dc_normalised_residual"] = (frame["r_ohm"] - predicted) / uncertainty
     for column in ("m_predicted_mv_v", "m_uncertainty_mv_v", "ip_normalised_residual"):
         frame[column] = np.nan
     attach_chargeability(frame, models, ip_indices)

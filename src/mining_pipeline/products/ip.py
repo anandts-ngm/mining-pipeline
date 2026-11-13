@@ -196,6 +196,7 @@ def _write_delivery(
     import pandas as pd
     import rasterio
 
+    from mining_pipeline.core.ip.geometry import remote_located
     from mining_pipeline.core.ip.iris_binary import CHARGEABILITY_LIMITS_MV_V
     from mining_pipeline.core.ip.reciprocity import reciprocal_diagnostics
     from mining_pipeline.core.ip.storage import MANIFEST, collection_scope, verify_collection
@@ -239,7 +240,7 @@ def _write_delivery(
         diagnostic_outputs.append(fit_path)
     reciprocity = None
     large_ip_count = 0
-    remote_count = 0
+    remote_count = placed_count = 0
     if qc_paths:
         frames = []
         for path in qc_paths:
@@ -252,7 +253,11 @@ def _write_delivery(
             frames.append(part)
         readings, reciprocity = reciprocal_diagnostics(pd.concat(frames, ignore_index=True))
         large_ip_count = int((readings["m_mv_v"].abs() > 100).sum())
-        remote_count = int((readings["remote_b"] | readings["remote_n"]).sum())
+        placed = remote_located(readings, "b") | remote_located(readings, "n")
+        at_infinity = (readings["remote_b"].to_numpy(bool) & ~remote_located(readings, "b")) | (
+            readings["remote_n"].to_numpy(bool) & ~remote_located(readings, "n")
+        )
+        remote_count, placed_count = int(at_infinity.sum()), int(placed.sum())
         readings["large_apparent_ip_linearization_warning"] = readings["m_mv_v"].abs() > 100
         observations = output / f"{prefix}_IP_Observations_QC.csv"
         readings.to_csv(observations, index=False)
@@ -334,8 +339,17 @@ def _write_delivery(
         )
     if remote_count:
         facts.append(
-            f"{remote_count} observations encode remote electrodes, which are modelled at infinity. "
-            "Finite remote-electrode positions are not represented in these records; surveyed positions are needed to model finite-remote effects."
+            f"{remote_count} observations use a remote electrode with no declared position, "
+            "which is modelled at infinity. That is an assumption: no position was delivered "
+            "for it, and a surveyed position is needed to model the effect of its finite distance."
+        )
+    if placed_count:
+        facts.append(
+            f"{placed_count} observations use a remote electrode at the position its line "
+            "declares. A joint 3-D model holds it as an electrode at that position; a 2.5-D "
+            "section cannot hold an electrode off its line and fits each reading with its "
+            "geometric factor taken to that position, which is exact over uniform ground. Each "
+            "line's record gives the position, its basis and the size of the effect."
         )
     for method, table in fit_tables.items():
         residual = table["dc_normalised_residual"].abs()

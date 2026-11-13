@@ -22,6 +22,17 @@ read from one takes no declaration: the specification's applies to its GDP-32 li
 one the line declares itself is refused. ``receiver_line`` is the ``LINE`` every GDP-32
 reading must have been recorded under. The station table's CRS is the project's
 ``ip_survey.source_crs``.
+
+A pole-dipole or pole-pole line may declare where its remote electrodes stood, in the station
+table's CRS, since no receiver file states it::
+
+    "remote_electrodes": {"b": {"easting": 274991.0, "northing": 5012557.0,
+                                "elevation_m": 1714.0, "basis": "..."}}
+
+``b`` is the remote current electrode and ``n`` the remote potential electrode. A remote
+electrode with no declared position is taken to lie at infinity. The declaration is each line's
+own: one specification holds the lines of several areas, each surveyed with its own remote, so a
+position given once for every line would place lines it does not belong to.
 """
 
 from __future__ import annotations
@@ -31,10 +42,11 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from .contracts import ChargeabilityDefinition
+from .contracts import ChargeabilityDefinition, RemoteElectrode, RemoteElectrodes
 from .survey import IpLineDelivery
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+Coordinate = Annotated[float, Field(allow_inf_nan=False)]
 
 
 class ChargeabilityDeclaration(BaseModel):
@@ -52,6 +64,44 @@ class ChargeabilityDeclaration(BaseModel):
         )
 
 
+class RemoteElectrodeDeclaration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    easting: Coordinate
+    northing: Coordinate
+    elevation_m: Coordinate
+    #: Where the position comes from (a surveyed peg, the contractor's report), since the
+    #: receiver file stores only its remote value for the electrode.
+    basis: Text
+
+    def electrode(self) -> RemoteElectrode:
+        return RemoteElectrode(
+            easting=self.easting,
+            northing=self.northing,
+            elevation_m=self.elevation_m,
+            basis=self.basis,
+        )
+
+
+class RemoteElectrodesDeclaration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    b: RemoteElectrodeDeclaration | None = None
+    n: RemoteElectrodeDeclaration | None = None
+
+    @model_validator(mode="after")
+    def _placed(self):
+        if self.b is None and self.n is None:
+            raise ValueError("remote_electrodes places electrode b, n or both")
+        return self
+
+    def electrodes(self) -> RemoteElectrodes:
+        return RemoteElectrodes(
+            b=self.b.electrode() if self.b is not None else None,
+            n=self.n.electrode() if self.n is not None else None,
+        )
+
+
 class LineDeclaration(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -61,6 +111,7 @@ class LineDeclaration(BaseModel):
     receiver_line: Text | None = None
     area: Text | None = None
     chargeability: ChargeabilityDeclaration | None = None
+    remote_electrodes: RemoteElectrodesDeclaration | None = None
     #: Why the line is these files, such as the reconciliation that settled it.
     basis: Text | None = None
 
@@ -130,6 +181,9 @@ def declared_deliveries(spec: dict, base: Path) -> tuple[IpLineDelivery, ...]:
                 receiver_line=line.receiver_line,
                 chargeability=declared.definition() if declared is not None else None,
                 area=line.area,
+                remote_electrodes=line.remote_electrodes.electrodes()
+                if line.remote_electrodes is not None
+                else None,
             )
         )
     return tuple(deliveries)

@@ -15,6 +15,8 @@ import numpy as np
 import pytest
 
 from mining_pipeline.core.ip import inversion_3d as ip_inversion_3d
+from mining_pipeline.core.ip import volume_bodies as ip_volume_bodies
+from mining_pipeline.core.ip.contracts import IP3D_CLASS_SCOPE
 from mining_pipeline.core.ip.iris_binary import REMOTE_M
 from mining_pipeline.core.ip.volume_outputs import CELL_LAYER
 
@@ -130,6 +132,16 @@ def _two_lines(tmp_path, line_y=None, delays=None):
 
 @pytest.fixture(scope="module")
 def inverted(tmp_path_factory):
+    """The two lines over the block, inverted under the error its readings were given.
+
+    The readings carry 2 % noise, so they are fitted to 2 %: at the default 5 % the fit reaches
+    its target with the block barely drawn (no core cell under 159 ohm m, against 123 at 2 %).
+    The chargeable threshold is stated, a quarter of the block's 80 mV/V. Left to the model's
+    90th percentile (10 mV/V) it calls more than half of the classed conductive ground
+    chargeable, and a shell at a level below its field's median is not drawn
+    (``bodies._level_specs``), so the run would write no class shell.
+    """
+
     return _invert(
         tmp_path_factory.mktemp("ip3d"),
         None,
@@ -139,6 +151,8 @@ def inverted(tmp_path_factory):
         doi=False,
         sparse_ip=True,
         slice_depths_m=(30.0,),
+        dc_relative_error=0.02,
+        chargeable_min_mv_v=20.0,
     )
 
 
@@ -433,7 +447,7 @@ def test_the_products_take_the_shape_the_scene_and_project_read(inverted):
         ip_inversion_3d.IP3D_SCOPE,
         ip_inversion_3d.IP3D_CONDUCTOR_SCOPE,
         ip_inversion_3d.IP3D_RESISTOR_SCOPE,
-        ip_inversion_3d.IP3D_CLASS_SCOPE,
+        IP3D_CLASS_SCOPE,
     }
     assert conductors, "no conductor shell was written"
     assert {b["quantity"] for b in conductors} == {"conductivity"}
@@ -471,7 +485,7 @@ def test_the_products_take_the_shape_the_scene_and_project_read(inverted):
     assert {b["quantity_field"] for b in resistors} == {"resistivity_ohm_m"}
     assert {b["authoritative_vtu"]["path"] for b in resistors} == {str(result.model.resolve())}
     assert {(b["contour_scale"], b["held_at_bound_field"]) for b in resistors} == {
-        ("log10", ip_inversion_3d.RESISTIVITY_AT_BOUND)
+        ("log10", ip_volume_bodies.RESISTIVITY_AT_BOUND)
     }
     assert {b["doi_basis"] for b in resistors} == {recorded["doi_basis"]}
     assert all(b["fit_status"].startswith("DC ") and "IP" not in b["fit_status"] for b in resistors)
@@ -638,15 +652,19 @@ def resistivity_only(tmp_path_factory):
     )
 
 
-#: The bounds the ``held`` run is given: the block (40 ohm m, 80 mV/V) lies beyond both.
-HELD_FLOOR_OHM_M, HELD_CEILING_MV_V = 100.0, 30.0
+#: The bounds the ``held`` run is given. Both lie inside what the fit recovers of the block (40
+#: ohm m, 80 mV/V) where nothing holds it, about 110 ohm m and 39 mV/V in six iterations, and
+#: the floor lies under the 200 ohm m ground around the block, so the fits hold the block's
+#: cells at both and leave the ground free.
+HELD_FLOOR_OHM_M, HELD_CEILING_MV_V = 130.0, 30.0
 
 
 @pytest.fixture(scope="module")
 def held(tmp_path_factory):
     """Lines with chargeability at 0 m and 120 m and a resistivity-only line between them at
     40 m, over the conductive, chargeable block, inverted with a resistivity floor and a
-    chargeability ceiling the block lies beyond, so the fits hold its cells at both."""
+    chargeability ceiling the recovered block lies beyond, so the fits hold its cells at both.
+    The readings carry 2 % noise and are fitted to 2 %."""
 
     return _invert(
         tmp_path_factory.mktemp("ip3d_held"),
@@ -657,6 +675,7 @@ def held(tmp_path_factory):
         doi=False,
         slice_depths_m=(30.0,),
         resistivity_only_lines=["T3"],
+        dc_relative_error=0.02,
         conductivity_max=1.0 / HELD_FLOOR_OHM_M,
         eta_upper=HELD_CEILING_MV_V / 1000.0,
     )
@@ -686,8 +705,8 @@ def test_cells_held_at_a_chosen_bound_are_in_no_shell(held):
     core = np.asarray(model.cell_data["in_core"]) > 0.5
     rho = np.asarray(model.cell_data["resistivity_ohm_m"])
     charge = np.asarray(model.cell_data["chargeability_mv_v"])
-    rho_held = np.asarray(model.cell_data[ip_inversion_3d.RESISTIVITY_AT_BOUND]) > 0.5
-    charge_held = np.asarray(model.cell_data[ip_inversion_3d.CHARGEABILITY_AT_BOUND]) > 0.5
+    rho_held = np.asarray(model.cell_data[ip_volume_bodies.RESISTIVITY_AT_BOUND]) > 0.5
+    charge_held = np.asarray(model.cell_data[ip_volume_bodies.CHARGEABILITY_AT_BOUND]) > 0.5
     assert (rho_held & core).any() and (charge_held & core).any()
     assert np.allclose(rho[rho_held], HELD_FLOOR_OHM_M, rtol=0.05)
     assert np.allclose(charge[charge_held], HELD_CEILING_MV_V, rtol=0.05)
@@ -695,14 +714,14 @@ def test_cells_held_at_a_chosen_bound_are_in_no_shell(held):
     conductors = metadata["conductor_bodies"]
     assert conductors["contour_scale"] == "log10"
     assert conductors["held_at_bound"] == {
-        "field": ip_inversion_3d.RESISTIVITY_AT_BOUND,
+        "field": ip_volume_bodies.RESISTIVITY_AT_BOUND,
         "bounds_ohm_m": [pytest.approx(HELD_FLOOR_OHM_M), pytest.approx(1e5)],
         "tolerance": 0.05,
         "cells": int(rho_held.sum()),
         "core_cells": int((rho_held & core).sum()),
     }
     ceiling = metadata["chargeability_held_at_bound"]
-    assert ceiling["field"] == ip_inversion_3d.CHARGEABILITY_AT_BOUND
+    assert ceiling["field"] == ip_volume_bodies.CHARGEABILITY_AT_BOUND
     assert ceiling["bounds_mv_v"] == [pytest.approx(HELD_CEILING_MV_V)]
     assert ceiling["cells"] == int(charge_held.sum()) and ceiling["core_cells"] > 0
 
@@ -767,15 +786,18 @@ def test_the_view_contours_a_conductor_as_its_run_did(held):
     _solids_lie_within_their_shells(shells)
 
 
-#: The resistivity ceiling the ``ceiling`` run is given, just above the 200 ohm m ground around
-#: the block: the fit pushes much of that ground past it and holds it there.
-CEILING_OHM_M = 230.0
+#: The resistivity ceiling the ``ceiling`` run is given, just under the 200 ohm m ground around
+#: the block: the fit pushes most of that ground up to it and holds it there. It lies above the
+#: model the fit starts from (the readings' median apparent resistivity, 183 ohm m); a ceiling
+#: under that holds every cell from the first step and leaves no ground to draw.
+CEILING_OHM_M = 190.0
 
 
 @pytest.fixture(scope="module")
 def ceiling(tmp_path_factory):
     """The two lines over the block, inverted with a resistivity ceiling the ground around the
-    block lies close to, so the DC fit holds a large share of the model at the ceiling."""
+    block lies beyond, so the DC fit holds a large share of the model at the ceiling. The
+    readings carry 2 % noise and are fitted to 2 %."""
 
     return _invert(
         tmp_path_factory.mktemp("ip3d_ceiling"),
@@ -785,6 +807,7 @@ def ceiling(tmp_path_factory):
         max_iterations=6,
         doi=False,
         slice_depths_m=(30.0,),
+        dc_relative_error=0.02,
         conductivity_min=1.0 / CEILING_OHM_M,
     )
 
@@ -805,7 +828,7 @@ def test_cells_held_at_the_resistivity_ceiling_are_in_no_resistor(ceiling):
     model = pv.read(result.model)
     core = np.asarray(model.cell_data["in_core"]) > 0.5
     rho = np.asarray(model.cell_data["resistivity_ohm_m"])
-    held = np.asarray(model.cell_data[ip_inversion_3d.RESISTIVITY_AT_BOUND]) > 0.5
+    held = np.asarray(model.cell_data[ip_volume_bodies.RESISTIVITY_AT_BOUND]) > 0.5
     assert np.allclose(rho[held], CEILING_OHM_M, rtol=0.05)
     # So much of the core is held that, counted in, the ceiling itself would be the 90th
     # percentile and the resistors would wrap the held ground.
@@ -819,7 +842,7 @@ def test_cells_held_at_the_resistivity_ceiling_are_in_no_resistor(ceiling):
     )
     assert resistors["contour_scale"] == "log10"
     assert resistors["held_at_bound"] == {
-        "field": ip_inversion_3d.RESISTIVITY_AT_BOUND,
+        "field": ip_volume_bodies.RESISTIVITY_AT_BOUND,
         "bounds_ohm_m": [pytest.approx(0.1), pytest.approx(CEILING_OHM_M)],
         "tolerance": 0.05,
         "cells": int(held.sum()),
@@ -832,7 +855,7 @@ def test_cells_held_at_the_resistivity_ceiling_are_in_no_resistor(ceiling):
     )
     assert manifest["contour_scale"] == {"resistivity": "log10"}
     assert manifest["held_at_bound"] == {
-        "resistivity": {"field": ip_inversion_3d.RESISTIVITY_AT_BOUND, "cells": int(held.sum())}
+        "resistivity": {"field": ip_volume_bodies.RESISTIVITY_AT_BOUND, "cells": int(held.sum())}
     }
     shells = [
         b
@@ -841,7 +864,7 @@ def test_cells_held_at_the_resistivity_ceiling_are_in_no_resistor(ceiling):
     ]
     assert {b["percentile"] for b in shells} == {90.0, 97.0}
     assert {(b["contour_scale"], b["held_at_bound_field"]) for b in shells} == {
-        ("log10", ip_inversion_3d.RESISTIVITY_AT_BOUND)
+        ("log10", ip_volume_bodies.RESISTIVITY_AT_BOUND)
     }
     # Every cell left in lies below the ceiling's tolerance, and so does every resistor level.
     assert all(b["unit"] == "ohm m" for b in shells)
@@ -884,7 +907,7 @@ def test_a_run_written_before_the_resistor_shells_still_loads(inverted, tmp_path
         out / "inversion" / ip_inversion_3d.IP3D_SCOPE,
         tmp_path / "inversion" / ip_inversion_3d.IP3D_SCOPE,
         ignore=shutil.ignore_patterns(
-            f"{ip_inversion_3d.IP3D_RESISTOR_SCOPE}_*", f"{ip_inversion_3d.IP3D_CLASS_SCOPE}_*"
+            f"{ip_inversion_3d.IP3D_RESISTOR_SCOPE}_*", f"{IP3D_CLASS_SCOPE}_*"
         ),
     )
     shells = bodies.load_bodies(tmp_path / "inversion")

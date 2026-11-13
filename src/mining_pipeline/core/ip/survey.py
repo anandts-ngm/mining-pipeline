@@ -25,7 +25,7 @@ from mining_pipeline.core.datasets.files import dataset_files, dataset_sha256
 from mining_pipeline.core.datasets.run_artifacts import sha256_file
 from mining_pipeline.core.spatial import vector_io
 
-from .contracts import ChargeabilityDefinition
+from .contracts import ChargeabilityDefinition, RemoteElectrode, RemoteElectrodes
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import geopandas as gpd
@@ -68,6 +68,8 @@ class IpLineDelivery:
     #: The chargeability definition of receiver files that do not state their own.
     chargeability: ChargeabilityDefinition | None = None
     area: str | None = None
+    #: Where the line's remote electrodes stood, in the station table's CRS, when declared.
+    remote_electrodes: RemoteElectrodes | None = None
 
     @property
     def receivers(self) -> tuple[Path, ...]:
@@ -531,10 +533,49 @@ def _interpolate(x: np.ndarray, chain: np.ndarray, values: np.ndarray) -> np.nda
     return np.where(x > chain[-1], values[-1] + (x - chain[-1]) * right_slope, result)
 
 
+def remote_electrodes_placed(
+    delivery: IpLineDelivery, *, epsg: int, source_crs=None
+) -> RemoteElectrodes | None:
+    """The line's declared remote electrodes in the target CRS, transformed as its station
+    table's coordinates are; ``None`` where it declares none."""
+
+    declared = delivery.remote_electrodes
+    if declared is None:
+        return None
+    if source_crs is None:
+        raise ValueError(
+            f"{delivery.line_id}: a declared remote electrode has no declared source CRS"
+        )
+    import geopandas as gpd
+    from pyproj import CRS
+    from shapely.geometry import Point
+
+    from mining_pipeline.core.spatial.vector_io import to_target_crs
+
+    placed: dict[str, RemoteElectrode] = {}
+    for end, electrode in (("b", declared.b), ("n", declared.n)):
+        if electrode is None:
+            continue
+        point = to_target_crs(
+            gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+                geometry=[Point(electrode.easting, electrode.northing)],
+                crs=CRS.from_user_input(source_crs),
+            ),
+            epsg,
+        ).geometry.iloc[0]
+        placed[end] = RemoteElectrode(
+            float(point.x), float(point.y), electrode.elevation_m, electrode.basis
+        )
+    return RemoteElectrodes(**placed)
+
+
 def line_record(
-    delivery: IpLineDelivery, stations, readings, *, boundary=None, repeats=()
+    delivery: IpLineDelivery, stations, readings, *, boundary=None, repeats=(), remote=None
 ) -> dict[str, Any]:
-    """One row describing the line: extent, spacing, counts, instrument, what the inversion is."""
+    """One row describing the line: extent, spacing, counts, instrument, what the inversion is.
+
+    ``remote`` is the line's declared remote electrodes in the CRS of ``stations``
+    (``remote_electrodes_placed``)."""
 
     from shapely.geometry import LineString
 
@@ -584,6 +625,7 @@ def line_record(
         if delivery.chargeability is not None
         else "",
         "chargeability": raw.get("chargeability", ""),
+        "remote_electrodes": json.dumps(remote.record()) if remote is not None else "",
         "stored_to_recomputed_rho": raw.get("stored_to_recomputed_rho", float("nan")),
         "area": delivery.area or "",
         "repeat_files": ", ".join(path.name for path in delivery.repeat_binaries),
@@ -655,7 +697,16 @@ def build_ip_line_support(
         repeats = _repeat_records(delivery)
         repeat_records.extend(repeats)
         line_rows.append(
-            line_record(delivery, stations, readings, boundary=boundary_geom, repeats=repeats)
+            line_record(
+                delivery,
+                stations,
+                readings,
+                boundary=boundary_geom,
+                repeats=repeats,
+                remote=remote_electrodes_placed(
+                    delivery, epsg=target_epsg, source_crs=station_source_crs
+                ),
+            )
         )
         station_frames.append(stations)
         reading_frames.append(readings)

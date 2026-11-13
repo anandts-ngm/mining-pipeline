@@ -4,32 +4,26 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, NamedTuple
+from typing import Any
 
 import numpy as np
 
 from mining_pipeline.core.datasets.run_artifacts import sha256_file
-from mining_pipeline.core.sensitivity_doi import sensitivity_floor
 
 from .chargeability_groups import (
-    SPLIT_BASIS,
     ChargeabilityGroup,
     chargeability_groups,
-    class_ratios,
     merged,
     owners,
     partition,
-    resistivity_split,
     run_support,
 )
 from .contracts import (
     CHARGEABILITY_GROUP_FIELD,
-    CLASS_FIELDS,
-    CLASS_UNIT,
-    IP3D_CLASS_SCOPE,
     IP3D_CONDUCTOR_SCOPE,
     IP3D_RESISTOR_SCOPE,
     IP3D_SCOPE,
@@ -38,6 +32,7 @@ from .contracts import (
 )
 from .depth_of_investigation import DoiGeometry
 from .geometry import (
+    REMOTE_RATIO_COLUMN,
     DrapedChargeability,
     chainage_mapper,
     classify_array,
@@ -45,21 +40,37 @@ from .geometry import (
     drape_readings,
     geometric_factor,
     next_power_of_two,
+    place_remote_electrodes,
+    remote_located,
 )
-from .inversion import ElectricalModels, solve_chargeability, solve_models
+from .inversion import solve_chargeability, solve_models
 from .model_support import (
-    BOUND_RELATIVE_TOLERANCE,
-    at_bound,
     electrical_model_support,
-    member_bounds,
     resistivity_model_support,
 )
 from .quality import assess_readings, qc_summary
-from .readers import read_line
-from .results import attach_chargeability, attach_fit, inversion_metadata
+from .readers import read_line, remote_electrodes
+from .results import (
+    REMOTE_AT_INFINITY,
+    REMOTE_MODELLED,
+    attach_chargeability,
+    attach_fit,
+    inversion_metadata,
+    remote_electrodes_record,
+)
 from .section_products import chargeable_level
 from .storage import MANIFEST, publish_collection
 from .survey import ambiguous_station_positions, station_geometry
+from .volume_bodies import (
+    CHARGEABILITY_AT_BOUND,
+    RESISTIVITY_SHELLS,
+    Charged,
+    Shells,
+    held_at_bounds,
+    write_chargeability_bodies,
+    write_class_bodies,
+    write_resistivity_bodies,
+)
 from .volume_outputs import CAVEAT, write_depth_slices, write_geopackage
 
 __all__ = [
@@ -73,15 +84,6 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-#: The model fields marking the cells each fit held at a bound it was given
-#: (``model_support.at_bound`` on the fit's recorded bounds): 1 where held, 0 elsewhere. Such a
-#: cell is set by the limit, not by the readings, so the bodies leave it out, and a view
-#: contouring the model again reads which cells to leave out here.
-RESISTIVITY_AT_BOUND = "resistivity_at_bound"
-CHARGEABILITY_AT_BOUND = "chargeability_at_bound"
-#: The scale the conductor and resistor shells are contoured on
-#: (``contour_levels.CONTOUR_SCALES``). The chargeability bodies keep to the linear scale.
-RESISTIVITY_CONTOUR_SCALE = "log10"
 IP3D_SUFFIX = "_Phase11_IP_Inversion_3D"
 #: The QC reason of a reading left out of the chargeability fit because its line is inverted
 #: for resistivity only (``Settings3D.resistivity_only_lines``).
@@ -127,6 +129,7 @@ def _line_readings(ip_support, terrain_of):
             frame[f"e_{end}"], frame[f"n_{end}"] = e, n
             frame[f"z_{end}_terrain"] = z_terrain
             frame[f"z_{end}_station"] = z_station
+        remotes = _place_remotes(frame, line, terrain_of)
         if geometry["status"] == "ambiguous":
             frame["station_geometry_ambiguous"] = ambiguous
         frame.insert(0, "line_id", line_id)
@@ -148,6 +151,7 @@ def _line_readings(ip_support, terrain_of):
                 "electrode_spacing_m": float(line.get("electrode_spacing_m") or 0) or None,
                 "station_vs_dem_elevation_median_m": float(np.nanmedian(offsets)),
                 "station_vs_dem_elevation_max_abs_m": float(np.nanmax(np.abs(offsets))),
+                **({"remote_electrodes": remotes} if remotes else {}),
             }
         )
     if not frames:
@@ -157,11 +161,55 @@ def _line_readings(ip_support, terrain_of):
         combined["station_geometry_ambiguous"] = (
             combined["station_geometry_ambiguous"].fillna(False).astype(bool)
         )
+    # Only the lines that declare a remote electrode carry its flag; the others placed none.
+    for flag in ("remote_b_located", "remote_n_located"):
+        if flag in combined:
+            combined[flag] = combined[flag].fillna(False).astype(bool)
     return combined, tuple(line_facts)
 
 
+def _place_remotes(frame, line, terrain_of) -> dict[str, dict[str, Any]]:
+    """Stand the remote electrodes ``line`` declares where they are declared, in the mapped
+    coordinates of ``frame``'s readings, and return what the run records of the line's remote
+    electrodes (``geometry.PlacedRemotes.record``).
+
+    A placed electrode is then an electrode of the model like the line's others: on the DEM at
+    its position, or at its declared elevation where the DEM does not reach it. It keeps its
+    ``remote`` flag, which is what keeps it out of the footprint, the core and the spacings.
+    """
+
+    declared = remote_electrodes(line)
+    placed = place_remote_electrodes(
+        frame, declared, _locations(frame), line_id=str(line["line_id"]), terrain_of=terrain_of
+    )
+    for end, (easting, northing, height) in placed.positions.items():
+        rows = remote_located(frame, end)
+        frame.loc[rows, f"e_{end}"] = easting
+        frame.loc[rows, f"n_{end}"] = northing
+        frame.loc[rows, f"z_{end}_terrain"] = height
+        frame.loc[rows, f"z_{end}_station"] = getattr(declared, end).elevation_m
+    return placed.record
+
+
+def _placed_remotes(frame) -> np.ndarray:
+    """The distinct positions ``(e, n, z)`` of the remote electrodes the lines placed."""
+
+    positions = [np.empty((0, 3))]
+    for end in "bn":
+        rows = remote_located(frame, end)
+        positions.append(
+            np.c_[
+                frame.loc[rows, f"e_{end}"],
+                frame.loc[rows, f"n_{end}"],
+                frame.loc[rows, f"z_{end}_terrain"],
+            ]
+        )
+    return np.unique(np.round(np.vstack(positions).astype(float), 3), axis=0)
+
+
 def _electrodes(frame) -> np.ndarray:
-    """Unique electrode positions ``(e, n, z)`` across every line."""
+    """Unique electrode positions ``(e, n, z)`` across every line, their remote electrodes left
+    out, placed or not: these are the electrodes that say where the survey is."""
 
     positions = []
     for end in "abmn":
@@ -417,10 +465,29 @@ def _blank_chargeability(models: dict[str, np.ndarray], cells: np.ndarray):
     }
 
 
-def _build_mesh(frame, electrodes, terrain_of, settings: Settings3D, line_facts):
+#: The octree level, counted from the finest (1), of the cells that follow the surface over the
+#: ground a mesh holds only to reach a placed remote electrode: 5 is sixteen core cells, 400 m
+#: for a 25 m core cell, against the four core cells of the lines' own padding.
+REMOTE_SURFACE_LEVEL = 5
+
+
+def _padded_axis(low: float, high: float, pad: float, cell: float) -> tuple[float, int]:
+    """Where a mesh axis starts and how many core cells it holds: the span from ``low`` to
+    ``high`` with ``pad`` on either side, widened about its middle to a power-of-two count."""
+
+    count = next_power_of_two((high - low + 2 * pad) / cell, minimum=1.0)
+    return low - pad - ((count * cell) - (high - low + 2 * pad)) / 2.0, count
+
+
+def _build_mesh(frame, electrodes, terrain_of, settings: Settings3D, line_facts, remotes=None):
     """A topography-following octree: fine around electrodes, one level coarser between lines.
     Its core cell is the declared one or a fraction of the lines' shortest electrode spacing
-    (``_core_cell``)."""
+    (``_core_cell``).
+
+    ``remotes`` are the positions of the remote electrodes the lines placed
+    (``_placed_remotes``). The mesh reaches the padding beyond each as it does beyond the
+    lines' electrodes, and each stands in the finest cells; the modelled depth and every
+    refinement of the surveyed ground still follow the lines' own electrodes."""
 
     from discretize import TreeMesh
     from discretize.utils import active_from_xyz
@@ -447,12 +514,25 @@ def _build_mesh(frame, electrodes, terrain_of, settings: Settings3D, line_facts)
     x_min, y_min = electrodes[:, 0].min(), electrodes[:, 1].min()
     x_max, y_max = electrodes[:, 0].max(), electrodes[:, 1].max()
     pad = settings.padding_m
-    nx = next_power_of_two((x_max - x_min + 2 * pad) / cell, minimum=1.0)
-    ny = next_power_of_two((y_max - y_min + 2 * pad) / cell, minimum=1.0)
-    origin_x = x_min - pad - ((nx * cell) - (x_max - x_min + 2 * pad)) / 2.0
-    origin_y = y_min - pad - ((ny * cell) - (y_max - y_min + 2 * pad)) / 2.0
-    # The topography over the whole padded footprint, sampled at two cells.
     step = 2 * cell
+    origin_x, nx = _padded_axis(x_min, x_max, pad, cell)
+    origin_y, ny = _padded_axis(y_min, y_max, pad, cell)
+    remotes = np.empty((0, 3)) if remotes is None else np.asarray(remotes, dtype=float)
+    # The ground the lines' own mesh holds, which a mesh reaching a remote electrode keeps as
+    # it is: the same cells at the same places, with coarse ground added around them.
+    own = (origin_x, origin_x + nx * cell, origin_y, origin_y + ny * cell)
+    if len(remotes):
+        held = np.vstack([electrodes, remotes])
+        (low_x, low_y), (high_x, high_y) = held[:, :2].min(axis=0), held[:, :2].max(axis=0)
+        reach_x, nx = _padded_axis(low_x, high_x, pad, cell)
+        reach_y, ny = _padded_axis(low_y, high_y, pad, cell)
+        # Moved by whole topography steps from the lines' own origin, so every fine cell and
+        # every topography sample of the lines' own mesh falls where it did. An electrode's
+        # modelled response depends on where it stands in its cell, and it must not change
+        # because a remote electrode was placed. The padding gives up at most one core cell.
+        origin_x = own[0] - round((own[0] - reach_x) / step) * step
+        origin_y = own[2] - round((own[2] - reach_y) / step) * step
+    # The topography over the whole padded footprint, sampled at two cells.
     gx = np.arange(origin_x, origin_x + nx * cell + step, step)
     gy = np.arange(origin_y, origin_y + ny * cell + step, step)
     xx, yy = np.meshgrid(gx, gy)
@@ -461,15 +541,37 @@ def _build_mesh(frame, electrodes, terrain_of, settings: Settings3D, line_facts)
     if not finite.all():
         zz[~finite] = float(np.nanmedian(zz)) if finite.any() else float(electrodes[:, 2].mean())
     topo = np.c_[xx.ravel(), yy.ravel(), zz]
-    z_top = float(max(zz.max(), electrodes[:, 2].max())) + 2 * cell
+    surveyed = topo
+    if len(remotes):
+        edge = cell / 2.0
+        surveyed = topo[
+            (topo[:, 0] >= own[0] - edge)
+            & (topo[:, 0] <= own[1] + edge)
+            & (topo[:, 1] >= own[2] - edge)
+            & (topo[:, 1] <= own[3] + edge)
+        ]
+    z_top = float(max(surveyed[:, 2].max(), electrodes[:, 2].max())) + 2 * cell
+    if len(remotes):
+        # Ground beyond the lines' own mesh may stand higher: whole cells are added on top, so
+        # the layers of the lines' own mesh stay where they were.
+        z_top += math.ceil(max(float(zz.max()) + 2 * cell - z_top, 0.0) / cell) * cell
     z_bottom = float(electrodes[:, 2].min()) - depth - pad
     nz = next_power_of_two((z_top - z_bottom) / cell, minimum=1.0)
     origin = [origin_x, origin_y, z_top - nz * cell]
     mesh = TreeMesh(
         [[(cell, nx)], [(cell, ny)], [(cell, nz)]], origin=origin, diagonal_balance=True
     )
-    # Surface: two fine cells then two at twice the size, everywhere the mesh has ground.
-    mesh.refine_surface(topo, level=-3, padding_cells_by_level=[2, 2], finalize=False)
+    if len(remotes):
+        # The ground the mesh holds only to reach a remote electrode carries no reading. Its
+        # surface is followed in coarse cells, and the refinement below keeps to the ground of
+        # the lines' own mesh, so reaching the remote does not cost that mesh's surface cells
+        # over again in the padding.
+        mesh.refine_surface(
+            topo, level=-min(REMOTE_SURFACE_LEVEL, mesh.max_level + 1), finalize=False
+        )
+    # Surface: two fine cells then two at twice the size, everywhere the lines' own mesh has
+    # ground.
+    mesh.refine_surface(surveyed, level=-3, padding_cells_by_level=[2, 2], finalize=False)
     core_topo = topo[
         (topo[:, 0] >= x_min - 2 * spacing)
         & (topo[:, 0] <= x_max + 2 * spacing)
@@ -480,6 +582,11 @@ def _build_mesh(frame, electrodes, terrain_of, settings: Settings3D, line_facts)
         mesh.refine_surface(core_topo, level=-1, padding_cells_by_level=[2, 2], finalize=False)
     # Electrodes: the finest cells around each, so the potential singularity is resolved.
     mesh.refine_points(electrodes, level=-1, padding_cells_by_level=[4, 4, 2], finalize=False)
+    if len(remotes):
+        # No reading is taken near a remote electrode, so its singularity need not be resolved
+        # as the lines' is; fine cells at it put its current into the ground at its own place
+        # and height instead of spreading it over the corners of a padding cell.
+        mesh.refine_points(remotes, level=-1, padding_cells_by_level=[2, 2, 2], finalize=False)
     # The ground under each line, down to the modelled depth, one level coarser: the ground the
     # data can speak about must not be padding cells. A curtain under every line rather than the
     # box around them all, so the unmeasured ground between lines a few hundred metres apart
@@ -499,7 +606,7 @@ def _locations(frame):
     }
 
 
-def _physical_factors(frame):
+def _physical_factors(frame, *, remotes_at_infinity: bool = False):
     """Geometric factors from the mapped 3-D electrode positions, not the line chainages."""
 
     physical_geometry = frame.copy()
@@ -507,7 +614,40 @@ def _physical_factors(frame):
         physical_geometry[f"x_{end}"] = frame[f"e_{end}"]
         physical_geometry[f"y_{end}"] = frame[f"n_{end}"]
         physical_geometry[f"z_{end}"] = frame[f"z_{end}_terrain"]
-    return geometric_factor(physical_geometry)
+    return geometric_factor(physical_geometry, remotes_at_infinity=remotes_at_infinity)
+
+
+def _record_remotes(frame, line_facts, factors: np.ndarray) -> list[str]:
+    """Complete each line's record of its remote electrodes with how the model treats them and,
+    for one standing at a declared position, the size of its effect on the line's readings
+    (``results.remote_electrodes_record``); those readings gain the ratio itself
+    (``REMOTE_RATIO_COLUMN``). Returns the run's notes on it."""
+
+    placed = remote_located(frame, "b") | remote_located(frame, "n")
+    ratio = np.ones(len(frame))
+    if placed.any():
+        at_infinity = _physical_factors(frame, remotes_at_infinity=True)
+        ratio = np.where(placed, np.asarray(factors, dtype=float) / at_infinity, 1.0)
+        frame[REMOTE_RATIO_COLUMN] = ratio
+    stated: dict[str, list[str]] = {}
+    for facts in line_facts:
+        if "remote_electrodes" not in facts:
+            continue
+        own = (frame["line_id"] == facts["line_id"]).to_numpy(bool)
+        record = remote_electrodes_record(
+            facts["remote_electrodes"], frame[own], ratio[own], treatment=REMOTE_MODELLED
+        )
+        facts["remote_electrodes"] = record
+        for end, item in record.items():
+            where = (
+                f"modelled at {item['easting']:.0f} E, {item['northing']:.0f} N"
+                if item["placed"]
+                else REMOTE_AT_INFINITY
+            )
+            stated.setdefault(f"remote electrode {end.upper()} {where}", []).append(
+                str(facts["line_id"])
+            )
+    return [f"{', '.join(lines)}: {statement}." for statement, lines in stated.items()]
 
 
 def invert_lines_3d(
@@ -629,9 +769,10 @@ def _invert_lines_3d(
     qc_path = deliverables / f"{data_prefix}{IP3D_SUFFIX}_QC_v01.parquet"
     qc.to_parquet(qc_path, index=False)
     electrodes = _electrodes(frame)
+    remotes = _placed_remotes(frame)
     spacing = _electrode_spacing(line_facts)
     mesh, active, topo, cell, depth = _build_mesh(
-        frame, electrodes, terrain_of, settings, line_facts
+        frame, electrodes, terrain_of, settings, line_facts, remotes
     )
     n_active = int(active.sum())
     log.info(
@@ -644,9 +785,12 @@ def _invert_lines_3d(
         len(frame),
     )
 
-    draped = drape_readings(frame, _locations, mesh, active, factors_of=_physical_factors)
+    draped = drape_readings(
+        frame, _locations, mesh, active, factors_of=_physical_factors, place_remotes=True
+    )
     frame, background_rho = draped.readings, draped.background_rho
     notes.extend(draped.notes)
+    notes += _record_remotes(frame, line_facts, draped.geometric_factors)
 
     centres = mesh.cell_centers
     ground = np.asarray(terrain_of(centres[:, 0], centres[:, 1]), dtype=float)
@@ -692,16 +836,16 @@ def _invert_lines_3d(
     frame.to_parquet(data_path, index=False)
 
     # ------------------------------------------------------------------ model on the mesh
-    rho_held = _held_at_bounds(fitted, sigma, fitted.ip.model)[0]
+    rho_held = held_at_bounds(fitted, sigma, fitted.ip.model)[0]
     volumes = mesh.cell_volumes[active]
     charged = []
     for group, fit, outline, columns in zip(groups, fits, grounds, under, strict=True):
-        held = _held_at_bounds(fit, sigma, fit.ip.model)[1]
+        held = held_at_bounds(fit, sigma, fit.ip.model)[1]
         doi, basis = fit.judged_doi("ip")
         core = in_depth & columns
         free = core & ~held.cells
         threshold = _chargeable_threshold(fit.ip.model * 1000.0, doi, free, volumes, settings)
-        charged.append(_Charged(group, fit, outline, core, held, doi, basis, threshold))
+        charged.append(Charged(group, fit, outline, core, held, doi, basis, threshold))
     owner = owners(
         centres[active, 0],
         centres[active, 1],
@@ -724,7 +868,7 @@ def _invert_lines_3d(
         )
         for record, c in zip(records, charged, strict=True)
     ]
-    contour = _Shells(
+    contour = Shells(
         centres=centres[active],
         widths=widths,
         output_dir=scope_dir,
@@ -735,7 +879,7 @@ def _invert_lines_3d(
         settings=settings,
     )
     # The class fields join the model before it is written, so a view contours them again.
-    classes = _write_class_bodies(
+    classes = write_class_bodies(
         contour, models, active, charged, owner, rho_held, volumes, in_core_active,
         run_support(supports),
     )  # fmt: skip
@@ -753,10 +897,10 @@ def _invert_lines_3d(
     body_outputs = [
         path
         for c, support in zip(charged, supports, strict=True)
-        for path in _write_chargeability_bodies(contour, c, support)
+        for path in write_chargeability_bodies(contour, c, support)
     ]
     body_outputs += classes.outputs
-    resistivity_outputs, resistivity_records = _write_resistivity_bodies(
+    resistivity_outputs, resistivity_records = write_resistivity_bodies(
         scope_dir,
         settings,
         centres=centres[active],
@@ -835,6 +979,17 @@ def _invert_lines_3d(
             "depth_core_m": depth,
             "padding_m": settings.padding_m,
             "solver": fitted.dc.metadata["linear_solver"],
+            # The placed remote electrodes the mesh was extended to hold, as it models them.
+            **(
+                {
+                    "remote_electrodes": [
+                        {"easting": e, "northing": n, "elevation_m": z}
+                        for e, n, z in remotes.tolist()
+                    ]
+                }
+                if len(remotes)
+                else {}
+            ),
         },
         "depth_core_m": depth,
         **support_metadata,
@@ -918,6 +1073,7 @@ def _fit(mesh, active, draped, groups, geometries, settings, checkpoint_dir):
                 _locations,
                 mesh,
                 active,
+                place_remotes=True,
             )
             for group in groups
         ]
@@ -948,39 +1104,6 @@ def _fit(mesh, active, draped, groups, geometries, settings, checkpoint_dir):
         for survey, geometry in zip(surveys[1:], geometries[1:], strict=True)
     ]
     return surveys, fits
-
-
-class _Charged(NamedTuple):
-    """One chargeability fit as the model draws it: its group, fit, ground (outline and
-    basis), core (its ground to the depth core), cells held at its ceiling, judged DOI index
-    and its basis, and its chargeable threshold."""
-
-    group: ChargeabilityGroup
-    fit: ElectricalModels
-    ground: tuple[Any, str]
-    core: np.ndarray
-    held: HeldCells
-    doi: np.ndarray
-    doi_basis: str | None
-    threshold: float
-
-
-class _Shells(NamedTuple):
-    """What every body set of the model is contoured with."""
-
-    centres: np.ndarray
-    widths: np.ndarray
-    output_dir: Path
-    cell: float
-    depth: float
-    epsg: int
-    terrain_of: Any
-    settings: Settings3D
-
-
-class _Classes(NamedTuple):
-    outputs: tuple[Path, ...]
-    record: dict[str, Any]
 
 
 def _lines_of(line_facts, group: ChargeabilityGroup, count: int) -> list[dict]:
@@ -1046,140 +1169,7 @@ def _model_fields(
     return models
 
 
-def _write_chargeability_bodies(shells: _Shells, c: _Charged, support) -> tuple[Path, ...]:
-    """One fit's chargeability shells at its percentiles and its chargeable threshold, within
-    its own ground, under its own scope."""
-
-    from mining_pipeline.core.magnetics import bodies as iso_bodies
-
-    settings = shells.settings
-    return iso_bodies.write_scope_bodies(
-        centres=shells.centres,
-        widths=shells.widths,
-        quantities={"chargeability": c.fit.ip.model * 1000.0},
-        output_dir=shells.output_dir,
-        scope=c.group.scope,
-        cell=shells.cell,
-        epsg=shells.epsg,
-        terrain_of=shells.terrain_of,
-        levels=settings.body_levels,
-        max_depth_m=shells.depth,
-        footprint_geometry=c.ground[0],
-        footprint_basis=c.ground[1],
-        sensitivity={"chargeability": c.fit.ip.sensitivity},
-        min_sensitivity_percentile=settings.body_min_sensitivity_percentile,
-        absolute_levels_si=(c.threshold,),
-        doi_index=c.doi if np.isfinite(c.doi).any() else None,
-        doi_threshold=settings.doi_threshold,
-        doi_basis={"chargeability": c.doi_basis},
-        level_unit="mV/V",
-        model_support={"chargeability": support},
-        held_at_bound={"chargeability": (c.held.field, c.held.cells)},
-    )
-
-
-def _write_class_bodies(
-    shells: _Shells, models, active, charged, owner, rho_held, volumes, in_core_active, support
-) -> _Classes:
-    """The chargeable ground split by the resistivity around it (``IP3D_CLASS_SCOPE``), and the
-    record the run keeps of it; the class fields are added to ``models``.
-
-    The split is the median resistivity of the model's resolved core
-    (``chargeability_groups.SPLIT_BASIS``), the rule the deposit evidence divides chargeable
-    ground by. A cell is classed only where both its values are known: inside a fit's ground,
-    the resistivity's depth of investigation and the fit's sensitivity cutoff, and held at no
-    bound by either fit; every other cell is blank, so a class shell ends where its kind of
-    ground is no longer known. Each class is contoured at 1, its fit's chargeable threshold."""
-
-    from shapely.ops import unary_union
-
-    from mining_pipeline.core.magnetics import bodies as iso_bodies
-
-    settings = shells.settings
-    fitted = charged[0].fit
-    dc_doi, dc_basis = fitted.judged_doi("dc")
-    resolved = (
-        np.isfinite(dc_doi) & (dc_doi <= settings.doi_threshold)
-        if np.isfinite(dc_doi).any()
-        else np.ones(len(dc_doi), dtype=bool)
-    )
-    resistivity = models["resistivity_ohm_m"][active]
-    split = resistivity_split(resistivity, in_core_active & resolved & ~rho_held.cells, volumes)
-    if split is None:
-        return _Classes((), {})
-    keep = resolved & ~rho_held.cells
-    thresholds = np.full(len(owner), np.nan)
-    inside = np.zeros(len(owner), dtype=bool)
-    for number, c in enumerate(charged, 1):
-        own = owner == number
-        thresholds[own] = c.threshold
-        sensitivity = np.asarray(c.fit.ip.sensitivity, float)
-        # The cut the fit's own chargeability shells take (``bodies.write_scope_bodies``): a
-        # share of its core's volume.
-        seen = sensitivity >= sensitivity_floor(
-            sensitivity, volumes, settings.body_min_sensitivity_percentile, c.core
-        )
-        inside |= own & c.core & ~c.held.cells & seen
-    ratios = class_ratios(
-        models["chargeability_mv_v"][active], thresholds, resistivity, split, keep & inside
-    )
-    for quantity, values in ratios.items():
-        out = np.full(len(models["resistivity_ohm_m"]), np.nan)
-        out[active] = values
-        models[CLASS_FIELDS[quantity]] = out
-    footprint = unary_union([c.ground[0] for c in charged])
-    basis = (
-        charged[0].ground[1]
-        if len(charged) == 1
-        else "the grounds of the model's chargeability fits, joined"
-    )
-    doi = models["doi_ip_index"][active]
-    bases = {c.doi_basis for c in charged}
-    outputs = iso_bodies.write_scope_bodies(
-        centres=shells.centres,
-        widths=shells.widths,
-        quantities=ratios,
-        output_dir=shells.output_dir,
-        scope=IP3D_CLASS_SCOPE,
-        cell=shells.cell,
-        epsg=shells.epsg,
-        terrain_of=shells.terrain_of,
-        levels=(),
-        max_depth_m=shells.depth,
-        footprint_geometry=footprint,
-        footprint_basis=basis,
-        absolute_levels_si=(1.0,),
-        doi_index=doi if np.isfinite(doi).any() else None,
-        doi_threshold=settings.doi_threshold,
-        doi_basis={
-            quantity: next(iter(bases)) if len(bases) == 1 else "each fit's own"
-            for quantity in ratios
-        },
-        level_unit=CLASS_UNIT,
-        model_support=dict.fromkeys(ratios, support),
-        # A class holds only the cells of its own kind of ground, so its shell is that
-        # ground's chargeable part even where most of the kind is chargeable.
-        wrap_most=True,
-    )
-    return _Classes(
-        tuple(outputs),
-        {
-            "chargeable_classes": {
-                "scope": IP3D_CLASS_SCOPE,
-                "fields": dict(CLASS_FIELDS),
-                "level": 1.0,
-                "unit": CLASS_UNIT,
-                "resistivity_split_ohm_m": split,
-                "resistivity_split_basis": SPLIT_BASIS,
-                "dc_doi_basis": dc_basis,
-                "footprint_wkt": footprint.wkt,
-                "footprint_basis": basis,
-            }
-        },
-    )
-
-
-def _group_record(c: _Charged, record: dict, support, readings: int) -> dict[str, Any]:
+def _group_record(c: Charged, record: dict, support, readings: int) -> dict[str, Any]:
     """What the run records of one chargeability fit of a model with several
     (``contracts.chargeability_views`` reads it back)."""
 
@@ -1198,153 +1188,6 @@ def _group_record(c: _Charged, record: dict, support, readings: int) -> dict[str
         "footprint_basis": c.ground[1],
         "model_support": support.fields(),
     }
-
-
-class ResistivityShells(NamedTuple):
-    """A body set the joint model's resistivity is drawn as, beside its chargeability bodies."""
-
-    scope: str
-    #: The quantity its shells are contoured from, and the model field holding it.
-    quantity: str
-    field: str
-    #: The unit its levels are stated in.
-    unit: str
-    #: The key the run's metadata records the set under.
-    record_key: str
-
-
-#: The joint model's resistivity drawn twice, each set at the upper percentiles of its own
-#: quantity: the conductors in conductivity and the resistors in resistivity.
-RESISTIVITY_SHELLS = (
-    ResistivityShells(
-        IP3D_CONDUCTOR_SCOPE, "conductivity", "conductivity_ms_m", "mS/m", "conductor_bodies"
-    ),
-    ResistivityShells(
-        IP3D_RESISTOR_SCOPE, "resistivity", "resistivity_ohm_m", "ohm m", "resistor_bodies"
-    ),
-)
-
-
-def _write_resistivity_bodies(
-    scope_dir: Path,
-    settings: Settings3D,
-    *,
-    centres: np.ndarray,
-    widths: np.ndarray,
-    values: dict[str, np.ndarray],
-    held: HeldCells,
-    core: np.ndarray,
-    cell: float,
-    depth: float,
-    epsg: int,
-    terrain_of,
-    footprint,
-    sensitivity: np.ndarray,
-    doi: tuple[np.ndarray, str | None],
-    support,
-) -> tuple[tuple[Path, ...], dict[str, dict]]:
-    """The joint model's resistivity as body sets of their own (``RESISTIVITY_SHELLS``), and the
-    record the run keeps of each under the set's key.
-
-    Each set is drawn at or above the 90th and 97th percentiles (``settings.body_levels``) of its
-    own quantity, read from the model field ``values`` holds it under: a conductor in
-    conductivity, which is the resistivity at or below its 10th and 3rd percentiles, a resistor
-    in resistivity. Both are the resistivity's own anomalies, so both keep to the ground every
-    line speaks for, a line inverted for resistivity only included (``footprint``, the
-    resistivity's outline and its basis), are cut by the DC sensitivity and judged against the
-    DC depth of investigation (``doi``, the index and the basis it is judged by), and ``support``
-    is the decision state of the resistivity alone.
-
-    The cells the DC fit held at a bound it was given (``held``, marked in the model file by
-    ``RESISTIVITY_AT_BOUND``) are unknown, so they are neither in the percentile population nor
-    inside a shell: a cell held at the floor is no conductor, nor one held at the ceiling a
-    resistor. Both sets are contoured on a logarithmic scale, since the resistivity spans as many
-    decades as the bounds allow and smoothing it on its own scale lets one extreme cell lift its
-    neighbours past the level; the levels are still stated in each set's unit. Each record counts
-    the held cells among the active cells and those of the resistivity's ``core``.
-    """
-
-    from mining_pipeline.core.magnetics import bodies as iso_bodies
-
-    outline, basis = footprint
-    doi_index, doi_basis = doi
-    outputs: tuple[Path, ...] = ()
-    records: dict[str, dict] = {}
-    for shells in RESISTIVITY_SHELLS:
-        quantity = shells.quantity
-        outputs += iso_bodies.write_scope_bodies(
-            centres=centres,
-            widths=widths,
-            quantities={quantity: values[shells.field]},
-            output_dir=scope_dir,
-            scope=shells.scope,
-            cell=cell,
-            epsg=epsg,
-            terrain_of=terrain_of,
-            levels=settings.body_levels,
-            max_depth_m=depth,
-            footprint_geometry=outline,
-            footprint_basis=basis,
-            sensitivity={quantity: sensitivity},
-            min_sensitivity_percentile=settings.body_min_sensitivity_percentile,
-            doi_index=doi_index if np.isfinite(doi_index).any() else None,
-            doi_threshold=settings.doi_threshold,
-            doi_basis={quantity: doi_basis},
-            level_unit=shells.unit,
-            model_support={quantity: support},
-            contour_scale={quantity: RESISTIVITY_CONTOUR_SCALE},
-            held_at_bound={quantity: (held.field, held.cells)},
-        )
-        records[shells.record_key] = {
-            "scope": shells.scope,
-            "quantity": quantity,
-            "field": shells.field,
-            "unit": shells.unit,
-            "contour_scale": RESISTIVITY_CONTOUR_SCALE,
-            "levels_percentile": list(settings.body_levels),
-            "footprint_wkt": outline.wkt,
-            "footprint_basis": basis,
-            "doi_basis": doi_basis,
-            "held_at_bound": held.record(core),
-        }
-    return outputs, records
-
-
-class HeldCells(NamedTuple):
-    """The active cells one fit held at the bounds it was given (``model_support.at_bound``)."""
-
-    #: The model field marking them, 1 where held.
-    field: str
-    #: The bounds in the quantity's unit, under the name the run records them by.
-    bounds: tuple[str, tuple[float, ...]]
-    cells: np.ndarray
-
-    def record(self, core: np.ndarray) -> dict:
-        """What the run records of them: the field, the bounds and tolerance, and how many
-        active cells and cells of the quantity's ``core`` were held."""
-
-        name, bounds = self.bounds
-        return {
-            "field": self.field,
-            name: list(bounds),
-            "tolerance": BOUND_RELATIVE_TOLERANCE,
-            "cells": int(self.cells.sum()),
-            "core_cells": int((self.cells & core).sum()),
-        }
-
-
-def _held_at_bounds(fitted, sigma: np.ndarray, eta: np.ndarray) -> tuple[HeldCells, HeldCells]:
-    """The cells the DC fit held at a resistivity bound and the IP fit at its chargeability
-    ceiling, judged on the bounds each fit recorded, as the model check judges the run's
-    record."""
-
-    bounds = member_bounds({"dc_fit": fitted.dc.metadata, "ip_fit": fitted.ip.metadata})
-    rho = bounds.resistivity_ohm_m if bounds is not None else ()
-    charge = bounds.chargeability_mv_v if bounds is not None else ()
-    return (
-        HeldCells(RESISTIVITY_AT_BOUND, ("bounds_ohm_m", rho), at_bound(1.0 / sigma, rho)),
-        HeldCells(CHARGEABILITY_AT_BOUND, ("bounds_mv_v", charge), at_bound(eta * 1000.0, charge)),
-    )
 
 
 def _chargeable_threshold(chargeability_mv_v, doi, core, volumes, settings: Settings3D) -> float:

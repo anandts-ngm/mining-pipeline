@@ -10,16 +10,19 @@ import numpy as np
 from .contracts import InversionSettings, LineInversion
 from .depth_of_investigation import DoiGeometry
 from .geometry import (
+    REMOTE_RATIO_COLUMN,
     classify_array,
     drape_readings,
+    geometric_factor,
     line_electrodes,
     next_power_of_two,
     pseudo_positions,
+    remote_located,
 )
 from .inversion import solve_models
 from .model_support import electrical_model_support
-from .quality import assess_readings, qc_summary
-from .results import attach_fit, inversion_metadata
+from .quality import REPEAT_SPREAD_DC, assess_readings, qc_summary
+from .results import REMOTE_CORRECTED, attach_fit, inversion_metadata, remote_electrodes_record
 from .section_products import (
     METAL_FACTOR,
     NORMALIZED_CHARGEABILITY,
@@ -132,12 +135,25 @@ def invert_line(
     settings: InversionSettings = InversionSettings(),
     station_spacing_m: float | None = None,
     checkpoint_dir=None,
+    remote_electrodes: dict[str, dict[str, Any]] | None = None,
 ) -> LineInversion:
     """Invert one line's readings on a topography-following 2-D tree mesh.
 
     ``topography`` is an ``(n, 2)`` array of chainage and elevation along the line, covering at
     least the electrodes. Returns the fitted readings, the model cells within the core and the
     chargeable zones the model contains.
+
+    A remote electrode is modelled at infinity: the section's plane is the line's, so it cannot
+    hold an electrode off the line. Where the line declared the electrode's position
+    (``geometry.place_remote_electrodes``, whose record is ``remote_electrodes``), each
+    reading's V/I is fitted as the pole's it stands in for: times the ratio of its geometric
+    factor with the remote at its declared place to the factor with it at infinity
+    (``_as_poles``). Uniform ground then reads its own resistivity, which it does not with the
+    remote's 1/BM and 1/BN terms left out. The limit of the approximation is ground that
+    differs, between the remote and the line, from the reading's apparent resistivity: the
+    error is about that relative difference times the remote's share of the reading (the ratio
+    less one, at most a fifth at Altan Jim's longest separations). The chargeability is fitted
+    as measured, which takes the remote's share of the voltage to be as chargeable as the rest.
     """
 
     import pandas as pd
@@ -165,6 +181,7 @@ def invert_line(
     draped = drape_readings(frame, section.locations, mesh, active)
     frame, order, background_rho = draped.readings, draped.order, draped.background_rho
     notes.extend(draped.notes)
+    pole_ratio = _pole_ratio(frame, draped.geometric_factors, line_id)
 
     # Model cells inside the core: under the line, down to the modelled depth.
     centres = mesh.cell_centers[active]
@@ -180,7 +197,7 @@ def invert_line(
         active,
         draped.survey,
         draped.ip_survey,
-        frame,
+        frame if pole_ratio is None else _as_poles(frame, pole_ratio),
         draped.ip_readings,
         settings,
         background_rho,
@@ -192,7 +209,9 @@ def invert_line(
         ),
     )
     sigma, eta = np.exp(fitted.dc.model), fitted.ip.model
-    attach_fit(frame, fitted, draped.ip_indices, draped.geometric_factors)
+    attach_fit(frame, fitted, draped.ip_indices, draped.geometric_factors, pole_ratio=pole_ratio)
+    if pole_ratio is not None:
+        frame[REMOTE_RATIO_COLUMN] = pole_ratio
     pseudo_x, pseudo_depth = pseudo_positions(frame)
     frame["pseudo_x_m"] = pseudo_x
     frame["pseudo_depth_m"] = pseudo_depth
@@ -231,6 +250,12 @@ def invert_line(
     cells = cells[in_core].reset_index(drop=True)
     add_conductivity_scaled(cells)
     zones, threshold = chargeable_zones(cells, settings, doi_basis=ip_basis)
+    if remote_electrodes is None:
+        remote_electrodes = {
+            end: {"readings": int(qc[f"remote_{end}"].sum()), "placed": False}
+            for end in "bn"
+            if qc[f"remote_{end}"].any()
+        }
     metadata = {
         "line_id": line_id,
         "array": array,
@@ -238,6 +263,18 @@ def invert_line(
         "electrodes": int(len(electrodes)),
         "electrode_spacing_m": spacing,
         "max_separation_m": float(separation.max()),
+        **(
+            {
+                "remote_electrodes": remote_electrodes_record(
+                    remote_electrodes,
+                    frame,
+                    np.ones(len(frame)) if pole_ratio is None else pole_ratio,
+                    treatment=REMOTE_CORRECTED,
+                )
+            }
+            if remote_electrodes
+            else {}
+        ),
         "mesh": {
             "type": "TreeMesh 2D",
             "cells": int(mesh.nC),
@@ -272,6 +309,40 @@ def invert_line(
         notes=tuple(notes),
         qc_readings=qc,
     )
+
+
+def _pole_ratio(frame, factors: np.ndarray, line_id: str) -> np.ndarray | None:
+    """Each reading's geometric factor (``factors``, with its remote electrodes at their
+    declared places) over the factor with them at infinity; ``None`` for a line that placed
+    none, whose readings are fitted as they are."""
+
+    placed = remote_located(frame, "b") | remote_located(frame, "n")
+    if not placed.any():
+        return None
+    ratio = np.asarray(factors, dtype=float) / geometric_factor(frame, remotes_at_infinity=True)
+    ratio = np.where(placed, ratio, 1.0)
+    wrong = ~(np.isfinite(ratio) & (ratio > 0))
+    if wrong.any():
+        # A remote nearer a receiver dipole than the current electrode is turns the voltage
+        # over; no factor then makes the reading a pole's.
+        raise ValueError(
+            f"{line_id}: the declared remote electrode reverses the geometric factor of "
+            f"{int(wrong.sum())} reading(s), so it cannot stand where it is declared"
+        )
+    return ratio
+
+
+def _as_poles(frame, ratio: np.ndarray):
+    """``frame`` with each resistance as a pole would have read it over uniform ground: times
+    ``ratio`` (``_pole_ratio``). The uncertainties the readings bring in ohms, the spread of
+    their repeats and any supplied error, are scaled with them, so each reading keeps its
+    relative uncertainty."""
+
+    poles = frame.copy()
+    for column in ("r_ohm", REPEAT_SPREAD_DC, "r_std_ohm"):
+        if column in poles:
+            poles[column] = poles[column].to_numpy(float) * ratio
+    return poles
 
 
 def chargeable_zones(

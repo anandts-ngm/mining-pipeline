@@ -10,7 +10,8 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from .contracts import InversionSettings, IpInversionSupport, LineInversion
-from .geometry import chainage_mapper
+from .ensemble import solve_side_by_side
+from .geometry import chainage_mapper, place_remote_electrodes
 from .inversion_2d import (
     CELL_LAYER,
     IP_INVERSION_SUFFIX,
@@ -20,7 +21,7 @@ from .inversion_2d import (
     invert_line,
 )
 from .model_support import electrical_model_support, ip_doi_basis
-from .readers import read_line
+from .readers import read_line, remote_electrodes
 from .section_products import classify, depth_strips, resistivity_split, strip_geometries
 from .storage import MANIFEST, publish_collection, verify_collection
 from .survey import station_geometry
@@ -102,6 +103,7 @@ def _invert_delivered_lines(
     tokens = [_token(str(value)) for value in ip_support.lines["line_id"]]
     if any(not token for token in tokens) or len(set(tokens)) != len(tokens):
         raise ValueError("IP line identifiers collide in output filenames")
+    prepared = []
     for line in ip_support.lines.to_dict("records"):
         line_id = str(line["line_id"])
         acquisition = read_line(line)
@@ -112,7 +114,7 @@ def _invert_delivered_lines(
             raise ValueError(
                 f"{line_id}: raw acquisition exists but needs at least two located stations"
             )
-        metadata, readings = acquisition.instrument, acquisition.readings
+        readings = acquisition.readings
         mapper = chainage_mapper(stations)
         chain = stations.sort_values("station_m")["station_m"].to_numpy(float)
         ground = stations.sort_values("station_m")["elevation_m"].to_numpy(float)
@@ -129,15 +131,39 @@ def _invert_delivered_lines(
             chain[0] - settings.padding_m - 200.0, chain[-1] + settings.padding_m + 200.0, 25.0
         )
         topo = np.c_[pad, np.interp(pad, chain, ground)]
-        result = invert_line(
+        declared = remote_electrodes(line)
+        placed = (
+            place_remote_electrodes(
+                readings,
+                declared,
+                _mapped_electrodes(readings, mapper, chain, ground),
+                line_id=line_id,
+                terrain_of=terrain_of,
+            ).record
+            if declared is not None
+            else None
+        )
+        job = (
             readings,
             topo,
-            line_id=line_id,
-            settings=settings,
-            station_spacing_m=float(line.get("electrode_spacing_m") or 0) or None,
-            checkpoint_dir=checkpoint_root / _token(line_id),
+            {
+                "line_id": line_id,
+                "settings": settings,
+                "station_spacing_m": float(line.get("electrode_spacing_m") or 0) or None,
+                "checkpoint_dir": checkpoint_root / _token(line_id),
+                "remote_electrodes": placed,
+            },
         )
-        result.metadata["instrument"] = metadata
+        prepared.append((line, acquisition, stations, mapper, chain, topo, job))
+    # Each line is a fit of its own, with its own checkpoints: inverted side by side
+    # (``line_workers``) or one after another, the sections are the same and keep this order.
+    solved = solve_side_by_side(
+        _invert_job, [job for *_line, job in prepared], settings.line_workers
+    )
+    for (line, acquisition, stations, mapper, chain, topo, _job), result in zip(
+        prepared, solved, strict=True
+    ):
+        result.metadata["instrument"] = acquisition.instrument
         from mining_pipeline.core.datasets.run_artifacts import sha256_file
 
         raw_file = acquisition.sources[0]
@@ -327,6 +353,26 @@ def _invert_delivered_lines(
         )
     outputs.append(package)
     return IpInversionSupport(lines=tuple(results), geopackage=package, outputs=tuple(outputs))
+
+
+def _invert_job(job) -> LineInversion:
+    """One line's section from its readings, topography and ``invert_line``'s options; a
+    function of the module so that a worker process can be handed it."""
+
+    readings, topography, options = job
+    return invert_line(readings, topography, **options)
+
+
+def _mapped_electrodes(readings, mapper, chain, ground) -> dict[str, np.ndarray]:
+    """Each electrode of every reading as easting, northing and the section's ground elevation
+    at its chainage, which is held level beyond the end stations as the section's ground is."""
+
+    positions = {}
+    for end in "abmn":
+        along = readings[f"x_{end}"].to_numpy(float)
+        easting, northing, _elevation = mapper(along)
+        positions[end] = np.c_[easting, northing, np.interp(along, chain, ground)]
+    return positions
 
 
 def _token(text: str) -> str:

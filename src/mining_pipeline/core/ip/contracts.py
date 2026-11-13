@@ -114,6 +114,7 @@ def _validate(settings, dimension):
         "huber_threshold",
         "maximum_nrms",
         "regularization_alpha_s",
+        "regularization_length_cells",
         "conductivity_min",
         "conductivity_max",
         "uncertainty_scale",
@@ -140,12 +141,10 @@ def _validate(settings, dimension):
     validate_sensitivity_doi(settings.doi_sensitivity_mode, settings.doi_sensitivity_cutoff)
     if settings.max_iterations < 1 or settings.max_cg_iterations < 1:
         raise ValueError("iteration limits must be positive")
-    if (
-        isinstance(settings.ensemble_workers, bool)
-        or not isinstance(settings.ensemble_workers, int)
-        or settings.ensemble_workers < 1
-    ):
-        raise ValueError("ensemble_workers must be a positive integer")
+    for name in ("ensemble_workers", "line_workers"):
+        workers = getattr(settings, name)
+        if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+            raise ValueError(f"{name} must be a positive integer")
     if (
         not math.isfinite(settings.decay_warning_error_factor)
         or settings.decay_warning_error_factor < 1
@@ -220,6 +219,68 @@ class ChargeabilityDefinition:
             "window_ms": list(self.window_ms),
             "stored_unit": self.unit,
             "basis": self.basis,
+        }
+
+
+@dataclass(frozen=True)
+class RemoteElectrode:
+    """Where a line's remote electrode stood, and how that is known.
+
+    A pole-dipole or pole-pole line keeps one current electrode (B) or one potential electrode
+    (N) off the line, far enough to be taken as lying at infinity. It still stands at a finite
+    place, and at the line's longest separations its distance to the receivers is no longer
+    large beside theirs to the current electrode. A line declares ``easting`` and ``northing``
+    in the CRS of its station table (the area's ``ip_survey.source_crs``); the line support
+    transforms them with the stations, and its line records hold them in the project's CRS.
+    ``elevation_m`` is in metres, and ``basis`` says where the position comes from, since no
+    receiver file states it.
+    """
+
+    easting: float
+    northing: float
+    elevation_m: float
+    basis: str
+
+    def __post_init__(self):
+        values = tuple(float(v) for v in (self.easting, self.northing, self.elevation_m))
+        if not all(math.isfinite(value) for value in values):
+            raise ValueError("a remote electrode has a finite easting, northing and elevation")
+        if not isinstance(self.basis, str) or not self.basis.strip():
+            raise ValueError("a remote electrode states the basis of its position")
+        for name, value in zip(("easting", "northing", "elevation_m"), values, strict=True):
+            object.__setattr__(self, name, value)
+
+    def record(self) -> dict[str, Any]:
+        return {
+            "easting": self.easting,
+            "northing": self.northing,
+            "elevation_m": self.elevation_m,
+            "basis": self.basis,
+        }
+
+
+@dataclass(frozen=True)
+class RemoteElectrodes:
+    """The remote electrodes whose positions a line declares: its current electrode ``b``, its
+    potential electrode ``n``, or both. One that is not declared is taken to lie at infinity."""
+
+    b: RemoteElectrode | None = None
+    n: RemoteElectrode | None = None
+
+    def __post_init__(self):
+        for end in ("b", "n"):
+            value = getattr(self, end)
+            # A declaration arrives as a JSON object from a line record.
+            if isinstance(value, Mapping):
+                object.__setattr__(self, end, RemoteElectrode(**value))
+        if self.b is None and self.n is None:
+            raise ValueError("a remote electrode declaration places electrode b, n or both")
+
+    def record(self) -> dict[str, Any]:
+        return {
+            end: electrode.record()
+            for end, electrode in (("b", self.b), ("n", self.n))
+            if electrode is not None
         }
 
 
@@ -304,7 +365,18 @@ class InversionSettings:
     eta_upper: float = 0.5
     conductivity_min: float = 1e-5
     conductivity_max: float = 10.0
+    #: The weight of the smallness term, the model's closeness to its reference. The smoothness
+    #: weights are set from it and the smoothing length (``solvers.smoothness_weights``), so it
+    #: scales the whole model objective and the trade-off absorbs it.
     regularization_alpha_s: float = 1e-2
+    #: The smoothing length in core cells: the square root of the ratio of the smoothness
+    #: weight to the smallness weight, counted in the mesh's smallest cell width. One cell is
+    #: SimPEG's own default. Counted in cells, the two terms keep one balance whatever the
+    #: mesh; a length fixed in metres (10 m, before) was 0.8 of a 12.5 m section cell and 0.4
+    #: of a 25 m model cell.
+    regularization_length_cells: float = 1.0
+    #: The smoothing length along each axis as a multiple of ``regularization_length_cells``;
+    #: the sensitivity ensemble halves and doubles it.
     regularization_lengths: tuple[float, ...] = (1.0, 1.0)
     #: Conductivity references of the reference-model DOI pair: the background times and over this.
     doi_reference_factor: float = 2.0
@@ -327,6 +399,11 @@ class InversionSettings:
     #: Sensitivity-ensemble members solved at once, each in its own single-threaded process.
     #: Members are independent, so the result is the same whatever the count.
     ensemble_workers: int = 1
+    #: Lines of one run inverted as sections at once, each in its own single-threaded process
+    #: (``workflow.invert_delivered_lines``). Lines are independent, so the result is the same
+    #: whatever the count; each worker holds its own line's sensitivities, so the memory in use
+    #: grows with it. A line inverted beside others solves its ensemble's members one by one.
+    line_workers: int = 1
     #: In the class section a cell is weakly chargeable from this fraction of the chargeable
     #: threshold up to the threshold, and low (barren) below it.
     weakly_chargeable_fraction: float = 0.5
@@ -365,6 +442,11 @@ PRODUCT_ONLY_SETTINGS = frozenset(
         "strip_depths_m",
     }
 )
+
+
+#: Settings that say how a run's fits are scheduled, never what a fit is. A checkpointed fit
+#: does not depend on them, so a run resumed with another count reuses its fits.
+SCHEDULING_SETTINGS = frozenset({"line_workers"})
 
 
 def section_settings(declared: Mapping[str, Any]) -> InversionSettings:

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .contracts import ChargeabilityDefinition
+from .contracts import ChargeabilityDefinition, RemoteElectrodes
 
 IRIS = "iris_binary"
 GDP32 = "zonge_gdp32"
@@ -253,6 +253,16 @@ def read_line(line) -> LineReadings | None:
         chargeability=ChargeabilityDefinition(**json.loads(declared)) if declared else None,
         receiver_line=receiver_line,
     )
+
+
+def remote_electrodes(line) -> RemoteElectrodes | None:
+    """The remote electrodes a line record places, in the project's CRS; ``None`` where the
+    line declared none (a record read back from a GeoPackage holds no text there)."""
+
+    declared = line.get("remote_electrodes")
+    if not isinstance(declared, str) or not declared:
+        return None
+    return RemoteElectrodes(**json.loads(declared))
 
 
 def receiver_file(line):

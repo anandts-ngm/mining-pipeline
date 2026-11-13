@@ -76,16 +76,23 @@ def _solve_member(arguments):
     return fit, perf_counter() - start
 
 
-def _solve_members(payloads, workers: int):
-    """Each member's fit and elapsed seconds, in payload order.
+def solve_side_by_side(solve, payloads, workers: int) -> list:
+    """``solve(payload)`` for every payload, in payload order, up to ``workers`` at once.
 
-    Members are independent fits, so solving them side by side changes nothing but the wall
-    time. Each worker process is held to one thread: several workers each starting a full
-    thread pool would oversubscribe the cores they share.
+    The fits handed here are independent, so solving them side by side changes nothing but the
+    wall time. Each worker process is held to one thread: several workers each starting a full
+    thread pool would oversubscribe the cores they share. The limit is set in this process's
+    environment while the workers start, which is where they read it, and taken back after.
+
+    A process that is itself such a worker solves one after another: the cores are already
+    shared out among its siblings (a line inverted beside other lines runs its ensemble's
+    members this way).
     """
 
-    if workers <= 1 or len(payloads) <= 1:
-        return [_solve_member(payload) for payload in payloads]
+    import multiprocessing
+
+    if workers <= 1 or len(payloads) <= 1 or multiprocessing.parent_process() is not None:
+        return [solve(payload) for payload in payloads]
     import os
     from concurrent.futures import ProcessPoolExecutor
 
@@ -93,13 +100,19 @@ def _solve_members(payloads, workers: int):
     os.environ.update(dict.fromkeys(_SINGLE_THREAD, "1"))
     try:
         with ProcessPoolExecutor(max_workers=min(workers, len(payloads))) as pool:
-            return list(pool.map(_solve_member, payloads))
+            return list(pool.map(solve, payloads))
     finally:
         for name, value in saved.items():
             if value is None:
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
+
+
+def _solve_members(payloads, workers: int):
+    """Each member's fit and elapsed seconds, in payload order."""
+
+    return solve_side_by_side(_solve_member, payloads, workers)
 
 
 def run(
