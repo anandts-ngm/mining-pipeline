@@ -242,3 +242,52 @@ def test_an_extent_takes_a_models_outline_above_the_same_floor_whatever_the_padd
     # none of its padding, however much of it there is.
     assert cores[0].equals_exact(cores[1], 1e-6)
     assert cores[0].covers(outlines[0]) and cores[0].area > outlines[0].area
+
+
+def test_a_drill_calculation_reads_a_model_inside_its_core_above_the_same_floor(tmp_path):
+    from mining_pipeline.core.interpretation.geophysical_members import (
+        cell_centres,
+        magnetic_members,
+    )
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+
+    # A drill grid of 25 m cells over the core and 200 m of its padding on every side.
+    grid = VoxelGrid(
+        origin=(WEST - 200.0, SOUTH - 200.0, TOP - CORE_DEPTH), cell=CELL, shape=(32, 32, 8)
+    )
+    ground = np.full((32, 32), TOP)
+    supported = []
+    for rings in (1, 4):
+        path, _record = _write_model(tmp_path / f"rings{rings}" / "inversion" / SCOPE, rings)
+        found = magnetic_members(
+            {
+                "doi_threshold": 0.2,
+                "maximum_depth_m": 400.0,
+                "sensitivity_percentile": PERCENTILE,
+                "models": [
+                    {
+                        "pattern": str(path),
+                        "quantity": "susceptibility_si",
+                        "kind": "scalar",
+                        "sensitivity_field": "sensitivity",
+                    }
+                ],
+            },
+            grid,
+            ground,
+            resolve=lambda pattern: pattern,
+        )
+        supported.append(found["members"]["scalar"][0].supported)
+    centres = cell_centres(grid)
+    in_core = (
+        (centres[:, 0] > WEST)
+        & (centres[:, 0] < WEST + 400.0)
+        & (centres[:, 1] > SOUTH)
+        & (centres[:, 1] < SOUTH + 400.0)
+    )
+    # The padding supports nothing, although its cells pass the model's DOI, and the floor
+    # leaves out the least-seen quarter of the core whatever padding the mesh has.
+    assert supported[0].any() and not supported[0][~in_core].any()
+    assert np.array_equal(supported[0], supported[1])
+    # The cells under the floor hold at most a quarter of the core; cells at the floor stay.
+    assert 0.75 * in_core.sum() <= supported[0].sum() < 0.80 * in_core.sum()

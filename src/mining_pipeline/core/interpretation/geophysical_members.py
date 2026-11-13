@@ -610,6 +610,10 @@ def magnetic_members(
 
     import pyvista as pv
 
+    from mining_pipeline.core.magnetics.bodies import scope_metadata
+    from mining_pipeline.core.magnetics.model_quality import IN_CORE
+    from mining_pipeline.core.sensitivity_doi import recorded_core, sensitivity_floor
+
     centres = cell_centres(grid)
     depth = ground_of_cells(grid, ground) - centres[:, 2]
     merged: dict[tuple[str, str], tuple[np.ndarray, np.ndarray]] = {}
@@ -641,10 +645,23 @@ def magnetic_members(
                 for name in ("doi_index", "sensitivity_doi_index")
                 if name in doi_mesh.cell_data
             }
+            # A model that marks its core is read inside it alone: the padding of its mesh is not
+            # ground its readings cover.
+            if IN_CORE in mesh.cell_data:
+                in_core = np.asarray(mesh.cell_data[IN_CORE], dtype=float) > 0
+                support &= np.where(inside, in_core[safe], False)
             sensitivity_field = item.get("sensitivity_field")
             if sensitivity_field and sensitivity_field in mesh.cell_data:
                 sensitivity = np.asarray(mesh.cell_data[sensitivity_field], dtype=float)
-                floor = np.nanpercentile(sensitivity, float(spec["sensitivity_percentile"]))
+                sizes = mesh.compute_cell_sizes(length=False, area=False, volume=True)
+                # The floor is a share of the model's core by volume, as every other reader of
+                # the model takes it, so the padding cannot move it.
+                floor = sensitivity_floor(
+                    sensitivity,
+                    np.abs(np.asarray(sizes.cell_data["Volume"], dtype=float)),
+                    float(spec["sensitivity_percentile"]),
+                    recorded_core(mesh.cell_data, scope_metadata(Path(path).parent)),
+                )
                 support &= np.where(inside, sensitivity[safe] >= floor, False)
             # A block whose ensemble kept no member still has its base model: one reading, not
             # none.
