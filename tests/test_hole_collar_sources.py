@@ -200,6 +200,7 @@ def test_a_sample_recorded_below_the_bottom_of_its_hole_is_set_aside_not_composi
             "elements": "Cu",
             "analyses": 1,
             "reason": "1-80 m ends below the hole's recorded depth of 57.6 m",
+            "treatment": "set aside",
         }
     ]
     assert holes.summary["set_aside_samples"] == 1
@@ -208,6 +209,59 @@ def test_a_sample_recorded_below_the_bottom_of_its_hole_is_set_aside_not_composi
     assert seven[["from_m", "to_m", "value"]].to_numpy().tolist() == [
         [0.0, 2.0, pytest.approx(0.08)]
     ]
+    assert holes.summary["withheld_interval_analyses"] == 0
+
+
+def test_an_analysis_the_compositing_withholds_is_listed_and_not_marked_composited(tmp_path):
+    path, spec = _specification(tmp_path)
+    register = path.parent.parent / "inputs" / "register.xlsx"
+    # Inside the 57.6 m of DH-3694-7, C-2001 (1-3 m) overlaps C-2000 (0-1.5 m), so neither can
+    # be composited, and C-2002 is recorded upside down. C-2003 only touches C-2001.
+    for sample, start, end in (("C-2001", 1.0, 3.0), ("C-2002", 9.0, 8.0), ("C-2003", 3.0, 5.0)):
+        values = [start, end, abs(end - start), 0.5, *[None] * 8, "спектральный", "raw"]
+        _add_sample(register, ["DH-3694-7", sample, *values, "order", None, None])
+    holes = _read(path, spec)
+    seven = holes.analyses[holes.analyses.hole_id == "DH-3694-7"].set_index("sample_id")
+    assert seven.composited.to_dict() == {
+        "C-2000": False,
+        "C-2001": False,
+        "C-2002": False,
+        "C-2003": True,
+    }
+    composites = holes.composites[holes.composites.hole_id == "DH-3694-7"]
+    assert composites[["from_m", "to_m", "value"]].to_numpy().tolist() == [
+        [2.0, 4.0, pytest.approx(0.5)],
+        [4.0, 6.0, pytest.approx(0.5)],
+    ]
+    listed = holes.set_aside.set_index("sample_id")
+    assert listed.treatment.tolist() == ["withheld from composites"] * 3
+    assert listed.reason.to_dict() == {
+        "C-2000": "overlapping interval: overlaps 1-3 m",
+        "C-2001": "overlapping interval: overlaps 0-1.5 m",
+        "C-2002": "invalid depth interval: 9 to 8 m",
+    }
+    assert listed.loc["C-2001", ["from_m", "to_m", "elements", "analyses"]].tolist() == [
+        1.0,
+        3.0,
+        "Cu",
+        1,
+    ]
+    assert holes.summary["withheld_interval_analyses"] == 3
+    assert holes.summary["withheld_intervals"] == {
+        "invalid depth interval": 1,
+        "overlapping interval": 2,
+    }
+    assert holes.summary["set_aside_analyses"] == 0
+    # Whatever is marked composited lies in a composite of its hole, element and source.
+    for row in holes.analyses[holes.analyses.composited].itertuples():
+        inside = holes.composites[
+            (holes.composites.hole_id == row.hole_id)
+            & (holes.composites.element == row.element)
+            & (holes.composites.source == row.source)
+            & (holes.composites.from_m < row.to_m)
+            & (holes.composites.to_m > row.from_m)
+        ]
+        assert len(inside), row.sample_id
 
 
 def test_depths_are_judged_against_the_recorded_bottom_of_each_hole():

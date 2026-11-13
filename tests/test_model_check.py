@@ -8,9 +8,11 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.drilling.model_check import (
+    MINIMUM_HOLES_WITH_BOTH,
     CheckSettings,
     ModelSeries,
     check_holes,
+    collars_on_terrain,
     ensemble_agreement,
     hole_samples,
     ip_volume_series,
@@ -63,6 +65,37 @@ def test_a_hole_is_sampled_at_the_centre_of_every_step_down_its_trace():
     assert np.allclose(samples.elevation_m, 50.0 - samples.depth_m)
 
 
+def _flat(elevation: float):
+    return lambda easting, northing: np.full(np.shape(easting), elevation)
+
+
+def test_a_hole_is_read_by_depth_below_the_terrain_not_from_its_collar_sheets_elevation():
+    # The models hang from the terrain. One collar sheet writes a Z 28 m above it and another
+    # 14.5 m below, each more than a 25 m cell's half from where the hole really starts.
+    collars = pd.DataFrame(
+        {"hole_id": ["HIGH", "LOW", "NEAR"], "easting": [0.0, 100.0, 200.0], "northing": 0.0,
+         "elevation_m": [1028.0, 985.5, 1000.4], "elevation_sd_m": [3.0, 3.0, 3.0],
+         "azimuth_deg": 0.0, "dip_deg": 90.0, "length_m": 10.0}
+    )  # fmt: skip
+    grounded = collars_on_terrain(collars, _flat(1000.0))
+    assert grounded.elevation_m.tolist() == [1000.0, 1000.0, 1000.0]
+    assert grounded.recorded_elevation_m.tolist() == [1028.0, 985.5, 1000.4]
+    assert grounded.recorded_minus_terrain_m.tolist() == pytest.approx([28.0, -14.5, 0.4])
+    # Only a difference beyond the hole's recorded elevation uncertainty is flagged.
+    assert grounded.off_terrain.tolist() == [True, True, False]
+    samples = hole_samples(grounded, 2.0)
+    assert np.allclose(samples.elevation_m, 1000.0 - samples.depth_m)
+    # The database's own table is left as it was read.
+    assert collars.elevation_m.tolist() == [1028.0, 985.5, 1000.4]
+    # A database that records no uncertainty states its elevations exactly, so any difference
+    # from the terrain shows.
+    bare = collars_on_terrain(collars.drop(columns="elevation_sd_m"), _flat(1000.0))
+    assert bare.off_terrain.tolist() == [True, True, True]
+    assert bare.elevation_sd_m.isna().all()
+    with pytest.raises(ValueError, match="LOW, NEAR: the terrain has no elevation at the collar"):
+        collars_on_terrain(collars, lambda e, n: np.where(np.asarray(e) > 50.0, np.nan, 1000.0))
+
+
 def test_the_log_explains_an_intersection_sample_by_sample_and_never_reads_an_unlogged_mineral():
     samples = _hole()
     # Samples at 1, 3, ..., 19 m. The model is strong at 5 and 7 m inside its DOI, at 15 m inside
@@ -100,12 +133,16 @@ def test_the_log_explains_an_intersection_sample_by_sample_and_never_reads_an_un
     assert zones[["from_m", "to_m", "verdict"]].values.tolist() == [[4.0, 6.0, "seen"]]
     row = tables["comparisons"].iloc[0]
     assert row.inside_doi == 9 and row.Fe_pairs == 9
-    # Inside the DOI the log explains one sample (5 m, 0.02) and rules out six (1, 3, 7, 9, 11 and
-    # 13 m); only 7 m (0.02) ties it, so the model orders them 5.5 times out of 6.
-    assert (row.positives, row.negatives) == (1, 6)
-    assert row.auc == pytest.approx(5.5 / 6)
+    # Inside the DOI the model gives three runs of one value, three model cells: 1-3 m (0.001,
+    # ruled out), 5-7 m (0.02, which the log explains at 5 m, so the cell is logged with) and
+    # 9-13 m (0.001, ruled out). Seven judged samples are three units, not seven.
+    assert (row.positive_units, row.negative_units) == (1, 2)
+    assert "auc" not in tables["comparisons"]
     skill = tables["skill"].iloc[0]
-    assert (skill.positives, skill.negatives, skill.auc) == (1, 6, pytest.approx(5.5 / 6))
+    assert (skill.holes, skill.holes_with_both_classes) == (1, 1)
+    assert (skill.positive_units, skill.negative_units) == (1, 2)
+    # One hole is one independent unit: its counts are given and no AUC is.
+    assert np.isnan(skill.auc) and np.isnan(skill.within_hole_auc)
     assert row.rank_vs_Fe == pytest.approx(
         pd.Series(values[:9])
         .rank()
@@ -119,37 +156,105 @@ def test_the_log_explains_an_intersection_sample_by_sample_and_never_reads_an_un
     assert verdicts == ["explained", "not_logged", "not_logged"]
 
 
-def test_skill_sets_a_sample_only_against_its_own_model_and_within_holes_against_its_own_hole():
+def _holes(names, length: float = 8.0) -> pd.DataFrame:
+    count = len(names)
     collars = pd.DataFrame(
-        {"hole_id": ["H1", "H2"], "easting": [100.0, 300.0], "northing": [200.0, 200.0],
-         "elevation_m": [50.0, 50.0], "azimuth_deg": [0.0, 0.0], "dip_deg": [90.0, 90.0],
-         "length_m": [8.0, 8.0]}
+        {"hole_id": names, "easting": 100.0 + 200.0 * np.arange(count), "northing": 200.0,
+         "elevation_m": 50.0, "azimuth_deg": 0.0, "dip_deg": 90.0, "length_m": length}
     )  # fmt: skip
-    samples = hole_samples(collars, 2.0)
-    # H1 logs magnetite at 3 m only, H2 none. H1 lies in strongly magnetic ground, but the
-    # model is weakest in it exactly at the logged 3 m.
-    features = pd.DataFrame(
-        {"hole_id": ["H1", "H1", "H1", "H2"], "from_m": [0.0, 2.0, 4.0, 0.0],
-         "to_m": [2.0, 4.0, 8.0, 8.0], "feature": "magnetite", "intensity": [0, 3, 0, 0]}
-    )  # fmt: skip
-    values = [0.03, 0.02, 0.03, 0.03, 0.001, 0.002, 0.001, 0.001]
-    inside = [True] * 8
+    return hole_samples(collars, 2.0)
+
+
+def _magnetite_at_3m(names, bare=()) -> pd.DataFrame:
+    """Logs that write magnetite over 2-4 m of each hole of ``names`` and nowhere in ``bare``."""
+
+    rows = [(hole, 0.0, 2.0, 0) for hole in (*names, *bare)]
+    rows += [(hole, 2.0, 4.0, 3) for hole in names] + [(hole, 2.0, 4.0, 0) for hole in bare]
+    rows += [(hole, 4.0, 8.0, 0) for hole in (*names, *bare)]
+    return pd.DataFrame(rows, columns=["hole_id", "from_m", "to_m", "intensity"]).assign(
+        feature="magnetite"
+    )
+
+
+def test_skill_sets_a_cell_only_against_its_own_model_and_within_holes_against_its_own_hole():
+    samples = _holes(["H1", "H2", "H3", "H4"])
+    # H1 to H3 log magnetite at 3 m only, H4 none. They lie in ever more magnetic ground, but
+    # the model is weakest in each exactly at its logged 3 m.
+    features = _magnetite_at_3m(["H1", "H2", "H3"], bare=["H4"])
+    values = [
+        *(0.03, 0.02, 0.03, 0.03),
+        *(0.05, 0.04, 0.05, 0.05),
+        *(0.07, 0.06, 0.07, 0.07),
+        *(0.001, 0.002, 0.001, 0.001),
+    ]
+    inside = [True] * 16
 
     def skill(parts=None):
         series = _series(values, inside, parts=parts)
-        row = check_holes(samples, [series], features, pd.DataFrame(), _settings())["skill"]
-        return row.iloc[0]
+        tables = check_holes(samples, [series], features, pd.DataFrame(), _settings())
+        return tables["skill"].iloc[0], tables["comparisons"]
 
-    # One model over both holes: 3 m outranks H2's four samples but none of H1's other three.
-    one = skill()
-    assert (one.positives, one.negatives) == (1, 7)
-    assert one.auc == pytest.approx(4 / 7)
+    one, per_hole = skill()
+    # A hole's last two samples share a value, one model cell: three cells a hole, one of
+    # them logged with magnetite in H1 to H3.
+    assert (one.holes, one.holes_with_both_classes) == (4, 3)
+    assert (one.positive_units, one.negative_units) == (3, 9)
+    assert per_hole.positive_units.tolist() == [1, 1, 1, 0]
+    assert per_hole.negative_units.tolist() == [2, 2, 2, 3]
+    # One model over every hole: the logged cells outrank H4's three cells and the weaker
+    # holes' (3, 5 and 7 of the 9 cells without), but none of their own hole's.
+    assert one.auc == pytest.approx(15 / 27)
     assert one.within_hole_auc == pytest.approx(0.0)
-    # Two inversions on their own scales: H2's weak values are another model's and say nothing
-    # about H1's, so only H1's samples are set against each other.
-    two = skill(parts=["AIR"] * 4 + ["GROUND"] * 4)
-    assert (two.positives, two.negatives) == (1, 7)
-    assert two.auc == pytest.approx(0.0)
+    # The interval resamples the four holes: no resample orders a hole's own cells rightly.
+    assert 0.0 <= one.auc_low <= one.auc <= one.auc_high <= 1.0
+    assert one.auc_high - one.auc_low > 0.1
+    assert (one.within_hole_auc_low, one.within_hole_auc_high) == (0.0, 0.0)
+    # Two inversions on their own scales: H4's weak values are another model's and say nothing
+    # about the others', so only cells of H1 to H3 are set against each other.
+    two, _ = skill(parts=["AIR"] * 12 + ["GROUND"] * 4)
+    assert (two.positive_units, two.negative_units) == (3, 9)
+    assert two.auc == pytest.approx(6 / 18)
+
+
+def test_no_auc_is_given_where_fewer_than_three_holes_hold_both_classes():
+    assert MINIMUM_HOLES_WITH_BOTH == 3
+    samples = _holes(["H1", "H2", "H3"])
+    values = [0.01, 0.05, 0.01, 0.01] * 3
+    series = _series(values, [True] * 12)
+
+    def skill(logged, bare):
+        features = _magnetite_at_3m(logged, bare=bare)
+        return check_holes(samples, [series], features, pd.DataFrame(), _settings())["skill"].iloc[
+            0
+        ]
+
+    # Two holes log magnetite where the model is highest and one logs none. Whatever the
+    # ordering, it rests on two holes, so the counts are given and no figure.
+    two = skill(["H1", "H2"], ["H3"])
+    assert (two.holes, two.holes_with_both_classes) == (3, 2)
+    assert (two.positive_units, two.negative_units) == (2, 7)
+    for column in ("auc", "auc_low", "auc_high", "within_hole_auc", "within_hole_auc_low"):
+        assert np.isnan(two[column]), column
+    three = skill(["H1", "H2", "H3"], [])
+    assert three.holes_with_both_classes == 3
+    assert (three.auc, three.within_hole_auc) == (1.0, 1.0)
+    assert (three.auc_low, three.auc_high) == (1.0, 1.0)
+
+
+def test_a_run_of_samples_in_one_model_cell_is_one_unit_however_many_samples_it_holds():
+    # A 24 m hole in two 12 m model cells, six 2 m samples each, in three holes. The upper
+    # cell is logged with magnetite over its whole length.
+    samples = _holes(["H1", "H2", "H3"], length=24.0)
+    features = pd.DataFrame(
+        [(hole, start, end, level) for hole in ("H1", "H2", "H3")
+         for start, end, level in ((0.0, 12.0, 3), (12.0, 24.0, 0))],
+        columns=["hole_id", "from_m", "to_m", "intensity"],
+    ).assign(feature="magnetite")  # fmt: skip
+    series = _series(([0.04] * 6 + [0.002] * 6) * 3, [True] * 36)
+    skill = check_holes(samples, [series], features, pd.DataFrame(), _settings())["skill"].iloc[0]
+    # 18 samples with and 18 without are three cells with and three without.
+    assert (skill.positive_units, skill.negative_units) == (3, 3)
+    assert skill.auc == 1.0
 
 
 def test_a_logged_zone_is_seen_missed_deep_or_outside_the_models():
@@ -225,11 +330,12 @@ def test_magnetic_models_give_each_point_their_finest_cell_and_their_own_thresho
 def _database(folder: Path) -> Path:
     csv = folder / "csv"
     csv.mkdir(parents=True)
-    # H2 lies outside every model.
+    # H2 lies outside every model. H1's collar sheet writes a Z 12 m above the terrain, which
+    # is at 20 m; its recorded uncertainty is 3 m.
     pd.DataFrame(
         {"hole_id": ["H1", "H2"], "easting": [5.0, 60.0], "northing": [5.0, 60.0],
-         "elevation_m": [20.0, 20.0], "azimuth_deg": [0.0, 0.0], "dip_deg": [90.0, 90.0],
-         "length_m": [20.0, 20.0]}
+         "elevation_m": [32.0, 20.0], "elevation_sd_m": [3.0, 3.0],
+         "azimuth_deg": [0.0, 0.0], "dip_deg": [90.0, 90.0], "length_m": [20.0, 20.0]}
     ).to_csv(csv / "Collars.csv", index=False)  # fmt: skip
     pd.DataFrame(
         {"hole_id": "H1", "from_m": [0.0, 6.0], "to_m": [6.0, 20.0], "feature": "magnetite",
@@ -260,10 +366,20 @@ def test_the_operation_writes_its_tables_and_sheets(tmp_path):
     _model(run / "inversion" / "block_B01" / "block_B01_Scalar_Susceptibility_Model_v01.vtu",
            (0.0, 0.0, 0.0), 10.0, chi, np.full(8, 0.1))  # fmt: skip
     (run / "Operation_Facts.json").write_text(json.dumps({"operation": "magnetics.process"}))
+    from rasterio.transform import from_origin
+
+    from tests.helpers.rasters import write_raster
+
+    write_raster(
+        tmp_path / "ground.tif",
+        np.full((20, 20), 20.0, dtype="float32"),
+        crs="EPSG:32649",
+        transform=from_origin(-50.0, 150.0, 10.0, 10.0),
+    )
     spec = tmp_path / "spec.json"
     spec.write_text(
         json.dumps(
-            {"project": "Test", "epsg": 32649, "terrain": "unused.tif", "minimum_pairs": 3,
+            {"project": "Test", "epsg": 32649, "terrain": "ground.tif", "minimum_pairs": 3,
              "comparisons": [{"name": "magnetite", "quantity": "susceptibility_si",
                               "features": ["magnetite"], "elements": ["Fe"]}],
              "basis": BASIS}
@@ -273,7 +389,9 @@ def test_the_operation_writes_its_tables_and_sheets(tmp_path):
     result = execute(spec, tmp_path / "out", database_run=database, magnetics_runs=[run])
     out = tmp_path / "out"
     crossings = pd.read_csv(out / "Model_Check_Intersections.csv")
-    # The top 10 m are magnetic in the model; the log has strong magnetite over the top 6 m.
+    # The top 10 m below the terrain are magnetic in the model; the log has strong magnetite
+    # over the top 6 m. Read from the collar sheet's Z, 12 m higher, the hole's first 12 m
+    # would lie above the model and its magnetic cells at 12-22 m.
     assert crossings[["from_m", "to_m", "verdict"]].values.tolist() == [
         [0.0, 6.0, "explained"],
         [6.0, 10.0, "not_explained"],
@@ -281,6 +399,18 @@ def test_the_operation_writes_its_tables_and_sheets(tmp_path):
     summary = json.loads((out / "Model_Check_Summary.json").read_text(encoding="utf-8"))
     assert summary["database_run"] == "database" and summary["holes"] == ["H1", "H2"]
     assert result["intersections"] == 2
+    # Each hole's recorded elevation is set beside the terrain it is read below, and flagged
+    # where they differ by more than the hole's recorded uncertainty.
+    collars = pd.read_csv(out / "Model_Check_Collars.csv").set_index("hole_id")
+    assert collars.elevation_m.tolist() == [20.0, 20.0]
+    assert collars.recorded_elevation_m.tolist() == [32.0, 20.0]
+    assert collars.recorded_minus_terrain_m.tolist() == [12.0, 0.0]
+    assert collars.off_terrain.tolist() == [True, False]
+    assert summary["collars_off_terrain"] == ["H1"] and result["collars_off_terrain"] == ["H1"]
+    assert summary["auc"]["minimum_holes_with_both_classes"] == 3
+    skill = pd.read_csv(out / "Model_Check_Skill.csv").iloc[0]
+    assert (skill.positive_units, skill.negative_units, skill.holes_with_both_classes) == (1, 1, 1)
+    assert np.isnan(skill.auc)
     assert (out / "package" / "Test_Model_Check.pdf").stat().st_size > 0
     _check_package(out / "package", spec)
     with pytest.raises(ValueError, match="at least one magnetics or IP run"):
@@ -317,7 +447,12 @@ def _check_package(package: Path, spec: Path) -> None:
     assert roles["Test_Model_Check_Sources.csv"] == "sources"
     assert roles["Test_Model_Check_Facts.json"] == "facts"
     assert roles["Test_Model_Check.pdf"] == "report"
-    assert {"tables/intersections.csv", "tables/logged_zones.csv", "tables/skill.csv"} <= set(roles)
+    assert {
+        "tables/intersections.csv",
+        "tables/logged_zones.csv",
+        "tables/skill.csv",
+        "tables/collars.csv",
+    } <= set(roles)
     sources = pd.read_csv(package / "Test_Model_Check_Sources.csv")
     assert sources.path.str.endswith(spec.name).any()
 
@@ -340,7 +475,13 @@ def _check_package(package: Path, spec: Path) -> None:
         samples
     )
     assert np.allclose(samples.geometry.z, 20.0 - samples.depth_m)
-    assert gpd.read_file(gpkg, layer="collars").hole_id.tolist() == ["H1", "H2"]
+    # The collars stand on the terrain the holes are read below, each with its recorded
+    # elevation and whether that lies off the terrain.
+    collars = gpd.read_file(gpkg, layer="collars")
+    assert collars.hole_id.tolist() == ["H1", "H2"]
+    assert collars.geometry.z.tolist() == [20.0, 20.0]
+    assert collars.recorded_elevation_m.tolist() == [32.0, 20.0]
+    assert collars.off_terrain.astype(bool).tolist() == [True, False]
     # Each table carries its style; the samples are coloured on susceptibility's colour standard.
     connection = sqlite3.connect(gpkg)
     try:
@@ -374,17 +515,22 @@ def test_the_methods_state_the_sampling_the_doi_levels_the_verdicts_and_the_auc(
 
     text = " ".join(methods(_settings(), Path("ground.tif")))
     assert "centre of every 2 m" in text
+    # Every hole is read below the terrain, whatever models are read.
+    assert "from the terrain at its collar (ground.tif)" in text
+    assert "by depth below the terrain" in text and "Model_Check_Collars.csv" in text
     assert "at most 0.2 for a magnetic model" in text and "0.4 for an IP model" in text
-    assert "within 50 m of its line, hung from ground.tif" in text
+    assert "within 50 m of its line, hung from the same terrain" in text
     assert (
         "magnetite, susceptibility (SI) against logged magnetite at level 2 or above, with core "
         "pXRF Fe" in text
     )
     assert "explained where" in text and "seen where" in text
     assert "Every hole together" in text and "within holes" in text
+    # The AUC's unit, its interval and the holes it needs are stated.
+    assert "one unit per hole and model cell" in text
+    assert "95 % interval" in text and "2000 resamples of the holes" in text
+    assert "fewer than 3 holes" in text
     assert f"Basis: {BASIS}" in text
-    # Without 2.5-D sections no terrain is named.
-    assert "hung from" not in " ".join(methods(_settings()))
 
 
 def test_a_3d_ip_model_is_judged_at_its_recorded_threshold_and_a_cell_at_a_bound_is_unknown(

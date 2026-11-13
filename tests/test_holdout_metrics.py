@@ -83,3 +83,69 @@ def test_a_variant_is_scored_on_the_blind_holes_beside_the_base_run():
     assert found["blind_share_of_draws_with_gain"] == pytest.approx(1.0)
     # Without the base run's bins a variant still reports its own score.
     assert set(_paired_blind(ctx, None, variant)) == {"blind_roc_auc", "blind_roc_auc_within_hole"}
+
+
+def test_a_held_out_interval_is_scored_on_its_position_draws_inside_the_grid(monkeypatch, tmp_path):
+    import json
+    from types import SimpleNamespace
+    from typing import Any
+
+    import pandas as pd
+
+    from mining_pipeline.engine.workflows import drill_holdout
+    from mining_pipeline.engine.workflows.drill_targeting import Context
+
+    # One hole near the grid's edge, four position draws per interval: the first interval
+    # always lands in the grid, the second and third in three and one draws of four, and the
+    # last never.
+    intervals = pd.DataFrame(
+        {
+            "hole_id": "H1",
+            "from_m": [0.0, 2.0, 4.0, 6.0],
+            "to_m": [2.0, 4.0, 6.0, 8.0],
+            "favour": [0.9, 0.1, 0.8, 0.1],
+            "mineralised": [True, False, True, False],
+        }
+    )
+    belief = np.array([0.1, 0.5, 0.9])
+    cells = np.array([[0, 1, -1, -1], [0, -1, -1, -1], [0, 2, 2, -1], [0, 2, -1, -1]])
+    monkeypatch.setattr(
+        drill_holdout,
+        "target_model",
+        lambda *_, **__: {"model": SimpleNamespace(belief_mean=belief), "fits": []},
+    )
+    monkeypatch.setattr(drill_holdout, "_path_cells", lambda *_: cells)
+    ctx = Context(
+        spec={
+            "seed": 1,
+            "holdout": {"fold_realisations": 4, "position_draws": 4, "bootstrap_draws": 20},
+            "targets": {"sources": {}},
+        },
+        spec_dir=tmp_path,
+        output=tmp_path,
+        rng=np.random.default_rng(0),
+    )
+    # Stand-ins holding only what the hold-out reads of the holes and the shared evidence.
+    holes: Any = SimpleNamespace(positions=lambda: {"H1": None})
+    shared: Any = SimpleNamespace(intervals=intervals)
+    table = drill_holdout.holdout_predictions(ctx, holes, shared)
+    # A draw outside the grid has no belief: it neither lowers the score nor voids it.
+    assert table.belief_without_hole.tolist() == pytest.approx(
+        [0.1, (0.5 + 0.9 + 0.9) / 3, 0.9, np.nan], nan_ok=True
+    )
+    assert table.draws_inside_grid.tolist() == [1.0, 0.75, 0.25, 0.0]
+
+    summary = drill_holdout.historical_holdout(ctx, holes, shared, out=tmp_path)["summary"]
+    written = json.loads((tmp_path / "Historical_Holdout_Summary.json").read_text("utf-8"))
+    assert written == json.loads(json.dumps(summary))
+    # Every withheld interval is counted, with how many were scored, how many had a draw
+    # outside the grid and how many were dropped because none of their draws was inside.
+    assert summary["composites"] == 4 and summary["intervals"] == 3
+    assert summary["intervals_with_draws_outside_grid"] == 3
+    assert summary["intervals_dropped_outside_grid"] == 1
+    # The two mineralised intervals (0.1 and 0.9) against the scored barren one (0.767).
+    assert summary["roc_auc"] == pytest.approx(0.5)
+    assert ctx.notes == [
+        "Historical hold-out: 3 of 4 withheld intervals had position draws outside the grid "
+        "and are scored on the draws inside it; 1 of them had none inside and is not scored."
+    ]

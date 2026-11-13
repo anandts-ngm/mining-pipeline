@@ -83,6 +83,27 @@ def test_a_dense_re_read_and_sparse_readings_tile_the_core_and_keep_their_limits
     assert censored.value.tolist() == [0.0] and censored.detection_limit.tolist() == [0.04]
 
 
+def test_repeat_shots_at_one_depth_are_composited_with_their_neighbours(monkeypatch):
+    # Three shots at 181.4 m share its core in thirds, and the last third ends one unit in the
+    # last place past where the 182.4 m reading's core begins. That is two stretches touching,
+    # not a sample recorded over another: all six readings enter the composites.
+    exports = {"sparse.csv": _export([180.4, 181.4, 181.4, 181.4, 182.4, 183.4])}
+    monkeypatch.setattr(pxrf_readers, "read_vanta_export", lambda path, **_: exports[path.name])
+    rows = pd.DataFrame(_analyses([_recent(core_pxrf=["sparse.csv"])]))
+    table = hole_evidence.point_supported(rows, {"ZHDH2601": 1.0}).sort_values("from_m")
+    assert (table.to_m.to_numpy()[:-1] > table.from_m.to_numpy()[1:]).any()
+    reasons = hole_evidence.withheld_analyses(table)
+    assert reasons.eq("").all() and hole_evidence.withheld_counts(reasons) == {}
+    composites = hole_evidence.censored_composites(table, length_m=1.0, minimum_coverage=0.5)
+    assert composites[["from_m", "to_m"]].to_numpy().tolist() == [
+        [180.0, 181.0],
+        [181.0, 182.0],
+        [182.0, 183.0],
+        [183.0, 184.0],
+    ]
+    assert composites.value_coverage.tolist() == pytest.approx([1.0, 1.0, 1.0, 0.9])
+
+
 def test_a_reading_below_the_bottom_of_the_hole_is_set_aside_before_the_core_is_shared(
     monkeypatch,
 ):

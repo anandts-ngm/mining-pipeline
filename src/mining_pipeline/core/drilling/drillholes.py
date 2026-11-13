@@ -20,9 +20,30 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.core.datasets.values import as_float
+__all__ = [
+    "INVALID",
+    "OVERLAPPING",
+    "OVERLAP_TOLERANCE_M",
+    "UNIDENTIFIED",
+    "beyond_recorded_depth",
+    "composites",
+    "point_supports",
+    "withheld_intervals",
+]
 
-__all__ = ["beyond_recorded_depth", "composites", "point_supports"]
+#: What each reason of :func:`withheld_intervals` begins with, by which the reasons are counted.
+UNIDENTIFIED = "missing hole identity"
+INVALID = "invalid depth interval"
+OVERLAPPING = "overlapping interval"
+
+#: Judgement: how far one interval may start above the end of the one before it, in metres,
+#: and still only touch it. The core a point reading stands for is computed
+#: (:func:`point_supports`), and where readings share a depth the end of one stretch and the
+#: start of the next are two sums that can differ in their last place, about 1e-13 m at a depth
+#: of hundreds of metres. Compared exactly, that read as an overlap and withheld both readings.
+#: A thousandth of a millimetre is far above that rounding and far below any difference a
+#: recorded depth can express, so a real overlap in a register is still found.
+OVERLAP_TOLERANCE_M = 1e-6
 
 
 def beyond_recorded_depth(
@@ -133,15 +154,16 @@ def composites(
     ``<column>_coverage`` is the analysed share of its length. Below ``minimum_coverage`` the
     value is left missing: an unanalysed stretch is not averaged in as zero, and a few
     centimetres of sample do not speak for a whole composite. Invalid or overlapping intervals
-    are withheld.
+    are withheld (:func:`withheld_intervals` says which, and why).
     """
 
     import pandas as pd
 
     if not length_m > 0 or not 0 < minimum_coverage <= 1:
         raise ValueError("composite length must be positive and coverage in (0, 1]")
-    frame = _checked_intervals(intervals, hole_column, from_column, to_column)
-    frame = frame[frame.interval_status.eq("valid")]
+    frame = pd.DataFrame(intervals).reset_index(drop=True)
+    start, end, reasons = _checked_intervals(frame, hole_column, from_column, to_column)
+    frame = frame.assign(_from_depth=start, _to_depth=end)[reasons == ""]
     rows = []
     for hole, block in frame.groupby(hole_column, sort=True):
         start_depth = block["_from_depth"].to_numpy(float)
@@ -167,30 +189,56 @@ def composites(
     return pd.DataFrame(rows)
 
 
-def _checked_intervals(intervals, hole_column, from_column, to_column):
+def withheld_intervals(
+    intervals,
+    *,
+    hole_column: str = "hole_id",
+    from_column: str = "from_m",
+    to_column: str = "to_m",
+):
+    """Why each interval is withheld from the composites, or an empty string where it enters.
+
+    The reasons, on the index of ``intervals``, are those :func:`composites` withholds by: no
+    hole identity (:data:`UNIDENTIFIED`), depths that are not an interval down the hole
+    (:data:`INVALID`, with the depths) and an overlap with another interval of the same hole
+    (:data:`OVERLAPPING`, with the interval overlapped). Two intervals overlap where one starts
+    more than :data:`OVERLAP_TOLERANCE_M` above the end of an earlier one; both are withheld,
+    since neither can be said to be the right one.
+    """
+
     import pandas as pd
 
-    frame = pd.DataFrame(intervals).copy().reset_index(drop=True)
-    depths = frame[[from_column, to_column]].apply(pd.to_numeric, errors="coerce")
-    valid = (
-        np.isfinite(depths).all(axis=1)
-        & depths[from_column].ge(0)
-        & depths[to_column].gt(depths[from_column])
-    )
-    frame["interval_status"] = np.where(valid, "valid", "invalid depth interval")
-    identified = frame[hole_column].notna() & frame[hole_column].astype(str).str.strip().ne("")
-    frame.loc[~identified, "interval_status"] = "missing hole identity"
-    frame["_from_depth"] = depths[from_column]
-    frame["_to_depth"] = depths[to_column]
-    for _, block in frame[valid & identified].groupby(hole_column, sort=False):
-        furthest = -math.inf
-        previous = None
-        for index in block.sort_values("_from_depth", kind="stable").index:
-            start = as_float(frame.at[index, "_from_depth"])
-            end = as_float(frame.at[index, "_to_depth"])
-            if start < furthest:
-                frame.at[index, "interval_status"] = "overlapping interval"
-                frame.at[previous, "interval_status"] = "overlapping interval"
-            if end > furthest:
-                furthest, previous = end, index
-    return frame
+    frame = pd.DataFrame(intervals)
+    _, _, reasons = _checked_intervals(frame, hole_column, from_column, to_column)
+    return pd.Series(reasons, index=frame.index, dtype=object)
+
+
+def _checked_intervals(frame, hole_column, from_column, to_column):
+    """Each row's numeric start and end depth and why it is withheld ("" where it is not), by
+    position."""
+
+    import pandas as pd
+
+    reasons = np.full(len(frame), "", dtype=object)
+    if frame.empty:
+        return np.zeros(0), np.zeros(0), reasons
+    start = pd.to_numeric(frame[from_column], errors="coerce").to_numpy(float)
+    end = pd.to_numeric(frame[to_column], errors="coerce").to_numpy(float)
+    valid = np.isfinite(start) & np.isfinite(end) & (start >= 0) & (end > start)
+    for row in np.flatnonzero(~valid):
+        reasons[row] = f"{INVALID}: {start[row]:g} to {end[row]:g} m"
+    holes = frame[hole_column]
+    identified = (holes.notna() & holes.astype(str).str.strip().ne("")).to_numpy()
+    reasons[~identified] = UNIDENTIFIED
+    usable = np.flatnonzero(valid & identified)
+    for _, of_hole in pd.Series(usable).groupby(holes.to_numpy()[usable], sort=False):
+        furthest, previous = -math.inf, -1
+        members = of_hole.to_numpy()
+        for row in members[np.argsort(start[members], kind="stable")]:
+            if start[row] < furthest - OVERLAP_TOLERANCE_M:
+                for one, other in ((row, previous), (previous, row)):
+                    if not reasons[one]:
+                        reasons[one] = f"{OVERLAPPING}: overlaps {start[other]:g}-{end[other]:g} m"
+            if end[row] > furthest:
+                furthest, previous = end[row], row
+    return start, end, reasons

@@ -2,7 +2,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core.drilling.drillholes import composites, point_supports
+from mining_pipeline.core.drilling.drillholes import (
+    composites,
+    point_supports,
+    withheld_intervals,
+)
 
 
 def test_readings_at_different_spacings_tile_the_core_halfway_to_their_neighbours():
@@ -76,6 +80,34 @@ def test_overlapping_intervals_are_withheld_from_composites():
     table = composites(intervals, columns=["mo_pct"], length_m=4.0, minimum_coverage=0.1)
     assert table.iloc[0]["mo_pct"] == pytest.approx(7.0)
     assert table.iloc[0]["mo_pct_coverage"] == pytest.approx(0.25)
+    # Each withheld interval says which interval it overlaps; the third only touches the second.
+    assert withheld_intervals(intervals).tolist() == [
+        "overlapping interval: overlaps 1-3 m",
+        "overlapping interval: overlaps 0-2 m",
+        "",
+    ]
+
+
+def test_supports_that_meet_only_by_rounding_are_composited_not_withheld():
+    # Three shots at one depth share its core in thirds. The last third ends one unit in the
+    # last place past the middle of the next gap, where the next reading's core begins.
+    depths = [180.4, 181.4, 181.4, 181.4, 182.4, 183.4]
+    start, end = point_supports(depths, maximum_spacing_m=1.0)
+    crossing = end[:-1] - start[1:]
+    assert 0 < crossing.max() < 1e-12
+    intervals = pd.DataFrame({"hole_id": "A", "from_m": start, "to_m": end, "zn_pct": 1.0})
+    intervals.index = list("abcdef")
+    reasons = withheld_intervals(intervals)
+    assert reasons.index.tolist() == list("abcdef") and reasons.eq("").all()
+    table = composites(intervals, columns=["zn_pct"], length_m=1.0, minimum_coverage=0.5)
+    # 180-184 m is read from 179.9 to 183.9 m: nothing is lost around the shared depth.
+    assert table.zn_pct_coverage.tolist() == pytest.approx([0.1, 1.0, 1.0, 1.0, 0.9])
+    # Recorded depths that overlap by a centimetre are a real overlap, and stay withheld.
+    typed = pd.DataFrame({"hole_id": "A", "from_m": [10.0, 11.99], "to_m": [12.0, 14.0]})
+    assert withheld_intervals(typed).tolist() == [
+        "overlapping interval: overlaps 11.99-14 m",
+        "overlapping interval: overlaps 10-12 m",
+    ]
 
 
 @pytest.mark.parametrize(("start", "end"), [(-2, 0), (0, float("inf")), (4, 3), (2, 2)])
@@ -86,6 +118,10 @@ def test_invalid_depths_never_contribute_to_composites(start, end):
     table = composites(intervals, columns=["cu_pct"], length_m=2.0, minimum_coverage=0.5)
     assert table[["from_m", "to_m"]].to_numpy().tolist() == [[10.0, 12.0]]
     assert table.iloc[0]["cu_pct"] == pytest.approx(1.0)
+    assert withheld_intervals(intervals).tolist() == [
+        f"invalid depth interval: {float(start):g} to {float(end):g} m",
+        "",
+    ]
 
 
 @pytest.mark.parametrize("missing_id", [None, "", "   "])
@@ -101,6 +137,7 @@ def test_an_interval_with_no_hole_identity_is_withheld_from_composites(missing_i
     table = composites(intervals, columns=["cu_pct"], length_m=2.0, minimum_coverage=0.5)
     assert table["hole_id"].tolist() == ["D"]
     assert table[["from_m", "to_m"]].to_numpy().tolist() == [[2.0, 4.0]]
+    assert withheld_intervals(intervals).tolist() == ["missing hole identity", ""]
 
 
 def test_string_depths_are_ordered_as_numbers_so_adjacent_intervals_do_not_overlap():

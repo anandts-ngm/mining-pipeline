@@ -65,7 +65,7 @@ def write_package(
     *,
     project: str,
     epsg: int,
-    terrain: Path | None,
+    terrain: Path,
     run_ids: Sequence[str],
     settings,
     collars: pd.DataFrame,
@@ -79,9 +79,10 @@ def write_package(
 ) -> dict[str, Any]:
     """Draw the check into ``output/package`` with the package's standard outputs.
 
-    ``terrain`` is the raster the 2.5-D IP sections were hung from, where any were read;
-    ``facts`` the run's summary; ``provenance`` the package's lineage, its run records and source
-    files (``package_layers.package_lineage``). Returns ``facts`` with the package's pages, also
+    ``terrain`` is the raster the holes were read below and the 2.5-D IP sections hung from;
+    ``collars`` the holes standing on it (``model_check.collars_on_terrain``); ``facts`` the
+    run's summary; ``provenance`` the package's lineage, its run records and source files
+    (``package_layers.package_lineage``). Returns ``facts`` with the package's pages, also
     written beside it as the package's facts.
     """
 
@@ -96,7 +97,7 @@ def write_package(
         sheet_package.Sheet(
             "Summary" if start == 0 else f"Summary_{start // SUMMARY_ROWS + 1}",
             lambda part=rows[start : start + SUMMARY_ROWS], first=start == 0: _summary_sheet(
-                project, settings, part, run_ids, tables.get("skill") if first else None
+                project, settings, part, run_ids, tables.get("skill") if first else None, collars
             ),
         )
         for start in range(0, max(len(rows), 1), SUMMARY_ROWS)
@@ -115,9 +116,10 @@ def write_package(
             )
         )
     lineage_runs, lineage_files = provenance
+    sections = bool((facts.get("models") or {}).get("ip_sections"))
     sheets += package_outputs.provenance_sheets(
-        project, statements=methods(settings, terrain), runs=lineage_runs, files=lineage_files,
-        epsg=epsg, terrain=None, sources_name=f"{package_stem}_Sources.csv",
+        project, statements=methods(settings, terrain, sections=sections), runs=lineage_runs,
+        files=lineage_files, epsg=epsg, terrain=None, sources_name=f"{package_stem}_Sources.csv",
     )  # fmt: skip
     pdf = folder / f"{package_stem}.pdf"
     pages = sheet_package.write_sheets(
@@ -153,15 +155,17 @@ def write_package(
 
 
 #: The run's tables the package carries, as its ``tables/<name>.csv``.
-TABLES = ("skill", "comparisons", "intersections", "logged_zones", "samples")
+TABLES = ("skill", "comparisons", "intersections", "logged_zones", "samples", "collars")
 
 
-def methods(settings, terrain: Path | None = None) -> tuple[str, ...]:
+def methods(settings, terrain: Path, *, sections: bool = True) -> tuple[str, ...]:
     """What the check does, for its Methods sheet: what is sampled, how each model is read and
-    judged, the verdicts, the rank agreements and the AUC. ``terrain`` is the raster the 2.5-D IP
-    sections were hung from, where any were read."""
+    judged, the verdicts, the rank agreements and the AUC. ``terrain`` is the raster the holes
+    are read below; ``sections`` says whether 2.5-D IP sections, hung from it too, were read."""
 
-    hung = f", hung from {Path(terrain).name}" if terrain is not None else ""
+    from mining_pipeline.core.drilling.model_check import AUC_BOOTSTRAP, MINIMUM_HOLES_WITH_BOTH
+
+    hung = ", hung from the same terrain" if sections else ""
     compared = []
     for comparison in settings.comparisons:
         label, unit = QUANTITY_LABELS[comparison.quantity]
@@ -178,9 +182,14 @@ def methods(settings, terrain: Path | None = None) -> tuple[str, ...]:
         compared.append(line)
     return (
         f"Sampling: each hole is sampled at the centre of every {settings.step_m:g} m along the "
-        "straight line from its collar at its azimuth and dip, at the collar position and "
-        "elevation the drillhole database records. No hole entered the inversions read, so the "
-        "holes test the models.",
+        "straight line at its azimuth and dip from the terrain at its collar "
+        f"({Path(terrain).name}), at the collar position the drillhole database records. The "
+        "models hang from the terrain, so a hole is read by depth below the terrain, as the "
+        "drill calculation stands its collars, and not from the elevation its collar sheet "
+        "writes. Model_Check_Collars.csv gives each hole's recorded elevation beside the "
+        "terrain and marks the holes where they differ by more than the hole's recorded "
+        "elevation uncertainty. No hole entered the inversions read, so the holes test the "
+        "models.",
         "Models: each magnetic model is read cell by cell, and where several reach a sample the "
         "one with the smallest cell gives it. A 2.5-D IP section gives the samples within "
         f"{settings.ip_lateral_support_m:g} m of its line{hung}; a 3-D IP model is read cell by "
@@ -207,11 +216,16 @@ def methods(settings, terrain: Path | None = None) -> tuple[str, ...]:
         f"{settings.minimum_pairs} pairs.",
         "AUC: how often, inside the DOI, the model is higher where the log explains it than where "
         "the log rules it out, ties counting half; 0.5 is no ordering and 1 a perfect one, and it "
-        "needs no threshold. A sample is set only against samples of its own model (one magnetic "
+        "needs no threshold. It counts one unit per hole and model cell, because every sample "
+        "inside a cell carries that cell's one value; a unit is logged with the mineral where "
+        "any of its samples is. A unit is set only against units of its own model (one magnetic "
         "block, one IP line), as each inversion has its own scale. Every hole together sets the "
-        "samples of all holes against each other within one model; within holes sets a sample "
-        "only against samples of its own hole, which asks whether the model finds the logged "
-        "depths.",
+        "units of all holes against each other within one model; within holes sets a unit only "
+        "against units of its own hole, which asks whether the model finds the logged depths. "
+        f"The {100 * AUC_BOOTSTRAP['confidence']:g} % interval is from {AUC_BOOTSTRAP['draws']} "
+        "resamples of the holes, since what one hole shows is correlated. Where fewer than "
+        f"{MINIMUM_HOLES_WITH_BOTH} holes hold both a unit with the mineral and one without, "
+        "the counts are given and no AUC: a figure from one or two holes has no interval.",
         f"Basis: {settings.basis}",
         "GeoPackage: the hole traces cut into intersections and logged zones by verdict, as 3-D "
         "lines from and to their depths; every sample as a 3-D point with each model's value, DOI "
@@ -379,9 +393,10 @@ def _layers(settings, collars: pd.DataFrame, tables: dict[str, pd.DataFrame], ep
                 style=views[0].style if views else None,
             )
         )
-    holes = collars[
-        ["hole_id", "easting", "northing", "elevation_m", "azimuth_deg", "dip_deg", "length_m"]
-    ]
+    from mining_pipeline.core.drilling.model_check import COLLAR_COLUMNS
+
+    placed = ["hole_id", "easting", "northing", "elevation_m", "azimuth_deg", "dip_deg", "length_m"]
+    holes = collars[[*placed, *COLLAR_COLUMNS]]
     records = holes.to_dict("records")
     layers.append(
         package_outputs.Layer(
@@ -445,7 +460,6 @@ def _summary_rows(tables: dict[str, pd.DataFrame]) -> list[tuple[str, ...]]:
             and np.isfinite(finite_float(value))
         ]
         logged = finite_float(row.get("rank_vs_logged"))
-        auc = finite_float(row.get("auc"))
         rows.append(
             (
                 str(row["hole_id"]),
@@ -453,9 +467,7 @@ def _summary_rows(tables: dict[str, pd.DataFrame]) -> list[tuple[str, ...]]:
                 f"{row['source']} ({row['parts']})" if row.get("parts") else str(row["source"]),
                 str(int(row["inside_doi"])),
                 map_sheets.MISSING if not np.isfinite(logged) else f"{logged:.2f}",
-                map_sheets.MISSING
-                if not np.isfinite(auc)
-                else f"{auc:.2f} ({int(row['positives'])}/{int(row['negatives'])})",
+                f"{int(row['positive_units'])} / {int(row['negative_units'])}",
                 ", ".join(ranks) or map_sheets.MISSING,
                 _metres(mine(crossings), INTERSECTION_VERDICTS),
                 _count(mine(zones), ZONE_VERDICTS),
@@ -464,47 +476,89 @@ def _summary_rows(tables: dict[str, pd.DataFrame]) -> list[tuple[str, ...]]:
     return rows
 
 
+def _auc_text(row: Mapping[Any, Any], name: str) -> str:
+    """An AUC with its interval, or the missing mark where too few holes hold both classes."""
+
+    value, low, high = (finite_float(row.get(key)) for key in (name, f"{name}_low", f"{name}_high"))
+    if not np.isfinite(value):
+        return map_sheets.MISSING
+    return f"{value:.2f} ({low:.2f}-{high:.2f})" if np.isfinite(low) else f"{value:.2f}"
+
+
+def _off_terrain(collars: pd.DataFrame) -> str:
+    """The holes whose recorded elevation lies off the terrain by more than its uncertainty."""
+
+    flagged = collars[collars.off_terrain.astype(bool)] if "off_terrain" in collars else collars[:0]
+    return "; ".join(
+        f"{row['hole_id']} (recorded {float(row['recorded_elevation_m']):.1f} m, "
+        f"{abs(float(row['recorded_minus_terrain_m'])):.1f} m "
+        f"{'above' if row['recorded_minus_terrain_m'] > 0 else 'below'} the terrain)"
+        for row in flagged.to_dict("records")
+    )
+
+
 def _summary_sheet(
-    project: str, settings, rows: Sequence[tuple[str, ...]], run_ids, skill: pd.DataFrame | None
+    project: str,
+    settings,
+    rows: Sequence[tuple[str, ...]],
+    run_ids,
+    skill: pd.DataFrame | None,
+    collars: pd.DataFrame,
 ):
+    from mining_pipeline.core.drilling.model_check import AUC_BOOTSTRAP, MINIMUM_HOLES_WITH_BOTH
+
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, project, "The geophysical models against the drilled holes")
     y = 0.86
+    interval = f"{100 * AUC_BOOTSTRAP['confidence']:g} % interval"
     if skill is not None and len(skill):
         pooled = [
-            ("Every hole together", "Model", "Logged with / without", "AUC", "AUC within holes")
+            (
+                "Every hole together",
+                "Model",
+                "Holes with both",
+                "Units with / without",
+                f"AUC ({interval})",
+                f"AUC within holes ({interval})",
+            )
         ]
         for row in skill.to_dict("records"):
             pooled.append(
                 (
                     str(row["comparison"]),
                     str(row["source"]),
-                    f"{int(row['positives'])} / {int(row['negatives'])}",
-                    *(
-                        map_sheets.MISSING if not np.isfinite(auc) else f"{auc:.2f}"
-                        for auc in (
-                            finite_float(row.get("auc")),
-                            finite_float(row.get("within_hole_auc")),
-                        )
-                    ),
+                    f"{int(row['holes_with_both_classes'])} of {int(row['holes'])}",
+                    f"{int(row['positive_units'])} / {int(row['negative_units'])}",
+                    _auc_text(row, "auc"),
+                    _auc_text(row, "within_hole_auc"),
                 )
             )
         y = map_sheets.table(
-            figure, pooled, x=0.04, y=y, widths=(0.16, 0.12, 0.12, 0.06, 0.09), size=6.4
+            figure, pooled, x=0.04, y=y, widths=(0.16, 0.12, 0.09, 0.11, 0.14, 0.17), size=6.4
         )
         y -= 0.025
     header = (
-        "Hole", "Comparison", "Model", "In DOI", "Rank vs log", "AUC (with/without)",
+        "Hole", "Comparison", "Model", "In DOI", "Rank vs log", "Units with / without",
         "Rank vs core pXRF", "Above threshold (m)", "Logged zones",
     )  # fmt: skip
+    flagged = _off_terrain(collars)
     widths = (0.07, 0.085, 0.18, 0.045, 0.065, 0.085, 0.12, 0.14, 0.13)
     bottom = map_sheets.table(figure, [header, *rows], x=0.04, y=y, widths=widths, size=6.2)
     notes = [
-        f"Each hole's straight trace is sampled every {settings.step_m:g} m. Where several magnetic "
+        f"Each hole's straight trace is sampled every {settings.step_m:g} m by depth below the "
+        "terrain at its collar, which the models hang from. Where several magnetic "
         "models reach a sample the one with the smallest cell gives it; an IP section speaks for "
         f"ground within {settings.ip_lateral_support_m:g} m of its line. A value counts as inside the "
         f"depth of investigation (DOI) where its index is at most {settings.magnetic_doi_threshold:g} "
         f"(magnetics) or {settings.ip_doi_threshold:g} (IP). No hole entered the inversions.",
+        *(
+            [
+                "Recorded collar elevation off the terrain by more than its recorded "
+                f"uncertainty: {flagged}. These holes too are read by depth below the terrain."
+            ]
+            if flagged
+            else []
+        ),
         "An intersection is a run of samples inside the DOI where the model reaches its threshold: "
         "explained where "
         "a comparison mineral the hole's log writes reaches the declared level there, not explained "
@@ -518,11 +572,15 @@ def _summary_sheet(
         "model with the logged level and with the reference-scale core pXRF composites. AUC is how "
         "often, inside the DOI, the model is higher where the logged mineral reaches its level "
         "(with) than where the log rules it out (without), ties counting half: 0.5 is no skill, 1 "
-        "a perfect ordering; it needs no threshold. A sample is set only against samples of its own "
+        "a perfect ordering; it needs no threshold. Its unit is one hole's stretch through one "
+        "model cell, logged with the mineral where any of its samples is, since every sample in "
+        "a cell carries the cell's one value. A unit is set only against units of its own "
         "model (one magnetic block, one IP line), as each inversion has its own scale. Every hole "
         "together also rewards a model for being higher in the holes that are logged; within holes "
-        "sets a sample only against samples of the same hole, so it asks whether the model finds "
-        "the logged depths.",
+        "sets a unit only against units of the same hole, so it asks whether the model finds "
+        f"the logged depths. The {interval} resamples the holes. Holes with both gives the holes "
+        "holding a unit with the mineral and one without; with fewer than "
+        f"{MINIMUM_HOLES_WITH_BOTH} of them no AUC is given, only the counts.",
         settings.basis,
         f"Runs read: {', '.join(run_ids)}.",
     ]
@@ -540,11 +598,13 @@ def _hole_sheet(project, settings, hole, collar, geology, features, composites, 
         project,
         f"Drill hole {hole}: what the models give along it, beside its log and core pXRF",
     )
+    off = _off_terrain(pd.DataFrame([collar]))
     figure.text(
         0.04, 0.875,
-        f"Collar {float(collar['easting']):.0f} E, {float(collar['northing']):.0f} N, "
-        f"{float(collar['elevation_m']):.0f} m; azimuth {float(collar['azimuth_deg']):g}, dip "
-        f"{float(collar['dip_deg']):g}, {length:g} m",
+        f"Collar {float(collar['easting']):.0f} E, {float(collar['northing']):.0f} N, on the "
+        f"terrain at {float(collar['elevation_m']):.0f} m; azimuth "
+        f"{float(collar['azimuth_deg']):g}, dip {float(collar['dip_deg']):g}, {length:g} m"
+        + (f". Recorded elevation off the terrain: {off}" if off else ""),
         fontsize=7.5, va="top", color="#333333",
     )  # fmt: skip
     rows = (

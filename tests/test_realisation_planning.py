@@ -173,7 +173,7 @@ def test_search_scores_complete_designs_and_the_programme_respects_separation():
         boundary=box(0, 0, 1000, 1000),
         rigs=RIGS,
         search=search,
-        rng=np.random.default_rng(1),
+        seed=1,
     )
     assert len(designs)
     assert set(designs.design_id) == set(outcomes)
@@ -183,11 +183,111 @@ def test_search_scores_complete_designs_and_the_programme_respects_separation():
     assert (designs["information_gain_nats"] >= 0).all()
     ranked = rank_designs(designs, search)
     assert ranked["pareto_optimal"].any()
-    programme = select_programme(ranked, outcomes, model, search, rng=np.random.default_rng(2))
+    programme = select_programme(ranked, outcomes, model, search, seed=2)
     assert 1 <= len(programme) <= 3
     assert programme["drill_hole_id"].is_unique
     assert (programme["stage"].iloc[: min(2, len(programme))] == "INITIAL").all()
     assert programme["cumulative_information_nats"].is_monotonic_increasing
+
+
+def test_every_information_gain_of_a_search_is_estimated_on_one_stream():
+    model = _model()
+    regions, _ = target_regions(model, persistence_threshold=0.5, minimum_cells=4)
+    # Logs misread nearly half the time, so that the gains are not all the whole bit the two
+    # geological models are worth and their estimates carry a visible error.
+    search = _search(logging_error=0.45)
+
+    def searched(seed):
+        return search_region(
+            model,
+            dict(regions[0]),
+            eligible=model.below_ground,
+            terrain=_terrain,
+            boundary=box(0, 0, 1000, 1000),
+            rigs=RIGS,
+            search=search,
+            seed=seed,
+        )
+
+    designs, outcomes = searched(1)
+    # Each gain is written with the error and the size of its estimate.
+    assert (designs.information_samples == search.information_samples).all()
+    errors = designs.information_gain_se_nats
+    assert (errors >= 0).all() and 0.01 < errors.max() < 0.1
+    # Designs that predict the same log are the same experiment: on one stream they get the
+    # same gain, where each drawing its own stream would rank them by their draws.
+    logs = designs.design_id.map(lambda key: outcomes[key].tobytes())
+    twins = designs.groupby(logs).information_gain_nats.agg(["size", "nunique", "first"])
+    assert (twins["size"] > 1).any() and (twins["nunique"] == 1).all()
+    assert (twins["first"][twins["size"] > 1] < np.log(2.0) - 1e-5).any()
+    # The stream is fixed by the seed, not by how many designs were scored before.
+    again, _ = searched(1)
+    assert again.information_gain_nats.equals(designs.information_gain_nats)
+    other, _ = searched(2)
+    assert not other.information_gain_nats.equals(designs.information_gain_nats)
+    # On the search's seed the programme's first hole has, as its joint gain, its own gain.
+    programme = select_programme(rank_designs(designs, search), outcomes, model, search, seed=1)
+    first = programme.iloc[0]
+    assert first.cumulative_information_nats == first.information_gain_nats
+    assert first.marginal_information_nats == first.information_gain_nats
+    assert first.marginal_information_se_nats == first.information_gain_se_nats
+
+
+def test_the_programme_compares_its_candidates_on_one_stream():
+    from types import SimpleNamespace
+
+    import pandas as pd
+
+    # Two interpretations that differ in the upper half of a hole's eight bins, scattered. A
+    # and B predict the same log 500 m apart; C tells the interpretations apart only a little.
+    rng = np.random.default_rng(11)
+    groups = np.arange(200) % 2
+    strong = np.where(np.arange(8)[None, :] < 4, groups[:, None], 0)
+    strong = np.where(rng.random(strong.shape) < 0.25, 1 - strong, strong)
+    weak = np.where(rng.random(200) < 0.4, 1 - groups, groups)[:, None]
+    outcomes = {"A": strong, "B": strong.copy(), "C": weak}
+    model = SimpleNamespace(
+        weights=np.full(200, 1 / 200), groups=groups, class_names=("rock",), count=200
+    )
+    table = pd.DataFrame(
+        {
+            "design_id": list(outcomes),
+            "easting": [0.0, 500.0, 1000.0],
+            "northing": 0.0,
+            "rl_m": 500.0,
+            "azimuth_deg": 0.0,
+            "dip_deg": -90.0,
+            "planned_depth_m": 80.0,
+            "expected_true_width_m": 20.0,
+        }
+    )
+    search = _search(information_samples=4096, initial_holes=3, reserve_holes=0)
+
+    def chosen(order, seed=4):
+        return select_programme(table.loc[order], outcomes, model, search, seed=seed)
+
+    programme = chosen([0, 1, 2])
+    # The twins tie exactly, so whichever is listed first is taken, with the same gain.
+    assert programme.design_id.tolist() == ["A", "B", "C"]
+    swapped = chosen([1, 0, 2])
+    assert swapped.design_id.tolist() == ["B", "A", "C"]
+    for column in ("cumulative_information_nats", "marginal_information_nats", "marginal_utility"):
+        assert swapped[column].tolist() == programme[column].tolist()
+    gain = programme.cumulative_information_nats.to_numpy()
+    error = programme.cumulative_information_se_nats.to_numpy()
+    added = programme.marginal_information_nats.to_numpy()
+    added_error = programme.marginal_information_se_nats.to_numpy()
+    assert 0.3 < gain[0] < 0.6 and (added[1:] > 0).all()
+    assert np.allclose(added, np.diff(gain, prepend=0.0))
+    assert added_error[0] == error[0]
+    # What a hole adds is the difference of two joint gains estimated from the same draws: its
+    # error is that of the paired samples, well below the two gains' errors combined, and it
+    # is how far the added gain moves from seed to seed.
+    combined = np.hypot(error[1:], error[:-1])
+    assert (added_error[1:] > 0).all() and (added_error[1:] < 0.75 * combined).all()
+    last = [chosen([0, 1, 2], seed).marginal_information_nats.iloc[2] for seed in range(20)]
+    assert np.std(last) == pytest.approx(added_error[2], rel=0.5)
+    assert np.std(last) < 0.5 * combined[1]
 
 
 def test_existing_holes_block_designs_that_pass_too_close():
@@ -211,7 +311,7 @@ def test_existing_holes_block_designs_that_pass_too_close():
         rigs=RIGS,
         search=search,
         existing=existing,
-        rng=np.random.default_rng(3),
+        seed=3,
     )
     assert len(designs)
     vertical_through_centre = designs[
@@ -233,7 +333,7 @@ def test_deviation_widens_the_interval_band_but_keeps_the_target():
         boundary=box(0, 0, 1000, 1000),
         rigs=RIGS,
         search=search,
-        rng=np.random.default_rng(4),
+        seed=4,
     )
     best = designs.sort_values("expected_true_width_m").iloc[-1].to_dict()
     out = deviation_intervals(model, best, regions[0], search, rng=np.random.default_rng(5))
@@ -303,7 +403,7 @@ def test_a_region_grows_beside_and_below_itself_but_never_above_the_minimum_dept
         boundary=box(0, 0, 1000, 1000),
         rigs=RIGS,
         search=search,
-        rng=np.random.default_rng(1),
+        seed=1,
     )
     assert len(designs)
     assert np.array_equal(region["scoring_mask"], mask)
@@ -325,7 +425,7 @@ def test_a_hole_drilled_without_deviation_forecasts_what_its_planned_path_does()
         boundary=box(0, 0, 1000, 1000),
         rigs=RIGS,
         search=search,
-        rng=np.random.default_rng(1),
+        seed=1,
     )
     assert len(designs)
     assert (designs.planar_fraction == 0).all()
@@ -420,7 +520,7 @@ def _search_slab(model, region, **overrides):
         boundary=box(0, 0, 1000, 1000),
         rigs=RIGS,
         search=search,
-        rng=np.random.default_rng(1),
+        seed=1,
     )
     return search, rank_designs(designs, search), outcomes
 
@@ -474,7 +574,7 @@ def test_a_dipping_tabular_target_is_crossed_near_perpendicular_and_reports_true
     assert len(full) > 5
     assert np.allclose(full.true_thickness_m_p50, full.target_m_p50 * full.true_thickness_factor)
     assert (abs(full.true_thickness_m_p50 - 50.0) <= GRID.cell).all()
-    programme = select_programme(crossing, outcomes, model, search, rng=np.random.default_rng(2))
+    programme = select_programme(crossing, outcomes, model, search, seed=2)
     assert (programme.crossing_angle_deg > 75.0).all()
 
 
@@ -499,7 +599,7 @@ def test_the_deviated_hit_is_judged_on_true_width_as_the_planned_one_is():
         boundary=box(0, 0, 1000, 1000),
         rigs=RIGS,
         search=search,
-        rng=np.random.default_rng(1),
+        seed=1,
     )
     assert (designs.planar_fraction == 1.0).all()
     assert ((designs.target_m_p50 >= 60.0) & (designs.hit_fraction == 0.0)).any()
@@ -525,7 +625,7 @@ def test_an_equant_target_carries_no_crossing_penalty_and_ranks_as_before():
         boundary=box(0, 0, 1000, 1000),
         rigs=RIGS,
         search=search,
-        rng=np.random.default_rng(1),
+        seed=1,
     )
     assert (designs.target_shape == "volume").all()
     assert (designs.crossing_penalty == 0.0).all()
@@ -535,10 +635,8 @@ def test_an_equant_target_carries_no_crossing_penalty_and_ranks_as_before():
     crossing_rank = rank_designs(designs, crossing)
     columns = ["design_id", "pareto_optimal", "top_k_share", "utility_median"]
     assert plain_rank[columns].equals(crossing_rank[columns])
-    plain = select_programme(plain_rank, outcomes, model, search, rng=np.random.default_rng(2))
-    weighed = select_programme(
-        crossing_rank, outcomes, model, crossing, rng=np.random.default_rng(2)
-    )
+    plain = select_programme(plain_rank, outcomes, model, search, seed=2)
+    weighed = select_programme(crossing_rank, outcomes, model, crossing, seed=2)
     assert plain.design_id.tolist() == weighed.design_id.tolist()
 
 
@@ -585,7 +683,7 @@ def test_a_declared_hole_is_scored_as_the_same_searched_design_is(tmp_path):
         boundary=box(0, 0, 1000, 1000),
         rigs=RIGS,
         search=search,
-        rng=np.random.default_rng(1),
+        seed=1,
     )
     best = designs.sort_values("expected_true_width_m").iloc[-1]
     declared = {
@@ -606,12 +704,14 @@ def test_a_declared_hole_is_scored_as_the_same_searched_design_is(tmp_path):
         boundary=box(0, 0, 1000, 1000),
         rigs=RIGS,
         search=search,
-        rng=np.random.default_rng(9),
+        seed=1,
     )
-    # Everything the realisations predict is the same; only the information gain, estimated by
-    # sampling, depends on the generator.
+    # Everything the realisations predict is the same, and on the searched designs' seed so is
+    # the information gain, though it is estimated by sampling.
     for column in ("expected_target_m", "expected_true_width_m", "hit_fraction", "entry_m_p50"):
         assert row[column] == pytest.approx(best[column])
+    assert row["information_gain_nats"] == best["information_gain_nats"]
+    assert row["information_gain_se_nats"] == best["information_gain_se_nats"]
     assert row["rig"] == "C1300" and row["below_terrain"] and row["inside_boundary"]
     assert outcome.shape[0] == model.count
     # A declared hole is scored whatever limit it fails, and says which.
@@ -624,7 +724,7 @@ def test_a_declared_hole_is_scored_as_the_same_searched_design_is(tmp_path):
         boundary=box(0, 0, 1000, 1000),
         rigs=RIGS,
         search=search,
-        rng=np.random.default_rng(9),
+        seed=9,
     )
     assert outside["rig"] == "" and not outside["inside_boundary"]
     assert outside["hit_fraction"] == pytest.approx(best["hit_fraction"])

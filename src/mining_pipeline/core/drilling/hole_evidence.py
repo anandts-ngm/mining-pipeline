@@ -296,8 +296,10 @@ class HoleEvidence:
     a recent hole, its declaration under ``spec``. ``classes`` are logged intervals with their
     class index and full description; ``analyses`` are individual values and ``composites``
     their fixed-length composites, each with a reliability. Where a sample interval was analysed
-    by several methods only the declared preferred one is composited (:func:`preferred_analyses`);
-    ``composited`` marks the analyses that entered.
+    by several methods only the declared preferred one is composited (:func:`preferred_analyses`),
+    and an interval that is not one, or overlaps another of its hole and element, is withheld
+    (:func:`withheld_analyses`); ``composited`` marks the analyses that entered a composite's
+    calculation, and no other.
 
     A reading below detection is kept as a zero ``value`` with ``censored`` set and its
     ``detection_limit`` (in the value's unit) beside it. In a composite, ``censored`` is the
@@ -305,9 +307,10 @@ class HoleEvidence:
     limits, so the composite's true value lies between ``value`` and ``value + censored_bound``
     (unbounded above where a limit was not recorded).
 
-    ``set_aside`` lists, one row per sample, the analysed intervals left out of ``analyses``
-    before compositing, with the ``reason``: an interval that starts or ends below its hole's
-    recorded depth cannot lie where its record says.
+    ``set_aside`` lists, one row per sample, the analysed intervals left out, with the
+    ``reason`` and the ``treatment``. :data:`SET_ASIDE` rows were taken out of ``analyses``
+    before compositing: an interval that starts or ends below its hole's recorded depth cannot
+    lie where its record says. :data:`WITHHELD` rows are still in ``analyses``, not composited.
 
     ``core_pxrf`` is the recent holes' core pXRF per instrument, the relation between the
     instruments and the one series per hole the analyses take their core pXRF from.
@@ -932,7 +935,7 @@ def read_hole_evidence(
     reasons = beyond_recorded_depth(
         readings, lengths, point_column="depth_m" if "depth_m" in readings else None
     )
-    set_aside = _set_aside_samples(readings[reasons.ne("")], reasons, lengths)
+    set_aside = _set_aside_samples(readings[reasons.ne("")], reasons, lengths, SET_ASIDE)
     # Point readings are given the core they stand for only once those below the bottom of the
     # hole are gone, so no kept reading reaches halfway towards one that cannot be there.
     analyses = point_supported(
@@ -944,12 +947,15 @@ def read_hole_evidence(
         },
     )
     preferred = preferred_analyses(analyses[analyses.reliability > 0], precedence)
-    analyses = analyses.assign(composited=analyses.index.isin(preferred.index))
+    unfit = withheld_analyses(preferred)
+    entering = preferred[unfit.eq("")]
+    analyses = analyses.assign(composited=analyses.index.isin(entering.index))
     composited = censored_composites(
-        preferred,
+        entering,
         length_m=float(analysis["composite_length_m"]),
         minimum_coverage=float(analysis["minimum_coverage"]),
     )
+    withheld = _set_aside_samples(preferred[unfit.ne("")], unfit, lengths, WITHHELD)
     summary = {
         "correction": _correction_record(
             correction, alternative, paired, not_controls, unfitted=unfitted
@@ -965,6 +971,8 @@ def read_hole_evidence(
         "superseded_analyses": int(len(analyses[analyses.reliability > 0]) - len(preferred)),
         "set_aside_analyses": int(reasons.ne("").sum()),
         "set_aside_samples": len(set_aside),
+        "withheld_interval_analyses": int(unfit.ne("").sum()),
+        "withheld_intervals": withheld_counts(unfit),
         "composites": len(composited),
         "core_pxrf": core.summary(),
     }
@@ -976,7 +984,7 @@ def read_hole_evidence(
         composites=composited,
         rules=tuple(rules),
         summary=summary,
-        set_aside=set_aside,
+        set_aside=pd.concat([set_aside, withheld], ignore_index=True),
         core_pxrf=core,
     )
 
@@ -1238,11 +1246,43 @@ SET_ASIDE_COLUMNS = [
     "elements",
     "analyses",
     "reason",
+    "treatment",
 ]
+#: The two ways an analysis is left out (``treatment``): set aside before compositing, so it is
+#: not among the analyses at all, or kept among them but withheld from the composites.
+SET_ASIDE = "set aside"
+WITHHELD = "withheld from composites"
 
 
-def _set_aside_samples(rows: pd.DataFrame, reasons: pd.Series, lengths) -> pd.DataFrame:
-    """One row per sample interval set aside: its id, interval, hole depth, elements and reason."""
+def withheld_analyses(analyses: pd.DataFrame) -> pd.Series:
+    """Why each analysis cannot enter a composite, or an empty string where it does.
+
+    The compositing judges intervals within one hole, element and source
+    (:func:`censored_composites`, ``drillholes.withheld_intervals``), so two elements of one
+    sample never overlap each other, while two samples of one element that overlap are both
+    withheld.
+    """
+
+    from mining_pipeline.core.drilling.drillholes import withheld_intervals
+
+    reasons = pd.Series("", index=analyses.index, dtype=object)
+    for _, block in analyses.groupby(["hole_id", "element", "source"], sort=False, dropna=False):
+        reasons.loc[block.index] = withheld_intervals(block)
+    return reasons
+
+
+def withheld_counts(reasons: pd.Series) -> dict[str, int]:
+    """How many analyses each kind of reason of :func:`withheld_analyses` withholds."""
+
+    kinds = reasons[reasons.ne("")].str.split(":").str[0]
+    return {str(kind): int(count) for kind, count in kinds.value_counts().sort_index().items()}
+
+
+def _set_aside_samples(
+    rows: pd.DataFrame, reasons: pd.Series, lengths, treatment: str
+) -> pd.DataFrame:
+    """One row per sample interval left out: its id, interval, hole depth, elements, reason and
+    ``treatment``."""
 
     if rows.empty:
         return pd.DataFrame(columns=SET_ASIDE_COLUMNS)
@@ -1261,7 +1301,7 @@ def _set_aside_samples(rows: pd.DataFrame, reasons: pd.Series, lengths) -> pd.Da
         .reset_index()
     )
     table["hole_length_m"] = table.hole_id.map(lengths)
-    return table[SET_ASIDE_COLUMNS]
+    return table.assign(treatment=treatment)[SET_ASIDE_COLUMNS]
 
 
 def point_supported(analyses: pd.DataFrame, spacing_by_hole: dict[str, float]) -> pd.DataFrame:

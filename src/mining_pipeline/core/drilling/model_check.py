@@ -2,7 +2,9 @@
 pXRF.
 
 No hole enters the inversions this reads, so the holes test the models. Each hole's trace is
-sampled at the centre of every ``step_m`` of its length, and at each sample every model that
+sampled at the centre of every ``step_m`` of its length, by depth below the terrain at its
+collar: the models hang from the terrain, and a collar sheet's elevation can lie a model cell
+or more off it (:func:`collars_on_terrain`). At each sample every model that
 reaches it gives its value: the 3-D magnetic models susceptibility or magnetisation amplitude
 (where several reach a sample, the one with the smallest cell), the 2.5-D IP section whose lateral
 support reaches the sample and a 3-D IP model chargeability and resistivity. Each value carries
@@ -25,6 +27,12 @@ investigation, ``beyond_doi`` where it reaches it only outside, ``missed`` where
 it, ``outside_model`` where no model reaches the zone. The rank correlation of the model with the
 logged level and with each element, inside the depth of investigation, says whether the model
 orders the ground as the core does.
+
+The AUC asks the same of the logged zones without a threshold. Its unit is a hole's stretch
+through one model cell, not a sample: the samples inside a cell share the cell's one value, so
+counting each would count one comparison many times. Its interval resamples the holes, and it
+is given only where enough holes hold both a cell the log explains and one it rules out
+(:data:`MINIMUM_HOLES_WITH_BOTH`).
 """
 
 from __future__ import annotations
@@ -46,14 +54,18 @@ from mining_pipeline.core.drilling.package_models import (
     runs_of,
     sample_cells,
 )
-from mining_pipeline.core.drilling.validation import within_group_auc
+from mining_pipeline.core.drilling.validation import grouped_auc_interval
 
 __all__ = [
+    "AUC_BOOTSTRAP",
+    "COLLAR_COLUMNS",
     "INTERSECTION_VERDICTS",
+    "MINIMUM_HOLES_WITH_BOTH",
     "ZONE_VERDICTS",
     "CheckSettings",
     "Comparison",
     "ModelSeries",
+    "collars_on_terrain",
     "ensemble_agreement",
     "check_holes",
     "hole_samples",
@@ -64,6 +76,23 @@ __all__ = [
 
 #: The sensitivity ensemble a magnetic model may carry (``core/magnetics/ensemble.py``).
 ENSEMBLE = 9
+
+#: Judgement: an AUC is given only where at least this many holes each hold both a model cell
+#: the log explains and one it rules out. The holes are the independent observations (the
+#: interval resamples them), and one such hole can be resampled in one way and two in three,
+#: which is no interval at all. Three is the fewest that give one; it does not make the figure
+#: reliable, which is what the interval beside it is for.
+MINIMUM_HOLES_WITH_BOTH = 3
+#: How the AUC's interval is drawn: holes resampled with replacement this many times from one
+#: seed, as the hold-out's is (``validation.holdout_metrics``), and the central share kept.
+AUC_BOOTSTRAP = {"draws": 2000, "seed": 0, "confidence": 0.95}
+#: What :func:`collars_on_terrain` records of each collar beside the columns it was given.
+COLLAR_COLUMNS = (
+    "recorded_elevation_m",
+    "recorded_minus_terrain_m",
+    "elevation_sd_m",
+    "off_terrain",
+)
 
 Quantity = Literal[
     "susceptibility_si", "magnetization_amplitude_si", "chargeability_mv_v", "resistivity_ohm_m"
@@ -141,9 +170,47 @@ def ensemble_agreement(members: np.ndarray | None, threshold: np.ndarray) -> np.
     return np.where(counted > 0, above / np.maximum(counted, 1), np.nan)
 
 
+def collars_on_terrain(collars: pd.DataFrame, terrain) -> pd.DataFrame:
+    """``collars`` with every hole standing on ``terrain``, for sampling by depth below it.
+
+    The models are built below the terrain and the drill calculation stands every collar on it
+    (``positions.position_draws``), while a drillhole database keeps the collar sheet's Z where
+    the sheet gives one, and a planned set-out's Z can lie tens of metres off the ground. Read
+    from that Z, a hole would be compared with cells above or below the ones it went through.
+
+    ``terrain(eastings, northings)`` gives the ground. ``elevation_m`` becomes the terrain at
+    the collar; the elevation the database recorded is kept as ``recorded_elevation_m``, with
+    ``recorded_minus_terrain_m`` and ``off_terrain``, true where the two differ by more than the
+    hole's recorded ``elevation_sd_m``. A database that records no uncertainty states its
+    elevations exactly, so any difference is flagged. A collar the terrain has no elevation at
+    is refused by name.
+    """
+
+    ground = np.asarray(
+        terrain(collars.easting.to_numpy(float), collars.northing.to_numpy(float)), dtype=float
+    )
+    if not np.isfinite(ground).all():
+        missing = ", ".join(collars.hole_id.astype(str)[~np.isfinite(ground)])
+        raise ValueError(f"{missing}: the terrain has no elevation at the collar")
+    recorded = collars.elevation_m.to_numpy(float)
+    known = (
+        pd.to_numeric(collars.elevation_sd_m, errors="coerce").to_numpy(float)
+        if "elevation_sd_m" in collars
+        else np.full(len(collars), np.nan)
+    )
+    difference = recorded - ground
+    return collars.assign(
+        elevation_m=ground,
+        recorded_elevation_m=recorded,
+        recorded_minus_terrain_m=difference,
+        elevation_sd_m=known,
+        off_terrain=np.abs(difference) > np.nan_to_num(known, nan=0.0),
+    )
+
+
 def hole_samples(collars: pd.DataFrame, step_m: float) -> pd.DataFrame:
-    """The centre of every ``step_m`` of each hole's straight trace, with the span it stands
-    for."""
+    """The centre of every ``step_m`` of each hole's straight trace from its collar's
+    ``elevation_m``, with the span it stands for, hole after hole and down each hole."""
 
     frames = []
     columns = ("easting", "northing", "elevation_m", "azimuth_deg", "dip_deg", "length_m")
@@ -365,22 +432,91 @@ def _rank(a: np.ndarray, b: np.ndarray, minimum: int) -> tuple[int, float]:
     return n, float(pd.Series(a[ok]).rank().corr(pd.Series(b[ok]).rank()))
 
 
-def _auc(
-    model: np.ndarray, state: np.ndarray, kept: np.ndarray, groups: np.ndarray
-) -> tuple[int, int, float]:
-    """How often the model is higher at a sample the log explains than at one it rules out
-    (Mann-Whitney, ties counting half): 0.5 is no skill, 1 a perfect ordering. Counts positives
-    and negatives among ``kept`` samples with a value.
+def _cell_units(samples: pd.DataFrame, one: ModelSeries, state: np.ndarray) -> pd.DataFrame:
+    """The units the AUC counts: one row per hole and model cell the log judges inside the
+    depth of investigation, with the cell's ``value``, its model ``part`` and whether the log
+    explains the model there (``positive``, where any of its samples is explained).
 
-    A sample is set only against samples of its own group. Separate inversions (two magnetic
-    blocks, two IP lines) each have their own scale, so a value from one says nothing about a
-    value from another: across them the score would measure which model a hole lies in.
+    A model gives every sample inside one of its cells that cell's value, so a 25 m cell
+    crossed by 2 m samples would otherwise enter a dozen times as if each sample were a new
+    observation. A cell is a run of a hole's consecutive samples that one model part gives one
+    value; two neighbouring cells holding exactly the same value merge, which loses nothing,
+    since they would tie. ``samples`` run hole after hole and down each hole
+    (:func:`hole_samples`).
     """
 
-    ok = kept & np.isfinite(model) & (state < 2)
-    labels = state[ok] == 0
-    auc, _ = within_group_auc(model[ok], labels, groups[ok])
-    return int(labels.sum()), int((~labels).sum()), np.nan if auc is None else auc
+    hole = samples.hole_id.astype(str).to_numpy()
+    part, value = one.part.astype(str), np.asarray(one.value, dtype=float)
+    first = np.ones(len(value), dtype=bool)
+    first[1:] = (hole[1:] != hole[:-1]) | (part[1:] != part[:-1]) | (value[1:] != value[:-1])
+    judged = one.inside & np.isfinite(value) & (state < 2)
+    rows = pd.DataFrame(
+        {
+            "cell": np.cumsum(first)[judged],
+            "hole_id": hole[judged],
+            "part": part[judged],
+            "value": value[judged],
+            "positive": state[judged] == 0,
+        }
+    )
+    return (
+        rows.groupby("cell", sort=True)
+        .agg(
+            hole_id=("hole_id", "first"),
+            part=("part", "first"),
+            value=("value", "first"),
+            positive=("positive", "any"),
+        )
+        .reset_index(drop=True)
+    )
+
+
+def _skill(units: pd.DataFrame) -> dict[str, object]:
+    """The counts behind a comparison's AUC and, where enough holes hold both classes, the AUC
+    of every hole together and within holes, each with its interval.
+
+    The AUC is how often the model is higher in a cell the log explains than in one it rules
+    out (Mann-Whitney, ties counting half): 0.5 is no skill, 1 a perfect ordering. A cell is
+    set only against cells of its own model part. Separate inversions (two magnetic blocks, two
+    IP lines) each have their own scale, so a value from one says nothing about a value from
+    another: across them the score would measure which model a hole lies in. Within holes a
+    cell is set only against cells of its own hole as well.
+    """
+
+    positive = units.positive.to_numpy(dtype=bool)
+    hole = units.hole_id.to_numpy(dtype=object)
+    part = units.part.to_numpy(dtype=object)
+    in_hole = np.array([f"{p}|{h}" for p, h in zip(part, hole, strict=True)], dtype=object)
+    # A hole holds both classes where one model part gives it a cell of each.
+    mixed = {
+        h
+        for h, group in zip(hole, in_hole, strict=True)
+        if positive[in_hole == group].any() and not positive[in_hole == group].all()
+    }
+    row: dict[str, object] = {
+        "holes": len(set(hole)),
+        "holes_with_both_classes": len(mixed),
+        "positive_units": int(positive.sum()),
+        "negative_units": int((~positive).sum()),
+    }
+    for name, groups in (("auc", part), ("within_hole_auc", in_hole)):
+        found = (
+            grouped_auc_interval(
+                units.value.to_numpy(dtype=float),
+                positive,
+                groups,
+                hole,
+                draws=int(AUC_BOOTSTRAP["draws"]),
+                seed=int(AUC_BOOTSTRAP["seed"]),
+                confidence=AUC_BOOTSTRAP["confidence"],
+            )
+            if len(mixed) >= MINIMUM_HOLES_WITH_BOTH
+            else {"auc": None, "interval": None}
+        )
+        low, high = found["interval"] or (np.nan, np.nan)
+        row[name] = np.nan if found["auc"] is None else found["auc"]
+        row[f"{name}_low"], row[f"{name}_high"] = low, high
+    return row
 
 
 def _logged_text(features: pd.DataFrame, hole: str, top: float, bottom: float) -> str:
@@ -406,11 +542,14 @@ def check_holes(
     settings: CheckSettings,
 ) -> dict[str, pd.DataFrame]:
     """The check's tables: ``samples`` (every model value along every hole), ``comparisons`` (per
-    hole, comparison and model source: the pairs, rank correlations and AUC inside the depth of
-    investigation), ``skill`` (per comparison and model source, the AUC of every hole's samples
-    together, each set only against samples of its own model, and the AUC within each hole, which
-    asks whether the model finds the logged depths of a hole rather than which holes are logged),
-    ``intersections`` and ``logged_zones``."""
+    hole, comparison and model source: the pairs and rank correlations inside the depth of
+    investigation and the model cells the log explains and rules out there), ``skill`` (per
+    comparison and model source, those cells counted over every hole, the holes holding both
+    kinds and, where they are enough, the AUC of every hole's cells together, each set only
+    against cells of its own model, and the AUC within each hole, which asks whether the model
+    finds the logged depths of a hole rather than which holes are logged, each with its
+    interval over resampled holes; :func:`_skill`), ``intersections`` and ``logged_zones``.
+    ``samples`` are :func:`hole_samples`' and keep its order."""
 
     long, rows, crossings, zones, pooled = [], [], [], [], []
     for one in series:
@@ -439,22 +578,13 @@ def check_holes(
                 if comparison.threshold is not None
                 else one.threshold
             )
-            part = one.part.astype(str)
-            positives, negatives, auc = _auc(one.value, state, one.inside, part)
+            units = _cell_units(samples, one, state)
             pooled.append(
                 {
                     "comparison": comparison.name,
                     "quantity": comparison.quantity,
                     "source": one.source,
-                    "positives": positives,
-                    "negatives": negatives,
-                    "auc": auc,
-                    "within_hole_auc": _auc(
-                        one.value,
-                        state,
-                        one.inside,
-                        part + "|" + samples.hole_id.astype(str).to_numpy(),
-                    )[2],
+                    **_skill(units),
                 }
             )
             for hole, picked in samples.groupby("hole_id", sort=False):
@@ -480,9 +610,9 @@ def check_holes(
                     row[f"{name}_pairs"], row[f"rank_vs_{name}"] = _rank(
                         kept, measured[i], settings.minimum_pairs
                     )
-                row["positives"], row["negatives"], row["auc"] = _auc(
-                    value, state[i], inside, part[i]
-                )
+                explained = units.positive[units.hole_id == hole]
+                row["positive_units"] = int(explained.sum())
+                row["negative_units"] = int((~explained).sum())
                 rows.append(row)
                 half = settings.step_m / 2
                 depth = picked.depth_m.to_numpy(float)

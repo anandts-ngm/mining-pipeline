@@ -74,6 +74,17 @@ class Context:
     def seed(self) -> int:
         return int(self.spec.get("seed", 20261012))
 
+    @property
+    def information_seed(self) -> tuple[int, int]:
+        """The seed of the one stream every information gain of the run is estimated on.
+
+        Searched designs, declared holes and the programme's joint gains are compared with each
+        other, so they share their random numbers (``information.expected_information_gain``);
+        a sensitivity variant keeps the run's seed and so shares them too.
+        """
+
+        return (self.seed, 71)
+
 
 def build_grid(ctx: Context) -> None:
     """The common voxel grid: the analysis box, from below the lowest ground to above the highest."""
@@ -832,8 +843,10 @@ def declared_designs(
     Each declared hole names the target region it is aimed at (``region_id``) and is scored on
     it as a searched design would be (:func:`planning.declared_design`), then over its plausible
     deviated paths, its predicted log and, with a grade model, its predicted grades. A hole whose
-    region the run did not make is recorded with that reason instead. Every declared hole has
-    generators of its own, so declaring holes changes no other result of the run.
+    region the run did not make is recorded with that reason instead. A declared hole's
+    information gain is estimated on the run's one stream, which no estimate uses up, and its
+    deviated paths and grades are drawn from generators of its own, so declaring holes changes
+    no other result of the run.
     """
 
     from mining_pipeline.core.drilling.planning import declared_design, deviation_intervals
@@ -873,7 +886,7 @@ def declared_designs(
             boundary=boundary,
             rigs=rigs,
             search=search,
-            rng=np.random.default_rng((ctx.seed, 61, index)),
+            seed=ctx.information_seed,
         )
         row["drill_hole_id"] = row["design_id"]
         row.update(
@@ -1005,7 +1018,7 @@ def design_programme(
             rigs=rigs,
             search=search,
             existing=existing_points,
-            rng=ctx.rng,
+            seed=ctx.information_seed,
         )
         searched = coverage.region_id == region["region_id"]
         coverage.loc[searched, "feasible_designs"] = len(designs)
@@ -1068,7 +1081,7 @@ def design_programme(
         option_runs.to_csv(out / "Design_Option_Grade_Intervals.csv", index=False)
         pooled = pooled.merge(totals, on="design_id", how="left")
     pooled.to_csv(out / "Design_Options.csv", index=False)
-    programme = select_programme(pooled, all_outcomes, model, search, rng=ctx.rng)
+    programme = select_programme(pooled, all_outcomes, model, search, seed=ctx.information_seed)
     searched_regions = {r["region_id"]: r for r in drill_regions}
     rows, logs, grade_bins, grade_runs = [], [], [], []
     for row in programme.to_dict("records"):
@@ -1111,6 +1124,12 @@ def design_programme(
             "trench_targets": trench_targets,
             "minimum_target_depth_m": minimum_depth,
             "search": spec["search"],
+            "information": {
+                "samples": search.information_samples,
+                "logging_error": search.logging_error,
+                "largest_standard_error_nats": float(pooled.information_gain_se_nats.max()),
+                "basis": "Every information gain of the run is estimated from the same sampled misread logs, so two designs differ by their paths and not by their draws; each gain is written with its standard error.",
+            },
             "basis": "Hit fraction and interval quantiles are over the weighted plausible realisations and the declared drilling deviation; information gain is the mutual information between the logged outcome and the competing interpretations. None is a probability of discovery.",
             "notes": ctx.notes,
         },

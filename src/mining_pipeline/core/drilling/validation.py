@@ -118,6 +118,53 @@ def within_group_auc(scores, labels, groups) -> tuple[float | None, int]:
     return (float((greater + 0.5 * ties) / pairs) if pairs else None), counted
 
 
+def grouped_auc_interval(
+    scores, labels, groups, holes, *, draws: int = 2000, seed: int = 0, confidence: float = 0.95
+) -> dict:
+    """The AUC over pairs of the same group (:func:`within_group_auc`) with an interval from a
+    bootstrap over ``holes``.
+
+    What one hole contributes is correlated, so whole holes are resampled, never their rows. A
+    hole drawn more than once counts as that many holes: in a group that spans holes its
+    copies are set against each other as different holes are, and a group that lies within one
+    hole is repeated, each copy keeping to itself. ``interval`` is ``None`` where no resample
+    holds both classes in one group.
+    """
+
+    s, y = np.asarray(scores, dtype=float), np.asarray(labels, dtype=bool)
+    _, g = np.unique(np.asarray(groups), return_inverse=True)
+    names, h = np.unique(np.asarray(holes), return_inverse=True)
+    value, counted = within_group_auc(s, y, g)
+    count = int(g.max()) + 1 if len(g) else 0
+    # A group all of whose rows lie in one hole belongs to that hole.
+    own = np.array([len(np.unique(h[g == k])) == 1 for k in range(count)], dtype=bool)
+    index = [np.flatnonzero(h == k) for k in range(len(names))]
+    rng = np.random.default_rng(seed)
+    resampled = []
+    for _ in range(int(draws) if len(names) else 0):
+        drawn = rng.integers(0, len(names), len(names))
+        rows = np.concatenate([index[k] for k in drawn])
+        copy = np.repeat(np.arange(len(drawn)), [len(index[k]) for k in drawn])
+        label = np.where(own[g[rows]], g[rows] + count * (copy + 1), g[rows])
+        found, _ = within_group_auc(s[rows], y[rows], label)
+        if found is not None:
+            resampled.append(found)
+    tail = (1.0 - confidence) / 2.0 * 100.0
+    return {
+        "auc": value,
+        "groups_with_both_classes": counted,
+        "interval": [
+            float(np.percentile(resampled, tail)),
+            float(np.percentile(resampled, 100.0 - tail)),
+        ]
+        if resampled
+        else None,
+        "confidence": confidence,
+        "bootstrap_draws": int(draws),
+        "bootstrap_seed": int(seed),
+    }
+
+
 def holdout_metrics(
     scores, labels, groups, *, draws: int = 2000, seed: int = 0, confidence: float = 0.9
 ) -> dict:

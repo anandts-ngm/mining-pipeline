@@ -29,8 +29,9 @@ VOLUME_METADATA = "IP_3D_Inversion_Metadata_v01.json"
 
 class CheckSpec(CheckSettings):
     """The native specification: the project named on the sheets, its ``epsg``, the ``terrain``
-    the IP sections are hung from (the one the packages draw), the check's settings, and the
-    ``archive_root`` and ``provenance`` registers the package's Sources are traced through
+    every hole is read below and the IP sections are hung from (the one the models were built
+    under and the packages draw), the check's settings, and the ``archive_root`` and
+    ``provenance`` registers the package's Sources are traced through
     (``sheet_package.PresentationSpec``)."""
 
     project: str
@@ -69,8 +70,15 @@ def execute(
     terrain_path = beside(spec.terrain, base)
     if not magnetics_runs and not ip_runs and ip_volume_run is None:
         raise ValueError("drilling.model-check needs at least one magnetics or IP run")
+    terrain = SceneRasterTerrain(terrain_path, epsg=spec.epsg, fallback=np.nan)
+
+    def ground(e, n):
+        e, n = np.atleast_1d(np.asarray(e, float)), np.atleast_1d(np.asarray(n, float))
+        return np.atleast_1d(terrain(e, n)).astype(float)
+
     database = read_run(Path(database_run))
-    collars = database.table("Collars")
+    collars = model_check.collars_on_terrain(database.table("Collars"), ground)
+    off_terrain = [str(hole) for hole in collars.hole_id[collars.off_terrain]]
     samples = model_check.hole_samples(collars, spec.step_m)
     points = samples[["easting", "northing", "elevation_m"]].to_numpy(float)
     wanted = {comparison.quantity for comparison in spec.comparisons}
@@ -102,11 +110,6 @@ def execute(
             inputs["magnetics"] += [str(path) for path in paths]
 
     if ip_runs:
-        terrain = SceneRasterTerrain(terrain_path, epsg=spec.epsg, fallback=np.nan)
-
-        def ground(e, n):
-            e, n = np.atleast_1d(np.asarray(e, float)), np.atleast_1d(np.asarray(n, float))
-            return np.atleast_1d(terrain(e, n)).astype(float)
 
         def stations(path, layer):
             return pyogrio.read_dataframe(path, layer=layer)
@@ -145,6 +148,9 @@ def execute(
         composites = composites[composites.series.astype(str) == database.reference]
     features = database.table("Log_Features")
     tables = model_check.check_holes(samples, series, features, composites, spec)
+    tables["collars"] = collars[
+        ["hole_id", "easting", "northing", "elevation_m", *model_check.COLLAR_COLUMNS]
+    ]
 
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -154,6 +160,7 @@ def execute(
         ("skill", "Model_Check_Skill.csv"),
         ("intersections", "Model_Check_Intersections.csv"),
         ("logged_zones", "Model_Check_Logged_Zones.csv"),
+        ("collars", "Model_Check_Collars.csv"),
     ):
         tables[name].to_csv(output / file, index=False)
     run_ids = sorted({database.run_id, *(run_id for _, run_id in runs)} | ip_run_ids)
@@ -167,6 +174,12 @@ def execute(
         ),
         "terrain": str(terrain_path),
         "holes": [str(hole) for hole in collars.hole_id],
+        "collars_off_terrain": off_terrain,
+        "auc": {
+            "unit": "one hole's stretch through one model cell",
+            "minimum_holes_with_both_classes": model_check.MINIMUM_HOLES_WITH_BOTH,
+            **{f"bootstrap_{key}": value for key, value in model_check.AUC_BOOTSTRAP.items()},
+        },
         "skill": [
             {str(key): value for key, value in row.items()}
             for row in tables["skill"].to_dict("records")
@@ -183,7 +196,7 @@ def execute(
         output,
         project=spec.project,
         epsg=spec.epsg,
-        terrain=terrain_path if inputs["ip_sections"] else None,
+        terrain=terrain_path,
         run_ids=run_ids,
         settings=spec,
         collars=collars,
@@ -203,10 +216,11 @@ def execute(
         "models": {key: len(value) for key, value in inputs.items()},
         "intersections": len(tables["intersections"]),
         "logged_zones": len(tables["logged_zones"]),
+        "collars_off_terrain": off_terrain,
         "package": facts["pdf"],
-        "qualification": "The holes test models no hole entered: each model is judged inside its "
-        "own depth of investigation, at its own threshold, against the minerals each hole's log "
-        "records.",
+        "qualification": "The holes test models no hole entered: each hole is read by depth "
+        "below the terrain at its collar, and each model is judged inside its own depth of "
+        "investigation, at its own threshold, against the minerals each hole's log records.",
     }
 
 

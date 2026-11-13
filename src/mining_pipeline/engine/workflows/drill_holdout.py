@@ -280,7 +280,10 @@ def holdout_predictions(ctx, holes: HoleEvidence, shared: SharedEvidence) -> pd.
     """Each historical hole's withheld intervals, scored by a model built without that hole.
 
     For every withheld interval the mean combined belief at its cells is the score and whether
-    its favour reaches the outcome level is the label. Every fold refits the declared
+    its favour reaches the outcome level is the label. The cells are those of its position
+    draws that land in the grid: a draw outside it has no belief, so it is left out of the mean
+    rather than voiding it, ``draws_inside_grid`` records the share of the draws that were
+    inside, and an interval with none inside has no score. Every fold refits the declared
     reliabilities from the holes it keeps. Folds run in ``holdout.workers`` threads; the
     stored layers of fixed sources are shared and each fold has its own generator, so the
     result does not depend on the number of workers.
@@ -309,11 +312,9 @@ def holdout_predictions(ctx, holes: HoleEvidence, shared: SharedEvidence) -> pd.
         )
         depths = ((withheld.from_m + withheld.to_m) / 2).to_numpy(float)
         cells = _path_cells(ctx, positions[hole_id], depths, int(spec["position_draws"]), rng)
-        belief = model["model"].belief_mean
-        scores = [
-            float(np.mean(np.where(cells[:, i] >= 0, belief[np.maximum(cells[:, i], 0)], np.nan)))
-            for i in range(len(withheld))
-        ]
+        inside = cells >= 0
+        landed = inside.sum(axis=0)
+        total = np.where(inside, model["model"].belief_mean[np.maximum(cells, 0)], 0.0).sum(axis=0)
         fits = {fit.source: fit.fitted for fit in model["fits"]}
         return pd.DataFrame(
             {
@@ -322,7 +323,8 @@ def holdout_predictions(ctx, holes: HoleEvidence, shared: SharedEvidence) -> pd.
                 "to_m": withheld.to_m.to_numpy(float),
                 "favour": withheld.favour.to_numpy(float),
                 "mineralised": withheld.mineralised.to_numpy(bool),
-                "belief_without_hole": scores,
+                "belief_without_hole": np.where(landed > 0, total / np.maximum(landed, 1), np.nan),
+                "draws_inside_grid": landed / len(cells),
                 **{f"reliability_{name}": value for name, value in fits.items()},
             }
         )
@@ -338,19 +340,35 @@ def holdout_predictions(ctx, holes: HoleEvidence, shared: SharedEvidence) -> pd.
 
 
 def historical_holdout(ctx, holes: HoleEvidence, shared: SharedEvidence, *, out: Path):
-    """Score the held-out predictions: pooled and within-hole ROC-AUC with hole bootstraps."""
+    """Score the held-out predictions: pooled and within-hole ROC-AUC with hole bootstraps.
+
+    ``composites`` counts every withheld interval and ``intervals`` those scored. The
+    difference is ``intervals_dropped_outside_grid``, the intervals none of whose position
+    draws landed in the grid; ``intervals_with_draws_outside_grid`` counts those with any draw
+    outside it, the dropped ones included.
+    """
 
     from mining_pipeline.core.drilling.validation import holdout_metrics
 
     table = holdout_predictions(ctx, holes, shared)
     table.to_csv(out / "Historical_Holdout.csv", index=False)
     spec = ctx.spec["holdout"]
+    inside = table.draws_inside_grid if len(table) else pd.Series(dtype=float)
+    outside, dropped = int((inside < 1).sum()), int((inside == 0).sum())
     summary = {
         "composites": int(len(table)),
         "mineralised": int(table.mineralised.sum()) if len(table) else 0,
+        "intervals_with_draws_outside_grid": outside,
+        "intervals_dropped_outside_grid": dropped,
         "roc_auc": None,
-        "basis": "Pooled over held-out historical holes; within-hole composites are correlated, so the interval is a bootstrap over holes. Reliabilities fitted to drilled outcomes are refitted in every fold from the holes it keeps.",
+        "basis": "Pooled over held-out historical holes; within-hole composites are correlated, so the interval is a bootstrap over holes. Reliabilities fitted to drilled outcomes are refitted in every fold from the holes it keeps. An interval is scored on its position draws inside the grid.",
     }
+    if outside:
+        ctx.notes.append(
+            f"Historical hold-out: {outside} of {len(table)} withheld intervals had position "
+            f"draws outside the grid and are scored on the draws inside it; {dropped} of them "
+            "had none inside and " + ("is" if dropped == 1 else "are") + " not scored."
+        )
     if len(table):
         metrics = holdout_metrics(
             table.belief_without_hole,

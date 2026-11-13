@@ -410,7 +410,7 @@ def _weighted_quantiles(values, weights, quantiles):
 
 
 def evaluate_path(
-    model, collar, vector, length, region_mask, normals, search, *, rng, geometry=None
+    model, collar, vector, length, region_mask, normals, search, *, seed, geometry=None
 ):
     """Everything the realisations predict for one complete hole design.
 
@@ -420,6 +420,11 @@ def evaluate_path(
     expected information gain about the competing interpretations is computed. With the
     region's ``geometry`` the design also carries its crossing angle, true thickness and
     crossing penalty (:func:`_crossing`).
+
+    The information gain is a sampled estimate, returned with its standard error and sample
+    count. ``seed`` fixes the stream it samples: designs that are compared must be given the
+    same one, so that what differs between their gains is the designs and not the draws
+    (``information.expected_information_gain``).
     """
 
     from mining_pipeline.core.drilling.information import expected_information_gain
@@ -456,7 +461,7 @@ def evaluate_path(
         categories=categories,
         error=search.logging_error,
         samples=search.information_samples,
-        rng=rng,
+        seed=seed,
     )
     uncommitted = model.plausibility_mean[safe] - model.belief_mean[safe]
     unknown_fraction = float(np.mean(np.where(inside, uncommitted > 0.8, True)))
@@ -489,7 +494,9 @@ def evaluate_path(
         "exit_m_p50": exit_q[1],
         "exit_m_p90": exit_q[2],
         "planar_fraction": float(w @ np.isfinite(normals[:, 0])),
-        "information_gain_nats": information,
+        "information_gain_nats": information.nats,
+        "information_gain_se_nats": information.standard_error,
+        "information_samples": information.samples,
         "unknown_path_fraction": unknown_fraction,
         "path_conflict_mean": float(np.mean(model.conflict_mean[safe][inside]))
         if inside.any()
@@ -511,7 +518,7 @@ def search_region(
     rigs: list[Rig],
     search,
     existing=None,
-    rng,
+    seed,
 ):
     """Every feasible complete design aimed at one target region, screened then fully scored.
 
@@ -526,6 +533,10 @@ def search_region(
     the realisations' normals within it are kept on ``region`` (``scoring_mask``, ``normals``)
     for :func:`deviation_intervals`, so a programme hole's deviated forecast is scored exactly
     as its planned path was.
+
+    Every design's information gain is estimated on the stream ``seed`` fixes
+    (:func:`evaluate_path`); regions whose designs are ranked together are searched with one
+    seed.
     """
 
     from scipy.spatial import KDTree
@@ -627,7 +638,7 @@ def search_region(
             mask,
             normals,
             search,
-            rng=rng,
+            seed=seed,
             geometry=geometry,
         )
         azimuth = float(math.degrees(math.atan2(vector[0], vector[1])) % 360.0)
@@ -658,7 +669,7 @@ def search_region(
 
 
 def declared_design(
-    model, region, declared, *, eligible, terrain, boundary, rigs: list[Rig], search, rng
+    model, region, declared, *, eligible, terrain, boundary, rigs: list[Rig], search, seed
 ):
     """A hole someone proposes, scored exactly as a searched design aimed at ``region`` is.
 
@@ -668,7 +679,9 @@ def declared_design(
     the same as :func:`search_region` leaves on ``region`` (they are made here when the region
     was not searched). A searched design must pass the boundary, terrain, rig and separation
     limits to be kept; a declared one is scored whatever it fails, and says what it fails in
-    ``below_terrain``, ``inside_boundary`` and ``rig`` (empty when no rig takes it). Returns the
+    ``below_terrain``, ``inside_boundary`` and ``rig`` (empty when no rig takes it). Its
+    information gain is estimated on the stream ``seed`` fixes: given the searched designs'
+    seed, a declared hole on a searched design's path gets that design's gain. Returns the
     scored row and the predicted outcome per realisation and bin.
     """
 
@@ -699,7 +712,7 @@ def declared_design(
         mask,
         region["normals"],
         search,
-        rng=rng,
+        seed=seed,
         geometry=region["geometry"],
     )
     outcome = scored.pop("outcome")
@@ -793,7 +806,7 @@ def select_programme(
     model,
     search,
     *,
-    rng,
+    seed,
     information_weight=1.0,
     length_weight=1.0,
     crossing_weight=None,
@@ -806,6 +819,13 @@ def select_programme(
     like the other weights, and to zero otherwise. Information already bought by earlier holes
     is not paid for twice; greedy selection is within a constant factor of the best set because
     information gain is submodular.
+
+    Every joint gain, of every candidate in every step, is estimated on the stream ``seed``
+    fixes. A candidate's log follows the chosen holes' logs, so ``I(K; Y_S, Y_h)`` and
+    ``I(K; Y_S)`` sample the same realisations and misread the chosen holes' bins alike: their
+    difference carries only the error of the paired samples (``marginal_information_se_nats``),
+    and two candidates with the same predicted log tie exactly. Estimated each from draws of
+    its own, the difference of two gains had more error than close candidates differ by.
     """
 
     from mining_pipeline.core.drilling.information import (
@@ -820,11 +840,12 @@ def select_programme(
     categories = (len(model.class_names) + 1) * 2
     chosen: list[dict] = []
     chosen_paths: list[np.ndarray] = []
-    current_information = 0.0
+    current = None
     pool = ranked.copy()
     wanted = search.initial_holes + search.reserve_holes
     while len(chosen) < wanted and len(pool):
-        best, best_gain, best_information = None, -np.inf, 0.0
+        best, best_gain, best_information = None, -np.inf, None
+        bought = 0.0 if current is None else current.nats
         for row in pool.to_dict("records"):
             collar = np.array([row["easting"], row["northing"], row["rl_m"]])
             vector = directions(row["azimuth_deg"], -row["dip_deg"])
@@ -845,19 +866,20 @@ def select_programme(
                 categories=categories,
                 error=search.logging_error,
                 samples=search.information_samples,
-                rng=rng,
+                seed=seed,
             )
             gain = (
                 row["expected_true_width_m"] / search.reference_target_m
-                + information_weight * (information - current_information)
+                + information_weight * (information.nats - bought)
                 - length_weight * row["planned_depth_m"] / search.reference_length_m
             )
             if crossing_weight:
                 gain -= crossing_weight * row["crossing_penalty"]
             if gain > best_gain:
                 best, best_gain, best_information = row, gain, information
-        if best is None:
+        if best is None or best_information is None:
             break
+        added = best_information.minus(current)
         collar = np.array([best["easting"], best["northing"], best["rl_m"]])
         vector = directions(best["azimuth_deg"], -best["dip_deg"])
         chosen_paths.append(
@@ -870,12 +892,14 @@ def select_programme(
                 programme_rank=rank,
                 drill_hole_id=f"{search.hole_id_prefix}-{rank:02d}",
                 stage="INITIAL" if rank <= search.initial_holes else "RESERVE",
-                marginal_information_nats=best_information - current_information,
-                cumulative_information_nats=best_information,
+                marginal_information_nats=added.nats,
+                marginal_information_se_nats=added.standard_error,
+                cumulative_information_nats=best_information.nats,
+                cumulative_information_se_nats=best_information.standard_error,
                 marginal_utility=best_gain,
             )
         )
-        current_information = best_information
+        current = best_information
         pool = pool[pool.design_id != best["design_id"]]
     return pd.DataFrame(chosen)
 
