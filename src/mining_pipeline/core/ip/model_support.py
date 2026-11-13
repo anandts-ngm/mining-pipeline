@@ -19,6 +19,12 @@ spacings past either end, where no electrode stood. A cell an inversion held at 
 given by choice (:func:`member_bounds`, :func:`at_bound`) is set by that limit, not by the
 readings. Zero chargeability is not such a limit: chargeability cannot be negative, so a cell held
 there is the readings asking for no chargeability.
+
+A chargeability fit that holds more than a few of its core cells at its ceiling has reached its
+misfit target by pushing against the limit, so the chargeability supports no decision
+(:data:`HELD_CORE_SHARE_LIMIT`, on the counts each fit records, :func:`held_core_cells`). The
+resistivity's count is recorded and not judged: resistive rock sits at a resistivity ceiling
+without the readings being misfitted, and each held cell is already kept out of every body.
 """
 
 from __future__ import annotations
@@ -44,12 +50,14 @@ __all__ = [
     "DIAGNOSTIC_ONLY",
     "ELECTRODE_SPAN_COLUMNS",
     "FIT_TARGET_REACHED",
+    "HELD_CORE_SHARE_LIMIT",
     "MemberBounds",
     "ModelSupport",
     "at_bound",
     "chargeability_electrode_span",
     "electrical_model_support",
     "electrical_cell_support",
+    "held_core_cells",
     "ip_doi_basis",
     "member_bounds",
     "recorded_doi_threshold",
@@ -64,6 +72,13 @@ __all__ = [
 #: members' conductor is exactly at it. Five per cent takes such cells and is far smaller than any
 #: contrast a smooth 2.5-D section resolves.
 BOUND_RELATIVE_TOLERANCE = 0.05
+
+#: Judgement: the largest share of the chargeability's core cells its fit may hold at a bound it
+#: was given before the chargeability is diagnostic only. It has no published source. A few held
+#: cells are a local extreme the bound cut short; Nudengiin Khar's Line-5 section held 60 of its
+#: 749 core cells (8 %) at the 500 mV/V ceiling with a core 90th percentile of 417 mV/V, a model
+#: no ground gives, and still reached its fit target.
+HELD_CORE_SHARE_LIMIT = 0.05
 
 
 class MemberBounds(NamedTuple):
@@ -100,6 +115,7 @@ def electrical_model_support(metadata: Mapping) -> ModelSupport:
         for name, (status, _derived) in fits.items()
         if status != FIT_TARGET_REACHED
     ]
+    problems.extend(_held_problem(metadata.get("ip"), "chargeability"))
     spatial_problems, spatial_notes = _spatial_geometry(metadata)
     problems.extend(spatial_problems)
     if doi_state == "failed":
@@ -366,6 +382,59 @@ def at_bound(values, bounds, *, tolerance: float = BOUND_RELATIVE_TOLERANCE) -> 
     for bound in bounds:
         held |= np.abs(values - bound) <= tolerance * abs(bound)
     return held
+
+
+def held_core_cells(
+    dc_fit: Mapping, ip_fit: Mapping, resistivity_ohm_m, chargeability_mv_v, core, ip_core
+) -> dict[str, dict]:
+    """What a run records of the core cells each fit held at a bound it was given.
+
+    ``dc_fit`` and ``ip_fit`` are the fits' own records, whose bounds :func:`member_bounds`
+    reads, and the values are the model's on its active cells. The resistivity is counted over
+    ``core``, the ground it speaks for, and the chargeability over ``ip_core``. Returns the
+    counts by fit (``dc``, ``ip``), each with its bounds and the tolerance they were judged
+    with, or nothing where a fit recorded no bounds.
+    """
+
+    bounds = member_bounds({"dc_fit": dc_fit, "ip_fit": ip_fit})
+    if bounds is None:
+        return {}
+    records = {}
+    for fit, name, limits, values, cells in (
+        ("dc", "bounds_ohm_m", bounds.resistivity_ohm_m, resistivity_ohm_m, core),
+        ("ip", "bounds_mv_v", bounds.chargeability_mv_v, chargeability_mv_v, ip_core),
+    ):
+        inside = np.asarray(cells, dtype=bool)
+        records[fit] = {
+            name: list(limits),
+            "tolerance": BOUND_RELATIVE_TOLERANCE,
+            "held_core_cells": int((at_bound(values, limits) & inside).sum()),
+            "total_core_cells": int(inside.sum()),
+        }
+    return records
+
+
+def _held_problem(fit, quantity: str) -> list[str]:
+    """Why ``quantity`` is diagnostic only for the core cells its fit held at a bound, if it is.
+
+    ``fit`` is the fit's record (``dc`` or ``ip``) with the counts :func:`held_core_cells`
+    gives it under ``held_at_bound``. A record written before the counts says nothing of them
+    and is judged without them.
+    """
+
+    held = fit.get("held_at_bound") if isinstance(fit, Mapping) else None
+    if not isinstance(held, Mapping):
+        return []
+    try:
+        count, total = int(held["held_core_cells"]), int(held["total_core_cells"])
+    except KeyError, TypeError, ValueError:
+        return []
+    if total <= 0 or count <= HELD_CORE_SHARE_LIMIT * total:
+        return []
+    return [
+        f"{quantity} held at a bound in {count / total:.1%} of its core cells ({count:,} of "
+        f"{total:,}, above the {HELD_CORE_SHARE_LIMIT:.0%} limit)"
+    ]
 
 
 def _status(record) -> tuple[str, bool]:

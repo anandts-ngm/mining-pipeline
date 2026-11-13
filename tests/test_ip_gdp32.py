@@ -382,6 +382,92 @@ def test_the_row_columns_carry_zonge_s_names_and_the_sem_sets_the_chargeability_
     )
 
 
+def test_a_gdp32_decay_is_judged_by_its_shape_as_an_iris_decay_is(tmp_path):
+    """The dump states neither the unit nor the times of its window values, and the decay test
+    needs neither: it reads whether the values fall, rise or go negative."""
+
+    from mining_pipeline.core.ip.contracts import InversionSettings
+    from mining_pipeline.core.ip.quality import (
+        _ip_standard_deviation,
+        assess_readings,
+        decay_diagnostics,
+        qc_summary,
+    )
+
+    path = _dump(
+        tmp_path / "Line-1.raw",
+        _setup(1884, "TDIP", "10:45:20", 1),
+        _reading(
+            1885,
+            "10:53:16",
+            900,
+            1100,
+            [
+                (1, 1, "0.4620", "3.6", "622.0"),
+                (2, 2, "0.1210", "3.6", "600.0"),
+                (3, 3, "58.800m", "3.6", "590.0"),
+            ],
+            windows={1: [261, 58, 43], 2: [43, 58, 261], 3: [261, 58, -4]},
+        ),
+    )
+    readings = read_receivers([path], chargeability=MX).readings
+    settings = InversionSettings()
+
+    qc = assess_readings(readings, settings, line_id="Line-1")
+
+    assert qc["decay_assessed"].tolist() == [True, True, True]
+    # The second channel's values rise and the third's go negative.
+    assert qc["decay_warning"].tolist() == [False, True, True]
+    assert qc["qc_reason"].tolist() == ["", *["decay_shape_warning_downweighted"] * 2]
+    summary = qc_summary(qc)
+    assert (summary["decays_assessed"], summary["decay_warnings"]) == (3, 2)
+    # A flagged reading takes the uncertainty factor a flagged IRIS reading takes.
+    uncertainty = _ip_standard_deviation(qc, qc["m_mv_v"].to_numpy(float) / 1000.0, settings)
+    assert uncertainty[1:] == pytest.approx(
+        [settings.decay_warning_error_factor * uncertainty[0]] * 2
+    )
+    shape = decay_diagnostics(readings)
+    assert shape["source"].tolist() == ["window_values"] * 3
+    assert shape["rises"].tolist() == [False, True, False]
+    assert shape["has_negative_window"].tolist() == [False, False, True]
+
+
+def test_a_joint_frame_judges_each_receivers_decay_by_its_own_windows():
+    """A joint 3-D model's frame holds both receivers' readings, each blank in the other's
+    window column; an IRIS reading also states its windows' lengths, a GDP-32 reading none."""
+
+    import pandas as pd
+
+    from mining_pipeline.core.ip.contracts import InversionSettings
+    from mining_pipeline.core.ip.quality import assess_readings
+
+    falling, rising = [9.0, 6.0, 4.0, 3.0], [3.0, 4.0, 6.0, 9.0]
+    frame = pd.DataFrame(
+        {
+            "line_id": ["IRIS", "IRIS", "IRIS", "GDP", "GDP"],
+            "window_m_mv_v": [json.dumps(falling), json.dumps(rising), json.dumps(falling)]
+            + [None, None],
+            "windows_ms": [json.dumps([80.0] * 4), json.dumps([80.0] * 4), json.dumps([0.0] * 4)]
+            + [None, None],
+            "window_values": [None, None, None, json.dumps(falling), json.dumps(rising)],
+            "x_a": 0.0,
+            "x_b": 99999.0,
+            "x_m": [50.0, 100.0, 150.0, 50.0, 100.0],
+            "x_n": 99999.0,
+            "remote_b": True,
+            "remote_n": True,
+            "r_ohm": 1.0,
+            "m_mv_v": 5.0,
+        }
+    )
+
+    qc = assess_readings(frame, InversionSettings())
+
+    # The third IRIS reading has no window of any length, so there is no decay to judge.
+    assert qc["decay_assessed"].tolist() == [True, True, False, True, True]
+    assert qc["decay_warning"].tolist() == [False, True, False, False, True]
+
+
 def test_lines_under_different_chargeability_definitions_are_fitted_apart():
     """Two decay windows are two quantities: each window's lines are a chargeability fit of
     their own, the fit of most lines first, and each line's record names its fit."""

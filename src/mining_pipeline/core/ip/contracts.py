@@ -266,12 +266,21 @@ class InversionSettings:
     #: line is twenty times the instrument's own q and reaches target misfit on the first
     #: Gauss-Newton step, which returns the most heavily damped model that fits.
     ip_relative_error: float = 0.03
+    #: Judgement: 0.2 mV/V has no published source. It is about the 90th percentile of the
+    #: chargeability differences between Khargant's repeat acquisitions at Nergui Undur (0.19
+    #: mV/V on HRG-1 and 0.26 on HRG-2, where the median difference is 0.05 mV/V), so it
+    #: stands for a poor reading. It is the floor of a line whose own repeats cannot give one,
+    #: and the most a line's own floor may be (``quality.chargeability_floors``).
     ip_noise_floor_mv_v: float = 0.2
-    #: Each reading's uncertainty is at least the spread of the readings of its quadripole on
-    #: its line (``quality.repeat_spreads``): a GDP-32 line stores two to six readings at most
-    #: positions, which usually agree to a fraction of a per cent, but at some positions differ
-    #: by more than the error model allows, and fitting those readings to the error model
-    #: alone forces the model to explain their disagreement. The relative error and floor stay
+    #: Let a line's own repeats speak for its readings (``quality.judge_repeats``). At
+    #: Nudengiin Khar most positions of a GDP-32 line hold two to ten readings and most of an
+    #: IRIS line three. They usually agree to a fraction of a per cent, but at some
+    #: positions differ by more than the error model allows, and fitting those readings to the
+    #: error model alone forces the model to explain their disagreement. Among three or more
+    #: readings of a quadripole, one taken with a reversed connection or far from the median
+    #: of the others is set aside, and each reading left is at least as uncertain as their
+    #: robust spread. A line with enough repeat pairs of chargeability takes its noise floor
+    #: from them where that is below the standard's. The relative error and the floor stay
     #: the least uncertainty, since repeats agreeing closely say nothing of the errors they
     #: share (electrode positions, the ground between the lines).
     repeat_uncertainty: bool = False

@@ -153,6 +153,110 @@ def test_a_refused_reference_pair_names_the_reference_that_failed():
     assert "high reference ITERATION_LIMIT" in support.decision_basis
 
 
+def _held(quantity: str, held: int, total: int) -> dict:
+    """A record whose ``quantity`` fit (``dc`` or ``ip``) held ``held`` of ``total`` core cells."""
+
+    metadata = _metadata()
+    metadata[quantity]["held_at_bound"] = {
+        "tolerance": 0.05,
+        "held_core_cells": held,
+        "total_core_cells": total,
+    }
+    return metadata
+
+
+def test_a_model_with_much_of_its_core_held_at_a_bound_is_diagnostic_only_for_that_quantity():
+    """Nudengiin Khar Line-5: 60 of its section's 749 core cells sat at the 500 mV/V ceiling,
+    and the section reached its fit target and was recorded eligible."""
+
+    from mining_pipeline.core.ip.model_support import (
+        HELD_CORE_SHARE_LIMIT,
+        resistivity_model_support,
+    )
+
+    assert HELD_CORE_SHARE_LIMIT == 0.05
+    line_5 = _held("ip", 60, 749)
+    support = electrical_model_support(line_5)
+    assert support.decision_use == "diagnostic_only"
+    assert support.fit_status == "DC FIT_TARGET_REACHED; IP FIT_TARGET_REACHED"
+    assert "chargeability held at a bound in 8.0% of its core cells (60 of 749" in (
+        support.decision_basis
+    )
+    # The resistivity is another quantity: its bodies answer to its own held cells.
+    assert resistivity_model_support(line_5).eligible
+    # The limit itself is still eligible: more than the share is not.
+    assert electrical_model_support(_held("ip", 50, 1000)).eligible
+    assert not electrical_model_support(_held("ip", 51, 1000)).eligible
+
+    # A quarter of the core at a resistivity bound is recorded and judges neither quantity:
+    # resistive rock sits at the ceiling without the readings being misfitted, and a held cell
+    # is kept out of every conductor and resistor body one by one.
+    ceiling = _held("dc", 250, 1000)
+    assert electrical_model_support(ceiling).eligible
+    assert resistivity_model_support(ceiling).eligible
+    # A record written before the count existed says nothing of it and is judged as it was.
+    assert electrical_model_support(_metadata()).eligible
+    assert resistivity_model_support(_metadata()).eligible
+
+
+def test_a_fit_records_the_core_cells_it_held_at_each_bound_it_was_given():
+    import math
+
+    from mining_pipeline.core.ip.contracts import InversionSettings
+    from mining_pipeline.core.ip.inversion import ElectricalModels
+    from mining_pipeline.core.ip.model_support import resistivity_model_support
+    from mining_pipeline.core.ip.results import inversion_metadata
+    from mining_pipeline.core.ip.solvers import FitResult
+
+    settings = InversionSettings()
+    # Ten cells, the first eight the core: one core cell at the resistivity ceiling and one
+    # padding cell at its floor; two core cells at the chargeability ceiling and one at zero,
+    # which is physics and no chosen limit.
+    sigma = np.full(10, 0.01)
+    sigma[0], sigma[9] = settings.conductivity_min, settings.conductivity_max
+    eta = np.full(10, 0.01)
+    eta[[1, 2]], eta[3] = settings.eta_upper, 0.0
+    reached = {"status": "FIT_TARGET_REACHED", "normalised_rms": 1.0}
+    log_bounds = [math.log(settings.conductivity_min), math.log(settings.conductivity_max)]
+    models = ElectricalModels(
+        dc=FitResult(np.log(sigma), np.zeros(1), np.ones(10), {**reached, "bounds": log_bounds}),
+        ip=FitResult(
+            eta,
+            np.zeros(1),
+            np.ones(10),
+            {**reached, "bounds": [0.0, settings.eta_upper], "reference_min": 0.005},
+        ),
+        sparse_ip=None,
+        dc_doi=np.zeros(10),
+        ip_doi=np.zeros(10),
+        doi_metadata={"dc": {"usable": True}, "ip": {"usable": True}},
+        dc_uncertainty=np.ones(1),
+        ip_uncertainty=np.ones(1),
+        dc_floor=0.1,
+    )
+    core = np.arange(10) < 8
+
+    record = inversion_metadata(models, settings, 100.0, core, np.ones(10))
+
+    assert record["dc"]["held_at_bound"] == {
+        "bounds_ohm_m": pytest.approx([0.1, 1e5]),
+        "tolerance": 0.05,
+        "held_core_cells": 1,
+        "total_core_cells": 8,
+    }
+    assert record["ip"]["held_at_bound"] == {
+        "bounds_mv_v": pytest.approx([500.0]),
+        "tolerance": 0.05,
+        "held_core_cells": 2,
+        "total_core_cells": 8,
+    }
+    chargeability = electrical_model_support(record)
+    assert chargeability.decision_use == "diagnostic_only"
+    assert "25.0% of its core cells (2 of 8" in chargeability.decision_basis
+    # The resistivity's count is recorded and judges nothing.
+    assert resistivity_model_support(record).eligible
+
+
 def test_a_3d_model_that_missed_its_fit_keeps_its_bodies_but_not_their_decision_use(tmp_path):
     from mining_pipeline.core.interpretation import target_table
 

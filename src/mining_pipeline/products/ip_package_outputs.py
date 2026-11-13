@@ -211,6 +211,9 @@ REASONS = {
     "invalid_geometry": "electrode geometry",
     "invalid_numeric": "unreadable values",
     "decay_shape_warning_downweighted": "decay shape",
+    "repeat_polarity_reversed": "connection reversed against the reading's repeats",
+    "resistance_repeat_outlier": "resistance far from the reading's repeats",
+    "chargeability_repeat_outlier": "chargeability far from the reading's repeats",
 }
 #: The same reasons in a table cell.
 REASONS_SHORT = {
@@ -218,6 +221,9 @@ REASONS_SHORT = {
     "primary_voltage_below_minimum": "low voltage",
     "declared_exclusion": "declared",
     "receiver_overload": "overload",
+    "repeat_polarity_reversed": "reversed",
+    "resistance_repeat_outlier": "R outlier",
+    "chargeability_repeat_outlier": "M outlier",
 }
 FIT_WORDS = {
     "FIT_TARGET_REACHED": "target reached",

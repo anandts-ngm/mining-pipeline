@@ -31,7 +31,9 @@ class ElectricalModels:
     doi_metadata: dict[str, Any]
     dc_uncertainty: np.ndarray
     ip_uncertainty: np.ndarray
-    dc_floor: float
+    #: The DC noise floor in ohm (``quality.dc_standard_deviation``): one number for the
+    #: readings of one line, each line's own by line id for a joint model's.
+    dc_floor: float | dict[str, float]
     ensemble_fields: dict[str, np.ndarray] | None = None
     ensemble_metadata: dict | None = None
     resources: dict = field(default_factory=dict)

@@ -51,7 +51,13 @@ transmitter electrode nearer the receivers and ``M`` the receiver electrode near
 transmitter. The sign of a stored Vp follows how the transmitter was connected at each setup
 (on Nudengiin Khar Line-1 it changes from one setup to the next), so ``r_ohm`` takes each
 record's majority sign as positive, or the sign of its largest Vp on a tie. A channel whose Vp
-disagrees with its record's majority keeps that disagreement as a negative resistance.
+disagrees with its record's majority keeps that disagreement as a negative resistance; QC sets
+it aside where other readings of its quadripole show the connection was reversed
+(``quality.judge_repeats``).
+
+The ``Windows`` values are kept as written (``window_values``). The decay-shape QC reads only
+their order and signs, which need neither their unit nor the window times
+(``quality.DECAY_WINDOW_COLUMNS``).
 """
 
 from __future__ import annotations

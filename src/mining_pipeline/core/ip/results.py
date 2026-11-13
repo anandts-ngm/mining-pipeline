@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict
 
 import numpy as np
@@ -9,6 +10,7 @@ import numpy as np
 from mining_pipeline.core.sensitivity_doi import doi_agreement
 
 from .depth_of_investigation import volume_fraction
+from .model_support import held_core_cells
 
 _DOI_METHODS = {
     "reference_pair": "reference-model comparison",
@@ -103,6 +105,19 @@ def inversion_metadata(models, settings, background_rho, core, volumes, *, ip_co
     }
     if agreement:
         doi["agreement"] = agreement
+    # The cells each fit held at a bound are counted here, where a section and a joint model both
+    # take their record, so the decision state reads one count for either
+    # (``model_support.electrical_model_support``).
+    held = held_core_cells(
+        models.dc.metadata,
+        models.ip.metadata,
+        1.0 / np.exp(models.dc.model),
+        models.ip.model * 1000.0,
+        core,
+        ip_core,
+    )
+    # A joint model's readings stand on the floor of their own line, so it has no one floor.
+    joint_floor = isinstance(models.dc_floor, Mapping)
     return {
         "sensitivity_ensemble": models.ensemble_metadata,
         "software_versions": versions,
@@ -111,24 +126,30 @@ def inversion_metadata(models, settings, background_rho, core, volumes, *, ip_co
         "dc": {
             **models.dc.metadata,
             "background_resistivity_ohm_m": background_rho,
-            "uncertainty": "sqrt((relative * |V/I|)^2 + floor^2)"
+            "uncertainty": "sqrt((relative * |V/I|)^2 + floor^2), the floor a fraction of the "
+            "median |V/I| of the reading's own line"
             + (
-                ", at least the spread of the readings of its quadripole"
+                ", at least the robust spread of the repeats of its quadripole"
                 if settings.repeat_uncertainty
                 else ""
             )
             + ", unless per-reading errors supplied",
-            "noise_floor_ohm": models.dc_floor,
+            "noise_floor_ohm": None if joint_floor else models.dc_floor,
+            **({"noise_floor_by_line_ohm": dict(models.dc_floor)} if joint_floor else {}),
+            **({"held_at_bound": held["dc"]} if held else {}),
         },
         "ip": {
             **models.ip.metadata,
-            "uncertainty": "relative * |M| + max(verified mV/V q, floor)"
+            "uncertainty": "relative * |M| + max(standard error of M from the receiver's "
+            "verified mV/V q, floor)"
             + (
-                ", at least the spread of the readings of its quadripole"
+                ", the floor the line's own where its repeat pairs give one, at least the "
+                "robust spread of the repeats of its quadripole"
                 if settings.repeat_uncertainty
                 else ""
             )
             + ", multiplied by recorded QC factor",
+            **({"held_at_bound": held["ip"]} if held else {}),
             "uncertainty_mv_v_median": float(np.median(models.ip_uncertainty) * 1000)
             if len(models.ip_uncertainty)
             else None,

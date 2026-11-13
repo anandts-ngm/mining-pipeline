@@ -1194,10 +1194,13 @@ def _error_model(meta: Mapping[str, Any]) -> list[str]:
     if settings.get("ip_relative_error") is not None:
         text = f"IP uncertainty: {float(settings['ip_relative_error']):.0%} of the chargeability"
         if settings.get("ip_noise_floor_mv_v") is not None:
-            text += (
-                f" plus the larger of the receiver's repeatability and "
-                f"{float(settings['ip_noise_floor_mv_v']):g} mV/V"
-            )
+            floor = f"{float(settings['ip_noise_floor_mv_v']):g} mV/V"
+            # A section holds one line, whose QC records the floor it took where its own
+            # repeats gave one below the standard's (``quality.chargeability_floors``).
+            recorded = (meta.get("qc") or {}).get("chargeability_noise_floor") or []
+            if len(recorded) == 1 and recorded[0].get("basis") == "repeat_pairs":
+                floor = f"{float(recorded[0]['floor_mv_v']):.2g} mV/V from the line's own repeats"
+            text += f" plus the larger of the receiver's repeatability and {floor}"
         if ip_fit.get("uncertainty_mv_v_median") is not None:
             text += f", median {float(ip_fit['uncertainty_mv_v_median']):.2f} mV/V"
         words.append(text + ".")
