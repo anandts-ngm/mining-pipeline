@@ -54,7 +54,9 @@ def footprint(item: dict[str, Any], *, epsg: int, resolve: Callable[[Any], Path]
     if "magnetic_models" in item:
         import pyvista as pv
 
+        from mining_pipeline.core.magnetics.bodies import scope_metadata
         from mining_pipeline.core.magnetics.model_quality import IN_CORE
+        from mining_pipeline.core.sensitivity_doi import recorded_core, sensitivity_floor
 
         outlines = []
         for pattern in item["magnetic_models"]:
@@ -69,8 +71,14 @@ def footprint(item: dict[str, Any], *, epsg: int, resolve: Callable[[Any], Path]
                 field = item.get("sensitivity_field")
                 if field and field in mesh.cell_data:
                     sensitivity = np.asarray(mesh.cell_data[field], dtype=float)
-                    floor = np.nanpercentile(
-                        sensitivity, float(item.get("sensitivity_percentile", 0))
+                    sizes = mesh.compute_cell_sizes(length=False, area=False, volume=True)
+                    # The floor is a share of the model's core by volume; the outline then
+                    # takes every cell at or above it, wherever it lies.
+                    floor = sensitivity_floor(
+                        sensitivity,
+                        np.abs(np.asarray(sizes.cell_data["Volume"], dtype=float)),
+                        float(item.get("sensitivity_percentile", 0)),
+                        recorded_core(mesh.cell_data, scope_metadata(Path(path).parent)),
                     )
                     keep &= sensitivity >= floor
                 points = shapely.points(centres[keep, 0], centres[keep, 1])

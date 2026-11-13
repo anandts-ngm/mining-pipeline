@@ -23,7 +23,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core.datasets.values import finite_float
+from mining_pipeline.core.datasets.values import finite_float, optional_finite
 from mining_pipeline.products import color_ramps, map_sheets
 from mining_pipeline.products.scene_compose import png_data_uri, textured_mesh
 
@@ -217,10 +217,9 @@ def magnetic_field_drapes(run: Path, label: str, seen: set[str] | None = None) -
             bounds = source.bounds
         scale = magnetic_grids.scale(product, grid)
         described = grid_product(product)
-        unit = "degrees" if described.unit == "degrees" else described.unit
         found.append(
             {
-                "name": f"{described.title} ({unit}) · {survey} · {label}",
+                "name": f"{described.title} ({described.unit}) · {survey} · {label}",
                 "extent": [bounds.left, bounds.bottom, bounds.right, bounds.top],
                 # A GeoTIFF band is north-row-first, as the drape's image is.
                 "image": png_data_uri(color_ramps.colourize(grid, scale)),
@@ -245,8 +244,10 @@ def model_shells(
     code the run itself uses (``bodies.write_scope_bodies``) with what the scope's metadata
     records: its display sensitivity cutoff, absolute levels, core depth, DOI threshold, inducing
     field, fit and DOI support, and the survey coverage of its block, so a shell carries the same
-    qualification it would have had the run drawn it. The surfaces are display geometry written
-    beside the view; the sealed run is not touched.
+    qualification it would have had the run drawn it. The cells its fits held at a bound are
+    left out as the run leaves them out, read from the fields the models mark them in
+    (``model_quality.HELD_FIELDS``). The surfaces are display geometry written beside the view;
+    the sealed run is not touched.
 
     Only fixed levels are contoured, since the view lists no percentile shell of a magnetic
     model (``magnetic_levels``): the metadata's, with any of ``levels_si`` it does not record
@@ -256,12 +257,16 @@ def model_shells(
 
     from mining_pipeline.core.body_model_support import body_model_support
     from mining_pipeline.core.magnetics import bodies
-    from mining_pipeline.core.magnetics.model_quality import magnetic_doi_basis
+    from mining_pipeline.core.magnetics.model_quality import (
+        HELD_FIELDS,
+        held_cells,
+        magnetic_doi_basis,
+    )
 
     scope_dir = Path(scope_dir)
     scope = scope_dir.name
     metadata = bodies.scope_metadata(scope_dir)
-    quantities, sensitivity, doi = {}, {}, {}
+    quantities, sensitivity, doi, held = {}, {}, {}, {}
     centres = widths = None
     for quantity, stem, field in MODEL_VOLUMES:
         path = scope_dir / f"{scope}_{stem}_v01.vtu"
@@ -279,6 +284,9 @@ def model_shells(
         size = np.cbrt(np.abs(np.asarray(volumes.cell_data["Volume"], float)))[active]
         centres, widths = here, np.repeat(size[:, None], 3, axis=1)
         quantities[quantity] = values[active]
+        marked = held_cells(dict(mesh.cell_data.items()), field)
+        if marked is not None:
+            held[quantity] = (HELD_FIELDS[field], marked[active])
         if "sensitivity" in mesh.cell_data:
             sensitivity[quantity] = np.asarray(mesh.cell_data["sensitivity"], float)[active]
         for name in ("sensitivity_doi_index", "doi_index"):
@@ -329,6 +337,7 @@ def model_shells(
         inducing_field=inducing,
         footprint_geometry=footprint,
         footprint_basis="survey coverage of the inversion scope" if footprint is not None else None,
+        held_at_bound=held,
     )
     from mining_pipeline.core.datasets.fingerprints import sha256_file
 
@@ -357,11 +366,11 @@ DC_QUANTITIES = frozenset({"conductivity", "resistivity"})
 CLASS_QUANTITIES = frozenset({"chargeable_conductive", "chargeable_resistive"})
 
 
-#: How many times finer than its display cell a solid and its faint shell are contoured. On a
-#: model's own cells (50 m for a joint 3-D IP model) a surface cuts every cell corner and reads as
-#: faceted; on a grid interpolated between them it follows the field. The voxel shares are
-#: counted on the cells. A grid that would exceed ``REFINED_SAMPLES`` samples is contoured on its
-#: own cells, so a whole-area magnetic model does not cost the view gigabytes.
+#: How many times finer than its display cell a solid is contoured. On a model's own cells (50 m
+#: for a joint 3-D IP model) a surface cuts every cell corner and reads as faceted; on a grid
+#: interpolated between them it follows the field. The voxel shares are counted on the cells. A
+#: grid that would exceed ``REFINED_SAMPLES`` samples is contoured on its own cells, so a
+#: whole-area magnetic model does not cost the view gigabytes.
 SOLID_REFINE = 2
 REFINED_SAMPLES = 20_000_000
 
@@ -409,28 +418,35 @@ def doi_solids(
     the chargeability's index for chargeability, the resistivity's for a joint model's
     conductors and resistors and the magnetic index otherwise, read from the fields the model
     check reads. Where a model records no level, ``ip`` or ``magnetic`` stands for it where
-    given, and otherwise the shell gains no solid. The solid is made by the run's own steps: painted onto a regular grid of the shell's display cell, blanked above the
-    ground, below its core depth and outside the footprint the run contoured its bodies within
+    given, and otherwise the shell gains no solid.
+
+    The solid is made by the run's own steps: painted onto a regular grid of the shell's display
+    cell (its model's median cell where the shell records none), blanked above the ground, below
+    its core depth and outside the footprint the run contoured its bodies within
     (``footprint_wkt``: an IP model's lines widened by half their spacing, a magnetic model's
-    survey coverage), smoothed by one cell and contoured on a grid ``SOLID_REFINE`` times finer,
-    interpolated between the cells. The values are prepared as the run prepared them
-    (``bodies.contour_values``): on the scale the shell records (``contour_scale``, a joint
-    model's conductors on ``log10``), and blank in the cells its inversion held at a bound it was
-    given, which the model marks in the field the shell names (``held_at_bound_field``). A
-    blanked cell counts as below the level, so the solid closes where the resolved ground ends,
-    as the shell closes at the ground, and around a held cell, which is unknown. The shell stays
-    the run's and gains its solid (``doi_solid``, points and triangles, empty where nothing above
-    the level is resolved), its whole drawn the same way from the same field without the DOI
-    (``display_shell``), so the faint shell and the solid coincide where both reach, the share
-    of its voxels above the level that are resolved and the index and level it was judged by. A
-    shell whose model is not at hand gains nothing.
+    survey coverage), and contoured on a grid ``SOLID_REFINE`` times finer, interpolated between
+    the cells. The values are prepared as the run prepared them
+    (``contour_levels.contour_values``): on the scale the shell records (``contour_scale``, a
+    joint model's conductors on ``log10``), and blank in the cells its inversion held at a bound
+    it was given, which the model marks in the field the shell names (``held_at_bound_field``).
+    They are taken from the model the shell's level is of (``level_model``): the model as
+    inverted for a fixed level, so the solid wraps every resolved cell at or above it, and the
+    model smoothed by one cell for a percentile level and for a shell recorded before the record
+    existed, which its run contoured that way whatever its level. A blanked cell counts as below
+    the level, so the solid closes where the resolved ground ends, as the shell closes at the
+    ground, and around a held cell, which is unknown.
+
+    The shell stays the run's and gains its solid (``doi_solid``, points and triangles, empty
+    where nothing above the level is resolved), the share of its voxels above the level that are
+    resolved and the index and level it was judged by. A shell whose model is not at hand gains
+    nothing.
     """
 
     import pyvista as pv
     from shapely import wkt
 
     from mining_pipeline.core.drilling.package_models import MAGNETIC_DOI_FIELDS
-    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.core.magnetics import bodies, contour_levels
 
     stems = {quantity: stem for quantity, stem, _ in MODEL_VOLUMES}
     by_model: dict[str, list[dict]] = {}
@@ -448,7 +464,8 @@ def doi_solids(
         centres = np.asarray(mesh.cell_centers().points, float)
         volumes = mesh.compute_cell_sizes(length=False, area=False, volume=True)
         sizes = np.cbrt(np.abs(np.asarray(volumes.cell_data["Volume"], float)))
-        grids: dict[tuple, tuple] = {}
+        painted: dict[tuple, tuple] = {}
+        contoured: dict[tuple, tuple] = {}
         for shell in group:
             quantity = str(shell.get("quantity") or "").casefold()
             values_field = shell.get("quantity_field") or QUANTITY_FIELDS.get(quantity)
@@ -467,15 +484,16 @@ def doi_solids(
             if level is None:
                 continue
             field = next((name for name in fields if name in mesh.cell_data), None)
-            # The run's own contouring, as the shell records it (``bodies.contour_values``):
-            # bodies recorded before the record existed were contoured on the linear scale with
-            # no cell left out, and are contoured again that way.
+            # The run's own contouring, as the shell records it: bodies recorded before a record
+            # existed were contoured on the linear scale, with no cell left out, on the smoothed
+            # model, and are contoured again that way.
             scale = shell.get("contour_scale") or "linear"
             held_field = shell.get("held_at_bound_field") or None
+            as_inverted = shell.get("level_model") == contour_levels.UNSMOOTHED_MODEL
             threshold = finite_float(shell.get("level"))
             contour = (
-                float(bodies.to_contour_scale(threshold, scale))
-                if scale in bodies.CONTOUR_SCALES
+                float(contour_levels.to_contour_scale(threshold, scale))
+                if scale in contour_levels.CONTOUR_SCALES
                 else float("nan")
             )
             if (
@@ -486,19 +504,12 @@ def doi_solids(
                 or not np.isfinite(contour)
             ):
                 continue
-            cell = finite_float(shell.get("display_cell_m"))
+            cell = optional_finite(shell.get("display_cell_m"))
+            depth = optional_finite(shell.get("core_depth_m"))
             outline = shell.get("footprint_wkt") or None
-            key = (
-                values_field,
-                field,
-                cell,
-                finite_float(shell.get("core_depth_m")),
-                outline,
-                scale,
-                held_field,
-            )
-            if key not in grids:
-                values = bodies.contour_values(
+            key = (values_field, field, cell, depth, outline, scale, held_field)
+            if key not in painted:
+                values = contour_levels.contour_values(
                     mesh.cell_data[values_field],
                     scale=scale,
                     held=None
@@ -506,7 +517,7 @@ def doi_solids(
                     else np.asarray(mesh.cell_data[held_field], float) > 0.5,
                 )
                 active = np.isfinite(values)
-                spacing = cell or float(np.median(sizes[active]))
+                spacing = cell if cell is not None and cell > 0 else float(np.median(sizes[active]))
                 widths = np.repeat(sizes[active][:, None], 3, axis=1)
                 grid, origin, spacing = bodies.build_regular_grid(
                     centres[active], widths, values[active], cell=spacing
@@ -517,23 +528,28 @@ def doi_solids(
                 )[0]
                 footprint = None if outline is None else wkt.loads(outline)
                 grid = bodies.mask_above_terrain(grid, origin, spacing, terrain)
-                grid = bodies.mask_outside_core(grid, origin, spacing, terrain, key[3], footprint)
-                resolved = np.isfinite(doi) & (doi <= level)
-                whole = bodies.smooth_grid(grid, 1.0)
-                kept = bodies.smooth_grid(np.where(resolved, grid, np.nan), 1.0)
+                grid = bodies.mask_outside_core(grid, origin, spacing, terrain, depth, footprint)
+                painted[key] = (grid, np.isfinite(doi) & (doi <= level), origin, spacing)
+            grid, resolved, origin, spacing = painted[key]
+            if (key, as_inverted) not in contoured:
+                smoothing = 0.0 if as_inverted else 1.0
+                whole = bodies.smooth_grid(grid, smoothing)
+                kept = bodies.smooth_grid(np.where(resolved, grid, np.nan), smoothing)
                 refine = SOLID_REFINE if grid.size * SOLID_REFINE**3 <= REFINED_SAMPLES else 1
-                fine_whole, fine = bodies.refine_grid(whole, spacing, refine)
-                fine_kept, _ = bodies.refine_grid(kept, spacing, refine)
-                grids[key] = (whole, fine_whole, fine_kept, resolved, origin, fine)
-            whole, fine_whole, fine_kept, resolved, origin, fine = grids[key]
-            above = np.isfinite(whole) & (whole >= contour)
-            for name, source in (("doi_solid", fine_kept), ("display_shell", fine_whole)):
-                surface = bodies.extract_isosurface(source, origin, fine, contour)
-                shell[name] = (
-                    (np.asarray(surface.points, float), surface.faces.reshape(-1, 4)[:, 1:])
-                    if surface is not None
-                    else (np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64))
+                contoured[key, as_inverted] = (
+                    whole,
+                    *bodies.refine_grid(kept, origin, spacing, refine),
                 )
+            whole, fine_kept, fine_origin, fine = contoured[key, as_inverted]
+            above = np.isfinite(whole) & (whole >= contour)
+            surface = bodies.extract_isosurface(
+                fine_kept, fine_origin, fine, contour, smooth=not as_inverted
+            )
+            shell["doi_solid"] = (
+                (np.asarray(surface.points, float), surface.faces.reshape(-1, 4)[:, 1:])
+                if surface is not None
+                else (np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64))
+            )
             shell["inside_doi_fraction"] = (
                 float((above & resolved).sum()) / float(above.sum()) if above.any() else 0.0
             )
@@ -576,10 +592,10 @@ def name_scopes(shells: Sequence[dict], areas: Sequence[tuple[str, Any]]) -> Non
         groups.setdefault(str(shell.get("scope") or ""), []).append(shell)
     for scope, group in groups.items():
         centres = [
-            (float(shell["centroid_easting_m"]), float(shell["centroid_northing_m"]))
+            (easting, northing)
             for shell in group
-            if finite_float(shell.get("centroid_easting_m")) is not None
-            and finite_float(shell.get("centroid_northing_m")) is not None
+            if (easting := optional_finite(shell.get("centroid_easting_m"))) is not None
+            and (northing := optional_finite(shell.get("centroid_northing_m"))) is not None
         ]
         heading = scope_heading(scope, str(group[0].get("quantity") or ""), centres, areas)
         for shell in group:
@@ -716,7 +732,7 @@ def _declared_level(shell: dict, magnetic: Sequence[Any]):
     """The view's declared magnetic level a shell is drawn at, or ``None``."""
 
     quantity, kind, _ = _shell_kind(shell)
-    level = finite_float(shell.get("level"))
+    level = optional_finite(shell.get("level"))
     if kind != "absolute" or level is None:
         return None
     return next(

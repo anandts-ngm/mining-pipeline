@@ -42,6 +42,7 @@ from mining_pipeline.core.magnetics.model_quality import (
     magnetic_doi_basis,
     magnetic_model_support,
 )
+from mining_pipeline.core.sensitivity_doi import model_core, sensitivity_floor
 
 __all__ = [
     "BodyCells",
@@ -279,12 +280,11 @@ def _targets_for_model(
     """
 
     finite = np.isfinite(values)
-    samples = sensitivity[finite & np.isfinite(sensitivity)] if sensitivity is not None else None
+    # The floor is a share of the model's own core by volume, so the padding cannot move it.
+    core = finite & model_core(core_mask, depth, core_depth)
     floor = (
-        float(np.percentile(samples, SENSITIVITY_PERCENTILE))
-        if samples is not None and len(samples)
-        else np.inf
-        if samples is not None
+        sensitivity_floor(sensitivity, np.prod(widths, axis=1), SENSITIVITY_PERCENTILE, core)
+        if sensitivity is not None
         else -np.inf
     )
     keep = finite

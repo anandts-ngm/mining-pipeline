@@ -834,6 +834,7 @@ def test_a_shell_is_drawn_as_the_closed_solid_its_model_resolves(tmp_path):
     import pyvista as pv
     from shapely.geometry import box
 
+    from mining_pipeline.core.spatial.model_surfaces import read_surface
     from mining_pipeline.products.licence_scene import (
         doi_solids,
         model_shells,
@@ -874,24 +875,25 @@ def test_a_shell_is_drawn_as_the_closed_solid_its_model_resolves(tmp_path):
         assert points[:, 2].min() > 705.0
         assert 0.0 < shell["inside_doi_fraction"] < 1.0
         assert shell["inside_doi_basis"] == "sensitivity_doi_index at most 0.2"
-        # The faint whole is contoured from the same field without the DOI: it reaches below the
-        # resolved ground the solid ends at.
-        whole_points, whole_faces = shell["display_shell"]
-        assert len(whole_faces) and whole_points[:, 2].min() < points[:, 2].min()
-    # Ground outside the footprint the run contoured within is left out of the solid, the faint
-    # whole and the share alike: both stop at its edge (here through the blob's centre), and the
-    # share of the symmetric blob inside the DOI stays what it was.
+        # The run's shell is contoured from the same field without the DOI: it reaches below
+        # the resolved ground the solid ends at. The view draws the solid alone, so the whole
+        # it once contoured beside it is not made.
+        whole_points, _ = read_surface(shell["path"])
+        assert whole_points[:, 2].min() < points[:, 2].min()
+        assert "display_shell" not in shell
+    # Ground outside the footprint the run contoured within is left out of the solid and the
+    # share alike: the solid stops at its edge (here through the blob's centre), and the share
+    # of the symmetric blob inside the DOI stays what it was.
     edge = WEST + 200.0
     halves = [
-        {key: value for key, value in shell.items() if key not in {"doi_solid", "display_shell"}}
+        {key: value for key, value in shell.items() if key != "doi_solid"}
         | {"footprint_wkt": box(WEST, SOUTH, edge, SOUTH + 400).wkt}
         for shell in shells
     ]
     doi_solids(halves, ground, magnetic=0.2, ip=0.4)
     for whole, half in zip(shells, halves, strict=True):
-        for name in ("doi_solid", "display_shell"):
-            points, faces = half[name]
-            assert len(faces) and points[:, 0].max() < edge + 20.0
+        points, faces = half["doi_solid"]
+        assert len(faces) and points[:, 0].max() < edge + 20.0
         assert half["inside_doi_fraction"] == pytest.approx(whole["inside_doi_fraction"], abs=0.1)
     # Each inversion opens with its susceptibility shell at 0.01 SI, shown although its
     # campaign keeps it from planning; its other shells open hidden.
@@ -1223,9 +1225,9 @@ def test_the_view_contours_a_resistivity_shell_on_the_scale_and_cells_its_run_re
 ):
     """A conductor or resistor shell records the scale its run contoured on and the model field
     marking the cells the inversion held at a bound it was given. The view contours the model
-    again by that record, so its solid and faint whole leave the held cells out, put the quantity
-    on its logarithm and agree with the run's shell. A shell recorded before the record existed
-    is contoured as it was: on the linear scale, nothing left out."""
+    again by that record, so its solid leaves the held cells out, puts the quantity on its
+    logarithm and agrees with the run's shell. A shell recorded before the record existed is
+    contoured as it was: on the linear scale, nothing left out."""
 
     import pyvista as pv
 
@@ -1283,16 +1285,16 @@ def test_the_view_contours_a_resistivity_shell_on_the_scale_and_cells_its_run_re
     def nearest(points, point) -> float:
         return float(np.linalg.norm(points - point, axis=1).min())
 
+    # Every cell is inside the depth of investigation here, so each solid is its whole shell.
     for shell in shells:
         run_points, _ = read_surface(shell["path"])
-        for name in ("doi_solid", "display_shell"):
-            points, faces = shell[name]
-            assert len(faces)
-            assert np.allclose(points.min(axis=0), run_points.min(axis=0), atol=20.0), name
-            assert np.allclose(points.max(axis=0), run_points.max(axis=0), atol=20.0), name
-            assert nearest(points, cluster) > 100.0 and nearest(points, lone) > 100.0
+        points, faces = shell["doi_solid"]
+        assert len(faces)
+        assert np.allclose(points.min(axis=0), run_points.min(axis=0), atol=20.0)
+        assert np.allclose(points.max(axis=0), run_points.max(axis=0), atol=20.0)
+        assert nearest(points, cluster) > 100.0 and nearest(points, lone) > 100.0
     for shell in legacy:
-        points, _ = shell["display_shell"]
+        points, _ = shell["doi_solid"]
         assert nearest(points, cluster) < 100.0 and nearest(points, lone) < 100.0
 
 

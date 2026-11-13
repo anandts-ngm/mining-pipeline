@@ -731,12 +731,30 @@ def test_cells_held_at_a_chosen_bound_are_in_no_shell(held):
     assert metadata["chargeable_threshold_mv_v"] < 0.95 * HELD_CEILING_MV_V
 
 
+def _solids_lie_within_their_shells(shells) -> None:
+    """Each shell's solid, which the view draws in its place, is the part of the run's shell
+    inside the depth of investigation: contoured again from the model by what the shell
+    records, it reaches nowhere the run's shell does not, and at least one shell has one."""
+
+    from mining_pipeline.core.spatial.model_surfaces import read_surface
+
+    assert any(len(shell["doi_solid"][1]) for shell in shells)
+    for shell in shells:
+        run_points, _ = read_surface(shell["path"])
+        drawn, faces = shell["doi_solid"]
+        cell = float(shell["display_cell_m"])
+        if len(faces):
+            assert (drawn.min(axis=0) >= run_points.min(axis=0) - cell).all()
+            assert (drawn.max(axis=0) <= run_points.max(axis=0) + cell).all()
+        # The whole the view once contoured beside the solid is not made: nothing draws it.
+        assert "display_shell" not in shell
+
+
 def test_the_view_contours_a_conductor_as_its_run_did(held):
     """The view contours each conductor shell again from the model file by what the shell
-    records, so its faint whole is the run's shell, drawn on a grid twice as fine."""
+    records, so its solid is the run's shell inside the depth of investigation."""
 
     from mining_pipeline.core.magnetics import bodies
-    from mining_pipeline.core.spatial.model_surfaces import read_surface
     from mining_pipeline.products.licence_scene import doi_solids
 
     _result, out, (_oe, _on, z0), _block, _cc = held
@@ -746,13 +764,7 @@ def test_the_view_contours_a_conductor_as_its_run_did(held):
         if b["scope"] == ip_inversion_3d.IP3D_CONDUCTOR_SCOPE
     ]
     doi_solids(shells, lambda e, n: np.full(np.shape(e), z0), magnetic=0.2, ip=0.4)
-    for shell in shells:
-        run_points, _ = read_surface(shell["path"])
-        drawn, faces = shell["display_shell"]
-        assert len(faces)
-        cell = float(shell["display_cell_m"])
-        assert np.allclose(drawn.min(axis=0), run_points.min(axis=0), atol=cell)
-        assert np.allclose(drawn.max(axis=0), run_points.max(axis=0), atol=cell)
+    _solids_lie_within_their_shells(shells)
 
 
 #: The resistivity ceiling the ``ceiling`` run is given, just above the 200 ohm m ground around
@@ -838,11 +850,10 @@ def test_cells_held_at_the_resistivity_ceiling_are_in_no_resistor(ceiling):
 
 def test_the_view_contours_a_resistor_as_its_run_did(ceiling):
     """The view contours each resistor shell again from the model file by what the shell
-    records, leaving out the cells held at the ceiling, so its faint whole is the run's shell
-    and its solid is judged against the resistivity's own depth of investigation."""
+    records, leaving out the cells held at the ceiling, so its solid is the run's shell inside
+    the resistivity's own depth of investigation, which it is judged against."""
 
     from mining_pipeline.core.magnetics import bodies
-    from mining_pipeline.core.spatial.model_surfaces import read_surface
     from mining_pipeline.products.licence_scene import doi_solids
 
     _result, out, (_oe, _on, z0), _block, _cc = ceiling
@@ -853,13 +864,8 @@ def test_the_view_contours_a_resistor_as_its_run_did(ceiling):
     ]
     assert shells
     doi_solids(shells, lambda e, n: np.full(np.shape(e), z0), magnetic=0.2, ip=0.4)
+    _solids_lie_within_their_shells(shells)
     for shell in shells:
-        run_points, _ = read_surface(shell["path"])
-        drawn, faces = shell["display_shell"]
-        assert len(faces)
-        cell = float(shell["display_cell_m"])
-        assert np.allclose(drawn.min(axis=0), run_points.min(axis=0), atol=cell)
-        assert np.allclose(drawn.max(axis=0), run_points.max(axis=0), atol=cell)
         assert shell["inside_doi_basis"].startswith(("sensitivity_doi_dc_index", "doi_dc_index"))
 
 
@@ -887,7 +893,8 @@ def test_a_run_written_before_the_resistor_shells_still_loads(inverted, tmp_path
         ip_inversion_3d.IP3D_CONDUCTOR_SCOPE,
     }
     doi_solids(shells, lambda e, n: np.full(np.shape(e), z0), magnetic=0.2, ip=0.4)
-    assert all(len(shell["display_shell"][1]) for shell in shells)
+    # Every shell is judged and gains its solid, which is empty where none of it is resolved.
+    assert all("doi_solid" in shell and "inside_doi_fraction" in shell for shell in shells)
     name_scopes(shells, [])
     open_shells(shells)
     assert {b["scope_method"] for b in shells} == {"3-D IP", "3-D IP conductors"}

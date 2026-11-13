@@ -12,6 +12,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from mining_pipeline.core.datasets.run_artifacts import sha256_file
+from mining_pipeline.core.sensitivity_doi import sensitivity_floor
 
 from .chargeability_groups import (
     SPLIT_BASIS,
@@ -78,8 +79,8 @@ log = logging.getLogger(__name__)
 #: contouring the model again reads which cells to leave out here.
 RESISTIVITY_AT_BOUND = "resistivity_at_bound"
 CHARGEABILITY_AT_BOUND = "chargeability_at_bound"
-#: The scale the conductor and resistor shells are contoured on (``bodies.CONTOUR_SCALES``). The
-#: chargeability bodies keep to the linear scale.
+#: The scale the conductor and resistor shells are contoured on
+#: (``contour_levels.CONTOUR_SCALES``). The chargeability bodies keep to the linear scale.
 RESISTIVITY_CONTOUR_SCALE = "log10"
 IP3D_SUFFIX = "_Phase11_IP_Inversion_3D"
 #: The QC reason of a reading left out of the chargeability fit because its line is inverted
@@ -1113,11 +1114,10 @@ def _write_class_bodies(
         own = owner == number
         thresholds[own] = c.threshold
         sensitivity = np.asarray(c.fit.ip.sensitivity, float)
-        finite = sensitivity[np.isfinite(sensitivity)]
-        seen = (
-            sensitivity >= np.percentile(finite, settings.body_min_sensitivity_percentile)
-            if finite.size
-            else np.zeros(len(owner), dtype=bool)
+        # The cut the fit's own chargeability shells take (``bodies.write_scope_bodies``): a
+        # share of its core's volume.
+        seen = sensitivity >= sensitivity_floor(
+            sensitivity, volumes, settings.body_min_sensitivity_percentile, c.core
         )
         inside |= own & c.core & ~c.held.cells & seen
     ratios = class_ratios(
@@ -1157,6 +1157,9 @@ def _write_class_bodies(
         },
         level_unit=CLASS_UNIT,
         model_support=dict.fromkeys(ratios, support),
+        # A class holds only the cells of its own kind of ground, so its shell is that
+        # ground's chargeable part even where most of the kind is chargeable.
+        wrap_most=True,
     )
     return _Classes(
         tuple(outputs),

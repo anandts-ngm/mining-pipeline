@@ -4,8 +4,9 @@ The pick is made on the residual field: its local extremes (positive or negative
 reversed bodies are kept) sit over the anomaly, whereas the analytic signal peaks over source edges
 and would return a ring of picks around one compact body. Each pick is attributed with the analytic
 signal, tilt and vertical derivative at the same cell, a footprint estimate, its polarity, and
-geographic coordinates so it can be located in the field. The background level is estimated from
-the lower 80 percent of cells so a large anomaly cannot inflate its own threshold.
+geographic coordinates so it can be located in the field. A pick stands more than three robust
+standard deviations of the residual clear of its background (``pick_levels``). The list keeps the
+strongest ``max_picks`` and says how many picks that cap dropped.
 
 A pick is a magnetisation contrast in a 2-D grid, not mineralisation and not a body: every pick
 row carries that caveat verbatim in its ``qualification`` column, so the GeoPackage layer, the
@@ -45,6 +46,12 @@ PICK_COLUMNS = (
     "pick_basis",
     "qualification",
 )
+#: A median absolute deviation as the standard deviation of a normal distribution that has it:
+#: one over 0.67449, the 75th percentile of the standard normal distribution.
+MAD_TO_SD = 1.4826
+#: The pick column holding how many picks of the row's own system (flown or walked, each
+#: picked under the cap on its own grid) the cap on the list dropped.
+DROPPED_COLUMN = "picks_dropped_by_cap"
 
 
 def grid_axes(shape: tuple[int, int], transform) -> tuple[np.ndarray, np.ndarray]:
@@ -108,14 +115,7 @@ def pick_anomalies(
     if not finite.any():
         return empty
 
-    sample = values[finite]
-    background = sample[sample <= np.percentile(sample, 80.0)]
-    median = float(np.median(background))
-    mad = float(np.median(np.abs(background - median))) * 1.4826
-    if not math.isfinite(mad) or mad <= 0:
-        mad = float(np.std(background)) or 1.0
-    threshold = median + sigma * mad
-    strong = median + 2.0 * sigma * mad
+    threshold, strong = pick_levels(signed[finite], signed=basis == "residual_tmi", sigma=sigma)
 
     separation = min_separation_m if min_separation_m is not None else max(5.0 * spacing, 50.0)
     size = max(3, int(round(separation / spacing)) | 1)
@@ -162,8 +162,9 @@ def pick_anomalies(
     if not rows:
         return empty
     frame = pd.DataFrame(rows).sort_values("_amplitude", ascending=False)
-    frame = _one_pick_per_anomaly(frame.reset_index(drop=True)).head(max_picks)
-    frame = frame.reset_index(drop=True)
+    frame = _one_pick_per_anomaly(frame.reset_index(drop=True))
+    dropped = max(0, len(frame) - max_picks)
+    frame = frame.head(max_picks).reset_index(drop=True)
     frame["rank"] = np.arange(1, len(frame) + 1)
     frame["anomaly_id"] = [f"AN-{index:03d}" for index in frame["rank"]]
     longitude, latitude = inverse.transform(
@@ -178,7 +179,31 @@ def pick_anomalies(
         frame,
         geometry=gpd.points_from_xy(frame["easting_m"], frame["northing_m"]),
         crs=f"EPSG:{epsg}",
-    ).assign(threshold_value=threshold)
+    ).assign(threshold_value=threshold, **{DROPPED_COLUMN: dropped})
+
+
+def pick_levels(values, *, signed: bool, sigma: float = 3.0) -> tuple[float, float]:
+    """The magnitude a cell must exceed to be picked, and the one at which a pick is strong.
+
+    The spread a pick must stand clear of is the robust standard deviation of ``values``:
+    ``MAD_TO_SD`` times their median absolute deviation. On Gaussian noise alone, three of them
+    leave 0.27 % of the cells above the threshold. An anomaly over a minority of the cells
+    hardly moves the deviation, so it does not raise the threshold it is picked against; one
+    whose flanks fill the grid is most of the spread, and stands less clear of it.
+
+    A ``signed`` residual is picked on its magnitude, measured from the zero its detrending
+    left, so the threshold is ``sigma`` deviations; any other grid (the analytic signal, which
+    is never negative) is picked ``sigma`` deviations above its median. A pick is strong at
+    twice the distance.
+    """
+
+    values = np.asarray(values, dtype=float)
+    middle = float(np.median(values))
+    spread = MAD_TO_SD * float(np.median(np.abs(values - middle)))
+    if not math.isfinite(spread) or spread <= 0:
+        spread = float(np.std(values)) or 1.0
+    base = 0.0 if signed else middle
+    return base + sigma * spread, base + 2.0 * sigma * spread
 
 
 def _one_pick_per_anomaly(frame):
@@ -388,6 +413,12 @@ def pick_summary(picks, grids: dict[str, np.ndarray]) -> dict[str, float | int |
         "anomaly_pick_basis": basis,
         "anomaly_regional_removed": "first-order plane" if basis == "residual_tmi" else "none",
         "anomaly_picks_high": int((picks["strength"] == "high").sum()) if len(picks) else 0,
+        # A merged table holds the picks of two systems, each cut at the cap on its own grid.
+        "anomaly_picks_dropped_by_cap": (
+            int(picks.groupby("pick_basis")[DROPPED_COLUMN].first().sum())
+            if len(picks) and DROPPED_COLUMN in picks
+            else 0
+        ),
         "anomaly_pick_qualification": INTERPRETATION_CAVEAT,
     }
     if len(picks) and "block_id" in picks:

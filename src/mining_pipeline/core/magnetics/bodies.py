@@ -1,7 +1,8 @@
 """Smooth 3-D bodies from the inversion voxel models.
 
-The octree inversion mesh is resampled onto a regular grid, lightly smoothed, and contoured with
-marching cubes at percentile levels of the magnetisation amplitude (or susceptibility). The result
+The octree inversion mesh is resampled onto a regular grid and contoured with marching cubes: at
+fixed levels of the model as inverted, and at percentile levels of the magnetisation amplitude
+(or susceptibility) after light smoothing. The result
 is a set of closed triangulated surfaces in projected coordinates and metres of elevation, so they
 sit exactly beneath the 2-D maps. Each body is written as PLY and OBJ (any 3-D viewer, ParaView,
 Blender), as a MultiPolygon Z GeoPackage layer that QGIS draws natively in its 3-D map, its
@@ -26,8 +27,18 @@ import numpy as np
 
 from mining_pipeline.core.body_model_support import body_model_support
 from mining_pipeline.core.magnetics import units
+from mining_pipeline.core.magnetics.contour_levels import (
+    MIN_POPULATION_CELLS,
+    SMOOTHED_MODEL,
+    UNSMOOTHED_MODEL,
+    contour_values,
+    core_cells,
+    inside_doi,
+    level_specs,
+)
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 from mining_pipeline.core.model_support import ModelSupport
+from mining_pipeline.core.sensitivity_doi import sensitivity_floor
 from mining_pipeline.core.spatial.model_surfaces import (
     read_surface,
     surface_geometry,
@@ -48,54 +59,13 @@ QUANTITY_UNITS: dict[str, str] = {
     "chargeable_conductive": "x threshold",
     "chargeable_resistive": "x threshold",
 }
-#: The scales a quantity can be painted, smoothed, interpolated and contoured on. A quantity
-#: spanning several decades, such as conductivity, is contoured on ``log10``: smoothed on its
-#: own scale, one cell a thousand times its neighbours would lift them all past any level. The
-#: levels are still stated in the quantity's own unit. Bodies recorded before the scale was
-#: recorded were contoured on ``linear``.
-CONTOUR_SCALES: tuple[str, ...] = ("linear", "log10")
-
-
-def to_contour_scale(values, scale: str = "linear") -> np.ndarray:
-    """``values``, in their quantity's own unit, on the scale its shells are contoured on. On
-    ``log10`` a value that is not positive has no place and is blank."""
-
-    values = np.asarray(values, dtype=float)
-    if scale == "linear":
-        return values
-    if scale == "log10":
-        positive = values > 0
-        return np.where(positive, np.log10(np.where(positive, values, 1.0)), np.nan)
-    raise ValueError(f"unknown contour scale {scale!r}; expected one of {CONTOUR_SCALES}")
-
-
-def from_contour_scale(values, scale: str = "linear") -> np.ndarray:
-    """The inverse of :func:`to_contour_scale`: contour-scale values back in the quantity's unit."""
-
-    values = np.asarray(values, dtype=float)
-    if scale == "linear":
-        return values
-    if scale == "log10":
-        return np.power(10.0, values)
-    raise ValueError(f"unknown contour scale {scale!r}; expected one of {CONTOUR_SCALES}")
-
-
-def contour_values(values, *, scale: str = "linear", held=None) -> np.ndarray:
-    """A model's values as its shells are contoured from them.
-
-    ``held`` marks the cells the inversion held at a bound it was given (a resistivity floor or
-    ceiling, a chargeability ceiling). Such a value is set by the limit, not by the readings, so
-    the cell is blank: unknown, outside the percentile population, never inside a shell. The rest
-    are put on ``scale``. The run that writes the bodies (:func:`write_scope_bodies`) and a view
-    that contours the model again (``licence_scene.doi_solids``) both prepare the values here,
-    from what the body records (``contour_scale``, ``held_at_bound_field``), so the two contour
-    the same cells on the same scale.
-    """
-
-    values = np.asarray(values, dtype=float)
-    if held is not None:
-        values = np.where(np.asarray(held, dtype=bool), np.nan, values)
-    return to_contour_scale(values, scale)
+#: How the surfaces are made and what the sensitivity cut is a share of, as a manifest states
+#: them.
+SURFACE_METHOD = (
+    "Cell-centre containment and marching cubes: a fixed level on the model as inverted, "
+    "a percentile level on the model after Gaussian smoothing"
+)
+SENSITIVITY_CUT_BASIS = "share of the core's volume, each cell weighted by its volume"
 
 
 def _body_unit(body: dict) -> str:
@@ -202,11 +172,20 @@ class IsoBody:
     #: Which DOI that fraction was judged against: ``reference_pair`` (Oldenburg & Li) or
     #: ``sensitivity`` (Christiansen & Auken); empty where there was none.
     doi_basis: str = ""
-    #: The scale the model was contoured on (:data:`CONTOUR_SCALES`); ``level`` stays in ``unit``.
+    #: The scale the model was contoured on (``contour_levels.CONTOUR_SCALES``); ``level`` stays in ``unit``.
     contour_scale: str = "linear"
     #: The model field marking the cells left out of the contouring because the inversion held
     #: them at a bound it was given (1 where held); empty where no cell was left out for that.
     held_at_bound_field: str = ""
+    #: Whether ``level`` is of the model as inverted or of its smoothed copy
+    #: (``UNSMOOTHED_MODEL``, ``SMOOTHED_MODEL``); a view contouring the model again reads it.
+    level_model: str = SMOOTHED_MODEL
+    #: The cells a percentile level was ranked over (``POPULATION_INSIDE_DOI``,
+    #: ``POPULATION_CORE``); empty for a fixed level, which is ranked over nothing.
+    percentile_population: str = ""
+    #: ``volume_m3`` times ``doi_constrained_fraction``: how much of the body the data
+    #: constrain, stated beside its volume. ``nan`` where either is unknown.
+    volume_inside_doi_m3: float = float("nan")
 
 
 def constrained_fraction(grid, doi_grid, level: float, threshold: float) -> float:
@@ -376,31 +355,60 @@ def smooth_grid(grid: np.ndarray, sigma_cells: float = 1.0) -> np.ndarray:
     return smoothed
 
 
-def refine_grid(grid: np.ndarray, cell: float, refine: int) -> tuple[np.ndarray, float]:
-    """``grid`` sampled ``refine`` times finer over the same extent, for contouring a display,
-    with the finer cell. Values are interpolated linearly between the cell centres, so a surface
-    follows the field between cells instead of cutting each cell corner; a finer cell is blank
-    where its cell was. Each blank cell first takes its nearest value, so the interpolation
-    beside a blank stretch is not dragged towards a fill value."""
+def refine_grid(
+    grid: np.ndarray, origin, cell: float, refine: int
+) -> tuple[np.ndarray, tuple[float, ...], float]:
+    """``grid`` sampled ``refine`` times finer for contouring a display, with the finer grid's
+    origin and cell: a sample at every cell centre and ``refine - 1`` between each pair of
+    neighbouring centres.
+
+    Values are interpolated linearly between the cell centres, so a surface follows the field
+    between cells instead of cutting each cell corner. Every centre is itself a sample, so a
+    cell keeps its own value. Sampled only between the centres a lone cell loses to its
+    neighbours: twice as fine, its eight nearest samples each take 27/64 of it, and a cell at
+    twice a level falls below it. A sample is blank only where every cell it is interpolated
+    from is blank, so a surface closes at the face of the last cell it wraps. Each blank cell
+    first takes its nearest value, so the interpolation beside a blank stretch is not dragged
+    towards a fill value.
+    """
 
     from scipy import ndimage
 
     finite = np.isfinite(grid)
     if refine <= 1 or not finite.any():
-        return grid, cell
+        return grid, tuple(float(value) for value in origin), cell
     if not finite.all():
         nearest = ndimage.distance_transform_edt(
             ~finite, return_distances=False, return_indices=True
         )
         grid = grid[tuple(nearest)]
-    # grid_mode keeps each sample at the centre of its finer cell over the same extent.
-    fine = ndimage.zoom(grid, refine, order=1, mode="nearest", grid_mode=True)
-    kept = ndimage.zoom(finite.astype(np.uint8), refine, order=0, mode="nearest", grid_mode=True)
-    return np.where(kept.astype(bool), fine, np.nan), cell / refine
+    fine, kept = grid, finite
+    for axis, size in enumerate(grid.shape):
+        sample = np.arange((size - 1) * refine + 1)
+        below, above = sample // refine, -(-sample // refine)
+        share = ((sample % refine) / refine).reshape(
+            [-1 if other == axis else 1 for other in range(grid.ndim)]
+        )
+        fine = np.take(fine, below, axis=axis) * (1.0 - share) + np.take(fine, above, axis) * share
+        kept = np.take(kept, below, axis=axis) | np.take(kept, above, axis=axis)
+    # The first sample is the first cell's centre, so the finer grid starts short of the grid's
+    # corner by the difference of their half cells.
+    shift = (cell - cell / refine) / 2.0
+    return (
+        np.where(kept, fine, np.nan),
+        tuple(float(value) + shift for value in origin),
+        cell / refine,
+    )
 
 
-def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float):
-    """Closed triangulated surface (E, N, Z vertices) where the grid exceeds ``level``."""
+def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float, *, smooth: bool = True):
+    """Closed triangulated surface (E, N, Z vertices) where the grid exceeds ``level``.
+
+    The surface crosses between the centre of each cell above the level and the centre of its
+    neighbour below, so it lies within half a cell of the faces of the cells it wraps. With
+    ``smooth`` it then takes the surface pass (:func:`_tidy_surface`), which is for a model
+    already smoothed: the surface of a model as inverted is left as contoured.
+    """
 
     from skimage import measure
 
@@ -426,10 +434,20 @@ def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float):
             origin[2] + vertices[:, 0] - cell / 2,
         )
     )
-    return _tidy_surface(world, faces)
+    return _tidy_surface(world, faces, smooth=smooth)
 
 
-def _tidy_surface(vertices: np.ndarray, faces: np.ndarray):
+def _tidy_surface(vertices: np.ndarray, faces: np.ndarray, *, smooth: bool = True):
+    """The contoured triangles as one clean surface, thinned to ``MAX_TRIANGLES`` and, with
+    ``smooth``, passed through a Taubin filter.
+
+    The filter is a low-pass several cells wide, so it also shrinks whatever is as narrow as the
+    cells. Measured on blocks of cells contoured as inverted, it leaves a single cell 0.00 of
+    its contoured volume, a rod one cell wide 0.13, a cube two cells wide 0.76 and a cube three
+    cells wide 0.97. A narrow strong body is what a fixed level exists to show, so the surface
+    of a model as inverted is not filtered; a model already smoothed holds nothing that narrow.
+    """
+
     import pyvista as pv
 
     cells = np.column_stack((np.full(len(faces), 3), faces)).ravel()
@@ -444,7 +462,8 @@ def _tidy_surface(vertices: np.ndarray, faces: np.ndarray):
             surface = surface.decimate_pro(
                 1.0 - MAX_TRIANGLES / surface.n_cells, preserve_topology=True
             )
-        surface = surface.smooth_taubin(n_iter=20, pass_band=0.1)
+        if smooth:
+            surface = surface.smooth_taubin(n_iter=20, pass_band=0.1)
     except ValueError, RuntimeError:
         # Decimation or smoothing is cosmetic; a body that resists them is still a body.
         pass
@@ -780,6 +799,7 @@ def write_scope_bodies(
     model_support: Mapping[str, ModelSupport] | None = None,
     contour_scale: Mapping[str, str] | None = None,
     held_at_bound: Mapping[str, tuple[str, np.ndarray]] | None = None,
+    wrap_most: bool = False,
 ) -> tuple[Path, ...]:
     """Write isosurfaces, footprints and a manifest for one inversion scope.
 
@@ -787,12 +807,12 @@ def write_scope_bodies(
     mV/V for chargeability - and goes into each body's record, its label and its file stem.
 
     ``contour_scale`` per quantity is the scale its values are painted, smoothed, ranked and
-    contoured on (:data:`CONTOUR_SCALES`, ``linear`` where unnamed); the levels are still
-    recorded in ``level_unit``. ``held_at_bound`` per quantity is the model field marking the
-    cells its inversion held at a bound it was given and those cells (one flag per cell); they
-    are left out of the percentile population and the shells (:func:`contour_values`) and
-    counted in the manifest. Each body records the scale and the field, so a view contouring
-    the model again does the same.
+    contoured on (``contour_levels.CONTOUR_SCALES``, ``linear`` where unnamed); the levels are
+    still recorded in ``level_unit``. ``held_at_bound`` per quantity is the model field marking
+    the cells its inversion held at a bound it was given and those cells (one flag per cell);
+    they are left out of the percentile population and the shells
+    (``contour_levels.contour_values``) and counted in the manifest. Each body records the scale
+    and the field, so a view contouring the model again does the same.
 
     ``quantities`` maps a name (``mvi_amplitude``, ``susceptibility``) to per-cell values;
     ``terrain_of(eastings, northings)`` returns ground elevation for depth-to-top. Cells deeper
@@ -800,14 +820,23 @@ def write_scope_bodies(
     coverage) are blanked first, so the percentile levels and the bodies describe the constrained
     core of the model rather than its padding. ``footprint_basis`` names where that geometry
     came from, for the manifest. ``sensitivity`` per quantity with ``min_sensitivity_percentile``
-    blanks the least-constrained cells before contouring, the same cutoff the voxel view uses, so a
-    shell never extends into ground the data do not see. ``absolute_levels_si`` adds shells at
-    fixed cutoffs beside the percentile ones. ``vector_components`` with ``inducing_field`` give
-    every part of a magnetisation-amplitude body its mean direction. ``doi_index`` with
-    ``doi_threshold`` records, per body, the fraction of the ground it encloses that the data
-    constrain - reported, never used to trim the shell, because where the magnetisation was
-    inferred to go is itself a thing a reader needs to see. ``doi_basis`` per quantity names
-    the DOI that fraction was judged against.
+    blanks the cells below the sensitivity under which that share of the core's volume lies
+    (``sensitivity_doi.sensitivity_floor``), so a shell never extends into the ground the data
+    see least.
+
+    ``absolute_levels_si`` adds shells at fixed cutoffs beside the percentile ones. A fixed
+    level is contoured on the model as painted, so its shell wraps every cell at or above it
+    however narrow the body; a percentile level is ranked and contoured on the model smoothed
+    over ``smoothing_cells``. Each body records which (``level_model``). ``wrap_most`` draws a
+    fixed level even where most of the quantity's cells reach it (``contour_levels.level_specs``).
+
+    ``vector_components`` with ``inducing_field`` give every part of a magnetisation-amplitude
+    body its mean direction. ``doi_index`` with ``doi_threshold`` sets the cells the percentile
+    levels are ranked over, those inside the depth of investigation, so a level is a level of
+    ground the data constrain, and records per body the fraction of the ground it encloses
+    that the data constrain, with that share of its volume - reported, never used to trim the
+    shell, because where the magnetisation was inferred to go is itself a thing a reader needs
+    to see. ``doi_basis`` per quantity names the DOI that fraction was judged against.
     """
 
     import pandas as pd
@@ -820,6 +849,7 @@ def write_scope_bodies(
     bodies: list[IsoBody] = []
     stems: list[str] = []
     cells_blanked: dict[str, int] = {}
+    floors: dict[str, float] = {}
     held_cells: dict[str, dict[str, Any]] = {}
     scales = {quantity: (contour_scale or {}).get(quantity, "linear") for quantity in quantities}
     field_nt = float(inducing_field[0]) if inducing_field is not None else None
@@ -828,6 +858,10 @@ def write_scope_bodies(
     body_parts: dict[str, list[dict]] = {}
     footprint_frames = []
     grids_meta = {}
+    core = core_cells(centres, terrain_of, max_depth_m, footprint_geometry)
+    cutoff = float(min_sensitivity_percentile or 0.0)
+    # Without smoothing a percentile is ranked and contoured on the model as inverted too.
+    percentile_model = SMOOTHED_MODEL if smoothing_cells > 0 else UNSMOOTHED_MODEL
     for quantity, values in quantities.items():
         support = (model_support or {}).get(quantity) or body_model_support({}, quantity)
         scale = scales[quantity]
@@ -840,16 +874,13 @@ def write_scope_bodies(
                 "cells": int((held & np.isfinite(values)).sum()),
             }
         values = contour_values(values, scale=scale, held=held)
-        if sensitivity and quantity in sensitivity and min_sensitivity_percentile:
-            weights = np.asarray(sensitivity[quantity], dtype=float)
-            finite_weights = weights[np.isfinite(weights)]
-            if finite_weights.size:
-                threshold = float(np.percentile(finite_weights, float(min_sensitivity_percentile)))
-                weak = ~(weights >= threshold) & np.isfinite(values)
-                cells_blanked[quantity] = int(weak.sum())
-                values = np.where(weak, np.nan, values)
-        finite = values[np.isfinite(values)]
-        if finite.size < 8:
+        weights = (sensitivity or {}).get(quantity) if cutoff > 0 else None
+        if weights is not None and np.isfinite(weights).any():
+            floor = sensitivity_floor(weights, np.prod(widths, axis=1), cutoff, core)
+            weak = ~(np.asarray(weights, dtype=float) >= floor) & np.isfinite(values)
+            cells_blanked[quantity], floors[quantity] = int(weak.sum()), floor
+            values = np.where(weak, np.nan, values)
+        if np.isfinite(values).sum() < MIN_POPULATION_CELLS:
             continue
         grid, origin, spacing = build_regular_grid(centres, widths, values, cell=cell)
         quantity_doi = doi_index.get(quantity) if isinstance(doi_index, Mapping) else doi_index
@@ -869,10 +900,10 @@ def write_scope_bodies(
         )
         grid = mask_above_terrain(grid, origin, spacing, terrain_of)
         grid = mask_outside_core(grid, origin, spacing, terrain_of, max_depth_m, footprint_geometry)
-        grid = smooth_grid(grid, smoothing_cells)
-        finite = grid[np.isfinite(grid)]
-        if finite.size < 8:
+        if np.isfinite(grid).sum() < MIN_POPULATION_CELLS:
             continue
+        # A fixed level is contoured on the model as painted, a percentile on its smoothed copy.
+        models = {"absolute": grid, "percentile": smooth_grid(grid, smoothing_cells)}
         grids_meta[quantity] = {
             "origin_easting_m": origin[0],
             "origin_northing_m": origin[1],
@@ -880,7 +911,10 @@ def write_scope_bodies(
             "cell_m": spacing,
             "shape_zyx": list(grid.shape),
         }
-        level_specs = _level_specs(finite, levels, absolute_levels_si, scale)
+        resolved = inside_doi(doi_grid, doi_threshold)
+        specs, population = level_specs(
+            models, resolved, levels, absolute_levels_si, scale, wrap_most=wrap_most
+        )
         vector_grids = None
         if quantity == "mvi_amplitude" and vector_components is not None and inducing_field:
             components = np.asarray(vector_components, dtype=float).reshape(-1, 3)
@@ -891,21 +925,18 @@ def write_scope_bodies(
                 for axis in range(3)
             )
         absolute_rank = 0
-        for level_kind, percentile, level, contour in level_specs:
+        for level_kind, percentile, level, contour in specs:
             if level <= 0 and quantity != "susceptibility":
                 continue
-            surface = extract_isosurface(grid, origin, spacing, contour)
+            fixed = level_kind == "absolute"
+            model = models[level_kind]
+            level_model = UNSMOOTHED_MODEL if fixed else percentile_model
+            surface = extract_isosurface(
+                model, origin, spacing, contour, smooth=level_model == SMOOTHED_MODEL
+            )
             if surface is None or surface.n_cells == 0:
                 continue
-            if level_kind == "percentile" and percentile is not None:
-                stem = f"{scope}_{quantity}_p{int(percentile):02d}_Body_v01"
-            else:
-                token = (
-                    "si"
-                    if level_unit == "SI"
-                    else "".join(ch for ch in level_unit if ch.isalnum()).casefold()
-                )
-                stem = f"{scope}_{quantity}_{token}{level:.3f}".replace(".", "p") + "_Body_v01"
+            stem = _body_stem(scope, quantity, percentile, level, level_unit)
             ply = output_dir / f"{stem}.ply"
             obj = output_dir / f"{stem}.obj"
             surface.save(ply, binary=True)
@@ -915,15 +946,15 @@ def write_scope_bodies(
             measured = part_metrics(
                 surface,
                 terrain_of,
-                voxels=(grid, origin, spacing, contour),
+                voxels=(model, origin, spacing, contour),
                 vector_grids=vector_grids,
                 field=inducing_field,
             )
             measured = [{**part, **support.fields()} for part in measured]
             watertight = surface.n_open_edges == 0
             volume = float(abs(surface.volume)) if watertight else _summed_volume(measured)
-            footprint = footprints(grid, origin, spacing, contour, terrain_of, epsg=epsg)
-            constrained = constrained_fraction(grid, doi_grid, contour, doi_threshold)
+            footprint = footprints(model, origin, spacing, contour, terrain_of, epsg=epsg)
+            constrained = constrained_fraction(model, doi_grid, contour, doi_threshold)
             footprint = footprint.assign(
                 level=level,
                 quantity=quantity,
@@ -946,6 +977,7 @@ def write_scope_bodies(
                 vertex_count=int(surface.n_points),
                 face_count=int(surface.n_cells),
                 volume_m3=volume,
+                volume_inside_doi_m3=volume * constrained,
                 elevation_top_m=float(points[:, 2].max()),
                 elevation_bottom_m=float(points[:, 2].min()),
                 depth_to_top_m=depth_to_top,
@@ -953,6 +985,8 @@ def write_scope_bodies(
                 doi_basis=quantity_basis,
                 contour_scale=scale,
                 held_at_bound_field=held_field if held is not None else "",
+                level_model=level_model,
+                percentile_population="" if fixed else population,
                 centroid_easting_m=float(points[:, 0].mean()),
                 centroid_northing_m=float(points[:, 1].mean()),
                 centroid_elevation_m=float(points[:, 2].mean()),
@@ -973,9 +1007,9 @@ def write_scope_bodies(
                     },
                     field_nt,
                 ),
-                rank=absolute_rank if level_kind == "absolute" else 0,
+                rank=absolute_rank if fixed else 0,
             )
-            if level_kind == "absolute":
+            if fixed:
                 absolute_rank += 1
             bodies.append(body)
             stems.append(stem)
@@ -1022,27 +1056,13 @@ def write_scope_bodies(
             gpkg = output_dir / f"{scope}_Inversion_Body_Footprints_v01.gpkg"
             vector_io.write_layer(merged, gpkg, "inversion_body_footprints")
             outputs.append(gpkg)
-    terrain_median = float("nan")
-    if grids_meta:
-        meta = next(iter(grids_meta.values()))
-        ny, nx = meta["shape_zyx"][1], meta["shape_zyx"][2]
-        sample_x = (
-            meta["origin_easting_m"] + (np.arange(0, nx, max(1, nx // 25)) + 0.5) * meta["cell_m"]
-        )
-        sample_y = (
-            meta["origin_northing_m"] + (np.arange(0, ny, max(1, ny // 25)) + 0.5) * meta["cell_m"]
-        )
-        xx, yy = np.meshgrid(sample_x, sample_y)
-        sampled = np.asarray(terrain_of(xx.ravel(), yy.ravel()), dtype=float)
-        if np.isfinite(sampled).any():
-            terrain_median = float(np.nanmedian(sampled))
     manifest = output_dir / f"{scope}_Inversion_Bodies_v01.json"
     manifest.write_text(
         json.dumps(
             _json_safe(
                 {
-                    "format_version": "1.3.0",
-                    "surface_method": "Cell-centre containment, Gaussian smoothing, marching cubes",
+                    "format_version": "1.4.0",
+                    "surface_method": SURFACE_METHOD,
                     "sample_coordinates": "origin + (index + 0.5) * cell_m",
                     "boundary_closure": "Surfaces close at terrain, survey, depth and sensitivity limits; these caps are display boundaries",
                     "scientific_metadata": {
@@ -1062,6 +1082,8 @@ def write_scope_bodies(
                     "level_unit": level_unit,
                     "display_cutoff": {
                         "min_sensitivity_percentile": min_sensitivity_percentile,
+                        "basis": SENSITIVITY_CUT_BASIS,
+                        "sensitivity_floor": floors,
                         "cells_blanked": cells_blanked,
                     },
                     "contour_scale": scales,
@@ -1087,7 +1109,7 @@ def write_scope_bodies(
                         if footprint_geometry is None or footprint_geometry.is_empty
                         else footprint_geometry.wkt
                     ),
-                    "terrain_median_m": terrain_median,
+                    "terrain_median_m": _terrain_median(grids_meta, terrain_of),
                     "grids": grids_meta,
                     "model_support": {
                         quantity: (
@@ -1125,28 +1147,35 @@ def write_scope_bodies(
     return tuple(outputs)
 
 
-def _level_specs(
-    finite: np.ndarray, levels: Sequence[float], absolute_levels: Sequence[float], scale: str
-) -> list[tuple[str, float | None, float, float]]:
-    """The levels a quantity's shells are drawn at, as ``(kind, percentile, level, contour)``.
+def _terrain_median(grids_meta: Mapping[str, dict], terrain_of) -> float:
+    """The median ground elevation over the first contoured grid, ``nan`` where none samples."""
 
-    ``finite`` holds the values of the grid the shells are contoured from, on the contour
-    ``scale``; ``level`` is in the quantity's own unit, which every record states, and
-    ``contour`` the same level on the scale, which the grid is contoured at.
-    """
+    if not grids_meta:
+        return float("nan")
+    meta = next(iter(grids_meta.values()))
+    ny, nx = meta["shape_zyx"][1], meta["shape_zyx"][2]
+    sample_x = (
+        meta["origin_easting_m"] + (np.arange(0, nx, max(1, nx // 25)) + 0.5) * meta["cell_m"]
+    )
+    sample_y = (
+        meta["origin_northing_m"] + (np.arange(0, ny, max(1, ny // 25)) + 0.5) * meta["cell_m"]
+    )
+    xx, yy = np.meshgrid(sample_x, sample_y)
+    sampled = np.asarray(terrain_of(xx.ravel(), yy.ravel()), dtype=float)
+    return float(np.nanmedian(sampled)) if np.isfinite(sampled).any() else float("nan")
 
-    specs: list[tuple[str, float | None, float, float]] = []
-    for percentile in levels:
-        contour = float(np.percentile(finite, percentile))
-        specs.append(
-            ("percentile", float(percentile), float(from_contour_scale(contour, scale)), contour)
-        )
-    for cutoff in absolute_levels:
-        contour = float(to_contour_scale(float(cutoff), scale))
-        # A cutoff below the median would wrap most of the model; above the maximum, nothing.
-        if finite.min() < contour < finite.max() and float((finite >= contour).mean()) < 0.5:
-            specs.append(("absolute", None, float(cutoff), contour))
-    return specs
+
+def _body_stem(
+    scope: str, quantity: str, percentile: float | None, level: float, level_unit: str
+) -> str:
+    """A body's file stem: its percentile, or for a fixed level the level with its unit."""
+
+    if percentile is not None:
+        return f"{scope}_{quantity}_p{int(percentile):02d}_Body_v01"
+    token = (
+        "si" if level_unit == "SI" else "".join(ch for ch in level_unit if ch.isalnum()).casefold()
+    )
+    return f"{scope}_{quantity}_{token}{level:.3f}".replace(".", "p") + "_Body_v01"
 
 
 def _write_obj(surface, path: Path, *, name: str) -> None:

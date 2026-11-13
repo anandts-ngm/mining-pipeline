@@ -69,6 +69,7 @@ from mining_pipeline.core.magnetics.model_quality import (
     magnetic_model_support,
 )
 from mining_pipeline.core.model_support import ModelSupport, doi_supported_fraction
+from mining_pipeline.core.sensitivity_doi import model_core, sensitivity_floor
 
 __all__ = [
     "NO_RESOURCE_STATEMENT",
@@ -672,11 +673,10 @@ def _keep(model: VolumeModel, field: str, doi: str | None) -> np.ndarray:
     values = np.asarray(model.arrays[field], dtype=float)
     finite = np.isfinite(model.arrays[model.field])
     keep = finite & np.isfinite(values)
-    sensitivity = model.arrays.get("sensitivity")
-    if sensitivity is not None:
-        samples = sensitivity[finite & np.isfinite(sensitivity)]
-        floor = float(np.percentile(samples, SENSITIVITY_PERCENTILE)) if samples.size else np.inf
-        keep &= sensitivity >= floor
+    if (sensitivity := model.arrays.get("sensitivity")) is not None:
+        core = finite & model_core(model.in_core, model.depth, model.core_depth_m)
+        volumes = np.prod(model.widths, axis=1)
+        keep &= sensitivity >= sensitivity_floor(sensitivity, volumes, SENSITIVITY_PERCENTILE, core)
     if doi is not None:
         index = model.arrays[model.dois[doi]]
         keep &= np.isfinite(index) & (index >= 0) & (index <= model.doi_threshold)

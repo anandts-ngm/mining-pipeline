@@ -46,7 +46,10 @@ __all__ = [
     "METHOD",
     "SENSITIVITY_DOI_MODES",
     "doi_agreement",
+    "model_core",
+    "recorded_core",
     "sensitivity_doi_index",
+    "sensitivity_floor",
     "validate_sensitivity_doi",
 ]
 
@@ -164,6 +167,66 @@ def _cutoff_value(scale, mode, fraction):
         low, high = np.log10(scale.min()), np.log10(scale.max())
         return float(10 ** (low + fraction * (high - low)))
     return float(scale.min() + fraction * (scale.max() - scale.min()))
+
+
+def model_core(in_core, depths, core_depth_m: float) -> np.ndarray:
+    """The cells of a model's core, the ground under its readings: the cells the model file
+    marks (``in_core`` 1) where it marks any, else every cell within ``core_depth_m`` below the
+    surface. A model written before its run marked the core has only its depths."""
+
+    if in_core is not None:
+        marked = np.asarray(in_core, dtype=float)
+        return np.isfinite(marked) & (marked == 1)
+    depths = np.asarray(depths, dtype=float)
+    return np.isfinite(depths) & (depths >= 0.0) & (depths <= float(core_depth_m))
+
+
+def recorded_core(fields, record) -> np.ndarray | None:
+    """The core (:func:`model_core`) of a model read from its file: ``fields`` holds its cell
+    fields and ``record`` the inversion record written beside it, which states the core depth.
+    ``None`` where the file marks no core and either holds no depths or its record no core
+    depth, so every cell counts."""
+
+    if "in_core" in fields:
+        return model_core(fields["in_core"], None, 0.0)
+    depth = record.get("depth_core_m") or (record.get("mesh") or {}).get("depth_core_m")
+    if depth is None or "depth_below_surface_m" not in fields:
+        return None
+    return model_core(None, fields["depth_below_surface_m"], float(depth))
+
+
+def sensitivity_floor(sensitivity, volumes, percentile: float, core=None) -> float:
+    """The sensitivity under which the least-seen ``percentile`` percent of a model's core lies,
+    by volume. Cells below it are left out of what is drawn from the model.
+
+    The share is of the ground, not of the cells. An octree holds many small cells where it is
+    refined and a few large ones elsewhere, and the padding around the core holds the least
+    sensitive cells of all, so a percentile by cell count over the whole mesh moves with how the
+    mesh was built: with little padding it cuts into the core, with much it cuts nothing there.
+    ``core`` selects the cells that set the floor (:func:`model_core`; every cell where none is
+    given) and ``volumes`` weights each by the ground it stands for.
+
+    The floor is the lowest sensitivity whose cells, with every less sensitive core cell, hold
+    more than that share of the core's volume, so the cells below it hold at most the share and
+    a cell split into children of the same value leaves it where it was. It is ``-inf`` for a
+    percentile of zero or less (nothing is cut) and ``inf`` where no core cell has a
+    sensitivity (nothing passes).
+    """
+
+    if not percentile > 0:
+        return -math.inf
+    values = np.asarray(sensitivity, dtype=float)
+    weights = np.asarray(volumes, dtype=float)
+    chosen = np.isfinite(values) & np.isfinite(weights) & (weights > 0)
+    if core is not None:
+        chosen &= np.asarray(core, dtype=bool)
+    if not chosen.any():
+        return math.inf
+    order = np.argsort(values[chosen], kind="stable")
+    ordered = values[chosen][order]
+    held = np.cumsum(weights[chosen][order])
+    index = int(np.searchsorted(held, held[-1] * float(percentile) / 100.0, side="right"))
+    return float(ordered[min(index, ordered.size - 1)])
 
 
 def doi_agreement(reference, sensitivity, *, threshold: float, weights=None, mask=None) -> dict:

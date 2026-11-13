@@ -17,6 +17,7 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core.magnetics import bodies
+from mining_pipeline.core.sensitivity_doi import recorded_core, sensitivity_floor
 
 SECTIONS_SUFFIX = "_Phase11_Magnetic_Model_Sections_v01"
 SECTIONS_LAYER = "model_sections"
@@ -209,10 +210,14 @@ def load_scope_grids(scope_dir: Path, *, epsg: int, terrain_of, cutoff_percentil
         widths = np.column_stack((edge, edge, edge))
         if cutoff_percentile and "sensitivity" in model.cell_data:
             weights = np.asarray(model.cell_data["sensitivity"], dtype=float)
-            finite = weights[np.isfinite(weights)]
-            if finite.size:
-                threshold = float(np.percentile(finite, float(cutoff_percentile)))
-                values = np.where(weights >= threshold, values, np.nan)
+            if np.isfinite(weights).any():
+                floor = sensitivity_floor(
+                    weights,
+                    edge**3,
+                    float(cutoff_percentile),
+                    recorded_core(model.cell_data, metadata),
+                )
+                values = np.where(weights >= floor, values, np.nan)
         finite_widths = widths[np.isfinite(widths[:, 0])]
         cell = float(np.median(finite_widths[:, 0])) if len(finite_widths) else 25.0
         grid, origin, spacing = bodies.build_regular_grid(centres, widths, values, cell=cell)
