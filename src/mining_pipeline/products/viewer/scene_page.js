@@ -620,6 +620,10 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     });
     const droppers = dropVerts.length ? { vb: positionBuffer(dropVerts), count: dropVerts.length / 3 } : null;
     const holes = (S.drillholes || []).map((h, i) => ({ h, z: h.z, d: h.depth_m, e1: h.e1, n1: h.n1, z1: h.z1, kind: h.kind || 'historical', path: drillLogData.paths[String(i)] || null, path_basis: drillLogData.path_basis[String(i)] || null }));
+    // The order the holes' labels are written in: a best-ranked proposed hole's label is written
+    // after those of the other designs collared beside it, so it stands over them. Ranks do not
+    // change once the page has loaded, so the order is worked out here and not on every frame.
+    const holeLabelOrder = holes.map((_, i) => i).sort((a, b) => (holes[b].h.proposal?.rank ?? 0) - (holes[a].h.proposal?.rank ?? 0));
     function drillMesh(geometry, colour) {
         let { positions: P, normals: N, indices: I } = geometry, UV = geometry.uvs || null;
         if (!I.length)
@@ -673,7 +677,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     const proposedColour = (p) => drillStyle.proposed_colors[proposedKey(p)] || drillStyle.planned_color;
     // A proposed hole is drawn dashed along its planned path in its class's colour, solid and a
     // sleeve wider over its predicted target interval, and wider where it is the best-ranked hole of
-    // its area, so a planned path never reads as a drilled one.
+    // its drill calculation, so a planned path never reads as a drilled one.
     function proposedMeshes() {
         const groups = new Map();
         holes.forEach((o, i) => {
@@ -1025,11 +1029,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
                 const a = q.strike_azimuth_deg * Math.PI / 180, r = q.strike_length_m / 2;
                 put('strike', `${fmt(q.strike_azimuth_deg)}&deg;`, project(q.centroid_easting_m + Math.sin(a) * r, q.centroid_northing_m + Math.cos(a) * r, q.centroid_elevation_m));
             });
-        // The best-ranked proposed hole's label is written last, so it stands over the labels of the
-        // other designs collared beside it.
-        const labelOrder = holes.map((_, i) => i).sort((a, b) => (holes[b].h.proposal?.rank ?? 0) - (holes[a].h.proposal?.rank ?? 0));
         if (showHoles)
-            labelOrder.forEach(i => { const o = holes[i]; if (o.path && holeAreaShown(i) && (o.kind !== 'historical' || labelHistorical))
+            holeLabelOrder.forEach(i => { const o = holes[i]; if (o.path && holeAreaShown(i) && (o.kind !== 'historical' || labelHistorical))
                 put(o.kind === 'proposed' ? (o.h.proposal?.best ? 'hole proposed best' : 'hole proposed') : 'hole', o.h.label || o.h.id, at(o.h.e, o.h.n, o.z + 6), `hole:${i}`); });
         if (showHoles && drillView)
             drillLogs.trackLabels(drillView, O).forEach(label => put('track', label.text, at(...label.at)));
@@ -1423,7 +1424,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         if (!shownHoles.length)
             return '';
         const present = new Set(shownHoles.map(o => proposedKey(o.h.proposal)));
-        return `<div class="entry"><b>${escapeHTML(say('Proposed drill holes'))}</b>${Object.keys(PROPOSED_CLASSES).filter(k => present.has(k)).map(k => { const c = drillStyle.proposed_colors[k].map(v => Math.round(v * 255)); return `<div><span class="sw" style="background:rgb(${c.join(',')})"></span>${escapeHTML(say(PROPOSED_CLASSES[k]))}</div>`; }).join('')}<div><small>${escapeHTML(say('Dashed: the planned path. Solid: the predicted target interval. Wider: the best-ranked hole of its area.'))}</small></div></div>`;
+        return `<div class="entry"><b>${escapeHTML(say('Proposed drill holes'))}</b>${Object.keys(PROPOSED_CLASSES).filter(k => present.has(k)).map(k => { const c = drillStyle.proposed_colors[k].map(v => Math.round(v * 255)); return `<div><span class="sw" style="background:rgb(${c.join(',')})"></span>${escapeHTML(say(PROPOSED_CLASSES[k]))}</div>`; }).join('')}<div><small>${escapeHTML(say('Dashed: the planned path. Solid: the predicted target interval. Wider: the best-ranked hole of each drill calculation.'))}</small></div></div>`;
     }
     // One box for what every shown layer's colours mean.
     // The ground image's entry stays one element, so a reader holding it sees it follow the choice.

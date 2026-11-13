@@ -108,6 +108,27 @@ def test_a_hole_value_run_leaves_out_the_holes_not_worth_drilling_and_ranks_the_
     assert runs[0]["not_worth_drilling"] == ["TH-02"]
 
 
+def test_the_best_hole_is_the_first_of_each_drill_calculation_and_the_view_says_so(tmp_path):
+    from mining_pipeline.products.proposed_holes import PROPOSED_NOTE, proposed_holes
+
+    # Two runs collared in one area each rank their own designs, so each has a best hole there;
+    # the first run's holes lie in two areas and still have one best hole between them.
+    first = drill_run(tmp_path / "drill", E0, N0, epsg=EPSG)
+    second = drill_run(tmp_path / "second", E0 - 100.0, N0, epsg=EPSG, prefix="SH")
+    holes, _ = proposed_holes([first, second], epsg=EPSG, areas=AREAS)
+    best = [hole for hole in holes if hole["proposal"]["best"]]
+    assert [(hole["id"], hole["proposal"]["drill_run"], hole["area"]) for hole in best] == [
+        ("TH-01", "drill", "West"),
+        ("SH-01", "second", "West"),
+    ]
+    assert {hole["area"] for hole in holes if hole["proposal"]["drill_run"] == "drill"} == {
+        "West",
+        "East",
+    }
+    assert "The best-ranked hole of each drill calculation is drawn wider." in PROPOSED_NOTE
+    assert "of each area" not in PROPOSED_NOTE
+
+
 def test_a_run_with_nothing_to_draw_says_so_and_the_view_still_draws(tmp_path):
     empty = empty_drill_run(tmp_path / "empty", epsg=EPSG)
     holes, runs = _holes(tmp_path, {"TV01-0001": ("not worth drilling", 1)}, more=[empty])
@@ -220,7 +241,7 @@ setTimeout(()=>{
   const colours=drillStyle.proposed_colors;
   check(same(histMesh.colour,[1,0,1]),'the drilled hole stays neon magenta');
   check(propMeshes.length&&propMeshes.every(m=>[colours.resource,colours.exploration].some(c=>same(c,m.colour))),'proposed holes take their class colours');
-  check(propMeshes.some(m=>m.radius===drillStyle.proposed_best_radius_m),'the best hole of its area is drawn wider');
+  check(propMeshes.some(m=>m.radius===drillStyle.proposed_best_radius_m),'the best hole of its drill calculation is drawn wider');
   check(propMeshes.some(m=>m.radius===drillStyle.proposed_target_radius_m),'each predicted target interval is a wider sleeve');
   check(propMeshes.every(m=>!same(m.colour,[1,0,1])),'no proposed hole is drawn in the trace colour');
   const first=document.querySelector('#hud details.layer-group');
@@ -228,8 +249,13 @@ setTimeout(()=>{
   check(first.textContent.includes('Proposed drill holes')&&first.textContent.includes('Resource hole')&&first.textContent.includes('#1'),'the group lists each hole with its rank and class: '+first.textContent);
   const best=holes.findIndex(o=>o.h.proposal&&o.h.proposal.best);
   check(document.querySelector('#labels .hole.proposed.best').textContent.includes('TH-01 · #1'),'the best hole is labelled with its id and rank');
+  // Labels are written by falling rank, in the order worked out when the page loaded, so the
+  // best hole's label stands over those of the designs collared beside it.
+  check(same(holeLabelOrder.map(i=>holes[i].h.proposal?.rank??0),[3,2,1,0]),'the label order is by falling rank');
+  const proposedLabels=[...document.querySelectorAll('#labels .hole.proposed')];
+  check(proposedLabels.length===3&&proposedLabels[2].classList.contains('best'),'the best hole is labelled last of the proposed holes');
   const legend=document.getElementById('legend-layers').textContent;
-  check(legend.includes('Proposed drill holes')&&legend.includes('Resource hole')&&legend.includes('Exploration hole')&&legend.includes('Dashed: the planned path'),'the legend explains the classes and the drawing: '+legend);
+  check(legend.includes('Proposed drill holes')&&legend.includes('Resource hole')&&legend.includes('Exploration hole')&&legend.includes('Dashed: the planned path')&&legend.includes('Wider: the best-ranked hole of each drill calculation.'),'the legend explains the classes and the drawing: '+legend);
   // Picked on its path, half way down.
   const o=holes[best],a=o.path[0],b=o.path[o.path.length-1],at=project((a[0]+b[0])/2,(a[1]+b[1])/2,(a[2]+b[2])/2);
   check(inspector.pick(at.x,at.y)?.key==='hole:'+best,'a proposed hole is picked on its path');
@@ -250,10 +276,11 @@ setTimeout(()=>{
 
 def test_the_view_draws_proposed_holes_apart_from_drilled_ones_and_explains_them(tmp_path):
     """Proposed holes head the layer tree, each area's with a switch; each is drawn in its
-    class's colour (never the drilled traces' magenta), the best of its area wider, its predicted
-    target interval a wider sleeve, labelled with its id and rank, and picked on its path; its
-    details give its rank, class, value of information with its standard error, cost, net value,
-    hit fractions, predicted intervals along the hole and below the collar, and its runs."""
+    class's colour (never the drilled traces' magenta), the best of its drill calculation wider,
+    its predicted target interval a wider sleeve, labelled with its id and rank, and picked on
+    its path; its details give its rank, class, value of information with its standard error,
+    cost, net value, hit fractions, predicted intervals along the hole and below the collar, and
+    its runs."""
 
     from mining_pipeline.products.proposed_holes import proposed_holes
     from mining_pipeline.products.scene_browser import render_scene_html

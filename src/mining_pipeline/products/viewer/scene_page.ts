@@ -307,6 +307,10 @@ parts.forEach(p=>{dropVerts.push(p.p.top_easting_m,p.p.top_northing_m,p.p.top_el
                                  p.p.top_easting_m,p.p.top_northing_m,p.p.ground_elevation_m);});
 const droppers=dropVerts.length?{vb:positionBuffer(dropVerts),count:dropVerts.length/3}:null;
 const holes: SceneHole[]=(S.drillholes||[]).map((h,i)=>({h,z:h.z,d:h.depth_m,e1:h.e1,n1:h.n1,z1:h.z1,kind:h.kind||'historical',path:drillLogData.paths[String(i)]||null,path_basis:drillLogData.path_basis[String(i)]||null}));
+// The order the holes' labels are written in: a best-ranked proposed hole's label is written
+// after those of the other designs collared beside it, so it stands over them. Ranks do not
+// change once the page has loaded, so the order is worked out here and not on every frame.
+const holeLabelOrder=holes.map((_,i)=>i).sort((a,b)=>(holes[b].h.proposal?.rank??0)-(holes[a].h.proposal?.rank??0));
 function drillMesh(geometry: MeshGeometry,colour: Colour): DrillMesh | null{
  let {positions:P,normals:N,indices:I}=geometry,UV=geometry.uvs||null;if(!I.length)return null;
  const wide=P.length/3>65535,indexed=!wide||gl.getExtension('OES_element_index_uint');
@@ -337,7 +341,7 @@ const proposedKey=(p: SceneProposal | undefined)=>p?.hole_class||'unclassed';
 const proposedColour=(p: SceneProposal | undefined)=>drillStyle.proposed_colors[proposedKey(p)]||drillStyle.planned_color;
 // A proposed hole is drawn dashed along its planned path in its class's colour, solid and a
 // sleeve wider over its predicted target interval, and wider where it is the best-ranked hole of
-// its area, so a planned path never reads as a drilled one.
+// its drill calculation, so a planned path never reads as a drilled one.
 function proposedMeshes(){const groups=new Map<Colour, {dashes: Vec3[][]; best: Vec3[][]; zones: Vec3[][]}>();
  holes.forEach((o,i)=>{if(o.kind!=='proposed'||!o.path||!holeAreaShown(i))return;const p=o.h.proposal,colour=proposedColour(p);
   const group=groups.get(colour)??{dashes:[],best:[],zones:[]};groups.set(colour,group);
@@ -456,10 +460,7 @@ function drawLabels(){const host=document.getElementById('labels')!;const out: s
   const a=q.strike_azimuth_deg!*Math.PI/180,r=q.strike_length_m!/2;
   put('strike',`${fmt(q.strike_azimuth_deg)}&deg;`,
       project(q.centroid_easting_m+Math.sin(a)*r,q.centroid_northing_m+Math.cos(a)*r,q.centroid_elevation_m!));});
- // The best-ranked proposed hole's label is written last, so it stands over the labels of the
- // other designs collared beside it.
- const labelOrder=holes.map((_,i)=>i).sort((a,b)=>(holes[b].h.proposal?.rank??0)-(holes[a].h.proposal?.rank??0));
- if(showHoles)labelOrder.forEach(i=>{const o=holes[i];if(o.path&&holeAreaShown(i)&&(o.kind!=='historical'||labelHistorical))put(o.kind==='proposed'?(o.h.proposal?.best?'hole proposed best':'hole proposed'):'hole',o.h.label||o.h.id,at(o.h.e,o.h.n,o.z+6),`hole:${i}`);});
+ if(showHoles)holeLabelOrder.forEach(i=>{const o=holes[i];if(o.path&&holeAreaShown(i)&&(o.kind!=='historical'||labelHistorical))put(o.kind==='proposed'?(o.h.proposal?.best?'hole proposed best':'hole proposed'):'hole',o.h.label||o.h.id,at(o.h.e,o.h.n,o.z+6),`hole:${i}`);});
  if(showHoles&&drillView)drillLogs.trackLabels(drillView,O).forEach(label=>put('track',label.text,at(...label.at)));
  measurePoints.forEach((q,i)=>put('measure',i?'B':'A',project(q[0]+O[0],q[1]+O[1],q[2]+O[2])));
  if(measurePoints.length===2){const a=measurePoints[0],b=measurePoints[1],r=SceneTools.measure(a,b);put('measure',`${fmt(r.slope,1)} m`,project((a[0]+b[0])/2+O[0],(a[1]+b[1])/2+O[1],(a[2]+b[2])/2+O[2]));}
@@ -657,7 +658,7 @@ function updateSurfaceLegend(){
 // What a proposed hole's colour and drawing mean, for the classes of the holes shown.
 function proposedLegend(){if(!showHoles)return '';const shownHoles=holes.filter((o,i)=>o.kind==='proposed'&&o.path&&holeAreaShown(i));if(!shownHoles.length)return '';
  const present=new Set<string>(shownHoles.map(o=>proposedKey(o.h.proposal)));
- return `<div class="entry"><b>${escapeHTML(say('Proposed drill holes'))}</b>${Object.keys(PROPOSED_CLASSES).filter(k=>present.has(k)).map(k=>{const c=drillStyle.proposed_colors[k].map(v=>Math.round(v*255));return `<div><span class="sw" style="background:rgb(${c.join(',')})"></span>${escapeHTML(say(PROPOSED_CLASSES[k]))}</div>`;}).join('')}<div><small>${escapeHTML(say('Dashed: the planned path. Solid: the predicted target interval. Wider: the best-ranked hole of its area.'))}</small></div></div>`;}
+ return `<div class="entry"><b>${escapeHTML(say('Proposed drill holes'))}</b>${Object.keys(PROPOSED_CLASSES).filter(k=>present.has(k)).map(k=>{const c=drillStyle.proposed_colors[k].map(v=>Math.round(v*255));return `<div><span class="sw" style="background:rgb(${c.join(',')})"></span>${escapeHTML(say(PROPOSED_CLASSES[k]))}</div>`;}).join('')}<div><small>${escapeHTML(say('Dashed: the planned path. Solid: the predicted target interval. Wider: the best-ranked hole of each drill calculation.'))}</small></div></div>`;}
 // One box for what every shown layer's colours mean.
 // The ground image's entry stays one element, so a reader holding it sees it follow the choice.
 function updateLegend(){const body=document.getElementById('legend-body');if(!body)return;let html='';

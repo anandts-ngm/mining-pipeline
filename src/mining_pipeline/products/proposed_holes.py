@@ -31,9 +31,9 @@ PROPOSED_NOTE = (
     "draw them: each drawn dashed along its planned straight path in the colour of its class "
     "(aquamarine a resource hole, blue an exploration hole, amber a hole no hole-value run has "
     "classed) and solid, a sleeve wider, over its predicted target interval, from the run's "
-    "median entry to its median exit. The best-ranked hole of each area is drawn wider. Holes "
-    "a hole-value run classes as not worth drilling are left out. A planned path is not a "
-    "drilled one, and its intervals are predictions over the calculation's plausible models."
+    "median entry to its median exit. The best-ranked hole of each drill calculation is drawn "
+    "wider. Holes a hole-value run classes as not worth drilling are left out. A planned path is "
+    "not a drilled one, and its intervals are predictions over the calculation's plausible models."
 )
 CLASSES = ("resource", "exploration")
 
@@ -216,6 +216,8 @@ def _hole(
         "rank": rank,
         "drawn": drawn,
         "rank_basis": "value" if value is not None else "programme",
+        # A run ranks its own designs only, so the ranks of two runs do not compare: the best
+        # hole is the first of its drill calculation, whichever areas its holes are collared in.
         "best": rank == 1,
         "hole_class": str(value["hole_class"]) if value is not None else None,
         "hit_fraction": _number(row.get("hit_fraction")),

@@ -103,7 +103,7 @@ def drillhole_style(scene: dict) -> dict:
         ),
         # A proposed hole by its class (resource, exploration, unclassed), drawn dashed along
         # its planned path and solid, a sleeve wider, over its predicted target interval; the
-        # best-ranked hole of each area is drawn wider still.
+        # best-ranked hole of each drill calculation is drawn wider still.
         "proposed_colors": {
             name: list(color_ramps.hex_to_rgb(colour))
             for name, colour in color_ramps.PROPOSED_HOLE_COLOURS.items()

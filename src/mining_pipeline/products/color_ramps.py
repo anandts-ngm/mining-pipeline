@@ -98,7 +98,8 @@ DRILL_TRACE_HALO = "#1a0420"
 #: 16, 39, 32, 36 and 13. Amber: 63, 32, 17, 15, 23, 18, 26, 15 and 11. The three lie at least
 #: 52 from one another. Only the aquamarine and blue hue families are this far from every data
 #: palette, so the drill packages' green best hole is not kept here: green lies 12 from viridis
-#: and 28 from the aquamarine; a view draws the best hole of each area wider instead.
+#: and 28 from the aquamarine; a view draws the best hole of each drill calculation wider
+#: instead.
 PROPOSED_HOLE_COLOURS = {"resource": "#00ffea", "exploration": "#3341ff", "unclassed": "#b27700"}
 
 #: Matplotlib's categorical palettes for classes without a legend of their own: the first up to
