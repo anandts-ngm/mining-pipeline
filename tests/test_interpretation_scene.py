@@ -498,6 +498,37 @@ def test_historical_holes_and_trenches_stand_where_their_specification_places_th
     assert "Historical trenches" in page and "crush zone" in page and "quartz vein" in page
 
 
+def test_the_facts_count_the_drilled_holes_apart_from_the_proposed_ones(tmp_path):
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+    from tests.helpers.proposed import drill_run
+    from tests.test_drill_pxrf_tracks import database_run
+
+    spec = _spec(tmp_path)
+    west, whole = _area_specifications(tmp_path)
+    database = database_run(
+        tmp_path / "database",
+        holes={"DH1": (WEST + 400.0, SOUTH + 600.0), "DH2": (WEST + 500.0, SOUTH + 600.0)},
+        epsg=EPSG,
+    )
+    designed = drill_run(tmp_path / "designed", WEST + 500.0, SOUTH + 500.0, epsg=EPSG)
+    facts = execute(
+        spec,
+        tmp_path / "out",
+        database_run=database,
+        drill_specs=[west, whole],
+        drill_runs=[designed],
+    )
+    # Two database holes and five historical ones are drilled; the four proposed ones are
+    # counted beside them, not among them.
+    layers = facts["layers"]
+    assert (layers["holes"], layers["historical_holes"], layers["proposed_holes"]) == (7, 5, 4)
+    assert len(read_scene_payload(tmp_path / "out" / facts["html"])["drillholes"]) == 11
+    # A view of proposed holes alone draws no drilled hole.
+    alone = execute(spec, tmp_path / "alone", drill_runs=[designed])["layers"]
+    assert (alone["holes"], alone["proposed_holes"]) == (0, 4)
+
+
 def _raster(path: Path, bands: np.ndarray, *, crs: str, transform) -> Path:
     import rasterio
 

@@ -330,7 +330,8 @@ def execute(
             layers["scene_notes"] = [*layers["scene_notes"], PXRF_TRACK_NOTE]
         scene_compose.write_scene_html(output, stem, filename=BASE_SCENE, **layers)
         report = drill_logs.execute(output / BASE_SCENE, html, specification=specification)
-        holes, channels = report["holes"], report["channels"]
+        # The report counts the page's proposed holes too, which the facts count apart.
+        holes, channels = report["holes"] - len(proposed), report["channels"]
     else:
         scene_compose.write_scene_html(output, stem, filename=html.name, **layers)
     omf_file = html.with_suffix(".omf")
