@@ -28,7 +28,8 @@ def footprint(item: dict[str, Any], *, epsg: int, resolve: Callable[[Any], Path]
     ``vector`` reads every feature of a vector layer (coverage polygons, survey lines, collar
     points); ``ip_sections`` traces each 2.5-D section model listed by its glob patterns along
     its stations; ``magnetic_models`` takes the horizontal outline of the cells each inversion
-    model holds above its sensitivity floor.
+    model holds in its core (where the model marks it, ``in_core``) and above its sensitivity
+    floor.
     """
 
     import glob
@@ -53,12 +54,18 @@ def footprint(item: dict[str, Any], *, epsg: int, resolve: Callable[[Any], Path]
     if "magnetic_models" in item:
         import pyvista as pv
 
+        from mining_pipeline.core.magnetics.model_quality import IN_CORE
+
         outlines = []
         for pattern in item["magnetic_models"]:
             for path in sorted(glob.glob(str(resolve(pattern)))):
                 mesh = pv.read(path)
                 centres = np.asarray(mesh.cell_centers().points)
                 keep = np.ones(len(centres), bool)
+                # A model's mesh is padded far beyond the ground its readings cover, and the
+                # padding is not evidence. A model that marks its core is outlined by it.
+                if IN_CORE in mesh.cell_data:
+                    keep &= np.asarray(mesh.cell_data[IN_CORE], dtype=float) > 0
                 field = item.get("sensitivity_field")
                 if field and field in mesh.cell_data:
                     sensitivity = np.asarray(mesh.cell_data[field], dtype=float)

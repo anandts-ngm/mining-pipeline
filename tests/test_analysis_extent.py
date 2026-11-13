@@ -1,4 +1,5 @@
 import geopandas as gpd
+import numpy as np
 import pytest
 from shapely.geometry import LineString, box
 
@@ -69,3 +70,31 @@ def test_a_study_window_narrows_the_extent_but_never_widens_it(tmp_path):
             buffer_m=100.0,
             window=box(5000, 5000, 6000, 6000),
         )
+
+
+def test_a_magnetic_model_is_outlined_by_its_core_and_not_by_its_padding(tmp_path):
+    import pyvista as pv
+
+    # Eight by eight columns of 100 m, two cells deep; the core is the four by four in the
+    # middle, and everything around it is the mesh's padding.
+    grid = pv.ImageData(dimensions=(9, 9, 3), spacing=(100.0,) * 3, origin=(0.0, 0.0, 0.0))
+    centres = np.asarray(grid.cell_centers().points)
+    core = (np.abs(centres[:, 0] - 400.0) < 200.0) & (np.abs(centres[:, 1] - 400.0) < 200.0)
+    grid.cell_data["susceptibility_si"] = np.zeros(grid.n_cells)
+    grid.cast_to_unstructured_grid().save(str(tmp_path / "padded.vtu"))
+    grid.cell_data["in_core"] = core.astype(float)
+    grid.cast_to_unstructured_grid().save(str(tmp_path / "marked.vtu"))
+
+    def extent(name):
+        found, _ = evidence_extent(
+            [{"magnetic_models": [name]}],
+            epsg=32649,
+            resolve=lambda value: tmp_path / value,
+            buffer_m=0.0,
+        )
+        return found
+
+    # Cell centres of the core run from 250 to 550 m; without the mark the outline takes the
+    # whole mesh, 50 to 750 m.
+    assert extent("marked.vtu").bounds == pytest.approx((250.0, 250.0, 550.0, 550.0))
+    assert extent("padded.vtu").bounds == pytest.approx((50.0, 50.0, 750.0, 750.0))
