@@ -347,25 +347,18 @@ def test_the_zuun_recent_holes_read_both_pxrf_instruments_on_the_database_scale(
 
 
 #: Each Nudengiin Khar sub-area's specification, with the slug of its runs, the GDP-32 lines that
-#: cross it and the IRIS lines it reads, each with the ensemble run that inverted it. Nogoon
-#: Tolgoi's Line-4 and Line-5 are diagnostic only (DC fit at the iteration limit).
-IP_RUNS = (
-    "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/"
-)
-IRIS_SECTION = "{run}/phases/11/scientific/inversion/IP_2D/XV022904_Nudengiin_Khar_Phase11_IP_Inversion_{line}_Model_v01.parquet"
-DELIVERED_9_NOVEMBER = "nkh-ip-lines-20261109-r1"
+#: cross it and the IRIS lines it reads.
 UNDRILLED = {
     "nudengiin_khar_altan_jim_targeting": (
         "altan-jim",
         (),
-        [(DELIVERED_9_NOVEMBER, f"AJ_2_L{k}") for k in range(1, 5)],
+        [f"AJ_1_L{k}" for k in range(5)] + [f"AJ_2_L{k}" for k in range(1, 5)],
     ),
-    "nudengiin_khar_nogoon_tolgoi_targeting": ("nogoon-tolgoi", (1, 2, 3), []),
+    "nudengiin_khar_nogoon_tolgoi_targeting": ("nogoon-tolgoi", (1, 2, 3, 4, 5), []),
     "nudengiin_khar_tsagaan_del_targeting": (
         "tsagaan-del",
         (6, 7, 8, 9, 10),
-        [("nkh-ip-lines-20261106-r1", "TD_IP_01")]
-        + [(DELIVERED_9_NOVEMBER, f"TD_IP_{k}") for k in ("02", "03", "04", "E1")],
+        [f"TD_IP_{k}" for k in ("01", "02", "03", "04", "E1")],
     ),
     "nudengiin_khar_ulaan_del_targeting": ("ulaan-del", (11, 12, 13, 14, 15, 16), []),
 }
@@ -399,22 +392,21 @@ def test_a_nudengiin_khar_target_needs_independent_evidence_to_coincide(stem):
         search = choice["designs"]["search"]
         assert min(search["inclinations_deg"]) >= SHALLOWEST_INCLINATION_DEG
         assert 1 <= search["initial_holes"] + search["reserve_holes"] <= 3
-    # The sealed runs of 5 November 2026: the r3 magnetic models, whose walked blocks record the
-    # owner's acceptance of the walking surveys, and the r2 sections, inverted with the ensemble
-    # a drill calculation reads.
+    # Which runs a specification reads changes with every rerun. What holds is whose they are:
+    # the area's own magnetic models, and sections that one run of the licence's lines inverted,
+    # with the ensemble a drill calculation reads.
     for model in spec["geophysics"]["magnetics"]["models"]:
-        assert f"/nkh-mag-3d-{area}-20261105-r3/" in model["pattern"]
+        assert re.search(rf"/runs/nkh-mag-3d-{area}-\d{{8}}-r\d+/", model["pattern"])
     sections = spec["geophysics"].get("ip", {}).get("section_models", [])
-    numbers = [re.search(r"_Line_(\d+)_Model_v01", path) for path in sections]
-    assert [int(found.group(1)) for found in numbers if found] == list(lines)
-    assert all("/nkh-ip-lines-20261105-r2/" in path for path in sections if "_Line_" in path)
-    # Tsagaan Del also reads TD-IP-01, the IRIS line delivered on 6 November 2026, and TD-IP-02 to
-    # TD-IP-04 and TD-IP-E1, delivered on 9 November; Altan Jim reads the AJ-2 lines delivered then.
-    # Each was inverted alone with the ensemble.
-    others = [path for path in sections if "_Line_" not in path]
-    assert others == [IP_RUNS + IRIS_SECTION.format(run=run, line=line) for run, line in iris]
+    runs = {path.split("/runs/")[1].split("/")[0] for path in sections}
+    assert len(runs) == 1 and runs.pop().startswith("nkh-ip-lines-")
+    names = [re.search(r"_IP_Inversion_(.+)_Model_v01", path) for path in sections]
+    assert [found.group(1) for found in names if found] == [
+        *(f"Line_{number}" for number in lines),
+        *iris,
+    ]
     satellite = spec["targets"]["sources"]["satellite"]
-    assert "/nkh-mineral-systems-20261106-r1/" in satellite["folder"]
+    assert re.search(r"/runs/nkh-mineral-systems-\d{8}-r\d+/", satellite["folder"])
     # The magnetic readings' prior is drawn from a deposit-hypotheses run's relative weights, and
     # each of the two deposit models it names for the area is a variant of its own.
     prior = spec["targets"]["sources"]["magnetics"]["hypothesis_prior"]
