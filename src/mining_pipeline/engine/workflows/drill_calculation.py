@@ -1,9 +1,10 @@
 """A drill calculation (``drilling.calculate``) from its specification to its results.
 
 The stages run in order: holes, geology, surface, then the targets (``drill_targeting``), the
-hold-out tests (``drill_holdout``), the designs, which read the hold-out, and the sensitivity
-variants (``drill_holdout``). A run asks for some of them (``stages``); a run without designs
-designs nothing, in its variants either.
+hold-out tests (``drill_holdout``), the designs, which read the hold-out, with the contingent
+plan over them (``drill_adaptive``), and the sensitivity variants (``drill_holdout``). A run
+asks for some of them (``stages``); a run without designs designs nothing, in its variants
+either.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.engine.workflows.drill_adaptive import adaptive_programme
 from mining_pipeline.engine.workflows.drill_deposit_link import deposit_type_link
 from mining_pipeline.engine.workflows.drill_holdout import (
     blind_tests,
@@ -104,6 +106,11 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
             result["designs"] = (
                 designs["programme"].to_dict("records") if len(designs["programme"]) else []
             )
+            # The contingent plan re-weights the base run's realisations; a sensitivity
+            # variant's designs are compared by their programme alone and get none.
+            adaptive = adaptive_programme(ctx, targets, designs)
+            if adaptive is not None:
+                result["adaptive_programme"] = adaptive
         if "sensitivity" in wanted and historical is not None and blind is not None:
             result["sensitivity"] = sensitivity_runs(
                 ctx,
@@ -125,6 +132,7 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
             "holdout": result.get("holdout", {}).get("historical"),
             "blind": result.get("holdout", {}).get("blind_summary"),
             "sensitivity": result.get("sensitivity"),
+            "adaptive_programme": result.get("adaptive_programme"),
         },
     )
     return result

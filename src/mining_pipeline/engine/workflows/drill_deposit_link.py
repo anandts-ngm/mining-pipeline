@@ -152,6 +152,7 @@ def deposit_link_source_paths(spec: dict[str, Any], resolve) -> list[Path]:
                     "tables/area_values.csv",
                     "tables/body_values.csv",
                     "tables/target_types.csv",
+                    "tables/economic_inputs.csv",
                 ),
             ),
         ):

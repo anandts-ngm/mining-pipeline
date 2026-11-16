@@ -208,6 +208,8 @@ class PackageScene:
     composite_ranges: dict[str, tuple[float, float]]
     designs: list[dict[str, Any]]
     hole_values: pd.DataFrame | None
+    #: The run's contingent plan (``Adaptive_Programme.csv``), empty where it made none.
+    adaptive: pd.DataFrame
 
     def resolve(self, value) -> Path:
         return beside(value, self.spec_path.parent)
@@ -1062,6 +1064,7 @@ def _build_designs(S: PackageScene) -> None:
         return pd.DataFrame()
 
     tables = design_tables(folder, settings.declared, read)
+    S.adaptive = pd.DataFrame() if settings.declared else read("Adaptive_Programme.csv")
     programme, pareto = tables.programme, tables.pareto
     logs, grade_intervals, grade_bins = tables.logs, tables.grade_intervals, tables.grade_bins
     if programme.empty:

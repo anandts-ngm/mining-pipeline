@@ -962,7 +962,8 @@ def design_programme(
     how often a bin inside and outside a realisation's target is logged mineralised is estimated
     on the historical ``holdout`` table (``drill_holdout.holdout_predictions``) where it has a
     withheld interval, and declared in ``designs.search`` otherwise. ``Designs_Summary.json``
-    records which, with the counts behind an estimate.
+    records which, with the counts behind an estimate. The searched regions, the search and the
+    channel are returned with the designs for the contingent plan (``drill_adaptive``).
     """
 
     import geopandas as gpd
@@ -1184,6 +1185,9 @@ def design_programme(
         "designs": pooled,
         "outcomes": all_outcomes,
         "coverage": coverage,
+        "regions": searched_regions,
+        "search": search,
+        "channel": channel,
     }
 
 

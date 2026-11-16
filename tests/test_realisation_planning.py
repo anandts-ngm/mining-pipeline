@@ -1003,3 +1003,132 @@ def test_a_design_meets_the_target_of_the_type_it_reaches_and_never_that_of_the_
     assert "deviated_hit_fraction_by_type" not in deviation_intervals(
         plain, row, region, search, rng=np.random.default_rng(5)
     )
+
+
+def test_a_contingent_plan_is_drawn_from_the_searched_designs_and_written_beside_them(
+    tmp_path, monkeypatch
+):
+    import json
+    from types import SimpleNamespace
+    from typing import Any
+
+    import geopandas as gpd
+    import pandas as pd
+
+    from mining_pipeline.core.drilling.planning import realisation_widths
+    from mining_pipeline.core.interpretation.deposit_type_link import TypeValuation
+    from mining_pipeline.engine.workflows import drill_adaptive
+    from mining_pipeline.engine.workflows.drill_targeting import Context, design_programme
+    from mining_pipeline.products import deposit_value
+
+    model = _typed_model()
+    regions, _ = target_regions(model, persistence_threshold=0.4, minimum_cells=4)
+    rigs = {"rigs": [{"name": "C1300", "capacities_m": {"HQ": 800}, "wireline_rope_m": 1200}]}
+    (tmp_path / "rigs.json").write_text(json.dumps(rigs), encoding="utf-8")
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        geometry=[box(0, 0, 1000, 1000)], crs="EPSG:32649"
+    ).to_file(tmp_path / "boundary.gpkg")
+    holes: Any = SimpleNamespace(records=[])
+    spec = {
+        "seed": 7,
+        "epsg": 32649,
+        "equipment": "rigs.json",
+        "boundary": "boundary.gpkg",
+        "geophysics": {},
+        "targets": {"minimum_cells": 4},
+        "designs": {
+            "minimum_target_depth_m": 0.0,
+            "designs_per_region": 6,
+            "adaptive": {"scenarios": 256, "result_classes": 4},
+            "search": {
+                "collar_spacing_m": 50.0,
+                "azimuth_step_deg": 30.0,
+                "inclinations_deg": [50, 60, 70, 80, 90],
+                "screen_paths": 12,
+                "information_samples": 128,
+                "initial_holes": 2,
+                "reserve_holes": 0,
+                "deviation_draws": 4,
+            },
+        },
+    }
+
+    def planned(name, link, **adaptive):
+        monkeypatch.setattr(drill_adaptive, "deposit_type_link", lambda ctx: link)
+        changed = json.loads(json.dumps(spec))
+        changed["designs"].update(adaptive)
+        ctx = Context(
+            spec=changed,
+            spec_dir=tmp_path,
+            output=tmp_path / name,
+            rng=np.random.default_rng(0),
+            terrain=_terrain,
+            extent=box(0, 0, 1000, 1000),
+            ground=np.full(GRID.shape[:2], GROUND),
+        )
+        targets = {"model": model, "regions": [dict(region) for region in regions]}
+        designs = design_programme(ctx, holes, targets)
+        return ctx, designs, drill_adaptive.adaptive_programme(ctx, targets, designs)
+
+    # Without the deposit-type link the plan is scored by the designs' own utility.
+    ctx, designs, summary = planned("plain", None)
+    folder = tmp_path / "plain" / "06_designs"
+    record = json.loads((folder / "Adaptive_Programme.json").read_text(encoding="utf-8"))
+    table = pd.read_csv(folder / "Adaptive_Programme.csv")
+    assert record["reward"]["kind"] == "information and target metres"
+    assert record["reward"]["unit"] == summary["unit"] == "utility"
+    assert "no deposit-type link" in record["reward"]["why"]
+    assert table.hole.iloc[0] == summary["first_hole"]
+    assert summary["first_hole"] in set(designs["designs"].design_id)
+    assert set(table.step) <= {1, 2} and (table.step == 2).any()
+    assert any(note.startswith("Contingent plan (information") for note in ctx.notes)
+    # Each realisation's true width is the one the search averaged into the design's row.
+    for row in designs["designs"].head(4).to_dict("records"):
+        region = designs["regions"][row["region_id"]]
+        widths = realisation_widths(model, row, region, designs["search"])
+        assert model.weights @ widths == pytest.approx(row["expected_true_width_m"])
+
+    # With the link, each realisation is worth its type's mean draw where it holds the target.
+    draws = pd.DataFrame({"value_usd": [0.0, 300e6, 500e6, 0.0]})
+    link = SimpleNamespace(
+        block=SimpleNamespace(value_run="value"),
+        valuations={
+            "skarn": TypeValuation("valued", "open_pit", draws),
+            "vein": TypeValuation("not valued"),
+        },
+    )
+    inputs = pd.DataFrame(
+        {
+            "input": ["prices.Cu", "drilling.cost_per_m", "drilling.mobilisation_per_hole"],
+            "value": ["9947", "275", "0"],
+        }
+    )
+    rule = {
+        "resource_floor": 0.2,
+        "margin": 0.05,
+        "exploration_floor": 0.1,
+        "minimum_value_usd": 50e6,
+    }
+    value_run = SimpleNamespace(
+        run_id="value-run", economic_inputs=inputs, decision_rule=lambda: rule
+    )
+    monkeypatch.setattr(deposit_value, "read_results", lambda folder: value_run)
+    _, _, summary = planned("valued", link)
+    folder = tmp_path / "valued" / "06_designs"
+    record = json.loads((folder / "Adaptive_Programme.json").read_text(encoding="utf-8"))
+    assert record["reward"]["kind"] == "value of information" and summary["unit"] == "USD"
+    assert record["reward"]["cost_per_m_usd"] == 275.0
+    # Half the realisations are a skarn worth USD 200 M on average and paying in half its draws,
+    # the rest a vein the value run does not value: a go now, at 0.25 and USD 100 M.
+    assert record["reward"]["decision_now"] == "go"
+    assert record["reward"]["value_mean_usd"] == pytest.approx(100e6)
+    assert record["first_hole"]["drill"] and record["values"]["adaptive_plan"]["mean"] > 0
+
+    # A value run that declares no drilling cost cannot cost a hole in money.
+    value_run.economic_inputs = inputs.iloc[:1]
+    _, _, summary = planned("uncosted", link)
+    assert summary["reward"] == "information and target metres"
+    # A specification may declare no plan.
+    _, _, summary = planned("none", None, adaptive=None)
+    assert summary is None
+    assert not (tmp_path / "none" / "06_designs" / "Adaptive_Programme.csv").exists()

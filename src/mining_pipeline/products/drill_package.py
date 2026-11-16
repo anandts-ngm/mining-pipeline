@@ -198,6 +198,8 @@ def write_package(
                 "utf-8-sig",
             ),
         }
+    if not getattr(S, "adaptive", pd.DataFrame()).empty:
+        tables[f"{stem}_Contingent_Plan"] = (S.adaptive, "utf-8-sig")
     near = logged_near(S)
     comparison = compare_runs(S, compare_run) if compare_run is not None else None
 
@@ -658,11 +660,13 @@ def design_lines(S: PackageScene, d: dict) -> list[str]:
     row, dip = d["row"], d["dip"]
     entry, exit_, metres = d["entry"], d["exit"], d["target_m"]
     value = drill_package_outputs.value_of(d)
+    role = drill_package_outputs.contingent_role(S, d)
     out = [
         "PURPOSE",
         *_wrap(d["purpose"]),
         "",
         *(["CLASS AND VALUE", *_wrap(value_words(value)), ""] if value else []),
+        *(["CONTINGENT PLAN", *_wrap(role), ""] if role else []),
         "COLLAR AND SURVEY",
         f"  collar E {e:.1f}  N {n:.1f}  RL {z:.1f} m ({S.vertical_datum})   {d['lat']:.6f} N {d['lon']:.6f} E   EPSG:{S.epsg}",
         f"  azimuth {d['azimuth_grid']:.1f} grid / {d['azimuth_true']:.1f} true / {d['azimuth_magnetic']:.1f} magnetic   "
@@ -832,6 +836,7 @@ def summary_lines(S: PackageScene) -> list[str]:
                 else ""
             )
         )
+    out += drill_package_outputs.contingent_plan_lines(S)
     out += ["", "PAGES"]
     out += _wrap(
         "Design page for each programme hole; design table; plan; long section; a vertical section along every programme "

@@ -12,6 +12,7 @@ import pytest
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
+from mining_pipeline.core.remote_sensing import indicator_floor
 from mining_pipeline.core.remote_sensing import mineral_systems as ms
 from tests.helpers.rasters import write_raster
 
@@ -207,12 +208,12 @@ def _record(summary, indicator):
 def test_noise_is_the_spread_of_neighbouring_differences_and_ignores_copied_pixels():
     rng = np.random.default_rng(3)
     values = 0.2 + rng.normal(0.0, 0.01, (200, 200))
-    assert ms.native_noise(values) == pytest.approx(0.01, rel=0.05)
+    assert indicator_floor.native_noise(values) == pytest.approx(0.01, rel=0.05)
     # Nearest-neighbour resampling copies each pixel into its neighbour; the copies carry no
     # noise and are left out, so the estimate holds.
     copied = np.repeat(np.repeat(values, 2, axis=0), 2, axis=1)
-    assert ms.native_noise(copied) == pytest.approx(0.01, rel=0.1)
-    assert np.isnan(ms.native_noise(np.full((3, 3), 0.2)))
+    assert indicator_floor.native_noise(copied) == pytest.approx(0.01, rel=0.1)
+    assert np.isnan(indicator_floor.native_noise(np.full((3, 3), 0.2)))
 
 
 def test_a_product_at_10_m_and_its_20_m_means_land_on_the_grid_alike(tmp_path):
@@ -1015,25 +1016,28 @@ def test_the_noise_floor_does_not_depend_on_the_delivered_resolution():
     fine = rng.normal(0.0, sigma, (240, 240))
     coarse = fine.reshape(120, 2, 120, 2).mean(axis=(1, 3))
     truth = float(np.std(fine.reshape(80, 3, 80, 3).mean(axis=(1, 3))))
-    at_10 = ms.cell_noise(fine, 10.0, None, 30.0, smoothed=False)
-    at_20 = ms.cell_noise(coarse, 20.0, None, 30.0, smoothed=False)
+    at_10 = indicator_floor.cell_noise(fine, 10.0, None, 30.0, smoothed=False)
+    at_20 = indicator_floor.cell_noise(coarse, 20.0, None, 30.0, smoothed=False)
     assert (at_10.per_cell, at_20.per_cell) == (9.0, 2.25)
     assert at_10.cell == pytest.approx(truth, rel=0.1)
     assert at_20.cell == pytest.approx(truth, rel=0.1)
     # Delivered at 10 m by copying 20 m pixels, with its 20 m sampling recorded: one support
     # pixel is two delivered pixels, and the cell averages 2.25 of them.
     copied = np.repeat(np.repeat(coarse, 2, axis=0), 2, axis=1)
-    recorded = ms.cell_noise(copied, 10.0, 20.0, 30.0, smoothed=False)
+    recorded = indicator_floor.cell_noise(copied, 10.0, 20.0, 30.0, smoothed=False)
     assert recorded.support_m == 20.0 and recorded.cell == pytest.approx(at_20.cell, rel=0.1)
     # A bilinear resampling half a pixel off averages four pixels into each.
     blurred = (fine[:-1, :-1] + fine[1:, :-1] + fine[:-1, 1:] + fine[1:, 1:]) / 4.0
     weights = np.convolve(np.ones(3) / 3.0, [0.5, 0.5])
     blurred_truth = sigma * float(np.sum(weights**2))
-    smoothed = ms.cell_noise(blurred, 10.0, None, 30.0, smoothed=True)
+    smoothed = indicator_floor.cell_noise(blurred, 10.0, None, 30.0, smoothed=True)
     assert 0.8 < smoothed.cell / blurred_truth < 1.25
-    assert ms.cell_noise(blurred, 10.0, None, 30.0, smoothed=False).cell < 0.6 * blurred_truth
+    assert (
+        indicator_floor.cell_noise(blurred, 10.0, None, 30.0, smoothed=False).cell
+        < 0.6 * blurred_truth
+    )
     # A pixel coarser than the cell is never averaged below its own noise.
-    assert ms.cell_noise(coarse, 60.0, None, 30.0, smoothed=False).per_cell == 1.0
+    assert indicator_floor.cell_noise(coarse, 60.0, None, 30.0, smoothed=False).per_cell == 1.0
 
 
 def test_a_group_takes_its_most_specific_observing_indicator_at_each_cell():

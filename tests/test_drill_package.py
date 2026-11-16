@@ -555,6 +555,73 @@ def test_a_package_given_hole_values_draws_only_the_holes_worth_drilling(tmp_pat
         )
 
 
+def test_the_run_s_contingent_plan_is_told_on_the_summary_and_the_design_pages(tmp_path):
+    from mining_pipeline.products.drill_package import design_lines, summary_lines
+
+    spec, run = _synthetic_run(tmp_path)
+    common = {
+        "unit": "USD",
+        "logged_classes": "volcanic 0-200 m",
+        "target_met_after": 0.9,
+        "p_economic_after": 0.31,
+        "value_mean_after_usd": 120e6,
+        "hole_value": 1.2e6,
+        "plan_value_given_result": 2.0e6,
+    }
+    pd.DataFrame(
+        [
+            {**common, "step": 1, "branch": "1", "hole": "D-0001", "logged_classes": ""},
+            {
+                **common,
+                "step": 2,
+                "branch": "1/R1",
+                "result_probability": 0.6,
+                "logged_mineralised": "80-100 m",
+                "hole": "D-0003",
+            },
+            {
+                **common,
+                "step": 2,
+                "branch": "1/R2",
+                "result_probability": 0.4,
+                "logged_mineralised": "",
+                "target_met_after": 0.1,
+                "hole": "stop",
+            },
+        ]
+    ).to_csv(run / "06_designs" / "Adaptive_Programme.csv", index=False)
+    settings = PackageSettings(area="Test", declination_date="2026-10-28")
+    scene = load_scene(spec, run, settings, tmp_path / "cache")
+    words = " ".join(" ".join(summary_lines(scene)).split())
+    assert "CONTINGENT PLAN (value of information, USD; the Test_Contingent_Plan table)" in words
+    assert "First hole AR-01 (design D-0001); expected value of the plan USD 2.00 M." in words
+    assert (
+        "If AR-01 (design D-0001) logs volcanic 0-200 m, mineralised at 80-100 m (probability "
+        "0.60; its target met in 90 % of the models left, P(economic) 0.31, mean USD 120.0 M): "
+        "drill D-0003 next, adding USD 1.20 M." in words
+    )
+    assert "logs volcanic 0-200 m, no mineralised interval (probability 0.40;" in words
+    assert words.index("CONTINGENT PLAN") < words.index("PAGES")
+    first, option = scene.designs[0], next(d for d in scene.designs if d["design_id"] == "D-0003")
+    assert "The first hole of the run's contingent plan." in " ".join(design_lines(scene, first))
+    text = " ".join(" ".join(design_lines(scene, option)).split())
+    assert "CONTINGENT PLAN Hole 2 of the contingent plan where AR-01 (design D-0001)" in text
+    for retired in ("no-go", "undecided"):
+        assert retired not in words and retired not in text
+    from typing import Any
+
+    from mining_pipeline.products.drill_package_outputs import methods
+
+    # The Methods statements read only these of a drawing besides its scene.
+    drawing: Any = SimpleNamespace(
+        scene=scene, mag_core_m=25.0, chi_top=0.01, chi_p98=0.01, chi_display_share=0.0
+    )
+    assert any(statement.startswith("Contingent plan: ") for statement in methods(drawing))
+    # A package of declared holes draws no plan.
+    declared = PackageSettings(area="Test", declination_date="2026-10-28", declared=["V-1"])
+    assert load_scene(spec, run, declared, tmp_path / "cache2").adaptive.empty
+
+
 def test_a_package_refuses_a_specification_the_run_was_not_made_with(tmp_path):
     spec, run = _synthetic_run(tmp_path)
     changed = json.loads(spec.read_text(encoding="utf-8"))
