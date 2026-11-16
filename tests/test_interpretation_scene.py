@@ -1652,3 +1652,94 @@ def test_a_solid_is_judged_at_the_level_its_model_s_inversion_recorded(tmp_path)
     )
     assert recorded_doi_level(model, "susceptibility") == pytest.approx(0.3)
     assert recorded_doi_level(model, "mvi_amplitude") == pytest.approx(0.25)
+
+
+def _chargeability_model(folder: Path, pad: float) -> list[dict]:
+    """A joint 3-D IP model of 20 m cells over a 300 m square with a chargeable body in its
+    middle, ``pad`` metres of padding around it outside the footprint its bodies record, and
+    its fixed 10 mV/V shell. Its judged DOI index (the reference pair's) resolves every cell;
+    its sensitivity index sees none of them."""
+
+    import pyvista as pv
+    from shapely.geometry import box
+
+    from mining_pipeline.core.magnetics import bodies
+
+    scope = folder / "inversion" / "IP_3D"
+    scope.mkdir(parents=True)
+    count = 15 + 2 * round(pad / 20.0)
+    mesh = pv.ImageData(
+        dimensions=(count + 1, count + 1, 11),
+        spacing=(20.0,) * 3,
+        origin=(WEST - pad, SOUTH - pad, 600.0),
+    ).cast_to_unstructured_grid()
+    centres = np.asarray(mesh.cell_centers().points)
+    radius = np.linalg.norm(
+        (centres - [WEST + 150.0, SOUTH + 150.0, 700.0]) / [60.0, 60.0, 40.0], axis=1
+    )
+    charge = 2.0 + 18.0 * np.exp(-(radius**2))
+    mesh.cell_data["chargeability_mv_v"] = charge
+    mesh.cell_data["doi_ip_index"] = np.full(len(centres), 0.1)
+    mesh.cell_data["sensitivity_doi_ip_index"] = np.full(len(centres), 0.9)
+    mesh.save(scope / "IP_3D_Chargeability_Model_v01.vtu")
+    (scope / "IP_3D_Inversion_Metadata_v01.json").write_text(
+        json.dumps(
+            {"depth_of_investigation": {"threshold": 0.4, "basis": {"ip": "reference_pair"}}}
+        ),
+        encoding="utf-8",
+    )
+    bodies.write_scope_bodies(
+        centres=centres,
+        widths=np.full_like(centres, 20.0),
+        quantities={"chargeability": charge},
+        output_dir=scope,
+        scope="IP_3D",
+        cell=20.0,
+        epsg=EPSG,
+        terrain_of=lambda e, n: np.full(np.shape(e), 800.0),
+        absolute_levels_si=(10.0,),
+        level_unit="mV/V",
+        footprint_geometry=box(WEST, SOUTH, WEST + 300.0, SOUTH + 300.0),
+        footprint_basis="the test's square",
+    )
+    return [
+        shell
+        for shell in bodies.load_bodies(folder / "inversion")
+        if shell["quantity"] == "chargeability" and shell["level_kind"] == "absolute"
+    ]
+
+
+def test_the_view_cuts_an_ip_solid_at_its_judged_doi_and_contours_it_finely_however_padded(
+    tmp_path, monkeypatch
+):
+    """An IP solid is cut at the depth of investigation its run judged the model by, the
+    reference pair's index, not the sensitivity index beside it, which sees less of a joint
+    model: here none of it, so read against it the body had no solid. And a model is cut to
+    the cells its masks keep before it is contoured, so padding that makes its whole grid too
+    large to be contoured on the finer grid does not change its solid."""
+
+    import pyvista as pv
+
+    from mining_pipeline.products import licence_scene
+
+    ground = lambda e, n: np.full(np.shape(e), 800.0)  # noqa: E731
+    # The unpadded model's grid fits under the cap; the padded one's whole grid does not.
+    monkeypatch.setattr(licence_scene, "REFINED_SAMPLES", 100_000)
+    (plain,) = _chargeability_model(tmp_path / "plain", 0.0)
+    (padded,) = _chargeability_model(tmp_path / "padded", 1000.0)
+    licence_scene.doi_solids([plain, padded], ground, ip=0.4)
+
+    points, faces = plain["doi_solid"]
+    assert len(faces) and plain["inside_doi_fraction"] == 1.0
+    mesh = pv.read(tmp_path / "plain" / "inversion" / "IP_3D" / "IP_3D_Chargeability_Model_v01.vtu")
+    centres = np.asarray(mesh.cell_centers().points)
+    hot = centres[np.asarray(mesh.cell_data["chargeability_mv_v"]) >= 10.0]
+    surface = pv.PolyData(points, np.c_[np.full(len(faces), 3), faces].ravel())
+    enclosed = pv.PolyData(hot).select_interior_points(surface, check_surface=False)
+    assert np.asarray(enclosed["selected_points"], bool).all()
+
+    padded_points, padded_faces = padded["doi_solid"]
+    assert len(padded_faces) == len(faces)
+    np.testing.assert_allclose(
+        np.unique(np.round(padded_points, 6), axis=0), np.unique(np.round(points, 6), axis=0)
+    )

@@ -355,6 +355,38 @@ def smooth_grid(grid: np.ndarray, sigma_cells: float = 1.0) -> np.ndarray:
     return smoothed
 
 
+def crop_to_finite(grid: np.ndarray, origin, cell: float, *others: np.ndarray, margin: int):
+    """``grid``, and ``others`` of its shape, cut to the box of its finite cells widened by
+    ``margin`` cells on every side (as far as the grid reaches), with the cut grid's origin.
+
+    A model painted whole spans its padding, kilometres of cells its masks then blank. Cut to
+    the cells left, the same surface is contoured from a small part of the samples. A margin at
+    least as wide as a smoothing's reach leaves the smoothing unchanged, since every cell it
+    reads beyond the box is blank either way. A grid with no finite cell is returned whole.
+    """
+
+    finite = np.isfinite(grid)
+    if not finite.any():
+        return grid, tuple(float(value) for value in origin), others
+    box = []
+    for axis in range(grid.ndim):
+        present = np.flatnonzero(finite.any(axis=tuple(a for a in range(grid.ndim) if a != axis)))
+        box.append(
+            slice(
+                max(int(present[0]) - margin, 0),
+                min(int(present[-1]) + 1 + margin, grid.shape[axis]),
+            )
+        )
+    # The grid's axes run (z, y, x); its origin is (x, y, z).
+    shifted = (
+        float(origin[0]) + box[2].start * cell,
+        float(origin[1]) + box[1].start * cell,
+        float(origin[2]) + box[0].start * cell,
+    )
+    window = tuple(box)
+    return grid[window], shifted, tuple(other[window] for other in others)
+
+
 def refine_grid(
     grid: np.ndarray, origin, cell: float, refine: int
 ) -> tuple[np.ndarray, tuple[float, ...], float]:

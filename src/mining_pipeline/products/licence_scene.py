@@ -354,12 +354,17 @@ def model_shells(
     return shells
 
 
-#: Where an IP model records its depth-of-investigation index (the magnetic models' fields are
-#: ``package_models.MAGNETIC_DOI_FIELDS``); the model check reads the same fields.
-IP_DOI_FIELDS = ("sensitivity_doi_ip_index", "doi_ip_index")
-#: Where a joint 3-D IP model records its resistivity's depth-of-investigation index, which its
-#: conductor and resistor shells (``DC_QUANTITIES``) are judged against.
-DC_DOI_FIELDS = ("sensitivity_doi_dc_index", "doi_dc_index")
+#: Where an IP model records the depth-of-investigation index its run judged it by (its reference
+#: pair where that pair is usable, else its sensitivity DOI), the sensitivity index only for a
+#: model recording no judged one. The level a solid is cut at is the judged DOI's
+#: (``recorded_doi_level``); read against the sensitivity index, which sees less of a joint model
+#: (12 % of Altan Jim's core against the pair's 41 %), it left most of the chargeable ground the
+#: run ranked inside its DOI out of every solid. The magnetic models' fields are
+#: ``package_models.MAGNETIC_DOI_FIELDS``.
+IP_DOI_FIELDS = ("doi_ip_index", "sensitivity_doi_ip_index")
+#: Where a joint 3-D IP model records its resistivity's judged depth-of-investigation index, which
+#: its conductor and resistor shells (``DC_QUANTITIES``) are judged against.
+DC_DOI_FIELDS = ("doi_dc_index", "sensitivity_doi_dc_index")
 DC_QUANTITIES = frozenset({"conductivity", "resistivity"})
 #: A joint 3-D IP model's chargeable ground split by its resistivity (``ip.contracts``): judged,
 #: as the chargeability is, against the chargeability's depth of investigation.
@@ -373,6 +378,9 @@ CLASS_QUANTITIES = frozenset({"chargeable_conductive", "chargeable_resistive"})
 #: whole-area magnetic model does not cost the view gigabytes.
 SOLID_REFINE = 2
 REFINED_SAMPLES = 20_000_000
+#: Cells kept around the masked model when its grid is cut for contouring: the Gaussian of one
+#: cell a percentile level is smoothed with reads four cells (four standard deviations) away.
+CROP_MARGIN_CELLS = 4
 
 #: The display field each shell's quantity is contoured from in its model.
 QUANTITY_FIELDS = {
@@ -529,6 +537,13 @@ def doi_solids(
                 footprint = None if outline is None else wkt.loads(outline)
                 grid = bodies.mask_above_terrain(grid, origin, spacing, terrain)
                 grid = bodies.mask_outside_core(grid, origin, spacing, terrain, depth, footprint)
+                # Painted whole, a model spans its padding, and the grid was too large to be
+                # contoured on finer samples (REFINED_SAMPLES): the solids were contoured on the
+                # cells and the surface pass shrank thin bodies to a fraction of the cells above
+                # their level. Only the cells inside the masks can be wrapped.
+                grid, origin, (doi,) = bodies.crop_to_finite(
+                    grid, origin, spacing, doi, margin=CROP_MARGIN_CELLS
+                )
                 painted[key] = (grid, np.isfinite(doi) & (doi <= level), origin, spacing)
             grid, resolved, origin, spacing = painted[key]
             if (key, as_inverted) not in contoured:
