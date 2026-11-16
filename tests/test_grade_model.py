@@ -80,7 +80,19 @@ def _evidence(holes=HOLES, *, seed=0, censored_holes=(), limit=0.5):
     )
 
 
-def _settings(**variogram):
+#: Few draws, so the workflow tests stay quick; the sampling itself is tested on its own.
+QUICK = {
+    "range_draws": 2,
+    "range_burn_in": 2,
+    "range_pilot_sweeps": 3,
+    "range_proposal_points": 8,
+    "censored_draws": 4,
+    "censored_burn_in": 20,
+    "censored_redraw_moves": 10,
+}
+
+
+def _settings(sampling=QUICK, **variogram):
     return {
         "sources": ["assay", "core pXRF"],
         "elements": {"Ag": {"cutoffs": [10.0, 30.0], "target_cutoff": 10.0}},
@@ -91,6 +103,7 @@ def _settings(**variogram):
             "ranges_m": [300.0, 200.0, 20.0],
         },
         "variogram": {"kind": "spherical", "fit": False, "nugget": 0.2, **variogram},
+        "sampling": dict(sampling),
         "minimum_data": 10,
         "interval_probability": 0.5,
     }
@@ -111,15 +124,15 @@ def test_grades_continue_along_the_vein_and_not_across_it():
     between = _on_vein(470.0, 425.0)
     across = between + 45.0 * NORMAL
     far = np.array([900.0, 900.0, 700.0])
-    mean, variance = model.predict(np.stack([between, across, far]))
-    chance = model.transform.exceedance(10.0, mean, variance)
+    prediction = model.predict(np.stack([between, across, far]))
+    chance = model.exceedance(10.0, prediction)
     assert chance[0] > 0.8
     assert chance[1] < 0.2
     # Beyond the reach of every composite the model knows only the global distribution.
-    assert mean[2] == 0.0
-    assert variance[2] == pytest.approx(model.model.total)
-    assert model.information(variance)[2] == 0.0
-    described = model.describe(mean, variance)
+    assert (prediction.mean[:, 2] == 0.0).all()
+    assert prediction.variance[:, 2] == pytest.approx(model.model.total)
+    assert model.information(prediction)[2] == 0.0
+    described = model.describe(prediction)
     assert described["p10"][0] < described["p50"][0] < described["p90"][0]
     assert described["mean"][0] > 10.0 > described["mean"][1]
 
@@ -209,12 +222,18 @@ def test_a_composite_below_a_high_limit_stays_uncertain_about_the_cutoff():
         _settings(), _evidence(censored_holes=("H2",), limit=200.0), terrain=_terrain
     )
     at = models["Ag"].hole == "H2"
-    # Below 0.5 g/t is known to be far below 10 g/t; below 200 g/t says almost nothing.
+    # Below 0.5 g/t is known to be far below 10 g/t; below 200 g/t says almost nothing, so its
+    # draws spread over much more of the scores.
     assert models["Ag"].scores[at].max() < high["Ag"].scores[at].min()
-    assert models["Ag"].error_variance[at].mean() < high["Ag"].error_variance[at].mean()
+
+    def spread(model):
+        latent = np.concatenate([draw.latent for draw in model.draws])
+        return latent[:, at].std(axis=0).mean()
+
+    assert spread(models["Ag"]) < spread(high["Ag"])
     position = _on_vein(470.0, 500.0)
-    known = models["Ag"].transform.exceedance(10.0, *models["Ag"].predict(position[None]))
-    unsure = high["Ag"].transform.exceedance(10.0, *high["Ag"].predict(position[None]))
+    known = models["Ag"].exceedance(10.0, models["Ag"].predict(position[None]))
+    unsure = high["Ag"].exceedance(10.0, high["Ag"].predict(position[None]))
     assert known[0] < 0.2 < unsure[0]
 
 
@@ -252,8 +271,11 @@ def test_calibration_support_never_kriges_an_interval_from_its_own_hole():
         chosen = (intervals.hole_id == hole).to_numpy()
         centres[chosen, 0], centres[chosen, 1] = x, y
     cells = grid_cell_index(GRID, centres)[:, None]
+    # The declared ranges stand: drawn from these two holes, the across-plane range shrinks to
+    # a few metres (the synthetic vein's edges are sharp), and 25 m cells would then lie
+    # beyond what H2's own composites inform.
     spec = {
-        "grade_model": _settings(),
+        "grade_model": _settings({**QUICK, "range_draws": 0}),
         "targets": {"sources": {"grade_model": {"reliability": 0.6, "fit_prior_count": 10}}},
     }
     result = grade_evidence(
@@ -568,3 +590,233 @@ def test_a_logged_bin_outside_the_geological_model_is_counted_not_scored(monkeyp
     assert scores["logged_bins_outside_model"] > 0
     # The bins the model does forecast are scored, and all of them read granite.
     assert scores["class_brier"] == pytest.approx(0.0)
+
+
+def _interval_fit(limit=200.0, holes=HOLES, **sampling):
+    """A model whose H2 composites were all screened below ``limit`` g/t."""
+
+    evidence = _evidence(holes, censored_holes=("H2",), limit=limit)
+    models, summary = fit_grade_models(_settings({**QUICK, **sampling}), evidence, terrain=_terrain)
+    return models["Ag"], summary["Ag"]
+
+
+def test_every_draw_of_a_censored_composite_lies_in_its_interval():
+    model, summary = _interval_fit()
+    bounds = model.score_bounds
+    assert bounds is not None
+    interval = bounds[:, 1] > bounds[:, 0]
+    assert interval.sum() == summary["interval_composites"] == (model.hole == "H2").sum()
+    assert len(model.draws) == 2 and model.components == 2 * QUICK["censored_draws"]
+    # A withheld neighbour's composites are dropped and the screened ones redrawn without them.
+    keep = model.hole != "H5"
+    redrawn = model._latents(keep, ("H5",))
+    for draw, latent in zip(model.draws, redrawn, strict=True):
+        for rows in (draw.latent, latent):
+            assert (rows[:, interval] >= bounds[interval, 0] - 1e-12).all()
+            assert (rows[:, interval] <= bounds[interval, 1] + 1e-12).all()
+            assert (rows[:, ~interval] == bounds[~interval, 0]).all()
+    assert (model.scores[interval] >= bounds[interval, 0]).all()
+
+
+def test_without_interval_composites_or_range_draws_the_prediction_is_simple_kriging():
+    from mining_pipeline.core.geostatistics import krige
+
+    models, summary = fit_grade_models(_settings({"range_draws": 0}), _evidence(), terrain=_terrain)
+    model = models["Ag"]
+    assert model.components == 1
+    assert summary["Ag"]["sampling"]["censored"] == {"composites": 0}
+    points = np.stack([_on_vein(470.0, 425.0), _on_vein(470.0, 425.0) + 15.0 * NORMAL])
+    structured = dataclasses.replace(model.model, nugget=0.0)
+    for withheld in ((), ("H2",)):
+        keep = ~np.isin(model.hole, withheld)
+        reference = krige(
+            model.xyz[keep],
+            model.scores[keep],
+            points,
+            structured,
+            ordinary=False,
+            mean=0.0,
+            error_variance=model.error_variance[keep],
+        )
+        prediction = model.predict(points, exclude_holes=withheld)
+        assert np.allclose(prediction.mean[0], reference.estimate, atol=1e-8)
+        assert np.allclose(
+            prediction.variance[0], reference.variance + model.model.nugget, atol=1e-8
+        )
+        mean, variance = prediction.mean[0], prediction.variance[0]
+        described = model.describe(prediction)
+        assert np.allclose(described["mean"], model.transform.expected(mean, variance))
+        assert np.allclose(described["p90"], model.transform.quantile(0.9, mean, variance))
+        assert np.allclose(
+            described["p_above_10"], model.transform.exceedance(10.0, mean, variance)
+        )
+        assert np.allclose(described["kriging_variance"], variance)
+
+
+def test_draws_repeat_under_the_specifications_seed():
+    first, _ = _interval_fit()
+    again, _ = _interval_fit()
+    for one, other in zip(first.draws, again.draws, strict=True):
+        assert one.model == other.model
+        assert np.array_equal(one.latent, other.latent)
+    keep = first.hole != "H5"
+    pairs = zip(first._latents(keep, ("H5",)), again._latents(keep, ("H5",)), strict=True)
+    assert all(np.array_equal(a, b) for a, b in pairs)
+    evidence = _evidence(censored_holes=("H2",), limit=200.0)
+    other, _ = fit_grade_models(_settings(QUICK), evidence, terrain=_terrain, seed=first.seed + 1)
+    assert not np.array_equal(first.draws[0].latent, other["Ag"].draws[0].latent)
+
+
+def test_a_withheld_hole_no_longer_shapes_the_draws_it_was_correlated_with():
+    # H2 was screened with a limit far above the vein's grades, so its scores are open, and a
+    # detected twin 3 m away is the only hole near it: kept, the twin pulls H2's vein scores
+    # up; withheld, nothing does.
+    holes = {
+        "H2": HOLES["H2"],
+        "twin": (HOLES["H2"][0] + 3.0, HOLES["H2"][1]),
+        "far": (780.0, 300.0),
+    }
+    model, _ = _interval_fit(
+        holes=holes,
+        range_draws=0,
+        censored_draws=32,
+        censored_burn_in=150,
+        censored_redraw_moves=150,
+    )
+    vein = (model.hole == "H2") & (np.abs((model.xyz - CENTRE) @ NORMAL) <= 8.0)
+    (kept,) = (draw.latent for draw in model.draws)
+    (without,) = model._latents(model.hole != "twin", ("twin",))
+    assert kept[:, vein].mean() > 1.2
+    assert abs(without[:, vein].mean()) < 0.7
+    # The far hole is correlated with none of H2's composites, so withholding it leaves their
+    # draws as they were.
+    (same,) = model._latents(model.hole != "far", ("far",))
+    assert same is kept
+
+
+def test_the_summary_records_how_the_draws_were_made():
+    import json
+
+    _, summary = _interval_fit()
+    sampling = summary["sampling"]
+    assert sampling["settings"]["range_draws"] == QUICK["range_draws"]
+    ranges = sampling["ranges"]
+    assert ranges["draws"] == 2 and ranges["density_evaluations"] > 0
+    assert set(ranges["ranges_m"]) == {"major", "semi_major", "minor"}
+    assert {"p10", "median", "p90", "log_sd"} <= set(ranges["ranges_m"]["minor"])
+    censored = sampling["censored"]
+    assert censored["composites"] == summary["interval_composites"]
+    assert censored["draws"] == 2 * QUICK["censored_draws"]
+    assert 0.0 < censored["accepted_at_first_proposal"] <= 1.0
+    assert censored["proposals_per_move"] >= 1.0
+    assert {"minimum", "median"} <= set(censored["effective_sample_size"])
+    assert ranges["weights"]["effective_sample_size"] <= ranges["draws"]
+    json.dumps(summary, allow_nan=False)
+
+
+def test_a_weighted_mixture_weighs_its_components():
+    from scipy.stats import norm
+
+    from mining_pipeline.core.drilling.grade_model import ScorePrediction
+
+    prediction = ScorePrediction(
+        np.array([[0.0, 1.0], [2.0, 1.0]]),
+        np.array([[1.0, 0.5], [0.25, 0.5]]),
+        np.array([0.8, 0.2]),
+    )
+    # Mean 0.4: the components' variance 0.85 plus their means' spread 0.64.
+    assert prediction.score_variance == pytest.approx([1.49, 0.5])
+    (low,) = prediction.quantiles([0.3])[:, 0]
+    assert 0.8 * norm.cdf(low) + 0.2 * norm.cdf((low - 2.0) / 0.5) == pytest.approx(0.3, abs=1e-9)
+    # Where the components agree, the first is the mixture.
+    assert prediction.quantiles([0.3])[0, 1] == pytest.approx(1.0 + np.sqrt(0.5) * norm.ppf(0.3))
+    assert prediction.average(lambda m, v: (m > 1.5).astype(float))[0] == pytest.approx(0.2)
+
+
+def test_cells_the_screen_skips_are_never_informed_and_change_no_evidence():
+    from mining_pipeline.core.interpretation.geophysical_members import cell_centres
+
+    model, _ = _interval_fit()
+    centres = cell_centres(GRID)
+    informed = model.informed(model.predict(centres))
+    screened = model.could_inform(centres)
+    assert informed.any() and (screened | ~informed).all()
+    assert (model.reached(centres) | ~screened).all()
+    spec = {
+        "grade_model": _settings(QUICK),
+        "targets": {"sources": {"grade_model": {"reliability": 0.6}}},
+    }
+    evidence = _evidence(censored_holes=("H2",), limit=200.0)
+    below = np.ones(GRID.count, dtype=bool)
+    quick = grade_evidence(spec, evidence, GRID, terrain=_terrain, below=below)
+    full = grade_evidence(spec, evidence, GRID, terrain=_terrain, below=below, describe=True)
+    assert np.allclose(quick.source.layer(0).target, full.source.layer(0).target)
+    assert np.allclose(quick.source.layer(0).against, full.source.layer(0).against)
+
+
+def test_a_cache_reuses_a_fit_only_when_nothing_it_depends_on_differs():
+    from mining_pipeline.core.drilling.grade_cache import GradeFitCache
+
+    cache = GradeFitCache()
+    evidence, settings = _evidence(), _settings(QUICK)
+    first = cache.fit(settings, evidence, terrain=_terrain, seed=3)
+    again = cache.fit(settings, evidence, terrain=_terrain, seed=3)
+    assert (cache.fitted, cache.reused) == (1, 1) and first.key == again.key
+    assert first.models["Ag"] is not again.models["Ag"]
+    direct, _ = fit_grade_models(settings, evidence, terrain=_terrain, seed=3)
+    point = _on_vein(470.0, 425.0)[None]
+    assert np.array_equal(again.models["Ag"].predict(point).mean, direct["Ag"].predict(point).mean)
+    # A fold, a changed grade model, another seed or other composites each fit anew, and a
+    # fold's fit never holds the hole it withholds.
+    fold = cache.fit(settings, evidence, terrain=_terrain, exclude_holes=("H2",), seed=3)
+    assert "H2" not in fold.models["Ag"].holes
+    changed = cache.fit(_settings({**QUICK, "range_draws": 0}), evidence, terrain=_terrain, seed=3)
+    reseeded = cache.fit(settings, evidence, terrain=_terrain, seed=4)
+    other = cache.fit(settings, _evidence(seed=1), terrain=_terrain, seed=3)
+    assert len({first.key, fold.key, changed.key, reseeded.key, other.key}) == 5
+    assert cache.fitted == 5
+    # What a caller keeps beside a fit is computed once.
+    made = []
+    assert fold.product("x", lambda: made.append(1) or np.ones(3)).sum() == 3
+    assert fold.product("x", lambda: made.append(1) or np.zeros(3)).sum() == 3
+    assert made == [1]
+
+
+def test_a_cache_holds_no_more_than_its_bound():
+    from mining_pipeline.core.drilling.grade_cache import GradeFitCache
+
+    cache = GradeFitCache(limit_bytes=1)
+    evidence, settings = _evidence(), _settings(QUICK)
+    for hole in ("H1", "H2", "H3"):
+        cache.fit(settings, evidence, terrain=_terrain, exclude_holes=(hole,), seed=3)
+    assert len(cache._entries) == 1
+    cache.fit(settings, evidence, terrain=_terrain, exclude_holes=("H1",), seed=3)
+    assert (cache.fitted, cache.reused) == (4, 0)
+
+
+def test_sensitivity_variants_reuse_the_grade_fit_unless_they_change_it(tmp_path):
+    from mining_pipeline.engine.workflows import drill_targeting
+
+    evidence = _evidence()
+    ctx, shared = _holdout_case(tmp_path, evidence, {"fold_realisations": 4, "position_draws": 2})
+
+    def fold(context):
+        return drill_targeting.target_model(
+            context,
+            evidence,
+            shared,
+            rng=np.random.default_rng(1),
+            exclude_holes=("H3",),
+            realisations=4,
+            write=False,
+        )["grade"]
+
+    first = fold(ctx)
+    targets = {**ctx.spec["targets"], "belief_threshold": 0.3}
+    second = fold(dataclasses.replace(ctx, spec={**ctx.spec, "targets": targets}))
+    assert (ctx.grade_fits.fitted, ctx.grade_fits.reused) == (1, 1)
+    assert np.array_equal(first.source.layer(0).target, second.source.layer(0).target)
+    assert np.array_equal(first.support, second.support)
+    regraded = {**ctx.spec, "grade_model": _settings({**QUICK, "range_draws": 0})}
+    fold(dataclasses.replace(ctx, spec=regraded))
+    assert ctx.grade_fits.fitted == 2

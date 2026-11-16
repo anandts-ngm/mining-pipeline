@@ -8,7 +8,9 @@ In three dimensions a covariance may be geometrically anisotropic: its ranges fo
 (:class:`Anisotropy`), and every distance is measured after rotating into the ellipsoid's axes
 and stretching them to its major range, so one isotropic model serves every direction. Skewed
 values such as grades are kriged as normal scores (:class:`NormalScore`); the kriged mean and
-variance of a score then give the probability of exceeding a cutoff.
+variance of a score then give the probability of exceeding a cutoff. Readings kriged many
+times, or whose Gaussian likelihood is wanted, are factored once (:class:`KrigingSystem`),
+block by block under a compactly supported covariance.
 """
 
 from __future__ import annotations
@@ -24,8 +26,10 @@ __all__ = [
     "Anisotropy",
     "CovarianceModel",
     "KrigingResult",
+    "KrigingSystem",
     "NormalScore",
     "censored_indicator",
+    "covariance_components",
     "cross_validate",
     "experimental_variogram",
     "fit_anisotropic_variogram",
@@ -557,6 +561,223 @@ def krige(
     return KrigingResult(estimate, variance, variance / signal, propagated)
 
 
+def covariance_components(points, model: CovarianceModel) -> np.ndarray:
+    """Each point's component under ``model``, numbered from zero.
+
+    Points linked by a chain of points, each within the range of the next, share a component.
+    Under a compactly supported covariance (``model.compact``) points of different components
+    are uncorrelated, so a system of them splits into one independent system per component.
+    Without compact support every point is in component 0.
+    """
+
+    return _components(model.isotropic(np.asarray(points, dtype=float)), model)
+
+
+def _components(isotropic: np.ndarray, model: CovarianceModel) -> np.ndarray:
+    if not model.compact or len(isotropic) < 2:
+        return np.zeros(len(isotropic), dtype=np.int64)
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import KDTree
+
+    count = len(isotropic)
+    pairs = KDTree(isotropic).query_pairs(model.range_m, output_type="ndarray")
+    graph = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(count, count))
+    return connected_components(graph, directed=False)[1].astype(np.int64)
+
+
+#: The share of the total variance added to the diagonal of every :class:`KrigingSystem`. It
+#: keeps the factorisation possible where two readings without error share a place, and moves
+#: no estimate or variance by more than about that share.
+JITTER = 1e-10
+
+
+def _block_factor(isotropic: np.ndarray, model: CovarianceModel, errors: np.ndarray) -> np.ndarray:
+    """The lower Cholesky factor of one block of a :class:`KrigingSystem`."""
+
+    from scipy.spatial.distance import cdist
+
+    covariance = model.sill * _correlation(model.kind, cdist(isotropic, isotropic), model.range_m)
+    covariance[np.diag_indices_from(covariance)] += model.nugget + errors + JITTER * model.total
+    return np.linalg.cholesky(covariance)
+
+
+@dataclass(frozen=True)
+class KrigingSystem:
+    """The simple-kriging system (mean zero) of readings at fixed points, factored once.
+
+    Two readings covary as ``model`` says, and each reading's own ``error_variance`` and the
+    model's nugget sit on the diagonal only, as :func:`krige` builds its system. Under a
+    compactly supported covariance the system splits into independent blocks
+    (:func:`covariance_components`), each factored on its own, so the work grows with the
+    largest component rather than with all the readings. One factorisation serves the readings'
+    Gaussian likelihood (:meth:`log_likelihood`) and kriging of any number of value vectors at
+    once (:meth:`solve`, then :meth:`predict`), as for several draws of the same readings.
+    ``isotropic`` holds the points in the covariance's isotropic space and ``local`` each
+    point's place in its block.
+    """
+
+    isotropic: np.ndarray
+    model: CovarianceModel
+    error_variance: np.ndarray
+    labels: np.ndarray
+    blocks: tuple[np.ndarray, ...]
+    factors: tuple[np.ndarray, ...]
+    local: np.ndarray
+
+    @classmethod
+    def build(cls, points, model: CovarianceModel, error_variance=None) -> KrigingSystem:
+        """Factor the system; ``numpy.linalg.LinAlgError`` if it is not positive definite."""
+
+        points = np.asarray(points, dtype=float)
+        count = len(points)
+        errors = np.array(
+            np.broadcast_to(
+                np.asarray(0.0 if error_variance is None else error_variance, dtype=float),
+                (count,),
+            )
+        )
+        if not (np.isfinite(points).all() and np.isfinite(errors).all() and (errors >= 0).all()):
+            raise ValueError("a kriging system needs finite points and nonnegative error variances")
+        isotropic = model.isotropic(points)
+        labels = _components(isotropic, model)
+        order = np.argsort(labels, kind="stable")
+        blocks = tuple(np.split(order, np.flatnonzero(np.diff(labels[order])) + 1)) if count else ()
+        factors = tuple(_block_factor(isotropic[b], model, errors[b]) for b in blocks)
+        return cls(isotropic, model, errors, labels, blocks, factors, _local(blocks, count))
+
+    def without(self, drop) -> KrigingSystem:
+        """The system of the points ``drop`` leaves, refactoring only the blocks that lost one.
+
+        A block that loses points may fall apart into several components; kept as one block it
+        is still uncorrelated with every other, which is all the blocks must be.
+        """
+
+        keep = ~np.asarray(drop, dtype=bool)
+        position = np.cumsum(keep) - 1
+        labels = np.empty(int(keep.sum()), dtype=np.int64)
+        blocks, factors = [], []
+        for block, factor in zip(self.blocks, self.factors, strict=True):
+            kept = block[keep[block]]
+            if not len(kept):
+                continue
+            if len(kept) < len(block):
+                factor = _block_factor(self.isotropic[kept], self.model, self.error_variance[kept])
+            labels[position[kept]] = len(blocks)
+            blocks.append(position[kept])
+            factors.append(factor)
+        return KrigingSystem(
+            self.isotropic[keep],
+            self.model,
+            self.error_variance[keep],
+            labels,
+            tuple(blocks),
+            tuple(factors),
+            _local(blocks, len(labels)),
+        )
+
+    def log_likelihood(self, values) -> float:
+        """The Gaussian log density of ``values`` at the points (mean zero)."""
+
+        from scipy.linalg import solve_triangular
+
+        y = np.asarray(values, dtype=float)
+        total = -0.5 * len(y) * math.log(2.0 * math.pi)
+        for block, factor in zip(self.blocks, self.factors, strict=True):
+            white = solve_triangular(factor, y[block], lower=True, check_finite=False)
+            total -= 0.5 * float(white @ white) + float(np.log(np.diag(factor)).sum())
+        return total
+
+    def solve(self, values) -> np.ndarray:
+        """The system's inverse times ``values``, (points,) or (points, columns): the weights
+        :meth:`predict` takes."""
+
+        from scipy.linalg import cho_solve
+
+        y = np.asarray(values, dtype=float)
+        out = np.empty_like(y)
+        for block, factor in zip(self.blocks, self.factors, strict=True):
+            out[block] = cho_solve((factor, True), y[block], check_finite=False)
+        return out
+
+    def predict(self, targets, weights, *, batch: int = 5000) -> tuple[np.ndarray, np.ndarray]:
+        """Estimates at ``targets`` from :meth:`solve`'s ``weights``, and their variance.
+
+        The estimates are (targets,) or (targets, columns) as the weights are; the variance is
+        that of the structured part the readings leave unknown, the model's sill less what they
+        explain, as :func:`krige` gives it with ``filter_nugget``. A target beyond the range of
+        every reading of a compactly supported covariance gets an estimate of zero and the whole
+        sill, from no system at all.
+        """
+
+        from scipy.linalg import solve_triangular
+        from scipy.spatial import KDTree
+        from scipy.spatial.distance import cdist
+
+        model = self.model
+        query = model.isotropic(
+            np.asarray(targets, dtype=float).reshape(-1, self.isotropic.shape[1])
+        )
+        w = np.asarray(weights, dtype=float)
+        column = w.ndim == 1
+        w = w.reshape(len(self.isotropic), -1)
+        estimate = np.zeros((len(query), w.shape[1]))
+        explained = np.zeros(len(query))
+        tree = KDTree(self.isotropic) if model.compact and len(query) else None
+        for start in range(0, len(query), batch):
+            chunk = query[start : start + batch]
+            if tree is None:
+                k = model.sill * _correlation(
+                    model.kind, cdist(self.isotropic, chunk), model.range_m
+                )
+                parts = [(0, np.arange(len(chunk)), k)]
+            else:
+                pairs = KDTree(chunk).sparse_distance_matrix(
+                    tree, model.range_m, output_type="ndarray"
+                )
+                rows, cols = pairs["i"].astype(np.int64), pairs["j"].astype(np.int64)
+                label = self.labels[cols]
+                # A stable sort of small integers is a radix sort, linear in the pairs, so the
+                # block labels are sorted as 16-bit integers where they fit.
+                narrow = label.astype(np.int16) if len(self.blocks) < 2**15 else label
+                order = np.argsort(narrow, kind="stable")
+                rows, cols, label = rows[order], cols[order], label[order]
+                values = model.sill * _correlation(model.kind, pairs["v"][order], model.range_m)
+                bounds = np.flatnonzero(np.diff(label)) + 1
+                touched = np.zeros(len(chunk), dtype=bool)
+                position = np.zeros(len(chunk), dtype=np.int64)
+                parts = []
+                for first, last in zip(
+                    np.concatenate([[0], bounds]), np.append(bounds, len(rows)), strict=True
+                ):
+                    if first == last:
+                        continue
+                    run = rows[first:last]
+                    touched[run] = True
+                    reached = np.flatnonzero(touched)
+                    touched[reached] = False
+                    position[reached] = np.arange(len(reached))
+                    b = int(label[first])
+                    k = np.zeros((len(self.blocks[b]), len(reached)))
+                    k[self.local[cols[first:last]], position[run]] = values[first:last]
+                    parts.append((b, reached, k))
+            for b, reached, k in parts:
+                white = solve_triangular(self.factors[b], k, lower=True, check_finite=False)
+                explained[start + reached] += np.sum(white * white, axis=0)
+                estimate[start + reached] += k.T @ w[self.blocks[b]]
+        variance = np.maximum(model.sill - explained, 0.0)
+        return (estimate[:, 0] if column else estimate), variance
+
+
+def _local(blocks, count: int) -> np.ndarray:
+    """Each point's place within its block."""
+
+    local = np.empty(count, dtype=np.int64)
+    for block in blocks:
+        local[block] = np.arange(len(block))
+    return local
+
+
 def cross_validate(xy, values, model: CovarianceModel, *, groups=None, error_variance=None):
     """Leave-one-out ordinary kriging errors from one matrix inverse (Dubrule, 1983).
 
@@ -730,18 +951,13 @@ class NormalScore:
         """Values of scores: the inverse of :meth:`forward`."""
 
         y = np.asarray(scores, dtype=float)
-        v = np.interp(y, self.scores, self.values)
+        v = np.asarray(np.interp(y, self.scores, self.values))
+        above, below = y > self.scores[-1], y < self.scores[0]
         with np.errstate(over="ignore"):
-            v = np.where(
-                y > self.scores[-1],
-                self.values[-1] * np.exp(self.upper_slope * (y - self.scores[-1])),
-                v,
-            )
-            v = np.where(
-                y < self.scores[0],
-                self.values[0] * np.exp(self.lower_slope * (y - self.scores[0])),
-                v,
-            )
+            if above.any():
+                v[above] = self.values[-1] * np.exp(self.upper_slope * (y[above] - self.scores[-1]))
+            if below.any():
+                v[below] = self.values[0] * np.exp(self.lower_slope * (y[below] - self.scores[0]))
         return v
 
     def interval(self, lower, upper) -> tuple[np.ndarray, np.ndarray]:

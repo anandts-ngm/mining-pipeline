@@ -571,6 +571,39 @@ class GradeEvidence:
     support: np.ndarray | None = None
 
 
+def _grade_cells(model, centres: np.ndarray, active: np.ndarray, describe: bool) -> dict:
+    """A grade model's evidence on the ``active`` cells, compactly: the prior's exceedance of
+    the target cutoff (and with ``describe`` its description), and the cells kriged with their
+    information, exceedance (and description). Without ``describe`` only the cells the
+    composites could inform are kriged
+    (:meth:`~mining_pipeline.core.drilling.grade_model.ElementModel.could_inform`): elsewhere the
+    information is zero, so the prior's exceedance there is never committed."""
+
+    prior = model.prior()
+    out: dict[str, Any] = {"prior": float(model.exceedance(model.target_cutoff, prior)[0])}
+    if describe:
+        out["prior_described"] = {k: float(v[0]) for k, v in model.describe(prior).items()}
+        out["described"] = {}
+    kriged = model.reached if describe else model.could_inform
+    reached = active[kriged(centres[active])]
+    out["reached"] = reached
+    out["information"] = np.zeros(len(reached))
+    out["probability"] = np.zeros(len(reached))
+    # A prediction holds a normal per draw at every cell, so the cells are predicted in parts
+    # of about two million numbers.
+    step = max(1000, 2_000_000 // model.components)
+    for start in range(0, len(reached), step):
+        part = slice(start, start + step)
+        prediction = model.predict(centres[reached[part]])
+        out["information"][part] = model.information(prediction)
+        out["probability"][part] = model.exceedance(model.target_cutoff, prediction)
+        if describe:
+            for name, values in model.describe(prediction).items():
+                kept = out["described"].setdefault(name, np.empty(len(reached), np.float32))
+                kept[part] = values
+    return out
+
+
 def grade_evidence(
     spec: dict[str, Any],
     holes: HoleEvidence,
@@ -582,6 +615,7 @@ def grade_evidence(
     intervals: pd.DataFrame | None = None,
     cells: np.ndarray | None = None,
     describe: bool = False,
+    cache=None,
 ) -> GradeEvidence:
     """The grade model fitted without ``exclude_holes``, as an evidence source.
 
@@ -590,20 +624,32 @@ def grade_evidence(
     model built from a hole's composites predicts that hole's intervals almost perfectly, so a
     reliability fitted on them would grade the model on its own data; where the source declares
     ``fit_prior_count`` its support at each outcome interval is therefore predicted with that
-    interval's hole left out, and handed to :func:`calibrated_sources` as measured support.
+    interval's hole left out, and handed to :func:`calibrated_sources` as measured support. The
+    model's draws come from the specification's ``seed``. A
+    :class:`~mining_pipeline.core.drilling.grade_cache.GradeFitCache` (``cache``) reuses a fit
+    made before, and its evidence on the same cells, wherever nothing they depend on differs.
     """
 
-    from mining_pipeline.core.drilling.grade_model import fit_grade_models
+    from mining_pipeline.core.drilling.grade_cache import GradeFitCache, digest
     from mining_pipeline.core.interpretation.geophysical_members import cell_centres
     from mining_pipeline.core.interpretation.target_sources import grade_source
 
     settings = spec["grade_model"]
     source_spec = spec["targets"]["sources"]["grade_model"]
     excluded = {str(h) for h in exclude_holes}
-    models, summary = fit_grade_models(settings, holes, terrain=terrain, exclude_holes=excluded)
+    fitted = (cache if cache is not None else GradeFitCache()).fit(
+        settings,
+        holes,
+        terrain=terrain,
+        exclude_holes=excluded,
+        seed=int(spec.get("seed", 20261012)),
+    )
+    models, summary = fitted.models, fitted.summary
     elements = list(settings["elements"])
-    active = np.flatnonzero(np.asarray(below, dtype=bool).reshape(-1))
+    inside_ground = np.asarray(below, dtype=bool).reshape(-1)
+    active = np.flatnonzero(inside_ground)
     centres = cell_centres(grid)
+    place = digest([list(grid.origin), float(grid.cell), list(grid.shape)], inside_ground)
     information = np.zeros((len(elements), grid.count))
     probability = np.zeros((len(elements), grid.count))
     described: dict[str, dict[str, np.ndarray]] = {}
@@ -611,14 +657,22 @@ def grade_evidence(
         model = models.get(element)
         if model is None:
             continue
-        mean, variance = model.predict(centres[active])
-        information[index, active] = model.information(variance)
-        probability[index, active] = model.transform.exceedance(model.target_cutoff, mean, variance)
+        found = fitted.kept(("cells", element, place, True))
+        if found is None:
+            found = fitted.product(
+                ("cells", element, place, describe),
+                lambda model=model: _grade_cells(model, centres, active, describe),
+            )
+        reached = found["reached"]
+        probability[index, active] = found["prior"]
+        information[index, reached] = found["information"]
+        probability[index, reached] = found["probability"]
         if describe:
             described[element] = {}
-            for name, values in model.describe(mean, variance).items():
+            for name, value in found["prior_described"].items():
                 full = np.full(grid.count, np.nan, dtype=np.float32)
-                full[active] = values
+                full[active] = value
+                full[reached] = found["described"][name]
                 described[element][name] = full
     reliability = float(source_spec["reliability"])
     source = grade_source(
@@ -631,26 +685,38 @@ def grade_evidence(
         and len(intervals)
         and cells is not None
     ):
-        support = np.zeros(len(intervals))
-        inside_ground = np.asarray(below, dtype=bool).reshape(-1)
-        for hole, rows in intervals.groupby("hole_id").indices.items():
-            if str(hole) in excluded:
-                continue
-            draws = np.asarray(cells)[rows]
-            inside = draws >= 0
-            safe = np.where(inside, draws, 0)
-            inside &= inside_ground[safe]
-            points = centres[safe.reshape(-1)]
-            mass = np.zeros(points.shape[0])
-            for element in elements:
-                model = models.get(element)
-                if model is None:
-                    continue
-                mean, variance = model.predict(points, exclude_holes=(str(hole),))
-                mass = np.maximum(
-                    mass,
-                    model.information(variance)
-                    * model.transform.exceedance(model.target_cutoff, mean, variance),
-                )
-            support[rows] = np.where(inside, mass.reshape(draws.shape), 0.0).mean(axis=1)
+        drawn = np.asarray(cells)
+        support = fitted.product(
+            ("support", place, digest(intervals[["hole_id", "from_m", "to_m"]], drawn)),
+            lambda: _grade_support(
+                models, elements, intervals, drawn, excluded, centres, inside_ground
+            ),
+        )
     return GradeEvidence(source, models, summary, described, support)
+
+
+def _grade_support(models, elements, intervals, cells, excluded, centres, inside_ground):
+    """The grade source's support per unit reliability at each outcome interval, kriged
+    without the interval's own hole."""
+
+    support = np.zeros(len(intervals))
+    for hole, rows in intervals.groupby("hole_id").indices.items():
+        if str(hole) in excluded:
+            continue
+        draws = cells[rows]
+        inside = draws >= 0
+        safe = np.where(inside, draws, 0)
+        inside &= inside_ground[safe]
+        points = centres[safe.reshape(-1)]
+        mass = np.zeros(points.shape[0])
+        for element in elements:
+            model = models.get(element)
+            if model is None:
+                continue
+            prediction = model.predict(points, exclude_holes=(str(hole),))
+            mass = np.maximum(
+                mass,
+                model.information(prediction) * model.exceedance(model.target_cutoff, prediction),
+            )
+        support[rows] = np.where(inside, mass.reshape(draws.shape), 0.0).mean(axis=1)
+    return support
