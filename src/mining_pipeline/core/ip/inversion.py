@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.linearised_posterior import SpreadEstimate
 from mining_pipeline.core.reference_doi import TRADE_OFF_FITS, trade_off_at_target
 from mining_pipeline.core.sensitivity_doi import sensitivity_doi_index
 
@@ -19,7 +20,7 @@ from .forward_mesh import ForwardMesh
 from .quality import _ip_standard_deviation, dc_standard_deviation
 from .resources import admit_sensitivities
 from .simulations import simulation_classes
-from .solvers import FitResult, solve
+from .solvers import FitResult, posterior, solve
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,10 @@ class ElectricalModels:
     dc_sensitivity_doi: np.ndarray | None = None
     ip_sensitivity_doi: np.ndarray | None = None
     sensitivity_doi_metadata: dict[str, Any] = field(default_factory=dict)
+    #: The base fits' linearised posteriors (``solvers.posterior``) where the settings ask for
+    #: them: natural log conductivity and chargeability in V/V.
+    dc_posterior: SpreadEstimate | None = None
+    ip_posterior: SpreadEstimate | None = None
 
     def judged_doi(self, quantity: str) -> tuple[np.ndarray, str | None]:
         """The DOI ``quantity`` (``dc`` or ``ip``) is judged against, and which one it is.
@@ -72,6 +77,7 @@ class _Chargeability:
     uncertainty: np.ndarray
     sensitivity_doi: np.ndarray | None
     sensitivity_metadata: dict[str, Any]
+    posterior: SpreadEstimate | None = None
 
 
 def _reference_pair(run, first, second):
@@ -200,6 +206,7 @@ def solve_chargeability(
             **fitted.sensitivity_doi_metadata,
             "ip": charge.sensitivity_metadata,
         },
+        ip_posterior=charge.posterior,
         ensemble_fields=None,
         ensemble_metadata=None,
         resources=storage,
@@ -301,7 +308,7 @@ def _solve_models(
 ):
     from simpeg import data, maps
 
-    from .checkpoints import cached_fit, fingerprint
+    from .checkpoints import cached_fit, cached_spread, fingerprint
 
     doi_geometry = doi_geometry or DoiGeometry.whole(mesh, active)
     key = (
@@ -386,6 +393,28 @@ def _solve_models(
         )
 
     dc_result = run_dc(background_rho, "dc")
+    dc_posterior = (
+        cached_spread(
+            checkpoint_dir,
+            key,
+            "dc",
+            settings,
+            partial(
+                posterior,
+                sim,
+                dc_data,
+                mesh,
+                active,
+                np.full(count, np.log(1 / background_rho)),
+                settings,
+                dc_result,
+                kind="dc",
+                population=doi_geometry.of("dc").core,
+            ),
+        )
+        if settings.posterior_sd
+        else None
+    )
     dc_sensitivity_doi, dc_sensitivity_record = sensitivity_doi(dc_result, "dc")
     sensitivity_records = {"dc": dc_sensitivity_record}
     dc_doi = np.full(count, np.nan)
@@ -437,6 +466,8 @@ def _solve_models(
         dc_sensitivity_doi=dc_sensitivity_doi,
         ip_sensitivity_doi=charge.sensitivity_doi,
         sensitivity_doi_metadata={**sensitivity_records, "ip": charge.sensitivity_metadata},
+        dc_posterior=dc_posterior,
+        ip_posterior=charge.posterior,
     )
     # Without chargeability readings there is no IP fit for an ensemble to perturb.
     if settings.sensitivity_ensemble and len(ip_frame):
@@ -505,7 +536,7 @@ def _fit_chargeability(
 
     from simpeg import data
 
-    from .checkpoints import cached_fit
+    from .checkpoints import cached_fit, cached_spread
 
     count = int(active.sum())
     volumes = mesh.cell_volumes[active]
@@ -574,6 +605,27 @@ def _fit_chargeability(
         )
 
     ip_result = run_ip(background, "ip")
+    ip_posterior = (
+        cached_spread(
+            checkpoint_dir,
+            key,
+            "ip",
+            settings,
+            lambda: posterior(
+                simulation,
+                ip_data,
+                mesh,
+                active,
+                np.full(count, background),
+                settings,
+                ip_result,
+                kind="ip",
+                population=doi_geometry.of("ip").core,
+            ),
+        )
+        if settings.posterior_sd
+        else None
+    )
     sensitivity, sensitivity_record = sensitivity_doi_index(
         ip_result.sensitivity,
         volumes,
@@ -616,5 +668,12 @@ def _fit_chargeability(
                 "Conductivity background did not achieve the configured fit target."
             )
     return _Chargeability(
-        ip_result, sparse_result, ip_doi, doi_record, eta_std, sensitivity, sensitivity_record
+        ip_result,
+        sparse_result,
+        ip_doi,
+        doi_record,
+        eta_std,
+        sensitivity,
+        sensitivity_record,
+        ip_posterior,
     )

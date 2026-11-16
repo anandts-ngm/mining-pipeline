@@ -52,11 +52,16 @@ from .model_support import (
 from .quality import assess_readings, qc_summary
 from .readers import read_line, remote_electrodes
 from .results import (
+    POSTERIOR_RATIO_CHARGEABILITY,
+    POSTERIOR_RATIO_CONDUCTIVITY,
+    POSTERIOR_SD_CHARGEABILITY,
+    POSTERIOR_SD_CONDUCTIVITY,
     REMOTE_AT_INFINITY,
     REMOTE_MODELLED,
     attach_chargeability,
     attach_fit,
     inversion_metadata,
+    posterior_fields,
     remote_electrodes_record,
 )
 from .section_products import chargeable_level
@@ -454,6 +459,8 @@ def _from_chargeability(name: str) -> bool:
         "sensitivity",
         "doi_index",
         "doi_ip_index",
+        POSTERIOR_SD_CHARGEABILITY,
+        POSTERIOR_RATIO_CHARGEABILITY,
     )
 
 
@@ -1271,6 +1278,16 @@ def _model_fields(
     )
     if sparse is not None:
         models["chargeability_sparse_mv_v"] = full(sparse)
+    # The resistivity's posterior fields come from the one DC fit, the chargeability's from each
+    # chargeability fit in the cells it owns.
+    resistivity_fields = posterior_fields(fitted)
+    for name in (POSTERIOR_SD_CONDUCTIVITY, POSTERIOR_RATIO_CONDUCTIVITY):
+        if name in resistivity_fields:
+            models[name] = full(resistivity_fields[name])
+    for name in (POSTERIOR_SD_CHARGEABILITY, POSTERIOR_RATIO_CHARGEABILITY):
+        values = by_fit([posterior_fields(c.fit).get(name) for c in charged])
+        if values is not None:
+            models[name] = full(values)
     for quantity, values in (fitted.ensemble_fields or {}).items():
         models[quantity] = full(values)
     if len(charged) > 1:
@@ -1291,6 +1308,11 @@ def _group_record(c: Charged, record: dict, support, readings: int) -> dict[str,
         "ip": record["ip"],
         "ip_sparse": record["ip_sparse"],
         "depth_of_investigation": record["depth_of_investigation"],
+        **(
+            {"linearised_posterior": {"ip": record["linearised_posterior"]["ip"]}}
+            if "ip" in (record.get("linearised_posterior") or {})
+            else {}
+        ),
         "chargeable_threshold_mv_v": c.threshold,
         "chargeability_held_at_bound": c.held.record(c.core),
         "footprint_wkt": c.ground[0].wkt,

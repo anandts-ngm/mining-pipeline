@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import gc
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
@@ -190,6 +190,7 @@ def _scalar_inversion(
     upper=1.0,
     sensitivity_weighting: bool = True,
     beta: float | None = None,
+    on_fitted: Callable[[Any, np.ndarray], None] | None = None,
 ):
     tiles, entries = _forward_plan(mesh, active, prepared, settings, 1)
     storage = sensitivity_storage(
@@ -214,6 +215,7 @@ def _scalar_inversion(
             upper=upper,
             sensitivity_weighting=sensitivity_weighting,
             beta=beta,
+            on_fitted=on_fitted,
         )
     if diagnostics is not None:
         diagnostics.update(storage)
@@ -238,6 +240,7 @@ def _scalar_fit(
     upper,
     sensitivity_weighting=True,
     beta=None,
+    on_fitted=None,
 ):
     """Scalar susceptibility inversion.
 
@@ -247,7 +250,9 @@ def _scalar_fit(
     petrophysical constraints. ``sensitivity_weighting`` scales the regularisation by each
     cell's sensitivity, so the model can place sources at depth; the depth-of-investigation
     pair runs without it. ``beta`` fixes the trade-off instead of cooling it to the target
-    misfit, and the fit runs until its objective settles.
+    misfit, and the fit runs until its objective settles. ``on_fitted(problem, model)`` is
+    called with the kept fit's SimPEG problem while its kernel is still held, for what needs
+    the Hessian the fit minimised (``core/linearised_posterior.py``).
     """
 
     from simpeg import (
@@ -378,6 +383,8 @@ def _scalar_fit(
     model, optimizer, problem, schedule = run.model, run.optimizer, run.problem, run.schedule
     predicted = _restore_order(simulation.dpred(model), order)
     sensitivity = _weighted_sensitivity(simulation, model, misfit)
+    if on_fitted is not None:
+        on_fitted(problem, model)
     if diagnostics is not None:
         diagnostics.update(_optimizer_diagnostics(optimizer, problem))
         diagnostics.update(stop_reason(optimizer, schedule))
@@ -490,7 +497,14 @@ def _history(directive) -> dict[str, list[float]]:
 
 
 def _vector_inversion(
-    mesh, active, prepared, *, diagnostics: dict | None = None, settings=None, amplitude_upper=None
+    mesh,
+    active,
+    prepared,
+    *,
+    diagnostics: dict | None = None,
+    settings=None,
+    amplitude_upper=None,
+    on_fitted: Callable[[Any, np.ndarray], None] | None = None,
 ):
     tiles, entries = _forward_plan(mesh, active, prepared, settings, 3)
     storage = sensitivity_storage(
@@ -507,6 +521,7 @@ def _vector_inversion(
             diagnostics=diagnostics,
             settings=settings,
             amplitude_upper=amplitude_upper,
+            on_fitted=on_fitted,
         )
     if diagnostics is not None:
         diagnostics.update(storage)
@@ -514,7 +529,16 @@ def _vector_inversion(
 
 
 def _vector_fit(
-    mesh, active, prepared, *, tiles=None, resources, diagnostics, settings, amplitude_upper
+    mesh,
+    active,
+    prepared,
+    *,
+    tiles=None,
+    resources,
+    diagnostics,
+    settings,
+    amplitude_upper,
+    on_fitted=None,
 ):
     """Magnetisation vector inversion: a smooth Cartesian fit cooled to the target misfit, then a
     sparse spherical fit started from it when ``inversion_irls_iterations`` allows sparse cycles.
@@ -523,7 +547,8 @@ def _vector_fit(
     trade-off that puts it at the target misfit (``_landed``), and the record's
     ``spherical`` entry says that stage did not run (``model_quality.mvi_model_stage`` reads the
     stage that made the model). ``amplitude_upper`` bounds the spherical amplitude, so it needs
-    that stage.
+    that stage. ``on_fitted(problem, model)`` is called with that smooth Cartesian fit's problem
+    when it is the model; a spherical model's posterior is not estimated.
     """
 
     from simpeg import (
@@ -668,6 +693,8 @@ def _vector_fit(
     if irls == 0:
         vector = cartesian.reshape((count, 3), order="F")
         predicted = _restore_order(simulation.dpred(cartesian), order)
+        if on_fitted is not None:
+            on_fitted(problem, cartesian)
         spherical_record: dict = {
             "ran": False,
             "reason": "inversion_irls_iterations is 0: the smooth Cartesian fit is the model",

@@ -22,7 +22,13 @@ from .geometry import (
 from .inversion import solve_models
 from .model_support import electrical_model_support
 from .quality import REPEAT_SPREAD_DC, assess_readings, qc_summary
-from .results import REMOTE_CORRECTED, attach_fit, inversion_metadata, remote_electrodes_record
+from .results import (
+    REMOTE_CORRECTED,
+    attach_fit,
+    inversion_metadata,
+    posterior_fields,
+    remote_electrodes_record,
+)
 from .section_products import (
     METAL_FACTOR,
     NORMALIZED_CHARGEABILITY,
@@ -245,6 +251,8 @@ def invert_line(
     )
     if fitted.sparse_ip is not None:
         cells["chargeability_sparse_mv_v"] = fitted.sparse_ip.model * 1000
+    for quantity, values in posterior_fields(fitted).items():
+        cells[quantity] = values
     for quantity, values in (fitted.ensemble_fields or {}).items():
         cells[quantity] = values
     cells = cells[in_core].reset_index(drop=True)

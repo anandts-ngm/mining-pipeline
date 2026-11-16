@@ -163,6 +163,16 @@ def _validate(settings, dimension):
         not math.isfinite(x) or x <= 0 for x in settings.regularization_lengths
     ):
         raise ValueError("regularization_lengths must contain one positive scale per dimension")
+    if not isinstance(settings.posterior_sd, bool):
+        raise ValueError("posterior_sd must be true or false")
+    for name, least in (
+        ("posterior_max_rank", 1),
+        ("posterior_period_cells", 2),
+        ("posterior_check_cells", 0),
+    ):
+        value = getattr(settings, name)
+        if type(value) is not int or value < least:
+            raise ValueError(f"{name} must be a whole number of at least {least}")
     if not 0 < settings.weakly_chargeable_fraction < 1:
         raise ValueError("weakly_chargeable_fraction must be between zero and one")
     split = settings.resistivity_split_ohm_m
@@ -414,6 +424,18 @@ class InversionSettings:
     resistivity_split_ohm_m: float | None = None
     #: Depths below surface at which each section is cut into plan-map strips.
     strip_depths_m: tuple[float, ...] = (50.0, 100.0, 150.0, 200.0)
+    #: Write each base fit's per-cell standard deviation from its linearised posterior
+    #: (``core/linearised_posterior.py``), and its ratio to the regularisation's own:
+    #: ``posterior_sd_log10_conductivity``, ``posterior_sd_chargeability_mv_v`` and their
+    #: ``posterior_sd_ratio_*``. It changes no model. At most ``posterior_max_rank`` directions
+    #: of the readings are kept, two sensitivity products each; two cells probed together lie
+    #: at least ``posterior_period_cells - 1`` core cells apart along some axis, at that number
+    #: squared (a section) or cubed (a joint model) of sparse solves; ``posterior_check_cells``
+    #: cells are solved exactly to measure the estimate's error.
+    posterior_sd: bool = False
+    posterior_max_rank: int = 2000
+    posterior_period_cells: int = 8
+    posterior_check_cells: int = 16
 
     def __post_init__(self):
         # Declarations arrive as JSON objects from a configuration or a recorded run.
@@ -447,6 +469,14 @@ PRODUCT_ONLY_SETTINGS = frozenset(
 #: Settings that say how a run's fits are scheduled, never what a fit is. A checkpointed fit
 #: does not depend on them, so a run resumed with another count reuses its fits.
 SCHEDULING_SETTINGS = frozenset({"line_workers"})
+
+
+#: Settings of the linearised posterior estimated after a fit. The fit does not depend on them,
+#: so a checkpointed fit is reused whatever they say; the posterior's own checkpoint is keyed on
+#: them (``checkpoints.cached_spread``).
+POSTERIOR_SETTINGS = frozenset(
+    {"posterior_sd", "posterior_max_rank", "posterior_period_cells", "posterior_check_cells"}
+)
 
 
 def section_settings(declared: Mapping[str, Any]) -> InversionSettings:

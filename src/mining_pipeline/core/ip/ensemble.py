@@ -140,6 +140,7 @@ def run(
                 sensitivity_ensemble=False,
                 doi_method="sensitivity",
                 sparse_ip=False,
+                posterior_sd=False,
                 uncertainty_scale=settings.uncertainty_scale * noise,
                 regularization_lengths=tuple(v * length for v in settings.regularization_lengths),
             )

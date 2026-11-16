@@ -38,6 +38,7 @@ from mining_pipeline.core.magnetics.model_quality import (
     mvi_model_stage,
     settings_fit_quality,
 )
+from mining_pipeline.core.magnetics.posterior import PosteriorHook, scalar_fields, vector_fields
 from mining_pipeline.core.magnetics.receiver_heights import stand_above_ground
 from mining_pipeline.core.magnetics.repeat_pairs import bin_planes
 from mining_pipeline.core.magnetics.response_validation import (
@@ -355,8 +356,30 @@ def _scalar_models(fit, options, region, outputs, response_validation, metrics) 
     depths, core, volumes = region
     mesh, active, prepared, settings = fit.mesh, fit.active, fit.prepared, fit.settings
     diagnostics: dict[str, object] = {}
+    hook = (
+        PosteriorHook(
+            mesh,
+            active,
+            settings,
+            held_of=lambda values: held_at_bounds(values, options["lower"], options["upper"]),
+            population=core,
+        )
+        if settings.inversion_posterior_sd != "off"
+        else None
+    )
     model, predicted, sensitivity = _scalar_inversion(
-        mesh, active, prepared, diagnostics=diagnostics, settings=settings, **options
+        mesh,
+        active,
+        prepared,
+        diagnostics=diagnostics,
+        settings=settings,
+        on_fitted=hook,
+        **options,
+    )
+    posterior_fields, posterior = (
+        scalar_fields(hook, core, float(np.max(options["upper"]) - np.min(options["lower"])))
+        if hook is not None and hook.estimate is not None
+        else ({}, None)
     )
     started = perf_counter()
     pair_fields, pair_metadata = estimate_scalar_doi(
@@ -400,6 +423,7 @@ def _scalar_models(fit, options, region, outputs, response_validation, metrics) 
             "depth_below_surface_m": depths,
             IN_CORE: np.asarray(core, dtype=float),
             SUSCEPTIBILITY_AT_BOUND: held.astype(float),
+            **posterior_fields,
         },
         fit.scope_dir / f"{fit.scope}_Scalar_Susceptibility_Model_v01.vtu",
         settings.target_epsg,
@@ -411,6 +435,7 @@ def _scalar_models(fit, options, region, outputs, response_validation, metrics) 
         "model": model,
         "predicted": predicted,
         "sensitivity": sensitivity,
+        "posterior": posterior,
         "diagnostics": diagnostics,
         "quality": settings_fit_quality(
             settings, prepared["observed"], predicted, prepared["uncertainty"], diagnostics
@@ -432,9 +457,33 @@ def _vector_models(fit, region, outputs, response_validation, metrics) -> dict:
     depths, core, volumes = region
     mesh, active, prepared, settings = fit.mesh, fit.active, fit.prepared, fit.settings
     diagnostics: dict[str, object] = {}
-    vector, predicted, sensitivity = _vector_inversion(
-        mesh, active, prepared, diagnostics=diagnostics, settings=settings
+    ceiling = float(settings.inversion_mvi_amplitude_upper_si)
+    # Only a smooth Cartesian model is fitted in the components the posterior is estimated in;
+    # bounded in each, a cell is held where its largest component is.
+    hook = (
+        PosteriorHook(
+            mesh,
+            active,
+            settings,
+            held_of=lambda values: held_at_bounds(np.abs(values).max(axis=1), 0.0, ceiling),
+            population=core,
+            components=3,
+        )
+        if settings.inversion_posterior_sd == "both"
+        else None
     )
+    vector, predicted, sensitivity = _vector_inversion(
+        mesh, active, prepared, diagnostics=diagnostics, settings=settings, on_fitted=hook
+    )
+    posterior_fields, posterior = {}, None
+    if hook is not None and hook.estimate is not None:
+        posterior_fields, posterior = vector_fields(hook, vector, core, ceiling)
+    elif hook is not None:
+        posterior = {
+            "status": "NOT_ESTIMATED",
+            "reason": "the model is the sparse spherical stage's, whose lp-norm objective in "
+            "amplitude and angles has no Gaussian posterior here",
+        }
     amplitude = np.linalg.norm(vector, axis=1)
     products = units.vector_products(
         vector, prepared["amplitude"], prepared["inclination"], prepared["declination"]
@@ -471,7 +520,6 @@ def _vector_models(fit, region, outputs, response_validation, metrics) -> dict:
         basis="sensitivity",
     )
     _doi_metrics(metrics, f"{fit.scope}_mvi_doi", doi)
-    ceiling = float(settings.inversion_mvi_amplitude_upper_si)
     spherical = bool((diagnostics.get("spherical") or {}).get("ran", True))  # ty: ignore[unresolved-attribute]
     # The spherical stage bounds the amplitude; without it the smooth Cartesian fit is the
     # model, bounded in each component, so a cell is held where its largest component is.
@@ -497,6 +545,7 @@ def _vector_models(fit, region, outputs, response_validation, metrics) -> dict:
             "depth_below_surface_m": depths,
             IN_CORE: np.asarray(core, dtype=float),
             AMPLITUDE_AT_BOUND: held.astype(float),
+            **posterior_fields,
         },
         fit.scope_dir / f"{fit.scope}_MVI_Sparse_Spherical_Model_v01.vtu",
         settings.target_epsg,
@@ -508,6 +557,7 @@ def _vector_models(fit, region, outputs, response_validation, metrics) -> dict:
         "model": vector,
         "predicted": predicted,
         "sensitivity": sensitivity,
+        "posterior": posterior,
         "products": products,
         "diagnostics": diagnostics,
         "quality": settings_fit_quality(
@@ -751,6 +801,16 @@ def _scope_record(
         else "Smooth Cartesian inversion cooled to the target misfit; no sparse spherical stage",
         "depth_of_investigation": scalar["doi"],
         "mvi_depth_of_investigation": NO_MVI_DOI if vector is None else vector["doi"],
+        **(
+            {
+                "linearised_posterior": {
+                    "scalar": scalar["posterior"],
+                    **({"mvi": vector["posterior"]} if vector and vector["posterior"] else {}),
+                }
+            }
+            if scalar["posterior"] is not None
+            else {}
+        ),
         "susceptibility_outside_core": scalar["outside_core"],
         "regularization": {
             "scalar": {
