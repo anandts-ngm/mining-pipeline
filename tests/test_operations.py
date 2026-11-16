@@ -249,6 +249,7 @@ def test_a_package_binds_the_run_it_draws_and_the_models_its_specification_names
         terrain_run,
         geology_run,
         value_run,
+        satellite_run,
         settings_base,
         **parameters,
     ):
@@ -257,6 +258,7 @@ def test_a_package_binds_the_run_it_draws_and_the_models_its_specification_names
             compare_run=compare_run,
             structure_runs=(magnetics_run, terrain_run, geology_run),
             value_run=value_run,
+            satellite_run=satellite_run,
             settings_base=settings_base,
             parameters=parameters,
         )
@@ -293,6 +295,7 @@ def test_a_package_binds_the_run_it_draws_and_the_models_its_specification_names
         "compare_run": None,
         "structure_runs": (magnetics, None, None),
         "value_run": None,
+        "satellite_run": None,
         "settings_base": work,
         "parameters": parameters,
     }
@@ -318,8 +321,8 @@ def test_an_ip_package_binds_every_run_it_draws_and_refuses_unread_settings(proj
     native.write_text(json.dumps({"project": "P", "epsg": 32649, "boundary": boundary.name}))
     calls = {}
 
-    def execute(spec, output, *, ip_runs):
-        calls.update(ip_runs=ip_runs)
+    def execute(spec, output, *, ip_runs, satellite_run):
+        calls.update(ip_runs=ip_runs, satellite_run=satellite_run)
         (output / "package").mkdir(parents=True, exist_ok=True)
         for name in (
             "IP_Package.pdf",
@@ -342,10 +345,10 @@ def test_an_ip_package_binds_every_run_it_draws_and_refuses_unread_settings(proj
     } <= bound
     result = operation.run(_context(cfg, register, operation))
     # The IP package draws the sections alone; it takes no joint 3-D models.
-    assert calls == {"ip_runs": runs}
+    assert calls == {"ip_runs": runs, "satellite_run": None}
     assert "ip_volume_runs" not in operation_spec("ip.package").input_keys
     volumes = operation_spec("ip.volume-package")
-    assert volumes.input_keys == ("ip_runs", "ip_volume_runs")
+    assert volumes.input_keys == ("ip_runs", "ip_volume_runs", "satellite_run")
     assert all("_IP_3D_Package" in output for output in volumes.required_outputs)
     report = operation.qaqc(_context(cfg, register, operation))
     assert {item.decision for item in report.items} == {Decision.PASS}
@@ -502,8 +505,8 @@ def test_a_magnetics_package_binds_its_run_and_refuses_unread_settings(project, 
     native.write_text(json.dumps(settings))
     calls = {}
 
-    def execute(spec, magnetics_run, output):
-        calls.update(spec=spec, magnetics_run=magnetics_run)
+    def execute(spec, magnetics_run, output, *, satellite_run):
+        calls.update(spec=spec, magnetics_run=magnetics_run, satellite_run=satellite_run)
         package = output / "package"
         package.mkdir(parents=True, exist_ok=True)
         for name in (".pdf", "_Facts.json", ".gpkg", ".qgz", "_Sources.csv", "_Index.json"):
@@ -519,7 +522,7 @@ def test_a_magnetics_package_binds_its_run_and_refuses_unread_settings(project, 
     assert (governance / "File_Inventory.csv").resolve() in bound
     ctx = _context(cfg, register, operation)
     operation.run(ctx)
-    assert calls == {"spec": native.resolve(), "magnetics_run": run}
+    assert calls == {"spec": native.resolve(), "magnetics_run": run, "satellite_run": None}
     assert all(item.decision is Decision.PASS for item in operation.qaqc(ctx).items)
     with pytest.raises(ValueError, match="belong in the native source_spec"):
         _invocation(
@@ -556,8 +559,8 @@ def test_a_licence_project_binds_every_package_it_draws_and_its_outlines(project
     native.write_text(json.dumps({"project": "P", "epsg": 32649, "boundary": boundary.name}))
     calls = {}
 
-    def execute(spec, output, *, package_runs):
-        calls.update(spec=spec, package_runs=package_runs)
+    def execute(spec, output, *, package_runs, satellite_run):
+        calls.update(spec=spec, package_runs=package_runs, satellite_run=satellite_run)
         folder = output / "project"
         folder.mkdir(parents=True, exist_ok=True)
         for name in (".qgz", "_Facts.json", "_Sources.csv", "_Index.json"):
@@ -571,7 +574,7 @@ def test_a_licence_project_binds_every_package_it_draws_and_its_outlines(project
     assert {boundary, *((r / "package" / f"{r.name}.gpkg").resolve() for r in runs)} <= bound
     ctx = _context(cfg, register, operation)
     operation.run(ctx)
-    assert calls == {"spec": native.resolve(), "package_runs": runs}
+    assert calls == {"spec": native.resolve(), "package_runs": runs, "satellite_run": None}
     assert all(item.decision is Decision.PASS for item in operation.qaqc(ctx).items)
     native.write_text(json.dumps({"project": "P", "epsg": 32649, "boundary": "x", "dpi": 300}))
     with pytest.raises(ValueError, match="no consumer reads"):

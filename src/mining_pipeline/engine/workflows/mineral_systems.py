@@ -33,11 +33,12 @@ def execute(
 ) -> dict[str, Any]:
     """Map the indicators of ``satellite_run`` and ``geology_run`` (scientific folders; at least
     one is needed) into ``output`` and draw the package, whose Sources list every file behind
-    the runs and the specification (``package_layers.package_lineage``)."""
+    the runs and the specification (``package_layers.package_lineage``). The satellite run's
+    natural colour, where it holds one, is the package maps' faded background."""
 
     from mining_pipeline.core.remote_sensing import mineral_systems as core
     from mining_pipeline.core.spatial.vector_io import read_boundary, read_layer_in, to_target_crs
-    from mining_pipeline.engine.workflows.package_layers import package_lineage
+    from mining_pipeline.engine.workflows.package_layers import background, package_lineage
     from mining_pipeline.products.mineral_systems_sheets import write_package
 
     if satellite_run is None and geology_run is None:
@@ -62,11 +63,12 @@ def execute(
     )
     runs = [Path(run) for run in (satellite_run, geology_run) if run is not None]
     own = [spec_path, *source_paths({k: v for k, v in document.items() if k != "provenance"}, base)]
+    terrain = beside(package.terrain, base) if package.terrain else None
     facts = write_package(
         summary,
         output,
         area=area,
-        terrain=beside(package.terrain, base) if package.terrain else None,
+        terrain=terrain,
         structures=[
             (item.description, list(read_vector(item.path, item.layer).geometry.dropna()))
             for item in spec.structures
@@ -78,6 +80,7 @@ def execute(
         provenance=package_lineage(package, base, runs, own),
         satellite_run=satellite_run,
         geology_run=geology_run,
+        background=background(satellite_run, boundary=area, terrain=terrain),
     )
     return {
         "systems": {

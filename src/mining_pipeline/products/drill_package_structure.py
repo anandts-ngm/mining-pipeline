@@ -68,6 +68,8 @@ def structure_figure(D: PackageDrawing):
     shade, extent = hillshade_grid(S.terrain_path, S.epsg, (x0 - 60, y0 - 60, x1 + 60, y1 + 60))
     ax.imshow(shade, extent=extent, cmap=color_ramps.colormap("hillshade"), alpha=0.55, zorder=0,
               interpolation="bilinear")  # fmt: skip
+    if D.background is not None:
+        D.background.draw(ax, extent, S.epsg, shade / 255.0)
     if M.tilt is not None:
         grid, tilt_extent = M.tilt
         ax.imshow(grid, extent=tilt_extent, cmap=color_ramps.colormap("tilt_derivative"),

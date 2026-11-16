@@ -79,11 +79,14 @@ def execute(
     *,
     terrain_run: Path | None = None,
     magnetics_run: Path | None = None,
+    satellite_run: Path | None = None,
 ) -> dict[str, Any]:
-    """Read, analyse and draw the licence's structures into ``output/package``."""
+    """Read, analyse and draw the licence's structures into ``output/package``;
+    ``satellite_run`` adds its natural colour as the maps' faded background."""
 
     from mining_pipeline.core.geology import structural_analysis, structures
     from mining_pipeline.engine.workflows.package_layers import (
+        background,
         package_lineage,
         presentation_layers,
     )
@@ -109,13 +112,14 @@ def execute(
         measurements.frame, lines, areas=drawn["areas"], frame=(west, south, east, north),
         settings=spec.analysis,
     )  # fmt: skip
-    runs = [Path(run) for run in (terrain_run, magnetics_run) if run is not None]
+    runs = [Path(run) for run in (terrain_run, magnetics_run, satellite_run) if run is not None]
     own = [spec_path, *source_paths({k: v for k, v in document.items() if k != "provenance"}, base)]
     facts = write_package(
         Path(output), spec, analysis, measurements, traces, lines,
         boundary=boundary, areas=drawn["areas"], terrain=drawn["terrain"],
         geology=drawn.get("geology", ()), lineament_sources=lineament_sources,
         provenance=package_lineage(spec, base, runs, own),
+        background=background(satellite_run, boundary=boundary, terrain=drawn["terrain"]),
     )  # fmt: skip
     return {
         "package": f"package/{facts['pdf']}",

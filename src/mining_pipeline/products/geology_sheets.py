@@ -65,10 +65,12 @@ class Drawing:
     sources: list[dict[str, Any]]
     set_aside: Any
     created: str
+    #: The satellite background under the maps (``satellite_background.Background``), if any.
+    background: Any = None
     shade: sheet_package.FrameShade = field(init=False)
 
     def __post_init__(self) -> None:
-        self.shade = sheet_package.FrameShade(self.terrain, self.epsg)
+        self.shade = sheet_package.FrameShade(self.terrain, self.epsg, self.background)
 
     def frame(self, area: str | None = None) -> tuple[float, float, float, float]:
         """The (west, east, south, north) frame of the licence or an area, to the map's shape."""

@@ -14,7 +14,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -22,6 +22,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import map_sheets
 from mining_pipeline.products.geology_map import GeologyMap, check_areas
+
+if TYPE_CHECKING:
+    from mining_pipeline.products.satellite_background import Background
 
 __all__ = [
     "AreaOutline",
@@ -157,18 +160,31 @@ def to_aspect(frame, aspect: float) -> tuple[float, float, float, float]:
 
 @dataclass
 class FrameShade:
-    """The hillshade under a package's map frames, each frame's computed once."""
+    """The ground under a package's map frames, each frame's computed once: the terrain's
+    hillshade, or, where the package draws a satellite ``background``, a ``map_sheets.Ground`` of
+    the hillshade and the background. ``map_sheets.draw_relief`` draws either."""
 
     terrain: Path | None
     epsg: int
-    _frames: dict[tuple[float, ...], np.ndarray | None] = field(default_factory=dict, repr=False)
+    background: Background | None = None
+    _frames: dict[tuple[float, ...], Any] = field(default_factory=dict, repr=False)
 
-    def __call__(self, frame) -> np.ndarray | None:
-        if self.terrain is None:
+    def __call__(self, frame) -> np.ndarray | map_sheets.Ground | None:
+        if self.terrain is None and self.background is None:
             return None
         key = tuple(round(value, 1) for value in frame)
         if key not in self._frames:
-            self._frames[key] = map_sheets.frame_hillshade(self.terrain, frame, self.epsg)
+            light = (
+                map_sheets.frame_hillshade(self.terrain, frame, self.epsg)
+                if self.terrain is not None
+                else None
+            )
+            ground = (
+                self.background.ground(frame, self.epsg, light)
+                if self.background is not None
+                else None
+            )
+            self._frames[key] = light if ground is None else ground
         return self._frames[key]
 
 

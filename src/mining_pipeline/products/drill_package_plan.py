@@ -257,6 +257,8 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
         zorder=0,
         interpolation="bilinear",
     )
+    if D.background is not None:
+        D.background.draw(ax, extent, S.epsg, shade / 255.0, credit=not detail)
     for frame in S.coverage:
         for geometry in frame.geometry:
             for part in getattr(geometry, "geoms", [geometry]):

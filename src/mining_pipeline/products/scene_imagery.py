@@ -22,6 +22,12 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.products import color_ramps, mineral_systems, satellite
+from mining_pipeline.products.satellite_background import (
+    NATURAL_COLOUR_MAXIMUM,
+    natural_colour_scene,
+    relief_shaded,
+    srgb_image,
+)
 from mining_pipeline.products.scene_compose import ground_image, outline_rings
 
 __all__ = [
@@ -30,6 +36,7 @@ __all__ = [
     "mineral_system_drapes",
     "mineral_system_overlays",
     "natural_colour_drape",
+    "relief_shaded",
     "satellite_drapes",
     "zonation_drapes",
 ]
@@ -111,66 +118,26 @@ def satellite_drapes(run: Path, label: str, epsg: int) -> list[dict]:
     return drapes
 
 
-#: The natural-colour drape's display: surface reflectance from 0 to ``NATURAL_COLOUR_MAXIMUM``
-#: mapped onto the display range and sRGB-encoded (IEC 61966-2-1), the same for the red, green
-#: and blue bands, so the colours stay as the eye sees the ground. A stretch per band, as the
-#: run's composites take, would shift the hues.
-NATURAL_COLOUR_MAXIMUM = 0.3
-
-
 def natural_colour_drape(
     run: Path, label: str, epsg: int, within=None, terrain: Path | None = None
 ) -> dict | None:
     """A Sentinel-2 L2A natural-colour image (bands B4, B3 and B2) of a ``remote-sensing.process``
     run as a ground image, from the scene whose usable-pixel mask is clearest of cloud and shadow
     over ``within`` (the licence; the whole scene where none is given), the later scene where two
-    are as clear; clear where any band holds no value, hidden when the page opens. ``None`` where
-    the run holds no Sentinel-2 natural-colour layer. Its ``selection`` records each scene's
+    are as clear (``satellite_background.natural_colour_scene``, the scene the packages'
+    backgrounds draw too); clear where any band holds no value, hidden when the page opens.
+    ``None`` where the run holds no Sentinel-2 natural-colour layer. Its ``selection`` records each scene's
     usable share and the one drawn. With ``terrain`` (the view's elevation raster) it also
     carries ``relief_shaded``, the same image shaded by the terrain (:func:`relief_shaded`)."""
 
-    import rasterio
-    from rasterio.features import geometry_mask
-
-    run = Path(run)
-    layers = json.loads((run / SATELLITE_STYLES).read_text(encoding="utf-8")).get("layers", [])
-    scenes = []
-    for layer in layers:
-        scene = str(layer.get("scene_id") or "")
-        if layer.get("name") != "NaturalRGB" or not scene.startswith("S2"):
-            continue
-        mask = next(
-            (
-                run / other["path"]
-                for other in layers
-                if other.get("scene_id") == scene and other.get("name") == "UsablePixelMask"
-            ),
-            None,
-        )
-        share = None
-        if mask is not None and mask.is_file():
-            with rasterio.open(mask) as dataset:
-                usable = dataset.read(1, masked=True)
-                counted = ~np.ma.getmaskarray(usable)
-                if within is not None:
-                    shapes = within.to_crs(dataset.crs.to_wkt()).geometry
-                    counted &= ~geometry_mask(
-                        [shape for shape in shapes if shape is not None],
-                        out_shape=usable.shape,
-                        transform=dataset.transform,
-                    )
-                share = float((usable.filled(0)[counted] == 1).mean()) if counted.any() else None
-        scenes.append((scene, layer, share))
-    if not scenes:
+    chosen = natural_colour_scene(Path(run), within=within)
+    if chosen is None:
         return None
-    scene, layer, share = max(
-        scenes, key=lambda item: (item[2] if item[2] is not None else -1.0, item[0])
-    )
-    path = run / layer["path"]
+    path = chosen.path
     values, extent = _read_in(path, [1, 2, 3], epsg)
     linear = np.clip(np.nan_to_num(values / NATURAL_COLOUR_MAXIMUM), 0.0, 1.0)
     valid = np.isfinite(values).all(axis=0)
-    date = _scene_date(scene)
+    date = chosen.date
     note = (
         f"{path.name}: Sentinel-2 L2A surface reflectance, bands B4, B3 and B2, each shown from 0 "
         f"to {NATURAL_COLOUR_MAXIMUM:g} with the same sRGB gamma, so the colours stay natural."
@@ -186,17 +153,11 @@ def natural_colour_drape(
         "name": f"Sentinel-2 natural colour, {date}",
         "group": f"Satellite ({label})",
         "extent": extent,
-        **ground_image(_srgb_image(linear, valid), extent),
+        **ground_image(srgb_image(linear, valid), extent),
         "role": "optical_context",
         "legend": legend,
         "visible_default": False,
-        "selection": {
-            "scene": scene,
-            "file": str(layer["path"]),
-            "usable_share": {item[0]: item[2] for item in scenes},
-            "basis": "the scene whose usable-pixel mask (cloud and shadow screened) is clearest "
-            + ("over the licence" if within is not None else "over the scene"),
-        },
+        "selection": chosen.selection(),
     }
     if terrain is not None:
         shade = relief_shaded(terrain, extent, epsg, linear.shape[1:])
@@ -204,7 +165,7 @@ def natural_colour_drape(
             "name": f"Sentinel-2 natural colour shaded by the terrain, {date}",
             "group": f"Satellite ({label})",
             "extent": extent,
-            **ground_image(_srgb_image(np.clip(linear * shade, 0.0, 1.0), valid), extent),
+            **ground_image(srgb_image(np.clip(linear * shade, 0.0, 1.0), valid), extent),
             "role": "optical_context",
             "shaded_by_terrain": True,
             "legend": {
@@ -218,50 +179,6 @@ def natural_colour_drape(
             "visible_default": False,
         }
     return drape
-
-
-def relief_shaded(terrain: Path, extent, epsg: int, shape: tuple[int, int]) -> np.ndarray:
-    """What an image of ``shape`` over ``extent`` is multiplied by to shade it by the terrain:
-    the light the packages' hillshade (sun 315/45, ``map_sheets.hillshade``) gives each cell over
-    the light it gives flat ground. A Lambertian surface reflects in proportion to that light, so
-    flat ground keeps its colour, a slope facing the sun brightens and one facing away darkens; it
-    is a display of relief, not a correction of the reflectance. One where the terrain holds no
-    value."""
-
-    from mining_pipeline.products import map_sheets
-
-    height, width = shape
-    west, south, east, north = extent
-    light = map_sheets.frame_hillshade(terrain, (west, east, south, north), epsg, pixels=width)
-    if light is None:
-        return np.ones(shape)
-    if light.shape != (height, width):
-        rows = np.minimum((np.arange(height) + 0.5) * light.shape[0] // height, light.shape[0] - 1)
-        light = light[rows.astype(int)]
-    flat = float(map_sheets.hillshade(np.zeros((3, 3)), 1.0)[1, 1])
-    return np.where(np.isfinite(light), light / flat, 1.0)
-
-
-def _srgb_image(linear: np.ndarray, valid: np.ndarray) -> np.ndarray:
-    """Three bands of linear display values (0 to 1) as an sRGB image (IEC 61966-2-1), clear
-    where ``valid`` is not."""
-
-    encoded = np.where(
-        linear <= 0.0031308, 12.92 * linear, 1.055 * np.power(linear, 1 / 2.4) - 0.055
-    )
-    image = np.zeros((*linear.shape[1:], 4), dtype=np.uint8)
-    image[..., :3] = np.round(255 * np.moveaxis(encoded, 0, -1))
-    image[..., 3] = np.where(valid, 255, 0)
-    return image
-
-
-def _scene_date(scene: str) -> str:
-    """The acquisition date in a Sentinel-2 scene id (``S2_L2A_20261004T043231_T46TGR``)."""
-
-    import re
-
-    found = re.search(r"_(\d{4})(\d{2})(\d{2})T\d{6}", scene)
-    return "-".join(found.groups()) if found else scene
 
 
 def _read_in(path: Path, bands: list[int], epsg: int) -> tuple[np.ndarray, list[float]]:

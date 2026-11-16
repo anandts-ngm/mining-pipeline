@@ -124,10 +124,12 @@ class _Context:
     volume_scales: dict[tuple[str, str], color_ramps.ColorScale] = field(default_factory=dict)
     #: The declared geological maps (``geology_map.GeologyLayer``).
     geology: tuple = ()
+    #: The satellite background under the plans (``satellite_background.Background``), if any.
+    background: Any = None
     shade: sheet_package.FrameShade = field(init=False)
 
     def __post_init__(self) -> None:
-        self.shade = sheet_package.FrameShade(self.terrain, self.epsg)
+        self.shade = sheet_package.FrameShade(self.terrain, self.epsg, self.background)
 
     def area_of(self, line_id: str) -> str:
         return next((name for name, _, ids, _ in self.areas if line_id in ids), "")
@@ -149,6 +151,7 @@ def write_package(
     provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
     geology: Sequence[Any] = (),
     kind: str = SECTIONS,
+    background=None,
 ) -> dict[str, Any]:
     """Draw ``lines`` (``core.ip.package.PackageLine``) into ``output/package`` with the
     package's facts and standard outputs beside them: their 2.5-D sections (``kind``
@@ -162,7 +165,9 @@ def write_package(
     (``package_layers.package_lineage``). ``geology``, the declared geological maps
     (``geology_map.GeologyLayer``), are filled under the plans, an area's own map on its plan,
     and written as layers of the group ``Geology``: filled beneath the lines, or, where the
-    package draws depth slices, as contacts above them. Returns the facts.
+    package draws depth slices, as contacts above them. ``background``, a
+    ``satellite_background.Background``, lies faded under the plans and at the bottom of the QGIS
+    project. Returns the facts.
     """
 
     if not lines:
@@ -209,6 +214,7 @@ def write_package(
         volumes=list(volumes),
         kind=kind,
         geology=tuple(geology),
+        background=background,
     )
     for volume in context.volumes:
         for name in ("chargeability", "resistivity"):
@@ -280,6 +286,7 @@ def write_package(
     closing = package_outputs.provenance_sheets(
         project, statements=ip_package_outputs.methods(context), runs=lineage_runs,
         files=lineage_files, epsg=context.epsg, terrain=terrain, sources_name=sources_name,
+        background=background,
     )  # fmt: skip
 
     def footer(file: str) -> str:
@@ -317,6 +324,8 @@ def write_package(
             footer=lambda sheet: footer(files[sheet.name]),
         )
     facts = _facts(context, pdf_path, area_paths, list(files.values()))
+    if background is not None:
+        facts["background"] = background.record()
     atomic_bytes(
         folder / f"{package_stem}_Facts.json", (json.dumps(facts, indent=2) + "\n").encode("utf-8")
     )
@@ -854,12 +863,7 @@ def _map(figure, c: _Context, rect, frame):
     axes.set_xlim(frame[0], frame[1])
     axes.set_ylim(frame[2], frame[3])
     axes.set_aspect("equal", adjustable="box", anchor="C")
-    relief = c.shade(frame)
-    if relief is not None:
-        axes.imshow(
-            relief, cmap=color_ramps.colormap("hillshade"), vmin=0.0, vmax=1.0, extent=frame,
-            origin="upper", interpolation="bilinear", alpha=0.55, zorder=0,
-        )  # fmt: skip
+    map_sheets.draw_relief(axes, c.shade(frame), frame, alpha=0.55)
     map_sheets.graticule(axes, frame, c.epsg)
     map_sheets.scale_bar(axes, frame)
     for geometry in c.boundary:

@@ -154,6 +154,8 @@ class _Context:
     element_ranges: dict[str, tuple[float, float]]
     class_colours: dict[str, str]
     geology: tuple = ()
+    #: The satellite background under the plan (``satellite_background.Background``), if any.
+    background: Any = None
 
     @property
     def classes(self) -> list[str]:
@@ -181,6 +183,7 @@ def write_package(
     terrain: Path | None = None,
     provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
     geology: Sequence[Any] = (),
+    background=None,
 ) -> dict[str, Any]:
     """Draw the run in ``run_folder`` into ``output/package`` with the package's standard
     outputs.
@@ -188,8 +191,9 @@ def write_package(
     ``boundary`` is the licence as a GeoDataFrame and ``areas`` the named outlines (name,
     geometry), both in ``spec.epsg``. ``provenance`` is the package's lineage, its run records
     and source files (``package_layers.package_lineage``). ``geology``, the declared geological
-    maps, are filled under the plan and written as layers of the group ``Geology``. Returns the
-    package's facts, also written beside it.
+    maps, are filled under the plan and written as layers of the group ``Geology``.
+    ``background``, a ``satellite_background.Background``, lies faded under the plan and at the
+    bottom of the QGIS project. Returns the package's facts, also written beside it.
     """
 
     run = read_run(Path(run_folder))
@@ -215,6 +219,7 @@ def write_package(
             name: CLASS_COLOURS[index % len(CLASS_COLOURS)] for index, name in enumerate(classes)
         },
         geology=tuple(geology),
+        background=background,
     )
     strips = [hole for hole in context.collars if _has_strip(context, hole)]
     makers: list[tuple[str, Callable[[], Any]]] = [
@@ -255,6 +260,7 @@ def write_package(
         spec.project, statements=(*METHODS, *geology_map.statement(context.geology)),
         runs=lineage_runs, files=lineage_files,
         epsg=spec.epsg, terrain=terrain, sources_name=f"{package_stem}_Sources.csv",
+        background=background,
     )  # fmt: skip
     pdf_path = folder / f"{package_stem}.pdf"
     pages = sheet_package.write_sheets(
@@ -282,6 +288,8 @@ def write_package(
         "colour_standard": color_ramps.STYLE_VERSION,
         "created": context.created,
     }
+    if background is not None:
+        facts["background"] = background.record()
     atomic_bytes(
         folder / f"{package_stem}_Facts.json",
         (json.dumps(facts, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"),
@@ -291,6 +299,7 @@ def write_package(
     package_outputs.write_outputs(
         folder, package_stem, title=f"{spec.project}: drill holes", epsg=spec.epsg,
         layers=layers, views=views, tables=_tables(context), files=lineage_files,
+        background=background,
     )  # fmt: skip
     package_outputs.write_index(folder, package_stem, project=spec.project, package="drillholes")
     return facts
@@ -553,9 +562,7 @@ def _plan_sheet(c: _Context):
     frame = sheet_package.to_aspect(
         (xs.min() - margin, xs.max() + margin, ys.min() - margin, ys.max() + margin), aspect
     )
-    relief = (
-        map_sheets.frame_hillshade(c.terrain, frame, c.spec.epsg) if c.terrain is not None else None
-    )
+    relief = sheet_package.FrameShade(c.terrain, c.spec.epsg, c.background)(frame)
     axes = map_sheets.base_map(
         figure, rect, frame, epsg=c.spec.epsg, relief=relief, boundary=c.boundary, areas=c.areas,
         geology=geology_map.for_sheet(c.geology),

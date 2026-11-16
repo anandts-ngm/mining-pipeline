@@ -22,7 +22,10 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
 
     refuse_parameters(operation, "magnetics package settings belong in the native source_spec")
     return magnetics_package.execute(
-        native_path(operation), operation.path("magnetics_run"), output
+        native_path(operation),
+        operation.path("magnetics_run"),
+        output,
+        satellite_run=operation.path("satellite_run", optional=True),
     )
 
 
@@ -36,8 +39,8 @@ OPERATION = ScientificOperation(
     id="magnetics.package",
     phase_id="11",
     run=_run,
-    input_keys=("magnetics_run",),
-    run_folder_inputs=("magnetics_run",),
+    input_keys=("magnetics_run", "satellite_run"),
+    run_folder_inputs=("magnetics_run", "satellite_run"),
     native_spec=True,
     native_keys=frozenset(
         {

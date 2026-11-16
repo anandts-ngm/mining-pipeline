@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 import textwrap
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +24,9 @@ __all__ = [
     "BOUNDARY_COLOUR",
     "SHEET_DPI",
     "SHEET_SIZE_IN",
+    "Ground",
     "draw_outline",
+    "draw_relief",
     "exterior",
     "footer",
     "format_value",
@@ -93,6 +96,54 @@ def frame_hillshade(terrain: Path, frame, epsg: int, *, pixels: int = TERRAIN_PI
     stack, cell = raster_to_frame(terrain, bounds, epsg, bands=[1], pixels=pixels)
     elevation = stack[0]
     return hillshade(elevation, cell) if np.isfinite(elevation).any() else None
+
+
+@dataclass(frozen=True)
+class Ground:
+    """A map panel's ground where its package draws a satellite background: the terrain's
+    hillshade (0 to 1, ``None`` without terrain), the background over the same frame (an RGBA
+    image, 0 to 1, north row first), the opacity it is drawn at over the hillshade and the credit
+    naming it (``satellite_background.Background``)."""
+
+    relief: np.ndarray | None
+    image: np.ndarray
+    opacity: float
+    credit: str
+
+
+def draw_relief(axes, relief, frame, *, alpha=None, zorder: float = 0.0, credit: bool = True):
+    """Draw a map's ground over ``frame`` (west, east, south, north) beneath its data.
+
+    ``relief`` is a hillshade (0 to 1), drawn in grey at ``alpha``, or a :class:`Ground`: its
+    hillshade drawn so, then its satellite background over it at the ground's opacity, so the
+    background is clear and only the hillshade shows where the scene holds no value, and, where
+    ``credit``, the background's credit above the scale bar.
+    """
+
+    ground = relief if isinstance(relief, Ground) else None
+    shade = ground.relief if ground is not None else relief
+    if shade is not None:
+        axes.imshow(
+            shade, cmap=color_ramps.colormap("hillshade"), vmin=0.0, vmax=1.0, extent=frame,
+            origin="upper", interpolation="bilinear", alpha=alpha, zorder=zorder,
+        )  # fmt: skip
+    if ground is None:
+        return
+    axes.imshow(
+        ground.image, extent=frame, origin="upper", interpolation="bilinear",
+        alpha=ground.opacity, zorder=zorder,
+    )  # fmt: skip
+    if credit:
+        # Above the scale bar's box (``scale_bar``), at its left edge: the corner where the map's
+        # furniture already stands, clear of the geological legend in the lower right.
+        span = max(frame[1] - frame[0], frame[3] - frame[2])
+        x = frame[0] + (frame[1] - frame[0]) * 0.04 - span * 0.01
+        y = frame[2] + (frame[3] - frame[2]) * 0.04 + span * 0.036
+        box = {"facecolor": "white", "alpha": 0.8, "edgecolor": "none", "pad": 1.0}
+        axes.text(
+            x, y, ground.credit, fontsize=4.8, color="#333333", ha="left", va="bottom", zorder=5,
+            linespacing=1.1, bbox=box,
+        )  # fmt: skip
 
 
 def table(figure, rows, *, x: float, y: float, widths, size: float, bold_first: bool = True):
@@ -425,10 +476,11 @@ def base_map(
     furniture: bool = True,
     geology=(),
 ):
-    """A map panel at ``rect`` over ``frame`` (west, east, south, north): the hillshade
-    ``relief`` where given, the ``geology`` maps (``geology_map.GeologyLayer``) filled pale under
-    everything else, the licence ``boundary`` dashed and the named ``areas`` (name, geometry)
-    outlined, labelled where ``labels``, with the graticule, scale bar and the geology's legend
+    """A map panel at ``rect`` over ``frame`` (west, east, south, north): the hillshade, or the
+    satellite background over it, ``relief`` (:func:`draw_relief`), where given, the ``geology``
+    maps (``geology_map.GeologyLayer``) filled pale under everything else, the licence
+    ``boundary`` dashed and the named ``areas`` (name, geometry) outlined, labelled where
+    ``labels``, with the graticule, scale bar, the geology's legend and the background's credit
     where ``furniture``; a small panel without furniture would be covered by the legend. Returns
     the axes."""
 
@@ -437,13 +489,7 @@ def base_map(
     axes.set_xlim(frame[0], frame[1])
     axes.set_ylim(frame[2], frame[3])
     axes.set_aspect("equal", adjustable="box", anchor="C")
-    if relief is not None:
-        from mining_pipeline.products import color_ramps
-
-        axes.imshow(
-            relief, cmap=color_ramps.colormap("hillshade"), vmin=0.0, vmax=1.0, extent=frame,
-            origin="upper", interpolation="bilinear", alpha=0.6, zorder=0,
-        )  # fmt: skip
+    draw_relief(axes, relief, frame, alpha=0.6, credit=furniture)
     if geology:
         from mining_pipeline.products import geology_map
 

@@ -421,6 +421,7 @@ def write_outputs(
     package_outputs.write_outputs(
         folder, stem, title=title, epsg=c.epsg, layers=layers,
         tables=[*_tables(c, stretches, slices), *tables], files=files, rasters=_rasters(slices),
+        background=c.background,
     )  # fmt: skip
     package_outputs.write_index(folder, stem, project=c.project, package=c.kind)
 

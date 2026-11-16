@@ -153,11 +153,13 @@ def write_package(
     *,
     compare_run: Path | None = None,
     provenance: tuple[Any, Any] = ((), ()),
+    background=None,
 ) -> dict[str, Any]:
     """Draw the package of a loaded scene into ``out/package``; returns its facts.
 
     ``provenance`` is the package's lineage, its run records and source files
     (``package_layers.package_lineage``), for its Sources sheets and sources list.
+    ``background``, a ``satellite_background.Background``, lies faded under the plans.
     """
 
     # The pages are only saved, never shown; an interactive backend would also fail in a worker
@@ -166,6 +168,7 @@ def write_package(
     folder = Path(out) / package_outputs.FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     D = prepare_drawing(S)
+    D.background = background
     sections = {d["name"]: section_for(D, d) for d in S.designs}
     longs = long_sections(D)
     requests: dict[str, np.ndarray] = {}
@@ -282,6 +285,8 @@ def write_package(
         D, folder, package_stem, table=table, survey=survey, tables=tables, files=provenance[1]
     )
     facts = package_facts(D, pdf_path, png, gpkg_layers, hole_data)
+    if background is not None:
+        facts["background"] = background.record()
     atomic_bytes(
         folder / f"{package_stem}_Facts.json",
         (json.dumps(facts, indent=1, ensure_ascii=False, default=_plain)).encode("utf-8"),
