@@ -116,10 +116,17 @@ def design_stage(d: dict) -> str:
     return str(d["row"].get("stage", "INITIAL")) if d["programme"] else "option"
 
 
-def _plan_amount(value, unit: str) -> str:
+def _plan_amount(value, unit: str, se=None) -> str:
+    """An expected value of the plan, with its Monte Carlo standard error where one is given,
+    so a small or negative amount reads as what it is: not clearly different from zero."""
+
     if not np.isfinite(num(value)):
         return "-"
-    return f"USD {num(value) / 1e6:,.2f} M" if unit == "USD" else f"{num(value):.3f}"
+    spread = num(se) if se is not None else float("nan")
+    if unit == "USD":
+        error = f" ± {spread / 1e6:,.2f}" if np.isfinite(spread) else ""
+        return f"USD {num(value) / 1e6:,.2f}{error} M"
+    return f"{num(value):.2f}" + (f" ± {spread:.2f}" if np.isfinite(spread) else "")
 
 
 def _plan_hole(S: PackageScene, design_id: str) -> str:
@@ -165,17 +172,32 @@ def contingent_plan_lines(S: PackageScene) -> list[str]:
     if plan is None or plan.empty:
         return []
     unit = str(plan["unit"].iloc[0])
-    kind = "value of information, USD" if unit == "USD" else "information and target metres"
+    kind = (
+        "value of information, USD"
+        if unit == "USD"
+        else "in the units of the hole search's score: information about the interpretations "
+        "and target metres, less metres drilled"
+    )
     first = plan[plan["step"] == 1].iloc[0]
     out = ["", f"CONTINGENT PLAN ({kind}; the {S.stem}_Contingent_Plan table)"]
-    lines = [
+    opening = (
         f"First hole {_plan_hole(S, str(first['hole']))}; expected value of the plan "
-        f"{_plan_amount(first['plan_value_given_result'], unit)}."
-    ]
+        f"{_plan_amount(first['plan_value_given_result'], unit, first.get('plan_value_given_result_se'))}"
+    )
+    values = getattr(S, "adaptive_values", None) or {}
+    programme, adapting = values.get("fixed_programme"), values.get("adaptive_over_programme")
+    if programme and adapting:
+        opening += (
+            f", against {_plan_amount(programme.get('mean'), unit, programme.get('se'))} for the "
+            f"programme's first {len(programme.get('holes') or [])} holes drilled whatever they "
+            f"log (choosing the next hole after the result adds "
+            f"{_plan_amount(adapting.get('mean'), unit, adapting.get('se'))})"
+        )
+    lines = [opening + "."]
     for _, row in plan[plan["step"] > 1].iterrows():
         next_hole = (
             f"drill {_plan_hole(S, str(row['hole']))} next, adding "
-            f"{_plan_amount(row['hole_value'], unit)}"
+            f"{_plan_amount(row['hole_value'], unit, row.get('hole_value_se'))}"
             if row["hole"] != "stop"
             else "stop"
         )

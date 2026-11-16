@@ -208,8 +208,10 @@ class PackageScene:
     composite_ranges: dict[str, tuple[float, float]]
     designs: list[dict[str, Any]]
     hole_values: pd.DataFrame | None
-    #: The run's contingent plan (``Adaptive_Programme.csv``), empty where it made none.
+    #: The run's contingent plan (``Adaptive_Programme.csv``), empty where it made none, and the
+    #: values its record compares it with (``Adaptive_Programme.json`` ``values``).
     adaptive: pd.DataFrame
+    adaptive_values: dict[str, Any]
 
     def resolve(self, value) -> Path:
         return beside(value, self.spec_path.parent)
@@ -1065,6 +1067,11 @@ def _build_designs(S: PackageScene) -> None:
 
     tables = design_tables(folder, settings.declared, read)
     S.adaptive = pd.DataFrame() if settings.declared else read("Adaptive_Programme.csv")
+    S.adaptive_values = {}
+    record = folder / "Adaptive_Programme.json"
+    if not S.adaptive.empty and record.is_file():
+        S.inputs.append(("designs: Adaptive_Programme.json", record, True))
+        S.adaptive_values = json.loads(record.read_text(encoding="utf-8")).get("values") or {}
     programme, pareto = tables.programme, tables.pareto
     logs, grade_intervals, grade_bins = tables.logs, tables.grade_intervals, tables.grade_bins
     if programme.empty:

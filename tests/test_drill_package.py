@@ -566,7 +566,9 @@ def test_the_run_s_contingent_plan_is_told_on_the_summary_and_the_design_pages(t
         "p_economic_after": 0.31,
         "value_mean_after_usd": 120e6,
         "hole_value": 1.2e6,
+        "hole_value_se": 0.3e6,
         "plan_value_given_result": 2.0e6,
+        "plan_value_given_result_se": 0.1e6,
     }
     pd.DataFrame(
         [
@@ -590,15 +592,28 @@ def test_the_run_s_contingent_plan_is_told_on_the_summary_and_the_design_pages(t
             },
         ]
     ).to_csv(run / "06_designs" / "Adaptive_Programme.csv", index=False)
+    values = {
+        "fixed_programme": {"mean": 1.5e6, "se": 0.2e6, "holes": ["D-0001", "D-0002"]},
+        "adaptive_over_programme": {"mean": 0.5e6, "se": 0.05e6},
+    }
+    (run / "06_designs" / "Adaptive_Programme.json").write_text(
+        json.dumps({"values": values}), encoding="utf-8"
+    )
     settings = PackageSettings(area="Test", declination_date="2026-10-28")
     scene = load_scene(spec, run, settings, tmp_path / "cache")
     words = " ".join(" ".join(summary_lines(scene)).split())
     assert "CONTINGENT PLAN (value of information, USD; the Test_Contingent_Plan table)" in words
-    assert "First hole AR-01 (design D-0001); expected value of the plan USD 2.00 M." in words
+    # The plan is set against the programme's holes drilled regardless, and every amount
+    # carries its standard error, so a small or negative addition reads as no clear gain.
+    assert (
+        "First hole AR-01 (design D-0001); expected value of the plan USD 2.00 ± 0.10 M, against "
+        "USD 1.50 ± 0.20 M for the programme's first 2 holes drilled whatever they log (choosing "
+        "the next hole after the result adds USD 0.50 ± 0.05 M)." in words
+    )
     assert (
         "If AR-01 (design D-0001) logs volcanic 0-200 m, mineralised at 80-100 m (probability "
         "0.60; its target met in 90 % of the models left, P(economic) 0.31, mean USD 120.0 M): "
-        "drill D-0003 next, adding USD 1.20 M." in words
+        "drill D-0003 next, adding USD 1.20 ± 0.30 M." in words
     )
     assert "logs volcanic 0-200 m, no mineralised interval (probability 0.40;" in words
     assert words.index("CONTINGENT PLAN") < words.index("PAGES")
@@ -1107,3 +1122,11 @@ def test_ip_panels_are_smoothed_for_display_line_by_line_as_the_susceptibility_i
     linear = ip_display(values, pick, 2.0, log=False)
     assert linear[10, 5] > shown[10, 5]
     assert ip_display(values, pick, 0.0, log=True) is values
+
+
+def test_a_plan_amount_in_the_search_s_units_carries_its_standard_error():
+    from mining_pipeline.products.drill_package_outputs import _plan_amount
+
+    assert _plan_amount(-0.194, "utility", 0.127) == "-0.19 ± 0.13"
+    assert _plan_amount(1.696, "utility") == "1.70"
+    assert _plan_amount(float("nan"), "utility", 0.1) == "-"
