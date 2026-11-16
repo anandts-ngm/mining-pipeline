@@ -64,14 +64,24 @@ def test_a_missing_copernicus_login_is_asked_for_with_the_secret_hidden(monkeypa
     ]
 
 
-def test_earthdata_is_always_asked_for_even_when_another_login_is_stored(monkeypatch):
-    monkeypatch.setattr(logins, "stored_login", lambda target: Login("x", "y"))
+def test_a_stored_earthdata_login_is_read_without_asking(monkeypatch):
+    stored = {logins.EARTHDATA_TARGET: Login("nasa-user", "kept")}
+    monkeypatch.setattr(logins, "stored_login", stored.get)
+    console = ScriptedConsole()
+    assert logins.earthdata_login(console) == Login("nasa-user", "kept")
+    assert console.asked == []
+
+
+def test_a_missing_earthdata_login_is_asked_for_even_when_another_login_is_stored(monkeypatch):
+    stored = {logins.COPERNICUS_TARGET: Login("x", "y")}
+    monkeypatch.setattr(logins, "stored_login", stored.get)
     console = ScriptedConsole("nasa-user", "typed")
     assert logins.earthdata_login(console).username == "nasa-user"
     assert [hidden for _, hidden in console.asked] == [False, True]
 
 
-def test_an_empty_answer_is_no_login():
+def test_an_empty_answer_is_no_login(monkeypatch):
+    monkeypatch.setattr(logins, "stored_login", lambda target: None)
     with pytest.raises(CredentialError, match="no NASA Earthdata login"):
         logins.earthdata_login(ScriptedConsole("user", ""))
 

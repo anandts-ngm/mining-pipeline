@@ -1,10 +1,10 @@
 """Logins for the satellite data archives, held in memory for one command and never stored.
 
 A login is never written to a file, a specification, a log, a manifest or the repository. The
-one stored login is the owner's Copernicus Data Space account, which the owner put in Windows
-Credential Manager (a generic credential encrypted for their Windows account) under
-``COPERNICUS_TARGET``; it is read from there, and asked for only when it is absent. NASA
-Earthdata is always asked for.
+stored logins are the owner's Copernicus Data Space and NASA Earthdata accounts, which the owner
+put in Windows Credential Manager (generic credentials encrypted for their Windows account) under
+``COPERNICUS_TARGET`` and ``EARTHDATA_TARGET``; each is read from there, and asked for only when
+it is absent.
 
 The questions are written to the console itself, not to standard output: a command whose
 output was piped once hid its login prompt and appeared to hang. Without a console there is no
@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 COPERNICUS_TARGET = "mining-pipeline/copernicus-dataspace"
+EARTHDATA_TARGET = "mining-pipeline/nasa-earthdata"
 
 
 class CredentialError(RuntimeError):
@@ -169,6 +170,6 @@ def copernicus_login(console: Console | None = None) -> Login:
 
 
 def earthdata_login(console: Console | None = None) -> Login:
-    """A NASA Earthdata login, always asked for."""
+    """The stored NASA Earthdata login, or one asked for when none is stored."""
 
-    return prompt_login("NASA Earthdata", console)
+    return stored_login(EARTHDATA_TARGET) or prompt_login("NASA Earthdata", console)
