@@ -49,6 +49,10 @@ __all__ = [
 FLOOR = -80.0
 #: Squared distance between square roots of weights below which two results count as the same.
 SAME = 1e-12
+#: What a contingent plan's outputs present (``AdaptiveSettings.policy``).
+POLICIES = ("lookahead", "eced")
+#: The two forms of ECED's score (``adaptive_eced``).
+ECED_SCORES = ("paper", "relative")
 
 
 @dataclass(frozen=True)
@@ -67,6 +71,17 @@ class AdaptiveSettings:
     best (with the greedy one and stopping) by their plans with the greedy third hole after
     them, departing from the greedy plan only on evidence; zero keeps the two-hole search's
     first two holes.
+
+    ``policy`` is what the plan's outputs present: ``lookahead``, the plan searched as above, or
+    ``eced``, the ECED policy (``adaptive_eced``), which chooses each hole after the result of
+    the one before by its score and is valued against the lookahead plan. Its settings:
+    ``eced_holes``, the most holes it drills; ``eced_error``, the paper's tolerance: it stops
+    where one decision region holds at least one less this of the weight; ``eced_stop_below_cost``,
+    whether it also stops where the hole it would drill next is expected to add less than its
+    cost; ``eced_candidates``, how many designs it chooses among after the first hole, those
+    scoring most at the prior; ``eced_outcomes``, how many logs each score is estimated over
+    after the first hole; ``eced_score``, ``paper`` (the published score) or ``relative`` (its
+    noise offset taken as a ratio, ``adaptive_eced``).
     """
 
     # Judgement: more groups tell results apart more finely but choose each group's next hole on
@@ -94,6 +109,33 @@ class AdaptiveSettings:
     # independent scenarios valued below the greedy plan, and with the bar set by the whole pool
     # it kept the greedy plan; its triples cost 30-70 s at 120 candidates and 4 minutes at 200.
     rollout_candidates: int = 0
+    # Judgement on measurement: on synthetic sets of 2,100 realisations, 24-bin logs and 1,024
+    # scenarios (16 November 2026) ECED was worth USD 1.3 and 2.6 M less than the two-hole
+    # lookahead plan on two sets and 5.3 and 5.6 M more on two others (standard errors 1.9 to
+    # 2.5 M), and 0.01 to 0.08 less under the utility (errors 0.01 to 0.02); at equal depth it
+    # was worth half as much. It is no consistent gain, so the lookahead plan stays the default.
+    policy: str = "lookahead"
+    # Judgement: with the stop below cost, 0 to 7 % of scenarios on those sets reached six holes.
+    eced_holes: int = 6
+    # Judgement: the paper's rule stops where one region holds all but this of the weight, the
+    # prior included, however much the other region would be worth. At 0.2 a prior with 81 %
+    # on "not a go" drilled nothing; 0.05 and 0.01 were worth the same, the stop below cost
+    # deciding almost every scenario at 0.01.
+    eced_error: float = 0.01
+    # Judgement on measurement: with it, ECED was worth USD 1.8 M more over 1.7 holes than over
+    # 3.4 without it, and under the utility, whose holes cost their length, without it ECED
+    # drilled six holes and was worth -1.70 against the lookahead plan's 1.32.
+    eced_stop_below_cost: bool = True
+    # Judgement on cost: 32 and 120 chose alike on those sets; 64 halves the risk that a pool
+    # chosen by the score at the prior leaves out what later results call for.
+    eced_candidates: int = 64
+    # Judgement on cost: the value rose with the logs a score reads (USD 52.7, 56.8 and 58.2 M
+    # at 16, 32 and 64) and the time with them (4, 8 and 16 s on shared logs, 96 s at 32 on
+    # logs that all differ, two BLAS threads).
+    eced_outcomes: int = 32
+    # Measured: the published form was worth USD 11 to 15 M less on three of those sets and
+    # 0.13 less under the utility (``adaptive_eced``, score form).
+    eced_score: str = "relative"
 
     def __post_init__(self) -> None:
         if self.depth not in (2, 3):
@@ -106,6 +148,22 @@ class AdaptiveSettings:
             raise ValueError("rollout candidates must not be negative")
         if self.rollout_candidates and self.depth != 3:
             raise ValueError("a rollout plays out a third hole: declare depth 3 with it")
+        if self.policy not in POLICIES:
+            raise ValueError(f"the policy is one of {', '.join(POLICIES)}")
+        if self.eced_score not in ECED_SCORES:
+            raise ValueError(f"the ECED score is one of {', '.join(ECED_SCORES)}")
+        if self.eced_holes < 1 or self.eced_candidates < 1 or self.eced_outcomes < 1:
+            raise ValueError("ECED's holes, candidates and outcomes must be at least one")
+        if not 0.0 <= self.eced_error < 1.0:
+            raise ValueError("ECED's error tolerance must lie in [0, 1)")
+
+    @property
+    def evaluation_steps(self) -> int:
+        """How many holes a scenario of the evaluation stream reads: the lookahead plan's, and
+        with ECED as many as it may drill. The stream draws each step's numbers after the last,
+        so the lookahead plan's first steps read the same numbers either way."""
+
+        return self.depth if self.policy == "lookahead" else max(self.depth, self.eced_holes)
 
     @classmethod
     def declared(cls, block: Mapping[str, Any] | None) -> AdaptiveSettings | None:
@@ -146,7 +204,8 @@ class Reward(Protocol):
     """What a plan is worth: each scenario's gain from the logs of ``holes`` (their ``factors``,
     its realisation ``truth``) against drilling nothing, an upper bound on that gain which holds
     scenario by scenario whatever the holes log (``bound``), what a hole costs, each
-    realisation's state as the reward reads it (``cells``), and the reward's record and words."""
+    realisation's state as the reward reads it (``cells``), the decision each realisation calls
+    for (``regions``), and the reward's record and words."""
 
     unit: ClassVar[str]
 
@@ -157,6 +216,8 @@ class Reward(Protocol):
     def bound(self, weights, holes, truth) -> np.ndarray: ...
 
     def cells(self) -> np.ndarray: ...
+
+    def regions(self) -> tuple[np.ndarray, tuple[str, ...]]: ...
 
     def record(self, weights) -> dict[str, Any]: ...
 
@@ -256,6 +317,14 @@ class ValueReward:
         table = np.column_stack([self.value_usd, self.paying, self.not_valued])
         return np.unique(table, axis=0, return_inverse=True)[1].ravel()
 
+    def regions(self) -> tuple[np.ndarray, tuple[str, ...]]:
+        """The go rule's decision were each realisation known to be the ground: a go where its
+        type's paying share reaches the go floor and its worth the minimum value, else not. Only
+        a go pays (``decision_gains``), so undecided and no-go are one region."""
+
+        go = np.asarray(self.rule.is_go(self.paying, self.value_usd), dtype=np.int64)
+        return go, ("not a go", "go")
+
     def record(self, weights) -> dict[str, Any]:
         now = {key: float(value) for key, value in self._row(weights).items()}
         return {
@@ -345,6 +414,12 @@ class InformationReward:
         """Each realisation's interpretation group, which the information is about."""
 
         return np.asarray(self.groups)
+
+    def regions(self) -> tuple[np.ndarray, tuple[str, ...]]:
+        """The interpretation groups, which the information is about."""
+
+        names, index = np.unique(np.asarray(self.groups), return_inverse=True)
+        return index.ravel(), tuple(f"group {name}" for name in names)
 
     def record(self, weights) -> dict[str, Any]:
         return {

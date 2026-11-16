@@ -30,6 +30,7 @@ def adaptive_programme(ctx: Context, targets: dict[str, Any], designs: dict[str,
     result) of the realisations in ``targets``; ``None`` where the specification declares
     ``designs.adaptive`` null or the run designed no programme. Returns the run's record of it."""
 
+    from mining_pipeline.core.drilling.adaptive_eced import METHOD as ECED_METHOD
     from mining_pipeline.core.drilling.adaptive_plan import (
         INFORMATION_BASIS,
         METHOD,
@@ -64,6 +65,7 @@ def adaptive_programme(ctx: Context, targets: dict[str, Any], designs: dict[str,
     out = ctx.output / "06_designs"
     plan.table.to_csv(out / "Adaptive_Programme.csv", index=False)
     value = reward.unit == "USD"
+    eced = settings.policy == "eced"
     record = {
         **plan.record,
         "reward": {
@@ -73,16 +75,18 @@ def adaptive_programme(ctx: Context, targets: dict[str, Any], designs: dict[str,
             "basis": VALUE_BASIS if value else INFORMATION_BASIS,
             **plan.record["reward"],
         },
-        "method": list(METHOD),
+        "method": list(ECED_METHOD if eced else METHOD),
         "table": "Adaptive_Programme.csv",
         "basis": "Probabilities and values are over the stated plausible realisations and the "
         "logging channel the designs were scored with; none is a probability of discovery, and "
         "nothing is a resource.",
     }
+    if eced:
+        record["lookahead"] = {**record["lookahead"], "method": list(METHOD)}
     record = _finite(record)
     _json(out / "Adaptive_Programme.json", record)
     ctx.notes.append(_note(record))
-    return {
+    summary = {
         "first_hole": record["first_hole"]["design_id"],
         "drill_first_hole": record["first_hole"]["drill"],
         "reward": record["reward"]["kind"],
@@ -90,6 +94,10 @@ def adaptive_programme(ctx: Context, targets: dict[str, Any], designs: dict[str,
         "values": record["values"],
         "file": "06_designs/Adaptive_Programme.json",
     }
+    if eced:
+        summary["policy"] = "eced"
+        summary["holes_drilled_mean"] = record["eced"]["holes_drilled_mean"]
+    return summary
 
 
 def _candidates(model, designs: dict[str, Any]) -> list:
@@ -225,13 +233,26 @@ def _note(record: dict[str, Any]) -> str:
         return text
 
     first = record["first_hole"]
-    text = (
-        f"Contingent plan ({record['reward']['kind']}, Adaptive_Programme.csv): first hole "
-        f"{first['design_id']}"
-        + ("" if first["drill"] else ", whose plan is worth no more than its cost")
-        + f", then a next hole or stop for each of {record['grouping']['groups_after_first_hole']} "
-        f"groups of its results; expected value {amount(values['adaptive_plan'])}"
-    )
+    if record.get("policy") == "eced":
+        eced = record["eced"]
+        text = (
+            f"Contingent plan by ECED ({record['reward']['kind']}, Adaptive_Programme.csv): first "
+            f"hole {first['design_id']}"
+            + ("" if first["drill"] else ", whose policy is worth no more than its cost")
+            + ", then each next hole chosen after the result of the one before, "
+            f"{eced['holes_drilled_mean']:.2f} holes on average (at most "
+            f"{record['settings']['eced_holes']}); expected value {amount(values['eced_policy'])}"
+            f", the lookahead plan {amount(values['adaptive_plan'])}"
+        )
+    else:
+        text = (
+            f"Contingent plan ({record['reward']['kind']}, Adaptive_Programme.csv): first hole "
+            f"{first['design_id']}"
+            + ("" if first["drill"] else ", whose plan is worth no more than its cost")
+            + ", then a next hole or stop for each of "
+            f"{record['grouping']['groups_after_first_hole']} groups of its results; expected "
+            f"value {amount(values['adaptive_plan'])}"
+        )
     for key, words in (
         ("best_fixed_plan", "the best plan fixed in advance"),
         ("fixed_programme", "the programme"),

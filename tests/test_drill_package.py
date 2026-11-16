@@ -632,9 +632,45 @@ def test_the_run_s_contingent_plan_is_told_on_the_summary_and_the_design_pages(t
         scene=scene, mag_core_m=25.0, chi_top=0.01, chi_p98=0.01, chi_display_share=0.0
     )
     assert any(statement.startswith("Contingent plan: ") for statement in methods(drawing))
+    assert not any("ECED" in statement for statement in methods(drawing))
     # A package of declared holes draws no plan.
     declared = PackageSettings(area="Test", declination_date="2026-10-28", declared=["V-1"])
     assert load_scene(spec, run, declared, tmp_path / "cache2").adaptive.empty
+
+    # A plan drawn by ECED says so, how many holes its policy drills, and how many of a group's
+    # results take the next action the table gives.
+    table = pd.read_csv(run / "06_designs" / "Adaptive_Programme.csv")
+    table["policy"] = "eced"
+    table["holes_drilled_mean"] = [2.4, 2.9, 1.0]
+    table["share_taking_this_action"] = [1.0, 0.75, 0.9]
+    table.to_csv(run / "06_designs" / "Adaptive_Programme.csv", index=False)
+    values = {
+        "fixed_programme": {"mean": 1.5e6, "se": 0.2e6, "holes": ["D-0001", "D-0002"]},
+        "adaptive_over_programme": {"mean": 0.5e6, "se": 0.05e6},
+        "eced_over_programme": {"mean": 0.4e6, "se": 0.06e6},
+        "adaptive_plan": {"mean": 2.1e6, "se": 0.1e6},
+        "eced_over_lookahead": {"mean": -0.1e6, "se": 0.04e6},
+    }
+    (run / "06_designs" / "Adaptive_Programme.json").write_text(
+        json.dumps({"values": values}), encoding="utf-8"
+    )
+    scene = load_scene(spec, run, settings, tmp_path / "cache3")
+    words = " ".join(" ".join(summary_lines(scene)).split())
+    assert "CONTINGENT PLAN (ECED policy; value of information, USD;" in words
+    assert (
+        "First hole AR-01 (design D-0001); then each next hole is chosen after the result of the "
+        "one before (ECED, Chen, Hassani and Krause 2017), 2.4 holes on average; expected value "
+        "of the policy USD 2.00 ± 0.10 M, against USD 1.50 ± 0.20 M for the programme's first 2 "
+        "holes drilled whatever they log (choosing each next hole after the result adds USD 0.40 "
+        "± 0.06 M); the plan looking two or three holes ahead is worth USD 2.10 ± 0.10 M, and the "
+        "policy adds USD -0.10 ± 0.04 M to it." in words
+    )
+    assert "drill D-0003 next (75 % of these results), adding USD 1.20 ± 0.30 M." in words
+    assert "stop (90 % of these results)." in words
+    by_eced: Any = SimpleNamespace(
+        scene=scene, mag_core_m=25.0, chi_top=0.01, chi_p98=0.01, chi_display_share=0.0
+    )
+    assert any("by ECED" in statement for statement in methods(by_eced))
 
 
 def test_a_package_refuses_a_specification_the_run_was_not_made_with(tmp_path):

@@ -40,6 +40,12 @@ deep by default and three where asked, not by a general solver (``adaptive_searc
   plan, the best plan fixed in advance and the run's own programme are valued on a second,
   independent one: choosing the best of many candidates on the scenarios that also value it
   would report the luck of the choice as value.
+- **Policy.** With ``policy`` ``eced`` the outputs present the ECED policy instead
+  (``adaptive_eced``): no tree, each next hole chosen after the full result of the one before,
+  as deep as ``eced_holes``. It is played out on the same evaluation stream, so the record
+  compares it with the lookahead plan, the best fixed plan and the programme on the same
+  scenarios; its table gives its first hole and, per group of that hole's results, the next
+  action most of the group takes.
 """
 
 from __future__ import annotations
@@ -52,6 +58,14 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.drilling.adaptive_eced import (
+    STOPS,
+    VALUE_OUTCOMES,
+    Regions,
+    run_eced,
+    valued,
+)
+from mining_pipeline.core.drilling.adaptive_eced import STREAM as ECED_STREAM
 from mining_pipeline.core.drilling.adaptive_model import (
     AdaptiveSettings,
     Candidate,
@@ -59,6 +73,7 @@ from mining_pipeline.core.drilling.adaptive_model import (
     Reads,
     Stream,
     ValueReward,
+    groupings,
     kept,
     result_weights,
 )
@@ -70,6 +85,7 @@ from mining_pipeline.core.drilling.adaptive_search import (
     attach,
     best_fixed,
     departure_z,
+    describe,
     let_go,
     rollout,
     rollout_tree,
@@ -89,6 +105,7 @@ __all__ = [
     "ValueReward",
     "plan_programme",
     "result_weights",
+    "searched",
 ]
 
 #: The method as the records state it.
@@ -204,28 +221,17 @@ def plan_programme(
 
     if not candidates:
         raise ValueError("a contingent plan needs at least one candidate hole")
-    w = np.asarray(weights, dtype=float)
-    w = w / w.sum()
     programme = dict(programme or {})
-    bins = max(int(np.asarray(c.outcome).shape[1]) for c in candidates)
-    seed = tuple(int(v) for v in seed)
-    classes = len(class_names)
-    search = Search(
-        candidates=list(candidates),
-        weights=w,
-        reward=reward,
+    search = searched(
+        candidates,
+        weights,
+        reward,
+        channel=channel,
+        class_names=class_names,
+        bin_m=bin_m,
         settings=settings,
         seed=seed,
-        minimum_separation_m=float(minimum_separation_m),
-        choice=Reads(
-            Stream.drawn(w, settings.scenarios, bins, settings.depth, [*seed, 1]), channel, classes
-        ),
-        evaluation=Reads(
-            Stream.drawn(w, settings.scenarios, bins, settings.depth, [*seed, 2]), channel, classes
-        ),
-        class_names=tuple(class_names),
-        bin_m=float(bin_m),
-        cells=np.asarray(reward.cells(), dtype=np.int64),
+        minimum_separation_m=minimum_separation_m,
     )
     by_id = {c.design_id: c for c in candidates}
     order = {c.design_id: i for i, c in enumerate(candidates)}
@@ -271,7 +277,50 @@ def plan_programme(
         ]
     if greedy is not None and rolled is not None:
         record["rollout"] = _rollout_record(rolled, greedy)
+    if settings.policy == "eced":
+        return _eced_plan(search, planned, values, record, programme)
     return ContingentPlan(table, record)
+
+
+def searched(
+    candidates: Sequence[Candidate],
+    weights,
+    reward,
+    *,
+    channel: LoggingChannel,
+    class_names: Sequence[str],
+    bin_m: float,
+    settings: AdaptiveSettings,
+    seed: Sequence[int],
+    minimum_separation_m: float,
+) -> Search:
+    """The search's state for ``candidates``: the weights normalised, and the choice and
+    evaluation streams of scenarios drawn from ``seed``."""
+
+    w = np.asarray(weights, dtype=float)
+    w = w / w.sum()
+    bins = max(int(np.asarray(c.outcome).shape[1]) for c in candidates)
+    seed = tuple(int(v) for v in seed)
+    classes = len(class_names)
+    return Search(
+        candidates=list(candidates),
+        weights=w,
+        reward=reward,
+        settings=settings,
+        seed=seed,
+        minimum_separation_m=float(minimum_separation_m),
+        choice=Reads(
+            Stream.drawn(w, settings.scenarios, bins, settings.depth, [*seed, 1]), channel, classes
+        ),
+        evaluation=Reads(
+            Stream.drawn(w, settings.scenarios, bins, settings.evaluation_steps, [*seed, 2]),
+            channel,
+            classes,
+        ),
+        class_names=tuple(class_names),
+        bin_m=float(bin_m),
+        cells=np.asarray(reward.cells(), dtype=np.int64),
+    )
 
 
 def _shortlist(ranked: list[Candidate], count: int, kept: list[Candidate]) -> list[Candidate]:
@@ -356,16 +405,18 @@ def _mean_se(values: np.ndarray) -> tuple[float, float]:
     return float(values.mean()), se
 
 
-def _row(search, node: Node, reached, previous, prefix, net, programme) -> dict[str, Any]:
+def _row(search, node: Node, reached, previous, prefix, net, programme, took=None) -> dict:
     """A decision's row: the result that leads to it, its probability on the evaluation stream
     (overall and given the results before it) and what it means, the hole it drills or stop,
     the value that hole adds given the result (for the first hole, the whole plan's) and the
-    plan's value given the result, each with its standard error."""
+    plan's value given the result, each with its standard error. ``took`` marks the scenarios
+    that drill the row's hole where not every scenario reaching it does (ECED)."""
 
     hole = node.hole
     step = node.step
+    drilled = reached if took is None else took
     marginal = (
-        prefix[step, reached] - prefix[step - 1, reached] - search.cost(hole)
+        prefix[step, drilled] - prefix[step - 1, drilled] - search.cost(hole)
         if hole is not None
         else np.array([])
     )
@@ -426,6 +477,17 @@ def _compare(values) -> dict[str, Any]:
         if values[key] is not None:
             mean, se = _mean_se(values["adaptive"] - values[key])
             found[name] = {"mean": mean, "se": se}
+    if values.get("eced") is not None:
+        mean, se = _mean_se(values["eced"])
+        found["eced_policy"] = {"mean": mean, "se": se}
+        for key, name in (
+            ("adaptive", "eced_over_lookahead"),
+            ("fixed", "eced_over_best_fixed"),
+            ("programme", "eced_over_programme"),
+        ):
+            if values[key] is not None:
+                mean, se = _mean_se(values["eced"] - values[key])
+                found[name] = {"mean": mean, "se": se}
     return found
 
 
@@ -498,6 +560,148 @@ def _record(search: Search, node, root: Node, trees, values, first, nexts) -> di
             "departure_rule": rule,
         },
         "values": _compare(values),
+    }
+
+
+def _eced_plan(search: Search, planned, values, lookahead: dict[str, Any], programme):
+    """The ECED policy's table and record, valued against the lookahead plan, the best plan
+    fixed in advance and the programme on the same evaluation scenarios."""
+
+    settings = search.settings
+    index, names = search.reward.regions()
+    regions = Regions(np.asarray(index, dtype=np.int64), tuple(names))
+    run = run_eced(search, regions, planned)
+    net, prefix = valued(search, run)
+    table, grouping = _eced_table(search, run, net, prefix, programme)
+    drilled = np.array([len(plan) for plan in run.plans])
+    compared = _compare({**values, "eced": net})
+    for name in ("best_fixed_plan", "fixed_programme"):
+        if name in compared:
+            extra = lookahead["values"].get(name, {})
+            compared[name].update({k: v for k, v in extra.items() if k not in ("mean", "se")})
+    top = sorted(run.prior_scores.items(), key=lambda item: -item[1])[:10]
+    prior_mass = regions.masses(search.weights[None, :])[0]
+    record = {
+        "policy": "eced",
+        "unit": search.reward.unit,
+        "reward": search.reward.record(search.weights),
+        "settings": {
+            **lookahead["settings"],
+            "policy": settings.policy,
+            "eced_holes": settings.eced_holes,
+            "eced_error": settings.eced_error,
+            "eced_stop_below_cost": settings.eced_stop_below_cost,
+            "eced_candidates": settings.eced_candidates,
+            "eced_outcomes": settings.eced_outcomes,
+            "eced_score": settings.eced_score,
+        },
+        "seed": list(search.seed),
+        "streams": {**lookahead["streams"], "eced": [*search.seed, ECED_STREAM]},
+        "budget": {
+            "candidates": len(search.candidates),
+            "scored_at_the_prior": len(search.candidates),
+            "candidates_after_the_first_hole": len(run.pool),
+            "scores_computed": run.scores_computed,
+            "outcomes_at_the_prior": settings.scenarios,
+            "outcomes_per_score": settings.eced_outcomes,
+            "outcomes_per_value_check": VALUE_OUTCOMES,
+            "bound": "every candidate scored once at the prior; afterwards at most "
+            "eced_candidates (with the programme's holes) a scenario at each of at most "
+            "eced_holes - 1 further steps",
+        },
+        "first_hole": {
+            "design_id": run.first.design_id,
+            "drill": bool(run.drills and compared["eced_policy"]["mean"] > 0),
+            "value_alone_at_choice": run.first_value,
+            "cost": search.cost(run.first),
+            "log_score_per_cost_at_the_prior": dict(top),
+        },
+        "grouping": grouping,
+        "eced": {
+            "score": settings.eced_score,
+            "cost_rule": run.cost_rule,
+            "decision_regions": dict(zip(regions.names, prior_mass.tolist(), strict=True)),
+            "holes_drilled": {
+                str(n): float(np.mean(drilled == n)) for n in range(int(drilled.max()) + 1)
+            },
+            "holes_drilled_mean": float(drilled.mean()),
+            "holes_drilled_max": int(drilled.max()),
+            "stopped_by": {reason: float(np.mean(run.stopped == reason)) for reason in STOPS},
+            "settled": {
+                name: float(np.mean(run.settled == k)) for k, name in enumerate(regions.names)
+            },
+            "settled_means": f"one decision region holding at least {1 - settings.eced_error:g} "
+            "of the weight when the policy stops",
+        },
+        "lookahead": {
+            key: lookahead[key] for key in ("first_hole", "grouping", "budget") if key in lookahead
+        },
+        "values": compared,
+    }
+    return ContingentPlan(table, record)
+
+
+def _eced_table(search: Search, run, net, prefix, programme) -> tuple[pd.DataFrame, dict]:
+    """The policy's first hole and, for each group of that hole's results on the evaluation
+    stream, the next action most of the group's scenarios take, in the contingent plan's table
+    shape with the share taking it and how many holes the scenarios drilled. Of the two
+    groupings the one whose groups' actions cover more scenarios is kept."""
+
+    from collections import Counter
+
+    count = len(net)
+    every = np.ones(count, dtype=bool)
+    drilled = np.array([len(plan) for plan in run.plans])
+
+    def extra(took, members) -> dict[str, Any]:
+        return {
+            "policy": "eced",
+            "share_taking_this_action": float(took.sum() / max(members.sum(), 1)),
+            "holes_drilled_mean": float(drilled[members].mean()),
+        }
+
+    root = Node(step=1, path=(), hole=run.first, choice_value=math.nan, stop_gain=0.0)
+    rows = [
+        {**_row(search, root, every, every, prefix, net, programme), **extra(drilled > 0, every)}
+    ]
+    if not run.drills:
+        return pd.DataFrame(rows), {"groups_after_first_hole": 0}
+    _, factor, observed = run.reads[0][run.first.design_id]
+    weights, cells = search.weights, search.cells
+    found, on_joint = groupings(
+        [run.first], [factor], weights, cells, search.settings.result_classes, search.rng(4)
+    )
+    nexts = np.array([plan[1].design_id if len(plan) > 1 else "stop" for plan in run.plans])
+
+    def covered(labels) -> int:
+        return sum(Counter(nexts[labels == c]).most_common(1)[0][1] for c in np.unique(labels))
+
+    grouping, labels = max(found, key=lambda option: covered(option[1]))
+    state = {"labels": labels, "observed": observed, "grouping": grouping, "holes": [run.first]}
+    by_id = {hole.design_id: hole for hole in search.candidates}
+    for c in range(len(grouping.centres)):
+        members = labels == c
+        action = Counter(nexts[members]).most_common(1)[0][0]
+        took = members & (nexts == action)
+        node = Node(
+            step=2,
+            path=(c,),
+            hole=by_id.get(str(action)),
+            choice_value=math.nan,
+            stop_gain=math.nan,
+            words=describe(search, state, on_joint, c),
+            choice_probability=math.nan,
+        )
+        row = _row(search, node, members, every, prefix, net, programme, took=took)
+        rows.append({**row, **extra(took, members)})
+    return pd.DataFrame(rows), {
+        "groups_after_first_hole": len(grouping.centres),
+        "first_hole_results_grouped_by": grouping.kind,
+        "share_taking_their_group_s_action": covered(labels) / count,
+        "basis": "The first hole's results on the evaluation stream are grouped for the table "
+        "only; each scenario's policy reads its logs in full, so a group's scenarios may take "
+        "different next holes, and the table gives the action most of them take with the share "
+        "taking it.",
     }
 
 

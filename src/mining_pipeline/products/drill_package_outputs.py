@@ -179,27 +179,54 @@ def contingent_plan_lines(S: PackageScene) -> list[str]:
         "and target metres, less metres drilled"
     )
     first = plan[plan["step"] == 1].iloc[0]
-    out = ["", f"CONTINGENT PLAN ({kind}; the {S.stem}_Contingent_Plan table)"]
+    eced = "policy" in plan and str(first["policy"]) == "eced"
+    out = [
+        "",
+        f"CONTINGENT PLAN ({'ECED policy; ' if eced else ''}{kind}; the {S.stem}_Contingent_Plan "
+        "table)",
+    ]
     opening = (
-        f"First hole {_plan_hole(S, str(first['hole']))}; expected value of the plan "
-        f"{_plan_amount(first['plan_value_given_result'], unit, first.get('plan_value_given_result_se'))}"
+        f"First hole {_plan_hole(S, str(first['hole']))}; "
+        + (
+            "then each next hole is chosen after the result of the one before (ECED, Chen, "
+            f"Hassani and Krause 2017), {num(first['holes_drilled_mean']):.1f} holes on average; "
+            "expected value of the policy "
+            if eced
+            else "expected value of the plan "
+        )
+        + _plan_amount(
+            first["plan_value_given_result"], unit, first.get("plan_value_given_result_se")
+        )
     )
     values = getattr(S, "adaptive_values", None) or {}
-    programme, adapting = values.get("fixed_programme"), values.get("adaptive_over_programme")
+    programme = values.get("fixed_programme")
+    adapting = values.get("eced_over_programme" if eced else "adaptive_over_programme")
     if programme and adapting:
         opening += (
             f", against {_plan_amount(programme.get('mean'), unit, programme.get('se'))} for the "
             f"programme's first {len(programme.get('holes') or [])} holes drilled whatever they "
-            f"log (choosing the next hole after the result adds "
+            f"log (choosing {'each' if eced else 'the'} next hole after the result adds "
             f"{_plan_amount(adapting.get('mean'), unit, adapting.get('se'))})"
+        )
+    lookahead, over = values.get("adaptive_plan"), values.get("eced_over_lookahead")
+    if eced and lookahead and over:
+        opening += (
+            f"; the plan looking two or three holes ahead is worth "
+            f"{_plan_amount(lookahead.get('mean'), unit, lookahead.get('se'))}, and the policy "
+            f"adds {_plan_amount(over.get('mean'), unit, over.get('se'))} to it"
         )
     lines = [opening + "."]
     for _, row in plan[plan["step"] > 1].iterrows():
+        share = (
+            f" ({100 * num(row['share_taking_this_action']):.0f} % of these results)"
+            if eced
+            else ""
+        )
         next_hole = (
-            f"drill {_plan_hole(S, str(row['hole']))} next, adding "
+            f"drill {_plan_hole(S, str(row['hole']))} next{share}, adding "
             f"{_plan_amount(row['hole_value'], unit, row.get('hole_value_se'))}"
             if row["hole"] != "stop"
-            else "stop"
+            else f"stop{share}"
         )
         lines.append(
             "  " * (int(row["step"]) - 2) + f"If {_plan_result(S, plan, row)}: {next_hole}."
@@ -865,7 +892,19 @@ def methods(D: PackageDrawing) -> list[str]:
             "reads the same kinds of evidence as the first, and each hole names the other drawn "
             "holes valued on its target."
         )
-    if not getattr(S, "adaptive", pd.DataFrame()).empty:
+    adaptive = getattr(S, "adaptive", pd.DataFrame())
+    if not adaptive.empty and "policy" in adaptive and (adaptive["policy"] == "eced").any():
+        statements.append(
+            "Contingent plan: the run's own (Adaptive_Programme.csv), by ECED (Chen, Hassani and "
+            "Krause 2017): after each result the hole that best settles the decision per unit "
+            "of cost, given the run's realisations re-weighted by Bayes' rule with the logging "
+            "channel the designs were scored with, until the decision is settled, no hole is "
+            "worth its cost or the hole limit is reached. It is valued by playing it out on "
+            "scenarios its choices did not read, beside the lookahead plan; the table gives its "
+            "first hole and, for each group of that hole's results, the next action most of the "
+            "group takes."
+        )
+    elif not adaptive.empty:
         statements.append(
             "Contingent plan: the run's own (Adaptive_Programme.csv). A first hole and, for each "
             "group of its possible results, the next hole or none, chosen by looking ahead over "

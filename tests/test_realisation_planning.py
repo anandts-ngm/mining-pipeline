@@ -1124,6 +1124,19 @@ def test_a_contingent_plan_is_drawn_from_the_searched_designs_and_written_beside
     assert record["reward"]["value_mean_usd"] == pytest.approx(100e6)
     assert record["first_hole"]["drill"] and record["values"]["adaptive_plan"]["mean"] > 0
 
+    # The ECED policy is drawn beside the lookahead plan it is valued against.
+    eced = {"scenarios": 256, "result_classes": 4, "policy": "eced", "eced_holes": 3}
+    ctx, _, summary = planned("eced", link, adaptive=eced)
+    folder = tmp_path / "eced" / "06_designs"
+    record = json.loads((folder / "Adaptive_Programme.json").read_text(encoding="utf-8"))
+    table = pd.read_csv(folder / "Adaptive_Programme.csv")
+    assert record["policy"] == summary["policy"] == "eced"
+    assert record["method"][0].startswith("ECED") and record["lookahead"]["method"]
+    assert (table.policy == "eced").all() and table.hole.iloc[0] == summary["first_hole"]
+    assert {"eced_policy", "adaptive_plan", "eced_over_lookahead"} <= set(record["values"])
+    assert record["eced"]["holes_drilled_mean"] <= 3
+    assert any(note.startswith("Contingent plan by ECED") for note in ctx.notes)
+
     # A value run that declares no drilling cost cannot cost a hole in money.
     value_run.economic_inputs = inputs.iloc[:1]
     _, _, summary = planned("uncosted", link)
