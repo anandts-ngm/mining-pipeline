@@ -472,6 +472,39 @@
         "magnetics.models": "See magnetics.basis."
       }
     },
+    "interpretation.deposit-maps": {
+      "specification": {
+        "grid": {
+          "cell_m": 50.0,
+          "window_radius_m": 250.0,
+          "depth_from_m": 0.0
+        },
+        "magnetics": {
+          "models": [
+            "SCALAR"
+          ],
+          "basis": "The scalar susceptibility model of each block, as the deposit hypotheses read it; the MVI amplitude of the same block is the same survey's evidence a second time."
+        },
+        "magnetic_grid": {
+          "quantity": "analytic_signal",
+          "scope": "merged"
+        },
+        "validation?": {
+          "draws": 999,
+          "seed": 0
+        }
+      },
+      "basis": {
+        "grid.cell_m": "Judgement: a fifth of the window's radius, so that the window, not the cell, sets what a map resolves and a map of 50 km2 is about 20,000 windows; no published source sets it.",
+        "grid.window_radius_m": "Judgement: a disc 500 m across (19.6 ha). It holds a body the catalogue calls small (size.small_below_m, 250 m) twice over, and about twenty soil stations at the coarsest spacing held (Zuun, 99 m), enough for the geochemistry rule's share of a tenth to be read, and about 220 of the mineral-systems run's 30 m cells against its minimum of ten. No published source sets it.",
+        "grid.depth_from_m": "The catalogue's areas are read from the ground down to each kind's area_depth_m; a map reads its windows the same way.",
+        "magnetics.models": "See magnetics.basis.",
+        "magnetic_grid.quantity": "The analytic signal amplitude peaks over a magnetic source whatever the direction of its magnetisation (Nabighian 1972, Geophysics 37:507-517; Roest, Verhoef and Pilkington 1992, Geophysics 57:116-125), so its upper percentile stands for magnetite-bearing ground as an inverted model's does; the reduction to the pole assumes induced magnetisation, and the tilt divides out the field's strength.",
+        "magnetic_grid.scope": "The merged field of every survey of the run, whose interpolated cells the run marks and the map reads as unknown.",
+        "validation?.draws": "999 permutations of the holes' labels and 999 shifts of the map, the draws the mineral-systems chance test makes (library null.shifts); a p-value then resolves 0.001.",
+        "validation?.seed": "A fixed seed, so a rerun on the same inputs draws the same references."
+      }
+    },
     "interpretation.scene": {
       "specification": {
         "margin_m": 500.0,

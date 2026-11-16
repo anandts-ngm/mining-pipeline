@@ -23,7 +23,7 @@ from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.drilling.deposit_check import CheckSettings
 from mining_pipeline.products.sheet_package import ProvenanceRegister
 
-__all__ = ["DepositCheckSpec", "execute", "source_paths"]
+__all__ = ["DepositCheckSpec", "execute", "reference_readings", "source_paths"]
 
 #: The reference-scale readings ``drilling.database`` writes beside its other tables.
 READINGS = "csv/pXRF_Reference_Scale.csv"
@@ -52,7 +52,10 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     return deposit_hypotheses.source_paths({**spec, "detail_areas": []}, base)
 
 
-def _readings(database, unusable) -> tuple[pd.DataFrame, str | None]:
+def reference_readings(database, unusable) -> tuple[pd.DataFrame, str | None]:
+    """The database run's core pXRF readings on its reference scale, without the ``unusable``
+    elements, and the name of that scale (``None`` where the run holds none)."""
+
     path = database.folder / READINGS
     reference = database.reference
     if reference is None or not path.is_file():
@@ -144,7 +147,7 @@ def execute(
     }
     intervals = check.system_intervals(features, spec.alteration, systems)
     suites = {element for elements in compiled.suites.values() for element in elements}
-    readings, reference = _readings(database, set(spec.geochemistry.unusable))
+    readings, reference = reference_readings(database, set(spec.geochemistry.unusable))
     readings = readings[readings["element"].isin(suites)] if len(readings) else readings
     fences = check.fences(readings, spec.geochemistry.unusable) if len(readings) else pd.DataFrame()
     population = f"core pXRF on the {reference} scale"

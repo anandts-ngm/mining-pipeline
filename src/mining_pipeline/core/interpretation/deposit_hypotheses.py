@@ -35,6 +35,7 @@ __all__ = [
     "hypotheses_from",
     "level_of",
     "load_hypotheses",
+    "observation_likelihood",
     "posterior",
     "shape_level",
 ]
@@ -221,12 +222,8 @@ def posterior(
         if observed is None or name not in model.likelihoods:
             continue
         levels = _levels(model, name, observed)
-        likelihood = {
-            key: sum(model.likelihoods[name][key][level] for level in levels) for key in keys
-        }
         condition = (given or {}).get(name)
-        if condition is not None:
-            likelihood = _conditioned(model, name, levels, _levels(model, name, condition))
+        likelihood = observation_likelihood(model, name, levels, condition)
         weight = float((weights or {}).get(name, 1.0))
         if not math.isfinite(weight) or not 0.0 < weight <= 1.0:
             raise ValueError(f"the weight of {name} must lie in (0, 1]")
@@ -273,6 +270,20 @@ def posterior(
         "contributions": contributions,
         "log_likelihood": log_likelihood,
     }
+
+
+def observation_likelihood(
+    model: HypothesisModel, name: str, observed: Any, given: Any = None
+) -> dict[str, float]:
+    """Each hypothesis's probability of one observation, unweighted: the row summed over the
+    levels it allows, or, with ``given``, the probability of those levels among the levels the
+    target was selected for (see :func:`posterior`)."""
+
+    levels = _levels(model, name, observed)
+    if given is not None:
+        return _conditioned(model, name, levels, _levels(model, name, given))
+    rows = model.likelihoods[name]
+    return {key: sum(rows[key][level] for level in levels) for key in model.keys}
 
 
 def _levels(model: HypothesisModel, name: str, observed: Any) -> tuple[str, ...]:

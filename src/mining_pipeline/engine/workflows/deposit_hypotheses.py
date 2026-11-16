@@ -25,7 +25,14 @@ from mining_pipeline.core.interpretation.deposit_sources import RockUnits
 from mining_pipeline.core.processing_standard import read_specification
 from mining_pipeline.products import geology_map, sheet_package
 
-__all__ = ["DepositHypothesesSpec", "execute", "source_paths"]
+__all__ = [
+    "DepositHypothesesSpec",
+    "execute",
+    "read_ip",
+    "read_magnetics",
+    "read_samples",
+    "source_paths",
+]
 
 
 class MagneticChoice(BaseModel):
@@ -131,7 +138,10 @@ def _withheld(label: str, support, notes: list[str]) -> bool:
     return True
 
 
-def _magnetics(runs: Sequence[Path], tags: Sequence[str], notes: list[str]):
+def read_magnetics(runs: Sequence[Path], tags: Sequence[str], notes: list[str]):
+    """The declared magnetic models of ``runs`` (``tags``: SCALAR, MVI) on the body inventory's
+    lattice, their base bodies and a record of each model read or withheld."""
+
     from mining_pipeline.core.interpretation import body_inventory as inventory
     from mining_pipeline.core.interpretation.deposit_sources import lattice_cells
     from mining_pipeline.core.interpretation.target_table import block_models
@@ -167,7 +177,10 @@ def _magnetics(runs: Sequence[Path], tags: Sequence[str], notes: list[str]):
     return cells, bodies, facts
 
 
-def _ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, notes: list[str]):
+def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, notes: list[str]):
+    """Each chargeability fit of the joint 3-D runs on the inventory's lattice and each 2.5-D
+    line's cells, the 3-D models' bodies and a record of each model read or withheld."""
+
     from mining_pipeline.core.interpretation import body_inventory as inventory
     from mining_pipeline.core.interpretation.deposit_sources import (
         ip_volume_cells,
@@ -234,7 +247,7 @@ def _ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, notes
     return cells, bodies, facts
 
 
-def _samples(assay_runs, pxrf_runs, choice: PopulationChoice | None, cuts, notes: list[str]):
+def read_samples(assay_runs, pxrf_runs, choice: PopulationChoice | None, cuts, notes: list[str]):
     """The soils judged against their fences and the rock chips against their own percentiles,
     with what was read of each population."""
 
@@ -357,9 +370,9 @@ def execute(
         for item in spec.detail_areas
     ]
     tags = spec.magnetics.models if spec.magnetics is not None else ("SCALAR",)
-    magnetic, magnetic_bodies, magnetic_facts = _magnetics(magnetic_runs, tags, notes)
-    ip, ip_bodies, ip_facts = _ip(ip_volume_runs, ip_runs, spec.epsg, notes)
-    samples, rocks, populations = _samples(
+    magnetic, magnetic_bodies, magnetic_facts = read_magnetics(magnetic_runs, tags, notes)
+    ip, ip_bodies, ip_facts = read_ip(ip_volume_runs, ip_runs, spec.epsg, notes)
+    samples, rocks, populations = read_samples(
         assay_runs, pxrf_runs, spec.geochemistry, compiled.kind_cuts("geochemistry"), notes
     )
     systems = (

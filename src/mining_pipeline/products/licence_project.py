@@ -77,6 +77,7 @@ PACKAGE_CATEGORIES = {
     "deposit check": "Drilling",
     "drill design": "Drilling",
     "deposit hypotheses": "Targeting",
+    "deposit maps": "Targeting",
     "deposit value": "Targeting",
     "line sheets": "Targeting",
 }
