@@ -77,6 +77,23 @@ def test_low_memory_auto_selects_bounded_without_changing_physical_controls(monk
     assert result.resources["factorization_memory_bound"] is None
 
 
+def test_bounded_rows_are_sized_on_the_mesh_the_potential_is_solved_on(monkeypatch, tmp_path):
+    """A row of the Jacobian has a column per model cell, and is assembled from fields on the
+    nodes of the finer mesh the potential is solved on."""
+
+    from mining_pipeline.core.ip.resources import admit_sensitivities
+
+    monkeypatch.setattr(resource_budget, "available_memory_bytes", lambda: 10**9)
+    settings = Settings3D(sensitivity_mode="bounded", sensitivity_directory=tmp_path)
+    surveys = (SimpleNamespace(nD=1000), SimpleNamespace(nD=500))
+    model = (SimpleNamespace(dim=3, nN=100), np.ones(100, bool))
+    _, own = admit_sensitivities(*model, *surveys, settings)
+    _, finer = admit_sensitivities(*model, *surveys, settings, solved_on=SimpleNamespace(nN=400))
+    assert own["sensitivity_row_working_bytes"] == 8 * (2 * 100 + 3 * 100)
+    assert finer["sensitivity_row_working_bytes"] == 8 * (2 * 100 + 3 * 400)
+    assert finer["sensitivity_kernel_bytes"] == own["sensitivity_kernel_bytes"] == 1000 * 100 * 8
+
+
 def test_resolved_memory_mode_and_batch_enter_checkpoint_identity(monkeypatch):
     from mining_pipeline.core.ip.checkpoints import fingerprint
 

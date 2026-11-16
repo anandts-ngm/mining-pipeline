@@ -15,6 +15,7 @@ from mining_pipeline.core.reference_doi import TRADE_OFF_FITS, trade_off_at_targ
 from mining_pipeline.core.sensitivity_doi import sensitivity_doi_index
 
 from .depth_of_investigation import DoiGeometry, reference_pair
+from .forward_mesh import ForwardMesh
 from .quality import _ip_standard_deviation, dc_standard_deviation
 from .resources import admit_sensitivities
 from .simulations import simulation_classes
@@ -141,6 +142,7 @@ def solve_chargeability(
     *,
     checkpoint_dir=None,
     doi_geometry: DoiGeometry | None = None,
+    forward: ForwardMesh | None = None,
 ) -> ElectricalModels:
     """``fitted`` with its chargeability replaced by that of ``ip_frame``'s readings, fitted on
     ``fitted``'s conductivity with its own depths of investigation, as ``solve_models`` fits its
@@ -151,12 +153,19 @@ def solve_chargeability(
 
     from .checkpoints import fingerprint
 
-    resolved, storage = admit_sensitivities(mesh, active, ip_survey, ip_survey, settings)
+    resolved, storage = admit_sensitivities(
+        mesh,
+        active,
+        ip_survey,
+        ip_survey,
+        settings,
+        solved_on=None if forward is None else forward.mesh,
+    )
     _dc_cls, ip_cls, bounded, solver = _simulators(mesh, resolved)
     key = (
         fingerprint(
             resolved,
-            [mesh.cell_centers, mesh.h_gridded, active, np.asarray(fitted.dc.model, float)],
+            [*_mesh_identity(mesh, active, forward), np.asarray(fitted.dc.model, float)],
             (ip_frame,),
         )
         if checkpoint_dir is not None
@@ -177,6 +186,7 @@ def solve_chargeability(
             checkpoint_dir=checkpoint_dir,
             key=key,
             doi_geometry=doi_geometry or DoiGeometry.whole(mesh, active),
+            forward=forward,
         )
     return replace(
         fitted,
@@ -208,15 +218,27 @@ def solve_models(
     *,
     checkpoint_dir=None,
     doi_geometry: DoiGeometry | None = None,
+    forward: ForwardMesh | None = None,
 ):
     """DC conductivity, then IP chargeability, each with its depths of investigation.
 
     ``doi_geometry`` says where the DOIs are read: the assessed core that sets the sensitivity
     DOI's scale, depth below the surface and the cells beneath the survey. Without it every
     active cell counts and depth is measured from the top of the active mesh.
+
+    The model lives on ``mesh``'s active cells. The potential is solved on ``forward``, a
+    refinement of ``mesh``, where there is one (the surveys are then draped on it), else on
+    ``mesh`` itself.
     """
 
-    resolved_settings, storage = admit_sensitivities(mesh, active, survey, ip_survey, settings)
+    resolved_settings, storage = admit_sensitivities(
+        mesh,
+        active,
+        survey,
+        ip_survey,
+        settings,
+        solved_on=None if forward is None else forward.mesh,
+    )
     with ExitStack() as resources:
         fitted = _solve_models(
             mesh,
@@ -232,8 +254,32 @@ def solve_models(
             requested_settings=settings,
             storage=storage,
             doi_geometry=doi_geometry,
+            forward=forward,
         )
     return replace(fitted, resources=storage)
+
+
+def _mesh_identity(mesh, active, forward: ForwardMesh | None) -> list[np.ndarray]:
+    """The arrays a fit's checkpoint is keyed on for its meshes: the model's, and the forward
+    mesh's where the potential is solved on one."""
+
+    return [
+        mesh.cell_centers,
+        mesh.h_gridded,
+        active,
+        *(forward.identity() if forward is not None else []),
+    ]
+
+
+def _onto_solved(mesh, active, forward: ForwardMesh | None, value: float):
+    """The mesh the potential is solved on and the map from the model's active cells onto
+    every cell of it, ``value`` outside the model's ground."""
+
+    from simpeg import maps
+
+    if forward is None:
+        return mesh, maps.InjectActiveCells(mesh, active, value)
+    return forward.mesh, forward.inject(value)
 
 
 def _solve_models(
@@ -251,6 +297,7 @@ def _solve_models(
     requested_settings,
     storage,
     doi_geometry,
+    forward,
 ):
     from simpeg import data, maps
 
@@ -261,9 +308,7 @@ def _solve_models(
         fingerprint(
             settings,
             [
-                mesh.cell_centers,
-                mesh.h_gridded,
-                active,
+                *_mesh_identity(mesh, active, forward),
                 *[getattr(survey, f"locations_{end}") for end in "abmn"],
                 np.array([background_rho]),
             ],
@@ -274,10 +319,10 @@ def _solve_models(
     )
 
     count = int(active.sum())
-    sigma_map = maps.InjectActiveCells(mesh, active, 1e-8)
+    solved, sigma_map = _onto_solved(mesh, active, forward, 1e-8)
     dc_cls, ip_cls, bounded, solver = _simulators(mesh, settings)
     sim = dc_cls(
-        mesh,
+        solved,
         survey=survey,
         sigmaMap=sigma_map * maps.ExpMap(nP=count),
         storeJ=True,
@@ -376,6 +421,7 @@ def _solve_models(
         checkpoint_dir=checkpoint_dir,
         key=key,
         doi_geometry=doi_geometry,
+        forward=forward,
     )
     result = ElectricalModels(
         dc_result,
@@ -408,6 +454,7 @@ def _solve_models(
             baseline=result,
             checkpoint_dir=checkpoint_dir,
             doi_geometry=doi_geometry,
+            forward=forward,
         )
         result = replace(result, ensemble_fields=fields, ensemble_metadata=metadata)
     return result
@@ -451,17 +498,18 @@ def _fit_chargeability(
     checkpoint_dir,
     key: str,
     doi_geometry: DoiGeometry,
+    forward: ForwardMesh | None = None,
 ) -> _Chargeability:
     """The chargeability of ``ip_frame``'s readings on ``dc_result``'s fixed conductivity, with
     its sensitivity DOI and, where requested, its reference-pair DOI."""
 
-    from simpeg import data, maps
+    from simpeg import data
 
     from .checkpoints import cached_fit
 
     count = int(active.sum())
     volumes = mesh.cell_volumes[active]
-    sigma_map = maps.InjectActiveCells(mesh, active, 1e-8)
+    solved, sigma_map = _onto_solved(mesh, active, forward, 1e-8)
     eta_obs = ip_frame["m_mv_v"].to_numpy(float) / 1000.0
     eta_std = _ip_standard_deviation(ip_frame, eta_obs, settings)
     eta_std = eta_std * settings.uncertainty_scale
@@ -493,10 +541,10 @@ def _fit_chargeability(
         )
     background = float(np.clip(np.median(eta_obs), 1e-4, settings.eta_upper / 2))
     simulation = ip_cls(
-        mesh,
+        solved,
         survey=ip_survey,
         sigma=sigma_map * np.exp(dc_result.model),
-        etaMap=maps.InjectActiveCells(mesh, active, 0.0),
+        etaMap=_onto_solved(mesh, active, forward, 0.0)[1],
         storeJ=True,
         solver=solver,
         **bounded,

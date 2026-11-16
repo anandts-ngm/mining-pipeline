@@ -52,6 +52,7 @@ def _solve_member(arguments):
         background_rho,
         checkpoint_dir,
         doi_geometry,
+        forward,
         (number, noise, length),
     ) = arguments
     logging.getLogger(__name__).info(
@@ -72,6 +73,7 @@ def _solve_member(arguments):
         background_rho,
         checkpoint_dir=checkpoint_dir,
         doi_geometry=doi_geometry,
+        forward=forward,
     )
     return fit, perf_counter() - start
 
@@ -128,6 +130,7 @@ def run(
     baseline,
     checkpoint_dir,
     doi_geometry=None,
+    forward=None,
 ):
     members = []
     for noise in (0.75, 1.0, 1.5):
@@ -153,6 +156,7 @@ def run(
             background_rho,
             checkpoint_dir,
             doi_geometry,
+            forward,
             (number, noise, length),
         )
         for number, (noise, length, scenario) in enumerate(members, start=1)

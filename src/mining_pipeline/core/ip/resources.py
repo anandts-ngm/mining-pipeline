@@ -10,7 +10,13 @@ from pathlib import Path
 from mining_pipeline.core import resource_budget
 
 
-def admit_sensitivities(mesh, active, survey, ip_survey, settings):
+def admit_sensitivities(mesh, active, survey, ip_survey, settings, *, solved_on=None):
+    """The settings with their sensitivity storage resolved, and the record of why.
+
+    The Jacobian has a column per active cell of the model's ``mesh``; the fields its rows are
+    assembled from live on the nodes of the mesh the potential is solved on, ``solved_on``
+    where that is a finer mesh than the model's."""
+
     if mesh.dim != 3:
         return settings, {}
     available = resource_budget.available_memory_bytes()
@@ -44,7 +50,8 @@ def admit_sensitivities(mesh, active, survey, ip_survey, settings):
     if selected == "bounded":
         # Adjoint assembly retains source/adjoint arrays as well as the result block.
         # This working estimate cannot predict the sparse factorization's fill-in.
-        bytes_per_row = 8 * (2 * count + 3 * mesh.nN)
+        nodes = (mesh if solved_on is None else solved_on).nN
+        bytes_per_row = 8 * (2 * count + 3 * nodes)
         maximum_rows = allowance // bytes_per_row if bytes_per_row else 0
         if maximum_rows < 1:
             raise MemoryError(

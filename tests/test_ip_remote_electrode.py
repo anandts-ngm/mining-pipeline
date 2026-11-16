@@ -25,6 +25,7 @@ from mining_pipeline.core.ip.contracts import (
     Settings3D,
 )
 from mining_pipeline.core.ip.declared_lines import LineSpec, declared_deliveries
+from mining_pipeline.core.ip.forward_mesh import solved_on
 from mining_pipeline.core.ip.geometry import (
     REMOTE_RATIO_COLUMN,
     drape_readings,
@@ -313,19 +314,26 @@ def test_the_mesh_reaches_a_placed_remote_and_leaves_the_lines_ground_as_it_was(
     assert inversion_3d._placed_remotes(placed).tolist() == [VOLUME_REMOTE.tolist()]
     assert len(inversion_3d._placed_remotes(alone)) == 0
 
-    own_mesh, own_active, _topo, own_cell, own_depth = _mesh(alone)
-    mesh, active, _topo, cell, depth = _mesh(placed)
+    own_mesh, own_active, _topo, own_cell, own_depth, own_forward = _mesh(alone)
+    mesh, active, _topo, cell, depth, forward = _mesh(placed)
     assert (cell, depth) == (own_cell, own_depth)
+    assert forward is not None and own_forward is not None
     low, high = mesh.nodes.min(axis=0), mesh.nodes.max(axis=0)
     # The padding beyond the remote, less the one core cell the alignment may take.
     pad = VOLUME_SETTINGS.padding_m - cell
     assert (VOLUME_REMOTE[:2] - low[:2] >= pad).all() and (
         high[:2] - VOLUME_REMOTE[:2] >= pad
     ).all()
-    # It stands in the finest cells, and the ground around the lines keeps its own cells.
-    at_remote = mesh.point2index(VOLUME_REMOTE - np.r_[0.0, 0.0, cell / 2.0])
-    assert mesh.h_gridded[at_remote, 0] == pytest.approx(cell)
+    # It stands in core cells on the model's mesh and on the one its potential is solved on
+    # (the finer cells are the lines' electrodes' alone), and the ground around the lines keeps
+    # its own cells on both.
+    below = VOLUME_REMOTE - np.r_[0.0, 0.0, cell / 2.0]
+    for octree in (mesh, forward.mesh):
+        assert octree.h_gridded[octree.point2index(below), 0] == pytest.approx(cell)
     assert _near(mesh, active, electrodes) == _near(own_mesh, own_active, electrodes)
+    assert _near(forward.mesh, forward.active, electrodes) == _near(
+        own_forward.mesh, own_forward.active, electrodes
+    )
     # Reaching it costs coarse cells only: far fewer than the lines' mesh over again.
     assert own_mesh.nC < mesh.nC < 1.4 * own_mesh.nC
     assert int(active.sum()) < 1.4 * int(own_active.sum())
@@ -338,7 +346,8 @@ def test_the_joint_model_reads_uniform_ground_at_its_own_resistivity_with_its_re
     from mining_pipeline.core.ip.linear_solver import select_solver
 
     frame = _mapped_lines(VOLUME_REMOTE)
-    mesh, active, _topo, _cell, _depth = _mesh(frame)
+    joint = _mesh(frame)
+    mesh, active = solved_on(joint.mesh, joint.active, joint.forward)
     draped = drape_readings(
         frame,
         inversion_3d._locations,
@@ -364,13 +373,12 @@ def test_the_joint_model_reads_uniform_ground_at_its_own_resistivity_with_its_re
     apparent = draped.geometric_factors * volts / RHO
     at_infinity = inversion_3d._physical_factors(readings, remotes_at_infinity=True)
     ratio = draped.geometric_factors / at_infinity
-    # Beyond the nearest separations, which the cell size biases with or without a remote, the
-    # modelled response is the half-space's to within the mesh's discretisation.
-    separated = (readings["x_m"] - readings["x_a"]).to_numpy(float) >= 3 * SPACING
-    assert apparent[separated] == pytest.approx(1.0, abs=0.03)
+    # Solved on finer cells at the lines' electrodes, every separation, the nearest too, reads
+    # the half-space's to within the mesh's discretisation.
+    assert apparent == pytest.approx(1.0, abs=0.03)
     # Read with the factor that leaves B out, the same response is biased as the formula says.
     assert ratio.max() > 1.12
-    assert (at_infinity * volts / RHO)[separated] == pytest.approx(1.0 / ratio[separated], abs=0.03)
+    assert at_infinity * volts / RHO == pytest.approx(1.0 / ratio, abs=0.03)
 
 
 # ------------------------------------------------------------------------- the declaration

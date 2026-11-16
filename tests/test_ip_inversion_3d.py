@@ -337,15 +337,32 @@ def test_the_core_cell_is_a_fraction_of_the_shortest_electrode_spacing():
     assert ip_inversion_3d._cell_spacing([{"line_id": "X", "electrode_spacing_m": None}]) == 50.0
 
 
-def test_the_run_records_the_core_cell_basis(inverted):
-    _result, out, _origin, _block, _cc = inverted
+def test_the_run_records_its_core_cell_and_the_finer_cells_its_potential_was_solved_on(
+    inverted,
+):
+    """The potential is solved on cells one level finer than the core at the electrodes, and
+    the run says so; the model it writes keeps its core cells, so nothing read from it works at
+    the finer cells."""
+
+    import pyvista as pv
+
+    result, out, _origin, _block, _cc = inverted
     scope = out / "inversion" / ip_inversion_3d.IP3D_SCOPE
     metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text(encoding="utf-8"))
     basis = metadata["core_cell_basis"]
     assert basis["shortest_electrode_spacing_m"] == pytest.approx(25.0)
-    assert metadata["mesh"]["core_cell_m"] == pytest.approx(
+    mesh = metadata["mesh"]
+    assert mesh["core_cell_m"] == pytest.approx(
         max(basis["cell_fraction"] * basis["shortest_electrode_spacing_m"], 1.0)
     )
+    assert mesh["electrode_refinement_levels"] == 1
+    assert mesh["electrode_cell_m"] == pytest.approx(mesh["core_cell_m"] / 2)
+    assert mesh["electrode_refinement_basis"].startswith("Judgement")
+    assert mesh["forward_mesh"]["cells"] > mesh["cells"]
+    model = pv.read(result.model)
+    assert model.n_cells == mesh["cells"] == result.cells
+    edges = np.cbrt(np.asarray(model.compute_cell_sizes()["Volume"], dtype=float))
+    assert edges.min() == pytest.approx(mesh["core_cell_m"])
 
 
 def test_the_chargeability_footprint_stays_within_the_resistivitys():
