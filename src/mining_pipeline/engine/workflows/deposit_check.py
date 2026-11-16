@@ -7,6 +7,8 @@ The workflow only orchestrates. The licence's hypotheses are compiled from the c
 database run it is given, so a new run with new holes is checked without a change here. With a
 finished ``interpretation.deposit-hypotheses`` run it also checks each hole against the area
 holding its collar and every body its trace crosses; without one, against the licence's priors.
+Every model is also set against a uniform reference and the null (the other holes' level
+histograms) over the holes in the order they were finished (``deposit_check.reference_check``).
 """
 
 from __future__ import annotations
@@ -176,6 +178,8 @@ def execute(
         for kind, name, prediction in sources[hole]:
             summary, rows = check.compare(evidence[hole], prediction, compiled, spec.verdicts)
             comparisons.append((hole, kind, name, summary, rows))
+    order, order_basis = check.drilling_order(collars)
+    references = check.reference_check([evidence[hole] for hole in order], compiled)
     read = [Path(database_run)] + ([Path(hypotheses_run)] if hypotheses_run is not None else [])
     own = [spec_path, *source_paths(spec.model_dump(exclude={"provenance"}), base)]
     facts = product.write_check(
@@ -187,6 +191,8 @@ def execute(
         settings=spec,
         evidence=evidence,
         comparisons=comparisons,
+        references=references,
+        order_basis=order_basis,
         fences=fences,
         judged=judged,
         runs={"database_run": database.run_id, "hypotheses_run": run.run_id if run else None},
@@ -196,6 +202,7 @@ def execute(
         "holes": len(holes),
         "predictions": facts["predictions"],
         "verdicts": facts["verdicts"],
+        "falsified": facts["falsified"],
         "outputs": facts["outputs"],
         "qualification": product.QUALIFICATION,
     }

@@ -147,13 +147,18 @@ def test_a_saved_ensemble_is_reused_only_for_the_ground_it_was_built_over():
     assert built_elsewhere({}, same, margin_m=500.0, cell_m=50.0)
 
 
-def test_where_no_hole_is_logged_every_geological_model_counts_the_same(tmp_path, monkeypatch):
-    # An area never drilled: the models are built from the map alone and nothing weighs them.
+RULES = [{"name": "granite", "map_codes": ["γ"]}, {"name": "volcanic", "map_codes": ["D₁ul"]}]
+
+
+def _two_scenario_ensemble(tmp_path, monkeypatch, holes, notes):
+    """The ensemble of a 4 x 4 x 3 block of 50 m cells (x and y 0-200 m, 800-950 m elevation)
+    under ground at 1,000 m, from two scenarios: all granite in one, all basalt in the other.
+    Returns it and what the stubbed model builder was given."""
+
     from types import SimpleNamespace
 
     import pyvista as pv
 
-    from mining_pipeline.core.drilling.hole_evidence import class_rules, no_hole_evidence
     from mining_pipeline.core.geology import geological_model
     from mining_pipeline.core.geology.drill_ensemble import geology_ensemble
     from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
@@ -164,8 +169,6 @@ def test_where_no_hole_is_logged_every_geological_model_counts_the_same(tmp_path
         ["granite", "basalt"],
         [box(0, 0, 100, 200), box(100, 0, 200, 200)],
     )
-    # Two scenarios of a 4 x 4 x 3 block of 50 m cells: all granite in one, all basalt in the
-    # other.
     block = pv.ImageData(dimensions=(5, 5, 4), spacing=(50.0, 50.0, 50.0), origin=(0, 0, 800))
     block.cell_data["scenario_000"] = np.zeros(block.n_cells, int)
     block.cell_data["scenario_001"] = np.ones(block.n_cells, int)
@@ -187,9 +190,6 @@ def test_where_no_hole_is_logged_every_geological_model_counts_the_same(tmp_path
         return model
 
     monkeypatch.setattr(geological_model, "build_geological_model", build)
-    rules = class_rules(
-        [{"name": "granite", "map_codes": ["γ"]}, {"name": "volcanic", "map_codes": ["D₁ul"]}]
-    )
     likelihood = {
         "sample_step_m": 5.0,
         "correlation_length_m": 10.0,
@@ -206,19 +206,87 @@ def test_where_no_hole_is_logged_every_geological_model_counts_the_same(tmp_path
             "model_settings": {"cell_m": 50.0},
             "likelihood": likelihood,
         },
-        no_hole_evidence(rules),
+        holes,
         VoxelGrid(origin=(0.0, 0.0, 800.0), cell=50.0, shape=(4, 4, 3)),
         terrain=lambda e, n: np.full(np.broadcast(np.asarray(e), np.asarray(n)).shape, 1000.0),
         epsg=32649,
         out=out,
         resolve=lambda value: value,
-        notes=[],
+        notes=notes,
         rng=np.random.default_rng(0),
     )
+    return geology, built
+
+
+def test_where_no_hole_is_logged_every_geological_model_counts_the_same(tmp_path, monkeypatch):
+    # An area never drilled: the models are built from the map alone and nothing weighs them.
+    from mining_pipeline.core.drilling.hole_evidence import class_rules, no_hole_evidence
+
+    holes = no_hole_evidence(class_rules(RULES))
+    geology, built = _two_scenario_ensemble(tmp_path, monkeypatch, holes, [])
     assert built == {"historical": None, "logged_contacts": None}
     assert geology["weights"].tolist() == [0.5, 0.5]
     assert geology["log_likelihood"].shape == (2, 0)
     assert not geology["weighting_applied"] and geology["holes"] == []
     assert geology["summary"]["logged_samples"] == 0
+    assert geology["summary"]["held_out_brier_structure_free"] is None
+    assert geology["summary"]["beats_structure_free"] is None
     assert geology["classes"][0].tolist() == [0] * 48
     assert geology["classes"][1].tolist() == [1] * 48
+
+
+def test_a_scenario_set_no_better_than_the_logged_proportions_is_reported(tmp_path, monkeypatch):
+    # Both holes log granite over 100 m above volcanic rock over 50 m, but each scenario is one
+    # rock throughout: under neither weighting do the models forecast a withheld hole better
+    # than the other hole's logged proportions, which know nothing of where the rocks lie.
+    import pandas as pd
+
+    from mining_pipeline.core.drilling.hole_evidence import HoleEvidence, class_rules
+    from mining_pipeline.core.drilling.positions import HolePosition
+
+    collars = {"A": (50.0, 50.0), "B": (150.0, 150.0)}
+    records = [
+        {
+            "position": HolePosition(hole, x, y, 0.0, 0.0, 0.0, 0.0, 90.0, 200.0, None, "test"),
+            "role": "recent",
+        }
+        for hole, (x, y) in collars.items()
+    ]
+    holes = HoleEvidence(
+        records=records,
+        holes=pd.DataFrame(
+            {
+                "hole_id": list(collars),
+                "easting": [x for x, _ in collars.values()],
+                "northing": [y for _, y in collars.values()],
+            }
+        ),
+        classes=pd.DataFrame(
+            {
+                "hole_id": ["A", "A", "B", "B"],
+                "from_m": [50.0, 150.0, 50.0, 150.0],
+                "to_m": [150.0, 200.0, 150.0, 200.0],
+                "class_index": [0, 1, 0, 1],
+                "class_name": ["granite", "volcanic", "granite", "volcanic"],
+                "source": "test",
+                "text": ["granite", "basalt", "granite", "basalt"],
+            }
+        ),
+        analyses=pd.DataFrame(),
+        composites=pd.DataFrame(),
+        rules=class_rules(RULES),
+    )
+    notes = []
+    geology, _ = _two_scenario_ensemble(tmp_path, monkeypatch, holes, notes)
+    summary = geology["summary"]
+    # The weighting rule is untouched: the log weights forecast worse than equal weights.
+    assert not geology["weighting_applied"]
+    assert summary["held_out_brier_equal"] == pytest.approx(0.5)
+    assert summary["held_out_brier_weighted"] > summary["held_out_brier_equal"]
+    # Each hole is forecast by the other's two thirds granite: 2/3 * 2/9 + 1/3 * 8/9.
+    assert summary["held_out_brier_structure_free"] == pytest.approx(4 / 9)
+    assert summary["beats_structure_free"] is False
+    assert "does not beat a structure-free forecast" in summary["structure_free_finding"]
+    assert summary["structure_free_finding"] in notes
+    table = pd.read_csv(tmp_path / "geology" / "Geology_Leave_One_Hole_Out.csv")
+    assert table["brier_null"].tolist() == pytest.approx([4 / 9, 4 / 9])

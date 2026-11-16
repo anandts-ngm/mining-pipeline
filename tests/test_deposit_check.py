@@ -259,6 +259,268 @@ def test_the_operation_binds_its_runs_and_specification_and_writes_its_outputs(p
     assert all(item.decision is Decision.PASS for item in operation.qaqc(ctx).items)
 
 
+def _hole(name: str, **levels: tuple[str, ...]):
+    from mining_pipeline.core.drilling.deposit_check import HoleEvidence
+    from mining_pipeline.core.interpretation.deposit_evidence import Observation
+
+    return HoleEvidence(
+        name, {kind: Observation(value, "test") for kind, value in levels.items()}, pd.DataFrame()
+    )
+
+
+#: A skarn hole: carbonate host, direct magnetics, chargeable (conductive or resistive).
+SKARN_HOLE = {
+    "host_rock": ("carbonate",),
+    "magnetic": ("direct",),
+    "ip": ("chargeable_conductive", "chargeable_resistive"),
+}
+#: A granite hole: felsic intrusive, inside the intrusion, ruling out direct magnetics and
+#: chargeability and so allowing every other level of each.
+GRANITE_HOLE = {
+    "host_rock": ("felsic_intrusive",),
+    "intrusion_proximity": ("inside",),
+    "magnetic": ("halo", "adjacent", "absent"),
+    "ip": ("adjacent_chargeable", "not_chargeable"),
+}
+
+
+def test_each_model_is_read_against_a_uniform_reference(tmp_path):
+    import math
+
+    from mining_pipeline.core.drilling.deposit_check import reference_check
+    from mining_pipeline.core.interpretation.deposit_models import load_licence
+
+    compiled = load_licence(deposit_runs.licence(tmp_path, PRIORS))
+    table = reference_check([_hole("S", **SKARN_HOLE)], compiled).set_index("model")
+    # Seven host classes, four magnetic levels, and two of four IP levels allowed: a level set
+    # scores the number of its levels over the kind's.
+    uniform = math.log(1 / 7) + math.log(1 / 4) + math.log(2 / 4)
+    assert table["uniform_log_likelihood"].tolist() == pytest.approx([uniform] * 4)
+    # With no other hole the null has no histogram to learn and is the uniform reference.
+    assert table["null_log_likelihood"].tolist() == pytest.approx([uniform] * 4)
+    # The Fe-Zn skarn row gives carbonate 0.55, direct 0.65 and the two chargeable levels 0.60.
+    skarn = math.log(0.55) + math.log(0.65) + math.log(0.45 + 0.15)
+    assert table.loc["fe_zn_skarn", "log_likelihood"] == pytest.approx(skarn)
+    assert table.loc["fe_zn_skarn", "log_bayes_factor_vs_uniform"] == pytest.approx(skarn - uniform)
+    assert not table.loc["fe_zn_skarn", "below_uniform"]
+    # A porphyry rates carbonate host 0.03: worse than the uniform guess.
+    porphyry = math.log(0.03) + math.log(0.35) + math.log(0.25 + 0.4)
+    assert table.loc["porphyry_cu_mo", "log_bayes_factor_vs_uniform"] == pytest.approx(
+        porphyry - uniform
+    )
+    assert table.loc["porphyry_cu_mo", "below_uniform"]
+    assert (table["observed_kinds"] == 3).all()
+
+
+def test_the_null_counts_the_other_holes_levels_after_one_shared_count(tmp_path):
+    import math
+
+    from mining_pipeline.core.drilling.deposit_check import reference_check
+    from mining_pipeline.core.interpretation.deposit_models import load_licence
+
+    compiled = load_licence(deposit_runs.licence(tmp_path, PRIORS))
+    holes = [
+        _hole("D", magnetic=("direct",)),
+        _hole("R", magnetic=("halo", "adjacent", "absent")),
+        _hole("C", host_rock=("carbonate",)),
+    ]
+    null = reference_check(holes, compiled).groupby("hole_id")["null_log_likelihood"].first()
+    # D: a quarter count to each of the four levels, and R's observation a third to each it
+    # allows, so direct, which no other hole showed, is 1/4 of 2 rather than impossible.
+    assert null["D"] == pytest.approx(math.log(1 / 8))
+    # R: D's observation adds one to direct, so the three levels R allows hold 3/4 of 2.
+    assert null["R"] == pytest.approx(math.log(3 / 8))
+    # C: no other hole observed its host rock, so that kind is scored as uniform.
+    assert null["C"] == pytest.approx(math.log(1 / 7))
+
+
+def test_greisen_beats_the_uniform_reference_on_granodiorite_holes_but_not_their_null(tmp_path):
+    import math
+
+    from mining_pipeline.core.drilling.deposit_check import reference_check
+    from mining_pipeline.core.interpretation.deposit_models import load_licence
+
+    # Ten granodiorite holes inside the intrusion and one beside it, nothing else read. The
+    # greisen row (felsic host 0.80, inside 0.70, proximal 0.22) is sharper than a uniform
+    # guess at the levels nearly every hole shows, but not than the holes' own histograms.
+    priors = {"greisen": 0.2, "porphyry_cu_mo": 0.3, "barren_lithology": 0.5}
+    compiled = load_licence(deposit_runs.licence(tmp_path, priors))
+    holes = [
+        _hole(f"H{i}", host_rock=("felsic_intrusive",), intrusion_proximity=("inside",))
+        for i in range(10)
+    ] + [_hole("P", host_rock=("felsic_intrusive",), intrusion_proximity=("proximal",))]
+    table = reference_check(holes, compiled)
+    greisen = table[table["model"] == "greisen"].set_index("hole_id")
+    uniform = math.log(1 / 7) + math.log(1 / 4)
+    # A common hole's ten others are all felsic and nine inside: (10 + 1/7) and (9 + 1/4) of 11.
+    common_null = math.log(71 / 77) + math.log(37 / 44)
+    common = math.log(0.8) + math.log(0.7)
+    assert greisen.loc["H0", "null_log_likelihood"] == pytest.approx(common_null)
+    assert greisen.loc["H0", "log_bayes_factor_vs_uniform"] == pytest.approx(common - uniform)
+    assert greisen.loc["H0", "log_bayes_factor_vs_null"] == pytest.approx(common - common_null)
+    # The hole beside the intrusion is proximal where no other hole is: 1/4 of 11.
+    assert greisen.loc["P", "null_log_likelihood"] == pytest.approx(
+        math.log(71 / 77) + math.log(1 / 44)
+    )
+    assert not greisen["below_uniform"].any()
+    assert greisen["below_null"].tolist() == [True] * 10 + [False]
+    last = greisen.loc["P"]
+    assert not last["cumulative_below_uniform"]
+    assert last["cumulative_below_null"]
+    assert last["cumulative_log_bayes_factor_vs_null"] == pytest.approx(
+        10 * (common - common_null)
+        + math.log(0.8)
+        + math.log(0.22)
+        - math.log(71 / 77)
+        - math.log(1 / 44)
+    )
+
+
+def test_the_reference_takes_each_observation_at_its_family_weight(tmp_path):
+    import math
+
+    from mining_pipeline.core.drilling.deposit_check import Verdicts, compare, reference_check
+    from mining_pipeline.core.interpretation.deposit_models import load_licence
+
+    compiled = load_licence(deposit_runs.licence(tmp_path, PRIORS))
+    levels = compiled.model.levels
+    skarn, porphyry = "geochemistry:fe_zn_skarn", "geochemistry:porphyry_cu_mo"
+    hole = _hole(
+        "G",
+        host_rock=("felsic_intrusive",),
+        **{skarn: levels[skarn][:1], porphyry: levels[porphyry][:2]},
+    )
+    row = reference_check([hole], compiled).set_index("model")
+    # The two suites are read from the same readings, so each counts half.
+    expected = (
+        math.log(1 / 7)
+        + 0.5 * math.log(1 / len(levels[skarn]))
+        + 0.5 * math.log(2 / len(levels[porphyry]))
+    )
+    assert row["uniform_log_likelihood"].iloc[0] == pytest.approx(expected)
+    assert row["null_log_likelihood"].iloc[0] == pytest.approx(expected)
+    assert row["effective_observations"].iloc[0] == pytest.approx(2.0)
+    # Beside a second hole showing the same levels, the null weights each suite by half too.
+    twice = reference_check([hole, hole], compiled).set_index("model")
+    counted = (
+        math.log((1 + 1 / 7) / 2)
+        + 0.5 * math.log((1 + 1 / len(levels[skarn])) / 2)
+        + 0.5 * math.log((1 + 2 / len(levels[porphyry])) / 2)
+    )
+    assert twice["null_log_likelihood"].iloc[0] == pytest.approx(counted)
+    # The models' log-likelihoods are the ones the hole's Bayes factors are read from.
+    verdicts = Verdicts.model_validate(
+        {
+            "miss_below": {"value": 0.1, "basis": "t"},
+            "against_from_ratio": {"value": 20, "basis": "t"},
+        }
+    )
+    summary, _rows = compare(hole, PRIORS, compiled, verdicts)
+    for key, factor in summary["hole_bayes_factors"].items():
+        difference = row.loc[key, "log_likelihood"] - row.loc["barren_lithology", "log_likelihood"]
+        assert math.exp(difference) == pytest.approx(factor)
+
+
+def test_a_model_below_a_reference_over_the_holes_is_falsified_whatever_their_order(tmp_path):
+    from mining_pipeline.core.drilling.deposit_check import reference_check
+    from mining_pipeline.core.interpretation.deposit_models import load_licence
+
+    compiled = load_licence(deposit_runs.licence(tmp_path, PRIORS))
+    skarn, granite, empty = _hole("S", **SKARN_HOLE), _hole("G", **GRANITE_HOLE), _hole("E")
+    forward = reference_check([skarn, empty, granite], compiled)
+    backward = reference_check([granite, empty, skarn], compiled)
+
+    def trace(table, model, column):
+        return table[table["model"] == model][column].tolist()
+
+    # Hole by hole the Fe-Zn skarn beats the uniform reference on the skarn hole and loses more
+    # on the granite hole; the porphyry the other way round. A hole showing nothing adds nothing.
+    assert trace(forward, "fe_zn_skarn", "below_uniform") == [False, False, True]
+    assert trace(forward, "fe_zn_skarn", "cumulative_below_uniform") == [False, False, True]
+    assert trace(backward, "fe_zn_skarn", "cumulative_below_uniform") == [True, True, True]
+    assert trace(forward, "porphyry_cu_mo", "cumulative_below_uniform") == [True, True, False]
+    assert trace(backward, "porphyry_cu_mo", "cumulative_below_uniform") == [False] * 3
+    assert trace(forward, "fe_zn_skarn", "observed_kinds") == [3, 0, 4]
+    assert trace(forward, "fe_zn_skarn", "order") == [1, 2, 3]
+    # Each hole's null learns from every other hole, so it does not depend on the order either.
+    null = {
+        name: table.groupby("hole_id")["null_log_likelihood"].first().to_dict()
+        for name, table in (("forward", forward), ("backward", backward))
+    }
+    assert null["forward"] == pytest.approx(null["backward"])
+    # The sums over every hole do not depend on their order.
+    for column in (
+        "cumulative_log_bayes_factor_vs_uniform",
+        "cumulative_log_bayes_factor_vs_null",
+    ):
+        final = forward[forward["order"] == 3].set_index("model")[column].to_dict()
+        assert final == pytest.approx(
+            backward[backward["order"] == 3].set_index("model")[column].to_dict()
+        )
+    last = forward[forward["order"] == 3].set_index("model")
+    totals = last["cumulative_log_bayes_factor_vs_uniform"].to_dict()
+    assert totals["fe_zn_skarn"] < 0 < totals["porphyry_cu_mo"]
+
+
+def test_holes_are_taken_in_the_order_they_were_finished():
+    from mining_pipeline.core.drilling.deposit_check import drilling_order
+
+    collars = pd.DataFrame(
+        {
+            "hole_id": ["A", "B", "C", "D", "E"],
+            "finished": ["2026-10-10 00:00:00", "2026-10-05 00:00:00", None, "2026-10-05", "?"],
+        }
+    )
+    order, basis = drilling_order(collars)
+    # B and D were finished the same day and keep the database's order; C and E have no
+    # readable date and come last.
+    assert order == ["B", "D", "A", "C", "E"]
+    assert "finished" in basis and "2 without a readable finish date" in basis
+    order, basis = drilling_order(collars.drop(columns="finished"))
+    assert order == ["A", "B", "C", "D", "E"] and "collar order" in basis
+
+
+def test_the_package_tables_and_summarises_the_models_against_both_references(checked):
+    import math
+
+    result, folder = checked
+    table = _table(folder, "models_vs_references")
+    assert list(table.columns[:2]) == ["order", "hole_id"]
+    assert set(table.model) == set(PRIORS)
+    # The run's database lists no finish dates, so the holes are taken in its collar order.
+    assert list(dict.fromkeys(table.hole_id)) == ["SKARN", "GRANITE", "BLIND"]
+    # The same evidence as the Bayes factors against barren ground.
+    skarn = table[table.hole_id == "SKARN"].set_index("model")["log_likelihood"]
+    rankings = _table(folder, "hole_rankings")
+    factor = rankings[(rankings.hole_id == "SKARN") & (rankings.model == "fe_zn_skarn")]
+    assert math.exp(skarn["fe_zn_skarn"] - skarn["barren_lithology"]) == pytest.approx(
+        factor["bayes_factor_vs_barren"].iloc[0]
+    )
+    facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+    references = facts["references"]
+    assert references["order"] == ["SKARN", "GRANITE", "BLIND"]
+    assert "collar order" in references["order_basis"]
+    assert "Mern" in references["basis"] and "Perks' prior" in references["basis"]
+    last = table[table.order == 3].set_index("model")
+    for key, item in references["models"].items():
+        for name in ("uniform", "null"):
+            assert item[name]["log_bayes_factor"] == pytest.approx(
+                last.loc[key, f"cumulative_log_bayes_factor_vs_{name}"]
+            )
+            assert item[name]["falsified"] == bool(last.loc[key, f"cumulative_below_{name}"])
+            assert item[name]["holes_below"] == int(
+                table[(table.model == key) & table[f"below_{name}"]].shape[0]
+            )
+    for name in ("uniform", "null"):
+        falsified = sorted(
+            key for key, item in references["models"].items() if item[name]["falsified"]
+        )
+        assert sorted(references["falsified"][name]) == falsified
+        assert sorted(result["falsified"][name]) == falsified
+    summary = (folder / f"{STEM}_Summary.md").read_text(encoding="utf-8")
+    assert "## The deposit models against a uniform reference and the null" in summary
+
+
 def test_a_table_naming_an_alteration_group_the_library_lacks_is_refused(tmp_path):
     from mining_pipeline.engine.workflows.deposit_check import execute
 

@@ -38,6 +38,17 @@ the hole's other evidence updates it. The predicted deposit type is *against* th
 another model explains the hole's evidence at least the declared ratio better (a Bayes factor
 between the two). Few drilled intervals are mineralised, so the check mostly catches gross
 misses.
+
+The models are only ever compared with each other above, so a set in which every model reads
+the holes badly still has a favourite. Each model is therefore also set against two references
+that know no deposit at all (``reference_check``), hole by hole and summed over the holes in
+drilling order: a uniform one, giving every level of each observed kind the same chance, and the
+null, giving each level the share of the other holes that showed it. The null is the
+structure-free hypothesis of Mern et al. (2024, "Intelligent prospector v2.0",
+arXiv:2410.10610), which matches the data's histograms and nothing else; a model whose summed
+log-likelihood falls below it is falsified in their sense. Where most holes show one level, a
+model that merely favours that level beats the uniform reference however little it explains,
+but not the null. Neither reference is a hypothesis: they take no prior and no weight.
 """
 
 from __future__ import annotations
@@ -71,9 +82,11 @@ __all__ = [
     "Verdicts",
     "classify_rocks",
     "compare",
+    "drilling_order",
     "fences",
     "hole_evidence",
     "judge_readings",
+    "reference_check",
     "system_intervals",
 ]
 
@@ -89,6 +102,30 @@ PRESENT = {
     "magnetic": ("direct",),
     "ip": ("chargeable_conductive", "chargeable_resistive"),
 }
+#: The references every deposit model is set against (``reference_check``).
+REFERENCES = ("uniform", "null")
+REFERENCE_COLUMNS = (
+    "order",
+    "hole_id",
+    "observed_kinds",
+    "effective_observations",
+    "model",
+    "label",
+    "log_likelihood",
+    "uniform_log_likelihood",
+    "log_bayes_factor_vs_uniform",
+    "below_uniform",
+    "null_log_likelihood",
+    "log_bayes_factor_vs_null",
+    "below_null",
+    "cumulative_log_likelihood",
+    "cumulative_uniform_log_likelihood",
+    "cumulative_log_bayes_factor_vs_uniform",
+    "cumulative_below_uniform",
+    "cumulative_null_log_likelihood",
+    "cumulative_log_bayes_factor_vs_null",
+    "cumulative_below_null",
+)
 
 
 class FeatureProxy(Contract):
@@ -541,3 +578,150 @@ def compare(
             }
         )
     return summary, rows
+
+
+def drilling_order(collars: pd.DataFrame) -> tuple[list[str], str]:
+    """The holes in the order they were finished, and that order's basis in words.
+
+    The order is by the collar sheets' ``finished`` date read as an ISO date (the form the
+    database writes). Holes finished the same day keep the database's order between them, and
+    holes with no readable finish date (still drilling, or never recorded) follow in the
+    database's order. Without any finish date the order is the database's.
+    """
+
+    holes = collars["hole_id"].astype(str).reset_index(drop=True)
+    finished = pd.to_datetime(
+        collars["finished"].astype("string").reset_index(drop=True)
+        if "finished" in collars
+        else pd.Series(pd.NA, index=holes.index, dtype="string"),
+        format="ISO8601",
+        errors="coerce",
+    )
+    if finished.isna().all():
+        return list(holes), "the database run's collar order: no hole records when it was finished"
+    order = finished.sort_values(kind="stable", na_position="last").index
+    basis = "the date each hole was finished (the collar sheets' finished date), holes finished "
+    basis += "the same day in the database run's collar order"
+    undated = int(finished.isna().sum())
+    if undated:
+        basis += f"; {undated} without a readable finish date last, in that order"
+    return [holes[i] for i in order], basis
+
+
+def _reference_log_likelihood(
+    model, contributions: Mapping[str, Mapping[str, Any]], others: Sequence[Mapping[str, Any]]
+) -> float:
+    """A hole's weighted log-likelihood under level counts that start with one count shared
+    evenly by the kind's levels and add each of ``others``' observations of the kind, spread
+    evenly over the levels it allows.
+
+    With no other hole this is the uniform reference; with them, the null."""
+
+    total = 0.0
+    for name, item in contributions.items():
+        levels = model.levels[name]
+        counts = dict.fromkeys(levels, 1.0 / len(levels))
+        for other in others:
+            seen = other.get(name)
+            if seen is None:
+                continue
+            for level in seen["observed"]:
+                counts[level] += 1.0 / len(seen["observed"])
+        shown = sum(counts[level] for level in item["observed"])
+        total += float(item["weight"]) * math.log(shown / sum(counts.values()))
+    return total
+
+
+def reference_check(evidence: Sequence[HoleEvidence], compiled: CompiledHypotheses) -> pd.DataFrame:
+    """Each catalogue model's log-likelihood (nats) of each hole's observations against a uniform
+    reference's and the null's, per hole and summed over the holes in the order given.
+
+    The models' log-likelihoods are those ``compare`` reads the hole's Bayes factors from: the
+    same observed kinds, each raised to its family weight (``deposit_evidence.family_weights``),
+    the priors left out. Both references score an observation the way a model's row does: one
+    that allows several levels (a hole that rules out direct magnetics allows ``halo``,
+    ``adjacent`` and ``absent``) by the sum of the probabilities of the levels it allows, raised
+    to the observation's family weight. So every log Bayes factor against a reference is a
+    difference of commensurable sums, and an observation allowing every level scores one under
+    every model and both references, and tests nothing.
+
+    The uniform reference gives each of a kind's n levels probability 1/n, so m allowed levels
+    score m/n. It is weak where most holes show the same level: a model that favours that level
+    beats it whatever else it gets wrong.
+
+    The null gives each level its share among the other holes' observations of the kind (the
+    structure-free hypothesis of Mern et al. 2024, which matches the data's histograms; the hole
+    itself is left out, as the geology ensemble's structure-free forecast leaves it out). Another
+    hole's observation that allows m levels counts 1/m to each, since it cannot say which, so
+    every hole counts once. Before the other holes are counted the levels share one count
+    between them, 1/n each (Perks' prior, a Dirichlet prior of total weight one; Perks 1947,
+    Journal of the Institute of Actuaries 73, 285-334), so with N other holes a level is
+    (count + 1/n) / (N + 1). A level no other hole showed keeps
+    1 / (n (N + 1)) instead of zero, and a kind no other hole observed falls back to the uniform
+    reference exactly.
+
+    Laplace's rule of succession, one count to every level, is not used: its prior weighs as n
+    holes (seven for host rock), so beside the ten or so holes of a licence it pulls the null
+    most of the way back to uniform and the null is no longer the holes' histogram. With ten
+    other holes all felsic it would give felsic host rock 11/17, below the 0.80 the catalogue's
+    greisen row gives it, where Perks' rule gives 71/77. That the doubt about a level no hole
+    showed is worth one hole is a judgement. The null learns from every other hole, before or
+    after this one in the order, so the order only decides when a sum first falls below it.
+
+    A model is ``below_uniform`` (``below_null``) on a hole where its log Bayes factor against
+    that reference is negative, and ``cumulative_below_uniform`` (``cumulative_below_null``)
+    where the sum over the holes up to and including that one is. A model still below the null
+    after the last hole explains the holes worse than their histograms do and is falsified in
+    Mern et al.'s sense. A hole with no observed kind adds nothing. A model whose rows give a
+    level a hole shows probability zero has minus infinity on that hole and from then on.
+    """
+
+    model = compiled.model
+    labels = {key: model.hypotheses[key].get("label", key) for key in model.keys}
+    scored = []
+    for item in evidence:
+        observed = {name: found for name, found in item.observations.items() if found.observed}
+        if observed:
+            result = _scored(compiled, observed, model.priors)
+            scored.append((result["log_likelihood"], result["contributions"]))
+        else:
+            scored.append((dict.fromkeys(model.keys, 0.0), {}))
+    everyone = [contributions for _, contributions in scored]
+    totals = dict.fromkeys(model.keys, 0.0)
+    reference_totals = dict.fromkeys(REFERENCES, 0.0)
+    rows = []
+    for index, (item, (own, contributions)) in enumerate(zip(evidence, scored, strict=True)):
+        others = everyone[:index] + everyone[index + 1 :]
+        reference = {
+            "uniform": _reference_log_likelihood(model, contributions, ()),
+            "null": _reference_log_likelihood(model, contributions, others),
+        }
+        for name in REFERENCES:
+            reference_totals[name] += reference[name]
+        for key in model.keys:
+            totals[key] += own[key]
+            row: dict[str, Any] = {
+                "order": index + 1,
+                "hole_id": item.hole,
+                "observed_kinds": len(contributions),
+                "effective_observations": sum(
+                    float(found["weight"]) for found in contributions.values()
+                ),
+                "model": key,
+                "label": labels[key],
+                "log_likelihood": own[key],
+                "cumulative_log_likelihood": totals[key],
+            }
+            for name in REFERENCES:
+                factor = own[key] - reference[name]
+                cumulative = totals[key] - reference_totals[name]
+                row |= {
+                    f"{name}_log_likelihood": reference[name],
+                    f"log_bayes_factor_vs_{name}": factor,
+                    f"below_{name}": factor < 0.0,
+                    f"cumulative_{name}_log_likelihood": reference_totals[name],
+                    f"cumulative_log_bayes_factor_vs_{name}": cumulative,
+                    f"cumulative_below_{name}": cumulative < 0.0,
+                }
+            rows.append(row)
+    return pd.DataFrame(rows, columns=list(REFERENCE_COLUMNS))

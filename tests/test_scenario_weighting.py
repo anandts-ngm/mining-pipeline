@@ -140,3 +140,89 @@ def test_a_blind_hole_never_pins_the_cover_of_the_model_it_is_tested_against():
     assert logs is not None
     assert list(logs.collars.hole_id) == ["A"] and list(logs.lithology.hole_id) == ["A"]
     assert model_drill_logs(evidence, terrain=ground, epsg=32649, exclude=["A", "B"]) is None
+
+
+def test_a_set_that_reads_the_geology_beats_the_structure_free_forecast():
+    from mining_pipeline.core.geology.scenario_weighting import held_out_scores
+
+    logs = _logs()
+    right = logs.observed[None, None, :]
+    wrong = (1 - logs.observed)[None, None, :]
+    predicted = np.concatenate([right, wrong, wrong], axis=0)
+    ll = drill_log_likelihood(
+        predicted, logs, categories=2, error_by_hole=0.1, correlation_length_m=10.0
+    )
+    table = leave_one_hole_out(predicted, logs, ll, categories=2).set_index("hole_id")
+    # A is forecast by B's logged shares, 3 of 10 class 0: every sample of A gets (0.3, 0.7).
+    expected = (4 * (0.7**2 + 0.7**2) + 6 * (0.3**2 + 0.3**2)) / 10
+    assert table.loc["A", "brier_null"] == pytest.approx(expected)
+    assert table.loc["A", "log_score_null"] == pytest.approx(
+        -(4 * np.log(0.3) + 6 * np.log(0.7)) / 10
+    )
+    scores = held_out_scores(table.reset_index())
+    assert scores["weighted"] == pytest.approx(table["brier_posterior"].mean())
+    assert scores["equal"] == pytest.approx(table["brier_prior"].mean())
+    assert scores["structure_free"] == pytest.approx(table["brier_null"].mean())
+    assert scores["weighted"] < scores["structure_free"]
+    assert scores["beats"] is True and scores["finding"] is None
+
+
+def test_a_set_that_misses_the_geology_does_not_beat_the_structure_free_forecast():
+    from mining_pipeline.core.geology.scenario_weighting import held_out_scores
+
+    # Both holes log much the same proportions, but every realisation puts the classes where
+    # the holes did not find them: knowing only the proportions forecasts the holes better.
+    logs = _logs()
+    shifted = np.roll(logs.observed, 5)[None, None, :]
+    wrong = (1 - logs.observed)[None, None, :]
+    predicted = np.concatenate([shifted, wrong], axis=0)
+    ll = drill_log_likelihood(
+        predicted, logs, categories=2, error_by_hole=0.1, correlation_length_m=10.0
+    )
+    table = leave_one_hole_out(predicted, logs, ll, categories=2)
+    scores = held_out_scores(table)
+    assert min(scores["weighted"], scores["equal"]) > scores["structure_free"]
+    assert scores["beats"] is False
+    assert "does not beat a structure-free forecast" in scores["finding"]
+    assert f"{scores['structure_free']:.2f}" in scores["finding"]
+
+
+def test_the_structure_free_forecast_weighs_length_and_gives_an_unlogged_class_nothing():
+    # B logs class 0 over 1 m and class 1 over 3 m and never class 2, which A logs.
+    logs = LoggedClasses(
+        hole=np.array(["A", "A", "B", "B"]),
+        observed=np.array([0, 2, 0, 1]),
+        length_m=np.array([2.0, 2.0, 1.0, 3.0]),
+    )
+    predicted = np.full((2, 1, 4), OUTSIDE)
+    ll = drill_log_likelihood(
+        predicted, logs, categories=3, error_by_hole=0.1, correlation_length_m=10.0
+    )
+    table = leave_one_hole_out(predicted, logs, ll, categories=3).set_index("hole_id")
+    # A's samples are forecast (0.25, 0.75, 0): its class 0 scores 0.75^2 + 0.75^2 and its
+    # class 2, at probability zero, 0.25^2 + 0.75^2 + 1, finite with no floor.
+    assert table.loc["A", "brier_null"] == pytest.approx((1.125 + 1.625) / 2)
+    assert np.isfinite(table.loc["A", "log_score_null"])
+    # B's are forecast from A's two equal lengths, (0.5, 0, 0.5): its class 0 scores 0.5 and
+    # its class 1, which A never logged, 0.25 + 1 + 0.25.
+    assert table.loc["B", "brier_null"] == pytest.approx((0.5 + 1.5) / 2)
+
+
+def test_a_single_logged_hole_has_no_structure_free_forecast():
+    from mining_pipeline.core.geology.scenario_weighting import held_out_scores
+
+    logs = LoggedClasses(
+        hole=np.array(["A"] * 4), observed=np.array([0, 0, 1, 1]), length_m=np.full(4, 5.0)
+    )
+    predicted = logs.observed[None, None, :].repeat(2, axis=0)
+    ll = drill_log_likelihood(
+        predicted, logs, categories=2, error_by_hole=0.1, correlation_length_m=10.0
+    )
+    table = leave_one_hole_out(predicted, logs, ll, categories=2)
+    assert table["brier_null"].isna().all() and table["log_score_null"].isna().all()
+    scores = held_out_scores(table)
+    assert scores["weighted"] is not None and scores["structure_free"] is None
+    assert scores["beats"] is None and scores["finding"] is None
+    assert held_out_scores(table.iloc[:0]) == dict.fromkeys(
+        ("weighted", "equal", "structure_free", "beats", "finding")
+    )
