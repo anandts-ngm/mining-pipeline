@@ -20,8 +20,10 @@ sampling's, not the ground's. Each population is therefore read within the small
 which a window anywhere on a square grid of its station spacing holds that many stations
 (:func:`lattice_reach`, geometry: for three stations the midpoint of a grid edge, half the
 square root of five spacings from its third station), and never within less than the map's
-window. Beyond its outer stations such a window holds the minimum only within about half a
-spacing, so the population's evidence stops where its sampling does.
+window. The spacing is measured to the third nearest station (the minimum's), which on a square
+grid is the spacing and on a rectangular one (up to twice as long as wide) its longer side. Beyond its outer stations such a
+window holds the minimum only within about half a spacing, so the population's evidence stops
+where its sampling does.
 
 Evidence a window does not show is left out (``deposit_evidence``), so a family that observes
 nothing there neither raises nor lowers any model; :func:`decompose` records which families
@@ -66,6 +68,7 @@ __all__ = [
     "evaluate",
     "family_of",
     "grid_cells",
+    "lattice_neighbour",
     "lattice_reach",
     "surface_reach",
     "window",
@@ -104,19 +107,33 @@ def lattice_reach(count: int) -> float:
     x, y = np.meshgrid(u, u)
     keep = y <= x + 1e-12
     points = np.column_stack((x[keep], y[keep]))
-    span = int(math.ceil(math.sqrt(count))) + 2
-    offsets = np.arange(-span, span + 1, dtype=float)
-    lattice = np.array([(a, b) for a in offsets for b in offsets])
+    lattice = _unit_grid(count)
     distance = np.sqrt(((points[:, None, :] - lattice[None, :, :]) ** 2).sum(axis=2))
     return float(np.sort(distance, axis=1)[:, count - 1].max())
+
+
+def lattice_neighbour(count: int) -> float:
+    """The distance, in station spacings, from a station of an endless square grid to its
+    ``count``-th nearest other station: one for the first four, the square root of two for the
+    next four."""
+
+    lattice = _unit_grid(count)
+    return float(np.sort(np.hypot(lattice[:, 0], lattice[:, 1]))[count])
+
+
+def _unit_grid(count: int) -> np.ndarray:
+    span = int(math.ceil(math.sqrt(count))) + 2
+    offsets = np.arange(-span, span + 1, dtype=float)
+    return np.array([(a, b) for a in offsets for b in offsets])
 
 
 @dataclass(frozen=True)
 class SurfaceReach:
     """How far about each cell one surface population is read: its distinct station positions,
-    its station spacing (``zonation.nearest_spacing``, the median distance from a station to its
-    nearest neighbour; ``None`` with fewer than two positions), and the radius, the larger of the
-    map's window and the spacing times :func:`lattice_reach` of ``minimum_samples``."""
+    its spacing (the median distance from a station to its ``held``-th nearest other station;
+    ``None`` with too few stations), and the radius, the larger of the map's window and the
+    spacing times ``spacings`` (:func:`lattice_reach` over :func:`lattice_neighbour` of the
+    catalogue's ``minimum_samples``)."""
 
     population: str
     role: str
@@ -124,8 +141,6 @@ class SurfaceReach:
     spacing_m: float | None
     radius_m: float
     set_by: str
-    #: The results a window must hold (``minimum_samples``) and the radius in spacings at which
-    #: a square grid always holds them (:func:`lattice_reach`).
     held: int = 3
     spacings: float = 0.0
 
@@ -134,8 +149,8 @@ class SurfaceReach:
             "population": self.population,
             "role": self.role,
             "stations": self.stations,
-            "spacing_m": self.spacing_m,
             "minimum_held": self.held,
+            "neighbour_spacing_m": self.spacing_m,
             "reach_in_spacings": self.spacings,
             "radius_m": self.radius_m,
             "set_by": self.set_by,
@@ -144,19 +159,29 @@ class SurfaceReach:
 
 def surface_reach(frame, role: str, radius_m: float, minimum: float) -> dict[str, SurfaceReach]:
     """Each population of ``frame`` (judged soils or rock chips, one row per result with
-    ``population``, ``easting`` and ``northing``) with the radius it is read within."""
+    ``population``, ``easting`` and ``northing``) with the radius it is read within.
 
-    from mining_pipeline.core.geochemistry.zonation import nearest_spacing
+    The spacing is measured to the ``minimum``-th nearest station rather than the nearest, so a
+    grid closer along one side than the other is read at its longer side: a window anywhere on
+    a rectangular grid whose longer side is under twice its shorter holds three stations within
+    half the square root of five of its longer side, as on a square grid of that side. Lines
+    farther apart than that are read at twice their station interval and keep gaps between
+    them."""
+
+    from scipy.spatial import KDTree
 
     found: dict[str, SurfaceReach] = {}
     if frame is None or not len(frame):
         return found
     held = max(1, math.ceil(minimum))
-    factor = lattice_reach(held)
+    factor = lattice_reach(held) / lattice_neighbour(held)
     for population, rows in frame.groupby("population", sort=True):
         xy = np.unique(rows[["easting", "northing"]].to_numpy(float), axis=0)
         xy = xy[np.isfinite(xy).all(axis=1)]
-        spacing = nearest_spacing(xy) if len(xy) >= 2 else None
+        spacing = None
+        if len(xy) > held:
+            distance, _ = KDTree(xy).query(xy, k=held + 1)
+            spacing = float(np.median(distance[:, held]))
         reach = factor * spacing if spacing is not None else 0.0
         found[str(population)] = SurfaceReach(
             population=str(population),

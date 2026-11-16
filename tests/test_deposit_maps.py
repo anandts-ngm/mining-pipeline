@@ -189,11 +189,14 @@ def test_a_family_that_observes_nothing_leaves_the_cell_unscored():
 def test_a_square_grid_holds_its_stations_within_the_lattice_reach():
     reach = [maps.lattice_reach(k) for k in (1, 2, 3)]
     assert reach == pytest.approx([math.sqrt(0.5), 1.0, math.sqrt(5.0) / 2.0])
+    assert [maps.lattice_neighbour(k) for k in (1, 3, 4, 5)] == pytest.approx(
+        [1.0, 1.0, 1.0, math.sqrt(2.0)]
+    )
 
 
-def _soil_grid(spacing: float, count: int) -> pd.DataFrame:
-    """A soil population on a regular square grid, every porphyry suite element judged at
-    every station."""
+def _soil_grid(spacing: float, count: int, across: float | None = None) -> pd.DataFrame:
+    """A soil population on a regular grid, ``spacing`` east-west and ``across`` (the same
+    where not given) north-south, every porphyry suite element judged at every station."""
 
     rows = []
     for column in range(count):
@@ -204,7 +207,7 @@ def _soil_grid(spacing: float, count: int) -> pd.DataFrame:
                         "population": "assay/soil",
                         "sample_id": f"S{column}-{row}",
                         "easting": column * spacing,
-                        "northing": row * spacing,
+                        "northing": row * (across or spacing),
                         "element": element,
                         "anomalous": element == "Cu" and (column + row) % 4 == 0,
                     }
@@ -214,28 +217,31 @@ def _soil_grid(spacing: float, count: int) -> pd.DataFrame:
     return frame
 
 
-def test_a_station_grid_wider_than_the_window_is_read_without_a_lattice(tmp_path):
+@pytest.mark.parametrize("across", [300.0, 330.0])
+def test_a_station_grid_wider_than_the_window_is_read_without_a_lattice(tmp_path, across):
     """A population whose stations lie farther apart than the window holds the catalogue's
     minimum of results is read over a window of its own spacing: its evidence covers its
-    sampled ground continuously and stops beyond it. At the map's window alone it switches on
-    and off with where each cell falls among the stations."""
+    sampled ground continuously and stops beyond it, on a square grid and on one longer
+    across than along. At the map's window alone it switches on and off with where each cell
+    falls among the stations."""
 
     from mining_pipeline.core.interpretation.deposit_models import load_licence
 
     _specification(tmp_path)
     compiled = load_licence(tmp_path / "test_deposit_priors.json")
     spacing, count = 300.0, 8
-    samples = _soil_grid(spacing, count)
+    samples = _soil_grid(spacing, count, across)
     inputs = evidence.EvidenceInputs(samples=samples)
-    grid = maps.MapGrid.over(box(-900, -900, 3_000, 3_000), 100.0, EPSG)
+    grid = maps.MapGrid.over(box(-900, -900, 3_200, 3_200), 100.0, EPSG)
     reach = maps.surface_reach(samples, "soil", 250.0, 3)
     (soil,) = reach.values()
-    assert soil.spacing_m == pytest.approx(spacing) and soil.set_by == "station spacing"
-    assert soil.radius_m == pytest.approx(spacing * math.sqrt(5.0) / 2.0)
+    # The third nearest station of a grid's inner stations lies at its longer side.
+    assert soil.spacing_m == pytest.approx(across) and soil.set_by == "station spacing"
+    assert soil.radius_m == pytest.approx(across * math.sqrt(5.0) / 2.0)
     x, y = grid.centres()
-    edge = (count - 1) * spacing
-    inside = (x >= 0) & (x <= edge) & (y >= 0) & (y <= edge)
-    beyond = (np.minimum.reduce([x, y]) < -spacing) | (np.maximum.reduce([x, y]) > edge + spacing)
+    east, north = (count - 1) * spacing, (count - 1) * across
+    inside = (x >= 0) & (x <= east) & (y >= 0) & (y <= north)
+    beyond = (np.minimum(x, y) < -across) | (x > east + across) | (y > north + across)
 
     def observed(cells):
         return np.array([item["geochemistry:porphyry_cu_mo"].observed for item in cells])

@@ -317,8 +317,9 @@ def execute(
         if item.set_by == "station spacing":
             notes.append(
                 f"{item.population} is read within {item.radius_m:.0f} m of each cell, where a "
-                f"grid of its {item.spacing_m:.0f} m station spacing always holds "
-                f"{minimum:g} stations; the map's window is {spec.grid.window_radius_m:g} m"
+                f"grid of its {item.spacing_m:.0f} m station spacing (the median distance to the "
+                f"farthest of a station's {item.held} nearest) always holds {item.held}; the "
+                f"map's window is {spec.grid.window_radius_m:g} m"
             )
     cells = maps.evaluate(
         grid,

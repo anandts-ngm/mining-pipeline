@@ -458,10 +458,11 @@ def _methods(context) -> list[str]:
         "Where no inverted magnetic model observes a window, the declared 2-D magnetic grid "
         "is read by the same magnetic rule in its place; never both.",
         "Each soil and rock-chip population is read within the larger of the window and the "
-        "radius at which a square grid of its station spacing (the median distance to the "
-        "nearest station) always holds the catalogue's minimum number of results (1.12 "
-        "spacings for three, the distance from a grid edge's midpoint to its third station), "
-        "so its evidence does not switch on and off with where a cell falls among its stations.",
+        "radius at which a square grid of its station spacing always holds the catalogue's "
+        "minimum number of results (for three, 1.12 spacings: a grid edge's midpoint to its "
+        "third station), so its evidence does not switch on and off with where a cell falls "
+        "among its stations. The spacing is the median distance from a station to its third "
+        "nearest, the spacing of a square grid and the longer side of a rectangular one.",
         *_reach_lines(context["surface_reach"]),
         context["satellite_text"],
         "Each map is tested on the drilled holes it did not see (see the test sheet).",
@@ -477,7 +478,7 @@ def _reach_lines(reach: Sequence[Mapping[str, Any]]) -> list[str]:
         "Surface populations, read within: "
         + "; ".join(
             f"{item['population']} ({item['role']}, {item['stations']} stations, spacing "
-            f"{map_sheets.format_value(item['spacing_m'])} m) {item['radius_m']:.0f} m"
+            f"{map_sheets.format_value(item['neighbour_spacing_m'])} m) {item['radius_m']:.0f} m"
             for item in reach
         )
         + "."
