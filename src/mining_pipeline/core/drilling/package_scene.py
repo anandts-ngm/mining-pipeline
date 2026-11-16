@@ -352,7 +352,9 @@ def load_scene(
 
     S.terrain_path = S.resolve(S.spec["terrain"])
     S.vertical_datum = str(S.spec.get("vertical_datum", f"of {S.terrain_path.name}"))
-    terrain = SceneRasterTerrain(S.terrain_path, epsg=S.epsg, fallback=np.nan)
+    # The sections hang each IP section's cells from this ground by depth; read at the
+    # containing DEM cell it would step at every cell edge and draw those steps as seams.
+    terrain = SceneRasterTerrain(S.terrain_path, epsg=S.epsg, fallback=np.nan, bilinear=True)
     S.ground = lambda e, n: np.atleast_1d(
         terrain(np.atleast_1d(np.asarray(e, float)), np.atleast_1d(np.asarray(n, float)))
     ).astype(float)

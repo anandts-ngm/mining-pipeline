@@ -1,4 +1,5 @@
-"""Bounded-memory nearest-cell terrain sampling with explicit masked coverage."""
+"""Bounded-memory terrain sampling (the containing cell, or bilinear between cell centres) with
+explicit masked coverage."""
 
 from functools import lru_cache
 from pathlib import Path
@@ -11,9 +12,20 @@ from mining_pipeline.core.spatial.raster_writers import read_elevation, source_c
 
 
 class RasterTerrain:
-    def __init__(self, path, *, epsg, fallback, offset=0.0, cache_bytes=64 * 1024**2):
+    """Elevations of a DEM at points: the value of the cell holding each point or, with
+    ``bilinear``, the value interpolated between the four cell centres around it.
+
+    Cell values step at every cell edge. A ground drawn from them, or a model hung from it by
+    depth, shows each step as a seam, so drawings read the bilinear surface. A point whose four
+    surrounding cells are not all valid keeps its own cell's value.
+    """
+
+    def __init__(
+        self, path, *, epsg, fallback, offset=0.0, cache_bytes=64 * 1024**2, bilinear=False
+    ):
         self.path = Path(path)
         self.fallback, self.offset = float(fallback), float(offset)
+        self.bilinear = bool(bilinear)
         with rasterio.open(self.path) as ds:
             if ds.crs is None:
                 raise ValueError(f"terrain CRS is missing: {path}")
@@ -74,23 +86,39 @@ class RasterTerrain:
         )
         output = np.full(x.size, self.fallback, float)
         indices = np.flatnonzero(valid)
-        rows, cols = np.floor(row[valid]).astype(int), np.floor(col[valid]).astype(int)
-        if self.array is not None:
-            sampled = self.array[rows, cols]
-        else:
-            sampled = np.full(indices.size, np.nan)
-            blocks = np.column_stack((rows // 256 * 256, cols // 256 * 256))
-            for r, c in np.unique(blocks, axis=0):
-                keep = (blocks[:, 0] == r) & (blocks[:, 1] == c)
-                sampled[keep] = self.block(int(r), int(c))[rows[keep] - r, cols[keep] - c]
+        row, col = row[valid], col[valid]
+        sampled = self._cells(np.floor(row).astype(int), np.floor(col).astype(int))
+        if self.bilinear:
+            # Cell centres sit at half-integer pixel positions.
+            u, v = col - 0.5, row - 0.5
+            c0 = np.clip(np.floor(u), 0, max(self.width - 2, 0)).astype(int)
+            r0 = np.clip(np.floor(v), 0, max(self.height - 2, 0)).astype(int)
+            c1, r1 = np.minimum(c0 + 1, self.width - 1), np.minimum(r0 + 1, self.height - 1)
+            fu, fv = np.clip(u - c0, 0.0, 1.0), np.clip(v - r0, 0.0, 1.0)
+            top = (1 - fu) * self._cells(r0, c0) + fu * self._cells(r0, c1)
+            bottom = (1 - fu) * self._cells(r1, c0) + fu * self._cells(r1, c1)
+            blended = (1 - fv) * top + fv * bottom
+            sampled = np.where(np.isfinite(blended), blended, sampled)
         finite = np.isfinite(sampled)
         output[indices[finite]] = sampled[finite] + self.offset
         return output.reshape(shape)
 
+    def _cells(self, rows, cols):
+        if self.array is not None:
+            return self.array[rows, cols]
+        values = np.full(rows.size, np.nan)
+        blocks = np.column_stack((rows // 256 * 256, cols // 256 * 256))
+        for r, c in np.unique(blocks, axis=0):
+            keep = (blocks[:, 0] == r) & (blocks[:, 1] == c)
+            values[keep] = self.block(int(r), int(c))[rows[keep] - r, cols[keep] - c]
+        return values
+
 
 class SceneRasterTerrain:
-    def __init__(self, path, *, epsg, fallback, offset=0):
-        self.native = RasterTerrain(path, epsg=epsg, fallback=np.nan, offset=offset)
+    def __init__(self, path, *, epsg, fallback, offset=0, bilinear=False):
+        self.native = RasterTerrain(
+            path, epsg=epsg, fallback=np.nan, offset=offset, bilinear=bilinear
+        )
         self.fallback = float(fallback)
         self.source_metadata = [
             {
@@ -100,7 +128,9 @@ class SceneRasterTerrain:
                 "resolution_m": self.resolution_m,
                 "elevation_shift_m": float(offset),
                 "display_fallback_m": self.fallback,
-                "resampling": "nearest source cell",
+                "resampling": (
+                    "bilinear between source cell centres" if bilinear else "nearest source cell"
+                ),
             }
         ]
 
