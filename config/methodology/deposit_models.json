@@ -1,7 +1,7 @@
 {
   "schema": "mining-pipeline.deposit-models.v1",
-  "version": "1.2.0",
-  "status": "Drafted judgement of 2026-11-09 for the owner's review. Every likelihood is a stated belief, from the literature cited beside it, about how often a deposit model shows each level of each kind of evidence; none is a frequency measured at a licence. The shape, size, depth and IP rows of the models taken over from Nergui Undur's hypotheses (2026-10-21, extended 2026-11-03) keep its numbers; the magnetic levels were re-cut as direct, halo, adjacent and absent, and the resistivity, geochemistry, mineral-system and geology rows are new. On 2026-11-11 the IP level became relative to each fit's own chargeable share, a body is scored given the property it was drawn for, and the priors may rest only on evidence the scoring does not read, barren ground taking at least half (priors). On 2026-11-13 the magnetic and IP levels came to judge a target against its runs' ground outside it, and a run of which the target holds more than half no longer judges it. Revise them as drilling tests targets.",
+  "version": "1.2.1",
+  "status": "Drafted judgement of 2026-11-09 for the owner's review. Every likelihood is a stated belief, from the literature cited beside it, about how often a deposit model shows each level of each kind of evidence; none is a frequency measured at a licence. The shape, size, depth and IP rows of the models taken over from Nergui Undur's hypotheses (2026-10-21, extended 2026-11-03) keep its numbers; the magnetic levels were re-cut as direct, halo, adjacent and absent, and the resistivity, geochemistry, mineral-system and geology rows are new. On 2026-11-11 the IP level became relative to each fit's own chargeable share, a body is scored given the property it was drawn for, and the priors may rest only on evidence the scoring does not read, barren ground taking at least half (priors). On 2026-11-13 the magnetic and IP levels came to judge a target against its runs' ground outside it, and a run of which the target holds more than half no longer judges it. On 2026-11-16 the IP rows came to cite sources that state what each says (Hoover et al. 1992; John et al. 2010; Taylor et al. 2012; Morgan 2012; Ford et al. 2007), in place of a history of the IP method; no likelihood changed. Revise them as drilling tests targets.",
   "basis": "One catalogue for every licence. A target (an area or a 3-D body) is scored against each deposit model a licence finds plausible and against a barren rock unit, because most magnetic and chargeable bodies, and most areas, are rock units rather than deposits. The geophysical likelihoods describe the recovered, smoothed inversion, not the deposit itself: a smooth inversion rounds thin bodies and spreads compact ones, so the shape rows are deliberately less sharp than the geological models. The kinds of evidence are treated as independent given the model (naive Bayes); they are not quite, so the posterior is a ranking of explanations under stated assumptions, and every target keeps the contribution of each kind of evidence beside it. Each model is reported by its Bayes factor against the barren rock unit (how many times likelier the target's evidence is under it, by these rows alone) and its rank; the posterior is reported only as a relative weight, conditional on these drafted rows and the licence's priors. The members of a family (the suites of the plausible models, read from the same samples; the mineral systems, read from the same groups) count together as one kind of evidence: each model scores the geometric mean of their likelihoods, so an area with nothing above its fences, which shows every suite absent at once, counts that once.",
   "mineral_systems": "mineral_systems.json",
   "grade_tonnage_models": "grade_tonnage_models.json",
@@ -10,19 +10,23 @@
     "Clark, D.A. (2014). Magnetic effects of hydrothermal alteration in porphyry copper and iron-oxide copper-gold systems: a review. Tectonophysics 624-625, 46-65.",
     "Cox, D.P. (1992). Descriptive model of distal disseminated Ag-Au deposits. In Bliss, J.D. (ed.), Developments in mineral deposit modeling. U.S. Geological Survey Bulletin 2004, 19-22.",
     "Cox, D.P. and Singer, D.A. (eds.) (1986). Mineral deposit models. U.S. Geological Survey Bulletin 1693.",
+    "Ford, K., Keating, P. and Thomas, M.D. (2007). Overview of geophysical signatures associated with Canadian ore deposits. In Goodfellow, W.D. (ed.), Mineral Deposits of Canada, GAC Mineral Deposits Division Special Publication 5, 939-970.",
     "Franklin, J.M., Gibson, H.L., Jonasson, I.R. and Galley, A.G. (2005). Volcanogenic massive sulfide deposits. Economic Geology 100th Anniversary Volume, 523-560.",
     "Hart, C.J.R. (2007). Reduced intrusion-related gold systems. In Goodfellow, W.D. (ed.), Mineral Deposits of Canada, GAC Mineral Deposits Division Special Publication 5, 95-112.",
     "Hedenquist, J.W., Arribas R., A. and Gonzalez-Urien, E. (2000). Exploration for epithermal gold deposits. Reviews in Economic Geology 13, 245-277.",
+    "Hoover, D.B., Heran, W.D. and Hill, P.L. (eds.) (1992). The geophysical expression of selected mineral deposit models. U.S. Geological Survey Open-File Report 92-557.",
     "Irvine, R.J. and Smith, M.J. (1990). Geophysical exploration for epithermal gold deposits. Journal of Geochemical Exploration 36, 375-412.",
     "Ishihara, S. (1977). The magnetite-series and ilmenite-series granitic rocks. Mining Geology 27, 293-305.",
+    "John, D.A., Ayuso, R.A., Barton, M.D., Blakely, R.J., Bodnar, R.J., Dilles, J.H., Gray, F., Graybeal, F.T., Mars, J.C., McPhee, D.K., Seal, R.R., Taylor, R.D. and Vikre, P.G. (2010). Porphyry copper deposit model. U.S. Geological Survey Scientific Investigations Report 2010-5070-B.",
     "Mars, J.C. and Rowan, L.C. (2006). Regional mapping of phyllic- and argillic-altered rocks in the Zagros magmatic arc, Iran, using ASTER data and logical operator algorithms. Geosphere 2, 161-186.",
     "Meinert, L.D., Dipple, G.M. and Nicolescu, S. (2005). World skarn deposits. Economic Geology 100th Anniversary Volume, 299-336.",
-    "Seigel, H.O., Nabighian, M., Parasnis, D.S. and Vozoff, K. (2007). The early history of the induced polarization method. The Leading Edge 26(3), 312-321.",
+    "Morgan, L.A. (2012). Geophysical characteristics of volcanogenic massive sulfide deposits. In Volcanogenic massive sulfide occurrence model, U.S. Geological Survey Scientific Investigations Report 2010-5070-C, chap. 7.",
     "Sillitoe, R.H. (2010). Porphyry copper systems. Economic Geology 105(1), 3-41.",
     "Sillitoe, R.H. and Hedenquist, J.W. (2003). Linkages between volcanotectonic settings, ore-fluid compositions, and epithermal precious metal deposits. Society of Economic Geologists Special Publication 10, 315-343.",
     "Simmons, S.F., White, N.C. and John, D.A. (2005). Geological characteristics of epithermal precious and base metal deposits. Economic Geology 100th Anniversary Volume, 485-522.",
     "Sinclair, W.D. (2007). Porphyry deposits. In Goodfellow, W.D. (ed.), Mineral Deposits of Canada, GAC Mineral Deposits Division Special Publication 5, 223-243.",
     "Singer, D.A., Berger, V.I. and Moring, B.C. (2008). Porphyry copper deposits of the world: database and grade and tonnage models. U.S. Geological Survey Open-File Report 2008-1155.",
+    "Taylor, R.D., Hammarstrom, J.M., Piatak, N.M. and Seal, R.R. II (2012). Arc-related porphyry molybdenum deposit model. U.S. Geological Survey Scientific Investigations Report 2010-5070-D.",
     "Taylor, R.G. (1979). Geology of Tin Deposits. Elsevier, Amsterdam.",
     "Thompson, J.F.H., Sillitoe, R.H., Baker, T., Lang, J.R. and Mortensen, J.K. (1999). Intrusion-related gold deposits associated with tungsten-tin provinces. Mineralium Deposita 34, 323-334."
   ],
@@ -407,7 +411,7 @@
             "adjacent_chargeable": 0.25,
             "not_chargeable": 0.1
           },
-          "basis": "The pyrite shell is chargeable and commonly resistive where quartz-sericite-pyrite silicifies it, beside a low-sulphide core (Sillitoe 2010; Seigel et al. 2007; Nergui Undur's declaration of 2026-10-21)."
+          "basis": "The pyrite of the sericitic (quartz-sericite-pyrite) zone gives the strongest IP response, around a potassic core low in total sulphide, so the greatest chargeability lies somewhat outboard of the copper (John et al. 2010, p. 35-37); the shell is commonly resistive where that alteration silicifies it (Sillitoe 2010; Nergui Undur's declaration of 2026-10-21)."
         },
         "resistivity": {
           "likelihood": {
@@ -468,9 +472,9 @@
       "references": [
         "Sillitoe 2010",
         "Clark 2014",
-        "Seigel et al. 2007",
         "Cox and Singer 1986",
-        "Mars and Rowan 2006"
+        "Mars and Rowan 2006",
+        "John et al. 2010"
       ]
     },
     "porphyry_mo": {
@@ -550,7 +554,7 @@
             "adjacent_chargeable": 0.25,
             "not_chargeable": 0.1
           },
-          "basis": "A pyrite halo around and above the stockwork is chargeable and the quartz stockwork resistive (Sinclair 2007; Seigel et al. 2007)."
+          "basis": "A pyrite halo around and above the stockwork is chargeable and the quartz stockwork resistive (Sinclair 2007); the IP response comes from disseminated sulphide and hydrothermal clay, so it may mark pyritic or clay-rich ground rather than the ore, whose sulphide content is generally low (Taylor et al. 2012, p. 21 and 33)."
         },
         "resistivity": {
           "likelihood": {
@@ -612,8 +616,8 @@
       "references": [
         "Sinclair 2007",
         "Clark 2014",
-        "Seigel et al. 2007",
-        "Cox and Singer 1986"
+        "Cox and Singer 1986",
+        "Taylor et al. 2012"
       ]
     },
     "buried_intrusion": {
@@ -824,7 +828,7 @@
             "adjacent_chargeable": 0.2,
             "not_chargeable": 0.15
           },
-          "basis": "Chalcopyrite, pyrite and pyrrhotite make Cu skarn chargeable and, where massive, conductive (Meinert et al. 2005; Seigel et al. 2007)."
+          "basis": "Chalcopyrite, pyrite and pyrrhotite (Meinert et al. 2005) make Cu skarn chargeable, disseminated sulphide giving very good IP responses and massive sulphide good ones through its halo, and conductive where the sulphide is massive (Ford et al. 2007)."
         },
         "resistivity": {
           "likelihood": {
@@ -882,8 +886,8 @@
       },
       "references": [
         "Meinert et al. 2005",
-        "Seigel et al. 2007",
-        "Cox and Singer 1986"
+        "Cox and Singer 1986",
+        "Ford et al. 2007"
       ]
     },
     "fe_zn_skarn": {
@@ -1024,8 +1028,8 @@
       },
       "references": [
         "Meinert et al. 2005",
-        "Seigel et al. 2007",
-        "Cox and Singer 1986"
+        "Cox and Singer 1986",
+        "Ford et al. 2007"
       ]
     },
     "polymetallic_vein": {
@@ -1105,7 +1109,7 @@
             "adjacent_chargeable": 0.2,
             "not_chargeable": 0.15
           },
-          "basis": "Chargeable where sulphides are abundant, conductive in massive veins and resistive in silicified selvages (Seigel et al. 2007; Nergui Undur's declaration of 2026-10-21)."
+          "basis": "Chargeable where sulphides are abundant and conductive in massive veins, while quartz veins and silicified selvages are resistivity highs (Ford et al. 2007; Nergui Undur's declaration of 2026-10-21)."
         },
         "resistivity": {
           "likelihood": {
@@ -1168,8 +1172,8 @@
         "Beaudoin and Sangster 1992",
         "Sillitoe 2010",
         "Irvine and Smith 1990",
-        "Seigel et al. 2007",
-        "Cox and Singer 1986"
+        "Cox and Singer 1986",
+        "Ford et al. 2007"
       ]
     },
     "epithermal_ag_au": {
@@ -1677,7 +1681,7 @@
             "adjacent_chargeable": 0.15,
             "not_chargeable": 0.15
           },
-          "basis": "Massive and semi-massive sulphide is chargeable and conductive, the classic electrical target (Franklin et al. 2005; Seigel et al. 2007)."
+          "basis": "Massive and semi-massive sulphide is conductive where its grains connect, and the disseminated sulphide of its alteration halo and stockwork is chargeable, the IP target (Franklin et al. 2005; Morgan 2012, p. 118)."
         },
         "resistivity": {
           "likelihood": {
@@ -1735,8 +1739,8 @@
       },
       "references": [
         "Franklin et al. 2005",
-        "Seigel et al. 2007",
-        "Cox and Singer 1986"
+        "Cox and Singer 1986",
+        "Morgan 2012"
       ]
     },
     "pyritic_silicified_replacement": {
@@ -1818,7 +1822,7 @@
             "adjacent_chargeable": 0.15,
             "not_chargeable": 0.1
           },
-          "basis": "Disseminated pyrite in silicified rock is chargeable and resistive (Irvine and Smith 1990; Seigel et al. 2007)."
+          "basis": "Disseminated pyrite in silicified rock is chargeable and resistive (Irvine and Smith 1990); disseminated sulphide is the IP method's best target, its polarisation growing with the sulphide's surface area (Hoover et al. 1992, p. 52)."
         },
         "resistivity": {
           "likelihood": {
@@ -1886,7 +1890,7 @@
         "Cox 1992",
         "Hedenquist et al. 2000",
         "Irvine and Smith 1990",
-        "Seigel et al. 2007"
+        "Hoover et al. 1992"
       ]
     },
     "barren_lithology": {
@@ -1948,7 +1952,7 @@
             "adjacent_chargeable": 0.1,
             "not_chargeable": 0.6
           },
-          "basis": "Most rock units are not chargeable; graphitic and pyritic sediments are the conductive exception (Seigel et al. 2007; Nergui Undur's declaration of 2026-10-21)."
+          "basis": "The polarisable minerals are metallic-lustre sulphides, graphite, clays and zeolites (Hoover et al. 1992, p. 52), so a rock unit without them is weakly chargeable; graphitic and pyritic sediments are the exception and conduct as well, among the conductors that are not ore (Ford et al. 2007; Nergui Undur's declaration of 2026-10-21)."
         },
         "resistivity": {
           "likelihood": {
@@ -2004,7 +2008,8 @@
       },
       "references": [
         "Clark 2014",
-        "Seigel et al. 2007"
+        "Hoover et al. 1992",
+        "Ford et al. 2007"
       ]
     }
   }
