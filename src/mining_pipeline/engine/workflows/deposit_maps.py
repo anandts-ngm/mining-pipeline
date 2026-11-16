@@ -82,8 +82,9 @@ class ValidationChoice(_Block):
 
 
 class DepositMapsSpec(_Block):
-    """The native specification: the licence's hypotheses, its boundary (``boundary`` and
-    optionally its ``boundary_layer``), the detail areas (whose own maps give the host rock of
+    """The native specification: the licence's hypotheses, its boundary (``boundary``, and
+    ``boundary_layer`` naming its polygon layer where the file holds several; the file's first
+    layer, reprojected to ``epsg``, where omitted), the detail areas (whose own maps give the host rock of
     the cells inside them, and which the sheets outline), the maps and the table classing their
     units, the magnetic models and grid and the surface populations read, the grid and window,
     the satellite systems' prior reliability, the drilled cuts the maps are tested against, the
@@ -245,10 +246,9 @@ def execute(
     spec = DepositMapsSpec.model_validate(read_specification(spec_path, OPERATION_ID))
     compiled = load_licence(beside(spec.hypotheses, base))
     notes: list[str] = []
-    boundary = force_2d(
-        read_layer_in(beside(spec.boundary, base), spec.boundary_layer, spec.epsg)
-        .geometry.union_all()
-    )  # fmt: skip
+    boundary, boundary_record = _boundary(
+        beside(spec.boundary, base), spec.boundary_layer, spec.epsg
+    )
     areas = [
         (
             item.name,
@@ -308,6 +308,18 @@ def execute(
         },
     )
     grid = maps.MapGrid.over(boundary, spec.grid.cell_m, spec.epsg)
+    minimum = compiled.cut("geochemistry", "minimum_samples")
+    reach = {
+        **maps.surface_reach(samples, "soil", spec.grid.window_radius_m, minimum),
+        **maps.surface_reach(rocks, "rock chip", spec.grid.window_radius_m, minimum),
+    }
+    for item in reach.values():
+        if item.set_by == "station spacing":
+            notes.append(
+                f"{item.population} is read within {item.radius_m:.0f} m of each cell, where a "
+                f"grid of its {item.spacing_m:.0f} m station spacing always holds "
+                f"{minimum:g} stations; the map's window is {spec.grid.window_radius_m:g} m"
+            )
     cells = maps.evaluate(
         grid,
         inputs,
@@ -316,6 +328,7 @@ def execute(
         depth_from_m=spec.grid.depth_from_m,
         areas=areas,
         magnetic_grid=magnetic_grid,
+        reach=reach,
     )
     scores = maps.decompose(compiled, cells)
     depth = (spec.grid.depth_from_m, compiled.cut("magnetic", "area_depth_m"))
@@ -400,9 +413,33 @@ def execute(
             "drilling": drilling,
             "satellite": satellite,
             "geology": [item.title for item in layers],
+            "boundary": boundary_record,
+            "surface_reach": [item.record() for item in reach.values()],
             "notes": notes,
         },
     )
+
+
+def _boundary(path: Path, layer: str | None, epsg: int):
+    """The licence polygon in ``epsg`` and what was read: the named layer, or the file's first
+    layer where none is named (a GeoPackage may hold the licence in several CRSs beside its
+    outline and vertices; any polygon layer of the licence reprojects to the same ground)."""
+
+    import pyogrio
+    from shapely import force_2d
+
+    from mining_pipeline.core.spatial.vector_io import read_layer_in
+
+    read = layer or str(pyogrio.list_layers(path)[0][0])
+    frame = read_layer_in(path, read, epsg)
+    shape = force_2d(frame.geometry.union_all())
+    if shape.is_empty or shape.geom_type not in ("Polygon", "MultiPolygon"):
+        raise ValueError(
+            f"{path.name} layer {read} holds {shape.geom_type}, not the licence polygon; name its "
+            "polygon layer with boundary_layer"
+        )
+    source = pyogrio.read_info(path, layer=read).get("crs")
+    return shape, {"path": str(path), "layer": read, "layer_crs": source, "epsg": epsg}
 
 
 def _satellite_record(choice, systems, supports, intervals, notes: list[str]) -> dict[str, Any]:

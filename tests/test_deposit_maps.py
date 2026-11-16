@@ -186,6 +186,96 @@ def test_a_family_that_observes_nothing_leaves_the_cell_unscored():
     assert tested.family_weight[maps.SATELLITE][2] == pytest.approx(0.5)
 
 
+def test_a_square_grid_holds_its_stations_within_the_lattice_reach():
+    reach = [maps.lattice_reach(k) for k in (1, 2, 3)]
+    assert reach == pytest.approx([math.sqrt(0.5), 1.0, math.sqrt(5.0) / 2.0])
+
+
+def _soil_grid(spacing: float, count: int) -> pd.DataFrame:
+    """A soil population on a regular square grid, every porphyry suite element judged at
+    every station."""
+
+    rows = []
+    for column in range(count):
+        for row in range(count):
+            for element in ("Cu", "Mo", "Au", "Bi", "W"):
+                rows.append(
+                    {
+                        "population": "assay/soil",
+                        "sample_id": f"S{column}-{row}",
+                        "easting": column * spacing,
+                        "northing": row * spacing,
+                        "element": element,
+                        "anomalous": element == "Cu" and (column + row) % 4 == 0,
+                    }
+                )
+    frame = pd.DataFrame(rows)
+    frame["anomalous"] = frame["anomalous"].astype("boolean")
+    return frame
+
+
+def test_a_station_grid_wider_than_the_window_is_read_without_a_lattice(tmp_path):
+    """A population whose stations lie farther apart than the window holds the catalogue's
+    minimum of results is read over a window of its own spacing: its evidence covers its
+    sampled ground continuously and stops beyond it. At the map's window alone it switches on
+    and off with where each cell falls among the stations."""
+
+    from mining_pipeline.core.interpretation.deposit_models import load_licence
+
+    _specification(tmp_path)
+    compiled = load_licence(tmp_path / "test_deposit_priors.json")
+    spacing, count = 300.0, 8
+    samples = _soil_grid(spacing, count)
+    inputs = evidence.EvidenceInputs(samples=samples)
+    grid = maps.MapGrid.over(box(-900, -900, 3_000, 3_000), 100.0, EPSG)
+    reach = maps.surface_reach(samples, "soil", 250.0, 3)
+    (soil,) = reach.values()
+    assert soil.spacing_m == pytest.approx(spacing) and soil.set_by == "station spacing"
+    assert soil.radius_m == pytest.approx(spacing * math.sqrt(5.0) / 2.0)
+    x, y = grid.centres()
+    edge = (count - 1) * spacing
+    inside = (x >= 0) & (x <= edge) & (y >= 0) & (y <= edge)
+    beyond = (np.minimum.reduce([x, y]) < -spacing) | (np.maximum.reduce([x, y]) > edge + spacing)
+
+    def observed(cells):
+        return np.array([item["geochemistry:porphyry_cu_mo"].observed for item in cells])
+
+    read = observed(maps.evaluate(grid, inputs, compiled, radius_m=250.0))
+    assert read[inside].all() and not read[beyond].any()
+    window_only = {
+        "assay/soil": maps.SurfaceReach("assay/soil", "soil", count**2, spacing, 250.0, "test")
+    }
+    lattice = observed(maps.evaluate(grid, inputs, compiled, radius_m=250.0, reach=window_only))
+    assert 0 < lattice[inside].mean() < 0.5
+    # A population sampled more closely than the window keeps the window, as before.
+    close = maps.surface_reach(_soil_grid(100.0, 4), "soil", 250.0, 3)
+    assert close["assay/soil"].radius_m == 250.0 and close["assay/soil"].set_by == "map window"
+
+
+def test_the_boundary_is_its_named_polygon_layer_or_the_first_reprojected(tmp_path):
+    from shapely.geometry import LineString
+
+    from mining_pipeline.engine.workflows.deposit_maps import _boundary
+
+    path = tmp_path / "boundary.gpkg"
+    utm = box(600_000, 5_000_000, 603_000, 5_002_000)
+    projected = gpd.GeoDataFrame({"name": ["licence"]}, geometry=[utm], crs=EPSG)  # ty: ignore[no-matching-overload]
+    projected.to_crs(4326).to_file(path, layer="licence_wgs84")
+    gpd.GeoDataFrame({"name": ["licence"]}, geometry=[utm], crs=EPSG).to_file(  # ty: ignore[no-matching-overload]
+        path, layer="licence_utm"
+    )
+    line = LineString(utm.exterior.coords)
+    gpd.GeoDataFrame({"name": ["outline"]}, geometry=[line], crs=EPSG).to_file(  # ty: ignore[no-matching-overload]
+        path, layer="licence_line"
+    )
+    first, record = _boundary(path, None, EPSG)
+    named, _ = _boundary(path, "licence_utm", EPSG)
+    assert record["layer"] == "licence_wgs84" and "4326" in str(record["layer_crs"])
+    assert first.symmetric_difference(named).area < 1.0
+    with pytest.raises(ValueError, match="boundary_layer"):
+        _boundary(path, "licence_line", EPSG)
+
+
 def test_the_magnetic_grid_stands_in_only_where_no_inverted_model_observes(tmp_path):
     from affine import Affine
 
@@ -344,6 +434,12 @@ def test_the_maps_rasters_coverage_and_drilled_test_are_written(mapped):
     families = {row["family"]: row for row in summary["families"]}
     assert families["magnetics"]["cells_observed"] > 0 and families["soils"]["cells_observed"] > 0
     assert summary["grid"]["cells_with_evidence"] <= summary["grid"]["cells_scored"]
+    reach = {item["population"]: item for item in summary["inputs"]["surface_reach"]}
+    # The pXRF rock chips' suite elements are all held out by the laboratory gate, so only the
+    # soil is read, at least within the map's window.
+    assert set(reach) == {"assay/soil"} and reach["assay/soil"]["role"] == "soil"
+    assert reach["assay/soil"]["radius_m"] >= 250.0
+    assert (package / "tables" / "surface_reach.csv").is_file()
     cells = pd.read_parquet(out / "Deposit_Maps_Cells.parquet")
     assert "factor:soils:porphyry_cu_mo" in cells and "weight:soils" in cells
     # The three holes stand on the grid: each model with commodities cut is tested or says why.

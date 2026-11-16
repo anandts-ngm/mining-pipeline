@@ -386,7 +386,10 @@ def _coverage_sheet(context):
             "A family that observes nothing at a cell is left out of its scores there, never "
             "read as absent. The members of a family (the suites of every model read from the "
             "same samples, the systems from the same mineral groups) count together as one "
-            "kind of evidence; the rock chips as the catalogue's rock-family weight of one."
+            "kind of evidence; the rock chips together weigh "
+            f"{context['compiled'].cut('geochemistry', 'rock_family_weight'):g} of one (the "
+            "catalogue's rock-family weight).",
+            *_reach_lines(context["surface_reach"]),
         ],
         x=0.62, y=0.30, width=70, bottom=0.07, size=6.6,
     )  # fmt: skip
@@ -454,8 +457,30 @@ def _methods(context) -> list[str]:
         "prior) and against barren ground, with its relative weight under the licence's priors.",
         "Where no inverted magnetic model observes a window, the declared 2-D magnetic grid "
         "is read by the same magnetic rule in its place; never both.",
+        "Each soil and rock-chip population is read within the larger of the window and the "
+        "radius at which a square grid of its station spacing (the median distance to the "
+        "nearest station) always holds the catalogue's minimum number of results (1.12 "
+        "spacings for three, the distance from a grid edge's midpoint to its third station), "
+        "so its evidence does not switch on and off with where a cell falls among its stations.",
+        *_reach_lines(context["surface_reach"]),
         context["satellite_text"],
         "Each map is tested on the drilled holes it did not see (see the test sheet).",
+    ]
+
+
+def _reach_lines(reach: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Each surface population's radius, for the sheets."""
+
+    if not reach:
+        return []
+    return [
+        "Surface populations, read within: "
+        + "; ".join(
+            f"{item['population']} ({item['role']}, {item['stations']} stations, spacing "
+            f"{map_sheets.format_value(item['spacing_m'])} m) {item['radius_m']:.0f} m"
+            for item in reach
+        )
+        + "."
     ]
 
 
@@ -606,6 +631,7 @@ def write_maps(
         "window": spec.grid.window_radius_m, "depth": depth, "validation": validation,
         "validation_reason": reason, "leading_classes": raster_records["coverage"][
             "leading_classes"], "satellite_text": _satellite_text(record.get("satellite") or {}),
+        "surface_reach": list(record.get("surface_reach") or []),
     }  # fmt: skip
     deposit_models = [model for model in values.models if model != compiled.barren]
     sheets = [
@@ -665,6 +691,9 @@ def write_maps(
     tables = [
         package_outputs.Table("models", pd.DataFrame(model_rows)),
         package_outputs.Table("families", pd.DataFrame(family_rows)),
+        package_outputs.Table(
+            "surface_reach", pd.DataFrame(list(record.get("surface_reach") or []))
+        ),
         package_outputs.Table("satellite_fits", pd.DataFrame(satellite_rows)),
         package_outputs.Table(
             "validation",

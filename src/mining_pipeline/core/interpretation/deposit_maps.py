@@ -10,12 +10,25 @@ the same cut values and the same likelihood rows, and no number of its own. A ma
 ranking of a window moved across the licence. Windows of neighbouring cells overlap, so the map
 is smooth at the scale of the window and neighbouring cells share their evidence.
 
+A surface population is read over a window of its own where its stations lie farther apart than
+the map's window can follow (:func:`surface_reach`). A suite is read in a population only where
+the window holds the catalogue's ``minimum_samples`` of its results, and a window narrower than
+the station grid holds that many only where it happens to fall between enough stations: over a
+grid of 267 m a 250 m window holds three stations near the middle of each grid square and fewer
+elsewhere, and the population's evidence would switch on and off in a lattice that is the
+sampling's, not the ground's. Each population is therefore read within the smallest radius at
+which a window anywhere on a square grid of its station spacing holds that many stations
+(:func:`lattice_reach`, geometry: for three stations the midpoint of a grid edge, half the
+square root of five spacings from its third station), and never within less than the map's
+window. Beyond its outer stations such a window holds the minimum only within about half a
+spacing, so the population's evidence stops where its sampling does.
+
 Evidence a window does not show is left out (``deposit_evidence``), so a family that observes
 nothing there neither raises nor lowers any model; :func:`decompose` records which families
 observed each cell. The members of a family (every model's suite read from the same samples,
 every system read from the same mineral groups) count together as one kind of evidence, each
 weighted one over their number, as the area ranking weights them (``family_weights``); the rock
-chips count as the catalogue's ``rock_family_weight`` of one. Every other kind counts once, as in
+chips together weigh the catalogue's ``rock_family_weight`` (0.5) of one. Every other kind counts once, as in
 the area ranking: the catalogue treats the kinds as independent given the model.
 
 Two inputs the area ranking does not read enter here, each without a new number:
@@ -48,10 +61,13 @@ __all__ = [
     "MapGrid",
     "MapValues",
     "Scores",
+    "SurfaceReach",
     "decompose",
     "evaluate",
     "family_of",
     "grid_cells",
+    "lattice_reach",
+    "surface_reach",
     "window",
 ]
 
@@ -70,6 +86,122 @@ SATELLITE = "satellite"
 _FAMILY_OF_KIND = {kind: family for family, kinds in FAMILIES.items() for kind in kinds}
 #: How finely a window's circle is drawn: segments per quarter circle.
 _QUARTER_SEGMENTS = 16
+
+
+def lattice_reach(count: int) -> float:
+    """The smallest radius, in station spacings, at which a disc centred anywhere on an endless
+    square grid of stations holds at least ``count`` of them: the largest distance from any point
+    to its ``count``-th nearest station. Found on the grid's fundamental triangle (one eighth of
+    a square, which its symmetry repeats), sampled every 1/128 of a spacing with its corners and
+    edge midpoints among the points: for 1 station the largest lies at the square's centre
+    (0.71), for 2 at a station (1.0), for 3 at the midpoint of a grid edge (half the square root
+    of five, 1.12)."""
+
+    if count < 1:
+        raise ValueError("a window must hold at least one station")
+    steps = 64
+    u = np.linspace(0.0, 0.5, steps + 1)
+    x, y = np.meshgrid(u, u)
+    keep = y <= x + 1e-12
+    points = np.column_stack((x[keep], y[keep]))
+    span = int(math.ceil(math.sqrt(count))) + 2
+    offsets = np.arange(-span, span + 1, dtype=float)
+    lattice = np.array([(a, b) for a in offsets for b in offsets])
+    distance = np.sqrt(((points[:, None, :] - lattice[None, :, :]) ** 2).sum(axis=2))
+    return float(np.sort(distance, axis=1)[:, count - 1].max())
+
+
+@dataclass(frozen=True)
+class SurfaceReach:
+    """How far about each cell one surface population is read: its distinct station positions,
+    its station spacing (``zonation.nearest_spacing``, the median distance from a station to its
+    nearest neighbour; ``None`` with fewer than two positions), and the radius, the larger of the
+    map's window and the spacing times :func:`lattice_reach` of ``minimum_samples``."""
+
+    population: str
+    role: str
+    stations: int
+    spacing_m: float | None
+    radius_m: float
+    set_by: str
+    #: The results a window must hold (``minimum_samples``) and the radius in spacings at which
+    #: a square grid always holds them (:func:`lattice_reach`).
+    held: int = 3
+    spacings: float = 0.0
+
+    def record(self) -> dict[str, Any]:
+        return {
+            "population": self.population,
+            "role": self.role,
+            "stations": self.stations,
+            "spacing_m": self.spacing_m,
+            "minimum_held": self.held,
+            "reach_in_spacings": self.spacings,
+            "radius_m": self.radius_m,
+            "set_by": self.set_by,
+        }
+
+
+def surface_reach(frame, role: str, radius_m: float, minimum: float) -> dict[str, SurfaceReach]:
+    """Each population of ``frame`` (judged soils or rock chips, one row per result with
+    ``population``, ``easting`` and ``northing``) with the radius it is read within."""
+
+    from mining_pipeline.core.geochemistry.zonation import nearest_spacing
+
+    found: dict[str, SurfaceReach] = {}
+    if frame is None or not len(frame):
+        return found
+    held = max(1, math.ceil(minimum))
+    factor = lattice_reach(held)
+    for population, rows in frame.groupby("population", sort=True):
+        xy = np.unique(rows[["easting", "northing"]].to_numpy(float), axis=0)
+        xy = xy[np.isfinite(xy).all(axis=1)]
+        spacing = nearest_spacing(xy) if len(xy) >= 2 else None
+        reach = factor * spacing if spacing is not None else 0.0
+        found[str(population)] = SurfaceReach(
+            population=str(population),
+            role=role,
+            stations=int(len(xy)),
+            spacing_m=spacing,
+            radius_m=float(max(radius_m, reach)),
+            set_by="station spacing" if reach > radius_m else "map window",
+            held=held,
+            spacings=factor,
+        )
+    return found
+
+
+class _Stations:
+    """The results of one surface frame by population, found by distance from a cell centre:
+    each population's within its own radius."""
+
+    def __init__(self, frame, reach: Mapping[str, SurfaceReach]):
+        from scipy.spatial import KDTree
+
+        self.frame = frame.reset_index(drop=True)
+        self.parts = []
+        for population, rows in self.frame.groupby("population", sort=True):
+            xy = rows[["easting", "northing"]].to_numpy(float)
+            finite = np.isfinite(xy).all(axis=1)
+            if finite.any():
+                index = rows.index.to_numpy()[finite]
+                tree = KDTree(xy[finite])
+                # A station exactly at the radius (a regular grid's edge midpoint) is held, not
+                # lost to the last bit of rounding in its distance.
+                radius = reach[str(population)].radius_m * (1.0 + 1e-9)
+                self.parts.append((tree, index, radius))
+
+    def near(self, x: float, y: float):
+        chosen = [
+            index[np.asarray(tree.query_ball_point((x, y), radius), dtype=np.int64)]
+            for tree, index, radius in self.parts
+        ]
+        rows = np.sort(np.concatenate(chosen)) if chosen else np.empty(0, dtype=np.int64)
+        return self.frame.iloc[rows]
+
+
+def _stations(frame, reach: Mapping[str, SurfaceReach]) -> _Stations | None:
+    return _Stations(frame, reach) if frame is not None and len(frame) else None
 
 
 def family_of(name: str) -> str | None:
@@ -211,6 +343,7 @@ def evaluate(
     depth_from_m: float = 0.0,
     areas: Sequence[tuple[str, Any]] = (),
     magnetic_grid=None,
+    reach: Mapping[str, SurfaceReach] | None = None,
     progress: Callable[[int, int], None] | None = None,
 ) -> list[dict[str, evidence.Observation]]:
     """Every scored cell's observations, in the order of :meth:`MapGrid.centres`.
@@ -219,13 +352,28 @@ def evaluate(
     ``depth_from_m`` down, belonging to the detail area its centre lies in (whose own maps
     then give its host rock), and is read by ``deposit_evidence.assemble``. Where no inverted
     magnetic model observes the window, ``magnetic_grid`` (:func:`grid_cells`), if given, is
-    read by the same rule in its place.
+    read by the same rule in its place. The soils and rock chips are read by the area
+    ranking's rules (``suite_levels``, ``rock_suite_levels``) over each population's results
+    within its own radius (``reach``, from :func:`surface_reach` where not given).
     """
 
     if not math.isfinite(radius_m) or radius_m <= 0:
         raise ValueError("the window radius must be a positive length")
     xs, ys = grid.centres()
     cuts = compiled.kind_cuts("magnetic")
+    chemistry = compiled.kind_cuts("geochemistry")
+    if reach is None:
+        minimum = chemistry["minimum_samples"]
+        reach = {
+            **surface_reach(inputs.samples, "soil", radius_m, minimum),
+            **surface_reach(inputs.rocks, "rock chip", radius_m, minimum),
+        }
+    soils = _stations(inputs.samples, reach)
+    rocks = _stations(inputs.rocks, reach)
+    # The surface families are read below, population by population, so the window's own
+    # reading of them is not made.
+    surface = soils is not None or rocks is not None
+    windowed = replace(inputs, samples=None, rocks=None) if surface else inputs
     found = []
     for index, (x, y) in enumerate(zip(xs, ys, strict=True)):
         name = _area_at(float(x), float(y), areas)
@@ -233,7 +381,17 @@ def evaluate(
             f"cell:{index}", evidence.AREA, f"cell {index}", name,
             window(float(x), float(y), radius_m), float(depth_from_m), math.inf,
         )  # fmt: skip
-        observations = evidence.assemble(target, inputs, compiled)
+        observations = evidence.assemble(target, windowed, compiled)
+        if soils is not None:
+            here = soils.near(float(x), float(y))
+            here = here[here["anomalous"].notna().to_numpy()]
+            for key, item in evidence.suite_levels(here, compiled.suites, chemistry).items():
+                observations[f"geochemistry:{key}"] = item
+        if rocks is not None:
+            here = rocks.near(float(x), float(y))
+            here = here[here["moderate"].notna().to_numpy() & here["strong"].notna().to_numpy()]
+            for key, item in evidence.rock_suite_levels(here, compiled.suites, chemistry).items():
+                observations[f"rock_geochemistry:{key}"] = item
         if magnetic_grid is not None and not observations["magnetic"].observed:
             reached = replace(target, depth_to_m=cuts["area_depth_m"])
             item = evidence.magnetic_level(reached, [magnetic_grid], cuts, inputs.cache)

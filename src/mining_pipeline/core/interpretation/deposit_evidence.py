@@ -47,6 +47,7 @@ __all__ = [
     "MagneticBackground",
     "magnetic_background",
     "rock_levels",
+    "rock_suite_levels",
     "mineral_system_levels",
     "resistivity_level",
     "score",
@@ -788,6 +789,17 @@ def rock_levels(
 
     inside = _inside(footprint, rocks["easting"].to_numpy(float), rocks["northing"].to_numpy(float))
     here = rocks[inside & rocks["moderate"].notna().to_numpy() & rocks["strong"].notna().to_numpy()]
+    return rock_suite_levels(here, suites, cuts)
+
+
+def rock_suite_levels(
+    judged, suites: Mapping[str, Sequence[str]], cuts: Mapping[str, float]
+) -> dict[str, Observation]:
+    """Each suite's strength from ``judged``: one row per rock chip and element with
+    ``population``, ``element``, ``moderate`` and ``strong`` (true or false), all from the one
+    target (:func:`rock_levels` states the rule)."""
+
+    here = judged
     counts = here.groupby(["element", "population"])[["moderate", "strong"]].agg(["size", "sum"])
     ratio = cuts["rock_share_ratio"]
     need = {
