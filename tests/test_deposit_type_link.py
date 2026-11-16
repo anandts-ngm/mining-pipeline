@@ -45,21 +45,24 @@ GROUPS = {
 }
 
 
-def _runs(tmp_path: Path) -> dict[str, Path]:
-    """A licence file, a deposit-hypotheses run of two areas and its valuation."""
+def _runs(
+    tmp_path: Path, priors=PRIORS, library: dict | None = None, economics: dict | None = None
+) -> dict[str, Path]:
+    """A licence file, a deposit-hypotheses run of two areas and its valuation, by the test
+    grade-tonnage library and economic inputs unless others are given."""
 
     from mining_pipeline.engine.workflows.deposit_value import execute as value
 
-    catalogue = deposit_runs.catalogue_with_library(tmp_path)
-    licence = deposit_runs.licence(tmp_path, PRIORS, catalogue)
+    catalogue = deposit_runs.catalogue_with_library(tmp_path, library)
+    licence = deposit_runs.licence(tmp_path, priors, catalogue)
     hypotheses = deposit_runs.hypotheses_run(tmp_path / "hypotheses", licence, TARGETS)
-    economics = tmp_path / "mine_economics.json"
-    economics.write_text(json.dumps(_economics()), encoding="utf-8")
+    inputs = tmp_path / "mine_economics.json"
+    inputs.write_text(json.dumps(economics or _economics()), encoding="utf-8")
     spec = {
         "project": "Test licence",
         "epsg": deposit_runs.EPSG,
         "hypotheses": licence.name,
-        "economics": economics.name,
+        "economics": inputs.name,
         "draws": 2_000,
         "seed": 7,
     }
@@ -263,6 +266,39 @@ def test_every_realisation_holds_a_deposit_type_and_a_deposit_of_it(tmp_path):
     assert porphyry[MAGNETIC_GROUPS["halo"]] == pytest.approx(
         rows["porphyry_cu_mo"]["halo"] + rows["porphyry_cu_mo"]["adjacent"]
     )
+
+
+def test_every_nudengiin_khar_type_but_intrusion_related_gold_holds_a_valued_deposit(tmp_path):
+    """By the published grade-tonnage models and the declared economic inputs, a realisation of
+    each of Nudengiin Khar's deposit types holds a deposit of that type that the value run
+    valued, but intrusion-related gold's, for which no grade-tonnage model is published."""
+
+    methodology = Path(__file__).resolve().parents[1] / "config" / "methodology"
+    library = json.loads((methodology / "grade_tonnage_models.json").read_text(encoding="utf-8"))
+    economics = json.loads((methodology / "mine_economics.json").read_text(encoding="utf-8"))
+    types = [
+        "intrusion_related_gold",
+        "cu_au_skarn",
+        "porphyry_mo",
+        "polymetallic_vein",
+        "pyritic_silicified_replacement",
+        "cu_zn_vms",
+    ]
+    priors = dict.fromkeys(types, 0.08) | {"barren_lithology": 0.52}
+    runs = _runs(tmp_path, priors, library, economics)
+    ctx = _context(tmp_path, runs)
+    _targets(ctx)
+    table = pd.read_csv(ctx.output / "05_targets" / "Realisations.csv")
+    assert set(table["deposit_type"]) == set(types)
+    not_valued = table[table["valued"] == "not valued"]
+    assert set(not_valued["deposit_type"]) == {"intrusion_related_gold"}
+    assert (
+        table.loc[table["deposit_type"] != "intrusion_related_gold", "valued"] == "valued"
+    ).all()
+    models = table.groupby("deposit_type")["grade_tonnage_model"].unique()
+    assert set(models["cu_au_skarn"]) == {"cu_skarn"}
+    assert set(models["cu_zn_vms"]) <= {"vms_bimodal_mafic_2009", "vms_mafic_2009"}
+    assert set(models["pyritic_silicified_replacement"]) == {"distal_disseminated_ag_au"}
 
 
 def test_the_same_seed_repeats_the_types_and_the_deposits(tmp_path):

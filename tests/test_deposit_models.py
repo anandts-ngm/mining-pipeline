@@ -242,6 +242,13 @@ def _break(document: dict, change) -> dict:
         (lambda d: d["evidence"]["size"]["cuts"]["small_below_m"].pop("basis"), "basis"),
         (lambda d: d["models"]["greisen"]["mineral_systems"].append("skarn"), "mineral_system row"),
         (lambda d: d["models"]["greisen"]["grade_tonnage"].pop("basis"), "basis"),
+        # A model naming neither its grade-tonnage models nor a no_model entry would go unvalued
+        # without a reason; one naming both is ambiguous.
+        (lambda d: d["models"]["greisen"]["grade_tonnage"].update(models=[]), "either"),
+        (
+            lambda d: d["models"]["greisen"]["grade_tonnage"].update(no_model="w_greisen"),
+            "either",
+        ),
         (lambda d: d["evidence"]["ip"]["cuts"].pop("chargeable_from_ratio"), "cuts"),
         (lambda d: d["priors"]["basis_kinds"].update(soils="the soils"), "basis kinds"),
         (lambda d: d["priors"]["barren"].update(model="rock"), "barren model"),
@@ -470,7 +477,6 @@ def test_the_nudengiin_khar_hypotheses_compile_against_the_catalogue():
     assert all(item["prior_basis"] for item in compiled.model.hypotheses.values())
 
 
-@pytest.mark.licence_config
 def test_every_grade_tonnage_model_the_catalogue_links_is_transcribed():
     catalogue, _ = load_catalogue(CATALOGUE)
     assert catalogue.grade_tonnage_models is not None
@@ -480,3 +486,17 @@ def test_every_grade_tonnage_model_the_catalogue_links_is_transcribed():
         assert set(model.grade_tonnage.models) <= set(transcribed["models"]), key
         if model.grade_tonnage.no_model is not None:
             assert model.grade_tonnage.no_model in transcribed["no_model"], key
+    # Only intrusion-related gold, for which no grade-tonnage model is published, and the
+    # barren rock unit, which holds no deposit, name no model.
+    assert {key for key, model in catalogue.models.items() if not model.grade_tonnage.models} == {
+        "intrusion_related_gold",
+        "barren_lithology",
+    }
+    assert catalogue.models["cu_au_skarn"].grade_tonnage.models == ("cu_skarn",)
+    assert catalogue.models["cu_zn_vms"].grade_tonnage.models == (
+        "vms_bimodal_mafic_2009",
+        "vms_mafic_2009",
+    )
+    assert catalogue.models["pyritic_silicified_replacement"].grade_tonnage.models == (
+        "distal_disseminated_ag_au",
+    )

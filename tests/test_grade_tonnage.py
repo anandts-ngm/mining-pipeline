@@ -56,7 +56,7 @@ def test_every_distribution_has_a_ceiling_from_its_largest_deposit_or_the_declar
             assert ceiling.maximum >= (item.percentiles["p50"] or 0.0) and ceiling.source, model.key
     # Every distribution has its largest deposit transcribed but Sado's Pb and Zn, which
     # Bulletin 1693 draws no figure of.
-    assert found == 73
+    assert found == 92
 
 
 def test_the_share_of_deposits_with_a_by_product_comes_from_the_reported_counts():

@@ -880,9 +880,11 @@
         }
       },
       "grade_tonnage": {
-        "models": [],
-        "usgs": "18b Cu skarn (Cox and Singer 1986)",
-        "basis": "The USGS Cu skarn grade-tonnage model is published with the descriptive model but not transcribed in grade_tonnage_models.json; transcribe it before sizing a Cu skarn."
+        "models": [
+          "cu_skarn"
+        ],
+        "usgs": "18b Cu skarn (Cox and Singer 1986); grade and tonnage of Jones and Menzie (1986)",
+        "basis": "The USGS Cu skarn model, built from Cu skarns beside barren stocks (Einaudi et al. 1981), describes this proximal, oxidised Cu skarn. It gives Cu, Ag and Au but no Mo grade, so the model's molybdenum is not valued. Gold skarns, whose grade is in gold, are a different type and their models are not added."
       },
       "references": [
         "Meinert et al. 2005",
@@ -1733,9 +1735,12 @@
         }
       },
       "grade_tonnage": {
-        "models": [],
-        "usgs": "24a Cyprus massive sulphide; 28a Kuroko massive sulphide (Cox and Singer 1986)",
-        "basis": "Grade-tonnage models for both are published with the descriptive models but not transcribed in grade_tonnage_models.json; transcribe them before sizing a massive sulphide."
+        "models": [
+          "vms_bimodal_mafic_2009",
+          "vms_mafic_2009"
+        ],
+        "usgs": "Bimodal-mafic and mafic VMS of Mosier, Berger and Singer (2009, Open-File Report 2009-1034), which update 24a Cyprus and 24b Besshi (Cox and Singer 1986) and add the Urals (bimodal-mafic) type",
+        "basis": "A Cu-Zn massive sulphide in mafic or bimodal volcanic rocks is Franklin et al.'s (2005) bimodal-mafic (Cu-Zn) or mafic (Cu) group, the 2009 report's two subtypes of those host rocks, kept as readings the geology held cannot tell apart. Its felsic subtype (Kuroko, 28a; Zn-Pb-Cu in felsic-dominated sequences) is another type and is not added. The 2009 report prints percentiles only, so a grade with one percentile above zero is not drawn: the mafic subtype is valued for its copper alone, the bimodal-mafic one for Cu, Zn, Au and Ag but not Pb."
       },
       "references": [
         "Franklin et al. 2005",
@@ -1882,9 +1887,11 @@
         }
       },
       "grade_tonnage": {
-        "models": [],
-        "usgs": "19c Distal disseminated Ag-Au (Cox 1992)",
-        "basis": "No transcribed grade-tonnage model describes a pyritic silicified replacement; it is sized only once its metal is known."
+        "models": [
+          "distal_disseminated_ag_au"
+        ],
+        "usgs": "19c Distal disseminated Ag-Au (Cox 1992); grade and tonnage of Cox and Singer (1992)",
+        "basis": "The distal disseminated Ag-Au model, Ag and Au disseminated in silicified carbonate and clastic rocks outboard of porphyry, skarn and polymetallic systems (Bulletin 2004, p. 19), describes the distal reading of this type; an approximate match: it is built from ten deposits, gives Au and Ag only, so the type's Pb and Zn are not valued, and no grade-tonnage model describes the epithermal reading apart from the epithermal vein models of epithermal_ag_au. Polymetallic replacement (19a, massive Pb-Zn-Ag sulphide mantos, already polymetallic_vein's) and sediment-hosted (carbonate-hosted) Au-Ag (26a, which Cox distinguishes from 19c by its much lower silver grades, p. 19) were considered and not added."
       },
       "references": [
         "Cox 1992",

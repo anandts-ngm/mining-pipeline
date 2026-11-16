@@ -14,8 +14,9 @@ type were. Tonnage and each grade are drawn independently, as the USGS simulator
   the lognormal of the deposits that report it: Appendix B's log mean and standard deviation where
   Bulletin 1693 prints them (they are taken over those deposits), else the lognormal through the
   printed percentiles that lie above the zeros, each moved to its rank among the reporting
-  deposits. A grade that leaves fewer than two such percentiles and no statistics is not drawn,
-  and the value it would add is left out (recorded with the reason).
+  deposits, two-piece where three lie above them (a copper grade nearly every deposit reports),
+  so that each is met. A grade that leaves fewer than two such percentiles and no statistics is
+  not drawn, and the value it would add is left out (recorded with the reason).
 - **Truncation**: no draw passes its quantity's ceiling (``grade_tonnage.Ceiling``), the largest
   recorded deposit of the model where the source gives it, else the declared percentile of the
   fitted distribution. A draw beyond it is drawn again from the top of the fitted distribution
@@ -37,15 +38,16 @@ where that is positive and zero otherwise, and it is economic where it is positi
 A target's value mixes the types of its deposit-hypotheses ranking by their relative weights:
 the run's posterior under the catalogue's drafted likelihoods and the licence's priors, which
 ranks explanations and is not a probability of discovery. A type with no commodities (a barren
-rock unit) is worth nothing; a type whose grade and tonnage the library does not model
-(intrusion-related gold, or a model not yet transcribed) is counted as worth nothing in the value
-and reported apart (``weight_not_valued``), so the value is a lower bound by that share. The
+rock unit) is worth nothing; a type for which no grade-tonnage model is published (the
+library's ``no_model`` entry, as for intrusion-related gold) is counted as worth nothing in the
+value and reported apart (``weight_not_valued``), so the value is a lower bound by that share. The
 probability of being economic is given as the bounds that share leaves; it is computed over the
 relative weights, so it holds only as far as the drafted likelihoods and the priors do.
 """
 
 from __future__ import annotations
 
+import itertools
 import math
 import zlib
 from collections.abc import Callable, Mapping, Sequence
@@ -178,23 +180,48 @@ def _reporting_percentiles(grade: Distribution, share: float) -> dict[str, tuple
     return found
 
 
-def _reporting_lognormal(
-    grade: Distribution, share: float
-) -> tuple[float, float, str] | tuple[None, None, str]:
-    """The log10 mean and standard deviation of a by-product among the deposits reporting it."""
+@dataclass(frozen=True)
+class _ReportingCurve:
+    """The log10 grade of a deposit reporting a by-product against its standard normal value:
+    straight through two knots, or bent at the middle one of three so that each printed
+    percentile is met, each end carried on by its own slope."""
+
+    z: tuple[float, ...]
+    log10: tuple[float, ...]
+
+    @staticmethod
+    def _bent(x: np.ndarray, knots_x: np.ndarray, knots_y: np.ndarray) -> np.ndarray:
+        low = (knots_y[1] - knots_y[0]) / (knots_x[1] - knots_x[0])
+        high = (knots_y[-1] - knots_y[-2]) / (knots_x[-1] - knots_x[-2])
+        inside = np.interp(x, knots_x, knots_y)
+        below = knots_y[0] + (x - knots_x[0]) * low
+        above = knots_y[-1] + (x - knots_x[-1]) * high
+        return np.where(x < knots_x[0], below, np.where(x > knots_x[-1], above, inside))
+
+    def grade(self, z: np.ndarray) -> np.ndarray:
+        return 10 ** self._bent(z, np.array(self.z), np.array(self.log10))
+
+    def z_of(self, value: float) -> float:
+        return float(
+            self._bent(np.array(math.log10(value)), np.array(self.log10), np.array(self.z))
+        )
+
+
+def _reporting_curve(grade: Distribution, share: float) -> tuple[_ReportingCurve | None, str]:
+    """How a by-product's grade is spread among the deposits reporting it."""
 
     statistics = grade.statistics
     if statistics is not None and statistics["scale"] == "log10" and statistics["sd"]:
-        return float(statistics["mean"]), float(statistics["sd"]), "Appendix B log statistics"
-    points = list(_reporting_percentiles(grade, share).values())
+        mean, sd = float(statistics["mean"]), float(statistics["sd"])
+        return _ReportingCurve((-1.0, 1.0), (mean - sd, mean + sd)), "Appendix B log statistics"
+    points = sorted(_reporting_percentiles(grade, share).values())
     if len(points) < 2:
-        return None, None, "fewer than two printed percentiles above the zeros and no statistics"
-    z = np.array([p[0] for p in points])
-    y = np.array([p[1] for p in points])
-    sd, mean = np.polyfit(z, y, 1)
-    if sd <= 0:
-        return None, None, "the printed percentiles above the zeros do not rise"
-    return float(mean), float(sd), "lognormal through the percentiles above the zeros"
+        return None, "fewer than two printed percentiles above the zeros and no statistics"
+    z, log10 = zip(*points, strict=True)
+    if any(high <= low for low, high in itertools.pairwise(log10)):
+        return None, "the printed percentiles above the zeros do not rise"
+    how = "lognormal" if len(points) == 2 else "two-piece lognormal"
+    return _ReportingCurve(z, log10), f"{how} through the percentiles above the zeros"
 
 
 def draw_deposits(model: GradeTonnageModel, count: int, seed: int) -> DepositDraws:
@@ -246,18 +273,18 @@ def draw_deposits(model: GradeTonnageModel, count: int, seed: int) -> DepositDra
                 f"two-piece lognormal through the printed percentiles, {truncated}"
             )
             continue
-        mean, sd, how = _reporting_lognormal(grade, share)
-        if mean is None or sd is None:
+        curve, how = _reporting_curve(grade, share)
+        if curve is None:
             not_drawn[commodity] = how
             continue
         z, truncated = bounded(
             commodity,
             z,
             grade.ceiling,
-            lambda value, mean=mean, sd=sd: (math.log10(value) - mean) / sd,
+            curve.z_of,
             {name: rank for name, (rank, _) in _reporting_percentiles(grade, share).items()},
         )
-        grades[commodity] = np.where(reported, 10 ** (mean + sd * z), 0.0)
+        grades[commodity] = np.where(reported, curve.grade(z), 0.0)
         drawn_as[commodity] = f"reported by {100 * share:.0f} % of deposits; {how}, {truncated}"
     return DepositDraws(model.key, tonnage_mt, grades, units, drawn_as, not_drawn)
 
@@ -347,27 +374,14 @@ def type_models(
     hypotheses: Mapping[str, Mapping[str, Any]], library: GradeTonnageLibrary
 ) -> dict[str, tuple[tuple[GradeTonnageModel, ...], str]]:
     """Each deposit type's grade-tonnage models with the basis of that mapping, or no models with
-    the reason none values it: the library's ``no_model`` entry, or, for a type whose published
-    model the library has not transcribed (it names neither), the type's own basis.
-
-    A type naming models is checked as ``grade_tonnage.hypothesis_models`` checks it."""
+    the reason the library's ``no_model`` entry gives for none, each type checked as
+    ``grade_tonnage.hypothesis_models`` checks it."""
 
     found: dict[str, tuple[tuple[GradeTonnageModel, ...], str]] = {}
-    for key, item in hypotheses.items():
-        block = item.get("grade_tonnage")
-        if not isinstance(block, Mapping):
-            raise ValueError(f"hypothesis {key} maps to no grade-tonnage model")
-        if block.get("models"):
-            models = hypothesis_models({key: item}, library)[key]
-            found[key] = (models, str(block["basis"]))
-            continue
-        reason = block.get("no_model")
-        if reason is not None:
-            if reason not in library.no_model:
-                raise ValueError(f"hypothesis {key} names no_model {reason!r}, which is not held")
-            found[key] = ((), str(library.no_model[reason]["reason"]))
-        else:
-            found[key] = ((), str(block.get("basis") or "no grade-tonnage model is named"))
+    for key, models in hypothesis_models(hypotheses, library).items():
+        block = hypotheses[key]["grade_tonnage"]
+        reason = block["basis"] if models else library.no_model[block["no_model"]]["reason"]
+        found[key] = (models, str(reason))
     return found
 
 
