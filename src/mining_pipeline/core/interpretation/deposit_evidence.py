@@ -161,6 +161,9 @@ class Geology:
     units: Any
     intrusive: Any
     coverage: Any
+    #: What every target reads alike (each area's host units, the intrusions' buffers), built
+    #: once: a licence-wide map scores thousands of windows against the same maps.
+    _kept: dict = field(default_factory=dict, compare=False, repr=False)
 
     @classmethod
     def of(cls, units) -> Geology:
@@ -172,6 +175,26 @@ class Geology:
             intrusive=union_all(intrusive.geometry.to_numpy()) if len(intrusive) else None,
             coverage=union_all(units.geometry.to_numpy()),
         )
+
+    def host_units(self, area: str | None):
+        """The classed rock (cover left out) a target of ``area`` reads its host from: its own
+        area's maps where it has any, else the maps that belong to no area."""
+
+        key = ("host", area)
+        if key not in self._kept:
+            units = self.units
+            own = units[units["area"] == area] if area is not None else units.iloc[:0]
+            chosen = own if len(own) else units[units["area"].isna()]
+            self._kept[key] = chosen[chosen["host"].notna()]
+        return self._kept[key]
+
+    def intrusions_within(self, distance: float):
+        """The ground within ``distance`` of a mapped intrusion."""
+
+        key = ("buffer", float(distance))
+        if key not in self._kept:
+            self._kept[key] = self.intrusive.buffer(distance)
+        return self._kept[key]
 
 
 @dataclass
@@ -881,11 +904,11 @@ def geology_levels(
     map draws is as much an intrusion as one the licence map draws.
     """
 
-    units = geology.units
-    own = units[units["area"] == area] if area is not None else units.iloc[:0]
-    chosen = own if len(own) else units[units["area"].isna()]
     found: dict[str, Observation] = {}
-    rock = chosen[chosen["host"].notna()]
+    rock = geology.host_units(area)
+    # Only the polygons the footprint meets can share ground with it; taking them in their own
+    # order keeps every share summed exactly as over the whole map.
+    rock = rock.iloc[np.sort(rock.sindex.query(footprint, predicate="intersects"))]
     clipped = rock.geometry.intersection(footprint).area.to_numpy(float)
     total = float(clipped.sum())
     if total <= 0:
@@ -908,7 +931,7 @@ def geology_levels(
     if covered.area <= 0:
         found["intrusion_proximity"] = _unobserved("no declared map covers it")
         return found
-    bands = _bands(covered, geology.intrusive, proximity)
+    bands = _bands(covered, geology, proximity)
     allowed = tuple(
         level for level, share in bands.items() if share >= proximity["minimum_share"]
     ) or (max(bands, key=bands.__getitem__),)
@@ -920,12 +943,13 @@ def geology_levels(
     return found
 
 
-def _bands(covered, intrusive, cuts: Mapping[str, float]) -> dict[str, float]:
+def _bands(covered, geology: Geology, cuts: Mapping[str, float]) -> dict[str, float]:
     area = covered.area
+    intrusive = geology.intrusive
     if intrusive is None or intrusive.is_empty:
         return {"inside": 0.0, "proximal": 0.0, "distal": 0.0, "remote": 1.0}
-    near = intrusive.buffer(cuts["proximal_within_m"])
-    far = intrusive.buffer(cuts["distal_within_m"])
+    near = geology.intrusions_within(cuts["proximal_within_m"])
+    far = geology.intrusions_within(cuts["distal_within_m"])
     inside = covered.intersection(intrusive).area
     proximal = covered.intersection(near).area - inside
     distal = covered.intersection(far).area - inside - proximal

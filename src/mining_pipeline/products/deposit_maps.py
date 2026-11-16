@@ -1,0 +1,765 @@
+"""The outputs of ``interpretation.deposit-maps``: per deposit model, licence-wide rasters of how
+strongly the evidence around each cell supports it, the coverage of every family of evidence,
+the test of each map on the drilled holes, and the package drawing them.
+
+Beside the run's summary (``Deposit_Maps.json``) and its cells (``Deposit_Maps_Cells.parquet``:
+every scored cell's levels, each family's weight and its factor against barren ground per
+model), ``package/`` holds, as every package does (``package_outputs``):
+
+- ``rasters/<model>_against_others.tif`` and ``<model>_against_barren.tif``: log10 of the
+  model's Bayes factor against the licence's other models together and against barren ground;
+  ``rasters/<model>_weight.tif``: its relative weight; ``rasters/leading_model.tif``: the model
+  ranked first; ``rasters/families_observed.tif`` and ``rasters/coverage.tif`` (one band per
+  family): which families observed each cell. Float rasters hold NaN where no family observes
+  a cell and outside the licence; every raster is north-up in the licence's CRS, so the 3-D view
+  can drape it as it lies;
+- the sheets (a summary with the leading model, the coverage, one map per model, the test on the
+  drilled holes, Methods and Sources) as PNGs and one PDF;
+- the GeoPackage (licence, detail areas, the drilled holes tested), the tables, the QGIS project,
+  the Facts, the Sources and the index.
+
+Nothing here computes a scientific quantity: the maps are ``core.interpretation.deposit_maps``'s
+and the test ``deposit_map_validation``'s. A Bayes factor is drawn as its log10 on one diverging
+scale for every model, so a colour means the same factor on every sheet.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.products import color_ramps, map_sheets, package_outputs, sheet_package
+
+__all__ = ["FACTOR_LIMIT", "QUALIFICATION", "SUMMARY_FILE", "write_maps"]
+
+SUMMARY_FILE = "Deposit_Maps.json"
+CELLS_FILE = "Deposit_Maps_Cells.parquet"
+#: Judgement: every Bayes-factor map is drawn from a factor of 1/100 to 100 (log10 -2 to 2), so
+#: one colour is one factor on every sheet; larger factors saturate. A hundred is where Jeffreys
+#: (1961, Theory of Probability, Appendix B) calls evidence decisive.
+FACTOR_LIMIT = 2.0
+#: Codes of the leading-model and coverage rasters beyond the models' own.
+NO_EVIDENCE, OUTSIDE = 254, 255
+QUALIFICATION = (
+    "Each cell is scored as the centre of a window treated as a detail area is: the evidence "
+    "inside the window, judged by the deposit catalogue's rules against each run's ground "
+    "outside it, scored by the catalogue's drafted likelihoods and the licence's priors. A map "
+    "says how many times likelier the window's evidence is under a model than under the "
+    "licence's other models (or barren ground); it is not the probability that a deposit "
+    "exists, and neighbouring cells share their windows' evidence. Families that observe "
+    "nothing at a cell are left out there. The satellite systems count only at the reliability "
+    "drilled intervals give them. No tonnage, grade or resource is derived."
+)
+_MAP = (0.05, 0.09, 0.55, 0.80)
+_GROUP_OTHERS = "Deposit models against the others"
+_GROUP_BARREN = "Deposit models against barren ground"
+_GROUP_WEIGHTS = "Relative weights"
+_GROUP_COVERAGE = "Coverage"
+
+
+def _factor_scale(values) -> color_ramps.ColorScale:
+    style = color_ramps.quantity_style("log10_bayes_factor", unit="log10", signed=True)
+    return color_ramps.resolve_scale(style, values, limits=(-FACTOR_LIMIT, FACTOR_LIMIT))
+
+
+def _weight_scale(values) -> color_ramps.ColorScale:
+    style = color_ramps.quantity_style("relative_weight", unit="1")
+    return color_ramps.resolve_scale(style, values, limits=(0.0, 1.0))
+
+
+def _write_raster(path: Path, grid, bands: Sequence[np.ndarray], *, dtype: str, nodata, tags):
+    """``bands`` (north-up arrays on ``grid``) as a tiled GeoTIFF in the licence's CRS."""
+
+    from rasterio.io import MemoryFile
+
+    profile = {
+        "driver": "GTiff", "width": grid.shape[1], "height": grid.shape[0], "count": len(bands),
+        "dtype": dtype, "crs": f"EPSG:{grid.epsg}", "transform": grid.transform,
+        "nodata": nodata, "compress": "deflate", "tiled": True, "blockxsize": 256,
+        "blockysize": 256,
+    }  # fmt: skip
+    with MemoryFile() as memory:
+        with memory.open(**profile) as target:
+            for index, band in enumerate(bands, start=1):
+                target.write(np.asarray(band, dtype=dtype), index)
+                if "bands" in tags:
+                    target.set_band_description(index, tags["bands"][index - 1])
+            target.update_tags(**{k: str(v) for k, v in tags.items() if k != "bands"})
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_bytes(path, memory.read())
+
+
+def _paletted(categories) -> Any:
+    from mining_pipeline.products.qgis_project import RasterStyle
+
+    return RasterStyle(kind="paletted", categories=tuple(categories), resampling="nearest")
+
+
+def _leading_classes(compiled, models: Sequence[str]) -> list[tuple[int, str, str]]:
+    colours = color_ramps.categorical_colours(len(models))
+    labels = compiled.model.hypotheses
+    found = []
+    for index, (model, colour) in enumerate(zip(models, colours, strict=True)):
+        code = 0 if model == compiled.barren else index + 1
+        found.append((code, labels[model]["label"], "#d9d9d9" if code == 0 else colour))
+    found.append((NO_EVIDENCE, "no family observes the cell", "#ffffff"))
+    return sorted(found)
+
+
+def _coverage_classes(families: int) -> list[tuple[int, str, str]]:
+    # A cell no family observes is drawn pale, so the ramp's darkest end is not read as evidence.
+    colours = color_ramps.sample_colours("magnitude", families)
+    return [(0, "no family", "#f0f0f0")] + [
+        (count, f"{count} famil{'y' if count == 1 else 'ies'}", _hex(rgb))
+        for count, rgb in enumerate(colours, start=1)
+    ]
+
+
+def _hex(rgb) -> str:
+    return "#{:02x}{:02x}{:02x}".format(*(int(round(255 * part)) for part in rgb[:3]))
+
+
+def _rasters(folder: Path, grid, values, compiled) -> tuple[list, dict[str, dict[str, Any]]]:
+    """Every raster of the maps in ``folder/rasters``, with how the project lists each and what
+    the summary records of it."""
+
+    from mining_pipeline.core.interpretation.deposit_maps import FAMILIES
+    from mining_pipeline.products.qgis_project import style_from_scale
+
+    labels = compiled.model.hypotheses
+    project: list[package_outputs.Raster] = []
+    records: dict[str, dict[str, Any]] = {}
+    for index, model in enumerate(values.models):
+        entries = [("weight", values.weights[index], _weight_scale, _GROUP_WEIGHTS)]
+        if model != compiled.barren:
+            entries = [
+                ("against_others", values.against_others[index], _factor_scale, _GROUP_OTHERS),
+                ("against_barren", values.against_barren[index], _factor_scale, _GROUP_BARREN),
+                *entries,
+            ]
+        for quantity, cells, scale_of, group in entries:
+            name = f"rasters/{model}_{quantity}.tif"
+            array = grid.spread(cells.astype(np.float32))
+            scale = scale_of(cells)
+            _write_raster(
+                folder / name, grid, [array], dtype="float32", nodata=float("nan"),
+                tags={
+                    "model": model, "label": labels[model]["label"], "quantity": quantity,
+                    "unit": "log10" if quantity != "weight" else "1",
+                    "no_data": "NaN: outside the licence, or no family observes the cell",
+                },
+            )  # fmt: skip
+            project.append(
+                package_outputs.Raster(
+                    file=name, title=f"{labels[model]['label']}", group=group,
+                    style=style_from_scale(scale, opacity=0.85),
+                    visible=quantity == "against_others" and index == 0,
+                )
+            )  # fmt: skip
+            records.setdefault(model, {})[quantity] = {
+                "path": f"package/{name}",
+                "colour_scale": scale.as_dict(),
+            }
+    leading = np.where(values.leading < 0, NO_EVIDENCE, values.leading + 1)
+    barren = values.models.index(compiled.barren)
+    leading = np.where(values.leading == barren, 0, leading)
+    classes = _leading_classes(compiled, values.models)
+    _write_raster(
+        folder / "rasters/leading_model.tif", grid,
+        [grid.spread(leading.astype(np.uint8), fill=OUTSIDE)], dtype="uint8", nodata=OUTSIDE,
+        tags={"classes": json.dumps(classes, ensure_ascii=False)},
+    )  # fmt: skip
+    project.insert(
+        0,
+        package_outputs.Raster(
+            file="rasters/leading_model.tif", title="Model ranked first", group="Summary",
+            style=_paletted(classes), visible=False,
+        ),
+    )  # fmt: skip
+    names = list(FAMILIES)
+    count = values.families_observed
+    coverage = _coverage_classes(len(names))
+    _write_raster(
+        folder / "rasters/families_observed.tif", grid,
+        [grid.spread(count.astype(np.uint8), fill=OUTSIDE)], dtype="uint8", nodata=OUTSIDE,
+        tags={"meaning": "the number of families of evidence observing each cell"},
+    )  # fmt: skip
+    _write_raster(
+        folder / "rasters/coverage.tif", grid,
+        [grid.spread(values.observed[name].astype(np.uint8), fill=OUTSIDE) for name in names],
+        dtype="uint8", nodata=OUTSIDE,
+        tags={"bands": names, "meaning": "1 where the family observes the cell, 0 where not"},
+    )  # fmt: skip
+    project.append(
+        package_outputs.Raster(
+            file="rasters/families_observed.tif", title="Families observing each cell",
+            group=_GROUP_COVERAGE, style=_paletted(coverage),
+        )
+    )  # fmt: skip
+    for band, name in enumerate(names, start=1):
+        style = _paletted([(0, "not observed", "#f0f0f0"), (1, "observed", "#3b6ea8")])
+        project.append(
+            package_outputs.Raster(
+                file="rasters/coverage.tif", title=f"Observed by {name.replace('_', ' ')}",
+                group=_GROUP_COVERAGE, style=_with_band(style, band),
+            )
+        )  # fmt: skip
+    records["coverage"] = {
+        "leading_model": "package/rasters/leading_model.tif",
+        "families_observed": "package/rasters/families_observed.tif",
+        "coverage": "package/rasters/coverage.tif",
+        "bands": names,
+        "leading_classes": classes,
+    }
+    return project, records
+
+
+def _with_band(style, band: int):
+    import dataclasses
+
+    return dataclasses.replace(style, band=band)
+
+
+# ---- sheets ----------------------------------------------------------------------------------
+def _map(figure, context, rect):
+    frame = context["frame"]
+    axes = figure.add_axes(rect)
+    axes.set_facecolor("white")
+    axes.set_xlim(frame[0], frame[1])
+    axes.set_ylim(frame[2], frame[3])
+    axes.set_aspect("equal", adjustable="box", anchor="C")
+    relief = context["shade"](frame)
+    if relief is not None:
+        axes.imshow(
+            relief, cmap="gray", vmin=0.0, vmax=1.0, extent=frame, origin="upper",
+            interpolation="bilinear", alpha=0.55, zorder=0,
+        )  # fmt: skip
+    map_sheets.graticule(axes, frame, context["epsg"])
+    map_sheets.scale_bar(axes, frame)
+    map_sheets.draw_outline(
+        axes, map_sheets.exterior(context["boundary"]), colour=map_sheets.BOUNDARY_COLOUR,
+        width=1.0, dashes=(5, 3),
+    )  # fmt: skip
+    for name, geometry in context["areas"]:
+        map_sheets.draw_outline(axes, geometry, colour=map_sheets.AREA_COLOUR, width=0.8)
+        point = geometry.representative_point()
+        axes.text(point.x, point.y, name, fontsize=6.5, color=map_sheets.AREA_COLOUR,
+                  ha="center", weight="bold", zorder=4)  # fmt: skip
+    holes = context["holes"]
+    if holes is not None and len(holes):
+        axes.scatter(holes["easting"], holes["northing"], s=6, c=color_ramps.DRILL_TRACE_COLOUR,
+                     edgecolors="black", linewidths=0.3, zorder=5)  # fmt: skip
+    return axes
+
+
+def _image(axes, context, rgba) -> None:
+    west, south, east, north = context["grid"].bounds
+    axes.imshow(rgba, extent=(west, east, south, north), origin="upper",
+                interpolation="nearest", zorder=1, alpha=0.85)  # fmt: skip
+
+
+def _model_sheet(context, model: str):
+    values, compiled = context["values"], context["compiled"]
+    index = values.models.index(model)
+    label = compiled.model.hypotheses[model]["label"]
+    figure = map_sheets.new_sheet()
+    map_sheets.titles(figure, context["project"], f"{label}: evidence against the other models")
+    axes = _map(figure, context, _MAP)
+    cells = values.against_others[index]
+    scale = _factor_scale(cells)
+    _image(axes, context, color_ramps.colourize(context["grid"].spread(cells), scale))
+    map_sheets.north_arrow(figure, x=0.62, y=0.12, height=0.06)
+    map_sheets.ramp_bar(
+        figure, scale, (0.65, 0.62, 0.015, 0.25),
+        title="log10 Bayes factor against\nthe other models",
+    )  # fmt: skip
+    seen = np.isfinite(cells)
+    test = [row for row in context["validation"].get("results", []) if row["model"] == model]
+    notes = [
+        f"Bayes factor of the evidence within {context['window']:g} m of each cell under "
+        f"{label} against the licence's other models together (each by its prior): above "
+        "1 (red) the window's evidence is likelier under this model, below 1 (blue) under the "
+        "others. 2 on the scale is a factor of 100, -2 one of 1/100.",
+        f"Cells observed: {int(seen.sum())} of {seen.size}; factor above 1 in "
+        f"{int((cells[seen] > 0).sum())}, above 10 in {int((cells[seen] > 1).sum())}.",
+        f"Prior {compiled.model.priors[model]:.2f}; suite "
+        f"{', '.join(compiled.model.hypotheses[model]['suite']) or '-'}; systems "
+        f"{', '.join(compiled.model.hypotheses[model]['mineral_systems']) or '-'}.",
+    ]
+    for row in test:
+        if row["score"] == "against_others":
+            notes.append(_test_text(row))
+    if not test:
+        notes.append(f"Not tested on drilled holes: {context['validation_reason']}.")
+    map_sheets.wrapped(figure, notes, x=0.70, y=0.86, width=50, bottom=0.07, size=6.8)
+    return figure
+
+
+def _test_text(row: Mapping[str, Any]) -> str:
+    if row.get("auc") is None:
+        return f"Drilled test: {row.get('reason', 'not tested')}."
+    interval = row.get("interval") or [None, None]
+    return (
+        f"Drilled test, each hole held out: AUC {row['auc']:.2f} over "
+        f"{row['mineralised_holes']} mineralised and {row['barren_holes']} barren holes "
+        f"(95 % interval {map_sheets.format_value(interval[0])}-"
+        f"{map_sheets.format_value(interval[1])}); labels permuted give a median "
+        f"{map_sheets.format_value(row.get('permutation_median'))} (p "
+        f"{map_sheets.format_value(row.get('permutation_p_value'))}), the map shifted "
+        f"{map_sheets.format_value(row.get('shift_median'))} (p "
+        f"{map_sheets.format_value(row.get('shift_p_value'))})."
+    )
+
+
+def _summary_sheet(context):
+    values, compiled = context["values"], context["compiled"]
+    figure = map_sheets.new_sheet()
+    map_sheets.titles(figure, context["project"], "Deposit models: the model ranked first")
+    axes = _map(figure, context, _MAP)
+    classes = context["leading_classes"]
+    lookup = {code: colour for code, _label, colour in classes}
+    leading = np.where(values.leading < 0, NO_EVIDENCE, values.leading + 1)
+    leading = np.where(values.leading == values.models.index(compiled.barren), 0, leading)
+    codes = context["grid"].spread(leading.astype(float))
+    rgba = np.zeros((*codes.shape, 4), dtype=np.uint8)
+    for code, colour in lookup.items():
+        rgb = [int(round(255 * part)) for part in color_ramps.hex_to_rgb(colour)]
+        rgba[codes == code] = [*rgb, 255 if code != NO_EVIDENCE else 0]
+    _image(axes, context, rgba)
+    from matplotlib.patches import Patch
+
+    figure.legend(
+        handles=[Patch(facecolor=colour, label=label) for _c, label, colour in classes
+                 if _c != NO_EVIDENCE],
+        loc="upper left", bbox_to_anchor=(0.62, 0.89), fontsize=6.5, frameon=False,
+    )  # fmt: skip
+    notes = [
+        QUALIFICATION,
+        f"Grid {context['cell']:g} m; window radius {context['window']:g} m; evidence from "
+        f"{context['depth'][0]:g} m to {context['depth'][1]:g} m below the ground for the "
+        "geophysics. The model ranked first has the largest relative weight under the "
+        "licence's priors; grey where barren ground does.",
+        f"Catalogue {compiled.catalogue.version}: {compiled.catalogue.status}",
+        context["satellite_text"],
+    ]
+    map_sheets.wrapped(figure, notes, x=0.62, y=0.52, width=70, bottom=0.07, size=6.6)
+    return figure
+
+
+def _coverage_sheet(context):
+    from mining_pipeline.core.interpretation.deposit_maps import FAMILIES
+
+    values = context["values"]
+    figure = map_sheets.new_sheet()
+    map_sheets.titles(figure, context["project"], "Which families of evidence observe each cell")
+    axes = _map(figure, context, _MAP)
+    count = context["grid"].spread(values.families_observed.astype(float))
+    classes = _coverage_classes(len(FAMILIES))
+    rgba = np.zeros((*count.shape, 4), dtype=np.uint8)
+    for code, _label, colour in classes:
+        rgb = [int(round(255 * part)) for part in color_ramps.hex_to_rgb(colour)]
+        rgba[count == code] = [*rgb, 255]
+    _image(axes, context, rgba)
+    from matplotlib.patches import Patch
+
+    figure.legend(
+        handles=[Patch(facecolor=colour, label=label) for _c, label, colour in classes],
+        loc="upper left", bbox_to_anchor=(0.62, 0.89), fontsize=6.5, frameon=False,
+    )  # fmt: skip
+    total = values.families_observed.size
+    rows = [["Family", "Kinds", "Cells", "Share"]]
+    for name, kinds in FAMILIES.items():
+        seen = int(values.observed[name].sum())
+        rows.append([name.replace("_", " "), ", ".join(kinds), str(seen), f"{seen / total:.2f}"])
+    map_sheets.table(figure, rows, x=0.62, y=0.55, widths=(0.09, 0.17, 0.05, 0.05), size=6.6)
+    map_sheets.wrapped(
+        figure,
+        [
+            "A family that observes nothing at a cell is left out of its scores there, never "
+            "read as absent. The members of a family (the suites of every model read from the "
+            "same samples, the systems from the same mineral groups) count together as one "
+            "kind of evidence; the rock chips as the catalogue's rock-family weight of one."
+        ],
+        x=0.62, y=0.30, width=70, bottom=0.07, size=6.6,
+    )  # fmt: skip
+    return figure
+
+
+def _validation_sheet(context):
+    figure = map_sheets.new_sheet()
+    map_sheets.titles(figure, context["project"], "The maps against the drilled holes")
+    results = context["validation"].get("results", [])
+    if not results:
+        map_sheets.wrapped(
+            figure, [f"No map was tested on drilled holes: {context['validation_reason']}."],
+            x=0.04, y=0.85, width=150, bottom=0.07, size=8,
+        )  # fmt: skip
+        return figure
+    rows = [["Model", "Score", "Holes", "Mineral.", "Barren", "AUC", "95 % interval",
+             "Permuted median", "p", "Shifted median", "p"]]  # fmt: skip
+    for row in results:
+        interval = row.get("interval") or [None, None]
+        rows.append(
+            [
+                row["model"], row["score"].replace("_", " "), str(row["holes"]),
+                str(row["mineralised_holes"]), str(row["barren_holes"]),
+                map_sheets.format_value(row.get("auc")),
+                f"{map_sheets.format_value(interval[0])}-{map_sheets.format_value(interval[1])}",
+                map_sheets.format_value(row.get("permutation_median")),
+                map_sheets.format_value(row.get("permutation_p_value")),
+                map_sheets.format_value(row.get("shift_median")),
+                map_sheets.format_value(row.get("shift_p_value")),
+            ]
+        )  # fmt: skip
+    bottom = map_sheets.table(
+        figure, rows[:45], x=0.04, y=0.86,
+        widths=(0.17, 0.09, 0.04, 0.05, 0.05, 0.04, 0.08, 0.08, 0.04, 0.08, 0.04), size=6.4,
+    )  # fmt: skip
+    map_sheets.wrapped(
+        figure,
+        [
+            "Each hole is scored by the mean of a model's map over its trace within the "
+            "evidence's depth, with the satellite reliabilities fitted again without it. A hole "
+            "is mineralised for a model where an interval reaches the declared cut in one of the "
+            "model's commodities. AUC: how often a mineralised hole scores above a barren one "
+            "(0.5 is chance). The references permute the holes' labels and shift the map on a "
+            f"torus, {context['validation'].get('draws')} times each.",
+        ],
+        x=0.04, y=min(bottom, 0.3) - 0.02, width=150, bottom=0.07, size=6.8,
+    )  # fmt: skip
+    return figure
+
+
+def _methods(context) -> list[str]:
+    compiled = context["compiled"]
+    return [
+        "Each cell of the grid is scored as the centre of a disc of the window radius, read by "
+        "interpretation.deposit-hypotheses' rules for a detail area (deposit_evidence.assemble): "
+        "the magnetic models' high and halo ground and the IP fits' chargeable ground against "
+        "each run's ground outside the window, the resistivity shells, the soils against their "
+        "fences, the rock chips at their own percentiles, the map units and intrusion bands, "
+        "and the mineral systems against their run's share.",
+        "Each level is scored by the catalogue's likelihood rows "
+        f"({compiled.catalogue.version}); the families' members are weighted to count once "
+        "together; the kinds are treated as independent given the model, as in the area "
+        "ranking. A model's map is its Bayes factor against the others together (each by its "
+        "prior) and against barren ground, with its relative weight under the licence's priors.",
+        "Where no inverted magnetic model observes a window, the declared 2-D magnetic grid "
+        "is read by the same magnetic rule in its place; never both.",
+        context["satellite_text"],
+        "Each map is tested on the drilled holes it did not see (see the test sheet).",
+    ]
+
+
+def _satellite_text(record: Mapping[str, Any]) -> str:
+    systems = record.get("systems") or {}
+    if not systems:
+        return f"Satellite systems: not read ({record.get('reason', 'none supplied')})."
+    read = {k: v for k, v in systems.items() if v.get("weight", 0) > 0}
+    if not read:
+        return (
+            "Satellite systems: not read; they enter a map only at a reliability fitted on "
+            f"drilled intervals ({record.get('reason') or 'none earned one'})."
+        )
+    return (
+        "Satellite systems read at their fitted reliabilities: "
+        + ", ".join(f"{key} {value['weight']:.2f}" for key, value in sorted(read.items()))
+        + "."
+    )
+
+
+# ---- the outputs -----------------------------------------------------------------------------
+def _cells_table(grid, scores, values) -> pd.DataFrame:
+    x, y = grid.centres()
+    frame: dict[str, Any] = {"easting": x, "northing": y}
+    names = sorted({name for shown in scores.levels for name in shown})
+    for name in names:
+        frame[f"level:{name}"] = [
+            " or ".join(shown.get(name, ())) or None for shown in scores.levels
+        ]
+    for family, weight in values.family_weight.items():
+        frame[f"weight:{family}"] = weight
+    for family, factors in values.contributions.items():
+        for index, model in enumerate(values.models):
+            frame[f"factor:{family}:{model}"] = np.where(values.observed[family], factors[index],
+                                                         np.nan)  # fmt: skip
+    for index, model in enumerate(values.models):
+        frame[f"against_others:{model}"] = values.against_others[index]
+        frame[f"against_barren:{model}"] = values.against_barren[index]
+        frame[f"weight:{model}"] = values.weights[index]
+    return pd.DataFrame(frame)
+
+
+def _layers(boundary, areas, holes, epsg: int) -> list[package_outputs.Layer]:
+    import geopandas as gpd
+
+    from mining_pipeline.products.qgis_project import (
+        point_symbol,
+        polygon_outline,
+        single_symbol_qml,
+    )
+
+    def rgba(colour: str) -> str:
+        return ",".join(str(int(round(255 * c))) for c in color_ramps.hex_to_rgb(colour)) + ",255"
+
+    layers = [
+        package_outputs.Layer(
+            name="licence",
+            frame=gpd.GeoDataFrame({"name": ["licence"]}, geometry=[boundary], crs=epsg),  # ty: ignore[no-matching-overload]
+            title="Licence", group=package_outputs.OUTLINES,
+            style=single_symbol_qml(
+                polygon_outline(rgba(map_sheets.BOUNDARY_COLOUR), 0.5, dash=True), geometry_type=2
+            ),
+        ),
+    ]  # fmt: skip
+    if areas:
+        layers.append(
+            package_outputs.Layer(
+                name="detail_areas",
+                frame=gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+                    {"name": [n for n, _ in areas]}, geometry=[g for _, g in areas], crs=epsg
+                ),
+                title="Detail areas", group=package_outputs.OUTLINES,
+                style=single_symbol_qml(
+                    polygon_outline(rgba(map_sheets.AREA_COLOUR), 0.6), geometry_type=2
+                ),
+                label="name", label_scale=package_outputs.AREA_LABEL_SCALE,
+            )
+        )  # fmt: skip
+    if holes is not None and len(holes):
+        layers.append(
+            package_outputs.Layer(
+                name="drilled_holes",
+                frame=gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+                    holes, geometry=gpd.points_from_xy(holes["easting"], holes["northing"]),
+                    crs=epsg,
+                ),
+                title="Drilled holes tested", group=package_outputs.OUTLINES,
+                style=single_symbol_qml(
+                    point_symbol(rgba(color_ramps.DRILL_TRACE_COLOUR), 2.0), geometry_type=0
+                ),
+                label="hole_id", label_scale=package_outputs.DETAIL_LABEL_SCALE,
+            )
+        )  # fmt: skip
+    return layers
+
+
+def _holes(intervals: pd.DataFrame, validation: Mapping[str, Any]) -> pd.DataFrame | None:
+    if intervals is None or not len(intervals):
+        return None
+    places = intervals.groupby("hole_id")[["easting", "northing"]].mean().reset_index()
+    scored = pd.DataFrame(validation.get("holes") or [])
+    if len(scored):
+        scored = scored.drop(columns=["satellite_weights"], errors="ignore")
+        places = places.merge(scored, on="hole_id", how="left")
+    return places.rename(columns=lambda column: str(column).replace(":", "__"))
+
+
+def write_maps(
+    output: Path,
+    *,
+    spec,
+    compiled,
+    grid,
+    scores,
+    reliabilities: Mapping[str, float],
+    boundary,
+    areas: Sequence[tuple[str, Any]],
+    terrain: Path | None,
+    intervals: pd.DataFrame,
+    validation: Mapping[str, Any],
+    provenance: tuple[Sequence[Any], Sequence[Any]],
+    record: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Write the maps of ``scores`` (``core.interpretation.deposit_maps``) with the satellite
+    systems at ``reliabilities``, the test of each on the drilled holes and the package, into
+    ``output``; returns the operation's result facts."""
+
+    from mining_pipeline.core.interpretation.deposit_maps import FAMILIES
+    from mining_pipeline.strict_json import dump_json, finite_or_none
+
+    output = Path(output)
+    folder = output / package_outputs.FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
+    values = scores.maps(reliabilities)
+    stem = f"{sheet_package.safe_name(spec.project, 'Licence')}_Deposit_Maps"
+    project_rasters, raster_records = _rasters(folder, grid, values, compiled)
+    cells = _cells_table(grid, scores, values)
+    atomic_bytes(output / CELLS_FILE, cells.to_parquet(index=False))
+    holes = _holes(intervals, validation)
+    depth = (spec.grid.depth_from_m, compiled.cut("magnetic", "area_depth_m"))
+    reason = validation.get("reason", "")
+    west, south, east, north = boundary.bounds
+    context = {
+        "project": spec.project, "epsg": spec.epsg, "grid": grid, "values": values,
+        "compiled": compiled, "boundary": boundary, "areas": list(areas), "holes": holes,
+        "frame": sheet_package.padded((west, east, south, north), 0.03),
+        "shade": sheet_package.FrameShade(terrain, spec.epsg), "cell": spec.grid.cell_m,
+        "window": spec.grid.window_radius_m, "depth": depth, "validation": validation,
+        "validation_reason": reason, "leading_classes": raster_records["coverage"][
+            "leading_classes"], "satellite_text": _satellite_text(record.get("satellite") or {}),
+    }  # fmt: skip
+    deposit_models = [model for model in values.models if model != compiled.barren]
+    sheets = [
+        sheet_package.Sheet("Summary", lambda: _summary_sheet(context)),
+        sheet_package.Sheet("Coverage", lambda: _coverage_sheet(context)),
+        *(
+            sheet_package.Sheet(f"Model_{model}", lambda model=model: _model_sheet(context, model))
+            for model in deposit_models
+        ),
+        sheet_package.Sheet("Drilled_Test", lambda: _validation_sheet(context)),
+    ]
+    runs, files = provenance
+    sources_name = f"{stem}_Sources.csv"
+    sheets += package_outputs.provenance_sheets(
+        spec.project, statements=_methods(context), runs=runs, files=files, epsg=spec.epsg,
+        terrain=terrain, sources_name=sources_name,
+    )  # fmt: skip
+    created = datetime.now(UTC).strftime("%Y-%m-%d")
+    pages = sheet_package.write_sheets(
+        sheets, folder, folder / f"{stem}.pdf", file_name=sheet_package.numbered(stem),
+        title=f"{spec.project}: deposit maps",
+        footer=lambda file: (
+            f"Deposit maps | EPSG:{spec.epsg} | colour standard {color_ramps.STYLE_VERSION} | "
+            f"generated {created} | {file}"
+        ),
+    )  # fmt: skip
+    model_rows = []
+    for index, model in enumerate(values.models):
+        others = values.against_others[index]
+        seen = np.isfinite(others)
+        model_rows.append(
+            {
+                "model": model,
+                "label": compiled.model.hypotheses[model]["label"],
+                "prior": compiled.model.priors[model],
+                "cells_observed": int(seen.sum()),
+                "cells_above_1": int((others[seen] > 0).sum()),
+                "cells_above_10": int((others[seen] > 1).sum()),
+                "median_log10_against_others": float(np.median(others[seen]))
+                if seen.any()
+                else None,
+            }
+        )
+    family_rows = [
+        {
+            "family": name,
+            "kinds": ", ".join(kinds),
+            "cells_observed": int(values.observed[name].sum()),
+            "share_observed": float(values.observed[name].mean()),
+        }
+        for name, kinds in FAMILIES.items()
+    ]
+    satellite_rows = [
+        {"system": key, **{k: v for k, v in item.items() if not isinstance(v, dict)}}
+        for key, item in ((record.get("satellite") or {}).get("systems") or {}).items()
+    ]
+    tables = [
+        package_outputs.Table("models", pd.DataFrame(model_rows)),
+        package_outputs.Table("families", pd.DataFrame(family_rows)),
+        package_outputs.Table("satellite_fits", pd.DataFrame(satellite_rows)),
+        package_outputs.Table(
+            "validation",
+            pd.DataFrame(
+                [
+                    {
+                        **{k: v for k, v in row.items() if k != "interval"},
+                        "interval_low": (row.get("interval") or [None, None])[0],
+                        "interval_high": (row.get("interval") or [None, None])[1],
+                    }
+                    for row in validation.get("results", [])
+                ]
+            ),
+        ),
+        package_outputs.Table(
+            "validation_holes",
+            pd.DataFrame(validation.get("holes") or []).drop(
+                columns=["satellite_weights"], errors="ignore"
+            ),
+        ),
+    ]
+    package_outputs.write_outputs(
+        folder, stem, title=f"{spec.project}: deposit maps", epsg=spec.epsg,
+        layers=_layers(boundary, areas, holes, spec.epsg), tables=tables, files=files,
+        rasters=project_rasters,
+        groups=["Summary", _GROUP_OTHERS, _GROUP_BARREN, _GROUP_WEIGHTS, _GROUP_COVERAGE,
+                package_outputs.OUTLINES],
+        extent=(west, south, east, north),
+    )  # fmt: skip
+    facts = {
+        "project": spec.project,
+        "epsg": spec.epsg,
+        "operation": "interpretation.deposit-maps",
+        "catalogue": {
+            "path": compiled.paths.get("catalogue"),
+            "version": compiled.catalogue.version,
+            "status": compiled.catalogue.status,
+        },
+        "licence": {
+            "path": compiled.paths.get("licence"),
+            "priors": {key: item.prior for key, item in compiled.licence.models.items()},
+            "barren": compiled.barren,
+        },
+        "cuts": compiled.cuts,
+        "grid": {
+            "cell_m": spec.grid.cell_m,
+            "window_radius_m": spec.grid.window_radius_m,
+            "depth_from_m": depth[0],
+            "depth_to_m": depth[1],
+            "bounds": list(grid.bounds),
+            "shape": list(grid.shape),
+            "cells_scored": int(grid.inside.sum()),
+            "cells_with_evidence": int((values.families_observed > 0).sum()),
+        },
+        "families": family_rows,
+        "models": model_rows,
+        "rasters": raster_records,
+        "factor_limit_log10": FACTOR_LIMIT,
+        "satellite_reliabilities": dict(reliabilities),
+        "validation": validation,
+        "inputs": dict(record),
+        "cells_table": CELLS_FILE,
+        "package": package_outputs.FOLDER,
+        "pages": [page["file"] for page in pages],
+        "qualification": QUALIFICATION,
+    }
+    document = finite_or_none(json.loads(json.dumps(facts, default=_plain)))
+    atomic_bytes(folder / f"{stem}_Facts.json", dump_json(document).encode("utf-8"))
+    # The run's own record, where the 3-D view and later operations read the maps; its raster
+    # paths are relative to the output folder, because the run is written to staging and moved.
+    atomic_bytes(
+        output / SUMMARY_FILE,
+        json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False).encode("utf-8"),
+    )
+    package_outputs.write_index(folder, stem, project=spec.project, package="deposit maps")
+    tested = [row for row in validation.get("results", []) if row.get("auc") is not None]
+    return {
+        "cells_scored": facts["grid"]["cells_scored"],
+        "cells_with_evidence": facts["grid"]["cells_with_evidence"],
+        "models": [row["model"] for row in model_rows],
+        "satellite_reliabilities": dict(reliabilities),
+        "validated": [
+            {"model": row["model"], "score": row["score"], "auc": row["auc"]} for row in tested
+        ],
+        "validation_reason": reason or None,
+        "notes": list(record.get("notes", [])),
+        "qualification": QUALIFICATION,
+    }
+
+
+def _plain(value):
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if hasattr(value, "item"):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    return str(value)
