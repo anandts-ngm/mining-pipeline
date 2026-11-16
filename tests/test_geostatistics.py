@@ -4,8 +4,10 @@ import pytest
 from mining_pipeline.core.geostatistics import (
     Anisotropy,
     CovarianceModel,
+    KrigingSystem,
     NormalScore,
     censored_indicator,
+    covariance_components,
     cross_validate,
     experimental_variogram,
     fit_anisotropic_variogram,
@@ -416,3 +418,78 @@ def test_correlated_group_errors_are_carried_through_their_covariance():
             model,
             propagate={"level": (coefficient, groups, covariance.iloc[:4, :4])},
         )
+
+
+def _clusters():
+    """Readings in two groups 2 km apart, each a short vertical line, and a third far group."""
+
+    rng = np.random.default_rng(4)
+    groups = [np.array([0.0, 0.0, 0.0]), np.array([2000.0, 0.0, 0.0]), np.array([0.0, 3000.0, 0.0])]
+    points = np.vstack(
+        [
+            centre
+            + np.column_stack([rng.normal(0, 20, 12), rng.normal(0, 20, 12), -8.0 * np.arange(12)])
+            for centre in groups
+        ]
+    )
+    return points, rng.normal(size=len(points)), rng.uniform(0.05, 0.3, len(points))
+
+
+@pytest.mark.parametrize("kind", ["spherical", "exponential"])
+def test_a_factored_system_kriges_as_krige_does(kind):
+    points, values, errors = _clusters()
+    model = CovarianceModel(kind, 0.8, 150.0, 0.0, Anisotropy(70.0, 60.0, 30.0, 0.6, 0.3))
+    targets = np.vstack([points[:5] + 7.0, [[1000.0, 1000.0, -40.0]], [[2010.0, 5.0, -30.0]]])
+    system = KrigingSystem.build(points, model, errors)
+    columns = np.column_stack([values, 2.0 * values - 1.0])
+    estimate, variance = system.predict(targets, system.solve(columns), batch=3)
+    for column in range(2):
+        reference = krige(
+            points,
+            columns[:, column],
+            targets,
+            model,
+            ordinary=False,
+            mean=0.0,
+            error_variance=errors,
+        )
+        assert np.allclose(estimate[:, column], reference.estimate, atol=1e-8)
+        assert np.allclose(variance, reference.variance, atol=1e-8)
+    if kind == "spherical":
+        # Beyond the range of every reading the estimate is the mean and the variance the sill.
+        assert estimate[5, 0] == 0.0 and variance[5] == pytest.approx(0.8)
+
+
+def test_a_factored_system_gives_the_gaussian_likelihood_and_drops_readings():
+    from scipy.stats import multivariate_normal
+
+    points, values, errors = _clusters()
+    model = CovarianceModel("spherical", 0.7, 120.0, 0.1, Anisotropy(0.0, 45.0, 0.0, 0.5, 0.5))
+    system = KrigingSystem.build(points, model, errors)
+    assert len(system.blocks) == 3
+    covariance = model.covariance(model.lags(points, points)) + np.diag(errors)
+    expected = multivariate_normal(np.zeros(len(points)), covariance).logpdf(values)
+    assert system.log_likelihood(values) == pytest.approx(expected, abs=1e-6)
+    drop = np.zeros(len(points), dtype=bool)
+    drop[[0, 3, 14]] = True
+    smaller, rebuilt = (
+        system.without(drop),
+        KrigingSystem.build(points[~drop], model, errors[~drop]),
+    )
+    targets = points[:20] + 5.0
+    assert np.allclose(
+        smaller.predict(targets, smaller.solve(values[~drop]))[0],
+        rebuilt.predict(targets, rebuilt.solve(values[~drop]))[0],
+        atol=1e-10,
+    )
+    # The group 3 km away lost nothing, so its factor is the same one.
+    untouched = [b for b, block in enumerate(system.blocks) if not drop[block].any()]
+    assert any(system.factors[b] is f for b in untouched for f in smaller.factors)
+
+
+def test_components_split_only_under_a_compactly_supported_covariance():
+    points, _, _ = _clusters()
+    spherical = CovarianceModel("spherical", 1.0, 150.0)
+    assert len(np.unique(covariance_components(points, spherical))) == 3
+    exponential = CovarianceModel("exponential", 1.0, 150.0)
+    assert (covariance_components(points, exponential) == 0).all()

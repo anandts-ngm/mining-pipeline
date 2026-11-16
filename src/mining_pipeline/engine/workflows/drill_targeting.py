@@ -35,6 +35,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.drilling.grade_cache import GradeFitCache
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence, core_pxrf_sources
 from mining_pipeline.core.drilling.positions import (
     HolePosition,
@@ -66,6 +67,8 @@ class Context:
     #: Deposit-type links resolved so far, by their block (``deposit_type_link``); shared with
     #: the contexts of the sensitivity variants, which may declare another.
     links: dict[str, Any] = field(default_factory=dict)
+    #: The calculation's grade-model fits, which its folds and sensitivity variants share.
+    grade_fits: GradeFitCache = field(default_factory=GradeFitCache)
 
     def path(self, value) -> Path:
         return beside(value, self.spec_dir)
@@ -656,11 +659,12 @@ def _write_grade(out: Path, grade, source_spec: dict[str, Any]) -> None:
         {
             "elements": grade.summary,
             "source": source_spec,
-            "basis": "Normal-score simple kriging per element: P(grade > cutoff) is the chance that a composite drilled at that point, of the data's average quality, exceeds the cutoff under the multi-Gaussian model. The source commits it in proportion to how far the data reduce the kriging variance.",
+            "basis": "Normal-score simple kriging per element, mixed over draws of the variogram ranges and of the composites known only within an interval: P(grade > cutoff) is the chance that a composite drilled at that point, of the data's average quality, exceeds the cutoff under the multi-Gaussian model. The source commits it in proportion to how far the data reduce the variance of the score.",
         },
     )
     for element, model in grade.models.items():
         model.variograms.to_csv(out / f"Grade_{element}_Variogram.csv", index=False)
+        bounds = model.score_bounds
         pd.DataFrame(
             {
                 "hole_id": model.hole,
@@ -668,6 +672,8 @@ def _write_grade(out: Path, grade, source_spec: dict[str, Any]) -> None:
                 "northing": model.xyz[:, 1],
                 "elevation": model.xyz[:, 2],
                 "score": model.scores,
+                "score_lower": model.scores if bounds is None else bounds[:, 0],
+                "score_upper": model.scores if bounds is None else bounds[:, 1],
                 "error_variance": model.error_variance,
             }
         ).to_csv(out / f"Grade_{element}_Data.csv", index=False)
@@ -773,6 +779,7 @@ def target_model(
             intervals=shared.intervals,
             cells=shared.cells,
             describe=write and not tuple(exclude_holes),
+            cache=ctx.grade_fits,
         )
         drilled.append(grade.source)
         if grade.support is not None:
