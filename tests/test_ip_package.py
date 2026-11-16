@@ -330,7 +330,7 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
     facts = _facts(out)
     pages = facts["pages"]
     sheets = [page.split("_", 3)[-1] for page in pages]
-    assert [sheet for sheet in sheets if not sheet.startswith("Table1")] == [
+    assert sheets == [
         "Summary.png",
         "Licence_Plan.png",
         "Line_L1_Sections.png",
@@ -340,12 +340,12 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
         "Methods.png",
         "Sources.png",
     ]
-    # Table 1 stands between the drawn sheets and the Methods and Sources.
-    assert sheets[6] == "Table1.png" and all(s.startswith("Table1") for s in sheets[6:-2])
+    # Table 1 is a file of its own beside the PDF, not sheets of it.
+    assert (out / "package" / "Test_licence_IP_Package_JORC_Table1.csv").is_file()
     assert all((out / "package" / page).is_file() for page in pages)
     assert len(PdfReader(out / "package" / facts["pdf"]).pages) == len(pages)
     # The area's own document opens with its plan and sections, then gives its line's sheets,
-    # and closes with the package's Table 1, Methods and Sources.
+    # and closes with the package's Methods and Sources.
     area = [
         page.extract_text().replace(" ", "")
         for page in PdfReader(out / "package" / facts["area_pdfs"]["Area A"]).pages
@@ -438,8 +438,11 @@ def test_table_1_gathers_each_lines_array_readings_fits_and_the_3d_model(tmp_pat
     execute(_spec(tmp_path), out, ip_runs=runs)
     package = out / "package"
     index = json.loads((package / "Test_licence_IP_Package_Index.json").read_text("utf-8"))
-    assert {item["file"]: item["role"] for item in index["outputs"]}["tables/Table1.csv"] == "table"
-    table = pd.read_csv(package / "tables" / "Table1.csv").fillna("")
+    roles = {item["file"]: item["role"] for item in index["outputs"]}
+    assert roles["Test_licence_IP_Package_JORC_Table1.csv"] == "jorc table 1"
+    table = pd.read_csv(
+        package / "Test_licence_IP_Package_JORC_Table1.csv", encoding="utf-8-sig"
+    ).fillna("")
     assert list(dict.fromkeys(table.criterion)) == [name for _, name in table1.CRITERIA]
 
     def held(criterion: str) -> str:
@@ -469,7 +472,9 @@ def test_table_1_gathers_each_lines_array_readings_fits_and_the_3d_model(tmp_pat
     # The IP 3-D package's Table 1 states the joint 3-D model, not the lines' 2.5-D fits.
     volumes = tmp_path / "volumes"
     execute_volumes(_spec(tmp_path), volumes, ip_runs=runs, ip_volume_runs=[_volume_run(tmp_path)])
-    table = pd.read_csv(volumes / "package" / "tables" / "Table1.csv").fillna("")
+    table = pd.read_csv(
+        volumes / "package" / "Test_licence_IP_3D_Package_JORC_Table1.csv", encoding="utf-8-sig"
+    ).fillna("")
     assert "Joint 3-D model ip-3d: chargeable threshold 17.5 mV/V" in held(table1.AGGREGATION)
     other = held(table1.OTHER_DATA)
     assert "Joint 3-D model ip-3d of L1" in other and "depth slices at 25, 150 m" in other
@@ -840,7 +845,9 @@ def test_a_line_inverted_for_resistivity_only_has_no_3d_chargeability(tmp_path):
     ):
         drawn = gpd.read_file(package / VOLUME_GPKG, layer=layer)
         assert set(drawn.lines) == {speaking}, layer
-    table = pd.read_csv(package / "tables" / "Table1.csv").fillna("")
+    table = pd.read_csv(
+        package / "Test_licence_IP_3D_Package_JORC_Table1.csv", encoding="utf-8-sig"
+    ).fillna("")
     other = " ".join(table[table.criterion == table1.OTHER_DATA].statement)
     assert "ip-3d: L2 not in its chargeability, inverted for resistivity only" in other
     assert "the chargeability is that of L1" in other

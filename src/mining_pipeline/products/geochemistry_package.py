@@ -507,7 +507,6 @@ def write_package(
         context.populations, epsg=spec.epsg, elements=spec.elements, stem=package_stem,
         files=lineage_files, geology=context.geology, zonation=zonation,
     )  # fmt: skip
-    sheets += table1.sheets(spec.project, rows)
     sheets += package_outputs.provenance_sheets(
         spec.project, statements=statements, runs=lineage_runs, files=lineage_files,
         epsg=spec.epsg, terrain=terrain, sources_name=f"{package_stem}_Sources.csv",
@@ -557,7 +556,8 @@ def write_package(
     )
     layers, views = _layers(context, boundary)
     layers += package_outputs.geology_layers(context.geology)
-    tables = [*_tables(context), table1.table(rows)]
+    table1.write(folder, package_stem, rows)
+    tables = _tables(context)
     if zonation is None:
         package_outputs.write_outputs(
             folder, package_stem, title=f"{spec.project}: surface geochemistry", epsg=spec.epsg,

@@ -699,6 +699,7 @@ def write_sources(path: Path, files: Sequence[SourceFile]) -> None:
 ROLES = (
     ("_Index.json", "index"),
     ("_Sources.csv", "sources"),
+    ("_JORC_Table1.csv", "jorc table 1"),
     ("_Facts.json", "facts"),
     (".pdf", "report"),
     (".png", "sheet"),

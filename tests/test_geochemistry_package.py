@@ -153,7 +153,9 @@ def test_the_package_draws_each_population_as_its_run_wrote_it(tmp_path):
 
 
 def _table1(package: Path) -> pd.DataFrame:
-    return pd.read_csv(package / "tables" / "Table1.csv", dtype=str).fillna("")
+    return pd.read_csv(
+        package / "Test_Geochemistry_Package_JORC_Table1.csv", dtype=str, encoding="utf-8-sig"
+    ).fillna("")
 
 
 def _held(table: pd.DataFrame, criterion: str) -> str:
@@ -171,12 +173,11 @@ def test_the_package_gathers_what_its_runs_record_under_each_criterion_of_table_
     package = tmp_path / "out" / "package"
     table = _table1(package)
     assert list(dict.fromkeys(table.criterion)) == [name for _, name in table1.CRITERIA]
-    assert _roles(package)["tables/Table1.csv"] == "table"
-    # The sheets stand before the Methods and Sources sheets.
+    assert _roles(package)["Test_Geochemistry_Package_JORC_Table1.csv"] == "jorc table 1"
+    # The table is a file of its own, not sheets of the PDF, which closes with Methods and Sources.
     facts = json.loads((package / "Test_Geochemistry_Package_Facts.json").read_text("utf-8"))
     sheets = [page["sheet"] for page in facts["pages"]]
-    first = sheets.index("Table1")
-    assert set(sheets[first:-2]) <= {"Table1", "Table1_2", "Table1_3"}
+    assert not any(sheet.startswith("Table1") for sheet in sheets)
     assert sheets[-2:] == ["Methods", "Sources"]
     # Each population's own records: its samples and register, its controls by material with
     # their verdicts, each batch's status, the laboratory's methods and the pXRF's insertions.
@@ -616,7 +617,7 @@ def test_without_a_zonation_run_the_package_draws_no_zonation(tmp_path):
     assert not any(page["sheet"].startswith("Zonation") for page in facts["pages"])
     assert not (package / "rasters").exists()
     assert sorted(path.stem for path in (package / "tables").glob("*.csv")) == [
-        "Table1", "controls", "duplicates", "fences", "populations", "pxrf_element_gate",
+        "controls", "duplicates", "fences", "populations", "pxrf_element_gate",
         "pxrf_vs_laboratory",
     ]  # fmt: skip
     assert (

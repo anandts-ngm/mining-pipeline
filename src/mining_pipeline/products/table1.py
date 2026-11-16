@@ -2,23 +2,22 @@
 Edition), the facts the package and the runs it draws already record.
 
 Every exploration package (``geochemistry.package``, ``magnetics.package``, ``ip.package`` and
-``interpretation.mineral-systems``) writes its rows as ``tables/Table1.csv`` and as the Table 1
-sheets placed before its Methods and Sources sheets, so whoever reviews the work finds its
-evidence in one place, each fact beside the run or file it comes from. The rows state what was
+``interpretation.mineral-systems``) writes its rows as ``<stem>_JORC_Table1.csv`` beside its PDF and Sources list, a table of
+its own outside the PDF (the owner's choice of 16 November 2026), so whoever reviews the work
+finds its evidence in one place, each fact beside the run or file it comes from. The rows state what was
 recorded, in the runs' own values and words; a fact whose value the package does not hold is left
 out rather than estimated, and a criterion the package holds nothing for reads
 :data:`NOT_HELD`. Each package's statements are assembled here from what that package already
 read (its context), so the package modules only call :func:`geochemistry`, :func:`magnetics`,
-:func:`ip` or :func:`mineral_systems` and lay out the result. Nothing here computes a scientific
+:func:`ip` or :func:`mineral_systems` and :func:`write`. Nothing here computes a scientific
 quantity: the sample spacings and line bearings describe the positions drawn.
 """
 
 from __future__ import annotations
 
-import textwrap
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -29,13 +28,10 @@ from mining_pipeline.products import (
     ip_package_outputs,
     magnetics_package_layers,
     map_sheets,
-    package_outputs,
-    sheet_package,
 )
 
 __all__ = [
     "CRITERIA",
-    "NAME",
     "NOT_HELD",
     "Row",
     "common",
@@ -45,12 +41,11 @@ __all__ = [
     "ip",
     "magnetics",
     "mineral_systems",
-    "sheets",
-    "table",
+    "write",
 ]
 
-#: The table's name: ``tables/Table1.csv``, and the sheets ``Table1``, ``Table1_2``, ...
-NAME = "Table1"
+#: The end of the table's file name, beside the package's PDF: ``<stem>_JORC_Table1.csv``.
+SUFFIX = "_JORC_Table1.csv"
 SECTION_1 = "Section 1: Sampling Techniques and Data"
 SECTION_2 = "Section 2: Reporting of Exploration Results"
 SAMPLING = "Sampling techniques"
@@ -165,153 +160,22 @@ def common(
     return rows
 
 
-def table(rows: Sequence[Row]) -> package_outputs.Table:
-    """``tables/Table1.csv``: one line per row, with its section, criterion, statement and
-    source."""
+def write(folder: Path, stem: str, rows: Sequence[Row]) -> Path:
+    """``<stem>_JORC_Table1.csv`` in ``folder``: one line per row, with its section, criterion,
+    statement and source.
 
-    return package_outputs.Table(
-        NAME,
-        pd.DataFrame(
-            [(row.section, row.criterion, row.statement, row.source) for row in rows],
-            columns=["section", "criterion", "statement", "source"],
-        ),
+    It is written with a byte-order mark, so a spreadsheet opened on it reads the Mongolian names
+    and the degree signs in the statements as they are."""
+
+    from mining_pipeline.core.datasets.atomic import atomic_bytes
+
+    frame = pd.DataFrame(
+        [(row.section, row.criterion, row.statement, row.source) for row in rows],
+        columns=["section", "criterion", "statement", "source"],
     )
-
-
-# ---- sheets --------------------------------------------------------------------------------------
-#: Text size of the rows, and the left edge and width of each column in figure fractions:
-#: criterion, statement and source.
-SIZE = 6.8
-COLUMNS = ((0.04, 0.165), (0.215, 0.525), (0.75, 0.21))
-#: Where the column headings stand, and how low the rows may reach above the closing note.
-TOP, FLOOR = 0.865, 0.085
-_LINE = SIZE * 1.45 / (map_sheets.SHEET_SIZE_IN[1] * 72)
-#: The height of a section heading and the space below each row, in figure fractions.
-_HEADING, _GAP = 2.0 * _LINE, 0.5 * _LINE
-#: Where the first row of a sheet starts, below the column headings.
-_START = TOP - 1.8 * _LINE
-
-
-def _chars(width: float) -> int:
-    """How many characters a column ``width`` wide holds at :data:`SIZE`: the width of an
-    average character is taken as 0.56 of the text size, a little over the average of prose, so
-    lines of digits and capitals still fit."""
-
-    return max(12, int(width * map_sheets.SHEET_SIZE_IN[0] * 72 / (SIZE * 0.56)))
-
-
-def _wrap(text: str, width: float) -> list[str]:
-    return textwrap.wrap(text, _chars(width), break_on_hyphens=False) or [""]
-
-
-@dataclass(frozen=True)
-class _Placed:
-    """A row, or the part of one, as a sheet sets it: the lines of each column."""
-
-    section: str
-    criterion: list[str]
-    statement: list[str]
-    source: list[str]
-
-    @property
-    def lines(self) -> int:
-        return max(len(self.criterion), len(self.statement), len(self.source))
-
-
-def _paged(rows: Sequence[Row]) -> list[list[_Placed | str]]:
-    """The rows set one after another and continued on as many sheets as they need, each
-    sheet a list of section headings (text) and placed rows.
-
-    A row starts on a new sheet where it does not fit above the floor, and a row longer than a
-    whole sheet continues on the next. A section's heading is set wherever its rows start on a
-    sheet, and a criterion's name beside its first row on each sheet.
-    """
-
-    room = int((_START - _HEADING - FLOOR) / _LINE)
-    pages: list[list[_Placed | str]] = [[]]
-    y, section, criterion = _START, None, None
-    for row in rows:
-        name = _wrap(row.criterion, COLUMNS[0][1])
-        statement = _wrap(row.statement, COLUMNS[1][1])
-        source = _wrap(row.source, COLUMNS[2][1]) if row.source else []
-        for start in range(0, len(statement), room):
-            placed = _Placed(
-                row.section,
-                name if row.criterion != criterion else [],
-                statement[start : start + room],
-                source if start == 0 else [],
-            )
-            cost = placed.lines * _LINE + _GAP + (_HEADING if row.section != section else 0.0)
-            if y - cost < FLOOR and pages[-1]:
-                pages.append([])
-                y, section = _START, None
-                placed = replace(placed, criterion=name)
-            if row.section != section:
-                pages[-1].append(row.section)
-                y -= _HEADING
-                section = row.section
-            pages[-1].append(placed)
-            y -= placed.lines * _LINE + _GAP
-            criterion = row.criterion
-    return pages
-
-
-def sheets(project: str, rows: Sequence[Row]) -> list[sheet_package.Sheet]:
-    """The Table 1 sheets of ``rows`` (from :func:`complete`), A4 like every other sheet,
-    continued on as many as they need: ``Table1``, ``Table1_2``, ..."""
-
-    pages = _paged(rows)
-    return [
-        sheet_package.Sheet(
-            NAME if index == 1 else f"{NAME}_{index}",
-            lambda page=page, index=index: _sheet(project, page, index, len(pages)),
-        )
-        for index, page in enumerate(pages, start=1)
-    ]
-
-
-def _sheet(project: str, page: Sequence[_Placed | str], index: int, total: int):
-    from matplotlib.lines import Line2D
-
-    figure = map_sheets.new_sheet()
-    title = "JORC Code (2012) Table 1 criteria: the facts this package holds"
-    map_sheets.titles(figure, project, title if total == 1 else f"{title} ({index} of {total})")
-    for (x, _width), heading in zip(
-        COLUMNS, ("Criterion", "Held in this package", "Source"), strict=True
-    ):
-        figure.text(x, TOP, heading, fontsize=SIZE + 0.4, fontweight="bold", va="top")
-    rule = TOP - 1.35 * _LINE
-    figure.add_artist(Line2D([0.04, 0.96], [rule, rule], color="#444444", linewidth=0.6))
-    y = _START
-    for item in page:
-        if isinstance(item, str):
-            figure.text(
-                0.04, y - 0.3 * _LINE, item, fontsize=SIZE + 1.2, fontweight="bold", va="top"
-            )
-            y -= _HEADING
-            continue
-        if item.criterion:
-            top = y + 0.25 * _LINE
-            figure.add_artist(Line2D([0.04, 0.96], [top, top], color="#d0d0d0", linewidth=0.4))
-        for (x, _width), lines, colour in zip(
-            COLUMNS,
-            (item.criterion, item.statement, item.source),
-            ("#111111", "#222222", "#555555"),
-            strict=True,
-        ):
-            for number, line in enumerate(lines):
-                figure.text(x, y - number * _LINE, line, fontsize=SIZE, va="top", color=colour)
-        y -= item.lines * _LINE + _GAP
-    map_sheets.wrapped(
-        figure,
-        [
-            "Each row gives what this package and the runs it draws record for the criterion of "
-            "Table 1 of the JORC Code (2012 Edition), with the run or file it comes from; "
-            f"tables/{NAME}.csv holds the same rows."
-        ],
-        x=0.04, y=0.07, width=230, bottom=0.04, size=6.6,
-    )  # fmt: skip
-    return figure
+    target = Path(folder) / f"{stem}{SUFFIX}"
+    atomic_bytes(target, frame.to_csv(index=False, lineterminator="\n").encode("utf-8-sig"))
+    return target
 
 
 # ---- words ---------------------------------------------------------------------------------------

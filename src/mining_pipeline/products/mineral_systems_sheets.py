@@ -114,7 +114,6 @@ def write_package(
     sources_name = f"{package_stem}_Sources.csv"
     rows = table1.mineral_systems(context, files=lineage_files, sources_name=sources_name)
     sheets = [sheet_package.Sheet(name, make) for name, make in _makers(context)]
-    sheets += table1.sheets(context.project, rows)
     sheets += package_outputs.provenance_sheets(
         context.project, statements=[s for s in _methods(summary) if s], runs=lineage_runs,
         files=lineage_files, epsg=context.epsg, terrain=terrain, sources_name=sources_name,
@@ -142,10 +141,10 @@ def write_package(
         summary, context.layers, area=area, structures=structures, details=details
     )
     west, south, east, north = (float(value) for value in area.total_bounds)
+    table1.write(folder, package_stem, rows)
     written = package_outputs.write_outputs(
         folder, package_stem, title=title, epsg=context.epsg, layers=vectors,
-        tables=[*mineral_systems.tables(summary, context.layers, details=details),
-                table1.table(rows)],
+        tables=mineral_systems.tables(summary, context.layers, details=details),
         files=lineage_files,
         rasters=[*mineral_systems.project_rasters(summary, rasters), *evidence],
         groups=[*mineral_systems.project_groups(summary, vectors), *evidence_groups],

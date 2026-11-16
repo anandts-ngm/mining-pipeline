@@ -274,11 +274,10 @@ def write_package(
     drawn = "DC/IP sections" if kind == SECTIONS else "joint 3-D DC/IP models"
     pdf_path = folder / f"{package_stem}.pdf"
     lineage_runs, lineage_files = provenance
-    # Every document, the package's and each area's, closes with the same Table 1, Methods and
-    # Sources.
+    # Every document, the package's and each area's, closes with the same Methods and Sources.
     sources_name = f"{package_stem}_Sources.csv"
     rows = table1.ip(context, files=lineage_files, sources_name=sources_name)
-    closing = table1.sheets(project, rows) + package_outputs.provenance_sheets(
+    closing = package_outputs.provenance_sheets(
         project, statements=ip_package_outputs.methods(context), runs=lineage_runs,
         files=lineage_files, epsg=context.epsg, terrain=terrain, sources_name=sources_name,
     )  # fmt: skip
@@ -321,9 +320,8 @@ def write_package(
     atomic_bytes(
         folder / f"{package_stem}_Facts.json", (json.dumps(facts, indent=2) + "\n").encode("utf-8")
     )
-    ip_package_outputs.write_outputs(
-        context, folder, package_stem, files=lineage_files, tables=[table1.table(rows)]
-    )
+    table1.write(folder, package_stem, rows)
+    ip_package_outputs.write_outputs(context, folder, package_stem, files=lineage_files, tables=[])
     return facts
 
 

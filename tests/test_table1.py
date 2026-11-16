@@ -57,49 +57,25 @@ def test_every_package_states_its_coordinates_its_sources_and_its_geological_map
     ]
 
 
-def test_the_csv_holds_each_row_with_its_section_criterion_statement_and_source():
-    rows = table1.complete([table1.fact(table1.GEOLOGY, "A map.", "spec")])
-    written = table1.table(rows)
-    assert written.name == "Table1"
-    assert list(written.frame.columns) == ["section", "criterion", "statement", "source"]
-    assert len(written.frame) == 22
-    geology = written.frame[written.frame.criterion == table1.GEOLOGY].iloc[0]
+def test_the_table_is_a_file_of_its_own_beside_the_package(tmp_path):
+    """Table 1 is written as ``<stem>_JORC_Table1.csv`` beside the package's PDF, one line per
+    row, with a byte-order mark so a spreadsheet reads its non-Latin text."""
+
+    import pandas as pd
+
+    rows = table1.complete([table1.fact(table1.GEOLOGY, "Карт, 45° dip.", "spec")])
+    path = table1.write(tmp_path, "P_Package", rows)
+    assert path == tmp_path / "P_Package_JORC_Table1.csv"
+    assert path.read_bytes().startswith(b"\xef\xbb\xbf")
+    written = pd.read_csv(path, encoding="utf-8-sig").fillna("")
+    assert list(written.columns) == ["section", "criterion", "statement", "source"]
+    assert len(written) == 22
+    geology = written[written.criterion == table1.GEOLOGY].iloc[0]
     assert (geology.section, geology.statement, geology.source) == (
-        table1.SECTION_2, "A map.", "spec"
+        table1.SECTION_2, "Карт, 45° dip.", "spec"
     )  # fmt: skip
-
-
-def test_the_rows_continue_on_as_many_sheets_as_they_need():
-    from mining_pipeline.products.table1 import _paged, _Placed
-
-    # A statement longer than a sheet is split across sheets; its criterion is named again at
-    # the top of each sheet it continues on, its source only beside its first part, and each
-    # sheet opens with the heading of the section it continues.
-    long = table1.complete(
-        [table1.fact(table1.QUALITY, "A control result. " * 1200, "assays.process run r1")]
-    )
-    pages = _paged(long)
-    assert all(page[0] == table1.SECTION_1 for page in pages[:-1])
-    headings = [item for page in pages for item in page if isinstance(item, str)]
-    assert headings[-1] == table1.SECTION_2 and set(headings) == {
-        table1.SECTION_1, table1.SECTION_2
-    }  # fmt: skip
-    names = [sheet.name for sheet in table1.sheets("Test", long)]
-    assert names == ["Table1", *(f"Table1_{n}" for n in range(2, len(pages) + 1))]
-    parts = [
-        item
-        for page in pages
-        for item in page
-        if isinstance(item, _Placed) and "control result" in item.statement[0]
-    ]
-    assert len(parts) >= 3
-    assert all(part.criterion for part in parts) and [bool(p.source) for p in parts][1:] == [
-        False
-    ] * (len(parts) - 1)
-    lines = sum(len(part.statement) for part in parts)
-    assert lines == len(table1._wrap("A control result. " * 1200, table1.COLUMNS[1][1]))
-    figure = table1.sheets("Test", long)[0].draw()
-    assert any("Sampling techniques" in text.get_text() for text in figure.texts)
+    # The PDF sheets are gone: nothing lays the table out as pages.
+    assert not hasattr(table1, "sheets")
 
 
 def test_a_lines_bearing_is_an_axis_and_axes_average_across_north():

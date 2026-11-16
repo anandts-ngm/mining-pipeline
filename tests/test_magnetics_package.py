@@ -225,7 +225,7 @@ def test_the_package_draws_every_grid_of_the_run_and_the_best_covered_block_of_e
     )
 
     sheets = [page["sheet"] for page in facts["pages"]]
-    assert [sheet for sheet in sheets if not sheet.startswith("Table1")] == [
+    assert sheets == [
         "Summary",
         "Coverage",
         "Licence_residual_tmi",
@@ -237,9 +237,6 @@ def test_the_package_draws_every_grid_of_the_run_and_the_best_covered_block_of_e
         "Methods",
         "Sources",
     ]
-    # Table 1 stands between the drawn sheets and the Methods and Sources.
-    assert sheets[sheets.index("Flown_Euler") + 1] == "Table1"
-    assert all(sheet.startswith("Table1") for sheet in sheets[7:-2])
     areas = {item["name"]: item for item in facts["detail_areas"]}
     assert (areas["Walked"]["block_id"], areas["Flown"]["block_id"]) == ("GROUND-B01", "MAG-B01")
     assert areas["Walked"]["area_covered"] == pytest.approx(1.0)
@@ -306,6 +303,7 @@ def test_the_package_writes_every_vector_and_grid_its_sheets_draw(tmp_path):
     assert roles[f"{stem}.pdf"] == "report" and roles[f"{stem}_Facts.json"] == "facts"
     assert roles[f"{stem}.gpkg"] == "layers" and roles[f"{stem}.qgz"] == "project"
     assert roles[f"{stem}_Sources.csv"] == "sources"
+    assert roles[f"{stem}_JORC_Table1.csv"] == "jorc table 1"
     rasters = {
         "rasters/Coverage_readings_per_hectare.tif",
         "rasters/Licence_residual_tmi.tif",
@@ -322,7 +320,6 @@ def test_the_package_writes_every_vector_and_grid_its_sheets_draw(tmp_path):
             "detail_areas",
             "anomaly_picks_in_areas",
             "euler_depths_near_picks",
-            "Table1",
         )
     }
 
@@ -419,7 +416,10 @@ def test_table_1_gathers_the_runs_survey_corrections_and_gridding_under_their_cr
         details=[("Flown", box(X0 + 500, Y1 - 450, X0 + 760, Y1 - 150))],
         provenance=([], [SourceFile("C:/raw/flight.csv", "ab" * 32, 10, "native_source", "r1")]),
     )  # fmt: skip
-    table = pd.read_csv(tmp_path / "out" / "package" / "tables" / "Table1.csv").fillna("")
+    table = pd.read_csv(
+        tmp_path / "out" / "package" / "Synthetic_Magnetics_Package_JORC_Table1.csv",
+        encoding="utf-8-sig",
+    ).fillna("")
     assert list(dict.fromkeys(table.criterion)) == [name for _, name in table1.CRITERIA]
 
     def held(criterion: str) -> str:

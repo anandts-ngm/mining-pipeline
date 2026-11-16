@@ -237,8 +237,7 @@ def write_package(
     rows = table1.magnetics(context, files=lineage_files, sources_name=sources_name)
     makers += [
         (sheet.name, sheet.draw)
-        for sheet in table1.sheets(spec.project, rows)
-        + package_outputs.provenance_sheets(
+        for sheet in package_outputs.provenance_sheets(
             spec.project,
             statements=_methods(context),
             runs=lineage_runs,
@@ -275,7 +274,8 @@ def write_package(
         facts_path,
         (json.dumps(facts, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"),
     )
-    _write_outputs(context, package_stem, lineage_files, table1.table(rows))
+    table1.write(folder, package_stem, rows)
+    _write_outputs(context, package_stem, lineage_files)
     package_outputs.write_index(folder, package_stem, project=spec.project, package="magnetics")
     return facts
 
@@ -310,8 +310,8 @@ def _methods(c: _Context) -> tuple[str, ...]:
     )
 
 
-def _write_outputs(c: _Context, stem: str, files, table_1: package_outputs.Table) -> None:
-    """The GeoPackage, tables (``table_1`` among them), sources list and QGIS project beside the
+def _write_outputs(c: _Context, stem: str, files) -> None:
+    """The GeoPackage, tables, sources list and QGIS project beside the
     sheets (``magnetics_package_layers``); the grids were written as their sheets were drawn."""
 
     import geopandas as gpd
@@ -349,7 +349,6 @@ def _write_outputs(c: _Context, stem: str, files, table_1: package_outputs.Table
             "euler_depths_near_picks",
             pd.concat(near, ignore_index=True) if near else pd.DataFrame(),
         ),
-        table_1,
     ]
     title = f"{c.project}: magnetics"
     west, east, south, north = c.frame

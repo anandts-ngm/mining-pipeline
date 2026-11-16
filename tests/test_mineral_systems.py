@@ -576,7 +576,7 @@ def test_the_package_draws_every_sheet_into_one_pdf(tmp_path):
 
     _, out, facts = _package(tmp_path)
     names = [page.split("_", 2)[2].removesuffix(".png") for page in facts["pages"]]
-    assert [name for name in names if not name.startswith("Table1")] == [
+    assert names == [
         "Summary",
         "Ranking",
         "System_porphyry",
@@ -589,8 +589,6 @@ def test_the_package_draws_every_sheet_into_one_pdf(tmp_path):
         "Methods",
         "Sources",
     ]
-    # Table 1 stands between the drawn sheets and the Methods and Sources.
-    assert names[9] == "Table1" and all(name.startswith("Table1") for name in names[9:-2])
     folder = out / facts["folder"]
     assert facts["pdf"] == "Test_Mineral_Systems.pdf"
     assert len(PdfReader(folder / facts["pdf"]).pages) == len(facts["pages"])
@@ -701,8 +699,11 @@ def test_table_1_gathers_the_scenes_indicators_grid_and_systems_the_mapping_read
     summary, out, _ = _package(tmp_path)
     package = out / "package"
     index = json.loads((package / "Test_Mineral_Systems_Index.json").read_text(encoding="utf-8"))
-    assert {item["file"]: item["role"] for item in index["outputs"]}["tables/Table1.csv"] == "table"
-    table = pd.read_csv(package / "tables" / "Table1.csv").fillna("")
+    roles = {item["file"]: item["role"] for item in index["outputs"]}
+    assert roles["Test_Mineral_Systems_JORC_Table1.csv"] == "jorc table 1"
+    table = pd.read_csv(
+        package / "Test_Mineral_Systems_JORC_Table1.csv", encoding="utf-8-sig"
+    ).fillna("")
     assert list(dict.fromkeys(table.criterion)) == [name for _, name in table1.CRITERIA]
 
     def held(criterion: str) -> str:
