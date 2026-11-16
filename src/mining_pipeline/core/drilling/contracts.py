@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from mining_pipeline.core.drilling.information import LoggingChannel, logging_channel
 
 
 def is_file_safe_hole_id(value: object) -> bool:
@@ -34,13 +36,27 @@ class Rig:
         )
 
 
+def _standard_search(key: str) -> float:
+    """A search setting the processing standard declares for every drill calculation."""
+
+    from mining_pipeline.core.processing_standard import operation_standard
+
+    return float(operation_standard("drilling.calculate")["designs?"]["search"][key])
+
+
 @dataclass(frozen=True)
 class TrajectorySearch:
     """Search space and decision weights for optimising complete hole designs.
 
-    ``logging_error`` is the chance a 10 m bin of core is logged as the wrong class, used when
-    scoring how much a hole would distinguish competing interpretations, and
-    ``information_samples`` the number of misread logs each such score is estimated from.
+    How much a hole would distinguish the competing interpretations is scored on what its log
+    would read (``information.LoggingChannel``). ``logging_error`` is the chance a 10 m bin of
+    core is logged as the wrong class. A realisation's target is not logged; a bin's analyses
+    are logged mineralised with a chance declared as ``b = mineralised_base_rate`` where the
+    target is not there and ``b + target_reliability * (1 - b)`` where it is. Where a run
+    withholds drilled intervals both chances are estimated from them, each shrunk towards its
+    declared value by ``target_prior_count`` intervals (``information.logging_channel``); the
+    processing standard declares them for ground no hole has tested. ``information_samples``
+    is the number of sampled readings each score is estimated from.
     ``information_weights`` and ``length_weights`` are the trade-offs swept when ranking: every
     option is ranked under each pair, and how often it stays near the top is reported, because
     no single exchange rate between metres of target, information and drilling cost is
@@ -67,11 +83,25 @@ class TrajectorySearch:
     # log as a whole is still believed. The value scales every information gain, so gains are
     # comparable only between designs scored with the same value.
     logging_error: float = 0.1
+    # The processing standard gives these three with their reasons, so a specification that
+    # leaves them out and one built in code read the same values.
+    mineralised_base_rate: float = field(
+        default_factory=lambda: _standard_search("mineralised_base_rate")
+    )
+    target_reliability: float = field(
+        default_factory=lambda: _standard_search("target_reliability")
+    )
+    target_prior_count: float = field(
+        default_factory=lambda: _standard_search("target_prior_count")
+    )
     # Judgement on precision: an information gain is a sampled estimate whose standard error
     # falls with the square root of the samples. At 4,096 samples it is about 0.01 nats for a
     # gain of about a third of a nat (tests/test_information_gain.py); at 512 it was nearly
     # three times that. Designs are scored on one stream of draws, so this error bears on a
-    # gain's own value more than on the difference between two designs' gains.
+    # gain's own value more than on the difference between two designs' gains. The time of an
+    # estimate grows with the samples times the distinct predicted logs: over 2,100
+    # realisations, 6 class categories and 28 bins, 4,096 samples took 19-300 ms against
+    # 6-24 ms at 256, for 100 to 2,100 distinct logs (16 November 2026).
     information_samples: int = 4096
     information_weights: tuple[float, ...] = (0.0, 0.5, 1.0, 2.0)
     length_weights: tuple[float, ...] = (0.5, 1.0, 2.0)
@@ -98,6 +128,11 @@ class TrajectorySearch:
     setout_sd_m: float = 2.0
     hole_id_prefix: str = "ZDH"
 
+    def declared_channel(self) -> LoggingChannel:
+        """How a log is read under these settings before any drilled interval measures it."""
+
+        return logging_channel(self)[0]
+
     def __post_init__(self):
         positive = (
             self.collar_spacing_m,
@@ -117,6 +152,12 @@ class TrajectorySearch:
             raise ValueError("inclinations must be degrees below horizontal in (0, 90]")
         if not 0 < self.logging_error < 0.5:
             raise ValueError("logging error must lie in (0, 0.5)")
+        if not 0 <= self.mineralised_base_rate < 1 or not 0 <= self.target_reliability <= 1:
+            raise ValueError(
+                "the mineralised base rate must lie in [0, 1) and the target reliability in [0, 1]"
+            )
+        if not math.isfinite(self.target_prior_count) or self.target_prior_count < 0:
+            raise ValueError("the target prior count must be finite and nonnegative")
         if self.initial_holes < 1 or self.reserve_holes < 0 or self.top_k < 1:
             raise ValueError("positive initial hole and top-k counts and nonnegative reserves")
         if any(not math.isfinite(v) or v < 0 for v in self.crossing_weights):

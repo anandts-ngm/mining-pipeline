@@ -852,3 +852,71 @@ def test_a_variant_rebuilds_what_it_overrides_and_cannot_override_shared_stages(
     assert variant_rebuilds({"surface.lag_m": 25.0, "structure.observations": []}) == {"surface"}
     with pytest.raises(ValueError, match="grid"):
         variant_rebuilds({"grid.cell_m": 50.0})
+
+
+def test_the_designs_run_after_the_hold_out_and_read_its_table_in_the_run_and_every_variant(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from mining_pipeline.engine.workflows import drill_calculation, drill_holdout
+
+    calls: list[tuple[str, object]] = []
+    tables = iter(["base table", "variant table"])
+
+    def historical(ctx, *_, **__):
+        # An empty table, named, so that the variant has no withheld interval to pair.
+        table = pd.DataFrame()
+        table.attrs["name"] = next(tables)
+        calls.append(("holdout", table.attrs["name"]))
+        return {"summary": {}, "table": table}
+
+    def designs(ctx, holes, targets, *, holdout=None):
+        calls.append(("designs", None if holdout is None else holdout.attrs["name"]))
+        return {"programme": pd.DataFrame({"region_id": []})}
+
+    geophysics = {"ip": {"lines": [], "members": []}, "magnetics": {"scopes": []}}
+    stand_ins = {
+        "build_grid": lambda ctx: None,
+        "prepare_holes": lambda ctx: SimpleNamespace(summary={}),
+        "satellite_evidence": lambda ctx: None,
+        "surface_geochemistry": lambda ctx: {"summary": {}},
+        "load_geology": lambda ctx: {},
+        "geophysical_members": lambda ctx: geophysics,
+        "shared_evidence": lambda *_: None,
+        "target_model": lambda *_, **__: {"summary": {"regions": 0}},
+        "blind_tests": lambda *_: {"holes": [], "summary": {}},
+        "historical_holdout": historical,
+        "design_programme": designs,
+    }
+    for module in (drill_calculation, drill_holdout):
+        for name, stand_in in stand_ins.items():
+            if hasattr(module, name):
+                monkeypatch.setattr(module, name, stand_in)
+    spec = tmp_path / "spec.json"
+    variant = {"name": "lower", "overrides": {"targets.belief_threshold": 0.4}}
+    spec.write_text(
+        json.dumps(
+            {
+                "seed": 1,
+                "targets": {"belief_threshold": 0.5},
+                "holdout": {},
+                "sensitivity": {"variants": [variant]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    drill_calculation.execute(
+        spec, tmp_path / "run", stages=("targets", "designs", "holdout", "sensitivity")
+    )
+    # Each design stage reads the hold-out made just before it, the variant's its own.
+    assert calls == [
+        ("holdout", "base table"),
+        ("designs", "base table"),
+        ("holdout", "variant table"),
+        ("designs", "variant table"),
+    ]
+    # A run that holds nothing out designs from the declared target reading.
+    calls.clear()
+    drill_calculation.execute(spec, tmp_path / "designs_only", stages=("targets", "designs"))
+    assert calls == [("designs", None)]

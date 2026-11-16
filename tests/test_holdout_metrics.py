@@ -108,11 +108,15 @@ def test_a_held_out_interval_is_scored_on_its_position_draws_inside_the_grid(mon
         }
     )
     belief = np.array([0.1, 0.5, 0.9])
+    persistence = np.array([0.0, 1.0, 0.5])
     cells = np.array([[0, 1, -1, -1], [0, -1, -1, -1], [0, 2, 2, -1], [0, 2, -1, -1]])
     monkeypatch.setattr(
         drill_holdout,
         "target_model",
-        lambda *_, **__: {"model": SimpleNamespace(belief_mean=belief), "fits": []},
+        lambda *_, **__: {
+            "model": SimpleNamespace(belief_mean=belief, persistence=persistence),
+            "fits": [],
+        },
     )
     monkeypatch.setattr(drill_holdout, "_path_cells", lambda *_: cells)
     ctx = Context(
@@ -132,6 +136,10 @@ def test_a_held_out_interval_is_scored_on_its_position_draws_inside_the_grid(mon
     # A draw outside the grid has no belief: it neither lowers the score nor voids it.
     assert table.belief_without_hole.tolist() == pytest.approx(
         [0.1, (0.5 + 0.9 + 0.9) / 3, 0.9, np.nan], nan_ok=True
+    )
+    # The share of the fold's realisations whose target covers the interval, read alike.
+    assert table.target_fraction_without_hole.tolist() == pytest.approx(
+        [0.0, (1.0 + 0.5 + 0.5) / 3, 0.5, np.nan], nan_ok=True
     )
     assert table.draws_inside_grid.tolist() == [1.0, 0.75, 0.25, 0.0]
 

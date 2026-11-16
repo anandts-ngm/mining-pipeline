@@ -3,6 +3,7 @@ import pytest
 from shapely.geometry import box
 
 from mining_pipeline.core.drilling.contracts import Rig, TrajectorySearch
+from mining_pipeline.core.drilling.information import LoggingChannel, expected_information_gain
 from mining_pipeline.core.drilling.planning import (
     REGION_GEOMETRY_COLUMNS,
     admit_regions,
@@ -261,7 +262,15 @@ def test_the_programme_compares_its_candidates_on_one_stream():
             "expected_true_width_m": 20.0,
         }
     )
-    search = _search(information_samples=4096, initial_holes=3, reserve_holes=0)
+    # The target read wrong one time in ten either way (logged mineralised in 90 % of target
+    # bins and 10 % of others), so that the strong log is worth about a third of a nat.
+    search = _search(
+        information_samples=4096,
+        initial_holes=3,
+        reserve_holes=0,
+        mineralised_base_rate=0.1,
+        target_reliability=8 / 9,
+    )
 
     def chosen(order, seed=4):
         return select_programme(table.loc[order], outcomes, model, search, seed=seed)
@@ -666,6 +675,116 @@ def test_the_crossing_trade_off_is_swept_with_the_others():
     assert without.set_index("design_id").top_k_share.to_dict() == {"oblique": 1.0, "across": 0.0}
 
 
+def test_the_designs_read_their_logs_as_the_hold_out_measured_the_target(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from typing import Any
+
+    import geopandas as gpd
+    import pandas as pd
+
+    from mining_pipeline.engine.workflows.drill_targeting import Context, design_programme
+
+    model = _model()
+    regions, _ = target_regions(model, persistence_threshold=0.5, minimum_cells=4)
+    rigs = {"rigs": [{"name": "C1300", "capacities_m": {"HQ": 800}, "wireline_rope_m": 1200}]}
+    (tmp_path / "rigs.json").write_text(json.dumps(rigs), encoding="utf-8")
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        geometry=[box(0, 0, 1000, 1000)], crs="EPSG:32649"
+    ).to_file(tmp_path / "boundary.gpkg")
+    # No drilled hole. Of the holes the design stage reads only their records, the paths a
+    # design must keep its distance from.
+    holes: Any = SimpleNamespace(records=[])
+    spec = {
+        "seed": 7,
+        "epsg": 32649,
+        "equipment": "rigs.json",
+        "boundary": "boundary.gpkg",
+        "geophysics": {},
+        "targets": {"minimum_cells": 4},
+        "designs": {
+            "minimum_target_depth_m": 0.0,
+            "designs_per_region": 20,
+            "search": {
+                "collar_spacing_m": 50.0,
+                "azimuth_step_deg": 30.0,
+                "inclinations_deg": [50, 60, 70, 80, 90],
+                "screen_paths": 30,
+                # Classes misread nearly half the time, so that the two geological models are
+                # not told apart outright and the target's reading counts.
+                "logging_error": 0.45,
+                "information_samples": 256,
+                "initial_holes": 2,
+                "reserve_holes": 0,
+                "deviation_draws": 8,
+            },
+        },
+    }
+    # Withheld intervals where the realisations' target marks mineralisation well: 30 of the 40
+    # it covers are mineralised and 8 of the 160 it does not.
+    holdout = pd.DataFrame(
+        {
+            "hole_id": np.repeat(["H1", "H2"], 100),
+            "mineralised": np.r_[np.ones(30), np.zeros(10), np.ones(8), np.zeros(152)] > 0,
+            "target_fraction_without_hole": np.r_[np.ones(40), np.zeros(160)],
+        }
+    )
+
+    def designed(name, table):
+        ctx = Context(
+            spec=json.loads(json.dumps(spec)),
+            spec_dir=tmp_path,
+            output=tmp_path / name,
+            rng=np.random.default_rng(0),
+            terrain=_terrain,
+            extent=box(0, 0, 1000, 1000),
+            ground=np.full(GRID.shape[:2], GROUND),
+        )
+        targets = {"model": model, "regions": [dict(region) for region in regions]}
+        found = design_programme(ctx, holes, targets, holdout=table)
+        written = json.loads((tmp_path / name / "06_designs" / "Designs_Summary.json").read_text())
+        return found, written["information"]["logging_channel"], ctx.notes
+
+    declared, declared_reading, notes = designed("declared", None)
+    assert declared_reading["target_reading"] == "declared"
+    assert declared_reading["on_target"] == pytest.approx(0.24)
+    assert declared_reading["off_target"] == 0.05
+    assert notes[0].startswith("Information gains read a bin inside a realisation's target")
+    fitted, fitted_reading, notes = designed("fitted", holdout)
+    assert fitted_reading["target_reading"] == "fitted"
+    assert fitted_reading["intervals"] == 200 and fitted_reading["mineralised_intervals"] == 38
+    # 30 of the 40 intervals the target covers and 8 of the 160 it does not, each side shrunk
+    # towards the declared 0.24 and 0.05 by 20 intervals.
+    assert fitted_reading["on_target"] == pytest.approx((30 + 4.8) / 60)
+    assert fitted_reading["off_target"] == pytest.approx((8 + 1) / 180)
+    assert fitted_reading["implied_reliability"] == pytest.approx(0.53 / 0.95)
+    assert "estimated on 200 withheld drilled intervals (38 mineralised)" in notes[0]
+    assert "The implied reliability is 0.558 against the declared 0.2." in notes[0]
+    # Every gain of a run is that of its logs read through the channel it records, on the run's
+    # one stream.
+    for found, reading in ((declared, declared_reading), (fitted, fitted_reading)):
+        channel = LoggingChannel(
+            reading["class_error"],
+            on_target=reading["on_target"],
+            off_target=reading["off_target"],
+        )
+        for row in found["designs"].head(5).itertuples():
+            again = expected_information_gain(
+                found["outcomes"][row.design_id],
+                model.weights,
+                model.groups,
+                classes=len(model.class_names) + 1,
+                channel=channel,
+                samples=256,
+                seed=(7, 71),
+            )
+            assert again.nats == row.information_gain_nats
+    # The reading changes what the same paths are worth as information, and nothing else.
+    both = declared["designs"].merge(fitted["designs"], on="design_id", suffixes=("", "_fit"))
+    assert len(both) and (both.information_gain_nats_fit != both.information_gain_nats).any()
+    assert (both.expected_true_width_m_fit == both.expected_true_width_m).all()
+
+
 def test_a_declared_hole_is_scored_as_the_same_searched_design_is(tmp_path):
     import pandas as pd
 
@@ -750,6 +869,7 @@ def test_a_declared_hole_is_scored_as_the_same_searched_design_is(tmp_path):
         boundary=box(0, 0, 1000, 1000),
         rigs=RIGS,
         search=search,
+        channel=search.declared_channel(),
         out=tmp_path,
     )
     assert table.status.tolist() == ["evaluated", "region not among this run's drill regions"]
@@ -768,6 +888,7 @@ def test_a_declared_hole_is_scored_as_the_same_searched_design_is(tmp_path):
             boundary=box(0, 0, 1000, 1000),
             rigs=RIGS,
             search=search,
+            channel=search.declared_channel(),
             out=tmp_path,
         )
     with pytest.raises(ValueError, match="repeats"):
@@ -781,5 +902,6 @@ def test_a_declared_hole_is_scored_as_the_same_searched_design_is(tmp_path):
             boundary=box(0, 0, 1000, 1000),
             rigs=RIGS,
             search=search,
+            channel=search.declared_channel(),
             out=tmp_path,
         )
