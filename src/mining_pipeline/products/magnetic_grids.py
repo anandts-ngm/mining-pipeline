@@ -381,7 +381,8 @@ def draw_sheet(
 
     ``values`` are top-row-first cells over ``extent`` (left, right, bottom, top). ``frame`` is
     the map's extent, by default :func:`sheet_frame`. ``relief``, a hillshade from 0 to 1 over the
-    frame, is drawn under the grid in grey and the grid at :data:`RELIEF_GRID_ALPHA` over it.
+    frame or the satellite background over it (``map_sheets.draw_relief``), is drawn under the
+    grid and the grid at :data:`RELIEF_GRID_ALPHA` over it.
     ``legend`` adds handles after the boundary and the outline.
     """
 
@@ -399,17 +400,7 @@ def draw_sheet(
     frame = sheet_frame(extent) if frame is None else tuple(frame)
     axes = figure.add_axes((0.07, 0.11, 0.6, 0.76))
     axes.set_facecolor(BACKGROUND)
-    if relief is not None:
-        axes.imshow(
-            relief,
-            cmap=color_ramps.colormap("hillshade"),
-            vmin=0.0,
-            vmax=1.0,
-            extent=frame,
-            origin="upper",
-            interpolation="bilinear",
-            zorder=0,
-        )
+    map_sheets.draw_relief(axes, relief, frame)
     axes.imshow(
         color_ramps.colourize(values, colour_scale),
         extent=extent,

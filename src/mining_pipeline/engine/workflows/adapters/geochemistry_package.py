@@ -27,6 +27,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         pxrf_run=operation.path("pxrf_run", optional=True),
         assay_run=operation.path("assay_run", optional=True),
         zonation_run=operation.path("zonation_run", optional=True),
+        satellite_run=operation.path("satellite_run", optional=True),
     )
 
 
@@ -40,8 +41,8 @@ OPERATION = ScientificOperation(
     id="geochemistry.package",
     phase_id="09",
     run=_run,
-    input_keys=("pxrf_run", "assay_run", "zonation_run"),
-    run_folder_inputs=("pxrf_run", "assay_run", "zonation_run"),
+    input_keys=("pxrf_run", "assay_run", "zonation_run", "satellite_run"),
+    run_folder_inputs=("pxrf_run", "assay_run", "zonation_run", "satellite_run"),
     native_spec=True,
     native_keys=frozenset(
         {

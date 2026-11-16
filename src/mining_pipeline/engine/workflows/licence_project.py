@@ -15,12 +15,20 @@ from typing import Any
 __all__ = ["execute"]
 
 
-def execute(spec_path: Path, output: Path, *, package_runs: Sequence[Path]) -> dict[str, Any]:
+def execute(
+    spec_path: Path,
+    output: Path,
+    *,
+    package_runs: Sequence[Path],
+    satellite_run: Path | None = None,
+) -> dict[str, Any]:
     """Draw the packages of ``package_runs`` (each a package run's scientific folder or its
-    ``package/`` folder) into ``output/project``; at least one is needed."""
+    ``package/`` folder) into ``output/project``; at least one is needed. ``satellite_run``, a
+    ``remote-sensing.process`` run, adds its natural colour as the faded background in Base."""
 
     from mining_pipeline.core.datasets.package_lineage import run_root
     from mining_pipeline.engine.workflows.package_layers import (
+        background,
         package_lineage,
         presentation_layers,
         source_paths,
@@ -42,6 +50,7 @@ def execute(spec_path: Path, output: Path, *, package_runs: Sequence[Path]) -> d
     run_ids = [(run_root(folder) or folder).name for folder in folders]
     own = [spec_path, *source_paths(spec.model_dump(exclude={"provenance"}), base)]
     layers = presentation_layers(spec, base)
+    runs = [*folders, *([Path(satellite_run).resolve()] if satellite_run is not None else [])]
     facts = write_licence_project(
         Path(output),
         spec,
@@ -50,8 +59,11 @@ def execute(spec_path: Path, output: Path, *, package_runs: Sequence[Path]) -> d
         boundary=layers["boundary"],
         areas=layers["areas"],
         terrain=layers["terrain"],
-        provenance=package_lineage(spec, base, folders, own),
+        provenance=package_lineage(spec, base, runs, own),
         geology=layers.get("geology", ()),
+        background=background(
+            satellite_run, boundary=layers["boundary"], terrain=layers["terrain"]
+        ),
     )
     return {
         "project": f"{FOLDER}/{facts['qgis_project']}",

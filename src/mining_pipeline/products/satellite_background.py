@@ -1,0 +1,396 @@
+"""A satellite natural-colour image as the faded background of a package's maps and QGIS project,
+so the ground beneath the data can be recognised.
+
+A package draws a background only from a sealed ``remote-sensing.process`` run it names
+(``satellite_run``); one that names none draws as before. The image is the run's Sentinel-2 L2A
+natural colour of the scene the 3-D view opens on (:func:`natural_colour_scene`): bands B4, B3
+and B2 from 0 to ``NATURAL_COLOUR_MAXIMUM`` reflectance with one sRGB gamma, multiplied by the
+terrain's relief shading as the view's opening image is (:func:`relief_shaded`). It is then kept
+subordinate to the data: its saturation is cut to ``BACKGROUND_SATURATION`` and it is drawn at
+``BACKGROUND_OPACITY``. Nothing here computes a scientific quantity.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+
+from mining_pipeline.products import map_sheets
+
+__all__ = [
+    "BACKGROUND_OPACITY",
+    "BACKGROUND_SATURATION",
+    "NATURAL_COLOUR_MAXIMUM",
+    "Background",
+    "NaturalColourScene",
+    "natural_colour_scene",
+    "read_background",
+    "relief_shaded",
+    "scene_date",
+    "srgb_image",
+]
+
+#: The natural colour's display: surface reflectance from 0 to ``NATURAL_COLOUR_MAXIMUM`` mapped
+#: onto the display range and sRGB-encoded (IEC 61966-2-1), the same for the red, green and blue
+#: bands, so the colours stay as the eye sees the ground. A stretch per band, as the run's
+#: composites take, would shift the hues.
+NATURAL_COLOUR_MAXIMUM = 0.3
+#: The share of the natural colour's saturation a background keeps, and how opaque it is drawn
+#: over the hillshade on a sheet and over what lies beneath it in QGIS. Both are judgement:
+#: thematic cartography keeps base information visually below the theme it carries (Dent,
+#: Torguson and Hodler 2009, Cartography: Thematic Map Design, on visual hierarchy; Brewer 2016,
+#: Designing Better Maps), and together they leave a quarter of the image's chroma, so its greens
+#: and browns cannot be read as a value on any data palette while fields, tracks and outcrop stay
+#: recognisable.
+BACKGROUND_SATURATION = 0.5
+BACKGROUND_OPACITY = 0.5
+#: Rec. 709 luma weights, the grey a colour is desaturated towards.
+LUMA = (0.2126, 0.7152, 0.0722)
+#: How far beyond a project's opening extent its background reaches on every side, as a share of
+#: the extent's longer side, so ground is still found when the view is moved a little.
+PROJECT_MARGIN = 0.5
+
+
+@dataclass(frozen=True)
+class NaturalColourScene:
+    """The Sentinel-2 natural-colour layer of a satellite run chosen to be drawn: its scene id, its
+    file, every scene's usable share and the basis of the choice."""
+
+    scene: str
+    path: Path
+    file: str
+    usable_share: dict[str, float | None]
+    basis: str
+
+    @property
+    def date(self) -> str:
+        return scene_date(self.scene)
+
+    def selection(self) -> dict[str, Any]:
+        return {
+            "scene": self.scene,
+            "file": self.file,
+            "usable_share": dict(self.usable_share),
+            "basis": self.basis,
+        }
+
+
+def natural_colour_scene(run: Path, within=None) -> NaturalColourScene | None:
+    """The Sentinel-2 L2A natural-colour layer (``NaturalRGB``) of a ``remote-sensing.process``
+    run whose usable-pixel mask is clearest of cloud and shadow over ``within`` (a GeoDataFrame;
+    the whole scene where none is given), the later scene where two are as clear; ``None`` where
+    the run holds none. The 3-D view and every package draw this one scene."""
+
+    import rasterio
+    from rasterio.features import geometry_mask
+
+    from mining_pipeline.products.satellite import LAYER_STYLES
+
+    run = Path(run)
+    layers = json.loads((run / LAYER_STYLES).read_text(encoding="utf-8")).get("layers", [])
+    scenes = []
+    for layer in layers:
+        scene = str(layer.get("scene_id") or "")
+        if layer.get("name") != "NaturalRGB" or not scene.startswith("S2"):
+            continue
+        mask = next(
+            (
+                run / other["path"]
+                for other in layers
+                if other.get("scene_id") == scene and other.get("name") == "UsablePixelMask"
+            ),
+            None,
+        )
+        share = None
+        if mask is not None and mask.is_file():
+            with rasterio.open(mask) as dataset:
+                usable = dataset.read(1, masked=True)
+                counted = ~np.ma.getmaskarray(usable)
+                if within is not None:
+                    shapes = within.to_crs(dataset.crs.to_wkt()).geometry
+                    counted &= ~geometry_mask(
+                        [shape for shape in shapes if shape is not None],
+                        out_shape=usable.shape,
+                        transform=dataset.transform,
+                    )
+                share = float((usable.filled(0)[counted] == 1).mean()) if counted.any() else None
+        scenes.append((scene, layer, share))
+    if not scenes:
+        return None
+    scene, layer, _share = max(
+        scenes, key=lambda item: (item[2] if item[2] is not None else -1.0, item[0])
+    )
+    return NaturalColourScene(
+        scene=scene,
+        path=run / layer["path"],
+        file=str(layer["path"]),
+        usable_share={item[0]: item[2] for item in scenes},
+        basis="the scene whose usable-pixel mask (cloud and shadow screened) is clearest "
+        + ("over the licence" if within is not None else "over the scene"),
+    )
+
+
+def scene_date(scene: str) -> str:
+    """The acquisition date in a Sentinel-2 scene id (``S2_L2A_20261004T043231_T46TGR``)."""
+
+    found = re.search(r"_(\d{4})(\d{2})(\d{2})T\d{6}", scene)
+    return "-".join(found.groups()) if found else scene
+
+
+def srgb(linear: np.ndarray) -> np.ndarray:
+    """Linear display values (0 to 1) sRGB-encoded (IEC 61966-2-1)."""
+
+    return np.where(linear <= 0.0031308, 12.92 * linear, 1.055 * np.power(linear, 1 / 2.4) - 0.055)
+
+
+def srgb_image(linear: np.ndarray, valid: np.ndarray) -> np.ndarray:
+    """Three bands of linear display values (0 to 1) as an sRGB image, clear where ``valid`` is
+    not."""
+
+    image = np.zeros((*linear.shape[1:], 4), dtype=np.uint8)
+    image[..., :3] = np.round(255 * np.moveaxis(srgb(linear), 0, -1))
+    image[..., 3] = np.where(valid, 255, 0)
+    return image
+
+
+def relief_shaded(terrain: Path, extent, epsg: int, shape: tuple[int, int]) -> np.ndarray:
+    """What an image of ``shape`` over ``extent`` (west, south, east, north) is multiplied by to
+    shade it by the terrain: the light the packages' hillshade (sun 315/45,
+    ``map_sheets.hillshade``) gives each cell over the light it gives flat ground. A Lambertian
+    surface reflects in proportion to that light, so flat ground keeps its colour, a slope facing
+    the sun brightens and one facing away darkens; it is a display of relief, not a correction of
+    the reflectance. One where the terrain holds no value."""
+
+    west, south, east, north = extent
+    light = map_sheets.frame_hillshade(terrain, (west, east, south, north), epsg, pixels=shape[1])
+    return np.ones(shape) if light is None else _shading(light, shape)
+
+
+def _shading(light: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    """``light`` (a hillshade, 0 to 1) over the light flat ground receives, taken onto ``shape``
+    by the nearest cell; one where it holds no value."""
+
+    light = np.ma.filled(np.ma.asarray(light, dtype=float), np.nan)
+    for axis, size in enumerate(shape):
+        if light.shape[axis] != size:
+            held = light.shape[axis]
+            index = np.minimum(((np.arange(size) + 0.5) * held / size).astype(int), held - 1)
+            light = np.take(light, index, axis=axis)
+    flat = float(map_sheets.hillshade(np.zeros((3, 3)), 1.0)[1, 1])
+    return np.where(np.isfinite(light), light / flat, 1.0)
+
+
+@dataclass(frozen=True)
+class Background:
+    """A package's background: the natural colour of ``scene`` from the run ``run_id``, shaded
+    by ``terrain`` where one is given."""
+
+    run_id: str
+    scene: NaturalColourScene
+    terrain: Path | None = None
+
+    @property
+    def title(self) -> str:
+        return f"Sentinel-2 natural colour, {self.scene.date}"
+
+    @property
+    def credit(self) -> str:
+        """What a map drawn on the background prints in its corner: the image and the
+        attribution the Copernicus data licence asks of modified Sentinel data."""
+
+        return (
+            f"Background: {self.title}\n"
+            f"Contains modified Copernicus Sentinel data {self.scene.date[:4]}"
+        )
+
+    @property
+    def statement(self) -> str:
+        """What a package's Methods sheet says of its background."""
+
+        shaded = (
+            f", multiplied by the relief shading of {self.terrain.name} (sun 315/45) as the 3-D "
+            "view's opening image is"
+            if self.terrain is not None
+            else ""
+        )
+        return (
+            f"Background: the Sentinel-2 L2A natural colour (bands B4, B3 and B2) of "
+            f"{self.scene.date}, scene {self.scene.scene} of run {self.run_id}, "
+            f"{self.scene.basis}: reflectance 0 to {NATURAL_COLOUR_MAXIMUM:g} with one sRGB gamma"
+            f"{shaded}, its saturation cut to {BACKGROUND_SATURATION:.0%} and drawn at "
+            f"{BACKGROUND_OPACITY:.0%} opacity over the hillshade, so it shows the ground without "
+            "competing with the data's colours (the saturation and opacity are judgement). It is "
+            "context, not evidence. Contains modified Copernicus Sentinel data "
+            f"{self.scene.date[:4]}."
+        )
+
+    def record(self) -> dict[str, Any]:
+        """What a package's facts record of its background."""
+
+        return {
+            "run_id": self.run_id,
+            "title": self.title,
+            **self.scene.selection(),
+            "saturation": BACKGROUND_SATURATION,
+            "opacity": BACKGROUND_OPACITY,
+            "shaded_by": None if self.terrain is None else self.terrain.name,
+        }
+
+    def image(
+        self, frame, epsg: int, *, pixels: int = map_sheets.TERRAIN_PIXELS, light=None
+    ) -> np.ndarray | None:
+        """The background over ``frame`` (west, east, south, north) in ``epsg`` as an RGBA image
+        (0 to 1, north row first, clear where the scene holds no value), ``pixels`` across;
+        ``light`` is the frame's hillshade on the same pixels, which shades it. ``None`` where the
+        scene holds no value in the frame."""
+
+        bounds = SimpleNamespace(xmin=frame[0], xmax=frame[1], ymin=frame[2], ymax=frame[3])
+        values, _cell = map_sheets.raster_to_frame(
+            self.scene.path, bounds, epsg, bands=[1, 2, 3], pixels=pixels
+        )
+        valid = np.isfinite(values).all(axis=0)
+        if not valid.any():
+            return None
+        linear = np.clip(np.nan_to_num(values / NATURAL_COLOUR_MAXIMUM), 0.0, 1.0)
+        if light is not None:
+            linear = np.clip(linear * _shading(light, linear.shape[1:]), 0.0, 1.0)
+        encoded = srgb(linear)
+        grey = np.tensordot(np.asarray(LUMA), encoded, axes=1)
+        faded = grey + BACKGROUND_SATURATION * (encoded - grey)
+        return np.dstack([*np.clip(faded, 0.0, 1.0), valid.astype(float)])
+
+    def ground(self, frame, epsg: int, light=None) -> map_sheets.Ground | None:
+        """What a map panel over ``frame`` (west, east, south, north) draws beneath its data: the
+        frame's hillshade ``light`` (0 to 1, or ``None``) with the background over it, on the
+        hillshade's pixels (``map_sheets.TERRAIN_PIXELS`` across without one). ``None`` where the
+        scene holds no value in the frame, so the panel draws its hillshade alone and names no
+        background."""
+
+        pixels = map_sheets.TERRAIN_PIXELS if light is None else int(np.shape(light)[1])
+        image = self.image(frame, epsg, pixels=pixels, light=light)
+        if image is None:
+            return None
+        return map_sheets.Ground(
+            relief=light, image=image, opacity=BACKGROUND_OPACITY, credit=self.credit
+        )
+
+    def draw(self, axes, frame, epsg: int, light=None, *, credit: bool = True) -> None:
+        """Draw the background over ``frame`` (west, east, south, north) on ``axes``, above the
+        hillshade ``light`` (0 to 1) the caller has drawn there itself, with its credit where
+        ``credit``."""
+
+        from dataclasses import replace
+
+        ground = self.ground(frame, epsg, light)
+        if ground is not None:
+            map_sheets.draw_relief(axes, replace(ground, relief=None), frame, credit=credit)
+
+    def write_raster(self, path: Path, extent, epsg: int) -> Path | None:
+        """The background over ``extent`` (west, south, east, north) widened by
+        ``PROJECT_MARGIN`` and cut to the scene, at the scene's own cell, as an 8-bit RGB GeoTIFF
+        at ``path``: 0 is no data, so a cell outside the scene is clear in QGIS. ``None`` where
+        the scene does not reach the extent."""
+
+        import rasterio
+        from affine import Affine
+        from rasterio.warp import transform_bounds
+
+        from mining_pipeline.core.spatial.raster_writers import write_cog
+        from mining_pipeline.products.sheet_package import padded
+
+        with rasterio.open(self.scene.path) as dataset:
+            crs = f"EPSG:{int(epsg)}"
+            left, bottom, right, top = transform_bounds(dataset.crs, crs, *dataset.bounds)
+            cell = min((right - left) / dataset.width, (top - bottom) / dataset.height)
+        west, east, south, north = padded(
+            (extent[0], extent[2], extent[1], extent[3]), PROJECT_MARGIN
+        )
+        west, south, east, north = (
+            max(west, left),
+            max(south, bottom),
+            min(east, right),
+            min(north, top),
+        )
+        if east - west < cell or north - south < cell:
+            return None
+        pixels = max(1, round((east - west) / cell))
+        light = (
+            map_sheets.frame_hillshade(
+                self.terrain, (west, east, south, north), epsg, pixels=pixels
+            )
+            if self.terrain is not None
+            else None
+        )
+        image = self.image((west, east, south, north), epsg, pixels=pixels, light=light)
+        if image is None:
+            return None
+        valid = image[..., 3] > 0
+        rgb = np.where(valid, np.clip(np.round(255 * image[..., :3].transpose(2, 0, 1)), 1, 255), 0)
+        height, width = valid.shape
+        transform = Affine((east - west) / width, 0.0, west, 0.0, -(north - south) / height, north)
+        profile = {
+            "driver": "GTiff", "height": height, "width": width, "count": 3, "dtype": "uint8",
+            "crs": crs, "nodata": 0, "photometric": "RGB", "transform": transform,
+        }  # fmt: skip
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        staging = path.with_suffix(".tmp.tif")
+        try:
+            with rasterio.open(staging, "w", **profile) as target:
+                target.write(rgb.astype("uint8"))
+                for band, name in enumerate(("Red B04", "Green B03", "Blue B02"), start=1):
+                    target.set_band_description(band, name)
+                target.update_tags(
+                    description=f"{self.title}, the background drawn beneath the data",
+                    scene=self.scene.scene, run=self.run_id, selection=self.scene.basis,
+                    reflectance_maximum=f"{NATURAL_COLOUR_MAXIMUM:g}",
+                    saturation=f"{BACKGROUND_SATURATION:g}", opacity=f"{BACKGROUND_OPACITY:g}",
+                    shaded_by="" if self.terrain is None else self.terrain.name,
+                    attribution=f"Contains modified Copernicus Sentinel data {self.scene.date[:4]}",
+                )  # fmt: skip
+            write_cog(staging, path, compress="DEFLATE", overview_resampling="AVERAGE")
+        finally:
+            staging.unlink(missing_ok=True)
+        return path
+
+    def style(self):
+        """The QGIS style the background is drawn with: its stored colours at
+        ``BACKGROUND_OPACITY``."""
+
+        from mining_pipeline.products.qgis_project import RasterStyle
+
+        return RasterStyle(
+            kind="rgb",
+            minimum=0.0,
+            maximum=255.0,
+            opacity=BACKGROUND_OPACITY,
+            resampling="bilinear",
+        )
+
+
+def read_background(
+    run: Path | None, *, within=None, terrain: Path | None = None
+) -> Background | None:
+    """The background of a package that names the satellite run ``run`` (its scientific folder):
+    its natural colour clearest over ``within`` (the licence), shaded by ``terrain``. ``None``
+    where no run is named or the run holds no Sentinel-2 natural colour, so the package draws as
+    it does without one."""
+
+    if run is None:
+        return None
+    from mining_pipeline.products.satellite import LAYER_STYLES
+    from mining_pipeline.products.sheet_package import run_folder
+
+    folder, run_id = run_folder(Path(run), "remote-sensing.process", LAYER_STYLES)
+    scene = natural_colour_scene(folder, within=within)
+    if scene is None:
+        return None
+    return Background(
+        run_id=run_id, scene=scene, terrain=None if terrain is None else Path(terrain)
+    )

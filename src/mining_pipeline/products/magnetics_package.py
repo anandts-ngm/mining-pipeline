@@ -148,9 +148,11 @@ class _Context:
     #: Each Euler sheet's area, the solutions it draws and their depth colour scale.
     euler: list[tuple[_Detail, Any, color_ramps.ColorScale]] = field(default_factory=list)
     geology: tuple = ()
+    #: The satellite background under the maps (``satellite_background.Background``), if any.
+    background: Any = None
 
     def __post_init__(self) -> None:
-        self.shade = sheet_package.FrameShade(self.terrain, self.epsg)
+        self.shade = sheet_package.FrameShade(self.terrain, self.epsg, self.background)
 
     @property
     def project(self) -> str:
@@ -171,6 +173,7 @@ def write_package(
     terrain: Path | None = None,
     provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
     geology: Sequence[Any] = (),
+    background=None,
 ) -> dict[str, Any]:
     """Draw the run in ``run_folder`` into ``output/package`` with the package's standard outputs.
 
@@ -178,8 +181,9 @@ def write_package(
     (name, geometry), both in ``spec.epsg``. ``provenance`` is the package's lineage, its run
     records and source files (``package_layers.package_lineage``). ``geology`` (geological maps)
     are drawn as contacts over the grids, on the sheets and in the QGIS project, whose
-    ``Geology`` group lies above every group holding a grid. Returns the package's facts, also
-    written beside it.
+    ``Geology`` group lies above every group holding a grid. ``background``, a
+    ``satellite_background.Background``, lies faded under the maps and at the bottom of the QGIS
+    project. Returns the package's facts, also written beside it.
     """
 
     run = read_run(Path(run_folder), spec.epsg)
@@ -203,6 +207,7 @@ def write_package(
         created=datetime.now(UTC).strftime("%Y-%m-%d"),
         folder=folder,
         geology=tuple(geology),
+        background=background,
     )
     makers: list[tuple[str, Callable[[], Any]]] = [
         ("Summary", lambda: _summary_sheet(context)),
@@ -245,6 +250,7 @@ def write_package(
             epsg=spec.epsg,
             terrain=terrain,
             sources_name=sources_name,
+            background=background,
         )
     ]
 
@@ -269,6 +275,8 @@ def write_package(
         describe=lambda sheet: _page_record(context),
     )
     facts = _facts(context, pdf_path.name, pages)
+    if background is not None:
+        facts["background"] = background.record()
     facts_path = folder / f"{package_stem}_Facts.json"
     atomic_bytes(
         facts_path,
@@ -357,7 +365,7 @@ def _write_outputs(c: _Context, stem: str, files) -> None:
         rasters=layers.rasters(c.grids),
         groups=[layers.OUTLINES, layers.PICKS, *([geology_map.GROUP] if c.geology else []),
                 layers.COVERAGE, *(detail.name for detail in c.details), layers.LICENCE],
-        extent=(west, south, east, north),
+        extent=(west, south, east, north), background=c.background,
     )  # fmt: skip
 
 
@@ -1158,12 +1166,7 @@ def _map(figure, c: _Context, rect, frame):
     axes.set_xlim(frame[0], frame[1])
     axes.set_ylim(frame[2], frame[3])
     axes.set_aspect("equal", adjustable="box", anchor="C")
-    relief = c.shade(frame)
-    if relief is not None:
-        axes.imshow(
-            relief, cmap=color_ramps.colormap("hillshade"), vmin=0.0, vmax=1.0, extent=frame,
-            origin="upper", interpolation="bilinear", alpha=0.6, zorder=0,
-        )  # fmt: skip
+    map_sheets.draw_relief(axes, c.shade(frame), frame, alpha=0.6)
     map_sheets.graticule(axes, frame, c.epsg, labelsize=6)
     map_sheets.scale_bar(axes, frame)
     for geometry in c.boundary:

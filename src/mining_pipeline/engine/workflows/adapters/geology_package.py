@@ -27,6 +27,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         output,
         terrain_run=operation.path("terrain_run", optional=True),
         magnetics_run=operation.path("magnetics_run", optional=True),
+        satellite_run=operation.path("satellite_run", optional=True),
     )
 
 
@@ -40,8 +41,8 @@ OPERATION = ScientificOperation(
     id="geology.package",
     phase_id="06",
     run=_run,
-    input_keys=("terrain_run", "magnetics_run"),
-    run_folder_inputs=("terrain_run", "magnetics_run"),
+    input_keys=("terrain_run", "magnetics_run", "satellite_run"),
+    run_folder_inputs=("terrain_run", "magnetics_run", "satellite_run"),
     native_spec=True,
     native_keys=frozenset(
         {

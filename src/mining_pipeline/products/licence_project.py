@@ -17,7 +17,9 @@ licence and areas once; so do the copies a package draws of layers another packa
 mapped structures beside the Geology package, and the IP 3-D package's lines beside the IP
 package. The declared geological maps are filled in the base, beneath every
 package; where a package draws grids, their contacts are drawn again at the top of the context
-group, above every grid, since the grids would hide the fill.
+group, above every grid, since the grids would hide the fill. Where the licence project names a
+satellite run, its natural colour is drawn once in the base, faded over the hillshade as the
+package sheets draw it (``satellite_background``); a package's own background is not drawn again.
 """
 
 from __future__ import annotations
@@ -124,10 +126,16 @@ class Package:
     def category(self) -> str:
         return PACKAGE_CATEGORIES[self.kind]
 
-    def files(self) -> list[str]:
-        """The files the project's layers read, relative to ``package/``."""
+    def layers(self) -> list[dict[str, Any]]:
+        """The project's layers the licence project draws: all but the package's satellite
+        background, which the licence project draws once for every package."""
 
-        return list(dict.fromkeys(r["source"].partition("|")[0] for r in self.project["layers"]))
+        return [r for r in self.project["layers"] if r["group"] != package_outputs.BACKGROUND]
+
+    def files(self) -> list[str]:
+        """The files those layers read, relative to ``package/``."""
+
+        return list(dict.fromkeys(r["source"].partition("|")[0] for r in self.layers()))
 
 
 def read_package(folder: Path) -> Package:
@@ -233,6 +241,7 @@ def write_licence_project(
     terrain: Path | None,
     provenance: tuple[Sequence[Any], Sequence[Any]],
     geology: Sequence[Any] = (),
+    background=None,
 ) -> dict[str, Any]:
     """Write the licence project into ``output/project``: ``<stem>.qgz`` with ``data/``, its
     Sources, Facts and Index (``<stem>`` is ``<project>_Licence``). ``run_ids`` name the
@@ -241,7 +250,8 @@ def write_licence_project(
     records and files, ``package_layers.package_lineage``). ``geology``, the declared geological
     maps (``geology_map.GeologyLayer``), are filled in Base and, where a package draws a grid,
     drawn as contacts at the top of Context; a package's own geology layers go to Context,
-    hidden, as its outlines do. Returns the facts."""
+    hidden, as its outlines do. ``background``, a ``satellite_background.Background``, is drawn
+    in Base over the hillshade, in its own group ``Background``. Returns the facts."""
 
     folder = Path(output) / FOLDER
     if folder.exists() and any(folder.iterdir()):
@@ -262,12 +272,10 @@ def write_licence_project(
     placed = [_copy_data(package, folder / "data" / package.stem) for package in packages]
     base, contacts = _base_layers(
         folder, stem, spec, packages, boundary=boundary, areas=areas, terrain=terrain,
-        geology=geology,
+        geology=geology, background=background,
     )  # fmt: skip
     gridded = any(
-        record["geometry"] == "Raster"
-        for package in packages
-        for record in package.project["layers"]
+        record["geometry"] == "Raster" for package in packages for record in package.layers()
     )
     structures = any(package.kind == "geology" for package in packages)
     # The IP 3-D package draws the same lines as the IP package; beside it, its copy is context.
@@ -280,7 +288,7 @@ def write_licence_project(
         if category == CONTEXT and gridded:
             layers += contacts
         for package, label in zip(packages, labels, strict=True):
-            for record in package.project["layers"]:
+            for record in package.layers():
                 outline = (
                     record["group"] == package_outputs.OUTLINES
                     or (bool(geology) and record["group"] == geology_map.GROUP)
@@ -305,6 +313,7 @@ def write_licence_project(
     records, files = provenance
     package_outputs.write_sources(folder / f"{stem}_Sources.csv", files)
     facts = _facts(spec, title, stem, packages, run_ids, labels, placed, records, layers)
+    facts["background"] = None if background is None else background.record()
     atomic_bytes(
         folder / f"{stem}_Facts.json",
         (json.dumps(facts, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
@@ -314,13 +323,23 @@ def write_licence_project(
 
 
 def _base_layers(
-    folder: Path, stem: str, spec, packages, *, boundary, areas, terrain, geology=()
+    folder: Path,
+    stem: str,
+    spec,
+    packages,
+    *,
+    boundary,
+    areas,
+    terrain,
+    geology=(),
+    background=None,
 ) -> tuple[list, list]:
-    """The licence, its areas, the declared geological maps and the terrain hillshade, written
-    into ``data/base``: the outlines as the packages draw them, the maps in the colours the
-    packages fill them with, the hillshade as the packages shade it (``map_sheets``) over the
-    licence and every package's extent. Returns the Base layers and the maps' contacts, drawn
-    from the same tables, for the group (Context, Geology)."""
+    """The licence, its areas, the declared geological maps, the satellite ``background`` and the
+    terrain hillshade, written into ``data/base``: the outlines as the packages draw them, the
+    maps in the colours the packages fill them with, the background and the hillshade as the
+    package sheets draw them (``satellite_background``, ``map_sheets``) over the licence and every
+    package's extent. Returns the Base layers and the maps' contacts, drawn from the same tables,
+    for the group (Context, Geology)."""
 
     import geopandas as gpd
 
@@ -398,8 +417,25 @@ def _base_layers(
         )  # fmt: skip
         for number, layer in enumerate(geology, start=1)
     ]
+    extent = _extent(boundary, packages)
+    if background is not None:
+        # The hillshade beneath it is opaque, so the background lies above the hillshade at its
+        # own opacity, as on the package sheets, and below the geological maps.
+        name = f"{stem}_Background.tif"
+        if background.write_raster(data / name, extent, spec.epsg) is not None:
+            layers.append(
+                QgzLayer(
+                    name=background.title,
+                    source=f"data/base/{name}",
+                    geometry="Raster",
+                    provider="gdal",
+                    group=(BASE, package_outputs.BACKGROUND),
+                    read_only=True,
+                    raster_style=background.style(),
+                )
+            )
     if terrain is not None:
-        relief = _hillshade(terrain, spec.epsg, boundary, packages, data / f"{stem}_Hillshade.tif")
+        relief = _hillshade(terrain, spec.epsg, extent, data / f"{stem}_Hillshade.tif")
         if relief is not None:
             layers.append(
                 QgzLayer(
@@ -415,19 +451,27 @@ def _base_layers(
     return layers, contacts
 
 
-def _hillshade(terrain: Path, epsg: int, boundary, packages, path: Path) -> Path | None:
-    """The terrain's hillshade over the licence and every package's opening extent, lit as the
-    package sheets light it, written to ``path``; ``None`` where the terrain holds no value."""
+def _extent(boundary, packages) -> tuple[float, float, float, float]:
+    """The licence's opening extent and every package's, together (west, south, east, north)."""
+
+    opening = package_outputs.opening_extent([boundary])
+    boxes = [(opening.xmin, opening.ymin, opening.xmax, opening.ymax)]
+    boxes += [tuple(package.project["extent"]) for package in packages]
+    return (
+        min(b[0] for b in boxes), min(b[1] for b in boxes),
+        max(b[2] for b in boxes), max(b[3] for b in boxes),
+    )  # fmt: skip
+
+
+def _hillshade(terrain: Path, epsg: int, extent, path: Path) -> Path | None:
+    """The terrain's hillshade over ``extent`` (west, south, east, north), lit as the package
+    sheets light it, written to ``path``; ``None`` where the terrain holds no value."""
 
     from affine import Affine
 
     from mining_pipeline.core.spatial import raster_writers
 
-    opening = package_outputs.opening_extent([boundary])
-    boxes = [(opening.xmin, opening.ymin, opening.xmax, opening.ymax)]
-    boxes += [tuple(package.project["extent"]) for package in packages]
-    west, south = min(b[0] for b in boxes), min(b[1] for b in boxes)
-    east, north = max(b[2] for b in boxes), max(b[3] for b in boxes)
+    west, south, east, north = extent
     relief = map_sheets.frame_hillshade(terrain, (west, east, south, north), epsg)
     if relief is None:
         return None
@@ -458,7 +502,7 @@ def _facts(spec, title, stem, packages, run_ids, labels, placed, records, layers
                 "package": package.kind,
                 "category": package.category,
                 "group": label,
-                "layers": len(package.project["layers"]),
+                "layers": len(package.layers()),
                 "data": f"data/{package.stem}",
                 "files_hard_linked": counts["hardlink"],
                 "files_copied": counts["copy"],

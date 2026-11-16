@@ -411,8 +411,11 @@ def write_package(
     provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
     zonation: geochemistry_zonation.ZonationRun | None = None,
     geology: Sequence[Any] = (),
+    background=None,
 ) -> dict[str, Any]:
     """Draw ``populations`` into ``output/package`` with the package's standard outputs.
+    ``background``, a ``satellite_background.Background``, lies faded under every map and at the
+    bottom of the QGIS project.
 
     ``boundary`` is the licence as a GeoDataFrame and ``areas`` the named outlines (name,
     geometry), both in ``spec.epsg``. ``provenance`` is the package's lineage, its run records
@@ -453,7 +456,7 @@ def write_package(
         populations=list(populations),
         boundary=[] if boundary is None else [g for g in boundary.geometry if g is not None],
         areas=list(areas),
-        shade=sheet_package.FrameShade(terrain, spec.epsg),
+        shade=sheet_package.FrameShade(terrain, spec.epsg, background),
         colours=dict(zip(keys, colours, strict=True)),
         created=datetime.now(UTC).strftime("%Y-%m-%d"),
         geology=tuple(geology),
@@ -510,6 +513,7 @@ def write_package(
     sheets += package_outputs.provenance_sheets(
         spec.project, statements=statements, runs=lineage_runs, files=lineage_files,
         epsg=spec.epsg, terrain=terrain, sources_name=f"{package_stem}_Sources.csv",
+        background=background,
     )  # fmt: skip
     pdf_path = folder / f"{package_stem}.pdf"
     runs = sorted(
@@ -550,6 +554,8 @@ def write_package(
     }
     if zonation is not None:
         facts["zonation"] = geochemistry_zonation.zonation_facts(zonation)
+    if background is not None:
+        facts["background"] = background.record()
     atomic_bytes(
         folder / f"{package_stem}_Facts.json",
         (json.dumps(facts, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"),
@@ -561,7 +567,7 @@ def write_package(
     if zonation is None:
         package_outputs.write_outputs(
             folder, package_stem, title=f"{spec.project}: surface geochemistry", epsg=spec.epsg,
-            layers=layers, views=views, tables=tables, files=lineage_files,
+            layers=layers, views=views, tables=tables, files=lineage_files, background=background,
         )  # fmt: skip
     else:
         zonation_layers, zonation_views = geochemistry_zonation.zonation_layers(zonation, spec.epsg)
@@ -573,6 +579,7 @@ def write_package(
             rasters=geochemistry_zonation.zonation_rasters(zonation, folder),
             groups=[*dict.fromkeys(p.name for p in context.populations),
                     geochemistry_zonation.GROUP, package_outputs.OUTLINES],
+            background=background,
         )  # fmt: skip
     package_outputs.write_index(folder, package_stem, project=spec.project, package="geochemistry")
     return facts

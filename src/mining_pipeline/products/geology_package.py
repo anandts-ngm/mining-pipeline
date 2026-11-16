@@ -92,11 +92,14 @@ def write_package(
     geology: Sequence[Any] = (),
     lineament_sources: Sequence[dict[str, Any]] = (),
     provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
+    background=None,
 ) -> dict[str, Any]:
     """Draw the package into ``output/package``: ``measurements`` and ``traces`` as
     ``structures.read_measurements`` and ``read_traces`` give them, ``lines`` the line sets
     analysed (``structural_analysis.line_sets``) and ``analysis`` their analysis.
-    ``lineament_sources`` say where each lineament set came from. Returns the facts."""
+    ``lineament_sources`` say where each lineament set came from. ``background``, a
+    ``satellite_background.Background``, lies faded under the maps and at the bottom of the QGIS
+    project. Returns the facts."""
 
     folder = Path(output) / package_outputs.FOLDER
     folder.mkdir(parents=True, exist_ok=True)
@@ -106,7 +109,7 @@ def write_package(
     drawing = geology_sheets.Drawing(
         project=spec.project, epsg=spec.epsg, analysis=analysis, measurements=measurements.frame,
         lines=lines, boundary=boundary, areas=areas, geology=geology, terrain=terrain,
-        sources=sources, set_aside=measurements.set_aside, created=created,
+        sources=sources, set_aside=measurements.set_aside, created=created, background=background,
     )  # fmt: skip
     runs, files = provenance
     sources_name = f"{stem}_Sources.csv"
@@ -117,6 +120,7 @@ def write_package(
             *package_outputs.provenance_sheets(
                 spec.project, statements=methods(analysis, sources, geology), runs=runs,
                 files=files, epsg=spec.epsg, terrain=terrain, sources_name=sources_name,
+                background=background,
             ),
         ],
         folder,
@@ -136,9 +140,11 @@ def write_package(
                       geology=geology),
         tables=tables(analysis, measurements, sources),
         files=files, rasters=rasters, groups=[*GROUPS, package_outputs.OUTLINES],
-        extent=(west, south, east, north),
+        extent=(west, south, east, north), background=background,
     )  # fmt: skip
     facts = _facts(spec, analysis, measurements, lines, pages, runs, sources, created)
+    if background is not None:
+        facts["background"] = background.record()
     atomic_bytes(
         folder / f"{stem}_Facts.json",
         (json.dumps(facts, indent=2, ensure_ascii=False, default=_plain) + "\n").encode("utf-8"),

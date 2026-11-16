@@ -85,6 +85,8 @@ class PackageDrawing:
     chi_top: float = CHI_DISPLAY_FLOOR_SI
     chi_p98: float = 0.0
     chi_display_share: float = 0.0
+    #: The satellite background under the plans (``satellite_background.Background``), if any.
+    background: Any = None
 
 
 def _drilled_key(S: PackageScene, detail: str) -> list[Any]:

@@ -32,6 +32,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         terrain_run=operation.path("terrain_run", optional=True),
         geology_run=operation.path("geology_run", optional=True),
         value_run=operation.path("value_run", optional=True),
+        satellite_run=operation.path("satellite_run", optional=True),
         settings_base=operation.spec_path.parent,
         **invocation_parameters(operation),
     )
@@ -69,6 +70,7 @@ OPERATION = ScientificOperation(
         "terrain_run",
         "geology_run",
         "value_run",
+        "satellite_run",
     ),
     run_folder_inputs=(
         "drill_run",
@@ -77,6 +79,7 @@ OPERATION = ScientificOperation(
         "terrain_run",
         "geology_run",
         "value_run",
+        "satellite_run",
     ),
     native_spec=True,
     # A package is drawn from the native specification of the run it draws, which must stay as

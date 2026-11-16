@@ -812,6 +812,8 @@ def test_the_package_sources_follow_the_runs_the_mapping_read(tmp_path, monkeypa
         "package_lineage",
         lambda package, base, runs, own: traced.append((runs, own)) or (["record"], ["file"]),
     )
+    # The stand-in satellite run holds no natural colour to draw beneath the maps.
+    monkeypatch.setattr(package_layers, "background", lambda run, **layers: None)
     monkeypatch.setattr(
         mineral_systems_sheets,
         "write_package",

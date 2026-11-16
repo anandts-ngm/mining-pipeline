@@ -67,10 +67,12 @@ class _Context:
     rasters: dict[tuple[str, str], dict[str, Any]]
     inside: np.ndarray
     created: str
+    #: The satellite background under the maps (``satellite_background.Background``), if any.
+    background: Any = None
     shade: sheet_package.FrameShade = field(init=False)
 
     def __post_init__(self) -> None:
-        self.shade = sheet_package.FrameShade(self.terrain, self.epsg)
+        self.shade = sheet_package.FrameShade(self.terrain, self.epsg, self.background)
 
     @property
     def project(self) -> str:
@@ -92,6 +94,7 @@ def write_package(
     provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
     satellite_run: Path | None = None,
     geology_run: Path | None = None,
+    background=None,
 ) -> dict[str, Any]:
     """Draw the sheets of the mapping in ``output`` into ``output/package`` with the package's
     standard outputs.
@@ -101,13 +104,14 @@ def write_package(
     both in the run's CRS. ``provenance`` is the package's lineage, its run records and source
     files (``package_layers.package_lineage``). ``satellite_run`` and ``geology_run`` are the
     scientific folders the mapping read; their layers join the project as its evidence.
-    Returns the package's facts, also written beside it.
+    ``background``, a ``satellite_background.Background``, lies faded under the maps and at the
+    bottom of the QGIS project. Returns the package's facts, also written beside it.
     """
 
     output = Path(output)
     folder = output / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
-    context = _context(summary, output, area, terrain, structures, details)
+    context = _context(summary, output, area, terrain, structures, details, background)
     stem = sheet_package.safe_name(summary["project"], "Area")
     package_stem = f"{stem}_Mineral_Systems"
     lineage_runs, lineage_files = provenance
@@ -117,6 +121,7 @@ def write_package(
     sheets += package_outputs.provenance_sheets(
         context.project, statements=[s for s in _methods(summary) if s], runs=lineage_runs,
         files=lineage_files, epsg=context.epsg, terrain=terrain, sources_name=sources_name,
+        background=background,
     )  # fmt: skip
     pdf_path = folder / f"{package_stem}.pdf"
     title = f"{context.project}: mineral systems"
@@ -148,7 +153,7 @@ def write_package(
         files=lineage_files,
         rasters=[*mineral_systems.project_rasters(summary, rasters), *evidence],
         groups=[*mineral_systems.project_groups(summary, vectors), *evidence_groups],
-        extent=(west, south, east, north),
+        extent=(west, south, east, north), background=background,
     )  # fmt: skip
     project = written["project"]
     facts = {
@@ -167,6 +172,8 @@ def write_package(
         "colour_standard": color_ramps.STYLE_VERSION,
         "created": context.created,
     }
+    if background is not None:
+        facts["background"] = background.record()
     atomic_bytes(
         folder / f"{package_stem}_Facts.json",
         (json.dumps(facts, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
@@ -177,7 +184,7 @@ def write_package(
     return facts
 
 
-def _context(summary, output: Path, area, terrain, structures, details) -> _Context:
+def _context(summary, output: Path, area, terrain, structures, details, background) -> _Context:
     import geopandas as gpd
     import pyogrio
     import rasterio
@@ -208,6 +215,7 @@ def _context(summary, output: Path, area, terrain, structures, details) -> _Cont
         rasters=rasters,
         inside=inside,
         created=datetime.now(UTC).strftime("%Y-%m-%d"),
+        background=background,
     )
 
 
@@ -713,12 +721,8 @@ def _map(figure, c: _Context, rect, frame, *, labels: bool = True, shade: bool =
     axes.set_xlim(frame[0], frame[1])
     axes.set_ylim(frame[2], frame[3])
     axes.set_aspect("equal", adjustable="box", anchor="C")
-    relief = c.shade(frame) if shade else None
-    if relief is not None:
-        axes.imshow(
-            relief, cmap="gray", vmin=0.0, vmax=1.0, extent=frame, origin="upper",
-            interpolation="bilinear", alpha=0.55, zorder=0,
-        )  # fmt: skip
+    map_sheets.draw_relief(axes, c.shade(frame) if shade else None, frame, alpha=0.55,
+                           credit=labels)  # fmt: skip
     if labels:
         map_sheets.graticule(axes, frame, c.epsg)
         map_sheets.scale_bar(axes, frame)

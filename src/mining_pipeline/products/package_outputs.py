@@ -8,7 +8,9 @@ and beside it:
 - ``tables/<name>.csv``: the numbers behind the sheets' tables;
 - ``rasters/<name>.tif``: every grid the sheets draw, where the package draws grids;
 - ``<stem>_<Package>.qgz``: a QGIS project of the GeoPackage and rasters, grouped as the sheets
-  are, styled on the shared colour standard as the sheets are, every path relative to it;
+  are, styled on the shared colour standard as the sheets are, every path relative to it; where
+  the package draws a satellite background, it is the project's lowest layer, in the group
+  ``Background`` (``rasters/background_<scene>.tif``);
 - ``<stem>_<Package>_Sources.csv``: every file behind the package, from the runs it draws back
   to the raw data (``core.datasets.package_lineage``), with its archive path, size, SHA-256 and
   the Drive file or folder it was pulled from;
@@ -43,6 +45,7 @@ from mining_pipeline.products import color_ramps, map_sheets, sheet_package
 
 __all__ = [
     "AREA_LABEL_SCALE",
+    "BACKGROUND",
     "DETAIL_LABEL_SCALE",
     "FOLDER",
     "OUTLINES",
@@ -66,6 +69,9 @@ FOLDER = "package"
 #: The project group of the outlines a package draws its maps in: the licence, its areas, a
 #: survey's coverage. A licence project draws the licence and areas once, for every package.
 OUTLINES = "Outlines"
+#: The project group of a package's satellite background (``satellite_background``), drawn
+#: beneath every other layer. A licence project draws one background for every package.
+BACKGROUND = "Background"
 #: The scales (1:n) closer than which a project names its features: points and lines packed
 #: tens of metres apart (samples, electrodes, walked survey lines), and areas a few hundred
 #: metres across (geological units, candidate zones). Outlines, IP lines and other sparse
@@ -225,16 +231,20 @@ def provenance_sheets(
     epsg: int,
     terrain: Path | None,
     sources_name: str,
+    background=None,
 ) -> list[sheet_package.Sheet]:
     """The Methods sheet and the Sources sheets that close every report.
 
     ``statements`` say what the package itself does; ``runs`` and ``files`` are its lineage;
-    ``sources_name`` is the CSV listing every file, named on the sheets.
+    ``sources_name`` is the CSV listing every file, named on the sheets. ``background``, the
+    package's satellite background (``satellite_background.Background``), is described with the
+    presentation.
     """
 
     sheets = [
         sheet_package.Sheet(
-            "Methods", lambda: _methods_sheet(project, statements, runs, epsg, terrain)
+            "Methods",
+            lambda: _methods_sheet(project, statements, runs, epsg, terrain, background),
         )
     ]
     pages = _source_pages(runs, files)
@@ -250,7 +260,7 @@ def provenance_sheets(
     return sheets
 
 
-def _methods_sheet(project, statements, runs, epsg, terrain):
+def _methods_sheet(project, statements, runs, epsg, terrain, background=None):
     from pyproj import CRS
 
     figure = map_sheets.new_sheet()
@@ -270,6 +280,7 @@ def _methods_sheet(project, statements, runs, epsg, terrain):
         + (f" from {Path(terrain).name}." if terrain else "."),
         f"  Colours: the shared colour standard {color_ramps.STYLE_VERSION}; each quantity keeps "
         "its palette on every sheet, layer and map.",
+        *([f"  {background.statement}"] if background is not None else []),
         f"  Drawn with {software}, on {datetime.now(UTC).strftime('%Y-%m-%d')}.",
     ]
     map_sheets.wrapped(figure, notes, x=0.05, y=0.86, width=190, bottom=0.06, size=7.4)
@@ -430,6 +441,7 @@ def write_outputs(
     rasters: Sequence[Raster] = (),
     groups: Sequence[str] = (),
     extent: tuple[float, float, float, float] | None = None,
+    background=None,
 ) -> dict[str, Path]:
     """Write the package's GeoPackage, tables, sources list and QGIS project into ``folder``
     (``package/``), named from ``stem`` (``<project>_<Package>``). Returns their paths.
@@ -438,7 +450,9 @@ def write_outputs(
     written under ``folder``), each in its group. ``groups`` orders the groups from the top
     (others follow in the order they first appear; within a group the order given is kept).
     The project opens on ``extent`` (west, south, east, north) where given, else on the
-    layers' extent with a margin.
+    layers' extent with a margin. ``background``, a ``satellite_background.Background``, is
+    written to ``rasters/`` around the opening extent and drawn beneath every other layer, in the
+    group ``BACKGROUND``; it does not move the opening extent.
 
     The project's layers are recorded as ``<stem>_Index.json`` is started, and ``write_index``,
     called once every other file is written, completes the index around them.
@@ -522,10 +536,36 @@ def write_outputs(
         if extent is not None
         else opening_extent([layer.frame for layer in kept], [folder / r.file for r in rasters])
     )
+    if background is not None:
+        entries += _background_layers(folder, background, opening, epsg)
     written["project"] = write_project(
         folder, stem, title=title, epsg=epsg, layers=entries, extent=opening
     )
     return written
+
+
+def _background_layers(folder: Path, background, opening, epsg: int) -> list:
+    """The package's satellite background written to ``rasters/`` around the ``opening`` extent
+    and listed as the project's lowest layer; none where the scene does not reach it."""
+
+    from mining_pipeline.products.qgis_project import QgzLayer
+
+    name = f"rasters/background_{sheet_package.safe_name(background.scene.scene, 'scene')}.tif"
+    extent = (opening.xmin, opening.ymin, opening.xmax, opening.ymax)
+    if background.write_raster(Path(folder) / name, extent, epsg) is None:
+        return []
+    return [
+        QgzLayer(
+            name=background.title,
+            source=name,
+            geometry="Raster",
+            provider="gdal",
+            group=BACKGROUND,
+            visible=True,
+            read_only=True,
+            raster_style=background.style(),
+        )
+    ]
 
 
 def write_project(folder: Path, stem: str, *, title: str, epsg: int, layers, extent) -> Path:

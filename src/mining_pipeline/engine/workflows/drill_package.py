@@ -31,6 +31,7 @@ def execute(
     terrain_run: Path | None = None,
     geology_run: Path | None = None,
     value_run: Path | None = None,
+    satellite_run: Path | None = None,
     settings_base: Path | None = None,
     **parameters: Any,
 ) -> dict[str, Any]:
@@ -45,10 +46,12 @@ def execute(
     ``geology_run``, sealed runs of the area, add a structure sheet. ``value_run``, a
     ``drilling.hole-value`` run of ``drill_run``, draws only its resource and exploration holes,
     each with its class, the value of the target it tests and the value of its information.
+    ``satellite_run``, a ``remote-sensing.process`` run, adds its natural colour as the plans'
+    faded background.
     """
 
     from mining_pipeline.core.datasets.package_lineage import run_root
-    from mining_pipeline.engine.workflows.package_layers import package_lineage
+    from mining_pipeline.engine.workflows.package_layers import background, package_lineage
     from mining_pipeline.products.drill_package import write_package
     from mining_pipeline.products.drill_package_outputs import read_files
 
@@ -59,9 +62,12 @@ def execute(
     output = Path(output).resolve()
     runs = [
         Path(run).resolve()
-        for run in (drill_run, compare_run, magnetics_run, terrain_run, geology_run, value_run)
+        for run in (
+            drill_run, compare_run, magnetics_run, terrain_run, geology_run, value_run,
+            satellite_run,
+        )
         if run is not None
-    ]
+    ]  # fmt: skip
     values = _hole_values(Path(drill_run), value_run)
     with tempfile.TemporaryDirectory(prefix="drill_package_") as cache:
         scene = load_scene(
@@ -87,6 +93,9 @@ def execute(
             output,
             compare_run=Path(compare_run).resolve() if compare_run else None,
             provenance=package_lineage(sources, base, runs, own),
+            background=background(
+                satellite_run, boundary=scene.licence, terrain=scene.terrain_path
+            ),
         )
     return {
         "run": facts["run_id"],

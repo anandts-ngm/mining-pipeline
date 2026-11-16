@@ -16,11 +16,14 @@ from mining_pipeline.core.datasets.paths import beside
 __all__ = ["execute", "source_paths"]
 
 
-def execute(spec_path: Path, magnetics_run: Path, output: Path) -> dict[str, Any]:
-    """Draw the run in ``magnetics_run`` (its scientific folder) into ``output/package``."""
+def execute(
+    spec_path: Path, magnetics_run: Path, output: Path, *, satellite_run: Path | None = None
+) -> dict[str, Any]:
+    """Draw the run in ``magnetics_run`` (its scientific folder) into ``output/package``;
+    ``satellite_run`` adds its natural colour as the maps' faded background."""
 
     from mining_pipeline.core.spatial.vector_io import read_layer_in
-    from mining_pipeline.engine.workflows.package_layers import package_lineage
+    from mining_pipeline.engine.workflows.package_layers import background, package_lineage
     from mining_pipeline.products import geology_map
     from mining_pipeline.products.magnetics_package import PackageSpec, write_package
 
@@ -28,12 +31,15 @@ def execute(spec_path: Path, magnetics_run: Path, output: Path) -> dict[str, Any
     base = spec_path.parent
     spec = PackageSpec.model_validate(json.loads(spec_path.read_text(encoding="utf-8")))
     run = Path(magnetics_run).resolve()
+    runs = [run, *([Path(satellite_run)] if satellite_run is not None else [])]
     own = [spec_path, *source_paths(spec.model_dump(exclude={"provenance"}), base)]
+    boundary = read_layer_in(beside(spec.boundary, base), None, spec.epsg)
+    terrain = beside(spec.terrain, base) if spec.terrain else None
     facts = write_package(
         run,
         Path(output),
         spec,
-        boundary=read_layer_in(beside(spec.boundary, base), None, spec.epsg),
+        boundary=boundary,
         details=[
             (
                 item.name,
@@ -43,9 +49,10 @@ def execute(spec_path: Path, magnetics_run: Path, output: Path) -> dict[str, Any
             )
             for item in spec.detail_areas
         ],
-        terrain=beside(spec.terrain, base) if spec.terrain else None,
-        provenance=package_lineage(spec, base, [run], own),
+        terrain=terrain,
+        provenance=package_lineage(spec, base, runs, own),
         geology=geology_map.read_all(spec.geology, base, spec.epsg),
+        background=background(satellite_run, boundary=boundary, terrain=terrain),
     )
     return {
         "run": facts["run_id"],

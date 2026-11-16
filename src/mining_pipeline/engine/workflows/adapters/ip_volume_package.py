@@ -27,6 +27,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         output,
         ip_runs=operation.paths("ip_runs"),
         ip_volume_runs=operation.paths("ip_volume_runs"),
+        satellite_run=operation.path("satellite_run", optional=True),
     )
 
 
@@ -40,8 +41,8 @@ OPERATION = ScientificOperation(
     id="ip.volume-package",
     phase_id="11",
     run=_run,
-    input_keys=("ip_runs", "ip_volume_runs"),
-    run_folder_inputs=("ip_runs", "ip_volume_runs"),
+    input_keys=("ip_runs", "ip_volume_runs", "satellite_run"),
+    run_folder_inputs=("ip_runs", "ip_volume_runs", "satellite_run"),
     native_spec=True,
     native_keys=frozenset(
         {

@@ -24,11 +24,14 @@ def execute(
     pxrf_run: Path | None = None,
     assay_run: Path | None = None,
     zonation_run: Path | None = None,
+    satellite_run: Path | None = None,
 ) -> dict[str, Any]:
     """Draw the populations of ``pxrf_run`` and ``assay_run`` (scientific folders) into
-    ``output/package``; at least one is needed. ``zonation_run`` adds its zonation section."""
+    ``output/package``; at least one is needed. ``zonation_run`` adds its zonation section and
+    ``satellite_run`` its natural colour as the maps' faded background."""
 
     from mining_pipeline.engine.workflows.package_layers import (
+        background,
         package_lineage,
         presentation_layers,
         source_paths,
@@ -52,15 +55,21 @@ def execute(
     if assay_run is not None:
         populations += read_assay_run(Path(assay_run).resolve())
     zonation = None if zonation_run is None else read_zonation_run(Path(zonation_run).resolve())
-    runs = [Path(run) for run in (pxrf_run, assay_run, zonation_run) if run is not None]
+    runs = [
+        Path(run) for run in (pxrf_run, assay_run, zonation_run, satellite_run) if run is not None
+    ]
     own = [spec_path, *source_paths(spec.model_dump(exclude={"provenance"}), base)]
+    layers = presentation_layers(spec, base)
     facts = write_package(
         Path(output),
         spec,
         populations,
-        **presentation_layers(spec, base),
+        **layers,
         provenance=package_lineage(spec, base, runs, own),
         zonation=zonation,
+        background=background(
+            satellite_run, boundary=layers["boundary"], terrain=layers["terrain"]
+        ),
     )
     result: dict[str, Any] = {
         "runs": facts["runs"],

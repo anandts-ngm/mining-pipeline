@@ -17,11 +17,14 @@ from mining_pipeline.core.spatial.vector_io import read_layer_in
 __all__ = ["execute", "source_paths"]
 
 
-def execute(spec_path: Path, output: Path, *, ip_runs, ip_volume_runs=()) -> dict[str, Any]:
+def execute(
+    spec_path: Path, output: Path, *, ip_runs, ip_volume_runs=(), satellite_run=None
+) -> dict[str, Any]:
     """The IP package: the 2.5-D sections of the lines of the runs in ``ip_runs`` (their
     scientific folders) drawn into ``output``; ``spec_path`` holds the presentation settings
     (``products.ip_package.PackageSpec``). Joint 3-D models (``ip_volume_runs``) go into the IP
-    3-D package (``execute_volumes``) and are refused here."""
+    3-D package (``execute_volumes``) and are refused here. ``satellite_run`` adds its natural
+    colour as the plans' faded background."""
 
     from mining_pipeline.products.ip_package import SECTIONS
 
@@ -29,23 +32,32 @@ def execute(spec_path: Path, output: Path, *, ip_runs, ip_volume_runs=()) -> dic
         raise ValueError(
             "ip.package draws the 2.5-D sections; joint 3-D models go into ip.volume-package"
         )
-    return _execute(spec_path, output, ip_runs=ip_runs, ip_volume_runs=(), kind=SECTIONS)
+    return _execute(
+        spec_path, output, ip_runs=ip_runs, ip_volume_runs=(), kind=SECTIONS,
+        satellite_run=satellite_run,
+    )  # fmt: skip
 
 
-def execute_volumes(spec_path: Path, output: Path, *, ip_runs, ip_volume_runs) -> dict[str, Any]:
+def execute_volumes(
+    spec_path: Path, output: Path, *, ip_runs, ip_volume_runs, satellite_run=None
+) -> dict[str, Any]:
     """The IP 3-D package: the joint 3-D models of the runs in ``ip_volume_runs`` drawn into
-    ``output``, each line beside its 2.5-D sections from ``ip_runs``."""
+    ``output``, each line beside its 2.5-D sections from ``ip_runs``; ``satellite_run`` as for
+    the IP package."""
 
     from mining_pipeline.products.ip_package import VOLUMES
 
     if not ip_volume_runs:
         raise ValueError("ip.volume-package needs at least one joint 3-D run in ip_volume_runs")
-    return _execute(spec_path, output, ip_runs=ip_runs, ip_volume_runs=ip_volume_runs, kind=VOLUMES)
+    return _execute(
+        spec_path, output, ip_runs=ip_runs, ip_volume_runs=ip_volume_runs, kind=VOLUMES,
+        satellite_run=satellite_run,
+    )  # fmt: skip
 
 
-def _execute(spec_path: Path, output: Path, *, ip_runs, ip_volume_runs, kind: str):
+def _execute(spec_path: Path, output: Path, *, ip_runs, ip_volume_runs, kind: str, satellite_run):
     from mining_pipeline.core.ip.package import read_runs, read_volumes
-    from mining_pipeline.engine.workflows.package_layers import package_lineage
+    from mining_pipeline.engine.workflows.package_layers import background, package_lineage
     from mining_pipeline.products import geology_map
     from mining_pipeline.products.ip_package import PackageSpec, write_package
 
@@ -67,14 +79,17 @@ def _execute(spec_path: Path, output: Path, *, ip_runs, ip_volume_runs, kind: st
         for area in spec.detail_areas
     ]
     runs = [Path(run) for run in (*ip_runs, *ip_volume_runs)]
+    runs += [Path(satellite_run)] if satellite_run is not None else []
     own = [spec_path, *source_paths(spec.model_dump(exclude={"provenance"}), base)]
+    terrain = beside(spec.terrain, base) if spec.terrain else None
     facts = write_package(
         lines,
         Path(output),
         project=spec.project,
         epsg=spec.epsg,
         boundary=[geometry for geometry in boundary.geometry if geometry is not None],
-        terrain=beside(spec.terrain, base) if spec.terrain else None,
+        terrain=terrain,
+        background=background(satellite_run, boundary=boundary, terrain=terrain),
         details=details,
         volumes=[volume for run in ip_volume_runs for volume in read_volumes(Path(run))],
         provenance=package_lineage(spec, base, runs, own),

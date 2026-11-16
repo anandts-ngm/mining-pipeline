@@ -22,7 +22,10 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
 
     refuse_parameters(operation, "licence project settings belong in the native source_spec")
     return licence_project.execute(
-        native_path(operation), output, package_runs=operation.paths("package_runs")
+        native_path(operation),
+        output,
+        package_runs=operation.paths("package_runs"),
+        satellite_run=operation.path("satellite_run", optional=True),
     )
 
 
@@ -36,8 +39,8 @@ OPERATION = ScientificOperation(
     id="interpretation.licence-project",
     phase_id="11",
     run=_run,
-    input_keys=("package_runs",),
-    run_folder_inputs=("package_runs",),
+    input_keys=("package_runs", "satellite_run"),
+    run_folder_inputs=("package_runs", "satellite_run"),
     native_spec=True,
     native_keys=frozenset(
         {

@@ -152,6 +152,28 @@ def test_the_package_draws_each_population_as_its_run_wrote_it(tmp_path):
     assert "Runs assay_run, pxrf_run" in json.dumps(facts) or "assay_run" in facts["runs"]
 
 
+def test_a_named_satellite_run_lies_faded_beneath_the_maps_and_the_project(tmp_path):
+    from mining_pipeline.engine.workflows.geochemistry_package import execute
+    from tests.helpers.natural_colour import CLEAR, satellite_run
+
+    spec = _runs(tmp_path)
+    satellite = satellite_run(tmp_path / "satellite-r1", west=599_500, north=5_401_000, cells=60,
+                              cell=25.0)  # fmt: skip
+    execute(
+        spec, tmp_path / "out", pxrf_run=tmp_path / "pxrf_run",
+        assay_run=tmp_path / "assay_run", satellite_run=satellite,
+    )  # fmt: skip
+    package = tmp_path / "out" / "package"
+    facts = json.loads((package / "Test_Geochemistry_Package_Facts.json").read_text("utf-8"))
+    assert facts["background"]["run_id"] == "satellite-r1"
+    assert facts["background"]["scene"] == CLEAR
+    layers = _index(package)["qgis_project"]["layers"]
+    assert layers[-1]["group"] == "Background"
+    assert layers[-1]["source"] == f"rasters/background_{CLEAR}.tif"
+    assert (package / layers[-1]["source"]).is_file()
+    assert [page["sheet"] for page in facts["pages"]][:2] == ["Summary", "Plan"]
+
+
 def _table1(package: Path) -> pd.DataFrame:
     return pd.read_csv(
         package / "Test_Geochemistry_Package_JORC_Table1.csv", dtype=str, encoding="utf-8-sig"
@@ -223,7 +245,12 @@ def test_the_operations_take_their_declared_settings_and_runs():
 
     package = operation_spec("geochemistry.package")
     assert package.native_keys == set(PackageSpec.model_fields)
-    assert set(package.run_folder_inputs) == {"pxrf_run", "assay_run", "zonation_run"}
+    assert set(package.run_folder_inputs) == {
+        "pxrf_run",
+        "assay_run",
+        "zonation_run",
+        "satellite_run",
+    }
     assert set(package.input_keys) == set(package.run_folder_inputs)
     # The laboratory run comes first; the pXRF run is judged against it.
     assays = operation_spec("assays.process")

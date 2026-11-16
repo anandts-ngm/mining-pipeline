@@ -783,8 +783,9 @@ def write_outputs(
     S = D.scene
     drawn = layers(D, table, survey)
     package_outputs.write_outputs(
-        folder, stem, title=f"{S.title}: drill designs", epsg=S.epsg, layers=drawn, files=files
-    )
+        folder, stem, title=f"{S.title}: drill designs", epsg=S.epsg, layers=drawn, files=files,
+        background=D.background,
+    )  # fmt: skip
     for name, (frame, encoding) in tables.items():
         path = folder / "tables" / f"{name}.csv"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -807,6 +808,7 @@ def closing_sheets(D: PackageDrawing, provenance, stem: str) -> list[sheet_packa
     return package_outputs.provenance_sheets(
         S.title, statements=methods(D), runs=[replace(run, qualification="") for run in runs],
         files=files, epsg=S.epsg, terrain=S.terrain_path, sources_name=f"{stem}_Sources.csv",
+        background=D.background,
     )  # fmt: skip
 
 

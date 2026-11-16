@@ -11,7 +11,21 @@ from typing import Any
 
 from mining_pipeline.core.datasets.paths import beside
 
-__all__ = ["package_lineage", "presentation_layers", "source_paths"]
+__all__ = ["background", "package_lineage", "presentation_layers", "source_paths"]
+
+
+def background(satellite_run: Path | None, *, boundary=None, terrain: Path | None = None):
+    """The satellite background a package draws from the ``remote-sensing.process`` run it
+    names (``satellite_run``, its scientific folder): the run's natural colour clearest over the
+    licence ``boundary`` (a GeoDataFrame), shaded by ``terrain``
+    (``satellite_background.read_background``). ``None`` where the package names no run, so it
+    draws as it does without one."""
+
+    from mining_pipeline.products.satellite_background import read_background
+
+    if satellite_run is None:
+        return None
+    return read_background(Path(satellite_run).resolve(), within=boundary, terrain=terrain)
 
 
 def presentation_layers(spec, base: Path) -> dict[str, Any]:
