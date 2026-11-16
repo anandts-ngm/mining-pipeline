@@ -396,6 +396,57 @@ def _path_samples(collar, vector, length, step):
     return depths, collar[None, :] + depths[:, None] * vector[None, :]
 
 
+def design_path(row, search) -> np.ndarray:
+    """The planned path of a design (``easting``, ``northing``, ``rl_m``, ``azimuth_deg``,
+    ``dip_deg`` negative down, ``planned_depth_m``) sampled every ``search.step_m``."""
+
+    collar = np.array([row["easting"], row["northing"], row["rl_m"]], dtype=float)
+    vector = directions(row["azimuth_deg"], -row["dip_deg"])
+    return _path_samples(collar, vector, float(row["planned_depth_m"]), search.step_m)[1]
+
+
+def paths_apart(path, other, minimum_m: float) -> bool:
+    """Whether two sampled paths keep at least ``minimum_m`` from each other everywhere."""
+
+    gaps = np.linalg.norm(np.asarray(path)[:, None, :] - np.asarray(other)[None, :, :], axis=2)
+    return bool(gaps.min() >= minimum_m)
+
+
+def _planned_hits(model, collar, vector, length, region_mask, normals, search):
+    """The samples along a planned path, which of them lie in the grid, their cells, where each
+    realisation's target in the region is met, its target metres and its true width (the
+    metres times ``|d . n|`` where the realisation's target in the region is planar)."""
+
+    depths, points = _path_samples(collar, vector, length, search.step_m)
+    index = model.cell_index(points)
+    inside = index >= 0
+    safe = np.where(inside, index, 0)
+    in_region = inside & region_mask[safe]
+    hits = model.target[:, safe] & in_region[None, :]
+    metres = hits.sum(axis=1) * search.step_m
+    factor = np.abs(normals @ vector)
+    factor = np.where(np.isfinite(factor), factor, 1.0)
+    return depths, inside, safe, hits, metres, metres * factor
+
+
+def realisation_widths(model, row, region, search) -> np.ndarray:
+    """Each realisation's true width of target along the planned path of the design ``row``,
+    counted on the scoring mask and normals of the region it is aimed at as
+    :func:`search_region` left them, as :func:`evaluate_path` counts it."""
+
+    collar = np.array([row["easting"], row["northing"], row["rl_m"]], dtype=float)
+    vector = directions(row["azimuth_deg"], -row["dip_deg"])
+    return _planned_hits(
+        model,
+        collar,
+        vector,
+        float(row["planned_depth_m"]),
+        region["scoring_mask"],
+        region["normals"],
+        search,
+    )[-1]
+
+
 def _by_type(name: str, model, hit) -> dict[str, str]:
     """``{name: <JSON>}`` holding the share of each deposit type's realisations in which the
     hole meets its target, where the realisations carry deposit types; nothing where they do
@@ -452,16 +503,9 @@ def evaluate_path(
 
     from mining_pipeline.core.drilling.information import expected_information_gain
 
-    depths, points = _path_samples(collar, vector, length, search.step_m)
-    index = model.cell_index(points)
-    inside = index >= 0
-    safe = np.where(inside, index, 0)
-    in_region = inside & region_mask[safe]
-    hits = model.target[:, safe] & in_region[None, :]
-    metres = hits.sum(axis=1) * search.step_m
-    factor = np.abs(normals @ vector)
-    factor = np.where(np.isfinite(factor), factor, 1.0)
-    true_width = metres * factor
+    depths, inside, safe, hits, metres, true_width = _planned_hits(
+        model, collar, vector, length, region_mask, normals, search
+    )
     w = model.weights
     entry = np.where(hits.any(axis=1), depths[np.argmax(hits, axis=1)] - search.step_m / 2, np.nan)
     last = hits.shape[1] - 1 - np.argmax(hits[:, ::-1], axis=1)
@@ -892,13 +936,9 @@ def select_programme(
         best, best_gain, best_information = None, -np.inf, None
         bought = 0.0 if current is None else current.nats
         for row in pool.to_dict("records"):
-            collar = np.array([row["easting"], row["northing"], row["rl_m"]])
-            vector = directions(row["azimuth_deg"], -row["dip_deg"])
-            _, points = _path_samples(collar, vector, row["planned_depth_m"], search.step_m)
-            if any(
-                np.min(np.linalg.norm(points[:, None, :] - other[None, :, :], axis=2))
-                < search.minimum_separation_m
-                for other in chosen_paths
+            points = design_path(row, search)
+            if not all(
+                paths_apart(points, other, search.minimum_separation_m) for other in chosen_paths
             ):
                 continue
             joint = joint_predictions(
@@ -925,11 +965,7 @@ def select_programme(
         if best is None or best_information is None:
             break
         added = best_information.minus(current)
-        collar = np.array([best["easting"], best["northing"], best["rl_m"]])
-        vector = directions(best["azimuth_deg"], -best["dip_deg"])
-        chosen_paths.append(
-            _path_samples(collar, vector, best["planned_depth_m"], search.step_m)[1]
-        )
+        chosen_paths.append(design_path(best, search))
         rank = len(chosen) + 1
         chosen.append(
             dict(

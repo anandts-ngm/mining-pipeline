@@ -49,6 +49,8 @@ from mining_pipeline.products.drill_package_structure import (
 __all__ = [
     "SourceSettings",
     "closing_sheets",
+    "contingent_plan_lines",
+    "contingent_role",
     "design_stage",
     "layers",
     "methods",
@@ -112,6 +114,97 @@ def design_stage(d: dict) -> str:
     design option."""
 
     return str(d["row"].get("stage", "INITIAL")) if d["programme"] else "option"
+
+
+def _plan_amount(value, unit: str) -> str:
+    if not np.isfinite(num(value)):
+        return "-"
+    return f"USD {num(value) / 1e6:,.2f} M" if unit == "USD" else f"{num(value):.3f}"
+
+
+def _plan_hole(S: PackageScene, design_id: str) -> str:
+    """A design of the contingent plan by the name the package draws it under, if drawn."""
+
+    drawn = {d["design_id"]: d["name"] for d in S.designs}
+    name = drawn.get(design_id)
+    return f"{name} (design {design_id})" if name and name != design_id else str(design_id)
+
+
+def _plan_result(S: PackageScene, plan: pd.DataFrame, row) -> str:
+    """The result that leads to a decision of the plan, in words: what the hole before it logs,
+    how likely that is, and what it leaves (where the hole meets its target and, valued, the
+    target's P(economic) and mean value)."""
+
+    parent = plan[plan["branch"].astype(str) == str(row["branch"]).rsplit("/", 1)[0]].iloc[0]
+    mineralised = row["logged_mineralised"]
+    words = f"{_plan_hole(S, str(parent['hole']))} logs {row['logged_classes']}, " + (
+        f"mineralised at {mineralised}"
+        if isinstance(mineralised, str) and mineralised
+        else "no mineralised interval"
+    )
+    left = (
+        f"probability {num(row['result_probability']):.2f}; its target met in "
+        f"{100 * num(row['target_met_after']):.0f} % of the models left"
+    )
+    if np.isfinite(num(row.get("value_mean_after_usd"))):
+        left += (
+            f", P(economic) {num(row['p_economic_after']):.2f}, mean USD "
+            f"{num(row['value_mean_after_usd']) / 1e6:,.1f} M"
+        )
+    return f"{words} ({left})"
+
+
+def contingent_plan_lines(S: PackageScene) -> list[str]:
+    """The run's contingent plan in words for the summary page: the first hole and, for each
+    group of its results, the next hole or stop, with their probabilities and expected values
+    (``Adaptive_Programme.csv``); nothing where the run made no plan."""
+
+    import textwrap
+
+    plan = getattr(S, "adaptive", None)
+    if plan is None or plan.empty:
+        return []
+    unit = str(plan["unit"].iloc[0])
+    kind = "value of information, USD" if unit == "USD" else "information and target metres"
+    first = plan[plan["step"] == 1].iloc[0]
+    out = ["", f"CONTINGENT PLAN ({kind}; the {S.stem}_Contingent_Plan table)"]
+    lines = [
+        f"First hole {_plan_hole(S, str(first['hole']))}; expected value of the plan "
+        f"{_plan_amount(first['plan_value_given_result'], unit)}."
+    ]
+    for _, row in plan[plan["step"] > 1].iterrows():
+        next_hole = (
+            f"drill {_plan_hole(S, str(row['hole']))} next, adding "
+            f"{_plan_amount(row['hole_value'], unit)}"
+            if row["hole"] != "stop"
+            else "stop"
+        )
+        lines.append(
+            "  " * (int(row["step"]) - 2) + f"If {_plan_result(S, plan, row)}: {next_hole}."
+        )
+    for line in lines:
+        indent = "  " + " " * (len(line) - len(line.lstrip()))
+        out += textwrap.wrap(
+            line.strip(), 150, initial_indent=indent, subsequent_indent=indent + "  "
+        )
+    return out
+
+
+def contingent_role(S: PackageScene, d: dict) -> str:
+    """Where a drawn design stands in the run's contingent plan, in words, or nothing."""
+
+    plan = getattr(S, "adaptive", None)
+    if plan is None or plan.empty:
+        return ""
+    rows = plan[plan["hole"].astype(str) == d["design_id"]]
+    if rows.empty:
+        return ""
+    if (rows["step"] == 1).any():
+        return "The first hole of the run's contingent plan."
+    return " ".join(
+        f"Hole {int(row['step'])} of the contingent plan where {_plan_result(S, plan, row)}."
+        for _, row in rows.iterrows()
+    )
 
 
 # ---- the GeoPackage ----------------------------------------------------------------------------
@@ -747,6 +840,15 @@ def methods(D: PackageDrawing) -> list[str]:
             "the same target are alternatives, not a sum, since a second hole into a target "
             "reads the same kinds of evidence as the first, and each hole names the other drawn "
             "holes valued on its target."
+        )
+    if not getattr(S, "adaptive", pd.DataFrame()).empty:
+        statements.append(
+            "Contingent plan: the run's own (Adaptive_Programme.csv). A first hole and, for each "
+            "group of its possible results, the next hole or none, chosen by looking ahead over "
+            "the run's realisations re-weighted by Bayes' rule with the logging channel the "
+            "designs were scored with (Mern et al. 2024, arXiv:2410.10610); results are grouped "
+            "by the weights they leave. Probabilities and values are taken on scenarios apart "
+            "from those the holes were chosen on."
         )
     geophysics = (
         "Geophysics: the nearest declared 2.5-D IP section within its lateral support, at its "

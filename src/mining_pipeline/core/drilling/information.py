@@ -37,7 +37,9 @@ __all__ = [
     "LoggingChannel",
     "expected_information_gain",
     "joint_predictions",
+    "log_likelihoods",
     "logging_channel",
+    "read_logs",
     "unique_patterns",
 ]
 
@@ -271,6 +273,24 @@ def _read(truth, class_uniform, flag_uniform, channel: LoggingChannel, classes: 
     return category * 2 + mineralised
 
 
+def read_logs(predicted, uniform, channel: LoggingChannel, classes: int) -> np.ndarray:
+    """What a hole logs where its realisations predict ``predicted`` (N, B), read bin by bin
+    through ``channel`` with ``uniform`` (at least B bins, 2, N): the numbers of a bin's class
+    and of its flag, laid out as :func:`expected_information_gain` draws them."""
+
+    predicted = np.asarray(predicted)
+    bins = predicted.shape[1]
+    return _read(predicted, uniform[:bins, 0].T, uniform[:bins, 1].T, channel, classes)
+
+
+def log_likelihoods(observed, patterns, channel: LoggingChannel, classes: int) -> np.ndarray:
+    """``log p(observed | pattern)`` of every logged row of ``observed`` (N, B) under every
+    predicted log of ``patterns`` (U, B), read through ``channel``: (N, U)."""
+
+    patterns = np.asarray(patterns)
+    return _log_likelihood(np.asarray(observed), _Encoded.of(patterns, classes), channel, classes)
+
+
 def expected_information_gain(
     predictions,
     weights,
@@ -323,9 +343,7 @@ def expected_information_gain(
     # two logs that begin with the same bins (a programme, and the programme with one more
     # hole) have those bins read alike.
     uniform = generator.random((patterns.shape[1], 2, samples))
-    observed = _read(
-        patterns[pattern_index[realisation]], uniform[:, 0].T, uniform[:, 1].T, channel, classes
-    )
+    observed = read_logs(patterns[pattern_index[realisation]], uniform, channel, classes)
     group_of = group_index[realisation]
     conditional_weights = by_group / group_weights[None, :]
     encoded = _Encoded.of(patterns, classes)
