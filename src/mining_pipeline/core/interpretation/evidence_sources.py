@@ -31,6 +31,7 @@ from mining_pipeline.core.interpretation.target_model import (
 from mining_pipeline.core.interpretation.volume_stack import BeliefLayer, VoxelGrid
 
 __all__ = [
+    "MAGNETIC_GROUPS",
     "MAGNETIC_HYPOTHESES",
     "GradeEvidence",
     "calibrated_sources",
@@ -39,6 +40,7 @@ __all__ = [
     "fixed_sources",
     "geology_source",
     "grade_evidence",
+    "magnetic_groups",
     "magnetic_hypothesis_prior",
     "merged_source",
     "outcome_intervals",
@@ -159,6 +161,24 @@ def calibrated_sources(
 #: magnetic high (``halo``), or it is sulphide with no magnetic expression (``non_magnetic``),
 #: so that the field says nothing about it either way.
 MAGNETIC_HYPOTHESES = ("direct", "halo", "non_magnetic")
+#: The interpretation group each magnetic reading's options belong to, as a realisation names it.
+MAGNETIC_GROUPS = {
+    "direct": "magnetite-bearing core",
+    "halo": "magnetite-destructive halo",
+    "non_magnetic": "sulphides with no magnetic expression",
+}
+
+
+def magnetic_groups(declared: dict[str, Any]) -> tuple[str, ...]:
+    """The groups the magnetic source has under the declared prior: the non-magnetic reading's
+    only where its prior is above zero (:func:`fixed_sources`)."""
+
+    prior = magnetic_hypothesis_prior(declared)
+    return tuple(
+        MAGNETIC_GROUPS[name]
+        for name in MAGNETIC_HYPOTHESES
+        if name != "non_magnetic" or prior[name] > 0
+    )
 
 
 def magnetic_hypothesis_prior(declared: dict[str, Any]) -> dict[str, float]:
@@ -379,8 +399,8 @@ def fixed_sources(
         halo = indicator_source("magnetics", halos, reliability=float(mag_spec["reliability"]))
         prior = magnetic_hypothesis_prior(mag_spec["hypothesis_prior"])
         parts = [
-            (direct, prior["direct"], "magnetite-bearing core"),
-            (halo, prior["halo"], "magnetite-destructive halo"),
+            (direct, prior["direct"], MAGNETIC_GROUPS["direct"]),
+            (halo, prior["halo"], MAGNETIC_GROUPS["halo"]),
         ]
         # Left out at a zero prior, so a specification that declares no such reading builds
         # exactly the source it built before the reading existed.
@@ -395,7 +415,7 @@ def fixed_sources(
                         ["non-magnetic"],
                     ),
                     prior["non_magnetic"],
-                    "sulphides with no magnetic expression",
+                    MAGNETIC_GROUPS["non_magnetic"],
                 )
             )
         sources.append(merged_source("magnetics", parts))

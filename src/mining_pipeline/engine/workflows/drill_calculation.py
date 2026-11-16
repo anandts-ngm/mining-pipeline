@@ -23,6 +23,7 @@ from mining_pipeline.engine.workflows.drill_targeting import (
     Context,
     _json,
     build_grid,
+    deposit_type_link,
     design_programme,
     geology_ensemble,
     geophysical_members,
@@ -50,6 +51,9 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
         rng=np.random.default_rng(int(spec.get("seed", 20261012))),
     )
     wanted = set(stages or ("holes", "geology", "surface", "targets", "designs", "holdout"))
+    # The deposit-type link reads two finished runs; one it cannot resolve is refused here,
+    # before the hours of geology rather than after them.
+    deposit_type_link(ctx)
     if "sensitivity" in wanted:
         check_variants(ctx)
     build_grid(ctx)

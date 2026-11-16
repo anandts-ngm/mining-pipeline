@@ -905,3 +905,101 @@ def test_a_declared_hole_is_scored_as_the_same_searched_design_is(tmp_path):
             channel=search.declared_channel(),
             out=tmp_path,
         )
+
+
+def _typed_model(*, typed: bool = True):
+    """Two deposit types whose targets lie apart: a skarn's magnetite core under the middle of
+    the grid, a vein's magnetite-destructive halo in its north-west corner. The magnetic
+    source's reading follows the type wholly."""
+
+    from mining_pipeline.core.interpretation.target_model import DepositTypes
+
+    _, _, z = GRID.centres()
+    below = np.broadcast_to(z[None, None, :] < GROUND, GRID.shape).ravel()
+    near = _block(400, 600, 400, 600, 200, 350).ravel()
+    far = _block(100, 250, 800, 950, 200, 350).ravel()
+    empty = np.zeros(GRID.count)
+    geology = SourceModel(
+        "geology", [BeliefLayer("g", "geology", "volume", empty, empty)], np.ones(1), ["g"]
+    )
+    magnetics = SourceModel(
+        "magnetics",
+        [
+            BeliefLayer("core", "magnetics", "volume", np.where(near & below, 0.7, 0.0), empty),
+            BeliefLayer("halo", "magnetics", "volume", np.where(far & below, 0.7, 0.0), empty),
+        ],
+        np.array([0.5, 0.5]),
+        ["core", "halo"],
+        option_groups=["core", "halo"],
+    )
+    types = DepositTypes(
+        ("skarn", "vein"),
+        np.array([0.5, 0.5]),
+        {"magnetics": {"core": np.array([1.0, 0.0]), "halo": np.array([0.0, 1.0])}},
+    )
+    return build_realisations(
+        GRID,
+        below_ground=below,
+        geology=geology,
+        classes=np.zeros((1, GRID.count), dtype=np.int8),
+        class_names=("rock",),
+        sources=[magnetics],
+        count=64,
+        belief_threshold=0.5,
+        rng=np.random.default_rng(0),
+        deposit_types=types if typed else None,
+    )
+
+
+def test_a_design_meets_the_target_of_the_type_it_reaches_and_never_that_of_the_other():
+    import json
+
+    model = _typed_model()
+    regions, _ = target_regions(model, persistence_threshold=0.4, minimum_cells=4)
+    (region,) = [r for r in regions if np.hypot(*(r["centroid"][:2] - 500.0)) < 100]
+    search = _search()
+    designs, _ = search_region(
+        model,
+        region,
+        eligible=model.below_ground,
+        terrain=_terrain,
+        boundary=box(0, 0, 1000, 1000),
+        rigs=RIGS,
+        search=search,
+        seed=4,
+    )
+    assert len(designs)
+    shares = [json.loads(text) for text in designs["hit_fraction_by_type"]]
+    # A hole aimed at the skarn's core meets it in the skarn's realisations only: the vein's
+    # target lies elsewhere, so no vein realisation puts target ground on its path.
+    assert all(share["vein"] == 0.0 for share in shares)
+    best = designs.sort_values("hit_fraction").iloc[-1].to_dict()
+    best_shares = json.loads(best["hit_fraction_by_type"])
+    assert best_shares["skarn"] == pytest.approx(1.0)
+    # Over all realisations the share is the types' mixture of their shares.
+    assert best["hit_fraction"] == pytest.approx(0.5 * best_shares["skarn"])
+    # Its log tells the types apart, so it is worth something about the type.
+    assert best["information_gain_nats"] > 0.1
+    deviated = deviation_intervals(model, best, region, search, rng=np.random.default_rng(5))
+    on_paths = json.loads(deviated["deviated_hit_fraction_by_type"])
+    assert on_paths["vein"] == 0.0 and on_paths["skarn"] > 0.5
+    assert deviated["deviated_hit_fraction"] == pytest.approx(0.5 * on_paths["skarn"])
+    # Realisations without types write the columns they always wrote.
+    plain = _typed_model(typed=False)
+    regions, _ = target_regions(plain, persistence_threshold=0.4, minimum_cells=4)
+    (region,) = [r for r in regions if np.hypot(*(r["centroid"][:2] - 500.0)) < 100]
+    designs, _ = search_region(
+        plain,
+        region,
+        eligible=plain.below_ground,
+        terrain=_terrain,
+        boundary=box(0, 0, 1000, 1000),
+        rigs=RIGS,
+        search=search,
+        seed=4,
+    )
+    assert len(designs) and "hit_fraction_by_type" not in designs
+    row = designs.iloc[0].to_dict()
+    assert "deviated_hit_fraction_by_type" not in deviation_intervals(
+        plain, row, region, search, rng=np.random.default_rng(5)
+    )

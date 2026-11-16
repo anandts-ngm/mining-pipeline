@@ -62,10 +62,21 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     return [path for path in dict.fromkeys(found) if path.exists()]
 
 
+def _shares_by_type(value) -> dict[str, float] | None:
+    """A design's crossing shares by deposit type as the drill calculation wrote them (JSON),
+    or ``None`` where it wrote none."""
+
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return {str(key): float(share) for key, share in json.loads(value).items()}
+
+
 def candidates(drill: Path) -> pd.DataFrame:
     """Every hole the drill calculation in ``drill`` forecast: its programme holes, its other
     searched options and its declared holes, each once, with the share of plausible models in
-    which it meets its target (over its deviated paths where the run forecast them)."""
+    which it meets its target (over its deviated paths where the run forecast them) and, where
+    the run's realisations carried deposit types, that share for each type
+    (``crossing_share_by_type``, on the same paths)."""
 
     folder = Path(drill) / DESIGNS
 
@@ -97,9 +108,20 @@ def candidates(drill: Path) -> pd.DataFrame:
     deviated = pd.to_numeric(
         found.get("deviated_hit_fraction", pd.Series(np.nan, index=found.index)), errors="coerce"
     )
+    nothing = pd.Series(None, index=found.index, dtype=object)
+    by_type = [
+        _shares_by_type(on_deviated) if deviated_known else _shares_by_type(on_planned)
+        for deviated_known, on_deviated, on_planned in zip(
+            deviated.notna(),
+            found.get("deviated_hit_fraction_by_type", nothing),
+            found.get("hit_fraction_by_type", nothing),
+            strict=True,
+        )
+    ]
     return found.assign(
         crossing_share=deviated.fillna(planned),
         crossing_basis=np.where(deviated.notna(), "deviated paths", "planned path"),
+        crossing_share_by_type=pd.Series(by_type, index=found.index, dtype=object),
         entry_m=pd.to_numeric(found["entry_m_p50"], errors="coerce"),
         exit_m=pd.to_numeric(found["exit_m_p50"], errors="coerce"),
     )
@@ -316,7 +338,47 @@ def _programme_value(group: pd.DataFrame | None) -> dict[str, Any]:
     }
 
 
-def _hole_row(item, tested, targets, information, drilling, decided) -> dict[str, Any]:
+#: How a hole's value of information was taken, by whether its crossing shares are by type.
+INFORMATION_BASES = {
+    False: "crossing share times the value of a crossing hole's information",
+    True: "crossing shares by deposit type: a crossing and a miss both inform",
+}
+
+
+def _information(item, rows, information, results, rule) -> dict[tuple[str, str], dict[str, Any]]:
+    """The value of the hole ``item``'s information about each of its tested targets (``rows``)
+    with its standard error: by its crossing shares by deposit type where the drill calculation
+    recorded them (``information_value.crossing_value_by_type``), a type it drew no realisation
+    of taking the hole's overall share, which says nothing about that type; else its crossing
+    share times the target's value given crossing."""
+
+    from mining_pipeline.core.economics.information_value import crossing_value_by_type
+
+    share = float(item["crossing_share"]) if math.isfinite(item["crossing_share"]) else 0.0
+    by_type = item.get("crossing_share_by_type")
+    found = {}
+    for key, target, _row in rows:
+        if not by_type:
+            given = information[key]
+            found[key] = {
+                "value": share * given["value_of_information_given_crossing_usd"],
+                "se": share * given["value_of_information_se_usd"],
+            }
+            continue
+        shares = {kind: float(by_type.get(kind, share)) for kind in target.weights}
+        valued = crossing_value_by_type(results[key], target, rule, shares)
+        found[key] = {
+            "value": valued["value_of_information_usd"],
+            "se": valued["value_of_information_se_usd"],
+            "on_miss": valued["value_of_information_on_miss_usd"],
+            "at_overall_share": sorted(kind for kind in target.weights if kind not in by_type),
+        }
+    return found
+
+
+def _hole_row(
+    item, tested, targets, information, results, rule, drilling, decided
+) -> dict[str, Any]:
     from mining_pipeline.core.economics.information_value import classify
 
     share = float(item["crossing_share"]) if math.isfinite(item["crossing_share"]) else 0.0
@@ -325,9 +387,9 @@ def _hole_row(item, tested, targets, information, drilling, decided) -> dict[str
     # A hole aimed at a target volume the realisations do not decide may still learn something,
     # but it cannot be a resource hole: whether the volume is there is itself undecided.
     go = [(key, row) for key, _target, row in rows if row["decision"] == "go" and region_decided]
-    voi = {
-        key: share * information[key]["value_of_information_given_crossing_usd"] for key, *_ in rows
-    }
+    learnt = _information(item, rows, information, results, rule)
+    voi = {key: found["value"] for key, found in learnt.items()}
+    by_type = item.get("crossing_share_by_type")
     if go:
         shown, row = max(go, key=lambda pair: pair[1]["value_mean_usd"])
     elif rows:
@@ -354,6 +416,7 @@ def _hole_row(item, tested, targets, information, drilling, decided) -> dict[str
         "deviated_hit_fraction": item.get("deviated_hit_fraction"),
         "crossing_share": share,
         "crossing_basis": item["crossing_basis"],
+        "crossing_share_by_type": json.dumps(by_type) if by_type else None,
         "entry_m_p50": item["entry_m"],
         "exit_m_p50": item["exit_m"],
         "information_gain_nats": item.get("information_gain_nats"),
@@ -371,13 +434,41 @@ def _hole_row(item, tested, targets, information, drilling, decided) -> dict[str
         "information_target": best[1] if best else None,
         "information_target_kind": best[0] if best else None,
         "value_of_information_usd": value,
-        "value_of_information_se_usd": share * information[best]["value_of_information_se_usd"]
-        if best
-        else 0.0,
+        "value_of_information_se_usd": learnt[best]["se"] if best else 0.0,
+        "information_basis": INFORMATION_BASES[bool(by_type)],
+        "value_of_information_on_miss_usd": learnt[best].get("on_miss") if best else None,
+        "types_at_overall_crossing_share": "; ".join(learnt[best].get("at_overall_share", []))
+        if best and by_type
+        else None,
         "hole_cost_usd": cost,
         "net_value_of_information_usd": value - cost,
         "hole_class": classify(bool(go), value, cost),
     }
+
+
+def _crossing_record(drill: Path, hypotheses_run: str, found: pd.DataFrame) -> dict[str, Any]:
+    """How the candidates' crossings were read: how many carry crossing shares by deposit type,
+    and the drill calculation's deposit-type link where it declared one, with whether it drew
+    its types from the deposit-hypotheses run read here."""
+
+    summary = Path(drill) / "05_targets" / "Target_Summary.json"
+    link = (
+        json.loads(summary.read_text(encoding="utf-8")).get("deposit_types")
+        if summary.is_file()
+        else None
+    )
+    record: dict[str, Any] = {
+        "holes_with_shares_by_type": int(found["crossing_share_by_type"].notna().sum()),
+        "rule": METHOD_CROSSING,
+        "drill_deposit_types": None,
+    }
+    if link:
+        record["drill_deposit_types"] = {
+            key: link.get(key)
+            for key in ("hypotheses_run", "value_run", "target", "include_barren", "prior")
+        }
+        record["same_hypotheses_run"] = link.get("hypotheses_run") == hypotheses_run
+    return record
 
 
 def execute(
@@ -389,6 +480,7 @@ def execute(
     from mining_pipeline.core.economics.deposit_value import Decision
     from mining_pipeline.core.economics.information_value import (
         CLASSES,
+        crossing_results,
         hole_readings,
         information_value,
         tested_targets,
@@ -434,14 +526,36 @@ def execute(
     targets = _targets(values, rule, _evidence_held(hypotheses))
     tested = tested_targets(found, hypotheses.areas, hypotheses.bodies)
     wanted = sorted({key for keys in tested.values() for key in keys if key in targets})
+    # Each target's results are drawn once and read by every hole into it, whether the hole's
+    # value is taken by its crossing shares by type or by one share.
+    results = {
+        key: crossing_results(compiled, targets[key][0], draws=spec.draws, seed=spec.seed)
+        for key in wanted
+    }
     information = {
-        key: information_value(compiled, targets[key][0], rule, draws=spec.draws, seed=spec.seed)
+        key: information_value(
+            compiled,
+            targets[key][0],
+            rule,
+            draws=spec.draws,
+            seed=spec.seed,
+            results=results[key],
+        )
         for key in wanted
     }
     holes = _rank(
         pd.DataFrame(
             [
-                _hole_row(item, tested[item["hole_id"]], targets, information, drilling, decided)
+                _hole_row(
+                    item,
+                    tested[item["hole_id"]],
+                    targets,
+                    information,
+                    results,
+                    rule,
+                    drilling,
+                    decided,
+                )
                 for item in found.to_dict("records")
             ]
         )
@@ -498,10 +612,27 @@ def execute(
         "licence": {"path": compiled.paths.get("licence"), "barren": compiled.barren},
         "not_worth_drilling": holes.loc[holes["hole_class"] == CLASSES[2], "hole_id"].tolist(),
         "target_volumes_decided": decided,
+        "crossing": _crossing_record(drill, hypotheses.run_id, found),
     }
     return product.write_hole_values(Path(output), holes=holes, targets=target_rows, facts=facts)
 
 
+#: How a hole's meeting its target enters the value of its information.
+METHOD_CROSSING = (
+    "A hole learns about a target's evidence only where it meets the target. Where the drill "
+    "calculation's realisations carry no deposit type, meeting it is no likelier under one type "
+    "than another: the value is the mean gain given crossing times the share of the plausible "
+    "models in which the hole meets its target (over its deviated paths where the run forecast "
+    "them), and a miss, logging ground beside the target, leaves the weights as they are. Where "
+    "they carry types, the hole meets the target with the share of its true type's "
+    "realisations (crossing_share_by_type): in each drawn result the type is drawn by the "
+    "target's relative weight, a crossing hole reads the evidence and that it crossed, a hole "
+    "that misses reads that it missed, and the weights over the types are updated by both, the "
+    "crossing by each type's share and the miss by one less it; the expectation over crossing "
+    "and missing is taken exactly in each draw. A type the calculation drew no realisation of "
+    "(types_at_overall_crossing_share) takes the hole's overall share, which says nothing about "
+    "it. Where every type shares one share this is that share times the value given crossing."
+)
 #: The method as the facts and the summary state it.
 METHOD = (
     "Value of information (Eidsvik, Mukerji and Bhattacharjya 2015): how much better the go/no-go "
@@ -541,12 +672,11 @@ METHOD = (
     "it outweighs the shortfalls the other results save: following the rule after such a hole "
     "is expected to pay less than following it now. Where the floor decides nothing, now or "
     "after any result, no gain is negative.",
-    "The value of a hole's information is the largest over its tested targets of the mean gain "
-    "times the share of the drill calculation's plausible models in which the hole meets its "
-    "target (over its deviated paths where the run forecast them), since a hole that misses logs "
-    "ground beside the target; the largest, not the sum, because an area and the bodies in it "
-    "are framings of the same ground. The target it is of is named with it "
+    "The value of a hole's information is the largest over its tested targets of its value "
+    "about each (information_basis); the largest, not the sum, because an area and the bodies "
+    "in it are framings of the same ground. The target it is of is named with it "
     "(information_target).",
+    METHOD_CROSSING,
     "The values of holes whose value is of the same target are alternatives, not a sum: a "
     "second hole into a target reads the same kinds of evidence as the first, which the first's "
     "result would already hold, so it adds nothing to what is learnt about the target's deposit "

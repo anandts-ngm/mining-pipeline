@@ -1,0 +1,358 @@
+"""A drill calculation linked to the deposit models: every realisation is drawn as a deposit
+type of a deposit-hypotheses run, the magnetic readings follow the type's catalogue row, and each
+realisation holds a deposit of its type drawn from the deposit-value run that valued that run."""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from shapely.geometry import box
+
+from mining_pipeline.core.drilling.hole_evidence import no_hole_evidence
+from mining_pipeline.core.interpretation import evidence_sources
+from mining_pipeline.core.interpretation.deposit_models import load_licence
+from mining_pipeline.core.interpretation.evidence_sources import MAGNETIC_GROUPS
+from mining_pipeline.core.interpretation.target_model import SourceModel
+from mining_pipeline.core.interpretation.target_sources import depth_below_ground
+from mining_pipeline.core.interpretation.volume_stack import BeliefLayer
+from mining_pipeline.engine.workflows import drill_holdout, drill_targeting
+from tests.helpers import deposit_runs
+from tests.test_deposit_value import PRIORS
+from tests.test_grade_model import GRID, GROUND, _terrain
+from tests.test_hole_value import _economics
+
+AREA = "Porphyry ground"
+TARGETS = [
+    ("area", AREA, AREA, box(0, 0, 1000, 1000), 0.0, 200.0,
+     {"intrusion_proximity": ["inside"], "host_rock": ["felsic_intrusive"]}),
+    ("area", "Open ground", "Open ground", box(2000, 0, 3000, 1000), 0.0, 200.0,
+     {"intrusion_proximity": ["proximal"]}),
+    ("body", "open body", "Open ground", box(2300, 300, 2700, 700), 50.0, 250.0,
+     {"ip": ["chargeable_resistive"]}),
+]  # fmt: skip
+#: The catalogue's magnetic levels each reading stands for, as the Nudengiin Khar script reads
+#: them: a magnetite core is the direct level, a magnetite-destructive halo the halo and the
+#: adjacent levels, and a target the field does not mark the absent level.
+GROUPS = {
+    MAGNETIC_GROUPS["direct"]: ["direct"],
+    MAGNETIC_GROUPS["halo"]: ["halo", "adjacent"],
+    MAGNETIC_GROUPS["non_magnetic"]: ["absent"],
+}
+
+
+def _runs(tmp_path: Path) -> dict[str, Path]:
+    """A licence file, a deposit-hypotheses run of two areas and its valuation."""
+
+    from mining_pipeline.engine.workflows.deposit_value import execute as value
+
+    catalogue = deposit_runs.catalogue_with_library(tmp_path)
+    licence = deposit_runs.licence(tmp_path, PRIORS, catalogue)
+    hypotheses = deposit_runs.hypotheses_run(tmp_path / "hypotheses", licence, TARGETS)
+    economics = tmp_path / "mine_economics.json"
+    economics.write_text(json.dumps(_economics()), encoding="utf-8")
+    spec = {
+        "project": "Test licence",
+        "epsg": deposit_runs.EPSG,
+        "hypotheses": licence.name,
+        "economics": economics.name,
+        "draws": 2_000,
+        "seed": 7,
+    }
+    (tmp_path / "deposit_value.json").write_text(json.dumps(spec), encoding="utf-8")
+    valued = tmp_path / "value"
+    value(tmp_path / "deposit_value.json", valued, hypotheses_run=hypotheses)
+    (valued / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "interpretation.deposit-value"}), encoding="utf-8"
+    )
+    return {"licence": licence, "hypotheses": hypotheses, "value": valued}
+
+
+def _deposit_weights(runs) -> dict[str, float]:
+    """The area's relative weights over the deposit models, barren ground left out."""
+
+    from mining_pipeline.products.deposit_hypotheses import read_results
+
+    weights = read_results(runs["hypotheses"]).posteriors(AREA, "area")
+    deposits = {k: w for k, w in weights.items() if k != "barren_lithology"}
+    return {k: w / sum(deposits.values()) for k, w in deposits.items()}
+
+
+def _mixture(runs) -> dict[str, float]:
+    """The magnetic readings' prior as the Nudengiin Khar script derives it: the catalogue's
+    magnetic rows weighted by the area's relative weights over the deposit models."""
+
+    rows = load_licence(runs["licence"]).model.likelihoods["magnetic"]
+    weights = _deposit_weights(runs)
+    direct = sum(w * rows[k]["direct"] for k, w in weights.items())
+    halo = sum(w * (rows[k]["halo"] + rows[k]["adjacent"]) for k, w in weights.items())
+    return {"direct": direct, "halo": halo, "non_magnetic": 1.0 - direct - halo}
+
+
+def _link(runs, **changes) -> dict:
+    return {
+        "hypotheses": runs["licence"].name,
+        "hypotheses_run": "hypotheses",
+        "value_run": "value",
+        "target": {"kind": "area", "name": AREA},
+        "include_barren": False,
+        "sources": {
+            "magnetics": {
+                "kind": "magnetic",
+                "groups": GROUPS,
+                "basis": "test: the readings the catalogue's levels stand for",
+            }
+        },
+        "basis": "test",
+        **changes,
+    }
+
+
+def _context(tmp_path: Path, runs, *, link=None, prior=None) -> drill_targeting.Context:
+    sources = {"magnetics": {"hypothesis_prior": prior or _mixture(runs), "reliability": 0.7}}
+    targets = {
+        "realisations": 600,
+        "belief_threshold": 0.5,
+        "persistence_threshold": 0.4,
+        "minimum_cells": 4,
+        "sources": sources,
+    }
+    if link is not False:
+        targets["deposit_types"] = link or _link(runs)
+    return drill_targeting.Context(
+        spec={"seed": 3, "targets": targets},
+        spec_dir=tmp_path,
+        output=tmp_path / "run",
+        rng=np.random.default_rng(0),
+        terrain=_terrain,
+        grid=GRID,
+    )
+
+
+#: Where the magnetite core and the halo of every magnetic option put the target.
+BLOCK = (
+    (np.arange(GRID.shape[0])[:, None, None] >= 4)
+    & (np.arange(GRID.shape[0])[:, None, None] < 9)
+    & (np.arange(GRID.shape[1])[None, :, None] >= 6)
+    & (np.arange(GRID.shape[1])[None, :, None] < 12)
+    & (np.arange(GRID.shape[2])[None, None, :] < 6)
+).ravel()
+
+
+def _shared(ctx) -> drill_targeting.SharedEvidence:
+    """The magnetic source as ``evidence_sources.fixed_sources`` merges it: two options of each
+    reading that marks the target, both over one block, and the silent reading."""
+
+    nx, ny = GRID.shape[:2]
+    depth = depth_below_ground(GRID, np.full((nx, ny), GROUND))
+    below = depth > 0
+    empty = np.zeros(GRID.count)
+    prior = evidence_sources.magnetic_hypothesis_prior(
+        ctx.spec["targets"]["sources"]["magnetics"]["hypothesis_prior"]
+    )
+
+    def reading(name, strength):
+        labels = [f"{name}{k}" for k in range(len(strength))]
+        layers = [
+            BeliefLayer(label, "magnetics", "volume", np.where(BLOCK, s, 0.0), empty)
+            for label, s in zip(labels, strength, strict=True)
+        ]
+        return SourceModel("magnetics", layers, np.ones(len(layers)), labels)
+
+    silent = SourceModel(
+        "magnetics",
+        [BeliefLayer("non-magnetic", "magnetics", "volume", empty, empty)],
+        np.ones(1),
+        ["non-magnetic"],
+    )
+    parts = [
+        (reading("direct", (0.6, 0.7)), prior["direct"], MAGNETIC_GROUPS["direct"]),
+        (reading("halo", (0.55, 0.65)), prior["halo"], MAGNETIC_GROUPS["halo"]),
+    ]
+    if prior["non_magnetic"] > 0:
+        parts.append((silent, prior["non_magnetic"], MAGNETIC_GROUPS["non_magnetic"]))
+    evidence = no_hole_evidence(())
+    targets = ctx.spec["targets"]
+    intervals = evidence_sources.outcome_intervals(evidence, targets)
+    cells = evidence_sources.interval_cells(
+        evidence, intervals, GRID, terrain=_terrain, draws=2, rng=np.random.default_rng(1)
+    )
+    return drill_targeting.SharedEvidence(
+        geology={"classes": np.zeros((1, GRID.count), dtype=np.int8)},
+        geology_layer=SourceModel(
+            "geology", [BeliefLayer("g", "geology", "volume", empty, empty)], np.ones(1), ["g"]
+        ),
+        fixed=[evidence_sources.merged_source("magnetics", parts)],
+        depth=depth,
+        below=below,
+        intervals=intervals,
+        cells=cells,
+    )
+
+
+def _targets(ctx):
+    evidence = no_hole_evidence(())
+    return drill_targeting.target_model(ctx, evidence, _shared(ctx), rng=np.random.default_rng(5))
+
+
+def test_every_realisation_holds_a_deposit_type_and_a_deposit_of_it(tmp_path):
+    from mining_pipeline.products.deposit_value import read_results
+
+    runs = _runs(tmp_path)
+    ctx = _context(tmp_path, runs)
+    found = _targets(ctx)
+    model = found["model"]
+    weights = _deposit_weights(runs)
+    # The prior over types is the area's relative weights over the deposit models.
+    assert model.deposit_types == tuple(weights)
+    # The run draws the realisations the persistence rule asks for at its bar of 0.4.
+    count = model.count
+    assert count == 2400
+    counts = np.bincount(model.deposit_type, minlength=len(weights))
+    assert np.abs(counts - count * np.array(list(weights.values()))).max() <= 1
+    table = pd.read_csv(ctx.output / "05_targets" / "Realisations.csv")
+    assert len(table) == count and (table["realisation"] == np.arange(count)).all()
+    assert (table["deposit_type"] == [model.deposit_types[k] for k in model.deposit_type]).all()
+    assert table["group"].str.startswith("deposit type=").all()
+    assert {"option_geology", "option_magnetics"} <= set(table.columns)
+    # Each deposit is a draw of its own type's grade-tonnage models, as the value run drew and
+    # valued it at the area's mining method.
+    draws = read_results(runs["value"]).draws()
+    drawn = table[table["valued"] == "valued"].merge(
+        draws, on=["grade_tonnage_model", "draw", "method"], suffixes=("", "_run")
+    )
+    assert len(drawn) == (table["valued"] == "valued").sum() > 0
+    assert (drawn["type"] == drawn["deposit_type"]).all()
+    assert drawn["value_usd"].to_numpy() == pytest.approx(drawn["value_usd_run"].to_numpy())
+    models = table.groupby("deposit_type")["grade_tonnage_model"].unique()
+    assert set(models["porphyry_cu_mo"]) == {"porphyry_cu_mo_2008"}
+    assert set(models["polymetallic_vein"]) <= {"polymetallic_veins", "polymetallic_replacement"}
+    # A type the value run does not value is worth nothing, and recorded so.
+    gold = table[table["deposit_type"] == "intrusion_related_gold"]
+    assert len(gold) and (gold["valued"] == "not valued").all()
+    assert (gold["value_usd"] == 0.0).all()
+    # Only the realisations that put the target in the volume hold a deposit there.
+    summary = json.loads((ctx.output / "05_targets" / "Target_Summary.json").read_text())
+    block = summary["deposit_types"]
+    (region,) = block["regions"]
+    held = table[f"target_in_{region}"]
+    silent = table["option_magnetics"] == "non-magnetic"
+    assert silent.any() and not held[silent].any() and held[~silent].all()
+    worth = table[f"value_in_{region}_usd"]
+    assert (worth[~held] == 0.0).all()
+    assert worth[held].to_numpy() == pytest.approx(table["value_usd"][held].to_numpy())
+    assert block["regions"][region]["mean_value_usd"] == pytest.approx(worth.mean())
+    assert block["regions"][region]["share_holding_target"] == pytest.approx(held.mean())
+    # The record says what the run read and what the groups now are.
+    assert block["hypotheses_run"] == "hypotheses" and block["value_run"] == "value"
+    assert block["prior"] == pytest.approx(weights)
+    assert block["realisations_by_type"] == dict(zip(weights, counts.tolist(), strict=True))
+    assert "deposit type first" in block["groups"]
+    assert block["file"] == "Realisations.csv"
+    magnetics = block["sources"]["magnetics"]
+    # Over all realisations the readings are drawn as the declared shares draw them, since the
+    # shares are the types' mixture of the catalogue's rows.
+    assert magnetics["marginal"] == pytest.approx(magnetics["declared_shares"])
+    assert not any("declared shares are not read" in note for note in ctx.notes)
+    rows = load_licence(runs["licence"]).model.likelihoods["magnetic"]
+    porphyry = magnetics["given_type"]["porphyry_cu_mo"]
+    assert porphyry[MAGNETIC_GROUPS["halo"]] == pytest.approx(
+        rows["porphyry_cu_mo"]["halo"] + rows["porphyry_cu_mo"]["adjacent"]
+    )
+
+
+def test_the_same_seed_repeats_the_types_and_the_deposits(tmp_path):
+    runs = _runs(tmp_path)
+    tables = []
+    for name in ("first", "again"):
+        ctx = _context(tmp_path, runs)
+        ctx.output = tmp_path / name
+        _targets(ctx)
+        tables.append(pd.read_csv(ctx.output / "05_targets" / "Realisations.csv"))
+    pd.testing.assert_frame_equal(tables[0], tables[1])
+
+
+def test_barren_ground_is_a_type_only_where_declared_and_shares_apart_are_noted(tmp_path):
+    runs = _runs(tmp_path)
+    ctx = _context(tmp_path, runs, link=_link(runs, include_barren=True))
+    found = _targets(ctx)
+    assert "barren_lithology" in found["model"].deposit_types
+    table = pd.read_csv(ctx.output / "05_targets" / "Realisations.csv")
+    barren = table[table["deposit_type"] == "barren_lithology"]
+    assert len(barren) and (barren["valued"] == "worthless").all()
+    assert (barren["value_usd"] == 0.0).all()
+    # With barren ground among the types, the readings are no longer drawn as the declared
+    # shares (the deposit models' mixture) draw them, and a note says the shares are not read.
+    assert any("declared shares are not read" in note for note in ctx.notes)
+
+
+def test_a_specification_without_the_link_builds_the_realisations_it_always_built(tmp_path):
+    runs = _runs(tmp_path)
+    plain = _context(tmp_path, runs, link=False)
+    found = _targets(plain)
+    assert found["model"].deposit_type is None
+    assert not (plain.output / "05_targets" / "Realisations.csv").exists()
+    summary = json.loads((plain.output / "05_targets" / "Target_Summary.json").read_text())
+    assert "deposit_types" not in summary
+    assert drill_targeting.deposit_link_source_paths(plain.spec, plain.path) == []
+
+
+def test_a_link_that_cannot_be_resolved_is_refused_before_anything_is_calculated(tmp_path):
+    runs = _runs(tmp_path)
+
+    def refused(match, *, link=None, prior=None):
+        ctx = _context(tmp_path, runs, link=link, prior=prior)
+        with pytest.raises(ValueError, match=match):
+            drill_targeting.deposit_type_link(ctx)
+
+    refused("ranks no area 'Nowhere'", link=_link(runs, target={"kind": "area", "name": "Nowhere"}))
+    sources = copy.deepcopy(_link(runs)["sources"])
+    sources["magnetics"]["groups"] = {**GROUPS, MAGNETIC_GROUPS["halo"]: ["halo"]}
+    refused(r"no group stands for magnetic's \['adjacent'\]", link=_link(runs, sources=sources))
+    sources["magnetics"]["groups"] = {**GROUPS, MAGNETIC_GROUPS["halo"]: ["halo", "absent"]}
+    refused("more than one option group", link=_link(runs, sources=sources))
+    sources["magnetics"] = {**sources["magnetics"], "kind": "gravity", "groups": GROUPS}
+    refused("scores no 'gravity'", link=_link(runs, sources=sources))
+    renamed = {"ip": copy.deepcopy(_link(runs)["sources"]["magnetics"])}
+    refused("targets.sources does not declare", link=_link(runs, sources=renamed))
+    # Without a non-magnetic reading the source has no group for the absent level.
+    refused("under its hypothesis_prior", prior={"direct": 0.5, "halo": 0.5})
+    with pytest.raises(ValueError, match="include_barren"):
+        drill_targeting.deposit_type_link(
+            _context(
+                tmp_path, runs, link={k: v for k, v in _link(runs).items() if k != "include_barren"}
+            )
+        )
+    # A value run that valued another deposit-hypotheses run is refused.
+    facts = next((runs["value"] / "package").glob("*_Deposit_Value_Facts.json"))
+    record = json.loads(facts.read_text(encoding="utf-8"))
+    facts.write_text(json.dumps({**record, "hypotheses_run": "other"}), encoding="utf-8")
+    refused("valued other, not hypotheses")
+
+
+def test_the_run_binds_what_the_link_reads_and_a_variant_cannot_set_shares_it_replaces(tmp_path):
+    runs = _runs(tmp_path)
+    ctx = _context(tmp_path, runs)
+    bound = {
+        path.resolve() for path in drill_targeting.deposit_link_source_paths(ctx.spec, ctx.path)
+    }
+    package = runs["value"] / "package"
+    assert {
+        runs["licence"].resolve(),
+        (tmp_path / "deposit_models.json").resolve(),
+        (runs["hypotheses"] / "package" / "tables" / "area_rankings.csv").resolve(),
+        (package / "tables" / "target_types.csv").resolve(),
+        next(package.glob("*_Deposit_Value_Draws.parquet")).resolve(),
+    } <= bound
+    shares = {"targets.sources.magnetics.hypothesis_prior": {"direct": 0.5, "halo": 0.5}}
+    with pytest.raises(ValueError, match="which the deposit-type link replaces"):
+        drill_targeting.check_link_overrides(ctx.spec, shares)
+    drill_targeting.check_link_overrides(ctx.spec, {**shares, "targets.deposit_types": None})
+    drill_targeting.check_link_overrides(ctx.spec, {"targets.belief_threshold": 0.4})
+    ctx.spec["sensitivity"] = {"variants": [{"name": "own_shares", "overrides": shares}]}
+    with pytest.raises(ValueError, match="own_shares"):
+        drill_holdout.check_variants(ctx)

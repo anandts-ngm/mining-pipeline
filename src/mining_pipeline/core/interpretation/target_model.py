@@ -21,6 +21,12 @@ cell near the bar can fall on either side of it with another draw. With a
 decided: the lower end of its Wilson score interval reaches the bar. Cells that could reach it
 but are not decided make *undecided* volumes, reported beside the target volumes and never
 searched for holes.
+
+With :class:`DepositTypes` every realisation also carries a deposit type, drawn first by the
+types' prior, and the sources linked to the types draw their options given it: a type that
+seldom shows magnetite draws the magnetic reading of a magnetite core seldom. Options are then
+no longer drawn independently of each other across the linked sources, and meeting the target
+can be likelier under one type than under another.
 """
 
 from __future__ import annotations
@@ -28,7 +34,7 @@ from __future__ import annotations
 import hashlib
 import math
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from statistics import NormalDist
 
@@ -43,6 +49,7 @@ from mining_pipeline.core.interpretation.volume_stack import (
 
 __all__ = [
     "ActiveCells",
+    "DepositTypes",
     "PackedTargets",
     "PersistenceRule",
     "RealisationSet",
@@ -273,14 +280,109 @@ def draw_options(
 
     if count < 1:
         raise ValueError("at least one realisation is needed")
-    out = {}
-    for name, weights in weights_by_source.items():
-        p = np.asarray(weights, dtype=float)
-        p = p / p.sum()
-        positions = (rng.random() + np.arange(count)) / count
-        chosen = np.minimum(np.searchsorted(np.cumsum(p), positions), len(p) - 1)
-        out[name] = rng.permutation(chosen)
-    return out
+    return {name: _stratified(weights, count, rng) for name, weights in weights_by_source.items()}
+
+
+def _stratified(weights, count: int, rng) -> np.ndarray:
+    """``count`` draws of one set of options by systematic resampling, in random order."""
+
+    p = np.asarray(weights, dtype=float)
+    p = p / p.sum()
+    positions = (rng.random() + np.arange(count)) / count
+    chosen = np.minimum(np.searchsorted(np.cumsum(p), positions), len(p) - 1)
+    return rng.permutation(chosen)
+
+
+@dataclass(frozen=True, eq=False)
+class DepositTypes:
+    """The deposit types a realisation is drawn from, and the sources whose options follow them.
+
+    ``names`` are the types and ``prior`` their weights. ``linked`` gives, for each source whose
+    options follow the type, the probability of each of its option groups under each type
+    (``{source: {group: (types,) array}}``), every type's probabilities summing to one over the
+    source's groups. A linked source draws a group by the realisation's type and an option
+    within the group by the options' own weights (:meth:`option_weights`), so where the
+    source's group shares are the types' mixture of these rows, the options are drawn as often
+    over all realisations as the source's own weights draw them.
+    """
+
+    names: tuple[str, ...]
+    prior: np.ndarray
+    linked: Mapping[str, Mapping[str, np.ndarray]]
+
+    def __post_init__(self) -> None:
+        if not self.names or len(set(self.names)) != len(self.names):
+            raise ValueError("deposit types must be named, each once")
+        prior = np.asarray(self.prior, dtype=float)
+        if prior.shape != (len(self.names),):
+            raise ValueError("one prior weight per deposit type")
+        if not np.isfinite(prior).all() or (prior < 0).any() or prior.sum() <= 0:
+            raise ValueError("deposit type priors must be finite, nonnegative and not all zero")
+        object.__setattr__(self, "prior", prior / prior.sum())
+        for source, groups in self.linked.items():
+            if not groups:
+                raise ValueError(f"{source}: a linked source names its option groups")
+            rows = np.array([np.asarray(given, dtype=float) for given in groups.values()])
+            if rows.shape != (len(groups), len(self.names)):
+                raise ValueError(f"{source}: one probability per deposit type for each group")
+            if not np.isfinite(rows).all() or (rows < 0).any():
+                raise ValueError(f"{source}: group probabilities must be finite and nonnegative")
+            if not np.allclose(rows.sum(axis=0), 1.0, atol=1e-9):
+                raise ValueError(f"{source}: every type's group probabilities must sum to one")
+
+    def option_weights(self, source: SourceModel) -> np.ndarray:
+        """(types, options): each option's probability under each type, its group's probability
+        under the type times its share of its group's weight."""
+
+        if source.option_groups is None:
+            raise ValueError(f"{source.name} has no option groups for the deposit types to choose")
+        declared = self.linked[source.name]
+        labels = np.asarray(source.option_groups, dtype=object)
+        present = set(source.option_groups)
+        missing = sorted(set(declared) - present)
+        if missing:
+            raise ValueError(f"the deposit-type link names {missing}, which {source.name} lacks")
+        unnamed = sorted(present - set(declared))
+        if unnamed:
+            raise ValueError(f"the deposit-type link does not name {source.name}'s {unnamed}")
+        weights = np.asarray(source.option_weights, dtype=float)
+        out = np.zeros((len(self.names), len(weights)))
+        for group, given in declared.items():
+            members = labels == group
+            share = weights[members]
+            # A group its source was given no share of keeps its options but not their relative
+            # weights; they are drawn alike, as every grouped source weighs its own options.
+            within = share / share.sum() if share.sum() > 0 else np.full(share.size, 1 / share.size)
+            out[:, members] = np.outer(np.asarray(given, dtype=float), within)
+        return out
+
+    def draw(
+        self, sources: Sequence[SourceModel], count: int, rng
+    ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+        """Each realisation's type and each source's option.
+
+        The types are drawn stratified by the prior. A linked source's options are drawn
+        stratified within each type's realisations by :meth:`option_weights`, so each type
+        meets each of its readings as often as its row gives it; any other source is drawn as
+        :func:`draw_options` draws it.
+        """
+
+        if count < 1:
+            raise ValueError("at least one realisation is needed")
+        kinds = _stratified(self.prior, count, rng)
+        draws: dict[str, np.ndarray] = {}
+        for source in sources:
+            if source.name not in self.linked:
+                draws[source.name] = _stratified(source.option_weights, count, rng)
+                continue
+            given = self.option_weights(source)
+            chosen = np.zeros(count, dtype=np.intp)
+            for kind in range(len(self.names)):
+                rows = np.flatnonzero(kinds == kind)
+                if rows.size:
+                    chosen[rows] = _stratified(given[kind], rows.size, rng)
+            draws[source.name] = chosen
+        return kinds, draws
 
 
 def grid_cell_index(grid: VoxelGrid, xyz) -> np.ndarray:
@@ -374,10 +476,34 @@ class RealisationSet:
     #: Per source, the largest target mass any realisation committed in any cell: the most
     #: belief that source can give a cell on its own, to compare with ``belief_threshold``.
     source_largest_target: dict[str, float] = field(default_factory=dict)
+    #: The deposit types the realisations were drawn from (:class:`DepositTypes`), and each
+    #: realisation's, as an index into them; empty and ``None`` where none were.
+    deposit_types: tuple[str, ...] = ()
+    deposit_type: np.ndarray | None = None
 
     @property
     def count(self) -> int:
         return int(self.target.shape[0])
+
+    def share_by_type(self, flags) -> dict[str, float]:
+        """The weighted share of each deposit type's realisations in which ``flags`` (one per
+        realisation) holds; types no realisation was drawn as are left out, and without
+        deposit types there are none."""
+
+        if self.deposit_type is None:
+            return {}
+        size = len(self.deposit_types)
+        total = np.bincount(self.deposit_type, weights=self.weights, minlength=size)
+        held = np.bincount(
+            self.deposit_type,
+            weights=self.weights * np.asarray(flags, dtype=float),
+            minlength=size,
+        )
+        return {
+            name: float(held[k] / total[k])
+            for k, name in enumerate(self.deposit_types)
+            if total[k] > 0
+        }
 
     def cell_index(self, xyz) -> np.ndarray:
         """Flat cell index of each point, -1 outside the grid."""
@@ -405,6 +531,7 @@ def build_realisations(
     rng,
     progress: Callable[[int, int], None] | None = None,
     dependent: Sequence[Sequence[str]] = (),
+    deposit_types: DepositTypes | None = None,
 ) -> RealisationSet:
     """Sample realisations, combine their sources, and summarise every cell.
 
@@ -412,6 +539,10 @@ def build_realisations(
     index is also the row of ``classes`` used to predict what a hole would log. ``dependent``
     names groups of sources that are not independent evidence; each group is combined by the
     cautious rule before Dempster's rule (``volume_stack.combine_sources``).
+
+    With ``deposit_types`` each realisation draws a deposit type first and the linked sources
+    their options given it (:meth:`DepositTypes.draw`); the type then leads the realisation's
+    interpretation group, so an information gain is about the type as well as the readings.
     """
 
     cells = grid.count
@@ -427,7 +558,16 @@ def build_realisations(
     unknown = sorted({name for group in dependent for name in group} - set(names))
     if unknown:
         raise ValueError(f"dependent sources name no declared source: {', '.join(unknown)}")
-    draws = draw_options({s.name: s.option_weights for s in every}, count, rng)
+    kinds = None
+    type_names: tuple[str, ...] = ()
+    if deposit_types is None:
+        draws = draw_options({s.name: s.option_weights for s in every}, count, rng)
+    else:
+        unlinked = sorted(set(deposit_types.linked) - set(names))
+        if unlinked:
+            raise ValueError(f"deposit types are linked to no declared source: {unlinked}")
+        type_names = tuple(deposit_types.names)
+        kinds, draws = deposit_types.draw(every, count, rng)
     group_labels = []
     for r in range(count):
         parts = [
@@ -435,6 +575,8 @@ def build_realisations(
             for s in every
             if s.option_groups is not None
         ]
+        if kinds is not None:
+            parts.insert(0, f"deposit type={type_names[kinds[r]]}")
         group_labels.append("; ".join(parts) or "all")
     group_names, groups = np.unique(np.asarray(group_labels), return_inverse=True)
     # Only cells below ground are combined; everything above stays uncommitted. Working on
@@ -503,6 +645,8 @@ def build_realisations(
         belief_threshold=belief_threshold,
         draws=draws,
         source_largest_target=largest,
+        deposit_types=type_names,
+        deposit_type=kinds,
     )
 
 

@@ -525,6 +525,21 @@ class ValueRun:
         rule = self.facts["settings"]["decision"]
         return {name: float(rule[name]["value"]) for name in DECISION_SETTINGS}
 
+    def draws_file(self) -> Path:
+        """The run's ``<stem>_Draws.parquet``."""
+
+        found = sorted((self.folder / FOLDER).glob("*_Deposit_Value_Draws.parquet"))
+        if len(found) != 1:
+            raise ValueError(f"{self.run_id} holds {len(found)} draws files, not 1")
+        return found[0]
+
+    def draws(self, columns=None) -> pd.DataFrame:
+        """Every draw the run valued, by type and method, with the ``columns`` asked for."""
+
+        return pd.read_parquet(
+            self.draws_file(), columns=None if columns is None else list(columns)
+        )
+
 
 #: The go rule's settings, as the facts record them.
 DECISION_SETTINGS = ("resource_floor", "margin", "exploration_floor", "minimum_value_usd")

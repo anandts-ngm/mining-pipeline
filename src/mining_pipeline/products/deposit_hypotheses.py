@@ -352,11 +352,14 @@ class HypothesesRun:
     areas: Any
     bodies: Any
 
-    def posteriors(self, target: str) -> dict[str, float]:
-        """Each model's posterior at ``target``, which the package calls its relative weight
-        (a run written before 11 November 2026 calls it its posterior)."""
+    def posteriors(self, target: str, kind: str | None = None) -> dict[str, float]:
+        """Each model's posterior at ``target`` (of ``kind``, ``area`` or ``body``, where one is
+        given), which the package calls its relative weight (a run written before 11 November
+        2026 calls it its posterior)."""
 
         rows = self.rankings[self.rankings["target"] == target]
+        if kind is not None:
+            rows = rows[rows["kind"] == kind]
         column = WEIGHT if WEIGHT in rows else "posterior"
         return dict(
             zip(rows["model"].astype(str), rows[column].to_numpy(float).tolist(), strict=True)

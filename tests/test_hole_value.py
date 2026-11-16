@@ -478,6 +478,139 @@ def test_the_drift_of_the_family_weighted_update_is_recorded(compiled):
     assert 0.005 < drawn["largest_weight_drift"] < 0.5
 
 
+GIVEN_SE = "value_of_information_se_usd"
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        Decision(0.2, 0.05, 0.1, 3.2e9),  # a no-go the results can lift
+        Decision(0.2, 0.05, 0.1, 2.6e9),  # a go the results can show worth less
+        Decision(0.2, 0.05, 0.1, 1.0),  # a go only the floor can turn away
+    ],
+)
+def test_one_crossing_share_for_every_type_is_that_share_times_the_value_given_crossing(
+    compiled, rule
+):
+    target = _target("go" if rule.minimum_value_usd < 2.83e9 else "no-go")
+    results = iv.crossing_results(compiled, target, draws=4_000, seed=1)
+    given = iv.information_value(compiled, target, rule, draws=4_000, seed=1, results=results)
+    assert given == iv.information_value(compiled, target, rule, draws=4_000, seed=1)
+    assert given[VOI] != 0.0
+    for share in (0.0, 0.3, 0.75, 1.0):
+        found = iv.crossing_value_by_type(
+            results, target, rule, dict.fromkeys(target.weights, share)
+        )
+        # A miss then says nothing about the type, and the weights stay as they are.
+        assert found["value_of_information_on_miss_usd"] == 0.0
+        assert found["crossing_share_over_types"] == pytest.approx(share)
+        assert found["value_of_information_usd"] == pytest.approx(share * given[VOI], abs=1e-3)
+        assert found[GIVEN_SE] == pytest.approx(share * given[GIVEN_SE], abs=1e-3)
+        assert found[LOST] == pytest.approx(share * given[LOST], abs=1e-3)
+        assert found["share_changing_decision"] == pytest.approx(
+            share * given["share_changing_decision"]
+        )
+
+
+def test_a_miss_moves_the_weights_towards_the_types_the_hole_would_miss(compiled):
+    target = _target("go")
+    keys = list(compiled.model.keys)
+    weights = np.array([target.weights.get(key, 0.0) for key in keys])
+    values = np.array([target.value_given_type.get(key, 0.0) for key in keys])
+    results = iv.crossing_results(compiled, target, draws=4_000, seed=1)
+    # The hole meets the target in nine of ten of the porphyry's realisations and in one of ten
+    # of every other type's: missing it says the porphyry is unlikely.
+    shares = {key: 0.9 if key == "porphyry_cu_mo" else 0.1 for key in target.weights}
+    share = np.array([shares.get(key, 0.0) for key in keys])
+    missed = weights * (1 - share) / (weights * (1 - share)).sum()
+    rule = Decision(0.2, 0.05, 0.1, 2.6e9)
+    found = iv.crossing_value_by_type(results, target, rule, shares)
+    value_now = float(weights @ values)
+    assert found["value_mean_after_miss_usd"] == pytest.approx(float(missed @ values))
+    assert found["value_mean_after_miss_usd"] < 0.3 * value_now
+    # A go target a miss shows worth less than the minimum saves that shortfall on a miss.
+    assert found["value_of_information_on_miss_usd"] == pytest.approx(
+        rule.minimum_value_usd - float(missed @ values)
+    )
+    assert found["crossing_share_over_types"] == pytest.approx(float(weights @ share))
+    # A crossing says the porphyry is likelier, as its readings do; the update over both stays
+    # an exact Bayes update in the crossing, so the weights still average back closely.
+    assert found["largest_weight_drift"] < 0.1
+    # The other way round, missing says the porphyry is likelier, and a miss raises the value.
+    other = {key: 0.1 if key == "porphyry_cu_mo" else 0.9 for key in target.weights}
+    raised = iv.crossing_value_by_type(results, target, rule, other)
+    assert raised["value_mean_after_miss_usd"] > value_now
+    with pytest.raises(ValueError, match="no crossing share"):
+        iv.crossing_value_by_type(results, target, rule, {"porphyry_cu_mo": 0.5})
+
+
+def _with_shares(drill: Path, shares) -> None:
+    """Every candidate of the drill run in ``drill`` given crossing shares by deposit type, as a
+    calculation whose realisations carried types writes them: ``shares(row, on)`` gives the
+    shares of the design ``row`` on its planned path (``on`` "planned") or deviated paths."""
+
+    folder = drill / "06_designs"
+    for name in ("Drill_Programme.csv", "Design_Options.csv", "Declared_Designs.csv"):
+        table = pd.read_csv(folder / name)
+        planned, deviated = [], []
+        for row in table.to_dict("records"):
+            known = np.isfinite(float(row.get("hit_fraction", np.nan)))
+            planned.append(json.dumps(shares(row, "planned")) if known else None)
+            on_paths = np.isfinite(float(row.get("deviated_hit_fraction", np.nan)))
+            deviated.append(json.dumps(shares(row, "deviated")) if on_paths else None)
+        table["hit_fraction_by_type"] = planned
+        table["deviated_hit_fraction_by_type"] = deviated
+        table.to_csv(folder / name, index=False)
+
+
+def test_crossing_shares_by_type_replace_one_share_and_reduce_to_it_when_alike(tmp_path):
+    from mining_pipeline.engine.workflows.hole_value import INFORMATION_BASES, execute
+
+    spec, inputs = _inputs(tmp_path)
+    drill = inputs["drill_run"]
+    execute(spec, tmp_path / "one", **inputs)
+    one = pd.read_csv(tmp_path / "one" / "Hole_Values.csv").set_index("hole_id")
+    assert (one["information_basis"] == INFORMATION_BASES[False]).all()
+
+    def alike(row, on):
+        share = row["deviated_hit_fraction" if on == "deviated" else "hit_fraction"]
+        return dict.fromkeys(PRIORS, float(share))
+
+    _with_shares(drill, alike)
+    execute(spec, tmp_path / "alike", **inputs)
+    same = pd.read_csv(tmp_path / "alike" / "Hole_Values.csv").set_index("hole_id")
+    assert (same.loc[["TH-01", "TH-02"], "information_basis"] == INFORMATION_BASES[True]).all()
+    assert same["value_of_information_usd"].to_dict() == pytest.approx(
+        one["value_of_information_usd"].to_dict(), abs=1e-3
+    )
+    assert same["hole_class"].to_dict() == one["hole_class"].to_dict()
+
+    # The porphyry's and the vein's target is met far more often than a barren rock unit's,
+    # which this calculation drew no realisation of: it takes the hole's overall share.
+    def apart(row, on):
+        return {"porphyry_cu_mo": 0.95, "polymetallic_vein": 0.9, "intrusion_related_gold": 0.5}
+
+    _with_shares(drill, apart)
+    summary = drill / "05_targets" / "Target_Summary.json"
+    link = {"hypotheses_run": "hypotheses", "value_run": "value", "target": {"kind": "area"}}
+    summary.write_text(json.dumps({"realisations": 512, "deposit_types": link}), encoding="utf-8")
+    execute(spec, tmp_path / "apart", **inputs)
+    holes = pd.read_csv(tmp_path / "apart" / "Hole_Values.csv").set_index("hole_id")
+    second = holes.loc["TH-02"]
+    assert second["types_at_overall_crossing_share"] == "barren_lithology"
+    assert json.loads(str(second["crossing_share_by_type"]))["porphyry_cu_mo"] == 0.95
+    assert second["value_of_information_usd"] != pytest.approx(
+        same.loc["TH-02", "value_of_information_usd"], abs=1.0
+    )
+    assert np.isfinite(second["value_of_information_on_miss_usd"])
+    facts = json.loads((tmp_path / "apart" / "Hole_Value_Facts.json").read_text("utf-8"))
+    crossing = facts["crossing"]
+    assert crossing["holes_with_shares_by_type"] == len(holes) == 5
+    assert crossing["drill_deposit_types"]["hypotheses_run"] == "hypotheses"
+    assert crossing["same_hypotheses_run"] is True
+    assert crossing["rule"] in facts["method"]
+
+
 def _run(tmp_path, **kwargs):
     from mining_pipeline.engine.workflows.hole_value import execute
 

@@ -14,6 +14,7 @@ the aim.
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass
 
@@ -395,6 +396,17 @@ def _path_samples(collar, vector, length, step):
     return depths, collar[None, :] + depths[:, None] * vector[None, :]
 
 
+def _by_type(name: str, model, hit) -> dict[str, str]:
+    """``{name: <JSON>}`` holding the share of each deposit type's realisations in which the
+    hole meets its target, where the realisations carry deposit types; nothing where they do
+    not, so a run without them writes the columns it always wrote."""
+
+    shares = model.share_by_type(hit)
+    if not shares:
+        return {}
+    return {name: json.dumps({key: round(value, 6) for key, value in shares.items()})}
+
+
 def _weighted_quantiles(values, weights, quantiles):
     values = np.asarray(values, dtype=float)
     finite = np.isfinite(values)
@@ -490,10 +502,12 @@ def evaluate_path(
             )
         else:
             support[name] = float("nan")
+    hit = true_width >= search.minimum_target_m
     return {
         "expected_target_m": float(w @ metres),
         "expected_true_width_m": float(w @ true_width),
-        "hit_fraction": float(w @ (true_width >= search.minimum_target_m)),
+        "hit_fraction": float(w @ hit),
+        **_by_type("hit_fraction_by_type", model, hit),
         "target_m_p10": p10,
         "target_m_p50": p50,
         "target_m_p90": p90,
@@ -982,7 +996,11 @@ def deviation_intervals(model, row, region, search, *, rng):
     last = hits.shape[1] - 1 - np.argmax(hits[:, ::-1], axis=1)
     exit_ = np.where(hits.any(axis=1), depths[last] + search.step_m / 2, np.nan)
     w = model.weights
-    out = {"deviated_hit_fraction": float(w @ (true_width >= search.minimum_target_m))}
+    hit = true_width >= search.minimum_target_m
+    out = {
+        "deviated_hit_fraction": float(w @ hit),
+        **_by_type("deviated_hit_fraction_by_type", model, hit),
+    }
     for name, values in (
         ("target_m", metres),
         ("true_width_m", true_width),

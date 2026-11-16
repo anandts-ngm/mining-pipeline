@@ -1,0 +1,316 @@
+"""The drill calculation's link to the deposit models: a deposit type for every realisation.
+
+Without the link a drill calculation draws every source's option on its own, and a source whose
+readings stand for deposit models (the magnetic field's magnetite core, magnetite-destructive
+halo or silence) weighs them by one declared prior: the deposit models' mixture over the area.
+No realisation then carries a deposit type, and meeting the target is no likelier under one type
+than under another.
+
+The link (``targets.deposit_types`` of a drill specification, :class:`DepositTypeLink`) names a
+finished ``interpretation.deposit-hypotheses`` run and one of its targets, whose relative weights
+over the deposit models are the prior over types, and for each linked source the catalogue's
+kind of evidence its option groups read, with the catalogue levels each group stands for. Each
+realisation draws its type by that prior, and each linked source draws a group by the type's
+catalogue row summed over the group's levels (:class:`target_model.DepositTypes`). Where the
+source's own group shares are the types' mixture of these rows, the options are drawn as often
+over all realisations as without the link; what changes is that they now go with a type.
+
+Every realisation also holds one deposit of its type, drawn from the draws of the
+``interpretation.deposit-value`` run the link names, which valued the same deposit-hypotheses
+run (:func:`realisation_deposits`). Its value is that draw's value at the linked target's mining
+method, nothing for a type without commodities, and nothing, recorded as not valued, for a type
+the run does not value, as the value run counts them. A realisation whose target is absent from
+a target volume holds no deposit there (:func:`held_in_regions`).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal
+
+import numpy as np
+import pandas as pd
+from pydantic import Field, model_validator
+
+from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
+from mining_pipeline.core.interpretation.target_model import DepositTypes
+
+__all__ = [
+    "DRAW_COLUMNS",
+    "HELD_RULE",
+    "VALUE_RULE",
+    "DepositTypeLink",
+    "LinkedSource",
+    "LinkedTypes",
+    "TypeValuation",
+    "held_in_regions",
+    "linked_types",
+    "realisation_deposits",
+    "type_prior",
+]
+
+#: The columns of a value run's draws a realisation's deposit is read from.
+DRAW_COLUMNS = ("type", "method", "draw", "grade_tonnage_model", "tonnage_mt", "value_usd")
+#: What a realisation's deposit is worth, as the records state it.
+VALUE_RULE = (
+    "Each realisation holds one deposit of its deposit type: a draw of the deposit-value run, "
+    "drawn from one of the type's grade-tonnage models and valued as a mine by the type's mining "
+    "method at the linked target, worth its after-tax net present value at the decision where "
+    "positive and nothing otherwise. A type without commodities is worth nothing; a type the "
+    "value run does not value (valued: not valued) is counted as worth nothing, as the value run "
+    "counts it, so a mean over the realisations is a lower bound by its share."
+)
+#: How a realisation holds the target in a target volume, as the records state it.
+HELD_RULE = (
+    "A realisation holds the target in a target volume where at least the run's minimum_cells "
+    "of the volume's cells reach the belief threshold in it, the smallest group of cells the "
+    "run calls a target volume; elsewhere it holds no deposit there and is worth nothing."
+)
+
+
+class LinkedTarget(Contract):
+    """The area or body of the deposit-hypotheses run whose relative weights are the prior."""
+
+    kind: Literal["area", "body"]
+    name: str = Field(min_length=1)
+
+
+class LinkedSource(Contract):
+    """One source whose options follow the deposit type: the catalogue's kind of evidence its
+    option groups read (``magnetic``, say) and, for each of its option groups by name, the
+    catalogue levels that group stands for. Every level of the kind is named once."""
+
+    kind: str = Field(min_length=1)
+    groups: dict[str, tuple[str, ...]] = Field(min_length=1)
+    basis: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _partition(self):
+        named = [level for levels in self.groups.values() for level in levels]
+        if any(not levels for levels in self.groups.values()):
+            raise ValueError("every linked option group stands for at least one catalogue level")
+        if len(set(named)) != len(named):
+            raise ValueError("a catalogue level is named by more than one option group")
+        return self
+
+
+class DepositTypeLink(Contract):
+    """The ``targets.deposit_types`` block of a drill specification.
+
+    ``hypotheses`` is the licence's hypotheses file the deposit-hypotheses run was scored with
+    (its compiled catalogue gives each type's likelihood rows), ``hypotheses_run`` and
+    ``value_run`` the scientific folders of that run and of the ``interpretation.deposit-value``
+    run that valued it, ``target`` the area or body whose relative weights are the prior over
+    types, ``include_barren`` whether the barren model is one of the types (left out, every
+    realisation is a deposit type and the prior is the weights over the deposit models), and
+    ``sources`` the linked sources by name.
+    """
+
+    hypotheses: str = Field(min_length=1)
+    hypotheses_run: str = Field(min_length=1)
+    value_run: str = Field(min_length=1)
+    target: LinkedTarget
+    include_barren: bool
+    sources: dict[str, LinkedSource] = Field(min_length=1)
+    basis: str = Field(min_length=1)
+
+
+@dataclass(frozen=True)
+class TypeValuation:
+    """How the value run values a deposit of one type at the linked target: ``valued``,
+    ``worthless`` (no commodities) or ``not valued`` (no grade-tonnage model), the mining method
+    it is valued by and the run's draws of it by that method (``DRAW_COLUMNS``)."""
+
+    valued: str
+    method: str | None = None
+    draws: pd.DataFrame | None = None
+
+    def __post_init__(self) -> None:
+        if self.valued not in ("valued", "worthless", "not valued"):
+            raise ValueError(f"a type is valued, worthless or not valued, not {self.valued!r}")
+        if (self.valued == "valued") != (self.draws is not None and len(self.draws) > 0):
+            raise ValueError("a valued type has draws, and only a valued type")
+
+
+@dataclass(frozen=True)
+class LinkedTypes:
+    """A resolved link: the block, the runs it read, the types with how each linked source
+    follows them, and how each type is valued."""
+
+    block: DepositTypeLink
+    hypotheses_run: str
+    value_run: str
+    barren: str
+    types: DepositTypes
+    valuations: Mapping[str, TypeValuation]
+
+    def record(self) -> dict[str, Any]:
+        """The link as the run records it."""
+
+        names = self.types.names
+        sources = {}
+        for name, source in self.block.sources.items():
+            given = self.types.linked[name]
+            sources[name] = {
+                "kind": source.kind,
+                "groups": {group: list(levels) for group, levels in source.groups.items()},
+                "given_type": {
+                    kind: {group: float(rows[k]) for group, rows in given.items()}
+                    for k, kind in enumerate(names)
+                },
+                "marginal": {
+                    group: float(self.types.prior @ rows) for group, rows in given.items()
+                },
+                "basis": source.basis,
+            }
+        return {
+            "hypotheses_run": self.hypotheses_run,
+            "value_run": self.value_run,
+            "target": self.block.target.model_dump(),
+            "include_barren": self.block.include_barren,
+            "barren": self.barren,
+            "prior": dict(zip(names, self.types.prior.tolist(), strict=True)),
+            "sources": sources,
+            "valuation": {
+                kind: {
+                    "valued": item.valued,
+                    "method": item.method,
+                    "draws": 0 if item.draws is None else len(item.draws),
+                }
+                for kind, item in self.valuations.items()
+            },
+            "basis": self.block.basis,
+        }
+
+
+def type_prior(
+    weights: Mapping[str, float], barren: str, *, include_barren: bool
+) -> dict[str, float]:
+    """The prior over deposit types: the target's relative weights over its models, without the
+    barren model unless it is included, and without models it gives no weight; refused where
+    nothing is left."""
+
+    found = {
+        str(key): float(weight)
+        for key, weight in weights.items()
+        if float(weight) > 0 and (include_barren or key != barren)
+    }
+    if not found:
+        raise ValueError("the linked target gives no deposit type any relative weight")
+    total = sum(found.values())
+    return {key: weight / total for key, weight in found.items()}
+
+
+def linked_types(
+    block: DepositTypeLink,
+    compiled,
+    weights: Mapping[str, float],
+    valuations: Mapping[str, TypeValuation],
+    *,
+    hypotheses_run: str,
+    value_run: str,
+) -> LinkedTypes:
+    """The link resolved against the licence's compiled hypotheses (``compiled``), the linked
+    target's relative ``weights`` and the value run's ``valuations`` of its types.
+
+    Each linked source's group probability under a type is the type's catalogue row for the
+    source's kind summed over the levels the group stands for. A kind the catalogue does not
+    score, a level it does not hold, and a kind's level no group names are refused."""
+
+    prior = type_prior(weights, compiled.barren, include_barren=block.include_barren)
+    names = tuple(prior)
+    missing = sorted(set(names) - set(valuations))
+    if missing:
+        raise ValueError(f"{value_run} does not value the linked target's types {missing}")
+    linked: dict[str, dict[str, np.ndarray]] = {}
+    for name, source in block.sources.items():
+        rows = compiled.model.likelihoods.get(source.kind)
+        if rows is None:
+            raise ValueError(
+                f"targets.deposit_types.sources.{name}: the catalogue scores no {source.kind!r}; "
+                f"it scores {sorted(compiled.model.likelihoods)}"
+            )
+        levels = tuple(compiled.model.levels[source.kind])
+        named = {level for group in source.groups.values() for level in group}
+        unknown = sorted(named - set(levels))
+        if unknown:
+            raise ValueError(
+                f"targets.deposit_types.sources.{name}: {source.kind} has no level {unknown}"
+            )
+        unnamed = [level for level in levels if level not in named]
+        if unnamed:
+            raise ValueError(
+                f"targets.deposit_types.sources.{name}: no group stands for {source.kind}'s "
+                f"{unnamed}"
+            )
+        linked[name] = {
+            group: np.array([sum(rows[kind][level] for level in group_levels) for kind in names])
+            for group, group_levels in source.groups.items()
+        }
+    return LinkedTypes(
+        block=block,
+        hypotheses_run=hypotheses_run,
+        value_run=value_run,
+        barren=compiled.barren,
+        types=DepositTypes(names, np.array([prior[kind] for kind in names]), linked),
+        valuations={kind: valuations[kind] for kind in names},
+    )
+
+
+def realisation_deposits(
+    kinds: np.ndarray, names: Sequence[str], valuations: Mapping[str, TypeValuation], rng
+) -> pd.DataFrame:
+    """One deposit per realisation, of its type (``kinds`` indexes ``names``).
+
+    A valued type's realisations take draws of the value run, each a deposit drawn from one of
+    the type's grade-tonnage models and valued as a mine by the type's method at the target,
+    without repeating a draw while the run has enough of them; a worthless or unvalued type's
+    are worth nothing. The draws are taken in the order of ``names`` from ``rng``, so a seed
+    repeats them."""
+
+    count = len(kinds)
+    frame = pd.DataFrame(
+        {
+            "deposit_type": [names[k] for k in kinds],
+            "valued": "",
+            "method": None,
+            "grade_tonnage_model": None,
+            "draw": pd.array([pd.NA] * count, dtype="Int64"),
+            "tonnage_mt": np.nan,
+            "value_usd": 0.0,
+        }
+    )
+    for k, name in enumerate(names):
+        rows = np.flatnonzero(np.asarray(kinds) == k)
+        valuation = valuations[name]
+        frame.loc[rows, "valued"] = valuation.valued
+        if not rows.size or valuation.draws is None:
+            continue
+        draws = valuation.draws
+        pick = rng.choice(len(draws), size=rows.size, replace=rows.size > len(draws))
+        chosen = draws.iloc[pick]
+        frame.loc[rows, "method"] = valuation.method
+        frame.loc[rows, "grade_tonnage_model"] = chosen["grade_tonnage_model"].to_numpy()
+        frame.loc[rows, "draw"] = chosen["draw"].to_numpy()
+        frame.loc[rows, "tonnage_mt"] = chosen["tonnage_mt"].to_numpy(float)
+        frame.loc[rows, "value_usd"] = chosen["value_usd"].to_numpy(float)
+    return frame
+
+
+def held_in_regions(target, regions, minimum_cells: int) -> dict[str, np.ndarray]:
+    """Whether each realisation holds the target in each target volume (``HELD_RULE``):
+    ``target`` is the (realisations, cells) table, ``regions`` the volumes with their
+    ``region_id`` and ``cells``."""
+
+    count = int(target.shape[0])
+    found = {}
+    for region in regions:
+        cells = np.asarray(region["cells"])
+        reached = np.zeros(count, dtype=np.int64)
+        # In blocks of realisations, so a large volume never unpacks its whole table at once.
+        for start in range(0, count, 256):
+            rows = np.arange(start, min(start + 256, count))
+            reached[rows] = np.asarray(target[rows[:, None], cells[None, :]]).sum(axis=1)
+        found[str(region["region_id"])] = reached >= int(minimum_cells)
+    return found

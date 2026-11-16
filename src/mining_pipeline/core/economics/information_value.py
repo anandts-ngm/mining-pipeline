@@ -49,11 +49,15 @@ made once the hole's result is known than now, averaged over the results the hol
   rule is one of expected value and no gain is negative: a target worth less than the minimum
   gains the payoff it has after a result where the rule then says go, and a target worth at
   least the minimum gains the shortfall a result saves by showing it worth less.
-- **Crossing.** A hole learns about a target only where it crosses it, so the gain is taken
-  times the weighted share of the drill calculation's plausible models in which the hole meets
-  its target (its hit fraction, over the drilling deviation where the run forecast one). A miss
-  logs ground beside the target, not in it, and leaves its weights as they are. The share is a
-  frequency over the stated plausible models, not a probability of mineralisation.
+- **Crossing.** A hole learns about a target's evidence only where it crosses it. Where the
+  drill calculation's realisations carry no deposit type, meeting the target is no likelier
+  under one type than another: the gain is taken times the weighted share of its plausible
+  models in which the hole meets its target (its hit fraction, over the drilling deviation
+  where the run forecast one), and a miss, logging ground beside the target, leaves the weights
+  as they are. Where they carry types (``crossing_value_by_type``), the hole meets the target
+  with its true type's share: a crossing reads the evidence and that it crossed, a miss reads
+  that it missed, and both update the weights over the types. The shares are frequencies over
+  the stated plausible models, not probabilities of mineralisation.
 
 Nothing here invents a tonnage or a grade: the values are the deposit-value run's, drawn from
 the published grade-tonnage models of each type.
@@ -74,8 +78,11 @@ from mining_pipeline.core.economics.deposit_value import Decision
 __all__ = [
     "CLASSES",
     "HOLE_PARTITIONS",
+    "CrossingResults",
     "TargetEconomics",
     "classify",
+    "crossing_results",
+    "crossing_value_by_type",
     "decision_gains",
     "hole_readings",
     "information_value",
@@ -223,20 +230,32 @@ def decision_gains(
     return np.where(go_after, margin, 0.0) - np.where(go_now, margin, 0.0)
 
 
-def information_value(
-    compiled, target: TargetEconomics, rule: Decision, *, draws: int, seed: int
-) -> dict[str, Any]:
-    """The value of a crossing hole's information about ``target`` (USD; below zero where the
-    payoff the floor on P(economic) turns away outweighs the rest), with the part of it the
-    floor turns away, how often its result would change the decision, the spread of the value
-    after it, the evidence the hole reads and how far the family-weighted update drifts from an
-    exact one.
+@dataclass(frozen=True)
+class CrossingResults:
+    """The drawn results of a hole crossing one target: the licence's model ``keys``, the
+    target's relative weights over them (``prior``), the evidence the hole reads (``readings``,
+    from ``new_readings``), each draw's true type (``truth``, indexing ``keys``) and its
+    log-score under every type (``score``, draws by types): the log prior plus each reading's
+    family-weighted log likelihood, as the scorer adds them."""
 
-    ``compiled`` is the licence's compiled hypotheses (the catalogue's rows and levels) and
-    ``rule`` the deposit-value run's go rule. The results are drawn from a generator seeded by
-    ``seed`` and the target's key, so a target's value does not depend on which others are
-    valued beside it.
-    """
+    keys: tuple[str, ...]
+    prior: np.ndarray
+    readings: Mapping[str, tuple[tuple[str, ...], ...]]
+    truth: np.ndarray
+    score: np.ndarray
+
+    @property
+    def draws(self) -> int:
+        return len(self.truth)
+
+
+def crossing_results(
+    compiled, target: TargetEconomics, *, draws: int, seed: int
+) -> CrossingResults:
+    """``draws`` results of a hole crossing ``target``, drawn from a generator seeded by
+    ``seed`` and the target's key, so a target's results do not depend on which others are
+    valued beside it: a type by the target's relative weight, then a level of each reading from
+    that type's row (``reading_likelihoods``)."""
 
     from mining_pipeline.core.interpretation.deposit_evidence import Observation, family_weights
 
@@ -258,9 +277,41 @@ def information_value(
             pick = rng.random(int(draws))[:, None] * cumulative[:, -1:]
             shown = np.minimum((pick > cumulative).sum(axis=1), len(sets) - 1)
             score += weights.get(name, 1.0) * np.log(table[:, shown].T)
-    score -= score.max(axis=1, keepdims=True)
+    return CrossingResults(tuple(keys), prior, readings, truth, score)
+
+
+def _weights_from(score: np.ndarray) -> np.ndarray:
+    """Each row of log-scores as weights summing to one."""
+
+    score = score - score.max(axis=1, keepdims=True)
     updated = np.exp(score)
-    updated /= updated.sum(axis=1, keepdims=True)
+    return updated / updated.sum(axis=1, keepdims=True)
+
+
+def information_value(
+    compiled,
+    target: TargetEconomics,
+    rule: Decision,
+    *,
+    draws: int,
+    seed: int,
+    results: CrossingResults | None = None,
+) -> dict[str, Any]:
+    """The value of a crossing hole's information about ``target`` (USD; below zero where the
+    payoff the floor on P(economic) turns away outweighs the rest), with the part of it the
+    floor turns away, how often its result would change the decision, the spread of the value
+    after it, the evidence the hole reads and how far the family-weighted update drifts from an
+    exact one.
+
+    ``compiled`` is the licence's compiled hypotheses (the catalogue's rows and levels) and
+    ``rule`` the deposit-value run's go rule. The results are those of ``crossing_results``,
+    drawn here unless they are given.
+    """
+
+    if results is None:
+        results = crossing_results(compiled, target, draws=draws, seed=seed)
+    keys, prior = list(results.keys), results.prior
+    updated = _weights_from(results.score)
     after = target.row(updated, keys)
     before = target.row(prior[None, :], keys)
     value_now = float(before["value_mean_usd"][0])
@@ -279,10 +330,92 @@ def information_value(
         "value_mean_after_p50_usd": float(np.quantile(value, 0.5)),
         "value_mean_after_p90_usd": float(np.quantile(value, 0.9)),
         "largest_weight_drift": float(np.abs(updated.mean(axis=0) - prior).max()),
-        "kinds_read": len(readings),
-        "evidence_read": "; ".join(readings),
-        "draws": int(draws),
+        "kinds_read": len(results.readings),
+        "evidence_read": "; ".join(results.readings),
+        "draws": results.draws,
     }
+
+
+def crossing_value_by_type(
+    results: CrossingResults,
+    target: TargetEconomics,
+    rule: Decision,
+    shares: Mapping[str, float],
+) -> dict[str, Any]:
+    """The value of a hole's information about ``target`` (USD) where whether it meets its
+    target depends on the deposit type: ``shares`` gives, for every type the target weighs, the
+    share of the drill calculation's realisations of that type in which the hole meets it.
+
+    In each drawn result the true type is drawn by the target's relative weight; the hole meets
+    the target with that type's share, and then reads the evidence as a crossing hole does,
+    or misses it and reads only that it missed. The weights after a crossing are updated by
+    both the readings and the share of each type (``share_t``), after a miss by ``1 - share_t``
+    alone. Each draw's gain is its crossing result's gain times its true type's share plus the
+    miss's gain times the rest, the expectation over whether it meets the target taken exactly
+    rather than drawn, so where every type shares one share the value is that share times the
+    value given crossing (``information_value``) on the same draws. Gains are
+    ``decision_gains``': the payoff of the rule's decision after the result less its payoff now.
+    """
+
+    keys = list(results.keys)
+    unknown = sorted(
+        key for key in keys if results.prior[keys.index(key)] > 0 and key not in shares
+    )
+    if unknown:
+        raise ValueError(f"{target.key}: no crossing share is given for the types {unknown}")
+    share = np.array([float(shares.get(key, 0.0)) for key in keys])
+    if not np.isfinite(share).all() or (share < 0).any() or (share > 1).any():
+        raise ValueError(f"{target.key}: crossing shares must lie between 0 and 1")
+    before = target.row(results.prior[None, :], keys)
+    value_now = float(before["value_mean_usd"][0])
+    go_now = bool(rule.is_go(before["p_economic_low"][0], value_now))
+    # A draw whose every type is ruled out by a share of nothing cannot have met the target:
+    # its weights after a crossing are undefined, and its crossing counts for nothing below.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        crossed = np.nan_to_num(_weights_from(results.score + np.log(share)[None, :]))
+        missed_score = np.log(results.prior) + np.log1p(-share)
+    crossing = float(results.prior @ share)
+    met = share[results.truth]
+    after = target.row(crossed, keys)
+    gain_met = np.where(met > 0, decision_gains(rule, before, after), 0.0)
+    go_met = rule.is_go(after["p_economic_low"], after["value_mean_usd"])
+    if np.isfinite(missed_score).any():
+        missed = _weights_from(missed_score[None, :])
+        after_miss = target.row(missed, keys)
+        gain_missed = float(decision_gains(rule, before, after_miss)[0])
+        value_missed = float(after_miss["value_mean_usd"][0])
+        go_missed = bool(rule.is_go(after_miss["p_economic_low"][0], value_missed))
+    else:
+        # Every type meets the target in every realisation: a miss cannot happen.
+        missed = results.prior[None, :]
+        gain_missed, go_missed, value_missed = 0.0, go_now, value_now
+    gain = met * gain_met + (1.0 - met) * gain_missed
+    lost = met * np.maximum(-gain_met, 0.0) + (1.0 - met) * max(-gain_missed, 0.0)
+    changed = met * (go_met != go_now) + (1.0 - met) * (go_missed != go_now)
+    drift = (met[:, None] * crossed + (1.0 - met)[:, None] * missed).mean(axis=0)
+    values = np.concatenate([after["value_mean_usd"], [value_missed]])
+    masses = np.concatenate([met, [float((1.0 - met).sum())]])
+    return {
+        "value_of_information_usd": float(gain.mean()),
+        "value_of_information_se_usd": float(gain.std(ddof=1) / math.sqrt(len(gain))),
+        "payoff_lost_to_floor_usd": float(lost.mean()),
+        "share_changing_decision": float(changed.mean()),
+        "crossing_share_over_types": crossing,
+        "value_of_information_on_miss_usd": gain_missed,
+        "value_mean_after_miss_usd": value_missed,
+        "value_mean_after_p10_usd": _weighted_quantile(values, masses, 0.1),
+        "value_mean_after_p50_usd": _weighted_quantile(values, masses, 0.5),
+        "value_mean_after_p90_usd": _weighted_quantile(values, masses, 0.9),
+        "largest_weight_drift": float(np.abs(drift - results.prior).max()),
+    }
+
+
+def _weighted_quantile(values: np.ndarray, masses: np.ndarray, q: float) -> float:
+    order = np.argsort(values, kind="stable")
+    cumulative = np.cumsum(masses[order])
+    if cumulative[-1] <= 0:
+        return math.nan
+    return float(values[order][np.searchsorted(cumulative / cumulative[-1], q)])
 
 
 def tested_targets(
