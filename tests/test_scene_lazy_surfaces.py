@@ -29,25 +29,29 @@ def test_remote_tile_mesh_clips_to_local_terrain_without_stretching_image_uv(tmp
         },
     ]
     page = render_scene_html(scene)
-    source = page[page.index("const drapeMeshes = ") : page.index("// Ground elevation for")]
+    source = page[page.index("const GROUND = ") : page.index("// Ground elevation for")]
     prefix = r"""
 const assert=require('node:assert/strict');
-const TER={extent:[1000,2000,1010,2010]},DRAPE_N=160;
-let images=0,allocations=0,contextLost=false,textureGeneration=0,surfaceAlpha=.6;
-const gl={ELEMENT_ARRAY_BUFFER:1,createTexture:()=>{allocations++;return {};},deleteTexture:()=>{}};
+const TER={extent:[1000,2000,1010,2010],nx:3,ny:3,display_fallback:null};
+const TZ=Float64Array.from({length:9},(_,k)=>500+.01*(1000+5*(k%3))+.02*(2000+5*Math.floor(k/3)));
+let images=0,allocations=0,contextLost=false,textureGeneration=0,surfaceAlpha=.6;const SZ=0;
+const gl={ELEMENT_ARRAY_BUFFER:1,UNSIGNED_SHORT:2,UNSIGNED_INT:3,MAX_TEXTURE_SIZE:4,getParameter:()=>4096,getExtension:()=>null,
+ createTexture:()=>{allocations++;return {};},deleteTexture:()=>{}};
 const document={getElementById:()=>null};class Image{constructor(){images++;}}
-const buf=x=>x,positionBuffer=x=>x,terrainZ=(x,y)=>500+.01*x+.02*y;
-function terrainQuadSupported(xmin,ymin,xmax,ymax){const e=TER.extent;return xmin>=e[0]&&ymin>=e[1]&&xmax<=e[2]&&ymax<=e[3];}
+const buf=x=>x,positionBuffer=x=>x;
 function draw(){}
 """
     checks = r"""
 const mesh=surfaces[0];assert.ok(mesh.count>0,'Full raster tessellation omitted the small supported terrain patch');
+drapeBuffers(mesh.shape);assert.equal(mesh.shape.ib.length,mesh.count);
 const close=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-6,`${actual} != ${expected}`);
-for(let i=0;i<mesh.vb.length;i+=3){const x=mesh.vb[i],y=mesh.vb[i+1];
+// The vertex shader places the image by its whole extent, never by the terrain it lies on.
+const [west,south,east,north]=mesh.shape.extent;
+for(const k of mesh.shape.ib){const x=mesh.shape.vb[3*k],y=mesh.shape.vb[3*k+1];
  assert.ok(x>=1000&&x<=1010&&y>=2000&&y<=2010,'Drape extends beyond authoritative local terrain');
- close(mesh.uvb[i/3*2],x/10000);close(mesh.uvb[i/3*2+1],1-y/10000);
- close(mesh.vb[i+2],terrainZ(x,y));}
-close(mesh.vb[0],1000);close(mesh.vb[1],2000);close(mesh.vb.at(-3),1010);close(mesh.vb.at(-2),2010);
+ close((x-west)/(east-west),x/10000);close(1-(y-south)/(north-south),1-y/10000);
+ close(mesh.shape.vb[3*k+2],500+.01*x+.02*y);}
+assert.equal(mesh.count,24,'The drape left out a ground cell under it');
 assert.equal(surfaces[1].count,0,'Nonoverlapping remote tile invented ground support');
 surfaceIndex=1;syncSurfaceTexture();assert.equal(images,0,'Unsupported raster was decoded');assert.equal(allocations,0,'Unsupported raster allocated a texture');
 assert.equal(surfaces[1].status,'unsupported');
@@ -84,17 +88,18 @@ def test_surface_selection_bounds_resources_and_rejects_cancelled_image_callback
     node = require_node("surface selection bounds resources and rejects cancelled image callbacks")
     scene = _portfolio()
     page = render_scene_html(scene)
-    source = page[page.index("const drapeMeshes = ") : page.index("// Ground elevation for")]
+    source = page[page.index("const GROUND = ") : page.index("// Ground elevation for")]
     prefix = r"""
 const assert=require('node:assert/strict');
 const images=[],live=new Set(),uploads=[];let allocated=0,deleted=0,failUpload=false;
-const gl={ELEMENT_ARRAY_BUFFER:1,TEXTURE_2D:2,createTexture:()=>{const t={id:++allocated};live.add(t);return t;},
+const gl={ELEMENT_ARRAY_BUFFER:1,TEXTURE_2D:2,UNSIGNED_SHORT:3,getParameter:()=>4096,getExtension:()=>null,
+ createTexture:()=>{const t={id:++allocated};live.add(t);return t;},
  deleteTexture:t=>{assert.ok(live.delete(t),'Texture deleted twice');deleted++;},
- bindTexture:()=>{},pixelStorei:()=>{},texParameteri:()=>{},isContextLost:()=>false,
+ bindTexture:()=>{},pixelStorei:()=>{},texParameteri:()=>{},generateMipmap:()=>{},isContextLost:()=>false,
  texImage2D:(...args)=>{if(failUpload)throw Error('Rejected upload');uploads.push(args.at(-1).src);}};
-class Image{constructor(){images.push(this);}removeAttribute(name){assert.equal(name,'src');this.src='';}}
+class Image{constructor(){images.push(this);this.naturalWidth=this.naturalHeight=2;}removeAttribute(name){assert.equal(name,'src');this.src='';}}
 const document={getElementById:()=>null};
-const buf=x=>x,positionBuffer=x=>x,terrainZ=()=>100,terrainQuadSupported=()=>true,DRAPE_N=1,TER=null;
+const buf=x=>x,positionBuffer=x=>x,SZ=100,TER=null;
 let contextLost=false,textureGeneration=0,surfaceAlpha=.6;function draw(){}
 """
     checks = r"""

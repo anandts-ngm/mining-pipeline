@@ -231,7 +231,10 @@ def _optical(scene: dict, spec: dict, output: Path, base: Path, *, aoi=None) -> 
             source_run_id=scene.get("source_run_id", "external-acquisition"),
             processing_run_id=spec.get("run_id", "satellite-processing"),
             target_epsg=epsg,
-            target_resolution_m=float(scene.get("resolution_m", 20.0)),
+            # Without a declared resolution every product keeps its bands' native sampling.
+            target_resolution_m=(
+                None if scene.get("resolution_m") is None else float(scene["resolution_m"])
+            ),
             clip_buffer_m=int(scene.get("clip_buffer_m", 0)),
             products=selected,
             vegetation_ndvi=float(spec.get("vegetation_ndvi", sentinel.VEGETATION_NDVI)),

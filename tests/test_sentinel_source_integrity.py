@@ -15,7 +15,18 @@ from mining_pipeline.core.remote_sensing.spectral_contract import require_spectr
 from tests.helpers.rasters import write_raster as _write_test_raster
 
 
-def _scene(tmp_path, *, offsets=True, spectral_xml="", resolution_override=None, source_crs=32649):
+def _scene(
+    tmp_path,
+    *,
+    offsets=True,
+    spectral_xml="",
+    resolution_override=None,
+    source_crs=32649,
+    checkered=False,
+):
+    """A SAFE archive over an 80 m square; with ``checkered`` the red band alternates between
+    3000 and 3400 from one 10 m pixel to the next."""
+
     archive = tmp_path / "scene.SAFE.zip"
     offset_xml = (
         "".join(
@@ -42,6 +53,8 @@ def _scene(tmp_path, *, offsets=True, spectral_xml="", resolution_override=None,
                 5 if band == "SCL" else 3000,
                 dtype="uint8" if band == "SCL" else "uint16",
             )
+            if checkered and band == "B04":
+                values += (400 * (np.indices(values.shape).sum(axis=0) % 2)).astype(values.dtype)
             path = tmp_path / f"{band}.tif"
             _write_test_raster(
                 path,
@@ -125,7 +138,7 @@ def test_actual_processing_exports_acquisition_calibration_and_support(tmp_path)
         assert tags["source_product_id"] == "EXPLICIT_SOURCE_PRODUCT.SAFE"
         assert tags["spacecraft_name"] == "Sentinel-2C"
         assert tags["native_sensor_resolution_m"] == "20"
-        assert tags["delivered_resolution_m"] == "10"
+        assert tags["delivered_resolution_m"] == "20"
         assert tags["quantity"] == "spectral_index"
         assert tags["source_reflectance_basis"] == "surface_reflectance"
         assert (
@@ -166,7 +179,7 @@ def test_public_safe_processing_binds_shared_scientific_meaning(tmp_path):
         == hashlib.sha256(outputs[product.product].read_bytes()).hexdigest()
     )
     assert contract.spatial.native_resolution == (20, 20)
-    assert contract.provenance.parameters["delivered_resolution_m"] == 10
+    assert contract.provenance.parameters["delivered_resolution_m"] == 20
     assert contract.provenance.parameters["source_band_offsets"]["B11"] == -1000
     assert declaration.acquisition_time == "2026-07-04T03:00:00Z"
     assert declaration.processing_version == "05.11"
@@ -206,7 +219,7 @@ def test_source_wavelength_units_are_not_guessed(tmp_path):
         sentinel.inspect_safe_archive(archive)
 
 
-def test_coarser_source_grid_retains_its_actual_support_after_10m_warp(tmp_path):
+def test_coarser_source_grid_retains_its_actual_support_after_its_native_warp(tmp_path):
     archive, aoi, outputs, record_path = _scene(tmp_path, resolution_override=60)
     result = _process(archive, aoi, outputs, record_path)
     product = next(item for item in result.record.outputs if item.product == "ClaySWIRIndex_B11B12")
@@ -220,7 +233,7 @@ def test_coarser_source_grid_retains_its_actual_support_after_10m_warp(tmp_path)
     assert bands["B02"].source_resolution_m == (60.0, 60.0)
     assert "metre" in str(bands["B02"].source_resolution_basis)
     with rasterio.open(outputs[product.product]) as dataset:
-        assert dataset.res == (10, 10)
+        assert dataset.res == (20, 20)
         assert dataset.tags()["native_sensor_resolution_m"] == "20"
         assert dataset.tags()["effective_support_resolution_m"] == "60"
 
@@ -230,3 +243,57 @@ def test_source_grid_degrees_cannot_be_declared_as_metric_support(tmp_path):
     with pytest.raises(sentinel.SentinelProcessingError, match="source grid.*projected metres"):
         _process(archive, aoi, outputs, record_path)
     assert not record_path.exists()
+
+
+TEN_METRE_PRODUCTS = {
+    "NaturalRGB",
+    "FalseColor_B08_B04_B03",
+    "NDVI",
+    "NDWI",
+    "VegetationMask",
+    "WaterMask",
+    "CloudShadowMask",
+    "UsablePixelMask",
+    "IronOxideIndex_B04B02",
+    "BrightnessIndex",
+}
+
+
+def test_each_product_is_delivered_at_the_native_sampling_of_its_coarsest_band(tmp_path):
+    archive, aoi, outputs, record = _scene(tmp_path, checkered=True)
+    result = _process(archive, aoi, outputs, record)
+    delivered = {item.product: item.resolution_m for item in result.record.outputs}
+    assert delivered == {
+        product: 10.0 if product in TEN_METRE_PRODUCTS else 20.0
+        for product in sentinel.PRODUCT_KEYS
+    }
+    assert result.record.target_resolution_m is None
+    assert result.record.grids["10"]["width"] == result.record.grids["10"]["height"] == 8
+    assert result.record.grids["20"]["width"] == result.record.grids["20"]["height"] == 4
+    assert set(result.record.grids["10"]["products"]) == TEN_METRE_PRODUCTS
+    assert result.record.valid_pixel_count == result.record.grids["10"]["valid_pixels"] == 64
+    for product, resolution in delivered.items():
+        with rasterio.open(outputs[product]) as dataset:
+            assert dataset.res == (resolution, resolution)
+            # The grids nest: a 20 m cell holds four 10 m cells.
+            assert (dataset.transform.c, dataset.transform.f) == (600000, 5100000)
+            assert dataset.tags()["delivered_resolution_m"] == f"{resolution:g}"
+            assert dataset.tags()["delivered_grid_basis"] == sentinel.PRODUCT_GRID_BASIS
+    with rasterio.open(outputs["NaturalRGB"]) as dataset:
+        red = dataset.read(1)
+    # The 10 m red band keeps every pixel: (3000 - 1000) / 10000 and (3400 - 1000) / 10000.
+    assert red[0, 0] == pytest.approx(0.2) and red[0, 1] == pytest.approx(0.24)
+    with rasterio.open(outputs["LithologyIndex_B11B12_B08B11_B04B03"]) as dataset:
+        ratio = dataset.read(3)
+    # On a 20 m product the red band is the mean of the four 10 m pixels each cell holds (the
+    # corner cells of this 80 m source read past its edge).
+    assert np.allclose(ratio[1:-1, 1:-1], 0.22 / 0.2)
+
+
+def test_a_declared_coarser_resolution_delivers_every_product_at_it(tmp_path):
+    archive, aoi, outputs, record = _scene(tmp_path)
+    result = _process(archive, aoi, outputs, record, target_resolution_m=20)
+    assert {item.resolution_m for item in result.record.outputs} == {20.0}
+    assert list(result.record.grids) == ["20"]
+    with rasterio.open(outputs["NaturalRGB"]) as dataset:
+        assert dataset.res == (20, 20)

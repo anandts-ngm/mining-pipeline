@@ -664,7 +664,8 @@ def test_browser_drape_triangles_do_not_span_unsupported_terrain(tmp_path, drape
     start, end = page.index("const TER = "), page.index("let surfaceIndex = ")
     checks = r"""
 const assert=require('node:assert/strict');
-const mesh=surfaces[0];assert.ok(mesh.ib.length>0,'All terrain geometry was removed');
+const mesh=surfaces[0].shape;drapeBuffers(mesh);assert.ok(mesh.ib.length>0,'All terrain geometry was removed');
+assert.ok(mesh.ib instanceof Uint32Array,'A ground of more than 65,536 nodes needs 32-bit indices');
 const crosses=(a,b,p)=>(b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0]);
 for(let i=0;i<mesh.ib.length;i+=3){
  const vertices=Array.from(mesh.ib.slice(i,i+3),k=>Array.from(mesh.vb.slice(3*k,3*k+2)));
@@ -676,7 +677,9 @@ for(let i=0;i<mesh.ib.length;i+=3){
     prefix = (
         "const S="
         + json.dumps(scene)
-        + ";const SZ=0;const gl={ELEMENT_ARRAY_BUFFER:1,createTexture:()=>({})};"
+        + ";const SZ=0;const gl={ELEMENT_ARRAY_BUFFER:1,UNSIGNED_SHORT:2,UNSIGNED_INT:3,"
+        "getParameter:()=>4096,getExtension:name=>name==='OES_element_index_uint'?{}:null,"
+        "createTexture:()=>({})};"
         "class Image{};const buf=x=>x,positionBuffer=x=>x;"
         "function b64f(s){const b=Buffer.from(s,'base64');return new Float32Array(b.buffer,b.byteOffset,b.length/4);}"
     )

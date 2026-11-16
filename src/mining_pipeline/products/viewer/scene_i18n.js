@@ -247,6 +247,8 @@ const SceneI18n = (() => {
         ['{0} designed no hole; no proposed hole of it is drawn.', '{0} цооног зураг төсөлдөөгүй; түүний санал болгосон цооног зураагүй.'],
         ['{0}: no designed hole is a resource or exploration hole by {1}; no proposed hole of it is drawn.', '{0}: {1}-ийн дүнгээр зураг төсөлдсөн цооногуудын аль нь ч нөөцийн эсвэл хайгуулын цооног биш; түүний санал болгосон цооног зураагүй.'],
         ['Sentinel-2 natural colour, {0}', 'Sentinel-2 бодит өнгө, {0}'],
+        ['Sentinel-2 natural colour shaded by the terrain, {0}', 'Рельефээр сүүдэрлэсэн Sentinel-2 бодит өнгө, {0}'],
+        ['{0}: Sentinel-2 L2A surface reflectance, bands B4, B3 and B2, each shown from 0 to 0.3 with the same sRGB gamma and multiplied by the relief shading of {1} (sun 315/45), the light each cell receives over the light flat ground receives, so the ground keeps its relief.', '{0}: Sentinel-2 L2A гадаргын ойлтын коэффициент, B4, B3, B2 сувгууд, тус бүрийг 0-ээс 0.3 хүртэл ижил sRGB гамма засвартай харуулж, {1}-ийн рельефийн сүүдэрлэлтээр (нар 315/45), тухайлбал нүд бүрийн авах гэрлийг хавтгай газрын авах гэрэлд харьцуулсан харьцаагаар үржүүлсэн тул газар рельефээ хадгална.'],
         ['{0}: Sentinel-2 L2A surface reflectance, bands B4, B3 and B2, each shown from 0 to 0.3 with the same sRGB gamma, so the colours stay natural.', '{0}: Sentinel-2 L2A гадаргын ойлтын коэффициент, B4, B3, B2 сувгууд, тус бүрийг 0-ээс 0.3 хүртэл ижил sRGB гамма засвартай харуулсан тул өнгө нь бодит хэвээр.'],
         ['{0}, as the magnetics package draws it.', '{0}, соронзон багцын зурдагаар.'],
         ['{0}: proximity index', '{0}: эх үүсвэрт ойр байдлын индекс'],

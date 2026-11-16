@@ -206,6 +206,34 @@ def test_noise_is_the_spread_of_neighbouring_differences_and_ignores_copied_pixe
     assert np.isnan(ms.native_noise(np.full((3, 3), 0.2)))
 
 
+def test_a_product_at_10_m_and_its_20_m_means_land_on_the_grid_alike(tmp_path):
+    """The satellite run delivers a 10 m band's index at 10 m and a SWIR index at 20 m; the
+    mapping averages either onto its own grid, so the grid reads the same ground from both."""
+
+    area = gpd.GeoDataFrame(geometry=[box(X0, Y1 - 240, X0 + 240, Y1)], crs=EPSG)  # ty: ignore[no-matching-overload]
+    grid = ms.area_grid(area, EPSG, 30.0)
+    rng = np.random.default_rng(5)
+    fine = 0.8 + rng.normal(0.0, 0.05, (24, 24))
+    coarse = fine.reshape(12, 2, 12, 2).mean(axis=(1, 3))
+    paths = {}
+    for name, values, cell in (("fine", fine, 10.0), ("coarse", coarse, 20.0)):
+        paths[name] = tmp_path / f"{name}.tif"
+        write_raster(
+            paths[name],
+            values.astype("float32"),
+            crs=EPSG,
+            transform=from_origin(X0, Y1, cell, cell),
+            nodata=np.nan,
+        )
+    from_fine, from_coarse = ms.on_grid(paths["fine"], grid), ms.on_grid(paths["coarse"], grid)
+    exact = fine.reshape(8, 3, 8, 3).mean(axis=(1, 3))
+    assert from_fine == pytest.approx(exact, abs=1e-6)
+    # A 20 m pixel straddles two 30 m cells, so the grid weighs it by the area it covers there.
+    assert from_coarse == pytest.approx(exact, abs=0.02)
+    assert ms.native_pixel_m(paths["fine"], grid) == 10.0
+    assert ms.native_pixel_m(paths["coarse"], grid) == 20.0
+
+
 def test_a_band_depth_with_no_absorption_above_its_noise_is_never_anomalous(tmp_path):
     """The area percentile always picks cells; the floor keeps it from calling a depth below
     zero an absorption, as the review found for the 2.20 um depth at Nergui Undur."""

@@ -132,6 +132,18 @@ _PRODUCT_INPUTS = {
     "FerrousIndex_B12B08": ("B12", "B08", "B03", "B04", "SCL"),
     "BrightnessIndex": ("B02", "B03", "B04"),
 }
+#: How each product's grid is chosen, recorded with the run.
+PRODUCT_GRID_BASIS = (
+    "Each product is delivered on the native sampling of the coarsest spectral band its formula "
+    "combines: 10 m where it uses only B02, B03, B04 and B08, 20 m where it uses any of B05, "
+    "B06, B07, B8A, B11 or B12, its 10 m bands then resampled bilinearly onto the 20 m cells. A "
+    "ratio or composite of a 10 m and a 20 m band holds nothing finer than 20 m, and a 20 m band "
+    "brought to 10 m would print the 10 m band's texture into it. The SCL classification (20 m) "
+    "masks a 10 m product cell by cell, so its usable ground is drawn at 20 m support. A declared "
+    "resolution_m coarser than a product's native sampling delivers it at that resolution "
+    "instead; none is ever delivered finer than its bands' sampling. Every grid is aligned on "
+    "multiples of the coarsest one, so a 20 m cell holds four 10 m cells."
+)
 
 
 class SentinelProcessingError(RuntimeError):
@@ -145,6 +157,8 @@ class SentinelOutputIdentity(BaseModel):
     path: str
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     size_bytes: int = Field(ge=1)
+    #: The cell of the product's grid, in metres (``product_resolution``).
+    resolution_m: float = Field(gt=0)
     band_count: int = Field(ge=1)
     dtype: str
     finite_pixels: int = Field(ge=0)
@@ -168,7 +182,7 @@ class SentinelProcessingRecord(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    format_version: Literal["2.0.0"] = "2.0.0"
+    format_version: Literal["3.0.0"] = "3.0.0"
     source_run_id: str
     processing_run_id: str
     source_path: str
@@ -179,9 +193,15 @@ class SentinelProcessingRecord(BaseModel):
     quantification_value: float = Field(gt=0)
     additive_offsets: dict[str, float]
     target_epsg: int = Field(gt=0)
-    target_resolution_m: float = Field(gt=0)
+    #: The declared coarsest delivery, or None where every product keeps its native sampling.
+    target_resolution_m: float | None = Field(default=None, gt=0)
     clip_buffer_m: int = Field(ge=0)
+    #: Valid pixels inside the area on the finest grid delivered.
     valid_pixel_count: int = Field(ge=0)
+    #: Each grid delivered, by its cell in metres: its affine transform, size and the valid and
+    #: usable pixels inside the area on it.
+    grids: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    product_grid_basis: str = PRODUCT_GRID_BASIS
     resampling_support_basis: str = "unrecorded"
     acquisition_time: str = "unrecorded"
     spacecraft_name: str = "unrecorded"
@@ -406,26 +426,44 @@ def _vsi_zip_path(archive: Path, member: str) -> str:
     return f"/vsizip/{archive.as_posix()}/{member}"
 
 
-def _target_grid(aoi, *, target_epsg: int, resolution_m: float):
+def product_resolution(product: str, coarsest: float | None = None) -> float:
+    """The cell of the grid ``product`` is delivered on, in metres (``PRODUCT_GRID_BASIS``): the
+    native sampling of the coarsest spectral band its formula combines, or ``coarsest`` where a
+    declared resolution is coarser."""
+
+    native = max(
+        float(_PREFERRED_RESOLUTION[band][:-1])
+        for band in _PRODUCT_INPUTS[product]
+        if band != "SCL"
+    )
+    return max(native, float(coarsest)) if coarsest is not None else native
+
+
+def _target_grid(aoi, *, target_epsg: int, resolution_m: float, align_m: float | None = None):
+    """The grid of ``resolution_m`` cells over the area, its edges on multiples of ``align_m``
+    (the coarsest grid's cell, so the grids of one scene nest), else of its own cell."""
+
     from affine import Affine
     from pyproj import CRS
 
     crs = CRS.from_epsg(target_epsg)
     if not crs.is_projected or any(axis.unit_conversion_factor != 1 for axis in crs.axis_info[:2]):
         raise SentinelProcessingError("Sentinel target CRS must use projected metres")
-    if not math.isfinite(resolution_m) or resolution_m <= 0:
+    step = resolution_m if align_m is None else align_m
+    if not all(math.isfinite(value) and value > 0 for value in (resolution_m, step)):
         raise SentinelProcessingError("Sentinel target resolution must be finite and positive")
     if aoi.crs is None:
         raise SentinelProcessingError("Sentinel AOI CRS is required")
 
     projected = aoi.to_crs(epsg=target_epsg)
     left, bottom, right, top = projected.total_bounds
-    left = math.floor(left / resolution_m) * resolution_m
-    bottom = math.floor(bottom / resolution_m) * resolution_m
-    right = math.ceil(right / resolution_m) * resolution_m
-    top = math.ceil(top / resolution_m) * resolution_m
-    width = int(round((right - left) / resolution_m))
-    height = int(round((top - bottom) / resolution_m))
+    left = math.floor(left / step) * step
+    bottom = math.floor(bottom / step) * step
+    right = math.ceil(right / step) * step
+    top = math.ceil(top / step) * step
+    # A cell that does not divide the alignment step takes whole cells past the aligned edge.
+    width = math.ceil(round((right - left) / resolution_m, 6))
+    height = math.ceil(round((top - bottom) / resolution_m, 6))
     if width <= 0 or height <= 0:
         raise SentinelProcessingError("Sentinel target AOI has an empty extent")
     return projected, Affine(resolution_m, 0, left, 0, -resolution_m, top), width, height
@@ -437,6 +475,7 @@ def _read_aligned(
     *,
     target_epsg: int,
     resolution_m: float,
+    align_m: float | None = None,
 ):
     import numpy as np
     import rasterio
@@ -464,7 +503,7 @@ def _read_aligned(
         return dataset.read(1, window=padded, masked=True), dataset.window_transform(padded)
 
     projected, transform, width, height = _target_grid(
-        aoi, target_epsg=target_epsg, resolution_m=resolution_m
+        aoi, target_epsg=target_epsg, resolution_m=resolution_m, align_m=align_m
     )
     shapes = [mapping(geometry) for geometry in projected.geometry if geometry is not None]
     inside = geometry_mask(shapes, out_shape=(height, width), transform=transform, invert=True)
@@ -834,7 +873,7 @@ def _spectral_processing(
             SpectralStage(
                 name="alignment",
                 status="applied",
-                basis="Bilinear reflectance, nearest SCL; nominal native support retained separately from delivered grid",
+                basis="Bilinear reflectance, nearest SCL, onto the product's own grid: the native sampling of the coarsest spectral band its formula combines; nominal native support retained separately from delivered grid",
             ),
             SpectralStage(
                 name="atmospheric_correction",
@@ -957,12 +996,16 @@ def process_safe_archive(
     source_run_id: str,
     processing_run_id: str,
     target_epsg: int,
-    target_resolution_m: float = 10.0,
+    target_resolution_m: float | None = None,
     clip_buffer_m: int = 1000,
     products: Sequence[str] | None = None,
     vegetation_ndvi: float = VEGETATION_NDVI,
 ) -> SentinelProcessingResult:
-    """Generate the complete deterministic Sentinel support-product set from one SAFE ZIP."""
+    """Generate the complete deterministic Sentinel support-product set from one SAFE ZIP.
+
+    Each product is delivered on its own grid (``product_resolution``): the native sampling of
+    the coarsest spectral band it combines, or ``target_resolution_m`` where that is coarser.
+    """
 
     import numpy as np
     import rasterio
@@ -1020,31 +1063,50 @@ def process_safe_archive(
         "area.py": _sha256(Path(__file__).with_name("area.py")),
         "satellite_common.py": _sha256(Path(__file__).with_name("satellite_common.py")),
     }
-    arrays, transform, inside = _read_aligned(
-        source, aoi, target_epsg=target_epsg, resolution_m=target_resolution_m
-    )
-    products, (valid_pixels, usable_pixels, clear_pixels) = _build_products(
-        arrays, inside, selected, vegetation_ndvi
-    )
     from mining_pipeline.core.remote_sensing.satellite_common import NoUsableData
 
-    geological = any(
-        name in GEOLOGICAL_INDEX_PRODUCTS or name == "UsablePixelMask" for name in products
-    )
-    if geological and not usable_pixels:
-        # Every geological product is masked to the usable pixels, so a scene whose area is all
-        # cloud, shadow, vegetation or water would publish empty evidence.
-        raise NoUsableData(
-            "Sentinel scene has no usable pixel inside the declared area: every pixel there is "
-            "cloud, shadow, vegetation or water"
+    resolutions = {name: product_resolution(name, target_resolution_m) for name in selected}
+    coarsest = max(resolutions.values())
+    made: dict[str, tuple[Any, tuple[str, ...], bool]] = {}
+    transforms: dict[str, Any] = {}
+    grids: dict[str, dict[str, Any]] = {}
+    # One grid at a time, finest first, so only one grid's bands are held at once.
+    for resolution in sorted(set(resolutions.values())):
+        chosen = tuple(name for name in selected if resolutions[name] == resolution)
+        arrays, transform, inside = _read_aligned(
+            source, aoi, target_epsg=target_epsg, resolution_m=resolution, align_m=coarsest
         )
-    if not clear_pixels:
-        raise NoUsableData("Sentinel scene has no clear pixel inside the declared area")
+        built, (valid_pixels, usable_pixels, clear_pixels) = _build_products(
+            arrays, inside, chosen, vegetation_ndvi
+        )
+        del arrays
+        geological = any(
+            name in GEOLOGICAL_INDEX_PRODUCTS or name == "UsablePixelMask" for name in chosen
+        )
+        if geological and not usable_pixels:
+            # Every geological product is masked to the usable pixels, so a scene whose area is
+            # all cloud, shadow, vegetation or water would publish empty evidence.
+            raise NoUsableData(
+                "Sentinel scene has no usable pixel inside the declared area: every pixel there "
+                "is cloud, shadow, vegetation or water"
+            )
+        if not clear_pixels:
+            raise NoUsableData("Sentinel scene has no clear pixel inside the declared area")
+        made.update(built)
+        transforms.update(dict.fromkeys(chosen, transform))
+        grids[f"{resolution:g}"] = {
+            "transform": list(transform)[:6],
+            "width": int(inside.shape[1]),
+            "height": int(inside.shape[0]),
+            "valid_pixels": valid_pixels,
+            "usable_pixels": usable_pixels,
+            "products": list(chosen),
+        }
     if raw_path.stat().st_size != source_size or _sha256(raw_path) != source_hash:
         raise SentinelProcessingError("Sentinel source archive changed during processing")
-    if set(output_paths) != set(products):
-        missing = sorted(set(products) - set(output_paths))
-        extra = sorted(set(output_paths) - set(products))
+    if set(output_paths) != set(made):
+        missing = sorted(set(made) - set(output_paths))
+        extra = sorted(set(output_paths) - set(made))
         raise SentinelProcessingError(
             f"Sentinel output path contract mismatch; missing={missing}, extra={extra}"
         )
@@ -1053,7 +1115,9 @@ def process_safe_archive(
         raise SentinelProcessingError("Sentinel output paths must be unique")
     written: list[Path] = []
     identities: list[SentinelOutputIdentity] = []
-    for product, (array, descriptions, binary) in products.items():
+    for product in selected:
+        array, descriptions, binary = made[product]
+        resolution = resolutions[product]
         path = Path(output_paths[product])
         inputs = _product_inputs(product, source_grids)
         quantity = _product_quantity(product)
@@ -1085,7 +1149,8 @@ def process_safe_archive(
             ),
             "effective_support_resolution_m": f"{max(max(float(_PREFERRED_RESOLUTION[band][:-1]), *_metric_source_resolution(source_grids[band])) for band in inputs):g}",
             "native_support_basis": "Nominal sensor band sampling and contributing source QA; delivered grid is not independent finer support",
-            "delivered_resolution_m": f"{target_resolution_m:g}",
+            "delivered_resolution_m": f"{resolution:g}",
+            "delivered_grid_basis": PRODUCT_GRID_BASIS,
             "processing_code_sha256": json.dumps(code_hashes, sort_keys=True),
             "software_versions": json.dumps(software, sort_keys=True),
             "uncertainty_status": "not_quantified",
@@ -1095,7 +1160,7 @@ def process_safe_archive(
             array,
             descriptions,
             binary=binary,
-            transform=transform,
+            transform=transforms[product],
             epsg=target_epsg,
             quality_mask_applied=product in GEOLOGICAL_INDEX_PRODUCTS,
             metadata=metadata,
@@ -1110,7 +1175,7 @@ def process_safe_archive(
             output_hash,
             source_grids=source_grids,
             target_epsg=target_epsg,
-            target_resolution_m=target_resolution_m,
+            target_resolution_m=resolution,
             code_hashes=code_hashes,
             software=software,
             vegetation_ndvi=vegetation_ndvi,
@@ -1127,6 +1192,7 @@ def process_safe_archive(
                     path=path.name,
                     sha256=output_hash,
                     size_bytes=path.stat().st_size,
+                    resolution_m=resolution,
                     band_count=dataset.count,
                     dtype=dataset.dtypes[0],
                     finite_pixels=finite_pixels,
@@ -1149,7 +1215,8 @@ def process_safe_archive(
         target_epsg=target_epsg,
         target_resolution_m=target_resolution_m,
         clip_buffer_m=clip_buffer_m,
-        valid_pixel_count=valid_pixels,
+        valid_pixel_count=grids[min(grids, key=float)]["valid_pixels"],
+        grids=grids,
         resampling_support_basis="Native SCL bare/unclassified support aligned nearest to each required spectral band's actual grid, including its validity mask and DN=0 exclusion. Support propagated with the same bilinear band-to-target kernel; any rejected contributor removes geological support. Source classification and reflectance remain available for inspection.",
         acquisition_time=source.acquisition_time,
         spacecraft_name=source.spacecraft_name,

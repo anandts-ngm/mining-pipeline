@@ -19,7 +19,10 @@ type GeometryState = 'ready' | 'idle' | 'loading' | 'error';
 type BodyMesh = DrawableMesh & {name: string; colour: Colour; nb: WebGLBuffer | null; ib: WebGLBuffer | null; type: number; bounds: number[] | null; visible: boolean; uint: boolean; full: DrawableMesh; solid?: DrawableMesh; judged?: boolean; geometry: GeometryState};
 type GeoMesh = DrawableMesh & {name: string; colour: Colour};
 type DrapeMesh = {vb: WebGLBuffer | null; nb: WebGLBuffer | null; uvb: WebGLBuffer | null; ib: WebGLBuffer | null; count: number};
-type SurfaceMesh = DrapeMesh & {name: string; tex: WebGLTexture | null; image: HTMLImageElement | null; status: string; loadToken?: object | null};
+/** The ground an image's extent covers: the ground mesh's buffers (or a flat quad's) and the
+    triangles of the cells it touches (first and last column and row of nodes, ``cells``). */
+type DrapeShape = {vb: WebGLBuffer | null; nb: WebGLBuffer | null; ib: WebGLBuffer | null; count: number; type: number; cells: [number, number, number, number] | null; extent: Extent};
+type SurfaceMesh = {name: string; shape: DrapeShape; count: number; tex: WebGLTexture | null; image: HTMLImageElement | null; status: string; loadToken?: object | null; pad: [number, number]};
 type TexturedMesh = DrapeMesh & {name: string; group: string; area: string; toggle: string; type: number; tex: WebGLTexture | null; image: HTMLImageElement | null; status: string; index: number; alpha: number; loadToken?: object | null; geometry: GeometryState};
 type ScreenPoint = {x: number; y: number};
 const S: SceneDocument=JSON.parse(document.getElementById('scene')!.textContent!);
@@ -52,16 +55,26 @@ let vexag=1.0,surfaceAlpha=S.surface_opacity??0.4,bodyAlpha=1.0;const visible: R
 let showGround=true,showDepths=false,showStrikes=false,labelAll=false,showBoundary=true,labelHistorical=false;
 function shown(p: ScenePart,i: number){if(!visible[p.body])return false;if(selected>=0)return selected===i;
  return labelAll||p.major;}
-const vsrc=`attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat3 nm;uniform float vex;uniform vec3 org;varying vec3 vn;varying vec2 vuv;varying float vz;varying vec3 wp;${SceneDrillLogs.GLSL}
-void main(){vec3 q=drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex);wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=uv;vz=p.z;}`;
-const fsrc=`precision mediump float;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int unlit;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}
-void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){c=texture2D(tex,vuv);}float a=clamp(alpha*c.a,0.,1.);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
+// A ground image takes its coordinates from where each point lies in the image's extent (box:
+// west, south, east and north, scene-relative), so every image can lie on the one ground mesh;
+// the fragment shader leaves out what lies beyond the extent and scales the rest by the share of
+// its texture the image fills (pad). Every other mesh has box and pad zero and keeps its own.
+// Textures hold colours multiplied by their opacity, which the fragment shader divides out.
+const vsrc=`attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat3 nm;uniform float vex;uniform vec3 org;uniform vec4 box;varying vec3 vn;varying vec2 vuv;varying float vz;varying vec3 wp;${SceneDrillLogs.GLSL}
+void main(){vec3 q=drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex);wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=box.z>box.x?vec2((q.x-box.x)/(box.z-box.x),1.0-(q.y-box.y)/(box.w-box.y)):uv;vz=p.z;}`;
+const fsrc=`#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int unlit;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}
+void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(outside)discard;if(c.a>0.)c.rgb/=c.a;}float a=clamp(alpha*c.a,0.,1.);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
 function shader(t: number,s: string){const sh=gl.createShader(t)!;gl.shaderSource(sh,s);gl.compileShader(sh);return sh;}
 const prog=gl.createProgram()!;gl.attachShader(prog,shader(gl.VERTEX_SHADER,vsrc));gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,fsrc));gl.linkProgram(prog);gl.useProgram(prog);
 const transparency=SceneTransparency.create(gl),transparencyPass=gl.getUniformLocation(prog,'transparencyPass');
 const CLIP=SceneTools.clipLocations(gl,prog);let clip: Clip={mode:0};
 const A={p:gl.getAttribLocation(prog,'p'),n:gl.getAttribLocation(prog,'nrm'),uv:gl.getAttribLocation(prog,'uv')};
-const U={mvp:gl.getUniformLocation(prog,'mvp'),nm:gl.getUniformLocation(prog,'nm'),vex:gl.getUniformLocation(prog,'vex'),org:gl.getUniformLocation(prog,'org'),col:gl.getUniformLocation(prog,'col'),tex:gl.getUniformLocation(prog,'tex'),useTex:gl.getUniformLocation(prog,'useTex'),unlit:gl.getUniformLocation(prog,'unlit'),alpha:gl.getUniformLocation(prog,'alpha'),rim:gl.getUniformLocation(prog,'rim'),hatch:gl.getUniformLocation(prog,'hatch'),halo:gl.getUniformLocation(prog,'halo'),hatchCol:gl.getUniformLocation(prog,'hatchCol')};
+const U={mvp:gl.getUniformLocation(prog,'mvp'),nm:gl.getUniformLocation(prog,'nm'),vex:gl.getUniformLocation(prog,'vex'),org:gl.getUniformLocation(prog,'org'),col:gl.getUniformLocation(prog,'col'),tex:gl.getUniformLocation(prog,'tex'),useTex:gl.getUniformLocation(prog,'useTex'),unlit:gl.getUniformLocation(prog,'unlit'),alpha:gl.getUniformLocation(prog,'alpha'),rim:gl.getUniformLocation(prog,'rim'),hatch:gl.getUniformLocation(prog,'hatch'),halo:gl.getUniformLocation(prog,'halo'),hatchCol:gl.getUniformLocation(prog,'hatchCol'),box:gl.getUniformLocation(prog,'box'),pad:gl.getUniformLocation(prog,'pad')};
 const DRILL=SceneDrillLogs.drillLocations(gl,prog);
 function localPositions(arr: ArrayLike<number>){const out=new Float32Array(arr.length);for(let i=0;i<arr.length;i++)out[i]=arr[i]-O[i%3];return out;}
 function positionBuffer(arr: ArrayLike<number>){return buf(localPositions(arr));}
@@ -103,14 +116,6 @@ const SZ=S.surface_elevation_m;
 // topography, so a body's depth below ground is what the eye measures; without one they fall
 // back to a single flat sheet at the median elevation, and the panel says so.
 const TER=S.terrain||null;const TZ=TER?b64f(TER.z):null;
-function terrainQuadSupported(xmin: number,ymin: number,xmax: number,ymax: number){
- if(!TER||!TER.display_fallback)return true;const e=TER.extent;
- if(xmin<e[0]||xmax>e[2]||ymin<e[1]||ymax>e[3])return false;
- const sx=(TER.nx-1)/(e[2]-e[0]),sy=(TER.ny-1)/(e[3]-e[1]);
- const x0=Math.max(0,Math.floor((xmin-e[0])*sx)),x1=Math.min(TER.nx-1,Math.ceil((xmax-e[0])*sx));
- const y0=Math.max(0,Math.floor((ymin-e[1])*sy)),y1=Math.min(TER.ny-1,Math.ceil((ymax-e[1])*sy));
- for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++)if(TER.display_fallback[y*TER.nx+x])return false;
- return true;}
 function terrainZ(x: number,y: number){if(!TER)return SZ;const e=TER.extent;
  const fx=Math.max(0,Math.min(TER.nx-1,(x-e[0])/(e[2]-e[0])*(TER.nx-1)));
  const fy=Math.max(0,Math.min(TER.ny-1,(y-e[1])/(e[3]-e[1])*(TER.ny-1)));
@@ -121,35 +126,98 @@ function terrainZ(x: number,y: number){if(!TER)return SZ;const e=TER.extent;
  return isFinite(z)?z:SZ;}
 // One terrain cell: the step anything drawn on the ground is densified to.
 const TSTEP=TER?Math.max((TER.extent[2]-TER.extent[0])/(TER.nx-1),(TER.extent[3]-TER.extent[1])/(TER.ny-1)):0;
-const DRAPE_N=TER?160:1;
-// Drapes with the same footprint share one terrain mesh; image pixels stay in their
-// embedded source until the user selects that drape.
-const drapeMeshes: Record<string, DrapeMesh>={};
-const surfaces=(S.surfaces||[]).map((sd): SurfaceMesh=>{const ex=sd.extent;const n1=DRAPE_N+1;
- const support: Extent=TER?[Math.max(ex[0],TER.extent[0]),Math.max(ex[1],TER.extent[1]),Math.min(ex[2],TER.extent[2]),Math.min(ex[3],TER.extent[3])]:ex;
- if(support[2]<=support[0]||support[3]<=support[1])return {name:sd.name,count:0,tex:null,image:null,status:'unsupported'} as SurfaceMesh;
- const key=ex.join(',');const shared=drapeMeshes[key];
- if(shared)return {name:sd.name,vb:shared.vb,nb:shared.nb,uvb:shared.uvb,ib:shared.ib,count:shared.count,tex:null,image:null,status:shared.count?'idle':'unsupported'};
- const v=new Float64Array(n1*n1*3),uv=new Float32Array(n1*n1*2),nrm=new Float32Array(n1*n1*3);
- for(let j=0;j<n1;j++)for(let i=0;i<n1;i++){const u=i/DRAPE_N,w=j/DRAPE_N,k=j*n1+i;
-  const x=support[0]+(support[2]-support[0])*u,y=support[1]+(support[3]-support[1])*w;
-  // Clipping changes only the supported mesh footprint. UV remains relative to
-  // the full source image, so a remote tile is never stretched over local terrain.
-  v[k*3]=x;v[k*3+1]=y;v[k*3+2]=terrainZ(x,y);uv[k*2]=(x-ex[0])/(ex[2]-ex[0]);uv[k*2+1]=1-(y-ex[1])/(ex[3]-ex[1]);}
- // Finite-difference normals, so the relief is shaded and the drape reads as ground.
- const dx=(support[2]-support[0])/DRAPE_N,dy=(support[3]-support[1])/DRAPE_N;
- for(let j=0;j<n1;j++)for(let i=0;i<n1;i++){const k=j*n1+i;
-  const zl=v[(j*n1+Math.max(0,i-1))*3+2],zr=v[(j*n1+Math.min(n1-1,i+1))*3+2];
-  const zd=v[(Math.max(0,j-1)*n1+i)*3+2],zu=v[(Math.min(n1-1,j+1)*n1+i)*3+2];
-  const ax=-(zr-zl)/(2*dx),ay=-(zu-zd)/(2*dy),L=Math.hypot(ax,ay,1);
-  nrm[k*3]=ax/L;nrm[k*3+1]=ay/L;nrm[k*3+2]=1/L;}
- const ids: number[]=[];
- for(let j=0;j<DRAPE_N;j++)for(let i=0;i<DRAPE_N;i++){const a=j*n1+i,b=a+1,c=a+n1,d=c+1;
-  if(terrainQuadSupported(v[a*3],v[a*3+1],v[d*3],v[d*3+1]))ids.push(a,b,d,a,d,c);}
- const idx=new Uint16Array(ids);
- const o={name:sd.name,vb:positionBuffer(v),nb:buf(nrm),uvb:buf(uv),ib:buf(idx,gl.ELEMENT_ARRAY_BUFFER),count:idx.length,tex:null,image:null,status:idx.length?'idle':'unsupported'};
- drapeMeshes[key]={vb:o.vb,nb:o.nb,uvb:o.uvb,ib:o.ib,count:o.count};
- return o;});
+// Every ground image lies on the terrain grid's own nodes, so it follows all the relief the grid
+// holds, and one vertex buffer serves every image. Without 32-bit indices a draw reaches only
+// 65,536 vertices, and the mesh then keeps every step-th node.
+const GROUND=TER?groundMesh(TER):null;
+function groundMesh(t: SceneTerrain){let step=1;
+ if(t.nx*t.ny>65536&&!gl.getExtension('OES_element_index_uint'))while(Math.ceil((t.nx-1)/step+1)*Math.ceil((t.ny-1)/step+1)>65536)step++;
+ const nodes=(n: number)=>{const out: number[]=[];for(let i=0;i<n-1;i+=step)out.push(i);out.push(n-1);return out;};
+ const cols=nodes(t.nx),rows=nodes(t.ny),e=t.extent,nx=cols.length,ny=rows.length;
+ const X=(c: number)=>e[0]+(e[2]-e[0])*c/(t.nx-1),Y=(r: number)=>e[1]+(e[3]-e[1])*r/(t.ny-1),Z=(c: number,r: number)=>TZ![r*t.nx+c];
+ const v=new Float64Array(nx*ny*3),normal=new Float32Array(nx*ny*3);
+ rows.forEach((r,j)=>cols.forEach((c,i)=>{const k=(j*nx+i)*3;v[k]=X(c);v[k+1]=Y(r);v[k+2]=Z(c,r);
+  // Central differences on the terrain's own nodes, so the relief is shaded at its own cell.
+  const c0=Math.max(0,c-1),c1=Math.min(t.nx-1,c+1),r0=Math.max(0,r-1),r1=Math.min(t.ny-1,r+1);
+  const ax=-(Z(c1,r)-Z(c0,r))/(X(c1)-X(c0)),ay=-(Z(c,r1)-Z(c,r0))/(Y(r1)-Y(r0)),L=Math.hypot(ax,ay,1);
+  normal[k]=ax/L;normal[k+1]=ay/L;normal[k+2]=1/L;}));
+ // A cell is drawn only where the terrain covers every node in it.
+ const fallback=t.display_fallback,supported=new Uint8Array((nx-1)*(ny-1));
+ for(let j=0;j<ny-1;j++)for(let i=0;i<nx-1;i++){let ok=1;
+  if(fallback)for(let r=rows[j];ok&&r<=rows[j+1];r++)for(let c=cols[i];c<=cols[i+1];c++)if(fallback[r*t.nx+c]){ok=0;break;}
+  supported[j*(nx-1)+i]=ok;}
+ return {vb:positionBuffer(v),nb:buf(normal),x:cols.map(X),y:rows.map(Y),nx,ny,supported,wide:nx*ny>65536};}
+// The ground cells an image's extent touches, shared by the images of one extent. Their indices
+// reach the graphics card the first time one of those images is shown (drapeBuffers), and the
+// fragment shader trims the image to its extent exactly. Without terrain an image lies flat at the
+// median ground elevation.
+const drapeShapes: Record<string, DrapeShape>={};
+function drapeShape(ex: Extent): DrapeShape{const key=ex.join(',');if(drapeShapes[key])return drapeShapes[key];
+ const flat=ex[2]>ex[0]&&ex[3]>ex[1]?6:0;
+ if(!GROUND)return drapeShapes[key]={vb:null,nb:null,ib:null,count:flat,type:gl.UNSIGNED_SHORT,cells:null,extent:ex};
+ const g=GROUND,lastX=g.nx-1,lastY=g.ny-1;
+ // The last node at or before an edge and the first at or after the opposite one.
+ const low=(a: number[],value: number)=>{let i=0;while(i<a.length-2&&a[i+1]<=value)i++;return i;};
+ const high=(a: number[],value: number)=>{let i=a.length-1;while(i>1&&a[i-1]>=value)i--;return i;};
+ const cells: [number, number, number, number]=[low(g.x,ex[0]),low(g.y,ex[1]),high(g.x,ex[2]),high(g.y,ex[3])];
+ let count=0;
+ if(flat&&ex[2]>g.x[0]&&ex[0]<g.x[lastX]&&ex[3]>g.y[0]&&ex[1]<g.y[lastY])
+  for(let j=cells[1];j<cells[3];j++)for(let i=cells[0];i<cells[2];i++)count+=6*g.supported[j*lastX+i];
+ return drapeShapes[key]={vb:g.vb,nb:g.nb,ib:null,count,type:g.wide?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT,cells,extent:ex};}
+function drapeBuffers(shape: DrapeShape){if(shape.ib||!shape.count)return;const ex=shape.extent;
+ if(!GROUND||!shape.cells){shape.vb=positionBuffer([ex[0],ex[1],SZ,ex[2],ex[1],SZ,ex[0],ex[3],SZ,ex[2],ex[3],SZ]);shape.nb=buf(new Float32Array([0,0,1,0,0,1,0,0,1,0,0,1]));shape.ib=buf(new Uint16Array([0,1,3,0,3,2]),gl.ELEMENT_ARRAY_BUFFER);return;}
+ const g=GROUND,[c0,r0,c1,r1]=shape.cells,ids=g.wide?new Uint32Array(shape.count):new Uint16Array(shape.count);let k=0;
+ for(let j=r0;j<r1;j++)for(let i=c0;i<c1;i++){if(!g.supported[j*(g.nx-1)+i])continue;const a=j*g.nx+i,b=a+1,c=a+g.nx,d=c+1;ids.set([a,b,d,a,d,c],k);k+=6;}
+ shape.ib=buf(ids,gl.ELEMENT_ARRAY_BUFFER);}
+// The device's texture limits, read once: the longest side it takes, and how many samples it may
+// average along a texture seen at a slant, at most 16, the most any graphics hardware offers.
+const MAX_TEXTURE: number=gl.getParameter(gl.MAX_TEXTURE_SIZE);
+const ANISOTROPIC=gl.getExtension('EXT_texture_filter_anisotropic');
+const ANISOTROPY: number=ANISOTROPIC?Math.min(16,gl.getParameter(ANISOTROPIC.MAX_TEXTURE_MAX_ANISOTROPY_EXT)):1;
+function powerOfTwo(n: number){let p=1;while(p<n)p*=2;return p;}
+// A ground image fills the corner of a texture whose sides are powers of two, since WebGL 1 makes
+// mipmaps for no other, its last column and row repeated over the rest so that no level blends
+// its edge with anything else; the share it fills is returned for the shader to scale its
+// coordinates by. An image keeps its own pixels unless it is larger than the device takes, when
+// it is shrunk to fit. Colours are stored multiplied by their opacity, so a clear pixel adds no
+// colour to the pixels filtered with it; the shader divides the opacity out again.
+// A continuous image is filtered between pixels and mipmap levels, and anisotropically when seen
+// at a slant. A class image keeps every pixel one class: the nearest pixel, on levels each made
+// by majority (classLevels), and no anisotropic filtering, which averages its samples.
+function uploadDrape(texture: WebGLTexture,image: HTMLImageElement,classes: boolean): [number, number]{
+ const w0=image.naturalWidth,h0=image.naturalHeight,fit=classes?1:Math.min(1,MAX_TEXTURE/Math.max(w0,h0,1));
+ const w=Math.max(1,Math.floor(w0*fit)),h=Math.max(1,Math.floor(h0*fit)),W=powerOfTwo(w),H=powerOfTwo(h);
+ gl.bindTexture(gl.TEXTURE_2D,texture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,0);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+ let source: HTMLImageElement | HTMLCanvasElement=image,context: CanvasRenderingContext2D | null=null;
+ if(classes||W!==w0||H!==h0){const canvas=document.createElement('canvas');canvas.width=W;canvas.height=H;context=canvas.getContext('2d')!;
+  context.imageSmoothingEnabled=fit<1;context.imageSmoothingQuality='high';context.drawImage(image,0,0,w,h);context.imageSmoothingEnabled=false;
+  if(W>w)context.drawImage(canvas,w-1,0,1,h,w,0,W-w,h);
+  if(H>h)context.drawImage(canvas,0,h-1,W,1,0,h,W,H-h);
+  source=canvas;}
+ if(classes&&context){const data=context.getImageData(0,0,W,H).data,levels=classLevels(new Uint32Array(data.buffer,data.byteOffset,W*H),W,H);
+  // A class image larger than the device takes starts at its first majority level that fits.
+  const first=levels.findIndex(level=>Math.max(level.w,level.h)<=MAX_TEXTURE);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,0);
+  levels.slice(first).forEach((level,k)=>gl.texImage2D(gl.TEXTURE_2D,k,gl.RGBA,level.w,level.h,0,gl.RGBA,gl.UNSIGNED_BYTE,premultiplied(level.px)));
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST_MIPMAP_NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);}
+ else{gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,1);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,source);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,0);
+  gl.generateMipmap(gl.TEXTURE_2D);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  if(ANISOTROPIC)gl.texParameterf(gl.TEXTURE_2D,ANISOTROPIC.TEXTURE_MAX_ANISOTROPY_EXT,ANISOTROPY);}
+ return [w/W,h/H];}
+// The mipmap levels of a class image: each pixel of a level is the commonest of the four it
+// covers in the level above, the upper left one on a tie, so no level holds a colour no class has.
+function classLevels(pixels: Uint32Array,width: number,height: number){const levels=[{w:width,h:height,px:pixels}];let w=width,h=height;
+ while(w>1||h>1){const above=levels[levels.length-1].px,nw=Math.max(1,w>>1),nh=Math.max(1,h>>1),px=new Uint32Array(nw*nh);
+  for(let y=0;y<nh;y++)for(let x=0;x<nw;x++){const x0=2*x,x1=Math.min(2*x+1,w-1),y0=2*y*w,y1=Math.min(2*y+1,h-1)*w;
+   const a=above[y0+x0],b=above[y0+x1],c=above[y1+x0],d=above[y1+x1];
+   px[y*nw+x]=a===b||a===c||a===d?a:b===c||b===d?b:c===d?c:a;}
+  levels.push({w:nw,h:nh,px});w=nw;h=nh;}
+ return levels;}
+function premultiplied(pixels: Uint32Array){const bytes=new Uint8Array(pixels.buffer.slice(pixels.byteOffset,pixels.byteOffset+pixels.byteLength));
+ for(let i=0;i<bytes.length;i+=4){const a=bytes[i+3];if(a<255)for(let k=i;k<i+3;k++)bytes[k]=Math.round(bytes[k]*a/255);}
+ return bytes;}
+const surfaces=(S.surfaces||[]).map((sd): SurfaceMesh=>{const shape=drapeShape(sd.extent);return {name:sd.name,shape,count:shape.count,tex:null,image:null,status:shape.count?'idle':'unsupported',pad:[1,1]};});
 let surfaceIndex=surfaces.findIndex((_,i)=>S.surfaces![i].visible_default!==false);
 let requestedSurfaceIndex=-1;
 function surfaceTextureStatus(){const panel=document.getElementById('surface-status');if(!panel)return;const status=surfaces[surfaceIndex]?.status;panel.textContent=status==='unsupported'?say('No supported local terrain overlaps this raster. Inspect its full native extent in QGIS or the native viewer.'):status==='loading'?say('Loading draped image…'):status==='error'?say('The selected draped image could not be displayed. Select it again to retry.'):'';}
@@ -162,7 +230,7 @@ function ensureSurfaceTexture(index: number){const surface=surfaces[index];if(!s
   // A cancelled load may finish after a selection change or context loss. It must
   // never allocate a hidden texture or bind objects from the previous context.
   if(contextLost||gl.isContextLost()||generation!==textureGeneration||surface.image!==image||surfaceIndex!==index||surfaceAlpha<=0)return;
-  let texture: WebGLTexture | null=null;try{texture=gl.createTexture();if(!texture)throw Error('Texture unavailable');gl.bindTexture(gl.TEXTURE_2D,texture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,0);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);surface.tex=texture;surface.status='ready';}
+  let texture: WebGLTexture | null=null;try{drapeBuffers(surface.shape);texture=gl.createTexture();if(!texture)throw Error('Texture unavailable');surface.pad=uploadDrape(texture,image,S.surfaces![index].interpolation==='nearest');surface.tex=texture;surface.status='ready';}
   catch{if(texture&&!gl.isContextLost())gl.deleteTexture(texture);surface.status='error';}
   image.onload=image.onerror=null;image.removeAttribute('src');surface.image=null;surfaceTextureStatus();draw();
  };
@@ -199,7 +267,7 @@ function ensureTexturedTexture(m: TexturedMesh){if(m.tex||m.image||m.status==='l
  const record=S.textured![m.index],generation=textureGeneration,token={};m.status='loading';m.loadToken=token;
  function loadImage(source: string){if(m.loadToken!==token||contextLost||generation!==textureGeneration)return;if(!texturedVisible[m.toggle]){m.loadToken=null;m.status='idle';return;}const image=new Image();m.image=image;
   image.onload=()=>{if(contextLost||gl.isContextLost()||generation!==textureGeneration||m.image!==image)return;let texture: WebGLTexture | null=null;
-   try{texture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,texture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,0);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image);const filter=record.interpolation==='nearest'?gl.NEAREST:gl.LINEAR;gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,filter);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,filter);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);m.tex=texture;m.status='ready';}
+   try{texture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,texture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,0);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,1);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,0);const filter=record.interpolation==='nearest'?gl.NEAREST:gl.LINEAR;gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,filter);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,filter);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);m.tex=texture;m.status='ready';}
    catch{if(texture&&!gl.isContextLost())gl.deleteTexture(texture);m.status='error';}
    image.onload=image.onerror=null;image.removeAttribute('src');m.image=null;draw();};
   image.onerror=()=>{if(m.image!==image)return;image.onload=image.onerror=null;m.image=null;m.status='error';};
@@ -406,7 +474,10 @@ function draw(){if(contextLost||applyingRestoredState||switchingArea||gl.isConte
   if(bodyAlpha<1)meshes.forEach((m,i)=>{if(visible[i])drawMesh(m,bodyAlpha,solid(m));});
   geoMeshes.forEach((m,i)=>{if(geoVisible[i])drawMesh(m,0.45);});
   const surf=surfaceIndex>=0?surfaces[surfaceIndex]:null;
-  if(surf&&surf.tex&&surfaceAlpha>0){gl.uniform1i(U.useTex,1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,surf.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,surfaceAlpha);gl.bindBuffer(gl.ARRAY_BUFFER,surf.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,surf.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,surf.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,surf.ib);gl.drawElements(gl.TRIANGLES,surf.count,gl.UNSIGNED_SHORT,0);}
+  if(surf&&surf.tex&&surf.shape.ib&&surfaceAlpha>0){const shape=surf.shape,ex=shape.extent;gl.uniform1i(U.useTex,1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,surf.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,surfaceAlpha);
+   gl.uniform4f(U.box,ex[0]-O[0],ex[1]-O[1],ex[2]-O[0],ex[3]-O[1]);gl.uniform2f(U.pad,surf.pad[0],surf.pad[1]);
+   gl.bindBuffer(gl.ARRAY_BUFFER,shape.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,shape.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);
+   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,shape.ib);gl.drawElements(gl.TRIANGLES,shape.count,shape.type,0);gl.uniform4f(U.box,0,0,0,0);gl.uniform2f(U.pad,0,0);}
   // Sections and sample points keep the colours of their images: no shading.
   gl.uniform1i(U.unlit,1);
   textured.forEach(m=>{if(!texturedVisible[m.toggle]||!m.tex||!m.count)return;gl.uniform1i(U.useTex,1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,m.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,m.alpha);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(gl.TRIANGLES,m.count,m.type,0);});
@@ -700,7 +771,7 @@ document.getElementById('about-open')!.addEventListener('click',()=>{const about
 // The status bar: coordinate system, the ground under the cursor and the vertical exaggeration.
 const depthPicker=SceneTools.depthPicker(gl);
 function pickMeshes(){const list: DrawableMesh[]=[];meshes.forEach((m,i)=>{if(visible[i])list.push(m);});geoMeshes.forEach((m,i)=>{if(geoVisible[i])list.push(m);});
- const surf=surfaceIndex>=0?surfaces[surfaceIndex]:null;if(surf&&surf.count&&surfaceAlpha>0)list.push({vb:surf.vb,ib:surf.ib,count:surf.count,type:gl.UNSIGNED_SHORT});
+ const surf=surfaceIndex>=0?surfaces[surfaceIndex]:null;if(surf&&surf.shape.ib&&surfaceAlpha>0)list.push({vb:surf.shape.vb,ib:surf.shape.ib,count:surf.shape.count,type:surf.shape.type});
  textured.forEach(m=>{if(texturedVisible[m.toggle])list.push(m);});
  if(showHoles)[histMesh,...propMeshes,...drillLogs.meshes].forEach(m=>{if(m)list.push(m);});return list;}
 // Every pick follows a drawn frame, which set currentMvp.

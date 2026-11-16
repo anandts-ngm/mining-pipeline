@@ -838,6 +838,45 @@ def test_terrain_grid_fills_what_it_can_sample_and_declines_what_it_cannot():
     assert bodies.terrain_grid(patchy, (0.0, 0.0, 0.0, 100.0), cells=8) is None
 
 
+def test_the_ground_grid_takes_the_terrain_rasters_own_cell_within_its_vertex_cap():
+    class Raster:
+        """A sampler that reports its raster's cell, as ``SceneRasterTerrain`` does."""
+
+        def __init__(self, cell):
+            self.resolution_m = cell
+
+        def __call__(self, eastings, northings):
+            return 900.0 + 0.01 * np.asarray(eastings, dtype=float)
+
+    # A view 13.2 by 7.3 km on a 30 m raster: one node per raster cell.
+    nkh = (0.0, 0.0, 13_200.0, 7_300.0)
+    grid = bodies.terrain_grid(Raster(30.0), nkh)
+    assert grid is not None and (grid["nx"], grid["ny"]) == (441, 244)
+    assert grid["cell_m"] == pytest.approx([30.0, 30.0], rel=0.01)
+    assert "own cell, 30 by 30 m" in grid["cell_basis"]
+
+    # A geographic raster's cell is narrower east to west than north to south, and the grid
+    # follows each.
+    class Geographic(Raster):
+        cell_xy_m = (20.0, 25.0)
+
+    grid = bodies.terrain_grid(Geographic(20.0), nkh)
+    assert grid is not None and (grid["nx"], grid["ny"]) == (661, 293)
+    # A finer raster is coarsened evenly to stay within the cap.
+    fine = bodies.terrain_grid(Raster(5.0), nkh)
+    assert fine is not None and fine["nx"] * fine["ny"] <= bodies.MAX_TERRAIN_VERTICES
+    assert fine["nx"] * fine["ny"] > 0.9 * bodies.MAX_TERRAIN_VERTICES
+    assert fine["cell_m"][0] == pytest.approx(fine["cell_m"][1], rel=0.01)
+    assert "coarsened" in fine["cell_basis"]
+    # A declared count is the nodes along the longer side, whatever the raster's cell.
+    declared = bodies.terrain_grid(Raster(30.0), nkh, cells=256)
+    assert declared is not None and (declared["nx"], declared["ny"]) == (256, 142)
+    assert declared["cell_basis"].startswith("declared")
+    # A bare function reports no cell and takes the old default.
+    bare = bodies.terrain_grid(lambda e, n: np.full(np.shape(e), 900.0), nkh)
+    assert bare is not None and bare["nx"] == bodies.DEFAULT_TERRAIN_CELLS
+
+
 def test_the_scene_drapes_its_ground_on_the_terrain_so_depth_below_surface_is_what_you_see(
     tmp_path,
 ):
@@ -904,7 +943,7 @@ def test_the_scene_drapes_its_ground_on_the_terrain_so_depth_below_surface_is_wh
     assert elevation.min() == pytest.approx(1_000.0) and elevation.max() == pytest.approx(1_100.0)
     assert terrain["extent"] == [float(value) for value in extent]
     # The drape is a mesh sampled on that terrain, not one flat quad.
-    assert "function terrainZ" in html and "const DRAPE_N = TER ? 160 : 1" in html
+    assert "function terrainZ" in html and "const GROUND = TER ? groundMesh(TER) : null" in html
     assert "Terrain:" in html and "m elevation" in html
     # Outlines are ribbons: a one-pixel line over a drape, or under a body, cannot be seen.
     assert "const RIBBON_M = " in html and "tri: true" in html
