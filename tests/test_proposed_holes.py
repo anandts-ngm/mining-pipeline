@@ -106,6 +106,12 @@ def test_a_hole_value_run_leaves_out_the_holes_not_worth_drilling_and_ranks_the_
     assert holes[2]["proposal"]["hole_cost_usd"] == 55_000.0
     assert holes[2]["proposal"]["value_run"] == "value"
     assert runs[0]["not_worth_drilling"] == ["TH-02"]
+    # Each drawn hole's value is of the one test area, and the view says such values are
+    # alternatives.
+    from mining_pipeline.products.proposed_holes import PROPOSED_NOTE
+
+    assert {hole["proposal"]["information_target"] for hole in holes} == {"Test area"}
+    assert "the values of holes about the same target are alternatives, not a sum" in PROPOSED_NOTE
 
 
 def test_the_best_hole_is_the_first_of_each_drill_calculation_and_the_view_says_so(tmp_path):

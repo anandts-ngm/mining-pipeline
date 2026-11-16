@@ -87,17 +87,24 @@ VALUE_COLUMNS = {
     "target_value_p10_usd": "target_value_p10_usd",
     "target_value_p90_usd": "target_value_p90_usd",
     "value_of_information_usd": "value_of_information_usd",
+    "information_target": "information_target",
     "hole_cost_usd": "hole_cost_usd",
 }
+#: ``VALUE_COLUMNS`` and the other drawn holes whose value of information is of the same target
+#: (``package_scene.value_alternatives``).
+VALUE_FIELDS = (*VALUE_COLUMNS, "value_alternatives")
 
 
 def value_of(d: dict) -> dict[str, Any]:
-    """A drawn hole's class and value (``VALUE_COLUMNS``), or nothing without hole values."""
+    """A drawn hole's class and value (``VALUE_FIELDS``), or nothing without hole values."""
 
     value = d["row"].get("value")
     if not isinstance(value, dict):
         return {}
-    return {name: value.get(key) for name, key in VALUE_COLUMNS.items()}
+    return {
+        **{name: value.get(key) for name, key in VALUE_COLUMNS.items()},
+        "value_alternatives": "; ".join(d.get("value_alternatives", ())),
+    }
 
 
 def design_stage(d: dict) -> str:
@@ -217,7 +224,7 @@ def _design_frames(S: PackageScene, table: pd.DataFrame, survey: pd.DataFrame) -
         record = {
             **ids(d),
             **{k: r.get(k) for k in collar_fields},
-            **{k: r.get(k) for k in VALUE_COLUMNS if k in r},
+            **{k: r.get(k) for k in VALUE_FIELDS if k in r},
             "expected_minerals": d["minerals_short"],
             "rig": str(d["row"].get("rig", "")),
             "pareto_optimal": bool(d["pareto"]),
@@ -730,11 +737,16 @@ def methods(D: PackageDrawing) -> list[str]:
             "Class and value: each hole's row of the drilling.hole-value run drawn with the "
             "package. A resource hole's predicted target interval lies in an area or passes "
             "through a body the deposit-value run values as a go; an exploration hole's value of "
-            "information (Eidsvik, Mukerji and Bhattacharjya 2015: how much its possible results "
-            "would change the go decision and the value of the targets it tests, weighted by "
-            "their relative weights and by its hit fraction) exceeds its cost, its length at the "
-            "declared cost per metre and its cost per hole. Target values are the mean and P10-P90 "
-            "of the deposit-value run, from published grade-tonnage models."
+            "information (Eidsvik, Mukerji and Bhattacharjya 2015: what the go rule's decision on "
+            "the target it learns about pays after each of its possible results less what the "
+            "decision now pays, averaged over the results by the target's relative weights and "
+            "taken times its hit fraction) exceeds its cost, its length at the declared cost per "
+            "metre and its cost per hole. Target values are the mean and P10-P90 of the "
+            "deposit-value run, from published grade-tonnage models. Each hole's value of "
+            "information is of one target, named with it; the values of holes whose value is of "
+            "the same target are alternatives, not a sum, since a second hole into a target "
+            "reads the same kinds of evidence as the first, and each hole names the other drawn "
+            "holes valued on its target."
         )
     geophysics = (
         "Geophysics: the nearest declared 2.5-D IP section within its lateral support, at its "

@@ -1129,6 +1129,7 @@ def _build_designs(S: PackageScene) -> None:
         )
         d["paths"], d["path_depths"] = deviation_paths(S, d, seed=seed)
         S.designs.append(d)
+    value_alternatives(S.designs)
     # Labels are keyed by the run's own hole id, which renumbering does not change; a key that
     # names no drawn hole would otherwise be dropped without notice.
     unlabelled = sorted(set(settings.labels) - {d["run_hole_id"] or d["name"] for d in S.designs})
@@ -1138,6 +1139,29 @@ def _build_designs(S: PackageScene) -> None:
 
 def _rows_of(table: pd.DataFrame, key: str, value: str) -> pd.DataFrame:
     return table[table[key].astype(str) == value] if len(table) and key in table else pd.DataFrame()
+
+
+def value_alternatives(designs: list[dict]) -> None:
+    """Give each drawn design with a hole value (its row's ``value``) the names, as the package
+    draws them, of the other drawn designs whose value of information is of the same target
+    (``value_alternatives``): their values are alternatives, not a sum
+    (``drilling.hole-value``). Where the hole-value run records no kind of target
+    (``information_target_kind``), designs are grouped by the target's name alone."""
+
+    def target(d: dict) -> tuple[str, str] | None:
+        value = d["row"].get("value")
+        if not isinstance(value, dict) or not isinstance(value.get("information_target"), str):
+            return None
+        kind = value.get("information_target_kind")
+        return (kind if isinstance(kind, str) else "", value["information_target"])
+
+    names: dict[tuple[str, str], list[str]] = {}
+    for d in designs:
+        if (key := target(d)) is not None:
+            names.setdefault(key, []).append(d["name"])
+    for d in designs:
+        key = target(d)
+        d["value_alternatives"] = [n for n in names.get(key, []) if n != d["name"]] if key else []
 
 
 def renumbered(S: PackageScene, programme: pd.DataFrame) -> pd.DataFrame:

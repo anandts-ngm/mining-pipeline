@@ -16,6 +16,7 @@ import math
 import re
 import shutil
 import textwrap
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -544,8 +545,13 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
                     f"{r['hole_class']}; {r['target_tested']} "
                     f"{_usd_m(r['target_value_mean_usd'])} "
                     f"({_usd_m(r['target_value_p10_usd'])}-{_usd_m(r['target_value_p90_usd'])}); "
-                    f"information {_usd_m(r['value_of_information_usd'])}; "
-                    f"cost {num(r['hole_cost_usd']) / 1e6:,.2f}"
+                    f"information {_usd_m(r['value_of_information_usd'])}{_about(r)}"
+                    + (
+                        f", alternatives {r['value_alternatives'].replace('; ', ', ')}"
+                        if r.get("value_alternatives")
+                        else ""
+                    )
+                    + f"; cost {num(r['hole_cost_usd']) / 1e6:,.2f}"
                     if r.get("hole_class")
                     else ""
                 ),
@@ -585,8 +591,9 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
         "realisations in which the hole meets the target. Full columns in the CSV."
         + (
             "\nClass: a resource hole tests a target valued as a go; an exploration hole will show more than it "
-            "costs. The target's mean value with its P10-P90, the value of the hole's information and its cost, in "
-            "USD M."
+            "costs. The target's mean value with its P10-P90, the value of the hole's information with the target "
+            "it is about and its cost, in USD M. The values of holes about the same target are alternatives, not "
+            "a sum."
             if valued
             else ""
         )
@@ -614,9 +621,15 @@ def _usd_m(value) -> str:
     return f"{num(value) / 1e6:,.1f}"
 
 
+def _about(value: Mapping[Any, Any]) -> str:
+    about = value.get("information_target")
+    return f" about {about}" if isinstance(about, str) else ""
+
+
 def value_words(value: dict[str, Any]) -> str:
-    """A drawn hole's class and value in one sentence: the target it tests with its value (mean,
-    P10-P90) and the value of what the hole will show against its cost."""
+    """A drawn hole's class and value: the target it tests with its value (mean, P10-P90), the
+    value of what the hole will show about the target it learns about against its cost, and the
+    other drawn holes whose value is of that target, which are its alternatives."""
 
     target = (
         f"{value['target_tested']}, valued at a mean of USD "
@@ -624,12 +637,20 @@ def value_words(value: dict[str, Any]) -> str:
         f"{_usd_m(value['target_value_p90_usd'])} M)"
     )
     learn = (
-        f"the value of what it will show is USD {_usd_m(value['value_of_information_usd'])} M "
-        f"against its cost of USD {num(value['hole_cost_usd']) / 1e3:,.0f} k"
+        f"the value of what it will show{_about(value)} is USD "
+        f"{_usd_m(value['value_of_information_usd'])} M against its cost of USD "
+        f"{num(value['hole_cost_usd']) / 1e3:,.0f} k"
+    )
+    others = str(value.get("value_alternatives") or "").split("; ")
+    alternatives = (
+        f" Its value and {'that' if len(others) == 1 else 'those'} of {', '.join(others)} are "
+        "of the same target: they are alternatives, not a sum."
+        if others[0]
+        else ""
     )
     if value["hole_class"] == "resource":
-        return f"Resource hole: it tests {target}; {learn}."
-    return f"Exploration hole: it tests {target}; {learn}."
+        return f"Resource hole: it tests {target}; {learn}.{alternatives}"
+    return f"Exploration hole: it tests {target}; {learn}.{alternatives}"
 
 
 def design_lines(S: PackageScene, d: dict) -> list[str]:
@@ -806,7 +827,7 @@ def summary_lines(S: PackageScene) -> list[str]:
             f"{d['entry'][1]:.1f} m, exit p50 {d['exit'][1]:.1f} m"
             + (
                 f"; {value['hole_class']} hole, value of information USD "
-                f"{_usd_m(value['value_of_information_usd'])} M"
+                f"{_usd_m(value['value_of_information_usd'])} M{_about(value)}"
                 if value
                 else ""
             )

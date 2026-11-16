@@ -4,11 +4,14 @@ class, the value of the targets it tests, the value of what it would learn and i
 Written beside the operation's records, as the drill calculation writes its tables:
 
 - ``Hole_Values.csv``: every candidate (programme holes, the other searched options and the
-  declared holes), ranked by class and then by the value of its information less its cost;
+  declared holes), ranked by class and then by the value of its information less its cost,
+  with the target that value is of and the other candidates whose value is of the same target;
 - ``Target_Information.csv``: every target a candidate tests, with its value and decision, the
-  value of a crossing hole's information about it, the evidence a hole reads that the target
-  has not already shown, whether the floor on P(economic) alone holds it back, and how far the
-  family-weighted update drifts from an exact one;
+  value of a crossing hole's information about it and the part of it the floor on P(economic)
+  turns away, the evidence a hole reads that the target has not already shown, whether the
+  floor alone holds it back, how far the family-weighted update drifts from an exact one, and
+  its one value at programme level: that of the best of the holes whose value is of it, which
+  are alternatives;
 - ``Hole_Value_Facts.json`` (everything above with every setting, cost and source) and
   ``Hole_Value_Summary.md``.
 
@@ -56,8 +59,19 @@ QUALIFICATION = (
     "likelihoods for the kinds of evidence a drilled hole shows and its target has not already "
     "shown, and the share of plausible models in which the hole meets its target is the drill "
     "calculation's hit fraction, a frequency over the stated models. The go rule's minimum "
-    "value is read as the cost of pursuing a target. Nothing here is a resource or a reserve, "
-    "and no tonnage comes from geophysics."
+    "value is read as the cost of pursuing a target, and a value of information below zero "
+    "means that following the rule after the hole is expected to pay less than following it "
+    "now. A hole's value of information is of one target; the values of holes whose value is "
+    "of the same target are alternatives and are never added. Nothing here is a resource or a "
+    "reserve, and no tonnage comes from geophysics."
+)
+#: How the values of holes into one target are read, above the summary's tables.
+ALTERNATIVES = (
+    "A hole's value of information is of the one target named with it. The values of holes "
+    "whose value is of the same target are alternatives, not a sum: a second hole into a target "
+    "reads the same kinds of evidence as the first, so once one of them meets the target the "
+    "other learns nothing more about its deposit type. Each target's one value at programme "
+    "level is its best hole's (Targets tested)."
 )
 
 
@@ -104,17 +118,24 @@ def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFram
         "",
         "## Holes",
         "",
+        ALTERNATIVES,
+        "",
         "| Rank | Hole | Candidate | Class | Target tested (decision) | Target value, mean "
-        "(P10-P90), USD M | Share meeting target | Value of information, USD M | Cost, USD k |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "(P10-P90), USD M | Share meeting target | Value of information, USD M (target it is "
+        "of) | Other holes valued on that target | Cost, USD k |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in holes.itertuples():
         target = f"{row.target} ({row.target_decision})" if isinstance(row.target, str) else "none"
+        of = f" ({row.information_target})" if isinstance(row.information_target, str) else ""
+        others = row.holes_sharing_information_target
         lines.append(
             f"| {row.rank} | {row.hole_id} | {row.candidate} | {row.hole_class} | {target} | "
             f"{_millions(row.target_value_mean_usd)} ({_millions(row.target_value_p10_usd)}-"
             f"{_millions(row.target_value_p90_usd)}) | {row.crossing_share:.2f} | "
-            f"{_millions(row.value_of_information_usd)} | {_thousands(row.hole_cost_usd)} |"
+            f"{_millions(row.value_of_information_usd)}{of} | "
+            f"{others if isinstance(others, str) and others else 'none'} | "
+            f"{_thousands(row.hole_cost_usd)} |"
         )
     if len(targets):
         lines += [
@@ -122,16 +143,22 @@ def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFram
             "## Targets tested",
             "",
             "| Target | Kind | Decision | Mean value, USD M | Value of a crossing hole's "
-            "information, USD M | Share of results changing the decision | Evidence a hole "
-            "reads that the target has not shown |",
-            "|---|---|---|---|---|---|---|",
+            "information, USD M | Of it, payoff the floor turns away, USD M | Share of results "
+            "changing the decision | Evidence a hole reads that the target has not shown | "
+            "Holes whose value is of it (alternatives) | Value at programme level (best hole), "
+            "USD M |",
+            "|---|---|---|---|---|---|---|---|---|---|",
         ]
         for row in targets.itertuples():
+            best = f" ({row.best_hole})" if isinstance(row.best_hole, str) else ""
             lines.append(
                 f"| {row.target} | {row.kind} | {row.decision} | "
                 f"{_millions(row.value_mean_usd)} | "
                 f"{_millions(row.value_of_information_given_crossing_usd)} | "
-                f"{row.share_changing_decision:.3f} | {row.evidence_read or 'none'} |"
+                f"{_millions(row.payoff_lost_to_floor_usd)} | "
+                f"{row.share_changing_decision:.3f} | {row.evidence_read or 'none'} | "
+                f"{row.holes_valued_on_it or 'none'} | "
+                f"{_millions(row.programme_value_of_information_usd)}{best} |"
             )
     return "\n".join(lines) + "\n"
 
@@ -151,6 +178,7 @@ def write_hole_values(
         **facts,
         "holes": holes.to_dict("records"),
         "targets": targets.to_dict("records"),
+        "alternatives": ALTERNATIVES,
         "qualification": QUALIFICATION,
     }
     atomic_bytes(
@@ -167,10 +195,18 @@ def write_hole_values(
                 "hole": row["hole_id"],
                 "class": row["hole_class"],
                 "value_of_information_usd_m": round(row["value_of_information_usd"] / 1e6, 3),
+                "information_target": row["information_target"],
                 "cost_usd_k": round(row["hole_cost_usd"] / 1e3, 1),
             }
             for row in holes.to_dict("records")
         ],
+        "programme_value_of_information_usd_m": {
+            f"{row['kind']}:{row['target']}": round(
+                row["programme_value_of_information_usd"] / 1e6, 3
+            )
+            for row in targets.to_dict("records")
+            if isinstance(row["best_hole"], str)
+        },
         "outputs": [HOLES, TARGETS, FACTS, SUMMARY],
         "qualification": QUALIFICATION,
     }

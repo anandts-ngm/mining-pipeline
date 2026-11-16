@@ -311,35 +311,105 @@ def test_a_result_that_cannot_change_the_decision_is_worth_nothing(compiled):
     assert turned[VOI] > 0.0
 
 
-def test_a_target_already_worth_the_minimum_is_not_credited_with_the_value_it_has(compiled):
+LOST = "payoff_lost_to_floor_usd"
+
+
+def _expected_value_gains(rule, value_now, p_after, value_after):
+    """Each result's gain as it was taken before the floor's decisions were followed: a target
+    worth at least the minimum gains the shortfall a result saves, whatever the floor says now or
+    after; a target worth less gains the payoff it has after a result the rule calls a go."""
+
+    minimum = rule.minimum_value_usd
+    if value_now >= minimum:
+        return np.maximum(minimum - value_after, 0.0)
+    return np.where(rule.is_go(p_after, value_after), value_after - minimum, 0.0)
+
+
+def _results(seed: int, draws: int = 5_000):
+    rng = np.random.default_rng(seed)
+    return rng.uniform(0.0, 1.0, draws), rng.uniform(0.0, 6e9, draws)
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_where_the_floor_decides_nothing_a_gain_is_an_expected_value_gain(seed):
+    p_after, value_after = _results(seed)
+    # No floor at all: the rule decides on the value alone.
+    for value_now in (1e9, 2.6e9, 2.9e9, 4e9):
+        rule = Decision(0.0, 0.0, 0.0, 2.9e9)
+        now = {"p_economic_low": 0.3, "value_mean_usd": value_now}
+        after = {"p_economic_low": p_after, "value_mean_usd": value_after}
+        gains = iv.decision_gains(rule, now, after)
+        assert np.array_equal(gains, _expected_value_gains(rule, value_now, p_after, value_after))
+    # A floor no result reaches below, now or after.
+    rule = Decision(0.2, 0.05, 0.1, 2.9e9)
+    lifted = 0.25 + 0.75 * p_after
+    for value_now in (1e9, 4e9):
+        now = {"p_economic_low": 0.6, "value_mean_usd": value_now}
+        after = {"p_economic_low": lifted, "value_mean_usd": value_after}
+        gains = iv.decision_gains(rule, now, after)
+        assert np.array_equal(gains, _expected_value_gains(rule, value_now, lifted, value_after))
+        assert (gains >= 0.0).all()
+    # A target worth less than the minimum is not pursued now, so whatever the floor does after a
+    # result, the gain is the payoff of a go after it, as before.
+    now = {"p_economic_low": 0.6, "value_mean_usd": 1e9}
+    after = {"p_economic_low": p_after, "value_mean_usd": value_after}
+    gains = iv.decision_gains(rule, now, after)
+    assert np.array_equal(gains, _expected_value_gains(rule, 1e9, p_after, value_after))
+
+
+def test_the_rules_decisions_are_followed_where_the_floor_decides():
+    rule = Decision(0.2, 0.05, 0.1, 2.9e9)
+    p_after = np.array([0.6, 0.6, 0.1, 0.1])
+    value_after = np.array([4e9, 2e9, 4e9, 2e9])
+    after = {"p_economic_low": p_after, "value_mean_usd": value_after}
+    # Held back by the floor alone now, the target is not pursued: a result that lifts it over
+    # the floor gains the payoff of the go it then is, and nothing else gains or loses.
+    held = iv.decision_gains(rule, {"p_economic_low": 0.15, "value_mean_usd": 3.5e9}, after)
+    assert held.tolist() == [1.1e9, 0.0, 0.0, 0.0]
+    assert _expected_value_gains(rule, 3.5e9, p_after, value_after).tolist() == [0, 9e8, 0, 9e8]
+    # A go now gives up its payoff on a result that takes it under the floor with its value still
+    # above the minimum, and saves the shortfall where a result takes its value below.
+    go = iv.decision_gains(rule, {"p_economic_low": 0.6, "value_mean_usd": 3.5e9}, after)
+    assert go.tolist() == [0.0, 9e8, -1.1e9, 9e8]
+
+
+def test_a_target_the_floor_alone_holds_back_gains_from_results_that_lift_it(compiled):
     # The target's value clears a minimum of a dollar; only a floor of 0.55 on P(economic),
-    # above its 0.48, holds it back. Results that lift it over the floor change the decision,
-    # but add nothing to a payoff its value already gave, and none takes the value below a dollar.
+    # above its 0.48, holds it back, so it is not pursued now. Results that lift it over the
+    # floor make it a go and gain its payoff; none takes it under a dollar or loses anything.
     held = iv.information_value(
         compiled, _target("undecided"), Decision(0.5, 0.05, 0.1, 1.0), draws=4_000, seed=1
     )
     assert held[FLOOR_ALONE]
     assert held["share_changing_decision"] > 0.0
-    assert held[VOI] == 0.0
-    # Against a minimum of USD 2.6 billion the same results are worth the shortfall they save,
-    # the same as for the target were it a go: the floor is a screen, not a payoff.
-    floor = iv.information_value(
-        compiled, _target("undecided"), Decision(0.5, 0.05, 0.1, 2.6e9), draws=4_000, seed=1
+    assert held[VOI] > 0.0 and held[LOST] == 0.0
+
+
+def test_a_go_target_the_floor_can_turn_away_has_a_negative_value_of_information(compiled):
+    # A go now (P(economic) 0.48 against a floor of 0.25, worth more than a dollar), which no
+    # result can show worth less than a dollar: a hole can only turn it away by the floor, its
+    # value still above the minimum, so following the rule after the hole pays less than now.
+    turned = iv.information_value(
+        compiled, _target("go"), Decision(0.2, 0.05, 0.1, 1.0), draws=4_000, seed=1
     )
-    free = iv.information_value(
-        compiled, _target("go"), Decision(0.0, 0.0, 0.0, 2.6e9), draws=4_000, seed=1
-    )
-    assert floor[FLOOR_ALONE] and not free[FLOOR_ALONE]
-    assert floor[VOI] == free[VOI] > 0.0
+    assert not turned[FLOOR_ALONE] and turned["share_changing_decision"] > 0.0
+    assert turned[LOST] > 0.0
+    assert turned[VOI] == pytest.approx(-turned[LOST])
+    assert turned["value_of_information_se_usd"] > 0.0
 
 
 @pytest.mark.parametrize("minimum", [1.0, 1e9, 2.6e9, 2.9e9, 3.2e9, 1e10])
 @pytest.mark.parametrize("floors", [(0.0, 0.0, 0.0), (0.2, 0.05, 0.1), (0.5, 0.05, 0.1)])
-def test_the_value_of_information_is_never_negative(compiled, floors, minimum):
+def test_only_the_floor_turning_a_go_target_away_makes_a_gain_negative(compiled, floors, minimum):
     resource, margin, exploration = floors
     rule = Decision(resource, margin, exploration, minimum)
     found = iv.information_value(compiled, _target(), rule, draws=2_000, seed=3)
-    assert found[VOI] >= 0.0 and found["value_of_information_se_usd"] >= 0.0
+    go_now = bool(rule.is_go(0.484, found["value_mean_now_usd"]))
+    assert found[LOST] >= 0.0 and found["value_of_information_se_usd"] >= 0.0
+    if not go_now or rule.go_floor == 0.0:
+        assert found[LOST] == 0.0
+    if found[LOST] == 0.0:
+        assert found[VOI] >= 0.0
 
 
 def test_a_hole_counts_only_what_its_target_has_not_already_shown(compiled):
@@ -473,6 +543,47 @@ def test_every_candidate_is_classed_and_ranked_by_what_it_would_learn_less_its_c
     assert "after-tax net present value" in facts["qualification"]
     assert "undiscounted" not in facts["qualification"]
     assert "no capital cost" not in facts["qualification"]
+
+
+def test_holes_valued_on_one_target_are_alternatives_with_one_value_for_it(tmp_path):
+    result, holes = _run(tmp_path)
+    holes = holes.fillna({"holes_sharing_information_target": ""})
+    # The programme hole and the inclined option both learn most about the same target of the
+    # open ground: the second reads the same kinds of evidence as the first.
+    second, option = holes.loc["TH-02"], holes.loc["TV02-0002"]
+    target = (second["information_target_kind"], second["information_target"])
+    assert target == (option["information_target_kind"], option["information_target"])
+    assert second["holes_sharing_information_target"] == "TV02-0002"
+    assert option["holes_sharing_information_target"] == "TH-02"
+    assert holes.loc["TH-01", "holes_sharing_information_target"] == ""
+    assert holes.loc["DECL-1", "holes_sharing_information_target"] == ""
+    # The target has one value at programme level, its best hole's, never the two added.
+    targets = pd.read_csv(tmp_path / "out" / "Target_Information.csv")
+    row = targets.set_index(["kind", "target"]).loc[target]
+    assert row["holes_valued_on_it"] == "TH-02; TV02-0002"
+    assert row["best_hole"] == "TH-02"
+    assert row["programme_value_of_information_usd"] == pytest.approx(
+        second["value_of_information_usd"]
+    )
+    assert row["programme_value_of_information_usd"] < (
+        second["value_of_information_usd"] + option["value_of_information_usd"]
+    )
+    # The open ground's other framing, which no hole's value is of, has no value of its own.
+    other = targets[
+        targets["target"].isin(["Open ground", "open body"]) & (targets["target"] != target[1])
+    ].iloc[0]
+    assert pd.isna(other["best_hole"]) and pd.isna(other["programme_value_of_information_usd"])
+    assert result["programme_value_of_information_usd_m"][f"{target[0]}:{target[1]}"] == (
+        pytest.approx(second["value_of_information_usd"] / 1e6, abs=1e-3)
+    )
+    assert (
+        f"{other['kind']}:{other['target']}" not in result["programme_value_of_information_usd_m"]
+    )
+    facts = json.loads((tmp_path / "out" / "Hole_Value_Facts.json").read_text(encoding="utf-8"))
+    assert "alternatives, not a sum" in facts["alternatives"]
+    assert any("alternatives, not a sum" in item for item in facts["method"])
+    summary = (tmp_path / "out" / "Hole_Value_Summary.md").read_text(encoding="utf-8")
+    assert facts["alternatives"] in summary
 
 
 def test_a_hole_through_a_target_in_the_exploration_band_is_not_a_resource_hole(tmp_path):

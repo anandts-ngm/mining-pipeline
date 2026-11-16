@@ -32,8 +32,10 @@ PROPOSED_NOTE = (
     "(aquamarine a resource hole, blue an exploration hole, amber a hole no hole-value run has "
     "classed) and solid, a sleeve wider, over its predicted target interval, from the run's "
     "median entry to its median exit. The best-ranked hole of each drill calculation is drawn "
-    "wider. Holes a hole-value run classes as not worth drilling are left out. A planned path is "
-    "not a drilled one, and its intervals are predictions over the calculation's plausible models."
+    "wider. Holes a hole-value run classes as not worth drilling are left out. A hole's value of "
+    "information is about the target its details name as tested; the values of holes about the "
+    "same target are alternatives, not a sum. A planned path is not a drilled one, and its "
+    "intervals are predictions over the calculation's plausible models."
 )
 CLASSES = ("resource", "exploration")
 

@@ -30,23 +30,25 @@ made once the hole's result is known than now, averaged over the results the hol
   No one probability model both draws and scores them, so the updated weights do not average
   back to the weights now, as they would under an exact Bayes update. The largest difference
   over the types is recorded with every target (``largest_weight_drift``), and the gain is
-  measured so that this drift cannot make it negative.
-- **The gain.** The go rule's minimum value is read as what pursuing a target costs, so the
-  payoff of pursuing a target is its value less that minimum and the payoff of leaving it is
-  nothing: a target's value gives it the larger of the two now. The value of information is
-  the expected best payoff after the result less the best payoff now. A target worth less than
-  the minimum pays nothing now, and a result gains the payoff the target has after it where
-  the rule then says go. A target already worth the minimum has that payoff now, whether or not
-  the rule's floor on P(economic) holds it back from a go, so a result that makes it a go adds
-  nothing it did not have: a result gains only the shortfall it saves by showing the target
-  worth less than the minimum. A result that turns a target away by the floor alone, its value
-  still clearing the minimum, gains nothing either: the floor is a screen on how the value is
-  spread, not a payoff. Each result's gain is taken against what the present choice would pay
-  under that same result, which under an exact Bayes update has the mean of the payoff now; so
-  no result's gain is negative, and a target whose choice no result changes has exactly no
-  value. The value of the hole's information about the target is the mean gain over the drawn
-  results. Whether the floor alone holds a target back is recorded with it
-  (``held_back_by_probability_floor_alone``).
+  measured so that this drift cannot change it (``decision_gains``).
+- **The gain.** The go rule's minimum value is read as what pursuing a target costs, so a go
+  pays the target's value less that minimum and an undecided or no-go pays nothing. A result
+  gains what the rule's decision after it pays less what the rule's decision now pays, both
+  taken at the value the result leaves (``decision_gains``). The value of the hole's
+  information about the target is the mean gain over the drawn results.
+- **The floor.** The rule is not one of expected value alone: its floor on P(economic) can hold
+  back a target whose value clears the minimum. Its decisions are taken as they are, now and
+  after a result. A target the floor alone holds back now is not pursued
+  (``held_back_by_probability_floor_alone``), so a result gains the payoff the target has
+  after it where the result lifts it over the floor. A go target gives up its payoff where a
+  result takes its P(economic) below the floor while its value stays above the minimum. That
+  loss is a negative gain, recorded with the target (``payoff_lost_to_floor_usd``) and kept in
+  the mean, so a target's value of information is below zero where such results outweigh the
+  shortfalls the others save: following the rule after the hole is then expected to pay less
+  than following it now. Without the floor deciding anything, now or after any result, the
+  rule is one of expected value and no gain is negative: a target worth less than the minimum
+  gains the payoff it has after a result where the rule then says go, and a target worth at
+  least the minimum gains the shortfall a result saves by showing it worth less.
 - **Crossing.** A hole learns about a target only where it crosses it, so the gain is taken
   times the weighted share of the drill calculation's plausible models in which the hole meets
   its target (its hit fraction, over the drilling deviation where the run forecast one). A miss
@@ -74,6 +76,7 @@ __all__ = [
     "HOLE_PARTITIONS",
     "TargetEconomics",
     "classify",
+    "decision_gains",
     "hole_readings",
     "information_value",
     "new_readings",
@@ -198,12 +201,36 @@ def reading_likelihoods(
     return np.divide(table, selected, out=np.zeros_like(table), where=selected > 0)
 
 
+def decision_gains(
+    rule: Decision, now: Mapping[str, Any], after: Mapping[str, np.ndarray]
+) -> np.ndarray:
+    """What each result of a crossing hole is worth to the decision on its target (USD): the
+    payoff of ``rule``'s decision after the result less the payoff of its decision now, where a
+    go pays the target's value less the rule's minimum value and anything else pays nothing.
+    ``now`` and ``after`` are the target's rows (``TargetEconomics.row``) before the results and
+    after each of them.
+
+    Both payoffs are taken at the value the result leaves, which under an exact Bayes update
+    averages back to the value now: so the drift of the family-weighted update adds no gain or
+    loss of its own, and a target whose decision no result changes gains exactly nothing. A gain
+    is below zero only where the floor on P(economic) alone turns a go target away, its value
+    after the result still above the minimum."""
+
+    value = np.asarray(after["value_mean_usd"], dtype=float)
+    margin = value - rule.minimum_value_usd
+    go_now = rule.is_go(now["p_economic_low"], now["value_mean_usd"])
+    go_after = rule.is_go(after["p_economic_low"], value)
+    return np.where(go_after, margin, 0.0) - np.where(go_now, margin, 0.0)
+
+
 def information_value(
     compiled, target: TargetEconomics, rule: Decision, *, draws: int, seed: int
 ) -> dict[str, Any]:
-    """The value of a crossing hole's information about ``target`` (USD), with how often its
-    result would change the decision, the spread of the value after it, the evidence the hole
-    reads and how far the family-weighted update drifts from an exact one.
+    """The value of a crossing hole's information about ``target`` (USD; below zero where the
+    payoff the floor on P(economic) turns away outweighs the rest), with the part of it the
+    floor turns away, how often its result would change the decision, the spread of the value
+    after it, the evidence the hole reads and how far the family-weighted update drifts from an
+    exact one.
 
     ``compiled`` is the licence's compiled hypotheses (the catalogue's rows and levels) and
     ``rule`` the deposit-value run's go rule. The results are drawn from a generator seeded by
@@ -236,23 +263,17 @@ def information_value(
     updated /= updated.sum(axis=1, keepdims=True)
     after = target.row(updated, keys)
     before = target.row(prior[None, :], keys)
-    minimum = rule.minimum_value_usd
     value_now = float(before["value_mean_usd"][0])
     go_now = bool(rule.is_go(before["p_economic_low"][0], value_now))
     go_after = rule.is_go(after["p_economic_low"], after["value_mean_usd"])
     value = after["value_mean_usd"]
-    if value_now >= minimum:
-        # Pursuing the target already pays, so a result gains only what it saves by showing
-        # the target worth less than the minimum. The rule never calls such a result a go, so
-        # this is every result the rule turns away on its value, and no other.
-        gain = np.maximum(minimum - value, 0.0)
-    else:
-        gain = np.where(go_after, value - minimum, 0.0)
+    gain = decision_gains(rule, before, after)
     return {
         "value_of_information_given_crossing_usd": float(gain.mean()),
         "value_of_information_se_usd": float(gain.std(ddof=1) / math.sqrt(len(gain))),
+        "payoff_lost_to_floor_usd": float(np.maximum(-gain, 0.0).mean()),
         "share_changing_decision": float((go_after != go_now).mean()),
-        "held_back_by_probability_floor_alone": value_now >= minimum and not go_now,
+        "held_back_by_probability_floor_alone": value_now >= rule.minimum_value_usd and not go_now,
         "value_mean_now_usd": value_now,
         "value_mean_after_p10_usd": float(np.quantile(value, 0.1)),
         "value_mean_after_p50_usd": float(np.quantile(value, 0.5)),

@@ -261,6 +261,61 @@ def _rank(holes: pd.DataFrame) -> pd.DataFrame:
     return order.drop(columns=["_class", "_candidate"]).assign(rank=range(1, len(order) + 1))
 
 
+def _information_groups(holes: pd.DataFrame) -> dict[tuple[str, str], pd.DataFrame]:
+    """The ranked candidates ``holes`` whose value of information is of each target, by its
+    ``(kind, name)``, best first: the largest value of information, then the run's rank.
+
+    Their values are alternatives, not a sum: a second hole into a target reads the same kinds of
+    evidence as the first, which the first's result would already hold (``new_readings``), so
+    the drilling learns about the target what its best hole learns."""
+
+    valued = holes[holes["information_target"].notna()]
+    return {
+        (str(kind), str(name)): group.sort_values(
+            ["value_of_information_usd", "rank"], ascending=[False, True], kind="stable"
+        )
+        for (kind, name), group in valued.groupby(
+            ["information_target_kind", "information_target"], sort=False
+        )
+    }
+
+
+def _with_alternatives(
+    holes: pd.DataFrame, groups: dict[tuple[str, str], pd.DataFrame]
+) -> pd.DataFrame:
+    """``holes`` with, for each, the other candidates whose value is of its target, in rank
+    order."""
+
+    others = {}
+    for group in groups.values():
+        ids = group.sort_values("rank")["hole_id"].astype(str).tolist()
+        for hole in ids:
+            others[hole] = "; ".join(other for other in ids if other != hole)
+    return holes.assign(
+        holes_sharing_information_target=[others.get(str(hole), "") for hole in holes["hole_id"]]
+    )
+
+
+def _programme_value(group: pd.DataFrame | None) -> dict[str, Any]:
+    """A target's one value of information at programme level: its best hole's (``group``, from
+    ``_information_groups``), with the holes whose value is of it in rank order."""
+
+    if group is None or group.empty:
+        return {
+            "holes_valued_on_it": "",
+            "best_hole": None,
+            "programme_value_of_information_usd": math.nan,
+            "programme_value_of_information_se_usd": math.nan,
+        }
+    best = group.iloc[0]
+    return {
+        "holes_valued_on_it": "; ".join(group.sort_values("rank")["hole_id"].astype(str)),
+        "best_hole": best["hole_id"],
+        "programme_value_of_information_usd": float(best["value_of_information_usd"]),
+        "programme_value_of_information_se_usd": float(best["value_of_information_se_usd"]),
+    }
+
+
 def _hole_row(item, tested, targets, information, drilling, decided) -> dict[str, Any]:
     from mining_pipeline.core.economics.information_value import classify
 
@@ -314,6 +369,7 @@ def _hole_row(item, tested, targets, information, drilling, decided) -> dict[str
         "target_p_economic_low": row.get("p_economic_low"),
         "target_p_economic_high": row.get("p_economic_high"),
         "information_target": best[1] if best else None,
+        "information_target_kind": best[0] if best else None,
         "value_of_information_usd": value,
         "value_of_information_se_usd": share * information[best]["value_of_information_se_usd"]
         if best
@@ -390,6 +446,8 @@ def execute(
             ]
         )
     )
+    groups = _information_groups(holes)
+    holes = _with_alternatives(holes, groups)
     target_rows = pd.DataFrame(
         [
             {
@@ -402,6 +460,7 @@ def execute(
                 "p_economic_low": targets[key][1]["p_economic_low"],
                 "p_economic_high": targets[key][1].get("p_economic_high"),
                 **information[key],
+                **_programme_value(groups.get(key)),
             }
             for key in wanted
         ]
@@ -468,18 +527,34 @@ METHOD = (
     "recorded with each target (largest_weight_drift).",
     "The target's value and decision are recomputed from the updated weights with the deposit-"
     "value run's mean value and share paying of each type and its go rule. The rule's minimum "
-    "value is read as the cost of pursuing a target, so pursuing one pays its value less that "
-    "minimum and leaving it pays nothing. A target worth less than the minimum pays nothing "
-    "now: a result gains the payoff the target has after it where the rule then says go. A "
-    "target already worth the minimum has that payoff now, whether or not the floor on "
-    "P(economic) holds it back from a go (held_back_by_probability_floor_alone): a result "
-    "gains only the shortfall it saves by showing the target worth less than the minimum. Any "
-    "other result gains nothing, so the value of information is never negative.",
+    "value is read as the cost of pursuing a target, so a go pays the target's value less that "
+    "minimum and an undecided or no-go pays nothing. A result gains what the rule's decision "
+    "after it pays less what the rule's decision now pays, both at the value the result leaves, "
+    "and a crossing hole's value of information is the mean gain over the drawn results, with "
+    "its standard error.",
+    "The rule's decisions are taken as they are, now and after a result, though its floor on "
+    "P(economic) makes it more than a rule of expected value. A target the floor alone holds "
+    "back now (held_back_by_probability_floor_alone) is not pursued, and gains the payoff of "
+    "each result that lifts it over the floor. A go target gives up its payoff on each result "
+    "that takes its P(economic) below the floor while its value stays above the minimum; that "
+    "loss is recorded (payoff_lost_to_floor_usd) and kept in the mean, which is negative where "
+    "it outweighs the shortfalls the other results save: following the rule after such a hole "
+    "is expected to pay less than following it now. Where the floor decides nothing, now or "
+    "after any result, no gain is negative.",
     "The value of a hole's information is the largest over its tested targets of the mean gain "
     "times the share of the drill calculation's plausible models in which the hole meets its "
     "target (over its deviated paths where the run forecast them), since a hole that misses logs "
     "ground beside the target; the largest, not the sum, because an area and the bodies in it "
-    "are framings of the same ground.",
+    "are framings of the same ground. The target it is of is named with it "
+    "(information_target).",
+    "The values of holes whose value is of the same target are alternatives, not a sum: a "
+    "second hole into a target reads the same kinds of evidence as the first, which the first's "
+    "result would already hold, so it adds nothing to what is learnt about the target's deposit "
+    "type. Each hole lists the other candidates whose value is of its target "
+    "(holes_sharing_information_target), and each target has one value at programme level, its "
+    "best hole's (best_hole, programme_value_of_information_usd); nothing adds the values of "
+    "holes. What a second hole adds by meeting a target the first misses is not valued, since "
+    "the crossing shares of two holes are not known together.",
     "A hole costs its mobilisation plus its planned length at the cost per metre.",
 )
 CLASS_RULES = (

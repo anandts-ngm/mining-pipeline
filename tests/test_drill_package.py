@@ -474,6 +474,8 @@ def _hole_values(folder, classes: dict[str, str], drill_run: str = "test-run"):
                 "target_value_p10_usd": 0.0,
                 "target_value_p90_usd": 6.0e9,
                 "value_of_information_usd": 1.2e7,
+                "information_target": "Test area",
+                "information_target_kind": "area",
                 "hole_cost_usd": 55_000.0,
             }
             for design, hole_class in classes.items()
@@ -498,20 +500,34 @@ def test_a_package_given_hole_values_draws_only_the_holes_worth_drilling(tmp_pat
     assert list(table.design_id) == ["D-0001", "D-0003"]
     assert list(table.hole_class) == ["resource", "exploration"]
     assert list(table.value_of_information_usd) == [1.2e7, 1.2e7]
+    # Both drawn holes' values are of the test area: each names the other as its alternative,
+    # by the name the package draws it with.
+    assert list(table.information_target) == ["Test area", "Test area"]
+    assert list(table.value_alternatives) == ["D-0003", "AR-01"]
     facts = json.loads(
         (out / "package" / "Test_Drill_Design_Package_Facts.json").read_text(encoding="utf-8")
     )
     assert [d["value"]["hole_class"] for d in facts["designs"]] == ["resource", "exploration"]
-    assert any("Class and value" in statement for statement in facts["methods"])
+    assert [d["value"]["value_alternatives"] for d in facts["designs"]] == ["D-0003", "AR-01"]
+    assert any(
+        "Class and value" in statement and "alternatives, not a sum" in statement
+        for statement in facts["methods"]
+    )
     settings = PackageSettings(area="Test", declination_date="2026-10-28")
     scene = load_scene(
         spec, run, settings, tmp_path / "cache", hole_values=pd.read_csv(values / "Hole_Values.csv")
     )
     text = "\n".join(design_lines(scene, scene.designs[0]))
     assert "CLASS AND VALUE" in text
+    words = " ".join(text.split())
     assert (
         "Resource hole: it tests Test area, valued at a mean of USD 2,500.0 M (P10-P90 USD 0.0-6,000.0 M)"
-        in (" ".join(text.split()))
+        in words
+    )
+    assert "the value of what it will show about Test area is USD 12.0 M" in words
+    assert (
+        "Its value and that of D-0003 are of the same target: they are alternatives, not a sum."
+        in words
     )
     # A package names no hole of the run as not worth drilling, nor any limit of its value.
     for words in ("not worth", "no-go", "undecided", "provisional"):
