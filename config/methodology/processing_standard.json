@@ -35,6 +35,7 @@
       },
       "volume_settings": {
         "core_cell_m": 25.0,
+        "electrode_refinement_levels": 1,
         "padding_m": 1000.0,
         "sensitivity_ensemble": false,
         "sparse_ip": false,
@@ -116,7 +117,8 @@
     "ip_survey.inversion_settings.chargeable_min_mv_v": "Judgement: a section's chargeable threshold is its 90th percentile and never below 8 mV/V, so a line with no anomaly draws no chargeable ground. The value applies to chargeability as each receiver defines it.",
     "ip_survey.inversion_settings.weakly_chargeable_fraction": "Judgement: ground at half the chargeable threshold or more is drawn as weakly chargeable.",
     "ip_survey.inversion_settings.strip_depths_m": "Judgement: the depths at which each section is summarised as a strip, at 50 m steps to the 200 m most lines resolve.",
-    "ip_survey.volume_settings.core_cell_m": "Judgement: one 25 m core cell for every joint model of a licence, half the 50 m electrode spacing of most lines; a model whose lines are closer than that is refused. The nearest separations are still biased at this size (open items).",
+    "ip_survey.volume_settings.core_cell_m": "Judgement: one 25 m core cell for every joint model of a licence, half the 50 m electrode spacing of most lines; a model whose lines are closer than that is refused. The potential is solved on finer cells at the electrodes (electrode_refinement_levels); the model keeps this cell.",
+    "ip_survey.volume_settings.electrode_refinement_levels": "Judgement, measured on uniform flat ground with 50 m electrode spacing and 25 m core cells (16 November 2026): solved on the core cells alone, a pole-dipole reading at n = 1 was modelled 1.13 times the half-space's and a dipole-dipole reading 1.18 times, so an inversion explained the difference with false ground beside the electrodes. With every core cell within one core cell of an electrode split once for the forward problem, they read 1.006 and 1.003, and every separation to n = 6 within 2 %; two finer levels, or the finer cells two core cells wide, brought them no closer for 40 to 50 % more cells. The model's cells, its regularisation, sensitivities and depths of investigation stay on the core cells. On the real meshes the forward problem grows by a fifth to two fifths of its cells (Altan Jim 49,319 to 69,276, Tsagaan Del 90,017 to 116,659) and a Jacobian takes about 1.3 times as long.",
     "ip_survey.volume_settings.padding_m": "Judgement: 1,000 m of padding around the lines, about twice the largest separation, so the mesh's edge does not shape the model under them.",
     "ip_survey.volume_settings.sensitivity_ensemble": "The ensemble is run for the sections, not the joint models, whose fits take hours.",
     "ip_survey.volume_settings.sparse_ip": "Judgement: the joint chargeability is the smooth model; a sparse model depends on where its cycles stop.",

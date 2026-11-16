@@ -27,7 +27,7 @@ def dc_system():
 
     frame = _pole_pole_frame({"T1": 0.0, "T2": 60.0})
     facts = [{"line_id": line, "electrode_spacing_m": 25.0} for line in ("T1", "T2")]
-    mesh, active, _topo, _cell, _depth = inversion_3d._build_mesh(
+    mesh, active, *_ = inversion_3d._build_mesh(
         frame,
         inversion_3d._electrodes(frame),
         lambda e, n: np.full(np.shape(np.atleast_1d(e)), 800.0),

@@ -506,6 +506,13 @@ class Settings3D(InversionSettings):
     #: may be no wider than half the shortest electrode spacing of the model's lines, the widest
     #: cell on which that line's shortest separations can be fitted.
     core_cell_m: float | None = None
+    #: How many octree levels finer than the core cell the potential is solved on at each
+    #: electrode (``forward_mesh``): 1 halves the cell there, 12.5 m at the electrodes of a
+    #: 25 m core. The potential is singular at a current electrode, and on 25 m cells alone a
+    #: reading at the nearest separation of 50 m electrodes is modelled 13 % (pole-dipole) to
+    #: 18 % (dipole-dipole) above uniform ground's. The model keeps its core cells; 0 solves on
+    #: them.
+    electrode_refinement_levels: int = 1
     min_depth_m: float = 300.0
     max_cg_iterations: int = 20
     sparse_norms: tuple[float, ...] = (0.0, 1.0, 1.0, 1.0)
@@ -539,6 +546,13 @@ class Settings3D(InversionSettings):
             math.isfinite(self.core_cell_m) and self.core_cell_m > 0
         ):
             raise ValueError("core_cell_m must be finite and positive")
+        if (
+            type(self.electrode_refinement_levels) is not int
+            or self.electrode_refinement_levels < 0
+        ):
+            raise ValueError(
+                "electrode_refinement_levels must be a whole number of levels, 0 or more"
+            )
         if type(self.sensitivity_batch_rows) is not int or self.sensitivity_batch_rows < 1:
             raise ValueError("sensitivity_batch_rows must be a positive integer")
         if self.sensitivity_directory is not None:

@@ -8,7 +8,7 @@ import math
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -31,6 +31,7 @@ from .contracts import (
     Settings3D,
 )
 from .depth_of_investigation import DoiGeometry
+from .forward_mesh import ForwardMesh, solved_on
 from .geometry import (
     REMOTE_RATIO_COLUMN,
     DrapedChargeability,
@@ -465,10 +466,41 @@ def _blank_chargeability(models: dict[str, np.ndarray], cells: np.ndarray):
     }
 
 
-#: The octree level, counted from the finest (1), of the cells that follow the surface over the
-#: ground a mesh holds only to reach a placed remote electrode: 5 is sixteen core cells, 400 m
-#: for a 25 m core cell, against the four core cells of the lines' own padding.
+#: The octree level, counted from the core cell's (1), of the cells that follow the surface over
+#: the ground a mesh holds only to reach a placed remote electrode: 5 is sixteen core cells,
+#: 400 m for a 25 m core cell, against the four core cells of the lines' own padding.
 REMOTE_SURFACE_LEVEL = 5
+
+#: How many cells of each level finer than the core cell surround every electrode on a forward
+#: mesh: with one finer level, two of them split every core cell within one core cell of it.
+ELECTRODE_PADDING_CELLS = 2
+
+
+class JointMesh(NamedTuple):
+    """A joint model's mesh, its active cells, the topography it follows, its core cell and
+    modelled depth, and the finer mesh its potential is solved on (``forward``; none where the
+    settings ask for no finer level)."""
+
+    mesh: Any
+    active: np.ndarray
+    topo: np.ndarray
+    cell: float
+    depth: float
+    forward: ForwardMesh | None
+
+
+class _MeshPlan(NamedTuple):
+    """Where a joint model's octree stands, counted in core cells, and the surfaces it follows:
+    the topography over the whole padded footprint, the part of it the lines' own mesh holds
+    (``surveyed``) and the part within two electrode spacings of the electrodes."""
+
+    origin: list[float]
+    counts: tuple[int, int, int]
+    cell: float
+    depth: float
+    topo: np.ndarray
+    surveyed: np.ndarray
+    core_topo: np.ndarray
 
 
 def _padded_axis(low: float, high: float, pad: float, cell: float) -> tuple[float, int]:
@@ -479,18 +511,86 @@ def _padded_axis(low: float, high: float, pad: float, cell: float) -> tuple[floa
     return low - pad - ((count * cell) - (high - low + 2 * pad)) / 2.0, count
 
 
-def _build_mesh(frame, electrodes, terrain_of, settings: Settings3D, line_facts, remotes=None):
+def _build_mesh(
+    frame, electrodes, terrain_of, settings: Settings3D, line_facts, remotes=None
+) -> JointMesh:
     """A topography-following octree: fine around electrodes, one level coarser between lines.
     Its core cell is the declared one or a fraction of the lines' shortest electrode spacing
-    (``_core_cell``).
+    (``_core_cell``). The potential is solved on the same octree with its cells at the
+    electrodes split ``settings.electrode_refinement_levels`` times more (``forward_mesh``).
 
     ``remotes`` are the positions of the remote electrodes the lines placed
     (``_placed_remotes``). The mesh reaches the padding beyond each as it does beyond the
-    lines' electrodes, and each stands in the finest cells; the modelled depth and every
-    refinement of the surveyed ground still follow the lines' own electrodes."""
+    lines' electrodes, and each stands in core cells; the modelled depth and every refinement
+    of the surveyed ground still follow the lines' own electrodes."""
 
-    from discretize import TreeMesh
     from discretize.utils import active_from_xyz
+
+    remotes = np.empty((0, 3)) if remotes is None else np.asarray(remotes, dtype=float)
+    plan = _mesh_plan(frame, electrodes, terrain_of, settings, line_facts, remotes)
+    mesh = _octree(plan, electrodes, remotes, 0)
+    active = active_from_xyz(mesh, plan.topo)
+    levels = settings.electrode_refinement_levels
+    forward = None
+    if levels:
+        forward = ForwardMesh.nested(mesh, active, _octree(plan, electrodes, remotes, levels))
+        log.info(
+            "3-D forward mesh: %s cells, %s active, %g m cells at the electrodes",
+            f"{forward.mesh.nC:,}",
+            f"{int(forward.active.sum()):,}",
+            plan.cell / 2**levels,
+        )
+    return JointMesh(mesh, active, plan.topo, plan.cell, plan.depth, forward)
+
+
+#: Why the potential is solved on cells finer than the core cell at the electrodes, as a run
+#: records it.
+ELECTRODE_REFINEMENT_BASIS = (
+    "Judgement, measured on uniform flat ground with 50 m electrode spacing and 25 m core cells "
+    "(16 November 2026): solved on the core cells alone, a pole-dipole reading at n = 1 was "
+    "modelled 1.13 times the half-space's and a dipole-dipole reading 1.18 times; with every "
+    "core cell within one core cell of an electrode split once, 1.006 and 1.003, and every "
+    "separation to n = 6 within 2 %. Two finer levels, or the finer cells two core cells wide, "
+    "brought them no closer for 40 to 50 % more cells. The model's own cells stay its core "
+    "cells."
+)
+
+
+def _mesh_record(joint: JointMesh, settings: Settings3D, remotes) -> dict[str, Any]:
+    """What a run records of its mesh and of the finer mesh its potential was solved on."""
+
+    levels = settings.electrode_refinement_levels
+    record: dict[str, Any] = {
+        "type": "TreeMesh 3D",
+        "cells": int(joint.mesh.nC),
+        "active_cells": int(joint.active.sum()),
+        "core_cell_m": joint.cell,
+        "depth_core_m": joint.depth,
+        "padding_m": settings.padding_m,
+        "electrode_refinement_levels": levels,
+        "electrode_cell_m": joint.cell / 2**levels,
+        "electrode_refinement_basis": ELECTRODE_REFINEMENT_BASIS
+        if levels
+        else "The potential is solved on the model's core cells (no finer level declared).",
+    }
+    if joint.forward is not None:
+        record["forward_mesh"] = {
+            "cells": int(joint.forward.mesh.nC),
+            "active_cells": int(joint.forward.active.sum()),
+            "finer_cells": f"down to {joint.cell / 2**levels:g} m within "
+            f"{ELECTRODE_PADDING_CELLS} cells of each finer level of every electrode; each "
+            "takes the value of the model cell it lies in",
+        }
+    if len(remotes):
+        # The placed remote electrodes the mesh was extended to hold, as it models them.
+        record["remote_electrodes"] = [
+            {"easting": e, "northing": n, "elevation_m": z} for e, n, z in remotes.tolist()
+        ]
+    return record
+
+
+def _mesh_plan(frame, electrodes, terrain_of, settings: Settings3D, line_facts, remotes):
+    """Where the octree of ``_build_mesh`` stands and the topography it follows."""
 
     shortest = _cell_spacing(line_facts)
     cell = _core_cell(line_facts, settings)
@@ -517,7 +617,6 @@ def _build_mesh(frame, electrodes, terrain_of, settings: Settings3D, line_facts,
     step = 2 * cell
     origin_x, nx = _padded_axis(x_min, x_max, pad, cell)
     origin_y, ny = _padded_axis(y_min, y_max, pad, cell)
-    remotes = np.empty((0, 3)) if remotes is None else np.asarray(remotes, dtype=float)
     # The ground the lines' own mesh holds, which a mesh reaching a remote electrode keeps as
     # it is: the same cells at the same places, with coarse ground added around them.
     own = (origin_x, origin_x + nx * cell, origin_y, origin_y + ny * cell)
@@ -557,46 +656,67 @@ def _build_mesh(frame, electrodes, terrain_of, settings: Settings3D, line_facts,
         z_top += math.ceil(max(float(zz.max()) + 2 * cell - z_top, 0.0) / cell) * cell
     z_bottom = float(electrodes[:, 2].min()) - depth - pad
     nz = next_power_of_two((z_top - z_bottom) / cell, minimum=1.0)
-    origin = [origin_x, origin_y, z_top - nz * cell]
-    mesh = TreeMesh(
-        [[(cell, nx)], [(cell, ny)], [(cell, nz)]], origin=origin, diagonal_balance=True
-    )
-    if len(remotes):
-        # The ground the mesh holds only to reach a remote electrode carries no reading. Its
-        # surface is followed in coarse cells, and the refinement below keeps to the ground of
-        # the lines' own mesh, so reaching the remote does not cost that mesh's surface cells
-        # over again in the padding.
-        mesh.refine_surface(
-            topo, level=-min(REMOTE_SURFACE_LEVEL, mesh.max_level + 1), finalize=False
-        )
-    # Surface: two fine cells then two at twice the size, everywhere the lines' own mesh has
-    # ground.
-    mesh.refine_surface(surveyed, level=-3, padding_cells_by_level=[2, 2], finalize=False)
     core_topo = topo[
         (topo[:, 0] >= x_min - 2 * spacing)
         & (topo[:, 0] <= x_max + 2 * spacing)
         & (topo[:, 1] >= y_min - 2 * spacing)
         & (topo[:, 1] <= y_max + 2 * spacing)
     ]
-    if len(core_topo) >= 4:
-        mesh.refine_surface(core_topo, level=-1, padding_cells_by_level=[2, 2], finalize=False)
-    # Electrodes: the finest cells around each, so the potential singularity is resolved.
-    mesh.refine_points(electrodes, level=-1, padding_cells_by_level=[4, 4, 2], finalize=False)
+    origin = [origin_x, origin_y, z_top - nz * cell]
+    return _MeshPlan(origin, (nx, ny, nz), cell, depth, topo, surveyed, core_topo)
+
+
+def _octree(plan: _MeshPlan, electrodes, remotes, levels: int):
+    """The octree of ``plan`` whose base cells are ``2**levels`` times finer than its core cell.
+
+    Only the ground at the electrodes takes cells finer than the core cell: every other
+    refinement is counted from the core cell's level, so the octree of more levels splits the
+    cells of the octree of none at the electrodes and keeps every other cell as it is."""
+
+    from discretize import TreeMesh
+
+    cell, depth, finer, core = plan.cell, plan.depth, 2**levels, -1 - levels
+    mesh = TreeMesh(
+        [[(cell / finer, count * finer)] for count in plan.counts],
+        origin=plan.origin,
+        diagonal_balance=True,
+    )
+    if len(remotes):
+        # The ground the mesh holds only to reach a remote electrode carries no reading. Its
+        # surface is followed in coarse cells, and the refinement below keeps to the ground of
+        # the lines' own mesh, so reaching the remote does not cost that mesh's surface cells
+        # over again in the padding.
+        level = -min(REMOTE_SURFACE_LEVEL + levels, mesh.max_level + 1)
+        mesh.refine_surface(plan.topo, level=level, finalize=False)
+    # Surface: two core cells then two at twice the size, everywhere the lines' own mesh has
+    # ground.
+    mesh.refine_surface(
+        plan.surveyed, level=core - 2, padding_cells_by_level=[2, 2], finalize=False
+    )
+    if len(plan.core_topo) >= 4:
+        mesh.refine_surface(
+            plan.core_topo, level=core, padding_cells_by_level=[2, 2], finalize=False
+        )
+    # Electrodes: core cells around each and, on a forward mesh, the finer levels at each, so
+    # the potential singularity is resolved where the nearest separations read it.
+    mesh.refine_points(electrodes, level=core, padding_cells_by_level=[4, 4, 2], finalize=False)
+    if levels:
+        padding = [ELECTRODE_PADDING_CELLS] * levels
+        mesh.refine_points(electrodes, level=-1, padding_cells_by_level=padding, finalize=False)
     if len(remotes):
         # No reading is taken near a remote electrode, so its singularity need not be resolved
-        # as the lines' is; fine cells at it put its current into the ground at its own place
+        # as the lines' is; core cells at it put its current into the ground at its own place
         # and height instead of spreading it over the corners of a padding cell.
-        mesh.refine_points(remotes, level=-1, padding_cells_by_level=[2, 2, 2], finalize=False)
+        mesh.refine_points(remotes, level=core, padding_cells_by_level=[2, 2, 2], finalize=False)
     # The ground under each line, down to the modelled depth, one level coarser: the ground the
     # data can speak about must not be padding cells. A curtain under every line rather than the
     # box around them all, so the unmeasured ground between lines a few hundred metres apart
-    # coarsens with distance from them instead of costing the finest cells but one.
+    # coarsens with distance from them instead of costing the core cells but one.
     steps = np.arange(0.0, depth + 2 * cell, 2 * cell)
     curtain = np.vstack([electrodes - np.r_[0.0, 0.0, step] for step in steps])
-    mesh.refine_points(curtain, level=-2, padding_cells_by_level=[2, 2], finalize=False)
+    mesh.refine_points(curtain, level=core - 1, padding_cells_by_level=[2, 2], finalize=False)
     mesh.finalize()
-    active = active_from_xyz(mesh, topo)
-    return mesh, active, topo, cell, depth
+    return mesh
 
 
 def _locations(frame):
@@ -771,9 +891,8 @@ def _invert_lines_3d(
     electrodes = _electrodes(frame)
     remotes = _placed_remotes(frame)
     spacing = _electrode_spacing(line_facts)
-    mesh, active, topo, cell, depth = _build_mesh(
-        frame, electrodes, terrain_of, settings, line_facts, remotes
-    )
+    joint = _build_mesh(frame, electrodes, terrain_of, settings, line_facts, remotes)
+    mesh, active, _topo, cell, depth, forward = joint
     n_active = int(active.sum())
     log.info(
         "3-D mesh: %s cells, %s active, %g m core cell, %g m depth core, %d lines, %d readings",
@@ -786,7 +905,11 @@ def _invert_lines_3d(
     )
 
     draped = drape_readings(
-        frame, _locations, mesh, active, factors_of=_physical_factors, place_remotes=True
+        frame,
+        _locations,
+        *solved_on(mesh, active, forward),
+        factors_of=_physical_factors,
+        place_remotes=True,
     )
     frame, background_rho = draped.readings, draped.background_rho
     notes.extend(draped.notes)
@@ -823,7 +946,7 @@ def _invert_lines_3d(
         for columns in under
     ]
     surveys, fits = _fit(
-        mesh, active, draped, groups, geometries, settings, checkpoint_root / "IP_3D"
+        mesh, active, forward, draped, groups, geometries, settings, checkpoint_root / "IP_3D"
     )
     fitted = fits[0]
     sigma = np.exp(fitted.dc.model)
@@ -972,24 +1095,8 @@ def _invert_lines_3d(
         "electrode_spacing_m": spacing,
         "core_cell_basis": _core_cell_basis(line_facts, settings),
         "mesh": {
-            "type": "TreeMesh 3D",
-            "cells": int(mesh.nC),
-            "active_cells": n_active,
-            "core_cell_m": cell,
-            "depth_core_m": depth,
-            "padding_m": settings.padding_m,
+            **_mesh_record(joint, settings, remotes),
             "solver": fitted.dc.metadata["linear_solver"],
-            # The placed remote electrodes the mesh was extended to hold, as it models them.
-            **(
-                {
-                    "remote_electrodes": [
-                        {"easting": e, "northing": n, "elevation_m": z}
-                        for e, n, z in remotes.tolist()
-                    ]
-                }
-                if len(remotes)
-                else {}
-            ),
         },
         "depth_core_m": depth,
         **support_metadata,
@@ -1056,11 +1163,12 @@ def _invert_lines_3d(
     )
 
 
-def _fit(mesh, active, draped, groups, geometries, settings, checkpoint_dir):
+def _fit(mesh, active, forward, draped, groups, geometries, settings, checkpoint_dir):
     """Every line's DC readings fitted with the first chargeability fit's readings
     (``solve_models``), then each further fit's readings on that conductivity
     (``solve_chargeability``), each fit's DOI read where its own ``geometries`` say; returns each
-    fit's draped readings and its models."""
+    fit's draped readings and its models. The readings stand on, and are modelled on, the
+    ``forward`` mesh where there is one."""
 
     frame = draped.readings
     surveys = (
@@ -1071,8 +1179,7 @@ def _fit(mesh, active, draped, groups, geometries, settings, checkpoint_dir):
                 frame,
                 frame["use_ip"].to_numpy(bool) & frame["line_id"].isin(group.lines).to_numpy(),
                 _locations,
-                mesh,
-                active,
+                *solved_on(mesh, active, forward),
                 place_remotes=True,
             )
             for group in groups
@@ -1089,6 +1196,7 @@ def _fit(mesh, active, draped, groups, geometries, settings, checkpoint_dir):
         draped.background_rho,
         checkpoint_dir=checkpoint_dir,
         doi_geometry=geometries[0],
+        forward=forward,
     )
     fits = [fitted] + [
         solve_chargeability(
@@ -1100,6 +1208,7 @@ def _fit(mesh, active, draped, groups, geometries, settings, checkpoint_dir):
             settings,
             checkpoint_dir=checkpoint_dir,
             doi_geometry=geometry,
+            forward=forward,
         )
         for survey, geometry in zip(surveys[1:], geometries[1:], strict=True)
     ]
