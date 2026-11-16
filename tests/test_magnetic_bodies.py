@@ -11,6 +11,7 @@ import pytest
 from affine import Affine
 
 from mining_pipeline.core.magnetics import anomalies, bodies
+from mining_pipeline.core.terrain import scene_grid
 from mining_pipeline.products import magnetic_maps, qgis_project, scene_compose
 from tests.helpers.browser import require_node, run_node
 from tests.helpers.rasters import write_raster
@@ -824,18 +825,18 @@ def test_terrain_grid_fills_what_it_can_sample_and_declines_what_it_cannot():
         values[::2] = np.nan
         return values
 
-    grid = bodies.terrain_grid(patchy, (0.0, 0.0, 100.0, 100.0), cells=8, name="test DEM")
+    grid = scene_grid.terrain_grid(patchy, (0.0, 0.0, 100.0, 100.0), cells=8, name="test DEM")
     assert grid is not None and grid["nx"] == grid["ny"] == 8 and grid["source"] == "test DEM"
     elevation = np.frombuffer(base64.b64decode(grid["z"]), dtype="<f4")
     # Half the samples were holes; they take the median rather than reaching the page as NaN,
     # which would blank the ground where the DEM has none.
     assert np.isfinite(elevation).all() and elevation.min() == elevation.max() == 900.0
 
-    nothing = bodies.terrain_grid(
+    nothing = scene_grid.terrain_grid(
         lambda e, n: np.full(len(np.asarray(e)), np.nan), (0.0, 0.0, 100.0, 100.0), cells=8
     )
     assert nothing is None
-    assert bodies.terrain_grid(patchy, (0.0, 0.0, 0.0, 100.0), cells=8) is None
+    assert scene_grid.terrain_grid(patchy, (0.0, 0.0, 0.0, 100.0), cells=8) is None
 
 
 def test_the_ground_grid_takes_the_terrain_rasters_own_cell_within_its_vertex_cap():
@@ -850,7 +851,7 @@ def test_the_ground_grid_takes_the_terrain_rasters_own_cell_within_its_vertex_ca
 
     # A view 13.2 by 7.3 km on a 30 m raster: one node per raster cell.
     nkh = (0.0, 0.0, 13_200.0, 7_300.0)
-    grid = bodies.terrain_grid(Raster(30.0), nkh)
+    grid = scene_grid.terrain_grid(Raster(30.0), nkh)
     assert grid is not None and (grid["nx"], grid["ny"]) == (441, 244)
     assert grid["cell_m"] == pytest.approx([30.0, 30.0], rel=0.01)
     assert "own cell, 30 by 30 m" in grid["cell_basis"]
@@ -860,21 +861,21 @@ def test_the_ground_grid_takes_the_terrain_rasters_own_cell_within_its_vertex_ca
     class Geographic(Raster):
         cell_xy_m = (20.0, 25.0)
 
-    grid = bodies.terrain_grid(Geographic(20.0), nkh)
+    grid = scene_grid.terrain_grid(Geographic(20.0), nkh)
     assert grid is not None and (grid["nx"], grid["ny"]) == (661, 293)
     # A finer raster is coarsened evenly to stay within the cap.
-    fine = bodies.terrain_grid(Raster(5.0), nkh)
-    assert fine is not None and fine["nx"] * fine["ny"] <= bodies.MAX_TERRAIN_VERTICES
-    assert fine["nx"] * fine["ny"] > 0.9 * bodies.MAX_TERRAIN_VERTICES
+    fine = scene_grid.terrain_grid(Raster(5.0), nkh)
+    assert fine is not None and fine["nx"] * fine["ny"] <= scene_grid.MAX_TERRAIN_VERTICES
+    assert fine["nx"] * fine["ny"] > 0.9 * scene_grid.MAX_TERRAIN_VERTICES
     assert fine["cell_m"][0] == pytest.approx(fine["cell_m"][1], rel=0.01)
     assert "coarsened" in fine["cell_basis"]
     # A declared count is the nodes along the longer side, whatever the raster's cell.
-    declared = bodies.terrain_grid(Raster(30.0), nkh, cells=256)
+    declared = scene_grid.terrain_grid(Raster(30.0), nkh, cells=256)
     assert declared is not None and (declared["nx"], declared["ny"]) == (256, 142)
     assert declared["cell_basis"].startswith("declared")
     # A bare function reports no cell and takes the old default.
-    bare = bodies.terrain_grid(lambda e, n: np.full(np.shape(e), 900.0), nkh)
-    assert bare is not None and bare["nx"] == bodies.DEFAULT_TERRAIN_CELLS
+    bare = scene_grid.terrain_grid(lambda e, n: np.full(np.shape(e), 900.0), nkh)
+    assert bare is not None and bare["nx"] == scene_grid.DEFAULT_TERRAIN_CELLS
 
 
 def test_the_scene_drapes_its_ground_on_the_terrain_so_depth_below_surface_is_what_you_see(

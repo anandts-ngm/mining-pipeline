@@ -35,7 +35,6 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.paths import beside
-from mining_pipeline.core.drilling.grade_cache import GradeFitCache
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence, core_pxrf_sources
 from mining_pipeline.core.drilling.positions import (
     HolePosition,
@@ -43,55 +42,18 @@ from mining_pipeline.core.drilling.positions import (
     require_terrain_margin,
 )
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+from mining_pipeline.engine.workflows.drill_context import Context, _with_overrides
+from mining_pipeline.engine.workflows.drill_deposit_link import (
+    _realisation_types,
+    deposit_link_source_paths,
+    deposit_type_link,
+)
 
 __all__ = ["hole_source_paths", "source_paths"]
 
 
 def _json(path: Path, value) -> None:
     path.write_text(json.dumps(value, indent=2, allow_nan=False, default=str) + "\n", "utf-8")
-
-
-@dataclass
-class Context:
-    spec: dict[str, Any]
-    spec_dir: Path
-    output: Path
-    rng: np.random.Generator
-    terrain: Any = None
-    grid: VoxelGrid | None = None
-    ground: np.ndarray | None = None
-    #: The analysis extent and, per cell, whether its column lies inside it.
-    extent: Any = None
-    active: np.ndarray | None = None
-    notes: list[str] = field(default_factory=list)
-    #: Deposit-type links resolved so far, by their block (``deposit_type_link``); shared with
-    #: the contexts of the sensitivity variants, which may declare another.
-    links: dict[str, Any] = field(default_factory=dict)
-    #: The calculation's grade-model fits, which its folds and sensitivity variants share.
-    grade_fits: GradeFitCache = field(default_factory=GradeFitCache)
-
-    def path(self, value) -> Path:
-        return beside(value, self.spec_dir)
-
-    def stage(self, name: str) -> Path:
-        folder = self.output / name
-        folder.mkdir(parents=True, exist_ok=True)
-        return folder
-
-    @property
-    def seed(self) -> int:
-        return int(self.spec.get("seed", 20261012))
-
-    @property
-    def information_seed(self) -> tuple[int, int]:
-        """The seed of the one stream every information gain of the run is estimated on.
-
-        Searched designs, declared holes and the programme's joint gains are compared with each
-        other, so they share their random numbers (``information.expected_information_gain``);
-        a sensitivity variant keeps the run's seed and so shares them too.
-        """
-
-        return (self.seed, 71)
 
 
 def build_grid(ctx: Context) -> None:
@@ -401,181 +363,6 @@ def satellite_evidence(ctx: Context) -> dict[str, Any] | None:
 
 
 # --------------------------------------------------------------------------- stage 5: targets
-
-
-def deposit_type_link(ctx: Context):
-    """The specification's deposit-type link (``targets.deposit_types``) resolved against the
-    runs it names, or ``None`` where it declares none; each block is read once per run."""
-
-    block = ctx.spec.get("targets", {}).get("deposit_types")
-    if block is None:
-        return None
-    key = json.dumps(block, sort_keys=True, default=str)
-    if key not in ctx.links:
-        ctx.links[key] = _resolve_link(block, ctx.path)
-    _check_linked_sources(ctx.links[key].block, ctx.spec["targets"]["sources"])
-    return ctx.links[key]
-
-
-def _check_linked_sources(block, sources_spec: dict[str, Any]) -> None:
-    """Refuse a linked source the specification does not declare, and linked magnetic groups
-    other than those its declared readings give the source; any other source's groups are
-    known only once it is built, and are checked then (``DepositTypes.option_weights``)."""
-
-    from mining_pipeline.core.interpretation.evidence_sources import magnetic_groups
-
-    for name, source in block.sources.items():
-        if name not in sources_spec:
-            raise ValueError(
-                f"targets.deposit_types.sources names {name}, which targets.sources does not "
-                "declare"
-            )
-        if name == "magnetics":
-            groups = magnetic_groups(sources_spec[name]["hypothesis_prior"])
-            if set(source.groups) != set(groups):
-                raise ValueError(
-                    f"targets.deposit_types.sources.magnetics names the groups "
-                    f"{sorted(source.groups)}; under its hypothesis_prior the magnetic source "
-                    f"has {list(groups)}"
-                )
-
-
-def _resolve_link(block: dict[str, Any], resolve):
-    """The link read through the repository's own loaders: the licence's hypotheses compiled
-    against their catalogue, the deposit-hypotheses run (refused where it was scored with other
-    priors), and the deposit-value run (refused where it valued another run), with the value
-    run's valuation and draws of each type at the linked target."""
-
-    from mining_pipeline.core.interpretation.deposit_models import load_licence
-    from mining_pipeline.core.interpretation.deposit_type_link import (
-        DRAW_COLUMNS,
-        DepositTypeLink,
-        TypeValuation,
-        linked_types,
-    )
-    from mining_pipeline.products.deposit_hypotheses import read_results as read_hypotheses
-    from mining_pipeline.products.deposit_value import read_results as read_values
-
-    link = DepositTypeLink.model_validate(block)
-    compiled = load_licence(resolve(link.hypotheses))
-    hypotheses = read_hypotheses(resolve(link.hypotheses_run))
-    hypotheses.check_licence(compiled)
-    values = read_values(resolve(link.value_run))
-    if values.facts.get("hypotheses_run") != hypotheses.run_id:
-        raise ValueError(
-            f"targets.deposit_types: {values.run_id} valued "
-            f"{values.facts.get('hypotheses_run')}, not {hypotheses.run_id}"
-        )
-    kind, name = link.target.kind, link.target.name
-    weights = hypotheses.posteriors(name, kind)
-    if not weights:
-        ranked = hypotheses.rankings[hypotheses.rankings["kind"] == kind]
-        raise ValueError(
-            f"targets.deposit_types: {hypotheses.run_id} ranks no {kind} {name!r}; its "
-            f"{kind}s are {sorted(ranked['target'].astype(str).unique())}"
-        )
-    types = values.target_types
-    mine = types[(types["kind"] == kind) & (types["target"].astype(str) == name)]
-    draws = values.draws(DRAW_COLUMNS)
-    valuations = {}
-    for row in mine.to_dict("records"):
-        if row["valued"] != "valued":
-            valuations[str(row["type"])] = TypeValuation(str(row["valued"]))
-            continue
-        chosen = draws[(draws["type"] == row["type"]) & (draws["method"] == row["method"])]
-        if chosen.empty:
-            raise ValueError(
-                f"targets.deposit_types: {values.run_id} holds no draw of {row['type']} by "
-                f"{row['method']}"
-            )
-        valuations[str(row["type"])] = TypeValuation(
-            "valued", str(row["method"]), chosen.reset_index(drop=True)
-        )
-    return linked_types(
-        link,
-        compiled,
-        weights,
-        valuations,
-        hypotheses_run=hypotheses.run_id,
-        value_run=values.run_id,
-    )
-
-
-def deposit_link_source_paths(spec: dict[str, Any], resolve) -> list[Path]:
-    """The files the deposit-type link reads, in the run and in every sensitivity variant that
-    declares another: the licence's hypotheses with the catalogue and mineral-systems library
-    behind them, and what the two runs' packages are read back from."""
-
-    from mining_pipeline.engine.workflows import deposit_hypotheses
-    from mining_pipeline.products.deposit_hypotheses import FOLDER
-
-    blocks = [spec.get("targets", {}).get("deposit_types")]
-    for variant in spec.get("sensitivity", {}).get("variants", []):
-        if any(_touches(dotted, "targets.deposit_types") for dotted in variant["overrides"]):
-            changed = _with_overrides(spec, variant["overrides"])
-            blocks.append(changed.get("targets", {}).get("deposit_types"))
-    found: list[Path] = []
-    for block in blocks:
-        if block is None:
-            continue
-        licence = resolve(block["hypotheses"])
-        found += deposit_hypotheses.source_paths(
-            {"hypotheses": str(licence), "detail_areas": []}, licence.parent
-        )
-        for key, patterns in (
-            (
-                "hypotheses_run",
-                (
-                    "*_Deposit_Hypotheses_Facts.json",
-                    "*_Deposit_Hypotheses.gpkg",
-                    "tables/area_rankings.csv",
-                    "tables/body_rankings.csv",
-                ),
-            ),
-            (
-                "value_run",
-                (
-                    "*_Deposit_Value_Facts.json",
-                    "*_Deposit_Value_Draws.parquet",
-                    "tables/area_values.csv",
-                    "tables/body_values.csv",
-                    "tables/target_types.csv",
-                ),
-            ),
-        ):
-            # The run's record is named whether or not it is there, so a run folder that is
-            # missing is refused with the calculation's other missing inputs.
-            folder = resolve(block[key])
-            found.append(folder / "Operation_Facts.json")
-            for pattern in patterns:
-                found += sorted((folder / FOLDER).glob(pattern))
-    return found
-
-
-def _touches(dotted: str, block: str) -> bool:
-    """Whether an override at ``dotted`` changes ``block`` or something inside it."""
-
-    return dotted == block or dotted.startswith(f"{block}.") or block.startswith(f"{dotted}.")
-
-
-def check_link_overrides(spec: dict[str, Any], overrides: dict[str, Any]) -> None:
-    """Refuse a change of a linked source's declared reading shares while the deposit-type link
-    is declared: the link draws that source's groups by the types, so the shares would be set and
-    never read. A variant that means them sets ``targets.deposit_types`` to null too."""
-
-    changed = _with_overrides(spec, overrides)
-    link = changed.get("targets", {}).get("deposit_types")
-    if link is None:
-        return
-    for name in link.get("sources", {}):
-        before = spec["targets"]["sources"].get(name, {}).get("hypothesis_prior")
-        after = changed["targets"]["sources"].get(name, {}).get("hypothesis_prior")
-        if before != after:
-            raise ValueError(
-                f"it changes targets.sources.{name}.hypothesis_prior, which the deposit-type "
-                "link replaces; set targets.deposit_types to null in the same variant to draw "
-                "by those shares"
-            )
 
 
 @dataclass
@@ -922,98 +709,6 @@ def target_model(
         "attainable": attainable,
         "grade": grade,
     }
-
-
-#: What a realisation's interpretation group names once the realisations carry deposit types.
-TYPE_GROUPS = (
-    "Each realisation's interpretation group names its deposit type first, then the reading of "
-    "each source that weighs competing readings, so a hole's information gain is about the "
-    "deposit type as well as the readings."
-)
-
-
-def _realisation_types(
-    ctx: Context, out: Path, model, regions, sources, link, *, minimum_cells: int, note: bool
-) -> dict[str, Any]:
-    """Each realisation's deposit type, interpretation group, option of every source and
-    deposit, and whether it holds the target in each target volume and what that is worth
-    there (``Realisations.csv``), with the summary the run records of them.
-
-    The deposits are drawn from a generator of their own, so they change no other draw of the
-    run. Where a linked source's own declared reading shares stand apart from what the types
-    draw (they are not read), a run note says so."""
-
-    from mining_pipeline.core.interpretation.deposit_type_link import (
-        HELD_RULE,
-        VALUE_RULE,
-        held_in_regions,
-        realisation_deposits,
-    )
-
-    names = model.deposit_types
-    kinds = model.deposit_type
-    deposits = realisation_deposits(
-        kinds, names, link.valuations, np.random.default_rng((ctx.seed, 81))
-    )
-    table = pd.DataFrame(
-        {
-            "realisation": np.arange(model.count),
-            "deposit_type": deposits["deposit_type"],
-            "group": [model.group_names[g] for g in model.groups],
-            **{
-                f"option_{source.name}": [source.option_labels[k] for k in model.draws[source.name]]
-                for source in sources
-            },
-        }
-    )
-    table = pd.concat([table, deposits.drop(columns="deposit_type")], axis=1)
-    value = deposits["value_usd"].to_numpy(float)
-    weights = model.weights
-    held = {}
-    for region, flags in held_in_regions(model.target, regions, minimum_cells).items():
-        worth = np.where(flags, value, 0.0)
-        table[f"target_in_{region}"] = flags
-        table[f"value_in_{region}_usd"] = worth
-        held[region] = {
-            "share_holding_target": float(weights @ flags),
-            "share_holding_target_by_type": model.share_by_type(flags),
-            "mean_value_usd": float(weights @ worth),
-            "share_worth_more_than_nothing": float(weights @ (worth > 0)),
-        }
-    table.to_csv(out / "Realisations.csv", index=False)
-    record = link.record()
-    for source in sources:
-        if source.name not in link.types.linked:
-            continue
-        labels = np.asarray(source.option_groups, dtype=object)
-        declared = {
-            group: float(np.asarray(source.option_weights)[labels == group].sum())
-            for group in dict.fromkeys(source.option_groups)
-        }
-        drawn = record["sources"][source.name]["marginal"]
-        record["sources"][source.name]["declared_shares"] = declared
-        if note and max(abs(declared[g] - drawn.get(g, 0.0)) for g in declared) > 0.01:
-            ctx.notes.append(
-                f"The deposit-type link draws {source.name}'s readings by the deposit types, "
-                f"{_shares(drawn)} over all realisations, where the specification declares "
-                f"{_shares(declared)}; the declared shares are not read."
-            )
-    return {
-        **record,
-        "realisations_by_type": dict(
-            zip(names, np.bincount(kinds, minlength=len(names)).tolist(), strict=True)
-        ),
-        "groups": TYPE_GROUPS,
-        "group_names": list(model.group_names),
-        "value_rule": VALUE_RULE,
-        "held_rule": HELD_RULE,
-        "regions": held,
-        "file": "Realisations.csv",
-    }
-
-
-def _shares(shares: dict[str, float]) -> str:
-    return ", ".join(f"{group} {share:.2f}" for group, share in shares.items())
 
 
 # --------------------------------------------------------------------------- stage 6: designs
@@ -1493,21 +1188,6 @@ def design_programme(
 
 
 # --------------------------------------------------------------------------- stage 8: sensitivity
-
-
-def _with_overrides(spec: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
-    import copy
-
-    out = copy.deepcopy(spec)
-    for dotted, value in overrides.items():
-        node = out
-        *parents, leaf = dotted.split(".")
-        for key in parents:
-            node = node[key]
-        if leaf not in node:
-            raise KeyError(f"sensitivity override names an undeclared setting: {dotted}")
-        node[leaf] = value
-    return out
 
 
 #: Specification blocks built once per run and shared by every sensitivity variant. A variant

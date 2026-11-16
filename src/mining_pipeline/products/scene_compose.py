@@ -16,10 +16,10 @@ from mining_pipeline.core.magnetics.bodies import (
     QUANTITY_UNITS,
     body_label,
     level_tag,
-    terrain_grid,
 )
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 from mining_pipeline.core.spatial.model_surfaces import read_surface
+from mining_pipeline.core.terrain.scene_grid import terrain_grid
 
 
 def write_scene_html(
@@ -403,7 +403,7 @@ def _scene_terrain(
 ) -> dict | None:
     """The terrain grid for a scene: over every drape, or over the bodies when there is none, at
     ``cells`` nodes along its longer side or, without them, at the terrain's own cell
-    (``bodies.terrain_grid``)."""
+    (``scene_grid.terrain_grid``)."""
 
     if terrain_of is None:
         return None

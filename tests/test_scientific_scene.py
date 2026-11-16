@@ -14,6 +14,7 @@ from mining_pipeline.core.datasets.scientific_scene import (
     encode_display_surface,
 )
 from mining_pipeline.core.magnetics import bodies
+from mining_pipeline.core.terrain import scene_grid
 from mining_pipeline.products import scene_compose
 from mining_pipeline.products.scene_native import NativeScene
 from tests.helpers.rasters import write_raster as _write_test_raster
@@ -102,7 +103,7 @@ def test_a_view_opens_an_excluded_model_only_when_it_chose_to_show_it(tmp_path, 
 
 
 def test_scene_terrain_preserves_original_validity():
-    grid = bodies.terrain_grid(
+    grid = scene_grid.terrain_grid(
         lambda x, y: np.where(x < 50, 100 + x, np.nan), (0, 0, 100, 100), cells=8
     )
     assert grid is not None
@@ -262,7 +263,7 @@ def test_native_render_small_volume_and_masked_terrain(tmp_path, volume_renderin
 
     adapter, _, _ = _native_scene(tmp_path)
     source = adapter.scene.payload
-    source["terrain"] = bodies.terrain_grid(
+    source["terrain"] = scene_grid.terrain_grid(
         lambda x, y: np.where(x < 450002.1, 109 + (x - 450000.1), np.nan),
         (450000.1, 5100000.2, 450004.1, 5100006.2),
         cells=8,
@@ -354,7 +355,7 @@ def test_registered_terrain_marks_masked_cells_as_display_fallback(tmp_path):
     )
     registered = bodies.terrain_sampler(path, epsg=32646, fallback_elevation=200)
     assert registered(np.array([50, 110]), np.array([50, 50])).tolist() == [200, 200]
-    grid = bodies.terrain_grid(registered, (0, 0, 100, 100), cells=11)
+    grid = scene_grid.terrain_grid(registered, (0, 0, 100, 100), cells=11)
     assert grid is not None
     assert grid["observed_valid"][5 * 11 + 5] is False
     assert grid["display_fallback"][5 * 11 + 5] is True

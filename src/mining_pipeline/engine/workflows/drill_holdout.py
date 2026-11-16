@@ -18,13 +18,15 @@ import pandas as pd
 
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
 from mining_pipeline.core.drilling.positions import HolePosition, position_draws
+from mining_pipeline.engine.workflows.drill_deposit_link import (
+    check_link_overrides,
+    deposit_type_link,
+)
 from mining_pipeline.engine.workflows.drill_targeting import (
     Context,
     SharedEvidence,
     _json,
     _with_overrides,
-    check_link_overrides,
-    deposit_type_link,
     design_programme,
     geophysical_members,
     satellite_evidence,

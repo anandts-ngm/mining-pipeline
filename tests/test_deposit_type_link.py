@@ -20,7 +20,7 @@ from mining_pipeline.core.interpretation.evidence_sources import MAGNETIC_GROUPS
 from mining_pipeline.core.interpretation.target_model import SourceModel
 from mining_pipeline.core.interpretation.target_sources import depth_below_ground
 from mining_pipeline.core.interpretation.volume_stack import BeliefLayer
-from mining_pipeline.engine.workflows import drill_holdout, drill_targeting
+from mining_pipeline.engine.workflows import drill_deposit_link, drill_holdout, drill_targeting
 from tests.helpers import deposit_runs
 from tests.test_deposit_value import PRIORS
 from tests.test_grade_model import GRID, GROUND, _terrain
@@ -298,7 +298,7 @@ def test_a_specification_without_the_link_builds_the_realisations_it_always_buil
     assert not (plain.output / "05_targets" / "Realisations.csv").exists()
     summary = json.loads((plain.output / "05_targets" / "Target_Summary.json").read_text())
     assert "deposit_types" not in summary
-    assert drill_targeting.deposit_link_source_paths(plain.spec, plain.path) == []
+    assert drill_deposit_link.deposit_link_source_paths(plain.spec, plain.path) == []
 
 
 def test_a_link_that_cannot_be_resolved_is_refused_before_anything_is_calculated(tmp_path):
@@ -307,7 +307,7 @@ def test_a_link_that_cannot_be_resolved_is_refused_before_anything_is_calculated
     def refused(match, *, link=None, prior=None):
         ctx = _context(tmp_path, runs, link=link, prior=prior)
         with pytest.raises(ValueError, match=match):
-            drill_targeting.deposit_type_link(ctx)
+            drill_deposit_link.deposit_type_link(ctx)
 
     refused("ranks no area 'Nowhere'", link=_link(runs, target={"kind": "area", "name": "Nowhere"}))
     sources = copy.deepcopy(_link(runs)["sources"])
@@ -322,7 +322,7 @@ def test_a_link_that_cannot_be_resolved_is_refused_before_anything_is_calculated
     # Without a non-magnetic reading the source has no group for the absent level.
     refused("under its hypothesis_prior", prior={"direct": 0.5, "halo": 0.5})
     with pytest.raises(ValueError, match="include_barren"):
-        drill_targeting.deposit_type_link(
+        drill_deposit_link.deposit_type_link(
             _context(
                 tmp_path, runs, link={k: v for k, v in _link(runs).items() if k != "include_barren"}
             )
@@ -338,7 +338,7 @@ def test_the_run_binds_what_the_link_reads_and_a_variant_cannot_set_shares_it_re
     runs = _runs(tmp_path)
     ctx = _context(tmp_path, runs)
     bound = {
-        path.resolve() for path in drill_targeting.deposit_link_source_paths(ctx.spec, ctx.path)
+        path.resolve() for path in drill_deposit_link.deposit_link_source_paths(ctx.spec, ctx.path)
     }
     package = runs["value"] / "package"
     assert {
@@ -350,9 +350,9 @@ def test_the_run_binds_what_the_link_reads_and_a_variant_cannot_set_shares_it_re
     } <= bound
     shares = {"targets.sources.magnetics.hypothesis_prior": {"direct": 0.5, "halo": 0.5}}
     with pytest.raises(ValueError, match="which the deposit-type link replaces"):
-        drill_targeting.check_link_overrides(ctx.spec, shares)
-    drill_targeting.check_link_overrides(ctx.spec, {**shares, "targets.deposit_types": None})
-    drill_targeting.check_link_overrides(ctx.spec, {"targets.belief_threshold": 0.4})
+        drill_deposit_link.check_link_overrides(ctx.spec, shares)
+    drill_deposit_link.check_link_overrides(ctx.spec, {**shares, "targets.deposit_types": None})
+    drill_deposit_link.check_link_overrides(ctx.spec, {"targets.belief_threshold": 0.4})
     ctx.spec["sensitivity"] = {"variants": [{"name": "own_shares", "overrides": shares}]}
     with pytest.raises(ValueError, match="own_shares"):
         drill_holdout.check_variants(ctx)

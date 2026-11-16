@@ -59,7 +59,7 @@ class SceneSpec(BaseModel):
     shown when the page opens, and the elements a database's core pXRF is offered for as tracks
     on their fixed scales. ``margin_m`` widens the licence for the ground drawn around it.
     ``terrain_cells`` is the ground mesh's nodes along its longer side; without it the mesh takes
-    the terrain raster's own cell (``bodies.terrain_grid``).
+    the terrain raster's own cell (``scene_grid.terrain_grid``).
     ``magnetic_shells`` are the only shells of a magnetic model the view lists, each at a fixed
     level in SI, shown or hidden when the page opens (``licence_scene.magnetic_levels``).
     ``focus_area`` is the area the page opens on, the licence when none is named. A shell is drawn
@@ -375,29 +375,14 @@ def execute(
         },
         "proposed_holes": proposals,
         "natural_colour": natural["selection"] if natural is not None else None,
-        "historical": {
-            "specifications": [Path(path).name for path in drill_specs],
-            "holes": len(historical),
-            "holes_by_specification": {
-                name: sum(value == name for value in origin.values())
-                for name in dict.fromkeys(origin.values())
-            },
-            "trenches": [trench["id"] for trench in drawn_trenches],
-            "trench_table": Path(trenches).name if trenches is not None else None,
-            "notes": history_notes,
-        },
+        "historical": _historical_facts(
+            drill_specs, historical, origin, drawn_trenches, trenches, history_notes
+        ),
         "layers": {
             "shells": len(shells),
             "magnetic_levels_absent": absent,
             "drapes": [drape["name"] for drape in drapes],
-            "ground_images": [
-                {
-                    key: drape[key]
-                    for key in ("name", "pixels", "cell_m", "interpolation")
-                    if key in drape
-                }
-                for drape in drapes
-            ],
+            "ground_images": _ground_images(drapes),
             "sections": sum(record["group"].startswith("IP sections") for record in textured),
             "sample_layers": sum(
                 record["group"].startswith("Surface samples") for record in textured
@@ -417,6 +402,32 @@ def execute(
     }
     licence_scene.write_facts(output / FACTS, facts)
     return facts
+
+
+def _historical_facts(drill_specs, historical, origin, drawn_trenches, trenches, notes) -> dict:
+    """What the view records of the drilled history it drew: the specifications read, the holes
+    by specification, the trenches and their table, and the notes."""
+
+    return {
+        "specifications": [Path(path).name for path in drill_specs],
+        "holes": len(historical),
+        "holes_by_specification": {
+            name: sum(value == name for value in origin.values())
+            for name in dict.fromkeys(origin.values())
+        },
+        "trenches": [trench["id"] for trench in drawn_trenches],
+        "trench_table": Path(trenches).name if trenches is not None else None,
+        "notes": notes,
+    }
+
+
+def _ground_images(drapes) -> list[dict]:
+    """Each ground image's name, pixels, cell and interpolation, as the view draws it."""
+
+    return [
+        {key: drape[key] for key in ("name", "pixels", "cell_m", "interpolation") if key in drape}
+        for drape in drapes
+    ]
 
 
 def _notes(

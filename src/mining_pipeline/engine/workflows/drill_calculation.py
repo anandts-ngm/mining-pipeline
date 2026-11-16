@@ -13,6 +13,7 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.engine.workflows.drill_deposit_link import deposit_type_link
 from mining_pipeline.engine.workflows.drill_holdout import (
     blind_tests,
     check_variants,
@@ -23,7 +24,6 @@ from mining_pipeline.engine.workflows.drill_targeting import (
     Context,
     _json,
     build_grid,
-    deposit_type_link,
     design_programme,
     geology_ensemble,
     geophysical_members,
