@@ -1,16 +1,18 @@
 """Where in an area the surface assemblages of declared mineral systems are best expressed.
 
 Satellite indicators of surface mineral groups (ferric and ferrous iron, white mica, kaolinite,
-alunite, jarosite, chlorite-epidote, carbonate, silica, mafic silicates) come from a sealed
+alunite, FeOH, chlorite-epidote, carbonate, silica, mafic silicates) come from a sealed
 ``remote-sensing.process`` run and a sealed ASTER ``interpretation.geological-mapping`` run. Each
 indicator is put on one grid over the area and counts as anomalous where its value lies in the
-top of its own values inside the area and above its physical floor: its featureless value plus
-a declared multiple of the scene's own noise, so a scene with no absorption above its noise has
-no anomaly however its values rank. One indicator read on several dates is anomalous where at
-least half of the dates observing the cell, and at least two where two or more observe it, call
-it so. A mineral group is observed where any of its indicators has a value and anomalous where
-any of them is anomalous; indicators of one group are alternatives, never extra votes. A mineral
-system (porphyry, epithermal, skarn, VMS, iron formation, greisen, quartz veins) is the set of
+top of its own values inside the area and above its physical floor: its featureless value (on
+surface reflectance or emissivity only; otherwise the area's median) plus a declared multiple of
+the noise of one grid cell's value, so a scene with no absorption above its noise has no anomaly
+however its values rank. ASTER indices whose absorbed band is SWIR band 5 are read only from
+crosstalk-corrected SWIR (the library's ``crosstalk``). One indicator read on several dates is
+anomalous where at least half of the dates observing the cell, and at least two where two or
+more observe it, call it so. A mineral group is observed where any of its indicators has a value
+and, at each cell, takes the answer of its most specific indicator that observes the cell. A
+mineral system (porphyry, epithermal, skarn, VMS, iron formation, greisen, quartz veins) is the set of
 groups its declared assemblage holds, and its map counts, per cell, how many of them are
 anomalous through absorption features that no other counted group uses there: groups seen
 through one shared feature (chlorite and calcite at 2.33 um; white mica and the kaolinite index
@@ -84,7 +86,8 @@ class Indicator(Contract):
     beside the absorbed band, and none where the indicator has no such value, so its floor
     stands on the area's median instead: a radiance ratio, whose level follows the surface
     temperature, and a ratio whose shoulders lie far from the absorbed band, whose level
-    follows the slope of the whole spectrum.
+    follows the slope of the whole spectrum. The featureless value holds on surface reflectance
+    or emissivity only; read from top-of-atmosphere reflectance the floor stands on the median.
     """
 
     source: Literal["satellite", "geology"]
@@ -117,6 +120,9 @@ class Indicator(Contract):
 
 
 class Group(Contract):
+    """A mineral group and its indicators, most specific first: at each cell the group takes
+    the answer of the first indicator that observes it (``mineral_features.GroupMap.of``)."""
+
     label: str = Field(min_length=1)
     indicators: list[Indicator] = Field(min_length=1)
 
@@ -141,9 +147,18 @@ class Feature(Contract):
 
 class AnomalyRule(Contract):
     """The physical floor under the area percentile: an indicator's featureless value plus
-    ``noise_multiple`` times its scene's noise (:func:`native_noise`)."""
+    ``noise_multiple`` times the noise of one grid cell's value (:func:`cell_noise`)."""
 
     noise_multiple: float = Field(gt=0)
+    basis: str = Field(min_length=1)
+
+
+class Crosstalk(Contract):
+    """ASTER SWIR crosstalk: the ASTER ``products`` are read only from a scene whose SWIR bands
+    come from one of the crosstalk-corrected provider products ``corrected_by``."""
+
+    products: list[str] = Field(min_length=1)
+    corrected_by: list[str] = Field(min_length=1)
     basis: str = Field(min_length=1)
 
 
@@ -157,11 +172,14 @@ class NullModel(Contract):
 
 
 class DryVegetation(Contract):
-    """The dry-vegetation screen: where a scene's ``product`` (a cellulose band depth) exceeds
-    its own floor, the same scene's ``masks`` products are not read."""
+    """The dry-vegetation screen: where a scene's ``product`` (a cellulose band depth), with the
+    share of its right shoulder times the same scene's ``aloh_product`` depth added back
+    (:func:`cellulose_depth`), exceeds its own floor, the same scene's ``masks`` products are
+    not read."""
 
     product: str = Field(min_length=1)
     featureless: float
+    aloh_product: str | None = None
     masks: list[str] = Field(min_length=1)
     basis: str = Field(min_length=1)
     unscreened: str = Field(min_length=1)
@@ -174,12 +192,21 @@ class Library(Contract):
     groups: dict[str, Group]
     systems: dict[str, System]
     anomaly: AnomalyRule
+    crosstalk: Crosstalk
     null: NullModel
     dry_vegetation: DryVegetation
     references: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def systems_name_groups(self):
+        aster = {
+            i.product for g in self.groups.values() for i in g.indicators if i.source == "geology"
+        }
+        unknown = sorted(set(self.crosstalk.products) - aster)
+        if unknown:
+            raise ValueError(
+                f"the crosstalk rule names no ASTER indicator of the library: {unknown}"
+            )
         for name, system in self.systems.items():
             unknown = sorted(set(system.groups) - set(self.groups))
             if unknown:
@@ -338,9 +365,23 @@ def native_pixel_m(path: Path, grid: Grid) -> float:
     return float(abs(transform.a))
 
 
-def native_noise(values: np.ndarray) -> float:
+def recorded_support_m(path: Path) -> float | None:
+    """The band sampling a product records beside its delivered grid, in metres (Sentinel-2's
+    ``effective_support_resolution_m``); None where it records none."""
+
+    import rasterio
+
+    with rasterio.open(path) as source:
+        value = source.tags().get("effective_support_resolution_m")
+    try:
+        return float(value) if value else None
+    except ValueError:
+        return None
+
+
+def native_noise(values: np.ndarray, lag: int = 1) -> float:
     """The noise of an indicator on its own pixels: the robust standard deviation of the
-    differences between horizontally and vertically neighbouring pixels, over the square root
+    differences between pixels ``lag`` apart horizontally and vertically, over the square root
     of two (the shift-difference estimate of Green et al. 1988).
 
     Neighbours share most of the ground, so their difference is mostly noise; where the ground
@@ -351,10 +392,10 @@ def native_noise(values: np.ndarray) -> float:
     """
 
     values = np.asarray(values, dtype="float64")
-    if values.ndim != 2 or min(values.shape) < 2:
+    if values.ndim != 2 or min(values.shape) <= lag:
         return math.nan
     differences = np.concatenate(
-        [(values[:, 1:] - values[:, :-1]).ravel(), (values[1:, :] - values[:-1, :]).ravel()]
+        [(values[:, lag:] - values[:, :-lag]).ravel(), (values[lag:, :] - values[:-lag, :]).ravel()]
     )
     differences = differences[np.isfinite(differences) & (differences != 0)]
     if differences.size < 30:
@@ -363,44 +404,125 @@ def native_noise(values: np.ndarray) -> float:
     return float(1.4826 * spread / math.sqrt(2.0))
 
 
+#: How much the noise measured on an interpolated product is raised to stand for its support
+#: pixels'. Bilinear (or same-size area-average) resampling at an offset t along an axis gives
+#: weights t and 1 - t to two support pixels, keeping t^2 + (1 - t)^2 of their noise variance,
+#: whose mean over offsets is 2/3; in two dimensions (2/3)^2, so the noise is on average 2/3.
+INTERPOLATED_NOISE_FACTOR = 1.5
+
+
+@dataclass(frozen=True)
+class Noise:
+    """An indicator's noise: ``pixel``, that of one support pixel of ``support_m`` metres,
+    measured on the product's own pixels; ``per_cell``, how many independent support pixels a
+    grid cell averages (at least one); and ``cell``, the noise of a grid cell's value."""
+
+    pixel: float
+    support_m: float
+    per_cell: float
+
+    @property
+    def cell(self) -> float:
+        return self.pixel / math.sqrt(self.per_cell)
+
+
+def cell_noise(
+    values: np.ndarray, pixel_m: float, support_m: float | None, cell_m: float, *, smoothed: bool
+) -> Noise:
+    """The noise of an indicator's value in one ``cell_m`` grid cell, from its own pixels
+    (``values``, of ``pixel_m``).
+
+    A product's independent unit is its support pixel, the larger of its delivered pixel and
+    the band sampling it records (``support_m``); a cell averages (cell / support)^2 of them, so
+    its noise is a support pixel's over the square root of that number, and a product delivered
+    at 10 m or at 20 m has the same floor. Differences are taken one support pixel apart. A
+    ``smoothed`` product was resampled with an interpolating kernel, which mixes the support
+    pixels within one support pixel of each delivered pixel, so its differences are taken two
+    support pixels apart, where no input is shared, and raised by
+    :data:`INTERPOLATED_NOISE_FACTOR`.
+    """
+
+    support = (
+        max(pixel_m, support_m) if support_m is not None and math.isfinite(support_m) else pixel_m
+    )
+    step = max(1, math.ceil(support / pixel_m - 1e-6)) if math.isfinite(pixel_m) else 1
+    pixel = native_noise(values, 2 * step if smoothed else step)
+    if smoothed:
+        pixel *= INTERPOLATED_NOISE_FACTOR
+    return Noise(pixel, float(support), max(1.0, (cell_m / support) ** 2))
+
+
 @dataclass
 class Floor:
-    """An indicator's physical floor: ``featureless`` (or the area median, ``baseline``) plus
-    ``multiple`` times its scene's ``noise``."""
+    """An indicator's physical floor: ``featureless`` (or the area median, ``baseline``, where
+    the indicator has none or is not read from a surface quantity, ``basis`` saying which) plus
+    ``multiple`` times the ``noise`` of one grid cell's value."""
 
     featureless: float | None
     baseline: float
-    noise: float
+    noise: Noise
     multiple: float
+    basis: str = "featureless value"
 
     @property
     def value(self) -> float:
-        return self.baseline + self.multiple * self.noise if math.isfinite(self.noise) else math.inf
+        cell = self.noise.cell
+        return self.baseline + self.multiple * cell if math.isfinite(cell) else math.inf
 
 
 def indicator_floor(
-    values: np.ndarray, featureless: float | None, noise: float, multiple: float
+    values: np.ndarray,
+    featureless: float | None,
+    noise: Noise,
+    multiple: float,
+    *,
+    surface: bool = True,
 ) -> Floor:
-    """The floor of an indicator over its values on the grid. An indicator whose noise cannot be
-    measured has an infinite floor, so it calls nothing anomalous rather than everything."""
+    """The floor of an indicator over its values on the grid. The featureless value holds only
+    for an indicator computed from surface reflectance or emissivity (``surface``); otherwise,
+    and where it has none, the floor stands on the area median. An indicator whose noise cannot
+    be measured has an infinite floor, so it calls nothing anomalous rather than everything."""
 
+    if featureless is not None and surface:
+        return Floor(featureless, float(featureless), noise, multiple)
     finite = values[np.isfinite(values)]
-    baseline = featureless if featureless is not None else float(np.median(finite))
-    return Floor(featureless, float(baseline), noise, multiple)
+    basis = (
+        "area median: no featureless value"
+        if featureless is None
+        else "area median: read from top-of-atmosphere reflectance"
+    )
+    return Floor(None, float(np.median(finite)), noise, multiple, basis)
 
 
 @dataclass
 class Product:
+    """One product of a sealed run. ``surface`` says whether it is computed from surface
+    reflectance or emissivity, ``bands_from`` names the provider product an ASTER index's bands
+    come from (ASTER L1B or a declared surface product), ``smoothed`` whether it was resampled
+    with an interpolating kernel, and ``contract`` is its scientific contract; the run readers
+    (:func:`satellite_products`, :func:`geology_products`) set them."""
+
     run: str
     scene: str
     sensor: str
     key: str
     path: Path
     sha256: str
+    surface: bool = True
+    bands_from: str | None = None
+    smoothed: bool = False
+    contract: Path | None = None
+
+
+#: Sensors whose products the satellite run resamples bilinearly (``sentinel.py`` reads every
+#: spectral band so); EMIT keeps its GLT grid and the thermal products their native grids.
+INTERPOLATED_SENSORS = frozenset({"SENTINEL2"})
 
 
 def satellite_products(run: Path) -> list[Product]:
-    """The verified products of a sealed ``remote-sensing.process`` run."""
+    """The verified products of a sealed ``remote-sensing.process`` run. Its adapters read only
+    surface products (Sentinel-2 L2A, EMIT L2A and L2B, ASTER GED, AST05, ECOSTRESS), so every
+    product is a surface quantity."""
 
     from mining_pipeline.core.remote_sensing import processing
 
@@ -412,14 +534,41 @@ def satellite_products(run: Path) -> list[Product]:
             str(record["name"]),
             Path(record["path"]),
             str(record["sha256"]),
+            smoothed=str(record.get("sensor", "")) in INTERPOLATED_SENSORS,
+            contract=Path(record["contract"]) if record.get("contract") else None,
         )
         for record in processing.load_evidence(Path(run) / processing.MANIFEST)
     ]
 
 
+#: The ASTER bands each telescope's indices read, by the prefix of the index names.
+ASTER_TELESCOPE_BANDS = {"VNIR_": ("1", "2", "3N"), "SWIR_": ("4", "5", "6", "7", "8", "9")}
+
+
+def aster_bands_from(record: dict[str, Any], stem: str) -> str | None:
+    """The provider product an ASTER optical index's bands come from: the surface product the
+    scene record declares for its telescope (``corrected_products``), else ASTER L1B; None for
+    a thermal index or another product."""
+
+    for prefix, bands in ASTER_TELESCOPE_BANDS.items():
+        if stem.startswith(prefix):
+            declared = sorted(
+                {
+                    str(item["product"])
+                    for item in record.get("corrected_products") or []
+                    if str(item.get("band")) in bands
+                }
+            )
+            return ", ".join(declared) or "ASTER L1B"
+    return None
+
+
 def geology_products(run: Path) -> list[Product]:
     """The verified products of a sealed ASTER ``interpretation.geological-mapping`` run, one
-    scene folder per acquisition, keyed by file stem."""
+    scene folder per acquisition, keyed by file stem. An optical index is a surface quantity
+    where its telescope's bands come from a declared surface product (AST_07XT, AST_07), which
+    the ASTER reader area-averages onto the L1B grid; L1B bands are top-of-atmosphere
+    reflectance reprojected by nearest neighbour, and the thermal indices at-sensor radiance."""
 
     from mining_pipeline.core.datasets.fingerprints import sha256_file
     from mining_pipeline.core.remote_sensing.aster_spectral import verify_scientific_contracts
@@ -431,6 +580,8 @@ def geology_products(run: Path) -> list[Product]:
         verify_scientific_contracts(spectral, record)
         for item in record["products"]:
             path = spectral / item["path"]
+            bands_from = aster_bands_from(record, path.stem)
+            provider = bands_from is not None and bands_from != "ASTER L1B"
             out.append(
                 Product(
                     "geology",
@@ -439,6 +590,9 @@ def geology_products(run: Path) -> list[Product]:
                     path.stem,
                     path,
                     sha256_file(path),
+                    surface=provider,
+                    bands_from=bands_from,
+                    smoothed=provider,
                 )
             )
     return out
@@ -507,9 +661,33 @@ class _Candidate:
     sensor: str
     product: Product | None
     values: np.ndarray
-    noise: float
+    noise: Noise
     sources: list[dict[str, str]]
     pixel_m: float
+    surface: bool = True
+
+
+def _product_candidate(product: Product, grid: Grid) -> _Candidate:
+    """One product on the grid, with the noise of one cell's value measured on its own pixels."""
+
+    pixel = native_pixel_m(product.path, grid)
+    noise = cell_noise(
+        native_window(product.path, grid),
+        pixel,
+        recorded_support_m(product.path),
+        abs(grid.transform.a),
+        smoothed=product.smoothed,
+    )
+    return _Candidate(
+        product.scene,
+        product.sensor,
+        product,
+        on_grid(product.path, grid),
+        noise,
+        [_source(product)],
+        pixel,
+        product.surface,
+    )
 
 
 def _emissivity_candidates(indicator, products, by_key, grid) -> list[_Candidate]:
@@ -533,21 +711,54 @@ def _emissivity_candidates(indicator, products, by_key, grid) -> list[_Candidate
         if len(found) != len(EMISSIVITY_BANDS):
             continue
         index = indicator.emissivity_index or ""
+        first = next(iter(found.values()))
         native = {band: native_window(p.path, grid) for band, p in found.items()}
         shapes = {array.shape for array in native.values()}
-        noise = native_noise(emissivity_index(index, native)) if len(shapes) == 1 else math.nan
+        pixel = native_pixel_m(first.path, grid)
+        noise = cell_noise(
+            emissivity_index(index, native) if len(shapes) == 1 else np.full((0, 0), np.nan),
+            pixel,
+            recorded_support_m(first.path),
+            abs(grid.transform.a),
+            smoothed=first.smoothed,
+        )
         out.append(
             _Candidate(
                 scene,
-                next(iter(found.values())).sensor,
+                first.sensor,
                 None,
                 emissivity_index(index, {band: on_grid(p.path, grid) for band, p in found.items()}),
                 noise,
                 [_source(p) for p in found.values()],
-                native_pixel_m(next(iter(found.values())).path, grid),
+                pixel,
             )
         )
     return out
+
+
+def right_shoulder_share(contract: Path | None) -> float | None:
+    """The weight of the right shoulder in the continuum at the centre of a three-band
+    continuum depth, (centre - left) / (right - left), from the band positions its scientific
+    contract records; None where the contract records none."""
+
+    if contract is None:
+        return None
+    try:
+        record = json.loads(Path(contract).read_text(encoding="utf-8"))
+        definition = json.loads(record["provenance"]["parameters_json"])["definition"]
+        left, centre, right = (float(definition[k]) for k in ("left_um", "center_um", "right_um"))
+    except OSError, KeyError, TypeError, ValueError:
+        return None
+    return (centre - left) / (right - left) if left < centre < right else None
+
+
+def cellulose_depth(depth: np.ndarray, aloh: np.ndarray, share: float) -> np.ndarray:
+    """The cellulose depth with the AlOH absorption at its right shoulder added back: a 2.20 um
+    absorption lowers the 2.21 um shoulder and with it the continuum at 2.10 um by ``share``
+    times its depth, which lowers the cellulose depth by as much (the library's
+    ``dry_vegetation`` basis)."""
+
+    return depth + share * aloh
 
 
 def observations(
@@ -557,14 +768,18 @@ def observations(
     grid: Grid,
     spec: MineralSystemsSpec,
     notes: list[str],
+    screens: dict[str, dict[str, Any]] | None = None,
 ) -> list[Observation]:
     """Every declared indicator found in the runs, scene by scene, on the grid.
 
     An ASTER L1B indicator is masked where its own scene's NDVI exceeds ``vegetation_ndvi``;
-    the satellite run's products carry their adapters' own masks. A product the library's
-    dry-vegetation screen names is read only where its own scene's cellulose band depth stays
-    within that depth's floor, and not at all from a scene that has no cellulose depth. Each
-    indicator's floor is measured on its own scene (:func:`native_noise`).
+    the satellite run's products carry their adapters' own masks. An ASTER index the library's
+    ``crosstalk`` rule names is read only from a scene whose SWIR bands come from a
+    crosstalk-corrected product. A product the library's dry-vegetation screen names is read
+    only where its own scene's cellulose depth, corrected for the AlOH absorption at its right
+    shoulder, stays within that depth's floor, and not at all from a scene that has no
+    cellulose depth; ``screens`` receives each scene's screen record. Each indicator's floor
+    stands on the noise of one grid cell's value (:func:`cell_noise`).
     """
 
     by_key: dict[tuple[str, str], list[Product]] = {}
@@ -572,12 +787,15 @@ def observations(
         by_key.setdefault((product.run, product.key), []).append(product)
     vegetation: dict[str, np.ndarray | None] = {}
     multiple = library.anomaly.noise_multiple
+    cell = abs(grid.transform.a)
+    screens = {} if screens is None else screens
+
+    def of_scene(run: str, key: str | None, scene: str) -> Product | None:
+        return next((p for p in by_key.get((run, key or ""), []) if p.scene == scene), None)
 
     def vegetated(scene: str) -> np.ndarray | None:
         if scene not in vegetation:
-            ndvi = next(
-                (p for p in by_key.get(("geology", "VNIR_NDVI"), []) if p.scene == scene), None
-            )
+            ndvi = of_scene("geology", "VNIR_NDVI", scene)
             vegetation[scene] = (
                 on_grid(ndvi.path, grid) > spec.vegetation_ndvi if ndvi is not None else None
             )
@@ -586,38 +804,72 @@ def observations(
     dry: dict[str, np.ndarray | None] = {}
 
     def dry_vegetation(scene: str) -> np.ndarray | None:
-        """Where the scene's cellulose depth exceeds its floor or is unknown; None where the
-        scene has no cellulose depth."""
+        """Where the scene's corrected cellulose depth exceeds its floor or is unknown; None
+        where the scene has no cellulose depth."""
 
         if scene not in dry:
             screen = library.dry_vegetation
-            product = next(
-                (p for p in by_key.get(("satellite", screen.product), []) if p.scene == scene),
-                None,
-            )
+            product = of_scene("satellite", screen.product, scene)
             if product is None:
                 dry[scene] = None
-            else:
-                values = on_grid(product.path, grid)
-                floor = indicator_floor(
-                    values, screen.featureless, native_noise(native_window(product.path, grid)),
-                    multiple,
-                )  # fmt: skip
-                dry[scene] = ~(np.isfinite(values) & (values <= floor.value))
+                return None
+            values, native = on_grid(product.path, grid), native_window(product.path, grid)
+            aloh = of_scene("satellite", screen.aloh_product, scene)
+            share = right_shoulder_share(product.contract)
+            corrected = False
+            if aloh is not None and share is not None:
+                aloh_native = native_window(aloh.path, grid)
+                if aloh_native.shape == native.shape:
+                    values = cellulose_depth(values, on_grid(aloh.path, grid), share)
+                    native = cellulose_depth(native, aloh_native, share)
+                    corrected = True
+            if not corrected:
+                notes.append(
+                    f"{screen.product} of {scene}: read without the AlOH correction of its right "
+                    f"shoulder (no {screen.aloh_product} on its grid, or no band positions in its "
+                    "contract), so dry vegetation over clay ground may pass the screen"
+                )
+            noise = cell_noise(
+                native,
+                native_pixel_m(product.path, grid),
+                recorded_support_m(product.path),
+                cell,
+                smoothed=product.smoothed,
+            )
+            floor = indicator_floor(values, screen.featureless, noise, multiple)
+            dry[scene] = ~(np.isfinite(values) & (values <= floor.value))
+            finite = values[np.isfinite(values) & grid.inside]
+            screens[scene] = {
+                "product": screen.product,
+                "aloh_corrected": corrected,
+                "right_shoulder_share": None if share is None else round(share, 4),
+                "noise": _number(noise.cell),
+                "floor": _number(floor.value),
+                "median": _number(float(np.median(finite))) if finite.size else None,
+                "cells_screened": int((dry[scene] & grid.inside & np.isfinite(values)).sum()),
+            }
         return dry[scene]
 
+    corrected_by = library.crosstalk.corrected_by
     out = []
     for group in groups:
         for indicator in library.groups[group].indicators:
             if indicator.product is not None:
-                candidates = [
-                    _Candidate(
-                        p.scene, p.sensor, p, on_grid(p.path, grid),
-                        native_noise(native_window(p.path, grid)), [_source(p)],
-                        native_pixel_m(p.path, grid),
-                    )
-                    for p in by_key.get((indicator.source, indicator.product), [])
-                ]  # fmt: skip
+                candidates = []
+                for p in by_key.get((indicator.source, indicator.product), []):
+                    if (
+                        indicator.source == "geology"
+                        and indicator.product in library.crosstalk.products
+                        and p.bands_from not in corrected_by
+                    ):
+                        notes.append(
+                            f"{indicator.key} of {p.scene}: its SWIR bands come from "
+                            f"{p.bands_from or 'an unrecorded product'}, not from a "
+                            f"crosstalk-corrected product ({', '.join(corrected_by)}), and band "
+                            "5, the band it measures, carries band 4's crosstalk; not used"
+                        )
+                        continue
+                    candidates.append(_product_candidate(p, grid))
             else:
                 candidates = _emissivity_candidates(indicator, products, by_key, grid)
             for c in candidates:
@@ -647,7 +899,9 @@ def observations(
                         + "; not used"
                     )
                     continue
-                floor = indicator_floor(values, indicator.featureless, c.noise, multiple)
+                floor = indicator_floor(
+                    values, indicator.featureless, c.noise, multiple, surface=c.surface
+                )
                 anomalous, percentile_threshold = anomalous_cells(values, spec.percentile, floor)
                 out.append(
                     Observation(
@@ -669,6 +923,10 @@ def observations(
     return out
 
 
+def _number(value: float | None) -> float | None:
+    return None if value is None or not math.isfinite(value) else round(float(value), 6)
+
+
 def _source(product: Product) -> dict[str, str]:
     return {
         "run": product.run,
@@ -681,7 +939,9 @@ def _source(product: Product) -> dict[str, str]:
 # ---- maps ----------------------------------------------------------------------------------------
 def group_maps(groups: list[str], found: list[Observation], grid: Grid) -> dict[str, GroupMap]:
     """Each group's map from its indicators (``mineral_features.GroupMap.of``): the scenes of
-    one indicator are its dates, combined first, and the group's indicators are alternatives."""
+    one indicator are its dates, combined first, and at each cell the group takes the answer of
+    its first indicator that observes it. ``found`` holds each group's indicators in the order
+    its library declares them, most specific first, as :func:`observations` lists them."""
 
     maps = {}
     for group in groups:
@@ -989,14 +1249,13 @@ def assemblage_ranking(
 
 # ---- the whole map -------------------------------------------------------------------------------
 def indicator_record(o: Observation) -> dict[str, Any]:
-    """What the summary records of one indicator: its feature, its floor with the noise it
-    stands on, the percentile threshold, which of them binds and the cells it calls anomalous."""
+    """What the summary records of one indicator: its feature, its floor with what it stands on
+    (the featureless value or the area median, and the noise of one grid cell's value, from its
+    support pixel's noise and how many support pixels a cell averages), the percentile
+    threshold, which of them binds and the cells it calls anomalous."""
 
     floor = o.floor
-
-    def number(value: float | None) -> float | None:
-        return None if value is None or not math.isfinite(value) else round(float(value), 6)
-
+    noise = None if floor is None else floor.noise
     return {
         "group": o.group,
         "indicator": o.indicator.key,
@@ -1005,13 +1264,19 @@ def indicator_record(o: Observation) -> dict[str, Any]:
         "basis": o.indicator.basis,
         "scene": o.scene,
         "sensor": o.sensor,
-        "threshold": number(o.threshold),
-        "percentile_threshold": number(o.percentile_threshold),
-        "featureless": None if floor is None else floor.featureless,
-        "floor_baseline": None if floor is None else number(floor.baseline),
-        "noise": None if floor is None else number(floor.noise),
+        "surface_quantity": None if o.product is None else o.product.surface,
+        "bands_from": None if o.product is None else o.product.bands_from,
+        "threshold": _number(o.threshold),
+        "percentile_threshold": _number(o.percentile_threshold),
+        "featureless": o.indicator.featureless,
+        "floor_basis": None if floor is None else floor.basis,
+        "floor_baseline": None if floor is None else _number(floor.baseline),
+        "noise": None if noise is None else _number(noise.cell),
+        "noise_support_pixel": None if noise is None else _number(noise.pixel),
+        "support_m": None if noise is None else _number(noise.support_m),
+        "support_pixels_per_cell": None if noise is None else _number(noise.per_cell),
         "noise_multiple": None if floor is None else floor.multiple,
-        "floor": None if floor is None else number(floor.value),
+        "floor": None if floor is None else _number(floor.value),
         "binding": o.binding,
         "dry_vegetation_screened_cells": o.screened_cells,
         "valid_cells": int(np.isfinite(o.values).sum()),
@@ -1088,7 +1353,8 @@ def map_mineral_systems(
     groups = list(dict.fromkeys(g for s in systems for g in library.systems[s].groups))
     grid = area_grid(area, spec.epsg, spec.resolution_m)
     notes: list[str] = []
-    found = observations(library, groups, products, grid, spec, notes)
+    screens: dict[str, dict[str, Any]] = {}
+    found = observations(library, groups, products, grid, spec, notes, screens)
     maps = group_maps(groups, found, grid)
     package = output / "Mineral_Systems.gpkg"
     package.unlink(missing_ok=True)
@@ -1232,7 +1498,8 @@ def map_mineral_systems(
             "references": library.references,
         },
         "features": {name: feature.label for name, feature in library.features.items()},
-        "dry_vegetation": library.dry_vegetation.model_dump(),
+        "dry_vegetation": library.dry_vegetation.model_dump() | {"scenes": screens},
+        "crosstalk": library.crosstalk.model_dump(),
         "null": null.summary,
         "systems": summary_systems,
         "groups": {g: group_record(library.groups[g], maps[g], grid) for g in groups},
@@ -1267,12 +1534,17 @@ def map_mineral_systems(
             "Review context, and in a drill calculation only a tested source whose reliability "
             "is fitted on drilled holes: an indicator is anomalous in the top "
             f"{100 - spec.percentile:g} % of its own values inside the area and above its "
-            "floor, its featureless value (the area's median where it has none) plus "
-            f"{library.anomaly.noise_multiple:g} times its scene's noise, so every area shows "
-            "its relatively strongest responses that rise above the noise. An indicator read on "
+            "floor, its featureless value (the area's median where it has none or is read from "
+            f"top-of-atmosphere reflectance) plus {library.anomaly.noise_multiple:g} times the "
+            "noise of one grid cell's value, so every area shows its relatively strongest "
+            "responses that rise above the noise. ASTER indices that measure SWIR band 5 ("
+            f"{', '.join(library.crosstalk.products)}) are read only from SWIR corrected for "
+            f"crosstalk ({', '.join(library.crosstalk.corrected_by)}). An indicator read on "
             "several dates counts where at least half of the dates observing a cell, and at "
-            "least two where two or more observe it, call it anomalous. Groups seen only "
-            "through one shared absorption feature count once. Each system's coverage and each "
+            "least two where two or more observe it, call it anomalous. A group takes, at each "
+            "cell, the answer of its most specific indicator that observes the cell. Groups "
+            "seen only through one shared absorption feature count once. Each system's "
+            "coverage and each "
             "zone's ranking are reported against a permutation null of "
             f"{library.null.shifts} toroidal shifts, with p-values adjusted for the number of "
             "systems and of zones tested together (Benjamini-Hochberg). "

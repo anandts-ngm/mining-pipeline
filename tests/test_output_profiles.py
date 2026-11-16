@@ -180,7 +180,7 @@ def test_aster_essentials_keep_themes_and_hide_intermediate_bands(tmp_path, monk
     from mining_pipeline.products import geological_mapping
 
     area = box(500000, 5100000, 500100, 5100100)
-    polygon = gpd.GeoDataFrame({"class_id": [1], "lithology_id": [1]}, geometry=[area], crs=32646)  # ty: ignore[no-matching-overload]
+    polygon = gpd.GeoDataFrame({"class_id": [1], "tir_domain_id": [1]}, geometry=[area], crs=32646)  # ty: ignore[no-matching-overload]
     trace = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"trace_id": ["S1"]},
         geometry=[LineString([(500000, 5100000), (500100, 5100100)])],
@@ -189,8 +189,8 @@ def test_aster_essentials_keep_themes_and_hide_intermediate_bands(tmp_path, monk
     frames = dict.fromkeys(
         (
             "aster_alteration",
-            "aster_mineralization",
-            "aster_lithology",
+            "aster_spectral_coincidence",
+            "aster_tir_domains",
             "geological_mapping",
             "licence_boundary",
         ),
@@ -221,9 +221,9 @@ def test_aster_essentials_keep_themes_and_hide_intermediate_bands(tmp_path, monk
     sources = project_sources(tmp_path / "Geological_Mapping.qgz")
     for key in (
         "geological_mapping",
-        "aster_lithology",
+        "aster_tir_domains",
         "aster_alteration",
-        "aster_mineralization",
+        "aster_spectral_coincidence",
         "aster_structure",
     ):
         assert any(s.endswith("layername=" + key) for s in sources)

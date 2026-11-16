@@ -20,7 +20,11 @@ EPSG = 32649
 X0, Y1, CELL, SIZE = 600000.0, 5403000.0, 30.0, 100
 
 
-def _raster(tmp_path, name, values):
+def _raster(tmp_path, name, values, bands_from="AST_07XT", surface=True):
+    """An ASTER index on the grid. By default its bands are crosstalk-corrected surface
+    reflectance, so the band-5 indices are read and featureless values hold; the L1B case is
+    tested on its own."""
+
     path = tmp_path / f"{name}.tif"
     write_raster(
         path,
@@ -29,7 +33,10 @@ def _raster(tmp_path, name, values):
         transform=from_origin(X0, Y1, CELL, CELL),
         nodata=np.nan,
     )
-    return ms.Product("geology", "ASTER_TEST", "ASTER L1B", name, path, "0" * 64)
+    return ms.Product(
+        "geology", "ASTER_TEST", "ASTER L1B", name, path, "0" * 64,
+        surface=surface, bands_from=bands_from,
+    )  # fmt: skip
 
 
 def _scene(tmp_path):
@@ -140,8 +147,10 @@ def test_the_porphyry_block_the_silica_strip_and_the_ranking_are_found(tmp_path)
     }
     # The block's centre lies 27.5 cells from the north-west corner.
     assert best["centroid"] == pytest.approx([X0 + 27.5 * CELL, Y1 - 27.5 * CELL], abs=CELL)
-    # Groups no product observes are reported, not counted against the system.
-    assert "jarosite" in porphyry["groups_not_observed"]
+    # Groups no product observes are reported, not counted against the system: no scene here
+    # holds the alunite index. Jarosite is not a porphyry group: no indicator measures it.
+    assert summary["systems"]["epithermal"]["groups_not_observed"] == ["alunite"]
+    assert porphyry["groups_not_observed"] == [] and "jarosite" not in porphyry["groups"]
     # The vegetated patch's high white-mica values are masked by its scene's NDVI.
     candidates = gpd.read_file(out / "Mineral_Systems.gpkg", layer="porphyry_candidates")
     assert not candidates.intersects(
@@ -161,11 +170,11 @@ def test_the_porphyry_block_the_silica_strip_and_the_ranking_are_found(tmp_path)
     assert chance["reading"] in summary["qualification"]
     # The ranking calls the block's assemblage most like porphyry and keeps it a ranking.
     zone = summary["assemblage_zones"][0]
-    # The zone shows white mica, kaolinite, chlorite and ferric iron: four of porphyry's six
-    # groups and nothing porphyry does not predict, so 4/6; greisen shares two groups but leaves
+    # The zone shows white mica, kaolinite, chlorite and ferric iron: four of porphyry's five
+    # groups and nothing porphyry does not predict, so 4/5; greisen shares two groups but leaves
     # two shown groups unexplained (2/5).
     assert zone["most_like"] == "porphyry" and zone["most_like_share"] == pytest.approx(
-        4 / 6, abs=1e-3
+        4 / 5, abs=1e-3
     )
     assert zone["runner_up"] and zone["shared_groups"]
     assert "not that a deposit exists" not in summary["qualification"]
@@ -299,7 +308,9 @@ def test_groups_seen_only_through_one_shared_feature_count_once(tmp_path):
     assert set(candidate["groups_anomalous"].split(", ")) == {"carbonate", "chlorite_epidote"}
     frame = gpd.read_file(tmp_path / "two" / "Mineral_Systems.gpkg", layer="skarn_candidates")
     assert frame.groups_count.iloc[0] == 2
-    assert frame.shared_features.iloc[0] == "mgoh_co3_2p33um (carbonate, chlorite_epidote)"
+    # Where the 11.3 um index observes, it answers for carbonate before the calcite index, whose
+    # band 8 the chlorite's MgOH absorption also lowers, so the two groups share no feature.
+    assert not frame.shared_features.iloc[0]
 
 
 def _aster_scene(shape, rng, depressed: dict[str, float], block):
@@ -918,3 +929,207 @@ def test_the_package_carries_the_satellite_and_aster_layers_it_read(tmp_path):
     for raster in rasters:
         assert (folder / raster.file).is_file() and not raster.visible
     assert not (folder / "rasters" / "evidence" / "S2_TEST" / "Cloud_Mask.tif").exists()
+
+
+def _block_scene(rng):
+    values = 1.0 + 0.05 * rng.random((SIZE, SIZE))
+    values[20:35, 20:35] = 2.0
+    return values
+
+
+def test_band_5_indices_are_read_only_from_crosstalk_corrected_swir(tmp_path):
+    """ASTER L1B carries band 4's crosstalk in band 5, so the indices that measure band 5 run
+    against EMIT's 2.165 um depth at Nudengiin Khar; from AST_07XT they are read, and the AlOH
+    and MgOH proxies, which use band 5 or 9 only as a shoulder, are read from either."""
+
+    library = ms.load_library(LIBRARY)
+    band_5 = {"SWIR_Kaolinite_Index", "SWIR_Argillic_Proxy", "SWIR_Alunite_Index"}
+    assert set(library.crosstalk.products) == band_5
+    assert library.crosstalk.corrected_by == ["AST_07XT"]
+    shoulders = {"SWIR_AlOH_Proxy", "SWIR_MgOH_Carbonate_Proxy"}
+    rng = np.random.default_rng(11)
+    for bands_from, kept in (("ASTER L1B", shoulders), ("AST_07XT", shoulders | band_5)):
+        folder = tmp_path / bands_from.replace(" ", "_")
+        folder.mkdir()
+        products = [
+            _raster(folder, name, _block_scene(rng), bands_from=bands_from)
+            for name in sorted(shoulders | band_5)
+        ]
+        summary = ms.map_mineral_systems(
+            _spec(systems=["porphyry", "epithermal"]), library, _area(), products,
+            folder / "out", read_vector=None,
+        )  # fmt: skip
+        assert {item["indicator"] for item in summary["indicators"]} == kept
+        dropped = [note for note in summary["notes"] if "crosstalk" in note]
+        assert len(dropped) == (3 if bands_from == "ASTER L1B" else 0)
+        assert summary["crosstalk"]["products"] == library.crosstalk.products
+        assert "crosstalk" in summary["qualification"]
+    # The scene record says where each telescope's bands came from.
+    corrected = {"corrected_products": [{"band": b, "product": "AST_07XT"} for b in "456789"]}
+    assert ms.aster_bands_from(corrected, "SWIR_Kaolinite_Index") == "AST_07XT"
+    assert ms.aster_bands_from(corrected, "VNIR_Ferric_Proxy") == "ASTER L1B"
+    assert ms.aster_bands_from({"corrected_products": []}, "SWIR_AlOH_Proxy") == "ASTER L1B"
+    assert ms.aster_bands_from(corrected, "TIR_Quartz_Index") is None
+
+
+def test_a_featureless_value_holds_only_on_surface_reflectance(tmp_path):
+    """In top-of-atmosphere reflectance the MgOH proxy lies near 1.09 on ground without the
+    absorption (Nudengiin Khar), so a floor on 1 lies below all of it and lets the percentile
+    alone call the top of the area; read from TOA the floor stands on the area median."""
+
+    rng = np.random.default_rng(12)
+    values = 1.09 + 0.01 * rng.standard_normal((SIZE, SIZE))
+    values[20:35, 20:35] = 1.2
+    library = ms.load_library(LIBRARY)
+    found = {}
+    for surface in (False, True):
+        folder = tmp_path / str(surface)
+        folder.mkdir()
+        product = _raster(
+            folder, "SWIR_MgOH_Carbonate_Proxy", values, bands_from="ASTER L1B", surface=surface
+        )
+        summary = ms.map_mineral_systems(
+            _spec(systems=["skarn"]), library, _area(), [product], folder / "out",
+            read_vector=None,
+        )  # fmt: skip
+        found[surface] = _record(summary, "SWIR_MgOH_Carbonate_Proxy")
+    toa, surface = found[False], found[True]
+    assert toa["featureless"] == surface["featureless"] == 1
+    assert toa["floor_basis"] == "area median: read from top-of-atmosphere reflectance"
+    assert toa["floor_baseline"] == pytest.approx(1.09, abs=0.002)
+    assert toa["binding"] == "noise floor"
+    # The block, and no more than the normal tail three noise deviations above the median.
+    assert 15 * 15 <= toa["anomalous_cells"] < 15 * 15 + 0.004 * SIZE * SIZE
+    assert surface["floor_basis"] == "featureless value" and surface["floor_baseline"] == 1
+    assert surface["binding"] == "percentile" and surface["anomalous_cells"] == 0.03 * SIZE**2
+
+
+def test_the_noise_floor_does_not_depend_on_the_delivered_resolution():
+    """A grid cell averages the support pixels inside it, so its value's noise is a support
+    pixel's over the square root of their number: the same ground delivered at 10 m or at 20 m
+    gives one floor. A bilinearly resampled product shares inputs between neighbours, which
+    hides its noise from neighbouring differences."""
+
+    rng = np.random.default_rng(13)
+    sigma = 0.04
+    fine = rng.normal(0.0, sigma, (240, 240))
+    coarse = fine.reshape(120, 2, 120, 2).mean(axis=(1, 3))
+    truth = float(np.std(fine.reshape(80, 3, 80, 3).mean(axis=(1, 3))))
+    at_10 = ms.cell_noise(fine, 10.0, None, 30.0, smoothed=False)
+    at_20 = ms.cell_noise(coarse, 20.0, None, 30.0, smoothed=False)
+    assert (at_10.per_cell, at_20.per_cell) == (9.0, 2.25)
+    assert at_10.cell == pytest.approx(truth, rel=0.1)
+    assert at_20.cell == pytest.approx(truth, rel=0.1)
+    # Delivered at 10 m by copying 20 m pixels, with its 20 m sampling recorded: one support
+    # pixel is two delivered pixels, and the cell averages 2.25 of them.
+    copied = np.repeat(np.repeat(coarse, 2, axis=0), 2, axis=1)
+    recorded = ms.cell_noise(copied, 10.0, 20.0, 30.0, smoothed=False)
+    assert recorded.support_m == 20.0 and recorded.cell == pytest.approx(at_20.cell, rel=0.1)
+    # A bilinear resampling half a pixel off averages four pixels into each.
+    blurred = (fine[:-1, :-1] + fine[1:, :-1] + fine[:-1, 1:] + fine[1:, 1:]) / 4.0
+    weights = np.convolve(np.ones(3) / 3.0, [0.5, 0.5])
+    blurred_truth = sigma * float(np.sum(weights**2))
+    smoothed = ms.cell_noise(blurred, 10.0, None, 30.0, smoothed=True)
+    assert 0.8 < smoothed.cell / blurred_truth < 1.25
+    assert ms.cell_noise(blurred, 10.0, None, 30.0, smoothed=False).cell < 0.6 * blurred_truth
+    # A pixel coarser than the cell is never averaged below its own noise.
+    assert ms.cell_noise(coarse, 60.0, None, 30.0, smoothed=False).per_cell == 1.0
+
+
+def test_a_group_takes_its_most_specific_observing_indicator_at_each_cell():
+    """With every indicator counted where it alone is anomalous, the least specific one decides
+    and a group with four indicators is anomalous over about four times the share of a group
+    with one; one answer per cell keeps it at its indicators' own share."""
+
+    from mining_pipeline.core.remote_sensing.mineral_features import GroupMap, Reading
+
+    shape = (40, 40)
+    everywhere, nowhere = np.ones(shape, bool), np.zeros(shape, bool)
+    west = np.zeros(shape, bool)
+    west[:, :20] = True
+    group = GroupMap.of(
+        shape, [Reading(("specific",), [west], [nowhere]), Reading(("broad",), [everywhere], [everywhere])]
+    )  # fmt: skip
+    assert group.observed.all()
+    assert not group.anomalous[:, :20].any() and group.anomalous[:, 20:].all()
+    assert not group.responses[("specific",)].any()
+    rng = np.random.default_rng(14)
+    readings = [Reading((f"f{k}",), [everywhere], [rng.random(shape) > 0.95]) for k in range(4)]
+    union = np.logical_or.reduce([reading.agreed() for reading in readings])
+    assert union.mean() > 0.15
+    assert GroupMap.of(shape, readings).anomalous.mean() == pytest.approx(
+        readings[0].agreed().mean()
+    )
+    library = ms.load_library(LIBRARY)
+    first = {name: group.indicators[0].key for name, group in library.groups.items()}
+    assert first["sericite"] == "EMIT_AlOH_Sericite_2p20um"
+    assert first["ferric_oxide"] == "EMIT_Ferric_0p88um"
+    assert first["carbonate"] == "emissivity_carbonate_index"
+    assert first["silica"] == "emissivity_quartz_index"
+    assert library.groups["ferric_oxide"].indicators[-1].key == "FerricIndex_B11B08"
+
+
+def test_no_group_is_read_as_jarosite_and_no_system_counts_the_feoh_depth():
+    """The EMIT 2.26 um depth runs against the 2.20 um depth (Spearman -0.81 at Nudengiin
+    Khar), so it measures FeOH minerals and the absence of white mica, not jarosite."""
+
+    library = ms.load_library(LIBRARY)
+    assert "jarosite" not in library.groups
+    assert [i.key for i in library.groups["feoh"].indicators] == ["EMIT_FeOH_2p26um"]
+    assert not [name for name, s in library.systems.items() if "feoh" in s.groups]
+    assert library.features["feoh_2p26um"].label.startswith("FeOH 2.25-2.26 um")
+    from mining_pipeline.core.interpretation.deposit_models import load_catalogue
+
+    catalogue, _ = load_catalogue(LIBRARY.parent / "deposit_models.json")
+    assert not [k for k, m in catalogue.models.items() if "jarosite" in m.alteration_groups]
+
+
+def _contract(path, left, centre, right):
+    definition = {"left_um": left, "center_um": centre, "right_um": right}
+    path.write_text(
+        json.dumps({"provenance": {"parameters_json": json.dumps({"definition": definition})}}),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_the_dry_vegetation_screen_fires_on_clay_ground(tmp_path):
+    """White mica and clays absorb at the cellulose depth's right shoulder (2.21 um) and lower
+    it, so litter on clay ground showed no cellulose; the screen adds the shoulder's share of
+    the 2.20 um depth back. Bare clay, whose cellulose depth stays below zero (Daughtry 2001),
+    is still read."""
+
+    share = (2.10 - 2.03) / (2.21 - 2.03)
+    rng = np.random.default_rng(15)
+    aloh = -0.02 + 0.002 * rng.standard_normal((SIZE, SIZE))
+    litter = -0.02 + 0.002 * rng.standard_normal((SIZE, SIZE))
+    clay, littered = (slice(20, 35), slice(20, 35)), (slice(60, 75), slice(60, 75))
+    aloh[clay] += 0.10
+    aloh[littered] += 0.10
+    litter[littered] += 0.045
+    measured = litter - share * aloh
+    products = [
+        _satellite(tmp_path, "EMIT_TEST", "EMIT_AlOH_Sericite_2p20um", aloh),
+        _satellite(tmp_path, "EMIT_TEST", "EMIT_Cellulose_2p10um", measured),
+    ]
+    library = ms.load_library(LIBRARY)
+    assert library.dry_vegetation.aloh_product == "EMIT_AlOH_Sericite_2p20um"
+    uncorrected = ms.map_mineral_systems(
+        _spec(systems=["greisen"]), library, _area(), products, tmp_path / "uncorrected",
+        read_vector=None,
+    )  # fmt: skip
+    assert _record(uncorrected, "EMIT_AlOH_Sericite_2p20um")["dry_vegetation_screened_cells"] == 0
+    assert any("without the AlOH correction" in note for note in uncorrected["notes"])
+    products[1].contract = _contract(tmp_path / "cellulose.contract.json", 2.03, 2.10, 2.21)
+    out = tmp_path / "corrected"
+    summary = ms.map_mineral_systems(
+        _spec(systems=["greisen"]), library, _area(), products, out, read_vector=None
+    )
+    screen = summary["dry_vegetation"]["scenes"]["EMIT_TEST"]
+    assert screen["aloh_corrected"] and screen["right_shoulder_share"] == pytest.approx(share, 1e-3)
+    assert screen["cells_screened"] == 15 * 15
+    import rasterio
+
+    with rasterio.open(out / "groups" / "sericite.tif") as raster:
+        sericite = raster.read(1)
+    assert (sericite[clay] == 1).all() and (sericite[littered] == 255).all()

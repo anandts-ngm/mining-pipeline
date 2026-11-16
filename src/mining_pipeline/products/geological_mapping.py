@@ -18,16 +18,16 @@ LAYER_STYLES = {
         "#94234e",
     ),
     "aster_structure": ("Structure - ASTER lineament hypotheses", "LineString", "#214d72"),
-    "aster_mineralization": ("Mineralization - spectral indicators", "Polygon", "#bd3b59"),
+    "aster_spectral_coincidence": ("Coincident spectral responses", "Polygon", "#bd3b59"),
     "aster_alteration": ("Alteration - spectral groups", "Polygon", "#efc345"),
-    "aster_lithology": ("Lithology - spectral domains", "Polygon", "#ba9acb"),
+    "aster_tir_domains": ("TIR index domains - high radiance indices", "Polygon", "#ba9acb"),
     "geological_mapping": (
-        "Integrated domains - lithology base and evidence attributes",
+        "Integrated domains - TIR index base and evidence attributes",
         "Polygon",
         "#ddd8ca",
     ),
 }
-UNIFIED_LAYERS = tuple(key for key in LAYER_STYLES if key != "aster_lithology")
+UNIFIED_LAYERS = tuple(key for key in LAYER_STYLES if key != "aster_tir_domains")
 
 
 def write_delivery(
@@ -107,12 +107,12 @@ def qgis_layers(package, frames, epsg):
         if geometry == "Polygon":
             legend = (
                 LITHOLOGY
-                if key in ("aster_lithology", "geological_mapping")
+                if key in ("aster_tir_domains", "geological_mapping")
                 else ALTERATION
                 if key == "aster_alteration"
                 else MINERALIZATION
             )
-            column = "lithology_id" if key == "geological_mapping" else "class_id"
+            column = "tir_domain_id" if key == "geological_mapping" else "class_id"
             categories = []
             for code, (label, hex_colour) in legend.items():
                 if code not in frame[column].unique():
@@ -139,7 +139,7 @@ def qgis_layers(package, frames, epsg):
                 geometry=geometry,
                 group=UNIFIED_GROUP if key in UNIFIED_LAYERS else "Geological comparison",
                 renderer_qml=renderer,
-                visible=key != "aster_lithology",
+                visible=key != "aster_tir_domains",
                 epsg=epsg,
             )
         )

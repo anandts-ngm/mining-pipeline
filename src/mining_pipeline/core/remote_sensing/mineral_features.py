@@ -9,7 +9,8 @@ seen only through responses that share a feature (chlorite and calcite both abso
 count gives each group a response that shares no feature with another counted group's
 (:func:`independent_count`), and a zone's resemblance to a system's assemblage counts in the
 same way (:func:`zone_share`). One indicator read on several dates is combined over its dates
-first (:class:`Reading`). The mapping (``mineral_systems``) and its chance tests
+first (:class:`Reading`), and a group then takes, cell by cell, the answer of its most specific
+indicator that observes the cell (:meth:`GroupMap.of`). The mapping (``mineral_systems``) and its chance tests
 (``mineral_systems_null``) both build their maps and count with these.
 """
 
@@ -107,9 +108,14 @@ class GroupMap:
         readings: Sequence[Reading],
         combined: Sequence[np.ndarray] | None = None,
     ) -> GroupMap:
-        """A group from its indicators' readings: each indicator's dates are combined first
-        (:meth:`Reading.agreed`), and the indicators are then alternatives, so the group is
-        observed where any of them has a value and anomalous where any of them is.
+        """A group from its indicators' readings, given most specific first: each indicator's
+        dates are combined first (:meth:`Reading.agreed`), and at each cell the group takes the
+        answer of the first reading that observes the cell. The group is observed where any
+        reading has a value.
+
+        Counting a cell wherever any indicator is anomalous lets the least specific indicator
+        decide and makes a group with more indicators anomalous over more of the area; one
+        answer per cell keeps each group near its indicators' own anomalous share.
 
         ``combined`` stands in for each reading's combined map: the chance test passes the
         maps it has shifted, so its groups are built by the rule the mapping's own are.
@@ -118,8 +124,9 @@ class GroupMap:
         observed, anomalous = np.zeros(shape, bool), np.zeros(shape, bool)
         responses: dict[Response, np.ndarray] = {}
         for k, reading in enumerate(readings):
-            observed |= reading.observed
             cells = reading.agreed() if combined is None else combined[k]
+            cells = cells & reading.observed & ~observed
+            observed |= reading.observed
             if reading.response in responses:
                 cells = responses[reading.response] | cells
             responses[reading.response] = cells
