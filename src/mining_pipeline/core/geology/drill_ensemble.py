@@ -3,7 +3,9 @@
 The geological map is read as the model reads it, logged contacts between mapped units
 condition the models, and each model is scored by how well it predicts the classes logged in
 the holes at many plausible hole positions. Log weights are kept only where they predict
-held-out holes better than equal weights do; otherwise every model counts the same.
+held-out holes better than equal weights do; otherwise every model counts the same. Both are
+also set against a forecast with no structure (the class frequencies the other holes logged),
+and a set of models that beats it under neither weighting is reported as such.
 """
 
 from __future__ import annotations
@@ -376,6 +378,7 @@ def geology_ensemble(
         OUTSIDE,
         LoggedClasses,
         drill_log_likelihood,
+        held_out_scores,
         leave_one_hole_out,
         posterior_weights,
     )
@@ -548,8 +551,10 @@ def geology_ensemble(
     # The decision is scored on holes that conditioned nothing and are not blind tests, so
     # neither the conditioning nor the blind test grades its own input.
     scored = independent[~independent.hole_id.isin(blind)] if len(independent) else independent
-    held_out_posterior = float(scored.brier_posterior.mean()) if len(scored) else None
-    held_out_prior = float(scored.brier_prior.mean()) if len(scored) else None
+    held_out = held_out_scores(scored)
+    held_out_posterior, held_out_prior = held_out["weighted"], held_out["equal"]
+    if held_out["finding"]:
+        notes.append(held_out["finding"])
     weighting_applied = (
         held_out_posterior is not None
         and held_out_prior is not None
@@ -601,8 +606,17 @@ def geology_ensemble(
         "log_weighting_applied": weighting_applied,
         "held_out_brier_weighted": held_out_posterior,
         "held_out_brier_equal": held_out_prior,
+        "held_out_brier_structure_free": held_out["structure_free"],
         "weighting_basis": "log weights kept only if their held-out Brier score beats equal "
         "weights on holes that neither conditioned the models nor are blind tests",
+        "beats_structure_free": held_out["beats"],
+        "structure_free_basis": "on the same holes, each held-out hole is also forecast by the "
+        "class frequencies of the other holes' logged samples (length-weighted, no position or "
+        "structure); the models beat it where either weighting's mean Brier score is lower "
+        "(after Mern et al. 2024, arXiv:2410.10610, where a geological hypothesis that explains "
+        "the holes worse than a structure-free one is falsified). It is reported only and does "
+        "not change the weighting",
+        "structure_free_finding": held_out["finding"],
         "class_names": [rule.name for rule in rules],
         "logged_samples": len(sample_holes),
         "holes": logged.holes,

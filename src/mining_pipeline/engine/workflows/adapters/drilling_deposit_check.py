@@ -68,5 +68,6 @@ OPERATION = ScientificOperation(
         "package/tables/hole_verdicts.csv",
         "package/tables/evidence_verdicts.csv",
         "package/tables/observations.csv",
+        "package/tables/models_vs_references.csv",
     ),
 )

@@ -14,7 +14,10 @@ Written to ``package/`` beside the operation's records, the way every package wr
   give each, and the verdict; ``tables/observations.csv``: every kind of evidence of every
   hole, observed or why not; ``tables/hole_rankings.csv``: each model's prior, its Bayes factor
   against barren ground on the hole's evidence alone and its relative weight under the
-  licence's priors; ``tables/fences.csv`` and
+  licence's priors; ``tables/models_vs_references.csv``: per hole in drilling order and model,
+  the model's log-likelihood of the hole's observations, a uniform reference's and the null's,
+  the log Bayes factors against both and their sums over the holes so far
+  (``deposit_check.reference_check``); ``tables/fences.csv`` and
   ``tables/readings_by_hole.csv``: the core pXRF fences and the readings judged against them;
 - ``<stem>.xlsx``, ``<stem>_Summary.md``, ``<stem>_Facts.json``, ``<stem>_Sources.csv``,
   ``<stem>.qgz`` and ``<stem>_Index.json``.
@@ -35,6 +38,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.drilling.deposit_check import REFERENCES
 from mining_pipeline.products import color_ramps, package_outputs, sheet_package
 from mining_pipeline.products.deposit_hypotheses import factor_text
 
@@ -51,6 +55,24 @@ QUALIFICATION = (
     "their relative weight (the posterior under the catalogue's drafted likelihoods and the "
     "licence's priors, conditional on both), for the owner's review, not probabilities of "
     "discovery."
+)
+REFERENCE_BASIS = (
+    "Each deposit model's log-likelihood of the holes' observations (the kinds and family weights "
+    "its Bayes factors against barren ground are read from, the priors left out) is set against "
+    "two references that know no deposit. Neither is ever a prior or a hypothesis, and both score "
+    "an observation that allows several levels by the sum of their probabilities. The uniform "
+    "reference gives each of a kind's n levels 1/n; it is weak where most holes show one level, "
+    "since a model favouring that level beats it however little else it explains. The null, the "
+    "structure-free hypothesis of Mern et al. (2024, 'Intelligent prospector v2.0', "
+    "arXiv:2410.10610), gives each level its share among the other holes' observations of the "
+    "kind (the hole itself left out; an observation allowing m levels counts 1/m to each), the "
+    "levels first sharing one count (Perks' prior): (count + 1/n) / (N + 1) with N other holes, "
+    "so a level no other hole showed is not impossible and a kind no other hole observed is "
+    "scored as uniform. Laplace's one count per level was not used because it weighs as n holes "
+    "and, beside a licence's ten or so, pulls the null back towards uniform; that the doubt is "
+    "worth one hole is a judgement. A model whose log Bayes factor against the null, summed over "
+    "the holes, is negative explains the holes worse than their histograms do and is falsified "
+    "in Mern et al.'s sense."
 )
 VERDICTS = ("agrees", "partly", "miss")
 
@@ -127,6 +149,82 @@ def _tables(evidence, comparisons, compiled, judged, fences) -> dict[str, pd.Dat
     }
 
 
+def _against_references(table: pd.DataFrame) -> dict[str, dict[str, Any]]:
+    """Each model's sums over every hole of ``models_vs_references``, and per reference the
+    holes it reads below it and whether it is still below after the last."""
+
+    if table.empty:
+        return {}
+    below = table.groupby("model", sort=False)[[f"below_{name}" for name in REFERENCES]].sum()
+    last = table[table["order"] == table["order"].max()]
+    return {
+        str(row["model"]): {
+            "label": row["label"],
+            "log_likelihood": row["cumulative_log_likelihood"],
+            **{
+                name: {
+                    "log_likelihood": row[f"cumulative_{name}_log_likelihood"],
+                    "log_bayes_factor": row[f"cumulative_log_bayes_factor_vs_{name}"],
+                    "holes_below": int(below.loc[row["model"], f"below_{name}"]),
+                    "falsified": bool(row[f"cumulative_below_{name}"]),
+                }
+                for name in REFERENCES
+            },
+        }
+        for row in last.to_dict("records")
+    }
+
+
+def _falsified(models: Mapping[str, Mapping[str, Any]]) -> dict[str, list[str]]:
+    return {
+        name: [key for key, item in models.items() if item[name]["falsified"]]
+        for name in REFERENCES
+    }
+
+
+def _reference_lines(table: pd.DataFrame, models: Mapping[str, Mapping[str, Any]], order_basis):
+    lines = ["", "## The deposit models against a uniform reference and the null", ""]
+    lines.append(REFERENCE_BASIS)
+    if not models:
+        return [*lines, "", "No hole was read."]
+    order = list(dict.fromkeys(table["hole_id"].astype(str)))
+    tested = table.loc[table["observed_kinds"] > 0, "hole_id"].nunique()
+    lines += [
+        "",
+        f"Order of the holes ({order_basis}): {', '.join(order)}; {tested} of {len(order)} show "
+        "a kind of evidence the models score.",
+        "",
+        "| Model | Uniform: log Bayes factor, all holes (nats) | Uniform: holes below | "
+        "Uniform: falsified | Null: log Bayes factor, all holes (nats) | Null: holes below | "
+        "Null: falsified |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for item in sorted(
+        models.values(), key=lambda item: item["null"]["log_bayes_factor"], reverse=True
+    ):
+        cells = [
+            f"{item[name]['log_bayes_factor']:+.2f} | {item[name]['holes_below']} of {tested} | "
+            f"{'yes' if item[name]['falsified'] else 'no'}"
+            for name in REFERENCES
+        ]
+        lines.append(f"| {item['label']} | {' | '.join(cells)} |")
+    falsified = _falsified(models)
+    labels = {key: item["label"] for key, item in models.items()}
+    lines += [
+        "",
+        f"Falsified against the null, in Mern et al.'s sense: "
+        f"{', '.join(labels[key] for key in falsified['null'])}."
+        if falsified["null"]
+        else "No model falls below the null over the holes.",
+        "",
+        f"Below the uniform reference over the holes: "
+        f"{', '.join(labels[key] for key in falsified['uniform'])}."
+        if falsified["uniform"]
+        else "No model falls below the uniform reference over the holes.",
+    ]
+    return lines
+
+
 def _counted(frame: pd.DataFrame, keys: list[str]) -> dict[str, int]:
     if frame.empty:
         return {}
@@ -194,7 +292,7 @@ def _layers(collars: pd.DataFrame, verdicts: pd.DataFrame, labels: Mapping[str, 
     ]
 
 
-def _summary(project, compiled, tables, judged, runs) -> str:
+def _summary(project, compiled, tables, judged, runs, reference_lines) -> str:
     model = compiled.model
     verdicts = tables["hole_verdicts"]
     rows = tables["evidence_verdicts"]
@@ -275,6 +373,7 @@ def _summary(project, compiled, tables, judged, runs) -> str:
             lines.append(
                 f"- {evidence}: " + ", ".join(f"{row.get(v, 0)} {v}" for v in VERDICTS) + "."
             )
+    lines += reference_lines
     return "\n".join(lines) + "\n"
 
 
@@ -288,12 +387,17 @@ def write_check(
     settings,
     evidence: Mapping[str, Any],
     comparisons: Sequence[tuple[str, str, str, Mapping[str, Any], Sequence[Mapping[str, Any]]]],
+    references: pd.DataFrame,
+    order_basis: str,
     fences: pd.DataFrame,
     judged: pd.DataFrame,
     runs: Mapping[str, str | None],
     provenance: tuple[Sequence[Any], Sequence[Any]],
 ) -> dict[str, Any]:
-    """Write every output of the check to ``output/package`` and return the facts."""
+    """Write every output of the check to ``output/package`` and return the facts.
+
+    ``references`` is ``deposit_check.reference_check``'s table over the holes in the order
+    ``order_basis`` states."""
 
     from mining_pipeline.products.workbooks import write_workbook
     from mining_pipeline.strict_json import dump_json, finite_or_none
@@ -303,6 +407,9 @@ def write_check(
     stem = f"{sheet_package.safe_name(project, 'Licence')}_Deposit_Check"
     labels = {key: item["label"] for key, item in compiled.model.hypotheses.items()}
     tables = _tables(evidence, comparisons, compiled, judged, fences)
+    tables["models_vs_references"] = references
+    against = _against_references(references)
+    falsified = _falsified(against)
     found, files = provenance
     package_outputs.write_outputs(
         folder,
@@ -316,7 +423,14 @@ def write_check(
     write_workbook(folder / f"{stem}.xlsx", tables)
     atomic_bytes(
         folder / f"{stem}_Summary.md",
-        _summary(project, compiled, tables, judged, runs).encode("utf-8"),
+        _summary(
+            project,
+            compiled,
+            tables,
+            judged,
+            runs,
+            _reference_lines(references, against, order_basis),
+        ).encode("utf-8"),
     )
     verdicts = {
         "types": _counted(tables["hole_verdicts"], ["prediction_kind", "type_verdict"]),
@@ -350,6 +464,16 @@ def write_check(
         },
         "predictions": len(comparisons),
         "verdicts": verdicts,
+        "references": {
+            "basis": REFERENCE_BASIS,
+            "order": list(dict.fromkeys(references["hole_id"].astype(str))),
+            "order_basis": order_basis,
+            "holes_tested": int(
+                references.loc[references["observed_kinds"] > 0, "hole_id"].nunique()
+            ),
+            "models": against,
+            "falsified": falsified,
+        },
         "pxrf": {
             "judged_readings": int(judged["anomalous"].notna().sum()) if len(judged) else 0,
             "above_fence": int(np.nansum(judged["anomalous"].astype("float")))
@@ -367,5 +491,6 @@ def write_check(
     return {
         "predictions": len(comparisons),
         "verdicts": verdicts,
+        "falsified": falsified,
         "outputs": [name for name in outputs if "." in name.rsplit("/", 1)[-1]],
     }

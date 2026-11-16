@@ -15,17 +15,32 @@ priori, which makes the posterior weights importance weights of the prior sample
 The weights are relative plausibilities within this set of models under these assumptions. They
 do not make any one model true, and a set whose effective sample size collapses to one or two
 models says the prior sample was too narrow, not that the geology is known.
+
+Weights only compare the models with each other. Whether the set as a whole has learnt anything
+from the map is tested against a forecast with no structure at all: each withheld hole forecast
+by the class frequencies the other holes logged, with no position, contact or unit in it. A set
+of models that forecasts withheld holes no better than that, however it is weighted, misses the
+geology the holes went through (the falsification test of Mern et al. 2024, "Intelligent
+prospector v2.0", arXiv:2410.10610, which keeps such a structure-free hypothesis beside the
+drafted ones).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
 from mining_pipeline.core.drilling.validation import brier_score, log_score
 
-__all__ = ["LoggedClasses", "drill_log_likelihood", "leave_one_hole_out", "posterior_weights"]
+__all__ = [
+    "LoggedClasses",
+    "drill_log_likelihood",
+    "held_out_scores",
+    "leave_one_hole_out",
+    "posterior_weights",
+]
 
 #: A prediction outside the model (no unit there in that realisation) carries no information.
 OUTSIDE = -1
@@ -152,6 +167,15 @@ def _forecast(predicted, weights, categories):
     return probabilities + outside[:, None] / categories
 
 
+def _class_frequencies(observed, length_m, categories):
+    """Each class's share of the logged length (K,), or None where nothing was logged."""
+
+    total = float(np.sum(length_m))
+    if total <= 0:
+        return None
+    return np.bincount(observed, weights=length_m, minlength=categories) / total
+
+
 def leave_one_hole_out(
     predicted,
     logs: LoggedClasses,
@@ -160,11 +184,23 @@ def leave_one_hole_out(
     categories: int,
     minimum_ess_fraction=None,
 ):
-    """Forecast each hole from the weights fitted to every other hole, against the prior.
+    """Forecast each hole from the weights fitted to every other hole, against the prior and a
+    forecast with no structure.
 
     The prior forecast weights every realisation equally. Skill is ``1 - Brier_posterior /
     Brier_prior``: positive when learning from the other holes improves the forecast of the
     withheld one, negative when it makes it worse.
+
+    The structure-free forecast (``brier_null``, ``log_score_null``) gives every sample of the
+    withheld hole the same class probabilities: each class's share of the length the other holes
+    logged, the same holes the posterior learns from, weighted by sample length as the
+    likelihood weights them. It knows the classes' proportions and nothing of where they lie.
+    A class no other hole logged has probability zero there and is scored so: the Brier score is
+    bounded, so it costs that hole at most what a model ruling the class out would, and no floor
+    is added that would claim a chance the other holes never showed. The log score keeps its own
+    numerical floor (``validation.log_score``), as it does for the models' forecasts. Where no
+    other hole was logged (a single logged hole) there are no frequencies to forecast from, and
+    the hole has no structure-free score.
     """
 
     import pandas as pd
@@ -172,6 +208,7 @@ def leave_one_hole_out(
     prediction = np.asarray(predicted)
     observed = np.asarray(logs.observed)
     holes = np.asarray(logs.hole)
+    lengths = np.asarray(logs.length_m, dtype=float)
     count = prediction.shape[0]
     prior = np.full(count, 1.0 / count)
     rows = []
@@ -185,6 +222,8 @@ def leave_one_hole_out(
         prior_forecast = _forecast(held, prior, categories)
         brier_posterior = brier_score(posterior_forecast, observed[mine])
         brier_prior = brier_score(prior_forecast, observed[mine])
+        frequencies = _class_frequencies(observed[~mine], lengths[~mine], categories)
+        null_forecast = None if frequencies is None else np.tile(frequencies, (int(mine.sum()), 1))
         rows.append(
             {
                 "hole_id": hole,
@@ -193,9 +232,49 @@ def leave_one_hole_out(
                 "temperature_without_hole": alpha,
                 "brier_posterior": brier_posterior,
                 "brier_prior": brier_prior,
+                "brier_null": None
+                if null_forecast is None
+                else brier_score(null_forecast, observed[mine]),
                 "brier_skill": 1.0 - brier_posterior / brier_prior if brier_prior > 0 else None,
                 "log_score_posterior": log_score(posterior_forecast, observed[mine]),
                 "log_score_prior": log_score(prior_forecast, observed[mine]),
+                "log_score_null": None
+                if null_forecast is None
+                else log_score(null_forecast, observed[mine]),
             }
         )
     return pd.DataFrame(rows)
+
+
+def held_out_scores(scored) -> dict[str, Any]:
+    """The mean held-out Brier score of the weighted, equal-weight and structure-free forecasts
+    over ``scored`` (rows of :func:`leave_one_hole_out`), and whether the models beat the
+    structure-free forecast under either weighting.
+
+    The three means are taken over the same holes, so they compare. The structure-free mean is
+    ``None`` where a scored hole has no structure-free score (no other hole was logged), and the
+    comparison is then not made; with no scored hole nothing is. Where the models beat it under
+    neither weighting, ``finding`` says so in words; otherwise it is ``None``.
+    """
+
+    found: dict[str, Any] = dict.fromkeys(
+        ("weighted", "equal", "structure_free", "beats", "finding")
+    )
+    if not len(scored):
+        return found
+    weighted = float(scored["brier_posterior"].mean())
+    equal = float(scored["brier_prior"].mean())
+    null = scored["brier_null"].astype(float)
+    structure_free = float(null.mean()) if null.notna().all() else None
+    beats = None if structure_free is None else min(weighted, equal) < structure_free
+    found.update(weighted=weighted, equal=equal, structure_free=structure_free, beats=beats)
+    if beats is False:
+        found["finding"] = (
+            f"the geological scenario set does not beat a structure-free forecast: over "
+            f"{len(scored)} held-out holes the drill-log weights score a mean Brier of "
+            f"{weighted:.2f} and equal weights {equal:.2f}, where the class frequencies the other "
+            f"holes logged score {structure_free:.2f}; the models forecast the holes no better "
+            "than the logged proportions without any geology, so the scenarios miss what the "
+            "holes went through"
+        )
+    return found
