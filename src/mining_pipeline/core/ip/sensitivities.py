@@ -81,6 +81,15 @@ class DiskSensitivity(LinearOperator):
         return result
 
     def weighted_normal_product(self, vector, weights, *, curvature=None, row_scale=None):
+        """``J^T S J v`` with ``S`` the product of the weights, curvature and row scale on each
+        reading. ``vector`` may be an ``(n, k)`` block, whose columns then share each pass over
+        the stored blocks (``_weighted_normal_block``): a posterior's data term is applied to
+        dozens of directions at once, and a pass reads the whole Jacobian from disk."""
+
+        if np.ndim(vector) == 2:
+            return self._weighted_normal_block(
+                vector, weights, curvature=curvature, row_scale=row_scale
+            )
         vector = np.asarray(vector, dtype=np.float64).reshape(-1)
         weights = np.asarray(weights, dtype=np.float64)
         if vector.shape != (self.shape[1],) or weights.shape != (self.shape[0],):
@@ -105,6 +114,27 @@ class DiskSensitivity(LinearOperator):
             for factor in factors:
                 projected = factor[rows] * projected
             result += block.T @ projected
+        return result
+
+    def _weighted_normal_block(self, vectors, weights, *, curvature=None, row_scale=None):
+        """``weighted_normal_product`` of each column of ``vectors``, one pass over the blocks.
+
+        The fits never call it: a column's result may differ from the single vector's in the
+        last bits, since a matrix product sums in another order."""
+
+        vectors = np.asarray(vectors, dtype=np.float64)
+        scale = np.square(np.asarray(weights, dtype=np.float64))
+        if curvature is not None:
+            scale = scale * np.asarray(curvature, dtype=np.float64)
+        if row_scale is not None:
+            scale = scale * np.square(np.asarray(row_scale, dtype=np.float64))
+        if vectors.shape[0] != self.shape[1] or scale.shape != (self.shape[0],):
+            raise ValueError("Normal-product vectors and weights must match sensitivity dimensions")
+        if not np.isfinite(vectors).all() or not np.isfinite(scale).all():
+            raise ValueError("Normal-product vectors and weights must be finite")
+        result = np.zeros(vectors.shape, dtype=np.float64)
+        for rows, block in self.blocks():
+            result += block.T @ (scale[rows, None] * (block @ vectors))
         return result
 
     def weighted_diagonal(self, weights):

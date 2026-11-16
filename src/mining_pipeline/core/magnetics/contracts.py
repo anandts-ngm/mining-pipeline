@@ -49,6 +49,8 @@ DATA_LOSSES = ("l2", "huber")
 DATA_REFERENCES = ("scope_median", "campaign_median")
 #: Which DOI judges a model (``doi_basis``).
 DOI_BASES = ("usable_pair", "sensitivity", "reference_pair")
+#: Which models carry a posterior standard deviation (``inversion_posterior_sd``).
+POSTERIOR_SD_MODELS = ("off", "scalar", "both")
 #: The kinds of survey a campaign may hold, each with its own settings overlay.
 SURVEY_KINDS = ("ground", "airborne")
 #: Licence facts and the overlay machinery itself, which no kind of survey sets for itself.
@@ -280,6 +282,20 @@ class CampaignSettings:
     #: that invented surround. The processing standard therefore takes each scope's own median.
     inversion_data_reference: str = "scope_median"
     inversion_sensitivity_ensemble: bool = False
+    #: Write each model's per-cell standard deviation from its linearised posterior
+    #: (``core/linearised_posterior.py``), and its ratio to the regularisation's own: ``scalar``
+    #: for the susceptibility (``posterior_sd_susceptibility_si``), ``both`` for the MVI
+    #: amplitude as well (``posterior_sd_magnetization_amplitude_si``, of a smooth Cartesian
+    #: model only). It changes no model. At most ``inversion_posterior_max_rank`` directions of
+    #: the readings are kept, two kernel products each and one vector of the model's size each
+    #: in memory; two cells probed together lie at least
+    #: ``inversion_posterior_period_cells - 1`` core cells apart along some axis, at that number
+    #: cubed of sparse solves (three times as many for the MVI);
+    #: ``inversion_posterior_check_cells`` cells are solved exactly to measure the error.
+    inversion_posterior_sd: str = "off"
+    inversion_posterior_max_rank: int = 2000
+    inversion_posterior_period_cells: int = 8
+    inversion_posterior_check_cells: int = 16
     #: Write each 3-D scope's models (with their depth of investigation and any ensemble members),
     #: data residuals and metadata, and draw nothing from them: no body shells or their meshes,
     #: no voxel package or depth slices, no 3-D scene and no body figures. The models are all
@@ -546,6 +562,18 @@ class CampaignSettings:
         for name in ("inversion_position_error_estimate", "base_station_fixed"):
             if not isinstance(getattr(self, name), bool):
                 raise MagneticCampaignError(f"{name} must be boolean")
+        if self.inversion_posterior_sd not in POSTERIOR_SD_MODELS:
+            raise MagneticCampaignError(
+                f"inversion_posterior_sd must be one of {', '.join(POSTERIOR_SD_MODELS)}"
+            )
+        for name, least in (
+            ("inversion_posterior_max_rank", 1),
+            ("inversion_posterior_period_cells", 2),
+            ("inversion_posterior_check_cells", 0),
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, Integral) or value < least:
+                raise MagneticCampaignError(f"{name} must be an integer of at least {least}")
         if self.inversion_data_reference not in DATA_REFERENCES:
             raise MagneticCampaignError(
                 f"inversion_data_reference must be one of {', '.join(DATA_REFERENCES)}"

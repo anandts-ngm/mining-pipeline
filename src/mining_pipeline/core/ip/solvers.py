@@ -126,50 +126,22 @@ def solve(
     model, would serve it.
     """
 
-    from simpeg import (
-        directives,
-        inverse_problem,
-        inversion,
-        optimization,
-        regularization,
-    )
+    from simpeg import directives, inverse_problem, inversion, optimization
 
     from mining_pipeline.core.magnetics.regularization import (
         CoolingPath,
         ObjectiveSettled,
         TargetMisfitIRLS,
     )
-    from mining_pipeline.core.simpeg_runtime import (
-        cache_constant_derivatives,
-        without_evaluation_gc,
-    )
-
-    from .misfit import HuberDataMisfit, L2DataMisfit
+    from mining_pipeline.core.simpeg_runtime import without_evaluation_gc
 
     # Fits on one simulation run back to back. A finished fit's problem graph is cyclic, so only
     # a collection frees its optimizer, regularization and misfit arrays; SimPEG's own collection
     # at each evaluation is switched off below.
     gc.collect()
     reference = np.asarray(reference, dtype=float)
-    cls = HuberDataMisfit if settings.data_loss == "huber" else L2DataMisfit
-    kwargs = {"threshold": settings.huber_threshold} if settings.data_loss == "huber" else {}
-    misfit = cls(data=observed, simulation=simulation, **kwargs)
-    reg_kwargs = {
-        "active_cells": active,
-        "reference_model": reference,
-        "alpha_s": settings.regularization_alpha_s,
-        **smoothness_weights(mesh, settings),
-    }
-    reg = cache_constant_derivatives(
-        regularization.Sparse(mesh, norms=list(settings.sparse_norms), **reg_kwargs)
-        if sparse
-        else regularization.WeightedLeastSquares(mesh, **reg_kwargs)
-    )
-    lower, upper = (
-        (np.log(settings.conductivity_min), np.log(settings.conductivity_max))
-        if kind == "dc"
-        else (0.0, settings.eta_upper)
-    )
+    misfit, reg = _objective(simulation, observed, mesh, active, reference, settings, sparse=sparse)
+    lower, upper = _bounds(settings, kind)
     limit = settings.max_iterations * (2 if sparse else 1)
     opt = optimization.ProjectedGNCG(
         maxIter=limit,
@@ -216,15 +188,7 @@ def solve(
     runner = inversion.BaseInversion(
         problem,
         directiveList=[
-            *(
-                [
-                    directives.UpdateSensitivityWeights(
-                        every_iteration=kind == "dc", threshold_value=0.05
-                    )
-                ]
-                if sensitivity_weighting
-                else []
-            ),
+            *([_sensitivity_weights(kind)] if sensitivity_weighting else []),
             *(
                 [directives.BetaEstimate_ByEig(beta0_ratio=10.0, random_seed=0)]
                 if beta is None
@@ -296,6 +260,124 @@ def solve(
         }
     )
     return FitResult(model, predicted, sensitivity, metrics)
+
+
+def _objective(simulation, observed, mesh, active, reference, settings, *, sparse=False):
+    """The data misfit and regularisation of one DC or IP fit."""
+
+    from simpeg import regularization
+
+    from mining_pipeline.core.simpeg_runtime import cache_constant_derivatives
+
+    from .misfit import HuberDataMisfit, L2DataMisfit
+
+    cls = HuberDataMisfit if settings.data_loss == "huber" else L2DataMisfit
+    kwargs = {"threshold": settings.huber_threshold} if settings.data_loss == "huber" else {}
+    misfit = cls(data=observed, simulation=simulation, **kwargs)
+    reg_kwargs = {
+        "active_cells": active,
+        "reference_model": np.asarray(reference, dtype=float),
+        "alpha_s": settings.regularization_alpha_s,
+        **smoothness_weights(mesh, settings),
+    }
+    reg = cache_constant_derivatives(
+        regularization.Sparse(mesh, norms=list(settings.sparse_norms), **reg_kwargs)
+        if sparse
+        else regularization.WeightedLeastSquares(mesh, **reg_kwargs)
+    )
+    return misfit, reg
+
+
+def _bounds(settings, kind) -> tuple[float, float]:
+    """The bounds of the parameter a fit solves for: log conductivity (DC) or chargeability."""
+
+    if kind == "dc":
+        return float(np.log(settings.conductivity_min)), float(np.log(settings.conductivity_max))
+    return 0.0, float(settings.eta_upper)
+
+
+def _sensitivity_weights(kind):
+    """The sensitivity weighting of a fit's regularisation. A DC fit's sensitivities change
+    with its model, so its weights are renewed every iteration; an IP fit is linear in the
+    chargeability and its weights are those of the conductivity it stands on."""
+
+    from simpeg import directives
+
+    return directives.UpdateSensitivityWeights(every_iteration=kind == "dc", threshold_value=0.05)
+
+
+def posterior(
+    simulation,
+    observed,
+    mesh,
+    active,
+    reference,
+    settings,
+    fit: FitResult,
+    *,
+    kind: str,
+    population=None,
+):
+    """The linearised posterior of a smooth, sensitivity-weighted ``fit`` at its final model
+    (``core/linearised_posterior.py``), with the Hessian it minimised: its misfit and
+    regularisation rebuilt as ``solve`` builds them, the sensitivity weights set at the final
+    model as the fit's last iteration left them, and its recorded trade-off.
+
+    The cells the fit held at a bound it was given (``model_support.at_bound``: either
+    resistivity bound, a chargeability floor above zero, the chargeability ceiling) are fixed
+    and have no standard deviation. Returns the estimate, on the scale the fit solves for:
+    natural log conductivity for DC, chargeability in V/V for IP.
+    """
+
+    from simpeg import inverse_problem, inversion, optimization
+
+    from mining_pipeline.core.linearised_posterior import (
+        MEMORY_SHARE,
+        PosteriorSettings,
+        posterior_spread,
+        simpeg_normal_operator,
+    )
+    from mining_pipeline.core.resource_budget import available_memory_bytes
+
+    from .linear_solver import select_solver
+    from .model_support import at_bound
+
+    model = np.asarray(fit.model, dtype=float)
+    misfit, reg = _objective(simulation, observed, mesh, active, reference, settings)
+    lower, upper = _bounds(settings, kind)
+    problem = inverse_problem.BaseInvProblem(
+        misfit,
+        reg,
+        optimization.ProjectedGNCG(lower=lower, upper=upper),
+        beta=float(fit.metadata["beta"]),
+    )
+    weights = _sensitivity_weights(kind)
+    inversion.BaseInversion(problem, directiveList=[weights])
+    simulation.model = model
+    problem.model = model
+    weights.initialize()
+    operator = simpeg_normal_operator(problem, model)
+    # The bounds as ``model_support.member_bounds`` reads them from the fit's record: both
+    # resistivity bounds, and a chargeability floor only where it lies above zero.
+    if kind == "dc":
+        held = at_bound(1.0 / np.exp(model), (np.exp(-upper), np.exp(-lower)))
+    else:
+        limits = (lower, upper) if lower > 0 else (upper,)
+        held = at_bound(model * 1000.0, tuple(limit * 1000.0 for limit in limits))
+    return posterior_spread(
+        operator,
+        mesh.cell_centers[active],
+        mesh.h_gridded[active].min(axis=0),
+        held=held,
+        population=population,
+        settings=PosteriorSettings(
+            max_rank=settings.posterior_max_rank,
+            period_cells=settings.posterior_period_cells,
+            check_cells=settings.posterior_check_cells,
+        ),
+        solver=select_solver(settings.linear_solver, dimension=mesh.dim),
+        memory_bytes=MEMORY_SHARE * available_memory_bytes(),
+    )
 
 
 #: Why a cooled fit under its target was not converged at the target.

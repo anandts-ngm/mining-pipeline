@@ -7,6 +7,7 @@ from dataclasses import asdict
 
 import numpy as np
 
+from mining_pipeline.core.linearised_posterior import RATIO_READING, prior_scale, spread_summary
 from mining_pipeline.core.sensitivity_doi import doi_agreement
 
 from .depth_of_investigation import volume_fraction
@@ -121,6 +122,75 @@ def attach_chargeability(frame, models, ip_indices):
         ) / frame.loc[rows, "m_uncertainty_mv_v"]
 
 
+#: The model fields holding each base fit's posterior standard deviation. Resistivity and
+#: conductivity share it on a log10 scale; the chargeability's is in its own unit.
+POSTERIOR_SD_CONDUCTIVITY = "posterior_sd_log10_conductivity"
+POSTERIOR_SD_CHARGEABILITY = "posterior_sd_chargeability_mv_v"
+#: The fields holding each standard deviation over the regularisation's own, read as a prior:
+#: 1 where the readings add nothing, towards 0 where they fix the value.
+POSTERIOR_RATIO_CONDUCTIVITY = "posterior_sd_ratio_log10_conductivity"
+POSTERIOR_RATIO_CHARGEABILITY = "posterior_sd_ratio_chargeability"
+#: Each fit's fields and the factor from the scale it is fitted on (natural log conductivity,
+#: chargeability in V/V) to the standard deviation's.
+_POSTERIOR_SCALES = {
+    "dc": (
+        POSTERIOR_SD_CONDUCTIVITY,
+        POSTERIOR_RATIO_CONDUCTIVITY,
+        1.0 / np.log(10.0),
+        "log10 S/m (the same for log10 ohm m)",
+    ),
+    "ip": (POSTERIOR_SD_CHARGEABILITY, POSTERIOR_RATIO_CHARGEABILITY, 1000.0, "mV/V"),
+}
+
+
+def posterior_fields(models) -> dict[str, np.ndarray]:
+    """The posterior standard deviation fields of ``models`` and their ratios to the prior's on
+    its active cells, for each base fit that estimated one; NaN in the cells that fit held at a
+    bound."""
+
+    fields = {}
+    for kind, spread in (("dc", models.dc_posterior), ("ip", models.ip_posterior)):
+        if spread is not None:
+            name, ratio, factor, _unit = _POSTERIOR_SCALES[kind]
+            fields[name] = spread.standard_deviation * factor
+            fields[ratio] = spread.ratio
+    return fields
+
+
+def posterior_record(models, core, ip_core) -> dict | None:
+    """What a run records of its posterior standard deviations: per fit the field, its unit,
+    the trade-off, its spread over the fit's core and the estimate's own record."""
+
+    record = {}
+    for kind, spread, fit, ground in (
+        ("dc", models.dc_posterior, models.dc, core),
+        ("ip", models.ip_posterior, models.ip, ip_core),
+    ):
+        if spread is None:
+            continue
+        name, ratio, factor, unit = _POSTERIOR_SCALES[kind]
+        lower, upper = fit.metadata["bounds"]
+        record[kind] = {
+            "field": name,
+            "unit": unit,
+            "ratio_field": ratio,
+            "ratio": RATIO_READING,
+            "solved_scale": "natural log conductivity" if kind == "dc" else "chargeability V/V",
+            "applies_to": "resistivity_ohm_m and conductivity_s_m"
+            if kind == "dc"
+            else "chargeability_mv_v, the smooth fit; a sparse model has none",
+            "beta": fit.metadata.get("beta"),
+            "trade_off_rule": (fit.metadata.get("trade_off") or {}).get("rule"),
+            "core": spread_summary(spread.standard_deviation * factor, ground),
+            "core_ratio": spread_summary(spread.ratio, ground),
+            **prior_scale(
+                spread.prior_standard_deviation * factor, ground, (upper - lower) * factor
+            ),
+            "estimate": spread.record,
+        }
+    return record or None
+
+
 def inversion_metadata(models, settings, background_rho, core, volumes, *, ip_core=None):
     """The fit's record. ``core`` is the ground the resistivity speaks for and ``ip_core`` the
     ground the chargeability does, the same unless some lines are inverted for resistivity
@@ -187,7 +257,9 @@ def inversion_metadata(models, settings, background_rho, core, volumes, *, ip_co
     )
     # A joint model's readings stand on the floor of their own line, so it has no one floor.
     joint_floor = isinstance(models.dc_floor, Mapping)
+    posterior = posterior_record(models, core, ip_core)
     return {
+        **({"linearised_posterior": posterior} if posterior is not None else {}),
         "sensitivity_ensemble": models.ensemble_metadata,
         "software_versions": versions,
         "settings": asdict(settings),
