@@ -53,6 +53,7 @@ def _library(groups: int = 2, minimum: int = 2, shifts: int = 99, seed: int = 0)
                 }
             },  # fmt: skip
             "anomaly": {"noise_multiple": 3, "basis": "x"},
+            "crosstalk": {"products": ["Index_0"], "corrected_by": ["x"], "basis": "x"},
             "null": {"shifts": shifts, "seed": seed, "basis": "x"},
             "dry_vegetation": {
                 "product": "x",

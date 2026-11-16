@@ -269,11 +269,14 @@ def _methods(summary: dict[str, Any]) -> list[str]:
         f"{summary['grid']['resolution_m']:g} m grid over the area. An indicator is anomalous "
         f"where its value lies in the top {100 - summary['percentile']:g} % of its own values "
         f"inside the area and above its floor: its featureless value, or the area's median "
-        f"where it has none, plus {_multiple(summary)} times its scene's noise, the spread of "
-        "the differences between neighbouring pixels. An indicator read on several dates is "
-        "anomalous where at least half of the dates observing a cell, and at least two where "
-        "two or more observe it, call it so. A mineral group is anomalous where any of its "
-        "indicators is, and its indicators count once.",
+        "where it has none or is read from top-of-atmosphere reflectance, plus "
+        f"{_multiple(summary)} times the noise of one grid cell's value (the spread of the "
+        "differences between neighbouring support pixels, over the square root of the support "
+        "pixels a cell averages). An indicator read on several dates is anomalous where at "
+        "least half of the dates observing a cell, and at least two where two or more observe "
+        "it, call it so. At each cell a mineral group takes the answer of its most specific "
+        "indicator that observes the cell.",
+        str((summary.get("crosstalk") or {}).get("basis") or ""),
         "A system's map counts the anomalous groups of its assemblage in each cell, each "
         "absorption feature once: groups seen only through one shared feature count as one. A "
         "candidate area is a connected patch where the count reaches the system's minimum, of at "
@@ -307,9 +310,10 @@ def _summary_sheet(c: _Context):
         f"Each satellite indicator is resampled to a {s['grid']['resolution_m']:g} m grid over the "
         f"area and is anomalous in the top {100 - s['percentile']:g} % of its own values inside "
         f"the area where it also exceeds its featureless value, or the area's median, by "
-        f"{_multiple(s)} times its scene's noise; read on several dates, where at least half of "
-        "them and at least two call it so. A mineral group is anomalous where any of its "
-        "indicators is; the indicators of one group are alternatives, not extra votes.",
+        f"{_multiple(s)} times the noise of a cell's value; read on several dates, where at "
+        "least half of them and at least two call it so. At each cell a mineral group takes "
+        "the answer of its most specific indicator that observes the cell. ASTER indices that "
+        "measure SWIR band 5 are read only from crosstalk-corrected SWIR.",
         "A system's map counts its anomalous groups in every cell, each absorption feature once. "
         "A candidate area is a connected patch where the count reaches the system's minimum, at "
         f"least {_hectares(s.get('minimum_polygon_area_m2'))}.",

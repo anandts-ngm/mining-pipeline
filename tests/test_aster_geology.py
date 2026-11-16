@@ -272,8 +272,8 @@ def test_general_mapping_runs_without_ip_or_stratigraphic_sources(tmp_path, mapp
         fingerprint=lambda *a: None,
     )
     assert len(products) == 3
-    assert not frames["aster_lithology"].empty
-    assert not frames["aster_mineralization"].empty
+    assert not frames["aster_tir_domains"].empty
+    assert not frames["aster_spectral_coincidence"].empty
     assert frames["geological_mapping"].area_ha.sum() * 10000 == pytest.approx((1600 - 9) * 8100)
     assert set(frames["geological_mapping"].age) == {"Unknown"}
     assert metadata["stratigraphy"]["units"] == []

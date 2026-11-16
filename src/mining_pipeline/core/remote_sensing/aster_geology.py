@@ -434,9 +434,9 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
     mineralization = generalize_classes(
         mineralization, np.ceil(minimum_area / abs(thermal["transform"].a * thermal["transform"].e))
     )
-    lith = domain_polygons(lithology, thermal, aoi, LITHOLOGY, "LITH")
+    lith = domain_polygons(lithology, thermal, aoi, LITHOLOGY, "TIR")
     alt = domain_polygons(alteration, optical, aoi, ALTERATION, "ALT")
-    mins = domain_polygons(mineralization, thermal, aoi, MINERALIZATION, "MIN")
+    mins = domain_polygons(mineralization, thermal, aoi, MINERALIZATION, "COIN")
     # Every valid surface cell remains in the unified layer, including unresolved composition.
     combined = (
         lithology.astype("int32") * 100 + thermal_alteration.astype("int32") * 10 + mineralization
@@ -450,9 +450,9 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
         for code in np.unique(combined[combined != 255])
     }
     unified = domain_polygons(combined, thermal, aoi, combined_legend, "GEO")
-    unified["lithology_id"] = unified.class_id // 100
+    unified["tir_domain_id"] = unified.class_id // 100
     unified["alteration_id"] = unified.class_id // 10 % 10
-    unified["mineralization_id"] = unified.class_id % 10
+    unified["coincidence_id"] = unified.class_id % 10
     if anomaly_samples is None:
         anomaly_samples = gpd.GeoDataFrame(
             pd.DataFrame({"geometry": []}), geometry="geometry", crs=epsg
@@ -463,15 +463,15 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
     products = [
         class_raster(a, p, output, name, legend)
         for a, p, name, legend in [
-            (lithology, thermal, "ASTER_Lithology_Domains", LITHOLOGY),
+            (lithology, thermal, "ASTER_TIR_Index_Domains", LITHOLOGY),
             (alteration, optical, "ASTER_Alteration_Groups", ALTERATION),
-            (mineralization, thermal, "ASTER_Mineralization_Indicators", MINERALIZATION),
+            (mineralization, thermal, "ASTER_Spectral_Coincidence", MINERALIZATION),
         ]
     ]
     frames = {
-        "aster_lithology": lith,
+        "aster_tir_domains": lith,
         "aster_alteration": alt[alt.class_id != 0].copy(),
-        "aster_mineralization": mins[mins.class_id != 0].copy(),
+        "aster_spectral_coincidence": mins[mins.class_id != 0].copy(),
         "aster_structure": structures,
         "geological_mapping": unified,
         "mapped_geological_trace": mapped,
@@ -503,9 +503,9 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
         ),
         "notes": [
             f"Optical indices receive a 3 x 3 median filter before classification. Connected mapped classes smaller than {minimum_area:g} square metres revert to unresolved/no mapped response. Original detailed index rasters remain available; mapping thresholds are applied to the filtered indices.",
-            "Lithology colours are surface-composition hypotheses, not mapped formations. Quartz, carbonate and mafic indices are relative at-sensor responses affected by temperature, atmosphere, grain size and mixed pixels.",
-            f"Lithology uses a {window} x {window} median filter at native TIR resolution. Alteration uses {abs(optical['transform'].a):g} m optical support; the unified map uses 90 m thermal support. No high response is not proof of absent alteration or mineralization.",
-            "Mineralization indicators require at least two of ferric, hydroxyl-group and quartz responses. Trace proximity is context, not independent confirmation; ASTER cannot establish ore grade, sulphide content or economic mineralization.",
+            f"TIR index domains say which of the quartz, carbonate and mafic radiance indices lies in the top {100 - lith_percentile:g} % of its own values in the area, not which rock is there: the indices are relative at-sensor responses affected by temperature, atmosphere, grain size and mixed pixels as well as composition.",
+            f"TIR index domains use a {window} x {window} median filter at native TIR resolution. Alteration uses {abs(optical['transform'].a):g} m optical support; the unified map uses 90 m thermal support. No high response is not proof of absent alteration or mineralization.",
+            "Spectral coincidence needs at least two of the ferric, hydroxyl-group and quartz responses together; it is not a mineralisation indicator. Trace proximity is context, not independent confirmation; ASTER cannot establish ore grade, sulphide content or economic mineralization.",
             "Spectral traces can be contacts, fractures, drainage, illumination or cultural edges. Band agreement is correlated evidence. Supplied vein traces and field structural measurements retain their separate provenance.",
             "Ground-observation and bedrock-anomaly counts are exact spatial intersections, with no invented matching radius. Field rock names are local observations, not a supervised classification or validation of whole spectral domains.",
             "Stratigraphy comes from attributed historical/source geology. No formation ages, thicknesses or stratigraphic contacts are inferred from ASTER. ASTER scene limitations remain applicable.",

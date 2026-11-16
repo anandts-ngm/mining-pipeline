@@ -21,10 +21,15 @@ def frame(records):
 
 def test_unified_qgis_group_contains_all_four_themes_and_the_integrated_base(tmp_path):
     area = box(500000, 5100000, 500900, 5100900)
-    polygon = frame({"class_id": [1], "lithology_id": [1], "geometry": [area]})
+    polygon = frame({"class_id": [1], "tir_domain_id": [1], "geometry": [area]})
     trace = frame({"geometry": [LineString([(500000, 5100000), (500900, 5100900)])]})
     frames = dict.fromkeys(
-        ("aster_alteration", "aster_mineralization", "geological_mapping", "aster_lithology"),
+        (
+            "aster_alteration",
+            "aster_spectral_coincidence",
+            "geological_mapping",
+            "aster_tir_domains",
+        ),
         polygon,
     )
     frames.update(
@@ -51,5 +56,5 @@ def test_unified_qgis_group_contains_all_four_themes_and_the_integrated_base(tmp
     }
     assert sources == set(UNIFIED_LAYERS)
     assert all(n.get("checked") == "Qt::Checked" for n in group.findall("layer-tree-layer"))
-    assert "aster_lithology" not in sources
-    assert any("lithology base" in n.get("name", "") for n in group.findall("layer-tree-layer"))
+    assert "aster_tir_domains" not in sources
+    assert any("TIR index base" in n.get("name", "") for n in group.findall("layer-tree-layer"))

@@ -1213,7 +1213,9 @@ def mineral_systems(c: Any, *, files: Sequence[Any] = (), sources_name: str) -> 
         )
     )
     floor = (
-        f" and above its featureless value plus {s['noise_multiple']:g} times its scene's noise"
+        f" and above its featureless value (the area's median where it has none or is read "
+        f"from top-of-atmosphere reflectance) plus {s['noise_multiple']:g} times the noise of "
+        "one grid cell's value"
         if s.get("noise_multiple")
         else ""
     )
@@ -1222,8 +1224,9 @@ def mineral_systems(c: Any, *, files: Sequence[Any] = (), sources_name: str) -> 
             AGGREGATION,
             f"An indicator is anomalous in the top {100 - s['percentile']:g} % of its own values "
             f"inside the area{floor}; an indicator read on several dates where at least half of "
-            "the dates observing a cell, and at least two, call it so; a mineral group is "
-            "anomalous where any of its indicators is; a system's map counts its anomalous "
+            "the dates observing a cell, and at least two, call it so; a mineral group takes, "
+            "at each cell, the answer of its most specific indicator that observes the cell; a "
+            "system's map counts its anomalous "
             "groups in each cell"
             + (", each absorption feature once" if s.get("features") else "")
             + ", and a candidate area is a connected patch where the count reaches the system's "
@@ -1237,7 +1240,23 @@ def mineral_systems(c: Any, *, files: Sequence[Any] = (), sources_name: str) -> 
             fact(
                 QUALITY,
                 f"Dry vegetation: {_listed(screen['masks'])} are read only where the same "
-                f"scene's {screen['product']} stays within its floor. {screen['unscreened']}",
+                f"scene's {screen['product']}"
+                + (
+                    f", with the share of its right shoulder in {screen['aloh_product']} added "
+                    "back,"
+                    if screen.get("aloh_product")
+                    else ""
+                )
+                + f" stays within its floor. {screen['unscreened']}",
+                source,
+            )
+        )
+    if s.get("crosstalk"):
+        rows.append(
+            fact(
+                QUALITY,
+                f"ASTER SWIR crosstalk: {_listed(s['crosstalk']['products'])} are read only from "
+                f"SWIR corrected for it ({_listed(s['crosstalk']['corrected_by'])}).",
                 source,
             )
         )
