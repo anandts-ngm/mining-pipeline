@@ -280,10 +280,13 @@ def holdout_predictions(ctx, holes: HoleEvidence, shared: SharedEvidence) -> pd.
     """Each historical hole's withheld intervals, scored by a model built without that hole.
 
     For every withheld interval the mean combined belief at its cells is the score and whether
-    its favour reaches the outcome level is the label. The cells are those of its position
-    draws that land in the grid: a draw outside it has no belief, so it is left out of the mean
-    rather than voiding it, ``draws_inside_grid`` records the share of the draws that were
-    inside, and an interval with none inside has no score. Every fold refits the declared
+    its favour reaches the outcome level is the label. Beside it, ``target_fraction_without_hole``
+    is the mean persistence at those cells, the share of the fold's realisations whose target
+    covers the interval, from which the designs measure how often a target bin is mineralised
+    (``information.logging_channel``). The cells are those of its position draws that land in
+    the grid: a draw outside it has no belief, so it is left out of the means rather than
+    voiding them, ``draws_inside_grid`` records the share of the draws that were inside, and an
+    interval with none inside has no score. Every fold refits the declared
     reliabilities from the holes it keeps. Folds run in ``holdout.workers`` threads; the
     stored layers of fixed sources are shared and each fold has its own generator, so the
     result does not depend on the number of workers.
@@ -314,7 +317,9 @@ def holdout_predictions(ctx, holes: HoleEvidence, shared: SharedEvidence) -> pd.
         cells = _path_cells(ctx, positions[hole_id], depths, int(spec["position_draws"]), rng)
         inside = cells >= 0
         landed = inside.sum(axis=0)
-        total = np.where(inside, model["model"].belief_mean[np.maximum(cells, 0)], 0.0).sum(axis=0)
+        safe = np.maximum(cells, 0)
+        total = np.where(inside, model["model"].belief_mean[safe], 0.0).sum(axis=0)
+        covered = np.where(inside, model["model"].persistence[safe], 0.0).sum(axis=0)
         fits = {fit.source: fit.fitted for fit in model["fits"]}
         return pd.DataFrame(
             {
@@ -324,6 +329,9 @@ def holdout_predictions(ctx, holes: HoleEvidence, shared: SharedEvidence) -> pd.
                 "favour": withheld.favour.to_numpy(float),
                 "mineralised": withheld.mineralised.to_numpy(bool),
                 "belief_without_hole": np.where(landed > 0, total / np.maximum(landed, 1), np.nan),
+                "target_fraction_without_hole": np.where(
+                    landed > 0, covered / np.maximum(landed, 1), np.nan
+                ),
                 "draws_inside_grid": landed / len(cells),
                 **{f"reliability_{name}": value for name, value in fits.items()},
             }
@@ -502,8 +510,9 @@ def sensitivity_runs(
     """Declared variants of the evidence settings, each recalculated and compared with the base.
 
     Every variant in ``sensitivity.variants`` overrides named settings, rebuilds the target
-    model and, where the run designs (``designs``), its designs, and repeats the historical
-    hold-out and the blind tests on the same withheld intervals. The summary pairs each
+    model, repeats the historical hold-out and the blind tests on the same withheld intervals
+    and, where the run designs (``designs``), designs from its own hold-out as the base run
+    does (``drill_calculation.execute``). The summary pairs each
     variant's hold-out and blind bins with the base run's and says which target volumes the
     programme drills, so a ranking that depends on one declared choice shows itself.
     """
@@ -529,13 +538,13 @@ def sensitivity_runs(
             variant_ctx, holes, base["geology"], own_geophysics, own_surface, own_satellite
         )
         targets = target_model(variant_ctx, holes, shared, rng=variant_ctx.rng)
-        programme = (
-            design_programme(variant_ctx, holes, targets)["programme"]
-            if designs
-            else pd.DataFrame({"region_id": []})
-        )
         holdout = historical_holdout(
             variant_ctx, holes, shared, out=variant_ctx.stage("07_holdout")
+        )
+        programme = (
+            design_programme(variant_ctx, holes, targets, holdout=holdout["table"])["programme"]
+            if designs
+            else pd.DataFrame({"region_id": []})
         )
         paired = {}
         table = holdout["table"]

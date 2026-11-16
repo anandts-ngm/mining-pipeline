@@ -1,9 +1,9 @@
 """A drill calculation (``drilling.calculate``) from its specification to its results.
 
-The stages run in order: holes, geology, surface, then the targets, the designs and the hold-out
-tests (``drill_targeting``), then the hold-out and sensitivity variants (``drill_holdout``). A
-run asks for some of them (``stages``); a run without designs designs nothing, in its variants
-either.
+The stages run in order: holes, geology, surface, then the targets (``drill_targeting``), the
+hold-out tests (``drill_holdout``), the designs, which read the hold-out, and the sensitivity
+variants (``drill_holdout``). A run asks for some of them (``stages``); a run without designs
+designs nothing, in its variants either.
 """
 
 from __future__ import annotations
@@ -81,11 +81,10 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
         shared = shared_evidence(ctx, holes, geology, geophysics, surface, satellite)
         targets = target_model(ctx, holes, shared, rng=ctx.rng)
         result["targets"] = targets["summary"]
-        if "designs" in wanted:
-            designs = design_programme(ctx, holes, targets)
-            result["designs"] = (
-                designs["programme"].to_dict("records") if len(designs["programme"]) else []
-            )
+        # The hold-out runs before the designs because they read from it how often ground the
+        # realisations call target proves mineralised in a hole the model has not seen. It
+        # draws from generators of its own, so running it first changes no design's draws.
+        historical = blind = None
         if "holdout" in wanted:
             blind = blind_tests(ctx, holes, shared)
             historical = historical_holdout(ctx, holes, shared, out=ctx.stage("07_holdout"))
@@ -94,16 +93,23 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
                 "blind_summary": blind["summary"],
                 "historical": historical["summary"],
             }
-            if "sensitivity" in wanted:
-                result["sensitivity"] = sensitivity_runs(
-                    ctx,
-                    holes,
-                    {"geology": geology, "holdout": historical, "blind": blind},
-                    geophysics,
-                    surface,
-                    satellite,
-                    designs="designs" in wanted,
-                )
+        if "designs" in wanted:
+            designs = design_programme(
+                ctx, holes, targets, holdout=None if historical is None else historical["table"]
+            )
+            result["designs"] = (
+                designs["programme"].to_dict("records") if len(designs["programme"]) else []
+            )
+        if "sensitivity" in wanted and historical is not None and blind is not None:
+            result["sensitivity"] = sensitivity_runs(
+                ctx,
+                holes,
+                {"geology": geology, "holdout": historical, "blind": blind},
+                geophysics,
+                surface,
+                satellite,
+                designs="designs" in wanted,
+            )
     _json(
         output / "Targeting_Run.json",
         {

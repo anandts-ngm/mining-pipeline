@@ -410,16 +410,27 @@ def _weighted_quantiles(values, weights, quantiles):
 
 
 def evaluate_path(
-    model, collar, vector, length, region_mask, normals, search, *, seed, geometry=None
+    model,
+    collar,
+    vector,
+    length,
+    region_mask,
+    normals,
+    search,
+    *,
+    seed,
+    geometry=None,
+    channel=None,
 ):
     """Everything the realisations predict for one complete hole design.
 
     Target metres are counted only inside the region the hole is aimed at; the true-width
     factor ``|d . n|`` applies where that realisation's target is planar. The predicted log is
-    the geological class and target flag in each ``bin_m`` bin, the outcome over which the
-    expected information gain about the competing interpretations is computed. With the
-    region's ``geometry`` the design also carries its crossing angle, true thickness and
-    crossing penalty (:func:`_crossing`).
+    the geological class and target flag in each ``bin_m`` bin. The expected information gain
+    about the competing interpretations is that of the log the hole would read through
+    ``channel`` (``information.LoggingChannel``; the search's declared one where none is
+    given). With the region's ``geometry`` the design also carries its crossing angle, true
+    thickness and crossing penalty (:func:`_crossing`).
 
     The information gain is a sampled estimate, returned with its standard error and sample
     count. ``seed`` fixes the stream it samples: designs that are compared must be given the
@@ -453,13 +464,12 @@ def evaluate_path(
     padded[:, : hits.shape[1]] = hits
     flag = padded.reshape(hits.shape[0], bins, per_bin).any(axis=2)
     outcome = unit * 2 + flag
-    categories = (len(model.class_names) + 1) * 2
     information = expected_information_gain(
         outcome,
         w,
         model.groups,
-        categories=categories,
-        error=search.logging_error,
+        classes=len(model.class_names) + 1,
+        channel=search.declared_channel() if channel is None else channel,
         samples=search.information_samples,
         seed=seed,
     )
@@ -504,7 +514,6 @@ def evaluate_path(
         **_crossing(geometry, normals, vector, metres, w),
         "source_balance": support,
         "outcome": outcome.astype(np.int16),
-        "categories": categories,
     }
 
 
@@ -519,6 +528,7 @@ def search_region(
     search,
     existing=None,
     seed,
+    channel=None,
 ):
     """Every feasible complete design aimed at one target region, screened then fully scored.
 
@@ -534,9 +544,9 @@ def search_region(
     for :func:`deviation_intervals`, so a programme hole's deviated forecast is scored exactly
     as its planned path was.
 
-    Every design's information gain is estimated on the stream ``seed`` fixes
-    (:func:`evaluate_path`); regions whose designs are ranked together are searched with one
-    seed.
+    Every design's information gain is that of the log read through ``channel``, estimated on
+    the stream ``seed`` fixes (:func:`evaluate_path`); regions whose designs are ranked together
+    are searched with one seed and one channel.
     """
 
     from scipy.spatial import KDTree
@@ -640,12 +650,12 @@ def search_region(
             search,
             seed=seed,
             geometry=geometry,
+            channel=channel,
         )
         azimuth = float(math.degrees(math.atan2(vector[0], vector[1])) % 360.0)
         design_id = f"{region['region_id']}-{len(rows) + 1:04d}"
         outcomes[design_id] = scored.pop("outcome")
         balance = scored.pop("source_balance")
-        scored.pop("categories")
         rows.append(
             {
                 "design_id": design_id,
@@ -669,7 +679,17 @@ def search_region(
 
 
 def declared_design(
-    model, region, declared, *, eligible, terrain, boundary, rigs: list[Rig], search, seed
+    model,
+    region,
+    declared,
+    *,
+    eligible,
+    terrain,
+    boundary,
+    rigs: list[Rig],
+    search,
+    seed,
+    channel=None,
 ):
     """A hole someone proposes, scored exactly as a searched design aimed at ``region`` is.
 
@@ -681,8 +701,8 @@ def declared_design(
     limits to be kept; a declared one is scored whatever it fails, and says what it fails in
     ``below_terrain``, ``inside_boundary`` and ``rig`` (empty when no rig takes it). Its
     information gain is estimated on the stream ``seed`` fixes: given the searched designs'
-    seed, a declared hole on a searched design's path gets that design's gain. Returns the
-    scored row and the predicted outcome per realisation and bin.
+    seed and ``channel``, a declared hole on a searched design's path gets that design's gain.
+    Returns the scored row and the predicted outcome per realisation and bin.
     """
 
     from shapely.geometry import LineString
@@ -714,10 +734,10 @@ def declared_design(
         search,
         seed=seed,
         geometry=region["geometry"],
+        channel=channel,
     )
     outcome = scored.pop("outcome")
     balance = scored.pop("source_balance")
-    scored.pop("categories")
     suitable = [r for r in rigs if r.accepts(search.core_size, round(-dip, 6), length)]
     end = collar + vector * length
     return {
@@ -810,6 +830,7 @@ def select_programme(
     information_weight=1.0,
     length_weight=1.0,
     crossing_weight=None,
+    channel=None,
 ):
     """Greedy sequential choice of holes by marginal utility, information counted jointly.
 
@@ -817,12 +838,20 @@ def select_programme(
     - I(K; Y_S)] - mu * length/L_ref - kappa * crossing penalty``, never within the minimum
     separation of a chosen hole. ``kappa`` defaults to one when crossing weights are declared,
     like the other weights, and to zero otherwise. Information already bought by earlier holes
-    is not paid for twice; greedy selection is within a constant factor of the best set because
-    information gain is submodular.
+    is not paid for twice.
 
-    Every joint gain, of every candidate in every step, is estimated on the stream ``seed``
-    fixes. A candidate's log follows the chosen holes' logs, so ``I(K; Y_S, Y_h)`` and
-    ``I(K; Y_S)`` sample the same realisations and misread the chosen holes' bins alike: their
+    Greedy choice is a heuristic here, with no bound on how far its set falls short of the
+    best. The constant-factor bound for greedy choice (Nemhauser, Wolsey and Fisher 1978;
+    Krause and Guestrin 2005) needs a submodular objective, and the information about the
+    interpretation group is submodular only where the holes' logs are independent given the
+    group. They are not: realisations within one group differ, so what one hole logs says
+    something about what another will. The utility also subtracts length, and the minimum
+    separation forbids some sets, neither of which the bound allows for.
+
+    Every joint gain, of every candidate in every step, is that of the logs read through
+    ``channel`` (the search's declared one where none is given), estimated on the stream
+    ``seed`` fixes. A candidate's log follows the chosen holes' logs, so ``I(K; Y_S, Y_h)`` and
+    ``I(K; Y_S)`` sample the same realisations and read the chosen holes' bins alike: their
     difference carries only the error of the paired samples (``marginal_information_se_nats``),
     and two candidates with the same predicted log tie exactly. Estimated each from draws of
     its own, the difference of two gains had more error than close candidates differ by.
@@ -837,7 +866,9 @@ def select_programme(
         return ranked
     if crossing_weight is None:
         crossing_weight = 1.0 if tuple(search.crossing_weights) else 0.0
-    categories = (len(model.class_names) + 1) * 2
+    if channel is None:
+        channel = search.declared_channel()
+    classes = len(model.class_names) + 1
     chosen: list[dict] = []
     chosen_paths: list[np.ndarray] = []
     current = None
@@ -863,8 +894,8 @@ def select_programme(
                 joint,
                 model.weights,
                 model.groups,
-                categories=categories,
-                error=search.logging_error,
+                classes=classes,
+                channel=channel,
                 samples=search.information_samples,
                 seed=seed,
             )

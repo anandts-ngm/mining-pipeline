@@ -1,6 +1,8 @@
 """Calculate ranked drill-hole designs from every independent line of evidence.
 
-The stages run in order and each writes its tables before the next starts:
+The stages run in this order, except that the hold-out runs before the designs, which read
+from it how often target ground proves mineralised; each writes its tables before the next
+starts:
 
 1. holes - align collars (field-located control points correct the map positions), classify
    the logs and composite the analyses, each with its uncertainty and reliability;
@@ -727,6 +729,36 @@ def target_model(
 # --------------------------------------------------------------------------- stage 6: designs
 
 
+def _reading_note(reading: dict[str, Any]) -> str:
+    """How the information gains read a logged bin, and where that came from, in words."""
+
+    rates = (
+        f"a bin inside a realisation's target logged mineralised with probability "
+        f"{reading['on_target']:.3f} and any other bin with {reading['off_target']:.3f}"
+    )
+    if reading["target_reading"] != "fitted":
+        return f"Information gains read {rates}. {reading['basis']}"
+    estimated = (
+        f"Information gains read {rates}, estimated on {reading['intervals']} withheld drilled "
+        f"intervals ({reading['mineralised_intervals']} mineralised): "
+        f"{reading['target_support_mineralised']:.1f} of {reading['target_support']:.1f} "
+        f"intervals' worth inside the target and {reading['outside_support_mineralised']:.1f} "
+        f"of {reading['outside_support']:.1f} outside it, each shrunk towards the declared "
+        f"{reading['declared_on_target']:.3f} and {reading['declared_base_rate']:.3f} by "
+        f"{reading['prior_count']:g} intervals."
+    )
+    if reading["worse_than_chance"]:
+        return (
+            f"{estimated} The target reads worse than chance, mineralised less often inside it "
+            "than outside; the gains still measure how far the logs set the interpretations "
+            "apart."
+        )
+    return (
+        f"{estimated} The implied reliability is {reading['implied_reliability']:.3f} against "
+        f"the declared {reading['declared_reliability']:g}."
+    )
+
+
 def _straight_bins(row: dict, bin_m: float) -> tuple[np.ndarray, np.ndarray]:
     """Bin edges along a design and its direction (east, north, up)."""
 
@@ -836,6 +868,7 @@ def declared_designs(
     boundary,
     rigs,
     search,
+    channel,
     out: Path,
 ) -> pd.DataFrame:
     """Holes proposed outside the search (``designs.declared``), forecast as programme holes are.
@@ -844,9 +877,9 @@ def declared_designs(
     it as a searched design would be (:func:`planning.declared_design`), then over its plausible
     deviated paths, its predicted log and, with a grade model, its predicted grades. A hole whose
     region the run did not make is recorded with that reason instead. A declared hole's
-    information gain is estimated on the run's one stream, which no estimate uses up, and its
-    deviated paths and grades are drawn from generators of its own, so declaring holes changes
-    no other result of the run.
+    information gain is that of its log read through the run's ``channel``, estimated on the
+    run's one stream, which no estimate uses up, and its deviated paths and grades are drawn
+    from generators of its own, so declaring holes changes no other result of the run.
     """
 
     from mining_pipeline.core.drilling.planning import declared_design, deviation_intervals
@@ -887,6 +920,7 @@ def declared_designs(
             rigs=rigs,
             search=search,
             seed=ctx.information_seed,
+            channel=channel,
         )
         row["drill_hole_id"] = row["design_id"]
         row.update(
@@ -925,7 +959,12 @@ def declared_designs(
 
 
 def design_programme(
-    ctx: Context, holes: HoleEvidence, targets: dict[str, Any], *, label: str = ""
+    ctx: Context,
+    holes: HoleEvidence,
+    targets: dict[str, Any],
+    *,
+    label: str = "",
+    holdout: pd.DataFrame | None = None,
 ):
     """Complete trajectories searched per target region, ranked, and assembled into a programme.
 
@@ -933,11 +972,18 @@ def design_programme(
     a best-fit plane, from the realisations or declared by ``designs.geometry.plane``, and each
     design its crossing angle and true thickness. With a grade model, every design carries its
     predicted grades and each programme hole the intervals expected above each cutoff.
+
+    Every information gain is that of the log a hole would read (``information.logging_channel``):
+    how often a bin inside and outside a realisation's target is logged mineralised is estimated
+    on the historical ``holdout`` table (``drill_holdout.holdout_predictions``) where it has a
+    withheld interval, and declared in ``designs.search`` otherwise. ``Designs_Summary.json``
+    records which, with the counts behind an estimate.
     """
 
     import geopandas as gpd
 
     from mining_pipeline.core.drilling.contracts import Rig, TrajectorySearch
+    from mining_pipeline.core.drilling.information import logging_channel
     from mining_pipeline.core.drilling.planning import (
         REGION_GEOMETRY_COLUMNS,
         admit_regions,
@@ -956,6 +1002,12 @@ def design_programme(
     epsg = int(ctx.spec["epsg"])
     spec = ctx.spec["designs"]
     search = TrajectorySearch(**{k: v for k, v in spec["search"].items() if k != "basis"})
+    fraction = mineralised = None
+    if holdout is not None and len(holdout):
+        fraction = holdout["target_fraction_without_hole"].to_numpy(float)
+        mineralised = holdout["mineralised"].to_numpy(bool)
+    channel, reading = logging_channel(search, fraction, mineralised)
+    ctx.notes.append(_reading_note(reading))
     equipment = json.loads(ctx.path(ctx.spec["equipment"]).read_text(encoding="utf-8"))
     rigs = [Rig(**item) for item in equipment["rigs"]]
     licence = gpd.read_file(ctx.path(ctx.spec["boundary"])).to_crs(epsg).geometry.union_all()
@@ -1019,6 +1071,7 @@ def design_programme(
             search=search,
             existing=existing_points,
             seed=ctx.information_seed,
+            channel=channel,
         )
         searched = coverage.region_id == region["region_id"]
         coverage.loc[searched, "feasible_designs"] = len(designs)
@@ -1063,10 +1116,14 @@ def design_programme(
             boundary=boundary,
             rigs=rigs,
             search=search,
+            channel=channel,
             out=out,
         )
     if not all_designs:
-        _json(out / "Designs_Summary.json", {"designs": 0, "notes": ctx.notes})
+        _json(
+            out / "Designs_Summary.json",
+            {"designs": 0, "information": {"logging_channel": reading}, "notes": ctx.notes},
+        )
         return {"programme": pd.DataFrame(), "designs": pd.DataFrame(), "coverage": coverage}
     pooled = rank_designs(pd.concat(all_designs, ignore_index=True), search)
     grade = targets.get("grade")
@@ -1081,7 +1138,9 @@ def design_programme(
         option_runs.to_csv(out / "Design_Option_Grade_Intervals.csv", index=False)
         pooled = pooled.merge(totals, on="design_id", how="left")
     pooled.to_csv(out / "Design_Options.csv", index=False)
-    programme = select_programme(pooled, all_outcomes, model, search, seed=ctx.information_seed)
+    programme = select_programme(
+        pooled, all_outcomes, model, search, seed=ctx.information_seed, channel=channel
+    )
     searched_regions = {r["region_id"]: r for r in drill_regions}
     rows, logs, grade_bins, grade_runs = [], [], [], []
     for row in programme.to_dict("records"):
@@ -1127,10 +1186,11 @@ def design_programme(
             "information": {
                 "samples": search.information_samples,
                 "logging_error": search.logging_error,
+                "logging_channel": reading,
                 "largest_standard_error_nats": float(pooled.information_gain_se_nats.max()),
-                "basis": "Every information gain of the run is estimated from the same sampled misread logs, so two designs differ by their paths and not by their draws; each gain is written with its standard error.",
+                "basis": "A hole's predicted log is read bin by bin as a geologist and a laboratory would read it: the class, misread at the logging error, and whether the bin's analyses are mineralised, at the hit rate inside a realisation's target and at the base rate outside it (logging_channel). Every information gain of the run is estimated from the same sampled readings, so two designs differ by their paths and not by their draws; each gain is written with its standard error.",
             },
-            "basis": "Hit fraction and interval quantiles are over the weighted plausible realisations and the declared drilling deviation; information gain is the mutual information between the logged outcome and the competing interpretations. None is a probability of discovery.",
+            "basis": "Hit fraction and interval quantiles are over the weighted plausible realisations and the declared drilling deviation; information gain is the mutual information between the competing interpretations and what the hole would log, its classes and which of its bins are mineralised. None is a probability of discovery.",
             "notes": ctx.notes,
         },
     )
