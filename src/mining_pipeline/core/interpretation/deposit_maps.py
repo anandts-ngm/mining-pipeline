@@ -16,11 +16,11 @@ the window holds the catalogue's ``minimum_samples`` of its results, and a windo
 the station grid holds that many only where it happens to fall between enough stations: over a
 grid of 267 m a 250 m window holds three stations near the middle of each grid square and fewer
 elsewhere, and the population's evidence would switch on and off in a lattice that is the
-sampling's, not the ground's. Each population is therefore read within the smallest radius at
+sampling's, not the ground's. Each soil population is therefore read within the smallest radius at
 which a window anywhere on a square grid of its station spacing holds that many stations
 (:func:`lattice_reach`, geometry: for three stations the midpoint of a grid edge, half the
 square root of five spacings from its third station), and never within less than the map's
-window. The spacing is measured to the third nearest station (the minimum's), which on a square
+window; rock chips, taken where rock crops out rather than on a grid, keep the window. The spacing is measured to the third nearest station (the minimum's), which on a square
 grid is the spacing and on a rectangular one (up to twice as long as wide) its longer side. Beyond its outer stations such a
 window holds the minimum only within about half a spacing, so the population's evidence stops
 where its sampling does.
@@ -159,7 +159,9 @@ class SurfaceReach:
 
 def surface_reach(frame, role: str, radius_m: float, minimum: float) -> dict[str, SurfaceReach]:
     """Each population of ``frame`` (judged soils or rock chips, one row per result with
-    ``population``, ``easting`` and ``northing``) with the radius it is read within.
+    ``population``, ``easting`` and ``northing``) with the radius it is read within: a soil
+    population's grid sets it where the grid is wider than the window; rock chips keep the
+    window.
 
     The spacing is measured to the ``minimum``-th nearest station rather than the nearest, so a
     grid closer along one side than the other is read at its longer side: a window anywhere on
@@ -182,7 +184,10 @@ def surface_reach(frame, role: str, radius_m: float, minimum: float) -> dict[str
         if len(xy) > held:
             distance, _ = KDTree(xy).query(xy, k=held + 1)
             spacing = float(np.median(distance[:, held]))
-        reach = factor * spacing if spacing is not None else 0.0
+        # Rock chips are taken where rock crops out, not on a grid, so the grid's geometry gives
+        # them no radius: chips hundreds of metres apart are not a population to be read
+        # between them, and they keep the map's window.
+        reach = factor * spacing if spacing is not None and role == "soil" else 0.0
         found[str(population)] = SurfaceReach(
             population=str(population),
             role=role,

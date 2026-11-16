@@ -256,6 +256,11 @@ def test_a_station_grid_wider_than_the_window_is_read_without_a_lattice(tmp_path
     # A population sampled more closely than the window keeps the window, as before.
     close = maps.surface_reach(_soil_grid(100.0, 4), "soil", 250.0, 3)
     assert close["assay/soil"].radius_m == 250.0 and close["assay/soil"].set_by == "map window"
+    # Rock chips are not taken on a grid: however far apart, they keep the map's window.
+    scattered = maps.surface_reach(_soil_grid(400.0, 4), "rock chip", 250.0, 3)
+    (chips,) = scattered.values()
+    assert chips.spacing_m == pytest.approx(400.0)
+    assert chips.radius_m == 250.0 and chips.set_by == "map window"
 
 
 def test_the_boundary_is_its_named_polygon_layer_or_the_first_reprojected(tmp_path):

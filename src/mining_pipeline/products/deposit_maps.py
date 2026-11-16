@@ -457,12 +457,13 @@ def _methods(context) -> list[str]:
         "prior) and against barren ground, with its relative weight under the licence's priors.",
         "Where no inverted magnetic model observes a window, the declared 2-D magnetic grid "
         "is read by the same magnetic rule in its place; never both.",
-        "Each soil and rock-chip population is read within the larger of the window and the "
-        "radius at which a square grid of its station spacing always holds the catalogue's "
-        "minimum number of results (for three, 1.12 spacings: a grid edge's midpoint to its "
-        "third station), so its evidence does not switch on and off with where a cell falls "
-        "among its stations. The spacing is the median distance from a station to its third "
-        "nearest, the spacing of a square grid and the longer side of a rectangular one.",
+        "Each soil population is read within the larger of the window and the radius at "
+        "which a square grid of its station spacing always holds the catalogue's minimum "
+        "number of results (for three, 1.12 spacings: a grid edge's midpoint to its third "
+        "station), so its evidence does not switch on and off with where a cell falls among "
+        "its stations. The spacing is the median distance from a station to its third "
+        "nearest, the spacing of a square grid and the longer side of a rectangular one. Rock "
+        "chips are taken where rock crops out, not on a grid, and keep the window.",
         *_reach_lines(context["surface_reach"]),
         context["satellite_text"],
         "Each map is tested on the drilled holes it did not see (see the test sheet).",
