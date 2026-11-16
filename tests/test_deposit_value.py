@@ -249,6 +249,70 @@ def test_a_by_product_with_one_percentile_above_the_zeros_and_no_statistics_is_n
     assert "Pb" not in draws.grades and "fewer than two" in draws.not_drawn["Pb"]
 
 
+def test_a_by_product_with_three_printed_percentiles_above_the_zeros_meets_all_three():
+    """A grade nearly every deposit reports (copper in a massive sulphide) can print all three
+    percentiles above its zeros; the draws meet each, as a tonnage's do, however skewed."""
+
+    document = deposit_runs.grade_tonnage_document()
+    lead = document["models"]["polymetallic_veins"]["grades"]["Pb"]
+    del lead["statistics"]
+    lead.update(p10=1.0, p50=2.0, p90=8.0, deposits_reporting=29)
+    library = grade_tonnage_from(document)
+    draws = value.draw_deposits(library.models["polymetallic_veins"], 200_000, 1)
+    assert np.quantile(draws.grades["Pb"], [0.1, 0.5, 0.9]) == pytest.approx(
+        [1.0, 2.0, 8.0], rel=0.02
+    )
+    assert (draws.grades["Pb"] > 0).mean() == pytest.approx(29 / 30, abs=0.002)
+    assert "two-piece lognormal through the percentiles above the zeros" in draws.drawn_as["Pb"]
+
+
+def test_the_cu_skarn_distal_and_massive_sulphide_models_reproduce_their_printed_percentiles():
+    """Cu skarn (18b), distal disseminated Ag-Au (19c) and the bimodal-mafic and mafic massive
+    sulphide models of 2009: every printed percentile below its ceiling is met, a by-product
+    with Appendix B statistics follows them, and no draw passes its largest deposit."""
+
+    from mining_pipeline.core.economics.grade_tonnage import load_grade_tonnage
+
+    library = load_grade_tonnage(ROOT / "config" / "methodology" / "grade_tonnage_models.json")
+    count = 200_000
+    levels = [0.1, 0.5, 0.9]
+
+    skarn = value.draw_deposits(library.models["cu_skarn"], count, 1)
+    assert np.quantile(skarn.tonnage_mt, levels) == pytest.approx([0.034, 0.56, 9.2], rel=0.02)
+    assert np.quantile(skarn.grades["Cu"], levels) == pytest.approx([0.7, 1.7, 4.0], rel=0.01)
+    assert skarn.tonnage_mt.max() <= 100 and skarn.grades["Cu"].max() <= 7.04
+    # Ag and Au, which 15 and 16 of the 64 deposits report, follow Appendix B's log statistics.
+    for commodity, reporting, mean in (("Ag", 15, 1.331), ("Au", 16, 0.2496)):
+        reported = skarn.grades[commodity][skarn.grades[commodity] > 0]
+        assert len(reported) / count == pytest.approx(reporting / 64, abs=0.005)
+        assert np.median(np.log10(reported)) == pytest.approx(mean, abs=0.01)
+
+    # Cove's 81 Mt, Star Pointer's 4.8 g/t Au and Hardshell's 245 g/t Ag lie below the curves'
+    # printed 90th percentiles, so the lower percentiles are met and the 90th falls under the
+    # ceiling, as Climax Mo's does.
+    distal = value.draw_deposits(library.models["distal_disseminated_ag_au"], count, 1)
+    assert np.quantile(distal.tonnage_mt, [0.1, 0.5]) == pytest.approx([0.67, 7.4], rel=0.02)
+    assert np.quantile(distal.grades["Ag"], [0.1, 0.5]) == pytest.approx([5.9, 42], rel=0.02)
+    assert np.quantile(distal.grades["Au"], 0.5) == pytest.approx(1.1, rel=0.02)
+    assert (distal.grades["Au"] > 0).mean() == pytest.approx(0.7, abs=0.005)
+    assert distal.tonnage_mt.max() <= 81 and 7.4 < np.quantile(distal.tonnage_mt, 0.9) < 81
+    assert distal.grades["Ag"].max() <= 245 and distal.grades["Au"].max() <= 4.8
+
+    bimodal = value.draw_deposits(library.models["vms_bimodal_mafic_2009"], count, 1)
+    assert np.quantile(bimodal.tonnage_mt, levels) == pytest.approx([0.14, 1.9, 31], rel=0.02)
+    # Copper, which 267 of the 272 deposits report, meets all three of its printed percentiles.
+    assert np.quantile(bimodal.grades["Cu"], levels) == pytest.approx([0.35, 1.4, 3.5], rel=0.02)
+    for commodity, printed in (("Zn", [1.7, 8.2]), ("Au", [0.24, 2.5]), ("Ag", [9.5, 59])):
+        drawn = np.quantile(bimodal.grades[commodity], [0.5, 0.9])
+        assert drawn == pytest.approx(printed, rel=0.02), commodity
+    assert set(bimodal.not_drawn) == {"Pb"} and bimodal.tonnage_mt.max() <= 469
+
+    mafic = value.draw_deposits(library.models["vms_mafic_2009"], count, 1)
+    assert np.quantile(mafic.tonnage_mt, levels) == pytest.approx([0.03, 0.74, 15], rel=0.02)
+    assert np.quantile(mafic.grades["Cu"], levels) == pytest.approx([0.61, 1.7, 4.1], rel=0.02)
+    assert set(mafic.not_drawn) == {"Zn", "Pb", "Au", "Ag"} and mafic.tonnage_mt.max() <= 67.1
+
+
 def test_a_tonne_of_ore_is_worth_its_recovered_metal_less_royalty_and_surtax():
     economics = MineEconomics.model_validate(economics_document())
     grades = {"Cu": np.array([1.0]), "Ag": np.array([100.0]), "Pb": np.array([5.0])}
@@ -774,8 +838,11 @@ def test_the_operation_binds_its_run_and_specification_and_writes_its_outputs(pr
     assert {item.decision for item in report.items} == {Decision.PASS, Decision.PENDING}
 
 
-@pytest.mark.licence_config
-def test_the_declared_economics_price_every_valued_catalogue_model():
+def test_the_declared_economics_value_every_catalogue_type_but_intrusion_related_gold():
+    """Every type of the catalogue, Nudengiin Khar's among them, is drawn from its grade-tonnage
+    models and valued by the declared economics, but intrusion-related gold, for which no
+    grade-tonnage model is published, and the barren rock unit, which holds no deposit."""
+
     from mining_pipeline.core.economics.grade_tonnage import load_grade_tonnage
     from mining_pipeline.core.interpretation.deposit_models import load_catalogue
 
@@ -783,7 +850,26 @@ def test_the_declared_economics_price_every_valued_catalogue_model():
     catalogue, _library = load_catalogue(deposit_runs.CATALOGUE)
     library = load_grade_tonnage(ROOT / "config" / "methodology" / "grade_tonnage_models.json")
     hypotheses = {key: model.model_dump() for key, model in catalogue.models.items()}
-    for key, (models, _basis) in value.type_models(hypotheses, library).items():
-        for model in models:
-            economics.require(key, {c: grade.unit for c, grade in model.grades.items()})
+    mapped = value.type_models(hypotheses, library)
+    assert {key for key, (models, _basis) in mapped.items() if not models} == {
+        "intrusion_related_gold",
+        "barren_lithology",
+    }
+    assert "no grade-tonnage model" in mapped["intrusion_related_gold"][1]
+    nudengiin_khar = {
+        "cu_au_skarn",
+        "porphyry_mo",
+        "polymetallic_vein",
+        "pyritic_silicified_replacement",
+        "cu_zn_vms",
+    }
+    assert nudengiin_khar <= set(mapped)
+    for key, (models, _basis) in mapped.items():
+        if not models:
+            continue
+        typed = value.value_type(key, models, economics, count=2_000, seed=1)
+        assert set(typed.value_usd) == set(economics.methods_of(key)), key
+        # Each type's recovered commodities are priced, so some of its deposits are worth
+        # something a tonne.
+        assert (typed.net_per_t > 0).any(), key
     assert all(item.source for item in economics.values().values())

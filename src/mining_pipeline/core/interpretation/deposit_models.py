@@ -228,12 +228,21 @@ class Suite(Contract):
 
 class GradeTonnage(Contract):
     """The USGS grade-tonnage models that would size the model, by their ids in the licence's
-    ``grade_tonnage_models.json``, or the reason none applies (``no_model``)."""
+    ``grade_tonnage_models.json``, or the reason none applies (``no_model``).
+
+    A model names one or the other: one naming neither would be left unvalued by every
+    valuation without a reason the library could show."""
 
     models: tuple[str, ...] = ()
     no_model: str | None = None
     usgs: str | None = None
     basis: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _one_or_the_other(self):
+        if bool(self.models) == (self.no_model is not None):
+            raise ValueError("grade_tonnage names either its models or a no_model entry")
+        return self
 
 
 class Likelihoods(Contract):

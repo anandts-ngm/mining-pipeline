@@ -4,10 +4,10 @@
     "percentile": 0.99,
     "basis": "Judgement of 11 November 2026 for the owner's review. A draw stands for a deposit like those the model was built from, so none may pass the largest recorded deposit; where the source gives that deposit it is transcribed as the distribution's maximum, and where it does not a draw stops at the fitted distribution's 99th percentile. The models rest on 8 to 422 deposits, the largest of which sits near the n/(n+1) point of its own sample (the 89th to the 99.8th percentile), so the 99th keeps the tail a model of about a hundred deposits shows without drawing deposits beyond any recorded. A draw beyond the ceiling is drawn again between the highest printed percentile below the ceiling and the ceiling, so every printed percentile below the ceiling is reproduced and no draw piles up at the largest deposit."
   },
-  "status": "Reference transcription of 2026-11-03 from the USGS publications named in sources. Every number is read from the figure or table named beside it; none is estimated. Percentiles were read from the labels printed on the figures and checked against the lognormal of the same model's Appendix B mean and standard deviation; where the two differ, the printed label is kept.",
+  "status": "Reference transcription of 2026-11-03 from the USGS publications named in sources, extended on 2026-11-16 with Cu skarn (18b), distal disseminated Ag-Au (19c) and the bimodal-mafic and mafic volcanogenic massive sulphide models of Mosier, Berger and Singer (2009). Every number is read from the figure or table named beside it; none is estimated. Percentiles were read from the labels printed on the figures and checked against the lognormal of the same model's Appendix B mean and standard deviation; where the two differ, the printed label is kept. The 2009 percentiles are those of the report's Table 2, checked against its figures and its database.",
   "convention": {
     "percentiles": "The USGS prints the 90th, 50th and 10th percentiles counted from the largest deposit: its 90th percentile is the tonnage or grade that 90 % of the deposits reach or exceed. They are stored here in the ordinary sense, so p10 holds the USGS 90th percentile, p50 the median and p90 the USGS 10th percentile, and p10 <= p50 <= p90.",
-    "missing_grades": "The USGS treats a grade a deposit does not report (always a by-product) as zero. A percentile that falls among those zeros is 0 in Singer et al. (2008), Table 1, and is not drawn on the Bulletin 1693 and 2004 figures, where it is null here. deposits_reporting is the number of deposits that report the grade; deposits_reporting divided by deposits is the share of deposits with that commodity.",
+    "missing_grades": "The USGS treats a grade a deposit does not report (always a by-product) as zero. A percentile that falls among those zeros is 0 in Singer et al. (2008), Table 1, and Mosier et al. (2009), Table 2, and is not drawn on the Bulletin 1693 and 2004 figures, where it is null here. deposits_reporting is the number of deposits that report the grade; deposits_reporting divided by deposits is the share of deposits with that commodity.",
     "curves": "For tonnage and most grades the plotted curve is the lognormal with the observed mean and standard deviation; where only a small share of deposits reports a grade, and for arithmetic grades such as Fe, it was fitted by eye (Cox, Barton and Singer 1986, introduction to Bulletin 1693; Mosier and Bliss 1992, introduction to Bulletin 2004). statistics holds that mean and standard deviation as Appendix B of Bulletin 1693 prints them: log10 of tonnes for tonnage and log10 of the grade unit for most grades, taken over the deposits that report the grade.",
     "units": "Tonnage in million metric tonnes (Mt). Grades in percent (%) or grams per metric tonne (g/t), as the source plots them; W is reported as WO3."
   },
@@ -39,6 +39,14 @@
     "john_2018": {
       "citation": "John, D.A., Vikre, P.G., du Bray, E.A., Blakely, R.J., Fey, D.L., Rockwell, B.W., Mauk, J.L., Anderson, E.D. and Graybeal, F.T. (2018). Descriptive models for epithermal gold-silver deposits. U.S. Geological Survey Scientific Investigations Report 2010-5070-Q, 247 p.",
       "url": "https://doi.org/10.3133/sir20105070Q"
+    },
+    "mosier_berger_singer_2009": {
+      "citation": "Mosier, D.L., Berger, V.I. and Singer, D.A. (2009). Volcanogenic massive sulfide deposits of the world; database and grade and tonnage models. U.S. Geological Survey Open-File Report 2009-1034, 46 p. (version 1.0 of 30 April 2010), with its database (of2009-1034_data.zip: VMS.xls).",
+      "url": "https://pubs.usgs.gov/of/2009/1034/"
+    },
+    "hart_2007": {
+      "citation": "Hart, C.J.R. (2007). Reduced intrusion-related gold systems. In Goodfellow, W.D. (ed.), Mineral deposits of Canada: a synthesis of major deposit types, district metallogeny, the evolution of geological provinces, and exploration methods. Geological Association of Canada, Mineral Deposits Division, Special Publication 5, 95-112.",
+      "url": "https://www.researchgate.net/publication/277131625"
     }
   },
   "models": {
@@ -130,6 +138,21 @@
       },
       "notes": "Menzie, Singer and Mosier (1992, OFR 92-248) list the nine deposits' tonnages and grades as used by the MARK3 simulator; they publish no new percentiles."
     },
+    "cu_skarn": {
+      "label": "Cu skarn",
+      "usgs_model": "18b",
+      "source": "cox_singer_1986",
+      "citation": "Jones, G.M. and Menzie, W.D. (1986). Grade and tonnage model of Cu skarn deposits. In Cox and Singer (eds.), U.S. Geological Survey Bulletin 1693, 86-89.",
+      "deposits": 64,
+      "deposits_source": "n = 64 on Figures 58-60, p. 88-89; Appendix B, p. 295",
+      "tonnage": {"unit": "Mt", "p10": 0.034, "p50": 0.56, "p90": 9.2, "percentiles_source": "Figure 58, p. 88", "statistics": {"scale": "log10", "unit": "t", "mean": 5.747, "sd": 0.9505, "source": "Appendix B, p. 295"}, "maximum": {"value": 100, "source": "the rightmost of the deposits plotted on Figure 58, p. 88, read by pixel against the axis ticks (reading error 1.0 %; the circle sits on the 100 Mt tick); the circles of Bulletin 1693's Figures 48-49 and 107-112 sit 2-13 % right of the deposits Open-File Report 92-248 tabulates for the same models, so a maximum read from a figure may overstate the largest deposit by about that"}},
+      "grades": {
+        "Cu": {"unit": "%", "p10": 0.7, "p50": 1.7, "p90": 4.0, "percentiles_source": "Figure 59, p. 88", "deposits_reporting": 64, "deposits_reporting_source": "Appendix B, p. 295", "statistics": {"scale": "log10", "unit": "%", "mean": 0.2266, "sd": 0.2880, "source": "Appendix B, p. 295"}, "maximum": {"value": 7.04, "source": "the rightmost of the deposits plotted on Figure 59, p. 88, read by pixel against the axis ticks (reading error 0.4 %); the circles of Bulletin 1693's Figures 48-49 and 107-112 sit 2-13 % right of the deposits Open-File Report 92-248 tabulates for the same models, so a maximum read from a figure may overstate the largest deposit by about that"}},
+        "Ag": {"unit": "g/t", "p10": null, "p50": null, "p90": 36, "percentiles_source": "Figure 60A, p. 89", "deposits_reporting": 15, "deposits_reporting_source": "Appendix B, p. 295", "statistics": {"scale": "log10", "unit": "g/t", "mean": 1.331, "sd": 0.6955, "source": "Appendix B, p. 295"}, "maximum": {"value": 521, "source": "the rightmost of the deposits plotted on Figure 60A, p. 89, read by pixel against the axis ticks (reading error 0.7 %); the circles of Bulletin 1693's Figures 48-49 and 107-112 sit 2-13 % right of the deposits Open-File Report 92-248 tabulates for the same models, so a maximum read from a figure may overstate the largest deposit by about that"}},
+        "Au": {"unit": "g/t", "p10": null, "p50": null, "p90": 2.8, "percentiles_source": "Figure 60B, p. 89", "deposits_reporting": 16, "deposits_reporting_source": "Appendix B, p. 295", "statistics": {"scale": "log10", "unit": "g/t", "mean": 0.2496, "sd": 0.6107, "source": "Appendix B, p. 295"}, "maximum": {"value": 12.8, "source": "the rightmost of the deposits plotted on Figure 60B, p. 89, read by pixel against the axis ticks (reading error 0.7 %); the circles of Bulletin 1693's Figures 48-49 and 107-112 sit 2-13 % right of the deposits Open-File Report 92-248 tabulates for the same models, so a maximum read from a figure may overstate the largest deposit by about that"}}
+      },
+      "notes": "Data restricted to Cu skarns associated with barren stocks, as Einaudi and others (1981) recommend; some data are for districts (the model's comments). The model gives Cu, Ag and Au only: no Mo grade. Figure 60 prints only the percentile counted from the top for Ag and Au, which 15 and 16 of the 64 deposits report. Its curves lie above the lognormal of their Appendix B statistics: at that rank among the reporting deposits the statistics give about 29 g/t Ag and 2.5 g/t Au against the printed 36 and 2.8. Both are transcribed as printed; the draws follow the statistics, as for every by-product Appendix B gives."
+    },
     "zn_pb_skarn": {
       "label": "Zn-Pb skarn",
       "usgs_model": "18c",
@@ -175,6 +198,20 @@
         "Au": {"unit": "g/t", "p10": null, "p50": 0.19, "p90": 4.4, "percentiles_source": "Figure 74, p. 104", "deposits_reporting": 35, "deposits_reporting_source": "Appendix B, p. 296", "statistics": {"scale": "log10", "unit": "g/t", "mean": -0.1462, "sd": 0.7319, "source": "Appendix B, p. 296"}, "maximum": {"value": 18.4, "source": "the rightmost of the deposits plotted on Figure 74, p. 104, read by pixel against the axis ticks (reading error 0.6 %); the circles of Bulletin 1693's Figures 48-49 and 107-112 sit 2-13 % right of the deposits Open-File Report 92-248 tabulates for the same models, so a maximum read from a figure may overstate the largest deposit by about that"}}
       },
       "notes": "Districts with combined production and reserves of at least 100,000 t; many U.S. tonnages are production only and so biased low, and zinc grades may be under-reported. Lead grade is correlated with silver (r = 0.55, n = 45) (the model's comments)."
+    },
+    "distal_disseminated_ag_au": {
+      "label": "Distal disseminated Ag-Au",
+      "usgs_model": "19c",
+      "source": "bliss_1992",
+      "citation": "Cox, D.P. and Singer, D.A. (1992). Grade and tonnage model of distal disseminated Ag-Au. In Bliss (ed.), U.S. Geological Survey Bulletin 2004, 20-22.",
+      "deposits": 10,
+      "deposits_source": "Table 5, p. 20 (10 deposits); n = 10 on Figures 5-7, p. 21-22",
+      "tonnage": {"unit": "Mt", "p10": 0.67, "p50": 7.4, "p90": 82, "percentiles_source": "Figure 5, p. 21", "maximum": {"value": 81, "source": "Bulletin 2004, Table 5, p. 20 (Cox and Singer, in Bliss 1992): Cove (Nevada), 81 Mt; it lies just below the curve's printed 90th percentile of 82 Mt, so tonnage draws beyond it are drawn again between the printed median and 81 Mt"}},
+      "grades": {
+        "Au": {"unit": "g/t", "p10": null, "p50": 1.1, "p90": 5, "percentiles_source": "Figure 6, p. 21", "deposits_reporting": 7, "deposits_reporting_source": "Table 5, p. 20: deposits with a gold grade above zero", "maximum": {"value": 4.8, "source": "Bulletin 2004, Table 5, p. 20 (Cox and Singer, in Bliss 1992): Star Pointer (Nevada), 4.8 g/t Au; it lies just below the curve's printed 5 g/t"}},
+        "Ag": {"unit": "g/t", "p10": 5.9, "p50": 42, "p90": 300, "percentiles_source": "Figure 7, p. 22", "deposits_reporting": 10, "deposits_reporting_source": "Table 5, p. 20: deposits with a silver grade above zero", "maximum": {"value": 245, "source": "Bulletin 2004, Table 5, p. 20 (Cox and Singer, in Bliss 1992): Hardshell (Arizona), 245 g/t Ag; it lies below the curve's printed 300 g/t"}}
+      },
+      "notes": "Ten deposits: estimated premining tonnages and grades, at the lowest cutoff grade where several estimates exist; no significant correlations between grades and tonnages (the model's comments). The descriptive model (Cox, Bulletin 2004, p. 19) quotes Ag:Au ratios that do not all follow from Table 5 (Candelaria 400:1 against the table's 263:1, Purisima Concepcion 51:1 against 2.4:1, Taylor 143:1 where the table gives no gold); Figures 5-7 plot Table 5, so the table is kept."
     },
     "polymetallic_veins": {
       "label": "Polymetallic veins (base-metal type)",
@@ -310,13 +347,47 @@
         "Cu": {"unit": "%", "p10": null, "p50": 0.05, "p90": 5.0, "percentiles_source": "Figure 123, p. 161", "deposits_reporting": 5, "deposits_reporting_source": "Appendix B, p. 298", "statistics": {"scale": "log10", "unit": "%", "mean": -0.6255, "sd": 1.045, "source": "Appendix B, p. 298"}, "maximum": {"value": 5.25, "source": "the rightmost of the deposits plotted on Figure 123, p. 161, read by pixel against the axis ticks (reading error 0.4 %); the circles of Bulletin 1693's Figures 48-49 and 107-112 sit 2-13 % right of the deposits Open-File Report 92-248 tabulates for the same models, so a maximum read from a figure may overstate the largest deposit by about that"}}
       },
       "notes": "Eight deposits only. The Au curve's printed median and its percentile counted from the top lie above the lognormal of the Appendix B mean and S.D.; the printed labels are kept."
+    },
+    "vms_bimodal_mafic_2009": {
+      "label": "Volcanogenic massive sulphide, bimodal-mafic (Cu-Zn)",
+      "usgs_model": "bimodal-mafic VMS (Mosier, Berger and Singer 2009; the Urals type, and the bimodal-mafic group of Franklin et al. 2005)",
+      "source": "mosier_berger_singer_2009",
+      "citation": "Mosier, Berger and Singer (2009), Table 2, p. 6; Figures 9-14, p. 13-16; Appendix A, p. 34-35.",
+      "deposits": 272,
+      "deposits_source": "Table 2, p. 6; n = 272 on Figures 9-14; Appendix A, p. 34",
+      "tonnage": {"unit": "Mt", "p10": 0.14, "p50": 1.9, "p90": 31, "percentiles_source": "Table 2, p. 6; Figure 9, p. 13", "maximum": {"value": 469, "source": "Open-File Report 2009-1034 database (VMS.xls): Gaiskoe (Russia), 469 Mt, the largest of the 272 bimodal-mafic deposits with a tonnage"}},
+      "grades": {
+        "Cu": {"unit": "%", "p10": 0.35, "p50": 1.4, "p90": 3.5, "percentiles_source": "Table 2, p. 6; Figure 10, p. 14", "deposits_reporting": 267, "deposits_reporting_source": "Appendix A, p. 35; the report's database (VMS.xls) gives the same count", "maximum": {"value": 9.01, "source": "Open-File Report 2009-1034 database (VMS.xls): Eulaminna (Australia), 9.01 % Cu, the largest of the 272 bimodal-mafic deposits with a tonnage"}},
+        "Zn": {"unit": "%", "p10": 0.0, "p50": 1.7, "p90": 8.2, "percentiles_source": "Table 2, p. 6; Figure 11, p. 14", "deposits_reporting": 217, "deposits_reporting_source": "Appendix A, p. 35; the report's database (VMS.xls) gives the same count", "maximum": {"value": 21.0, "source": "Open-File Report 2009-1034 database (VMS.xls): Ore Hill (United States), 21.0 % Zn, the largest of the 272 bimodal-mafic deposits with a tonnage"}},
+        "Pb": {"unit": "%", "p10": 0.0, "p50": 0.0, "p90": 0.7, "percentiles_source": "Table 2, p. 6; Figure 12, p. 15", "deposits_reporting": 77, "deposits_reporting_source": "Appendix A, p. 35; the report's database (VMS.xls) gives the same count", "maximum": {"value": 11.4, "source": "Open-File Report 2009-1034 database (VMS.xls): Ore Hill (United States), 11.4 % Pb, the largest of the 272 bimodal-mafic deposits with a tonnage"}},
+        "Au": {"unit": "g/t", "p10": 0.0, "p50": 0.24, "p90": 2.5, "percentiles_source": "Table 2, p. 6; Figure 13, p. 15", "deposits_reporting": 158, "deposits_reporting_source": "Appendix A, p. 35; the report's database (VMS.xls) gives the same count", "maximum": {"value": 7.9, "source": "Open-File Report 2009-1034 database (VMS.xls): Barrett (United States), 7.9 g/t Au, the largest of the 272 bimodal-mafic deposits with a tonnage"}},
+        "Ag": {"unit": "g/t", "p10": 0.0, "p50": 9.5, "p90": 59, "percentiles_source": "Table 2, p. 6; Figure 14, p. 16", "deposits_reporting": 172, "deposits_reporting_source": "Appendix A, p. 35; the report's database (VMS.xls) gives the same count", "maximum": {"value": 603, "source": "Open-File Report 2009-1034 database (VMS.xls): Suriana (Mexico), 603 g/t Ag, the largest of the 272 bimodal-mafic deposits with a tonnage"}}
+      },
+      "notes": "Host rocks within 5 km dominantly mafic (andesite to basalt) with 10 to 40 % rhyolite to dacite (p. 5, 7). The report updates Bulletin 1693's VMS models; its Table 1 (p. 4) places the Urals type here. Cu, Zn and Au grades depart from lognormal at the 1 % level (Shapiro-Wilk), which the report puts down to a few very low or very high grades (p. 5-6). The report prints percentiles only (no log means or standard deviations); a grade it gives no more than one percentile above zero for (Pb here) is not drawn. The database reproduces Table 2's 272 deposits and every reporting count of Appendix A."
+    },
+    "vms_mafic_2009": {
+      "label": "Volcanogenic massive sulphide, mafic (Cu; Cyprus and Besshi type)",
+      "usgs_model": "mafic VMS (Mosier, Berger and Singer 2009), which joins Bulletin 1693's Cyprus (24a) and Besshi (24b) models",
+      "source": "mosier_berger_singer_2009",
+      "citation": "Mosier, Berger and Singer (2009), Table 2, p. 6; Figures 15-19, p. 16-18; Appendix A, p. 40.",
+      "deposits": 174,
+      "deposits_source": "Table 2, p. 6; n = 174 on Figures 15-19; Appendix A, p. 40",
+      "tonnage": {"unit": "Mt", "p10": 0.03, "p50": 0.74, "p90": 15, "percentiles_source": "Table 2, p. 6; Figure 15, p. 16", "maximum": {"value": 67.1, "source": "Open-File Report 2009-1034 database (VMS.xls): Hidden Creek (Anyox, Canada), 67.1 Mt, the largest of the 175 mafic deposits with a tonnage there (Table 2 counts 174)"}},
+      "grades": {
+        "Cu": {"unit": "%", "p10": 0.61, "p50": 1.7, "p90": 4.1, "percentiles_source": "Table 2, p. 6; Figure 16, p. 17", "deposits_reporting": 173, "deposits_reporting_source": "Appendix A, p. 40 (the report's database gives 174 of its 175)", "maximum": {"value": 10.0, "source": "Open-File Report 2009-1034 database (VMS.xls): Betts Cove (Canada), 10.0 % Cu, the largest of the 175 mafic deposits with a tonnage there (Table 2 counts 174)"}},
+        "Zn": {"unit": "%", "p10": 0.0, "p50": 0.0, "p90": 2.1, "percentiles_source": "Table 2, p. 6; Figure 17, p. 17", "deposits_reporting": 58, "deposits_reporting_source": "Appendix A, p. 40; the report's database (VMS.xls) gives the same count", "maximum": {"value": 14.65, "source": "Open-File Report 2009-1034 database (VMS.xls): Hixbar (Philippines), 14.65 % Zn, the largest of the 175 mafic deposits with a tonnage there (Table 2 counts 174)"}},
+        "Pb": {"unit": "%", "p10": 0.0, "p50": 0.0, "p90": 0.0, "percentiles_source": "Table 2, p. 6 (no figure)", "deposits_reporting": 13, "deposits_reporting_source": "counted in the report's database (VMS.xls): mafic deposits with a tonnage and a lead grade above zero; Appendix A gives no lead count", "maximum": {"value": 6.7, "source": "Open-File Report 2009-1034 database (VMS.xls): Laochang (China), 6.7 % Pb, the largest of the 175 mafic deposits with a tonnage there (Table 2 counts 174)"}},
+        "Au": {"unit": "g/t", "p10": 0.0, "p50": 0.0, "p90": 1.7, "percentiles_source": "Table 2, p. 6 and Appendix A, p. 40 (Figure 18, p. 18, prints 1.8; the database gives 1.76)", "deposits_reporting": 71, "deposits_reporting_source": "Appendix A, p. 40 (the report's database gives 72 of its 175)", "maximum": {"value": 11.0, "source": "Open-File Report 2009-1034 database (VMS.xls): Sababablanca (Colombia), 11.0 g/t Au, the largest of the 175 mafic deposits with a tonnage there (Table 2 counts 174)"}},
+        "Ag": {"unit": "g/t", "p10": 0.0, "p50": 0.0, "p90": 33, "percentiles_source": "Table 2, p. 6; Figure 19, p. 18", "deposits_reporting": 70, "deposits_reporting_source": "Appendix A, p. 40; the report's database (VMS.xls) gives the same count", "maximum": {"value": 785, "source": "Open-File Report 2009-1034 database (VMS.xls): Samatosum (Canada), 785 g/t Ag, the largest of the 175 mafic deposits with a tonnage there (Table 2 counts 174)"}}
+      },
+      "notes": "Host rocks within 5 km dominantly mafic (andesitic basalt to basalt), with ophiolitic gabbro, diabase and ultramafic rocks or abundant pelites, felsic volcanic rocks under 5 % (p. 5, 7); the pelite-mafic (Besshi) and mafic (Cyprus) groups did not differ, so the report joins them. Tonnage departs from lognormal at the 1 % level (Shapiro-Wilk) because of a few very large deposits (p. 5). The report prints percentiles only; Zn, Pb, Au and Ag, of which it gives no more than one percentile above zero, are not drawn, so the model values copper alone. The database holds 175 mafic deposits with a tonnage against Table 2's 174; the seven deposits Appendix A (p. 29) names as added after the analyses have no tonnage there, so which deposit is extra is not known, and a maximum read from the database may belong to it."
     }
   },
   "no_model": {
     "intrusion_related_gold": {
       "label": "Intrusion-related gold (reduced, Thompson et al. 1999)",
-      "reason": "The USGS has published no grade-tonnage model for intrusion-related gold. Bulletins 1693 and 2004 hold none, and Schmidt et al. (2007, SIR 2007-5039) state that no grade and tonnage models for either deep or shallow-to-intermediate level intrusion-related gold deposits have yet been published; they list 13 shallow-to-intermediate deposits (their table 7, production and resources of mixed category) as a preliminary model for one assessment but print no percentiles. The low-sulfide Au-quartz vein and Au skarn models are different deposit types and are not substituted.",
-      "sources": ["cox_singer_1986", "bliss_1992", "schmidt_2007"]
+      "reason": "The USGS has published no grade-tonnage model for intrusion-related gold. Bulletins 1693 and 2004 hold none, and Schmidt et al. (2007, SIR 2007-5039) state that no grade and tonnage models for either deep or shallow-to-intermediate level intrusion-related gold deposits have yet been published; they list 13 shallow-to-intermediate deposits (their table 7, production and resources of mixed category) as a preliminary model for one assessment but print no percentiles. Hart (2007, p. 97 and Figure 3), the synthesis of reduced intrusion-related gold systems, plots the grades and tonnages of the suggested deposits, open symbols marking the disputed ones, and states only a likely range (10 to 300 Mt at 0.7 to 1.5 g/t Au), not a distribution. A search of the USGS publications on 16 November 2026 found no later model. The nearest published models, low-sulfide Au-quartz veins (36a, Bulletin 1693), Au skarn and sediment-hosted Au (Open-File Report 2014-1074), describe other deposit types and are not substituted.",
+      "sources": ["cox_singer_1986", "bliss_1992", "schmidt_2007", "hart_2007"]
     },
     "w_greisen": {
       "label": "W greisen",

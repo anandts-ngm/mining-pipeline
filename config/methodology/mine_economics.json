@@ -190,6 +190,40 @@
         "Sn": {"value": 0.715, "source": "Taronga tin, Australia, coarse gravity testwork (2024): 71.5 % at 0.11 % Sn head", "review": "proposed"},
         "WO3": {"value": 0.743, "source": "Mt Mulgine, Australia, maiden Ore Reserve (ASX release, 29 January 2021): WO3 74.3 % by gravity and flotation", "review": "proposed"}
       }
+    },
+    "cu_au_skarn": {
+      "method": {"value": "underground_selective", "source": "Judgement for the owner's review: the Cu skarn model's deposits are small lenses along the contact (median 0.56 Mt, nine in ten under 9.2 Mt; Jones and Menzie 1986, Bulletin 1693, Figure 58), which are stoped, as the Fe-Zn skarn", "review": "proposed"},
+      "underground_method": {"value": "underground_selective", "source": "As its method", "review": "proposed"},
+      "processing_route": {"value": "base_metal_plant", "source": "Judgement for the owner's review: a small sulphide flotation concentrator. The small concentrator of the Prairie Creek PEA (2021) is the nearest published capital at the model's tonnages; the Kharmagtai plant (26 Mtpa) is two orders of magnitude larger than their rates", "review": "proposed"},
+      "processing_cost_usd_per_t": {"value": 38.76, "source": "Prairie Creek PEA (NorZinc, 21 October 2021), Table 3: processing 26.64 and G&A 12.12 USD per tonne milled; no Cu skarn concentrator cost was found", "review": "proposed"},
+      "recoveries": {
+        "Cu": {"value": 0.82, "source": "Oyu Tolgoi TRS 2022, Tables 10-21 and 10-22, p. 111: Heruga Cu-Au-Mo 82 % by sulphide flotation (Kharmagtai PFS: 82 % overall). No Cu skarn recovery was found; judgement that chalcopyrite floats as from a porphyry ore", "review": "proposed"},
+        "Au": {"value": 0.73, "source": "Oyu Tolgoi TRS 2022, Tables 10-21 and 10-22, p. 111: Heruga Au 73 % to the copper concentrate; transferred as the copper recovery is", "review": "proposed"},
+        "Ag": {"value": 0.78, "source": "Oyu Tolgoi TRS 2022, Tables 10-21 and 10-22, p. 111: Heruga Ag 78 % to the copper concentrate; transferred as the copper recovery is", "review": "proposed"}
+      }
+    },
+    "cu_zn_vms": {
+      "method": {"value": "underground_selective", "source": "Judgement for the owner's review: the massive sulphide lenses of the two models (medians 1.9 and 0.74 Mt; Mosier, Berger and Singer 2009, Table 2) are stoped; a large lens at the surface may be pitted, which this valuation does not separate", "review": "proposed"},
+      "underground_method": {"value": "underground_selective", "source": "As its method", "review": "proposed"},
+      "processing_route": {"value": "base_metal_plant", "source": "Judgement for the owner's review: a copper-zinc-lead flotation concentrator; the small two-product concentrator of the Prairie Creek PEA (2021) stands in, no massive sulphide concentrator study having been read", "review": "proposed"},
+      "processing_cost_usd_per_t": {"value": 38.76, "source": "Prairie Creek PEA (NorZinc, 21 October 2021), Table 3: processing 26.64 and G&A 12.12 USD per tonne milled", "review": "proposed"},
+      "recoveries": {
+        "Cu": {"value": 0.82, "source": "Oyu Tolgoi TRS 2022, Tables 10-21 and 10-22, p. 111: Heruga Cu 82 % by sulphide flotation. No massive sulphide recovery was found; judgement that chalcopyrite floats as from a porphyry ore", "review": "proposed"},
+        "Zn": {"value": 0.857, "source": "Prairie Creek PEA (2021): Zn 85.7 %", "review": "proposed"},
+        "Pb": {"value": 0.865, "source": "Prairie Creek PEA (2021): Pb 86.5 %", "review": "proposed"},
+        "Ag": {"value": 0.946, "source": "Prairie Creek PEA (2021): Ag 86.8 % to the lead and 7.8 % to the zinc concentrate", "review": "proposed"},
+        "Au": {"value": 0.0, "source": "No gold recovery was found for a massive sulphide concentrator: by-product gold is not valued until the owner gives one, as for the polymetallic vein", "review": "proposed"}
+      }
+    },
+    "pyritic_silicified_replacement": {
+      "method": {"value": "open_pit", "source": "Judgement for the owner's review: Ag-Au disseminated in silicified rock is bulk mined in a pit where it reaches near the surface (the distal disseminated Ag-Au model's median deposit is 7.4 Mt; Cox and Singer 1992, Bulletin 2004, Figure 5)", "review": "proposed"},
+      "underground_method": {"value": "underground_selective", "source": "Judgement for the owner's review: a body too deep for a pit is too small to cave (median 7.4 Mt), so it would be stoped", "review": "proposed"},
+      "processing_route": {"value": "carbon_in_pulp", "source": "Cyanide leach and carbon-in-pulp for disseminated gold and silver, as for the epithermal Ag-Au model (Bayan Khundii updated FS 2023)", "review": "proposed"},
+      "processing_cost_usd_per_t": {"value": 46.0, "source": "Bayan Khundii gold, Mongolia, updated feasibility study (Erdene, 15 August 2023), Table 7: processing 41 and G&A 5 USD per tonne (carbon-in-pulp)", "review": "proposed"},
+      "recoveries": {
+        "Au": {"value": 0.93, "source": "Bayan Khundii updated FS (2023): 93 % life-of-mine gold recovery, carbon-in-pulp", "review": "proposed"},
+        "Ag": {"value": 0.0, "source": "No sourced silver recovery for a cyanide plant was found: silver is not valued until the owner gives one (the distal disseminated model is silver-rich, median 42 g/t Ag, so its value is understated)", "review": "proposed"}
+      }
     }
   }
 }
