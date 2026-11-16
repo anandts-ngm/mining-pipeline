@@ -120,6 +120,9 @@ class PackageSettings(BaseModel):
     doi_fade_floor: float = Field(default=1.0, ge=0, le=1)
     doi_fade_band: float = Field(default=0.2, ge=0)
     mag_smooth_m: float = Field(default=12.5, ge=0)
+    #: The IP panels take the same display smoothing as the susceptibility (the owner's
+    #: request of 16 November 2026 that both be drawn alike); 0 draws them as interpolated.
+    ip_smooth_m: float = Field(default=12.5, ge=0)
     structure_distance_m: float = Field(
         default=50.0,
         gt=0,

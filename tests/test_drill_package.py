@@ -1018,3 +1018,25 @@ def test_a_trench_attitude_is_drawn_as_its_pole_on_a_lower_hemisphere_equal_area
     # Dipping 60 south-west: the pole plunges 30 north-east, sqrt(2) sin 30 from the centre.
     assert np.hypot(x[3], y[3]) == pytest.approx(np.sqrt(2.0) * 0.5)
     assert x[3] > 0 and y[3] > 0
+
+
+def test_ip_panels_are_smoothed_for_display_line_by_line_as_the_susceptibility_is():
+    """The IP panels take the susceptibility's display smoothing, within each line's columns:
+    two lines are never blended, resistivity is smoothed in log10, and no smoothing returns the
+    interpolated field."""
+
+    from mining_pipeline.products.drill_package_sections import ip_display
+
+    values = np.full((20, 40), 10.0)
+    values[:, 20:] = 1000.0
+    values[10, 5] = 400.0
+    pick = np.r_[np.zeros(20, int), np.ones(20, int)]
+    shown = ip_display(values, pick, 2.0, log=True)
+    # The second line's columns stay at its own value: the first line's are not blended in.
+    np.testing.assert_allclose(shown[:, 20:], 1000.0)
+    # The spike spreads in log10 within its own line and stays below its own value.
+    assert 10.0 < shown[10, 5] < 400.0 and shown[10, 7] > 10.0
+    assert np.isclose(shown[0, 0], 10.0)
+    linear = ip_display(values, pick, 2.0, log=False)
+    assert linear[10, 5] > shown[10, 5]
+    assert ip_display(values, pick, 0.0, log=True) is values

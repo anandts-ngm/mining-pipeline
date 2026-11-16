@@ -762,6 +762,13 @@ def methods(D: PackageDrawing) -> list[str]:
             f"{settings.mag_smooth_m:g} m; its scale, DOI line and quoted values use the "
             "unsmoothed field."
         )
+    if settings.ip_smooth_m > 0:
+        geophysics += (
+            f" The drawn chargeability and resistivity (in log10) are smoothed the same way, by a "
+            f"Gaussian of sigma {settings.ip_smooth_m:g} m within each IP line's columns, so two "
+            "lines are never blended; their stretches, the chargeable contour, the DOI line and "
+            "quoted values use the unsmoothed field."
+        )
     ip_rule = (
         "the base of the deepest admitted cell"
         if deepest

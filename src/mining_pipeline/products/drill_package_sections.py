@@ -240,6 +240,24 @@ def ip_doi_surfaces(D: PackageDrawing, L) -> None:
     L.display["doi_surface"] = surface
 
 
+def ip_display(values, pick, sigma_px: float, *, log: bool):
+    """An IP field as drawn: each line's columns (``pick``) smoothed by ``masked_gaussian`` on
+    their own, as the susceptibility is, so a section crossing two lines never blends one line's
+    values into the other's, whose stretch and receiver window differ. Resistivity (``log``) is
+    smoothed in log10, the scale it is drawn on."""
+
+    if not sigma_px > 0:
+        return values
+    out = np.full(values.shape, np.nan)
+    field = np.log10(np.maximum(values, 1e-12)) if log else values
+    field = np.where(np.isfinite(values), field, np.nan)
+    for k in np.unique(pick[pick >= 0]):
+        columns = (pick == k)[None, :]
+        smoothed = masked_gaussian(np.where(columns, field, np.nan), sigma_px)
+        out = np.where(columns, 10.0**smoothed if log else smoothed, out)
+    return out
+
+
 def masked_gaussian(values, sigma_px: float):
     """A section field smoothed by a Gaussian of ``sigma_px`` pixels in both axes, normalised by
     the smoothed mask of its finite cells, so values near the ground and the model's edge neither
@@ -411,6 +429,13 @@ class Section:
         for v in self.fine.values():
             if v.ndim == 2:
                 v[self.fair] = np.nan
+        for name in ("chargeability_mv_v", "resistivity_ohm_m"):
+            self.fine[f"{name}_display"] = ip_display(
+                self.fine[name],
+                self.fine_pick,
+                S.settings.ip_smooth_m / DISPLAY_STEP_M,
+                log=name == "resistivity_ohm_m",
+            )
         FE, FN = np.broadcast_to(fe[None, :], FX.shape), np.broadcast_to(fn[None, :], FX.shape)
         self.mag_points: np.ndarray | None = np.c_[FE[~self.fair], FN[~self.fair], FZ[~self.fair]]
         self.labels: list = []
@@ -1076,7 +1101,7 @@ def draw_panel(
         picks = sec.fine_pick[sec.fine_pick >= 0]
         for k in sorted(set(picks.tolist())):
             L = S.ip_lines[k]
-            this_line = np.where((sec.fine_pick == k)[None, :], values, np.nan)
+            this_line = np.where((sec.fine_pick == k)[None, :], sec.fine[f"{name}_display"], np.nan)
             norm = L.display["charge_norm"] if kind == "charge" else L.display["rho_norm"]
             draw_field(ax, sec, this_line, norm, alpha=alpha, extent=sec.fine_extent, cmap=cmap)
         if len(picks):
@@ -1113,6 +1138,8 @@ def draw_panel(
             norm = D.norms[name]
             unit = "mV/V" if kind == "charge" else "ohm m, log10"
         image = plt.cm.ScalarMappable(norm=norm, cmap=cmap)
+        if S.settings.ip_smooth_m > 0:
+            unit += f"\nsmoothed for display, σ {S.settings.ip_smooth_m:g} m"
     line = sec.fine.get(f"line:{doi_name}")
     if line is not None and np.isfinite(line).any():
         ax.plot(sec.fxs, line, zorder=4, **DOI_LINE)
@@ -1248,6 +1275,7 @@ def palette_name(quantity: str) -> str:
 
 def colour_caption(D: PackageDrawing) -> str:
     smooth = D.scene.settings.mag_smooth_m
+    ip_smooth = D.scene.settings.ip_smooth_m
     return (
         f"Colours: chargeability {palette_name('chargeability')}, linear, each IP line over the 2nd-98th "
         "percentile of its cells inside the DOI, dashed contour at its chargeable threshold; resistivity "
@@ -1256,8 +1284,14 @@ def colour_caption(D: PackageDrawing) -> str:
         f"(the larger of {CHI_DISPLAY_FLOOR_SI:g} SI and the area's 98th percentile inside the magnetic DOI, rounded "
         "up), higher values saturate"
         + (
-            f", smoothed for display with a Gaussian of σ {smooth:g} m (quoted values unsmoothed)."
+            f", smoothed for display with a Gaussian of σ {smooth:g} m (quoted values unsmoothed)"
             if smooth > 0
+            else ""
+        )
+        + (
+            f"; chargeability and resistivity smoothed for display the same way, σ {ip_smooth:g} m, each "
+            "line on its own (the stretch, the chargeable contour and quoted values unsmoothed)."
+            if ip_smooth > 0
             else "."
         )
     )
@@ -1403,7 +1437,7 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
         f"{search.get('sd_azimuth_deg_per_100m', 2.0)} deg/100 m azimuth, {search.get('sd_dip_deg_per_100m', 1.0)} "
         f"deg/100 m dip, {search.get('setout_sd_m', 2.0)} m set-out). Thick part = p50 target entry to exit; black "
         f"bars = p10 and p90 entry and exit; dots every 50 m. Magenta = target volume{S.at}. IP and magnetics "
-        f"interpolated between cell centres; {doi_caption(D)}; IP within the electrode spread. Colours: see the key."
+        f"interpolated between cell centres{', then smoothed for display' if S.settings.mag_smooth_m > 0 or S.settings.ip_smooth_m > 0 else ''}; {doi_caption(D)}; IP within the electrode spread. Colours: see the key."
     )
     fig.suptitle(
         f"{S.title}: {d['label']}{S.at} - vertical section along the hole, true scale (1:1); azimuth "
