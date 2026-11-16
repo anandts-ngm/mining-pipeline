@@ -44,12 +44,13 @@ class RasterTerrain:
                 ]
             )
             xx, yy = target.transform(p[:, 0], p[:, 1])
-            self.resolution_m = float(
-                min(
-                    np.hypot(np.diff(xx[:2]), np.diff(yy[:2]))[0],
-                    np.hypot(xx[2] - xx[0], yy[2] - yy[0]),
-                )
+            #: One column and one row of the raster in the target CRS's metres, at its middle:
+            #: a geographic raster's cell is narrower east to west than north to south.
+            self.cell_xy_m = (
+                float(np.hypot(xx[1] - xx[0], yy[1] - yy[0])),
+                float(np.hypot(xx[2] - xx[0], yy[2] - yy[0])),
             )
+            self.resolution_m = min(self.cell_xy_m)
             self.array = (
                 read_elevation(ds).filled(np.nan)
                 if ds.width * ds.height * 8 <= cache_bytes
@@ -141,6 +142,10 @@ class SceneRasterTerrain:
     @property
     def resolution_m(self):
         return self.native.resolution_m
+
+    @property
+    def cell_xy_m(self):
+        return self.native.cell_xy_m
 
     def __call__(self, eastings, northings):
         values = self.native(eastings, northings)

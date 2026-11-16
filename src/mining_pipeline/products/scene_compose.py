@@ -43,7 +43,7 @@ def write_scene_html(
     blocks: Sequence[dict] = (),
     terrain_of=None,
     terrain_name: str = "the registered DEM",
-    terrain_cells: int = 192,
+    terrain_cells: int | None = None,
     filename: str | None = None,
     method: str = "magnetics",
     scene_notes: Sequence[str] = (),
@@ -398,8 +398,12 @@ def shell_colour(
     return color_ramps.sample(color_ramps.palette_of(SHELL_PALETTES.get(key, key)), position)
 
 
-def _scene_terrain(terrain_of, surfaces, bounds, name: str, cells: int = 192) -> dict | None:
-    """The terrain grid for a scene: over every drape, or over the bodies when there is none."""
+def _scene_terrain(
+    terrain_of, surfaces, bounds, name: str, cells: int | None = None
+) -> dict | None:
+    """The terrain grid for a scene: over every drape, or over the bodies when there is none, at
+    ``cells`` nodes along its longer side or, without them, at the terrain's own cell
+    (``bodies.terrain_grid``)."""
 
     if terrain_of is None:
         return None
@@ -450,6 +454,22 @@ def png_data_uri(rgb: np.ndarray) -> str:
     buffer = io.BytesIO()
     image.save(buffer, format="PNG", optimize=True)
     return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def ground_image(rgba: np.ndarray, extent, *, classes: bool = False) -> dict:
+    """A draped image's own fields: the PNG at the image's own pixels, north row first, the
+    pixels across and up (``pixels``), the ground cell each stands for (``cell_m``, east and
+    north) and how the page samples between pixels (``interpolation``): ``nearest`` for a class
+    image, whose classes must never blend into a colour no class has, else ``linear``."""
+
+    height, width = np.shape(rgba)[:2]
+    west, south, east, north = (float(value) for value in extent)
+    return {
+        "image": png_data_uri(rgba),
+        "pixels": [int(width), int(height)],
+        "cell_m": [(east - west) / width, (north - south) / height],
+        "interpolation": "nearest" if classes else "linear",
+    }
 
 
 def textured_mesh(

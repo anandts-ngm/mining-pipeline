@@ -475,7 +475,7 @@
     "interpretation.scene": {
       "specification": {
         "margin_m": 500.0,
-        "terrain_cells": 256,
+        "terrain_cells": null,
         "elements": [
           "Cu",
           "Zn",
@@ -506,7 +506,7 @@
       "basis": {
         "magnetic_shells": "Owner's decision of 12 November 2026: each magnetic model lists only its susceptibility at 0.01 SI (shown when the view opens), its susceptibility at 0.05 SI and its magnetisation amplitude at 0.01 SI. Fixed levels in SI read alike in every model, area and licence, where a percentile shell is relative to its own model: 0.01 SI is magnetite-bearing rock, 0.05 SI a strongly magnetite-rich core. A model with no shell at a level shows nothing there and says so; its other shells stay in its run, its package and their QGIS projects.",
         "margin_m": "The view draws 500 m of ground around the licence, the margin the magnetic inversions model around a declared area.",
-        "terrain_cells": "The ground is drawn as a mesh of 256 cells along its longer side.",
+        "terrain_cells": "No fixed count: the ground mesh takes the terrain raster's own cell, one node per raster column and row over the view (19.6 by 27.8 m on Nudengiin Khar's GEDTM30 of 0.00025 degrees, 142,896 nodes, where 256 nodes a side gave 48 by 25 m facets), so every image draped on it follows all the relief the raster resolves. Judgement: it is coarsened evenly only beyond 262,144 nodes (bodies.MAX_TERRAIN_VERTICES), which keeps the ground within about 6.3 MB of the page. A licence that declares a count names it under standard_exceptions.",
         "elements": "Owner's decision of 11 November 2026: the view's surface and drill-hole elements are the union of the licences' sets, Cu Zn Pb Mo Au As Fe, drawn where a population reports them and the laboratory gate lets a pXRF element through."
       }
     }

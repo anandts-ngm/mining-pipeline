@@ -25,7 +25,7 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.values import finite_float, optional_finite
 from mining_pipeline.products import color_ramps, map_sheets
-from mining_pipeline.products.scene_compose import png_data_uri, textured_mesh
+from mining_pipeline.products.scene_compose import ground_image, textured_mesh
 
 __all__ = [
     "MAGNETIC_DRAPE_GRIDS",
@@ -133,7 +133,7 @@ def hillshade_drape(terrain: Path, extent, epsg: int) -> dict | None:
     return {
         "name": "Terrain hillshade (sun 315/45)",
         "extent": [float(west), float(south), float(east), float(north)],
-        "image": png_data_uri(rgb),
+        **ground_image(rgb, extent),
         "role": "terrain_context",
         "legend": legend_record(
             "hillshade",
@@ -217,12 +217,14 @@ def magnetic_field_drapes(run: Path, label: str, seen: set[str] | None = None) -
             bounds = source.bounds
         scale = magnetic_grids.scale(product, grid)
         described = grid_product(product)
+        extent = [bounds.left, bounds.bottom, bounds.right, bounds.top]
         found.append(
             {
                 "name": f"{described.title} ({described.unit}) · {survey} · {label}",
-                "extent": [bounds.left, bounds.bottom, bounds.right, bounds.top],
-                # A GeoTIFF band is north-row-first, as the drape's image is.
-                "image": png_data_uri(color_ramps.colourize(grid, scale)),
+                "extent": extent,
+                # A GeoTIFF band is north-row-first, as the drape's image is, and each cell of
+                # the grid is one pixel of it.
+                **ground_image(color_ramps.colourize(grid, scale), extent),
                 "role": "observation",
                 "legend": legend(scale, note=f"{path.name}, as the magnetics package draws it."),
             }
@@ -796,19 +798,23 @@ OPENING_GROUND_OPACITY = 0.3
 
 
 def open_drape(drapes: Sequence[dict]) -> None:
-    """The one ground image the view opens with, since the page shows one at a time: the terrain
-    hillshade (the owner's choice of 12 November 2026), drawn at ``OPENING_GROUND_OPACITY``, else
-    the licence's own geological map (the first declared for no area). Every other image (the
-    geological maps, the magnetic grids, satellite, mineral-system and zonation maps) opens
+    """The one ground image the view opens with, since the page shows one at a time, drawn at
+    ``OPENING_GROUND_OPACITY``: the Sentinel-2 natural-colour image shaded by the terrain
+    (``scene_imagery.relief_shaded``; the owner's request of 16 November 2026), else the terrain
+    hillshade (the owner's choice of 12 November 2026), else the licence's own geological map
+    (the first declared for no area). Every other image (the plain hillshade and natural colour,
+    the geological maps, the magnetic grids, satellite, mineral-system and zonation maps) opens
     hidden, one choice away in the ground image list."""
 
     from mining_pipeline.products.geology_map import GROUP
 
-    opening = next(
-        (drape for drape in drapes if drape.get("role") == "terrain_context"), None
-    ) or next(
-        (drape for drape in drapes if drape.get("group") == GROUP and not drape.get("area")),
-        None,
+    opening = (
+        next((drape for drape in drapes if drape.get("shaded_by_terrain")), None)
+        or next((drape for drape in drapes if drape.get("role") == "terrain_context"), None)
+        or next(
+            (drape for drape in drapes if drape.get("group") == GROUP and not drape.get("area")),
+            None,
+        )
     )
     for drape in drapes:
         drape["visible_default"] = drape is opening

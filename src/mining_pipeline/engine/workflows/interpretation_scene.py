@@ -58,6 +58,8 @@ class SceneSpec(BaseModel):
     and ``areas`` the named outlines. ``elements`` are the surface sample elements drawn, the first
     shown when the page opens, and the elements a database's core pXRF is offered for as tracks
     on their fixed scales. ``margin_m`` widens the licence for the ground drawn around it.
+    ``terrain_cells`` is the ground mesh's nodes along its longer side; without it the mesh takes
+    the terrain raster's own cell (``bodies.terrain_grid``).
     ``magnetic_shells`` are the only shells of a magnetic model the view lists, each at a fixed
     level in SI, shown or hidden when the page opens (``licence_scene.magnetic_levels``).
     ``focus_area`` is the area the page opens on, the licence when none is named. A shell is drawn
@@ -79,7 +81,7 @@ class SceneSpec(BaseModel):
     geology: tuple[GeologyMap, ...] = ()
     elements: tuple[str, ...] = ("Cu", "Zn", "Pb", "Mo")
     margin_m: float = Field(default=500.0, ge=0)
-    terrain_cells: int = Field(default=256, ge=16, le=1024)
+    terrain_cells: int | None = Field(default=None, ge=16, le=1024)
     magnetic_shells: tuple[MagneticShell, ...] = (
         MagneticShell(quantity="susceptibility", level_si=0.01, shown=True),
         MagneticShell(quantity="susceptibility", level_si=0.05),
@@ -159,6 +161,9 @@ def execute(
     output.mkdir(parents=True, exist_ok=True)
     terrain_path = beside(spec.terrain, base)
     terrain = SceneRasterTerrain(terrain_path, epsg=spec.epsg, fallback=np.nan)
+    # The ground mesh has about one node per raster cell, not on the cell centres, so it reads
+    # the raster between them: a node reading the cell it falls in would step at every cell edge.
+    ground_mesh = SceneRasterTerrain(terrain_path, epsg=spec.epsg, fallback=np.nan, bilinear=True)
     boundary = read_layer_in(beside(spec.boundary, base), None, spec.epsg)
     areas = [
         (
@@ -187,7 +192,9 @@ def execute(
     natural = None
     if satellite_run is not None:
         remote["satellite"] = _run_id(satellite_run)
-        satellite, natural = _satellite(Path(satellite_run), remote["satellite"], spec, boundary)
+        satellite, natural = _satellite(
+            Path(satellite_run), remote["satellite"], spec, boundary, terrain_path
+        )
         drapes += _tagged(satellite, "remote_sensing")
     if mineral_systems_run is not None:
         remote["mineral_systems"] = _run_id(mineral_systems_run)
@@ -302,7 +309,7 @@ def execute(
         "boundary": boundary,
         "status": "sealed runs drawn; nothing recalculated",
         "overlays": overlays,
-        "terrain_of": terrain,
+        "terrain_of": ground_mesh,
         "terrain_name": terrain_path.name,
         "terrain_cells": spec.terrain_cells,
         "vertical_datum": declared_vertical_datum(terrain_path),
@@ -383,6 +390,14 @@ def execute(
             "shells": len(shells),
             "magnetic_levels_absent": absent,
             "drapes": [drape["name"] for drape in drapes],
+            "ground_images": [
+                {
+                    key: drape[key]
+                    for key in ("name", "pixels", "cell_m", "interpolation")
+                    if key in drape
+                }
+                for drape in drapes
+            ],
             "sections": sum(record["group"].startswith("IP sections") for record in textured),
             "sample_layers": sum(
                 record["group"].startswith("Surface samples") for record in textured
@@ -463,14 +478,24 @@ def _notes(
     return notes
 
 
-def _satellite(run: Path, label: str, spec: SceneSpec, boundary) -> tuple[list[dict], dict | None]:
-    """A satellite run's ground images: its Sentinel-2 natural-colour image first, then every
-    layer the run shows; and the natural-colour image with the record of the scene it chose."""
+def _satellite(
+    run: Path, label: str, spec: SceneSpec, boundary, terrain: Path
+) -> tuple[list[dict], dict | None]:
+    """A satellite run's ground images: its Sentinel-2 natural-colour image shaded by the
+    ``terrain`` and plain first, then every layer the run shows; and the natural-colour image
+    with the record of the scene it chose."""
 
     from mining_pipeline.products import scene_imagery
 
-    natural = scene_imagery.natural_colour_drape(run, label, spec.epsg, within=boundary)
-    drapes = [] if natural is None else [{k: v for k, v in natural.items() if k != "selection"}]
+    natural = scene_imagery.natural_colour_drape(
+        run, label, spec.epsg, within=boundary, terrain=terrain
+    )
+    drapes = []
+    if natural is not None:
+        drapes = [
+            natural["relief_shaded"],
+            {k: v for k, v in natural.items() if k not in ("selection", "relief_shaded")},
+        ]
     return drapes + scene_imagery.satellite_drapes(run, label, spec.epsg), natural
 
 

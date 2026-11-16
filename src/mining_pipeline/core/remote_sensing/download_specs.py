@@ -172,7 +172,6 @@ def _sentinel2(plan: _Plan, files: list[_Found]) -> None:
             "id": f"S2_L2A_{time}_T{tile}",
             "sensor": "SENTINEL2",
             "source": plan.relative(item.path),
-            "resolution_m": 20,
         },
         [item],
         spec=SATELLITE_SPEC,

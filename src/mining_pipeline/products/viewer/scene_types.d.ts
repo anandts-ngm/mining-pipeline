@@ -135,6 +135,9 @@ type SceneTerrain = {
     display_fallback?: boolean[] | null;
     observed_valid: boolean[];
     derived_interpolated?: boolean[] | null;
+    /** The grid's cell east and north in metres, and the rule that set it. */
+    cell_m?: [number, number];
+    cell_basis?: string;
 };
 
 type SurfaceLegend = {
@@ -163,6 +166,11 @@ type SceneSurface = EvidenceRecord & {
     area?: string;
     visible_default?: boolean;
     legend?: SurfaceLegend;
+    /** ``nearest`` for a class image, whose classes must never blend; ``linear`` otherwise. */
+    interpolation?: 'nearest' | 'linear';
+    /** The image's pixels across and up, and the ground cell each stands for in metres. */
+    pixels?: [number, number];
+    cell_m?: [number, number];
 };
 
 type TexturedLegend = {

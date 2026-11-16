@@ -138,11 +138,13 @@ def test_the_view_writes_what_it_draws_as_an_omf_file_beside_it(tmp_path):
     page = read_scene_payload(out / facts["html"])
     ground = elements["Terrain (terrain.tif)"]
     vertices = ground.geometry.vertices.array
-    assert kinds["Terrain (terrain.tif)"] == "SurfaceElement" and len(vertices) == 32 * 32
+    # The declared 32 nodes lie along the longer side (1,000 m), square cells across the 900 m.
+    assert (page["terrain"]["nx"], page["terrain"]["ny"]) == (32, 29)
+    assert kinds["Terrain (terrain.tif)"] == "SurfaceElement" and len(vertices) == 32 * 29
     west, south, east, north = page["terrain"]["extent"]
     assert (vertices[:, 0].min(), vertices[:, 1].max()) == pytest.approx((west, north))
     assert west == pytest.approx(E0 - 250.0)
-    assert len(ground.geometry.triangles.array) == 2 * 31 * 31
+    assert len(ground.geometry.triangles.array) == 2 * 31 * 28
     assert np.allclose(_data(ground)["elevation_m"], vertices[:, 2])
 
     # Every body as the view names it: its whole shell, and its solid inside the DOI, which

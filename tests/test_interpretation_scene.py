@@ -396,6 +396,51 @@ def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_
     assert _image(drapes[0])[0, 0, 3] == 0 and _image(drapes[0])[1, 1, 3] == 255
     # The area run wrote the same grids again: nothing more is drawn.
     assert magnetic_field_drapes(tmp_path / "area", "mag-r2", seen) == []
+    # Every grid is drawn at its own cell, filtered between cells.
+    for drape in drapes:
+        assert drape["pixels"] == [6, 6] and drape["cell_m"] == [10.0, 10.0]
+        assert drape["interpolation"] == "linear" and _image(drape).shape == (6, 6, 4)
+
+
+def test_a_ground_image_keeps_every_cell_of_its_grid_on_the_page_and_in_its_asset(
+    tmp_path, monkeypatch
+):
+    """No step between a grid and the page shrinks it: its colours, the PNG, the asset file
+    beside the page and the page read back all hold one pixel per cell of the grid, here the
+    size of Nudengiin Khar's 10 m magnetic grids."""
+
+    import rasterio
+    from rasterio.transform import from_origin
+
+    from mining_pipeline.core.datasets import scene_transport
+    from mining_pipeline.products import scene_assets, scene_compose
+    from mining_pipeline.products.licence_scene import magnetic_field_drapes
+
+    write = scene_assets.write_scene_document
+    monkeypatch.setattr(
+        scene_assets,
+        "write_scene_document",
+        lambda path, scene, **kwargs: write(path, scene, asset_threshold_bytes=0, **kwargs),
+    )
+    grid = np.random.default_rng(11).normal(0.0, 30.0, (548, 1129)).astype("float32")
+    with rasterio.open(
+        tmp_path / "XV_Phase11_Magnetic_residual_tmi_v01.tif", "w", driver="GTiff", height=548,
+        width=1129, count=1, dtype="float32", nodata=np.nan, crs=f"EPSG:{EPSG}",
+        transform=from_origin(WEST, SOUTH + 5480, 10, 10),
+    ) as target:  # fmt: skip
+        target.write(grid, 1)
+    (drape,) = magnetic_field_drapes(tmp_path, "mag-r1")
+    assert drape["pixels"] == [1129, 548] and drape["cell_m"] == [10.0, 10.0]
+    path = scene_compose.write_scene_html(
+        tmp_path, "Test", project_name="Grid", run_id="r", epsg=EPSG, bodies=[],
+        surface_rgb=None, surface_extent=None, surface_elevation_m=900.0, boundary=None,
+        status="test", drapes=[drape],
+    )  # fmt: skip
+    transport = scene_transport.read_scene_payload(path, hydrate=False)
+    assert isinstance(transport["surfaces"][0]["image"], dict), "the image was not put in an asset"
+    (surface,) = scene_transport.read_scene_payload(path)["surfaces"]
+    assert _image(surface).shape == (548, 1129, 4)
+    assert surface["pixels"] == [1129, 548] and surface["interpolation"] == "linear"
 
 
 def _area_specifications(tmp_path: Path) -> tuple[Path, Path]:
@@ -676,6 +721,55 @@ def test_satellite_layers_are_draped_as_their_run_styles_them(tmp_path):
         "Provider code 0",
         "Provider code 8",
     ]
+    # A layer in the view's CRS is drawn at its own grid, a pixel per cell; classes are drawn
+    # cell for cell, never blended.
+    assert rgb["pixels"] == [4, 4] and rgb["cell_m"] == [100.0, 100.0]
+    assert classes["pixels"] == [4, 4] and classes["interpolation"] == "nearest"
+    assert rgb["interpolation"] == ferric["interpolation"] == "linear"
+
+
+def test_the_natural_colour_is_shaded_by_the_terrain_relative_to_flat_ground(tmp_path):
+    """The shaded image is the natural colour multiplied by the light the packages' hillshade
+    (sun 315/45) gives each cell over the light it gives flat ground: flat ground keeps its
+    colour, a slope facing the sun is brighter and one facing away darker."""
+
+    from rasterio.transform import from_origin
+
+    from mining_pipeline.products.scene_imagery import natural_colour_drape
+
+    utm = from_origin(WEST, SOUTH + 400.0, 100.0, 100.0)
+    folder = tmp_path / "satellite"
+    scene = "S2_L2A_20261004T043231_T46TGR"
+    rgb = np.stack([np.full((4, 4), value, dtype="float32") for value in (0.05, 0.1, 0.15)])
+    _raster(folder / scene / "NaturalRGB.tif", rgb, crs=f"EPSG:{EPSG}", transform=utm)
+    layers = [{"scene_id": scene, "name": "NaturalRGB", "path": f"{scene}/NaturalRGB.tif"}]
+    (folder / "Satellite_Layer_Styles.json").write_text(json.dumps({"layers": layers}), "utf-8")
+    columns, rows = np.meshgrid(np.arange(40), np.arange(40))
+    grids = {
+        "flat": np.full((40, 40), 1000.0),
+        # Rising to the south-east, so the slope faces the north-west sun.
+        "facing the sun": 1000.0 + 2.0 * (columns + rows),
+        "facing away": 1000.0 - 2.0 * (columns + rows),
+    }
+    images = {}
+    for name, grid in grids.items():
+        terrain = tmp_path / f"{name}.tif"
+        transform = from_origin(WEST, SOUTH + 400.0, 10.0, 10.0)
+        _raster(terrain, grid[None].astype("float32"), crs=f"EPSG:{EPSG}", transform=transform)
+        drape = natural_colour_drape(folder, "sat-r1", EPSG, terrain=terrain)
+        assert drape is not None
+        shaded = drape["relief_shaded"]
+        assert shaded["name"] == "Sentinel-2 natural colour shaded by the terrain, 2026-10-04"
+        assert shaded["shaded_by_terrain"] and shaded["pixels"] == drape["pixels"] == [4, 4]
+        assert shaded["extent"] == drape["extent"] and terrain.name in shaded["legend"]["note"]
+        images[name] = (_image(drape)[..., :3].astype(int), _image(shaded)[..., :3].astype(int))
+    plain, flat = images["flat"]
+    assert np.array_equal(flat, plain)
+    assert (images["facing the sun"][1] > plain).all()
+    assert (images["facing away"][1] < plain).all()
+    # Without terrain the run's natural colour is drawn plain alone.
+    alone = natural_colour_drape(folder, "sat-r1", EPSG)
+    assert alone is not None and "relief_shaded" not in alone
 
 
 def test_the_clearest_sentinel_scene_is_draped_in_natural_colour(tmp_path):
@@ -758,6 +852,9 @@ def test_mineral_system_maps_are_draped_in_their_package_colours(tmp_path):
         "no indicator observes any group"
     )
     assert _image(group)[0, 1].tolist() == colour(mineral_systems.GROUP_COLOURS[1][1], 1.0)
+    # Class maps are drawn at the mapping's own cells and never blended between them.
+    assert system["interpolation"] == group["interpolation"] == "nearest"
+    assert system["pixels"] == list(image.shape[1::-1])
     overlays = mineral_system_overlays(run, "ms-r1")
     assert [overlay["name"] for overlay in overlays] == [
         "Porphyry Cu-Mo-Au: candidate areas (ms-r1)",
@@ -789,9 +886,17 @@ def test_a_zonation_run_lies_on_the_ground_in_its_package_colours(tmp_path):
     assert np.array_equal(_image(drapes[0]), expected)
     assert (expected[..., 3] == 0).any()
     assert drapes[1]["legend"]["normalization"] == "log"
+    # Each surface is drawn at the run's own grid.
+    assert drapes[0]["pixels"] == list(expected.shape[1::-1])
+    assert drapes[0]["interpolation"] == "linear"
     facts = execute(_spec(tmp_path), tmp_path / "out", zonation_run=run)
     assert facts["runs"]["zonation"] == "zonation_run"
     assert "Soil, Vanta: proximity index" in facts["layers"]["drapes"]
+    (image,) = (
+        item for item in facts["layers"]["ground_images"]
+        if item["name"] == "Soil, Vanta: proximity index"
+    )  # fmt: skip
+    assert image == {key: drapes[0][key] for key in ("name", "pixels", "cell_m", "interpolation")}
 
 
 def test_the_view_lists_remote_sensing_by_run_with_class_legends(tmp_path):
@@ -804,8 +909,9 @@ def test_the_view_lists_remote_sensing_by_run_with_class_legends(tmp_path):
         mineral_systems_run=_mineral_systems_run(tmp_path / "minerals"),
     )
     assert facts["runs"]["satellite"] == "satellite"
-    # The run's three layers shown, its Sentinel-2 natural-colour image, two mineral-system maps.
-    assert facts["layers"]["remote_sensing_drapes"] == 6
+    # The run's three layers shown, its Sentinel-2 natural-colour image plain and shaded by the
+    # terrain, two mineral-system maps.
+    assert facts["layers"]["remote_sensing_drapes"] == 7
     page = tmp_path / "out" / facts["html"]
     browser = require_browser("listing the draped images by run")
     checks = (
@@ -823,7 +929,7 @@ def test_the_view_lists_remote_sensing_by_run_with_class_legends(tmp_path):
     assert result == {
         "groups": [
             ["Base map", 1],
-            ["Satellite (satellite)", 4],
+            ["Satellite (satellite)", 5],
             ["Mineral systems (minerals)", 2],
         ],
         "swatches": 2,
@@ -1186,24 +1292,36 @@ def test_the_view_opens_on_all_chargeability_and_its_declared_magnetic_levels():
 
 
 def test_the_view_opens_on_the_hillshade_at_30_percent_else_the_licences_geology_map():
-    """One ground image shows at a time: the terrain hillshade opens, drawn at 30 % opacity so
-    the shells and sections beneath the ground show; without one the licence's own geological
-    map (declared for no area); every other image opens hidden."""
+    """One ground image shows at a time, drawn at 30 % opacity so the shells and sections
+    beneath the ground show: the natural colour shaded by the terrain opens; without it the
+    terrain hillshade; without that the licence's own geological map (declared for no area);
+    every other image, the plain natural colour and hillshade among them, opens hidden."""
 
     from mining_pipeline.products.licence_scene import OPENING_GROUND_OPACITY, open_drape
 
+    shaded = {
+        "name": "Sentinel-2 natural colour shaded by the terrain, 2026-10-04",
+        "role": "optical_context",
+        "shaded_by_terrain": True,
+    }
+    natural = {"name": "Sentinel-2 natural colour, 2026-10-04", "role": "optical_context"}
     hillshade = {"name": "Terrain hillshade (sun 315/45)", "role": "terrain_context"}
     area_map = {"name": "Geology: Area map", "group": "Geology", "area": "North"}
     licence_map = {"name": "Geology: Licence map", "group": "Geology"}
     second_map = {"name": "Geology: Second map", "group": "Geology"}
     field = {"name": "Reduced to the pole (nT) · walking survey · mag-r1", "role": "observation"}
     satellite = {"name": "S2: ferric index", "group": "Satellite (s2)", "visible_default": False}
-    drapes = [hillshade, area_map, licence_map, second_map, field, satellite]
+    drapes = [hillshade, area_map, licence_map, second_map, field, satellite, shaded, natural]
+    open_drape(drapes)
+    assert [drape["name"] for drape in drapes if drape["visible_default"]] == [
+        "Sentinel-2 natural colour shaded by the terrain, 2026-10-04"
+    ]
+    assert OPENING_GROUND_OPACITY == 0.3
+    drapes = [hillshade, area_map, licence_map, second_map, field, satellite, natural]
     open_drape(drapes)
     assert [drape["name"] for drape in drapes if drape["visible_default"]] == [
         "Terrain hillshade (sun 315/45)"
     ]
-    assert OPENING_GROUND_OPACITY == 0.3
     without = [dict(area_map), dict(licence_map), dict(field)]
     open_drape(without)
     assert [drape["name"] for drape in without if drape["visible_default"]] == [
