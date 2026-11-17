@@ -47,6 +47,7 @@ from mining_pipeline.products.ip_section_display import (
     crop,
     doi_window,
     line_section,
+    section_views,
     volume_doi,
     volume_section,
 )
@@ -406,7 +407,7 @@ def _layout(c: _Context) -> line_sheet_panels.Layout:
         ("field", panels.PROFILE_IN),
     ]
     sections = max(1, *(len(d.panels) for d in c.drawings.values()))
-    return panels.layout(map_sheets.SHEET_SIZE_IN[::-1], profiles=profiles, sections=sections)
+    return panels.layout(map_sheets.SHEET_SIZE_IN, profiles=profiles, sections=sections)
 
 
 def _placed(c: _Context, d: _Drawing) -> _Drawing:
@@ -415,13 +416,15 @@ def _placed(c: _Context, d: _Drawing) -> _Drawing:
 
     assert c.layout is not None
     s = d.section
-    half = DISPLAY_STEP_M / 2
-    inches = c.layout.inches_per_m(s.x_span, d.window[1] - d.window[0])
-    x_limits, shown = c.layout.view(float(s.x[0]) - half, d.window[1], inches)
-    if shown[0] < d.window[0] - half:
-        d = drawing(d.sheet, c.depth_m, reach=shown[0])
-    d.scale_denominator = 1.0 / (inches * 0.0254)
-    d.x_limits, d.shown = x_limits, shown
+    start = float(s.x[0]) - DISPLAY_STEP_M / 2
+    slot = c.layout.sections[0]
+    ((_, end, low, high),) = section_views(
+        [(start, start + s.x_span, *d.window)], [slot], c.layout.size
+    )
+    if low < d.window[0] - DISPLAY_STEP_M / 2:
+        d = drawing(d.sheet, c.depth_m, reach=low)
+    d.scale_denominator = (end - start) / (slot[2] * c.layout.size[0] * 0.0254)
+    d.x_limits, d.shown = (start, end), (low, high)
     return d
 
 
@@ -430,7 +433,7 @@ def _line_sheet(c: _Context, d: _Drawing):
     panels = line_sheet_panels
     sheet, s = d.sheet, d.section
     line = sheet.line
-    figure = map_sheets.new_sheet(portrait=True)
+    figure = map_sheets.new_sheet()
     map_sheets.titles(
         figure, c.project,
         f"{line.line_id}{f' ({sheet.area})' if sheet.area else ''}: integrated section",
@@ -464,21 +467,22 @@ def _line_sheet(c: _Context, d: _Drawing):
     top_axes = figure.axes[0]
     half = DISPLAY_STEP_M / 2
     panels.end_labels(figure, top_axes, bearings, (s.x[0] - half, s.x[-1] + half))
-    _plan_and_notes(c, d, figure, c.layout.below)
+    _plan_and_notes(c, d, figure, c.layout.column)
     return figure
 
 
-def _plan_and_notes(c: _Context, d: _Drawing, figure, below: float) -> None:
+def _plan_and_notes(c: _Context, d: _Drawing, figure, column) -> None:
+    """The plan of the line's ground, square, at the top of the ``column`` right of the panels,
+    and the sheet's notes under it."""
+
     from mining_pipeline.core.drilling.package_models import StationLine
     from mining_pipeline.core.interpretation.line_profiles import stretch
 
     sheet, s = d.sheet, d.section
     width_in, height_in = figure.get_figwidth(), figure.get_figheight()
-    # ``below`` is a figure fraction; the plan is sized in inches, square, and kept above the
-    # footer.
-    top = below - 0.12 / height_in
-    side = min(1.75, top * height_in - line_sheet_panels.FOOTER_IN - 0.25)
-    rect = (0.55 / width_in, top - side / height_in, side / width_in, side / height_in)
+    side = min(column[2] * width_in, line_sheet_panels.PLAN_IN)
+    top = column[1] + column[3] - 0.15 / height_in
+    rect = (column[0], top - side / height_in, side / width_in, side / height_in)
     station_line = StationLine(sheet.line.stations)
     path = stretch(station_line, float(s.x[0]), float(s.x[-1]))
     frame = line_sheet_panels.plan_frame(path, sheet.corridor, 1.0)
@@ -500,13 +504,12 @@ def _plan_and_notes(c: _Context, d: _Drawing, figure, below: float) -> None:
         bodies=list({body["target"]: body for body in d.bodies}.values()),
         ends=[(start, f"{s.x[0]:.0f}"), (end, f"{s.x[-1]:.0f}")],
     )  # fmt: skip
-    left = rect[0] + rect[2] + 0.22 / width_in
     size = 5.6
     # A character of the notes' face is a little over half its size wide.
-    characters = int((0.96 - left) * width_in * 72 / (size * 0.56))
+    characters = int(column[2] * width_in * 72 / (size * 0.56))
     map_sheets.wrapped(
-        figure, _notes(c, d), x=left, y=top + 0.10 / height_in, width=characters,
-        bottom=(line_sheet_panels.FOOTER_IN + 0.05) / height_in, size=size,
+        figure, _notes(c, d), x=column[0], y=rect[1] - 0.30 / height_in, width=characters,
+        bottom=column[1] + 0.05 / height_in, size=size,
     )  # fmt: skip
 
 

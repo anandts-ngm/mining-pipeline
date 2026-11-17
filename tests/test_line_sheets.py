@@ -349,6 +349,7 @@ def test_the_soils_are_the_corridors_results_of_the_areas_leading_models_suites(
 
 
 def test_every_section_of_a_sheet_is_at_one_true_scale_over_one_elevation_window(drawn):
+    from mining_pipeline.products.ip_section_display import section_views
     from mining_pipeline.products.line_sheet_panels import layout
 
     _result, facts, _package, _runs = drawn
@@ -359,20 +360,21 @@ def test_every_section_of_a_sheet_is_at_one_true_scale_over_one_elevation_window
     assert low == pytest.approx(GROUND - 75.0 - 0.1 * 75.0) and high > GROUND
     # A 500 m line over a window of about 100 m fits the page's width: some 1:2,000.
     assert 1_000 < line["scale_denominator"] < 5_000
-    size = (8.27, 11.69)
+    size = (11.69, 8.27)
     place = layout(size, profiles=[("strip", 0.3), ("field", 0.8)], sections=3)
     # Every slot spans the panels' full width, and the sections share the height left.
     assert {rect[2] for rect in [*place.rects.values(), *place.sections]} == {place.sections[0][2]}
     assert {rect[3] for rect in place.sections} == {place.sections[0][3]}
+    # The plan and notes stand in a column right of the panels' colour bars and keys.
+    assert place.column[0] > place.sections[0][0] + place.sections[0][2]
     width, height = place.sections[0][2] * size[0], place.sections[0][3] * size[1]
     # A short deep section and a long shallow one take the same slot, each at its own true
     # scale: the short one is blank past its end, the long one shows more below its window.
     for x_span, z_span in ((300.0, 400.0), (5000.0, 100.0)):
-        inches = place.inches_per_m(x_span, z_span)
-        (x0, x1), (z0, z1) = place.view(-10.0, 1000.0, inches)
+        window = (-10.0, x_span - 10.0, 1000.0 - z_span, 1000.0)
+        ((x0, x1, z0, z1),) = section_views([window], [place.sections[0]], size)
         assert (x0, z1) == (-10.0, 1000.0)
-        assert (x1 - x0) * inches == pytest.approx(width)
-        assert (z1 - z0) * inches == pytest.approx(height)
+        assert (x1 - x0) / width == pytest.approx((z1 - z0) / height)
         assert x1 - x0 >= x_span - 1e-9 and z1 - z0 >= z_span - 1e-9
         assert x1 - x0 == pytest.approx(x_span) or z1 - z0 == pytest.approx(z_span)
 
@@ -380,8 +382,8 @@ def test_every_section_of_a_sheet_is_at_one_true_scale_over_one_elevation_window
 @pytest.mark.parametrize("deep", [False, True])
 def test_every_panel_takes_its_slot_however_long_and_deep_its_line(tmp_path, monkeypatch, deep):
     from mining_pipeline.engine.workflows.line_sheets import execute
-    from mining_pipeline.products.line_sheet_panels import LEFT_IN, RIGHT_IN
-    from tests.helpers.sheets import record
+    from mining_pipeline.products.line_sheet_panels import COLUMN_IN, LEFT_IN, RIGHT_IN
+    from tests.helpers.sheets import a4_landscape, record
 
     panels = record(monkeypatch)
     window = {"depth_m": 400.0} if deep else {}
@@ -391,12 +393,14 @@ def test_every_panel_takes_its_slot_however_long_and_deep_its_line(tmp_path, mon
     execute(spec, out, ip_runs=[_ip_run(tmp_path, "L1")], ip_volume_runs=volumes)
     facts = json.loads((out / "package" / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
     (line,) = facts["lines"]
+    assert all(a4_landscape(pdf) for pdf in (out / "package").glob("*.pdf"))
     stack = [p for p in panels if "Line_L1" in p.sheet and abs(p.slot[0] - LEFT_IN) < 0.01]
     sections = stack[3:]
     assert len(sections) == (4 if deep else 2)
     # Every panel is as wide as the page allows, whatever the line's length, and every section
     # is one size, none shrunk to its content.
-    assert {round(p.drawn[2], 2) for p in stack} == {round(8.27 - LEFT_IN - RIGHT_IN, 2)}
+    across = 11.69 - LEFT_IN - RIGHT_IN - COLUMN_IN
+    assert {round(p.drawn[2], 2) for p in stack} == {round(across, 2)}
     assert len({round(p.drawn[3], 2) for p in sections}) == 1
     assert not any(p.shrunk for p in stack)
     (x0, x1, z0, z1), (_, _, width, height) = sections[0].limits, sections[0].drawn
@@ -423,7 +427,7 @@ def test_the_package_is_filed_by_the_licence_project_under_targeting(drawn):
     assert facts["area_pdfs"] == {"Area A": f"{STEM}_Area_A.pdf"}
     page = PdfReader(package / facts["pdf"]).pages[0]
     width, height = float(page.mediabox.width), float(page.mediabox.height)
-    assert height > width  # an A4 portrait sheet
+    assert (round(width * 25.4 / 72), round(height * 25.4 / 72)) == (297, 210)
     filed = licence_project.read_package(package)
     assert (filed.kind, filed.category) == ("line sheets", "Targeting")
     layers = {name for name, _ in pyogrio.list_layers(package / f"{STEM}.gpkg")}

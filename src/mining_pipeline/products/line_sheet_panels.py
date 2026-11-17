@@ -1,11 +1,11 @@
 """The panels of a line sheet (``products.line_sheets``), each drawn on the line's own chainage.
 
-A sheet is an A4 portrait page. Its panels share one horizontal scale: from the top, the
+A sheet is an A4 landscape page. Its panels share one horizontal scale: from the top, the
 geological maps under the line as a strip (with the mapped structures that cross it), the soil
 results of the corridor either side as one row per element, the magnetic field along the line as
 a profile, and then the sections, each at true scale (the same scale along the line and in
 elevation, so a body's shape and dip read as they are in the ground) over one elevation window.
-Under the panels lie a plan of the line's ground and the sheet's notes. Every colour is the
+Right of the panels lie a plan of the line's ground and the sheet's notes. Every colour is the
 shared colour standard's (``products.color_ramps``); a section is faded below its model's depth
 of investigation as the IP 3-D package's depth sheets fade theirs, with its DOI line drawn as the
 IP sections draw it. Nothing here computes a scientific quantity.
@@ -55,13 +55,16 @@ RATIO_LIMITS = (0.1, 10.0)
 #: character the key draws each with.
 POPULATION_MARKERS = (("o", "●"), ("s", "■"), ("^", "▲"), ("D", "◆"), ("v", "▼"), ("P", "+"))
 #: Where the panels lie on the page, in inches: the margin left of the panels (their axis
-#: labels), the room right of them (colour bars and keys), the titles above, the plan and notes
-#: below, the footer, the gap between panels and the chainage labels under the last one.
-LEFT_IN, RIGHT_IN, TOP_IN = 0.80, 1.20, 1.20
-NOTES_IN, FOOTER_IN, GAP_IN, AXIS_IN = 2.30, 0.40, 0.07, 0.42
+#: labels), the room right of them (colour bars and keys), the column right of that holding
+#: the plan and the notes, the titles above, the footer, the gap between panels and the chainage
+#: labels under the last one.
+LEFT_IN, RIGHT_IN, COLUMN_IN, TOP_IN = 0.80, 1.20, 2.90, 1.20
+FOOTER_IN, GAP_IN, AXIS_IN = 0.40, 0.07, 0.42
 #: The heights of the panels that are not sections: one row of the geology strip, one element
 #: of the soil rows, and the magnetic profile.
 STRIP_ROW_IN, SOIL_ROW_IN, PROFILE_IN = 0.16, 0.13, 0.80
+#: The side of the square plan of the line's ground at the top of the column.
+PLAN_IN = 1.90
 FAINT = "#8c8c8c"
 BODY_COLOUR = "#111111"
 
@@ -69,59 +72,45 @@ BODY_COLOUR = "#111111"
 @dataclass(frozen=True)
 class Layout:
     """Where each panel of a package's line sheets lies, the same on every sheet, in figure
-    fractions (left, bottom, width, height): the profiles by name and the section slots from the
-    top, each the panels' full width, with the top of the room under the panels and the sheet's
-    ``size`` in inches."""
+    fractions (left, bottom, width, height): the profiles by name, the section slots from the
+    top, each the panels' full width, and the column right of them for the plan and notes, with
+    the sheet's ``size`` in inches."""
 
     rects: dict[str, tuple[float, float, float, float]]
     sections: tuple[tuple[float, float, float, float], ...]
-    below: float
+    column: tuple[float, float, float, float]
     size: tuple[float, float]
-
-    def inches_per_m(self, x_span: float, z_span: float) -> float:
-        """A sheet's one true scale: the larger at which a section ``x_span`` long and
-        ``z_span`` high fits a section slot, the same along the line and in elevation."""
-
-        _left, _bottom, width, height = self.sections[0]
-        return min(width * self.size[0] / x_span, height * self.size[1] / z_span)
-
-    def view(self, start: float, top: float, inches_per_m: float):
-        """What every panel of a sheet shows at ``inches_per_m``: the chainage from ``start``
-        across the panels' width and the elevations from ``top`` down a section slot's height.
-        Past the line's end and below its window a panel is blank or shows more of its model,
-        so a slot is the same size on every sheet."""
-
-        _left, _bottom, width, height = self.sections[0]
-        across = width * self.size[0] / inches_per_m
-        down = height * self.size[1] / inches_per_m
-        return (start, start + across), (top - down, top)
 
 
 def layout(
     size: tuple[float, float], *, profiles: Sequence[tuple[str, float]], sections: int
 ) -> Layout:
     """The panels of a package's line sheets: ``profiles`` (name, height in inches) stacked from
-    the top across the page's width between its margins, then ``sections`` section slots sharing
-    the height left above the plan and notes. Every sheet of the package takes this layout,
+    the top across the page left of the plan and notes, then ``sections`` section slots sharing
+    the height left above the chainage labels. Every sheet of the package takes this layout,
     whatever its own line's length, window and number of sections."""
 
     width_in, height_in = size
     stacked = sum(height for _, height in profiles) + GAP_IN * (len(profiles) + sections)
-    room = height_in - TOP_IN - NOTES_IN - FOOTER_IN - AXIS_IN - stacked
+    room = height_in - TOP_IN - FOOTER_IN - AXIS_IN - stacked
     each = room / max(sections, 1)
     top = height_in - TOP_IN
+    across = width_in - LEFT_IN - RIGHT_IN - COLUMN_IN
     rects = []
     for height in [*(height for _, height in profiles), *([each] * sections)]:
         rects.append(
-            (LEFT_IN / width_in, (top - height) / height_in,
-             (width_in - LEFT_IN - RIGHT_IN) / width_in, height / height_in)
-        )  # fmt: skip
+            (LEFT_IN / width_in, (top - height) / height_in, across / width_in, height / height_in)
+        )
         top -= height + GAP_IN
     names = [name for name, _ in profiles]
+    column = (
+        (width_in - COLUMN_IN) / width_in, FOOTER_IN / height_in,
+        (COLUMN_IN - 0.25) / width_in, (height_in - TOP_IN - FOOTER_IN) / height_in,
+    )  # fmt: skip
     return Layout(
         dict(zip(names, rects, strict=False)),
         tuple(rects[len(profiles) :]),
-        (top + GAP_IN - AXIS_IN) / height_in,
+        column,
         (width_in, height_in),
     )
 
