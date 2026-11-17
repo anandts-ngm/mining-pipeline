@@ -725,7 +725,9 @@ def coverage_sheet(d: Drawing, page: Page):
         usable = usable_text(d, scene)
         when = f" {scene.acquired}" if scene.acquired else ""
         title = f"{scene.source}{when}: {ground.covered:.0%} covered, usable {usable}"
-        axes = _panel(figure, d, rect, frame, relief=d.relief(frame), single=len(rects) == 1,
+        # The map fills its whole panel: its ground is widened to the panel's shape.
+        panel_frame = sheet_package.to_panel(frame, rect)
+        axes = _panel(figure, d, rect, panel_frame, relief=d.relief(panel_frame), single=len(rects) == 1,
                       title=title)  # fmt: skip
         classes = {code: (colour, 1.0, label) for code, (colour, label) in MASK_CLASSES.items()}
         _image(axes, class_rgba(ground.classes, classes, ground.classes > 0), ground.extent,
@@ -782,7 +784,9 @@ def composite_sheet(d: Drawing, page: Page):
     for rect, product in zip(rects, page.products, strict=False):
         scene = d.run.scene(product.scene)
         title = _panel_title(d, product)
-        axes = _panel(figure, d, rect, frame, relief=d.relief(frame), single=len(rects) == 1,
+        # The map fills its whole panel: its ground is widened to the panel's shape.
+        panel_frame = sheet_package.to_panel(frame, rect)
+        axes = _panel(figure, d, rect, panel_frame, relief=d.relief(panel_frame), single=len(rects) == 1,
                       title=title)  # fmt: skip
         values, extent = d.read(product)
         if natural:
@@ -836,7 +840,9 @@ def areas_sheet(d: Drawing, page: Page):
             (middle_x - span / 2, middle_x + span / 2, middle_y - span / 2, middle_y + span / 2),
             0.1,
         )
-        axes = _panel(figure, d, rect, frame, relief=d.relief(frame), single=len(rects) == 1,
+        # The map fills its whole panel: its ground is widened to the panel's shape.
+        panel_frame = sheet_package.to_panel(frame, rect)
+        axes = _panel(figure, d, rect, panel_frame, relief=d.relief(panel_frame), single=len(rects) == 1,
                       title=name)  # fmt: skip
         _image(axes, image, extent)
     scene = d.run.scene(product.scene)
@@ -865,7 +871,9 @@ def product_sheet(d: Drawing, page: Page):
     top = 0.86
     for rect, product in zip(rects, page.products, strict=False):
         title = _panel_title(d, product, band=page.kind != "scalar")
-        axes = _panel(figure, d, rect, frame, relief=d.shade(frame), single=len(rects) == 1,
+        # The map fills its whole panel: its ground is widened to the panel's shape.
+        panel_frame = sheet_package.to_panel(frame, rect)
+        axes = _panel(figure, d, rect, panel_frame, relief=d.shade(panel_frame), single=len(rects) == 1,
                       title=title)  # fmt: skip
         values, extent = d.read(product)
         if product.quantity == "mineral_identification":

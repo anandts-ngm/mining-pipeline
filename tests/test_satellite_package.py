@@ -254,3 +254,16 @@ def test_the_operation_accepts_exactly_the_package_settings(built):
     document = json.loads(spec.read_text(encoding="utf-8"))
     bound = {path.name for path in source_paths(document, spec.parent)}
     assert bound == {"licence.gpkg", "areas.gpkg", "dem.tif", "mineral_systems.json"}
+
+
+def test_every_map_takes_its_whole_panel(tmp_path, monkeypatch):
+    from mining_pipeline.engine.workflows.satellite_package import execute
+    from tests.helpers.sheets import a4_landscape, record
+
+    panels = record(monkeypatch)
+    run = fixture.satellite_run(tmp_path / "work")
+    execute(fixture.inputs(tmp_path / "inputs"), run, tmp_path / "out")
+    maps = [panel for panel in panels if panel.equal]
+    assert maps and not [(panel.sheet, panel.title) for panel in maps if panel.shrunk]
+    (pdf,) = (tmp_path / "out" / "package").glob("*.pdf")
+    assert a4_landscape(pdf)
