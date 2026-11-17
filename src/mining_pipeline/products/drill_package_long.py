@@ -1,11 +1,12 @@
 """The drill design package's long sections: which IP lines and target volumes get one
-(those a drawn hole lies by) and the page each is drawn on.
+(those a drawn hole lies by) and the pages each is drawn on, one per quantity.
 """
 
 from __future__ import annotations
 
 import math
 import textwrap
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,11 +15,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from mining_pipeline.core.drilling.package_models import StraightPlane, num
-from mining_pipeline.core.drilling.package_scene import composite_words
+from mining_pipeline.core.drilling.package_scene import PackageScene, composite_words
 from mining_pipeline.products.drill_package_sections import (
     A4L,
     COMPOSITE_CMAP,
     OPTION_COLOUR,
+    PANEL_QUANTITIES,
     REGION_COLOUR,
     PackageDrawing,
     Section,
@@ -36,9 +38,18 @@ from mining_pipeline.products.ip_section_display import (
     section_views,
 )
 
-#: A long section's panels on its A4 landscape page: a. and b. on top, c. below a.; the slot
-#: below b. holds the key.
-LONG_PANELS = ((0.05, 0.45, 0.36, 0.30), (0.56, 0.45, 0.36, 0.30), (0.05, 0.06, 0.36, 0.30))
+#: A long section's one panel on each of its A4 landscape pages, as wide as the page holds with
+#: the elevation axis to its left and the colour bar and its label to its right. Above it is room
+#: for a title of two lines and notes of eight, below it for the key.
+LONG_PANEL = (0.06, 0.18, 0.81, 0.58)
+#: A long section is drawn from above its ground to at least this far below it.
+LONG_DEPTH_M = 350.0
+#: Each page's quantity as its title names it.
+LONG_PAGE_WORDS = {
+    "charge": "chargeability",
+    "rho": "resistivity",
+    "chi": "magnetic susceptibility",
+}
 
 
 @dataclass
@@ -56,8 +67,8 @@ def long_sections(D: PackageDrawing) -> list[LongSection]:
     onto itself): a line no hole of the package comes near says nothing about the holes it
     proposes. Where none has one, the one nearest a drawn hole is kept, so the package still
     shows the IP evidence beside its holes. An evidence package, of no hole, draws every one.
-    Each is drawn from above its ground to at least 350 m below it, deeper where its panels hold
-    more at true scale, and blank past its end where they are longer than it."""
+    Each is drawn from above its ground to at least ``LONG_DEPTH_M`` below it, deeper where its
+    panel holds more at true scale, and blank past its end where the panel is longer than it."""
 
     S = D.scene
     planes: list[tuple[Any, str, str, str, np.ndarray]] = [
@@ -96,9 +107,9 @@ def long_sections(D: PackageDrawing) -> list[LongSection]:
             continue
         e, n = plane.xy(xs)
         ground = S.ground(e, n)
-        z0 = 10 * math.floor((np.nanmin(ground) - 350.0) / 10)
+        z0 = 10 * math.floor((np.nanmin(ground) - LONG_DEPTH_M) / 10)
         z1 = 10 * math.ceil((np.nanmax(ground) + 70.0) / 10)
-        (limits, *_) = section_views([(xs[0], xs[-1], z0, z1)] * 3, LONG_PANELS, A4L)
+        (limits,) = section_views([(xs[0], xs[-1], z0, z1)], [LONG_PANEL], A4L)
         zs = np.arange(z1, limits[2] - 5.0, -5.0)[::-1]
         out.append(LongSection(name, label, axis, Section(D, name, plane, xs, zs, limits=limits)))
     return out
@@ -117,49 +128,94 @@ def _nearest_design(designs, plane, xs: np.ndarray) -> float:
     return nearest
 
 
-def long_section_figure(D: PackageDrawing, ls: LongSection):
+def long_section_sheets(
+    D: PackageDrawing, longs: list[LongSection], stem: str
+) -> list[tuple[Callable[[], Any], str]]:
+    """How to draw each page of ``longs`` and its file name: per long section a page of
+    chargeability, one of resistivity and one of magnetic susceptibility, in that order, named
+    ``<stem>_Long_Section_<name>_<Quantity>.png`` so a section's pages sort together."""
+
+    return [
+        (
+            lambda ls=ls, kind=kind: long_section_figure(D, ls, kind),
+            f"{stem}_Long_Section_{ls.name}_{quantity.capitalize()}.png",
+        )
+        for ls in longs
+        for kind, quantity in PANEL_QUANTITIES.items()
+    ]
+
+
+def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
+    """The page of ``ls`` for one quantity (``kind``, a key of ``PANEL_QUANTITIES``): its panel
+    across the page at true scale with its colour bar, the notes above it and the key below."""
+
     S = D.scene
     sec = ls.sec
-    short = "thin black line = depth of investigation"
-    kinds = [
-        (
-            "charge",
-            "a. Chargeability (mV/V, linear over each line's 2nd-98th percentiles), 2.5-D IP model within "
-            f"the electrode spread; {doi_caption(D)}",
-        ),
-        ("rho", f"b. Resistivity (ohm m, log10), same model; {short}"),
-        (
-            "chi",
-            f"c. Magnetic susceptibility (SI, linear 0-{D.chi_top:g}), 3-D model {', '.join(S.mag_names)}; {short}",
-        ),
-    ]
+    caption = {
+        "charge": "Chargeability (mV/V, linear over each line's 2nd-98th percentiles), 2.5-D IP "
+        "model within the electrode spread",
+        "rho": "Resistivity (ohm m, log10 over each line's 2nd-98th percentiles), 2.5-D IP model "
+        "within the electrode spread",
+        "chi": f"Magnetic susceptibility (SI, linear 0-{D.chi_top:g}), 3-D model "
+        f"{', '.join(S.mag_names)}",
+    }[kind]
     fig = plt.figure(figsize=A4L)
+    ax = fig.add_axes(LONG_PANEL)
+    cax = ax.inset_axes((1.01, 0.0, 0.012, 1.0))
+    draw_panel(ax, cax, D, sec, kind, long_section=True, window=S.settings.long_window_m)
+    ax.set_title(textwrap.fill(f"{caption}; {doi_caption(D)}", 175), fontsize=6.4, loc="left")
+    ax.set_xlabel(ls.axis, fontsize=6.2)
     L = next((L for L in S.ip_lines if L.line is sec.plane), None)
-    for (kind, title), rect in zip(kinds, LONG_PANELS, strict=True):
-        ax = fig.add_axes(rect)
-        cax = ax.inset_axes((1.02, 0.0, 0.03, 1.0))
-        draw_panel(ax, cax, D, sec, kind, long_section=True, window=S.settings.long_window_m)
-        ax.set_title(textwrap.fill(title, 100), fontsize=6.4, loc="left")
-        ax.set_xlabel(ls.axis, fontsize=6.2)
-        if L is not None:
-            for s in (L.electrode_from, L.electrode_to):
-                ax.axvline(s, color="purple", lw=0.6, ls=":", zorder=3)
-    scale = (sec.limits[1] - sec.limits[0]) / (LONG_PANELS[0][2] * A4L[0] * 0.0254)
+    if L is not None:
+        for s in (L.electrode_from, L.electrode_to):
+            ax.axvline(s, color="purple", lw=0.6, ls=":", zorder=3)
+    # The page holds about 118 characters of the bold title across. A longer title breaks after
+    # the quantity, so a section's three pages break it alike, and the notes start below it.
+    width = 118
+    heading = [
+        f"{S.title}: long section {ls.label}, {LONG_PAGE_WORDS[kind]},",
+        f"ground to at least {LONG_DEPTH_M:.0f} m below it, true scale (1:1)"
+        f"{S.at.replace(' at ', '; targets and designs at ')}",
+    ]
+    if len(" ".join(heading)) <= width:
+        heading = [" ".join(heading)]
+    heading = [line for part in heading for line in textwrap.wrap(part, width)]
+    fig.text(0.04, 0.975, "\n".join(heading), fontsize=11, fontweight="bold", va="top")
+    scale = (sec.limits[1] - sec.limits[0]) / (LONG_PANEL[2] * A4L[0] * 0.0254)
     fig.text(
         0.04,
-        0.975,
-        f"{S.title}: long section {ls.label}, ground to at least 350 m below it, true scale "
-        "(1:1)"
-        f"{S.at.replace(' at ', '; targets and designs at ')}",
-        fontsize=11,
-        fontweight="bold",
+        0.965 - 0.026 * len(heading),
+        _notes(D, scale),
+        fontsize=6.2,
         va="top",
+        wrap=True,
     )
+    fig.legend(
+        handles=_key(S, kind),
+        loc="upper left",
+        bbox_to_anchor=(LONG_PANEL[0], 0.13),
+        ncol=3,
+        fontsize=6.0,
+        frameon=False,
+    )
+    for i, el in enumerate([el for el in S.elements if el in D.composite_norms]):
+        bar = plt.colorbar(
+            plt.cm.ScalarMappable(norm=D.composite_norms[el], cmap=COMPOSITE_CMAP),
+            cax=fig.add_axes((0.64 + i * 0.085, 0.11, 0.07, 0.012)),
+            orientation="horizontal",
+        )
+        tidy_log_bar(bar, 5.5)
+        bar.set_label(f"drilled {el} (%)", fontsize=6)
+    return fig
+
+
+def _notes(D: PackageDrawing, scale: float) -> str:
+    """What a long section's page draws, in words, at its ``scale`` on A4."""
+
+    S = D.scene
     programme = any(d["programme"] for d in S.designs)
     options = any(not d["programme"] for d in S.designs)
-    fig.text(
-        0.04,
-        0.935,
+    return (
         f"Scale about 1:{scale:,.0f} on A4. EPSG:{S.epsg}; elevations {S.vertical_datum}. "
         f"Holes within {S.settings.long_window_m:.0f} m projected with their distance off the section"
         + (
@@ -177,22 +233,26 @@ def long_section_figure(D: PackageDrawing, ls: LongSection):
         + ("Magenta = target volume. " if S.volumes else "")
         + "Purple dotted = end electrodes of the line. Thin black line = depth of investigation "
         f"(IP and DC index {S.ip_doi_level}, magnetic sensitivity index {S.mag_doi_level}). "
-        + colour_caption(D),
-        fontsize=6.2,
-        va="top",
-        wrap=True,
+        + colour_caption(D)
     )
+
+
+def _key(S: PackageScene, kind: str) -> list[Any]:
+    """The symbols of a long section's page of ``kind``; only the chargeability page draws the
+    chargeable threshold."""
+
     stroke = [pe.withStroke(linewidth=3.4, foreground="black")]
     handles: list[Any] = _drilled_key(S, "vertical")
     if S.volumes:
         handles.append(plt.Line2D([], [], color=REGION_COLOUR, lw=1.6, label="target volume"))
-    handles += [
-        plt.Line2D([], [], label="depth of investigation", **DOI_LINE),
-        plt.Line2D(
-            [], [], color="black", lw=0.6, ls=CONTOUR_DASHES, label="chargeable threshold (a.)"
-        ),
-    ]
-    if options:
+    handles.append(plt.Line2D([], [], label="depth of investigation", **DOI_LINE))
+    if kind == "charge":
+        handles.append(
+            plt.Line2D(
+                [], [], color="black", lw=0.6, ls=CONTOUR_DASHES, label="chargeable threshold"
+            )
+        )
+    if any(not d["programme"] for d in S.designs):
         handles.append(
             plt.Line2D(
                 [],
@@ -203,7 +263,7 @@ def long_section_figure(D: PackageDrawing, ls: LongSection):
                 label="Pareto-optimal design option",
             )
         )
-    if programme:
+    if any(d["programme"] for d in S.designs):
         handles.append(
             plt.Rectangle((0, 0), 1, 1, fc="0.45", alpha=0.35, label="deviation envelope (p5-p95)")
         )
@@ -219,21 +279,4 @@ def long_section_figure(D: PackageDrawing, ls: LongSection):
         for d in S.designs
         if d["programme"]
     ]
-    fig.legend(
-        handles=handles,
-        loc="upper left",
-        bbox_to_anchor=(0.56, 0.37),
-        ncol=2,
-        fontsize=6.0,
-        frameon=False,
-    )
-    for i, el in enumerate([el for el in S.elements if el in D.composite_norms]):
-        cax = fig.add_axes((0.58 + i * 0.11, 0.075, 0.09, 0.012))
-        bar = plt.colorbar(
-            plt.cm.ScalarMappable(norm=D.composite_norms[el], cmap=COMPOSITE_CMAP),
-            cax=cax,
-            orientation="horizontal",
-        )
-        tidy_log_bar(bar, 5.5)
-        bar.set_label(f"drilled {el} (%)", fontsize=6)
-    return fig
+    return handles

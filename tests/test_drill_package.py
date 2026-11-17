@@ -407,11 +407,74 @@ def test_every_plan_and_section_takes_its_whole_panel_at_true_scale(tmp_path, mo
     sections = [p for p in sections if p.title[:2] in ("a.", "b.", "c.")]
     assert len({p.sheet for p in sections}) >= 2
     assert len({tuple(round(value, 2) for value in p.drawn[2:]) for p in sections}) == 1
-    longs = [p for p in panels if "_Long_Section_" in p.sheet and p.title[:2] == "a."]
+    longs = [p for p in panels if "_Long_Section_" in p.sheet and p.title]
     assert longs and len({(p.page, tuple(round(v, 2) for v in p.drawn)) for p in longs}) == 1
     for p in [*sections, *longs]:
         x0, x1, z0, z1 = p.limits
         assert (x1 - x0) / p.drawn[2] == pytest.approx((z1 - z0) / p.drawn[3], rel=1e-3)
+
+
+def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp_path, monkeypatch):
+    from mining_pipeline.products import sheet_package
+    from tests.helpers.sheets import a4_landscape, record
+
+    panels = record(monkeypatch)
+    words: dict[str, list[str]] = {}
+    keys: dict[str, list[str]] = {}
+    saving = sheet_package.save_sheet
+
+    def keeping_words(figure, destination, **kwargs):
+        words[destination.name] = [text.get_text() for text in figure.texts]
+        keys[destination.name] = [
+            text.get_text() for legend in figure.legends for text in legend.get_texts()
+        ]
+        return saving(figure, destination, **kwargs)
+
+    monkeypatch.setattr(sheet_package, "save_sheet", keeping_words)
+    spec, run = _synthetic_run(tmp_path)
+    out = tmp_path / "package"
+    execute(spec, run, out, area="Test", declination_date="2026-10-28", dpi=30)
+    package = out / "package"
+    facts = json.loads((package / "Test_Drill_Design_Package_Facts.json").read_text("utf-8"))
+    # The one long section, through the target volume, is three pages in a row after the plan and
+    # before the hole sections: chargeability, resistivity and susceptibility, named to sort so.
+    pages = facts["pages"]
+    longs = [page for page in pages if "_Long_Section_" in page]
+    stem = longs[0].removesuffix("_Chargeability.png")
+    assert longs == [f"{stem}_{q}.png" for q in ("Chargeability", "Resistivity", "Susceptibility")]
+    assert longs == sorted(longs)
+    first = pages.index(longs[0])
+    assert pages[first : first + 3] == longs
+    assert pages[first - 1] == "Test_Plan.png" and "_Section_" in pages[first + 3]
+    # The PDF and the index hold them too.
+    assert facts["pdf_pages"] == len(pages)
+    assert a4_landscape(package / facts["pdf"])
+    index = json.loads((package / "Test_Drill_Design_Package_Index.json").read_text("utf-8"))
+    assert set(longs) <= {item["file"] for item in index["outputs"]}
+    # Each page is A4 landscape and names its quantity in its title; its one panel is drawn
+    # across the page at true scale, over the same ground on all three.
+    quantities = ("chargeability", "resistivity", "magnetic susceptibility")
+    shown = set()
+    for page, quantity in zip(longs, quantities, strict=True):
+        (panel,) = [p for p in panels if p.sheet == page and p.title]
+        assert panel.page == (11.69, 8.27)
+        assert panel.title.lower().startswith(quantity)
+        assert (
+            f", {quantity},\nground to at least 350 m below it, true scale (1:1)"
+            in (words[page][0])
+        )
+        assert not panel.shrunk and panel.drawn[2] > 0.8 * panel.page[0]
+        x0, x1, z0, z1 = panel.limits
+        assert (x1 - x0) / panel.drawn[2] == pytest.approx((z1 - z0) / panel.drawn[3], rel=1e-3)
+        shown.add(tuple(round(value, 1) for value in panel.limits))
+        assert words[page][1].startswith(
+            f"Scale about 1:{(x1 - x0) / (panel.drawn[2] * 0.0254):,.0f}"
+        )
+    assert len(shown) == 1
+    # Every page keys the depth of investigation; only the chargeability page keys the chargeable
+    # threshold its panel contours.
+    assert all("depth of investigation" in keys[page] for page in longs)
+    assert ["chargeable threshold" in keys[page] for page in longs] == [True, False, False]
 
 
 def test_declared_holes_are_drawn_in_the_order_given_and_the_first_is_the_best(tmp_path):

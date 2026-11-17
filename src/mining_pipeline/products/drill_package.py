@@ -1,12 +1,13 @@
 """A drill design package from a finished drill calculation: one PDF with a PNG of every page and
 the standard outputs of every package beside them (``products.drill_package_outputs``).
 
-Pages, in order: a summary, a design page per drawn hole, the design table, the plan, a long
-section along every IP line (and through every target volume no line passes over), a vertical
-section along every drawn hole and Pareto-optimal option, the logs of the drilled holes near
-the targets, and the Methods and Sources sheets. With ``hole_data`` each drawn hole also gets a
-folder of the data it was read from; with a second run, a comparison page and table say what
-changed.
+Pages, in order: a summary, a design page per drawn hole, the design table, the plan, the long
+sections (``drill_package_long``: along the IP lines and through the target volumes no line
+passes over), each on a page of chargeability, one of resistivity and one of magnetic
+susceptibility, a vertical section along every drawn hole and Pareto-optimal option, the logs of
+the drilled holes near the targets, and the Methods and Sources sheets. With ``hole_data`` each
+drawn hole also gets a folder of the data it was read from; with a second run, a comparison page
+and table say what changed.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import math
 import re
 import shutil
 import textwrap
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +40,7 @@ from mining_pipeline.core.drilling.package_scene import (
     quantiles,
 )
 from mining_pipeline.products import drill_package_outputs, package_outputs, sheet_package
-from mining_pipeline.products.drill_package_long import long_section_figure, long_sections
+from mining_pipeline.products.drill_package_long import long_section_sheets, long_sections
 from mining_pipeline.products.drill_package_outputs import design_stage
 from mining_pipeline.products.drill_package_plan import plan_figure
 from mining_pipeline.products.drill_package_sections import (
@@ -235,15 +237,12 @@ def write_package(
             (fig, f"{stem}_Run_Comparison" + (f"_{i + 1}" if len(figures) > 1 else "") + ".png")
             for i, fig in enumerate(figures)
         ]
-    makers = [(lambda: plan_figure(D), f"{stem}_Plan.png")]
+    makers: list[tuple[Callable[[], Any], str]] = [(lambda: plan_figure(D), f"{stem}_Plan.png")]
     if S.structure is not None:
         from mining_pipeline.products.drill_package_structure import structure_figure
 
         makers.append((lambda: structure_figure(D), f"{stem}_Structure.png"))
-    makers += [
-        (lambda ls=ls: long_section_figure(D, ls), f"{stem}_Long_Section_{ls.name}.png")
-        for ls in longs
-    ]
+    makers += long_section_sheets(D, longs, stem)
     makers += [
         (lambda d=d: section_figure(D, d, sections[d["name"]]), f"{stem}_Section_{d['name']}.png")
         for d in S.designs
@@ -775,7 +774,8 @@ def summary_lines(S: PackageScene) -> list[str]:
     if declared:
         out += ["", "PAGES"]
         out += _wrap(
-            "Design page for each compared hole; design table; plan; long sections along the IP lines the holes lie by; a "
+            "Design page for each compared hole; design table; plan; long sections along the IP lines the holes lie by, "
+            "each on a page of chargeability, one of resistivity and one of magnetic susceptibility; a "
             "vertical section along every compared "
             "hole (a. chargeability, b. resistivity, c. magnetic susceptibility, with the target volumes and the predicted "
             f"intervals){logs}."
@@ -805,7 +805,8 @@ def summary_lines(S: PackageScene) -> list[str]:
     out += drill_package_outputs.contingent_plan_lines(S)
     out += ["", "PAGES"]
     out += _wrap(
-        "Design page for each programme hole; design table; plan; long sections along the IP lines the holes lie by; a "
+        "Design page for each programme hole; design table; plan; long sections along the IP lines the holes lie by, "
+        "each on a page of chargeability, one of resistivity and one of magnetic susceptibility; a "
         "vertical section along every programme hole and every hole a contingent plan names (a. chargeability, b. "
         "resistivity, c. magnetic susceptibility, with the target volumes and the predicted intervals); the "
         f"Pareto-optimal options are listed above and drawn on the plan and long sections{logs}."
@@ -842,9 +843,9 @@ def no_programme_lines(S: PackageScene) -> list[str]:
             )
     out += ["", "PAGES"]
     out += _wrap(
-        "Plan on terrain hillshade; a long section along every IP line (a. chargeability, b. resistivity, c. magnetic "
-        "susceptibility, with the drilled holes and their composites); logs of the drilled holes in the analysis "
-        "extent with their composites."
+        "Plan on terrain hillshade; a long section along every IP line, on a page of chargeability, one of "
+        "resistivity and one of magnetic susceptibility, each with the drilled holes and their composites; logs of "
+        "the drilled holes in the analysis extent with their composites."
     )
     return out
 
