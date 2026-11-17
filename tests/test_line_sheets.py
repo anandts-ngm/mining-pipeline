@@ -213,8 +213,8 @@ def _runs(tmp_path: Path) -> dict[str, Path]:
     targets = [
         ("area", "Area A", "Area A", box(E0 - 100, N0 - 50, E0 + 600, N0 + 50), 0.0, 200.0,
          {"ip": ["chargeable_conductive"]}),
-        ("body", "B1", "Area A", box(E0 + 100, N0 - 20, E0 + 180, N0 + 20), 20.0, 60.0,
-         {"ip": ["chargeable_conductive"]}),
+        ("body", "ip-3d IP3D-01", "Area A", box(E0 + 100, N0 - 20, E0 + 180, N0 + 20), 20.0,
+         60.0, {"ip": ["chargeable_conductive"]}),
         ("body", "far", "Area A", box(E0 + 100, N0 + 300, E0 + 180, N0 + 340), 20.0, 60.0,
          {"ip": ["chargeable_conductive"]}),
     ]  # fmt: skip
@@ -263,12 +263,29 @@ def _specification(tmp_path: Path, **changes) -> Path:
     return path
 
 
+def _record_notes(monkeypatch) -> list[str]:
+    """Every note set on a sheet from now on, the sheets' own and the Methods sheet's."""
+
+    from mining_pipeline.products import map_sheets
+
+    notes: list[str] = []
+    original = map_sheets.wrapped
+
+    def wrapped(figure, lines, **kwargs):
+        notes.extend(str(line) for line in lines)
+        return original(figure, lines, **kwargs)
+
+    monkeypatch.setattr(map_sheets, "wrapped", wrapped)
+    return notes
+
+
 @pytest.fixture
-def drawn(tmp_path):
+def drawn(tmp_path, monkeypatch):
     from mining_pipeline.engine.workflows.line_sheets import execute
 
     runs = _runs(tmp_path)
     out = tmp_path / "out"
+    notes = _record_notes(monkeypatch)
     result = execute(
         _specification(tmp_path),
         out,
@@ -281,18 +298,26 @@ def drawn(tmp_path):
         hypotheses_run=runs["hypotheses_run"],
     )
     facts = json.loads((out / "package" / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
-    return result, facts, out / "package", runs
+    return result, facts, out / "package", runs, notes
 
 
 def test_each_line_stacks_what_every_run_holds_under_it(drawn):
-    result, facts, package, runs = drawn
+    result, facts, package, runs, notes = drawn
     assert result["lines"] == ["L1"] and result["areas"] == {"L1": "Area A"}
     (line,) = facts["lines"]
-    # From the top: the magnetic model, then each quantity's 2.5-D and joint 3-D sections.
+    # From the top: the magnetic model, then the 2.5-D chargeability and resistivity. The joint
+    # 3-D model is named, not drawn: the IP 3-D package draws it beside the 2.5-D model, so its
+    # files are not among the inputs drawn.
     assert [panel["panel"] for panel in line["panels"]] == [
-        "magnetic", "chargeability_2d", "chargeability_3d", "resistivity_2d", "resistivity_3d",
+        "magnetic", "chargeability_2d", "resistivity_2d",
     ]  # fmt: skip
     assert line["joint_3d_model"] == "ip-3d"
+    assert not any("IP_3D_Chargeability_Model" in item["path"] for item in facts["inputs"])
+    # The sheet is drawn for the package's PDF and again for its area's.
+    (joint,) = {note for note in notes if note.startswith("Joint 3-D model, run ip-3d")}
+    assert "in the IP 3-D package, not here" in joint
+    assert joint.endswith("its bodies are outlined on the 2.5-D chargeability.")
+    assert not any("3-D panels" in note for note in notes)
     assert line["magnetic_models"] == ["mag GROUND_B01 SCALAR"]
     assert set(line["magnetic_grids"]) == {"residual_tmi"}
     # The units under the line from the declared map and the fault crossing it; the contact is
@@ -300,10 +325,11 @@ def test_each_line_stacks_what_every_run_holds_under_it(drawn):
     (geology,) = line["geology"]
     assert [item["unit"] for item in geology["intervals"]] == ["D1ul", "Q"]
     assert [round(item["chainage_m"]) for item in line["structures"]] == [150]
-    # The body the line crosses is numbered and drawn on the 3-D chargeability; the far one is
-    # not drawn.
+    # The joint 3-D model's body the line crosses is numbered and outlined on the 2.5-D
+    # chargeability, its one panel; the far one is not drawn.
     (body,) = line["bodies"]
-    assert body["target"] == "B1" and body["number"] == 1 and body["panel"] == "chargeability_3d"
+    assert body["target"] == "ip-3d IP3D-01" and body["number"] == 1
+    assert body["panel"] == "chargeability_2d"
     assert (body["from_m"], body["to_m"]) == (
         pytest.approx(100.0, abs=1),
         pytest.approx(180.0, abs=1),
@@ -328,11 +354,27 @@ def test_each_line_stacks_what_every_run_holds_under_it(drawn):
     }
 
 
+def test_a_line_the_joint_model_fitted_for_resistivity_only_is_named_so(tmp_path, monkeypatch):
+    from mining_pipeline.engine.workflows.line_sheets import execute
+
+    notes = _record_notes(monkeypatch)
+    spec = _specification(tmp_path, soils=None, hypotheses=None, geology=[])
+    out = tmp_path / "out"
+    volume = _volume_run(tmp_path, ("L1", "L2"), resistivity_only=("L1",))
+    execute(spec, out, ip_runs=[_ip_run(tmp_path, "L1")], ip_volume_runs=[volume])
+    facts = json.loads((out / "package" / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+    (line,) = facts["lines"]
+    assert line["joint_3d_model"] == "ip-3d"
+    (joint,) = {note for note in notes if note.startswith("Joint 3-D model, run ip-3d")}
+    assert "it fitted L1's readings for resistivity only. It is drawn beside" in joint
+    assert "chargeable threshold" not in joint and joint.endswith("not here.")
+
+
 def test_the_soils_are_the_corridors_results_of_the_areas_leading_models_suites(drawn):
     from mining_pipeline.core.interpretation.deposit_models import load_licence
     from mining_pipeline.products.deposit_hypotheses import read_results
 
-    _result, facts, package, runs = drawn
+    _result, facts, package, runs, _notes = drawn
     (line,) = facts["lines"]
     rankings = read_results(runs["hypotheses_run"]).rankings
     leading = rankings[(rankings.kind == "area") & (rankings["rank"] == 1)].model.iloc[0]
@@ -352,7 +394,7 @@ def test_every_section_of_a_sheet_is_at_one_true_scale_over_one_elevation_window
     from mining_pipeline.products.ip_section_display import section_views
     from mining_pipeline.products.line_sheet_panels import layout
 
-    _result, facts, _package, _runs = drawn
+    _result, facts, _package, _runs, _notes = drawn
     (line,) = facts["lines"]
     low, high = line["elevation_m"]
     # The window reaches a tenth of itself below the deepest DOI of the 2.5-D sections: the
@@ -382,7 +424,12 @@ def test_every_section_of_a_sheet_is_at_one_true_scale_over_one_elevation_window
 @pytest.mark.parametrize("deep", [False, True])
 def test_every_panel_takes_its_slot_however_long_and_deep_its_line(tmp_path, monkeypatch, deep):
     from mining_pipeline.engine.workflows.line_sheets import execute
-    from mining_pipeline.products.line_sheet_panels import COLUMN_IN, LEFT_IN, RIGHT_IN
+    from mining_pipeline.products.line_sheet_panels import (
+        COLUMN_IN,
+        LEFT_IN,
+        RIGHT_IN,
+        SOILS_MIN_IN,
+    )
     from tests.helpers.sheets import a4_landscape, record
 
     panels = record(monkeypatch)
@@ -396,7 +443,10 @@ def test_every_panel_takes_its_slot_however_long_and_deep_its_line(tmp_path, mon
     assert all(a4_landscape(pdf) for pdf in (out / "package").glob("*.pdf"))
     stack = [p for p in panels if "Line_L1" in p.sheet and abs(p.slot[0] - LEFT_IN) < 0.01]
     sections = stack[3:]
-    assert len(sections) == (4 if deep else 2)
+    # A joint 3-D model adds no section: the IP 3-D package draws it.
+    assert len(sections) == 2
+    # The soils, one row here, take only the height their colour bar and key need.
+    assert stack[1].drawn[3] == pytest.approx(SOILS_MIN_IN)
     # Every panel is as wide as the page allows, whatever the line's length, and every section
     # is one size, none shrunk to its content.
     across = 11.69 - LEFT_IN - RIGHT_IN - COLUMN_IN
@@ -412,7 +462,7 @@ def test_every_panel_takes_its_slot_however_long_and_deep_its_line(tmp_path, mon
         # shows more below the window, faded under its DOI.
         assert x1 - x0 == pytest.approx(end - start + DISPLAY) and z0 < low
     else:
-        # Four sections over a window to the model's foot: the window sets the scale, and the
+        # Two sections over a window to the model's foot: the window sets the scale, and the
         # panel runs on past the line's end, blank there.
         assert z0 == pytest.approx(low, abs=0.1) and x1 - x0 > end - start + DISPLAY
 
@@ -422,7 +472,7 @@ def test_the_package_is_filed_by_the_licence_project_under_targeting(drawn):
 
     from mining_pipeline.products import licence_project
 
-    _result, facts, package, _runs = drawn
+    _result, facts, package, _runs, _notes = drawn
     assert len(PdfReader(package / facts["pdf"]).pages) >= 3
     assert facts["area_pdfs"] == {"Area A": f"{STEM}_Area_A.pdf"}
     page = PdfReader(package / facts["pdf"]).pages[0]

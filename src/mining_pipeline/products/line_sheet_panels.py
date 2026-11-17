@@ -2,9 +2,9 @@
 
 A sheet is an A4 landscape page. Its panels share one horizontal scale: from the top, the
 geological maps under the line as a strip (with the mapped structures that cross it), the soil
-results of the corridor either side as one row per element, the magnetic field along the line as
-a profile, and then the sections, each at true scale (the same scale along the line and in
-elevation, so a body's shape and dip read as they are in the ground) over one elevation window.
+results of the corridor either side as one compact row per element, the magnetic field along the
+line as a profile, and then the sections, each at true scale (the same scale along the line and
+in elevation, so a body's shape and dip read as they are in the ground) over one elevation window.
 Right of the panels lie a plan of the line's ground and the sheet's notes. Every colour is the
 shared colour standard's (``products.color_ramps``); a section is faded below its model's depth
 of investigation as the IP 3-D package's depth sheets fade theirs, with its DOI line drawn as the
@@ -61,8 +61,11 @@ POPULATION_MARKERS = (("o", "●"), ("s", "■"), ("^", "▲"), ("D", "◆"), ("
 LEFT_IN, RIGHT_IN, COLUMN_IN, TOP_IN = 0.80, 1.20, 2.90, 1.20
 FOOTER_IN, GAP_IN, AXIS_IN = 0.40, 0.07, 0.42
 #: The heights of the panels that are not sections: one row of the geology strip, one element
-#: of the soil rows, and the magnetic profile.
-STRIP_ROW_IN, SOIL_ROW_IN, PROFILE_IN = 0.16, 0.13, 0.80
+#: of the soil rows, and the magnetic profile. A soil row is only a little taller than its
+#: 5.4 pt element name, so the sections below take the page's height; the soils are never
+#: shorter than ``SOILS_MIN_IN``, which holds their colour bar and the key to the populations.
+STRIP_ROW_IN, SOIL_ROW_IN, PROFILE_IN = 0.16, 0.10, 0.80
+SOILS_MIN_IN = 0.50
 #: The side of the square plan of the line's ground at the top of the column.
 PLAN_IN = 1.90
 FAINT = "#8c8c8c"
@@ -145,9 +148,11 @@ def _label(figure, axes, text: str) -> float:
     return (text.count("\n") + 1) * 5.8 * 1.25 / 72 / figure.get_figheight()
 
 
-def _bar(figure, axes, scale, *, below: float, threshold: float = math.nan) -> None:
+def _bar(
+    figure, axes, scale, *, below: float, threshold: float = math.nan, decades: bool = False
+) -> None:
     """The panel's colour bar right of it, under its name (``below`` of the figure's height)
-    and the unit over the bar."""
+    and the unit over the bar; a logarithmic bar ticked at the ``decades`` alone where asked."""
 
     box = axes.get_position()
     unit = 5.6 * 2.2 / 72 / figure.get_figheight()
@@ -165,6 +170,10 @@ def _bar(figure, axes, scale, *, below: float, threshold: float = math.nan) -> N
         # A bar about an inch tall reads five values; the sheet bars' eight crowd it.
         bar.yaxis.set_major_locator(MaxNLocator(nbins=5))
     decade_ticks(bar, scale)
+    if decades and scale.normalization == "log":
+        from matplotlib.ticker import LogLocator
+
+        bar.yaxis.set_major_locator(LogLocator(base=10.0, subs=(1.0,), numticks=12))
     if scale.minimum < threshold < scale.maximum:
         bar.axhline(threshold, color="black", lw=0.9, ls=CONTOUR_DASHES)
 
@@ -360,7 +369,9 @@ def draw_soils(
         axes.scatter(x[censored], y[censored], s=size * 0.7, marker=marker, facecolors="none",
                      edgecolors="#7a7a7a", linewidths=0.4, zorder=2)  # fmt: skip
     below = _label(figure, axes, "Soils")
-    _bar(figure, axes, scale, below=below)
+    # The compact rows leave a bar too short for the 1-2-5 steps; a tenth, the fence and ten
+    # times it read the colours.
+    _bar(figure, axes, scale, below=below, decades=True)
     box = axes.get_position()
     step = 4.8 * 1.35 / 72 / figure.get_figheight()
     for index, (key, label) in enumerate(populations):

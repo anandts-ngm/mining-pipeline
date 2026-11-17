@@ -5,12 +5,14 @@ licence's finished runs hold under it, in the manner of the integrated profiles 
 Each sheet draws, from the top: the declared geological maps under the line with the mapped
 structures that cross it; the soil results of a corridor either side, each over its population's
 fence; the magnetic field along the line from a magnetics run's grid; the 3-D magnetic model on
-the vertical plane through the line; the line's 2.5-D chargeability and resistivity sections and
-the joint 3-D model's along the same plane; the drill traces in the corridor projected onto the
-section; and the bodies of a deposit-hypotheses run the line crosses, numbered and keyed with
-their leading deposit model. Every section is at one true scale over one elevation window
-(``products.line_sheet_panels``), faded below its model's depth of investigation, and every
-panel lies in the same place and at the same size on every sheet of a package. The workflow
+the vertical plane through the line; the line's 2.5-D chargeability and resistivity sections;
+the drill traces in the corridor projected onto the sections; and the bodies of a
+deposit-hypotheses run the line crosses, numbered and keyed with their leading deposit model.
+The joint 3-D DC/IP model that fitted the line is named in the notes but not drawn: the IP 3-D
+package (``products.ip_package``) draws it beside the line's 2.5-D model, and leaving it out
+here gives the sections the page's height. Every section is at one true scale over one elevation
+window (``products.line_sheet_panels``), faded below its model's depth of investigation, and
+every panel lies in the same place and at the same size on every sheet of a package. The workflow
 (``engine.workflows.line_sheets``) places everything along the line; this module draws it from
 the runs' own values and writes the package's standard outputs (``products.package_outputs``).
 Nothing here computes a scientific quantity.
@@ -49,7 +51,6 @@ from mining_pipeline.products.ip_section_display import (
     line_section,
     section_views,
     volume_doi,
-    volume_section,
 )
 
 __all__ = ["FOLDER", "KIND", "LineSheet", "write_package"]
@@ -74,7 +75,8 @@ class LineSheet:
 
     ``line`` is the 2.5-D line (``core.ip.package.PackageLine``) whose chainage, ground and
     stations every panel shares; ``corridor`` the polygon either side of it. ``volume`` is the
-    joint 3-D model drawn with it (``core.ip.package.PackageVolume``), ``magnetic_models`` the 3-D
+    joint 3-D model that fitted the line (``core.ip.package.PackageVolume``), named in the notes
+    and drawn by the IP 3-D package, not on the sheet; ``magnetic_models`` the 3-D
     magnetic models (``core.interpretation.line_profiles.SectionModel``) and
     ``magnetic_grids`` the field grids by product (``residual_tmi``, ``reduced_to_pole``) of the
     magnetics run named by ``magnetic_grid_label``. ``soils`` are the judged soil results in the
@@ -274,22 +276,12 @@ def drawing(sheet: LineSheet, depth_m: float | None, *, reach: float | None = No
     magnetic, used = _magnetic_panel(sheet, s)
     if magnetic is not None:
         panels.append(magnetic)
-    v = volume_section(line, s, sheet.volume) if sheet.volume is not None else None
     for name, label in (("chargeability", "Chargeability"), ("resistivity", "Resistivity")):
         panels.append(
             _Panel(
                 f"{name}_2d", f"{label}\n2.5-D model", s.fields[name], s.doi[name],
                 s.scales[name],
                 line.chargeable_mv_v if name == "chargeability" else math.nan,
-            )
-        )  # fmt: skip
-        if v is None or not np.isfinite(v.fields[name]).any():
-            continue
-        panels.append(
-            _Panel(
-                f"{name}_3d", f"{label}\njoint 3-D model", v.fields[name], v.doi[name],
-                s.scales[name],
-                sheet.volume.chargeable_mv_v if name == "chargeability" else math.nan,
             )
         )  # fmt: skip
     profile, scale = _profile(sheet, s)
@@ -373,9 +365,10 @@ def _profile(sheet: LineSheet, s: Section):
 
 
 def _numbered_bodies(sheet: LineSheet, panels: Sequence[str]) -> list[dict[str, Any]]:
-    """The crossed bodies numbered along the line, each with the panel it is drawn on: a magnetic
-    body on the magnetic model, any other on the chargeability of the joint 3-D model where it is
-    drawn, else of the 2.5-D model."""
+    """The crossed bodies numbered along the line, each with the one panel it is drawn on: a
+    magnetic body on the magnetic model where it is drawn, any other on the 2.5-D
+    chargeability. A body of the joint 3-D model is cut from its chargeability, so it is
+    outlined on the chargeability the sheet draws."""
 
     bodies = sheet.bodies
     if not len(bodies):
@@ -385,12 +378,8 @@ def _numbered_bodies(sheet: LineSheet, panels: Sequence[str]) -> list[dict[str, 
     out: list[dict[str, Any]] = []
     for record in bodies.to_dict("records"):
         row = {str(key): value for key, value in record.items()}
-        if row.get("method") == "magnetic" and "magnetic" in panels:
-            panel = "magnetic"
-        elif "chargeability_3d" in panels:
-            panel = "chargeability_3d"
-        else:
-            panel = "chargeability_2d"
+        magnetic = row.get("method") == "magnetic" and "magnetic" in panels
+        panel = "magnetic" if magnetic else "chargeability_2d"
         out.append({**row, "number": numbers[row["target"]], "panel": panel})
     return out
 
@@ -403,7 +392,7 @@ def _layout(c: _Context) -> line_sheet_panels.Layout:
     panels = line_sheet_panels
     profiles = [
         ("geology", panels.STRIP_ROW_IN * c.rows + 0.04),
-        ("soils", panels.SOIL_ROW_IN * c.elements + 0.10),
+        ("soils", max(panels.SOIL_ROW_IN * c.elements, panels.SOILS_MIN_IN)),
         ("field", panels.PROFILE_IN),
     ]
     sections = max(1, *(len(d.panels) for d in c.drawings.values()))
@@ -536,21 +525,23 @@ def _notes(c: _Context, d: _Drawing) -> list[str]:
         f"{_use((meta.get('model_support') or {}).get('decision_use'))}; dashed contour at its "
         f"chargeable threshold, {line.chargeable_mv_v:.1f} mV/V. Chargeability "
         f"{_scale_words(s.scales['chargeability'])}, resistivity "
-        f"{_scale_words(s.scales['resistivity'])}: the line's stretch inside its DOI, shared by "
-        "the 3-D panels.",
+        f"{_scale_words(s.scales['resistivity'])}: the line's stretch inside its DOI.",
     ]
     volume = sheet.volume
     if volume is not None:
-        alone = "chargeability_3d" not in panels
+        alone = line.line_id in volume.resistivity_only
+        own = any(_run_of(body) == volume.run_id for body in d.bodies)
         notes.append(
             f"Joint 3-D model, run {volume.key} of {', '.join(volume.lines)}: DC "
             f"{fit_words(volume.metadata.get('dc', {}))}, IP "
             f"{fit_words(volume.metadata.get('ip', {}))}"
             + (
-                f"; it fitted {line.line_id}'s readings for resistivity only."
+                f"; it fitted {line.line_id}'s readings for resistivity only"
                 if alone
-                else f"; chargeable threshold {volume.chargeable_mv_v:.1f} mV/V."
+                else f"; chargeable threshold {volume.chargeable_mv_v:.1f} mV/V"
             )
+            + ". It is drawn beside this line's 2.5-D model in the IP 3-D package, not here"
+            + ("; its bodies are outlined on the 2.5-D chargeability." if own else ".")
         )
     if "magnetic" in panels:
         support = {model.label: model.support for model in sheet.magnetic_models}
@@ -618,7 +609,7 @@ def _context_notes(c: _Context, d: _Drawing) -> list[str]:
         )
     seen: dict[int, dict[str, Any]] = {body["number"]: body for body in d.bodies}
     if seen:
-        runs = sorted({str(body["target"]).rsplit(" ", 1)[0] for body in seen.values()})
+        runs = sorted({_run_of(body) for body in seen.values()})
         notes.append(
             f"Bodies of {', '.join(runs)} crossed (m below ground; leading deposit models in run "
             f"{hypotheses}, rank and Bayes factor against barren ground): "
@@ -657,14 +648,14 @@ def methods(c: _Context) -> list[str]:
     statements = [
         "Each sheet stacks, on its DC/IP line's chainage, the maps under the line with the mapped "
         "structures crossing it, the soils of a corridor either side, the magnetic field, the "
-        "3-D magnetic model, the 2.5-D and joint 3-D chargeability and resistivity, the drill "
-        "traces in the corridor and the deposit-hypothesis bodies the line crosses. Every "
-        f"section is at one true scale, the same along the line and in elevation, over one "
-        f"elevation window, {window}.",
-        "Sections: the 2.5-D model interpolated between cell centres on a 2.5 m grid, the joint "
-        "3-D and magnetic models' cells on the vertical plane through the stations as inverted "
-        "(the finest where magnetic models overlap), each faded below its DOI line by its run's "
-        "rule; the 3-D panels take the line's own 2.5-D colour stretch.",
+        "3-D magnetic model, the 2.5-D chargeability and resistivity, the drill traces in the "
+        "corridor and the deposit-hypothesis bodies the line crosses. Every section is at one "
+        "true scale, the same along the line and in elevation, over one elevation window, "
+        f"{window}. The joint 3-D DC/IP model that fitted a line is named in its notes and drawn "
+        "beside the line's 2.5-D model in the IP 3-D package.",
+        "Sections: the 2.5-D model interpolated between cell centres on a 2.5 m grid, the "
+        "magnetic models' cells on the vertical plane through the stations as inverted (the "
+        "finest where they overlap), each faded below its DOI line by its run's rule.",
         f"Soils: the declared populations' results within {half:g} m either side, each over its "
         "population's fence as the deposit hypotheses judge it (deposit_sources.judged_samples), "
         f"a tenth to ten times the fence on one logarithmic stretch. The corridor: {basis}",
@@ -673,7 +664,8 @@ def methods(c: _Context) -> list[str]:
         "straight trace every 2 m (model_check.hole_samples), kept where it enters the corridor.",
         "Bodies: those whose plan footprint the line crosses, between their top and base below "
         "ground, numbered along the line with their leading two models; a magnetic body on the "
-        "magnetic model, any other on the chargeability.",
+        "magnetic model, any other (the joint 3-D model's bodies among them) on the 2.5-D "
+        "chargeability.",
     ]
     return [*statements, *geology_map.statement(c.geology, drawn=geology_map.FILLED)]
 
@@ -694,8 +686,6 @@ def _facts(c, sheets, pdf: Path, area_pdfs, pages, files) -> dict[str, Any]:
         d = c.drawings[sheet.line.line_id]
         line = sheet.line
         inputs |= set(line.files)
-        if sheet.volume is not None:
-            inputs |= set(sheet.volume.files)
         inputs |= {Path(model.path) for model in sheet.magnetic_models}
         inputs |= set(sheet.magnetic_grids.values())
         lines.append(
@@ -984,6 +974,12 @@ def _body_key(number: int, body: dict[str, Any]) -> str:
         f"{number} {str(body['target']).rsplit(' ', 1)[-1]} "
         f"({body['depth_from_m']:.0f}-{body['depth_to_m']:.0f} m): {', '.join(models)}"
     )
+
+
+def _run_of(body: dict[str, Any]) -> str:
+    """The run a body was found in: its target is named "<run> <body id>"."""
+
+    return str(body["target"]).rsplit(" ", 1)[0]
 
 
 def _use(decision_use) -> str:
