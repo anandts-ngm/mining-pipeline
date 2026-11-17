@@ -1,9 +1,9 @@
-"""The ``intake`` commands: bring received files, satellite scenes and IP lines in.
+"""The ``intake`` commands: bring received files, satellite scenes, terrain and IP lines in.
 
-Every command plans by default. ``intake raw --copy``, ``intake satellite --download`` and
-``intake ip-lines --extract`` are the only ways they add anything to an archive, and then only
-add: nothing the archive holds is overwritten, moved or deleted. ``intake ip-lines --write``
-appends declarations to a licence's IP specification.
+Every command plans by default. ``intake raw --copy``, ``intake satellite --download``,
+``intake terrain --download`` and ``intake ip-lines --extract`` are the only ways they add
+anything to an archive, and then only add: nothing the archive holds is overwritten, moved or
+deleted. ``intake ip-lines --write`` appends declarations to a licence's IP specification.
 """
 
 from __future__ import annotations
@@ -20,8 +20,8 @@ import typer
 
 intake_app = typer.Typer(
     no_args_is_help=True,
-    help="Bring received files, satellite scenes and IP lines into a licence's raw archive "
-    "and specifications, add-only.",
+    help="Bring received files, satellite scenes, terrain and IP lines into a licence's raw "
+    "archive and specifications, add-only.",
 )
 
 
@@ -392,6 +392,84 @@ def _spectral_looks(plan, archive: Path, staging: Path, search_area) -> list[dic
         report = emit_screening.spectral_look(reflectance, mask, search_area)
         looks.append({"granule": granule, **report})
     return looks
+
+
+@intake_app.command("terrain")
+def intake_terrain(
+    area: Path = typer.Option(
+        ..., "--area", exists=True, help="Area polygons in a vector file with a declared CRS."
+    ),
+    archive: Path = typer.Option(
+        ..., "--archive", exists=True, file_okay=False, help="The licence's raw archive folder."
+    ),
+    out: Path = typer.Option(
+        ..., "--out", file_okay=False, help="Work folder for the plan and the staging copies."
+    ),
+    name: str = typer.Option(
+        ..., "--name", help="The licence's name in the file names (Buduunkhad, Nudengiin_Khar)."
+    ),
+    buffer_m: float = typer.Option(
+        5000.0, "--buffer-m", min=0, help="Metres the area is widened by before the window."
+    ),
+    epsg: int | None = typer.Option(
+        None,
+        "--epsg",
+        help="Projected CRS in metres the buffer is drawn in; by default the area's own where "
+        "it is one, else the area's UTM zone.",
+    ),
+    product: str = typer.Option("gedtm30", "--product", help="The terrain model: gedtm30."),
+    folder: str | None = typer.Option(
+        None,
+        "--folder",
+        help="Archive folder the windows are filed under, as <folder>/<date>/<product>/; by "
+        "default '1. Geospatial Framework & Historical Data/1.1 Project Spatial Reference/"
+        "Global Terrain Sources'.",
+    ),
+    download: bool = typer.Option(
+        False,
+        "--download",
+        help="Read the planned windows and file them into the archive with their retrieval "
+        "records and terrain-source declaration.",
+    ),
+) -> None:
+    """Plan a global terrain model's window over an area and, with --download, file it.
+
+    Without --download only the provider's file headers are read, no login is needed, and
+    Terrain_Plan.json/.csv in the work folder give each file's window and destination. A window
+    whose retrieval record the archive already holds is not read again.
+    """
+
+    from mining_pipeline.core.intake.add_only import AddOnlyError
+    from mining_pipeline.core.terrain import acquisition
+
+    filed: list[dict[str, Any]] = []
+    try:
+        if product not in acquisition.PRODUCTS:
+            raise ValueError(f"unknown terrain product {product!r}: {sorted(acquisition.PRODUCTS)}")
+        if Path(out).resolve().is_relative_to(Path(archive).resolve()):
+            raise ValueError("the work folder must lie outside the archive")
+        terrain_area = acquisition.read_area(area, buffer_m=buffer_m, epsg=epsg)
+        plan = acquisition.plan_terrain(
+            acquisition.PRODUCTS[product],
+            terrain_area,
+            label=name,
+            archive=archive,
+            filed=date.today(),
+            folder=folder or acquisition.TERRAIN_SOURCES,
+        )
+        written = acquisition.write_plan(plan, out)
+        if download:
+            filed = acquisition.acquire(plan, archive, out / "staging")
+    except (ValueError, OSError, RuntimeError, AddOnlyError) as exc:
+        _abort(exc)
+    _echo(
+        {
+            "outputs": {key: str(path) for key, path in written.items()},
+            **acquisition.summary(plan),
+            "downloaded": download,
+            "filed": filed,
+        }
+    )
 
 
 def _pairs(values: list[str] | None, option: str) -> list[tuple[str, str]]:
