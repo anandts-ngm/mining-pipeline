@@ -207,10 +207,15 @@ def _snapshot(folder: Path) -> dict[str, str]:
     }
 
 
-def test_the_package_draws_every_grid_of_the_run_and_the_best_covered_block_of_each_area(tmp_path):
+def test_the_package_draws_every_grid_of_the_run_and_the_best_covered_block_of_each_area(
+    tmp_path, monkeypatch
+):
     from PIL import Image
     from pypdf import PdfReader
 
+    from tests.helpers.sheets import record
+
+    panels = record(monkeypatch)
     run = _run(tmp_path / "run")
     before = _snapshot(run)
     walked = box(X0 + 50, Y1 - 450, X0 + 300, Y1 - 150)
@@ -269,6 +274,11 @@ def test_the_package_draws_every_grid_of_the_run_and_the_best_covered_block_of_e
         page["sheet"] for page in facts["pages"] if "grid" not in page
     }
     assert pages["Walked_residual_tmi"]["raster"] == "rasters/Walked_residual_tmi.tif"
+    # The licence is wider than it is tall and the areas taller than wide: every map still takes
+    # its whole panel, and a grid sheet's map is one size for the licence and every area.
+    assert not [(p.sheet, p.title) for p in panels if p.equal and p.shrunk]
+    grids = {p.drawn for p in panels if p.equal and p.sheet.endswith("_residual_tmi.png")}
+    assert len({tuple(round(value, 2) for value in box) for box in grids}) == 1
     # Reading the run, its GeoPackages included, changes no byte of it and adds no file.
     assert _snapshot(run) == before
 

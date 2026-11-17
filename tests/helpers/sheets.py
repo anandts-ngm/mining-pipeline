@@ -10,7 +10,7 @@ from pathlib import Path
 class Panel:
     """One axes of a saved sheet: its title, whether it is drawn at one scale across and up,
     its slot (the rectangle it was given) and drawn box, both (left, bottom, width, height) in
-    inches, and the (x0, x1, y0, y1) it shows."""
+    inches, the (x0, x1, y0, y1) it shows and the size of its page in inches."""
 
     sheet: str
     title: str
@@ -18,6 +18,7 @@ class Panel:
     slot: tuple[float, float, float, float]
     drawn: tuple[float, float, float, float]
     limits: tuple[float, float, float, float]
+    page: tuple[float, float]
 
     @property
     def shrunk(self) -> bool:
@@ -59,6 +60,7 @@ def panels_of(figure, sheet: str = "") -> list[Panel]:
             inches(axes.get_position(original=True)),
             inches(axes.get_position(original=False)),
             (*axes.get_xlim(), *axes.get_ylim()),
+            (float(width), float(height)),
         )
         for axes in figure.axes
     ]

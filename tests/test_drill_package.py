@@ -388,6 +388,26 @@ def test_a_programme_is_drawn_from_the_runs_own_tables(tmp_path):
         assert retired not in flat
 
 
+def test_every_plan_and_section_takes_its_whole_panel_at_true_scale(tmp_path, monkeypatch):
+    from tests.helpers.sheets import record
+
+    panels = record(monkeypatch)
+    spec, run = _synthetic_run(tmp_path)
+    execute(spec, run, tmp_path / "package", area="Test", declination_date="2026-10-28", dpi=30)
+    # The two holes reach differently far and deep, the lines run their own lengths: every plan
+    # and section still takes its whole panel, each section at one scale along and down.
+    assert not [(p.sheet, p.title) for p in panels if p.equal and p.shrunk]
+    sections = [p for p in panels if "_Section_" in p.sheet and "_Long_" not in p.sheet]
+    sections = [p for p in sections if p.title[:2] in ("a.", "b.", "c.")]
+    assert len({p.sheet for p in sections}) >= 2
+    assert len({tuple(round(value, 2) for value in p.drawn[2:]) for p in sections}) == 1
+    longs = [p for p in panels if "_Long_Section_" in p.sheet and p.title[:2] == "a."]
+    assert longs and len({(p.page, tuple(round(v, 2) for v in p.drawn)) for p in longs}) == 1
+    for p in [*sections, *longs]:
+        x0, x1, z0, z1 = p.limits
+        assert (x1 - x0) / p.drawn[2] == pytest.approx((z1 - z0) / p.drawn[3], rel=1e-3)
+
+
 def test_declared_holes_are_drawn_in_the_order_given_and_the_first_is_the_best(tmp_path):
     spec, run = _synthetic_run(tmp_path)
     out = tmp_path / "package"

@@ -497,6 +497,25 @@ def test_without_drilling_the_satellite_is_not_read_and_the_maps_say_so(tmp_path
     assert any("satellite systems are not read" in note for note in result["notes"])
 
 
+def test_every_map_takes_its_whole_panel(tmp_path, monkeypatch):
+    from mining_pipeline.engine.workflows.deposit_maps import execute
+    from tests.helpers.sheets import record
+
+    panels = record(monkeypatch)
+    runs = _runs(tmp_path)
+    spec = _map_specification(
+        tmp_path, satellite={"reliability": 0.2, "fit_prior_count": 5, "basis": "test"}
+    )
+    execute(
+        spec, tmp_path / "out", mineral_systems_run=Path(runs["mineral_systems_run"]),
+        assay_runs=[Path(p) for p in runs["assay_runs"]],
+        pxrf_runs=[Path(p) for p in runs["pxrf_runs"]],
+    )  # fmt: skip
+    maps = [panel for panel in panels if panel.equal]
+    assert maps and not [(panel.sheet, panel.title) for panel in maps if panel.shrunk]
+    assert len({tuple(round(value, 2) for value in panel.drawn) for panel in maps}) == 1
+
+
 def test_the_operation_binds_its_runs_and_specification(project, tmp_path):
     from mining_pipeline.engine.phase_registry import operation_spec
     from mining_pipeline.engine.run_context import RunContext
