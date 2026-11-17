@@ -248,3 +248,25 @@ def test_the_decisions_stand_in_the_standard():
     assert operations["interpretation.scene"]["specification"]["elements"] == [
         "Cu", "Zn", "Pb", "Mo", "Au", "As", "Fe",
     ]  # fmt: skip
+
+
+def test_the_inversions_a_drill_calculation_reads_carry_their_posterior_and_it_reads_it():
+    from mining_pipeline.core.ip.contracts import Settings3D, section_settings
+    from mining_pipeline.core.magnetics.contracts import CampaignSettings
+
+    standard = processing_standard()
+    ip = standard["area"]["ip_survey"]
+    # The 2.5-D sections, and the joint 3-D models, which lay their own controls over them.
+    assert section_settings(ip["inversion_settings"]).posterior_sd is True
+    assert Settings3D(**{**ip["inversion_settings"], **ip["volume_settings"]}).posterior_sd
+    magnetic = CampaignSettings(
+        target_epsg=32647, **standard["area"]["magnetic_survey"]["inversion_settings"]
+    )
+    # The scalar and MVI models of declared areas only, not of a run over a whole licence; the
+    # MVI is the smooth Cartesian fit, the model whose posterior is estimated.
+    assert magnetic.inversion_posterior_sd == "both"
+    assert magnetic.inversion_posterior_scopes == "areas"
+    assert magnetic.inversion_irls_iterations == 0
+    drilling = standard["operations"]["drilling.calculate"]
+    assert drilling["specification"]["geophysics"] == {"posterior": "information"}
+    assert "Shafer" in drilling["basis"]["geophysics.posterior"]
