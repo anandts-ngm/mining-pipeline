@@ -36,6 +36,7 @@ __all__ = [
     "new_sheet",
     "north_arrow",
     "plain_log_ticks",
+    "raster_in_crs",
     "raster_to_frame",
     "ramp_bar",
     "scale_bar",
@@ -442,6 +443,44 @@ def raster_to_frame(
             scale, offset = dataset.scales[band - 1], dataset.offsets[band - 1]
             stack[position] = target * scale + offset
     return stack, (cell_x + cell_y) / 2.0
+
+
+def raster_in_crs(path: Path, bands: Sequence[int], epsg: int) -> tuple[np.ndarray, list[float]]:
+    """A raster's ``bands`` in ``epsg`` at its own grid, north row first, masked cells NaN, and
+    its extent (west, south, east, north).
+
+    A raster stored in another CRS (EMIT's latitude-longitude grid) is warped cell for cell by
+    nearest neighbour: a provider class code or a value is moved, never blended with its
+    neighbours into one the run did not hold.
+    """
+
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.transform import array_bounds
+    from rasterio.warp import calculate_default_transform, reproject
+
+    with rasterio.open(path) as dataset:
+        if dataset.crs is not None and dataset.crs.to_epsg() == int(epsg):
+            values = dataset.read(list(bands), masked=True).astype(float).filled(np.nan)
+            bounds = dataset.bounds
+            return values, [float(value) for value in bounds]
+        crs = f"EPSG:{int(epsg)}"
+        transform, width, height = calculate_default_transform(
+            dataset.crs, crs, dataset.width, dataset.height, *dataset.bounds
+        )
+        values = np.full((len(bands), height, width), np.nan, dtype="float32")
+        for position, band in enumerate(bands):
+            reproject(
+                source=rasterio.band(dataset, band),
+                destination=values[position],
+                src_nodata=dataset.nodata,
+                dst_transform=transform,
+                dst_crs=crs,
+                dst_nodata=np.nan,
+                resampling=Resampling.nearest,
+            )
+    west, south, east, north = array_bounds(height, width, transform)
+    return values.astype(float), [float(west), float(south), float(east), float(north)]
 
 
 def hillshade(

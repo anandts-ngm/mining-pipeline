@@ -523,6 +523,7 @@ def write_outputs(
             visible=raster.visible,
             read_only=True,
             raster_style=raster.style,
+            crs_wkt=_own_crs(folder / raster.file, epsg),
         )  # fmt: skip
         for raster in rasters
     ]
@@ -542,6 +543,20 @@ def write_outputs(
         folder, stem, title=title, epsg=epsg, layers=entries, extent=opening
     )
     return written
+
+
+def _own_crs(path: Path, epsg: int) -> str | None:
+    """A grid's own CRS as WKT where it is not the project's ``epsg``, else ``None``. A project
+    layer without one is read in the project's CRS, which would place a grid stored in latitude
+    and longitude (EMIT's) at its degrees taken as metres."""
+
+    import rasterio
+
+    with rasterio.open(path) as dataset:
+        crs = dataset.crs
+    if crs is None or crs.to_epsg() == int(epsg):
+        return None
+    return crs.to_wkt()
 
 
 def _background_layers(folder: Path, background, opening, epsg: int) -> list:
@@ -618,6 +633,7 @@ def _layer_record(entry) -> dict[str, Any]:
         "tip": entry.map_tip,
         "qml": entry.renderer_qml,
         "raster_style": None if entry.raster_style is None else style_record(entry.raster_style),
+        "crs_wkt": entry.crs_wkt,
     }
 
 
@@ -670,6 +686,8 @@ def project_layer(record: dict[str, Any], *, folder: str, group, visible: bool):
         label_hide_when_further_than=record.get("label_scale"),
         map_tip=record["tip"],
         raster_style=None if style is None else raster_style(style),
+        # Indexes written before layers recorded their own CRS hold none.
+        crs_wkt=record.get("crs_wkt"),
     )
 
 
