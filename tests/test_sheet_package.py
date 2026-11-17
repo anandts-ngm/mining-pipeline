@@ -148,6 +148,19 @@ def test_a_sheets_pdf_holds_its_grid_cell_for_cell_over_the_hillshade(tmp_path):
     assert grey[0] == grey[1] == grey[2] and 100 < grey[0] < 160
 
 
+def test_a_panel_gives_a_cell_the_pixels_its_size_allows():
+    """The zonation's relative kriging variance inset, 0.21 by 0.24 of the sheet, gave a 12.1 m
+    cell 0.7 pixels over 8.5 km of ground; the full map beside it gives the same cell 1.7."""
+
+    frame = (0.0, 8_500.0, 0.0, 6_000.0)
+    assert map_sheets.cell_pixels((0.60, 0.40, 0.21, 0.24), frame, 12.1) == pytest.approx(
+        0.70, abs=0.01
+    )
+    assert map_sheets.cell_pixels((0.05, 0.09, 0.50, 0.80), frame, 12.1) == pytest.approx(
+        1.66, abs=0.01
+    )
+
+
 def test_a_sheet_replaces_a_hard_linked_file_without_changing_the_other_copy(tmp_path):
     original = tmp_path / "other_run" / "Sheet.png"
     original.parent.mkdir()

@@ -119,8 +119,9 @@ def _surface_notes(surface: Surface, population: PopulationZonation) -> list[str
     )
     if surface.method == "normal_score":
         notes.append(
-            "Map: P50 of a sample at each cell. Inset: kriging variance relative to the sill "
-            "(0 = fixed by the data, 1 = the data say nothing). P10 and P90 are in the GeoPackage."
+            "Map: P50 of a sample at each cell. The kriging variance relative to the sill "
+            "(0 = fixed by the data, 1 = the data say nothing) is on the next sheet. P10 and P90 "
+            "are in the GeoPackage."
         )
     return notes
 
@@ -137,6 +138,20 @@ def _quantity_sheet(
         population=population,
         surface=surface,
         notes=lambda facts: _surface_notes(surface, population),
+    )
+    _footer(figure, destination, context)
+    sheet_package.save_sheet(figure, destination)
+    return record | {"file": destination.name}
+
+
+def _uncertainty_sheet(
+    destination: Path, *, population: PopulationZonation, surface: Surface, context
+) -> dict[str, Any]:
+    figure, record = drawing.uncertainty_figure(
+        _layout(context),
+        population=population,
+        surface=surface,
+        notes=lambda facts: [drawing.VARIANCE_NOTE],
     )
     _footer(figure, destination, context)
     sheet_package.save_sheet(figure, destination)
@@ -384,11 +399,21 @@ def _summary_sheet(
         frame = drawing.population_frame(population)
         top = 0.865 - r * height
         figure.text(0.04, top + 0.005, population.label, fontsize=9, fontweight="bold")
+        rect = (0.04, top - height + 0.07, 0.2, height - 0.1)
+        fits = map_sheets.cell_pixels(rect, frame, population.settings.cell_m)
+        if panels and fits < 1.0:
+            # A thumbnail would give a cell less than a pixel and could not show every cell;
+            # the population's own sheets draw its maps where each cell has one.
+            figure.text(
+                0.04, top - 0.03, f"Maps not drawn at this size: a {population.settings.cell_m:g} m "
+                f"cell would get {fits:.1f} pixels. Each is on the population's own sheet.",
+                fontsize=7.5, va="top",
+            )  # fmt: skip
+            panels = []
         for c, (title, layer, scale) in enumerate(panels):
             axes = _map_axes(
-                figure, (0.04 + c * 0.215, top - height + 0.07, 0.2, height - 0.1), frame,
-                context["epsg"], labels=False,
-            )  # fmt: skip
+                figure, (rect[0] + c * 0.215, *rect[1:]), frame, context["epsg"], labels=False
+            )
             map_sheets.draw_cells(
                 axes, color_ramps.colourize(np.flipud(layer), scale),
                 drawing.grid_extent(population.xs, population.ys), zorder=1,
@@ -855,15 +880,22 @@ def write_delivery(
                     }
                 )
                 continue
+            base = f"{sheet_package.safe_name(population.id, 'sheet')}_{number:02d}"
+            base += f"_{surface.quantity.name}"
             records.append(
                 _quantity_sheet(
-                    sheets
-                    / f"{sheet_package.safe_name(population.id, 'sheet')}_{number:02d}_{surface.quantity.name}.png",
-                    population=population,
-                    surface=surface,
-                    context=context,
+                    sheets / f"{base}.png", population=population, surface=surface, context=context
                 )
             )
+            if surface.method == "normal_score":
+                records.append(
+                    _uncertainty_sheet(
+                        sheets / f"{base}_variance.png",
+                        population=population,
+                        surface=surface,
+                        context=context,
+                    )
+                )
     if len(drilled):
         for number, quantity in enumerate(quantities, start=1):
             record = _downhole_sheet(

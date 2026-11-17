@@ -108,7 +108,7 @@ def write_package(
         project=spec.project, epsg=spec.epsg, run=run, boundary=boundary, areas=list(areas),
         terrain=terrain, library=library, created=created, background=background,
     )  # fmt: skip
-    pages = satellite_sheets.plan(run, areas)
+    pages = satellite_sheets.plan(run, areas, drawing.frame)
     prepare(drawing, pages)
     runs, files = provenance
     sources_name = f"{stem}_Sources.csv"

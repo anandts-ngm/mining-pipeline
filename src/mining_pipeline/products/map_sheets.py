@@ -26,6 +26,7 @@ __all__ = [
     "SHEET_SIZE_IN",
     "Ground",
     "Relief",
+    "cell_pixels",
     "draw_cells",
     "draw_outline",
     "draw_relief",
@@ -259,6 +260,20 @@ def _in_epsg(values: np.ndarray, transform, crs, epsg: int):
     )  # fmt: skip
     west, south, east, north = array_bounds(height, width, moved)
     return target, (float(west), float(east), float(south), float(north))
+
+
+def cell_pixels(rect, frame, cell: float, *, size=SHEET_SIZE_IN, dpi: float = SHEET_DPI) -> float:
+    """The pixels a grid cell ``cell`` metres wide gets across and up on a map panel at ``rect``
+    (left, bottom, width, height as fractions of a sheet ``size`` inches) over ``frame`` (west,
+    east, south, north) widened to the panel's shape, at ``dpi``.
+
+    A panel that gives a cell less than one pixel cannot show every cell in its PNG; a sheet
+    lays its panels out so each gets at least one (the PDF holds every cell either way,
+    :func:`draw_cells`)."""
+
+    width, height = rect[2] * size[0], rect[3] * size[1]
+    span_x, span_y = frame[1] - frame[0], frame[3] - frame[2]
+    return float(cell) * dpi * min(width / span_x, height / span_y)
 
 
 def draw_cells(axes, image, extent, *, origin: str = "upper", context: bool = False, **style):

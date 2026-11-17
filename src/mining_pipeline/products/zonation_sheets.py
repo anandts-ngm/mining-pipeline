@@ -2,12 +2,13 @@
 
 The zonation's own delivery (:mod:`products.geochemical_zonation`) and the zonation section of
 the geochemistry package (:mod:`products.geochemistry_zonation`) draw the same maps and diagrams:
-each mapped quantity's P50 (or exceedance probability) with its relative kriging variance, the
-proximity index with its arrows and highs, the quantities down the holes and at their collars, and
-the intrusion-affinity diagrams. A :class:`Layout` says how the drawing product titles a sheet and
-opens a map panel, and the notes beside each drawing are the product's own, given the facts the
-drawing gathered. Everything drawn arrives computed (:mod:`core.geochemistry.zonation`); this
-module colours it with the shared scientific scheme and lays it out.
+each mapped quantity's P50 (or exceedance probability) and, on a sheet of its own, its relative
+kriging variance, the proximity index with its arrows and highs, the quantities down the holes
+and at their collars, and the intrusion-affinity diagrams. A :class:`Layout` says how the
+drawing product titles a sheet and opens a map panel, and the notes beside each drawing are the
+product's own, given the facts the drawing gathered. Everything drawn arrives computed
+(:mod:`core.geochemistry.zonation`); this module colours it with the shared scientific scheme
+and lays it out.
 
 * Concentrations and ratios are drawn on the geochemistry palette with a logarithmic stretch,
   normal scores and the proximity index on the signed palette centred on zero, probabilities and
@@ -29,6 +30,7 @@ from mining_pipeline.core.geochemistry.zonation import PopulationZonation, Quant
 from mining_pipeline.products import color_ramps, map_sheets, sheet_package
 
 __all__ = [
+    "VARIANCE_NOTE",
     "AFFINITY_COLOURS",
     "REACH_COLOUR",
     "TRACE_COLOUR",
@@ -51,9 +53,18 @@ __all__ = [
     "population_frame",
     "quantity_figure",
     "range_text",
+    "uncertainty_figure",
     "uncertainty_scale",
     "value_scale",
 ]
+
+#: What a P50's relative kriging variance sheet says beside its map.
+VARIANCE_NOTE = (
+    "The kriging variance of the normal score at each cell over the variogram's sill: 0 where "
+    "the samples fix the value, 1 where they say nothing about it. Drawn on a map the size of "
+    "the P50's, so each cell shows as the P50's does."
+)
+
 
 #: Notes a sheet writes beside its drawing, given the facts the drawing gathered.
 Notes = Callable[[dict[str, Any]], list[str]]
@@ -261,7 +272,8 @@ def quantity_figure(
     layout: Layout, *, population: PopulationZonation, surface: Surface, notes: Notes
 ) -> tuple[Any, dict[str, Any]]:
     """A quantity's map: its P50 (or its exceedance probability) over the population's samples,
-    the reach of the data, an inset of the relative kriging variance and its colour bars.
+    the reach of the data and its colour bars. The relative kriging variance of a P50 has a sheet
+    of its own (:func:`uncertainty_figure`).
 
     ``notes`` receive the counts of samples drawn (``counts``). Returns the figure and its
     record of colour scales."""
@@ -319,35 +331,68 @@ def quantity_figure(
         f"lower bounds {counts['lower']}, upper bounds {counts['upper']}."
     )
     map_sheets.wrapped(figure, [stats], x=0.60, y=0.715, width=80, bottom=0.66, size=7)
-    if surface.method == "normal_score":
-        inset_scale = uncertainty_scale(quantity, surface)
-        inset = _map(layout, figure, (0.60, 0.40, 0.21, 0.24), frame, False)
-        map_sheets.draw_cells(
-            inset,
-            color_ramps.colourize(np.flipud(surface.layers["relative_variance"]), inset_scale),
-            extent,
-            zorder=1,
-        )
-        for geometry in layout.overlays["boundary"]:
-            map_sheets.draw_outline(inset, geometry, colour=map_sheets.BOUNDARY_COLOUR, width=0.6)
-        inset.set_title("Relative kriging variance", fontsize=7.5, loc="left")
-        map_sheets.ramp_bar(figure, inset_scale, (0.822, 0.40, 0.01, 0.24), title="", size=6.5)
-        record["uncertainty_scale"] = inset_scale.as_dict() | {"palette_stops": None}
-    figure.legend(
+    _legend_and_notes(figure, layout, reach, notes({"counts": counts}))
+    record.update(
+        {"population": population.id, "color_scale": scale.as_dict() | {"palette_stops": None}}
+    )
+    return figure, record
+
+
+def uncertainty_figure(
+    layout: Layout, *, population: PopulationZonation, surface: Surface, notes: Notes
+) -> tuple[Any, dict[str, Any]]:
+    """A P50's relative kriging variance on a map of its own, the size of the P50's, so each of
+    its cells gets the pixels the P50's do: as an inset beside the P50 a 12 m cell got less than
+    one pixel and the inset could not show every cell. ``notes`` receive nothing (``{}``).
+    Returns the figure and its record of the colour scale."""
+
+    quantity = surface.quantity
+    figure = map_sheets.new_sheet()
+    layout.heading(figure, population.label, f"{quantity.label}: relative kriging variance")
+    axes = _map(layout, figure, (0.05, 0.09, 0.50, 0.80), population_frame(population), True)
+    scale = uncertainty_scale(quantity, surface)
+    map_sheets.draw_cells(
+        axes,
+        color_ramps.colourize(np.flipud(surface.layers["relative_variance"]), scale),
+        grid_extent(population.xs, population.ys),
+        zorder=1,
+    )
+    reach = mapped_outline(surface.informed, population.xs, population.ys)
+    if reach is not None:
+        map_sheets.draw_outline(axes, map_sheets.exterior(reach), colour=REACH_COLOUR, width=0.9)
+    draw_overlays(axes, **layout.overlays)
+    map_sheets.north_arrow(figure, x=0.575, y=0.12, height=0.06)
+    map_sheets.ramp_bar(
+        figure, scale, (0.60, 0.84, 0.36, 0.022),
+        title="Kriging variance over the sill: 0 where the samples fix the value, 1 at the sill",
+        horizontal=True,
+    )  # fmt: skip
+    _legend_and_notes(figure, layout, reach, notes({}))
+    record = {
+        "quantity": quantity.name,
+        "population": population.id,
+        "layer": "relative_variance",
+        "color_scale": scale.as_dict() | {"palette_stops": None},
+    }
+    return figure, record
+
+
+def _legend_and_notes(figure, layout: Layout, reach, notes: list[str]) -> None:
+    """The overlays' legend and the notes, in the column beside a quantity's map."""
+
+    legend = figure.legend(
         handles=legend_handles(
             surface=reach is not None,
             traces=bool(len(layout.overlays["traces"])),
             trenches=bool(len(layout.overlays["trench_lines"])),
         ),
-        loc="upper left", bbox_to_anchor=(0.873, 0.645), fontsize=6.5, frameon=False,
+        loc="upper left", bbox_to_anchor=(0.595, 0.645), fontsize=6.5, frameon=False,
     )  # fmt: skip
+    figure.canvas.draw()
+    box = legend.get_window_extent().transformed(figure.transFigure.inverted())
     map_sheets.wrapped(
-        figure, notes({"counts": counts}), x=0.60, y=0.36, width=88, bottom=0.07, size=6.8
+        figure, notes, x=0.60, y=min(box.y0 - 0.02, 0.62), width=88, bottom=0.07, size=6.8
     )
-    record.update(
-        {"population": population.id, "color_scale": scale.as_dict() | {"palette_stops": None}}
-    )
-    return figure, record
 
 
 def _map(layout: Layout, figure, rect, frame, labels: bool):
