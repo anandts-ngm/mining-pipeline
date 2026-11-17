@@ -110,7 +110,6 @@ LARGE_MODULES = {
     "core/drilling/package_scene.py": 1750,
     "core/geology/geological_model.py": 2650,
     "engine/workflows/magnetics.py": 1750,
-    "products/drill_package_sections.py": 1600,
     "products/inversion_figures.py": 2200,
     "products/magnetics.py": 1850,
     "products/qgis_project.py": 1900,

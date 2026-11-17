@@ -39,6 +39,7 @@ from mining_pipeline.core.drilling.package_scene import (
     quantiles,
 )
 from mining_pipeline.products import drill_package_outputs, package_outputs, sheet_package
+from mining_pipeline.products.drill_package_long import long_section_figure, long_sections
 from mining_pipeline.products.drill_package_outputs import design_stage
 from mining_pipeline.products.drill_package_plan import A3L, plan_figure
 from mining_pipeline.products.drill_package_sections import (
@@ -46,8 +47,6 @@ from mining_pipeline.products.drill_package_sections import (
     COMPOSITE_CMAP,
     PackageDrawing,
     build_norms,
-    long_section_figure,
-    long_sections,
     palette_name,
     prepare_drawing,
     section_figure,
