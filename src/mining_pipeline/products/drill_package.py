@@ -41,7 +41,7 @@ from mining_pipeline.core.drilling.package_scene import (
 from mining_pipeline.products import drill_package_outputs, package_outputs, sheet_package
 from mining_pipeline.products.drill_package_long import long_section_figure, long_sections
 from mining_pipeline.products.drill_package_outputs import design_stage
-from mining_pipeline.products.drill_package_plan import A3L, plan_figure
+from mining_pipeline.products.drill_package_plan import plan_figure
 from mining_pipeline.products.drill_package_sections import (
     A4L,
     COMPOSITE_CMAP,
@@ -447,7 +447,7 @@ def text_pages(title: str, lines: list[str], per_page: int = 58, size: float = 7
     return pages
 
 
-def table_pages(title, columns, rows, size=5.8, figsize=A3L, subtitle="") -> list:
+def table_pages(title, columns, rows, size=5.8, figsize=A4L, subtitle="") -> list:
     """A table drawn as text in columns, each cell wrapped to its column; rows run on to further
     pages."""
 
@@ -476,9 +476,13 @@ def table_pages(title, columns, rows, size=5.8, figsize=A3L, subtitle="") -> lis
             fontweight="bold",
             va="top",
         )
-        if subtitle:
-            fig.text(0.02, 0.952, subtitle, fontsize=7, va="top")
         y, x = 0.925, 0.02
+        if subtitle:
+            # About 0.55 em a character, so the subtitle wraps within the page.
+            across = int(0.96 * figsize[0] * 72 / (7 * 0.55))
+            lines = [line for part in subtitle.splitlines() for line in textwrap.wrap(part, across)]
+            fig.text(0.02, 0.952, "\n".join(lines), fontsize=7, va="top")
+            y = min(y, 0.952 - len(lines) * 7 * 1.25 / 72 / figsize[1] - 0.008)
         for h_lines, (_, width, _) in zip(header, columns, strict=True):
             fig.text(
                 x,

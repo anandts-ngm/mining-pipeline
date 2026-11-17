@@ -15,15 +15,21 @@ from shapely.geometry import Point, box
 from mining_pipeline.core.drilling.package_scene import STRUCTURE_SOURCES
 from mining_pipeline.products import color_ramps, sheet_package
 from mining_pipeline.products.drill_package_plan import (
-    A3L,
     SOIL_CLASSES,
+    characters_across,
     draw_polygons,
     hillshade_grid,
     nice_bar,
     place_labels,
     soil_ratios,
+    wrapped_handles,
 )
-from mining_pipeline.products.drill_package_sections import HALO, PackageDrawing, design_colour
+from mining_pipeline.products.drill_package_sections import (
+    A4L,
+    HALO,
+    PackageDrawing,
+    design_colour,
+)
 
 #: How each source's lines are drawn: colour, width and dash.
 LINE_STYLES: dict[str, tuple[str, float, str]] = {
@@ -35,8 +41,8 @@ LINE_STYLES: dict[str, tuple[str, float, str]] = {
 }
 CORROBORATED = "#e31a1c"
 LOGGED_COLOUR = "#c51b8a"
-#: Where the structure map lies on its A3 landscape page.
-_MAP = (0.04, 0.05, 0.66, 0.87)
+#: Where the structure map lies on its A4 landscape page.
+_MAP = (0.065, 0.05, 0.61, 0.86)
 
 
 def structure_bounds(D: PackageDrawing, margin: float = 300.0):
@@ -50,12 +56,12 @@ def structure_bounds(D: PackageDrawing, margin: float = 300.0):
             points.append(table[["easting", "northing"]].to_numpy(float))
     if not points:
         x0, y0, x1, y1 = S.extent.total_bounds
-        return sheet_package.to_panel((x0, x1, y0, y1), _MAP, A3L)
+        return sheet_package.to_panel((x0, x1, y0, y1), _MAP, A4L)
     xy = np.vstack(points)
     cx, cy = (xy[:, 0].min() + xy[:, 0].max()) / 2, (xy[:, 1].min() + xy[:, 1].max()) / 2
     half_x = (xy[:, 0].max() - xy[:, 0].min()) / 2 + margin
     half_y = (xy[:, 1].max() - xy[:, 1].min()) / 2 + margin
-    return sheet_package.to_panel((cx - half_x, cx + half_x, cy - half_y, cy + half_y), _MAP, A3L)
+    return sheet_package.to_panel((cx - half_x, cx + half_x, cy - half_y, cy + half_y), _MAP, A4L)
 
 
 def structure_figure(D: PackageDrawing):
@@ -63,7 +69,7 @@ def structure_figure(D: PackageDrawing):
     M = S.structure
     x0, x1, y0, y1 = bounds = structure_bounds(D)
     view = box(x0, y0, x1, y1)
-    fig = plt.figure(figsize=A3L)
+    fig = plt.figure(figsize=A4L)
     ax = fig.add_axes(_MAP)
     labels: list = []
     shade, extent = hillshade_grid(S.terrain_path, S.epsg, (x0 - 60, y0 - 60, x1 + 60, y1 + 60))
@@ -155,7 +161,7 @@ def structure_figure(D: PackageDrawing):
     ax.set_aspect("equal")
     place_labels(ax, labels)
     ax.ticklabel_format(useOffset=False, style="plain")
-    ax.tick_params(labelsize=6.5)
+    ax.tick_params(labelsize=5.6)
     bar = nice_bar(span)
     sx, sy = x0 + 0.05 * span, y0 + 0.04 * (y1 - y0)
     ax.plot([sx, sx + bar], [sy, sy], color="black", lw=3, zorder=16)
@@ -164,13 +170,14 @@ def structure_figure(D: PackageDrawing):
     ax.annotate("N", (x1 - 0.04 * span, y1 - 0.04 * (y1 - y0)),
                 xytext=(x1 - 0.04 * span, y1 - 0.12 * (y1 - y0)), ha="center", fontsize=9,
                 fontweight="bold", arrowprops={"arrowstyle": "-|>", "color": "black"}, zorder=16)  # fmt: skip
-    fig.legend(handles=_handles(D), loc="upper left", bbox_to_anchor=(0.72, 0.93), fontsize=7.0,
-               frameon=True)  # fmt: skip
-    fig.text(0.72, 0.05, "\n".join(textwrap.fill(n, 62) for n in _notes(D, bounds)), fontsize=6.8,
-             va="bottom")  # fmt: skip
+    fig.legend(handles=wrapped_handles(_handles(D), fig, 0.70, 6.0), loc="upper left",
+               bbox_to_anchor=(0.70, 0.93), fontsize=6.0, frameon=True)  # fmt: skip
+    across = characters_across(fig, 0.70, 6.2)
+    fig.text(0.70, 0.05, "\n".join(textwrap.fill(n, across) for n in _notes(D, bounds)),
+             fontsize=6.2, va="bottom")  # fmt: skip
     if len(shown):
         _pole_net(fig, shown)
-    fig.suptitle(f"{S.title}: structure around the drawn holes{S.at}", fontsize=12,
+    fig.suptitle(f"{S.title}: structure around the drawn holes{S.at}", fontsize=11,
                  fontweight="bold", x=0.04, ha="left", y=0.975)  # fmt: skip
     return fig
 

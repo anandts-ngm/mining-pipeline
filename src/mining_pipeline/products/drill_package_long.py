@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+import textwrap
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,8 +15,8 @@ import numpy as np
 
 from mining_pipeline.core.drilling.package_models import StraightPlane, num
 from mining_pipeline.core.drilling.package_scene import composite_words
-from mining_pipeline.products import sheet_package
 from mining_pipeline.products.drill_package_sections import (
+    A4L,
     COMPOSITE_CMAP,
     OPTION_COLOUR,
     REGION_COLOUR,
@@ -29,10 +30,15 @@ from mining_pipeline.products.drill_package_sections import (
     palette_name,
     tidy_log_bar,
 )
-from mining_pipeline.products.ip_section_display import CONTOUR_DASHES, DOI_LINE
+from mining_pipeline.products.ip_section_display import (
+    CONTOUR_DASHES,
+    DOI_LINE,
+    section_views,
+)
 
-#: Every long section's page width, left margin and panel width and height, in inches.
-LONG_PAGE_IN, LONG_LEFT_IN, LONG_PANEL_IN = 18.0, 1.3, (14.3, 6.0)
+#: A long section's panels on its A4 landscape page: a. and b. on top, c. below a.; the slot
+#: below b. holds the key.
+LONG_PANELS = ((0.05, 0.45, 0.36, 0.30), (0.56, 0.45, 0.36, 0.30), (0.05, 0.06, 0.36, 0.30))
 
 
 @dataclass
@@ -92,9 +98,7 @@ def long_sections(D: PackageDrawing) -> list[LongSection]:
         ground = S.ground(e, n)
         z0 = 10 * math.floor((np.nanmin(ground) - 350.0) / 10)
         z1 = 10 * math.ceil((np.nanmax(ground) + 70.0) / 10)
-        limits = sheet_package.to_aspect(
-            (xs[0], xs[-1], z0, z1), LONG_PANEL_IN[0] / LONG_PANEL_IN[1], anchor="NW"
-        )
+        (limits, *_) = section_views([(xs[0], xs[-1], z0, z1)] * 3, LONG_PANELS, A4L)
         zs = np.arange(z1, limits[2] - 5.0, -5.0)[::-1]
         out.append(LongSection(name, label, axis, Section(D, name, plane, xs, zs, limits=limits)))
     return out
@@ -129,45 +133,34 @@ def long_section_figure(D: PackageDrawing, ls: LongSection):
             f"c. Magnetic susceptibility (SI, linear 0-{D.chi_top:g}), 3-D model {', '.join(S.mag_names)}; {short}",
         ),
     ]
-    W, left, (AW, PH) = LONG_PAGE_IN, LONG_LEFT_IN, LONG_PANEL_IN
-    top_h, title_h, bottom_h = 1.25, 0.34, 1.7
-    H = top_h + len(kinds) * (PH + title_h) + bottom_h
-    fig = plt.figure(figsize=(W, H))
-
-    def frac(x, y, w, h):
-        return (x / W, y / H, w / W, h / H)
-
-    y = H - top_h
-    ax = None
-    for kind, title in kinds:
-        y -= title_h + PH
-        ax = fig.add_axes(frac(left, y, AW, PH))
-        cax = fig.add_axes(frac(left + AW + 0.12, y, 0.14, PH))
+    fig = plt.figure(figsize=A4L)
+    L = next((L for L in S.ip_lines if L.line is sec.plane), None)
+    for (kind, title), rect in zip(kinds, LONG_PANELS, strict=True):
+        ax = fig.add_axes(rect)
+        cax = ax.inset_axes((1.02, 0.0, 0.03, 1.0))
         draw_panel(ax, cax, D, sec, kind, long_section=True, window=S.settings.long_window_m)
-        ax.set_title(title, fontsize=7.5, loc="left")
-        L = next((L for L in S.ip_lines if L.line is sec.plane), None)
+        ax.set_title(textwrap.fill(title, 100), fontsize=6.4, loc="left")
+        ax.set_xlabel(ls.axis, fontsize=6.2)
         if L is not None:
             for s in (L.electrode_from, L.electrode_to):
                 ax.axvline(s, color="purple", lw=0.6, ls=":", zorder=3)
-    if ax is not None:
-        ax.set_xlabel(ls.axis, fontsize=8)
-    scale = (sec.limits[1] - sec.limits[0]) / (AW * 0.0254)
+    scale = (sec.limits[1] - sec.limits[0]) / (LONG_PANELS[0][2] * A4L[0] * 0.0254)
     fig.text(
-        left / W,
-        1 - 0.3 / H,
+        0.04,
+        0.975,
         f"{S.title}: long section {ls.label}, ground to at least 350 m below it, true scale "
         "(1:1)"
         f"{S.at.replace(' at ', '; targets and designs at ')}",
-        fontsize=14,
+        fontsize=11,
         fontweight="bold",
         va="top",
     )
     programme = any(d["programme"] for d in S.designs)
     options = any(not d["programme"] for d in S.designs)
     fig.text(
-        left / W,
-        1 - 0.68 / H,
-        f"Scale about 1:{scale:,.0f} at {W:.0f} x {H:.1f} in. EPSG:{S.epsg}; elevations {S.vertical_datum}. "
+        0.04,
+        0.935,
+        f"Scale about 1:{scale:,.0f} on A4. EPSG:{S.epsg}; elevations {S.vertical_datum}. "
         f"Holes within {S.settings.long_window_m:.0f} m projected with their distance off the section"
         + (
             f"; drilled holes carry their {composite_words(S)} ({', '.join(S.elements)}, "
@@ -185,7 +178,7 @@ def long_section_figure(D: PackageDrawing, ls: LongSection):
         + "Purple dotted = end electrodes of the line. Thin black line = depth of investigation "
         f"(IP and DC index {S.ip_doi_level}, magnetic sensitivity index {S.mag_doi_level}). "
         + colour_caption(D),
-        fontsize=7.5,
+        fontsize=6.2,
         va="top",
         wrap=True,
     )
@@ -228,14 +221,14 @@ def long_section_figure(D: PackageDrawing, ls: LongSection):
     ]
     fig.legend(
         handles=handles,
-        loc="lower left",
-        bbox_to_anchor=(left / W, 0.12 / H),
-        ncol=4,
-        fontsize=7,
+        loc="upper left",
+        bbox_to_anchor=(0.56, 0.37),
+        ncol=2,
+        fontsize=6.0,
         frameon=False,
     )
     for i, el in enumerate([el for el in S.elements if el in D.composite_norms]):
-        cax = fig.add_axes(frac(left + AW - 3 * 1.6 + i * 1.6 + 0.2, 0.95, 1.2, 0.1))
+        cax = fig.add_axes((0.58 + i * 0.11, 0.075, 0.09, 0.012))
         bar = plt.colorbar(
             plt.cm.ScalarMappable(norm=D.composite_norms[el], cmap=COMPOSITE_CMAP),
             cax=cax,

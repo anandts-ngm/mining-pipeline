@@ -389,11 +389,16 @@ def test_a_programme_is_drawn_from_the_runs_own_tables(tmp_path):
 
 
 def test_every_plan_and_section_takes_its_whole_panel_at_true_scale(tmp_path, monkeypatch):
-    from tests.helpers.sheets import record
+    from tests.helpers.sheets import a4_landscape, record
 
     panels = record(monkeypatch)
     spec, run = _synthetic_run(tmp_path)
     execute(spec, run, tmp_path / "package", area="Test", declination_date="2026-10-28", dpi=30)
+    # Every page, the plan, the structure map, the tables and the long sections among them, is
+    # A4 landscape.
+    assert {p.page for p in panels} == {(11.69, 8.27)}
+    (pdf,) = (tmp_path / "package" / "package").glob("*.pdf")
+    assert a4_landscape(pdf)
     # The two holes reach differently far and deep, the lines run their own lengths: every plan
     # and section still takes its whole panel, each section at one scale along and down.
     assert not [(p.sheet, p.title) for p in panels if p.equal and p.shrunk]

@@ -18,6 +18,7 @@ from shapely.ops import substring
 from mining_pipeline.core.drilling.package_scene import region_footprint
 from mining_pipeline.products import color_ramps, sheet_package
 from mining_pipeline.products.drill_package_sections import (
+    A4L,
     HALO,
     OPTION_COLOUR,
     REGION_COLOUR,
@@ -25,7 +26,6 @@ from mining_pipeline.products.drill_package_sections import (
     design_colour,
 )
 
-A3L = (16.54, 11.69)
 # Soil stations on the plan: the strongest element's value over its anomaly fence, in four classes
 # stepping along the shared geochemistry palette.
 _SOIL_RAMP = color_ramps.palette_of("concentration")
@@ -490,7 +490,7 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
     ax.set_aspect("equal")
     place_labels(ax, labels)
     ax.ticklabel_format(useOffset=False, style="plain")
-    ax.tick_params(labelsize=6.5)
+    ax.tick_params(labelsize=5.6)
     span = x1 - x0
     bar = nice_bar(span)
     sx, sy = x0 + 0.05 * span, y0 + 0.04 * (y1 - y0)
@@ -555,7 +555,7 @@ def cluster_bounds(D: PackageDrawing, volumes: list[dict]):
     return (cx - half, cx + half, cy - half, cy + half)
 
 
-NOTE_FONTSIZE = 7.2
+NOTE_FONTSIZE = 6.0
 #: The widest a character of the page font is on average, in ems. DejaVu Sans averages about
 #: 0.55 em over running text; the margin keeps a line of capitals and digits on the page.
 AVERAGE_CHARACTER_EM = 0.6
@@ -571,6 +571,17 @@ def characters_across(fig, left: float, fontsize: float) -> int:
     return max(20, int(points / (fontsize * AVERAGE_CHARACTER_EM)))
 
 
+def wrapped_handles(handles: list, fig, left: float, fontsize: float, columns: int = 1) -> list:
+    """``handles`` with their labels wrapped to the width each of a legend's ``columns`` has from
+    ``left`` (a fraction of the figure's width) to the page's right margin, less the room the
+    legend's markers take, so the legend stays on the page."""
+
+    across = max(20, characters_across(fig, left, fontsize) // columns - 7)
+    for handle in handles:
+        handle.set_label(textwrap.fill(handle.get_label(), across))
+    return handles
+
+
 def plan_figure(D: PackageDrawing):
     S = D.scene
     bx = S.extent.total_bounds
@@ -578,39 +589,39 @@ def plan_figure(D: PackageDrawing):
     clusters = target_clusters(D)
     if len(clusters) > 4:
         clusters = [*clusters[:3], [v for g in clusters[3:] for v in g]]
-    fig = plt.figure(figsize=A3L)
+    fig = plt.figure(figsize=A4L)
     wide = (overview[1] - overview[0]) > 1.3 * (overview[3] - overview[2])
     if not clusters:
         # Without target volumes there are no detail panels, so the overview takes the page beside
         # the legend.
-        first = (0.04, 0.05, 0.70, 0.87)
+        first = (0.06, 0.05, 0.66, 0.86)
         boxes = []
-        legend_at = (0.765, 0.92)
+        legend_at = (0.755, 0.92)
     elif wide:
         # A wide extent takes the top of the page and the detail panels share a row beneath it.
-        first = (0.04, 0.50, 0.66, 0.43)
-        width = (0.66 - 0.03 * (len(clusters) - 1)) / len(clusters)
-        boxes = [(0.04 + k * (width + 0.03), 0.05, width, 0.38) for k in range(len(clusters))]
+        first = (0.06, 0.50, 0.64, 0.42)
+        width = (0.64 - 0.055 * (len(clusters) - 1)) / len(clusters)
+        boxes = [(0.06 + k * (width + 0.055), 0.05, width, 0.37) for k in range(len(clusters))]
         legend_at = (0.72, 0.93)
     elif len(clusters) == 1:
-        first = (0.04, 0.05, 0.50, 0.87)
-        boxes = [(0.585, 0.37, 0.40, 0.55)]
-        legend_at = (0.585, 0.30)
+        first = (0.06, 0.05, 0.47, 0.86)
+        boxes = [(0.595, 0.37, 0.38, 0.54)]
+        legend_at = (0.555, 0.30)
     else:
         # The overview narrows so the detail panels, two to a row, keep a useful size.
-        first = (0.04, 0.05, 0.40, 0.87)
+        first = (0.06, 0.05, 0.36, 0.86)
         height = 0.60 / math.ceil(len(clusters) / 2)
         boxes = [
-            (0.48 + (k % 2) * 0.26, 0.93 - (k // 2 + 1) * height + 0.025, 0.24, height - 0.05)
+            (0.475 + (k % 2) * 0.26, 0.92 - (k // 2 + 1) * height + 0.025, 0.205, height - 0.05)
             for k in range(len(clusters))
         ]
-        legend_at = (0.48, 0.31)
+        legend_at = (0.46, 0.31)
     ax1 = fig.add_axes(first)
-    plan_layers(ax1, D, sheet_package.to_panel(overview, first, A3L), False)
-    ax1.set_title("Overview: the drill calculation's analysis extent", fontsize=9, loc="left")
+    plan_layers(ax1, D, sheet_package.to_panel(overview, first, A4L), False)
+    ax1.set_title("Overview: the drill calculation's analysis extent", fontsize=8, loc="left")
     for k, (volumes, position) in enumerate(zip(clusters, boxes, strict=False)):
         ax = fig.add_axes(position)
-        bounds = sheet_package.to_panel(cluster_bounds(D, volumes), position, A3L)
+        bounds = sheet_package.to_panel(cluster_bounds(D, volumes), position, A4L)
         plan_layers(ax, D, bounds, True)
         ax1.add_patch(
             plt.Rectangle(
@@ -635,8 +646,8 @@ def plan_figure(D: PackageDrawing):
         )
         names = ", ".join(f"{v['name']} ({v['region_id']})" for v in volumes)
         ax.set_title(
-            textwrap.fill(f"{chr(65 + k)}. Detail: {names}", 70 if len(clusters) > 1 else 110),
-            fontsize=7.2,
+            textwrap.fill(f"{chr(65 + k)}. Detail: {names}", 55 if len(clusters) > 1 else 90),
+            fontsize=6.4,
             loc="left",
         )
     notes = (
@@ -738,18 +749,19 @@ def plan_figure(D: PackageDrawing):
         for d in S.designs
         if d["programme"]
     ]
+    columns = 1 if narrow else 2
     fig.legend(
-        handles=handles,
+        handles=wrapped_handles(handles, fig, legend_at[0], 5.8, columns),
         loc="upper left",
         bbox_to_anchor=legend_at,
-        ncol=1 if narrow else 2,
-        fontsize=7.2,
+        ncol=columns,
+        fontsize=5.8,
         frameon=True,
     )
     what = "drill design plan" if S.designs else "plan of the drilling evidence"
     fig.suptitle(
         f"{S.title}: {what}{S.at.replace(' at ', ', targets and designs at ')}",
-        fontsize=12,
+        fontsize=11,
         fontweight="bold",
         x=0.04,
         ha="left",
