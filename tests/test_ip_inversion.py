@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 
 import numpy as np
 import pandas as pd
@@ -367,7 +368,12 @@ def test_sheets_and_project_layers_read_the_inversion(inverted):
     assert len(pages) == 2
     assert r"IP inversion QC: line T1 \(pole-pole" in pages[0].content  # PDF escapes parentheses
     assert "IP inversion models: line T1" in pages[1].content
-    assert {"Sec0", "Sec1"} <= set(pages[1].images) and len(pages[0].images) == 6
+    assert {"Sec0", "Sec1"} <= set(pages[1].images) and not pages[0].images
+    # Each of the six pseudosections draws every reading as a mark of its own, at true scale.
+    readings = len(result.lines[0].readings)
+    marks = re.findall(r"^[-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ re$", pages[0].content, re.MULTILINE)
+    assert len(marks) == 6 * readings
+    assert pages[0].content.count("true scale, 1:") == 6
     assert qc.ip_inversion_pages(None, "s", 1) == []
 
     layers = magnetic_products._ip_inversion_qgis_layers(out / "p.qgz", out, "XV_Test")

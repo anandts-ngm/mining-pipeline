@@ -14,6 +14,12 @@ from mining_pipeline.core.magnetics import euler, sections
 
 EPSG = 32649
 FIELD = (59_188.0, 69.0, -8.8)
+#: A reading's mark on a figure page: a rectangle on a content line of its own.
+MARK = re.compile(r"^[-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ re$", re.MULTILINE)
+
+
+def _marks(content: str) -> int:
+    return len(MARK.findall(content))
 
 
 def _dipole_grid(depth: float, spacing: float = 10.0, half: float = 400.0):
@@ -374,7 +380,11 @@ def test_qc_section_and_euler_sheets_render_from_a_campaign_folder(tmp_path):
     assert "Inversion QC: regional, scalar susceptibility" in qc_pages[0].content
     assert "target phi_d = N = 400" in qc_pages[0].content
     assert "6 iterations" in qc_pages[0].content
-    assert set(qc_pages[0].images) == {"Qc0", "Qc1", "Qc2"}
+    # Every observation is a mark of its own on each of the three maps, not a pixel of a coarser
+    # image another observation could paint over.
+    residuals = inversion_dir / "regional" / "regional_Scalar_Data_Residuals_v01.parquet"
+    observations = len(pd.read_parquet(residuals))
+    assert not qc_pages[0].images and _marks(qc_pages[0].content) == 3 * observations
     assert qc.inversion_qc_pages(tmp_path / "nowhere", subtitle, 1) == []
 
     parts = pd.DataFrame(
