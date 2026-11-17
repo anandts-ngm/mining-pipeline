@@ -1197,11 +1197,20 @@ def test_a_hole_the_contingent_plan_names_is_drawn_whatever_its_hole_value(tmp_p
     spec, run = _synthetic_run(tmp_path)
     classes = {"D-0001": "resource", "D-0002": "not worth drilling", "D-0003": "exploration"}
     values = _hole_values(tmp_path / "values", classes)
+    common = {
+        "unit": "utility",
+        "logged_classes": "volcanic 0-200 m",
+        "logged_mineralised": "",
+        "result_probability": 0.5,
+        "target_met_after": 0.5,
+        "hole_value": 1.0,
+        "plan_value_given_result": 2.0,
+    }
     pd.DataFrame(
         [
-            {"step": 1, "branch": "1", "hole": "D-0001", "unit": "utility"},
-            {"step": 2, "branch": "1/R1", "hole": "D-0002", "unit": "utility"},
-            {"step": 2, "branch": "1/R2", "hole": "stop", "unit": "utility"},
+            {**common, "step": 1, "branch": "1", "hole": "D-0001"},
+            {**common, "step": 2, "branch": "1/R1", "hole": "D-0002"},
+            {**common, "step": 2, "branch": "1/R2", "hole": "stop"},
         ]
     ).to_csv(run / "06_designs" / "Adaptive_Programme.csv", index=False)
     settings = PackageSettings(area="Test", declination_date="2026-10-28")
@@ -1214,6 +1223,12 @@ def test_a_hole_the_contingent_plan_names_is_drawn_whatever_its_hole_value(tmp_p
     assert list(drawn) == ["D-0001", "D-0002", "D-0003"]
     assert isinstance(drawn["D-0001"]["row"].get("value"), dict)
     assert not isinstance(drawn["D-0002"]["row"].get("value"), dict)
+    # The whole package draws it, its design-table class saying only that the plan names it.
+    out = tmp_path / "package"
+    execute(spec, run, out, area="Test", declination_date="2026-10-28", dpi=30, value_run=values)
+    table = pd.read_csv(out / "package" / "tables" / "Test_Design_Table.csv")
+    assert list(table.design_id) == ["D-0001", "D-0002", "D-0003"]
+    assert table.hole_class.isna().tolist() == [False, True, False]
 
 
 def test_long_sections_are_drawn_only_along_lines_a_drawn_hole_lies_by(monkeypatch):

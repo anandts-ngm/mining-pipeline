@@ -530,6 +530,12 @@ def table_pages(title, columns, rows, size=5.8, figsize=A4L, subtitle="") -> lis
     return pages
 
 
+def _text(value) -> bool:
+    """Whether a design-table cell holds text: the table's empty cells read back as NaN."""
+
+    return isinstance(value, str) and bool(value)
+
+
 def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
     def triple(r, name):
         return [
@@ -558,11 +564,14 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
                     f"information {_usd_m(r['value_of_information_usd'])}{_about(r)}"
                     + (
                         f", alternatives {r['value_alternatives'].replace('; ', ', ')}"
-                        if r.get("value_alternatives")
+                        if _text(r.get("value_alternatives"))
                         else ""
                     )
                     + f"; cost {num(r['hole_cost_usd']) / 1e6:,.2f}"
-                    if r.get("hole_class")
+                    if _text(r.get("hole_class"))
+                    # A hole drawn because the contingent plan names it carries no class or value.
+                    else "in the contingent plan"
+                    if drill_package_outputs.contingent_role(S, {"design_id": str(r["design_id"])})
                     else ""
                 ),
             }
