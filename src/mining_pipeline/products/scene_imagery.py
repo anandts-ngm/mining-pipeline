@@ -22,6 +22,7 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.products import color_ramps, mineral_systems, satellite
+from mining_pipeline.products.map_sheets import raster_in_crs
 from mining_pipeline.products.satellite_background import (
     NATURAL_COLOUR_MAXIMUM,
     natural_colour_scene,
@@ -78,7 +79,7 @@ def satellite_drapes(run: Path, label: str, epsg: int) -> list[dict]:
         if not layer.get("visible"):
             continue
         path = run / layer["path"]
-        values, extent = _read_in(path, list(layer["bands"]), epsg)
+        values, extent = raster_in_crs(path, list(layer["bands"]), epsg)
         name = str(layer["name"]).replace("_", " ")
         categorical = bool(layer.get("categories")) and not (
             len(values) == 3 and layer.get("band_limits")
@@ -134,7 +135,7 @@ def natural_colour_drape(
     if chosen is None:
         return None
     path = chosen.path
-    values, extent = _read_in(path, [1, 2, 3], epsg)
+    values, extent = raster_in_crs(path, [1, 2, 3], epsg)
     linear = np.clip(np.nan_to_num(values / NATURAL_COLOUR_MAXIMUM), 0.0, 1.0)
     valid = np.isfinite(values).all(axis=0)
     date = chosen.date
@@ -179,42 +180,6 @@ def natural_colour_drape(
             "visible_default": False,
         }
     return drape
-
-
-def _read_in(path: Path, bands: list[int], epsg: int) -> tuple[np.ndarray, list[float]]:
-    """A raster's ``bands`` in ``epsg``, north row first, with masked cells NaN, and its extent.
-
-    A raster stored in another CRS (EMIT's latitude-longitude grid) is warped cell for cell by
-    nearest neighbour: a provider class code or a value is moved, never blended with its
-    neighbours into one the run did not hold.
-    """
-
-    import rasterio
-    from rasterio.enums import Resampling
-    from rasterio.transform import array_bounds
-    from rasterio.warp import calculate_default_transform, reproject
-
-    with rasterio.open(path) as dataset:
-        if dataset.crs is not None and dataset.crs.to_epsg() == int(epsg):
-            values = dataset.read(bands, masked=True).astype(float).filled(np.nan)
-            return values, _extent(dataset.bounds)
-        crs = f"EPSG:{int(epsg)}"
-        transform, width, height = calculate_default_transform(
-            dataset.crs, crs, dataset.width, dataset.height, *dataset.bounds
-        )
-        values = np.full((len(bands), height, width), np.nan, dtype="float32")
-        for position, band in enumerate(bands):
-            reproject(
-                source=rasterio.band(dataset, band),
-                destination=values[position],
-                src_nodata=dataset.nodata,
-                dst_transform=transform,
-                dst_crs=crs,
-                dst_nodata=np.nan,
-                resampling=Resampling.nearest,
-            )
-    west, south, east, north = array_bounds(height, width, transform)
-    return values.astype(float), [float(west), float(south), float(east), float(north)]
 
 
 def _composite(values: np.ndarray, layer: dict) -> tuple[np.ndarray, dict]:
