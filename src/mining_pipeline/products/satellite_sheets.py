@@ -219,9 +219,11 @@ def _chunks(items: Sequence[Any], size: int = MOST_PANELS) -> list[Sequence[Any]
     return [items[start : start + size] for start in range(0, len(items), size)] or [[]]
 
 
-def _most(frame, products: Sequence[Product], *, below: float = 0.0, most: int = MOST_PANELS):
+def _most(
+    frame, products: Sequence[Product | Any], *, below: float = 0.0, most: int = MOST_PANELS
+) -> int:
     """The most panels of ``products`` one sheet over the licence's ``frame`` holds while each
-    cell of the finest of them keeps a pixel of its own at the sheet's resolution
+    cell of the finest of them (``native_m``) keeps a pixel of its own at the sheet's resolution
     (``map_sheets.cell_pixels``); one where even a single panel cannot. Over Nudengiin Khar's
     licence, three to six panels a sheet drew 17 to 34 m a pixel against 20 m cells."""
 

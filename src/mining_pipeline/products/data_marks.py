@@ -74,14 +74,14 @@ def observation_marks(x, y) -> Marks:
     Observations at one position share it, and the later is drawn over the earlier.
     """
 
-    from scipy.spatial import cKDTree
+    from scipy.spatial import KDTree
 
     points = np.column_stack((np.asarray(x, float), np.asarray(y, float)))
     count = len(points)
     if count < 2:
         side = np.ones(count)
     else:
-        distance, _index = cKDTree(points).query(points, k=2, p=np.inf)
+        distance, _index = KDTree(points).query(points, k=2, p=np.inf)
         nearest = distance[:, 1]
         apart = nearest[nearest > 0]
         spacing = float(np.median(apart)) if apart.size else 1.0

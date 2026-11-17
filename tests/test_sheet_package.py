@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from typing import Any
 
 import numpy as np
 import pytest
@@ -67,7 +68,8 @@ def pdf_image_sizes(path) -> list[tuple[int, int]]:
 
     sizes = []
     for page in PdfReader(path).pages:
-        objects = page["/Resources"].get("/XObject") or {}
+        resources: Any = page["/Resources"]
+        objects = resources.get("/XObject") or {}
         for item in objects.values():
             image = item.get_object()
             if image.get("/Subtype") == "/Image":

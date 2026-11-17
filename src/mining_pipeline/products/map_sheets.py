@@ -217,7 +217,7 @@ def _frame_window(dataset, frame, epsg: int, *, margin: int):
     right, bottom = min(right, dataset.width), min(bottom, dataset.height)
     if right <= left or bottom <= top:
         return None
-    return Window(left, top, right - left, bottom - top)
+    return Window.from_slices((top, bottom), (left, right))
 
 
 def _ground_cell(transform, crs, shape: tuple[int, int]) -> tuple[float, float]:
