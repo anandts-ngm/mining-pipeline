@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -421,7 +422,8 @@ def runs_locks(
 
 site_app = typer.Typer(
     no_args_is_help=True,
-    help="Publish sealed runs' 3-D views, one per licence, to a web site of the server inventory.",
+    help="Publish sealed runs' 3-D views, one per licence, and each licence's documents (its "
+    "QGIS project and package PDFs) to a web site of the server inventory.",
 )
 app.add_typer(site_app, name="site")
 _SERVERS = typer.Option(
@@ -477,13 +479,57 @@ def site_publish(
         _abort(exc)
 
 
+@site_app.command("documents")
+def site_documents(
+    deliverables: str = typer.Argument(
+        ...,
+        help="The licence's path on the site, such as nudengiin-khar, whose final deliverables "
+        "are config/deliverables/nudengiin_khar.json; or a deliverables file.",
+    ),
+    licence: str | None = typer.Option(
+        None,
+        "--licence",
+        help=_LICENCE_HELP + " Made from the deliverables file's name by default.",
+    ),
+    servers: Path = _SERVERS,
+    site: str | None = _SITE,
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Check the runs and the site, zip the projects and show the release; copy nothing.",
+    ),
+) -> None:
+    """Copy a licence's documents to /documents/<licence>/ on the site, check them, show them.
+
+    The documents are the licence QGIS project (zipped) and the package PDFs of the runs the
+    licence's deliverables list, each checked against its run's seal. The licence's 3-D view must
+    be shown already; its view lists them under its Documents button. Earlier documents releases
+    stay for rollback (site rollback --documents).
+    """
+    from mining_pipeline.engine.publication.site_documents import (
+        deliverables_file,
+        load_deliverables,
+        publish_documents,
+        sealed_documents,
+    )
+
+    try:
+        listed = load_deliverables(deliverables_file(deliverables), licence)
+        target, server = _site(servers, site)
+        with tempfile.TemporaryDirectory(prefix="site-documents-") as workspace:
+            documents = sealed_documents(listed, Path(workspace))
+            _echo(publish_documents(documents, target, server, Path(workspace), dry_run=dry_run))
+    except (ValueError, OSError, RuntimeError) as exc:
+        _abort(exc)
+
+
 @site_app.command("status")
 def site_status(
     licence: str | None = typer.Option(None, "--licence", help=_LICENCE_HELP),
     servers: Path = _SERVERS,
     site: str | None = _SITE,
 ) -> None:
-    """Show each licence's release shown, the run it came from and the releases kept."""
+    """Show each licence's view and documents shown, the runs they came from and those kept."""
     from mining_pipeline.engine.publication.web_site import status
 
     try:
@@ -501,15 +547,18 @@ def site_rollback(
     to: str | None = typer.Option(
         None, "--to", help="The release to show; the one before the shown release by default."
     ),
+    documents: bool = typer.Option(
+        False, "--documents", help="Roll back the licence's documents rather than its 3-D view."
+    ),
     servers: Path = _SERVERS,
     site: str | None = _SITE,
 ) -> None:
-    """Show an earlier release of a licence again."""
-    from mining_pipeline.engine.publication.web_site import rollback
+    """Show an earlier release of a licence's view, or of its documents, again."""
+    from mining_pipeline.engine.publication.web_site import DOCUMENTS, VIEWS, rollback
 
     try:
         target, server = _site(servers, site)
-        _echo(rollback(target, server, licence, to))
+        _echo(rollback(target, server, licence, to, shelf=DOCUMENTS if documents else VIEWS))
     except (ValueError, OSError, RuntimeError) as exc:
         _abort(exc)
 
