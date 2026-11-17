@@ -237,7 +237,9 @@ def write_sheets(
     dpi: int = map_sheets.SHEET_DPI,
     describe: Callable[[Sheet], Mapping[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Draw every sheet once, save it as a PNG in ``folder`` and as a page of ``pdf_path``.
+    """Draw every sheet once, save it as a PNG in ``folder`` and as a page of ``pdf_path``, both at
+    ``dpi``: a PDF page's images (a hillshade, a data raster that is not drawn cell for cell) are
+    rasterised at the PNG's resolution, never the figure's default.
 
     ``footer`` gives a sheet's footer from its PNG's file name; ``describe`` adds what a page
     record should carry beyond its number, sheet and file, read right after the sheet is drawn.
@@ -257,7 +259,7 @@ def write_sheets(
                 if footer is not None:
                     map_sheets.footer(figure, footer(destination.name))
                 save_sheet(figure, destination, dpi=dpi)
-                pdf.savefig(figure)
+                pdf.savefig(figure, dpi=dpi)
                 record = {"page": index, "sheet": sheet.name, "file": destination.name}
                 if describe is not None:
                     record.update(describe(sheet))
@@ -274,9 +276,10 @@ def write_document(
     *,
     title: str | None = None,
     footer: Callable[[Sheet], str] | None = None,
+    dpi: int = map_sheets.SHEET_DPI,
 ) -> None:
     """A PDF of ``sheets`` drawn again, for a document that gathers some of a package's
-    sheets in its own order."""
+    sheets in its own order, its images at ``dpi`` as :func:`write_sheets` draws them."""
 
     from matplotlib.backends.backend_pdf import PdfPages
 
@@ -287,7 +290,7 @@ def write_document(
             try:
                 if footer is not None:
                     map_sheets.footer(figure, footer(sheet))
-                pdf.savefig(figure)
+                pdf.savefig(figure, dpi=dpi)
             finally:
                 _release(figure)
     atomic_bytes(pdf_path, document.getvalue())

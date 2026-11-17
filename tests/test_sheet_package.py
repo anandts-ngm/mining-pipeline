@@ -62,6 +62,51 @@ def test_a_document_redraws_its_sheets_in_its_own_order(tmp_path):
     ]
 
 
+def pdf_image_sizes(path) -> list[tuple[int, int]]:
+    """The width and height in pixels of every image a PDF's pages draw, page by page."""
+
+    sizes = []
+    for page in PdfReader(path).pages:
+        objects = page["/Resources"].get("/XObject") or {}
+        for item in objects.values():
+            image = item.get_object()
+            if image.get("/Subtype") == "/Image":
+                sizes.append((int(image["/Width"]), int(image["/Height"])))
+    return sizes
+
+
+def _smooth_image_sheet():
+    """A sheet made as the drill package makes its figures, at Matplotlib's default 100 dpi,
+    with a smoothly drawn image filling a 4 by 2 inch panel: rasterised when the page is
+    written, at whatever resolution the writer asks for."""
+
+    from matplotlib.figure import Figure
+
+    figure = Figure(figsize=map_sheets.SHEET_SIZE_IN, dpi=100)
+    axes = figure.add_axes(
+        (0.1, 0.1, 4 / map_sheets.SHEET_SIZE_IN[0], 2 / map_sheets.SHEET_SIZE_IN[1])
+    )
+    axes.set_axis_off()
+    axes.imshow(np.random.default_rng(1).random((5, 9)), interpolation="bilinear", aspect="auto")
+    return figure
+
+
+def test_a_packages_pdf_pages_carry_its_png_resolution(tmp_path):
+    """The drill package writes its PNGs at 300 dpi; its PDF pages carried their images at the
+    figures' default 100 dpi until the writer passed its resolution on."""
+
+    sheet_package.write_sheets(
+        [Sheet("Plan", _smooth_image_sheet)], tmp_path, tmp_path / "Package.pdf",
+        file_name=sheet_package.numbered("Drill"), dpi=300,
+    )  # fmt: skip
+    sheet_package.write_document(
+        [Sheet("Plan", _smooth_image_sheet)], tmp_path / "Document.pdf", dpi=300
+    )
+    for pdf in ("Package.pdf", "Document.pdf"):
+        ((width, height),) = pdf_image_sizes(tmp_path / pdf)
+        assert width == pytest.approx(4 * 300, abs=2) and height == pytest.approx(2 * 300, abs=2)
+
+
 def test_a_sheet_replaces_a_hard_linked_file_without_changing_the_other_copy(tmp_path):
     original = tmp_path / "other_run" / "Sheet.png"
     original.parent.mkdir()
