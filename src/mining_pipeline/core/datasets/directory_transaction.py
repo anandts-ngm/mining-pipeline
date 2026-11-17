@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, gettempdir
 from typing import Any
 
 from mining_pipeline.core.datasets.run_artifacts import has_symlink_component
@@ -27,11 +27,33 @@ def _safe(path: Path) -> Path:
     return path.resolve()
 
 
+#: Where destination locks live: one folder of this machine's temporary directory, never beside
+#: the data they guard. A lock file beside its destination changed the files of whatever held
+#: it: a reader of a sealed run's IP results (``core/ip/storage.read_collection``) added one to
+#: the run, which then failed its seal, and a synced folder carried it to every machine.
+LOCK_FOLDER = Path(gettempdir()) / "mining-pipeline-locks"
+#: Windows' extended-length path prefixes, for a drive path and for a share.
+_EXTENDED = "\\\\?\\"
+_EXTENDED_UNC = "\\\\?\\UNC\\"
+
+
+def lock_path(destination: Path) -> Path:
+    r"""The lock file of ``destination``: one per directory however its path is spelled, the
+    extended-length form (``\\?\C:\...``) and the usual one alike."""
+
+    text = str(destination.resolve())
+    if text.startswith(_EXTENDED_UNC):
+        text = "\\\\" + text[len(_EXTENDED_UNC) :]
+    elif text.startswith(_EXTENDED):
+        text = text[len(_EXTENDED) :]
+    key = hashlib.sha256(os.path.normcase(text).encode()).hexdigest()[:16]
+    return LOCK_FOLDER / f"{key}.lock"
+
+
 @contextmanager
 def destination_lock(destination: Path, *, wait_seconds: float = 0) -> Iterator[None]:
-    key = hashlib.sha256(os.path.normcase(str(destination.resolve())).encode()).hexdigest()[:16]
-    path = destination.parent / f".tx-{key}.lock"
-    _safe(path)
+    path = lock_path(destination)
+    path.parent.mkdir(parents=True, exist_ok=True)
     # Keep the inode: unlinking a lock file can give concurrent writers different locks.
     with path.open("a+b") as stream:
         if stream.tell() == 0:

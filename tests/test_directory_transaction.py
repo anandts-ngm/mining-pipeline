@@ -141,3 +141,34 @@ def test_recovery_validation_holds_lock_and_precedes_mutation(
         for path, original in held.items():
             assert path.is_file() and path.read_bytes() == original
         assert (fresh / "result").read_text() == "verified new result"
+
+
+def test_a_lock_writes_nothing_beside_what_it_guards_and_one_path_is_one_lock(tmp_path):
+    destination, _ = _directories(tmp_path)
+    before = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
+    with transaction.destination_lock(destination):
+        # The lock lives in the machine's lock folder, so taking it adds nothing to the data.
+        assert transaction.lock_path(destination).parent == transaction.LOCK_FOLDER
+        assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == before
+        # The extended-length spelling of the same directory is the same lock.
+        extended = Path(transaction._EXTENDED + str(destination.resolve()))
+        assert transaction.lock_path(extended) == transaction.lock_path(destination)
+        with (
+            pytest.raises(transaction.DirectoryTransactionError, match="another writer"),
+            transaction.destination_lock(extended),
+        ):
+            pytest.fail("one directory must be one lock however its path is spelled")
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == before
+
+
+def test_reading_a_runs_ip_results_writes_nothing_into_the_run(tmp_path):
+    from mining_pipeline.core.ip import storage
+
+    output = tmp_path / "run" / "scientific"
+    (output / "inversion").mkdir(parents=True)
+    (output / "inversion" / "model.txt").write_text("cells")
+    before = {p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()}
+    with storage.read_collection(output, "TEST", "3D"):
+        pass
+    after = {p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()}
+    assert after == before
