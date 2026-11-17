@@ -213,7 +213,7 @@ def test_the_package_draws_every_grid_of_the_run_and_the_best_covered_block_of_e
     from PIL import Image
     from pypdf import PdfReader
 
-    from tests.helpers.sheets import record
+    from tests.helpers.sheets import a4_landscape, record
 
     panels = record(monkeypatch)
     run = _run(tmp_path / "run")
@@ -277,6 +277,7 @@ def test_the_package_draws_every_grid_of_the_run_and_the_best_covered_block_of_e
     # The licence is wider than it is tall and the areas taller than wide: every map still takes
     # its whole panel, and a grid sheet's map is one size for the licence and every area.
     assert not [(p.sheet, p.title) for p in panels if p.equal and p.shrunk]
+    assert a4_landscape(folder / facts["pdf"])
     grids = {p.drawn for p in panels if p.equal and p.sheet.endswith("_residual_tmi.png")}
     assert len({tuple(round(value, 2) for value in box) for box in grids}) == 1
     # Reading the run, its GeoPackages included, changes no byte of it and adds no file.

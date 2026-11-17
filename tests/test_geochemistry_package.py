@@ -565,13 +565,15 @@ def _index(package: Path) -> dict:
     return json.loads((package / "Test_Geochemistry_Package_Index.json").read_text("utf-8"))
 
 
-def test_a_zonation_run_is_drawn_as_a_section_of_the_package(tmp_path):
+def test_a_zonation_run_is_drawn_as_a_section_of_the_package(tmp_path, monkeypatch):
     import rasterio
 
     from mining_pipeline.engine.workflows.geochemistry_package import execute
     from mining_pipeline.products import package_outputs
+    from tests.helpers.sheets import a4_landscape, record
     from tests.helpers.zonation import zonation_run
 
+    panels = record(monkeypatch)
     spec = _runs(tmp_path)
     zonation = zonation_run(tmp_path)
     result = execute(spec, tmp_path / "out", pxrf_run=tmp_path / "pxrf_run", zonation_run=zonation)
@@ -587,6 +589,10 @@ def test_a_zonation_run_is_drawn_as_a_section_of_the_package(tmp_path):
     assert sheets.index("Zonation_Summary") > sheets.index("Plan")
     assert sheets[-2:] == ["Methods", "Sources"]
     assert facts["zonation"]["surfaces"] == {"soil": ["Cu_Zn", "Zn_Pb"]}
+    # Every map and inset takes its whole panel, whatever the shape of the population's grid,
+    # and every page is A4 landscape.
+    assert not [(p.sheet, p.title) for p in panels if p.equal and p.shrunk]
+    assert a4_landscape(package / "Test_Geochemistry_Package.pdf")
     # Each grid is the run's own, cell for cell, on the colours of its sheet.
     cells = gpd.read_file(zonation / "T_Geochemical_Zonation.gpkg", layer="soil_grid")
     cell = cells.iloc[len(cells) // 3]

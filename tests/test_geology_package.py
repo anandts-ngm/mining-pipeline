@@ -127,6 +127,8 @@ def built(tmp_path_factory):
 
 
 def test_the_package_writes_every_standard_output(built):
+    from tests.helpers.sheets import a4_landscape
+
     folder, package, result = built
     stem = "Lic_Geology"
     for name in (".pdf", ".gpkg", ".qgz", "_Facts.json", "_Sources.csv", "_Index.json"):
@@ -137,6 +139,7 @@ def test_the_package_writes_every_standard_output(built):
     assert {"Licence_stereonets", "Licence_roses", "West_map", "West_stereonets", "West_roses",
             "Orientations", "Methods", "Sources"} <= set(names)  # fmt: skip
     assert result["pdf_pages"] == len(pages)
+    assert a4_landscape(package / f"{stem}.pdf")
     assert result["measurements"] == {
         "kept": 11,
         "set_aside": 1,

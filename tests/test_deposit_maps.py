@@ -499,7 +499,7 @@ def test_without_drilling_the_satellite_is_not_read_and_the_maps_say_so(tmp_path
 
 def test_every_map_takes_its_whole_panel(tmp_path, monkeypatch):
     from mining_pipeline.engine.workflows.deposit_maps import execute
-    from tests.helpers.sheets import record
+    from tests.helpers.sheets import a4_landscape, record
 
     panels = record(monkeypatch)
     runs = _runs(tmp_path)
@@ -514,6 +514,8 @@ def test_every_map_takes_its_whole_panel(tmp_path, monkeypatch):
     maps = [panel for panel in panels if panel.equal]
     assert maps and not [(panel.sheet, panel.title) for panel in maps if panel.shrunk]
     assert len({tuple(round(value, 2) for value in panel.drawn) for panel in maps}) == 1
+    (pdf,) = (tmp_path / "out" / "package").glob("*.pdf")
+    assert a4_landscape(pdf)
 
 
 def test_the_operation_binds_its_runs_and_specification(project, tmp_path):

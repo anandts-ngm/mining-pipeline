@@ -613,7 +613,7 @@ def test_the_package_draws_every_sheet_into_one_pdf(tmp_path, monkeypatch):
     from pypdf import PdfReader
 
     from mining_pipeline.products import map_sheets
-    from tests.helpers.sheets import record
+    from tests.helpers.sheets import a4_landscape, record
 
     panels = record(monkeypatch)
     _, out, facts = _package(tmp_path)
@@ -643,6 +643,7 @@ def test_the_package_draws_every_sheet_into_one_pdf(tmp_path, monkeypatch):
     # The area's map and the detail block's take the same whole panel, neither shrunk to the
     # shape of its ground.
     assert not [(p.sheet, p.title) for p in panels if p.equal and p.shrunk]
+    assert a4_landscape(folder / facts["pdf"])
     maps = [p for p in panels if p.equal and ("_Ranking" in p.sheet or "_Detail_" in p.sheet)]
     assert len({tuple(round(value, 2) for value in p.drawn) for p in maps}) == 1
 

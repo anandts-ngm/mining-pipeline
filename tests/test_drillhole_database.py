@@ -17,6 +17,7 @@ import pytest
 from mining_pipeline.core.drilling import core_pxrf
 from mining_pipeline.core.drilling.register_readers import read_interval_table, sample_depth
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
+from tests.helpers.sheets import a4_landscape
 
 ELEMENTS = ("Cu", "Fe")
 
@@ -680,6 +681,7 @@ def test_the_package_draws_the_database_and_a_strip_log_only_of_holes_with_recor
     assert angles_only["strip_logs"] == ["H1"]
     assert all((root / "drawn" / "package" / page["file"]).is_file() for page in facts["pages"])
     assert (root / "drawn" / "package" / "Test_Drillhole_Package.pdf").stat().st_size > 0
+    assert a4_landscape(root / "drawn" / "package" / "Test_Drillhole_Package.pdf")
     assert operation_spec("drilling.database-package").native_keys == set(PackageSpec.model_fields)
     with pytest.raises(ValueError, match="not a drilling.database run"):
         read_run(root)

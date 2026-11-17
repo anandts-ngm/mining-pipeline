@@ -33,6 +33,9 @@ FOOTER = "Screening geochemistry; zonation surfaces are declared readings, not p
 
 
 def _map_axes(figure, rect, frame, epsg: int, *, labels: bool = True):
+    """A map panel at ``rect`` over ``frame`` widened to the panel's shape, which it fills."""
+
+    frame = sheet_package.to_panel(frame, rect, figure.get_size_inches())
     axes = figure.add_axes(rect)
     axes.set_facecolor(map_sheets.BACKGROUND)
     axes.set_xlim(frame[0], frame[1])
