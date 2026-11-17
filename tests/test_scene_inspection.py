@@ -112,12 +112,23 @@ const camera=SceneCamera.create(100);camera.rotate(40,25);
 const transform=(m,p)=>[0,1,2].map(i=>m[i]*p[0]+m[4+i]*p[1]+m[8+i]*p[2]+m[12+i]);
 const ndc=(p,aspect=1)=>{const [x,y,z]=transform(camera.view(),p),f=1/Math.tan(camera.fov/2);return [x*f/aspect/-z,y*f/-z];};
 const anchor=[30,-20,5],before=ndc(anchor),startDistance=camera.distance;
-for(let i=0;i<100;i++){camera.zoom(-100,0,800,anchor);close(ndc(anchor),before);}
-// The camera has closed in to within centimetres of the anchor, and the pivot with it.
-assert.ok(camera.distance<startDistance*1e-4);
-assert.ok(Math.hypot(...camera.target.map((v,i)=>v-anchor[i]))<0.01);
-for(let i=0;i<100;i++)camera.zoom(100,0,800,anchor);
-close([camera.distance],[startDistance],1e-6*startDistance);close(ndc(anchor),before);
+const eye=()=>{const m=camera.view();return camera.target.map((v,i)=>v+[m[2],m[6],m[10]][i]*camera.distance);};
+const gap=()=>Math.hypot(...eye().map((v,i)=>v-anchor[i]));
+// Far from the anchor each step closes a share of the gap and keeps the anchor on its pixel.
+for(let i=0;i<20;i++){camera.zoom(-100,0,800,anchor);close(ndc(anchor),before);}
+const near=camera.distance;assert.ok(near<startDistance*0.2);
+for(let i=0;i<20;i++){camera.zoom(100,0,800,anchor);close(ndc(anchor),before);}
+close([camera.distance],[startDistance],1e-6*startDistance);
+// Close in, a step never moves less than the least step (2e-4 of the span of 100 per 100
+// pixels): the wheel does not stall in front of the surface, it carries on through it.
+let previous=gap();
+for(let i=0;i<200&&gap()>0.05;i++){camera.zoom(-100,0,800,anchor);const now=gap();assert.ok(previous-now>=0.02-1e-9,`${previous-now}`);previous=now;close(ndc(anchor),before,1e-6);}
+const flying=camera.distance;
+for(let i=0;i<10;i++)camera.zoom(-100,0,800,anchor);
+// Past the anchor the camera flies straight on, its distance to the pivot unchanged.
+const m=camera.view(),back=[m[2],m[6],m[10]];
+assert.ok(anchor.map((v,i)=>v-eye()[i]).reduce((sum,v,i)=>sum-v*back[i],0)<0,'the anchor is behind');
+close([camera.distance],[flying],1e-9);
 // The pivot plane under the screen centre is the pivot; elsewhere it projects back to its pixel.
 camera.reset();camera.rotate(-70,40);
 close(camera.pointAt(0,0,1.5),camera.target,1e-9);

@@ -3,6 +3,8 @@
 /* Camera coordinates are relative to the scene origin, in displayed metres. */
 const SceneCamera = (() => {
     const FOV = 0.7;
+    // The least a step of the wheel moves the camera in, as a share of the scene's span per 100 pixels.
+    const MIN_STEP = 2e-4;
     function create(span: number) {
         if (!Number.isFinite(span) || span <= 0) throw Error('Camera span must be positive');
         let yaw: number, pitch: number, target: number[], distance: number;
@@ -33,13 +35,33 @@ const SceneCamera = (() => {
         // ``anchor`` is the point under the cursor. Scaling the camera and its pivot about it
         // keeps that point on the same pixel, so the wheel closes in on what it points at and
         // the pivot follows, instead of every zoom converging on wherever the pivot happens to be.
+        // Scaling closes a share of the gap each step, so near a surface the steps would shrink
+        // toward nothing and the wheel would stall in front of it, the translucent ground above a
+        // section among them. Where a step in would move the camera less than ``MIN_STEP`` of the
+        // span per 100 pixels of wheel, it flies on by that much instead, along the ray to the
+        // anchor while the anchor is ahead (so it keeps its pixel) and straight ahead once it is
+        // passed, keeping its distance to the pivot: the wheel carries on through the surface.
         function zoom(delta: number, mode=0, height=1, anchor: number[] | null = null) {
             const pixels = delta*(mode===1?16:mode===2?height:1);
             if (!Number.isFinite(pixels)) return;
             const next = Math.max(span*1e-5,Math.min(span*1e4,distance*Math.exp(Math.max(-20,Math.min(20,pixels*0.001)))));
-            if (Array.isArray(anchor) && anchor.length === 3 && anchor.every(Number.isFinite)) {
+            const m = view(), back = [m[2],m[6],m[10]], eye = target.map((value,i)=>value+back[i]*distance);
+            const given = Array.isArray(anchor) && anchor.length === 3 && anchor.every(Number.isFinite);
+            const toAnchor = given ? anchor!.map((value,i)=>value-eye[i]) : null;
+            const ahead = toAnchor !== null && toAnchor.reduce((sum,value,i)=>sum-value*back[i],0) > 0;
+            if (pixels < 0) {
+                const step = span*MIN_STEP*Math.min(5,-pixels/100);
+                const gap = ahead ? Math.hypot(...toAnchor!) : distance;
+                if (gap*(1-next/distance) < step) {
+                    const direction = ahead ? toAnchor!.map(value=>value/gap) : back.map(value=>-value);
+                    target = target.map((value,i)=>value+direction[i]*step);
+                    return;
+                }
+            }
+            // A point the camera has flown past is behind it: the zoom then keeps the pivot.
+            if (ahead) {
                 const scale = next/distance;
-                target = target.map((value,i)=>anchor[i]+(value-anchor[i])*scale);
+                target = target.map((value,i)=>anchor![i]+(value-anchor![i])*scale);
             }
             distance = next;
         }
