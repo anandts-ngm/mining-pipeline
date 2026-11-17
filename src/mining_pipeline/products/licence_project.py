@@ -8,8 +8,9 @@ from those copies with the package's own style. The project and its data then mo
 every path relative to the project.
 
 Layers are filed as the 3-D view (``interpretation.scene``) files its own: drilling, targeting
-(the deposit-type hypotheses), context, geology (the structures), geochemistry, remote sensing,
-geophysics and base, listed from the top so that the base (the licence, its areas and the
+(the deposit-type hypotheses), context, geology (the structures), geochemistry, remote sensing
+(the satellite imagery and the mineral systems), geophysics and base, listed from the top so
+that the base (the licence, its areas and the
 terrain hillshade) is drawn beneath everything else. Within each,
 a group per package holds the package's own groups. A package's outlines (the licence and areas
 every package draws its maps in) go to the context group, hidden, since the base draws the
@@ -74,6 +75,7 @@ PACKAGE_CATEGORIES = {
     "ip": "Geophysics",
     "ip-3d": "Geophysics",
     "mineral systems": "Remote sensing",
+    "satellite": "Remote sensing",
     "drillholes": "Drilling",
     "model check": "Drilling",
     "deposit check": "Drilling",

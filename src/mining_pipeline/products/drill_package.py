@@ -819,7 +819,8 @@ def summary_lines(S: PackageScene) -> list[str]:
     if declared:
         out += ["", "PAGES"]
         out += _wrap(
-            "Design page for each compared hole; design table; plan; long section; a vertical section along every compared "
+            "Design page for each compared hole; design table; plan; long sections along the IP lines the holes lie by; a "
+            "vertical section along every compared "
             "hole (a. chargeability, b. resistivity, c. magnetic susceptibility, with the target volumes and the predicted "
             f"intervals){logs}."
         )
@@ -847,7 +848,8 @@ def summary_lines(S: PackageScene) -> list[str]:
     out += drill_package_outputs.contingent_plan_lines(S)
     out += ["", "PAGES"]
     out += _wrap(
-        "Design page for each programme hole; design table; plan; long section; a vertical section along every programme "
+        "Design page for each programme hole; design table; plan; long sections along the IP lines the holes lie by; a "
+        "vertical section along every programme "
         "hole and every Pareto-optimal option (a. chargeability, b. resistivity, c. magnetic susceptibility, with the "
         f"target volumes and the predicted intervals){logs}."
     )

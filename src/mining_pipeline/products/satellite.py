@@ -32,8 +32,40 @@ class ProductSelection(BaseModel):
 
 
 #: The record of how a run's QGIS project styles each layer, beside the run's products; the
-#: 3-D view and the mineral-systems package style the same layers from it.
+#: 3-D view and the mineral-systems and satellite packages style the same layers from it.
 LAYER_STYLES = "Satellite_Layer_Styles.json"
+
+
+def layer_style(layer: dict) -> qgis_project.RasterStyle | None:
+    """The QGIS style one record of a run's ``LAYER_STYLES`` gives its layer: provider classes in
+    the run's colours, a three-band composite on the run's band limits, or a quantity between the
+    run's limits on the palette the colour standard now gives it; ``None`` for a layer the run
+    styled none of these ways (its masks and quality layers)."""
+
+    bands = [int(band) for band in layer.get("bands") or [1]]
+    if layer.get("categories"):
+        return qgis_project.RasterStyle(
+            kind="paletted",
+            categories=tuple(tuple(item) for item in layer["categories"]),
+            band=bands[0],
+        )
+    if len(bands) == 3 and layer.get("band_limits"):
+        return qgis_project.RasterStyle(
+            kind="rgb",
+            red_band=bands[0],
+            green_band=bands[1],
+            blue_band=bands[2],
+            band_limits=tuple((float(low), float(high)) for low, high in layer["band_limits"]),
+        )
+    if layer.get("scale"):
+        low, high = float(layer["scale"]["minimum"]), float(layer["scale"]["maximum"])
+        scale = color_ramps.resolve_scale(
+            color_ramps.quantity_style(layer["quantity"], unit=layer["unit"]),
+            np.array([low, high]),
+            limits=(low, high),
+        )
+        return replace(qgis_project.style_from_scale(scale), band=bands[0], resampling="nearest")
+    return None
 
 
 def _purpose(record, spectral):

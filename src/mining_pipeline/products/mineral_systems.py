@@ -514,7 +514,7 @@ def evidence_rasters(
     """
 
     from mining_pipeline.core.datasets.files import adopt_file
-    from mining_pipeline.products import color_ramps, geological_mapping
+    from mining_pipeline.products import geological_mapping
 
     found: list[package_outputs.Raster] = []
     groups: list[str] = []
@@ -528,41 +528,15 @@ def evidence_rasters(
         return relative
 
     if satellite_run is not None:
-        from mining_pipeline.products.satellite import LAYER_STYLES
+        from mining_pipeline.products.satellite import LAYER_STYLES, layer_style
 
         run = Path(satellite_run)
         record = json.loads((run / LAYER_STYLES).read_text(encoding="utf-8"))
         for layer in record.get("layers", []):
             if layer.get("purpose") not in _SATELLITE_PURPOSES:
                 continue
-            bands = [int(band) for band in layer.get("bands") or [1]]
-            if layer.get("categories"):
-                style = qgis_project.RasterStyle(
-                    kind="paletted",
-                    categories=tuple(tuple(item) for item in layer["categories"]),
-                    band=bands[0],
-                )
-            elif len(bands) == 3 and layer.get("band_limits"):
-                style = qgis_project.RasterStyle(
-                    kind="rgb",
-                    red_band=bands[0],
-                    green_band=bands[1],
-                    blue_band=bands[2],
-                    band_limits=tuple(
-                        (float(low), float(high)) for low, high in layer["band_limits"]
-                    ),
-                )
-            elif layer.get("scale"):
-                low, high = float(layer["scale"]["minimum"]), float(layer["scale"]["maximum"])
-                scale = color_ramps.resolve_scale(
-                    color_ramps.quantity_style(layer["quantity"], unit=layer["unit"]),
-                    np.array([low, high]),
-                    limits=(low, high),
-                )
-                style = replace(
-                    qgis_project.style_from_scale(scale), band=bands[0], resampling="nearest"
-                )
-            else:
+            style = layer_style(layer)
+            if style is None:
                 continue
             scene = str(layer["scene_id"])
             title = f"{scene}: {str(layer['name']).replace('_', ' ')}"
