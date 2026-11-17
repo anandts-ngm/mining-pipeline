@@ -470,9 +470,7 @@ def test_every_panel_takes_its_slot_however_long_and_deep_its_line(tmp_path, mon
 def test_a_line_sheet_section_is_drawn_in_full_colour_below_its_doi_line():
     from types import SimpleNamespace
 
-    import matplotlib.pyplot as plt
-
-    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products import color_ramps, map_sheets
     from mining_pipeline.products.line_sheet_panels import draw_section
 
     x, z = np.arange(0.0, 100.0, 2.5), np.arange(700.0, 800.0, 2.5)
@@ -487,17 +485,14 @@ def test_a_line_sheet_section_is_drawn_in_full_colour_below_its_doi_line():
     panel = SimpleNamespace(
         field=field, scale=scale, doi=np.full(len(x), 760.0), threshold=5.0, title="L1"
     )
-    figure = plt.figure()
-    try:
-        axes = draw_section(
-            figure, (0.1, 0.1, 0.7, 0.8), s, panel, x_limits=(0.0, 100.0),
-            window=(700.0, 800.0), holes=None, bodies=[], label_holes=False,
-        )  # fmt: skip
-        image = np.asarray(axes.images[0].get_array())
-        assert (image[..., 3] == 255).all()
-        assert np.array_equal(image, color_ramps.colourize(field, scale))
-    finally:
-        plt.close(figure)
+    figure = map_sheets.new_sheet()
+    axes = draw_section(
+        figure, (0.1, 0.1, 0.7, 0.8), s, panel, x_limits=(0.0, 100.0),
+        window=(700.0, 800.0), holes=None, bodies=[], label_holes=False,
+    )  # fmt: skip
+    image = np.asarray(axes.images[0].get_array())
+    assert (image[..., 3] == 255).all()
+    assert np.array_equal(image, color_ramps.colourize(field, scale))
 
 
 def test_the_package_is_filed_by_the_licence_project_under_targeting(drawn):
