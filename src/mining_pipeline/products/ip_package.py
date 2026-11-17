@@ -67,6 +67,7 @@ from mining_pipeline.products.ip_section_display import (
     decade_ticks,
     doi_window,
     line_section,
+    section_views,
     volume_section,
 )
 
@@ -350,18 +351,15 @@ def _layout(slots, sections: Sequence[Section], x_span: float):
     beyond the line's end. Returns each panel's rectangle and its (x, z) limits in metres.
     """
 
-    sheet_w, sheet_h = map_sheets.SHEET_SIZE_IN
-    width_in = min(slot[2] for slot in slots) * sheet_w
-    height_in = min(slot[3] for slot in slots) * sheet_h
-    deepest = max(s.z_span for s in sections)
-    inches = min(width_in / x_span, height_in / deepest)
     half = DISPLAY_STEP_M / 2
-    placed = []
-    for (left, top, width, height), s in zip(slots, sections, strict=True):
-        x0, z1 = float(s.x[0]) - half, float(s.z[-1]) + half
-        limits = ((x0, x0 + width * sheet_w / inches), (z1 - height * sheet_h / inches, z1))
-        placed.append(((left, top - height, width, height), limits))
-    return placed
+    rects = [(left, top - height, width, height) for left, top, width, height in slots]
+    deepest = max(s.z_span for s in sections)
+    windows = [
+        (x0, x0 + x_span, z1 - deepest, z1)
+        for x0, z1 in ((float(s.x[0]) - half, float(s.z[-1]) + half) for s in sections)
+    ]
+    views = section_views(windows, rects, map_sheets.SHEET_SIZE_IN)
+    return [(rect, (view[:2], view[2:])) for rect, view in zip(rects, views, strict=True)]
 
 
 def _fit(slots, fulls: Sequence[Section], *, joint: bool = False, x_span: float | None = None):

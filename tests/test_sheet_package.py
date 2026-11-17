@@ -127,15 +127,6 @@ def test_a_map_over_its_panels_frame_fills_the_panel_whatever_the_shape_of_its_g
     )
 
 
-def test_a_section_grows_along_its_line_or_down_never_back_or_up():
-    long = sheet_package.to_aspect((0, 3000, 500, 800), 2.0, anchor="NW")
-    assert long == pytest.approx((0, 3000, -700, 800))
-    short = sheet_package.to_aspect((0, 300, 500, 800), 2.0, anchor="NW")
-    assert short == pytest.approx((0, 600, 500, 800))
-    with pytest.raises(ValueError, match="anchor"):
-        sheet_package.to_aspect((0, 1, 0, 1), 1.0, anchor="SE")
-
-
 def test_a_frames_hillshade_is_computed_once(monkeypatch, tmp_path):
     calls = []
 

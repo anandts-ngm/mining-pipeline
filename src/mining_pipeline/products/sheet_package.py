@@ -145,40 +145,35 @@ def padded(frame, share: float) -> tuple[float, float, float, float]:
     return (west - pad, east + pad, south - pad, north + pad)
 
 
-def to_aspect(frame, aspect: float, *, anchor: str = "C") -> tuple[float, float, float, float]:
+def to_aspect(frame, aspect: float) -> tuple[float, float, float, float]:
     """A (west, east, south, north) frame widened on its short side to width / height
-    ``aspect``: centred where it was, or with ``anchor`` ``"NW"`` keeping its west and north
-    edges, so it grows only east and south. A section takes ``"NW"``: its start and the ground
-    above it stay put, and it reaches further along its line or deeper."""
+    ``aspect``, centred where it was."""
 
     west, east, south, north = (float(value) for value in frame)
     width, height = east - west, north - south
-    centred = anchor == "C"
-    if anchor not in ("C", "NW"):
-        raise ValueError(f"anchor must be 'C' or 'NW', not {anchor!r}")
     if width / height < aspect:
-        grow = height * aspect - width
-        west, east = (west - grow / 2, east + grow / 2) if centred else (west, east + grow)
+        grow = (height * aspect - width) / 2
+        west, east = west - grow, east + grow
     else:
-        grow = width / aspect - height
-        south, north = (south - grow / 2, north + grow / 2) if centred else (south - grow, north)
+        grow = (width / aspect - height) / 2
+        south, north = south - grow, north + grow
     return (west, east, south, north)
 
 
-def to_panel(
-    frame, rect, size=map_sheets.SHEET_SIZE_IN, *, anchor: str = "C"
-) -> tuple[float, float, float, float]:
-    """A (west, east, south, north) frame widened (:func:`to_aspect`, about ``anchor``) to the
-    shape of the panel ``rect`` (left, bottom, width, height as fractions of a sheet ``size``
-    inches wide and high, by default A4 landscape).
+def to_panel(frame, rect, size=map_sheets.SHEET_SIZE_IN) -> tuple[float, float, float, float]:
+    """A (west, east, south, north) frame widened (:func:`to_aspect`) to the shape of the map
+    panel ``rect`` (left, bottom, width, height as fractions of a sheet ``size`` inches wide and
+    high, by default A4 landscape).
 
-    A map or a section is drawn at one scale across and up, so over a frame of another shape
-    its panel would shrink to what it shows and differ from sheet to sheet. Over this frame it
-    fills its whole panel, and the extra ground shows beside what it is drawn for.
+    A map is drawn at one scale east and north, so over a frame of another shape its panel
+    would shrink to the ground it shows and differ from sheet to sheet. Over this frame it
+    fills its whole panel, and the extra ground shows around what the map is drawn for. A
+    section is fitted to its panels by ``ip_section_display.section_views`` instead, which keeps
+    its start and its top where they are.
     """
 
     width, height = size
-    return to_aspect(frame, (rect[2] * width) / (rect[3] * height), anchor=anchor)
+    return to_aspect(frame, (rect[2] * width) / (rect[3] * height))
 
 
 @dataclass

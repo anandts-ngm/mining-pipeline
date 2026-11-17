@@ -43,6 +43,21 @@ def record(monkeypatch) -> list[Panel]:
     return panels
 
 
+def a4_landscape(pdf) -> bool:
+    """Whether every page of the PDF at ``pdf`` is A4 landscape, 297 by 210 mm."""
+
+    from pypdf import PdfReader
+
+    return all(
+        (
+            round(float(page.mediabox.width) * 25.4 / 72),
+            round(float(page.mediabox.height) * 25.4 / 72),
+        )
+        == (297, 210)
+        for page in PdfReader(pdf).pages
+    )
+
+
 def panels_of(figure, sheet: str = "") -> list[Panel]:
     """The axes of a drawn ``figure``."""
 

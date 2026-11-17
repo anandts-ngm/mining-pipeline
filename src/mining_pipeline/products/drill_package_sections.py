@@ -38,7 +38,7 @@ from mining_pipeline.core.drilling.package_scene import (
     quantiles,
     rng,
 )
-from mining_pipeline.products import color_ramps, sheet_package
+from mining_pipeline.products import color_ramps
 from mining_pipeline.products.ip_section_display import (
     CONTOUR_DASHES,
     DOI_LINE,
@@ -47,13 +47,15 @@ from mining_pipeline.products.ip_section_display import (
     interpolators,
     kept_cells,
     running_median,
+    section_views,
     station_doi_depths,
     stretch_cells,
 )
 
 A4L = (11.69, 8.27)
-#: A hole section's panels on its A4 landscape page: a. and b. on top, c. below a.
-SECTION_PANELS = ((0.05, 0.51, 0.255, 0.35), (0.405, 0.51, 0.255, 0.35), (0.05, 0.06, 0.255, 0.35))
+#: A hole section's panels on its A4 landscape page: a. and b. on top, c. below a., each narrow
+#: enough that its colour bar's label clears the elevation axis of the panel right of it.
+SECTION_PANELS = ((0.05, 0.51, 0.235, 0.35), (0.405, 0.51, 0.235, 0.35), (0.05, 0.06, 0.235, 0.35))
 # The drilled composites are geochemistry, coloured by the shared standard's palette for it.
 COMPOSITE_CMAP = color_ramps.colormap("concentration")
 OPTION_COLOUR = "deepskyblue"
@@ -514,9 +516,7 @@ def section_for(D: PackageDrawing, d: dict) -> Section:
     ground = D.scene.ground(e, n)
     z1 = 10 * math.ceil((np.nanmax(ground) + 30) / 10)
     z0 = 10 * math.floor((np.nanmin(ground) - max(depth + 120.0, 250.0)) / 10)
-    x0, x1, z0, z1 = sheet_package.to_panel(
-        (xs[0], xs[-1], z0, z1), SECTION_PANELS[0], A4L, anchor="NW"
-    )
+    ((x0, x1, z0, z1), *_) = section_views([(xs[0], xs[-1], z0, z1)] * 3, SECTION_PANELS, A4L)
     steps = (np.arange(x0, x1 + 5.0, 5.0), np.arange(z1, z0 - 5.0, -5.0)[::-1])
     return Section(D, d["name"], plane, *steps, limits=(x0, x1, z0, z1))
 

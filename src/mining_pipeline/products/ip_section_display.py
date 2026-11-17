@@ -37,6 +37,7 @@ __all__ = [
     "kept_cells",
     "line_section",
     "running_median",
+    "section_views",
     "station_doi_depths",
     "stretch_cells",
     "volume_doi",
@@ -208,6 +209,32 @@ def doi_window(*sections: Section) -> tuple[float, float]:
         reach = min(reaches)
         low = max(reach - DEPTH_MARGIN * (top - reach), floor)
     return low, top + max(10.0, 0.03 * (top - low))
+
+
+def section_views(windows, rects, size) -> list[tuple[float, float, float, float]]:
+    """What each section panel of a sheet shows, every panel at one true scale and in its whole
+    rectangle.
+
+    ``windows`` are the sections' (x0, x1, z0, z1) in metres, each as far along and as deep as
+    it must be drawn, and ``rects`` their panels (left, bottom, width, height as fractions of a
+    sheet ``size`` inches wide and high). The scale is the larger at which every window fits its
+    panel, the same along the line and in elevation, so no section is exaggerated vertically.
+    Each panel shows from its window's start and top as far along and as far down as the panel
+    then reaches: more of a long shallow section's model below its window, blank past the end of
+    a short deep one. A panel is then the same size on every sheet. Returns each panel's
+    (x0, x1, z0, z1).
+    """
+
+    width, height = size
+    pairs = list(zip(windows, rects, strict=True))
+    inches = min(
+        min(rect[2] * width / (x1 - x0), rect[3] * height / (z1 - z0))
+        for (x0, x1, z0, z1), rect in pairs
+    )
+    return [
+        (x0, x0 + rect[2] * width / inches, z1 - rect[3] * height / inches, z1)
+        for (x0, _x1, _z0, z1), rect in pairs
+    ]
 
 
 def crop(s: Section, low: float, high: float) -> Section:

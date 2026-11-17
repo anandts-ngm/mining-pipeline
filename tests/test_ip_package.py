@@ -597,6 +597,23 @@ def test_every_panel_of_a_sheet_is_drawn_at_one_true_scale_in_its_whole_slot():
     assert deep_x[1] - deep_x[0] >= 2000.0
 
 
+def test_sections_fill_their_panels_at_one_scale_growing_along_or_down_never_back_or_up():
+    from mining_pipeline.products.ip_section_display import section_views
+
+    size = (10.0, 5.0)
+    rects = [(0.1, 0.5, 0.4, 0.4), (0.1, 0.0, 0.4, 0.4)]  # each 4 x 2 inches
+    # A long shallow section sets the scale along the line; the panel shows more below it.
+    ((x0, x1, z0, z1),) = section_views([(0, 3000, 500, 800)], rects[:1], size)
+    assert (x0, x1, z0, z1) == pytest.approx((0, 3000, -700, 800))
+    # A short deep one sets it in depth; the panel runs on past its end.
+    ((x0, x1, z0, z1),) = section_views([(100, 400, 500, 800)], rects[:1], size)
+    assert (x0, x1, z0, z1) == pytest.approx((100, 700, 500, 800))
+    # Two sections on one sheet share the scale at which both fit: the deeper one's.
+    shallow, deep = section_views([(0, 600, 700, 800), (0, 600, 500, 800)], rects, size)
+    assert deep == pytest.approx((0, 600, 500, 800))
+    assert shallow == pytest.approx((0, 600, 500, 800))
+
+
 def test_a_section_is_drawn_to_its_doi_and_a_margin_so_its_panel_takes_the_sheet_width(tmp_path):
     from dataclasses import replace
 
@@ -849,7 +866,7 @@ def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path
 def test_every_map_and_section_fills_its_panel_whatever_the_shape_of_what_it_shows(
     tmp_path, monkeypatch
 ):
-    from tests.helpers.sheets import record
+    from tests.helpers.sheets import a4_landscape, record
 
     panels = record(monkeypatch)
     line_run = _ip_run(tmp_path, "L1")
@@ -869,6 +886,9 @@ def test_every_map_and_section_fills_its_panel_whatever_the_shape_of_what_it_sho
     }
     assert len(plans) == 1
     assert any(panel.title.endswith("on the licence") for panel in panels)
+    pdfs = [*(tmp_path / "out" / "package").glob("*.pdf")]
+    pdfs += [*(tmp_path / "volumes" / "package").glob("*.pdf")]
+    assert len(pdfs) >= 4 and all(a4_landscape(pdf) for pdf in pdfs)
 
 
 def test_a_line_inverted_for_resistivity_only_has_no_3d_chargeability(tmp_path):
