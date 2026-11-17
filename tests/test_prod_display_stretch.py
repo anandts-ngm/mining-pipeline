@@ -151,6 +151,28 @@ def _bounds(path):
         return dataset.bounds
 
 
+def test_an_image_shaded_by_the_terrain_takes_each_pixel_from_the_cell_beneath(tmp_path):
+    """The satellite background and the 3-D view's natural colour are shaded on their own
+    pixels, onto which the heights were resampled bilinearly before shading. Each pixel now takes
+    the shade of the terrain cell beneath its centre, so a 20 m cell shades its 4 by 4 pixels
+    of 5 m alike, with the shade the cell has on its own grid."""
+
+    path = tmp_path / "rough.tif"
+    heights = 2_000.0 + 30.0 * np.random.default_rng(5).random((40, 40))
+    _write_test_raster(
+        path, heights.astype("float32"), crs=f"EPSG:{EPSG}", nodata=np.nan,
+        transform=Affine(20.0, 0.0, 500_000.0, 0.0, -20.0, 5_000_800.0), width=40, height=40,
+        count=1, dtype="float32", indexes=1,
+    )  # fmt: skip
+    frame = (500_040.0, 500_760.0, 5_000_040.0, 5_000_760.0)
+    shade = map_sheets.frame_hillshade(path, frame, EPSG, pixels=144)
+    relief = map_sheets.terrain_relief(path, frame, EPSG)
+    assert shade is not None and relief is not None and shade.shape == (144, 144)
+    blocks = shade.reshape(36, 4, 36, 4)
+    assert (blocks == blocks[:, :1, :, :1]).all()
+    assert np.array_equal(blocks[:, 0, :, 0], relief.shade[2:-2, 2:-2])
+
+
 def test_a_latitude_longitude_raster_keeps_every_cell_when_moved_onto_the_map(tmp_path):
     """GEDTM30's 0.00025-degree cells are 19 by 28 m this far north; moved onto squares of about
     their own size, one column in ten went missing. Every cell inside the frame keeps a place."""

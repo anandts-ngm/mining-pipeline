@@ -63,8 +63,8 @@ AREA_COLOUR = "#1d5c3a"
 BELOW_DETECTION = "#8c8c8c"
 #: What every sheet, table and report prints for a missing value.
 MISSING = "-"
-#: The 3-D view's hillshade drape is this many pixels across (:func:`frame_hillshade`); a sheet
-#: draws the terrain's own cells.
+#: Pixels across an image shaded by the terrain where no grid of its own is given
+#: (:func:`frame_hillshade`); a sheet draws the terrain's own cells.
 TERRAIN_PIXELS = 1200
 
 
@@ -94,18 +94,25 @@ def footer(figure, text: str) -> None:
 
 
 def frame_hillshade(terrain: Path, frame, epsg: int, *, pixels: int = TERRAIN_PIXELS):
-    """The hillshade of ``terrain`` over ``frame`` (west, east, south, north) in ``epsg``,
-    ``pixels`` across, north row first, or ``None`` where the terrain holds no value in the frame.
+    """The hillshade of ``terrain`` over ``frame`` (west, east, south, north) in ``epsg`` on a
+    grid ``pixels`` across, north row first, NaN where the terrain holds no value, or ``None``
+    where it holds none in the frame.
 
-    This is the 3-D view's drape, which needs an image of a set size over its extent; a sheet
-    draws the terrain's own cells (:func:`terrain_relief`)."""
+    An image of another grid that the terrain shades (the satellite background, the 3-D view's
+    natural colour) needs the shade on its own pixels. Each pixel takes the shade of the terrain
+    cell beneath its centre (:func:`terrain_relief`): the terrain is never resampled before it is
+    shaded, which smoothed its relief, and by nearest cell would show repeated rows as seams."""
 
-    from types import SimpleNamespace
-
-    bounds = SimpleNamespace(xmin=frame[0], ymin=frame[2], xmax=frame[1], ymax=frame[3])
-    stack, cell = raster_to_frame(terrain, bounds, epsg, bands=[1], pixels=pixels)
-    elevation = stack[0]
-    return hillshade(elevation, cell) if np.isfinite(elevation).any() else None
+    relief = terrain_relief(terrain, frame, epsg)
+    if relief is None:
+        return None
+    west, east, south, north = (float(value) for value in frame)
+    width = int(pixels)
+    height = max(1, int(round(width * (north - south) / (east - west))))
+    x = west + (np.arange(width) + 0.5) * (east - west) / width
+    y = north - (np.arange(height) + 0.5) * (north - south) / height
+    shade = relief.at(x[None, :], y[:, None])
+    return shade if np.isfinite(shade).any() else None
 
 
 @dataclass(frozen=True)
@@ -598,13 +605,13 @@ def raster_to_frame(
     bands: Sequence[int],
     pixels: int,
 ):
-    """Reproject/resample the raster's bands onto the frame extent (north-up array).
+    """The raster's bands on a grid ``pixels`` across the frame's extent (north-up array), each
+    pixel the value of the cell beneath its centre (nearest neighbour), never a blend of cells.
 
-    ``frame`` need only carry ``xmin``/``ymin``/``xmax``/``ymax``: an atlas map frame when drawing
-    a page, or plain bounds when building a scene drape or a map sheet. Values are returned in
-    the band's physical units, its stored scale and offset applied: GEDTM30 stores heights as
-    integer decimetres with a scale of 0.1, and read raw it would shade terrain ten times too
-    steep.
+    ``frame`` need only carry ``xmin``/``ymin``/``xmax``/``ymax``. Values are returned in the
+    band's physical units, its stored scale and offset applied: GEDTM30 stores heights as
+    integer decimetres with a scale of 0.1. A sheet reads a raster on its own cells instead
+    (:func:`raster_window`).
     """
 
     import rasterio
@@ -630,7 +637,7 @@ def raster_to_frame(
                 dst_crs=f"EPSG:{epsg}",
                 dst_nodata=np.nan,
                 src_nodata=dataset.nodata,
-                resampling=Resampling.bilinear,
+                resampling=Resampling.nearest,
             )
             scale, offset = dataset.scales[band - 1], dataset.offsets[band - 1]
             stack[position] = target * scale + offset
