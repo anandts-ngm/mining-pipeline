@@ -1,11 +1,15 @@
 """The holes finished drill calculations designed, read for a licence's 3-D view.
 
-``interpretation.scene`` draws each ``drilling.calculate`` run's holes as its drill package
-selects them (``design_records.design_tables`` and ``drawn_rows``): the programme, then the
-Pareto-optimal options. A ``drilling.hole-value`` run of the drill run leaves out the holes it
-classes as not worth drilling, as the package does, gives each drawn hole its class, value of
-information, cost and net value, and ranks them; without one the holes are drawn unclassed in the
-package's order. A run that designed no hole, or none worth drilling, draws nothing and says so.
+``interpretation.scene`` draws each ``drilling.calculate`` run's proposed holes. Where the run
+drew contingent plans (``package_plans.read_plans``) they are its programme holes and every design
+a plan names, the holes a drill package gives section pages to: the Pareto-optimal options are
+alternatives no one proposes to drill and stay in the package's tables. A ``drilling.hole-value``
+run of the drill run then gives each its class and values as information and leaves none out,
+as the package draws them while the economic inputs are provisional; a hole classed otherwise
+than resource or exploration is drawn unclassed. A run without plans draws as before: the
+programme, then the Pareto-optimal options (``design_records.design_tables`` and
+``drawn_rows``), less those a hole-value run classes as not worth drilling. A run that designed
+no hole, or none to draw, draws nothing and says so.
 
 Nothing is recalculated. Each hole stands on its straight planned path from the run's collar
 (``package_models.straight_trace``); its entry, exit, hit fractions, predicted log and grade
@@ -32,7 +36,9 @@ PROPOSED_NOTE = (
     "(aquamarine a resource hole, blue an exploration hole, amber a hole no hole-value run has "
     "classed) and solid, a sleeve wider, over its predicted target interval, from the run's "
     "median entry to its median exit. The best-ranked hole of each drill calculation is drawn "
-    "wider. Holes a hole-value run classes as not worth drilling are left out. A hole's value of "
+    "wider. Where a calculation drew contingent plans, its programme holes and the holes the "
+    "plans name are drawn, whatever their class; otherwise its programme and Pareto-optimal "
+    "options, less those a hole-value run classes as not worth drilling. A hole's value of "
     "information is about the target its details name as tested; the values of holes about the "
     "same target are alternatives, not a sum. A planned path is not a drilled one, and its "
     "intervals are predictions over the calculation's plausible models."
@@ -90,7 +96,12 @@ def proposed_holes(
             raise ValueError(f"{run_id} is drawn in EPSG:{spec.get('epsg')}, the view in {epsg}")
         values = valued.pop(run_id, None)
         tables = design_tables(folder / "06_designs")
-        designed = drawn_rows(tables.programme, tables.pareto)
+        planned = _planned(folder / "06_designs")
+        designed = (
+            drawn_rows(tables.programme, _plan_options(folder / "06_designs", tables, planned))
+            if planned
+            else drawn_rows(tables.programme, tables.pareto)
+        )
         record: dict[str, Any] = {
             "run": run_id,
             "value_run": values.run_id if values is not None else None,
@@ -108,13 +119,18 @@ def proposed_holes(
             kept = []
             for row, programme in designed:
                 design = str(row["design_id"])
-                if design in table.index and table.loc[design, "hole_class"] in CLASSES:
+                classed = design in table.index and table.loc[design, "hole_class"] in CLASSES
+                if classed:
                     kept.append((row, programme, table.loc[design]))
+                elif planned:
+                    # A plan may drill it: drawn unclassed, its value left to the package.
+                    kept.append((row, programme, None))
                 else:
                     record["not_worth_drilling"].append(_name(row, programme))
             # The hole-value run's rank orders the holes it classes: by class, then by the value
             # of their information less their cost, then by the share meeting the target.
-            kept.sort(key=lambda item: int(item[2]["rank"]))
+            # Unclassed plan holes follow the classed ones in the run's order.
+            kept.sort(key=lambda item: int(item[2]["rank"]) if item[2] is not None else 1 << 30)
             if not kept:
                 record["note"] = (
                     f"no designed hole is a resource or exploration hole by {values.run_id}"
@@ -148,6 +164,29 @@ def proposed_holes(
             + ", ".join(f"{values.run_id} ({run})" for run, values in valued.items())
         )
     return holes, runs
+
+
+def _planned(designs: Path) -> set[str]:
+    """Every design the run's contingent plans name, empty where it drew none."""
+
+    from mining_pipeline.core.drilling.package_plans import read_plans
+
+    def read(name: str) -> pd.DataFrame:
+        path = designs / name
+        return pd.read_csv(path) if path.is_file() else pd.DataFrame()
+
+    return read_plans(designs, read, [], declared=False).planned
+
+
+def _plan_options(designs: Path, tables, planned: set[str]) -> pd.DataFrame:
+    """The designs the plans name that are not programme holes, from the Pareto-optimal options
+    and the run's other design options, in the options' order."""
+
+    path = designs / "Design_Options.csv"
+    pool = pd.read_csv(path) if path.is_file() else tables.pareto
+    ids = pool["design_id"].astype(str)
+    held = set(tables.programme["design_id"].astype(str)) if len(tables.programme) else set()
+    return pool[ids.isin(planned - held)].drop_duplicates("design_id")
 
 
 def _name(row: dict, programme: bool) -> str:

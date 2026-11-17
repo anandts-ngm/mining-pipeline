@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -342,3 +343,38 @@ def test_the_view_draws_proposed_holes_apart_from_drilled_ones_and_explains_them
         browser, tmp_path, page, "proposed-result", window="1300,900", budget_ms=4000, timeout=90
     )
     assert report == {"passed": True}, report
+
+
+def test_a_run_with_contingent_plans_draws_its_programme_and_the_plans_holes(tmp_path):
+    import pandas as pd
+
+    from mining_pipeline.products.proposed_holes import proposed_holes
+
+    drill = drill_run(tmp_path / "drill", E0, N0, epsg=EPSG)
+    (designs,) = list(Path(drill).rglob("06_designs"))
+    # The plan names the option off the Pareto front and none of the Pareto-optimal options.
+    pd.DataFrame(
+        [
+            {"step": 1, "branch": "1", "hole": "TV01-0005", "unit": "utility"},
+            {"step": 2, "branch": "1/R1", "hole": "stop", "unit": "utility"},
+        ]
+    ).to_csv(designs / "Adaptive_Programme.csv", index=False)
+    values = hole_value_run(
+        tmp_path / "value",
+        drill,
+        {
+            "TV01-0001": ("exploration", 1),
+            "TV01-0002": ("not worth drilling", 4),
+            "TV01-0003": ("exploration", 2),
+            "TV01-0004": ("exploration", 3),
+            "TV01-0005": ("exploration", 5),
+        },
+    )
+    holes, runs = proposed_holes([drill], [values], epsg=EPSG, areas=AREAS)
+    drawn = [hole["id"] for hole in holes]
+    # The programme holes and the plan's hole, the programme hole not worth drilling among them
+    # unclassed; the Pareto-optimal options no plan names are left to the package's tables.
+    assert set(drawn) == {"TH-01", "TH-02", "TV01-0005"}
+    unclassed = [hole["id"] for hole in holes if hole["proposal"]["hole_class"] is None]
+    assert unclassed == ["TH-02"] and drawn[-1] == "TH-02"
+    assert runs[0]["not_worth_drilling"] == []
