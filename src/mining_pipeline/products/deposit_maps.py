@@ -628,7 +628,7 @@ def write_maps(
     context = {
         "project": spec.project, "epsg": spec.epsg, "grid": grid, "values": values,
         "compiled": compiled, "boundary": boundary, "areas": list(areas), "holes": holes,
-        "frame": sheet_package.padded((west, east, south, north), 0.03),
+        "frame": sheet_package.to_panel(sheet_package.padded((west, east, south, north), 0.03), _MAP),
         "shade": sheet_package.FrameShade(terrain, spec.epsg), "cell": spec.grid.cell_m,
         "window": spec.grid.window_radius_m, "depth": depth, "validation": validation,
         "validation_reason": reason, "leading_classes": raster_records["coverage"][
