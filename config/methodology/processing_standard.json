@@ -24,6 +24,7 @@
         "doi_reference_factor": 2.0,
         "doi_threshold": 0.4,
         "sensitivity_ensemble": false,
+        "posterior_sd": true,
         "chargeable_min_mv_v": 8.0,
         "weakly_chargeable_fraction": 0.5,
         "strip_depths_m": [
@@ -70,6 +71,8 @@
         "inversion_mvi_amplitude_upper_si": 10.0,
         "inversion_position_error_estimate": true,
         "inversion_sensitivity_ensemble": true,
+        "inversion_posterior_sd": "both",
+        "inversion_posterior_scopes": "areas",
         "depth_of_investigation": true,
         "doi_method": "both",
         "doi_basis": "sensitivity",
@@ -114,6 +117,7 @@
     "ip_survey.inversion_settings.doi_reference_factor": "Judgement: the two reference models are the background resistivity times and over 2, far enough apart for the two fits to differ where the data do not decide and close enough for both to reach the target.",
     "ip_survey.inversion_settings.doi_threshold": "Judgement: 0.4 on the reference-pair index (0 where the two fits agree, 1 where each keeps its reference). It began as the level the sections were drawn at and admits a median 17 % of a section's core against 5 % at 0.2.",
     "ip_survey.inversion_settings.sensitivity_ensemble": "The ensemble of error scales and smoothing lengths is run as its own operation, not with every section.",
+    "ip_survey.inversion_settings.posterior_sd": "Every 2.5-D section, and every joint 3-D model, which takes this value under its volume_settings, is written with the linearised posterior of its base fits: per cell the standard deviation and its ratio to the regularisation's own read as a prior (core/linearised_posterior.py; the Laplace or Gauss-Newton posterior at the final model, Tarantola 2005; the prior less the low-rank share of the directions the readings fix, Flath et al. 2011 and Bui-Thanh et al. 2013, found by a randomized search, Saibaba, Lee & Kitanidis 2016). A drill calculation weighs each section cell's evidence by the readings' information there (core/interpretation/posterior_weight.py). It changes no model, depth of investigation or checkpointed fit, the ensemble members are not estimated, and on synthetic problems it costs 5-10 % of a section or joint run. Where the readings see a cell weakly its standard deviation is the regularisation's prior, which the discrepancy-principle trade-off sets, so the ratio is what is read.",
     "ip_survey.inversion_settings.chargeable_min_mv_v": "Judgement: a section's chargeable threshold is its 90th percentile and never below 8 mV/V, so a line with no anomaly draws no chargeable ground. The value applies to chargeability as each receiver defines it.",
     "ip_survey.inversion_settings.weakly_chargeable_fraction": "Judgement: ground at half the chargeable threshold or more is drawn as weakly chargeable.",
     "ip_survey.inversion_settings.strip_depths_m": "Judgement: the depths at which each section is summarised as a strip, at 50 m steps to the 200 m most lines resolve.",
@@ -146,6 +150,8 @@
     "magnetic_survey.inversion_settings.inversion_mvi_amplitude_upper_si": "Judgement: 10 SI on each component of the magnetisation, far above any expected value, so that a cell reaching it marks a fit the data do not hold.",
     "magnetic_survey.inversion_settings.inversion_position_error_estimate": "The position error of a walked survey is measured from its own close repeats (1.30 m per axis at Nudengiin Khar), not assumed.",
     "magnetic_survey.inversion_settings.inversion_sensitivity_ensemble": "Nine fits at three error scales and three smoothing lengths show how far a model depends on those two settings; they are not a posterior uncertainty.",
+    "magnetic_survey.inversion_settings.inversion_posterior_sd": "The scalar susceptibility and the MVI amplitude are written with the linearised posterior of their base fits (core/linearised_posterior.py; Tarantola 2005; Flath et al. 2011; Bui-Thanh et al. 2013; Saibaba, Lee & Kitanidis 2016), so a drill calculation can weigh each cell's evidence by the readings' information there (core/interpretation/posterior_weight.py). A drill specification may read both models' members as one magnetic source, as Nudengiin Khar's do, and each is weighed by its own model's posterior. Under this standard the MVI is the smooth Cartesian fit (inversion_irls_iterations 0), the model whose posterior is estimated; a sparse spherical model has none. It changes no model, depth of investigation or fit.",
+    "magnetic_survey.inversion_settings.inversion_posterior_scopes": "Judgement: the posterior is estimated for the scopes of declared inversion areas, the area runs a drill calculation reads, where on synthetic problems it costs about one production fit. A run over a whole licence already holds 19 to 21 GB of the workstation's 31.7 GB, and the posterior's kept directions, one vector of the model's size each, do not fit beside it; its scopes record why they carry none.",
     "magnetic_survey.inversion_settings.depth_of_investigation": "Every model is written with a depth of investigation, since below it the model follows its regularisation and not the readings.",
     "magnetic_survey.inversion_settings.doi_method": "Both depths of investigation are run, the reference pair (Oldenburg & Li 1999) and the sensitivity index.",
     "magnetic_survey.inversion_settings.doi_basis": "Judgement: every model of a licence is judged on the sensitivity index, so that models with and without a usable reference pair are judged alike. The index is a relative cut and ranks the ground of one model (see Depth of investigation).",
@@ -173,6 +179,9 @@
             "target_reliability": 0.2,
             "target_prior_count": 20.0
           }
+        },
+        "geophysics": {
+          "posterior": "information"
         }
       },
       "basis": {
@@ -180,7 +189,8 @@
         "targets.persistence_decision.confidence": "A cell counts towards a target volume only where the lower end of its two-sided 95 % Wilson score interval (Wilson 1927, Journal of the American Statistical Association 22, 209-212) reaches the bar; cells that could reach it but are not decided make undecided volumes, reported and searched for no hole.",
         "designs?.search.mineralised_base_rate": "Judgement: the chance a 10 m bin is logged mineralised (its analyses at the outcome level) where a realisation's target is not, for ground no hole has tested, and the centre towards which a run with withheld drilled intervals shrinks the chance it estimates from them (core.drilling.information.logging_channel). No such rate has been measured for undrilled ground. At Nergui Undur 8-9 % of Zuun's historical 4 m composites reach the follow-up level in either intrusive host, in holes drilled into a known prospect, against 1 of the 49 withheld intervals of Sant (run nu-drill-sant-20261028-r7) and none of Urtiin Gol's; one bin in twenty lies between them.",
         "designs?.search.target_reliability": "Judgement: the lift of the chance a bin is logged mineralised where a realisation's target is, over the base rate (source_calibration.fit_reliability's measure, with the target as the source), for ground no hole has tested; with the base rate it sets the chance on target towards which a run with withheld drilled intervals shrinks the chance it estimates from them. Where Nergui Undur's hold-outs measured the evidence it ranked withheld intervals little better than chance or worse (Zuun pooled ROC-AUC 0.42 on 13 October 2026; Sant 0.615 and Khargant 0.433 on 28 October, one mineralised composite each), so the value is the least reliability any drill specification declares for a geophysical, surface or satellite source (0.2, satellite) rather than the 0.3-0.6 of IP, magnetics and soil. With the base rate of 0.05 a target bin is logged mineralised with probability 0.05 + 0.2 x 0.95 = 0.24, about five times the rate outside the target.",
-        "designs?.search.target_prior_count": "Judgement: the Beta prior strength every drill specification gives its fitted sources (fit_prior_count, 20 intervals of full support), so the chances on and off the target are shrunk towards their declared values as those sources' reliabilities are: until the withheld intervals hold about 20 intervals' worth on one side of the target, the declared chance on that side carries at least half the weight."
+        "designs?.search.target_prior_count": "Judgement: the Beta prior strength every drill specification gives its fitted sources (fit_prior_count, 20 intervals of full support), so the chances on and off the target are shrunk towards their declared values as those sources' reliabilities are: until the withheld intervals hold about 20 intervals' worth on one side of the target, the declared chance on that side carries at least half the weight.",
+        "geophysics.posterior": "Within its depth of investigation each cell an IP or magnetic member supports commits the source's reliability times the readings' information there, 1 - (posterior / prior standard deviation)^2: the share of the cell's prior variance the readings remove, the diagonal of the resolution operator where the prior ties no cell to another (Tarantola 2005) and a measure of model appraisal (Alumbaugh & Newman 2000, Geophysics 65, 1455-1467), as the grade model reads its kriging variance. That is Shafer's discounting (Shafer 1976) cell by cell, so what the readings leave open stays uncommitted. The ratio is read rather than the standard deviation, whose scale where the readings see little is the regularisation's prior, set by the trade-off. Judgements: the depth of investigation still decides which cells count, and the weight is the smaller of the two measures, so a weakness is counted once; the base fit's ratio stands for every ensemble member; an IP member is weighed by its chargeability's ratio. A model without the posterior is read on its depth of investigation alone, and ignore reads every model so: the sensitivity variant that shows what the posterior changed (core/interpretation/posterior_weight.py)."
       }
     },
     "pxrf.process": {

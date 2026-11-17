@@ -200,8 +200,8 @@ def scope_run(tmp_path, monkeypatch):
     monkeypatch.setattr(driver.constraint_models, "build_for_scope", lambda *a, **k: None)
     monkeypatch.setattr(driver, "_write_residuals", lambda *a, **k: tmp_path / "residuals.parquet")
 
-    def run(mode):
-        folder = tmp_path / mode
+    def run(mode, scopes="all"):
+        folder = tmp_path / f"{mode}-{scopes}"
         settings = CampaignSettings(
             target_epsg=EPSG,
             doi_method="sensitivity",
@@ -209,6 +209,7 @@ def scope_run(tmp_path, monkeypatch):
             inversion_max_iterations=6,
             inversion_irls_iterations=0,
             inversion_posterior_sd=mode,
+            inversion_posterior_scopes=scopes,
         )
         driver.run_inversions(
             frame, None, folder, settings, mode="both", render_products=lambda *a, **k: ()
@@ -250,3 +251,53 @@ def test_a_scope_writes_the_fields_and_records_them_and_changes_no_model(scope_r
     assert record["scalar"]["bounds_span"] == pytest.approx(1.0)
     plain = json.loads((without / "test_Inversion_Metadata_v01.json").read_text(encoding="utf-8"))
     assert "linearised_posterior" not in plain
+
+
+def test_a_scope_that_is_no_declared_area_says_why_it_has_no_posterior(scope_run):
+    import pyvista as pv
+
+    from mining_pipeline.core.magnetics.inversion_scopes import POSTERIOR_AREAS_ONLY
+
+    # The fixture's scope is a regional block, not a declared inversion area.
+    folder = scope_run("both", scopes="areas")
+    for stem, fields in (
+        ("Scalar_Susceptibility", (SUSCEPTIBILITY_SD, SUSCEPTIBILITY_RATIO)),
+        ("MVI_Sparse_Spherical", (AMPLITUDE_SD, AMPLITUDE_RATIO)),
+    ):
+        written = pv.read(next(folder.glob(f"test_{stem}_Model_v01.vtu"))).cell_data
+        assert not set(fields) & set(written)
+    metadata = json.loads((folder / "test_Inversion_Metadata_v01.json").read_text(encoding="utf-8"))
+    assert metadata["linearised_posterior"] == {
+        "status": "NOT_ESTIMATED",
+        "reason": POSTERIOR_AREAS_ONLY,
+    }
+    # The scope's settings record the request and the rule that withheld it.
+    assert metadata["settings"]["inversion_posterior_sd"] == "both"
+    assert metadata["settings"]["inversion_posterior_scopes"] == "areas"
+
+
+def test_only_a_declared_area_s_scope_takes_the_posterior_under_areas():
+    from dataclasses import replace
+
+    from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+    from mining_pipeline.core.magnetics.inversion_scopes import (
+        POSTERIOR_AREAS_ONLY,
+        Scope,
+        posterior_withheld,
+    )
+
+    settings = CampaignSettings(
+        target_epsg=EPSG, inversion_posterior_sd="scalar", inversion_posterior_scopes="areas"
+    )
+    block = Scope("block_B01", None, 400.0, True, None, settings=settings)
+    area = replace(block, name="block_Sant", area={"name": "Sant"})
+    assert posterior_withheld(block) == POSTERIOR_AREAS_ONLY
+    assert posterior_withheld(area) is None
+    # Every scope takes it under ``all``, and none is withheld where none is asked for.
+    for changed in (
+        {"inversion_posterior_scopes": "all"},
+        {"inversion_posterior_sd": "off"},
+    ):
+        assert posterior_withheld(replace(block, settings=replace(settings, **changed))) is None
+    with pytest.raises(MagneticCampaignError, match="inversion_posterior_scopes"):
+        CampaignSettings(target_epsg=EPSG, inversion_posterior_scopes="blocks")

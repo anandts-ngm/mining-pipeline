@@ -525,6 +525,7 @@ def sensitivity_runs(
     """
 
     from mining_pipeline.core.drilling.validation import paired_holdout_comparison
+    from mining_pipeline.core.interpretation.posterior_weight import posterior_brief
 
     variants = ctx.spec.get("sensitivity", {}).get("variants", [])
     if not variants:
@@ -579,6 +580,7 @@ def sensitivity_runs(
                         {by for line in own_geophysics["ip"]["lines"] for by in line["judged_by"]}
                     )
                 ),
+                "geophysical_posterior": posterior_brief(own_geophysics.get("posterior", {})),
                 "roc_auc_pooled": holdout["summary"].get("roc_auc_pooled"),
                 "roc_auc_within_hole": holdout["summary"].get("roc_auc_within_hole"),
                 "gain_over_base": paired.get("gain"),

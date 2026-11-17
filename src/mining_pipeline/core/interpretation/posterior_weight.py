@@ -1,0 +1,226 @@
+"""How far the readings constrain each cell of a geophysical model, as a weight on its evidence.
+
+A magnetic model or a DC/IP section whose run asked for its linearised posterior
+(``core/linearised_posterior.py``) holds, per cell, the ratio of the posterior standard
+deviation to the regularisation's own read as a prior (``posterior_sd_ratio_*``): 1 where the
+readings add nothing to the prior, towards 0 where they fix the value. A drill calculation reads
+it as the cell's information::
+
+    information = 1 - ratio^2
+
+the share of the cell's prior variance that the readings remove. Where the prior ties no cell to
+another this is exactly the cell's entry on the diagonal of the resolution operator
+``I - C_post C_prior^-1`` (Tarantola 2005, ch. 3; Aster, Borchers & Thurber, *Parameter
+Estimation and Inverse Problems*, ch. 11); under the smoothing prior the inversions use it is the
+variance reduction itself, a measure of model appraisal (Alumbaugh & Newman 2000, *Geophysics*
+65, 1455-1467). It is the measure the grade model already uses for kriged grades, one minus the
+relative kriging variance (``target_sources.grade_source``), so both kinds of model say in the
+same terms how much their data know about a cell.
+
+Each option of a geophysical source then commits, in a cell it supports, ``reliability *
+information`` instead of ``reliability``::
+
+    m(T)    = reliability * information * favour
+    m(notT) = reliability * information * (1 - favour)
+
+which is Shafer's discounting (Shafer 1976, *A Mathematical Theory of Evidence*) with a factor
+that differs from cell to cell: what the readings leave open stays uncommitted. ``favour`` is
+the logistic step of the cell's value against the option's threshold, or the halo reading's
+indicator, as before.
+
+Why the ratio and not the standard deviation. The other route would read each threshold against
+the spread, ``P(value > threshold) = Phi((value - threshold) / sd)``, in the model's own
+parameter. Where the readings see a cell weakly its standard deviation is the prior's, set by the
+trade-off the discrepancy principle chose and by the regularisation's weights, not by knowledge
+of the ground: a chargeability prior can be wider than the chargeability's bounds (the record's
+``prior_wider_than_bounds``; a synthetic section gives 8 to 150 V/V against a ceiling of 0.5).
+That probability would then sit near one half in every such cell and commit half the
+reliability for the target and half against it where the readings say nothing, which a belief
+function keeps uncommitted instead. The IP source's thresholds are also ranks within each line,
+not values. The ratio does not carry the prior's absolute scale, so it is what is read until the
+trade-off or the prior is calibrated.
+
+How it sits beside the depth of investigation. The DOI mask and the ratio both say how far the
+readings constrain a cell, so they are not two independent doubts to multiply. The weight is
+the smaller of the two (judgement: two measures of one property, combined so that a weakness is
+counted once). The mask either admits a cell (1) or not (0), so the weight is the information
+inside the mask, and outside it the cell stays as it was: uncommitted, or bounded by the body
+test, whose own detection statistic already measures what the readings would have seen and
+which the information leaves alone. The thresholds stay those of the cells the mask admits.
+
+Judgements, recorded with every run:
+
+- The base fit's ratio stands for every accepted member of its ensemble. The members refit the
+  same readings on the same mesh at other error scales and smoothing lengths, and their own
+  posteriors are not estimated, just as their own reference-pair DOIs are not
+  (``geophysics.ip.member_doi`` ``base_judged``).
+- An IP member is weighed by its chargeability's ratio alone, the quantity it contributes; the
+  spread of the conductivity, on which the chargeability fit is conditional, is not carried over.
+- A cell without a ratio in a model that has one (a cell the base fit held at a bound) is read
+  as before, on its DOI alone, and counted.
+- A line or model without the fields is read exactly as before, and so is every model when the
+  specification sets ``geophysics.posterior`` to ``ignore``, the sensitivity variant that shows
+  what the posterior changed.
+
+What it leaves out: the ratio still depends on the trade-off (a stronger prior is narrowed
+less), and the linearisation ignores the forward operator's curvature. A reliability fitted on
+drilled intervals is fitted to the weighed source, but a declared one (every source of an area
+never drilled) is not raised to make up for the mass the weight takes away, so a source whose
+cells the readings constrain weakly commits less than before everywhere.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+__all__ = [
+    "IGNORED",
+    "NO_FIELD",
+    "POSTERIOR_READINGS",
+    "WEIGHT",
+    "cell_information",
+    "information_record",
+    "not_read",
+    "posterior_brief",
+    "posterior_note",
+    "posterior_reading",
+    "posterior_summary",
+]
+
+#: How a drill calculation reads a model's linearised posterior (``geophysics.posterior``):
+#: as the information that weighs each supported cell's evidence, or not at all.
+POSTERIOR_READINGS = ("information", "ignore")
+
+#: What every record says the weight is.
+WEIGHT = (
+    "within the depth of investigation, each supported cell commits reliability x information, "
+    "information = 1 - (posterior standard deviation / prior standard deviation)^2, the share "
+    "of the cell's prior variance the readings remove (the base fit's posterior_sd_ratio_* "
+    "field, for every member)"
+)
+
+#: Why a model's posterior was not read.
+IGNORED = "the specification sets geophysics.posterior to ignore"
+NO_FIELD = "the model has no {field}: its run did not estimate the linearised posterior"
+
+
+def posterior_reading(geophysics: Mapping[str, Any] | None) -> str:
+    """The specification's ``geophysics.posterior`` (``information`` where it sets none)."""
+
+    reading = str((geophysics or {}).get("posterior", "information"))
+    if reading not in POSTERIOR_READINGS:
+        raise ValueError(f"geophysics.posterior must be one of {POSTERIOR_READINGS}")
+    return reading
+
+
+def cell_information(ratio) -> np.ndarray:
+    """Each cell's information, ``1 - ratio^2``, from its posterior-over-prior standard deviation
+    ratio, which is clipped to [0, 1] against the estimate's own error; 1 where the ratio is
+    missing, so that such a cell is read on its depth of investigation alone."""
+
+    ratio = np.asarray(ratio, dtype=float)
+    return np.where(np.isfinite(ratio), 1.0 - np.clip(ratio, 0.0, 1.0) ** 2, 1.0)
+
+
+def not_read(reason: str) -> dict[str, Any]:
+    return {"read": False, "reason": reason}
+
+
+def information_record(field: str, ratio, supported) -> dict[str, Any]:
+    """What a line or a model records of the posterior that weighed it: the field, the weight,
+    and the information over the cells its members support."""
+
+    ratio = np.asarray(ratio, dtype=float)
+    seen = np.asarray(supported, dtype=bool)
+    known = seen & np.isfinite(ratio)
+    information = cell_information(ratio[known])
+    return {
+        "read": True,
+        "field": field,
+        "weight": WEIGHT,
+        "supported_cells": int(seen.sum()),
+        "supported_cells_without_posterior": int((seen & ~known).sum()),
+        "information_on_supported_cells": {
+            "min": float(information.min()),
+            "median": float(np.median(information)),
+            "mean": float(information.mean()),
+            "max": float(information.max()),
+        }
+        if information.size
+        else None,
+    }
+
+
+def posterior_summary(
+    reading: str, lines: list[dict[str, Any]], scopes: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """The run's record of how the posterior was read: the reading, the weight, and which IP
+    lines and magnetic models were weighed by it (each line's and scope's ``posterior``)."""
+
+    def split(items, name):
+        read = [name(item) for item in items if item.get("posterior", {}).get("read")]
+        return {"read": read, "not_read": [name(item) for item in items if name(item) not in read]}
+
+    return {
+        "reading": reading,
+        "weight": WEIGHT if reading == "information" else None,
+        "ip_lines": split(lines, lambda line: str(line["line_id"])),
+        "magnetic_models": split(scopes, lambda scope: Path(scope["path"]).name),
+        "basis": "core/interpretation/posterior_weight.py: the share of each cell's prior "
+        "variance the readings remove weighs its evidence, the depth of investigation still "
+        "deciding which cells count; a model without the posterior, or a run that ignores it, "
+        "is read on its depth of investigation alone.",
+    }
+
+
+def _counts(summary: Mapping[str, Any]) -> str:
+    return ", ".join(
+        f"{label} {len(summary[key]['read'])} of "
+        f"{len(summary[key]['read']) + len(summary[key]['not_read'])}"
+        for key, label in (("ip_lines", "IP lines"), ("magnetic_models", "magnetic models"))
+    )
+
+
+def posterior_brief(summary: Mapping[str, Any]) -> str:
+    """The reading in a few words, for a table of sensitivity variants."""
+
+    if not summary:
+        return ""
+    if summary["reading"] == "ignore":
+        return "ignored"
+    return f"information: {_counts(summary)}"
+
+
+def posterior_note(summary: Mapping[str, Any]) -> str:
+    """The run note on how the inversions' posteriors were read."""
+
+    if summary["reading"] == "ignore":
+        return (
+            "Geophysical posterior: ignored (geophysics.posterior ignore); every IP and magnetic "
+            "member counts each cell its depth of investigation admits at the source's full "
+            "reliability."
+        )
+    read = summary["ip_lines"]["read"] + summary["magnetic_models"]["read"]
+    if not read:
+        return (
+            "Geophysical posterior: no IP line or magnetic model the specification reads carries "
+            "a posterior standard deviation ratio, so every member is read on its depth of "
+            "investigation alone."
+        )
+    lines, models = summary["ip_lines"], summary["magnetic_models"]
+    return (
+        "Geophysical posterior: within its depth of investigation each cell counts at the "
+        "source's reliability times the readings' information there, 1 - (posterior over prior "
+        f"standard deviation)^2, the base fit's for every member. Read on {_counts(summary)} "
+        f"({', '.join(lines['read'] + models['read'])}); "
+        + (
+            f"{', '.join(lines['not_read'] + models['not_read'])} have none and are read on "
+            "their depth of investigation alone."
+            if lines["not_read"] or models["not_read"]
+            else "every model the specification reads has one."
+        )
+    )

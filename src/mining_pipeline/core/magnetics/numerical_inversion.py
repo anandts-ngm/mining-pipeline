@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.metadata import version as package_version
 from pathlib import Path
 from time import perf_counter
@@ -27,6 +27,7 @@ from mining_pipeline.core.magnetics.inversion_scopes import (
     Scope,
     _terrain_values,
     inversion_scopes,
+    posterior_withheld,
 )
 from mining_pipeline.core.magnetics.model_quality import (
     AMPLITUDE_AT_BOUND,
@@ -258,7 +259,7 @@ def _invert_scope(
         prepared,
         cell,
         prepared_hash,
-        settings,
+        replace(settings, inversion_posterior_sd="off") if posterior_withheld(scope) else settings,
         scope_dir,
         name,
         scope.geometry,
@@ -642,6 +643,23 @@ def _held_record(held, core, lower, upper) -> dict:
     }
 
 
+def _posterior_entry(scope: Scope, scalar, vector) -> dict:
+    """The scope record's ``linearised_posterior``: each model's estimate, or why a posterior
+    the settings ask for was not estimated for this scope; nothing where none was asked for."""
+
+    if scalar["posterior"] is not None:
+        return {
+            "linearised_posterior": {
+                "scalar": scalar["posterior"],
+                **({"mvi": vector["posterior"]} if vector and vector["posterior"] else {}),
+            }
+        }
+    withheld = posterior_withheld(scope)
+    if withheld is not None:
+        return {"linearised_posterior": {"status": "NOT_ESTIMATED", "reason": withheld}}
+    return {}
+
+
 def _scope_record(
     scope: Scope,
     fit,
@@ -801,16 +819,7 @@ def _scope_record(
         else "Smooth Cartesian inversion cooled to the target misfit; no sparse spherical stage",
         "depth_of_investigation": scalar["doi"],
         "mvi_depth_of_investigation": NO_MVI_DOI if vector is None else vector["doi"],
-        **(
-            {
-                "linearised_posterior": {
-                    "scalar": scalar["posterior"],
-                    **({"mvi": vector["posterior"]} if vector and vector["posterior"] else {}),
-                }
-            }
-            if scalar["posterior"] is not None
-            else {}
-        ),
+        **_posterior_entry(scope, scalar, vector),
         "susceptibility_outside_core": scalar["outside_core"],
         "regularization": {
             "scalar": {

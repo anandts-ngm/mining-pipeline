@@ -243,15 +243,22 @@ def load_geology(ctx: Context) -> dict[str, Any]:
 
 
 def geophysical_members(ctx: Context) -> dict[str, Any]:
-    """Every accepted geophysical member on the grid."""
+    """Every accepted geophysical member on the grid, and how the inversions' posteriors were
+    read (``posterior``, ``posterior_weight.posterior_summary``)."""
 
     from mining_pipeline.core.interpretation.geophysical_members import (
         ip_section_members,
         magnetic_members,
     )
+    from mining_pipeline.core.interpretation.posterior_weight import (
+        posterior_note,
+        posterior_reading,
+        posterior_summary,
+    )
 
     assert ctx.grid is not None and ctx.ground is not None
     spec = ctx.spec["geophysics"]
+    reading = posterior_reading(spec)
     members = {
         "ip": ip_section_members(
             spec.get("ip"),
@@ -260,11 +267,21 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
             resolve=ctx.path,
             notes=ctx.notes,
             active=ctx.active,
+            posterior=reading,
         ),
         "magnetics": magnetic_members(
-            spec["magnetics"], ctx.grid, ctx.ground, resolve=ctx.path, active=ctx.active
+            spec["magnetics"],
+            ctx.grid,
+            ctx.ground,
+            resolve=ctx.path,
+            active=ctx.active,
+            posterior=reading,
         ),
     }
+    members["posterior"] = posterior_summary(
+        reading, members["ip"]["lines"], members["magnetics"]["scopes"]
+    )
+    ctx.notes.append(posterior_note(members["posterior"]))
     for line in members["ip"]["lines"]:
         if "body_test" in line:
             test = line["body_test"]
@@ -372,7 +389,8 @@ class SharedEvidence:
     ``fixed`` are the sources no withheld hole changes; ``intervals`` are the drilled intervals
     whose outcomes calibrate and test the sources, with their position draws in ``cells``;
     ``support`` holds each fitted fixed source's support at those intervals, measured once and
-    only read afterwards, so folds running side by side cannot disturb it.
+    only read afterwards, so folds running side by side cannot disturb it. ``posterior`` is how
+    the geophysical sources read their inversions' posteriors.
     """
 
     geology: dict[str, Any]
@@ -383,6 +401,7 @@ class SharedEvidence:
     intervals: pd.DataFrame
     cells: np.ndarray
     support: dict[str, np.ndarray] = field(default_factory=dict)
+    posterior: dict[str, Any] = field(default_factory=dict)
 
 
 def shared_evidence(
@@ -435,7 +454,17 @@ def shared_evidence(
         rng=np.random.default_rng((ctx.seed, 11)),
     )
     support = measured_support(fixed, sources_spec, cells, below=below) if len(intervals) else {}
-    return SharedEvidence(geology, geology_layer, fixed, depth, below, intervals, cells, support)
+    return SharedEvidence(
+        geology,
+        geology_layer,
+        fixed,
+        depth,
+        below,
+        intervals,
+        cells,
+        support,
+        posterior=geophysics.get("posterior", {}),
+    )
 
 
 def _write_grade(out: Path, grade, source_spec: dict[str, Any]) -> None:
@@ -682,6 +711,7 @@ def target_model(
         "persistence_sensitivity": sensitivity,
         "interpretation_groups": len(model.group_names),
         "reliability_fits": [fit.as_record() for fit in fits],
+        "geophysical_posterior": shared.posterior,
         "attainable_belief": attainable,
         "attainable_basis": "The largest target mass each source committed in any cell of any realisation, against the belief cutoff: a source below the cutoff can only make a target together with others.",
         "basis": "Persistence is the share of the stated plausible realisations in which a cell's combined belief reaches the threshold; it is not a probability of mineralisation.",
@@ -1108,7 +1138,12 @@ def design_programme(
     if not all_designs:
         _json(
             out / "Designs_Summary.json",
-            {"designs": 0, "information": {"logging_channel": reading}, "notes": ctx.notes},
+            {
+                "designs": 0,
+                "information": {"logging_channel": reading},
+                "geophysical_posterior": targets.get("summary", {}).get("geophysical_posterior"),
+                "notes": ctx.notes,
+            },
         )
         return {"programme": pd.DataFrame(), "designs": pd.DataFrame(), "coverage": coverage}
     pooled = rank_designs(pd.concat(all_designs, ignore_index=True), search)
@@ -1177,6 +1212,7 @@ def design_programme(
                 "basis": "A hole's predicted log is read bin by bin as a geologist and a laboratory would read it: the class, misread at the logging error, and whether the bin's analyses are mineralised, at the hit rate inside a realisation's target and at the base rate outside it (logging_channel). Every information gain of the run is estimated from the same sampled readings, so two designs differ by their paths and not by their draws; each gain is written with its standard error.",
             },
             "basis": "Hit fraction and interval quantiles are over the weighted plausible realisations and the declared drilling deviation; information gain is the mutual information between the competing interpretations and what the hole would log, its classes and which of its bins are mineralised. None is a probability of discovery.",
+            "geophysical_posterior": targets.get("summary", {}).get("geophysical_posterior"),
             "notes": ctx.notes,
         },
     )

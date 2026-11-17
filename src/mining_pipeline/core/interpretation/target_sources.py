@@ -43,12 +43,27 @@ class GridMember:
 
     ``bound``, where given, is what the readings say about a target body in cells the member
     cannot see (:class:`~mining_pipeline.core.interpretation.body_detection.BodyBound`).
+
+    ``weight``, where given, is each cell's information from its model's linearised posterior
+    (:mod:`~mining_pipeline.core.interpretation.posterior_weight`), between 0 and 1: a supported
+    cell commits the source's reliability times it. Without it every supported cell commits the
+    whole reliability.
     """
 
     label: str
     values: np.ndarray
     supported: np.ndarray
     bound: BodyBound | None = None
+    weight: np.ndarray | None = None
+
+
+def _checked_weight(name: str, member: GridMember) -> np.ndarray | None:
+    if member.weight is None:
+        return None
+    weight = np.asarray(member.weight, dtype=float)
+    if weight.shape != np.shape(member.values) or not ((weight >= 0.0) & (weight <= 1.0)).all():
+        raise ValueError(f"{name}: {member.label}'s weight must hold one value in [0, 1] per cell")
+    return weight
 
 
 def depth_below_ground(grid: VoxelGrid, ground: np.ndarray) -> np.ndarray:
@@ -93,7 +108,9 @@ def geophysical_source(
 
     A member with a ``bound`` also commits mass against the target in the cells it cannot see,
     as far as the readings rule out a body at the option's threshold there; it never commits
-    target mass in them.
+    target mass in them. A member with a ``weight`` commits, in each cell it supports, that
+    share of what it would commit without one; the cells it bounds are not weighed, the body
+    test measuring there what the readings would have seen.
     """
 
     if not members or not threshold_percentiles:
@@ -111,12 +128,13 @@ def geophysical_source(
                 raise ValueError(f"{name}: a body bound rules out high values only")
             if np.asarray(member.supported, bool)[bound.cells].any():
                 raise ValueError(f"{name}: {member.label}'s body bound covers cells it supports")
+        weight = _checked_weight(name, member)
         spread = level(member, high) - level(member, low)
         width = max(abs(spread) * width_fraction, 1e-12)
         for q in threshold_percentiles:
             threshold = level(member, q)
 
-            def build(member=member, threshold=threshold, width=width, q=q):
+            def build(member=member, threshold=threshold, width=width, q=q, weight=weight):
                 layer = belief_from_values(
                     f"{name}:{member.label}:P{q:g}",
                     name,
@@ -127,6 +145,10 @@ def geophysical_source(
                     reliability=reliability,
                     increasing=increasing,
                 )
+                if weight is not None:
+                    layer = replace(
+                        layer, target=layer.target * weight, against=layer.against * weight
+                    )
                 if member.bound is None:
                     return layer
                 against = layer.against.copy()
@@ -159,6 +181,8 @@ def indicator_source(
     own values (:func:`geophysical_source`). That threshold would be the indicator's median,
     which is 0 wherever less than half of the ground is favourable; every unfavourable cell
     then sits exactly on the step and commits half the reliability for the target.
+
+    A member with a ``weight`` commits ``reliability * weight`` in each cell instead.
     """
 
     if not members:
@@ -167,17 +191,20 @@ def indicator_source(
         raise ValueError(f"{name}: reliability must lie in [0, 1]")
 
     def make(member: GridMember):
+        weight = _checked_weight(name, member)
+
         def build():
             seen = np.asarray(member.supported, bool)
             indicator = np.where(seen, np.asarray(member.values, float), 0.0)
             if not ((indicator >= 0.0) & (indicator <= 1.0)).all():
                 raise ValueError(f"{name}: {member.label} is not an indicator between 0 and 1")
+            scale = reliability if weight is None else reliability * weight
             return BeliefLayer(
                 f"{name}:{member.label}",
                 name,
                 "volume",
-                reliability * indicator,
-                np.where(seen, reliability * (1.0 - indicator), 0.0),
+                scale * indicator,
+                np.where(seen, scale * (1.0 - indicator), 0.0),
             )
 
         return build
@@ -203,7 +230,9 @@ def halo_values(
     For a magnetite-destructive alteration halo around a magnetic core, the favourable ground
     is not the high itself but the low-susceptibility shell within ``distance_m`` of it. The
     result is an indicator (1 favourable, 0 not) on the member's own support, read by
-    :func:`indicator_source`.
+    :func:`indicator_source`, with the member's own ``weight``: a cell's halo reading is as well
+    known as its own low value (judgement: how well the readings fix the nearby high is not
+    carried over).
     """
 
     from scipy import ndimage
@@ -214,7 +243,7 @@ def halo_values(
     low = supported & (values <= _percentile(values, supported, low_percentile))
     distance = ndimage.distance_transform_edt(~high.reshape(grid.shape)) * grid.cell
     indicator = (low & (distance.ravel() <= distance_m)).astype(float)
-    return GridMember(f"{member.label}:halo", indicator, supported)
+    return GridMember(f"{member.label}:halo", indicator, supported, weight=member.weight)
 
 
 def host_rock_source(
