@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.geochemistry.zonation import PopulationZonation, Quantity, Surface
-from mining_pipeline.products import color_ramps, map_sheets
+from mining_pipeline.products import color_ramps, map_sheets, sheet_package
 
 __all__ = [
     "AFFINITY_COLOURS",
@@ -274,7 +274,7 @@ def quantity_figure(
     if surface.method == "indicator":
         title = f"P({quantity.label} > {quantity.level_ppm:g} ppm)"
     layout.heading(figure, population.label, title)
-    axes = layout.map_axes(figure, (0.05, 0.09, 0.50, 0.80), frame, True)
+    axes = _map(layout, figure, (0.05, 0.09, 0.50, 0.80), frame, True)
     extent = grid_extent(population.xs, population.ys)
     scale = value_scale(quantity, surface, points)
     record: dict[str, Any] = {"quantity": quantity.name, "status": surface.status}
@@ -320,7 +320,7 @@ def quantity_figure(
     map_sheets.wrapped(figure, [stats], x=0.60, y=0.715, width=80, bottom=0.66, size=7)
     if surface.method == "normal_score":
         inset_scale = uncertainty_scale(quantity, surface)
-        inset = layout.map_axes(figure, (0.60, 0.40, 0.21, 0.24), frame, False)
+        inset = _map(layout, figure, (0.60, 0.40, 0.21, 0.24), frame, False)
         inset.imshow(
             color_ramps.colourize(np.flipud(surface.layers["relative_variance"]), inset_scale),
             extent=extent, origin="upper", interpolation="nearest", zorder=1,
@@ -347,6 +347,14 @@ def quantity_figure(
     return figure, record
 
 
+def _map(layout: Layout, figure, rect, frame, labels: bool):
+    """A map panel of ``layout`` at ``rect`` over ``frame`` widened to the panel's shape, so it
+    fills the panel whatever the shape of the ground (``sheet_package.to_panel``)."""
+
+    frame = sheet_package.to_panel(frame, rect, figure.get_size_inches())
+    return layout.map_axes(figure, rect, frame, labels)
+
+
 def population_frame(population: PopulationZonation):
     """A population's grid with a margin of 3% of its longer side, as its maps frame it."""
 
@@ -366,7 +374,7 @@ def index_figure(
     names = " and ".join(name.replace("_", "/") for name in population.index_quantities)
     layout.heading(figure, population.label, f"Proximity index from {names}")
     frame = population_frame(population)
-    axes = layout.map_axes(figure, (0.05, 0.09, 0.50, 0.80), frame, True)
+    axes = _map(layout, figure, (0.05, 0.09, 0.50, 0.80), frame, True)
     scale = index_scale(population)
     extent = grid_extent(population.xs, population.ys)
     axes.imshow(
@@ -611,7 +619,7 @@ def hole_median_figure(
     for number, quantity in enumerate(medians.quantities):
         r, c = divmod(number, columns)
         rect = (0.04 + c * width, 0.1 + (rows - 1 - r) * height + 0.06, width * 0.9, height - 0.11)
-        axes = layout.map_axes(figure, rect, frame, False)
+        axes = _map(layout, figure, rect, frame, False)
         for population in populations:
             outline = None
             for surface in population.surfaces:
