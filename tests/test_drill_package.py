@@ -1333,26 +1333,161 @@ def test_a_trench_attitude_is_drawn_as_its_pole_on_a_lower_hemisphere_equal_area
     assert x[3] > 0 and y[3] > 0
 
 
-def test_ip_panels_are_smoothed_for_display_line_by_line_as_the_susceptibility_is():
-    """The IP panels take the susceptibility's display smoothing, within each line's columns:
-    two lines are never blended, resistivity is smoothed in log10, and no smoothing returns the
-    interpolated field."""
+def _two_by_two_line():
+    """An IP line along easting 0-200 m from (600000, 5400000) whose model is four 10 m cells,
+    two columns (90-100 and 100-110 m along) by two rows (990-1000 and 980-990 m), under a model
+    surface at 1000 m; the package's ground stands 5 m higher."""
 
-    from mining_pipeline.products.drill_package_sections import ip_display
+    from mining_pipeline.core.drilling.package_models import StationLine
+    from mining_pipeline.products.ip_section_display import cell_index
 
-    values = np.full((20, 40), 10.0)
-    values[:, 20:] = 1000.0
-    values[10, 5] = 400.0
-    pick = np.r_[np.zeros(20, int), np.ones(20, int)]
-    shown = ip_display(values, pick, 2.0, log=True)
-    # The second line's columns stay at its own value: the first line's are not blended in.
-    np.testing.assert_allclose(shown[:, 20:], 1000.0)
-    # The spike spreads in log10 within its own line and stays below its own value.
-    assert 10.0 < shown[10, 5] < 400.0 and shown[10, 7] > 10.0
-    assert np.isclose(shown[0, 0], 10.0)
-    linear = ip_display(values, pick, 2.0, log=False)
-    assert linear[10, 5] > shown[10, 5]
-    assert ip_display(values, pick, 0.0, log=True) is values
+    cells = pd.DataFrame(
+        {
+            "along_m": [95.0, 105.0, 95.0, 105.0],
+            "elevation_m": [995.0, 995.0, 985.0, 985.0],
+            "depth_m": [5.0, 5.0, 15.0, 15.0],
+            "cell_m": 10.0,
+            "chargeability_mv_v": [2.0, 30.0, 7.0, 11.0],
+            "resistivity_ohm_m": [100.0, 10.0, 1000.0, 50.0],
+            "doi_ip_index": [0.1, 0.2, 0.3, 0.4],
+            "doi_dc_index": [0.15, 0.25, 0.35, 0.45],
+        }
+    )
+    line = StationLine(
+        pd.DataFrame(
+            {"station_m": [0.0, 200.0], "easting": [600000.0, 600200.0], "northing": 5400000.0}
+        )
+    )
+
+    def ground(e, n):
+        return np.full(np.shape(e), 1005.0)
+
+    model = SimpleNamespace(cells=cells, shift=lambda s: ground(*line.xy(s)) - 1000.0)
+    ip = SimpleNamespace(
+        line=line,
+        model=model,
+        line_id="L1",
+        electrode_from=0.0,
+        electrode_to=200.0,
+        chargeable=10.0,
+        display={
+            "cells": cell_index(cells),
+            "doi_surface": {"stations": [0.0, 200.0], "top": [50.0, 50.0], "pale": [60.0, 60.0]},
+        },
+    )
+    scene = SimpleNamespace(
+        ip_lines=[ip], lateral=50.0, ground=ground, settings=SimpleNamespace(doi_fade_floor=1.0)
+    )
+    return SimpleNamespace(scene=scene), cells
+
+
+def test_the_ip_panels_draw_each_pixel_as_its_model_cell_on_the_package_ground():
+    """A section pixel takes the value of the model cell holding it, read at the model's own
+    elevation less the line's datum shift, as the drill calculation reads it: pixels either
+    side of a cell edge take one cell or the other, never a blend."""
+
+    from mining_pipeline.products.drill_package_sections import ip_section_cells
+
+    drawing, cells = _two_by_two_line()
+    along = np.array([92.5, 99.9, 100.1, 107.5])
+    # Elevations on the package's ground, 5 m above the model's: 996 and 994 m straddle the
+    # model's 990 m edge between its two rows.
+    z = np.array([1003.0, 996.0, 994.0, 985.5])[:, None] * np.ones(len(along))
+    fields, drawn = ip_section_cells(drawing, 600000.0 + along, np.full(len(along), 5400000.0), z)
+    assert drawn.tolist() == [0, 0, 0, 0]
+    charge = fields["chargeability_mv_v"]
+    assert charge[:2].tolist() == [[2.0, 2.0, 30.0, 30.0]] * 2
+    assert charge[2:].tolist() == [[7.0, 7.0, 11.0, 11.0]] * 2
+    assert fields["resistivity_ohm_m"][1].tolist() == [100.0, 100.0, 10.0, 10.0]
+    assert fields["doi_dc_index"][3].tolist() == [0.35, 0.35, 0.45, 0.45]
+    for name in ("chargeability_mv_v", "resistivity_ohm_m", "doi_ip_index", "doi_dc_index"):
+        assert set(np.unique(fields[name])) <= set(cells[name])
+
+
+def test_the_panels_draw_the_cell_values_unsmoothed_ip_and_susceptibility_alike(monkeypatch):
+    """Every geophysical panel hands its cell values to the image as they are: chargeability
+    within its line's columns and susceptibility alike, neither interpolated nor smoothed."""
+
+    from matplotlib.colors import LogNorm, Normalize
+    from matplotlib.figure import Figure
+
+    from mining_pipeline.products import drill_package_sections as sections
+
+    drawn: list[np.ndarray] = []
+    monkeypatch.setattr(
+        sections, "draw_field", lambda ax, sec, values, norm, **kw: drawn.append(values)
+    )
+    for name in ("draw_regions", "draw_historical", "draw_trenches"):
+        monkeypatch.setattr(sections, name, lambda *args, **kwargs: None)
+    drawing, _ = _two_by_two_line()
+    (line,) = drawing.scene.ip_lines
+    line.display.update(charge_norm=Normalize(0.0, 30.0), rho_norm=LogNorm(1.0, 1000.0))
+    drawing.scene.designs = []
+    drawing.norms = {"chi": Normalize(0.0, 0.05)}
+    drawing.chi_top = 0.05
+    rng = np.random.default_rng(2)
+    cells = rng.choice([0.001, 0.02, 0.05], size=(12, 16))
+    charge = rng.choice([2.0, 7.0, 11.0, 30.0], size=(12, 16))
+    pick = np.r_[np.zeros(12, int), np.full(4, -1)]
+    sec = SimpleNamespace(
+        fine={
+            "chi": cells,
+            "alpha:mag_doi": np.ones((12, 16)),
+            "chargeability_mv_v": charge,
+            "alpha:doi_ip_index": np.ones((12, 16)),
+        },
+        fine_pick=pick,
+        fxs=np.arange(16.0),
+        fzs=np.arange(12.0),
+        fine_extent=(0.0, 16.0, 0.0, 12.0),
+        limits=(0.0, 16.0, 0.0, 12.0),
+        xs=np.arange(16.0),
+        ground=np.full(16, 12.0),
+        labels=[],
+    )
+    # A figure of its own, drawn by no window backend.
+    axes = Figure().add_subplot()
+    sections.draw_panel(axes, None, drawing, sec, "chi")  # ty: ignore[invalid-argument-type]
+    sections.draw_panel(axes, None, drawing, sec, "charge")  # ty: ignore[invalid-argument-type]
+    chi, line_charge = drawn
+    assert chi is cells
+    assert np.array_equal(line_charge[:, :12], charge[:, :12])
+    assert np.isnan(line_charge[:, 12:]).all()
+
+
+def test_the_package_reads_susceptibility_from_the_finest_containing_cell(tmp_path):
+    """The drawn susceptibility and its DOI index are the containing cells' own values, as the
+    drill calculation reads them, and the finest cell read sets the magnetic DOI's median."""
+
+    import pyvista as pv
+
+    from mining_pipeline.products.drill_package_sections import section_magnetics
+
+    grid = pv.ImageData(dimensions=(3, 2, 2), spacing=(10.0, 10.0, 10.0), origin=(0, 0, 900))
+    grid.cell_data["susceptibility_si"] = [0.01, 0.05]
+    grid.cell_data["sensitivity_doi_index"] = [0.1, 0.3]
+    path = tmp_path / "model.vtu"
+    grid.cast_to_unstructured_grid().save(path)
+    drawing = SimpleNamespace(scene=SimpleNamespace(mag_paths=[path]), mag_core_m=np.inf)
+    points = np.array([[9.9, 5.0, 905.0], [10.1, 5.0, 905.0], [50.0, 5.0, 905.0]])
+    out = section_magnetics(drawing, {"section": points})  # ty: ignore[invalid-argument-type]
+    chi, doi = out["section"]["chi"], out["section"]["doi"]
+    assert chi[:2].tolist() == [0.01, 0.05] and np.isnan(chi[2])
+    assert doi[:2].tolist() == [0.1, 0.3]
+    assert drawing.mag_core_m == pytest.approx(10.0)
+
+
+def test_the_package_settings_hold_no_display_smoothing():
+    """The geophysics is drawn cell for cell: a specification still asking for display
+    smoothing is refused by name."""
+
+    from pydantic import ValidationError
+
+    base = {"area": "Area", "declination_date": "2026-11-17"}
+    PackageSettings(**base)  # ty: ignore[invalid-argument-type]
+    for setting in ("mag_smooth_m", "ip_smooth_m"):
+        with pytest.raises(ValidationError, match=setting):
+            PackageSettings(**base, **{setting: 12.5})  # ty: ignore[invalid-argument-type]
 
 
 def test_a_plan_amount_in_the_search_s_units_carries_its_standard_error():

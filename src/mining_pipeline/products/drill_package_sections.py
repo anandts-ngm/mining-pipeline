@@ -1,9 +1,11 @@
 """Vertical sections of a drill design package: along every drawn hole and along every IP line.
 
 Each section samples the run's own block grid (targets, grades, geology) at its cells and draws
-the geophysical models on a finer display grid, interpolated between their cell centres. Every
+the geophysical models cell for cell on a finer display grid: each pixel takes the value of the
+model cell that contains it, as the drill calculation reads the models, so chargeability,
+resistivity and susceptibility are drawn alike and nothing is interpolated or smoothed. Every
 number quoted beside a section comes from the models' own cell values along the hole
-(``core.drilling.package_scene``); the interpolation and smoothing here are for the picture only.
+(``core.drilling.package_scene``).
 """
 
 from __future__ import annotations
@@ -21,12 +23,11 @@ from matplotlib.colors import LogNorm, Normalize
 
 from mining_pipeline.core.drilling.package_models import (
     StraightPlane,
-    cell_volumes,
     ip_columns,
-    magnetic_doi_field,
     nice,
     num,
     rho_at_bound,
+    sample_magnetics,
     vertical,
 )
 from mining_pipeline.core.drilling.package_scene import (
@@ -44,7 +45,7 @@ from mining_pipeline.products.ip_section_display import (
     DOI_LINE,
     DOI_MEDIAN_STATIONS,
     HALO,
-    interpolators,
+    cell_index,
     kept_cells,
     running_median,
     section_views,
@@ -71,7 +72,7 @@ PANEL_QUANTITIES = {"charge": "chargeability", "rho": "resistivity", "chi": "sus
 # and a strongly magnetic area keeps its structure instead of saturating.
 CHI_DISPLAY_FLOOR_SI = 0.005
 CLEAN_STEPS = (1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0)
-DISPLAY_STEP_M = 2.5  # the pixel of the interpolated geophysics on every section
+DISPLAY_STEP_M = 2.5  # the pixel of the geophysics on every section
 DOI_MEDIAN_MAG_CELLS = (
     5  # magnetics: running median over this many core-cell widths along a section
 )
@@ -118,12 +119,12 @@ def design_colour(d: dict) -> str:
 
 def prepare_drawing(S: PackageScene) -> PackageDrawing:
     """The shared display state: composite colour scales, rock-class colours and each IP line's
-    interpolators, DOI surfaces and colour stretches."""
+    cell index, DOI surfaces and colour stretches."""
 
     D = PackageDrawing(S)
     D.composite_norms = {el: LogNorm(*span) for el, span in S.composite_ranges.items()}
     D.class_colours = class_colours(S)
-    smooth_ip_models(D)
+    prepare_ip_lines(D)
     return D
 
 
@@ -155,13 +156,13 @@ def class_colours(S: PackageScene) -> dict[str, str]:
 
 
 # ---- IP display ----------------------------------------------------------------------------------
-def smooth_ip_models(D: PackageDrawing) -> None:
-    """Per IP line, linear interpolators between the model's cell centres in its (station, depth)
-    frame (``ip_section_display.interpolators``), for display only."""
+def prepare_ip_lines(D: PackageDrawing) -> None:
+    """Per IP line, which model cell holds each point of its (station, elevation) plane
+    (``ip_section_display.cell_index``), its DOI surfaces and its colour stretches."""
 
     for L in D.scene.ip_lines:
         cells = L.model.cells
-        L.display["smooth"] = interpolators(cells)
+        L.display["cells"] = cell_index(cells)
         L.display["pinned_cells"] = int(rho_at_bound(L, cells.resistivity_ohm_m).sum())
         ip_doi_surfaces(D, L)
         line_norms(D, L)
@@ -246,42 +247,6 @@ def ip_doi_surfaces(D: PackageDrawing, L) -> None:
     L.display["doi_surface"] = surface
 
 
-def ip_display(values, pick, sigma_px: float, *, log: bool):
-    """An IP field as drawn: each line's columns (``pick``) smoothed by ``masked_gaussian`` on
-    their own, as the susceptibility is, so a section crossing two lines never blends one line's
-    values into the other's, whose stretch and receiver window differ. Resistivity (``log``) is
-    smoothed in log10, the scale it is drawn on."""
-
-    if not sigma_px > 0:
-        return values
-    out = np.full(values.shape, np.nan)
-    field = np.log10(np.maximum(values, 1e-12)) if log else values
-    field = np.where(np.isfinite(values), field, np.nan)
-    for k in np.unique(pick[pick >= 0]):
-        columns = (pick == k)[None, :]
-        smoothed = masked_gaussian(np.where(columns, field, np.nan), sigma_px)
-        out = np.where(columns, 10.0**smoothed if log else smoothed, out)
-    return out
-
-
-def masked_gaussian(values, sigma_px: float):
-    """A section field smoothed by a Gaussian of ``sigma_px`` pixels in both axes, normalised by
-    the smoothed mask of its finite cells, so values near the ground and the model's edge neither
-    fade towards zero nor spread outside it."""
-
-    if not sigma_px > 0:
-        return values
-    from scipy.ndimage import gaussian_filter
-
-    inside = np.isfinite(values)
-    weight = gaussian_filter(inside.astype(float), sigma_px, mode="constant", cval=0.0)
-    total = gaussian_filter(np.where(inside, values, 0.0), sigma_px, mode="constant", cval=0.0)
-    out = np.full(values.shape, np.nan)
-    keep = inside & (weight > 1e-9)
-    out[keep] = total[keep] / weight[keep]
-    return out
-
-
 def doi_ramp(depth, top, pale, floor):
     """Opacity by depth below the ground: full to ``top``, falling linearly to ``floor`` at
     ``pale`` and below."""
@@ -290,25 +255,24 @@ def doi_ramp(depth, top, pale, floor):
     return 1.0 - np.clip((depth - top) / span, 0.0, 1.0) * (1.0 - floor)
 
 
-def smooth_ip_section(D: PackageDrawing, e, n, z):
-    """Interpolated IP display fields on a section grid (rows of elevations z under columns at
-    e, n).
+#: The IP fields a section draws, each pixel its containing cell's.
+IP_SECTION_FIELDS = ("chargeability_mv_v", "resistivity_ohm_m", "doi_ip_index", "doi_dc_index")
+
+
+def ip_section_cells(D: PackageDrawing, e, n, z):
+    """The IP fields on a section grid (rows of elevations z under columns at e, n), each pixel
+    the value of the model cell that contains it.
 
     Each column takes the nearest line whose lateral support reaches it, as the drill calculation
-    does, and only stations inside that line's electrode spread; the package's ground sets the
-    depth, as the model's own datum shift does.
+    does, and only stations inside that line's electrode spread. A pixel is read at its station
+    and at its elevation less the line's datum shift there (``IPModel.shift``: the package's
+    ground less the model's surface), so the model's top meets the ground the holes are drawn on,
+    as the drill calculation reads it.
     """
 
     S = D.scene
     pick, station, _ = ip_columns(S.ip_lines, S.lateral, e, n)
-    names = (
-        "chargeability_mv_v",
-        "resistivity_ohm_m",
-        "doi_ip_index",
-        "doi_dc_index",
-        "alpha:doi_ip_index",
-        "alpha:doi_dc_index",
-    )
+    names = (*IP_SECTION_FIELDS, "alpha:doi_ip_index", "alpha:doi_dc_index")
     out = {name: np.full(z.shape, np.nan) for name in names}
     out.update(
         {f"line:{name}": np.full(z.shape[1], np.nan) for name in ("doi_ip_index", "doi_dc_index")}
@@ -321,13 +285,11 @@ def smooth_ip_section(D: PackageDrawing, e, n, z):
         drawn[cols] = k
         line_ground = S.ground(*L.line.xy(station[cols]))
         depth = line_ground[None, :] - z[:, cols]
-        query = np.c_[np.broadcast_to(station[cols][None, :], depth.shape).ravel(), depth.ravel()]
-        for name, f in L.display["smooth"].items():
-            values = f(query).reshape(depth.shape)
-            if name == "log_resistivity":
-                out["resistivity_ohm_m"][:, cols] = 10.0**values
-            else:
-                out[name][:, cols] = values
+        model_z = z[:, cols] - L.model.shift(station[cols])[None, :]
+        held = L.display["cells"].at(station[cols][None, :], model_z)
+        for name in IP_SECTION_FIELDS:
+            values = L.model.cells[name].to_numpy(float)
+            out[name][:, cols] = np.where(held >= 0, values[np.maximum(held, 0)], np.nan)
         surface = L.display["doi_surface"]
         top = np.interp(station[cols], surface["stations"], surface["top"])
         pale = np.interp(station[cols], surface["stations"], surface["pale"])
@@ -339,61 +301,17 @@ def smooth_ip_section(D: PackageDrawing, e, n, z):
     return out, drawn
 
 
-def smooth_magnetics(D: PackageDrawing, requests: dict[str, np.ndarray]) -> dict[str, dict]:
-    """Susceptibility (in log10) and its DOI index interpolated linearly between cell centres, for
-    display.
+def section_magnetics(D: PackageDrawing, requests: dict[str, np.ndarray]) -> dict[str, dict]:
+    """Susceptibility and its DOI index at every requested point: the value of the finest model
+    cell that contains it, read as the drill calculation reads the magnetic models
+    (``package_models.sample_magnetics``). The finest cell any point reads sets ``mag_core_m``,
+    the cell the magnetic DOI line's running median is measured in."""
 
-    The model reaching each point is chosen as in ``package_models.sample_magnetics`` (finest
-    containing cell). Points the cell centres do not surround (at the mesh edges) keep their
-    containing cell's value.
-    """
-
-    import pyvista as pv
-    from scipy.interpolate import LinearNDInterpolator
-    from scipy.spatial import Delaunay
-
-    out = {
-        k: {
-            "chi": np.full(len(p), np.nan),
-            "doi": np.full(len(p), np.nan),
-            "size": np.full(len(p), np.inf),
-        }
-        for k, p in requests.items()
-    }
-    nonempty = [p for p in requests.values() if len(p)]
-    if not nonempty:
-        return out
-    every = np.vstack(nonempty)
-    low, high = every.min(axis=0) - 200.0, every.max(axis=0) + 200.0
-    for path in D.scene.mag_paths:
-        mesh = pv.read(path)
-        chi = np.log10(np.maximum(np.asarray(mesh.cell_data["susceptibility_si"], float), 1e-6))
-        doi = np.asarray(mesh.cell_data[magnetic_doi_field(mesh)], float)
-        size = cell_volumes(mesh)
-        D.mag_core_m = min(D.mag_core_m, float(np.cbrt(size.min())))
-        centres = np.asarray(mesh.cell_centers().points, float)
-        # The mesh holds only active cells, including those straddling the ground whose centres lie
-        # a little above it; keeping them lets the interpolation reach the surface.
-        keep = np.all((centres >= low) & (centres <= high), axis=1)
-        triangulation = Delaunay(centres[keep])
-        f_chi = LinearNDInterpolator(triangulation, chi[keep])
-        f_doi = LinearNDInterpolator(triangulation, doi[keep])
-        for k, points in requests.items():
-            if not len(points):
-                continue
-            ids = np.asarray(mesh.find_containing_cell(np.asarray(points, float)))
-            hit = ids >= 0
-            better = np.zeros(len(points), bool)
-            better[hit] = size[ids[hit]] < out[k]["size"][hit]
-            if not better.any():
-                continue
-            smooth_chi, smooth_doi = f_chi(points[better]), f_doi(points[better])
-            smooth_chi = np.where(np.isfinite(smooth_chi), smooth_chi, chi[ids[better]])
-            smooth_doi = np.where(np.isfinite(smooth_doi), smooth_doi, doi[ids[better]])
-            out[k]["chi"][better] = 10.0**smooth_chi
-            out[k]["doi"][better] = smooth_doi
-            out[k]["size"][better] = size[ids[better]]
-        del mesh, triangulation, f_chi, f_doi
+    out = sample_magnetics(D.scene.mag_paths, requests)
+    sizes = np.concatenate([np.asarray(item["size"], float) for item in out.values()] or [[]])
+    sizes = sizes[np.isfinite(sizes) & (sizes > 0)]
+    if len(sizes):
+        D.mag_core_m = min(D.mag_core_m, float(np.cbrt(sizes.min())))
     return out
 
 
@@ -402,7 +320,7 @@ class Section:
     or an IP line.
 
     The run's own cells (target, grade, geology) are sampled on the section's grid; the
-    geophysical models are drawn on a finer display grid, interpolated between their cell centres.
+    geophysical models are drawn on a finer display grid, each pixel its containing cell's value.
     """
 
     def __init__(self, D: PackageDrawing, name: str, plane, xs, zs, limits=None):
@@ -433,17 +351,10 @@ class Section:
         FX, FZ = np.meshgrid(self.fxs, self.fzs)
         self.fground = S.ground(fe, fn)
         self.fair = self.fground[None, :] < FZ
-        self.fine, self.fine_pick = smooth_ip_section(D, fe, fn, FZ)
+        self.fine, self.fine_pick = ip_section_cells(D, fe, fn, FZ)
         for v in self.fine.values():
             if v.ndim == 2:
                 v[self.fair] = np.nan
-        for name in ("chargeability_mv_v", "resistivity_ohm_m"):
-            self.fine[f"{name}_display"] = ip_display(
-                self.fine[name],
-                self.fine_pick,
-                S.settings.ip_smooth_m / DISPLAY_STEP_M,
-                log=name == "resistivity_ohm_m",
-            )
         FE, FN = np.broadcast_to(fe[None, :], FX.shape), np.broadcast_to(fn[None, :], FX.shape)
         self.mag_points: np.ndarray | None = np.c_[FE[~self.fair], FN[~self.fair], FZ[~self.fair]]
         self.labels: list = []
@@ -455,12 +366,6 @@ class Section:
             values = np.full(self.fair.shape, np.nan)
             values[~self.fair] = sampled[source]
             self.fine[key] = values
-        # The octree's growing cells leave facets and blocks in the linear interpolation; the
-        # drawing is smoothed, while the scale, the DOI line and every quoted value keep the
-        # unsmoothed field.
-        self.fine["chi_display"] = masked_gaussian(
-            self.fine["chi"], S.settings.mag_smooth_m / DISPLAY_STEP_M
-        )
         self.mag_points = None
         # The magnetic depth of investigation, read down each column from the ground and smoothed
         # along the section by a running median over DOI_MEDIAN_MAG_CELLS core-cell widths, as the
@@ -1039,21 +944,9 @@ def draw_panel(
     cmap = color_ramps.colormap(PANEL_QUANTITIES[kind])
     values, alpha = sec.fine[name], np.nan_to_num(sec.fine[f"alpha:{doi_name}"], nan=1.0)
     if kind == "chi":
-        draw_field(
-            ax,
-            sec,
-            sec.fine["chi_display"],
-            D.norms["chi"],
-            alpha=alpha,
-            extent=sec.fine_extent,
-            cmap=cmap,
-        )
+        draw_field(ax, sec, values, D.norms["chi"], alpha=alpha, extent=sec.fine_extent, cmap=cmap)
         image = plt.cm.ScalarMappable(norm=D.norms["chi"], cmap=cmap)
-        unit = f"SI, linear, 0-{D.chi_top:g} SI\nhigher values saturate" + (
-            f"\nsmoothed for display, σ {S.settings.mag_smooth_m:g} m"
-            if S.settings.mag_smooth_m > 0
-            else ""
-        )
+        unit = f"SI, linear, 0-{D.chi_top:g} SI\nhigher values saturate"
     else:
         # Every line keeps its own colour stretch, so a section crossing two lines draws each
         # line's columns with that line's scale; the colour bar shows the line drawn over most of
@@ -1061,7 +954,7 @@ def draw_panel(
         picks = sec.fine_pick[sec.fine_pick >= 0]
         for k in sorted(set(picks.tolist())):
             L = S.ip_lines[k]
-            this_line = np.where((sec.fine_pick == k)[None, :], sec.fine[f"{name}_display"], np.nan)
+            this_line = np.where((sec.fine_pick == k)[None, :], values, np.nan)
             norm = L.display["charge_norm"] if kind == "charge" else L.display["rho_norm"]
             draw_field(ax, sec, this_line, norm, alpha=alpha, extent=sec.fine_extent, cmap=cmap)
         if len(picks):
@@ -1098,8 +991,6 @@ def draw_panel(
             norm = D.norms[name]
             unit = "mV/V" if kind == "charge" else "ohm m, log10"
         image = plt.cm.ScalarMappable(norm=norm, cmap=cmap)
-        if S.settings.ip_smooth_m > 0:
-            unit += f"\nsmoothed for display, σ {S.settings.ip_smooth_m:g} m"
     line = sec.fine.get(f"line:{doi_name}")
     if line is not None and np.isfinite(line).any():
         ax.plot(sec.fxs, line, zorder=4, **DOI_LINE)
@@ -1234,26 +1125,13 @@ def palette_name(quantity: str) -> str:
 
 
 def colour_caption(D: PackageDrawing) -> str:
-    smooth = D.scene.settings.mag_smooth_m
-    ip_smooth = D.scene.settings.ip_smooth_m
     return (
         f"Colours: chargeability {palette_name('chargeability')}, linear, each IP line over the 2nd-98th "
         "percentile of its cells inside the DOI, dashed contour at its chargeable threshold; resistivity "
         f"{palette_name('resistivity')}, log10, each line over the same percentiles (cells held at an inversion "
         f"bound saturate at the ends); susceptibility {palette_name('susceptibility')}, linear 0-{D.chi_top:g} SI "
         f"(the larger of {CHI_DISPLAY_FLOOR_SI:g} SI and the area's 98th percentile inside the magnetic DOI, rounded "
-        "up), higher values saturate"
-        + (
-            f", smoothed for display with a Gaussian of σ {smooth:g} m (quoted values unsmoothed)"
-            if smooth > 0
-            else ""
-        )
-        + (
-            f"; chargeability and resistivity smoothed for display the same way, σ {ip_smooth:g} m, each "
-            "line on its own (the stretch, the chargeable contour and quoted values unsmoothed)."
-            if ip_smooth > 0
-            else "."
-        )
+        "up), higher values saturate. Every model is drawn cell for cell, as inverted."
     )
 
 
@@ -1396,7 +1274,7 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
         f"{search.get('sd_azimuth_deg_per_100m', 2.0)} deg/100 m azimuth, {search.get('sd_dip_deg_per_100m', 1.0)} "
         f"deg/100 m dip, {search.get('setout_sd_m', 2.0)} m set-out). Thick part = p50 target entry to exit; black "
         f"bars = p10 and p90 entry and exit; dots every 50 m. Magenta = target volume{S.at}. IP and magnetics "
-        f"interpolated between cell centres{', then smoothed for display' if S.settings.mag_smooth_m > 0 or S.settings.ip_smooth_m > 0 else ''}; {doi_caption(D)}; IP within the electrode spread. Colours: see the key."
+        f"drawn cell for cell, each pixel its model cell's value; {doi_caption(D)}; IP within the electrode spread. Colours: see the key."
     )
     fig.suptitle(
         f"{S.title}: {d['label']}{S.at} - vertical section along the hole, true scale (1:1); azimuth "

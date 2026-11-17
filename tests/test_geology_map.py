@@ -211,7 +211,7 @@ def test_each_map_is_a_styled_package_layer_and_a_drape_in_its_colours(tmp_path)
     assert drape["extent"] == [271_000.0, 5_010_000.0, 272_500.0, 5_012_000.0]
     # A map of 1.5 by 2 km is drawn at 0.5 m, its units never blended into one another.
     assert drape["pixels"] == [3000, 4000] and drape["cell_m"] == [0.5, 0.5]
-    assert drape["interpolation"] == "nearest"
+    assert drape["interpolation"] == "nearest" and drape["classes"]
     assert [item["label"] for item in drape["legend"]["classes"]] == ["U01", "U02"]
     # A licence map names no area; an area's map names its area, which the 3-D view lists it by.
     assert "area" not in drape

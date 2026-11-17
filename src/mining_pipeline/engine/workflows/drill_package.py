@@ -109,7 +109,7 @@ def execute(
         "notes": facts["notes"],
         "qualification": "Presentation of a finished drill calculation: every entry, exit and hit "
         "fraction is the run's, and every value quoted along a hole is a model's own cell value; "
-        "the drawn geophysics is interpolated between cell centres for display only.",
+        "the drawn geophysics is the models' own cells, each pixel its containing cell's value.",
     }
 
 

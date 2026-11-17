@@ -1,6 +1,7 @@
 """Bounded-memory terrain sampling (the containing cell, or bilinear between cell centres) with
-explicit masked coverage."""
+explicit masked coverage, and a terrain raster's own cells over an extent."""
 
+import math
 from functools import lru_cache
 from pathlib import Path
 
@@ -160,3 +161,52 @@ class SceneRasterTerrain:
             "derived_interpolated": np.zeros_like(finite),
             "source_index": np.where(finite, 0, -1),
         }
+
+
+def terrain_cells(path, extent, epsg: int):
+    """A terrain raster's own cells over ``extent`` (west, south, east, north): every cell the
+    extent touches, whole, as elevations in metres (north row first, NaN where the raster holds
+    none), with the cells' (west, south, east, north) and their size (east, north) in metres.
+
+    A raster in another CRS is read through a warp to ``epsg`` at its own resolution by nearest
+    neighbour, so each cell keeps one of the raster's values."""
+
+    from rasterio.enums import Resampling
+    from rasterio.vrt import WarpedVRT
+    from rasterio.windows import Window
+
+    from mining_pipeline.core.spatial.raster_writers import elevation_unit_factor, read_physical
+    from mining_pipeline.core.terrain.global_dem import validate_terrain_source
+
+    west, south, east, north = (float(value) for value in extent)
+    with rasterio.open(path) as source:
+        validate_terrain_source(source)
+        same = source.crs is not None and source.crs.to_epsg() == int(epsg)
+        dataset = (
+            source
+            if same
+            else WarpedVRT(source, crs=f"EPSG:{int(epsg)}", resampling=Resampling.nearest)
+        )
+        try:
+            t = dataset.transform
+            if t.b or t.d:
+                raise ValueError(f"{path}: a rotated terrain grid has no cells along the axes")
+            cell = (abs(t.a), abs(t.e))
+            left = max(0, math.floor((west - t.c) / t.a + 1e-9))
+            right = min(dataset.width, math.ceil((east - t.c) / t.a - 1e-9))
+            top = max(0, math.floor((t.f - north) / cell[1] + 1e-9))
+            bottom = min(dataset.height, math.ceil((t.f - south) / cell[1] - 1e-9))
+            if right <= left or bottom <= top:
+                return np.full((0, 0), np.nan), (west, south, east, north), cell
+            window = Window(left, top, right - left, bottom - top)  # ty: ignore[too-many-positional-arguments]
+            values = read_physical(dataset, 1, window=window) * elevation_unit_factor(source)
+            bounds = (
+                t.c + left * t.a,
+                t.f - bottom * cell[1],
+                t.c + right * t.a,
+                t.f - top * cell[1],
+            )
+        finally:
+            if dataset is not source:
+                dataset.close()
+    return np.ma.filled(values.astype(float), np.nan), bounds, cell

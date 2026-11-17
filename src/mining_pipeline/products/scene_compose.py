@@ -10,13 +10,17 @@ from pathlib import Path
 
 import numpy as np
 
+from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.core.magnetics.bodies import (
     BODY_LEVELS,
     MIN_STRIKE_ELONGATION,
     QUANTITY_UNITS,
+    TAUBIN_ITERATIONS,
+    TAUBIN_PASS_BAND,
     body_label,
     level_tag,
 )
+from mining_pipeline.core.magnetics.contour_levels import UNSMOOTHED_MODEL
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 from mining_pipeline.core.spatial.model_surfaces import read_surface
 from mining_pipeline.core.terrain.scene_grid import terrain_grid
@@ -141,6 +145,7 @@ def write_scene_html(
                 "doi_constrained_fraction": body.get("doi_constrained_fraction"),
                 "doi_basis": body.get("doi_basis") or None,
                 "render_method": body.get("render_method"),
+                "surface_smoothing": drawn_surface(body),
                 "boundary_closure": body.get("boundary_closure"),
                 "display_cell_m": body.get("display_cell_m"),
                 "parts": [
@@ -340,6 +345,39 @@ def _doi_solid(body: dict, elevation_shift: float) -> dict:
     }
 
 
+def surface_smoothing(model_sigma_cells: float, *, smoothed_surface: bool, refine: int = 1) -> dict:
+    """How a drawn surface was made, for the page to state beside it: ``refine``, how many times
+    finer than its model's cells it was contoured (1 on the cells themselves, else on samples
+    interpolated linearly between the cell centres), ``model_sigma_cells``, the Gaussian in cells
+    the model was smoothed by before contouring (0 for the model as inverted), and
+    ``taubin_iterations`` and ``taubin_pass_band``, the Taubin filter the surface then took
+    (``bodies.TAUBIN_ITERATIONS``; none for a surface left as contoured)."""
+
+    return {
+        "refine": int(refine),
+        "model_sigma_cells": float(model_sigma_cells),
+        "taubin_iterations": TAUBIN_ITERATIONS if smoothed_surface else 0,
+        "taubin_pass_band": TAUBIN_PASS_BAND if smoothed_surface else 0.0,
+    }
+
+
+def drawn_surface(body: dict) -> dict:
+    """How the surface the page draws for a shell was made (:func:`surface_smoothing`): its
+    solid's where the view redrew it inside the depth of investigation (``doi_solid_surface``),
+    else the run's own. A run contours a level of its model as inverted on the model's cells and
+    leaves the surface as contoured; any other level, and a shell recorded before its run
+    recorded which model its level is of, on the model smoothed by the run's
+    ``smoothing_cells`` (one cell where the run recorded none), its surface Taubin-filtered."""
+
+    if body.get("doi_solid") is not None and body.get("doi_solid_surface"):
+        return dict(body["doi_solid_surface"])
+    if body.get("level_model") == UNSMOOTHED_MODEL:
+        return surface_smoothing(0.0, smoothed_surface=False)
+    sigma = optional_finite(body.get("smoothing_cells"))
+    sigma = 1.0 if sigma is None else sigma
+    return surface_smoothing(sigma, smoothed_surface=sigma > 0)
+
+
 #: Where on its quantity's palette in the shared colour standard a shell is drawn: the wider
 #: halo and the tighter core of a percentile pair, then the absolute cutoffs from low to high.
 #: Susceptibility is drawn on lapaz reversed, where stronger is darker: its shells take the
@@ -460,8 +498,11 @@ def png_data_uri(rgb: np.ndarray) -> str:
 def ground_image(rgba: np.ndarray, extent, *, classes: bool = False) -> dict:
     """A draped image's own fields: the PNG at the image's own pixels, north row first, the
     pixels across and up (``pixels``), the ground cell each stands for (``cell_m``, east and
-    north) and how the page samples between pixels (``interpolation``): ``nearest`` for a class
-    image, whose classes must never blend into a colour no class has, else ``linear``."""
+    north), how the page draws the image close up (``interpolation``: ``nearest``, each screen
+    pixel the colour of the image pixel it falls in, so every cell is drawn as it is and none is
+    blended with its neighbours) and whether it is a class image (``classes``), whose levels for
+    far views are made by majority so its classes never blend into a colour no class has, where a
+    continuous image's are averaged."""
 
     height, width = np.shape(rgba)[:2]
     west, south, east, north = (float(value) for value in extent)
@@ -469,7 +510,8 @@ def ground_image(rgba: np.ndarray, extent, *, classes: bool = False) -> dict:
         "image": png_data_uri(rgba),
         "pixels": [int(width), int(height)],
         "cell_m": [(east - west) / width, (north - south) / height],
-        "interpolation": "nearest" if classes else "linear",
+        "interpolation": "nearest",
+        "classes": bool(classes),
     }
 
 
@@ -488,8 +530,8 @@ def textured_mesh(
 ) -> dict:
     """A display mesh coloured by its own image: each vertex samples ``rgba`` at its ``uv``.
 
-    ``group`` is the toggle the page lists it under; ``nearest`` keeps a colour strip's swatches
-    apart instead of blending neighbours.
+    ``group`` is the toggle the page lists it under; ``nearest`` draws each image pixel whole,
+    keeping a colour strip's swatches or a section's cells apart instead of blending neighbours.
     """
 
     from mining_pipeline.core.datasets.scientific_scene import encode_display_surface

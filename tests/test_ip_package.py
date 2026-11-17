@@ -665,6 +665,71 @@ def test_sections_fill_their_panels_at_one_scale_growing_along_or_down_never_bac
     assert shallow == pytest.approx((0, 600, 500, 800))
 
 
+def _refined_cells() -> pd.DataFrame:
+    """A tree mesh's cells as a 2.5-D run writes them: one 20 m cell beside four 10 m cells under
+    a surface at 1000 m, the mesh laid from 3.7 m along, off every 2.5 m display step."""
+
+    return pd.DataFrame(
+        {
+            "along_m": [13.7, 28.7, 38.7, 28.7, 38.7],
+            "elevation_m": [990.0, 995.0, 995.0, 985.0, 985.0],
+            "depth_m": [10.0, 5.0, 5.0, 15.0, 15.0],
+            "cell_m": [20.0, 10.0, 10.0, 10.0, 10.0],
+            "chargeability_mv_v": [1.0, 2.0, 3.0, 4.0, 5.0],
+            "resistivity_ohm_m": [10.0, 20.0, 30.0, 40.0, 50.0],
+        }
+    )
+
+
+def test_a_section_pixel_takes_exactly_the_value_of_the_cell_that_contains_it():
+    from mining_pipeline.products.ip_section_display import cell_index, line_section
+
+    cells = _refined_cells()
+    index = cell_index(cells)
+    # Either side of a cell edge a point reads one cell or the other, never a blend of both.
+    assert index.at([23.6, 23.8, 33.6, 33.8], [999.0, 999.0, 989.9, 990.1]).tolist() == [
+        0,
+        1,
+        3,
+        2,
+    ]
+    assert index.at([3.6, 43.8, 20.0], [990.0, 990.0, 1000.5]).tolist() == [-1, -1, -1]
+    line = SimpleNamespace(
+        cells=cells,
+        electrode_from=5.0,
+        electrode_to=42.5,
+        stations=pd.DataFrame({"station_m": [5.0, 42.5]}),
+        bounds=None,
+        admitted=lambda quantity: np.ones(len(cells), bool),
+    )
+    s = line_section(line)
+
+    def containing(x, z, column):
+        low = cells.along_m - cells.cell_m / 2, cells.elevation_m - cells.cell_m / 2
+        held = (low[0] <= x) & (x < low[0] + cells.cell_m)
+        held &= (low[1] <= z) & (z < low[1] + cells.cell_m)
+        return float(cells[column][held].iloc[0]) if held.any() and z <= 1000.0 else np.nan
+
+    for name, column in (
+        ("chargeability", "chargeability_mv_v"),
+        ("resistivity", "resistivity_ohm_m"),
+    ):
+        expected = np.array([[containing(x, z, column) for x in s.x] for z in s.z])
+        assert np.array_equal(s.fields[name], expected, equal_nan=True)
+        assert set(np.unique(s.fields[name][np.isfinite(s.fields[name])])) == set(cells[column])
+
+
+def test_the_run_s_own_ip_model_page_paints_its_cells_where_they_lie():
+    """The IP model page paints the run's cells on the lattice the sections share: from the
+    cells' own lowest edge, so an edge off the step's multiples is drawn where it lies."""
+
+    from mining_pipeline.products.inversion_figures import _cells_to_grid
+
+    grid, origin, step = _cells_to_grid(_refined_cells(), "chargeability_mv_v")
+    assert origin == pytest.approx((3.7, 980.0)) and step == 10.0
+    assert grid.tolist() == [[1.0, 1.0, 4.0, 5.0], [1.0, 1.0, 2.0, 3.0]]
+
+
 def test_a_section_is_drawn_to_its_doi_and_a_margin_so_its_panel_takes_the_sheet_width(tmp_path):
     from dataclasses import replace
 

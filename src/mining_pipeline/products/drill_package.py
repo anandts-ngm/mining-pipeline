@@ -52,7 +52,7 @@ from mining_pipeline.products.drill_package_sections import (
     prepare_drawing,
     section_figure,
     section_for,
-    smooth_magnetics,
+    section_magnetics,
 )
 
 __all__ = ["write_package"]
@@ -178,7 +178,7 @@ def write_package(
     ]:
         if sec.mag_points is not None:
             requests[key] = sec.mag_points
-    magnetics = smooth_magnetics(D, requests)
+    magnetics = section_magnetics(D, requests)
     for k, sec in sections.items():
         sec.take_magnetics(magnetics[f"section:{k}"])
     for ls in longs:

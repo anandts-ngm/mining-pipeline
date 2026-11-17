@@ -11,7 +11,7 @@ plan. A model whose lines measured chargeability over more than one decay window
 chargeability fit per window (``core.ip.package.PackageVolume``); each fit's lines are drawn with
 their own fit, and each fit has its own depth sheets, threshold and colour stretch. Each section
 is redrawn from the run's own model cells with the shared colour standard
-(``products.ip_section_display``): values are interpolated between cell centres for the picture,
+(``products.ip_section_display``): each pixel takes the value of the model cell that contains it,
 each line keeps its own colour stretch, and the depth of investigation follows the run's own
 rule. Every document closes with the package's Table 1 (``products.table1``) and the Methods and
 Sources sheets every package ends with, and beside the sheets lie the package's standard outputs
@@ -500,7 +500,7 @@ def _line_notes(c: _Context, line, s: Section) -> list[str]:
         "and as deep as the panel then holds, in full colour; below the DOI line the model is the "
         "inversion's reference model rather than the readings'. Ground: the model's surface "
         f"({Path(str(meta.get('terrain_source') or 'station elevations')).stem}); ticks: "
-        "electrodes. Values between cell centres are interpolated for display.",
+        "electrodes. Each pixel takes the value of the model cell that contains it.",
         "Run record: decision use "
         + str((meta.get("model_support") or {}).get("decision_use", "not recorded")).replace(
             "_", " "
@@ -605,7 +605,7 @@ def _volume_line_sheet(c: _Context, line, volume):
     charge, rho = s.scales["chargeability"], s.scales["resistivity"]
     meta = volume.metadata
     notes = [
-        f"Left: the line's 2.5-D model (run {line.run_id}), interpolated between cell centres. "
+        f"Left: the line's 2.5-D model (run {line.run_id}), cell for cell as inverted. "
         f"Right: the joint 3-D model of {', '.join(volume.lines)} (run {volume.run_id}), the "
         "model cell under each point of the vertical plane through the line's stations, as "
         "inverted"
@@ -1176,7 +1176,7 @@ def _facts(c: _Context, pdf_path: Path, area_paths: dict[str, Path], pages: list
         "pages": pages,
         "inputs": [{"path": str(path), "sha256": sha256_file(path)} for path in inputs],
         "qualification": "Presentation of finished 2.5-D DC/IP inversions: every section is "
-        "the run's own model, interpolated between cell centres for display only, with the "
+        "the run's own model, drawn cell for cell as inverted, with the "
         "run's own DOI rule, chargeable threshold and fit records. A joint 3-D model is drawn "
         "from its own cells and depth slices with its own DOI index, level, threshold and fit.",
     }

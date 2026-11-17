@@ -154,6 +154,17 @@ const SceneInspection = (() => {
         }
         return bounds;
     }
+    // How the surface drawn for a shell was made (scene_compose.drawn_surface): the grid it was
+    // contoured on, the smoothing of its model before and of its surface after.
+    function surfaceRows(drawn: SceneSurfaceSmoothing | null | undefined): DetailRow[] {
+        if(!drawn)return [];
+        const refine=Number(drawn.refine)||1,sigma=Number(drawn.model_sigma_cells)||0,taubin=Number(drawn.taubin_iterations)||0;
+        return [
+            ["Contouring grid",refine>1?format("{0} times finer than the model's cells, interpolated linearly between their centres",refine):say("The model's own cells")],
+            ["Model smoothing",sigma>0?format("Gaussian, σ = {0} × cell size, before contouring",number(sigma,2)):say("None: the model as inverted")],
+            ["Surface smoothing",taubin>0?format("{0} Taubin iterations, pass band {1}",taubin,number(drawn.taubin_pass_band,3)):say("None: left as contoured")],
+        ];
+    }
     function bodyDetails(body: SceneBody,epsg: number | null | undefined,part: SceneBodyPart | null=null,bounds: number[] | null=null): Details {
         const calibration=body.quantity_calibration,pending=body.calibration_state==='pending';
         const unit=pending?(calibration?.source_unit||say('unit unknown')):(body.unit||'');
@@ -161,6 +172,7 @@ const SceneInspection = (() => {
         if(pending)rows.push(["Intended physical unit",value(calibration?.unit)],
             ["Calibration",format("Pending: stored value × {0} + {1}; raw values retained",value(calibration?.calibration_scale),value(calibration?.calibration_offset))]);
         if(body.render_method) rows.push(["Surface",body.render_method]);
+        rows.push(...surfaceRows(body.surface_smoothing));
         if(body.display_cell_m) rows.push(["Display cell",`${number(body.display_cell_m,1)} m`]);
         if(body.boundary_closure) rows.push(["Surface limits",body.boundary_closure]);
         for(const [key,label] of [["fit_status","Fit"],["doi_state","DOI state"],["decision_use","Decision use"],["decision_basis","Decision basis"]] as const)if(body[key])rows.push([label,body[key]]);

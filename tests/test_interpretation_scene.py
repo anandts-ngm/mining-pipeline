@@ -191,6 +191,52 @@ def test_a_section_hangs_from_the_view_terrain_in_full_colour_with_its_doi_line(
     assert not (image[:16] == DOI_LINE_RGBA).all(axis=-1).any()
     assert not (image[17:] == DOI_LINE_RGBA).all(axis=-1).any()
     assert len(np.unique(image[17:, 0, :3], axis=0)) > 1
+    # Each pixel of the curtain is the section pixel holding its centre, 1.25 m below the top of
+    # its row, and the page draws it by nearest pixel: no colour between two cells'.
+    shown = color_ramps.colourize(field, section.scales["chargeability"])
+    rows = [i for i in range(len(image)) if i != 16]
+    assert np.array_equal(image[rows], shown[[39 - i for i in rows]])
+    assert charge["interpolation"] == "nearest"
+
+
+def test_the_hillshade_is_shaded_on_the_terrain_s_own_cells_and_drawn_cell_for_cell(
+    tmp_path, monkeypatch
+):
+    """The hillshade drape is the terrain raster's own cells over the view, every cell the
+    extent touches, each shaded from its neighbours, one pixel a cell; a terrain too large for a
+    texture is shaded on blocks of whole cells, and the view says so."""
+
+    from mining_pipeline.core.terrain.terrain_sampling import terrain_cells
+    from mining_pipeline.engine.workflows.interpretation_scene import _notes
+    from mining_pipeline.products import color_ramps, licence_scene, map_sheets
+
+    terrain = _terrain(tmp_path / "dem.tif")
+    extent = (WEST + 60.0, SOUTH + 60.0, WEST + 940.0, SOUTH + 940.0)
+    drape = licence_scene.hillshade_drape(terrain, extent, EPSG)
+    assert drape is not None
+    # The cells 50-950 m in from the raster's corner, 25 m each, whole.
+    assert drape["extent"] == [WEST + 50.0, SOUTH + 50.0, WEST + 950.0, SOUTH + 950.0]
+    assert drape["pixels"] == [36, 36] and drape["cell_m"] == [25.0, 25.0]
+    assert drape["interpolation"] == "nearest" and not drape["classes"]
+    elevation, _, _ = terrain_cells(terrain, extent, EPSG)
+    expected = color_ramps.lut("hillshade", 257)[
+        np.round(map_sheets.hillshade(elevation, 25.0) * 256).astype(int)
+    ]
+    assert np.array_equal(_image(drape)[..., :3], expected)
+    assert "on its own cells, one pixel a cell" in drape["legend"]["note"]
+    assert drape["legend"]["note"] not in _notes(
+        terrain, historical=False, trenches=False, remote=False, zonation=False, hillshade=drape
+    )
+    # Over more cells than a texture takes, blocks of the fewest whole cells that fit.
+    monkeypatch.setattr(licence_scene, "HILLSHADE_MAX_PIXELS", 10)
+    coarse = licence_scene.hillshade_drape(terrain, extent, EPSG)
+    assert coarse is not None
+    assert coarse["pixels"] == [9, 9] and coarse["cell_m"] == [100.0, 100.0]
+    assert coarse["extent"] == [WEST + 50.0, SOUTH + 50.0, WEST + 950.0, SOUTH + 950.0]
+    assert "blocks of 4 by 4 of its cells" in coarse["legend"]["note"]
+    assert coarse["legend"]["note"] in _notes(
+        terrain, historical=False, trenches=False, remote=False, zonation=False, hillshade=coarse
+    )
 
 
 def test_a_hung_sections_doi_line_has_no_gap_where_the_doi_steps():
@@ -415,10 +461,11 @@ def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_
     assert _image(drapes[0])[0, 0, 3] == 0 and _image(drapes[0])[1, 1, 3] == 255
     # The area run wrote the same grids again: nothing more is drawn.
     assert magnetic_field_drapes(tmp_path / "area", "mag-r2", seen) == []
-    # Every grid is drawn at its own cell, filtered between cells.
+    # Every grid is drawn at its own cell, each drawn whole close up and averaged far off.
     for drape in drapes:
         assert drape["pixels"] == [6, 6] and drape["cell_m"] == [10.0, 10.0]
-        assert drape["interpolation"] == "linear" and _image(drape).shape == (6, 6, 4)
+        assert drape["interpolation"] == "nearest" and not drape["classes"]
+        assert _image(drape).shape == (6, 6, 4)
 
 
 def test_a_ground_image_keeps_every_cell_of_its_grid_on_the_page_and_in_its_asset(
@@ -459,7 +506,7 @@ def test_a_ground_image_keeps_every_cell_of_its_grid_on_the_page_and_in_its_asse
     assert isinstance(transport["surfaces"][0]["image"], dict), "the image was not put in an asset"
     (surface,) = scene_transport.read_scene_payload(path)["surfaces"]
     assert _image(surface).shape == (548, 1129, 4)
-    assert surface["pixels"] == [1129, 548] and surface["interpolation"] == "linear"
+    assert surface["pixels"] == [1129, 548] and surface["interpolation"] == "nearest"
 
 
 def _area_specifications(tmp_path: Path) -> tuple[Path, Path]:
@@ -740,11 +787,12 @@ def test_satellite_layers_are_draped_as_their_run_styles_them(tmp_path):
         "Provider code 0",
         "Provider code 8",
     ]
-    # A layer in the view's CRS is drawn at its own grid, a pixel per cell; classes are drawn
-    # cell for cell, never blended.
+    # A layer in the view's CRS is drawn at its own grid, a pixel per cell, every layer cell
+    # for cell close up; only a class map keeps one class per pixel far off too.
     assert rgb["pixels"] == [4, 4] and rgb["cell_m"] == [100.0, 100.0]
-    assert classes["pixels"] == [4, 4] and classes["interpolation"] == "nearest"
-    assert rgb["interpolation"] == ferric["interpolation"] == "linear"
+    assert classes["pixels"] == [4, 4] and classes["classes"]
+    assert rgb["interpolation"] == ferric["interpolation"] == classes["interpolation"] == "nearest"
+    assert not rgb["classes"] and not ferric["classes"]
 
 
 def test_the_natural_colour_is_shaded_by_the_terrain_relative_to_flat_ground(tmp_path):
@@ -873,6 +921,7 @@ def test_mineral_system_maps_are_draped_in_their_package_colours(tmp_path):
     assert _image(group)[0, 1].tolist() == colour(mineral_systems.GROUP_COLOURS[1][1], 1.0)
     # Class maps are drawn at the mapping's own cells and never blended between them.
     assert system["interpolation"] == group["interpolation"] == "nearest"
+    assert system["classes"] and group["classes"]
     assert system["pixels"] == list(image.shape[1::-1])
     overlays = mineral_system_overlays(run, "ms-r1")
     assert [overlay["name"] for overlay in overlays] == [
@@ -907,7 +956,7 @@ def test_a_zonation_run_lies_on_the_ground_in_its_package_colours(tmp_path):
     assert drapes[1]["legend"]["normalization"] == "log"
     # Each surface is drawn at the run's own grid.
     assert drapes[0]["pixels"] == list(expected.shape[1::-1])
-    assert drapes[0]["interpolation"] == "linear"
+    assert drapes[0]["interpolation"] == "nearest" and not drapes[0]["classes"]
     facts = execute(_spec(tmp_path), tmp_path / "out", zonation_run=run)
     assert facts["runs"]["zonation"] == "zonation_run"
     assert "Soil, Vanta: proximity index" in facts["layers"]["drapes"]
@@ -915,7 +964,9 @@ def test_a_zonation_run_lies_on_the_ground_in_its_package_colours(tmp_path):
         item for item in facts["layers"]["ground_images"]
         if item["name"] == "Soil, Vanta: proximity index"
     )  # fmt: skip
-    assert image == {key: drapes[0][key] for key in ("name", "pixels", "cell_m", "interpolation")}
+    assert image == {
+        key: drapes[0][key] for key in ("name", "pixels", "cell_m", "interpolation", "classes")
+    }
 
 
 def test_the_view_lists_remote_sensing_by_run_with_class_legends(tmp_path):
