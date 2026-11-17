@@ -407,7 +407,9 @@ def _draw_section(
     )  # fmt: skip
     threshold = s.line.chargeable_mv_v if name == "chargeability" else math.nan
     if math.isfinite(threshold):
-        values = np.ma.masked_invalid(s.fields[name])
+        # Below the DOI line the model is the reference model's, so the threshold is not
+        # contoured there.
+        values = np.ma.masked_invalid(np.where(beyond, np.nan, s.fields[name]))
         if values.count() > 10 and values.min() < threshold < values.max():
             axes.contour(
                 s.x, s.z, values, levels=[threshold], colors="black", linewidths=0.6,
