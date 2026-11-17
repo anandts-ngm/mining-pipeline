@@ -251,7 +251,7 @@ def test_the_package_draws_every_grid_of_the_run_and_the_best_covered_block_of_e
     )
     assert pages["Flown_residual_tmi"]["grid"] == "SYN_Phase11_Magnetic_residual_tmi_v01.tif"
     licence = pages["Licence_residual_tmi"]["color_scale"]
-    assert licence["palette_name"] == "RdBu_r" and licence["normalization"] == "centred"
+    assert licence["palette_name"] == "geophysics rainbow" and licence["normalization"] == "linear"
     # The run's sheets leave its interpolated merged cells blank, and so does the package.
     assert licence["source_maximum"] < INFERRED
     assert pages["Licence_tilt_derivative"]["color_scale"]["minimum"] == -90.0

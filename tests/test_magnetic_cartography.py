@@ -161,13 +161,12 @@ def test_detailed_maps_are_portable_and_embed_matching_vector_styles(tmp_path):
             db.execute("select count(*) from layer_styles where useAsDefault=1").fetchone()[0] >= 2
         )
     methods = json.loads((root / "Map_Methods.json").read_text())
-    # Fields that keep the reference field's datum centre their colours on the median.
+    # The fields keep the reference field's datum: they take the rainbow on their stretch.
     for field in methods["fields"]:
         low, high = field["colour_limits_nt"]
-        centre = field["color_scale"]["center"]
-        assert high - centre == pytest.approx(centre - low)
-        assert field["color_scale"]["palette"] == "signed_geophysics"
-        assert field["color_scale"]["normalization"] == "centred"
+        assert low < high and field["color_scale"]["center"] is None
+        assert field["color_scale"]["palette"] == "magnetic_field"
+        assert field["color_scale"]["normalization"] == "linear"
     observed = next(
         field for field in methods["fields"] if field["field"] == "airborne_observed_tmi"
     )

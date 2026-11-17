@@ -13,7 +13,8 @@ from mining_pipeline.products import color_ramps, qgis_project
     [
         ("signed_geophysics", ["#053061", "#f7f7f7", "#67001f"]),
         ("signed_terrain", ["#543005", "#f5f5f5", "#003c30"]),
-        ("susceptibility", ["#000004", "#bc3754", "#fcffa4"]),
+        ("magnetic_field", ["#210d70", "#9bd646", "#b826a1"]),
+        ("susceptibility", ["#fef2f3", "#5b8ba3", "#1a0c64"]),
         ("chargeability", ["#0d0887", "#cc4778", "#f0f921"]),
         ("resistivity", ["#440154", "#21918c", "#fde725"]),
         ("geochemistry", ["#ffffcc", "#fd8d3c", "#800026"]),
@@ -33,9 +34,7 @@ def test_reference_palette_endpoints_and_midpoints(ramp, expected):
     [
         (
             (
-                "magnetic_anomaly",
-                "residual_tmi",
-                "rtp",
+                "magnetic_residual",
                 "first_vertical_derivative",
                 "second_vertical_derivative",
                 "tilt_derivative",
@@ -67,7 +66,20 @@ def test_reference_palette_endpoints_and_midpoints(ramp, expected):
                 "magnetization_amplitude",
                 "magnetization_amplitude_si",
             ),
-            "inferno",
+            "lapaz reversed",
+        ),
+        (
+            (
+                "magnetic_anomaly",
+                "total_magnetic_intensity",
+                "residual_tmi",
+                "rtp",
+                "reduced_to_pole",
+                "upward_continuation",
+                "analytic_signal",
+                "horizontal_gradient",
+            ),
+            "geophysics rainbow",
         ),
         (("chargeability", "chargeability_mv_v"), "plasma"),
         (("resistivity", "conductivity", "rho_a_ohm_m", "normalized_chargeability"), "viridis"),
@@ -83,8 +95,6 @@ def test_reference_palette_endpoints_and_midpoints(ramp, expected):
                 "belief",
                 "relative_kriging_variance",
                 "spectral_index",
-                "analytic_signal",
-                "total_magnetic_intensity",
             ),
             "cividis",
         ),
@@ -103,9 +113,13 @@ def test_each_kind_of_data_takes_its_one_palette(quantities, palette):
 def test_diverging_palettes_are_drawn_only_about_a_meaningful_centre():
     for quantity, palette in color_ramps.QUANTITY_PALETTES.items():
         style = color_ramps.quantity_style(quantity)
-        centred = style.normalization in {"symmetric", "centred"}
+        centred = style.normalization == "symmetric"
         assert centred == color_ramps.PALETTES[palette].diverging, quantity
-    assert color_ramps.quantity_style("residual_tmi").normalization == "centred"
+    # A magnetic field keeps a reference model's datum: it takes a sequential stretch, not a
+    # centre, and no scale is centred anywhere but on physical zero.
+    assert color_ramps.quantity_style("residual_tmi").normalization == "linear"
+    with pytest.raises(ValueError, match="unsupported"):
+        color_ramps.QuantityStyle("residual_tmi", "signed_geophysics", "centred")  # ty: ignore[invalid-argument-type]
     assert color_ramps.quantity_style("local_relief").normalization == "symmetric"
     with pytest.raises(ValueError, match="diverging"):
         color_ramps.QuantityStyle("signed", "signed_geophysics", "linear")
@@ -115,7 +129,7 @@ def test_diverging_palettes_are_drawn_only_about_a_meaningful_centre():
     # takes the magnitude palette.
     assert color_ramps.palette_of("chargeability", signed=True) == "signed_geophysics"
     assert color_ramps.palette_of("local_relief", signed=True) == "signed_terrain"
-    assert color_ramps.palette_of("magnetic_anomaly", signed=False) == "magnitude"
+    assert color_ramps.palette_of("magnetic_residual", signed=False) == "magnitude"
 
 
 def test_signed_geophysics_is_red_positive_and_blue_negative():
@@ -159,13 +173,43 @@ def test_categorical_classes_take_tab10_then_tab20_beyond_ten():
 
 
 def test_a_colour_record_of_an_earlier_standard_is_refused():
-    scale = color_ramps.resolve_scale(color_ramps.quantity_style("rtp", unit="nT"), [-1.0, 2.0])
+    scale = color_ramps.resolve_scale(
+        color_ramps.quantity_style("first_vertical_derivative", unit="nT/m"), [-1.0, 2.0]
+    )
     record = scale.as_dict()
-    assert record["version"] == color_ramps.STYLE_VERSION == "3.0.0"
+    assert record["version"] == color_ramps.STYLE_VERSION == "4.0.0"
     assert record["palette_name"] == "RdBu_r"
     assert record["palette_reference"] == color_ramps.COLORBREWER_REFERENCE
+    assert "cmcrameri-" in record["palette_version"]
     with pytest.raises(ValueError, match="regenerate"):
-        color_ramps.color_scale_from_dict({**record, "version": "2.0.0"})
+        color_ramps.color_scale_from_dict({**record, "version": "3.0.0"})
+
+
+def test_magnetic_fields_take_the_geophysics_rainbow_and_susceptibility_lapaz_reversed():
+    # The rainbow is the table chosen on 4 September 2026, its eight stops kept exactly.
+    rainbow = color_ramps.PALETTES["magnetic_field"]
+    assert [colour for _, colour in rainbow.table] == [
+        "#210d70", "#1c5cc2", "#29adb8", "#5ccc59", "#d9e033", "#f58c1c", "#d92121", "#b826a1",
+    ]  # fmt: skip
+    for position, colour in rainbow.table:
+        np.testing.assert_allclose(
+            color_ramps.sample("magnetic_field", position),
+            color_ramps.hex_to_rgb(colour),
+            atol=1.5 / 255,
+        )
+    scale = color_ramps.resolve_scale(color_ramps.quantity_style("rtp", unit="nT"), [-90.0, -10.0])
+    assert scale.as_dict()["center"] is None and scale.minimum < scale.maximum < 0
+    # Lapaz reversed: Crameri's map, darker where the ground is more magnetic.
+    import cmcrameri.cm  # noqa: F401
+
+    np.testing.assert_allclose(
+        color_ramps.lut("susceptibility", 257) / 255.0,
+        matplotlib.colormaps["cmc.lapaz_r"](np.linspace(0.0, 1.0, 257))[:, :3],
+        atol=1 / 255,
+    )
+    low, high = (color_ramps.sample("susceptibility", p) for p in (0.0, 1.0))
+    assert sum(low) > sum(high)
+    assert color_ramps.PALETTES["susceptibility"].reference == color_ramps.CRAMERI_REFERENCE
 
 
 def test_quantity_policy_distinguishes_total_fields_anomalies_and_logarithmic_properties():
@@ -270,7 +314,9 @@ def test_qgis_pseudocolor_styles_are_asked_for_by_quantity():
 def test_signed_scale_rejects_asymmetric_explicit_bounds():
     with pytest.raises(ValueError, match="symmetric"):
         color_ramps.resolve_scale(
-            color_ramps.quantity_style("rtp", unit="nT"), [-10.0, 0.0, 20.0], limits=(-10.0, 20.0)
+            color_ramps.quantity_style("first_vertical_derivative", unit="nT/m"),
+            [-10.0, 0.0, 20.0],
+            limits=(-10.0, 20.0),
         )
 
 

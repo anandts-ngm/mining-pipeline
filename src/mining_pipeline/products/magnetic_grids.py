@@ -116,7 +116,6 @@ def colour_description(name: str) -> str:
     palette = color_ramps.PALETTE_NAMES[quantity_style.ramp]
     shape = {
         "symmetric": "diverging, centred on zero",
-        "centred": "diverging, centred on the median of the values drawn",
     }.get(quantity_style.normalization, "sequential")
     stretch = (
         f"fixed physical range {fixed[0]:g} to {fixed[1]:g}"
@@ -128,20 +127,11 @@ def colour_description(name: str) -> str:
 
 
 def grid_tags(name: str, values=None) -> dict[str, str]:
-    """The standard GeoTIFF tags describing grid ``name``: quantity, unit, method and style.
-
-    With ``values`` a median-centred grid also records the centre its colours are drawn about;
-    the values themselves are not shifted.
-    """
+    """The standard GeoTIFF tags describing grid ``name``: quantity, unit, method and style."""
 
     product = grid_product(name)
     quantity_style = style(name)
     fixed = color_ramps.physical_limits(quantity_of(name))
-    centre = {}
-    if quantity_style.normalization == "centred" and values is not None:
-        centre_value = scale(name, values).center
-        if centre_value is not None:
-            centre = {"colour_center": f"{centre_value:.6g}", "colour_center_basis": "median"}
     return {
         "product": product.name,
         "quantity": product.title,
@@ -156,7 +146,6 @@ def grid_tags(name: str, values=None) -> dict[str, str]:
         ),
         "colour_style": colour_description(name),
         "colour_style_version": color_ramps.STYLE_VERSION,
-        **centre,
     }
 
 
@@ -477,10 +466,4 @@ def _colour_bar(figure, colour_scale: color_ramps.ColorScale, product: GridProdu
     stretch = f"Stretch: {colour_scale.limits_basis}."
     palette = f"Colours: {colour_description(product.name)}."
     notes = [stretch, palette, source]
-    centre = colour_scale.center
-    if centre is not None:
-        notes.insert(
-            0,
-            f"Centred on median {map_sheets.format_value(centre)} {product.unit} (line on the bar).",
-        )
     map_sheets.wrapped(figure, notes, x=0.805, y=0.86, width=30, bottom=0.48, size=7)

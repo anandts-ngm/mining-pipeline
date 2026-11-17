@@ -375,9 +375,16 @@ def draw_soils(
     return axes
 
 
+def profile_base(scale) -> float:
+    """The value a magnetic profile is filled from: physical zero on a diverging scale, else the
+    low end of its stretch, so the fill grows with the field as its colour does."""
+
+    return 0.0 if scale.normalization == "symmetric" else float(scale.minimum)
+
+
 def draw_magnetic_profile(figure, rect, x, profile, scale, *, x_limits, empty: str):
     """The magnetic field along the line: the residual total field (or its reduction to the
-    pole) as a curve, filled from the colour scale's centre to the curve in the colour each value
+    pole) as a curve, filled from :func:`profile_base` to the curve in the colour each value
     takes on the magnetics package's maps, with the reduction to the pole dashed beside it."""
 
     axes = _axes(figure, rect, x_limits)
@@ -392,7 +399,7 @@ def draw_magnetic_profile(figure, rect, x, profile, scale, *, x_limits, empty: s
         return axes
     first = profile[names[0]]
     if scale is not None and np.isfinite(first).any():
-        centre = scale.center if scale.center is not None else 0.0
+        centre = profile_base(scale)
         colours = color_ramps.colourize(first, scale)[..., :3] / 255.0
         finite = np.isfinite(first)
         axes.bar(

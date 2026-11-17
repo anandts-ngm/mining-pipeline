@@ -643,7 +643,7 @@ def test_shells_take_their_quantitys_palette_and_stay_apart_by_level():
     ]
     colours = [shell_colour(q, p, i) for i, (q, p) in enumerate(surfaces)]
     assert len(set(colours)) == 4
-    # Each is a sample of its quantity's palette: inferno for both magnetic quantities.
+    # Each is a sample of its quantity's palette: lapaz reversed for both magnetic quantities.
     assert colours[3] == color_ramps.sample(
         "susceptibility", SHELL_POSITIONS["susceptibility"][0][1]
     )

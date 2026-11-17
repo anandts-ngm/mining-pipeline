@@ -34,7 +34,7 @@ KEPT = [
     "m", "km", "m3", "mV", "V", "mS", "ohm", "SI", "nT", "ppm", "ha", "USD", "P", "A", "B", "R", "H", "Shift",
     "Esc", "PNG", "EN", "MN", "MVI", "pXRF", "EPSG", "RGB", "sRGB", "WebGL", "QGIS", "GemPy", "Sentinel", "inferno",
     "plasma", "viridis", "cividis", "magma", "twilight", "gray", "terrain", "RdBu_r", "BrBG",
-    "YlOrRd",
+    "YlOrRd", "lapaz",
 ]  # fmt: skip
 
 CHECKS = r"""

@@ -49,6 +49,9 @@ dependencies = [
     # interpretation.scene writes what its 3-D view draws as an Open Mining Format v1 file, which
     # Leapfrog and other OMF readers open. Pure Python; it brings properties, pypng and vectormath.
     "omf==1.0.1",
+    # Fabio Crameri's Scientific Colour Maps (doi:10.5281/zenodo.1243862, MIT), registered with
+    # Matplotlib as cmc.<name>: magnetic susceptibility is drawn on lapaz.
+    "cmcrameri>=1.9,<2",
 ]
 
 [project.optional-dependencies]

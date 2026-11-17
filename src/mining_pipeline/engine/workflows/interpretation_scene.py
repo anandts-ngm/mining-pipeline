@@ -433,8 +433,10 @@ def _notes(
     notes = [
         f"Ground and hillshade: {terrain.name}, the raster the 2-D packages draw on.",
         "Colours follow the shared colour standard "
-        f"{color_ramps.STYLE_VERSION}: susceptibility and magnetisation amplitude inferno, "
-        "chargeability plasma, resistivity viridis, concentration on the geochemistry palette.",
+        f"{color_ramps.STYLE_VERSION}: susceptibility and magnetisation amplitude lapaz "
+        "(reversed, darker is more magnetic), magnetic field maps the geophysics rainbow, "
+        "magnetic derivatives RdBu_r, chargeability plasma, resistivity viridis, and every "
+        "concentration, the core pXRF classes too, YlOrRd.",
         "A section hangs below its line from the view's terrain in full colour, its run's depth "
         "of investigation a black line across it. Shells are the bodies each run wrote. A joint 3-D IP model draws its "
         "chargeability shells and, apart from them, its conductors: conductivity (1000 divided by "

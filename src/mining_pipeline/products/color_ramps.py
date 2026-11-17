@@ -7,8 +7,10 @@ never by palette name, so one kind of data looks the same on every map, section,
 and figure.
 
 A diverging palette is used only where its midpoint means something: physical zero for a signed
-field, or the median of what is drawn for a magnetic field that keeps a datum
-(:data:`_DATUM_CENTRED`). No numerical observation is transformed by these display rules.
+field. The magnetic field maps (total and residual field, reduced to the pole, upward
+continuations, analytic signal, horizontal gradient) take the traditional geophysics rainbow
+on their percentile stretch, so a regional offset needs no centre. No numerical observation is
+transformed by these display rules.
 Classes with their own legends (alteration, mineralization, IP classes, mineral-system classes,
 chronostratigraphic ages) keep them; lithological classes without one take
 :func:`categorical_colours`. The units of a licence's delivered geological maps take
@@ -17,26 +19,39 @@ chronostratigraphic ages) keep them; lithological classes without one take
 
 from __future__ import annotations
 
+import importlib.metadata
 import math
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Literal
 
+import cmcrameri.cm  # noqa: F401  Registers Crameri's Scientific Colour Maps as cmc.<name>.
 import matplotlib
 import numpy as np
 
 RGB = tuple[float, float, float]
 Stop = tuple[float, str]
 
-STYLE_VERSION = "3.0.0"
-PALETTE_VERSION = f"matplotlib-{matplotlib.__version__}"
+STYLE_VERSION = "4.0.0"
+PALETTE_VERSION = (
+    f"matplotlib-{matplotlib.__version__}; cmcrameri-{importlib.metadata.version('cmcrameri')}"
+)
 PALETTE_REFERENCE = "https://matplotlib.org/stable/users/explain/colors/colormaps.html"
 COLORBREWER_REFERENCE = "https://colorbrewer2.org/"
+#: Crameri, F. (2018), Scientific colour maps, Zenodo; Crameri, Shephard and Heron (2020), The
+#: misuse of colour in science communication, Nature Communications 11, 5444.
+CRAMERI_REFERENCE = "https://doi.org/10.5281/zenodo.1243862"
+#: The colour table the owner chose on 4 September 2026 as the traditional geophysics rainbow,
+#: after the default magnetics table of Geosoft Oasis montaj and the survey sheets of Geoscience
+#: Australia and the USGS: cold blues for lows, green and yellow through the middle, red for
+#: highs and magenta for the peaks beyond red.
+GEOPHYSICS_RAINBOW_REFERENCE = "Geosoft Oasis montaj default magnetics colour table (clra128)"
 
 
 @dataclass(frozen=True)
 class Palette:
-    """One registered palette: a Matplotlib colormap, or the stated ``portion`` of one.
+    """One registered palette: a Matplotlib colormap, the stated ``portion`` of one, or a
+    colour ``table`` of stops over 0-1 that no library publishes, interpolated linearly.
 
     A ``diverging`` palette has a neutral middle and is drawn only about a meaningful centre; a
     ``cyclic`` palette ends where it starts.
@@ -47,18 +62,44 @@ class Palette:
     portion: tuple[float, float] = (0.0, 1.0)
     diverging: bool = False
     cyclic: bool = False
+    table: tuple[Stop, ...] = ()
+    #: The palette's name in records and on sheets where the colormap's own name is a library's
+    #: registry key (``cmc.lapaz_r``).
+    label: str = ""
 
     @property
     def name(self) -> str:
         low, high = self.portion
+        if self.label:
+            return self.label
         return self.colormap if self.portion == (0.0, 1.0) else f"{self.colormap} {low:g}-{high:g}"
 
 
 #: The registered palettes, keyed by the kind of data each one draws.
 PALETTES = {
     "signed_geophysics": Palette("RdBu_r", COLORBREWER_REFERENCE, diverging=True),
+    # The traditional geophysics rainbow (GEOPHYSICS_RAINBOW_REFERENCE): eight equally spaced
+    # stops, indigo, blue, teal, green, yellow, orange, red and magenta. It is not perceptually
+    # uniform; it is kept for the magnetic field maps because exploration readers compare them
+    # with the contractors' and survey agencies' sheets drawn this way.
+    "magnetic_field": Palette(
+        "geophysics rainbow",
+        GEOPHYSICS_RAINBOW_REFERENCE,
+        table=(
+            (0.0, "#210d70"),
+            (1 / 7, "#1c5cc2"),
+            (2 / 7, "#29adb8"),
+            (3 / 7, "#5ccc59"),
+            (4 / 7, "#d9e033"),
+            (5 / 7, "#f58c1c"),
+            (6 / 7, "#d92121"),
+            (1.0, "#b826a1"),
+        ),
+    ),
     "signed_terrain": Palette("BrBG", COLORBREWER_REFERENCE, diverging=True),
-    "susceptibility": Palette("inferno"),
+    # Crameri's lapaz reversed: low susceptibility near-white, the most magnetic ground deep
+    # indigo, so the strongest bodies stand out on the white sheets most of them are drawn on.
+    "susceptibility": Palette("cmc.lapaz_r", CRAMERI_REFERENCE, label="lapaz reversed"),
     "chargeability": Palette("plasma"),
     "resistivity": Palette("viridis"),
     "geochemistry": Palette("YlOrRd", COLORBREWER_REFERENCE),
@@ -71,36 +112,38 @@ PALETTES = {
     "magnitude": Palette("cividis"),
     # The fixed concentration classes of core pXRF along the holes of a 3-D view
     # (config/methodology/element_scales.json), one colour per class (class_colours), the same
-    # for every element. Resistivity also takes viridis, so a view names the element and its
-    # unit wherever it draws these classes.
-    "element_classes": Palette("viridis"),
+    # for every element: the geochemistry palette, so every concentration a view draws, on the
+    # ground or down a hole, is read on one ramp, and viridis means resistivity alone.
+    "element_classes": Palette("YlOrRd", COLORBREWER_REFERENCE),
 }
 PALETTE_NAMES = {key: palette.name for key, palette in PALETTES.items()}
 
 #: The colour of every drill-hole trace in every 3-D view: neon magenta, the sRGB red and blue
 #: primaries at full strength. Of the neon colours compared it lies farthest (CIEDE2000) from
-#: every palette a view draws data in: 36 from viridis, so a trace never reads as a pXRF class or
-#: a resistivity; 20 from plasma (chargeability), 29 from inferno (susceptibility) and RdBu_r
-#: (magnetic drapes), 39 from YlOrRd (surface samples), 32 from the terrain and hillshade greys
-#: and 13 from the nearest geology unit colour (tab20b's pink). Neon blue lies 11 from RdBu_r and
-#: 9 from the geology colours, neon green 11 from viridis.
+#: every palette a view draws data in: 39 from YlOrRd, so a trace never reads as a pXRF class
+#: or a surface sample; 36 from viridis (resistivity), 20 from plasma (chargeability), 21 from
+#: lapaz (susceptibility), 18 from the geophysics rainbow (magnetic drapes, whose peaks are a
+#: darker magenta), 29 from RdBu_r (magnetic derivatives), 32 from the terrain and hillshade
+#: greys and 13 from the nearest geology unit colour (tab20b's pink). Neon blue lies 11 from
+#: RdBu_r and 9 from the geology colours, neon green 11 from viridis.
 DRILL_TRACE_COLOUR = "#ff00ff"
 #: The thin dark rim a trace is drawn with, so it stays legible over bright shells and ground.
 DRILL_TRACE_HALO = "#1a0420"
 #: The holes a drill calculation proposes, in every 3-D view, by the class a hole-value run gives
-#: them: a resource hole neon aquamarine, an exploration hole electric blue, and a hole no
+#: them: a resource hole neon aquamarine, an exploration hole periwinkle, and a hole no
 #: hole-value run has classed amber. They are drawn dashed, so a planned path never reads as a
 #: drilled one, and each lies far (CIEDE2000) from the drilled traces' magenta and from every
-#: palette a view draws data in. Aquamarine: 58 from magenta, 22 from viridis (the pXRF classes
-#: and resistivity), 37 from plasma (chargeability), 31 from inferno (susceptibility), 23 from
-#: RdBu_r (magnetic drapes), 28 from YlOrRd (surface samples), 26 from the hillshade greys, 21
-#: from the terrain palette and 18 from the nearest geology unit colour. Blue: 29, 15, 16, 23,
-#: 16, 39, 32, 36 and 13. Amber: 63, 32, 17, 15, 23, 18, 26, 15 and 11. The three lie at least
-#: 52 from one another. Only the aquamarine and blue hue families are this far from every data
-#: palette, so the drill packages' green best hole is not kept here: green lies 12 from viridis
-#: and 28 from the aquamarine; a view draws the best hole of each drill calculation wider
-#: instead.
-PROPOSED_HOLE_COLOURS = {"resource": "#00ffea", "exploration": "#3341ff", "unclassed": "#b27700"}
+#: palette a view draws data in. Aquamarine: 58 from magenta, 22 from viridis (resistivity),
+#: 37 from plasma (chargeability), 27 from lapaz (susceptibility), 18 from the geophysics
+#: rainbow (magnetic drapes), 23 from RdBu_r (magnetic derivatives), 28 from YlOrRd (samples
+#: and pXRF classes), 25 from the hillshade greys, 21 from the terrain palette and 18 from the
+#: nearest geology unit colour. Periwinkle: 25, 22, 31, 14, 17, 15, 46, 27, 30 and 10. Amber:
+#: 63, 32, 17, 24, 14, 23, 17, 26, 15 and 11. The three lie at least 46 from one another. The
+#: rainbow spans nearly every hue, so these are the bright colours left farthest from it; the
+#: electric blue used before lay 11 from its blues. The drill packages' green best hole is not
+#: kept here: green lies 12 from viridis; a view draws the best hole of each drill calculation
+#: wider instead.
+PROPOSED_HOLE_COLOURS = {"resource": "#00ffea", "exploration": "#8087ff", "unclassed": "#b27700"}
 
 #: Matplotlib's categorical palettes for classes without a legend of their own: the first up to
 #: ten classes, the second beyond.
@@ -115,8 +158,14 @@ GEOLOGY_UNDERLAY_ALPHA = 0.35
 
 
 def _published_ramp(palette: Palette) -> tuple[Stop, ...]:
+    from matplotlib.colors import LinearSegmentedColormap
+
     positions = np.linspace(0.0, 1.0, 257)
-    source = matplotlib.colormaps[palette.colormap]
+    source = (
+        LinearSegmentedColormap.from_list(palette.colormap, list(palette.table))
+        if palette.table
+        else matplotlib.colormaps[palette.colormap]
+    )
     low, high = palette.portion
     sampled = (
         source.resampled(257)(positions)
@@ -144,22 +193,21 @@ STRETCH_PERCENTILES = (2.0, 98.0)
 class QuantityStyle:
     """How one quantity is coloured.
 
-    ``symmetric`` centres a diverging palette on physical zero. ``centred`` centres it on a
-    stated value instead, the median of what is drawn, for a field whose zero is a reference
-    model's level rather than the local background (see :data:`_DATUM_CENTRED`).
+    ``symmetric`` centres a diverging palette on physical zero, the only centre a diverging
+    palette is drawn about.
     """
 
     quantity: str
     ramp: str
-    normalization: Literal["linear", "symmetric", "centred", "log", "cyclic"]
+    normalization: Literal["linear", "symmetric", "log", "cyclic"]
     unit: str = "unrecorded"
 
     def __post_init__(self):
         if not self.quantity or not self.unit or self.ramp not in RAMPS:
             raise ValueError("quantity, unit and a registered palette are required")
-        if self.normalization not in {"linear", "symmetric", "centred", "log", "cyclic"}:
+        if self.normalization not in {"linear", "symmetric", "log", "cyclic"}:
             raise ValueError("unsupported colour normalization")
-        if (self.normalization in {"symmetric", "centred"}) != PALETTES[self.ramp].diverging:
+        if (self.normalization == "symmetric") != PALETTES[self.ramp].diverging:
             raise ValueError("a diverging palette is drawn about a centre, and only it is")
         if (self.normalization == "cyclic") != PALETTES[self.ramp].cyclic:
             raise ValueError("a cyclic palette draws a cyclic quantity, and only it does")
@@ -169,23 +217,12 @@ class QuantityStyle:
 #: is a magnitude (probabilities, persistence, belief, kriging variances, satellite indices,
 #: total fields, depths, counts) and takes ``magnitude``.
 _QUANTITIES_BY_PALETTE: dict[str, tuple[str, ...]] = {
-    # Signed about zero: magnetic anomalies and their derivatives, MVI components, inversion
+    # Signed about a physical zero: the magnetic derivatives, MVI components, inversion
     # residuals, kriged normal scores (zero at the population's declustered median) and the
     # zonation proximity index (their average, signed so that positive reads proximal).
     "signed_geophysics": (
         "signed",
-        "magnetic_anomaly",
         "magnetic_residual",
-        "residual_magnetic_field",
-        "residual_magnetic_intensity",
-        "total_field_anomaly",
-        "tmi_anomaly",
-        "anomaly_nt",
-        "residual_tmi",
-        "reduced_to_pole",
-        "rtp",
-        "rtp_anomaly",
-        "upward_continuation",
         "first_vertical_derivative",
         "vertical_derivative",
         "1vd",
@@ -207,7 +244,9 @@ _QUANTITIES_BY_PALETTE: dict[str, tuple[str, ...]] = {
         "normal_score",
         "proximity_index",
     ),
-    # Above or below the surrounding ground, with zero as level ground.
+    # Signed relief: elevation minus its neighbourhood mean (the topographic position index and
+    # the local relief model), zero where a cell stands at that mean, and curvature, zero where
+    # the surface does not bend in that direction. Neither zero means level ground.
     "signed_terrain": (
         "curvature",
         "profile_curvature",
@@ -229,6 +268,27 @@ _QUANTITIES_BY_PALETTE: dict[str, tuple[str, ...]] = {
         "magnetisation_amplitude",
         # The magnitude of the magnetisation across the inducing field.
         "mvi_perpendicular",
+    ),
+    # The magnetic field and its potential-field transforms, drawn as exploration maps are: the
+    # total and residual field, its reduction to the pole and upward continuations, and the
+    # analytic signal and horizontal gradient amplitudes. Their zero is a reference model's level
+    # or none at all, so they take a sequential stretch, not a centre.
+    "magnetic_field": (
+        "total_magnetic_intensity",
+        "tmi",
+        "magnetic_anomaly",
+        "residual_magnetic_field",
+        "residual_magnetic_intensity",
+        "total_field_anomaly",
+        "tmi_anomaly",
+        "anomaly_nt",
+        "residual_tmi",
+        "reduced_to_pole",
+        "rtp",
+        "rtp_anomaly",
+        "upward_continuation",
+        "analytic_signal",
+        "horizontal_gradient",
     ),
     "chargeability": ("chargeability", "chargeability_mv_v", "apparent_chargeability"),
     # Chargeability over resistivity has the units of a conductivity and spans as many decades
@@ -276,12 +336,6 @@ QUANTITY_PALETTES: dict[str, str] = {
     for quantity in quantities
 }
 
-#: Magnetic fields that keep a datum: the residual after IGRF removal, its reduction to the pole
-#: and its upward continuations. Their zero is the reference model's level, and the regional
-#: field it leaves can put a whole block tens of nanotesla below it, so a zero-centred palette
-#: would draw the block in one half of the ramp. They are centred on the median of what is
-#: drawn instead; the values are unchanged and the centre is stated with the scale.
-_DATUM_CENTRED = frozenset({"residual_tmi", "reduced_to_pole", "upward_continuation"})
 #: Quantities skewed over decades, drawn so that equal steps of colour are equal factors of the
 #: value: the electrical properties, the conductivity-scaled IP quantities and geochemistry.
 _LOG = frozenset((*_QUANTITIES_BY_PALETTE["resistivity"], *_QUANTITIES_BY_PALETTE["geochemistry"]))
@@ -342,7 +396,7 @@ def quantity_style(
     elif signed is False and diverging:
         ramp, diverging = "magnitude", False
     if diverging:
-        normalization = "centred" if signed is None and key in _DATUM_CENTRED else "symmetric"
+        normalization = "symmetric"
     elif key in _LOG:
         normalization = "log"
     elif PALETTES[ramp].cyclic:
@@ -410,8 +464,6 @@ class ColorScale:
     finite_count: int
     masked_count: int
     nonpositive_count: int = 0
-    #: The value the diverging palette's neutral middle stands for, on a ``centred`` scale.
-    center: float | None = None
 
     def __post_init__(self):
         if (
@@ -424,14 +476,6 @@ class ColorScale:
             raise ValueError("logarithmic colour limits must be positive")
         if self.normalization == "symmetric" and self.minimum != -self.maximum:
             raise ValueError("signed comparison limits must be symmetric about zero")
-        if self.normalization == "centred":
-            if self.center is None or not math.isfinite(self.center):
-                raise ValueError("a centred colour scale needs a finite centre")
-            middle = (self.minimum + self.maximum) / 2.0
-            if abs(middle - self.center) > 1e-9 * max(1.0, abs(self.maximum - self.minimum)):
-                raise ValueError("centred colour limits must be symmetric about the centre")
-        elif self.center is not None:
-            raise ValueError("only a centred colour scale records a centre")
         if min(self.finite_count, self.masked_count, self.nonpositive_count) < 0:
             raise ValueError("colour scale counts cannot be negative")
 
@@ -463,7 +507,7 @@ class ColorScale:
             "normalization": self.normalization,
             "minimum": self.minimum,
             "maximum": self.maximum,
-            "center": 0.0 if self.normalization == "symmetric" else self.center,
+            "center": 0.0 if self.normalization == "symmetric" else None,
             "source_minimum": self.source_minimum,
             "source_maximum": self.source_maximum,
             "limits_basis": self.limits_basis,
@@ -497,7 +541,6 @@ def color_scale_from_dict(record: dict) -> ColorScale:
         record["finite_count"],
         record["masked_count"],
         record.get("nonpositive_count", 0),
-        record.get("center") if record["normalization"] == "centred" else None,
     )
     if record != result.as_dict():
         raise ValueError("colour scale metadata differs from its declared palette or normalization")
@@ -510,13 +553,8 @@ def resolve_scale(
     *,
     comparison_values=(),
     limits: tuple[float, float] | None = None,
-    center: float | None = None,
 ) -> ColorScale:
-    """The colour scale of ``values`` (and any ``comparison_values``) under ``style``.
-
-    A ``centred`` style is centred on ``center`` when given and otherwise on the median of the
-    finite values, and spans the 2nd-98th percentiles widened to be symmetric about it.
-    """
+    """The colour scale of ``values`` (and any ``comparison_values``) under ``style``."""
 
     arrays = [
         np.ma.masked_invalid(np.ma.asarray(item, dtype=float)).ravel()
@@ -541,22 +579,12 @@ def resolve_scale(
     elif not valid.size:
         low, high = (
             (-1.0, 1.0)
-            if style.normalization in {"symmetric", "centred"}
+            if style.normalization == "symmetric"
             else (1.0, 10.0)
             if style.normalization == "log"
             else (0.0, 1.0)
         )
         basis = "empty valid support; placeholder limits only"
-    elif style.normalization == "centred":
-        middle = float(np.median(valid)) if center is None else float(center)
-        p_low, p_high = (float(v) for v in np.percentile(valid, STRETCH_PERCENTILES))
-        half = max(abs(p_low - middle), abs(p_high - middle)) or max(abs(middle), 1.0) * 1e-6
-        low, high = middle - half, middle + half
-        basis = (
-            f"2nd-98th percentiles widened to be symmetric about the "
-            f"{'median' if center is None else 'stated centre'} ({middle:.4g} {style.unit}); "
-            "outside values saturate"
-        )
     else:
         low, high = stretch_limits(
             valid, "signed" if style.normalization == "symmetric" else "magnitude"
@@ -576,7 +604,6 @@ def resolve_scale(
         int(valid.size),
         int(masked),
         nonpositive,
-        (low + high) / 2.0 if style.normalization == "centred" else None,
     )
 
 

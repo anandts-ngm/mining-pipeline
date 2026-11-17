@@ -190,8 +190,8 @@ def test_the_proposed_hole_colours_are_far_from_the_traces_and_every_data_palett
             deltaE_ciede2000(np.repeat(lab([colour]), len(colours), 0), lab(colours)).min()
         )
 
-    def ramp(name):
-        return [matplotlib.colormaps[name](t)[:3] for t in np.linspace(0, 1, 65)]
+    def ramp(key):
+        return [color_ramps.sample(key, t) for t in np.linspace(0, 1, 65)]
 
     geology = [
         matplotlib.colormaps[name](i)[:3]
@@ -206,7 +206,10 @@ def test_the_proposed_hole_colours_are_far_from_the_traces_and_every_data_palett
     trace = color_ramps.hex_to_rgb(color_ramps.DRILL_TRACE_COLOUR)
     for name, colour in colours.items():
         assert nearest(colour, [trace]) > 25, name
-        for palette in ("viridis", "plasma", "inferno", "RdBu_r", "YlOrRd", "gray"):
+        for palette in (
+            "resistivity", "chargeability", "susceptibility", "magnetic_field",
+            "signed_geophysics", "geochemistry", "hillshade",
+        ):  # fmt: skip
             assert nearest(colour, ramp(palette)) > 12, (name, palette)
         assert nearest(colour, terrain) > 12, name
         assert nearest(colour, geology) > 10, name

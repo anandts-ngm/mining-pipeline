@@ -97,36 +97,40 @@ def test_the_trace_colour_is_one_no_data_is_drawn_in():
     def nearest(colours):
         return float(deltaE_ciede2000(np.repeat(trace, len(colours), 0), lab(colours)).min())
 
-    def ramp(name):
-        return [matplotlib.colormaps[name](t)[:3] for t in np.linspace(0, 1, 65)]
+    def ramp(key):
+        return [color_ramps.sample(key, t) for t in np.linspace(0, 1, 65)]
 
     geology = [
         matplotlib.colormaps[name](i)[:3]
         for name in color_ramps.GEOLOGY_PALETTES
         for i in range(matplotlib.colormaps[name].N)
     ]
-    # Far from the pXRF classes and resistivity (viridis), the chargeability, susceptibility,
-    # magnetic, surface geochemistry and terrain palettes, and apart from every geology unit.
-    assert nearest(ramp("viridis")) > 30
-    for name in ("plasma", "inferno", "RdBu_r", "YlOrRd", "gray"):
-        assert nearest(ramp(name)) > 15, name
+    # Far from the pXRF classes and samples (YlOrRd) and resistivity (viridis), the
+    # chargeability, susceptibility, magnetic and terrain palettes, and apart from every
+    # geology unit.
+    assert nearest(ramp("element_classes")) > 30 and nearest(ramp("resistivity")) > 30
+    for key in ("chargeability", "susceptibility", "magnetic_field", "signed_geophysics",
+                "geochemistry", "hillshade"):  # fmt: skip
+        assert nearest(ramp(key)) > 15, key
     assert nearest(geology) > 10
     style = drillhole_style({})
     assert style["actual_color"] == list(color_ramps.hex_to_rgb(color_ramps.DRILL_TRACE_COLOUR))
     assert style["planned_color"] != style["actual_color"]
 
 
-def test_the_classes_take_viridis_at_their_middles():
+def test_the_classes_take_the_geochemistry_palette_at_their_middles():
     scales = load_element_scales()
-    assert color_ramps.PALETTE_NAMES[scales.palette] == "viridis"
+    # The core pXRF classes read on the ramp every concentration of a view is drawn on.
+    assert color_ramps.PALETTE_NAMES[scales.palette] == "YlOrRd"
+    assert color_ramps.stops(scales.palette) == color_ramps.stops("geochemistry")
     colours = color_ramps.class_colours(scales.palette, len(scales.classes))
-    viridis = matplotlib.colormaps["viridis"]
-    # The standard's ramp is viridis resampled at 257 stops, a step at most off its source.
+    ylorrd = matplotlib.colormaps["YlOrRd"]
+    # The standard's ramp is YlOrRd resampled at 257 stops, a step at most off its source.
     np.testing.assert_allclose(
-        colours, [viridis((i + 0.5) / 6)[:3] for i in range(6)], atol=2.5 / 255
+        colours, [ylorrd((i + 0.5) / 6)[:3] for i in range(6)], atol=2.5 / 255
     )
     record = drill_pxrf_tracks.scale_record(scales, ["Zn", "Cu"], {"Mo": "why"}, REFERENCE)
-    assert record["opening"] == ["Cu"] and record["palette"] == "viridis"
+    assert record["opening"] == ["Cu"] and record["palette"] == "YlOrRd"
     assert [item["element"] for item in record["elements"]] == ["Zn", "Cu"]
     assert [item["colour"] for item in record["classes"]] == [list(c) for c in colours]
     assert record["not_offered"] == [{"element": "Mo", "reason": "why"}]
@@ -349,7 +353,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   check(drillLogs.trackMeshes.some(m=>m.hatch&&same(m.colour,drillStyle.missing_color)),'a reading off the reference scale is hatched grey');
   check(drillLogs.trackMeshes.every(m=>m.hatch||classes.some(c=>same(c,m.colour))||same(m.colour,drillStyle.qualified_color)),'tracks take only the classes, grey and hatching');
   const legend=document.getElementById('pxrf-legend').textContent;
-  check(legend.includes('Cu (ppm)')&&legend.includes('Vanta 801119 scale')&&legend.includes('370–940')&&legend.includes('viridis'),'the legend names the element, unit, scale and ranges: '+legend);
+  check(legend.includes('Cu (ppm)')&&legend.includes('Vanta 801119 scale')&&legend.includes('370–940')&&legend.includes('YlOrRd'),'the legend names the element, unit, scale and ranges: '+legend);
   check(document.getElementById('legend-layers').textContent.includes('Drill-hole trace'),'the legend names the trace');
   for(const element of ['Fe','Pb','Zn'])document.getElementById('pxrf-track-'+element).click();
   check(same(drillLogs.ticked,['Cu','Zn','Pb','Fe']),'tracks keep the scale order, not the order ticked: '+drillLogs.ticked);

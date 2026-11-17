@@ -8,7 +8,7 @@ import rasterio
 from affine import Affine
 from shapely.geometry import Point
 
-from mining_pipeline.products import magnetic_maps
+from mining_pipeline.products import color_ramps, magnetic_maps
 from tests.helpers.rasters import write_raster
 
 
@@ -66,12 +66,12 @@ def test_public_measured_maps_project_only_selected_quantity(
     layers = magnetic_maps.write_essential_maps(tmp_path, "test", package, [source])
     assert len(layers) == 1 and calls == [layer]
     style = layers[0].raster_style
-    # The residual keeps the reference field's datum, so its colours centre on the median.
-    centre = float(np.median([2.0, 0.0, 9.0]))  # the measured cells written below
-    assert style.color_scale.center == pytest.approx(centre)
-    assert style.maximum - centre == pytest.approx(centre - style.minimum)
-    assert style.color_scale.palette == "signed_geophysics"
-    assert style.color_scale.normalization == "centred"
+    # The residual keeps the reference field's datum, so it takes the rainbow on the
+    # percentile stretch of the measured cells written below.
+    low, high = np.percentile([2.0, 0.0, 9.0], color_ramps.STRETCH_PERCENTILES)
+    assert (style.minimum, style.maximum) == pytest.approx((low, high))
+    assert style.color_scale.palette == "magnetic_field"
+    assert style.color_scale.normalization == "linear"
     directory = magnetic_maps.map_directory(tmp_path, "test")
     scope = "ground" if ground else "airborne"
     with rasterio.open(directory / f"{scope}_observed_residual_tmi_v01.tif") as raster:

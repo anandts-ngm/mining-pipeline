@@ -168,5 +168,5 @@ def test_voxel_percentile_classes_follow_the_susceptibility_ramp(tmp_path):
         for position in (0.0, 0.25, 0.5, 0.75, 1.0)
     ]
     assert colours == expected
-    # inferno's peak colour
-    assert colours[-1] == "252,255,164,255"
+    # lapaz reversed: its most magnetic colour is the deep indigo
+    assert colours[-1] == "26,12,100,255"

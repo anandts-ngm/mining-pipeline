@@ -381,7 +381,7 @@ def test_a_programme_is_drawn_from_the_runs_own_tables(tmp_path):
     for words in (
         "chargeability plasma",
         "resistivity viridis",
-        "susceptibility inferno",
+        "susceptibility lapaz reversed",
         "YlOrRd",
     ):
         assert words in flat
@@ -955,7 +955,7 @@ def test_the_package_colours_come_from_the_shared_standard():
     assert {
         kind: color_ramps.PALETTE_NAMES[color_ramps.palette_of(quantity)]
         for kind, quantity in PANEL_QUANTITIES.items()
-    } == {"charge": "plasma", "rho": "viridis", "chi": "inferno"}
+    } == {"charge": "plasma", "rho": "viridis", "chi": "lapaz reversed"}
     # The soil classes on the plan step along the geochemistry palette.
     assert [colour for _, _, colour, _ in SOIL_CLASSES] == [
         "#{:02x}{:02x}{:02x}".format(

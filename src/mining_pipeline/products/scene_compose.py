@@ -342,17 +342,18 @@ def _doi_solid(body: dict, elevation_shift: float) -> dict:
 
 #: Where on its quantity's palette in the shared colour standard a shell is drawn: the wider
 #: halo and the tighter core of a percentile pair, then the absolute cutoffs from low to high.
-#: Magnetisation amplitude shares the magnetic palette with susceptibility, so it takes the
-#: brighter end and the two stay apart at the same level. Chargeability keeps to the yellow end
-#: of its palette: its middle is the magenta the susceptibility shells take, and an IP shell
-#: beside a magnetic one must not read as the same model. A joint IP model's conductors are drawn
+#: Susceptibility is drawn on lapaz reversed, where stronger is darker: its shells take the
+#: middle blues, whose darker core is still legible on the view's dark ground. Magnetisation
+#: amplitude shares that palette, so it takes the light beige end instead (its core the
+#: darker beige) and the two stay apart at the same level: the indigo end is lost on the dark
+#: view. Chargeability keeps to the yellow end of its palette, away from both. A joint IP model's conductors are drawn
 #: on the resistivity palette (viridis), where low resistivity is dark: the more conductive core
 #: is the darker violet, its halo the blue above it, both well away from the yellow chargeability
 #: shells beside them. Its resistors mirror them at the bright end of the same palette: the more
 #: resistive core the brighter yellow-green, its halo the green below it.
 SHELL_POSITIONS: dict[str, tuple[tuple[float, float], tuple[float, ...]]] = {
     "susceptibility": ((0.42, 0.62), (0.34, 0.5, 0.66)),
-    "mvi_amplitude": ((0.76, 0.92), (0.72, 0.84, 0.96)),
+    "mvi_amplitude": ((0.12, 0.24), (0.1, 0.18, 0.26)),
     "chargeability": ((0.8, 0.94), (0.88, 0.76, 0.98)),
     "conductivity": ((0.3, 0.12), (0.24, 0.16, 0.08)),
     "resistivity": ((0.7, 0.88), (0.76, 0.84, 0.92)),
@@ -379,7 +380,7 @@ def shell_colour(
 ) -> tuple[float, float, float]:
     """A shell's colour on its quantity's palette (``color_ramps``), so a body is drawn in the
     colour its model takes on the package sheets: susceptibility and magnetisation amplitude
-    inferno, chargeability plasma, conductivity and resistivity viridis. The core of a percentile
+    lapaz (reversed), chargeability plasma, conductivity and resistivity viridis. The core of a percentile
     pair sits beyond its halo, toward the end of the palette its quantity's anomaly lies at;
     absolute cutoffs step along it by ``rank``. A quantity without a palette position takes
     the categorical palette by ``index``."""

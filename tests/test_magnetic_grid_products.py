@@ -284,31 +284,27 @@ def test_a_draped_surface_follows_smoothed_terrain_and_stays_above_the_sources()
 
 
 @pytest.mark.parametrize(
-    ("name", "normalization", "limits"),
+    ("name", "normalization", "palette", "limits"),
     [
-        ("residual_tmi", "centred", None),
-        ("reduced_to_pole", "centred", None),
-        ("first_vertical_derivative", "symmetric", None),
-        ("second_vertical_derivative", "symmetric", None),
-        ("pseudo_gravity", "symmetric", None),
-        ("upward_50m", "centred", None),
-        ("horizontal_gradient", "linear", None),
-        ("analytic_signal", "linear", None),
-        ("tilt_derivative", "symmetric", (-90.0, 90.0)),
-        ("horizontal_tilt_angle", "linear", (0.0, 90.0)),
-        ("theta_map", "linear", (0.0, 1.0)),
+        ("residual_tmi", "linear", "magnetic_field", None),
+        ("reduced_to_pole", "linear", "magnetic_field", None),
+        ("first_vertical_derivative", "symmetric", "signed_geophysics", None),
+        ("second_vertical_derivative", "symmetric", "signed_geophysics", None),
+        ("pseudo_gravity", "symmetric", "signed_geophysics", None),
+        ("upward_50m", "linear", "magnetic_field", None),
+        ("horizontal_gradient", "linear", "magnetic_field", None),
+        ("analytic_signal", "linear", "magnetic_field", None),
+        ("tilt_derivative", "symmetric", "signed_geophysics", (-90.0, 90.0)),
+        ("horizontal_tilt_angle", "linear", "magnitude", (0.0, 90.0)),
+        ("theta_map", "linear", "magnitude", (0.0, 1.0)),
     ],
 )
-def test_every_grid_has_a_registered_colour_style(name, normalization, limits):
+def test_every_grid_has_a_registered_colour_style(name, normalization, palette, limits):
     values = np.linspace(0.1, 0.7, 50) if limits is not None else np.linspace(-3.0, 5.0, 50)
     scale = magnetic_grids.scale(name, values)
 
     assert scale.normalization == normalization
-    assert scale.palette == ("magnitude" if normalization == "linear" else "signed_geophysics")
-    if normalization == "centred":
-        centre = float(scale.center or 0.0)
-        assert centre == pytest.approx(float(np.median(values)))
-        assert scale.maximum - centre == pytest.approx(centre - scale.minimum)
+    assert scale.palette == palette
     assert scale.unit == interpretation.grid_product(name).unit
     if limits is not None:
         assert (scale.minimum, scale.maximum) == limits
@@ -318,18 +314,18 @@ def test_every_grid_has_a_registered_colour_style(name, normalization, limits):
     assert color_ramps.color_scale_from_dict(scale.as_dict()) == scale
 
 
-def test_fields_with_a_datum_are_centred_on_their_median_and_say_so():
+def test_fields_with_a_datum_take_the_rainbow_on_their_percentile_stretch():
     values = np.linspace(-160.0, -25.0, 200)
     scale = magnetic_grids.scale("residual_tmi", values)
-    assert scale.center == pytest.approx(float(np.median(values)))
-    assert "median" in scale.limits_basis and f"{scale.center:.4g}" in scale.limits_basis
-    # The neutral colour lands on the median, not on zero, and the data are not shifted.
-    middle = color_ramps.colourize([scale.center], scale)[0, :3]
-    np.testing.assert_array_equal(middle, color_ramps.lut("signed_geophysics", 257)[128])
-    assert scale.as_dict()["center"] == scale.center
+    # A block below the reference field's zero is drawn across the whole rainbow, its values
+    # unshifted: the stretch is the 2nd-98th percentiles, with no centre.
+    low, high = np.percentile(values, color_ramps.STRETCH_PERCENTILES)
+    assert (scale.minimum, scale.maximum) == pytest.approx((low, high))
+    assert scale.as_dict()["center"] is None and "percentile" in scale.limits_basis
+    ends = color_ramps.colourize([low, high], scale)[:, :3]
+    np.testing.assert_array_equal(ends, color_ramps.lut("magnetic_field", 257)[[0, 256]])
     tags = magnetic_grids.grid_tags("residual_tmi", values)
-    assert float(tags["colour_center"]) == pytest.approx(scale.center)
-    assert "colour_center" not in magnetic_grids.grid_tags("first_vertical_derivative", values)
+    assert "colour_center" not in tags and "geophysics rainbow" in tags["colour_style"]
     # The QGIS style carries the same scale.
     from mining_pipeline.products import qgis_project
 
@@ -425,8 +421,8 @@ def test_map_sheets_are_a4_pngs_with_the_shared_colour_bar(tmp_path):
     records = {record["product"]: record for record in methods["sheets"]}
     assert records["theta_map"]["color_scale"]["minimum"] == 0.0
     assert records["theta_map"]["color_scale"]["maximum"] == 1.0
-    assert records["residual_tmi"]["color_scale"]["palette_name"] == "RdBu_r"
-    assert set(methods["palettes"]) == {"RdBu_r", "cividis"}
+    assert records["residual_tmi"]["color_scale"]["palette_name"] == "geophysics rainbow"
+    assert set(methods["palettes"]) == {"geophysics rainbow", "cividis"}
 
     for sheet, record in zip(sheets, methods["sheets"], strict=True):
         with Image.open(sheet) as image:

@@ -330,8 +330,6 @@ def ramp_bar(
             MaxNLocator(nbins=8, symmetric=colour_scale.normalization == "symmetric")
         )
     (bar.set_xlim if horizontal else bar.set_ylim)(low, high)
-    if colour_scale.center is not None:
-        (bar.axvline if horizontal else bar.axhline)(colour_scale.center, color="black", lw=0.8)
     bar.tick_params(labelsize=size)
     bar.set_title(title, fontsize=size + 1, loc="left", pad=6)
     return bar

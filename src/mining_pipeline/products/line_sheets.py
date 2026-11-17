@@ -555,7 +555,9 @@ def _notes(c: _Context, d: _Drawing) -> list[str]:
             "resolved cells."
         )
     if d.profile:
-        centre = d.profile_scale.center if d.profile_scale is not None else None
+        centre = (
+            line_sheet_panels.profile_base(d.profile_scale) if d.profile_scale is not None else None
+        )
         notes.append(
             f"Magnetic field, {sheet.magnetic_grid_label}: filled from "
             f"{map_sheets.format_value(centre)} nT in its maps' colours "

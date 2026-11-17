@@ -164,6 +164,20 @@ wheels = [
 ]
 
 [[package]]
+name = "cmcrameri"
+version = "1.10"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "matplotlib" },
+    { name = "numpy" },
+    { name = "packaging" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/94/9e/43d76a835977e9d1b5cb1f9524004055c2d66a12406f91ef7262c83d1631/cmcrameri-1.10.tar.gz", hash = "sha256:38a776359040674cb4028695faf0121d0ccadb40eee0c9834eb4947674962b7e", size = 260605, upload-time = "2026-08-04T09:54:50.477Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/83/17/24e1d6d7a882a15fed5dcf7528891c9782613fd9a2ebe1bb426f4f1ef581/cmcrameri-1.10-py3-none-any.whl", hash = "sha256:0ccc9970fe35d74543bb8aeca5a5a97d8a09de71d2237d1bb714c9968cc2018d", size = 277668, upload-time = "2026-08-04T09:54:49.139Z" },
+]
+
+[[package]]
 name = "colorama"
 version = "0.4.6"
 source = { registry = "https://pypi.org/simple" }
@@ -821,6 +835,7 @@ version = "0.8.1"
 source = { editable = "." }
 dependencies = [
     { name = "affine" },
+    { name = "cmcrameri" },
     { name = "contourpy" },
     { name = "gempy" },
     { name = "geopandas" },
@@ -907,6 +922,7 @@ visualization = [
 requires-dist = [
     { name = "affine", specifier = ">=2.4" },
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.2,<2.0" },
+    { name = "cmcrameri", specifier = ">=1.9,<2" },
     { name = "contourpy", specifier = ">=1.2,<2" },
     { name = "cuda-pathfinder", marker = "(platform_machine == 'AMD64' and sys_platform == 'linux' and extra == 'gpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'gpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'gpu') or (platform_machine == 'x86_64' and sys_platform == 'win32' and extra == 'gpu')", specifier = "==1.8.3" },
     { name = "cupy-cuda13x", marker = "(platform_machine == 'AMD64' and sys_platform == 'linux' and extra == 'gpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'gpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'gpu') or (platform_machine == 'x86_64' and sys_platform == 'win32' and extra == 'gpu')", specifier = "==14.2.0" },
