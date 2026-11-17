@@ -18,6 +18,8 @@ from typer.testing import CliRunner
 from mining_pipeline.cli import app
 from mining_pipeline.engine.publication import web_site
 from mining_pipeline.engine.publication.web_site import (
+    DOCUMENTS,
+    VIEWS,
     LicenceState,
     SealedView,
     SiteError,
@@ -129,6 +131,9 @@ def test_a_licence_path_is_made_from_its_latin_name_or_given():
     for name in ("", "Хэсэг уул", "Kheseg уул", "--"):
         with pytest.raises(ValueError, match="name one with --licence"):
             licence_slug(name)
+    # public/documents/ holds the licences' documents, so no licence may take its name.
+    with pytest.raises(ValueError, match="folder of documents"):
+        licence_slug("Documents")
 
 
 def test_a_view_is_refused_unless_its_run_and_every_file_it_needs_are_sealed(
@@ -165,19 +170,16 @@ NKH, NKH_MN = (
 NU, NU_MN = "nergui-undur", "\u041d\u044d\u0440\u0433\u04af\u0439 \u04e9\u043d\u0434\u04e9\u0440"
 
 
-class FakeServer:
-    """A site folder in memory with the same contract as SshServer."""
+class FakeShelf:
+    """One shelf of a site folder in memory: each licence's releases, records and the one shown."""
 
-    def __init__(self, *, free_bytes: int = 10**12, corrupt: str | None = None) -> None:
-        self.free_bytes, self.corrupt = free_bytes, corrupt
+    def __init__(self) -> None:
         self.releases: dict[str, dict[str, dict[str, bytes]]] = {}
         self.records: dict[str, dict[str, dict]] = {}
         self.partial: dict[str, dict[str, dict[str, bytes]]] = {}
         self.current: dict[str, str] = {}
-        self.front: SiteFront | None = None
-        self.calls: list[str] = []
 
-    def state(self) -> SiteState:
+    def state(self) -> dict[str, LicenceState]:
         licences = {}
         for licence in sorted({*self.releases, *self.records, *self.partial}):
             releases, records = self.releases.get(licence, {}), self.records.get(licence, {})
@@ -190,42 +192,68 @@ class FakeServer:
                 entries=tuple(sorted(entries)),
                 record=records.get(current or ""),
             )
-        return SiteState(licences=licences, free_bytes=self.free_bytes)
+        return licences
 
-    def record(self, licence, release):
-        return self.records.get(licence, {}).get(release)
 
-    def receive(self, licence, release, files):
-        self.calls.append(f"receive {licence} {release}")
+class FakeServer:
+    """A site folder in memory with the same contract as SshServer.
+
+    ``releases``, ``records``, ``partial`` and ``current`` are the views' shelf; ``documents``
+    is the documents' shelf.
+    """
+
+    def __init__(self, *, free_bytes: int = 10**12, corrupt: str | None = None) -> None:
+        self.free_bytes, self.corrupt = free_bytes, corrupt
+        self.shelves = {VIEWS: FakeShelf(), DOCUMENTS: FakeShelf()}
+        views = self.shelves[VIEWS]
+        self.releases, self.records = views.releases, views.records
+        self.partial, self.current = views.partial, views.current
+        self.documents = self.shelves[DOCUMENTS]
+        self.front: SiteFront | None = None
+        self.calls: list[str] = []
+
+    def state(self) -> SiteState:
+        return SiteState(
+            licences=self.shelves[VIEWS].state(),
+            free_bytes=self.free_bytes,
+            documents=self.shelves[DOCUMENTS].state(),
+        )
+
+    def record(self, licence, release, shelf=VIEWS):
+        return self.shelves[shelf].records.get(licence, {}).get(release)
+
+    def receive(self, licence, release, files, shelf=VIEWS):
+        self.calls.append(f"receive {shelf.folder} {licence} {release}")
         received = {item.name: item.source.read_bytes() for item in files}
         if self.corrupt:
             received[self.corrupt] = b"changed on the way"
-        self.partial.setdefault(licence, {})[release] = received
+        self.shelves[shelf].partial.setdefault(licence, {})[release] = received
         return {name: hashlib.sha256(data).hexdigest() for name, data in received.items()}
 
-    def discard(self, licence, release):
-        self.calls.append(f"discard {licence} {release}")
-        del self.partial[licence][release]
+    def discard(self, licence, release, shelf=VIEWS):
+        self.calls.append(f"discard {shelf.folder} {licence} {release}")
+        del self.shelves[shelf].partial[licence][release]
 
-    def activate(self, licence, release, record, remove, front):
-        self.calls.append(f"activate {licence} {release}")
-        self.releases.setdefault(licence, {})[release] = self.partial[licence].pop(release)
-        self.records.setdefault(licence, {})[release] = record
-        self.current[licence] = release
+    def activate(self, licence, release, record, remove, front, shelf=VIEWS):
+        self.calls.append(f"activate {shelf.folder} {licence} {release}")
+        held = self.shelves[shelf]
+        held.releases.setdefault(licence, {})[release] = held.partial[licence].pop(release)
+        held.records.setdefault(licence, {})[release] = record
+        held.current[licence] = release
         self.front = front
         for entry in remove:
             name = entry.removesuffix(".json").removesuffix(".partial")
             if entry.endswith(".partial"):
-                del self.partial[licence][name]
+                del held.partial[licence][name]
             elif entry.endswith(".json"):
-                del self.records[licence][name]
+                del held.records[licence][name]
             else:
-                del self.releases[licence][name]
+                del held.releases[licence][name]
 
-    def switch(self, licence, release, front):
-        self.calls.append(f"switch {licence} {release}")
-        assert release in self.releases[licence]
-        self.current[licence] = release
+    def switch(self, licence, release, front, shelf=VIEWS):
+        self.calls.append(f"switch {shelf.folder} {licence} {release}")
+        assert release in self.shelves[shelf].releases[licence]
+        self.shelves[shelf].current[licence] = release
         self.front = front
 
     def refresh(self, front):
@@ -400,7 +428,7 @@ def test_an_upload_that_differs_from_the_seal_is_discarded_and_nothing_switches(
         publish(_view(tmp_path, "scene-r2"), target, server, now=_at(2))
     assert server.current[NKH] == first and server.front is shown
     assert server.partial[NKH] == {}
-    assert server.calls[-1] == f"discard {NKH} 20261111T020000Z_scene-r2"
+    assert server.calls[-1] == f"discard releases {NKH} 20261111T020000Z_scene-r2"
 
 
 def test_a_publish_checks_space_and_a_dry_run_changes_nothing(tmp_path):
@@ -518,17 +546,26 @@ def _ssh(answers):
 def test_ssh_sends_each_step_as_a_script_and_the_release_as_a_tar_stream(tmp_path):
     shown = "20261111T010000Z_scene-r1"
     record = {"release": shown, "run_id": "scene-r1", "names": {"en": "Nudengiin Khar"}}
+    papers = "20261111T013000Z_documents"
+    papers_record = {"release": papers, "documents": [{"file": "r/a.pdf"}]}
     state = (
-        f"free_kib\t2048\nlicence\t{NKH}\nentry\t{NKH}\t{shown}\nentry\t{NKH}\t{shown}.json\n"
+        f"free_kib\t2048\nreleases\tlicence\t{NKH}\nreleases\tentry\t{NKH}\t{shown}\n"
+        f"releases\tentry\t{NKH}\t{shown}.json\n"
         # A release left at the top of releases/ by the earlier one-view layout is no licence.
-        "licence\t20261101T000000Z_old\nentry\t20261101T000000Z_old\tindex.html\n"
-        f"current\t{NKH}\t../releases/{NKH}/{shown}\nrecord\t{NKH}\t{json.dumps(record)}\n"
+        "releases\tlicence\t20261101T000000Z_old\n"
+        "releases\tentry\t20261101T000000Z_old\tindex.html\n"
+        f"releases\tcurrent\t{NKH}\t../releases/{NKH}/{shown}\n"
+        f"releases\trecord\t{NKH}\t{json.dumps(record)}\n"
         # A link the site command did not make shows no release of the site's.
-        "current\tstray\t/srv/elsewhere\n"
+        "releases\tcurrent\tstray\t/srv/elsewhere\n"
+        f"documents\tlicence\t{NKH}\ndocuments\tentry\t{NKH}\t{papers}\n"
+        f"documents\tcurrent\t{NKH}\t../../documents/{NKH}/{papers}\n"
+        f"documents\trecord\t{NKH}\t{json.dumps(papers_record)}\n"
     )
     view = _view(tmp_path, "scene-r2")
     sums = "".join(f"{item.sha256}  ./{item.name}\n" for item in view.files)
     answers = [(0, state), (0, ""), (0, sums), (0, ""), (0, json.dumps(record)), (0, ""), (0, "")]
+    answers += [(0, ""), (0, "")]
     server, started = _ssh(answers)
 
     observed = server.state()
@@ -540,7 +577,15 @@ def test_ssh_sends_each_step_as_a_script_and_the_release_as_a_tar_stream(tmp_pat
             "stray": LicenceState(),
         },
         free_bytes=2048 * 1024,
+        documents={
+            NKH: LicenceState(
+                current=papers, releases=(papers,), entries=(papers,), record=papers_record
+            )
+        },
     )
+    # Both shelves are listed, each line under its folder's name.
+    listing = started[0].stdin.getvalue().decode()
+    assert listing.endswith("list_shelf releases public\nlist_shelf documents public/documents\n")
     release = "20261111T020000Z_scene-r2"
     assert server.receive(NKH, release, view.files) == {
         item.name: item.sha256 for item in view.files
@@ -552,6 +597,9 @@ def test_ssh_sends_each_step_as_a_script_and_the_release_as_a_tar_stream(tmp_pat
     assert server.record(NKH, shown) == record
     server.switch(NKH, shown, front)
     server.refresh(front)
+    later = "20261111T020000Z_documents"
+    server.activate(NKH, later, {"release": later}, [f"{papers}.partial"], front, DOCUMENTS)
+    server.switch(NKH, papers, front, DOCUMENTS)
 
     for process in started:
         assert process.argv[:-2] == [
@@ -568,7 +616,7 @@ def test_ssh_sends_each_step_as_a_script_and_the_release_as_a_tar_stream(tmp_pat
             "IdentitiesOnly=yes",
         ]
         assert process.argv[-2] == "publisher@192.0.2.8"
-    reading, upload, check, show, reread, switch, rewrite = started
+    reading, upload, check, show, reread, switch, rewrite, papers_shown, papers_back = started
     assert reading.argv[-1] == "sh -s"
     assert "cd /srv/mining-view\n" in reading.stdin.getvalue().decode()
     partial = f"/srv/mining-view/releases/{NKH}/{release}.partial"
@@ -603,6 +651,19 @@ def test_ssh_sends_each_step_as_a_script_and_the_release_as_a_tar_stream(tmp_pat
     assert f"mv -T -- public/.{NKH}.new public/{NKH}\n" in switch.stdin.getvalue().decode()
     rewritten = rewrite.stdin.getvalue().decode()
     assert f"{manifest}\n" in rewritten and "public/.nudengiin" not in rewritten
+    # The documents' shelf: its own folder, links under public/documents/ that climb two levels.
+    script = papers_shown.stdin.getvalue().decode()
+    order = [
+        f"mv -T -- documents/{NKH}/{later}.partial documents/{NKH}/{later}\n",
+        f"ln -sfn -- ../../documents/{NKH}/{later} public/documents/.{NKH}.new\n",
+        f"mv -T -- public/documents/.{NKH}.new public/documents/{NKH}\n",
+        "mv -T -- public/.site.json.new public/site.json\n",
+        f"rm -rf -- documents/{NKH}/{papers}.partial\n",
+    ]
+    assert [script.index(line) for line in order] == sorted(script.index(line) for line in order)
+    assert "mkdir -p public/documents\n" in script
+    back = papers_back.stdin.getvalue().decode()
+    assert f"ln -sfn -- ../../documents/{NKH}/{papers} public/documents/.{NKH}.new\n" in back
 
 
 def test_the_front_files_reach_the_disk_exactly_through_a_posix_shell(tmp_path):
@@ -630,6 +691,40 @@ def test_the_front_files_reach_the_disk_exactly_through_a_posix_shell(tmp_path):
         "index.html",
         "site.json",
     ]
+
+
+def test_the_state_script_lists_each_shelf_through_a_posix_shell(tmp_path):
+    shell = shutil.which("sh")
+    if shell is None:
+        pytest.skip("a POSIX sh is needed to run the site's scripts")
+    root = tmp_path / "site"
+    view, papers = "20261111T010000Z_scene-r1", "20261111T020000Z_documents"
+    for folder, release in (("releases", view), ("documents", papers)):
+        (root / folder / NKH / release).mkdir(parents=True)
+        (root / folder / NKH / release / "index.html").write_text("page", encoding="utf-8")
+        (root / folder / NKH / f"{release}.json").write_text("{}", encoding="utf-8")
+    (root / "documents" / NKH / "20261111T030000Z_documents.partial").mkdir()
+    (root / "public" / "documents").mkdir(parents=True)
+    # The links are left out: making one needs a privilege Windows rarely grants. The root is
+    # the test's folder, which the inventory's rule for a server's folder would refuse.
+    site = web_site.WebSite.model_construct(**{**_target().site.__dict__, "root": root.as_posix()})
+    target = SiteTarget(site, "localhost", 22, "publisher", None)
+
+    def popen(argv, **kwargs):
+        assert argv[-1] == "sh -s"
+        return subprocess.Popen([shell, "-s"], **kwargs)
+
+    observed = SshServer(target, ssh="ssh", popen=popen).state()
+    assert observed.licences == {
+        NKH: LicenceState(releases=(view,), entries=(view, f"{view}.json"))
+    }
+    assert observed.documents == {
+        NKH: LicenceState(
+            releases=(papers,),
+            entries=(papers, f"{papers}.json", "20261111T030000Z_documents.partial"),
+        )
+    }
+    assert observed.free_bytes > 0
 
 
 def test_a_failing_step_reports_the_servers_message(tmp_path):

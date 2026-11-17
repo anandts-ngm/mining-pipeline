@@ -1,22 +1,28 @@
 """Publish the 3-D views of sealed runs to a static web site over SSH, one view per licence.
 
 A site is a folder on a server (``root`` in the site's entry). The web server serves only its
-``public/`` folder, which holds three kinds of entries:
+``public/`` folder, which holds these entries:
 
 - ``public/<licence>``, a symbolic link to the release of that licence shown, so the view of
   Nudengiin Khar is at ``/nudengiin-khar/``;
+- ``public/documents/<licence>``, a symbolic link to the licence's documents release shown (its
+  QGIS project and package PDFs, published by ``site_documents``), so they are at
+  ``/documents/nudengiin-khar/``;
 - ``public/site.json``, the site's manifest: every licence shown, its names in each language, its
-  path, the release and run it shows and which licence the site opens on. The viewer reads it to
-  offer the other licences from the licence's name in its toolbar;
+  path, the release and run it shows, its documents and which licence the site opens on. The
+  viewer reads it to offer the other licences from the licence's name in its toolbar, and the
+  licence's documents from its Documents button;
 - ``public/index.html``, a page that sends a visitor of the site's root on to that licence.
 
 ``releases/<licence>/<release>/`` holds one published view, with its page as ``index.html``,
-and ``releases/<licence>/<release>.json`` records the run it came from. A publish copies the
-view's files into ``releases/<licence>/<release>.partial``, checks every byte that arrived
-against the run's seal, and only then renames the folder, points the licence's link at it and
-replaces the manifest and the front page, each in one rename, so a visitor sees the old view or
-the new one and never a mixture. The releases before it stay for a rollback until more than
-``keep_releases`` of the licence are held.
+and ``releases/<licence>/<release>.json`` records the run it came from; ``documents/<licence>/``
+holds the licence's documents releases the same way. A view and its documents are two shelves
+(``VIEWS`` and ``DOCUMENTS``) handled alike: a publish copies the release's files into
+``<release>.partial`` beside the others, checks every byte that arrived against the runs' seals,
+and only then renames the folder, points the licence's link at it and replaces the manifest and
+the front page, each in one rename, so a visitor sees the old release or the new one and never a
+mixture. The releases before it stay for a rollback until more than ``keep_releases`` of the
+licence on that shelf are held.
 
 The manifest and the front page are written whole from what the site shows each time a publish,
 a rollback or a refresh changes it, so they never drift from the links. Two publishes to one site
@@ -46,6 +52,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import IO, Any, Protocol
+from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -75,12 +82,40 @@ class SiteError(RuntimeError):
     """A site could not be read, published or switched."""
 
 
-def _licence(name: str) -> str:
+@dataclass(frozen=True)
+class Shelf:
+    """Where one kind of a licence's releases is kept on a site, and where the one shown is linked.
+
+    The releases are ``<folder>/<licence>/<release>/`` under the site's root and the one shown is
+    the link ``<links>/<licence>``, whose target is relative, so the site's folder can move.
+    """
+
+    folder: str
+    links: str
+
+    @property
+    def back(self) -> str:
+        """The way from the links' folder up to the site's root."""
+        return "/".join(".." for _ in PurePosixPath(self.links).parts)
+
+    def path(self, licence: str) -> str:
+        """The licence's address on the site: its link's place under ``public/``."""
+        return "/" + "".join(f"{part}/" for part in (*PurePosixPath(self.links).parts[1:], licence))
+
+
+VIEWS = Shelf("releases", "public")
+DOCUMENTS = Shelf("documents", "public/documents")
+
+
+def licence_path(name: str) -> str:
     if not LICENCE_PATTERN.fullmatch(name):
         raise ValueError(
             f"not a licence name for the site's paths (lower-case words joined by hyphens): "
             f"{name!r}"
         )
+    # The documents' links have a folder of that name beside the licences' links.
+    if name == PurePosixPath(DOCUMENTS.links).name:
+        raise ValueError(f"{name!r} is the site's folder of documents, not a licence name")
     return name
 
 
@@ -96,7 +131,7 @@ def licence_slug(name: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", folded.lower()).strip("-")
     if not folded.isascii() or not slug:
         raise ValueError(f"the licence's name {name!r} gives no path; name one with --licence")
-    return _licence(slug)
+    return licence_path(slug)
 
 
 class WebSite(BaseModel):
@@ -131,10 +166,10 @@ class WebSite(BaseModel):
     @field_validator("default_licence")
     @classmethod
     def _licence_path(cls, value: str | None) -> str | None:
-        return None if value is None else _licence(value)
+        return None if value is None else licence_path(value)
 
-    def licence_url(self, licence: str) -> str:
-        return f"{self.url.rstrip('/')}/{licence}/"
+    def licence_url(self, licence: str, shelf: Shelf = VIEWS) -> str:
+        return f"{self.url.rstrip('/')}{shelf.path(licence)}"
 
 
 class _Login(BaseModel):
@@ -234,7 +269,7 @@ def _holds_scene(path: Path) -> bool:
     return 'id="scene"' in path.read_text(encoding="utf-8", errors="replace")
 
 
-def _view_name(relative: str) -> str:
+def served_name(relative: str) -> str:
     # The names reach the server's tar and sha256sum, whose output escapes a backslash or a line
     # break; a name without them reads back exactly as it was sent.
     if any(character in relative for character in "\\\r\n") or not relative.isprintable():
@@ -307,7 +342,7 @@ def sealed_view(run_folder: Path, artifact: str | None = None) -> SealedView:
             raise ValueError(
                 f"the view links outside its own folder, which a site cannot serve: {link}"
             )
-        name = _view_name(path.relative_to(base).as_posix())
+        name = served_name(path.relative_to(base).as_posix())
         if path != page and name == PAGE:
             raise ValueError(f"the view's folder holds its own {PAGE}, which the page replaces")
         needed.setdefault(path, name)
@@ -357,13 +392,17 @@ class LicenceState:
 
 @dataclass(frozen=True)
 class SiteState:
-    """What the site folder holds: each licence's releases, and the free space."""
+    """What the site folder holds: each licence's views and documents, and the free space."""
 
     licences: Mapping[str, LicenceState]
     free_bytes: int
+    documents: Mapping[str, LicenceState] = field(default_factory=dict)
 
-    def licence(self, name: str) -> LicenceState:
-        return self.licences.get(name, LicenceState())
+    def shelf(self, shelf: Shelf = VIEWS) -> Mapping[str, LicenceState]:
+        return self.documents if shelf == DOCUMENTS else self.licences
+
+    def licence(self, name: str, shelf: Shelf = VIEWS) -> LicenceState:
+        return self.shelf(shelf).get(name, LicenceState())
 
 
 @dataclass(frozen=True)
@@ -377,11 +416,13 @@ class SiteFront:
 class SiteServer(Protocol):
     def state(self) -> SiteState: ...
 
-    def record(self, licence: str, release: str) -> dict[str, Any] | None: ...
+    def record(self, licence: str, release: str, shelf: Shelf = VIEWS) -> dict[str, Any] | None: ...
 
-    def receive(self, licence: str, release: str, files: Sequence[ViewFile]) -> dict[str, str]: ...
+    def receive(
+        self, licence: str, release: str, files: Sequence[ViewFile], shelf: Shelf = VIEWS
+    ) -> dict[str, str]: ...
 
-    def discard(self, licence: str, release: str) -> None: ...
+    def discard(self, licence: str, release: str, shelf: Shelf = VIEWS) -> None: ...
 
     def activate(
         self,
@@ -390,9 +431,12 @@ class SiteServer(Protocol):
         record: dict[str, Any],
         remove: Sequence[str],
         front: SiteFront,
+        shelf: Shelf = VIEWS,
     ) -> None: ...
 
-    def switch(self, licence: str, release: str, front: SiteFront) -> None: ...
+    def switch(
+        self, licence: str, release: str, front: SiteFront, shelf: Shelf = VIEWS
+    ) -> None: ...
 
     def refresh(self, front: SiteFront) -> None: ...
 
@@ -402,7 +446,7 @@ def _is_release(name: str) -> bool:
     return RELEASE_PATTERN.fullmatch(name) is not None and not name.endswith((".json", ".partial"))
 
 
-def _release(name: str) -> str:
+def release_name(name: str) -> str:
     if not _is_release(name):
         raise SiteError(f"not a release name: {name!r}")
     return name
@@ -428,12 +472,17 @@ def _pruned(state: LicenceState, release: str, keep: int) -> list[str]:
     return sorted(remove)
 
 
-def site_front(site: WebSite, licences: Mapping[str, LicenceState]) -> SiteFront:
-    """The manifest and front page of a site showing ``licences``.
+def site_front(
+    site: WebSite,
+    licences: Mapping[str, LicenceState],
+    documents: Mapping[str, LicenceState] | None = None,
+) -> SiteFront:
+    """The manifest and front page of a site showing ``licences`` and their ``documents``.
 
     Each licence with a release shown is listed, in the order of its path, with the names, run
-    and time its release's record holds. The site opens on the inventory's ``default_licence``
-    when that licence is shown, else on the first listed.
+    and time its release's record holds, and the documents its documents release lists when one
+    is shown. The site opens on the inventory's ``default_licence`` when that licence is shown,
+    else on the first listed.
     """
 
     listed: list[dict[str, Any]] = []
@@ -442,16 +491,18 @@ def site_front(site: WebSite, licences: Mapping[str, LicenceState]) -> SiteFront
         record = state.record or {}
         names = {str(key): str(value) for key, value in (record.get("names") or {}).items()}
         names.setdefault("en", licence)
-        listed.append(
-            {
-                "licence": licence,
-                "path": f"/{licence}/",
-                "names": names,
-                "release": state.current,
-                "run_id": record.get("run_id"),
-                "published_at": record.get("published_at"),
-            }
-        )
+        entry = {
+            "licence": licence,
+            "path": VIEWS.path(licence),
+            "names": names,
+            "release": state.current,
+            "run_id": record.get("run_id"),
+            "published_at": record.get("published_at"),
+        }
+        shown = (documents or {}).get(licence)
+        if shown is not None and shown.current:
+            entry["documents"] = _documents_entry(licence, shown)
+        listed.append(entry)
     if not listed:
         raise SiteError(f"site {site.name} shows no licence yet")
     opening = next((item for item in listed if item["licence"] == site.default_licence), listed[0])
@@ -471,20 +522,107 @@ def site_front(site: WebSite, licences: Mapping[str, LicenceState]) -> SiteFront
     return SiteFront(manifest, page)
 
 
-def _with(
-    state: SiteState, licence: str, release: str, record: dict[str, Any] | None
-) -> dict[str, LicenceState]:
-    return {**state.licences, licence: LicenceState(release, record=record)}
+def _documents_entry(licence: str, state: LicenceState) -> dict[str, Any]:
+    """A licence's documents as the manifest lists them, from its documents release's record.
+
+    The record lists each document with its ``file`` in the release, ``kind``, ``title``,
+    ``what``, ``run_id``, ``bytes`` and ``sha256``; each gets the address it is served at.
+    """
+
+    record = state.record or {}
+    path = DOCUMENTS.path(licence)
+    return {
+        "path": path,
+        "release": state.current,
+        "published_at": record.get("published_at"),
+        "files": [
+            {
+                "kind": item.get("kind"),
+                "title": item.get("title"),
+                "what": item.get("what"),
+                "run_id": item.get("run_id"),
+                "file": item["file"],
+                "url": path + quote(item["file"]),
+                "bytes": item.get("bytes"),
+                "sha256": item.get("sha256"),
+            }
+            for item in record.get("documents") or []
+        ],
+    }
 
 
-def _only_licence(state: SiteState, target: SiteTarget) -> str:
-    held = sorted(name for name, item in state.licences.items() if item.releases)
+def front_with(
+    target: SiteTarget,
+    state: SiteState,
+    licence: str,
+    release: str,
+    record: dict[str, Any] | None,
+    shelf: Shelf = VIEWS,
+) -> SiteFront:
+    """The site's front once ``release`` of ``licence`` is shown on ``shelf``."""
+
+    views, documents = dict(state.licences), dict(state.documents)
+    (documents if shelf == DOCUMENTS else views)[licence] = LicenceState(release, record=record)
+    return site_front(target.site, views, documents)
+
+
+def _only_licence(state: SiteState, target: SiteTarget, shelf: Shelf = VIEWS) -> str:
+    held = sorted(name for name, item in state.shelf(shelf).items() if item.releases)
     if len(held) != 1:
         raise SiteError(
-            f"{target.site.root} holds releases of {len(held)} licences "
+            f"{target.site.root}/{shelf.folder} holds releases of {len(held)} licences "
             f"({', '.join(held) or 'none'}); name one with --licence"
         )
     return held[0]
+
+
+def plan_release(
+    target: SiteTarget,
+    state: SiteState,
+    licence: str,
+    release: str,
+    size_bytes: int,
+    shelf: Shelf = VIEWS,
+) -> list[str]:
+    """The entries showing ``release`` removes, once the site is known to have room for it."""
+
+    held = state.licence(licence, shelf)
+    if release in held.entries or f"{release}.partial" in held.entries:
+        raise SiteError(f"release {release} of {licence} already exists on {target.address}")
+    needed = size_bytes + SPACE_MARGIN_BYTES
+    if state.free_bytes < needed:
+        raise SiteError(
+            f"{target.address} has {state.free_bytes:,} bytes free for {target.site.root}; "
+            f"the release needs {needed:,} with its margin"
+        )
+    return _pruned(held, release, target.site.keep_releases)
+
+
+def upload_release(
+    target: SiteTarget,
+    server: SiteServer,
+    licence: str,
+    release: str,
+    files: Sequence[ViewFile],
+    shelf: Shelf = VIEWS,
+) -> dict[str, str]:
+    """Copy ``files`` into the release's unfinished folder and check every byte that arrived.
+
+    An upload that differs from the seals in any file, or holds a file more or less, is removed
+    again and nothing is switched.
+    """
+
+    received = server.receive(licence, release, files, shelf)
+    expected = {item.name: item.sha256 for item in files}
+    if received != expected:
+        server.discard(licence, release, shelf)
+        changed = sorted(name for name in expected if received.get(name) != expected[name])
+        extra = sorted(set(received) - set(expected))
+        raise SiteError(
+            f"the upload to {target.address} does not match the run's seal "
+            f"(differing or missing: {changed}, unexpected: {extra}); nothing was switched"
+        )
+    return expected
 
 
 def publish(
@@ -502,19 +640,10 @@ def publish(
     """
 
     moment = (now or datetime.now(UTC)).astimezone(UTC)
-    licence = _licence(licence) if licence else licence_slug(view.names.get("en", ""))
-    release = _release(f"{moment:%Y%m%dT%H%M%SZ}_{view.run_id}")
+    licence = licence_path(licence) if licence else licence_slug(view.names.get("en", ""))
+    release = release_name(f"{moment:%Y%m%dT%H%M%SZ}_{view.run_id}")
     state = server.state()
-    held = state.licence(licence)
-    if release in held.entries or f"{release}.partial" in held.entries:
-        raise SiteError(f"release {release} of {licence} already exists on {target.address}")
-    needed = view.size_bytes + SPACE_MARGIN_BYTES
-    if state.free_bytes < needed:
-        raise SiteError(
-            f"{target.address} has {state.free_bytes:,} bytes free for {target.site.root}; "
-            f"the release needs {needed:,} with its margin"
-        )
-    remove = _pruned(held, release, target.site.keep_releases)
+    remove = plan_release(target, state, licence, release, view.size_bytes)
     report: dict[str, Any] = {
         "site": target.site.name,
         "licence": licence,
@@ -527,22 +656,13 @@ def publish(
         "qaqc_pending": view.qaqc_pending,
         "files": len(view.files),
         "bytes": view.size_bytes,
-        "previous": held.current,
+        "previous": state.licence(licence).current,
         "removes": remove,
         "dry_run": dry_run,
     }
     if dry_run:
         return report
-    received = server.receive(licence, release, view.files)
-    expected = {item.name: item.sha256 for item in view.files}
-    if received != expected:
-        server.discard(licence, release)
-        changed = sorted(name for name in expected if received.get(name) != expected[name])
-        extra = sorted(set(received) - set(expected))
-        raise SiteError(
-            f"the upload to {target.address} does not match the run's seal "
-            f"(differing or missing: {changed}, unexpected: {extra}); nothing was switched"
-        )
+    expected = upload_release(target, server, licence, release, view.files)
     record = {
         "release": release,
         "licence": licence,
@@ -557,24 +677,29 @@ def publish(
         "qaqc_pending": view.qaqc_pending,
         "files": expected,
     }
-    front = site_front(target.site, _with(state, licence, release, record))
+    front = front_with(target, state, licence, release, record)
     server.activate(licence, release, record, remove, front)
     return report
 
 
 def rollback(
-    target: SiteTarget, server: SiteServer, licence: str | None = None, to: str | None = None
+    target: SiteTarget,
+    server: SiteServer,
+    licence: str | None = None,
+    to: str | None = None,
+    *,
+    shelf: Shelf = VIEWS,
 ) -> dict[str, Any]:
-    """Show release ``to`` of ``licence``, or the newest release older than the one shown.
+    """Show release ``to`` of ``licence`` on ``shelf``, or the newest older than the one shown.
 
-    ``licence`` may be left out while the site holds releases of one licence only.
+    ``licence`` may be left out while the shelf holds releases of one licence only.
     """
 
     state = server.state()
-    licence = _licence(licence) if licence else _only_licence(state, target)
-    held = state.licence(licence)
+    licence = licence_path(licence) if licence else _only_licence(state, target, shelf)
+    held = state.licence(licence, shelf)
     if to is not None:
-        release = _release(to)
+        release = release_name(to)
         if release not in held.releases:
             raise SiteError(f"{target.site.root} holds no complete release {release} of {licence}")
     else:
@@ -586,12 +711,13 @@ def rollback(
         release = older[-1]
     if release == held.current:
         raise SiteError(f"release {release} of {licence} is already shown")
-    record = server.record(licence, release)
-    server.switch(licence, release, site_front(target.site, _with(state, licence, release, record)))
+    record = server.record(licence, release, shelf)
+    front = front_with(target, state, licence, release, record, shelf)
+    server.switch(licence, release, front, shelf)
     return {
         "site": target.site.name,
         "licence": licence,
-        "url": target.site.licence_url(licence),
+        "url": target.site.licence_url(licence, shelf),
         "shown": release,
         "previous": held.current,
     }
@@ -604,7 +730,8 @@ def refresh(target: SiteTarget, server: SiteServer) -> dict[str, Any]:
     ``default_licence``.
     """
 
-    front = site_front(target.site, server.state().licences)
+    state = server.state()
+    front = site_front(target.site, state.licences, state.documents)
     server.refresh(front)
     return {
         "site": target.site.name,
@@ -614,32 +741,52 @@ def refresh(target: SiteTarget, server: SiteServer) -> dict[str, Any]:
     }
 
 
+def _documents_status(target: SiteTarget, licence: str, held: LicenceState) -> dict[str, Any]:
+    record = held.record or {}
+    files = record.get("documents") or []
+    return {
+        "url": target.site.licence_url(licence, DOCUMENTS),
+        "shown": held.current,
+        "published_at": record.get("published_at"),
+        "files": len(files),
+        "bytes": sum(int(item.get("bytes") or 0) for item in files),
+        "runs": list(dict.fromkeys(item.get("run_id") for item in files)),
+        "releases": list(held.releases),
+    }
+
+
 def status(target: SiteTarget, server: SiteServer, licence: str | None = None) -> dict[str, Any]:
     state = server.state()
     if licence is not None:
-        _licence(licence)
+        licence_path(licence)
     shown = {name: item for name, item in state.licences.items() if item.current}
+    licences: dict[str, Any] = {}
+    for name in sorted({*state.licences, *state.documents}):
+        if licence not in (None, name):
+            continue
+        view = state.licence(name)
+        licences[name] = {
+            "url": target.site.licence_url(name),
+            "shown": view.current,
+            "shown_record": view.record,
+            "releases": list(view.releases),
+        }
+        if state.licence(name, DOCUMENTS).entries:
+            documents = _documents_status(target, name, state.licence(name, DOCUMENTS))
+            licences[name]["documents"] = documents
     return {
         "site": target.site.name,
         "url": target.site.url,
         "server": f"{target.user}@{target.address}:{target.site.root}",
         "default": site_front(target.site, shown).manifest["default"] if shown else None,
-        "licences": {
-            name: {
-                "url": target.site.licence_url(name),
-                "shown": item.current,
-                "shown_record": item.record,
-                "releases": list(item.releases),
-            }
-            for name, item in sorted(state.licences.items())
-            if licence in (None, name)
-        },
+        "licences": licences,
         "free_bytes": state.free_bytes,
     }
 
 
-# The site's root holds releases/<licence>/ and public/; anything else in releases/ (a release
-# left at its top by an earlier layout) is listed but not read as a licence.
+# The site's root holds a folder per shelf (releases/<licence>/, documents/<licence>/) and
+# public/; anything else in a shelf's folder (a release left at the top of releases/ by an earlier
+# layout) is listed but not read as a licence. Each line of a shelf starts with its folder's name.
 _STATE_SCRIPT = """\
 set -eu
 cd {root}
@@ -648,31 +795,35 @@ if ! test -w .; then
     exit 3
 fi
 printf 'free_kib\\t%s\\n' "$(df -Pk . | awk 'NR == 2 {{print $4}}')"
-for folder in releases/*; do
-    test -d "$folder" || continue
-    licence=${{folder#releases/}}
-    printf 'licence\\t%s\\n' "$licence"
-    for entry in "$folder"/*; do
-        if test -e "$entry"; then printf 'entry\\t%s\\t%s\\n' "$licence" "${{entry#"$folder"/}}"; fi
+list_shelf() {{
+    for folder in "$1"/*; do
+        test -d "$folder" || continue
+        licence=${{folder#"$1"/}}
+        printf '%s\\tlicence\\t%s\\n' "$1" "$licence"
+        for entry in "$folder"/*; do
+            if test -e "$entry"; then
+                printf '%s\\tentry\\t%s\\t%s\\n' "$1" "$licence" "${{entry#"$folder"/}}"
+            fi
+        done
     done
-done
-for link in public/*; do
-    test -L "$link" || continue
-    licence=${{link#public/}}
-    target=$(readlink "$link")
-    printf 'current\\t%s\\t%s\\n' "$licence" "$target"
-    record="releases/$licence/${{target##*/}}.json"
-    if test -f "$record"; then
-        printf 'record\\t%s\\t' "$licence"
-        tr -d '\\n' < "$record"
-        printf '\\n'
-    fi
-done
-"""
+    for link in "$2"/*; do
+        test -L "$link" || continue
+        licence=${{link#"$2"/}}
+        target=$(readlink "$link")
+        printf '%s\\tcurrent\\t%s\\t%s\\n' "$1" "$licence" "$target"
+        record="$1/$licence/${{target##*/}}.json"
+        if test -f "$record"; then
+            printf '%s\\trecord\\t%s\\t' "$1" "$licence"
+            tr -d '\\n' < "$record"
+            printf '\\n'
+        fi
+    done
+}}
+{shelves}"""
 
 _ACTIVATE_SCRIPT = """\
-mv -T -- releases/{licence}/{release}.partial releases/{licence}/{release}
-cat > releases/{licence}/{release}.json <<'MINING_PIPELINE_RELEASE_RECORD'
+mv -T -- {folder}/{licence}/{release}.partial {folder}/{licence}/{release}
+cat > {folder}/{licence}/{release}.json <<'MINING_PIPELINE_RELEASE_RECORD'
 {record}
 MINING_PIPELINE_RELEASE_RECORD
 """
@@ -680,11 +831,61 @@ MINING_PIPELINE_RELEASE_RECORD
 # The licence's link is replaced before the manifest that lists it, so the manifest never sends a
 # visitor to a licence not yet linked. Names starting with a dot are never served.
 _SWITCH_SCRIPT = """\
-test -d releases/{licence}/{release}
-mkdir -p public
-ln -sfn -- ../releases/{licence}/{release} public/.{licence}.new
-mv -T -- public/.{licence}.new public/{licence}
+test -d {folder}/{licence}/{release}
+mkdir -p {links}
+ln -sfn -- {back}/{folder}/{licence}/{release} {links}/.{licence}.new
+mv -T -- {links}/.{licence}.new {links}/{licence}
 """
+
+SHELVES = (VIEWS, DOCUMENTS)
+
+
+def _state_script(root: str) -> str:
+    shelves = "".join(f"list_shelf {shelf.folder} {shelf.links}\n" for shelf in SHELVES)
+    return _STATE_SCRIPT.format(root=root, shelves=shelves)
+
+
+def _shelf_names(shelf: Shelf, licence: str, release: str) -> dict[str, str]:
+    return {
+        "folder": shelf.folder,
+        "links": shelf.links,
+        "back": shelf.back,
+        "licence": licence_path(licence),
+        "release": release_name(release),
+    }
+
+
+def _shelf_state(shelf: Shelf, lines: Sequence[tuple[str, str, str]]) -> dict[str, LicenceState]:
+    """The licences of one shelf from its lines of the state script: (key, licence, value)."""
+
+    folders: set[str] = set()
+    entries: dict[str, list[str]] = {}
+    links: dict[str, str] = {}
+    records: dict[str, dict[str, Any]] = {}
+    for key, licence, value in lines:
+        if key == "licence":
+            folders.add(licence)
+        elif key == "entry":
+            entries.setdefault(licence, []).append(value)
+        elif key == "current":
+            links[licence] = value
+        elif key == "record":
+            records[licence] = json.loads(value)
+    licences = {}
+    for licence in sorted(folders | set(links)):
+        if not LICENCE_PATTERN.fullmatch(licence):
+            continue
+        found = tuple(sorted(entries.get(licence, [])))
+        shown = links.get(licence, "").removeprefix(f"{shelf.back}/{shelf.folder}/{licence}/")
+        current = shown if _is_release(shown) else None
+        licences[licence] = LicenceState(
+            current=current,
+            releases=tuple(name for name in found if _is_release(name)),
+            entries=found,
+            record=records.get(licence) if current else None,
+        )
+    return licences
+
 
 _FRONT_SCRIPT = """\
 mkdir -p public
@@ -783,53 +984,41 @@ class SshServer:
         return self._script(f"set -eu\numask 022\ncd {self.root}\n{script}", step)
 
     def state(self) -> SiteState:
-        output = self._script(_STATE_SCRIPT.format(root=self.root), "reading the site")
+        output = self._script(_state_script(self.root), "reading the site")
         free_bytes = 0
-        folders: set[str] = set()
-        entries: dict[str, list[str]] = {}
-        links: dict[str, str] = {}
-        records: dict[str, dict[str, Any]] = {}
+        lines: dict[str, list[tuple[str, str, str]]] = {shelf.folder: [] for shelf in SHELVES}
         for line in output.splitlines():
-            key, _, rest = line.partition("\t")
-            licence, _, value = rest.partition("\t")
-            if key == "free_kib":
-                free_bytes = int(rest or 0) * 1024
-            elif key == "licence":
-                folders.add(rest)
-            elif key == "entry":
-                entries.setdefault(licence, []).append(value)
-            elif key == "current":
-                links[licence] = value
-            elif key == "record":
-                records[licence] = json.loads(value)
-        licences = {}
-        for licence in sorted(folders | set(links)):
-            if not LICENCE_PATTERN.fullmatch(licence):
-                continue
-            found = tuple(sorted(entries.get(licence, [])))
-            shown = links.get(licence, "").removeprefix(f"../releases/{licence}/")
-            current = shown if _is_release(shown) else None
-            licences[licence] = LicenceState(
-                current=current,
-                releases=tuple(name for name in found if _is_release(name)),
-                entries=found,
-                record=records.get(licence) if current else None,
-            )
-        return SiteState(licences=licences, free_bytes=free_bytes)
+            fields = line.split("\t", 3)
+            if fields[0] == "free_kib":
+                free_bytes = int(fields[1] or 0) * 1024
+            elif fields[0] in lines and len(fields) >= 3:
+                lines[fields[0]].append(
+                    (fields[1], fields[2], fields[3] if len(fields) > 3 else "")
+                )
+        return SiteState(
+            licences=_shelf_state(VIEWS, lines[VIEWS.folder]),
+            free_bytes=free_bytes,
+            documents=_shelf_state(DOCUMENTS, lines[DOCUMENTS.folder]),
+        )
 
-    def record(self, licence: str, release: str) -> dict[str, Any] | None:
-        path = f"releases/{_licence(licence)}/{_release(release)}.json"
+    def record(self, licence: str, release: str, shelf: Shelf = VIEWS) -> dict[str, Any] | None:
+        path = f"{shelf.folder}/{licence_path(licence)}/{release_name(release)}.json"
         output = self._in_root(
             f"if test -f {path}; then cat {path}; fi\n", "reading the release's record"
         )
         return json.loads(output) if output.strip() else None
 
-    def _partial(self, licence: str, release: str) -> str:
-        return f"{self.target.site.root}/releases/{_licence(licence)}/{_release(release)}.partial"
+    def _partial(self, licence: str, release: str, shelf: Shelf) -> str:
+        names = _shelf_names(shelf, licence, release)
+        return (
+            f"{self.target.site.root}/{shelf.folder}/{names['licence']}/{names['release']}.partial"
+        )
 
-    def receive(self, licence: str, release: str, files: Sequence[ViewFile]) -> dict[str, str]:
-        folder = shlex.quote(self._partial(licence, release))
-        parent = shlex.quote(f"{self.target.site.root}/releases/{licence}")
+    def receive(
+        self, licence: str, release: str, files: Sequence[ViewFile], shelf: Shelf = VIEWS
+    ) -> dict[str, str]:
+        folder = shlex.quote(self._partial(licence, release, shelf))
+        parent = shlex.quote(f"{self.target.site.root}/{shelf.folder}/{licence}")
 
         def send(stream: IO[bytes]) -> None:
             with tarfile.open(fileobj=stream, mode="w|", format=tarfile.PAX_FORMAT) as archive:
@@ -857,8 +1046,8 @@ class SshServer:
             received[name.removeprefix("./")] = digest
         return received
 
-    def discard(self, licence: str, release: str) -> None:
-        folder = shlex.quote(self._partial(licence, release))
+    def discard(self, licence: str, release: str, shelf: Shelf = VIEWS) -> None:
+        folder = shlex.quote(self._partial(licence, release, shelf))
         self._script(f"rm -rf -- {folder}\n", "removing the rejected upload")
 
     def activate(
@@ -868,19 +1057,20 @@ class SshServer:
         record: dict[str, Any],
         remove: Sequence[str],
         front: SiteFront,
+        shelf: Shelf = VIEWS,
     ) -> None:
-        names = {"licence": _licence(licence), "release": _release(release)}
+        names = _shelf_names(shelf, licence, release)
         script = _ACTIVATE_SCRIPT.format(
             **names, record=json.dumps(record, ensure_ascii=True, separators=(",", ":"))
         )
         script += _SWITCH_SCRIPT.format(**names) + _front_script(front)
         for entry in remove:
-            _release(entry.removesuffix(".json").removesuffix(".partial"))
-            script += f"rm -rf -- releases/{licence}/{shlex.quote(entry)}\n"
+            release_name(entry.removesuffix(".json").removesuffix(".partial"))
+            script += f"rm -rf -- {shelf.folder}/{licence}/{shlex.quote(entry)}\n"
         self._in_root(script, "showing the release")
 
-    def switch(self, licence: str, release: str, front: SiteFront) -> None:
-        script = _SWITCH_SCRIPT.format(licence=_licence(licence), release=_release(release))
+    def switch(self, licence: str, release: str, front: SiteFront, shelf: Shelf = VIEWS) -> None:
+        script = _SWITCH_SCRIPT.format(**_shelf_names(shelf, licence, release))
         self._in_root(script + _front_script(front), "switching the release")
 
     def refresh(self, front: SiteFront) -> None:
