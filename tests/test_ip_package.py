@@ -591,6 +591,40 @@ def test_every_panel_of_a_sheet_is_drawn_at_one_true_scale():
     assert top_a + height_a == pytest.approx(0.86) and top_b + height_b == pytest.approx(0.66)
 
 
+def test_a_section_is_drawn_to_its_doi_and_a_margin_so_its_panel_takes_the_sheet_width(tmp_path):
+    from dataclasses import replace
+
+    from mining_pipeline.products.ip_section_display import (
+        DEPTH_MARGIN,
+        DISPLAY_STEP_M,
+        crop,
+        doi_window,
+        line_section,
+    )
+
+    full = line_section(read_runs([_ip_run(tmp_path, "L1")], EPSG)[0])
+    low, high = doi_window(full)
+    top = float(np.max(full.ground))
+    reach = min(float(np.nanmin(doi)) for doi in full.doi.values())
+    # The window ends a set share of its range below the deepest DOI, above the mesh's floor.
+    assert low == pytest.approx(reach - DEPTH_MARGIN * (top - reach))
+    assert low > full.z[0] and high > top
+    s = crop(full, low, high)
+    assert s.z[0] >= low - 2 * DISPLAY_STEP_M and s.z[0] < reach
+    assert s.fields["chargeability"].shape == (len(s.z), len(s.x))
+    # Every resolved cell is still drawn: the rows kept are those of the whole section there.
+    kept = (full.z >= s.z[0]) & (full.z <= s.z[-1])
+    assert np.array_equal(s.fields["resistivity"], full.fields["resistivity"][kept], equal_nan=True)
+    # At true scale, the shorter elevation range lets the panel take more of its slot's width.
+    slot = [(0.06, 0.85, 0.66, 0.33)]
+    wide = _layout(slot, [s], s.x_span)[0]
+    narrow = _layout(slot, [full], full.x_span)[0]
+    assert wide[2] >= narrow[2]
+    # A section with no depth of investigation keeps its whole grid.
+    blind = replace(full, doi={name: np.full_like(doi, np.nan) for name, doi in full.doi.items()})
+    assert doi_window(blind)[0] == pytest.approx(full.z[0] - DISPLAY_STEP_M / 2)
+
+
 def _volume_run(root, line_ids=("L1",), resistivity_only=(), *, resistors=True, second_fit=()):
     """A finished joint 3-D run over the lines: a cell model whose chargeability is 30 mV/V above
     900 m and 5 below, resolved (both DOI indices 0.1) above 850 m and not below (0.9), with two

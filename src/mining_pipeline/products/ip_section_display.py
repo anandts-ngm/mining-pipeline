@@ -23,13 +23,16 @@ from mining_pipeline.products import color_ramps
 
 __all__ = [
     "CONTOUR_DASHES",
+    "DEPTH_MARGIN",
     "DISPLAY_STEP_M",
     "DOI_LINE",
     "DOI_MEDIAN_STATIONS",
     "HALO",
     "Section",
     "column_doi_depth",
+    "crop",
     "decade_ticks",
+    "doi_window",
     "interpolators",
     "kept_cells",
     "line_section",
@@ -53,6 +56,11 @@ DISPLAY_STEP_M = 2.5
 #: Fewer admitted cells than this give no stable percentiles, so the stretch then takes every
 #: cell the line keeps.
 MINIMUM_STRETCH_CELLS = 10
+#: A drawn section reaches this share of its elevation range below the deepest depth of
+#: investigation of the sections drawn with it, so that line stands clear of the panel's foot.
+#: Deeper cells hold what the regularisation's reference model put there, not what the readings
+#: saw, and drawn at true scale they would set the panel's height and shrink its width.
+DEPTH_MARGIN = 0.10
 
 
 def interpolators(cells: pd.DataFrame) -> dict[str, Any]:
@@ -180,6 +188,33 @@ class Section:
     @property
     def z_span(self) -> float:
         return float(self.z[-1] - self.z[0] + DISPLAY_STEP_M)
+
+
+def doi_window(*sections: Section) -> tuple[float, float]:
+    """The elevations a drawing of ``sections`` spans: from above the highest ground down to
+    :data:`DEPTH_MARGIN` of that range below their deepest depth of investigation, or their whole
+    grid where none has one."""
+
+    top = max(float(np.max(s.ground)) for s in sections)
+    floor = min(float(s.z[0]) - DISPLAY_STEP_M / 2 for s in sections)
+    reaches = [
+        float(np.nanmin(doi))
+        for s in sections
+        for doi in s.doi.values()
+        if np.isfinite(np.asarray(doi, float)).any()
+    ]
+    low = floor
+    if reaches:
+        reach = min(reaches)
+        low = max(reach - DEPTH_MARGIN * (top - reach), floor)
+    return low, top + max(10.0, 0.03 * (top - low))
+
+
+def crop(s: Section, low: float, high: float) -> Section:
+    """``s`` with only the display rows between ``low`` and ``high`` (one row of margin below)."""
+
+    rows = (s.z >= low - DISPLAY_STEP_M) & (s.z <= high)
+    return replace(s, z=s.z[rows], fields={name: values[rows] for name, values in s.fields.items()})
 
 
 def line_section(line) -> Section:

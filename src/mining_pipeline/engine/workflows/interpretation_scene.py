@@ -150,7 +150,6 @@ def execute(
         scene_omf,
     )
     from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
-    from mining_pipeline.products.ip_section_display import line_section
     from mining_pipeline.products.proposed_holes import proposed_holes
     from mining_pipeline.products.sheet_package import safe_name
 
@@ -224,14 +223,8 @@ def execute(
     licence_scene.open_drape(drapes)
     shells, absent = _opening_shells(shells, spec, modelled, areas, terrain)
 
-    textured: list[dict] = []
     lines = read_runs([Path(run) for run in ip_runs], spec.epsg) if ip_runs else []
-    for line in lines:
-        textured += _tagged(
-            licence_scene.section_layers(line, line_section(line), terrain, visible=True),
-            "geophysics",
-            licence_scene.layer_area(areas, declared=line.support.get("area"), trace=line.trace),
-        )
+    textured: list[dict] = _ip_sections(lines, terrain, areas)
     runs["ip_lines"] = sorted({line.run_id for line in lines})
 
     populations = []
@@ -544,6 +537,29 @@ def _magnetics(
         shells += _shells(written, run_id)
         modelled |= licence_scene.magnetic_models(Path(run), run_id, areas)
     return shells, drapes, modelled
+
+
+def _ip_sections(lines: Sequence[Any], terrain, areas) -> list[dict]:
+    """Each 2.5-D line's chargeability and resistivity curtains, tagged with its area.
+
+    A curtain hangs only to the section's depth of investigation and a margin below it, as the IP
+    package draws it: the deeper model is the reference model, and hung to the mesh's floor the
+    curtains of neighbouring lines overlap as tall faded slabs."""
+
+    from mining_pipeline.products import licence_scene
+    from mining_pipeline.products.ip_section_display import crop, doi_window, line_section
+
+    textured: list[dict] = []
+    for line in lines:
+        full = line_section(line)
+        textured += _tagged(
+            licence_scene.section_layers(
+                line, crop(full, *doi_window(full)), terrain, visible=True
+            ),
+            "geophysics",
+            licence_scene.layer_area(areas, declared=line.support.get("area"), trace=line.trace),
+        )
+    return textured
 
 
 def _ip_volumes(runs: Sequence[Path]) -> list[dict]:

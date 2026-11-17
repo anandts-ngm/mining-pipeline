@@ -57,12 +57,15 @@ from mining_pipeline.products.ip_package_outputs import (
 )
 from mining_pipeline.products.ip_section_display import (
     CONTOUR_DASHES,
+    DEPTH_MARGIN,
     DISPLAY_STEP_M,
     DOI_LINE,
     DOI_MEDIAN_STATIONS,
     HALO,
     Section,
+    crop,
     decade_ticks,
+    doi_window,
     line_section,
     volume_section,
 )
@@ -417,6 +420,7 @@ def _draw_section(
 
 def _line_sheet(c: _Context, line):
     s = c.sections[line.line_id]
+    s = crop(s, *doi_window(s))
     figure = map_sheets.new_sheet()
     area = c.area_of(line.line_id)
     map_sheets.titles(
@@ -475,7 +479,9 @@ def _line_notes(c: _Context, line, s: Section) -> list[str]:
             "values and left out of the colour stretch."
         )
     notes += [
-        f"True scale, no vertical exaggeration. Ground: the model's surface "
+        f"True scale, no vertical exaggeration, drawn to {DEPTH_MARGIN:.0%} of the section's "
+        "elevation range below its deepest DOI; the model deeper still is the inversion's "
+        "reference model, not the readings'. Ground: the model's surface "
         f"({Path(str(meta.get('terrain_source') or 'station elevations')).stem}); ticks: "
         "electrodes. Values between cell centres are interpolated for display.",
         "Run record: decision use "
@@ -501,6 +507,7 @@ def _area_sections(c: _Context, name: str, lines: Sequence[Any]):
     ids = ", ".join(line.line_id for line in lines)
     map_sheets.titles(figure, c.project, f"{name}: sections of {ids}")
     sections = [c.sections[line.line_id] for line in lines]
+    sections = [crop(s, *doi_window(s)) for s in sections]
     x_span = max(s.x_span for s in sections)
     panels = [
         (s, quantity, label)
@@ -527,7 +534,8 @@ def _area_sections(c: _Context, name: str, lines: Sequence[Any]):
         f"({_palette('resistivity')}, logarithmic) over the 2nd-98th percentiles of the line's "
         "cells inside its DOI. Dashed contour and the dashed mark on the colour bar: the line's "
         "chargeable threshold. Black line: the depth of investigation by the run's rule.",
-        "One true scale for every panel, the same along the line and in depth.",
+        "One true scale for every panel, the same along the line and in depth; each line drawn "
+        f"to {DEPTH_MARGIN:.0%} of its elevation range below its deepest DOI.",
     ]
     for s in sections:
         line = s.line
@@ -555,6 +563,8 @@ def _volume_line_sheet(c: _Context, line, volume):
     if key not in c.volume_sections:
         c.volume_sections[key] = volume_section(line, s, volume)
     v = c.volume_sections[key]
+    window = doi_window(s, v)
+    s, v = crop(s, *window), crop(v, *window)
     figure = map_sheets.new_sheet()
     area = c.area_of(line.line_id)
     map_sheets.titles(
@@ -612,7 +622,8 @@ def _volume_line_sheet(c: _Context, line, volume):
         f"Joint 3-D fit: DC {fit_words(meta.get('dc', {}))}, IP {fit_words(meta.get('ip', {}))}"
         + (" (this chargeability fit)" if volume.fits > 1 else "")
         + ". "
-        "One true scale for every panel, the same along the line and in depth.",
+        "One true scale for every panel, the same along the line and in depth, drawn to "
+        f"{DEPTH_MARGIN:.0%} of the elevation range below the deeper of the two models' DOI.",
     ]
     map_sheets.wrapped(figure, notes, x=0.05, y=0.15, width=200, bottom=0.05, size=6.4)
     return figure

@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -40,8 +40,11 @@ from mining_pipeline.products import (
 from mining_pipeline.products.deposit_hypotheses import factor_text
 from mining_pipeline.products.ip_package_outputs import fit_words
 from mining_pipeline.products.ip_section_display import (
+    DEPTH_MARGIN,
     DISPLAY_STEP_M,
     Section,
+    crop,
+    doi_window,
     line_section,
     volume_doi,
     volume_section,
@@ -52,10 +55,6 @@ __all__ = ["FOLDER", "KIND", "LineSheet", "write_package"]
 FOLDER = "package"
 #: The kind the package's index names, which the licence project files under Targeting.
 KIND = "line sheets"
-#: Without a declared depth, the sections reach this share of their elevation range below the
-#: deepest depth of investigation of the line's 2.5-D sections, so that line stands clear of the
-#: panel's foot.
-DEPTH_MARGIN = 0.10
 #: Panels with fewer resolved cells than this take their colour stretch over every cell drawn.
 MINIMUM_STRETCH_CELLS = 10
 QUALIFICATION = (
@@ -254,7 +253,7 @@ def drawing(sheet: LineSheet, depth_m: float | None) -> _Drawing:
 
     full = line_section(sheet.line)
     low, high, basis = _window(full, depth_m)
-    s = _crop(full, low, high)
+    s = crop(full, low, high)
     line = sheet.line
     panels = []
     magnetic, used = _magnetic_panel(sheet, s)
@@ -295,21 +294,13 @@ def drawing(sheet: LineSheet, depth_m: float | None) -> _Drawing:
 def _window(s: Section, depth_m: float | None) -> tuple[float, float, str]:
     """The elevations every section of the sheet spans, and why they end where they do."""
 
+    if depth_m is None:
+        low, high = doi_window(s)
+        return low, high, f"{DEPTH_MARGIN:.0%} of the window below the 2.5-D sections' deepest DOI"
     top = float(np.max(s.ground))
-    if depth_m is not None:
-        low = float(np.min(s.ground)) - depth_m
-        basis = f"{depth_m:g} m below the line's lowest ground, as declared"
-    else:
-        reach = min(float(np.nanmin(s.doi[name])) for name in ("chargeability", "resistivity"))
-        low = reach - DEPTH_MARGIN * (top - reach)
-        basis = f"{DEPTH_MARGIN:.0%} of the window below the 2.5-D sections' deepest DOI"
-    low = max(low, float(s.z[0]) - DISPLAY_STEP_M / 2)
+    low = max(float(np.min(s.ground)) - depth_m, float(s.z[0]) - DISPLAY_STEP_M / 2)
+    basis = f"{depth_m:g} m below the line's lowest ground, as declared"
     return low, top + max(10.0, 0.03 * (top - low)), basis
-
-
-def _crop(s: Section, low: float, high: float) -> Section:
-    rows = (s.z >= low - DISPLAY_STEP_M) & (s.z <= high)
-    return replace(s, z=s.z[rows], fields={name: values[rows] for name, values in s.fields.items()})
 
 
 def _magnetic_panel(sheet: LineSheet, s: Section) -> tuple[_Panel | None, list[str]]:
