@@ -734,11 +734,12 @@ def _volume_depth_sheet(c: _Context, volume, depth: float):
     )  # fmt: skip
     traces = [line.trace for line in held]
     west, south, east, north = _bounds(traces or list(c.boundary))
-    frame = sheet_package.padded((west, east, south, north), 0.12)
+    around = sheet_package.padded((west, east, south, north), 0.12)
     for rect, name, label in (
         ((0.04, 0.17, 0.38, 0.68), "chargeability", "Chargeability"),
         ((0.55, 0.17, 0.38, 0.68), "resistivity", "Resistivity"),
     ):
+        frame = sheet_package.to_panel(around, rect)
         axes = _map(figure, c, rect, frame)
         slices = volume.slices[depth]
         values, extent = _read_slice(slices[name], c.epsg)
@@ -818,15 +819,16 @@ def _volume_depth_sheet(c: _Context, volume, depth: float):
 def _licence_sheet(c: _Context):
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, c.project, "DC/IP lines")
-    axes = _map(figure, c, _MAP, c.frame)
-    geology_map.draw_sheet_maps(axes, c.geology, c.frame)
+    frame = sheet_package.to_panel(c.frame, _MAP)
+    axes = _map(figure, c, _MAP, frame)
+    geology_map.draw_sheet_maps(axes, c.geology, frame)
     names = []
     for name, geometry, _, colour in c.areas:
         map_sheets.draw_outline(axes, map_sheets.exterior(geometry), colour=colour, width=1.1)
         names.append(_area_label(axes, geometry, name, colour))
     for line in c.lines:
         _draw_line(axes, line, c.colour_of(line.line_id), width=1.6)
-    _line_labels(axes, [(line, 6.2, "black") for line in c.lines], c.frame, names)
+    _line_labels(axes, [(line, 6.2, "black") for line in c.lines], frame, names)
     map_sheets.north_arrow(figure, x=0.71, y=0.10, height=0.06)
     _legend(figure, c, (0.69, 0.80), include_areas=True)
     table = [("Line", "Area", "Length m", "Electrodes", "Readings")]
@@ -854,7 +856,7 @@ def _area_plan(c: _Context, name: str, geometry, ids: Sequence[str], colour: str
     map_sheets.titles(figure, c.project, f"{name}: DC/IP lines")
     held = [line for line in c.lines if line.line_id in ids]
     west, south, east, north = _bounds([geometry, *(line.trace for line in held)])
-    frame = sheet_package.padded((west, east, south, north), 0.08)
+    frame = sheet_package.to_panel(sheet_package.padded((west, east, south, north), 0.08), _MAP)
     axes = _map(figure, c, _MAP, frame)
     geology_map.draw_sheet_maps(axes, c.geology, frame, area=name)
     for other_name, other, _, other_colour in c.areas:
@@ -906,9 +908,10 @@ def _map(figure, c: _Context, rect, frame):
 
 
 def _locator(figure, c: _Context, rect, line_id: str) -> None:
+    frame = sheet_package.to_panel(c.frame, rect)
     axes = figure.add_axes(rect)
-    axes.set_xlim(c.frame[0], c.frame[1])
-    axes.set_ylim(c.frame[2], c.frame[3])
+    axes.set_xlim(frame[0], frame[1])
+    axes.set_ylim(frame[2], frame[3])
     axes.set_aspect("equal", adjustable="box", anchor="NW")
     axes.set_xticks([])
     axes.set_yticks([])

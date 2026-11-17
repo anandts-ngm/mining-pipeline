@@ -846,6 +846,31 @@ def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path
     assert v.doi["chargeability"][column] == pytest.approx(850.0, abs=DISPLAY)
 
 
+def test_every_map_and_section_fills_its_panel_whatever_the_shape_of_what_it_shows(
+    tmp_path, monkeypatch
+):
+    from tests.helpers.sheets import record
+
+    panels = record(monkeypatch)
+    line_run = _ip_run(tmp_path, "L1")
+    execute(_spec(tmp_path), tmp_path / "out", ip_runs=[line_run])
+    execute_volumes(
+        _spec(tmp_path), tmp_path / "volumes", ip_runs=[line_run],
+        ip_volume_runs=[_volume_run(tmp_path)],
+    )  # fmt: skip
+    # The licence is about as tall as it is wide, the area seven times as wide as it is tall
+    # and the 3-D model's line one straight line: every map, locator and section drawn at one
+    # scale across and up still takes its whole panel.
+    sheets = {panel.sheet.split("_", 3)[-1] for panel in panels if panel.equal}
+    assert {"Licence_Plan.png", "Area_A_Plan.png", "ip-3d_3D_Depth_025m.png"} <= sheets
+    assert not [(panel.sheet, panel.title) for panel in panels if panel.equal and panel.shrunk]
+    plans = {
+        tuple(round(v, 2) for v in p.drawn[2:]) for p in panels if p.sheet.endswith("Plan.png")
+    }
+    assert len(plans) == 1
+    assert any(panel.title.endswith("on the licence") for panel in panels)
+
+
 def test_a_line_inverted_for_resistivity_only_has_no_3d_chargeability(tmp_path):
     """A joint model fitted to L2's resistivity and L1's chargeability holds no chargeability of
     L2's: its 3-D panel along L2 says why instead, and every record of the model's chargeability
