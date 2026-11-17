@@ -1408,8 +1408,8 @@ def test_the_panels_draw_the_cell_values_unsmoothed_ip_and_susceptibility_alike(
     """Every geophysical panel hands its cell values to the image as they are: chargeability
     within its line's columns and susceptibility alike, neither interpolated nor smoothed."""
 
-    import matplotlib.pyplot as plt
     from matplotlib.colors import LogNorm, Normalize
+    from matplotlib.figure import Figure
 
     from mining_pipeline.products import drill_package_sections as sections
 
@@ -1445,10 +1445,10 @@ def test_the_panels_draw_the_cell_values_unsmoothed_ip_and_susceptibility_alike(
         ground=np.full(16, 12.0),
         labels=[],
     )
-    figure, axes = plt.subplots()
+    # A figure of its own, drawn by no window backend.
+    axes = Figure().add_subplot()
     sections.draw_panel(axes, None, drawing, sec, "chi")  # ty: ignore[invalid-argument-type]
     sections.draw_panel(axes, None, drawing, sec, "charge")  # ty: ignore[invalid-argument-type]
-    plt.close(figure)
     chi, line_charge = drawn
     assert chi is cells
     assert np.array_equal(line_charge[:, :12], charge[:, :12])
