@@ -82,6 +82,7 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
             "ip_lines": geophysics["ip"]["lines"],
             "ip_members": len(geophysics["ip"]["members"]),
             "magnetic_scopes": geophysics["magnetics"]["scopes"],
+            "posterior": geophysics["posterior"],
         }
         assert surface is not None
         shared = shared_evidence(ctx, holes, geology, geophysics, surface, satellite)

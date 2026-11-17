@@ -875,7 +875,11 @@ def test_the_designs_run_after_the_hold_out_and_read_its_table_in_the_run_and_ev
         calls.append(("designs", None if holdout is None else holdout.attrs["name"]))
         return {"programme": pd.DataFrame({"region_id": []})}
 
-    geophysics = {"ip": {"lines": [], "members": []}, "magnetics": {"scopes": []}}
+    geophysics = {
+        "ip": {"lines": [], "members": []},
+        "magnetics": {"scopes": []},
+        "posterior": {},
+    }
     stand_ins = {
         "build_grid": lambda ctx: None,
         "prepare_holes": lambda ctx: SimpleNamespace(summary={}),

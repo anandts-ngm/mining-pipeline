@@ -12,6 +12,10 @@ Where the specification declares a ``body_test`` for a method, ground a member c
 carries what the readings say against a target body there: each member gets a
 :class:`~mining_pipeline.core.interpretation.body_detection.BodyBound` over those cells
 (:mod:`~mining_pipeline.core.interpretation.body_detection`).
+
+Where a model holds its linearised posterior and the specification reads it
+(``geophysics.posterior``), each member also carries the readings' information in every cell,
+which weighs the cells it supports (:mod:`~mining_pipeline.core.interpretation.posterior_weight`).
 """
 
 from __future__ import annotations
@@ -27,6 +31,14 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.interpretation.body_detection import BodyBound
+from mining_pipeline.core.interpretation.posterior_weight import (
+    IGNORED,
+    NO_FIELD,
+    cell_information,
+    information_record,
+    not_read,
+    posterior_reading,
+)
 from mining_pipeline.core.interpretation.target_sources import GridMember
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 from mining_pipeline.core.ip.model_support import (
@@ -36,6 +48,7 @@ from mining_pipeline.core.ip.model_support import (
     chargeability_electrode_span,
     member_bounds,
 )
+from mining_pipeline.core.ip.results import POSTERIOR_RATIO_CHARGEABILITY
 
 __all__ = [
     "MEMBER_DOI_CHOICES",
@@ -193,6 +206,9 @@ class _LineCells:
     supports: list[np.ndarray]
     #: Per accepted member, its part of the body bound; empty without a body test.
     pieces: list[_BoundPiece]
+    #: The readings' information in each section cell, from the base fit's posterior, which
+    #: every member shares; ``None`` where the line's posterior is not read.
+    information: np.ndarray | None = None
 
 
 def _line_options(lines: list[_LineCells], count: int) -> list[GridMember]:
@@ -205,16 +221,19 @@ def _line_options(lines: list[_LineCells], count: int) -> list[GridMember]:
     sees it there, so a line that cannot see a cell never hides what another sees. A cell no
     line sees is bounded by the nearest line that tested it. Two lines exactly as near go to
     the one whose id sorts first: the result does not depend on the order the specification
-    lists the lines in.
+    lists the lines in. A cell's information is that of the line it is read from, and 1 from a
+    line whose posterior is not read; an option has none where no line's is.
     """
 
     options = max((len(line.ranks) for line in lines), default=0)
     ordered = sorted(lines, key=lambda line: line.key)
+    weighed = any(line.information is not None for line in lines)
     members = []
     for number in range(options):
         value = np.full(count, np.nan)
         support = np.zeros(count, dtype=bool)
         distance = np.full(count, np.inf)
+        weight = np.ones(count) if weighed else None
         for line in ordered:
             rank = line.ranks[number % len(line.ranks)][line.picked]
             seen = line.supports[number % len(line.supports)][line.picked] & np.isfinite(rank)
@@ -223,10 +242,32 @@ def _line_options(lines: list[_LineCells], count: int) -> list[GridMember]:
             chosen = line.cells[take]
             value[chosen], support[chosen] = rank[take], seen[take]
             distance[chosen] = line.across[take]
+            if weight is not None:
+                weight[chosen] = (
+                    1.0 if line.information is None else line.information[line.picked][take]
+                )
         pieces = [line.pieces[number % len(line.pieces)] for line in ordered if line.pieces]
         bound = _pooled_bound(pieces, support)
-        members.append(GridMember(f"ip-option-{number + 1:02d}", value, support, bound))
+        members.append(
+            GridMember(f"ip-option-{number + 1:02d}", value, support, bound, weight=weight)
+        )
     return members
+
+
+def _line_posterior(
+    model: pd.DataFrame, supports: list[np.ndarray], posterior: str
+) -> tuple[np.ndarray | None, dict[str, Any]]:
+    """A section's information per cell from its base fit's chargeability posterior, and the
+    line's record of it; no information where the posterior is ignored or was not estimated."""
+
+    field = POSTERIOR_RATIO_CHARGEABILITY
+    if posterior == "ignore":
+        return None, not_read(IGNORED)
+    if field not in model:
+        return None, not_read(NO_FIELD.format(field=field))
+    ratio = model[field].to_numpy(float)
+    seen = np.logical_or.reduce(supports) if supports else np.zeros(len(model), dtype=bool)
+    return cell_information(ratio), information_record(field, ratio, seen)
 
 
 #: Fitted line and block tests, keyed by their inputs, so sensitivity variants that rebuild the
@@ -351,6 +392,7 @@ def ip_section_members(
     resolve: Callable[[Any], Path],
     notes: list[str],
     active: np.ndarray | None = None,
+    posterior: str = "information",
 ) -> dict[str, Any]:
     """Every accepted 2.5-D section member, lifted onto the grid beside its own line only.
 
@@ -374,6 +416,10 @@ def ip_section_members(
     With a ``body_test`` block every member also bounds the cells beside its line it cannot see
     (within ``active``, where given): a cube ``body_test.body_size_m`` on a side under each
     section cell, at the cell's distance across the line, tested against the line's readings.
+
+    With ``posterior`` ``information`` (the specification's ``geophysics.posterior``) a section
+    whose run estimated the base fit's posterior gives every member the information of each
+    cell (:func:`_line_posterior`); each line's record says whether it was read.
     """
 
     import glob
@@ -383,6 +429,7 @@ def ip_section_members(
     from shapely import points as shapely_points
     from shapely.geometry import LineString
 
+    posterior_reading({"posterior": posterior})
     if spec is None:
         return {"members": [], "lines": [], "footprints": []}
     centres = cell_centres(grid)
@@ -547,8 +594,18 @@ def ip_section_members(
                             across[cells][open_],
                         )
                     )
+            information, posterior_record = _line_posterior(model, supports, posterior)
             corridors.append(
-                _LineCells((line_id, path), cells, picked, across[cells], ranks, supports, pieces)
+                _LineCells(
+                    (line_id, path),
+                    cells,
+                    picked,
+                    across[cells],
+                    ranks,
+                    supports,
+                    pieces,
+                    information,
+                )
             )
             lines_used.append(
                 {
@@ -564,6 +621,7 @@ def ip_section_members(
                     "doi_admitted_section_cells_per_member": admitted,
                     "unknown_section_cells_per_member": unknown,
                     "supported_section_cells_per_member": [int(ok.sum()) for ok in supports],
+                    "posterior": posterior_record,
                     **(
                         {
                             "body_test": {
@@ -590,6 +648,7 @@ def magnetic_members(
     *,
     resolve: Callable[[Any], Path],
     active: np.ndarray | None = None,
+    posterior: str = "information",
 ) -> dict[str, Any]:
     """Every accepted magnetic ensemble member resampled onto the grid with its support.
 
@@ -604,6 +663,11 @@ def magnetic_members(
     depth limit that it cannot see (within ``active``, where given): a cube
     ``body_test.body_size_m`` on a side centred on each, magnetised along the inducing field for
     a scalar model and in any direction for a vector one, tested against the block's readings.
+
+    With ``posterior`` ``information`` (the specification's ``geophysics.posterior``) a model
+    holding its base fit's posterior ratio (the susceptibility's, or the MVI amplitude's) gives
+    every member of it the information of each cell; each scope's record says whether it was
+    read.
     """
 
     import glob
@@ -612,11 +676,15 @@ def magnetic_members(
 
     from mining_pipeline.core.magnetics.bodies import scope_metadata
     from mining_pipeline.core.magnetics.model_quality import IN_CORE
+    from mining_pipeline.core.magnetics.posterior import AMPLITUDE_RATIO, SUSCEPTIBILITY_RATIO
     from mining_pipeline.core.sensitivity_doi import recorded_core, sensitivity_floor
 
+    posterior_reading({"posterior": posterior})
+    ratio_fields = {"scalar": SUSCEPTIBILITY_RATIO, "mvi": AMPLITUDE_RATIO}
     centres = cell_centres(grid)
     depth = ground_of_cells(grid, ground) - centres[:, 2]
-    merged: dict[tuple[str, str], tuple[np.ndarray, np.ndarray]] = {}
+    merged: dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    weighed: set[tuple[str, str]] = set()
     body_test = spec.get("body_test")
     tested: dict[tuple[str, str], list[_BoundPiece]] = {}
     scopes = []
@@ -695,6 +763,18 @@ def magnetic_members(
                             open_cells, 0.0, block_test["estimate"], block_test["information"]
                         )
                     )
+            ratio_field = ratio_fields.get(item["kind"], "")
+            information = None
+            if posterior == "ignore":
+                posterior_record = not_read(IGNORED)
+            elif ratio_field in mesh.cell_data:
+                ratio = np.where(
+                    inside, np.asarray(mesh.cell_data[ratio_field], dtype=float)[safe], np.nan
+                )
+                information = cell_information(ratio)
+                posterior_record = information_record(ratio_field, ratio, support)
+            else:
+                posterior_record = not_read(NO_FIELD.format(field=ratio_field))
             for name in fields:
                 values = np.where(
                     inside, np.asarray(mesh.cell_data[name], dtype=float)[safe], np.nan
@@ -702,12 +782,19 @@ def magnetic_members(
                 ok = support & np.isfinite(values)
                 # One realisation uses member n of every block, so blocks are merged per member;
                 # where blocks overlap, the first block listed keeps its cells.
-                value, kept = merged.setdefault(
+                value, kept, weight = merged.setdefault(
                     (item["kind"], name),
-                    (np.full(grid.count, np.nan), np.zeros(grid.count, dtype=bool)),
+                    (
+                        np.full(grid.count, np.nan),
+                        np.zeros(grid.count, dtype=bool),
+                        np.ones(grid.count),
+                    ),
                 )
                 fresh = ok & ~kept
                 value[fresh] = values[fresh]
+                if information is not None:
+                    weight[fresh] = information[fresh]
+                    weighed.add((item["kind"], name))
                 kept |= fresh
             scopes.append(
                 {
@@ -717,11 +804,12 @@ def magnetic_members(
                     "supported_cells": int(support.sum()),
                     "doi_field": doi_field,
                     "doi_borrowed": doi_mesh is not mesh,
+                    "posterior": posterior_record,
                     **({"body_test": block_test["record"]} if block_test is not None else {}),
                 }
             )
     out: dict[str, list] = {"scalar": [], "mvi": []}
-    for (kind, name), (value, kept) in sorted(merged.items()):
+    for (kind, name), (value, kept, weight) in sorted(merged.items()):
         bound = None
         if body_test and kept.any():
             # The body's contrast is measured from the member's typical value where it can see.
@@ -733,5 +821,6 @@ def magnetic_members(
                 ],
                 kept,
             )
-        out[kind].append(GridMember(f"{kind}:{name}", value, kept, bound))
+        member_weight = weight if (kind, name) in weighed else None
+        out[kind].append(GridMember(f"{kind}:{name}", value, kept, bound, weight=member_weight))
     return {"members": out, "scopes": scopes}
