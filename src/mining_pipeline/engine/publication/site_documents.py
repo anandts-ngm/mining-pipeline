@@ -81,6 +81,9 @@ class _Deliverable(BaseModel):
     run_id: str
     run: str
     what: str = ""
+    #: False for a deliverable kept only because others read it (a processing run whose own
+    #: sheets a rebuilt package replaces): it stays a deliverable but offers no document.
+    documents: bool = True
 
 
 class _DeliverablesFile(BaseModel):
@@ -320,6 +323,8 @@ def sealed_documents(deliverables: Deliverables, workspace: Path) -> SealedDocum
     documents: list[SiteDocument] = []
     without: list[str] = []
     for entry in deliverables.entries:
+        if not entry.documents:
+            continue
         found = _run_documents(entry, Path(workspace))
         documents += found
         if not found:

@@ -166,6 +166,21 @@ def test_a_licences_documents_are_its_project_zip_then_its_package_pdfs(licence_
     assert again.file.source.read_bytes() == project.file.source.read_bytes()
 
 
+def test_a_deliverable_kept_only_as_an_input_offers_no_document(licence_runs, tmp_path):
+    path, package, plain, licence = licence_runs
+    document = json.loads(path.read_text(encoding="utf-8"))
+    for entry in document["deliverables"]:
+        if entry["run_id"] == package.name:
+            entry["documents"] = False
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    documents = sealed_documents(load_deliverables(path), tmp_path / "work")
+
+    # The package stays a deliverable (runs prune keeps it) but its PDFs are not offered.
+    assert [item.kind for item in documents.documents] == [PROJECT]
+    assert documents.without == (plain.name,)
+
+
 def test_a_changed_pdf_or_project_file_is_refused(licence_runs, tmp_path):
     path, package, _plain, licence = licence_runs
     pdf = next((package / "phases").glob(f"*/scientific/package/{PACKAGE}.pdf"))
