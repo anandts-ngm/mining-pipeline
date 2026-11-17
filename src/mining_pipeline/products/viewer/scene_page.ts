@@ -52,6 +52,9 @@ for(const [method,args] of restoredState?.cameraActions||[])if(['rotate','pan','
 // The ground image opens light enough to see the solids beneath it, at the opacity the view
 // records where it records one.
 let vexag=1.0,surfaceAlpha=S.surface_opacity??0.4,bodyAlpha=1.0;const visible: Record<number, boolean>={};
+// A ground image opens unlit, in its legend's own colours; shading it by the terrain's relief
+// darkens a slope turned from the light by up to 55 %, so a cell no longer reads on its legend.
+let shadeDrapes=false;
 let showGround=true,showDepths=false,showStrikes=false,labelAll=false,showBoundary=true,labelHistorical=false;
 function shown(p: ScenePart,i: number){if(!visible[p.body])return false;if(selected>=0)return selected===i;
  return labelAll||p.major;}
@@ -181,10 +184,13 @@ function powerOfTwo(n: number){let p=1;while(p<n)p*=2;return p;}
 // coordinates by. An image keeps its own pixels unless it is larger than the device takes, when
 // it is shrunk to fit. Colours are stored multiplied by their opacity, so a clear pixel adds no
 // colour to the pixels filtered with it; the shader divides the opacity out again.
-// A continuous image is filtered between pixels and mipmap levels, and anisotropically when seen
-// at a slant. A class image keeps every pixel one class: the nearest pixel, on levels each made
-// by majority (classLevels), and no anisotropic filtering, which averages its samples.
-function uploadDrape(texture: WebGLTexture,image: HTMLImageElement,classes: boolean): [number, number]{
+// Close up, an image drawn ``nearest`` gives each screen pixel the colour of the image pixel it
+// falls in, so every cell of its source shows whole and none is blended with its neighbours. Far
+// off, a continuous image is filtered between mipmap levels, each the average of the level above,
+// and anisotropically when seen at a slant. A class image keeps every pixel one class: the
+// nearest pixel, on levels each made by majority (classLevels), and no anisotropic filtering,
+// which averages its samples.
+function uploadDrape(texture: WebGLTexture,image: HTMLImageElement,classes: boolean,nearest=true): [number, number]{
  const w0=image.naturalWidth,h0=image.naturalHeight,fit=classes?1:Math.min(1,MAX_TEXTURE/Math.max(w0,h0,1));
  const w=Math.max(1,Math.floor(w0*fit)),h=Math.max(1,Math.floor(h0*fit)),W=powerOfTwo(w),H=powerOfTwo(h);
  gl.bindTexture(gl.TEXTURE_2D,texture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,0);
@@ -202,7 +208,7 @@ function uploadDrape(texture: WebGLTexture,image: HTMLImageElement,classes: bool
   levels.slice(first).forEach((level,k)=>gl.texImage2D(gl.TEXTURE_2D,k,gl.RGBA,level.w,level.h,0,gl.RGBA,gl.UNSIGNED_BYTE,premultiplied(level.px)));
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST_MIPMAP_NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);}
  else{gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,1);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,source);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,0);
-  gl.generateMipmap(gl.TEXTURE_2D);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.generateMipmap(gl.TEXTURE_2D);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,nearest?gl.NEAREST:gl.LINEAR);
   if(ANISOTROPIC)gl.texParameterf(gl.TEXTURE_2D,ANISOTROPIC.TEXTURE_MAX_ANISOTROPY_EXT,ANISOTROPY);}
  return [w/W,h/H];}
 // The mipmap levels of a class image: each pixel of a level is the commonest of the four it
@@ -230,7 +236,7 @@ function ensureSurfaceTexture(index: number){const surface=surfaces[index];if(!s
   // A cancelled load may finish after a selection change or context loss. It must
   // never allocate a hidden texture or bind objects from the previous context.
   if(contextLost||gl.isContextLost()||generation!==textureGeneration||surface.image!==image||surfaceIndex!==index||surfaceAlpha<=0)return;
-  let texture: WebGLTexture | null=null;try{drapeBuffers(surface.shape);texture=gl.createTexture();if(!texture)throw Error('Texture unavailable');surface.pad=uploadDrape(texture,image,S.surfaces![index].interpolation==='nearest');surface.tex=texture;surface.status='ready';}
+  let texture: WebGLTexture | null=null;try{drapeBuffers(surface.shape);texture=gl.createTexture();if(!texture)throw Error('Texture unavailable');surface.pad=uploadDrape(texture,image,S.surfaces![index].classes===true,S.surfaces![index].interpolation!=='linear');surface.tex=texture;surface.status='ready';}
   catch{if(texture&&!gl.isContextLost())gl.deleteTexture(texture);surface.status='error';}
   image.onload=image.onerror=null;image.removeAttribute('src');surface.image=null;surfaceTextureStatus();draw();
  };
@@ -474,10 +480,10 @@ function draw(){if(contextLost||applyingRestoredState||switchingArea||gl.isConte
   if(bodyAlpha<1)meshes.forEach((m,i)=>{if(visible[i])drawMesh(m,bodyAlpha,solid(m));});
   geoMeshes.forEach((m,i)=>{if(geoVisible[i])drawMesh(m,0.45);});
   const surf=surfaceIndex>=0?surfaces[surfaceIndex]:null;
-  if(surf&&surf.tex&&surf.shape.ib&&surfaceAlpha>0){const shape=surf.shape,ex=shape.extent;gl.uniform1i(U.useTex,1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,surf.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,surfaceAlpha);
+  if(surf&&surf.tex&&surf.shape.ib&&surfaceAlpha>0){const shape=surf.shape,ex=shape.extent;gl.uniform1i(U.useTex,1);gl.uniform1i(U.unlit,shadeDrapes?0:1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,surf.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,surfaceAlpha);
    gl.uniform4f(U.box,ex[0]-O[0],ex[1]-O[1],ex[2]-O[0],ex[3]-O[1]);gl.uniform2f(U.pad,surf.pad[0],surf.pad[1]);
    gl.bindBuffer(gl.ARRAY_BUFFER,shape.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,shape.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);
-   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,shape.ib);gl.drawElements(gl.TRIANGLES,shape.count,shape.type,0);gl.uniform4f(U.box,0,0,0,0);gl.uniform2f(U.pad,0,0);}
+   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,shape.ib);gl.drawElements(gl.TRIANGLES,shape.count,shape.type,0);gl.uniform4f(U.box,0,0,0,0);gl.uniform2f(U.pad,0,0);gl.uniform1i(U.unlit,0);}
   // Sections and sample points keep the colours of their images: no shading.
   gl.uniform1i(U.unlit,1);
   textured.forEach(m=>{if(!texturedVisible[m.toggle]||!m.tex||!m.count)return;gl.uniform1i(U.useTex,1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,m.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,m.alpha);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(gl.TRIANGLES,m.count,m.type,0);});
@@ -686,6 +692,7 @@ function buildHud(){
  html+=group('layers-context','Areas and lines',context,false);
  let display=`<div class="row"><label>${escapeHTML(say('Vertical exaggeration'))} <input id="vex" type="range" min="1" max="4" step="0.1" value="${vexag}"></label></div>`;
  display+=`<div class="row"><label>${escapeHTML(say('Shell opacity'))} <input id="body-alpha" type="range" min="0.05" max="1" step="0.05" value="${bodyAlpha}"></label></div>`;
+ if(S.surfaces&&S.surfaces.length)display+=`<div class="row"><label><input id="shd" type="checkbox" ${shadeDrapes?'checked':''}> ${escapeHTML(say('Shade drapes by terrain'))}</label></div>`;
  display+=`<div class="row"><label><input id="grd" type="checkbox" ${showGround?'checked':''}> ${escapeHTML(say(localHole?'Relative origin grid (not ground)':'Ground grid and coordinates'))}</label></div>`;
  if(floorGrid)display+=`<div class="row"><label title="${escapeHTML(floorNote())}"><input id="flr" type="checkbox" ${showFloor?'checked':''}> ${escapeHTML(say('Floor'))}: ${escapeHTML(say('RL'))} ${FLOOR_RL.toFixed(0)}</label></div>`;
  display+=`<div class="row"><label><input id="dep" type="checkbox" ${showDepths?'checked':''}> ${escapeHTML(say('Depth-to-top droppers'))}</label></div>`;
@@ -700,7 +707,7 @@ function buildHud(){
  on('vex','input',e=>{vexag=parseFloat((e.target as HTMLInputElement).value);draw();});
  on('alp','input',e=>{surfaceAlpha=parseFloat((e.target as HTMLInputElement).value);draw();});
  on('body-alpha','input',e=>{bodyAlpha=parseFloat((e.target as HTMLInputElement).value);draw();});
- toggleOf('grd',v=>{showGround=v;});toggleOf('flr',v=>{showFloor=v;});toggleOf('dep',v=>{showDepths=v;});toggleOf('stk',v=>{showStrikes=v;});
+ toggleOf('shd',v=>{shadeDrapes=v;});toggleOf('grd',v=>{showGround=v;});toggleOf('flr',v=>{showFloor=v;});toggleOf('dep',v=>{showDepths=v;});toggleOf('stk',v=>{showStrikes=v;});
  toggleOf('arw',v=>{showArrows=v;});toggleOf('all',v=>{labelAll=v;});toggleOf('hol',v=>{showHoles=v;});toggleOf('hlab',v=>{labelHistorical=v;});toggleOf('bnd',v=>{showBoundary=v;});
  on('parts-table','click',()=>{tableOn=!tableOn;document.getElementById('parts-table')!.setAttribute('aria-pressed',String(tableOn));renderPartsTable();applyPanels();});
  hud.querySelectorAll<HTMLInputElement>('input[data-ov]').forEach(cb=>cb.addEventListener('change',e=>{const oi=+(e.target as HTMLInputElement).dataset.ov!;overlayVisible[oi]=(e.target as HTMLInputElement).checked;if(overlayVisible[oi])ensureOverlay(oi);else releaseOverlay(oi);updateLegend();draw();}));

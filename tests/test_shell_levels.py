@@ -179,6 +179,35 @@ def test_a_shell_recorded_before_its_level_model_is_contoured_on_the_smoothed_mo
     assert len(shell["doi_solid"][1]) and not len(earlier["doi_solid"][1])
 
 
+def test_the_view_says_how_each_drawn_surface_was_contoured_and_smoothed(tmp_path):
+    """The page states beside each shell how the surface it draws was made: the run's own shell
+    as the run contoured it, a solid as the view contoured it again inside the DOI."""
+
+    from mining_pipeline.products.licence_scene import SOLID_REFINE, doi_solids, model_shells
+    from mining_pipeline.products.scene_compose import drawn_surface
+
+    folder, _centres = _scope(
+        tmp_path, lambda centres: np.where(_block(centres, 3), 2 * LEVEL, LEVEL / 10)
+    )
+    (shell,) = model_shells(folder, tmp_path / "shells", _ground, EPSG, levels_si=(LEVEL,))
+    earlier = {key: value for key, value in shell.items() if key != "level_model"}
+    unsmoothed = {"model_sigma_cells": 0.0, "taubin_iterations": 0, "taubin_pass_band": 0.0}
+    smoothed = {
+        "model_sigma_cells": 1.0,
+        "taubin_iterations": bodies.TAUBIN_ITERATIONS,
+        "taubin_pass_band": bodies.TAUBIN_PASS_BAND,
+    }
+    # A fixed level is of the model as inverted, its surface left as contoured; a shell
+    # recorded before its level's model was contoured on the model smoothed by the run's cells.
+    assert shell["smoothing_cells"] == 1.0
+    assert drawn_surface(shell) == {"refine": 1, **unsmoothed}
+    assert drawn_surface(earlier) == {"refine": 1, **smoothed}
+    # Judged, each is drawn as its solid, contoured on samples between the cell centres.
+    doi_solids([shell, earlier], _ground, magnetic=0.2)
+    assert drawn_surface(shell) == {"refine": SOLID_REFINE, **unsmoothed}
+    assert drawn_surface(earlier) == {"refine": SOLID_REFINE, **smoothed}
+
+
 def test_a_shell_that_records_no_display_cell_is_contoured_on_its_models_cells(tmp_path):
     from mining_pipeline.products.licence_scene import doi_solids, model_shells
 

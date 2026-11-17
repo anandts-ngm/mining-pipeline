@@ -286,6 +286,7 @@ def execute(
         trenches=bool(drawn_trenches),
         remote=satellite_run is not None or mineral_systems_run is not None,
         zonation=zonation_run is not None,
+        hillshade=hillshade,
     )
     notes += _proposal_notes(proposed, proposals)
     layers: dict[str, Any] = {
@@ -415,23 +416,49 @@ def _historical_facts(drill_specs, historical, origin, drawn_trenches, trenches,
 
 
 def _ground_images(drapes) -> list[dict]:
-    """Each ground image's name, pixels, cell and interpolation, as the view draws it."""
+    """Each ground image's name, pixels, cell, interpolation and whether it is a class image, as
+    the view draws it."""
 
     return [
-        {key: drape[key] for key in ("name", "pixels", "cell_m", "interpolation") if key in drape}
+        {
+            key: drape[key]
+            for key in ("name", "pixels", "cell_m", "interpolation", "classes")
+            if key in drape
+        }
         for drape in drapes
     ]
 
 
 def _notes(
-    terrain: Path, *, historical: bool, trenches: bool, remote: bool, zonation: bool
+    terrain: Path,
+    *,
+    historical: bool,
+    trenches: bool,
+    remote: bool,
+    zonation: bool,
+    hillshade: dict | None = None,
 ) -> list[str]:
-    """The notes the page shows behind About, for what the view draws."""
+    """The notes the page shows behind About, for what the view draws; ``hillshade`` is the
+    view's hillshade drape, whose note is repeated here where it was shaded on blocks of cells."""
 
+    from mining_pipeline.core.magnetics.bodies import TAUBIN_ITERATIONS, TAUBIN_PASS_BAND
     from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.licence_scene import SOLID_REFINE
 
     notes = [
         f"Ground and hillshade: {terrain.name}, the raster the 2-D packages draw on.",
+        "Every image is drawn cell for cell, each pixel the value of the cell it shows and drawn "
+        "close up by nearest pixel, never blended with its neighbours: a ground image at its "
+        "source's own cells, the hillshade shaded on the terrain raster's own cells, a section "
+        "at its model's cells. Ground images keep their legend's colours; Shade drapes by "
+        "terrain, under Display, darkens them by the relief.",
+        "Shell surfaces: a shell at a fixed level is contoured on its model as inverted and "
+        "left as contoured; a shell at a percentile on its model smoothed by a Gaussian of one "
+        f"cell, its surface then smoothed by {TAUBIN_ITERATIONS} Taubin iterations (pass band "
+        f"{TAUBIN_PASS_BAND:g}). A shell's solid inside the depth of investigation is contoured "
+        f"on a grid {SOLID_REFINE} times finer than its model's cells, interpolated linearly "
+        "between their centres, and smoothed as its shell is. Each shell's details say how its "
+        "own surface was drawn.",
         "Colours follow the shared colour standard "
         f"{color_ramps.STYLE_VERSION}: susceptibility and magnetisation amplitude lapaz "
         "(reversed, darker is more magnetic), magnetic field maps the geophysics rainbow, "
@@ -481,6 +508,8 @@ def _notes(
             "surfaces lie on the ground in the colours of the geochemistry package's zonation "
             "section."
         )
+    if hillshade is not None and int(hillshade.get("block_cells") or 1) > 1:
+        notes.append(hillshade["legend"]["note"])
     return notes
 
 

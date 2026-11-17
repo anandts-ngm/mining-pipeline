@@ -48,6 +48,11 @@ if TYPE_CHECKING:
 
 BODY_LEVELS: tuple[float, ...] = (90.0, 97.0)
 MAX_TRIANGLES = 40_000
+#: The surface pass a shell contoured on a smoothed model takes (:func:`_tidy_surface`): this
+#: many iterations of a Taubin filter with this pass band, which the 3-D view states beside the
+#: shell.
+TAUBIN_ITERATIONS = 20
+TAUBIN_PASS_BAND = 0.1
 #: The unit a quantity's cutoff is stated in; anything unlisted is a magnetic property in SI.
 QUANTITY_UNITS: dict[str, str] = {
     "chargeability": "mV/V",
@@ -494,7 +499,7 @@ def _tidy_surface(vertices: np.ndarray, faces: np.ndarray, *, smooth: bool = Tru
                 1.0 - MAX_TRIANGLES / surface.n_cells, preserve_topology=True
             )
         if smooth:
-            surface = surface.smooth_taubin(n_iter=20, pass_band=0.1)
+            surface = surface.smooth_taubin(n_iter=TAUBIN_ITERATIONS, pass_band=TAUBIN_PASS_BAND)
     except ValueError, RuntimeError:
         # Decimation or smoothing is cosmetic; a body that resists them is still a body.
         pass
@@ -1265,6 +1270,7 @@ def load_bodies(inversion_dir: Path) -> list[dict]:
             body["path"] = manifest_path.parent / body["ply"]
             body["field_nt"] = (manifest.get("inducing_field") or {}).get("amplitude_nt")
             body["render_method"] = manifest.get("surface_method")
+            body["smoothing_cells"] = manifest.get("smoothing_cells")
             body["boundary_closure"] = manifest.get("boundary_closure")
             body["display_cell_m"] = (manifest.get("grids", {}).get(body["quantity"], {})).get(
                 "cell_m"

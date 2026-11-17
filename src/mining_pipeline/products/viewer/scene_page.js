@@ -58,6 +58,9 @@
     // records where it records one.
     let vexag = 1.0, surfaceAlpha = S.surface_opacity ?? 0.4, bodyAlpha = 1.0;
     const visible = {};
+    // A ground image opens unlit, in its legend's own colours; shading it by the terrain's relief
+    // darkens a slope turned from the light by up to 55 %, so a cell no longer reads on its legend.
+    let shadeDrapes = false;
     let showGround = true, showDepths = false, showStrikes = false, labelAll = false, showBoundary = true, labelHistorical = false;
     function shown(p, i) {
         if (!visible[p.body])
@@ -302,10 +305,13 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     // coordinates by. An image keeps its own pixels unless it is larger than the device takes, when
     // it is shrunk to fit. Colours are stored multiplied by their opacity, so a clear pixel adds no
     // colour to the pixels filtered with it; the shader divides the opacity out again.
-    // A continuous image is filtered between pixels and mipmap levels, and anisotropically when seen
-    // at a slant. A class image keeps every pixel one class: the nearest pixel, on levels each made
-    // by majority (classLevels), and no anisotropic filtering, which averages its samples.
-    function uploadDrape(texture, image, classes) {
+    // Close up, an image drawn ``nearest`` gives each screen pixel the colour of the image pixel it
+    // falls in, so every cell of its source shows whole and none is blended with its neighbours. Far
+    // off, a continuous image is filtered between mipmap levels, each the average of the level above,
+    // and anisotropically when seen at a slant. A class image keeps every pixel one class: the
+    // nearest pixel, on levels each made by majority (classLevels), and no anisotropic filtering,
+    // which averages its samples.
+    function uploadDrape(texture, image, classes, nearest = true) {
         const w0 = image.naturalWidth, h0 = image.naturalHeight, fit = classes ? 1 : Math.min(1, MAX_TEXTURE / Math.max(w0, h0, 1));
         const w = Math.max(1, Math.floor(w0 * fit)), h = Math.max(1, Math.floor(h0 * fit)), W = powerOfTwo(w), H = powerOfTwo(h);
         gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -343,7 +349,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
             gl.generateMipmap(gl.TEXTURE_2D);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, nearest ? gl.NEAREST : gl.LINEAR);
             if (ANISOTROPIC)
                 gl.texParameterf(gl.TEXTURE_2D, ANISOTROPIC.TEXTURE_MAX_ANISOTROPY_EXT, ANISOTROPY);
         }
@@ -415,7 +421,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
                     texture = gl.createTexture();
                     if (!texture)
                         throw Error('Texture unavailable');
-                    surface.pad = uploadDrape(texture, image, S.surfaces[index].interpolation === 'nearest');
+                    surface.pad = uploadDrape(texture, image, S.surfaces[index].classes === true, S.surfaces[index].interpolation !== 'linear');
                     surface.tex = texture;
                     surface.status = 'ready';
                 }
@@ -961,6 +967,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             if (surf && surf.tex && surf.shape.ib && surfaceAlpha > 0) {
                 const shape = surf.shape, ex = shape.extent;
                 gl.uniform1i(U.useTex, 1);
+                gl.uniform1i(U.unlit, shadeDrapes ? 0 : 1);
                 gl.activeTexture(gl.TEXTURE0);
                 gl.bindTexture(gl.TEXTURE_2D, surf.tex);
                 gl.uniform1i(U.tex, 0);
@@ -979,6 +986,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
                 gl.drawElements(gl.TRIANGLES, shape.count, shape.type, 0);
                 gl.uniform4f(U.box, 0, 0, 0, 0);
                 gl.uniform2f(U.pad, 0, 0);
+                gl.uniform1i(U.unlit, 0);
             }
             // Sections and sample points keep the colours of their images: no shading.
             gl.uniform1i(U.unlit, 1);
@@ -1436,6 +1444,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         html += group('layers-context', 'Areas and lines', context, false);
         let display = `<div class="row"><label>${escapeHTML(say('Vertical exaggeration'))} <input id="vex" type="range" min="1" max="4" step="0.1" value="${vexag}"></label></div>`;
         display += `<div class="row"><label>${escapeHTML(say('Shell opacity'))} <input id="body-alpha" type="range" min="0.05" max="1" step="0.05" value="${bodyAlpha}"></label></div>`;
+        if (S.surfaces && S.surfaces.length)
+            display += `<div class="row"><label><input id="shd" type="checkbox" ${shadeDrapes ? 'checked' : ''}> ${escapeHTML(say('Shade drapes by terrain'))}</label></div>`;
         display += `<div class="row"><label><input id="grd" type="checkbox" ${showGround ? 'checked' : ''}> ${escapeHTML(say(localHole ? 'Relative origin grid (not ground)' : 'Ground grid and coordinates'))}</label></div>`;
         if (floorGrid)
             display += `<div class="row"><label title="${escapeHTML(floorNote())}"><input id="flr" type="checkbox" ${showFloor ? 'checked' : ''}> ${escapeHTML(say('Floor'))}: ${escapeHTML(say('RL'))} ${FLOOR_RL.toFixed(0)}</label></div>`;
@@ -1453,6 +1463,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         on('vex', 'input', e => { vexag = parseFloat(e.target.value); draw(); });
         on('alp', 'input', e => { surfaceAlpha = parseFloat(e.target.value); draw(); });
         on('body-alpha', 'input', e => { bodyAlpha = parseFloat(e.target.value); draw(); });
+        toggleOf('shd', v => { shadeDrapes = v; });
         toggleOf('grd', v => { showGround = v; });
         toggleOf('flr', v => { showFloor = v; });
         toggleOf('dep', v => { showDepths = v; });

@@ -1,5 +1,6 @@
-"""How the 3-D view uploads a ground image: its own pixels in a power-of-two texture, mipmapped,
-filtered anisotropically when continuous, and kept one class per pixel when it is a class map."""
+"""How the 3-D view uploads a ground image: its own pixels in a power-of-two texture, each pixel
+drawn whole close up, mipmapped and filtered anisotropically far off when continuous, and kept one
+class per pixel when it is a class map."""
 
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import require_node, run_node
@@ -39,8 +40,8 @@ def _source() -> str:
     return page[page.index("const MAX_TEXTURE = ") : page.index("const surfaces = ")]
 
 
-def test_a_continuous_ground_image_is_mipmapped_and_filtered_anisotropically(tmp_path):
-    node = require_node("a continuous ground image is mipmapped and filtered anisotropically")
+def test_a_continuous_ground_image_is_drawn_cell_for_cell_close_up_and_mipmapped_far_off(tmp_path):
+    node = require_node("a continuous ground image is drawn cell for cell and mipmapped")
     checks = r"""
 // 3 by 5 pixels fill the corner of a 4 by 8 texture, the last column and row repeated.
 const ramp=image(3,5,(x,y)=>[40*x,30*y,200,255]);
@@ -52,14 +53,18 @@ const at=(x,y)=>Array.from(canvas.pixels.slice((y*4+x)*4,(y*4+x)*4+4));
 assert.deepEqual(at(1,2),[40,60,200,255],'a pixel of the image moved');
 assert.deepEqual(at(3,2),at(2,2),'the last column is not repeated');
 assert.deepEqual(at(1,7),at(1,4),'the last row is not repeated');
-// Colours are uploaded multiplied by their opacity, mipmapped, filtered between levels and
-// anisotropically at the device's 16.
+// Colours are uploaded multiplied by their opacity and mipmapped; close up each screen pixel takes
+// the image pixel it falls in, far off the levels are filtered between and anisotropically at the
+// device's 16.
 const store=calls.filter(c=>c[0]==='store'&&c[1]===gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL).map(c=>c[2]);
 assert.deepEqual(store,[1,0]);
 assert.ok(calls.some(c=>c[0]==='mipmap'));
 const params=calls.filter(c=>c[0]==='param').map(c=>c[1]);
-assert.ok(params.includes(gl.LINEAR_MIPMAP_LINEAR)&&params.includes(gl.LINEAR));
+assert.deepEqual(params,[gl.CLAMP_TO_EDGE,gl.CLAMP_TO_EDGE,gl.LINEAR_MIPMAP_LINEAR,gl.NEAREST]);
 assert.deepEqual(calls.filter(c=>c[0]==='anisotropy'),[['anisotropy',16]]);
+// An image a record asks to blend close up (``interpolation`` ``linear``) is magnified linearly.
+calls.length=0;uploadDrape({},ramp,false,false);
+assert.equal(calls.filter(c=>c[0]==='param').map(c=>c[1]).at(-1),gl.LINEAR);
 // An image whose sides are powers of two is uploaded as it is.
 calls.length=0;assert.deepEqual(uploadDrape({},image(4,2,()=>[1,2,3,255]),false),[1,1]);
 assert.equal(calls.find(c=>c[0]==='upload').at(-1).naturalWidth,4);
@@ -127,3 +132,50 @@ def test_a_drape_takes_its_coordinates_from_its_extent_and_its_texture_share():
     )
     assert "c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(outside)discard;if(c.a>0.)c.rgb/=c.a;" in page
     assert "UNPACK_PREMULTIPLY_ALPHA_WEBGL" in page
+
+
+#: Spliced in before the page's first frame: records the lighting each draw of the ground image
+#: is made with and, once its texture is on the card, how it is filtered, then switches the
+#: shading on and off again.
+SHADING_CHECKS = r"""
+const unlitAtGround=[];let unlitNow=0;
+const setInteger=gl.uniform1i.bind(gl);gl.uniform1i=(location,value)=>{if(location===U.unlit)unlitNow=value;return setInteger(location,value);};
+const drawElements=gl.drawElements.bind(gl);gl.drawElements=(...args)=>{const ground=surfaces[surfaceIndex];
+ if(ground&&ground.shape.ib&&gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING)===ground.shape.ib)unlitAtGround.push(unlitNow);return drawElements(...args);};
+(function measure(){const ground=surfaces[surfaceIndex];if(!ground||ground.status!=='ready'){setTimeout(measure,20);return;}
+ const frame=()=>{unlitAtGround.length=0;draw();return unlitAtGround.slice();};
+ const opened=frame();gl.bindTexture(gl.TEXTURE_2D,ground.tex);
+ const filters={magnification:gl.getTexParameter(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER)===gl.NEAREST,
+  minification:gl.getTexParameter(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER)===gl.LINEAR_MIPMAP_LINEAR};
+ const tick=document.getElementById('shd'),label=tick.parentElement.textContent.trim();
+ unlitAtGround.length=0;tick.click();const shaded=unlitAtGround.slice();
+ unlitAtGround.length=0;tick.click();const unshaded=unlitAtGround.slice();
+ const out=document.createElement('pre');out.id='shading';
+ out.textContent=JSON.stringify({opened,shaded,unshaded,label,filters});document.body.append(out);})();
+"""
+
+
+def test_a_ground_image_opens_unlit_in_its_own_colours_and_shading_is_a_display_choice(tmp_path):
+    """A ground image is drawn in its legend's own colours when the page opens, each image pixel
+    whole close up; Shade drapes by terrain, under Display, darkens it by the relief, and
+    switched off leaves it unlit again."""
+
+    import numpy as np
+
+    from mining_pipeline.products.scene_compose import ground_image
+    from tests.helpers.browser import before_first_draw, browser_result, require_browser
+
+    browser = require_browser("a ground image opens unlit")
+    scene = _scene()
+    rgba = np.zeros((2, 2, 4), np.uint8)
+    rgba[..., 0], rgba[..., 3] = [[30, 200], [90, 160]], 255
+    scene["surfaces"] = [
+        {"name": "Grid", "extent": [-100, -100, 100, 100], **ground_image(rgba, (0, 0, 1, 1))}
+    ]
+    page = before_first_draw(render_scene_html(scene), SHADING_CHECKS)
+    result = browser_result(browser, tmp_path, page, "shading", budget_ms=5000)
+    assert result["opened"] and set(result["opened"]) == {1}
+    assert result["shaded"] and set(result["shaded"]) == {0}
+    assert result["unshaded"] and set(result["unshaded"]) == {1}
+    assert result["label"] == "Shade drapes by terrain"
+    assert result["filters"] == {"magnification": True, "minification": True}

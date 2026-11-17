@@ -44,6 +44,7 @@ const SceneI18n = (() => {
         'Areas and lines': 'Талбай ба шугам', 'Areas': 'Талбайнууд', 'IP lines': 'ӨТ шугамууд',
         'Licence boundary': 'Тусгай зөвшөөрлийн хил', 'Licence-wide': 'Тусгай зөвшөөрлийн хэмжээнд', 'Display': 'Харагдац',
         'Vertical exaggeration': 'Босоо томруулалт', 'Shell opacity': 'Биетийн тод байдал',
+        'Shade drapes by terrain': 'Газрын зургийг рельефээр сүүдэрлэх',
         'Ground grid and coordinates': 'Газрын тор ба координат', 'Floor': 'Ёроол',
         'Depth-to-top droppers': 'Оройн гүний шугам', 'Geometric axes': 'Геометрийн тэнхлэг',
         'MVI directions': 'MVI чиглэл', 'More thresholds': 'Бусад босго', 'below ground': 'газраас доош', 'Geology layers': 'Геологийн давхарга', 'Label all parts': 'Бүх хэсгийн нэрийг харуулах', 'Other': 'Бусад',
@@ -100,6 +101,8 @@ const SceneI18n = (() => {
         'A group is anomalous above its own percentile inside the area.': 'Бүлэг нь талбай доторх өөрийн перцентилээс дээш бол аномальтай.',
         // About
         'sealed runs drawn; nothing recalculated': 'битүүмжилсэн ажиллагаануудыг зурсан; юуг ч дахин тооцоогүй',
+        "Every image is drawn cell for cell, each pixel the value of the cell it shows and drawn close up by nearest pixel, never blended with its neighbours: a ground image at its source's own cells, the hillshade shaded on the terrain raster's own cells, a section at its model's cells. Ground images keep their legend's colours; Shade drapes by terrain, under Display, darkens them by the relief.":
+            'Зураг бүрийг нүд нүдээр нь зурна: пиксел бүр өөрийн харуулж буй нүдний утгатай бөгөөд ойроос харахад хамгийн ойрын пикселээр зурагдаж, хөршүүдтэйгээ хэзээ ч холилдохгүй: газрын зураг эх үүсвэрийнхээ өөрийн нүдээр, рельефийн сүүдэрлэлт газрын гадаргын растерын өөрийн нүдээр, огтлол загварынхаа нүдээр. Газрын зургууд тэмдэглэгээнийхээ өнгийг хадгална; Харагдац хэсгийн «Газрын зургийг рельефээр сүүдэрлэх» сонголт тэдгээрийг рельефээр бараантуулна.',
         'Satellite layers are drawn as their run styles them, a quantity on the palette the colour standard now gives it; mineral-system and mineral-group maps in their package\'s class colours.':
             'Хиймэл дагуулын давхаргуудыг ажиллагааных нь загвараар, хэмжигдэхүүнийг өнгөний стандартын одоо оноосон шкалаар; ашигт малтмалын систем ба эрдсийн бүлгийн зургуудыг багцынх нь ангиллын өнгөөр зурсан.',
         "A section hangs below its line from the view's terrain in full colour, its run's depth of investigation a black line across it. Shells are the bodies each run wrote. A joint 3-D IP model draws its chargeability shells and, apart from them, its conductors: conductivity (1000 divided by the resistivity, in mS/m) at or above its 90th and 97th percentiles over the ground every line speaks for, a line inverted for resistivity only included, solid where the resistivity's depth of investigation reaches; and its resistors, the resistivity in ohm m at or above its own 90th and 97th percentiles over the same ground, judged the same way; silicification and quartz veining can read resistive. Conductors and resistors are hidden until turned on. Where a run records them, conductivity and resistivity are contoured on a logarithmic scale, and a cell the inversion held at a bound it was given (a resistivity floor or ceiling, the chargeability ceiling) is unknown and inside no shell.":
@@ -222,6 +225,13 @@ const SceneI18n = (() => {
         'Threshold': 'Босго', 'unit unknown': 'нэгж тодорхойгүй', 'Intended physical unit': 'Зорилтот физик нэгж', 'Calibration': 'Тохируулга',
         'Pending: stored value × {0} + {1}; raw values retained': 'Хүлээгдэж буй: хадгалсан утга × {0} + {1}; анхны утгуудыг хадгалсан',
         'Surface': 'Гадарга', 'Display cell': 'Харуулах нүд', 'Surface limits': 'Гадаргын хязгаар', 'Fit': 'Тохирол', 'DOI state': 'Судалгааны гүний төлөв',
+        'Contouring grid': 'Контурласан тор', 'Model smoothing': 'Загварын тэгшитгэл', 'Surface smoothing': 'Гадаргын тэгшитгэл',
+        "{0} times finer than the model's cells, interpolated linearly between their centres": 'Загварын нүднээс {0} дахин нарийн, нүдний төвүүдийн хооронд шугаман интерполяцласан',
+        "The model's own cells": 'Загварын өөрийн нүднүүд',
+        'Gaussian, σ = {0} × cell size, before contouring': 'Контурлахаас өмнө Гауссын шүүлтүүр, σ = {0} × нүдний хэмжээ',
+        'None: the model as inverted': 'Байхгүй: урвуу бодлогын загвар хэвээр',
+        '{0} Taubin iterations, pass band {1}': 'Таубины шүүлтүүрийн {0} давталт, нэвтрүүлэх зурвас {1}',
+        'None: left as contoured': 'Байхгүй: контурласан хэвээр',
         'Decision use': 'Шийдвэрт ашиглах', 'Decision basis': 'Шийдвэрийн үндэслэл', 'Status': 'Төлөв',
         'Excluded from planning — diagnostic model': 'Төлөвлөлтөөс хассан — оношилгооны загвар', 'Exclusion reason': 'Хассан шалтгаан', 'Planning': 'Төлөвлөлт',
         'Components': 'Бүрэлдэхүүн хэсэг', 'DOI coverage': 'Судалгааны гүнд хамрагдсан хувь', 'Location and model': 'Байрлал ба загвар',
@@ -285,7 +295,11 @@ const SceneI18n = (() => {
         ['{0} of {1} groups anomalous', '{1} бүлгээс {0} нь аномальтай'],
         ['at least {0} groups anomalous', 'дор хаяж {0} бүлэг аномальтай'],
         ['{0} at most {1}', '{0} ≤ {1}'],
-        ['Relief shading of {0}, as under the package maps.', 'Рельефийн сүүдэрлэлт, эх растер {0}; багцын зургууд дээрхтэй адил.'],
+        ['Relief shading of {0} on its own cells, one pixel a cell.', 'Рельефийн сүүдэрлэлт, эх растер {0}, түүний өөрийн нүдээр: нэг нүдэнд нэг пиксел.'],
+        ['Relief shading of {0} on blocks of {1} by {1} of its cells, each the mean of its block: the view draws at most {2} pixels a side.',
+            'Рельефийн сүүдэрлэлт, эх растер {0}, түүний {1}×{1} нүдний блокоор, блок бүр нүднүүдийнхээ дундаж: харагдац нэг талдаа хамгийн ихдээ {2} пиксел зурна.'],
+        ["Shell surfaces: a shell at a fixed level is contoured on its model as inverted and left as contoured; a shell at a percentile on its model smoothed by a Gaussian of one cell, its surface then smoothed by {0} Taubin iterations (pass band {1}). A shell's solid inside the depth of investigation is contoured on a grid {2} times finer than its model's cells, interpolated linearly between their centres, and smoothed as its shell is. Each shell's details say how its own surface was drawn.",
+            'Биетийн гадарга: тогтмол түвшний биетийг урвуу бодлогын загвар дээр нь шууд контурлаж, гадаргыг контурласан хэвээр үлдээнэ; перцентилийн биетийг нэг нүдний Гауссын шүүлтүүрээр тэгшитгэсэн загвар дээр контурлаж, дараа нь гадаргыг Таубины шүүлтүүрийн {0} давталтаар (нэвтрүүлэх зурвас {1}) тэгшитгэнэ. Судалгааны гүн доторх биетийн цул хэсгийг загварын нүднээс {2} дахин нарийн, нүдний төвүүдийн хооронд шугаман интерполяцласан тор дээр контурлаж, биетийнх нь адил тэгшитгэнэ. Биет бүрийн дэлгэрэнгүйд өөрийн гадарга хэрхэн зурагдсаныг заана.'],
         ["Each line on its own 2nd-98th percentile stretch ({0}); the black line is the run's depth of investigation.",
             'Шугам бүр өөрийн 2–98-р перцентилийн сунгалттай ({0}); хар шугам нь ажиллагааны судалгааны гүн.'],
         ["pXRF ({0}); the population's own stretch. Grey: below detection. Larger: above the population's fence ({1} ppm).",

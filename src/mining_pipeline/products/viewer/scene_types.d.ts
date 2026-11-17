@@ -76,9 +76,19 @@ type SceneLayerGeometry = {
     display_shell?: SceneMeshRecord;
 };
 
+/** How a drawn shell's surface was made: how many times finer than its model's cells it was
+    contoured, the Gaussian its model was smoothed by in cells (0 as inverted) and the Taubin
+    filter its surface then took (0 iterations for none). */
+type SceneSurfaceSmoothing = {
+    refine: number;
+    model_sigma_cells: number;
+    taubin_iterations: number;
+    taubin_pass_band: number;
+};
+
 /** A shell's vertices, faces, solid and faint whole are on the record, or in the file its
     ``geometry`` names until the shell is first shown. */
-type SceneBody = Partial<SceneMeshRecord> & EvidenceRecord & {
+type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
     geometry?: SceneAssetReference;
     name: string;
     colour: Colour;
@@ -116,6 +126,8 @@ type SceneBody = Partial<SceneMeshRecord> & EvidenceRecord & {
         calibration_offset?: number | null;
     } | null;
     render_method?: string;
+    /** How the surface drawn for the shell was made (``scene_compose.drawn_surface``). */
+    surface_smoothing?: SceneSurfaceSmoothing | null;
     display_cell_m?: number | null;
     boundary_closure?: string;
     fit_status?: string;
@@ -166,8 +178,11 @@ type SceneSurface = EvidenceRecord & {
     area?: string;
     visible_default?: boolean;
     legend?: SurfaceLegend;
-    /** ``nearest`` for a class image, whose classes must never blend; ``linear`` otherwise. */
+    /** How the page draws the image close up: ``nearest``, each screen pixel the image pixel it
+        falls in (the default), or ``linear``, blended between pixels. */
     interpolation?: 'nearest' | 'linear';
+    /** A class image, whose levels for far views are made by majority so classes never blend. */
+    classes?: boolean;
     /** The image's pixels across and up, and the ground cell each stands for in metres. */
     pixels?: [number, number];
     cell_m?: [number, number];

@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import warnings
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.values import finite_float, optional_finite
 from mining_pipeline.products import color_ramps, map_sheets
-from mining_pipeline.products.scene_compose import ground_image, textured_mesh
+from mining_pipeline.products.scene_compose import ground_image, surface_smoothing, textured_mesh
 
 __all__ = [
     "MAGNETIC_DRAPE_GRIDS",
@@ -54,8 +55,10 @@ __all__ = [
     "trench_overlay",
 ]
 
-#: Pixels along the longer side of the hillshade drape.
-HILLSHADE_PIXELS = 2048
+#: The most pixels along either side of the hillshade drape, which is otherwise one pixel a
+#: terrain cell: 8,192 is the largest texture side nearly every WebGL device takes, and the page
+#: shrinks a larger image itself, averaging its pixels.
+HILLSHADE_MAX_PIXELS = 8192
 #: Mesh columns a hung section is drawn with; its image keeps the IP package's display grid.
 SECTION_COLUMNS = 240
 #: Colour (RGBA) of a hung section's depth-of-investigation line.
@@ -120,20 +123,50 @@ def legend(scale: color_ramps.ColorScale, *, note: str = "") -> dict[str, Any]:
 
 
 def hillshade_drape(terrain: Path, extent, epsg: int) -> dict | None:
-    """The packages' grey hillshade over ``extent`` (west, south, east, north), as a drape."""
+    """The packages' grey hillshade over ``extent`` (west, south, east, north), as a drape.
 
-    west, south, east, north = extent
-    relief = map_sheets.frame_hillshade(
-        terrain, (west, east, south, north), epsg, pixels=HILLSHADE_PIXELS
-    )
-    if relief is None:
+    It is shaded on the terrain raster's own cells, every cell the extent touches
+    (``terrain_sampling.terrain_cells``), with the packages' sun (``map_sheets.hillshade``), one
+    pixel a cell, so the page draws each cell's light as it is. A terrain over more than
+    ``HILLSHADE_MAX_PIXELS`` cells along either side is shaded on blocks of the fewest whole
+    cells that fit, each the mean of its cells, and its legend says so. Cells without a value
+    are clear."""
+
+    from mining_pipeline.core.terrain.terrain_sampling import terrain_cells
+
+    elevation, bounds, cell = terrain_cells(terrain, extent, epsg)
+    if not np.isfinite(elevation).any():
         return None
-    positions = np.where(np.isfinite(relief), relief, 0.0)
-    rgb = color_ramps.lut("hillshade", 257)[np.round(positions * 256).astype(int)]
+    block = math.ceil(max(elevation.shape) / HILLSHADE_MAX_PIXELS)
+    if block > 1:
+        rows, columns = (math.ceil(size / block) * block for size in elevation.shape)
+        padded = np.full((rows, columns), np.nan)
+        padded[: elevation.shape[0], : elevation.shape[1]] = elevation
+        blocks = padded.reshape(rows // block, block, columns // block, block)
+        with np.errstate(invalid="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            elevation = np.nanmean(blocks, axis=(1, 3))
+        west, south, east, north = bounds
+        bounds = (west, north - rows * cell[1], west + columns * cell[0], north)
+        cell = (cell[0] * block, cell[1] * block)
+    relief = map_sheets.hillshade(elevation, (cell[0] + cell[1]) / 2.0)
+    held = np.isfinite(elevation) & np.isfinite(relief)
+    positions = np.where(held, relief, 0.0)
+    rgba = np.empty((*elevation.shape, 4), np.uint8)
+    rgba[..., :3] = color_ramps.lut("hillshade", 257)[np.round(positions * 256).astype(int)]
+    rgba[..., 3] = np.where(held, 255, 0)
+    note = f"Relief shading of {Path(terrain).name} on its own cells, one pixel a cell."
+    if block > 1:
+        note = (
+            f"Relief shading of {Path(terrain).name} on blocks of {block} by {block} of its "
+            f"cells, each the mean of its block: the view draws at most "
+            f"{HILLSHADE_MAX_PIXELS} pixels a side."
+        )
     return {
         "name": "Terrain hillshade (sun 315/45)",
-        "extent": [float(west), float(south), float(east), float(north)],
-        **ground_image(rgb, extent),
+        "extent": [float(value) for value in bounds],
+        **ground_image(rgba, bounds),
+        "block_cells": block,
         "role": "terrain_context",
         "legend": legend_record(
             "hillshade",
@@ -141,7 +174,7 @@ def hillshade_drape(terrain: Path, extent, epsg: int) -> dict | None:
             maximum=1.0,
             units="illumination",
             normalization="linear",
-            note=f"Relief shading of {Path(terrain).name}, as under the package maps.",
+            note=note,
             colours=["#000000", "#ffffff"],
         ),
     }
@@ -380,6 +413,9 @@ CLASS_QUANTITIES = frozenset({"chargeable_conductive", "chargeable_resistive"})
 #: whole-area magnetic model does not cost the view gigabytes.
 SOLID_REFINE = 2
 REFINED_SAMPLES = 20_000_000
+#: The Gaussian, in cells, a solid's model is smoothed by where its shell's level is of the
+#: smoothed model, as the run smoothed it.
+SOLID_SMOOTHING_CELLS = 1.0
 #: Cells kept around the masked model when its grid is cut for contouring: the Gaussian of one
 #: cell a percentile level is smoothed with reads four cells (four standard deviations) away.
 CROP_MARGIN_CELLS = 4
@@ -442,14 +478,17 @@ def doi_solids(
     They are taken from the model the shell's level is of (``level_model``): the model as
     inverted for a fixed level, so the solid wraps every resolved cell at or above it, and the
     model smoothed by one cell for a percentile level and for a shell recorded before the record
-    existed, which its run contoured that way whatever its level. A blanked cell counts as below
-    the level, so the solid closes where the resolved ground ends, as the shell closes at the
-    ground, and around a held cell, which is unknown.
+    existed, which its run contoured that way whatever its level; the surface of a solid from
+    the smoothed model then takes the run's Taubin pass (``bodies.extract_isosurface``). A
+    blanked cell counts as below the level, so the solid closes where the resolved ground ends,
+    as the shell closes at the ground, and around a held cell, which is unknown.
 
     The shell stays the run's and gains its solid (``doi_solid``, points and triangles, empty
-    where nothing above the level is resolved), the share of its voxels above the level that are
-    resolved and the index and level it was judged by. A shell whose model is not at hand gains
-    nothing.
+    where nothing above the level is resolved), how the solid was drawn (``doi_solid_surface``:
+    how many times finer than the cells it was contoured, the Gaussian the model was smoothed by
+    in cells and the Taubin pass its surface took, none for a model as inverted), the share of
+    its voxels above the level that are resolved and the index and level it was judged by. A
+    shell whose model is not at hand gains nothing.
     """
 
     import pyvista as pv
@@ -548,11 +587,11 @@ def doi_solids(
                 )
                 painted[key] = (grid, np.isfinite(doi) & (doi <= level), origin, spacing)
             grid, resolved, origin, spacing = painted[key]
+            smoothing = 0.0 if as_inverted else SOLID_SMOOTHING_CELLS
+            refine = SOLID_REFINE if grid.size * SOLID_REFINE**3 <= REFINED_SAMPLES else 1
             if (key, as_inverted) not in contoured:
-                smoothing = 0.0 if as_inverted else 1.0
                 whole = bodies.smooth_grid(grid, smoothing)
                 kept = bodies.smooth_grid(np.where(resolved, grid, np.nan), smoothing)
-                refine = SOLID_REFINE if grid.size * SOLID_REFINE**3 <= REFINED_SAMPLES else 1
                 contoured[key, as_inverted] = (
                     whole,
                     *bodies.refine_grid(kept, origin, spacing, refine),
@@ -566,6 +605,9 @@ def doi_solids(
                 (np.asarray(surface.points, float), surface.faces.reshape(-1, 4)[:, 1:])
                 if surface is not None
                 else (np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64))
+            )
+            shell["doi_solid_surface"] = surface_smoothing(
+                smoothing, smoothed_surface=not as_inverted, refine=refine
             )
             shell["inside_doi_fraction"] = (
                 float((above & resolved).sum()) / float(above.sum()) if above.any() else 0.0
@@ -871,7 +913,9 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
 
     The image is the IP package's display grid read in depth below the inversion's surface, and
     the curtain hangs it the same depth below the view's terrain, so the section's top meets the
-    ground the holes and shells are drawn on.
+    ground the holes and shells are drawn on. Each of its pixels takes the section pixel holding
+    its centre, which holds its model cell's value, and the page draws it by nearest pixel, so
+    the curtain shows the model's cells and no value between them.
     """
 
     x, z = np.asarray(section.x, float), np.asarray(section.z, float)
@@ -879,7 +923,8 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
     step = float(z[1] - z[0]) if len(z) > 1 else 2.5
     deepest = float(np.nanmax(ground - z.min()))
     depths = np.arange(0.0, deepest, step)
-    rows = np.rint((ground[None, :] - depths[:, None] - z[0]) / step).astype(int)
+    centres = ground[None, :] - (depths[:, None] + step / 2)
+    rows = np.floor((centres - z[0]) / step + 0.5).astype(int)
     inside = (rows >= 0) & (rows < len(z))
     columns = np.broadcast_to(np.arange(len(x))[None, :], rows.shape)
     stations = line.stations.station_m.to_numpy(float)
@@ -919,6 +964,7 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
                     "the black line is the run's depth of investigation.",
                 ),
                 visible=visible and name == "chargeability",
+                nearest=True,
             )
         )
     return layers
