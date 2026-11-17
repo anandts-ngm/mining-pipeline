@@ -79,6 +79,12 @@ class _Context:
         return self.summary["project"]
 
     @property
+    def licence_frame(self) -> tuple[float, float, float, float]:
+        """The licence sheets' map frame: the area's, widened to the shape of their map."""
+
+        return sheet_package.to_panel(self.frame, _MAP)
+
+    @property
     def cell_ha(self) -> float:
         return self.summary["grid"]["resolution_m"] ** 2 / 10000.0
 
@@ -382,7 +388,7 @@ def _ranking_sheet(c: _Context):
     map_sheets.titles(
         figure, c.project, "Deposit-type ranking: which assemblage each zone is most like"
     )
-    axes = _map(figure, c, _MAP, c.frame)
+    axes = _map(figure, c, _MAP, c.licence_frame)
     counts = Counter(zones["most_like"])
     for name, (_label, colour) in SYSTEM_COLOURS.items():
         for geometry in zones.loc[zones["most_like"] == name, "geometry"]:
@@ -424,7 +430,7 @@ def _system_sheet(c: _Context, name: str):
     declared = record["groups"]
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, c.project, f"{item['label']}: groups of its assemblage anomalous")
-    axes = _map(figure, c, _MAP, c.frame)
+    axes = _map(figure, c, _MAP, c.licence_frame)
     _raster(axes, c, record["path"], system_classes(declared, item["minimum_groups"]))
     candidates = c.layers.get(f"{name}_candidates")
     if candidates is not None and len(candidates):
@@ -490,7 +496,7 @@ def _silica_sheet(c: _Context):
         c.project,
         "Quartz veins and silicification: thermal silica anomalies and their trends",
     )
-    axes = _map(figure, c, _MAP, c.frame)
+    axes = _map(figure, c, _MAP, c.licence_frame)
     _raster(
         axes, c, c.rasters[("group", "silica")]["path"],
         {1: (GROUP_COLOURS[1][1], 0.85, ""), 255: (UNOBSERVED, 0.6, "")},
@@ -551,7 +557,9 @@ def _groups_sheet(c: _Context, groups: list[str]):
             width,
             height,
         )
-        axes = _map(figure, c, rect, c.frame, labels=False, shade=False)
+        axes = _map(
+            figure, c, rect, sheet_package.to_panel(c.frame, rect), labels=False, shade=False
+        )
         _raster(axes, c, c.rasters[("group", name)]["path"], GROUP_CLASSES)
         item = c.summary["groups"][name]
         axes.set_title(
@@ -576,8 +584,12 @@ def _detail_sheet(c: _Context, name: str, geometry):
     west, south, east, north = geometry.bounds
     span = max(east - west, north - south, 1500.0)
     middle_x, middle_y = (west + east) / 2, (south + north) / 2
-    frame = sheet_package.padded(
-        (middle_x - span / 2, middle_x + span / 2, middle_y - span / 2, middle_y + span / 2), 0.2
+    frame = sheet_package.to_panel(
+        sheet_package.padded(
+            (middle_x - span / 2, middle_x + span / 2, middle_y - span / 2, middle_y + span / 2),
+            0.2,
+        ),
+        _MAP,
     )
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, c.project, f"{name}: surface assemblages")
