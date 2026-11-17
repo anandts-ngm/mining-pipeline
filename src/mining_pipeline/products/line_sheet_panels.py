@@ -6,9 +6,8 @@ results of the corridor either side as one compact row per element, the magnetic
 line as a profile, and then the sections, each at true scale (the same scale along the line and
 in elevation, so a body's shape and dip read as they are in the ground) over one elevation window.
 Right of the panels lie a plan of the line's ground and the sheet's notes. Every colour is the
-shared colour standard's (``products.color_ramps``); a section is faded below its model's depth
-of investigation as the IP 3-D package's depth sheets fade theirs, with its DOI line drawn as the
-IP sections draw it. Nothing here computes a scientific quantity.
+shared colour standard's (``products.color_ramps``); a section is drawn in full colour with its
+model's depth of investigation as a line, as the IP sections draw it. Nothing here computes a scientific quantity.
 """
 
 from __future__ import annotations
@@ -22,7 +21,6 @@ import numpy as np
 
 from mining_pipeline.products import color_ramps, geology_map, map_sheets, sheet_package
 from mining_pipeline.products.geology_sheets import LINE_STYLES
-from mining_pipeline.products.ip_package_outputs import BEYOND_ALPHA, RESOLVED_ALPHA
 from mining_pipeline.products.ip_section_display import (
     CONTOUR_DASHES,
     DISPLAY_STEP_M,
@@ -179,7 +177,7 @@ def _bar(
 
 
 def draw_section(figure, rect, s, panel, *, x_limits, window, holes, bodies, label_holes: bool):
-    """One section panel: the field faded below its DOI line, the ground, the electrodes, the
+    """One section panel: the field in full colour, its DOI line, the ground, the electrodes, the
     chargeable threshold as a dashed contour, the projected holes and the numbered bodies drawn
     on this panel, with its colour bar. ``s`` is the 2.5-D section whose display grid, ground
     and stations every panel shares."""
@@ -187,10 +185,6 @@ def draw_section(figure, rect, s, panel, *, x_limits, window, holes, bodies, lab
     axes = _axes(figure, rect, x_limits)
     half = DISPLAY_STEP_M / 2
     rgba = color_ramps.colourize(panel.field, panel.scale)
-    finite = np.isfinite(panel.field)
-    if panel.doi is not None:
-        beyond = s.z[:, None] < panel.doi[None, :]
-        rgba[..., 3] = np.where(finite, np.where(beyond, BEYOND_ALPHA, RESOLVED_ALPHA), 0)
     axes.imshow(
         rgba, extent=(s.x[0] - half, s.x[-1] + half, s.z[0] - half, s.z[-1] + half),
         origin="lower", interpolation="nearest", zorder=1, aspect="auto",

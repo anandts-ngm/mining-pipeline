@@ -459,12 +459,45 @@ def test_every_panel_takes_its_slot_however_long_and_deep_its_line(tmp_path, mon
     low, _high = line["elevation_m"]
     if not deep:
         # Two sections over a window some 100 m deep: the line sets the scale, and the panel
-        # shows more below the window, faded under its DOI.
+        # shows more below the window, under its DOI line.
         assert x1 - x0 == pytest.approx(end - start + DISPLAY) and z0 < low
     else:
         # Two sections over a window to the model's foot: the window sets the scale, and the
         # panel runs on past the line's end, blank there.
         assert z0 == pytest.approx(low, abs=0.1) and x1 - x0 > end - start + DISPLAY
+
+
+def test_a_line_sheet_section_is_drawn_in_full_colour_below_its_doi_line():
+    from types import SimpleNamespace
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.line_sheet_panels import draw_section
+
+    x, z = np.arange(0.0, 100.0, 2.5), np.arange(700.0, 800.0, 2.5)
+    field = np.tile(np.linspace(1.0, 10.0, len(z))[:, None], (1, len(x)))
+    scale = color_ramps.resolve_scale(
+        color_ramps.quantity_style("chargeability", unit="mV/V"), field
+    )
+    s = SimpleNamespace(
+        x=x, z=z, ground=np.full(len(x), 797.5), stations=x[::4],
+        station_ground=np.full(len(x[::4]), 797.5),
+    )  # fmt: skip
+    panel = SimpleNamespace(
+        field=field, scale=scale, doi=np.full(len(x), 760.0), threshold=5.0, title="L1"
+    )
+    figure = plt.figure()
+    try:
+        axes = draw_section(
+            figure, (0.1, 0.1, 0.7, 0.8), s, panel, x_limits=(0.0, 100.0),
+            window=(700.0, 800.0), holes=None, bodies=[], label_holes=False,
+        )  # fmt: skip
+        image = np.asarray(axes.images[0].get_array())
+        assert (image[..., 3] == 255).all()
+        assert np.array_equal(image, color_ramps.colourize(field, scale))
+    finally:
+        plt.close(figure)
 
 
 def test_the_package_is_filed_by_the_licence_project_under_targeting(drawn):

@@ -575,6 +575,64 @@ def test_a_detail_area_without_a_crs_or_with_lines_no_run_inverted_is_refused(tm
         execute(_spec(other, detail_lines=["L9"]), other / "out", ip_runs=[run])
 
 
+def test_a_section_is_drawn_in_full_colour_below_its_doi_line():
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products.ip_package import _draw_section
+
+    x, z = np.arange(0.0, 100.0, 2.5), np.arange(700.0, 800.0, 2.5)
+    field = np.tile(np.linspace(1.0, 10.0, len(z))[:, None], (1, len(x)))
+    style = color_ramps.quantity_style("chargeability", unit="mV/V")
+    s = SimpleNamespace(
+        x=x,
+        z=z,
+        fields={"chargeability": field},
+        scales={"chargeability": color_ramps.resolve_scale(style, field)},
+        doi={"chargeability": np.full(len(x), 760.0)},
+        ground=np.full(len(x), 797.5),
+        stations=x[::4],
+        station_ground=np.full(len(x[::4]), 797.5),
+        line=SimpleNamespace(chargeable_mv_v=5.0),
+    )
+    figure = plt.figure()
+    try:
+        _draw_section(
+            figure, (0.1, 0.1, 0.8, 0.8), s,  # ty: ignore[invalid-argument-type]
+            "chargeability", limits=((0.0, 100.0), (700.0, 800.0)), title="L1", bar=False,
+        )  # fmt: skip
+        image = np.asarray(figure.axes[0].images[0].get_array())
+        # Every cell keeps its whole colour, above and below the DOI line alike.
+        assert (image[..., 3] == 255).all()
+        assert np.array_equal(image, color_ramps.colourize(field, s.scales["chargeability"]))
+    finally:
+        plt.close(figure)
+
+
+def test_a_depth_slice_draws_the_edge_of_its_doi_as_the_sections_draw_their_doi_line():
+    import matplotlib.pyplot as plt
+    from matplotlib.contour import ContourSet
+
+    from mining_pipeline.products.ip_package import _draw_doi_edge
+    from mining_pipeline.products.ip_section_display import DOI_LINE
+
+    values = np.ones((20, 20))
+    values[:, :2] = np.nan
+    index = np.tile(np.linspace(0.0, 1.0, 20), (20, 1))
+    xs, ys = np.arange(20.0), np.arange(20.0)
+    figure, axes = plt.subplots()
+    try:
+        _draw_doi_edge(axes, xs, ys, values, index, 0.5)
+        (edge,) = axes.collections
+        assert isinstance(edge, ContourSet) and list(edge.levels) == [0.5]
+        assert edge.get_path_effects() == DOI_LINE["path_effects"]
+        # A slice wholly inside, or wholly beyond, its DOI has no edge to draw.
+        axes.clear()
+        _draw_doi_edge(axes, xs, ys, values, np.zeros_like(index), 0.5)
+        assert not axes.collections
+    finally:
+        plt.close(figure)
+
+
 def test_every_panel_of_a_sheet_is_drawn_at_one_true_scale_in_its_whole_slot():
     from mining_pipeline.products import map_sheets
 
@@ -1155,13 +1213,11 @@ def test_every_joint_3d_model_opens_on_its_shallowest_chargeability_slice():
     assert masks and all(raster.style.kind == "pseudocolor" for raster in masks)
     shown = {(raster.group, raster.file) for raster in rasters if raster.visible}
     assert shown == {
-        (
-            f"Joint 3-D model, 25 m below ground ({run})",
-            f"rasters/{run}_chargeability_25{suffix}.tif",
-        )
+        (f"Joint 3-D model, 25 m below ground ({run})", f"rasters/{run}_chargeability_25.tif")
         for run in ("north", "south")
-        for suffix in ("", "_beyond")
     }
+    # Every slice opens in full colour: the white mask over its cells beyond the DOI is hidden.
+    assert not any(raster.visible for raster in masks)
 
 
 def test_the_package_reads_the_3d_bodies_without_taking_the_inversion_into_its_code_identity():

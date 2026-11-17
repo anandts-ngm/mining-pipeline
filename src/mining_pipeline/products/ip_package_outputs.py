@@ -53,12 +53,10 @@ if TYPE_CHECKING:
 __all__ = [
     "SECTIONS",
     "VOLUMES",
-    "BEYOND_ALPHA",
     "DOI_SHORT",
     "DOI_WORDS",
     "DOWNWEIGHTED",
     "REASONS",
-    "RESOLVED_ALPHA",
     "chargeable_stretches",
     "declared_notes",
     "fit_record",
@@ -78,10 +76,10 @@ SECTIONS, VOLUMES = "ip", "ip-3d"
 #: The colour each class of chargeable ground is outlined in, where the 3-D view draws its
 #: shells on the chargeability's palette (``scene_compose.SHELL_POSITIONS``).
 CLASS_POSITIONS = {CHARGEABLE_CONDUCTIVE: 0.18, CHARGEABLE_RESISTIVE: 0.56}
-#: The opacity, of 255, a depth sheet gives a slice's cells inside and beyond the model's depth
-#: of investigation. The project draws the slice opaque and lays a white mask over the cells
-#: beyond, at the opacity that leaves them the same share of the colour the cells inside keep.
-RESOLVED_ALPHA, BEYOND_ALPHA = 235, 70
+#: The opacity of the white mask the project offers over a depth slice's cells beyond the model's
+#: depth of investigation. The mask is hidden when the project opens, so every slice is seen in
+#: full colour as the depth sheets draw it, and can be turned on to grey those cells out.
+BEYOND_MASK_OPACITY = 0.7
 #: The reason a reading stays in the fits with a larger IP uncertainty rather than being set aside.
 DOWNWEIGHTED = "decay_shape_warning_downweighted"
 FIT_KEYS = (
@@ -176,7 +174,8 @@ def _volume_methods(c: _Context) -> list[str]:
         "through the line's stations, as inverted, beside the line's 2.5-D sections on the "
         "line's colour stretch. Depth slices: as the run wrote them, on one stretch per quantity "
         "and chargeability fit over the cells inside the model's depth of investigation (DOI "
-        "index at or below its level) and not held at a bound, the cells beyond it faded.",
+        "index at or below its level) and not held at a bound, every cell in full colour and the "
+        "edge of the depth of investigation a black line.",
         "Shell footprints: the outline in plan of each body the run drew at its chargeability "
         "levels, each fit's apart. Conductor footprints: the same of each conductor shell "
         "(conductivity at its percentile levels, in mS/m), in the colour its resistivity takes "
@@ -715,7 +714,7 @@ def _write_mask(path: Path, like: Path, beyond: np.ndarray) -> None:
 def _rasters(slices: Sequence[_Slice]) -> list[package_outputs.Raster]:
     """The depth slices as the project lists them: a group per depth holding each quantity's
     slice on its sheet's colour scale under its beyond-DOI mask, each model's shallowest
-    chargeability shown. The models of a licence cover separate areas, so showing one of each
+    chargeability shown and every mask hidden. The models of a licence cover separate areas, so showing one of each
     hides none of the others.
 
     The sheets draw each cell as inverted; the project smooths between cells (bilinear), which
@@ -729,7 +728,7 @@ def _rasters(slices: Sequence[_Slice]) -> list[package_outputs.Raster]:
         return []
     mask = RasterStyle(
         kind="pseudocolor", minimum=0.0, maximum=1.0, ramp=((0.0, "#ffffff"), (1.0, "#ffffff")),
-        opacity=round(1.0 - BEYOND_ALPHA / RESOLVED_ALPHA, 2), resampling="bilinear",
+        opacity=BEYOND_MASK_OPACITY, resampling="bilinear",
     )  # fmt: skip
     shallowest: dict[str, float] = {}
     for item in slices:
@@ -749,7 +748,7 @@ def _rasters(slices: Sequence[_Slice]) -> list[package_outputs.Raster]:
                     f"{name}: beyond its {item.index[-2:].upper()} DOI",
                     group,
                     mask,
-                    visible=shown,
+                    visible=False,
                 )  # fmt: skip
             )
         found.append(

@@ -2,8 +2,8 @@
 
 The view computes nothing. Its ground is the packages' terrain raster under their grey hillshade.
 The magnetic and IP shells are the bodies their runs wrote. A 2.5-D IP section hangs below its line
-as the IP package draws it: chargeability and resistivity on the line's own stretches, faded below
-the run's depth of investigation, re-hung from the inversion's surface onto the view's terrain.
+as the IP package draws it: chargeability and resistivity on the line's own stretches in full
+colour, the run's depth of investigation a black line across it, re-hung from the inversion's surface onto the view's terrain.
 Soil and pXRF samples sit on the ground on their population's own stretch, as the geochemistry
 package colours them. The drill holes carry their database logs, the logged alteration
 assemblages and, where a model check is given, the intervals it read. Historical holes stand where
@@ -58,8 +58,8 @@ __all__ = [
 HILLSHADE_PIXELS = 2048
 #: Mesh columns a hung section is drawn with; its image keeps the IP package's display grid.
 SECTION_COLUMNS = 240
-#: Opacity (0-255) of a section below its run's depth of investigation.
-BELOW_DOI_ALPHA = 80
+#: Colour (RGBA) of a hung section's depth-of-investigation line.
+DOI_LINE_RGBA = (0, 0, 0, 255)
 #: Display size of a sample point, and of one above its population's fence.
 POINT_RADIUS_M = 12.0
 FENCE_RADIUS_M = 22.0
@@ -866,7 +866,8 @@ def _scope_footprint(scope_dir: Path, scope: str):
 
 def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
     """A 2.5-D section hung below its line as two textured curtains, chargeability and
-    resistivity, each on the line's own stretch and faded below the run's depth of investigation.
+    resistivity, each on the line's own stretch in full colour with the run's depth of
+    investigation as a black line (:func:`doi_trace`).
 
     The image is the IP package's display grid read in depth below the inversion's surface, and
     the curtain hangs it the same depth below the view's terrain, so the section's top meets the
@@ -902,8 +903,8 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
         field = np.asarray(section.fields[name], float)
         values = np.where(inside, field[np.clip(rows, 0, len(z) - 1), columns], np.nan)
         rgba = color_ramps.colourize(values, section.scales[name])
-        below = depths[:, None] > (ground - np.asarray(section.doi[name], float))[None, :]
-        rgba[..., 3] = np.where(rgba[..., 3] > 0, np.where(below, BELOW_DOI_ALPHA, 255), 0)
+        trace = doi_trace(depths, ground - np.asarray(section.doi[name], float))
+        rgba[trace & (rgba[..., 3] > 0)] = DOI_LINE_RGBA
         layers.append(
             textured_mesh(
                 f"{line.line_id} {title}",
@@ -915,12 +916,28 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
                 legend=legend(
                     section.scales[name],
                     note=f"Each line on its own 2nd-98th percentile stretch ({line.run_id}); "
-                    "faded below the run's depth of investigation.",
+                    "the black line is the run's depth of investigation.",
                 ),
                 visible=visible and name == "chargeability",
             )
         )
     return layers
+
+
+def doi_trace(depths: np.ndarray, doi_depths: np.ndarray) -> np.ndarray:
+    """The cells of a hung section's image (depth rows by columns) its DOI line passes through:
+    in each column the first row at or below the DOI depth, joined down or up to the next
+    column's so the line has no gaps where the DOI steps. A column without a DOI has none."""
+
+    rows = np.searchsorted(depths, doi_depths)
+    held = np.isfinite(doi_depths) & (rows < len(depths))
+    trace = np.zeros((len(depths), len(doi_depths)), bool)
+    for column in np.flatnonzero(held):
+        low = high = rows[column]
+        if column + 1 < len(rows) and held[column + 1]:
+            low, high = min(low, rows[column + 1]), max(high, rows[column + 1])
+        trace[low : high + 1, column] = True
+    return trace
 
 
 def line_overlay(lines: Sequence[Any]) -> dict | None:

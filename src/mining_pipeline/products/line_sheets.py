@@ -11,7 +11,8 @@ deposit-hypotheses run the line crosses, numbered and keyed with their leading d
 The joint 3-D DC/IP model that fitted the line is named in the notes but not drawn: the IP 3-D
 package (``products.ip_package``) draws it beside the line's 2.5-D model, and leaving it out
 here gives the sections the page's height. Every section is at one true scale over one elevation
-window (``products.line_sheet_panels``), faded below its model's depth of investigation, and
+window (``products.line_sheet_panels``), in full colour with its model's depth of
+investigation as a line, and
 every panel lies in the same place and at the same size on every sheet of a package. The workflow
 (``engine.workflows.line_sheets``) places everything along the line; this module draws it from
 the runs' own values and writes the package's standard outputs (``products.package_outputs``).
@@ -518,8 +519,8 @@ def _notes(c: _Context, d: _Drawing) -> list[str]:
     panels = {panel.key: panel for panel in d.panels}
     notes = [
         f"Sections {d.shown[0]:,.0f}-{d.shown[1]:,.0f} m elevation, at least to {d.depth_basis} "
-        "and as deep as the panels then hold, every line's panels the same size; faded below "
-        "each black line, its model's depth of investigation by its run's rule.",
+        "and as deep as the panels then hold, every line's panels the same size, in full colour; "
+        "black line: each model's depth of investigation by its run's rule.",
         f"2.5-D model, run {line.run_id}: DC {fit_words(meta.get('dc', {}))}, IP "
         f"{fit_words(meta.get('ip', {}))}; decision use "
         f"{_use((meta.get('model_support') or {}).get('decision_use'))}; dashed contour at its "
@@ -655,7 +656,7 @@ def methods(c: _Context) -> list[str]:
         "beside the line's 2.5-D model in the IP 3-D package.",
         "Sections: the 2.5-D model interpolated between cell centres on a 2.5 m grid, the "
         "magnetic models' cells on the vertical plane through the stations as inverted (the "
-        "finest where they overlap), each faded below its DOI line by its run's rule.",
+        "finest where they overlap), each with its DOI line by its run's rule.",
         f"Soils: the declared populations' results within {half:g} m either side, each over its "
         "population's fence as the deposit hypotheses judge it (deposit_sources.judged_samples), "
         f"a tenth to ten times the fence on one logarithmic stretch. The corridor: {basis}",

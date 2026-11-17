@@ -140,9 +140,9 @@ def test_the_view_draws_the_package_terrain_and_samples_and_opens(tmp_path):
     }
 
 
-def test_a_section_hangs_from_the_view_terrain_faded_below_its_doi():
+def test_a_section_hangs_from_the_view_terrain_in_full_colour_with_its_doi_line():
     from mining_pipeline.products import color_ramps
-    from mining_pipeline.products.licence_scene import BELOW_DOI_ALPHA, section_layers
+    from mining_pipeline.products.licence_scene import DOI_LINE_RGBA, section_layers
 
     x = np.arange(0.0, 100.0, 5.0)
     z = np.arange(700.0, 800.0, 2.5)
@@ -184,8 +184,27 @@ def test_a_section_hangs_from_the_view_terrain_faded_below_its_doi():
     from PIL import Image
 
     image = np.asarray(Image.open(io.BytesIO(base64.b64decode(charge["image"].split(",", 1)[1]))))
-    # Rows are depth below ground at the section's 2.5 m step: 16 rows above the DOI, then faded.
-    assert (image[:16, :, 3] == 255).all() and (image[17:, :, 3] == BELOW_DOI_ALPHA).all()
+    # Rows are depth below ground at the section's 2.5 m step: the DOI at 40 m is row 16, drawn
+    # as a line, and every other cell keeps its whole colour above and below it.
+    assert (image[..., 3] == 255).all()
+    assert (image[16] == DOI_LINE_RGBA).all()
+    assert not (image[:16] == DOI_LINE_RGBA).all(axis=-1).any()
+    assert not (image[17:] == DOI_LINE_RGBA).all(axis=-1).any()
+    assert len(np.unique(image[17:, 0, :3], axis=0)) > 1
+
+
+def test_a_hung_sections_doi_line_has_no_gap_where_the_doi_steps():
+    from mining_pipeline.products.licence_scene import doi_trace
+
+    depths = np.arange(0.0, 50.0, 2.5)
+    trace = doi_trace(depths, np.array([10.0, 10.0, 30.0, np.nan, 20.0]))
+    assert np.flatnonzero(trace[:, 0]).tolist() == [4]
+    # The step from 10 m to 30 m is joined down the column before it.
+    assert np.flatnonzero(trace[:, 1]).tolist() == list(range(4, 13))
+    assert np.flatnonzero(trace[:, 2]).tolist() == [12]
+    # A column without a DOI has no line, and the column before it does not reach for one.
+    assert not trace[:, 3].any()
+    assert np.flatnonzero(trace[:, 4]).tolist() == [8]
 
 
 def test_samples_and_log_channels_follow_the_packages():

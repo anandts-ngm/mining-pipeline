@@ -435,8 +435,8 @@ def _notes(
         "Colours follow the shared colour standard "
         f"{color_ramps.STYLE_VERSION}: susceptibility and magnetisation amplitude inferno, "
         "chargeability plasma, resistivity viridis, concentration on the geochemistry palette.",
-        "A section hangs below its line from the view's terrain, faded below its run's depth of "
-        "investigation. Shells are the bodies each run wrote. A joint 3-D IP model draws its "
+        "A section hangs below its line from the view's terrain in full colour, its run's depth "
+        "of investigation a black line across it. Shells are the bodies each run wrote. A joint 3-D IP model draws its "
         "chargeability shells and, apart from them, its conductors: conductivity (1000 divided by "
         "the resistivity, in mS/m) at or above its 90th and 97th percentiles over the ground "
         "every line speaks for, a line inverted for resistivity only included, solid where the "
@@ -544,7 +544,7 @@ def _ip_sections(lines: Sequence[Any], terrain, areas) -> list[dict]:
 
     A curtain hangs only to the section's depth of investigation and a margin below it, as the IP
     package draws it: the deeper model is the reference model, and hung to the mesh's floor the
-    curtains of neighbouring lines overlap as tall faded slabs."""
+    curtains of neighbouring lines overlap as tall slabs."""
 
     from mining_pipeline.products import licence_scene
     from mining_pipeline.products.ip_section_display import crop, doi_window, line_section

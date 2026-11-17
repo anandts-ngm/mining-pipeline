@@ -347,7 +347,7 @@ def _layout(slots, sections: Sequence[Section], x_span: float):
     ``slots`` are (left, top, width, height) in figure fractions and ``sections`` the sections
     as far as each must be drawn (to its depth of investigation and margin). The scale is the
     larger at which every section's length and depth fit their slots; where a slot holds more
-    at that scale, the panel shows more ground below the section (faded under its DOI) or blank
+    at that scale, the panel shows more ground below the section (under its DOI line) or blank
     beyond the line's end. Returns each panel's rectangle and its (x, z) limits in metres.
     """
 
@@ -384,8 +384,7 @@ def _draw_section(
     bar: bool = True, size: float = 6.5,
 ):  # fmt: skip
     """One panel over ``limits`` ((x, z) in metres, :func:`_layout`): the field on its line's
-    scale, faded below its DOI line as the depth sheets fade theirs, the DOI line, the ground and
-    the electrodes, with its colour bar to the right of the panel. The chargeable threshold is a
+    scale in full colour, the DOI line, the ground and the electrodes, with its colour bar to the right of the panel. The chargeable threshold is a
     dashed contour on the section and a dashed mark on the bar."""
 
     axes = figure.add_axes(rect)
@@ -393,11 +392,6 @@ def _draw_section(
     half = DISPLAY_STEP_M / 2
     rgba = color_ramps.colourize(s.fields[name], scale)
     beyond = s.z[:, None] < np.asarray(s.doi[name], float)[None, :]
-    rgba[..., 3] = np.where(
-        np.isfinite(s.fields[name]),
-        np.where(beyond, ip_package_outputs.BEYOND_ALPHA, ip_package_outputs.RESOLVED_ALPHA),
-        0,
-    )
     axes.imshow(
         rgba,
         extent=(s.x[0] - half, s.x[-1] + half, s.z[0] - half, s.z[-1] + half),
@@ -503,7 +497,7 @@ def _line_notes(c: _Context, line, s: Section) -> list[str]:
     notes += [
         "True scale, no vertical exaggeration, every line's panels the same size: drawn at "
         f"least to {DEPTH_MARGIN:.0%} of the section's elevation range below its deepest DOI "
-        "and as deep as the panel then holds, faded below the DOI line, where the model is the "
+        "and as deep as the panel then holds, in full colour; below the DOI line the model is the "
         "inversion's reference model rather than the readings'. Ground: the model's surface "
         f"({Path(str(meta.get('terrain_source') or 'station elevations')).stem}); ticks: "
         "electrodes. Values between cell centres are interpolated for display.",
@@ -555,8 +549,8 @@ def _area_sections(c: _Context, name: str, lines: Sequence[Any]):
         "cells inside its DOI. Dashed contour and the dashed mark on the colour bar: the line's "
         "chargeable threshold. Black line: the depth of investigation by the run's rule.",
         "One true scale for every panel, the same along the line and in depth; each line drawn "
-        f"at least to {DEPTH_MARGIN:.0%} of its elevation range below its deepest DOI, faded "
-        "below the DOI line.",
+        f"at least to {DEPTH_MARGIN:.0%} of its elevation range below its deepest DOI, in full "
+        "colour under the DOI line.",
     ]
     for s in sections:
         line = s.line
@@ -643,7 +637,7 @@ def _volume_line_sheet(c: _Context, line, volume):
         + ". "
         "One true scale for every panel, the same along the line and in depth, drawn at least "
         f"to {DEPTH_MARGIN:.0%} of the elevation range below the deeper of the two models' DOI, "
-        "faded below each DOI line.",
+        "in full colour under each DOI line.",
     ]
     map_sheets.wrapped(figure, notes, x=0.05, y=0.15, width=200, bottom=0.05, size=6.4)
     return figure
@@ -719,9 +713,22 @@ def _read_slice_values(path: Path) -> np.ndarray:
         return source.read(1, masked=True).astype(float).filled(np.nan)
 
 
+def _draw_doi_edge(axes, xs, ys, values, index, level: float) -> None:
+    """The edge of a depth slice's depth of investigation, drawn as the sections draw their DOI
+    line: the contour of the slice's DOI index at the run's level over the cells it holds."""
+
+    held = np.ma.masked_invalid(np.where(np.isfinite(values), index, np.nan))
+    if held.count() > 10 and held.min() < level < held.max():
+        edge = axes.contour(
+            xs, ys, held, levels=[level], colors=DOI_LINE["color"], linewidths=DOI_LINE["lw"],
+            zorder=3,
+        )  # fmt: skip
+        edge.set_path_effects(DOI_LINE["path_effects"])
+
+
 def _volume_depth_sheet(c: _Context, volume, depth: float):
     """The joint 3-D model's chargeability and resistivity slices at one depth below ground over
-    its lines, faded where the model does not resolve them."""
+    its lines in full colour, the edge of the model's depth of investigation a black line."""
 
     figure = map_sheets.new_sheet()
     held = [line for line in c.lines if volume.owns(line.line_id)]
@@ -746,19 +753,14 @@ def _volume_depth_sheet(c: _Context, volume, depth: float):
         index = _read_slice_values(slices["doi_ip" if name == "chargeability" else "doi_dc"])
         scale = c.volume_scales[(volume.key, name)]
         rgba = color_ramps.colourize(values, scale)
-        resolved = np.isfinite(index) & (index <= volume.doi_threshold)
-        rgba[..., 3] = np.where(
-            np.isfinite(values),
-            np.where(resolved, ip_package_outputs.RESOLVED_ALPHA, ip_package_outputs.BEYOND_ALPHA),
-            0,
-        )
         axes.imshow(rgba, extent=extent, origin="upper", interpolation="nearest", zorder=2)
+        ys = np.linspace(extent[3], extent[2], values.shape[0])
+        xs = np.linspace(extent[0], extent[1], values.shape[1])
+        _draw_doi_edge(axes, xs, ys, values, index, volume.doi_threshold)
         threshold = volume.chargeable_mv_v
         if name == "chargeability" and math.isfinite(threshold):
             finite = values[np.isfinite(values)]
             if finite.size > 10 and finite.min() < threshold < finite.max():
-                ys = np.linspace(extent[3], extent[2], values.shape[0])
-                xs = np.linspace(extent[0], extent[1], values.shape[1])
                 axes.contour(
                     xs, ys, np.ma.masked_invalid(values), levels=[threshold], colors="black",
                     linewidths=0.6, linestyles=[CONTOUR_DASHES], zorder=3,
@@ -786,8 +788,9 @@ def _volume_depth_sheet(c: _Context, volume, depth: float):
     rho = c.volume_scales[(volume.key, "resistivity")]
     notes = [
         f"The joint 3-D model of {', '.join(volume.lines)} (run {volume.run_id}) {depth:g} m below "
-        "ground, the slice its run wrote. Faded: cells whose DOI index (IP for chargeability, DC "
-        f"for resistivity) is above {volume.doi_threshold:g}, beyond its depth of investigation.",
+        "ground, the slice its run wrote, every cell in full colour. Black line: the edge of its "
+        "depth of investigation, beyond which the DOI index (IP for chargeability, DC for "
+        f"resistivity) is above {volume.doi_threshold:g}.",
         *(
             [
                 "The chargeability is that of "
