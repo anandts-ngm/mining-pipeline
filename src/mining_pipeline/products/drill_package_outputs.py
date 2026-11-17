@@ -204,9 +204,18 @@ def class_cell(S: PackageScene, r) -> str:
         if _text(r.get("target_tested"))
         else ""
     )
-    alternatives = (
-        f", alternatives {r['value_alternatives'].replace('; ', ', ')}"
+    others = (
+        str(r.get("value_alternatives") or "").split("; ")
         if _text(r.get("value_alternatives"))
+        else []
+    )
+    # As on the design page, more than three alternatives are counted rather than named: valued
+    # on the realisations every drawn hole shares one target, and naming them all filled pages.
+    alternatives = (
+        f", alternatives {', '.join(others)}"
+        if 0 < len(others) <= 3
+        else f", alternatives: {len(others)} other drawn holes of the same target"
+        if others
         else ""
     )
     return (

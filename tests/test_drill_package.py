@@ -1389,3 +1389,21 @@ def test_long_sections_are_drawn_only_along_lines_a_drawn_hole_lies_by(monkeypat
     scene.designs = []
     drawn = sections.long_sections(SimpleNamespace(scene=scene))  # ty: ignore[invalid-argument-type]
     assert [item.name for item in drawn] == ["L-near", "L-far"]
+
+
+def test_a_design_table_counts_more_than_three_alternatives_rather_than_naming_them():
+    from mining_pipeline.products.drill_package_outputs import class_cell
+
+    row = {
+        "design_id": "D-0001",
+        "hole_class": "exploration",
+        "target_tested": "",
+        "value_of_information_usd": 1.2e7,
+        "hole_cost_usd": 5.5e4,
+        "value_alternatives": "; ".join(f"D-{k:04d}" for k in range(2, 8)),
+    }
+    cell = class_cell(SimpleNamespace(), row)  # ty: ignore[invalid-argument-type]
+    assert "alternatives: 6 other drawn holes of the same target" in cell
+    assert "D-0002" not in cell
+    row["value_alternatives"] = "D-0002; D-0003"
+    assert "alternatives D-0002, D-0003" in class_cell(SimpleNamespace(), row)  # ty: ignore[invalid-argument-type]
