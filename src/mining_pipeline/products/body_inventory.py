@@ -531,9 +531,9 @@ def _section_drawing(body) -> pdf_map.PdfImage:
     from matplotlib.collections import PolyCollection
     from matplotlib.figure import Figure
 
-    from mining_pipeline.products.body_figures import figure_to_image
+    from mining_pipeline.products.body_figures import DPI, figure_to_image
 
-    fig = Figure(figsize=(10.0, 3.8), dpi=100, facecolor="white")
+    fig = Figure(figsize=(10.0, 3.8), dpi=DPI, facecolor="white")
     ax = fig.add_subplot(1, 1, 1)
     along = np.asarray(body.along if body.along is not None else body.points[:, 0], dtype=float)
     elevation = body.points[:, 2]
@@ -566,7 +566,7 @@ def _chart(item: Mapping[str, Any], document: Mapping[str, Any]) -> pdf_map.PdfI
 
     from matplotlib.figure import Figure
 
-    from mining_pipeline.products.body_figures import figure_to_image
+    from mining_pipeline.products.body_figures import DPI, figure_to_image
 
     body = item["body"]
     scored = item["hypotheses"]
@@ -574,7 +574,7 @@ def _chart(item: Mapping[str, Any], document: Mapping[str, Any]) -> pdf_map.PdfI
         key: str(value.get("label", key))
         for key, value in document["hypotheses"]["document"]["hypotheses"].items()
     }
-    fig = Figure(figsize=(10.0, 2.4), dpi=100, facecolor="white")
+    fig = Figure(figsize=(10.0, 2.4), dpi=DPI, facecolor="white")
     left, right = fig.add_subplot(1, 2, 1), fig.add_subplot(1, 2, 2)
     keys = list(scored["probabilities"])
     values = [scored["probabilities"][key] for key in keys]

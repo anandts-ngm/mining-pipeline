@@ -89,7 +89,7 @@ def test_the_body_figure_draws_the_ellipsoid_at_its_measured_dimensions():
     assert abs(abs(axes[0][0]) - 1.0) < 0.05 and abs(abs(axes[2][2]) - 1.0) < 0.05
     assert 600.0 <= extents[0] + 25.0 <= 650.0 and 150.0 <= extents[2] + 25.0 <= 200.0
     image = body_figures.body_figure(_row(), cells, method="MVI")
-    assert image.width == 1000 and image.height == 380
+    assert (image.width, image.height) == (10 * body_figures.DPI, round(3.8 * body_figures.DPI))
     rgb = np.frombuffer(image.rgb, dtype=np.uint8).reshape(image.height, image.width, 3)
     # The body colour (a red) and each dimension colour appear on the page.
     assert (rgb.astype(int).sum(axis=2) < 700).mean() > 0.02  # something is drawn
@@ -177,7 +177,7 @@ def test_a_single_cube_renders_with_explicitly_unresolved_body_axes(monkeypatch)
     cells = target_table.BodyCells("test", np.asarray([[0.0, 0.0, 0.0]]), 10.0)
     image = body_figures.body_figure({"true_thickness_m": None}, cells, method="IP3D")
 
-    assert image.width == 1000 and image.height == 380
+    assert (image.width, image.height) == (10 * body_figures.DPI, round(3.8 * body_figures.DPI))
     assert "geometric axes unresolved" in _figure_text(rendered[0])
     assert [body_figures._frame(cells).span(index) for index in range(3)] == pytest.approx(
         [10.0, 10.0, 10.0]
@@ -318,6 +318,21 @@ def test_deep_small_body_projection_dimension_labels_do_not_overlap(monkeypatch)
     assert all(not left.overlaps(right) for i, left in enumerate(boxes) for right in boxes[i + 1 :])
 
 
+def test_deep_small_body_projection_is_drawn_at_true_scale(monkeypatch):
+    """A metre up is as long on the page as a metre across, and the ground 300 m above the body
+    and the body itself both stay in view."""
+
+    rendered = _capture_figure(monkeypatch)
+    row, cells = _deep_cube()
+    body_figures.body_figure(row, cells, method="IP3D")
+    ax = rendered[0].axes[2]
+    box = ax.get_window_extent()
+    (left, right), (bottom, top) = ax.get_xlim(), ax.get_ylim()
+    assert (right - left) / box.width == pytest.approx((top - bottom) / box.height, rel=1e-6)
+    assert bottom <= 700.0 and top >= 1000.0
+    assert "true scale" in ax.get_title()
+
+
 def test_deep_small_body_oblique_aspect_is_legible_and_explicitly_schematic(monkeypatch):
     rendered = _capture_figure(monkeypatch)
     row, cells = _deep_cube()
@@ -345,7 +360,7 @@ def test_data_graphs_render_from_a_residual_file_and_a_convergence_history(tmp_p
         {"spherical": {"phi_d": [5000.0, 2000.0, 800.0, 420.0], "phi_m": [1, 2, 3, 4]}},
         heading="test block",
     )
-    assert image.width == 1000 and image.height == 240
+    assert (image.width, image.height) == (10 * body_figures.DPI, round(2.4 * body_figures.DPI))
 
     readings = pd.DataFrame(
         {
@@ -365,7 +380,7 @@ def test_data_graphs_render_from_a_residual_file_and_a_convergence_history(tmp_p
         },
         heading="ip test",
     )
-    assert ip.width == 1000 and ip.height == 240
+    assert (ip.width, ip.height) == (10 * body_figures.DPI, round(2.4 * body_figures.DPI))
 
 
 def test_a_body_gets_its_three_view_figure_and_its_data_graphs(tmp_path):

@@ -27,9 +27,10 @@ from matplotlib.ticker import MaxNLocator
 
 from mining_pipeline.core.interpretation import target_geometry as tg
 from mining_pipeline.core.interpretation.target_table import BodyCells
-from mining_pipeline.products import color_ramps, pdf_map
+from mining_pipeline.products import color_ramps, map_sheets, pdf_map
 
 __all__ = [
+    "DPI",
     "FigureSources",
     "body_figure",
     "figure_to_image",
@@ -38,7 +39,8 @@ __all__ = [
     "scope_of",
 ]
 
-DPI = 100
+#: The figures are rasterised at the map sheets' resolution, as every package page is.
+DPI = map_sheets.SHEET_DPI
 #: Body colour by quantity family: warm for magnetisation, purple for chargeability.
 BODY_COLOURS = {"MVI": "#b03a2e", "SCALAR": "#ca6f1e", "IP3D": "#6c3483"}
 #: One colour per dimension, kept the same in every panel and in the caption.
@@ -468,10 +470,13 @@ def _section_panel(ax, row: Mapping[str, Any], cells: BodyCells, frame: _Frame, 
     zmax = max(ground if math.isfinite(ground) else top, float(max(p0[2], p1[2])), *local_surfaces)
     zmax += 0.15 * max(top - bottom, cell)
     ax.set_ylim(zmin, zmax)
+    # True scale, as every section is drawn: the limits above are what must show, and the
+    # shorter of the two is widened about its middle until a metre is as long up as across.
+    ax.set_aspect("equal", adjustable="datalim")
     ax.set_xlabel("projected distance from centroid (m)", fontsize=6.5)
     ax.set_ylabel("elevation (m)", fontsize=6.5)
     ax.tick_params(labelsize=5.5)
-    ax.set_title("Vertical projection: geometric minor axis", fontsize=8)
+    ax.set_title("Vertical projection: geometric minor axis, true scale", fontsize=8)
 
 
 @lru_cache(maxsize=8)
