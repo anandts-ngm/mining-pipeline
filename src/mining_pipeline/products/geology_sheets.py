@@ -82,10 +82,7 @@ class Drawing:
             geometry = dict(self.areas)[area]
             west, south, east, north = geometry.bounds
             share = 0.08
-        aspect = (_MAP[2] * map_sheets.SHEET_SIZE_IN[0]) / (_MAP[3] * map_sheets.SHEET_SIZE_IN[1])
-        return sheet_package.to_aspect(
-            sheet_package.padded((west, east, south, north), share), aspect
-        )
+        return sheet_package.to_panel(sheet_package.padded((west, east, south, north), share), _MAP)
 
 
 def sheets(d: Drawing) -> list[sheet_package.Sheet]:

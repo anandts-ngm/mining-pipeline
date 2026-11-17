@@ -101,6 +101,41 @@ def test_names_and_frames():
     assert sheet_package.padded((0, 100, 0, 50), 0.1) == pytest.approx((-10, 110, -10, 60))
 
 
+@pytest.mark.parametrize("ground", [(0, 4000, 0, 500), (0, 300, 0, 2500), (10, 20, 30, 40)])
+@pytest.mark.parametrize("portrait", [False, True])
+def test_a_map_over_its_panels_frame_fills_the_panel_whatever_the_shape_of_its_ground(
+    ground, portrait
+):
+    from tests.helpers.sheets import panels_of
+
+    rect = (0.06, 0.1, 0.5, 0.7)
+    figure = map_sheets.new_sheet(portrait=portrait)
+    frame = sheet_package.to_panel(ground, rect, figure.get_size_inches())
+    axes = figure.add_axes(rect)
+    axes.set_xlim(frame[0], frame[1])
+    axes.set_ylim(frame[2], frame[3])
+    axes.set_aspect("equal", adjustable="box", anchor="C")
+    (panel,) = panels_of(figure)
+    assert not panel.shrunk
+    # The ground drawn for stays whole and in the middle; only its short side grows.
+    west, east, south, north = ground
+    assert frame[0] <= west and frame[1] >= east and frame[2] <= south and frame[3] >= north
+    assert (frame[0] + frame[1]) / 2 == pytest.approx((west + east) / 2)
+    assert (frame[2] + frame[3]) / 2 == pytest.approx((south + north) / 2)
+    assert (frame[1] - frame[0] == pytest.approx(east - west)) or (
+        frame[3] - frame[2] == pytest.approx(north - south)
+    )
+
+
+def test_a_section_grows_along_its_line_or_down_never_back_or_up():
+    long = sheet_package.to_aspect((0, 3000, 500, 800), 2.0, anchor="NW")
+    assert long == pytest.approx((0, 3000, -700, 800))
+    short = sheet_package.to_aspect((0, 300, 500, 800), 2.0, anchor="NW")
+    assert short == pytest.approx((0, 600, 500, 800))
+    with pytest.raises(ValueError, match="anchor"):
+        sheet_package.to_aspect((0, 1, 0, 1), 1.0, anchor="SE")
+
+
 def test_a_frames_hillshade_is_computed_once(monkeypatch, tmp_path):
     calls = []
 

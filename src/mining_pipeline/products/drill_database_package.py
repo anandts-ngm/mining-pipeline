@@ -557,10 +557,9 @@ def _plan_sheet(c: _Context):
     xs = np.r_[collars.easting.to_numpy(float), collars.toe_easting.to_numpy(float)]
     ys = np.r_[collars.northing.to_numpy(float), collars.toe_northing.to_numpy(float)]
     rect = (0.06, 0.08, 0.66, 0.79)
-    aspect = (rect[2] * map_sheets.SHEET_SIZE_IN[0]) / (rect[3] * map_sheets.SHEET_SIZE_IN[1])
     margin = c.spec.plan_margin_m
-    frame = sheet_package.to_aspect(
-        (xs.min() - margin, xs.max() + margin, ys.min() - margin, ys.max() + margin), aspect
+    frame = sheet_package.to_panel(
+        (xs.min() - margin, xs.max() + margin, ys.min() - margin, ys.max() + margin), rect
     )
     relief = sheet_package.FrameShade(c.terrain, c.spec.epsg, c.background)(frame)
     axes = map_sheets.base_map(

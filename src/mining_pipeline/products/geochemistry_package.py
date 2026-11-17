@@ -1028,9 +1028,8 @@ def _frame(
 
     margin = c.spec.plan_margin_m
     xs, ys = samples.easting.to_numpy(float), samples.northing.to_numpy(float)
-    aspect = (rect[2] * map_sheets.SHEET_SIZE_IN[0]) / (rect[3] * map_sheets.SHEET_SIZE_IN[1])
     frame = (xs.min() - margin, xs.max() + margin, ys.min() - margin, ys.max() + margin)
-    return sheet_package.to_aspect(sheet_package.padded(frame, share), aspect)
+    return sheet_package.to_panel(sheet_package.padded(frame, share), rect)
 
 
 def _base(c: _Context, figure, rect, frame, *, labels: bool, furniture: bool):
