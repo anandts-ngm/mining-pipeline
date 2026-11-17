@@ -392,10 +392,9 @@ def _draw_section(
     half = DISPLAY_STEP_M / 2
     rgba = color_ramps.colourize(s.fields[name], scale)
     beyond = s.z[:, None] < np.asarray(s.doi[name], float)[None, :]
-    axes.imshow(
-        rgba,
-        extent=(s.x[0] - half, s.x[-1] + half, s.z[0] - half, s.z[-1] + half),
-        origin="lower", interpolation="nearest", zorder=1,
+    map_sheets.draw_cells(
+        axes, rgba, (s.x[0] - half, s.x[-1] + half, s.z[0] - half, s.z[-1] + half),
+        origin="lower", zorder=1,
     )  # fmt: skip
     threshold = s.line.chargeable_mv_v if name == "chargeability" else math.nan
     if math.isfinite(threshold):
@@ -753,7 +752,7 @@ def _volume_depth_sheet(c: _Context, volume, depth: float):
         index = _read_slice_values(slices["doi_ip" if name == "chargeability" else "doi_dc"])
         scale = c.volume_scales[(volume.key, name)]
         rgba = color_ramps.colourize(values, scale)
-        axes.imshow(rgba, extent=extent, origin="upper", interpolation="nearest", zorder=2)
+        map_sheets.draw_cells(axes, rgba, extent, zorder=2)
         ys = np.linspace(extent[3], extent[2], values.shape[0])
         xs = np.linspace(extent[0], extent[1], values.shape[1])
         _draw_doi_edge(axes, xs, ys, values, index, volume.doi_threshold)

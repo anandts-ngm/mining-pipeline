@@ -111,18 +111,24 @@ def test_a_map_frame_draws_the_background_over_its_hillshade_only_where_one_is_n
     terrain = _terrain(tmp_path)
     background = _background(tmp_path, terrain)
     plain = sheet_package.FrameShade(terrain, EPSG)(FRAME)
-    assert isinstance(plain, np.ndarray)
+    assert isinstance(plain, map_sheets.Relief)
+    # The terrain's own 10 m cells over the frame and two more beyond each of its edges.
+    assert plain.shade.shape == (44, 44)
+    assert plain.extent == (WEST - 20.0, WEST + 420.0, NORTH - 420.0, NORTH + 20.0)
     ground = sheet_package.FrameShade(terrain, EPSG, background)(FRAME)
     assert isinstance(ground, map_sheets.Ground)
-    assert ground.relief is not None and np.array_equal(ground.relief, plain)
-    assert ground.image.shape == (*plain.shape, 4)
+    assert ground.relief is not None and np.array_equal(ground.relief.shade, plain.shade)
+    # The background on the scene's own 10 m cells, which cover the frame exactly.
+    assert ground.image.shape == (40, 40, 4) and ground.extent == FRAME
     assert ground.opacity == satellite_background.BACKGROUND_OPACITY == 0.5
     assert ground.credit == background.credit
     # Without terrain the background is drawn alone; beyond the scene the hillshade alone.
     alone = sheet_package.FrameShade(None, EPSG, background)(FRAME)
     assert isinstance(alone, map_sheets.Ground) and alone.relief is None
     beyond = (WEST - 100.0, WEST - 20.0, NORTH - 80.0, NORTH)
-    assert isinstance(sheet_package.FrameShade(terrain, EPSG, background)(beyond), np.ndarray)
+    assert isinstance(
+        sheet_package.FrameShade(terrain, EPSG, background)(beyond), map_sheets.Relief
+    )
     # The hillshade is drawn as before and the background over it, at its opacity, with its
     # credit; a hillshade alone names no background.
     figure = map_sheets.new_sheet()
@@ -136,13 +142,13 @@ def test_a_map_frame_draws_the_background_over_its_hillshade_only_where_one_is_n
     bare = map_sheets.base_map(figure, (0.1, 0.1, 0.5, 0.8), FRAME, epsg=EPSG, relief=plain)
     assert [image.get_alpha() for image in bare.get_images()] == [0.6]
     assert not any("Copernicus" in text.get_text() for text in bare.texts)
-    # Over a hillshade a package drew itself on a grid of its own (the drill design plans'), the
-    # background takes that grid.
+    # Over a hillshade a package drew itself (the drill design plans'), the background is drawn
+    # on its own cells, every one of them, over the ground they cover.
     axes = figure.add_axes((0.1, 0.1, 0.5, 0.8))
-    light = np.ma.masked_array(np.full((30, 45), 0.7), mask=np.zeros((30, 45), bool))
-    background.draw(axes, FRAME, EPSG, light)
+    background.draw(axes, FRAME, EPSG, plain)
     (image,) = axes.get_images()
-    assert image.get_array().shape[:2] == (45, 45) and image.get_alpha() == 0.5
+    assert image.get_array().shape[:2] == (40, 40) and image.get_alpha() == 0.5
+    assert tuple(image.get_extent()) == FRAME and image.get_interpolation() == "nearest"
     assert [text.get_text() for text in axes.texts] == [background.credit]
 
 

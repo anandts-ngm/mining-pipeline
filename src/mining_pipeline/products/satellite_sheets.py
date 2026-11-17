@@ -561,10 +561,7 @@ def _panel(figure, d: Drawing, rect, frame, *, relief, single: bool, title: str)
 
 def _image(axes, rgba: np.ndarray, extent: Sequence[float], *, alpha: float = 1.0) -> None:
     west, south, east, north = extent
-    axes.imshow(
-        rgba, extent=(west, east, south, north), origin="upper", interpolation="nearest",
-        zorder=1, alpha=alpha,
-    )  # fmt: skip
+    map_sheets.draw_cells(axes, rgba, (west, east, south, north), zorder=1, alpha=alpha)
 
 
 def natural_rgba(values: np.ndarray) -> np.ndarray:

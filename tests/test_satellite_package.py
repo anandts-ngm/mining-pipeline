@@ -118,7 +118,7 @@ def test_provider_classes_are_drawn_cell_by_cell_in_their_own_colours(built):
     drawn = next(image for image in images if image.get_array().dtype == np.uint8 and
                  image.get_array().shape[:2] == (fixture.CELLS, fixture.CELLS)
                  and image.get_alpha() in (None, 1.0))  # fmt: skip
-    assert drawn.get_interpolation() == "nearest"
+    assert drawn.get_interpolation() == "none"
     pixels = np.asarray(drawn.get_array())
     seen = {tuple(int(v) for v in pixel[:3]) for pixel in pixels.reshape(-1, 4) if pixel[3]}
     allowed = {

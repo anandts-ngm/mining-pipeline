@@ -16,7 +16,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
-import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
@@ -179,21 +178,22 @@ def to_panel(frame, rect, size=map_sheets.SHEET_SIZE_IN) -> tuple[float, float, 
 @dataclass
 class FrameShade:
     """The ground under a package's map frames, each frame's computed once: the terrain's
-    hillshade, or, where the package draws a satellite ``background``, a ``map_sheets.Ground`` of
-    the hillshade and the background. ``map_sheets.draw_relief`` draws either."""
+    hillshade on its own cells (``map_sheets.Relief``), or, where the package draws a satellite
+    ``background``, a ``map_sheets.Ground`` of the hillshade and the background.
+    ``map_sheets.draw_relief`` draws either."""
 
     terrain: Path | None
     epsg: int
     background: Background | None = None
     _frames: dict[tuple[float, ...], Any] = field(default_factory=dict, repr=False)
 
-    def __call__(self, frame) -> np.ndarray | map_sheets.Ground | None:
+    def __call__(self, frame) -> map_sheets.Relief | map_sheets.Ground | None:
         if self.terrain is None and self.background is None:
             return None
         key = tuple(round(value, 1) for value in frame)
         if key not in self._frames:
             light = (
-                map_sheets.frame_hillshade(self.terrain, frame, self.epsg)
+                map_sheets.terrain_relief(self.terrain, frame, self.epsg)
                 if self.terrain is not None
                 else None
             )

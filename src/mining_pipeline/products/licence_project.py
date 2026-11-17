@@ -467,21 +467,23 @@ def _extent(boundary, packages) -> tuple[float, float, float, float]:
 
 
 def _hillshade(terrain: Path, epsg: int, extent, path: Path) -> Path | None:
-    """The terrain's hillshade over ``extent`` (west, south, east, north), lit as the package
-    sheets light it, written to ``path``; ``None`` where the terrain holds no value."""
+    """The terrain's hillshade over ``extent`` (west, south, east, north) on the terrain's own
+    cells, lit as the package sheets light it, written to ``path``; ``None`` where the terrain
+    holds no value."""
 
     from affine import Affine
 
     from mining_pipeline.core.spatial import raster_writers
 
     west, south, east, north = extent
-    relief = map_sheets.frame_hillshade(terrain, (west, east, south, north), epsg)
+    relief = map_sheets.terrain_relief(terrain, (west, east, south, north), epsg)
     if relief is None:
         return None
-    height, width = relief.shape
+    height, width = relief.shade.shape
+    west, east, south, north = relief.extent
     transform = Affine((east - west) / width, 0.0, west, 0.0, -(north - south) / height, north)
     return raster_writers.write_index_raster(
-        relief.astype("float32"), {"crs": f"EPSG:{epsg}", "transform": transform}, path,
+        relief.shade.astype("float32"), {"crs": f"EPSG:{epsg}", "transform": transform}, path,
         unit="illumination", description=f"Hillshade of {Path(terrain).name}, sun 315/45",
     )  # fmt: skip
 

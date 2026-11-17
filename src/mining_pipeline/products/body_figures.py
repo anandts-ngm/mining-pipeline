@@ -319,15 +319,8 @@ def _plan_panel(ax, cells: BodyCells, frame: _Frame, colour: str):
         origin[1] + (ny - 0.5) * cell,
     )
     shaded = np.where(footprint, 1.0, np.nan)
-    ax.imshow(
-        shaded,
-        extent=extent,
-        origin="lower",
-        cmap=_solid_cmap(colour),
-        vmin=0,
-        vmax=1,
-        alpha=0.7,
-        interpolation="nearest",
+    map_sheets.draw_cells(
+        ax, shaded, extent, origin="lower", cmap=_solid_cmap(colour), vmin=0, vmax=1, alpha=0.7
     )
     ax.contour(
         np.linspace(extent[0] + cell / 2.0, extent[1] - cell / 2.0, nx),

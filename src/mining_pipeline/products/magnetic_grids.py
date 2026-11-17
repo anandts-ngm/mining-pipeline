@@ -400,11 +400,10 @@ def draw_sheet(
     axes = figure.add_axes(MAP_RECT)
     axes.set_facecolor(BACKGROUND)
     map_sheets.draw_relief(axes, relief, frame)
-    axes.imshow(
+    map_sheets.draw_cells(
+        axes,
         color_ramps.colourize(values, colour_scale),
-        extent=extent,
-        origin="upper",
-        interpolation="nearest",
+        extent,
         alpha=RELIEF_GRID_ALPHA if relief is not None else None,
         zorder=1,
     )

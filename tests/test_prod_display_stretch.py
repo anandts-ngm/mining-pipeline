@@ -113,15 +113,86 @@ def test_dem_underlay_lights_the_slope_facing_the_light(tmp_path):
     for facing, rises in (("north-west", "south-east"), ("south-east", "north-west")):
         path = tmp_path / f"faces_{facing}.tif"
         _sloping_dem(path, rises_towards=rises)
-        image = magnetic_maps._underlay_image(
-            magnetic_maps.AtlasContext(dem=path), extent, EPSG, pixels=40
-        )
-        assert image is not None
+        underlay = magnetic_maps._underlay_image(magnetic_maps.AtlasContext(dem=path), extent, EPSG)
+        assert underlay is not None
+        image, ground = underlay
+        # The terrain's own 20 m cells, all 40 by 40 of them, over the ground they cover.
+        assert (image.width, image.height) == (40, 40)
+        assert ground == (500_000.0, 5_000_000.0, 500_800.0, 5_000_800.0)
         rgb = np.frombuffer(image.rgb, dtype=np.uint8).reshape(image.height, image.width, 3)
         grey[facing] = int(np.median(rgb[5:-5, 5:-5, 0]))
     expected = {"north-west": 0.986, "south-east": 0.169}
     for facing, shade in expected.items():
         assert grey[facing] == pytest.approx(120 + 135 * shade, abs=1.0)
+
+
+def _geographic(path, values) -> None:
+    """``values`` on 0.00025-degree cells from 98.0 E, 46.0 N, as GEDTM30 is stored."""
+
+    rows, columns = values.shape
+    _write_test_raster(
+        path, values.astype("float32"), crs="EPSG:4326", nodata=np.nan,
+        transform=Affine(0.00025, 0.0, 98.0, 0.0, -0.00025, 46.0), width=columns, height=rows,
+        count=1, dtype="float32", indexes=1,
+    )  # fmt: skip
+
+
+def _frame_of(path, epsg: int, inset: float):
+    from rasterio.warp import transform_bounds
+
+    west, south, east, north = transform_bounds("EPSG:4326", f"EPSG:{epsg}", *_bounds(path))
+    return (west + inset, east - inset, south + inset, north - inset)
+
+
+def _bounds(path):
+    import rasterio
+
+    with rasterio.open(path) as dataset:
+        return dataset.bounds
+
+
+def test_a_latitude_longitude_raster_keeps_every_cell_when_moved_onto_the_map(tmp_path):
+    """GEDTM30's 0.00025-degree cells are 19 by 28 m this far north; moved onto squares of about
+    their own size, one column in ten went missing. Every cell inside the frame keeps a place."""
+
+    path = tmp_path / "cells.tif"
+    _geographic(path, np.arange(60 * 80, dtype=float).reshape(60, 80))
+    frame = _frame_of(path, EPSG, 200.0)
+    read = map_sheets.raster_window(path, [1], frame, EPSG)
+    assert read is not None
+    values, (west, east, south, north) = read
+    assert west <= frame[0] and east >= frame[1] and south <= frame[2] and north >= frame[3]
+    from pyproj import Transformer
+
+    to_degrees = Transformer.from_crs(EPSG, 4326, always_xy=True)
+    corners = to_degrees.transform([frame[0], frame[1]], [frame[3], frame[2]])
+    first_column = int((corners[0][0] - 98.0) / 0.00025) + 1
+    last_column = int((corners[0][1] - 98.0) / 0.00025) - 1
+    first_row = int((46.0 - corners[1][0]) / 0.00025) + 1
+    last_row = int((46.0 - corners[1][1]) / 0.00025) - 1
+    inside = {
+        row * 80 + column
+        for row in range(first_row, last_row + 1)
+        for column in range(first_column, last_column + 1)
+    }
+    assert inside <= set(np.unique(values[0][np.isfinite(values[0])]).astype(int))
+
+
+def test_a_latitude_longitude_terrain_is_shaded_on_the_ground_where_it_is_stored(tmp_path):
+    """A 35.3-degree slope facing the north-west sun reads 0.986 however its cells are stored:
+    in degrees, each cell's width and height on the ground set the gradient."""
+
+    from pyproj import Geod
+
+    geod = Geod(ellps="WGS84")
+    across = geod.inv(98.0075, 45.9925, 98.00775, 45.9925)[2]
+    down = geod.inv(98.0075, 45.9925, 98.0075, 45.99225)[2]
+    rows, columns = np.mgrid[:60, :60]
+    path = tmp_path / "slope.tif"
+    _geographic(path, 2_000.0 + 0.5 * (columns * across) + 0.5 * (rows * down))
+    relief = map_sheets.terrain_relief(path, _frame_of(path, EPSG, 300.0), EPSG)
+    assert relief is not None
+    assert float(np.nanmedian(relief.shade)) == pytest.approx(0.986, abs=0.01)
 
 
 @pytest.mark.parametrize("azimuth", [0.0, 45.0, 90.0, 135.0, 225.0, 315.0])

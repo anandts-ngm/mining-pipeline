@@ -389,10 +389,9 @@ def _summary_sheet(
                 figure, (0.04 + c * 0.215, top - height + 0.07, 0.2, height - 0.1), frame,
                 context["epsg"], labels=False,
             )  # fmt: skip
-            axes.imshow(
-                color_ramps.colourize(np.flipud(layer), scale),
-                extent=drawing.grid_extent(population.xs, population.ys), origin="upper",
-                interpolation="nearest", zorder=1,
+            map_sheets.draw_cells(
+                axes, color_ramps.colourize(np.flipud(layer), scale),
+                drawing.grid_extent(population.xs, population.ys), zorder=1,
             )  # fmt: skip
             drawing.draw_overlays(axes, **context["overlays"])
             if title == "Proximity index" and len(population.vectors):

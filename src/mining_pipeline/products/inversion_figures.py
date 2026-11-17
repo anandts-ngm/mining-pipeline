@@ -1171,8 +1171,8 @@ def euler_page(
     images = {"Im1": atlas._render_image(residual_top_first, DIVERGING, vmin, vmax, opacity=0.4)}
     content.extend(frame.open_commands())
     if underlay is not None:
-        images["Im0"] = underlay
-        content.extend(frame.image_commands("Im0", frame.xmin, frame.ymin, frame.xmax, frame.ymax))
+        images["Im0"], ground = underlay
+        content.extend(frame.image_commands("Im0", *ground))
     content.extend(frame.image_commands("Im1", *extent))
     content.extend(frame.graticule_commands())
     depths = solutions["depth_below_ground_m"].to_numpy(float)
@@ -1779,8 +1779,8 @@ def _geomodel_map_page(
     )
     content.extend(frame.open_commands())
     if underlay is not None:
-        images["Im0"] = underlay
-        content.extend(frame.image_commands("Im0", frame.xmin, frame.ymin, frame.xmax, frame.ymax))
+        images["Im0"], ground = underlay
+        content.extend(frame.image_commands("Im0", *ground))
     content.extend(
         frame.image_commands("Im1", bounds.left, bounds.bottom, bounds.right, bounds.top)
     )

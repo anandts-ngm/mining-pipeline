@@ -273,8 +273,7 @@ def _density_sheet(d: Drawing):
     extent = (transform.c, transform.c + transform.a * columns,
               transform.f + transform.e * rows, transform.f)  # fmt: skip
     shown = np.ma.masked_less_equal(array, 0.0)
-    axes.imshow(color_ramps.colourize(shown, scale), extent=extent, origin="upper", alpha=0.75,
-                interpolation="nearest", zorder=1)  # fmt: skip
+    map_sheets.draw_cells(axes, color_ramps.colourize(shown, scale), extent, alpha=0.75, zorder=1)
     sources = set(a.settings.density_sources)
     handles = _draw_lines(axes, d.lines[d.lines["source"].isin(sources)], frame)
     crossings = _in_frame(frame, a.intersections)

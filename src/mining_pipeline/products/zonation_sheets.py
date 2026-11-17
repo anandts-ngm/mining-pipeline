@@ -279,18 +279,19 @@ def quantity_figure(
     scale = value_scale(quantity, surface, points)
     record: dict[str, Any] = {"quantity": quantity.name, "status": surface.status}
     if surface.method == "normal_score":
-        axes.imshow(
-            color_ramps.colourize(np.flipud(surface.layers["p50"]), scale),
-            extent=extent, origin="upper", interpolation="nearest", zorder=1,
-        )  # fmt: skip
+        map_sheets.draw_cells(
+            axes, color_ramps.colourize(np.flipud(surface.layers["p50"]), scale), extent, zorder=1
+        )
     elif surface.method == "indicator":
         probability = color_ramps.resolve_scale(
             layer_style(quantity, "probability"), surface.layers["probability"]
         )
-        axes.imshow(
+        map_sheets.draw_cells(
+            axes,
             color_ramps.colourize(np.flipud(surface.layers["probability"]), probability),
-            extent=extent, origin="upper", interpolation="nearest", zorder=1,
-        )  # fmt: skip
+            extent,
+            zorder=1,
+        )
         record["probability_scale"] = probability.as_dict() | {"palette_stops": None}
     reach = mapped_outline(surface.informed, population.xs, population.ys)
     if reach is not None:
@@ -321,10 +322,12 @@ def quantity_figure(
     if surface.method == "normal_score":
         inset_scale = uncertainty_scale(quantity, surface)
         inset = _map(layout, figure, (0.60, 0.40, 0.21, 0.24), frame, False)
-        inset.imshow(
+        map_sheets.draw_cells(
+            inset,
             color_ramps.colourize(np.flipud(surface.layers["relative_variance"]), inset_scale),
-            extent=extent, origin="upper", interpolation="nearest", zorder=1,
-        )  # fmt: skip
+            extent,
+            zorder=1,
+        )
         for geometry in layout.overlays["boundary"]:
             map_sheets.draw_outline(inset, geometry, colour=map_sheets.BOUNDARY_COLOUR, width=0.6)
         inset.set_title("Relative kriging variance", fontsize=7.5, loc="left")
@@ -377,10 +380,9 @@ def index_figure(
     axes = _map(layout, figure, (0.05, 0.09, 0.50, 0.80), frame, True)
     scale = index_scale(population)
     extent = grid_extent(population.xs, population.ys)
-    axes.imshow(
-        color_ramps.colourize(np.flipud(population.index), scale),
-        extent=extent, origin="upper", interpolation="nearest", zorder=1,
-    )  # fmt: skip
+    map_sheets.draw_cells(
+        axes, color_ramps.colourize(np.flipud(population.index), scale), extent, zorder=1
+    )
     draw_overlays(axes, **layout.overlays)
     vectors = population.vectors
     if len(vectors):

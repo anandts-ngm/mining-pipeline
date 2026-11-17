@@ -107,6 +107,47 @@ def test_a_packages_pdf_pages_carry_its_png_resolution(tmp_path):
         assert width == pytest.approx(4 * 300, abs=2) and height == pytest.approx(2 * 300, abs=2)
 
 
+def test_a_sheets_pdf_holds_its_grid_cell_for_cell_over_the_hillshade(tmp_path):
+    """A 1,751 by 1,668 grid on a panel some 1,400 pixels wide lost a fifth of its rows and
+    columns in the PDF as in the PNG; the PDF now holds every cell, and the hillshade beneath
+    it is an image of its own that shows wherever the grid is clear."""
+
+    import pypdfium2
+
+    rows, columns = 1668, 1751
+    grid = np.zeros((rows, columns, 4), dtype=np.uint8)
+    grid[..., 0], grid[:, columns // 2 :, 3] = 200, 255
+    frame = (0.0, float(columns), 0.0, float(rows))
+    drawn = []
+
+    def draw():
+        figure = map_sheets.new_sheet()
+        axes = figure.add_axes((0.05, 0.05, 0.6, 0.85))
+        axes.set_xlim(frame[0], frame[1])
+        axes.set_ylim(frame[2], frame[3])
+        map_sheets.draw_relief(axes, map_sheets.Relief(np.full((10, 10), 0.5), frame), frame)
+        map_sheets.draw_cells(axes, grid, frame, zorder=1)
+        drawn.append(axes)
+        return figure
+
+    pdf = tmp_path / "Map.pdf"
+    sheet_package.write_sheets(
+        [Sheet("Map", draw)], tmp_path, pdf, file_name=sheet_package.numbered("Area")
+    )
+    assert (columns, rows) in pdf_image_sizes(pdf)
+    page = pypdfium2.PdfDocument(str(pdf))[0].render(scale=1.0).to_pil().convert("RGB")
+    box = drawn[0].get_position()
+
+    def colour(fraction: float) -> tuple[int, ...]:
+        x = (box.x0 + fraction * box.width) * page.width
+        y = (1.0 - (box.y0 + 0.5 * box.height)) * page.height
+        return tuple(page.getpixel((int(x), int(y))))
+
+    assert colour(0.75) == pytest.approx((200, 0, 0), abs=3)
+    grey = colour(0.25)
+    assert grey[0] == grey[1] == grey[2] and 100 < grey[0] < 160
+
+
 def test_a_sheet_replaces_a_hard_linked_file_without_changing_the_other_copy(tmp_path):
     original = tmp_path / "other_run" / "Sheet.png"
     original.parent.mkdir()
@@ -177,9 +218,9 @@ def test_a_frames_hillshade_is_computed_once(monkeypatch, tmp_path):
 
     def shade(terrain, frame, epsg):
         calls.append(frame)
-        return np.ones((2, 2))
+        return map_sheets.Relief(np.ones((2, 2)), frame)
 
-    monkeypatch.setattr(map_sheets, "frame_hillshade", shade)
+    monkeypatch.setattr(map_sheets, "terrain_relief", shade)
     frames = sheet_package.FrameShade(tmp_path / "dem.tif", 32649)
     assert frames((0.0, 1.0, 0.0, 1.0)) is frames((0.0, 1.0, 0.0, 1.0))
     assert len(calls) == 1
