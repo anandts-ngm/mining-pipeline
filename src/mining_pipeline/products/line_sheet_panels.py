@@ -68,51 +68,62 @@ BODY_COLOUR = "#111111"
 
 @dataclass(frozen=True)
 class Layout:
-    """Where each panel lies, in figure fractions (left, bottom, width, height), with the
-    sheet's scale in inches per metre and the top of the room under the panels."""
+    """Where each panel of a package's line sheets lies, the same on every sheet, in figure
+    fractions (left, bottom, width, height): the profiles by name and the section slots from the
+    top, each the panels' full width, with the top of the room under the panels and the sheet's
+    ``size`` in inches."""
 
     rects: dict[str, tuple[float, float, float, float]]
-    inches_per_m: float
+    sections: tuple[tuple[float, float, float, float], ...]
     below: float
+    size: tuple[float, float]
 
-    @property
-    def scale_denominator(self) -> float:
-        return 1.0 / (self.inches_per_m * 0.0254)
+    def inches_per_m(self, x_span: float, z_span: float) -> float:
+        """A sheet's one true scale: the larger at which a section ``x_span`` long and
+        ``z_span`` high fits a section slot, the same along the line and in elevation."""
+
+        _left, _bottom, width, height = self.sections[0]
+        return min(width * self.size[0] / x_span, height * self.size[1] / z_span)
+
+    def view(self, start: float, top: float, inches_per_m: float):
+        """What every panel of a sheet shows at ``inches_per_m``: the chainage from ``start``
+        across the panels' width and the elevations from ``top`` down a section slot's height.
+        Past the line's end and below its window a panel is blank or shows more of its model,
+        so a slot is the same size on every sheet."""
+
+        _left, _bottom, width, height = self.sections[0]
+        across = width * self.size[0] / inches_per_m
+        down = height * self.size[1] / inches_per_m
+        return (start, start + across), (top - down, top)
 
 
 def layout(
-    size: tuple[float, float],
-    *,
-    x_span: float,
-    z_span: float,
-    profiles: Sequence[tuple[str, float]],
-    sections: Sequence[str],
+    size: tuple[float, float], *, profiles: Sequence[tuple[str, float]], sections: int
 ) -> Layout:
-    """One true scale for every section of a sheet and the chainage axis it shares with the
-    profiles: the larger scale at which the panels fit the page's width and its height.
-
-    ``profiles`` are the panels drawn above the sections, by name and height in inches, and
-    ``sections`` the names of the sections, each ``z_span`` metres high and ``x_span`` long.
-    """
+    """The panels of a package's line sheets: ``profiles`` (name, height in inches) stacked from
+    the top across the page's width between its margins, then ``sections`` section slots sharing
+    the height left above the plan and notes. Every sheet of the package takes this layout,
+    whatever its own line's length, window and number of sections."""
 
     width_in, height_in = size
-    stacked = sum(height for _, height in profiles) + GAP_IN * (len(profiles) + len(sections))
+    stacked = sum(height for _, height in profiles) + GAP_IN * (len(profiles) + sections)
     room = height_in - TOP_IN - NOTES_IN - FOOTER_IN - AXIS_IN - stacked
-    scale = (width_in - LEFT_IN - RIGHT_IN) / x_span
-    if sections:
-        scale = min(scale, room / (len(sections) * z_span))
-    panel = scale * x_span
+    each = room / max(sections, 1)
     top = height_in - TOP_IN
-    rects = {}
-    for name, height in [*profiles, *((name, scale * z_span) for name in sections)]:
-        rects[name] = (
-            LEFT_IN / width_in,
-            (top - height) / height_in,
-            panel / width_in,
-            height / height_in,
-        )
+    rects = []
+    for height in [*(height for _, height in profiles), *([each] * sections)]:
+        rects.append(
+            (LEFT_IN / width_in, (top - height) / height_in,
+             (width_in - LEFT_IN - RIGHT_IN) / width_in, height / height_in)
+        )  # fmt: skip
         top -= height + GAP_IN
-    return Layout(rects, scale, (top + GAP_IN - AXIS_IN) / height_in)
+    names = [name for name, _ in profiles]
+    return Layout(
+        dict(zip(names, rects, strict=False)),
+        tuple(rects[len(profiles) :]),
+        (top + GAP_IN - AXIS_IN) / height_in,
+        (width_in, height_in),
+    )
 
 
 def ratio_scale() -> color_ramps.ColorScale:
@@ -264,15 +275,16 @@ def _draw_holes(axes, holes, *, label: bool) -> None:
             )  # fmt: skip
 
 
-def draw_geology(figure, rect, rows, colours, structures, *, x_limits) -> None:
-    """The units of each map under the line, one row per map, each labelled with its code where
-    it is wide enough to hold it, and the mapped structures that cross the line as ticks through
-    every row, keyed beside the strip."""
+def draw_geology(figure, rect, rows, colours, structures, *, x_limits, capacity: int = 1) -> None:
+    """The units of each map under the line, one row per map from the top of a strip of
+    ``capacity`` rows, each labelled with its code where it is wide enough to hold it, and the
+    mapped structures that cross the line as ticks through every row, keyed beside the strip."""
 
     from matplotlib.patches import Rectangle
 
     axes = _axes(figure, rect, x_limits)
-    axes.set_ylim(0, max(len(rows), 1))
+    slots = max(len(rows), capacity, 1)
+    axes.set_ylim(0, slots)
     axes.set_yticks([])
     axes.tick_params(axis="y", length=0)
     if not rows:
@@ -282,7 +294,7 @@ def draw_geology(figure, rect, rows, colours, structures, *, x_limits) -> None:
     width_in = rect[2] * figure.get_figwidth()
     alpha = color_ramps.GEOLOGY_UNDERLAY_ALPHA
     for row, (title, intervals) in enumerate(rows):
-        level = len(rows) - row - 1
+        level = slots - row - 1
         for item in intervals.itertuples():
             colour = colours.get(title, {}).get(item.unit, "#cccccc")
             axes.add_patch(
@@ -294,7 +306,7 @@ def draw_geology(figure, rect, rows, colours, structures, *, x_limits) -> None:
                 axes.text((item.from_m + item.to_m) / 2, level + 0.5, item.unit, ha="center",
                           va="center", fontsize=4.8, zorder=3, clip_on=True)  # fmt: skip
         name = "\n".join(textwrap.wrap(title, 20, max_lines=2, placeholder="..."))
-        axes.text(-0.008, (level + 0.5) / max(len(rows), 1), name, transform=axes.transAxes,
+        axes.text(-0.008, (level + 0.5) / slots, name, transform=axes.transAxes,
                   ha="right", va="center", fontsize=4.4, linespacing=1.0)  # fmt: skip
     shown = []
     for crossing in structures.itertuples() if structures is not None else ():
@@ -311,14 +323,17 @@ def draw_geology(figure, rect, rows, colours, structures, *, x_limits) -> None:
                     color=colour, fontsize=5.2, va="top", fontweight="bold")  # fmt: skip
 
 
-def draw_soils(figure, rect, soils, elements, populations, scale, *, x_limits, empty: str):
-    """The soil results of the corridor, one row per element: each result at its chainage,
-    coloured by its value over its population's fence, ringed where it lies above the fence,
-    hollow below detection and grey where no fence judges it; one marker per population."""
+def draw_soils(
+    figure, rect, soils, elements, populations, scale, *, x_limits, empty: str, capacity: int = 1
+):
+    """The soil results of the corridor, one row per element from the top of ``capacity`` rows:
+    each result at its chainage, coloured by its value over its population's fence, ringed where
+    it lies above the fence, hollow below detection and grey where no fence judges it; one
+    marker per population."""
 
     axes = _axes(figure, rect, x_limits)
     count = max(len(elements), 1)
-    axes.set_ylim(-0.5, count - 0.5)
+    axes.set_ylim(count - max(count, capacity) - 0.5, count - 0.5)
     axes.set_yticks(range(len(elements)), list(elements)[::-1] if elements else [])
     axes.tick_params(axis="y", labelsize=5.4, length=0)
     axes.grid(axis="x", alpha=0.15, lw=0.4)
@@ -479,10 +494,13 @@ def bearing_words(east: Sequence[float], north: Sequence[float]) -> tuple[str, s
     return behind, ahead
 
 
-def end_labels(figure, axes, bearings: tuple[str, str]) -> None:
-    """The bearing of each end of the line above the top panel."""
+def end_labels(figure, axes, bearings: tuple[str, str], ends: tuple[float, float]) -> None:
+    """The bearing of each end of the line above the top panel, over the chainage ``ends`` of
+    the line, which may stop short of the panel's right edge."""
 
     box = axes.get_position()
-    for x, text, align in ((box.x0, bearings[0], "left"), (box.x1, bearings[1], "right")):
+    low, high = axes.get_xlim()
+    for chainage, text, align in ((ends[0], bearings[0], "left"), (ends[1], bearings[1], "right")):
+        x = box.x0 + box.width * (chainage - low) / (high - low)
         figure.text(x, box.y1 + 0.004, text, fontsize=7, fontweight="bold", ha=align,
                     va="bottom")  # fmt: skip

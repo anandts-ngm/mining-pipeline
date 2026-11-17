@@ -17,7 +17,7 @@ from mining_pipeline.core.drilling.package_models import StationLine
 from mining_pipeline.core.interpretation import line_profiles
 from tests.helpers import deposit_runs
 from tests.helpers.rasters import write_raster
-from tests.test_ip_package import E0, EPSG, GROUND, N0, _ip_run, _volume_run
+from tests.test_ip_package import DISPLAY, E0, EPSG, GROUND, N0, _ip_run, _volume_run
 
 STEM = "Test_licence_Line_Sheets"
 PRIORS = {"cu_au_skarn": 0.3, "polymetallic_vein": 0.2, "barren_lithology": 0.5}
@@ -359,15 +359,58 @@ def test_every_section_of_a_sheet_is_at_one_true_scale_over_one_elevation_window
     assert low == pytest.approx(GROUND - 75.0 - 0.1 * 75.0) and high > GROUND
     # A 500 m line over a window of about 100 m fits the page's width: some 1:2,000.
     assert 1_000 < line["scale_denominator"] < 5_000
-    place = layout(
-        (8.27, 11.69), x_span=500.0, z_span=300.0, profiles=[("strip", 0.3), ("field", 0.8)],
-        sections=["a", "b", "c"],
-    )  # fmt: skip
-    for name in ("a", "b", "c"):
-        _left, _bottom, width, height = place.rects[name]
-        assert width * 8.27 / 500.0 == pytest.approx(height * 11.69 / 300.0)
-        assert width * 8.27 / 500.0 == pytest.approx(place.inches_per_m)
-    assert place.rects["strip"][2] == pytest.approx(place.rects["a"][2])
+    size = (8.27, 11.69)
+    place = layout(size, profiles=[("strip", 0.3), ("field", 0.8)], sections=3)
+    # Every slot spans the panels' full width, and the sections share the height left.
+    assert {rect[2] for rect in [*place.rects.values(), *place.sections]} == {place.sections[0][2]}
+    assert {rect[3] for rect in place.sections} == {place.sections[0][3]}
+    width, height = place.sections[0][2] * size[0], place.sections[0][3] * size[1]
+    # A short deep section and a long shallow one take the same slot, each at its own true
+    # scale: the short one is blank past its end, the long one shows more below its window.
+    for x_span, z_span in ((300.0, 400.0), (5000.0, 100.0)):
+        inches = place.inches_per_m(x_span, z_span)
+        (x0, x1), (z0, z1) = place.view(-10.0, 1000.0, inches)
+        assert (x0, z1) == (-10.0, 1000.0)
+        assert (x1 - x0) * inches == pytest.approx(width)
+        assert (z1 - z0) * inches == pytest.approx(height)
+        assert x1 - x0 >= x_span - 1e-9 and z1 - z0 >= z_span - 1e-9
+        assert x1 - x0 == pytest.approx(x_span) or z1 - z0 == pytest.approx(z_span)
+
+
+@pytest.mark.parametrize("deep", [False, True])
+def test_every_panel_takes_its_slot_however_long_and_deep_its_line(tmp_path, monkeypatch, deep):
+    from mining_pipeline.engine.workflows.line_sheets import execute
+    from mining_pipeline.products.line_sheet_panels import LEFT_IN, RIGHT_IN
+    from tests.helpers.sheets import record
+
+    panels = record(monkeypatch)
+    window = {"depth_m": 400.0} if deep else {}
+    spec = _specification(tmp_path, soils=None, hypotheses=None, geology=[], **window)
+    out = tmp_path / "out"
+    volumes = [_volume_run(tmp_path)] if deep else []
+    execute(spec, out, ip_runs=[_ip_run(tmp_path, "L1")], ip_volume_runs=volumes)
+    facts = json.loads((out / "package" / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+    (line,) = facts["lines"]
+    stack = [p for p in panels if "Line_L1" in p.sheet and abs(p.slot[0] - LEFT_IN) < 0.01]
+    sections = stack[3:]
+    assert len(sections) == (4 if deep else 2)
+    # Every panel is as wide as the page allows, whatever the line's length, and every section
+    # is one size, none shrunk to its content.
+    assert {round(p.drawn[2], 2) for p in stack} == {round(8.27 - LEFT_IN - RIGHT_IN, 2)}
+    assert len({round(p.drawn[3], 2) for p in sections}) == 1
+    assert not any(p.shrunk for p in stack)
+    (x0, x1, z0, z1), (_, _, width, height) = sections[0].limits, sections[0].drawn
+    assert (x1 - x0) / width == pytest.approx((z1 - z0) / height)
+    start, end = line["chainage_m"]
+    low, _high = line["elevation_m"]
+    if not deep:
+        # Two sections over a window some 100 m deep: the line sets the scale, and the panel
+        # shows more below the window, faded under its DOI.
+        assert x1 - x0 == pytest.approx(end - start + DISPLAY) and z0 < low
+    else:
+        # Four sections over a window to the model's foot: the window sets the scale, and the
+        # panel runs on past the line's end, blank there.
+        assert z0 == pytest.approx(low, abs=0.1) and x1 - x0 > end - start + DISPLAY
 
 
 def test_the_package_is_filed_by_the_licence_project_under_targeting(drawn):

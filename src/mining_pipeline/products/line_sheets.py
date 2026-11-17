@@ -9,7 +9,8 @@ the vertical plane through the line; the line's 2.5-D chargeability and resistiv
 the joint 3-D model's along the same plane; the drill traces in the corridor projected onto the
 section; and the bodies of a deposit-hypotheses run the line crosses, numbered and keyed with
 their leading deposit model. Every section is at one true scale over one elevation window
-(``products.line_sheet_panels``), faded below its model's depth of investigation. The workflow
+(``products.line_sheet_panels``), faded below its model's depth of investigation, and every
+panel lies in the same place and at the same size on every sheet of a package. The workflow
 (``engine.workflows.line_sheets``) places everything along the line; this module draws it from
 the runs' own values and writes the package's standard outputs (``products.package_outputs``).
 Nothing here computes a scientific quantity.
@@ -126,8 +127,11 @@ class _Drawing:
     profile_scale: color_ramps.ColorScale | None
     magnetic_used: list[str]
     bodies: list[dict[str, Any]]
-    #: The sheet's true scale, one to this, set when the sheet is laid out.
+    #: The sheet's true scale, one to this, and the chainage and elevations its panels show,
+    #: set when the package is laid out (:func:`_placed`).
     scale_denominator: float = math.nan
+    x_limits: tuple[float, float] = (math.nan, math.nan)
+    shown: tuple[float, float] = (math.nan, math.nan)
 
 
 @dataclass
@@ -144,6 +148,10 @@ class _Context:
     created: str
     ratio: color_ramps.ColorScale = field(init=False)
     drawings: dict[str, _Drawing] = field(default_factory=dict)
+    #: The package's one layout and the most map rows and soil elements a sheet has room for.
+    layout: line_sheet_panels.Layout | None = None
+    rows: int = 1
+    elements: int = 1
 
     def __post_init__(self) -> None:
         self.ratio = line_sheet_panels.ratio_scale()
@@ -194,6 +202,11 @@ def write_package(
     )
     for sheet in sheets:
         c.drawings[sheet.line.line_id] = drawing(sheet, depth_m)
+    c.rows = max(1, *(len(sheet.geology) for sheet in sheets))
+    c.elements = max(1, *(len(sheet.elements) for sheet in sheets))
+    c.layout = _layout(c)
+    for sheet in sheets:
+        c.drawings[sheet.line.line_id] = _placed(c, c.drawings[sheet.line.line_id])
     stem = f"{sheet_package.safe_name(project, 'Licence')}_Line_Sheets"
     makers = [
         sheet_package.Sheet(
@@ -248,12 +261,13 @@ def write_package(
 
 
 # ---- what each sheet draws ------------------------------------------------------------------------
-def drawing(sheet: LineSheet, depth_m: float | None) -> _Drawing:
-    """The panels of one line's sheet on its 2.5-D display grid, cut to the sheet's window."""
+def drawing(sheet: LineSheet, depth_m: float | None, *, reach: float | None = None) -> _Drawing:
+    """The panels of one line's sheet on its 2.5-D display grid, cut to the sheet's window, or
+    down to ``reach`` where its panels show more below the window."""
 
     full = line_section(sheet.line)
     low, high, basis = _window(full, depth_m)
-    s = crop(full, low, high)
+    s = crop(full, low if reach is None else min(low, reach), high)
     line = sheet.line
     panels = []
     magnetic, used = _magnetic_panel(sheet, s)
@@ -381,55 +395,76 @@ def _numbered_bodies(sheet: LineSheet, panels: Sequence[str]) -> list[dict[str, 
 
 
 # ---- the sheet ------------------------------------------------------------------------------------
+def _layout(c: _Context) -> line_sheet_panels.Layout:
+    """The package's one layout: room for the most map rows, soil elements and sections any of
+    its sheets draws, so every sheet's panels lie in the same place at the same size."""
+
+    panels = line_sheet_panels
+    profiles = [
+        ("geology", panels.STRIP_ROW_IN * c.rows + 0.04),
+        ("soils", panels.SOIL_ROW_IN * c.elements + 0.10),
+        ("field", panels.PROFILE_IN),
+    ]
+    sections = max(1, *(len(d.panels) for d in c.drawings.values()))
+    return panels.layout(map_sheets.SHEET_SIZE_IN[::-1], profiles=profiles, sections=sections)
+
+
+def _placed(c: _Context, d: _Drawing) -> _Drawing:
+    """``d`` at its sheet's true scale in the package's layout: the chainage and elevations its
+    panels show, drawn again down to the foot of its panels where they reach below its window."""
+
+    assert c.layout is not None
+    s = d.section
+    half = DISPLAY_STEP_M / 2
+    inches = c.layout.inches_per_m(s.x_span, d.window[1] - d.window[0])
+    x_limits, shown = c.layout.view(float(s.x[0]) - half, d.window[1], inches)
+    if shown[0] < d.window[0] - half:
+        d = drawing(d.sheet, c.depth_m, reach=shown[0])
+    d.scale_denominator = 1.0 / (inches * 0.0254)
+    d.x_limits, d.shown = x_limits, shown
+    return d
+
+
 def _line_sheet(c: _Context, d: _Drawing):
+    assert c.layout is not None
     panels = line_sheet_panels
     sheet, s = d.sheet, d.section
     line = sheet.line
     figure = map_sheets.new_sheet(portrait=True)
-    size = (figure.get_figwidth(), figure.get_figheight())
     map_sheets.titles(
         figure, c.project,
         f"{line.line_id}{f' ({sheet.area})' if sheet.area else ''}: integrated section",
     )  # fmt: skip
-    half = DISPLAY_STEP_M / 2
-    x_limits = (s.x[0] - half, s.x[0] - half + s.x_span)
-    profiles = [
-        ("geology", panels.STRIP_ROW_IN * max(len(sheet.geology), 1) + 0.04),
-        ("soils", panels.SOIL_ROW_IN * max(len(sheet.elements), 1) + 0.10),
-        ("field", panels.PROFILE_IN),
-    ]
-    place = panels.layout(
-        size, x_span=s.x_span, z_span=d.window[1] - d.window[0], profiles=profiles,
-        sections=[panel.key for panel in d.panels],
-    )  # fmt: skip
-    rects = place.rects
+    rects, x_limits = c.layout.rects, d.x_limits
     panels.draw_geology(
-        figure, rects["geology"], sheet.geology, c.colours(), sheet.structures, x_limits=x_limits
-    )
+        figure, rects["geology"], sheet.geology, c.colours(), sheet.structures, x_limits=x_limits,
+        capacity=c.rows,
+    )  # fmt: skip
     corridor_m = c.corridor[0]
     panels.draw_soils(
         figure, rects["soils"], sheet.soils, sheet.elements, sheet.populations, c.ratio,
         x_limits=x_limits,
         empty=f"No soil result of the declared populations within {corridor_m:g} m of the line.",
+        capacity=c.elements,
     )  # fmt: skip
     last = panels.draw_magnetic_profile(
         figure, rects["field"], s.x, d.profile, d.profile_scale, x_limits=x_limits,
         empty="No magnetic grid of the runs read lies under the line.",
     )  # fmt: skip
-    for index, panel in enumerate(d.panels):
+    for index, (panel, rect) in enumerate(zip(d.panels, c.layout.sections, strict=False)):
         last = panels.draw_section(
-            figure, rects[panel.key], s, panel, x_limits=x_limits, window=d.window,
+            figure, rect, s, panel, x_limits=x_limits, window=d.shown,
             holes=sheet.holes, bodies=[b for b in d.bodies if b["panel"] == panel.key],
             label_holes=index == 0,
         )  # fmt: skip
-    d.scale_denominator = place.scale_denominator
-    scale = f"true scale 1:{place.scale_denominator:,.0f}, no vertical exaggeration"
+    scale = f"true scale 1:{d.scale_denominator:,.0f}, no vertical exaggeration"
     panels.chainage_axis(last, line.line_id, scale)
     stations = line.stations
     bearings = panels.bearing_words(stations.easting.to_numpy(), stations.northing.to_numpy())
     top_axes = figure.axes[0]
-    panels.end_labels(figure, top_axes, bearings)
-    _plan_and_notes(c, d, figure, place.below)
+    half = DISPLAY_STEP_M / 2
+    panels.end_labels(figure, top_axes, bearings, (s.x[0] - half, s.x[-1] + half))
+    _plan_and_notes(c, d, figure, c.layout.below)
     return figure
 
 
@@ -490,8 +525,9 @@ def _notes(c: _Context, d: _Drawing) -> list[str]:
     meta = line.metadata
     panels = {panel.key: panel for panel in d.panels}
     notes = [
-        f"Sections {d.window[0]:,.0f}-{d.window[1]:,.0f} m elevation, to {d.depth_basis}; faded "
-        "below each black line, its model's depth of investigation by its run's rule.",
+        f"Sections {d.shown[0]:,.0f}-{d.shown[1]:,.0f} m elevation, at least to {d.depth_basis} "
+        "and as deep as the panels then hold, every line's panels the same size; faded below "
+        "each black line, its model's depth of investigation by its run's rule.",
         f"2.5-D model, run {line.run_id}: DC {fit_words(meta.get('dc', {}))}, IP "
         f"{fit_words(meta.get('ip', {}))}; decision use "
         f"{_use((meta.get('model_support') or {}).get('decision_use'))}; dashed contour at its "
