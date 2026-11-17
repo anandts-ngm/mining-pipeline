@@ -136,7 +136,12 @@ _PRODUCT_INPUTS = {
 PRODUCT_GRID_BASIS = (
     "Each product is delivered on the native sampling of the coarsest spectral band its formula "
     "combines: 10 m where it uses only B02, B03, B04 and B08, 20 m where it uses any of B05, "
-    "B06, B07, B8A, B11 or B12, its 10 m bands then resampled bilinearly onto the 20 m cells. A "
+    "B06, B07, B8A, B11 or B12, each 20 m cell then holding the mean of the 10 m cells it "
+    "covers. A band is carried onto the product's grid by nearest neighbour where that grid is "
+    "as fine as the band's own sampling, so no reflectance is blended across cells (the warp "
+    "from another UTM zone moves a cell by at most half its width), and by the average of the "
+    "cells a coarser grid's cell covers otherwise; a cell's classification support follows the "
+    "same kernel. A "
     "ratio or composite of a 10 m and a 20 m band holds nothing finer than 20 m, and a 20 m band "
     "brought to 10 m would print the 10 m band's texture into it. The SCL classification (20 m) "
     "masks a 10 m product cell by cell, so its usable ground is drawn at 20 m support. A declared "
@@ -530,6 +535,13 @@ def _read_aligned(
             if dataset.crs is None:
                 raise SentinelProcessingError(f"SAFE {band} source CRS is missing")
             native_values, native_transform = subset(dataset)
+            # Nearest where the grid is as fine as the band's own cells, so a cell keeps the
+            # band's value; the mean of the covered cells where it is coarser
+            # (PRODUCT_GRID_BASIS). The cell is the file's, not the band's nominal sampling.
+            native = max(abs(native_transform.a), abs(native_transform.e))
+            kernel = (
+                Resampling.nearest if resolution_m <= native * (1 + 1e-9) else Resampling.average
+            )
             reproject(
                 source=native_values.filled(0),
                 destination=destination,
@@ -539,7 +551,7 @@ def _read_aligned(
                 dst_transform=transform,
                 dst_crs=f"EPSG:{target_epsg}",
                 dst_nodata=255 if categorical else np.nan,
-                resampling=Resampling.nearest if categorical else Resampling.bilinear,
+                resampling=Resampling.nearest if categorical else kernel,
                 num_threads=2,
             )
             if not categorical:
@@ -575,7 +587,7 @@ def _read_aligned(
                     dst_transform=transform,
                     dst_crs=f"EPSG:{target_epsg}",
                     dst_nodata=np.nan,
-                    resampling=Resampling.bilinear,
+                    resampling=kernel,
                     num_threads=2,
                 )
                 contributor_support &= np.isfinite(support_fraction) & (

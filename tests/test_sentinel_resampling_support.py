@@ -12,7 +12,7 @@ from mining_pipeline.core.remote_sensing import sentinel
 from tests.helpers.rasters import write_raster as _write_test_raster
 
 
-def test_bilinear_cloud_contributors_cannot_vote_at_a_clear_target_pixel(tmp_path):
+def test_a_cloudy_20m_cell_masks_exactly_the_10m_cells_it_covers(tmp_path):
     archive = tmp_path / "scene.SAFE.zip"
     with ZipFile(archive, "w") as bundle:
         bundle.writestr(
@@ -50,12 +50,14 @@ def test_bilinear_cloud_contributors_cannot_vote_at_a_clear_target_pixel(tmp_pat
     source = sentinel.inspect_safe_archive(archive)
     aoi = gpd.GeoDataFrame(geometry=[box(600000, 5099940, 600060, 5100000)], crs=32649)  # ty: ignore[no-matching-overload]
     arrays, _, inside = sentinel._read_aligned(source, aoi, target_epsg=32649, resolution_m=10)
-    assert arrays["SCL"][2, 2] == 5
+    # The 20 m bands reach the 10 m grid by nearest neighbour: the cloudy 20 m column covers
+    # the first two 10 m columns and no more, and no reflectance is blended across cells.
+    assert arrays["SCL"][2].tolist() == [9, 9, 5, 5, 5, 5]
     products, _ = sentinel._build_products(arrays, inside)
-    assert products["CloudShadowMask"][0][2, 2] == 0
-    assert products["UsablePixelMask"][0][2, 2] == 0
-    assert np.isnan(products["ClaySWIRIndex_B11B12"][0][2, 2])
-    assert products["ClaySWIRIndex_B11B12"][0][2, 4] == 1
+    assert products["CloudShadowMask"][0][2, 1] == 1 and products["CloudShadowMask"][0][2, 2] == 0
+    assert products["UsablePixelMask"][0][2, 1] == 0 and products["UsablePixelMask"][0][2, 2] == 1
+    assert np.isnan(products["ClaySWIRIndex_B11B12"][0][2, 1])
+    assert products["ClaySWIRIndex_B11B12"][0][2, 2] == 1
 
 
 def test_coarsened_10m_spectra_cannot_bypass_20m_classification_support(tmp_path):
@@ -109,11 +111,12 @@ def test_coarsened_10m_spectra_cannot_bypass_20m_classification_support(tmp_path
         target_epsg=32649,
         target_resolution_m=20,
     )
+    # Each 20 m cell holds the mean of the four 10 m cells it covers: the cloudy cell, whose
+    # bright B04 lies within it, is masked; its clear neighbour keeps its own 10 m cells.
     with rasterio.open(outputs["CloudShadowMask"]) as cloud:
-        assert cloud.read(1)[1, 1] == 0
+        assert cloud.read(1)[1, :2].tolist() == [1, 0]
     with rasterio.open(outputs["UsablePixelMask"]) as usable:
-        assert usable.read(1)[1, 1] == 0
-        assert usable.read(1)[1, 2] == 1
+        assert usable.read(1)[1, :3].tolist() == [0, 1, 1]
     with rasterio.open(outputs["LithologyIndex_B11B12_B08B11_B04B03"]) as ratios:
-        assert ratios.read(3, masked=True).mask[1, 1]
-        assert ratios.read(3)[1, 2] == 1
+        assert ratios.read(3, masked=True).mask[1, 0]
+        assert ratios.read(3)[1, 1] == 1

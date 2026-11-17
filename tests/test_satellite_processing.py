@@ -115,7 +115,12 @@ def test_sentinel_safe_public_workflow_keeps_pixel_qa_and_canonical_payloads(tmp
     with rasterio.open(products["UsablePixelMask"]["path"]) as dataset:
         assert dataset.read(1)[3, 3] == 0
     with rasterio.open(products["ClaySWIRIndex_B11B12"]["path"]) as dataset:
-        assert dataset.read(1, masked=True).mask[3, 3]
+        # A 20 m product: its cells over the vegetated upper half (10 m rows 0-5) are masked,
+        # and the first bare 20 m row, which covers only bare 10 m cells, is kept, since each
+        # 20 m cell takes the mean of its own four cells and nothing bleeds across the edge.
+        mask = dataset.read(1, masked=True).mask
+        assert dataset.res == (20.0, 20.0)
+        assert mask[:3].all() and not mask[3:].any()
     contract = verify_product(products["NDVI"])
     assert contract.quality.decision_qualification == "diagnostic_only"
     assert {Path(spec["boundary"]), Path(spec["scenes"][0]["source"])} <= set(
