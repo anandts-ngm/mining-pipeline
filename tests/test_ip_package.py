@@ -575,20 +575,26 @@ def test_a_detail_area_without_a_crs_or_with_lines_no_run_inverted_is_refused(tm
         execute(_spec(other, detail_lines=["L9"]), other / "out", ip_runs=[run])
 
 
-def test_every_panel_of_a_sheet_is_drawn_at_one_true_scale():
+def test_every_panel_of_a_sheet_is_drawn_at_one_true_scale_in_its_whole_slot():
     from mining_pipeline.products import map_sheets
 
-    shallow, deep = SimpleNamespace(z_span=300.0), SimpleNamespace(z_span=450.0)
+    shallow = SimpleNamespace(x=np.array([0.0, 2000.0]), z=np.array([500.0, 800.0]), z_span=300.0)
+    deep = SimpleNamespace(x=np.array([0.0, 2000.0]), z=np.array([350.0, 800.0]), z_span=450.0)
     slots = [(0.06, 0.86, 0.70, 0.16), (0.06, 0.66, 0.70, 0.16)]
-    rects = _layout(slots, [shallow, deep], 2000.0)  # ty: ignore[invalid-argument-type]
-    (_, top_a, width_a, height_a), (_, top_b, width_b, height_b) = rects
-    assert width_a == pytest.approx(width_b)
-    # A metre along the line is as long on the sheet as a metre in depth.
+    placed = _layout(slots, [shallow, deep], 2000.0)  # ty: ignore[invalid-argument-type]
     sheet_w, sheet_h = map_sheets.SHEET_SIZE_IN
-    assert (width_a * sheet_w / 2000.0) == pytest.approx(height_a * sheet_h / 300.0)
-    # The deeper line takes the taller panel, in proportion to its elevation range.
-    assert height_b / height_a == pytest.approx(450.0 / 300.0)
-    assert top_a + height_a == pytest.approx(0.86) and top_b + height_b == pytest.approx(0.66)
+    for (rect, (xs, zs)), (left, top, width, height) in zip(placed, slots, strict=True):
+        # Every panel fills its slot, so a slot's panel is the same size on every sheet.
+        assert rect == pytest.approx((left, top - height, width, height))
+        # A metre along the line is as long on the sheet as a metre in depth.
+        assert (width * sheet_w) / (xs[1] - xs[0]) == pytest.approx(
+            (height * sheet_h) / (zs[1] - zs[0])
+        )
+    # One scale for the sheet, the larger at which the deeper section fits: it fills its depth.
+    (_, (_, shallow_z)), (_, (deep_x, deep_z)) = placed
+    assert deep_z[1] - deep_z[0] == pytest.approx(450.0)
+    assert shallow_z[1] - shallow_z[0] == pytest.approx(450.0)
+    assert deep_x[1] - deep_x[0] >= 2000.0
 
 
 def test_a_section_is_drawn_to_its_doi_and_a_margin_so_its_panel_takes_the_sheet_width(tmp_path):
@@ -615,11 +621,15 @@ def test_a_section_is_drawn_to_its_doi_and_a_margin_so_its_panel_takes_the_sheet
     # Every resolved cell is still drawn: the rows kept are those of the whole section there.
     kept = (full.z >= s.z[0]) & (full.z <= s.z[-1])
     assert np.array_equal(s.fields["resistivity"], full.fields["resistivity"][kept], equal_nan=True)
-    # At true scale, the shorter elevation range lets the panel take more of its slot's width.
+    # In the IP package the panel takes its whole slot at the scale the cut section sets, and is
+    # drawn as deep as the slot then reaches, never shallower than the cut.
+    from mining_pipeline.products.ip_package import _fit
+
     slot = [(0.06, 0.85, 0.66, 0.33)]
-    wide = _layout(slot, [s], s.x_span)[0]
-    narrow = _layout(slot, [full], full.x_span)[0]
-    assert wide[2] >= narrow[2]
+    ((rect, drawn, (xs, zs)),) = _fit(slot, [full])
+    assert rect == pytest.approx((0.06, 0.52, 0.66, 0.33))
+    assert zs[0] <= low + DISPLAY_STEP_M and xs[1] - xs[0] >= s.x_span - DISPLAY_STEP_M
+    assert drawn.z[0] <= max(zs[0], full.z[0]) + DISPLAY_STEP_M
     # A section with no depth of investigation keeps its whole grid.
     blind = replace(full, doi={name: np.full_like(doi, np.nan) for name, doi in full.doi.items()})
     assert doi_window(blind)[0] == pytest.approx(full.z[0] - DISPLAY_STEP_M / 2)
