@@ -405,8 +405,23 @@ def test_a_nudengiin_khar_target_needs_independent_evidence_to_coincide(stem):
         *(f"Line_{number}" for number in lines),
         *iris,
     ]
-    satellite = spec["targets"]["sources"]["satellite"]
+    # The satellite evidence is not read in the base calculation: the mineral-systems mapping
+    # qualifies it only as a source whose reliability is fitted on drilled holes, and none has
+    # been drilled here, so it enters as the with_satellite variant (16 November 2026).
+    assert spec["targets"]["sources"]["satellite"] is None
+    (with_satellite,) = [
+        v for v in spec["sensitivity"]["variants"] if v["name"] == "with_satellite"
+    ]
+    satellite = with_satellite["overrides"]["targets.sources.satellite"]
     assert re.search(r"/runs/nkh-mineral-systems-\d{8}-r\d+/", satellite["folder"])
+    # The realisations are linked to the deposit models at the area (17 November 2026), and a
+    # variant that changes the linked magnetic prior unlinks them, as the link requires.
+    link = spec["targets"]["deposit_types"]
+    assert link["target"] == {"kind": "area", "name": area.replace("-", " ").title()}
+    assert re.search(r"/runs/nkh-deposit-value-\d{8}-r\d+/", link["value_run"])
+    for variant in spec["sensitivity"]["variants"]:
+        if "targets.sources.magnetics.hypothesis_prior" in variant["overrides"]:
+            assert variant["overrides"]["targets.deposit_types"] is None, variant["name"]
     # The magnetic readings' prior is drawn from a deposit-hypotheses run's relative weights, and
     # each of the two deposit models it names for the area is a variant of its own.
     prior = spec["targets"]["sources"]["magnetics"]["hypothesis_prior"]
