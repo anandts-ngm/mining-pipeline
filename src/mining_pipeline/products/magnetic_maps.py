@@ -18,12 +18,6 @@ from mining_pipeline.core.magnetics.anomalies import PICK_COLUMNS
 from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.products import color_ramps, magnetic_grids, map_sheets, pdf_map, qgis_project
 
-MAX_IMAGE_PIXELS = 1400
-
-
-CONTEXT_PIXELS = 1100
-
-
 #: The palette of a residual magnetic field drawn about zero.
 DIVERGING = color_ramps.palette_of("residual_nt")
 
@@ -837,24 +831,32 @@ def _vector_layers(path: Path):
     return [("", gpd.read_file(path))]
 
 
-def _underlay_image(context: AtlasContext, frame, epsg: int, *, pixels: int = CONTEXT_PIXELS):
+def _underlay_image(
+    context: AtlasContext, frame, epsg: int
+) -> tuple[pdf_map.PdfImage, tuple[float, float, float, float]] | None:
+    """The terrain's hillshade under an atlas map over ``frame`` on the terrain's own cells
+    (``map_sheets.terrain_relief``), as grey with the cells without terrain clear, and the extent
+    (west, south, east, north) it covers; ``None`` without terrain."""
+
     if context.dem is None:
         return None
     try:
-        stack, cell = map_sheets.raster_to_frame(context.dem, frame, epsg, bands=[1], pixels=pixels)
+        relief = map_sheets.terrain_relief(
+            context.dem, (frame.xmin, frame.xmax, frame.ymin, frame.ymax), epsg
+        )
     except OSError, ValueError:
         return None
-    elevation = stack[0]
-    if not np.isfinite(elevation).any():
+    if relief is None:
         return None
-    shade = map_sheets.hillshade(elevation, cell)
-    grey = np.clip(np.round(120 + shade * 135), 0, 255).astype(np.uint8)
-    valid = np.isfinite(elevation)
+    valid = np.isfinite(relief.shade)
+    grey = np.clip(np.round(120 + np.nan_to_num(relief.shade) * 135), 0, 255).astype(np.uint8)
     grey[~valid] = BACKGROUND[0]
     rgb = np.repeat(grey[..., None], 3, axis=2)
-    return pdf_map.PdfImage(
+    image = pdf_map.PdfImage(
         width=rgb.shape[1], height=rgb.shape[0], rgb=rgb.tobytes(), alpha=_coverage_alpha(valid)
     )
+    west, east, south, north = relief.extent
+    return image, (west, south, east, north)
 
 
 def _coverage_alpha(valid: np.ndarray) -> bytes | None:
@@ -903,7 +905,7 @@ def residual_rgba(grid: np.ndarray) -> np.ndarray:
 
 @dataclass(frozen=True)
 class _Bounds:
-    """The four attributes :func:`_raster_to_frame` reads off a map frame."""
+    """The four attributes a map frame carries, for an extent given on its own."""
 
     xmin: float
     ymin: float
@@ -924,27 +926,6 @@ def _ramp(ramp: str, count: int = 256) -> np.ndarray:
     return color_ramps.lut(ramp, count)
 
 
-def _block_mean(array: np.ndarray, step: int) -> np.ndarray:
-    """``array`` averaged over ``step`` x ``step`` blocks, ignoring the cells that hold no data.
-
-    The block grid tiles the input exactly - the last block is simply smaller - so the result
-    covers the same ground as the original and can be drawn over the same extent.
-    """
-
-    rows, columns = array.shape
-    pad_rows = (-rows) % step
-    pad_columns = (-columns) % step
-    if pad_rows or pad_columns:
-        array = np.pad(
-            array, ((0, pad_rows), (0, pad_columns)), mode="constant", constant_values=np.nan
-        )
-    blocks = array.reshape(array.shape[0] // step, step, array.shape[1] // step, step)
-    finite = np.isfinite(blocks)
-    counts = finite.sum(axis=(1, 3))
-    totals = np.where(finite, blocks, 0.0).sum(axis=(1, 3))
-    return np.where(counts > 0, totals / np.maximum(counts, 1), np.nan)
-
-
 def _render_image(
     top_first: np.ndarray,
     ramp: str,
@@ -953,14 +934,11 @@ def _render_image(
     *,
     opacity: float | None = None,
 ) -> pdf_map.PdfImage:
+    """A grid (north row first) as an image of one pixel per cell, however many: an atlas page
+    places it over the grid's extent, so the page holds every cell (it once averaged grids over
+    1,400 cells across in blocks)."""
+
     array = np.asarray(top_first, dtype=float)
-    step = max(1, int(math.ceil(max(array.shape) / MAX_IMAGE_PIXELS)))
-    if step > 1:
-        # Averaged in blocks rather than sampled every nth cell: a stride drops the remainder at
-        # the far edge, and the shrunken array is then stretched over the full extent, which
-        # slides the image against everything else on the sheet by up to a cell. Blocks tile the
-        # extent exactly however ragged the last one is.
-        array = _block_mean(array, step)
     lookup = _ramp(ramp)
     scaled = (array - vmin) / (vmax - vmin if vmax > vmin else 1.0)
     index = np.clip(np.round(scaled * 255.0), 0, 255)
@@ -1140,12 +1118,10 @@ def _overlay_commands(
 
 
 def _hatch_image(mask_top_first: np.ndarray) -> pdf_map.PdfImage:
-    """A translucent diagonal hatch over ``mask``, for ground that is inferred not measured."""
+    """A translucent diagonal hatch over ``mask``, for ground that is inferred not measured, one
+    pixel per mask cell, so the hatch's edge stays on the edge of the cells it covers."""
 
     array = np.asarray(mask_top_first, dtype=bool)
-    step = max(1, int(math.ceil(max(array.shape) / MAX_IMAGE_PIXELS)))
-    if step > 1:
-        array = array[::step, ::step]
     rows, columns = array.shape
     row_index, column_index = np.mgrid[0:rows, 0:columns]
     stripes = ((row_index + column_index) % 10) < 2

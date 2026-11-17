@@ -64,7 +64,7 @@ def layer_style(layer: dict) -> qgis_project.RasterStyle | None:
             np.array([low, high]),
             limits=(low, high),
         )
-        return replace(qgis_project.style_from_scale(scale), band=bands[0], resampling="nearest")
+        return replace(qgis_project.style_from_scale(scale), band=bands[0])
     return None
 
 
@@ -323,7 +323,7 @@ def write_project(
                 if item["purpose"] == "quality"
                 else qgis_project.style_from_scale(scale)
             )
-            style = replace(style, band=item["indexes"][0], resampling="nearest")
+            style = replace(style, band=item["indexes"][0])
             rendering = "Shared physical limits among comparable layers; " + item["band_basis"]
         visible = item["has_values"] and (
             chosen.get(item["ordinal"], False)

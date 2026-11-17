@@ -718,10 +718,9 @@ def _rasters(slices: Sequence[_Slice]) -> list[package_outputs.Raster]:
     chargeability shown and every mask hidden. The models of a licence cover separate areas, so showing one of each
     hides none of the others.
 
-    The sheets draw each cell as inverted; the project smooths between cells (bilinear), which
-    changes how a slice reads, not its values. The mask is smoothed with it so its edge follows
-    the slice: a white ramp over its one value, the cells within the DOI being its no-data,
-    because QGIS draws categories only cell by cell."""
+    The project draws each cell as inverted, as the sheets do (nearest), and the mask cell by
+    cell with it, so its edge follows the slice's cells: a white ramp over its one value, the
+    cells within the DOI being its no-data."""
 
     from mining_pipeline.products.qgis_project import RasterStyle, style_from_scale
 
@@ -729,7 +728,7 @@ def _rasters(slices: Sequence[_Slice]) -> list[package_outputs.Raster]:
         return []
     mask = RasterStyle(
         kind="pseudocolor", minimum=0.0, maximum=1.0, ramp=((0.0, "#ffffff"), (1.0, "#ffffff")),
-        opacity=BEYOND_MASK_OPACITY, resampling="bilinear",
+        opacity=BEYOND_MASK_OPACITY,
     )  # fmt: skip
     shallowest: dict[str, float] = {}
     for item in slices:

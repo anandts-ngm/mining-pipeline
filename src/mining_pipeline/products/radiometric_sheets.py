@@ -62,35 +62,22 @@ class Sheet:
 
 
 COVERAGE_COLOUR = "#3b3b3b"
-#: Terrain is resampled to this many pixels across the sheet's frame for its hillshade.
-_TERRAIN_PIXELS = 900
-
-
-class _Bounds:
-    def __init__(self, xmin: float, ymin: float, xmax: float, ymax: float):
-        self.xmin, self.ymin, self.xmax, self.ymax = xmin, ymin, xmax, ymax
 
 
 def sheet_directory(output_dir: Path, prefix: str) -> Path:
     return Path(output_dir) / f"{prefix}_Phase11_Radiometric_Sheets"
 
 
-def _terrain_shade(dem_path: Path | None, frame, epsg: int) -> np.ndarray | None:
-    """The hillshade of the terrain over ``frame`` (west, east, south, north), 0 to 1, or None."""
+def _terrain_shade(dem_path: Path | None, frame, epsg: int) -> map_sheets.Relief | None:
+    """The hillshade of the terrain over ``frame`` (west, east, south, north) on its own cells,
+    or None."""
 
     if dem_path is None:
         return None
-    bounds = _Bounds(frame[0], frame[2], frame[1], frame[3])
     try:
-        stack, cell = map_sheets.raster_to_frame(
-            dem_path, bounds, epsg, bands=[1], pixels=_TERRAIN_PIXELS
-        )
+        return map_sheets.terrain_relief(dem_path, frame, epsg)
     except OSError, ValueError:
         return None
-    elevation = stack[0]
-    if not np.isfinite(elevation).any():
-        return None
-    return map_sheets.hillshade(elevation, cell)
 
 
 def _validation_notes(blocks: dict, quantity: str) -> list[str]:
@@ -259,16 +246,7 @@ def _render(
     figure.text(0.04, 0.915, heading, fontsize=12, va="top", color="#222222")
     axes = figure.add_axes((0.07, 0.11, 0.6, 0.76))
     axes.set_facecolor(map_sheets.BACKGROUND)
-    if shade is not None:
-        axes.imshow(
-            shade,
-            extent=view,
-            origin="upper",
-            cmap=color_ramps.colormap("hillshade"),
-            vmin=0,
-            vmax=1,
-            zorder=0,
-        )
+    map_sheets.draw_relief(axes, shade, view)
     stretch = None
     colour_scale = None
     if sheet.image is not None:
@@ -284,7 +262,7 @@ def _render(
         stretch = colour_scale.limits_basis
     # The terrain stays readable through the values: colour at about four fifths opacity.
     colours[..., 3] = (colours[..., 3] * 0.82).astype(np.uint8)
-    axes.imshow(colours, extent=extent, origin="upper", interpolation="nearest", zorder=1)
+    map_sheets.draw_cells(axes, colours, extent, zorder=1)
     for geometry in outlines:
         map_sheets.draw_outline(
             axes, geometry, colour=map_sheets.BOUNDARY_COLOUR, width=1.3, dashes=(5, 3)

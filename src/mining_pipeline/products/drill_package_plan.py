@@ -16,7 +16,7 @@ from shapely.geometry import Point, box
 from shapely.ops import substring
 
 from mining_pipeline.core.drilling.package_scene import region_footprint
-from mining_pipeline.products import color_ramps, sheet_package
+from mining_pipeline.products import color_ramps, map_sheets, sheet_package
 from mining_pipeline.products.drill_package_sections import (
     A4L,
     HALO,
@@ -41,47 +41,15 @@ SOIL_CLASSES = tuple(
 SOIL_SIZES = {0.0: 2.2, 0.5: 3.0, 1.0: 4.2, 2.0: 5.4}
 
 
-def hillshade_grid(path, epsg: int, bounds, cell: float = 10.0):
-    """Relief shading of the terrain over ``bounds`` (x0, y0, x1, y1) at ``cell`` metres, sun from
-    315 degrees at 45 degrees."""
+def draw_relief(ax, D: PackageDrawing, frame, *, alpha: float, credit: bool = True) -> None:
+    """The terrain's hillshade over ``frame`` (west, east, south, north) on its own cells, with
+    the package's satellite background over it where it draws one."""
 
-    import rasterio
-    import rasterio.windows
-    from pyproj import Transformer
-    from rasterio.transform import from_origin
-    from rasterio.warp import Resampling, reproject
-
-    from mining_pipeline.core.spatial.raster_writers import read_elevation
-    from mining_pipeline.core.terrain.dem import hillshade
-
-    x0, y0, x1, y1 = bounds
-    width, height = int(math.ceil((x1 - x0) / cell)), int(math.ceil((y1 - y0) / cell))
-    transform = from_origin(x0, y1, cell, cell)
-    dem = np.full((height, width), np.nan, np.float32)
-    with rasterio.open(path) as src:
-        to_src = Transformer.from_crs(epsg, src.crs, always_xy=True)
-        xs, ys = to_src.transform([x0, x1, x0, x1], [y0, y0, y1, y1])
-        pad = 0.01 if src.crs.is_geographic else 100.0
-        window = (
-            rasterio.windows.from_bounds(
-                min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad, transform=src.transform
-            )
-            .round_offsets()
-            .round_lengths()
-        )
-        elevation = read_elevation(src, window=window).filled(np.nan).astype(np.float32)
-        reproject(
-            elevation,
-            dem,
-            src_transform=src.window_transform(window),
-            src_crs=src.crs,
-            dst_transform=transform,
-            dst_crs=f"EPSG:{epsg}",
-            resampling=Resampling.bilinear,
-            src_nodata=np.nan,
-            dst_nodata=np.nan,
-        )
-    return hillshade(dem, cell, cell, azimuth=315.0, altitude=45.0), (x0, x1, y0, y1)
+    S = D.scene
+    relief = map_sheets.terrain_relief(S.terrain_path, frame, S.epsg)
+    map_sheets.draw_relief(ax, relief, frame, alpha=alpha, credit=False)
+    if D.background is not None:
+        D.background.draw(ax, frame, S.epsg, relief, credit=credit)
 
 
 def draw_polygons(ax, frame, **style) -> None:
@@ -248,17 +216,7 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     view = box(x0, y0, x1, y1)
     labels: list = []
-    shade, extent = hillshade_grid(S.terrain_path, S.epsg, (x0 - 60, y0 - 60, x1 + 60, y1 + 60))
-    ax.imshow(
-        shade,
-        extent=extent,
-        cmap=color_ramps.colormap("hillshade"),
-        alpha=0.6,
-        zorder=0,
-        interpolation="bilinear",
-    )
-    if D.background is not None:
-        D.background.draw(ax, extent, S.epsg, shade / 255.0, credit=not detail)
+    draw_relief(ax, D, (x0 - 60, x1 + 60, y0 - 60, y1 + 60), alpha=0.6, credit=not detail)
     for frame in S.coverage:
         for geometry in frame.geometry:
             for part in getattr(geometry, "geoms", [geometry]):
@@ -659,7 +617,7 @@ def plan_figure(D: PackageDrawing):
         else []
     )
     notes.append(
-        f"Relief: terrain hillshade (sun 315/45) at 10 m, elevations {S.vertical_datum}. Coordinates: EPSG:{S.epsg}. Run {S.run_id}"
+        f"Relief: terrain hillshade (sun 315/45) on the terrain's own cells, elevations {S.vertical_datum}. Coordinates: EPSG:{S.epsg}. Run {S.run_id}"
         + (f", targets and designs at {S.variant_label} ({S.variant})." if S.variant else ".")
     )
     narrow = wide or not clusters

@@ -758,10 +758,9 @@ def _raster(axes, c: _Context, path, classes: dict[int, tuple[str, float, str]])
     with rasterio.open(path) as dataset:
         values = dataset.read(1)
         bounds = dataset.bounds
-    axes.imshow(
-        class_rgba(values, classes, c.inside),
-        extent=(bounds.left, bounds.right, bounds.bottom, bounds.top), origin="upper",
-        interpolation="nearest", zorder=1,
+    map_sheets.draw_cells(
+        axes, class_rgba(values, classes, c.inside),
+        (bounds.left, bounds.right, bounds.bottom, bounds.top), zorder=1,
     )  # fmt: skip
 
 

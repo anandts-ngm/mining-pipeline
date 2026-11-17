@@ -13,12 +13,12 @@ import numpy as np
 from shapely.geometry import Point, box
 
 from mining_pipeline.core.drilling.package_scene import STRUCTURE_SOURCES
-from mining_pipeline.products import color_ramps, sheet_package
+from mining_pipeline.products import color_ramps, map_sheets, sheet_package
 from mining_pipeline.products.drill_package_plan import (
     SOIL_CLASSES,
     characters_across,
     draw_polygons,
-    hillshade_grid,
+    draw_relief,
     nice_bar,
     place_labels,
     soil_ratios,
@@ -72,15 +72,11 @@ def structure_figure(D: PackageDrawing):
     fig = plt.figure(figsize=A4L)
     ax = fig.add_axes(_MAP)
     labels: list = []
-    shade, extent = hillshade_grid(S.terrain_path, S.epsg, (x0 - 60, y0 - 60, x1 + 60, y1 + 60))
-    ax.imshow(shade, extent=extent, cmap=color_ramps.colormap("hillshade"), alpha=0.55, zorder=0,
-              interpolation="bilinear")  # fmt: skip
-    if D.background is not None:
-        D.background.draw(ax, extent, S.epsg, shade / 255.0)
+    draw_relief(ax, D, (x0 - 60, x1 + 60, y0 - 60, y1 + 60), alpha=0.55)
     if M.tilt is not None:
         grid, tilt_extent = M.tilt
-        ax.imshow(grid, extent=tilt_extent, cmap=color_ramps.colormap("tilt_derivative"),
-                  vmin=-90, vmax=90, alpha=0.22, zorder=0.5, interpolation="bilinear")  # fmt: skip
+        map_sheets.draw_cells(ax, grid, tilt_extent, cmap=color_ramps.colormap("tilt_derivative"),
+                              vmin=-90, vmax=90, alpha=0.22, zorder=0.5)  # fmt: skip
     if S.licence is not None:
         draw_polygons(ax, S.licence, color="black", lw=1.8, zorder=3)
     for _, frame in S.areas:
@@ -326,5 +322,7 @@ def _notes(D: PackageDrawing, bounds) -> list[str]:
             f"Trench attitudes ({trenches}) are placed along the trench by the chainage written "
             "on the digitised log."
         )
-    notes.append(f"Relief: terrain hillshade at 10 m. Coordinates: EPSG:{S.epsg}. Run {S.run_id}.")
+    notes.append(
+        f"Relief: terrain hillshade on the terrain's own cells. Coordinates: EPSG:{S.epsg}. Run {S.run_id}."
+    )
     return notes

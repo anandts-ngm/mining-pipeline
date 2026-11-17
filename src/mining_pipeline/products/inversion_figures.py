@@ -30,7 +30,7 @@ from mining_pipeline.core.magnetics import sections as section_module
 from mining_pipeline.core.magnetics import units
 from mining_pipeline.core.magnetics.anomalies import grid_axes
 from mining_pipeline.core.magnetics.model_quality import mvi_model_stage
-from mining_pipeline.products import color_ramps, map_sheets, pdf_map
+from mining_pipeline.products import color_ramps, data_marks, map_sheets, pdf_map
 
 PAGE_WIDTH, PAGE_HEIGHT = 842.0, 595.0
 LEGEND_X = 664.0
@@ -439,21 +439,6 @@ def inversion_qc_pages(
     return pages
 
 
-def _bin_image(x, y, values, side: float, ramp, vmin: float, vmax: float):
-    """Block means painted as one image on a ``side`` m raster, and the world extent it covers."""
-
-    atlas = _maps()
-    xmin, ymin = float(np.nanmin(x)), float(np.nanmin(y))
-    columns = int(math.floor((float(np.nanmax(x)) - xmin) / side)) + 1
-    rows = int(math.floor((float(np.nanmax(y)) - ymin) / side)) + 1
-    grid = np.full((rows, columns), np.nan)
-    ix = np.clip(np.floor((x - xmin) / side).astype(int), 0, columns - 1)
-    iy = np.clip(np.floor((y - ymin) / side).astype(int), 0, rows - 1)
-    grid[iy, ix] = values
-    image = atlas._render_image(np.flipud(grid), ramp, vmin, vmax, opacity=1.0)
-    return image, (xmin, ymin, xmin + columns * side, ymin + rows * side)
-
-
 def _fit_stage(metadata: dict, kind: str) -> Any:
     """The convergence record of the fit that made the ``scalar`` or ``mvi`` model."""
 
@@ -494,42 +479,56 @@ def _qc_page(scope, label, frame, metadata, fit_key, subtitle, page_number):
         np.nanmedian(sigma[sigma > 0]) if (sigma > 0).any() else 1.0,
     )
     count = len(frame)
-    span_x = max(float(np.ptp(x)), 1.0)
-    span_y = max(float(np.ptp(y)), 1.0)
-    side = max(math.sqrt(span_x * span_y / max(count, 1)), 1.0)
     content = _header(f"Inversion QC: {scope}, {label}", subtitle, page_number)
-    field_limits = color_ramps.stretch_limits(np.concatenate((observed, predicted)), "signed")
+    # The observed and predicted field are field maps, on the field maps' rainbow and one stretch
+    # for both; the misfit is signed about zero.
+    field_limits = color_ramps.stretch_limits(np.concatenate((observed, predicted)), "magnitude")
     misfit_limits = color_ramps.stretch_limits(residual, "signed")
+    field = color_ramps.palette_of("magnetic_anomaly")
     images: dict[str, pdf_map.PdfImage] = {}
     panels = (
-        ("Observed (nT)", observed, DIVERGING, *field_limits),
-        ("Predicted (nT)", predicted, DIVERGING, *field_limits),
+        ("Observed (nT)", observed, field, *field_limits),
+        ("Predicted (nT)", predicted, field, *field_limits),
         ("Misfit: observed - predicted (nT)", residual, DIVERGING, *misfit_limits),
     )
+    marks = data_marks.observation_marks(x, y)
+    extent = marks.bounds()
     panel_w, panel_h, bottom = 186.0, 200.0, 300.0
+    ex, ey = extent[2] - extent[0], extent[3] - extent[1]
+    scale = min(panel_w / ex, panel_h / ey)
     for index, (title, values, ramp, vmin, vmax) in enumerate(panels):
         left = 48.0 + index * 262.0
-        image, extent = _bin_image(x, y, values, side, ramp, vmin, vmax)
-        name = f"Qc{index}"
-        images[name] = image
-        ex = extent[2] - extent[0]
-        ey = extent[3] - extent[1]
-        scale = min(panel_w / ex, panel_h / ey)
-        width, height = ex * scale, ey * scale
-        px = left + (panel_w - width) / 2.0
-        py = bottom + (panel_h - height) / 2.0
+        px = left + (panel_w - ex * scale) / 2.0 - extent[0] * scale
+        py = bottom + (panel_h - ey * scale) / 2.0 - extent[1] * scale
         content.append(pdf_map.pdf_text(left, bottom + panel_h + 8, title, 8.5))
-        content.extend(_place(name, px, py, width, height))
+        content.extend(("q", f"{left:.2f} {bottom:.2f} {panel_w:.2f} {panel_h:.2f} re W n"))
+        content.extend(
+            data_marks.fill_commands(
+                px + (marks.x - marks.width / 2) * scale,
+                py + (marks.y - marks.height / 2) * scale,
+                marks.width * scale,
+                marks.height * scale,
+                data_marks.ramp_colours(values, ramp, vmin, vmax),
+            )
+        )
+        content.append("Q")
         content.extend(_rect(left, bottom, panel_w, panel_h))
         content.append("0 0 0 rg")
-        content.append(pdf_map.pdf_text(left, bottom - 9, f"{extent[0]:,.0f} E", 5.5))
-        content.append(
-            pdf_map.pdf_text(left + panel_w - 46, bottom - 9, f"{extent[2]:,.0f} E", 5.5)
-        )
-        content.append(pdf_map.pdf_text(left - 2, bottom + panel_h - 6, f"{extent[3]:,.0f} N", 5.5))
+        west, east = (left - px) / scale, (left + panel_w - px) / scale
+        content.append(pdf_map.pdf_text(left, bottom - 9, f"{west:,.0f} E", 5.5))
+        content.append(pdf_map.pdf_text(left + panel_w - 46, bottom - 9, f"{east:,.0f} E", 5.5))
+        north = (bottom + panel_h - py) / scale
+        content.append(pdf_map.pdf_text(left - 2, bottom + panel_h - 6, f"{north:,.0f} N", 5.5))
         content.extend(
             atlas._colour_bar(left + panel_w + 8, bottom + 20, panel_h - 50, ramp, vmin, vmax, "nT")
         )
+    content.append(
+        pdf_map.pdf_text(
+            48, bottom - 20, f"Each of the {count:,} observations is a square at its place, as "
+            "wide as its nearest neighbour is far (at most the median spacing); east and north "
+            f"at one scale ({data_marks.scale_statement(scale, scale)}).", 6,
+        )
+    )  # fmt: skip
     # Normalised residual histogram against the unit normal the chi-factor-one fit expects.
     normalised = residual / sigma
     finite = normalised[np.isfinite(normalised)]
@@ -988,12 +987,8 @@ def _section_page(
         offset = np.abs(-rel_x * dy + rel_y * dx)
         near = (offset <= 1.5 * step) & (along >= 0) & (along <= line.length_m)
         if near.sum() >= 3:
-            # At most ~160 block means per series, so a line that follows a flight line does
-            # not smear into a bar.
-            order = np.flatnonzero(near)[np.argsort(along[near])]
-            order = order[:: max(1, len(order) // 160)]
-            near = np.zeros_like(near)
-            near[order] = True
+            # Every block mean near the line is drawn: the dots shrink with their spacing
+            # (below), so a line that follows a flight line does not smear into a bar.
             obs = residuals["observed_nt"].to_numpy(float)[near]
             pred = residuals["predicted_nt"].to_numpy(float)[near]
             shift = np.nanmedian(obs)
@@ -1032,11 +1027,14 @@ def _section_page(
                 if started:
                     content.append("S")
             else:
+                apart = np.diff(np.sort(d_values)) * sx
+                apart = apart[apart > 0]
+                radius = float(np.clip(0.45 * np.median(apart), 0.3, 1.1)) if apart.size else 1.1
                 content.extend((f"{colour} rg", f"{colour} RG", "0.3 w"))
                 for d, v in zip(d_values, values, strict=True):
                     if math.isfinite(v):
                         content.extend(
-                            pdf_map.circle_commands(left + d * sx, py_of(v), 1.1, fill=True)
+                            pdf_map.circle_commands(left + d * sx, py_of(v), radius, fill=True)
                         )
         content.append("Q")
         content.append("0 0 0 rg")
@@ -1171,8 +1169,8 @@ def euler_page(
     images = {"Im1": atlas._render_image(residual_top_first, DIVERGING, vmin, vmax, opacity=0.4)}
     content.extend(frame.open_commands())
     if underlay is not None:
-        images["Im0"] = underlay
-        content.extend(frame.image_commands("Im0", frame.xmin, frame.ymin, frame.xmax, frame.ymax))
+        images["Im0"], ground = underlay
+        content.extend(frame.image_commands("Im0", *ground))
     content.extend(frame.image_commands("Im1", *extent))
     content.extend(frame.graticule_commands())
     depths = solutions["depth_below_ground_m"].to_numpy(float)
@@ -1347,23 +1345,6 @@ def ip_inversion_pages(
     return pages
 
 
-def _pseudo_image(x, depth, values, ramp, vmin, vmax, dx: float, dz: float):
-    """Pseudo-section cells painted as one image; returns the image and its (x, depth) extent."""
-
-    atlas = _maps()
-    xmin = float(np.nanmin(x)) - dx / 2.0
-    columns = int(np.floor((float(np.nanmax(x)) - xmin) / dx)) + 1
-    dmin = float(np.nanmin(depth)) - dz / 2.0
-    rows = int(np.floor((float(np.nanmax(depth)) - dmin) / dz)) + 1
-    grid = np.full((rows, columns), np.nan)
-    ix = np.clip(np.floor((x - xmin) / dx).astype(int), 0, columns - 1)
-    iz = np.clip(np.floor((depth - dmin) / dz).astype(int), 0, rows - 1)
-    grid[iz, ix] = values
-    # row 0 is the shallowest level; the image's top row must be the surface, so no flip.
-    image = atlas._render_image(grid, ramp, vmin, vmax, opacity=1.0)
-    return image, (xmin, dmin, xmin + columns * dx, dmin + rows * dz)
-
-
 def _ip_fit_page(line, subtitle: str, page_number: int) -> pdf_map.PdfPage:
     atlas = _maps()
     readings = line.readings
@@ -1374,15 +1355,7 @@ def _ip_fit_page(line, subtitle: str, page_number: int) -> pdf_map.PdfPage:
         page_number,
         footer="DC / IP model interpretation; inspect fit and DOI support.",
     )
-    images: dict[str, pdf_map.PdfImage] = {}
-    x = readings["pseudo_x_m"].to_numpy(float)
-    depth = readings["pseudo_depth_m"].to_numpy(float)
     spacing = float(meta.get("electrode_spacing_m") or 50.0)
-    # One column per station: a pole-pole level's midpoints step by the spacing, offset by half
-    # a spacing between odd and even levels, so half-spacing columns would alternate empty.
-    dx = spacing
-    levels = np.unique(np.round(depth, 3))
-    dz = float(np.min(np.diff(levels))) if len(levels) > 1 else spacing * 0.35
     rho_values = readings["rho_a_ohm_m"].to_numpy(float)
     rho_prediction = readings["rho_a_predicted_ohm_m"].to_numpy(float)
     rho_scale = color_ramps.resolve_scale(
@@ -1403,49 +1376,55 @@ def _ip_fit_page(line, subtitle: str, page_number: int) -> pdf_map.PdfPage:
         comparison_values=(m_pred,),
     )
     mlim = (charge_scale.minimum, charge_scale.maximum)
-    rows = (
-        (330.0, "Apparent resistivity, observed (log10 ohm-m)", rho_obs, rho_scale.palette, lim),
-        (330.0, "Apparent resistivity, predicted (log10 ohm-m)", rho_pred, rho_scale.palette, lim),
+    panels = (
+        ("Apparent resistivity, observed (log10 ohm-m)", rho_obs, rho_scale.palette, lim),
+        ("Apparent resistivity, predicted (log10 ohm-m)", rho_pred, rho_scale.palette, lim),
         (
-            330.0,
             "Resistivity misfit / uncertainty",
-            readings["dc_normalised_residual"].to_numpy(float),
+            readings["dc_normalised_residual"],
             DIVERGING,
-            (-3.0, 3.0),
+            (-3, 3),
         ),
-        (140.0, "Apparent chargeability, observed (mV/V)", m_obs, charge_scale.palette, mlim),
-        (140.0, "Apparent chargeability, predicted (mV/V)", m_pred, charge_scale.palette, mlim),
+        ("Apparent chargeability, observed (mV/V)", m_obs, charge_scale.palette, mlim),
+        ("Apparent chargeability, predicted (mV/V)", m_pred, charge_scale.palette, mlim),
         (
-            140.0,
             "Chargeability misfit / uncertainty",
-            readings["ip_normalised_residual"].to_numpy(float),
+            readings["ip_normalised_residual"],
             DIVERGING,
-            (-3.0, 3.0),
+            (-3, 3),
         ),
     )
-    panel_w, panel_h = 190.0, 150.0
-    for index, (bottom, title, values, ramp, (vmin, vmax)) in enumerate(rows):
-        left = 48.0 + (index % 3) * 262.0
-        image, extent = _pseudo_image(x, depth, values, ramp, vmin, vmax, dx, dz)
-        name = f"Ip{index}"
-        images[name] = image
-        # Pseudo-sections are drawn with the depth stretched to fill the panel, as the trade
-        # does: a pole-pole line is ten times wider than it is deep.
-        width, height = panel_w, panel_h
-        px = left
-        py = bottom
-        content.append("0 0 0 rg")
-        content.append(pdf_map.pdf_text(left, bottom + panel_h + 8, title, 7.5))
-        content.extend(_place(name, px, py, width, height))
-        content.extend(_rect(left, bottom, panel_w, panel_h))
-        content.append("0 0 0 rg")
-        content.append(pdf_map.pdf_text(left, bottom - 9, f"{extent[0]:.0f} m", 5.5))
-        content.append(pdf_map.pdf_text(left + width - 30, bottom - 9, f"{extent[2]:.0f} m", 5.5))
-        content.append(pdf_map.pdf_text(left + width + 3, py + height - 6, f"{extent[1]:.0f}", 5.5))
-        content.append(pdf_map.pdf_text(left + width + 3, py + 2, f"{extent[3]:.0f} m", 5.5))
+    # Every reading is a mark of its own at its pseudo-location, along the line and in
+    # pseudo-depth at one scale where the panel holds it (``data_marks``).
+    marks = data_marks.pseudosection_marks(
+        readings["pseudo_x_m"].to_numpy(float),
+        readings["pseudo_depth_m"].to_numpy(float),
+        order=readings["reading"].to_numpy() if "reading" in readings else None,
+    )
+    x0, d0, x1, d1 = marks.bounds()
+    across, up = data_marks.true_scale(x1 - x0, d1 - d0, 300.0, 100.0, level=marks.height[0])
+    scaled = data_marks.scale_statement(across, up)
+    for index, (title, values, ramp, (vmin, vmax)) in enumerate(panels):
+        left, top = 48.0 + (index // 3) * 400.0, 519.0 - (index % 3) * 130.0
+        width, height = (x1 - x0) * across, (d1 - d0) * up
+        content.extend(("0 0 0 rg", pdf_map.pdf_text(left, top + 6, f"{title}; {scaled}", 7)))
         content.extend(
-            atlas._colour_bar(left + panel_w + 18, bottom + 10, panel_h - 30, ramp, vmin, vmax, "")
+            data_marks.fill_commands(
+                left + (marks.x - marks.width / 2 - x0) * across,
+                top - (marks.y + marks.height / 2 - d0) * up,
+                marks.width * across,
+                marks.height * up,
+                data_marks.ramp_colours(np.asarray(values, float), ramp, vmin, vmax),
+            )
         )
+        content.extend(_rect(left, top - height, width, height))
+        content.append("0 0 0 rg")
+        content.append(pdf_map.pdf_text(left, top - height - 8, f"{x0:.0f} m", 5.5))
+        content.append(pdf_map.pdf_text(left + width - 30, top - height - 8, f"{x1:.0f} m", 5.5))
+        content.append(pdf_map.pdf_text(left - 22, top - 6, f"{d0:.0f}", 5.5))
+        content.append(pdf_map.pdf_text(left - 22, top - height + 1, f"{d1:.0f} m", 5.5))
+        bar = max(height, 50.0)
+        content.extend(atlas._colour_bar(left + 308.0, top - bar, bar, ramp, vmin, vmax, ""))
     dc, ipm, doi = meta.get("dc", {}), meta.get("ip", {}), meta.get("depth_of_investigation", {})
     fraction = doi.get("constrained_fraction_of_core")
     bases = doi.get("basis") if isinstance(doi.get("basis"), dict) else {}
@@ -1469,16 +1448,17 @@ def _ip_fit_page(line, subtitle: str, page_number: int) -> pdf_map.PdfPage:
         f"Fit status: DC {dc.get('status', 'not recorded')}; IP {ipm.get('status', 'not recorded')}. "
         f"Loss: {dc.get('data_loss', 'l2')}; objective nRMS DC {dc.get('objective_normalised_rms', float('nan')):.2f}, IP {ipm.get('objective_normalised_rms', float('nan')):.2f}. "
         f"DOI: {doi_text}. Pseudodepth is schematic ({POLE_POLE_DEPTH_FRACTION:g} x separation); "
+        "each reading is its own mark, readings at one pseudo-location side by side in the order taken; "
         "misfit panels are (observed - predicted) / uncertainty. Data colours use pooled P2-P98; outliers remain in the tables.",
         f"Colour standard {rho_scale.as_dict()['palette_version']}: resistivity {rho_scale.palette}, logarithmic positive values only; chargeability {charge_scale.palette}. Nonpositive apparent resistivity remains in source tables and is masked in logarithmic views.",
     ]
-    y = 106.0
+    y = 136.0
     for fact in facts:
         for text_line in textwrap.wrap(fact, 175):
             content.append(pdf_map.pdf_text(48, y, text_line, 6.0))
             y -= 7.3
         y -= 2
-    return pdf_map.PdfPage("\n".join(content), images)
+    return pdf_map.PdfPage("\n".join(content))
 
 
 def _ip_model_page(
@@ -1779,8 +1759,8 @@ def _geomodel_map_page(
     )
     content.extend(frame.open_commands())
     if underlay is not None:
-        images["Im0"] = underlay
-        content.extend(frame.image_commands("Im0", frame.xmin, frame.ymin, frame.xmax, frame.ymax))
+        images["Im0"], ground = underlay
+        content.extend(frame.image_commands("Im0", *ground))
     content.extend(
         frame.image_commands("Im1", bounds.left, bounds.bottom, bounds.right, bounds.top)
     )

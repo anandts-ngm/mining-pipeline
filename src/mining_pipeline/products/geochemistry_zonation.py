@@ -361,8 +361,8 @@ def _surface_notes(population: PopulationZonation, surface: Surface, counts: dic
             "variance the kriging explains."
         )
         notes.append(
-            "Map: the P50 of a sample at each cell. Inset: the kriging variance relative to the "
-            "sill, 0 where the samples fix the value and 1 at the sill."
+            "Map: the P50 of a sample at each cell. The kriging variance relative to the sill, "
+            "0 where the samples fix the value and 1 at the sill, is on the next sheet."
         )
     else:
         notes.append(
@@ -434,10 +434,13 @@ def zonation_sheets(
             )  # fmt: skip
         )
     for population, surface in run.mapped:
+        name = (
+            f"Zonation_{sheet_package.safe_name(population.id, 'population')}_"
+            f"{surface.quantity.name}"
+        )
         sheets.append(
             sheet_package.Sheet(
-                f"Zonation_{sheet_package.safe_name(population.id, 'population')}_"
-                f"{surface.quantity.name}",
+                name,
                 lambda p=population, s=surface: _figure(
                     drawing.quantity_figure(
                         furniture,
@@ -448,6 +451,20 @@ def zonation_sheets(
                 ),
             )  # fmt: skip
         )
+        if surface.method == "normal_score":
+            sheets.append(
+                sheet_package.Sheet(
+                    f"{name}_Variance",
+                    lambda p=population, s=surface: _figure(
+                        drawing.uncertainty_figure(
+                            furniture,
+                            population=p,
+                            surface=s,
+                            notes=lambda facts: [drawing.VARIANCE_NOTE],
+                        )
+                    ),
+                )  # fmt: skip
+            )
     medians = drawing.hole_medians(run.quantities, run.hole_summary, run.traces, run.populations)
     if medians is not None:
         sheets.append(

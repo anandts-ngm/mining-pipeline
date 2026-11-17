@@ -17,7 +17,6 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
-from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -109,7 +108,7 @@ def write_package(
         project=spec.project, epsg=spec.epsg, run=run, boundary=boundary, areas=list(areas),
         terrain=terrain, library=library, created=created, background=background,
     )  # fmt: skip
-    pages = satellite_sheets.plan(run, areas)
+    pages = satellite_sheets.plan(run, areas, drawing.frame)
     prepare(drawing, pages)
     runs, files = provenance
     sources_name = f"{stem}_Sources.csv"
@@ -252,9 +251,8 @@ def _rasters(folder: Path, d: Drawing, pages: Sequence[Page]):
                 style = qgis_project.RasterStyle(kind="paletted", categories=categories)
                 found.append(Raster(_place(folder, product), title, group, style))
             else:
-                style = replace(
-                    qgis_project.style_from_scale(d.scales[product.key], opacity=PRODUCT_OPACITY),
-                    resampling="nearest",
+                style = qgis_project.style_from_scale(
+                    d.scales[product.key], opacity=PRODUCT_OPACITY
                 )
                 found.append(Raster(_place(folder, product), title, group, style))
             placed.add(product.key)

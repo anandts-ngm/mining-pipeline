@@ -185,9 +185,9 @@ def draw_section(figure, rect, s, panel, *, x_limits, window, holes, bodies, lab
     axes = _axes(figure, rect, x_limits)
     half = DISPLAY_STEP_M / 2
     rgba = color_ramps.colourize(panel.field, panel.scale)
-    axes.imshow(
-        rgba, extent=(s.x[0] - half, s.x[-1] + half, s.z[0] - half, s.z[-1] + half),
-        origin="lower", interpolation="nearest", zorder=1, aspect="auto",
+    map_sheets.draw_cells(
+        axes, rgba, (s.x[0] - half, s.x[-1] + half, s.z[0] - half, s.z[-1] + half),
+        origin="lower", zorder=1, aspect="auto",
     )  # fmt: skip
     if math.isfinite(panel.threshold):
         values = np.ma.masked_invalid(panel.field)

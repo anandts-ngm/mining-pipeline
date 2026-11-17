@@ -13,7 +13,7 @@ from tests.helpers.ip import _section
 
 
 def test_ip_comparison_masks_nonpositive_resistivity_without_changing_measurements(monkeypatch):
-    from mining_pipeline.products import inversion_figures
+    from mining_pipeline.products import data_marks
 
     support, stations = _section()
     line = support.lines[0]
@@ -21,13 +21,13 @@ def test_ip_comparison_masks_nonpositive_resistivity_without_changing_measuremen
     line.readings["rho_a_predicted_ohm_m"] = [0.0, 1000.0]
     original = line.readings.copy(deep=True)
     captured = []
-    render = inversion_figures._pseudo_image
+    render = data_marks.ramp_colours
 
-    def capture(x, depth, values, ramp, vmin, vmax, dx, dz):
-        captured.append((values.copy(), ramp, vmin, vmax))
-        return render(x, depth, values, ramp, vmin, vmax, dx, dz)
+    def capture(values, ramp, vmin, vmax):
+        captured.append((np.array(values, float), ramp, vmin, vmax))
+        return render(values, ramp, vmin, vmax)
 
-    monkeypatch.setattr(inversion_figures, "_pseudo_image", capture)
+    monkeypatch.setattr(data_marks, "ramp_colours", capture)
     page = ip_inversion_pages(support, "literal electrical measurements", 1, stations=stations)[0]
     assert np.isnan(captured[0][0][0]) and np.isnan(captured[1][0][0])
     assert captured[0][0][1] == 2.0 and captured[1][0][1] == 3.0

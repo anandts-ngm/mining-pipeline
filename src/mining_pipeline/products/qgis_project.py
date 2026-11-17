@@ -68,7 +68,8 @@ class RasterStyle:
     ``opacity`` controls how much underlying context remains visible. ``band`` picks the band a
     single-band style reads, so one multi-band file can back several layers. A
     ``continuous_legend`` shows the ramp as one labelled gradient bar in the layer panel
-    instead of a row per stop.
+    instead of a row per stop. ``resampling`` is ``nearest``, each cell drawn as the square it
+    is, as the sheets draw it: a smoothed raster shows values between cells the run never held.
     """
 
     kind: str
@@ -213,7 +214,7 @@ def pseudocolor_style(
     opacity: float = 1.0,
     band: int = 1,
     continuous_legend: bool = False,
-    resampling: str = "bilinear",
+    resampling: str = "nearest",
 ) -> RasterStyle:
     """Single band of ``quantity`` on the shared standard's palette and normalization for it,
     stretched over ``minimum`` to ``maximum`` (symmetric about zero for a signed quantity)."""
@@ -245,7 +246,6 @@ def style_from_scale(
         opacity=opacity,
         band=band,
         continuous_legend=True,
-        resampling="bilinear",
         color_scale=scale,
     )
 

@@ -236,12 +236,7 @@ def _map(figure, context, rect):
     axes.set_xlim(frame[0], frame[1])
     axes.set_ylim(frame[2], frame[3])
     axes.set_aspect("equal", adjustable="box", anchor="C")
-    relief = context["shade"](frame)
-    if relief is not None:
-        axes.imshow(
-            relief, cmap="gray", vmin=0.0, vmax=1.0, extent=frame, origin="upper",
-            interpolation="bilinear", alpha=0.55, zorder=0,
-        )  # fmt: skip
+    map_sheets.draw_relief(axes, context["shade"](frame), frame, alpha=0.55)
     map_sheets.graticule(axes, frame, context["epsg"])
     map_sheets.scale_bar(axes, frame)
     map_sheets.draw_outline(
@@ -262,8 +257,7 @@ def _map(figure, context, rect):
 
 def _image(axes, context, rgba) -> None:
     west, south, east, north = context["grid"].bounds
-    axes.imshow(rgba, extent=(west, east, south, north), origin="upper",
-                interpolation="nearest", zorder=1, alpha=0.85)  # fmt: skip
+    map_sheets.draw_cells(axes, rgba, (west, east, south, north), zorder=1, alpha=0.85)
 
 
 def _model_sheet(context, model: str):

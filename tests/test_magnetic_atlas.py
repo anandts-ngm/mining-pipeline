@@ -899,35 +899,21 @@ def test_one_anomaly_is_picked_once_not_once_per_shoulder(boundary):
     assert list(picks.sort_values("rank")["anomaly_id"]) == ["AN-001", "AN-002"]
 
 
-def test_a_decimated_image_still_covers_the_ground_it_is_drawn_over():
-    """A big grid is shrunk to fit the page, and the shrunken image must not slide.
+def test_an_atlas_image_holds_every_cell_of_its_grid():
+    """A grid is an image of one pixel per cell however big it is, and so is its DOI hatch: the
+    atlas pages once averaged grids over 1,400 cells across in blocks and thinned the hatch by
+    a stride, so the Euler, section-locator and IP-model pages lost cells and the hatch's edge
+    slid off the cells it marks."""
 
-    Sampling every nth cell drops the remainder at the far edge; the smaller array is then
-    stretched across the full extent, which walks the image against the coverage outlines, the
-    picks and the other system's grid on the same sheet. Averaging in blocks tiles the input
-    exactly, however ragged the last block.
-    """
-
-    # 7 columns in blocks of 3 is the ragged case: 3 + 3 + 1.
-    array = np.arange(35, dtype=float).reshape(5, 7)
-    reduced = magnetic_maps._block_mean(array, 3)
-
-    assert reduced.shape == (2, 3)
-    # Top-left block is the mean of rows 0-2 and columns 0-2 of the original.
-    assert reduced[0, 0] == pytest.approx(array[0:3, 0:3].mean())
-    # The last column is the remainder on its own, not dropped.
-    assert reduced[0, 2] == pytest.approx(array[0:3, 6].mean())
-    assert reduced[1, 2] == pytest.approx(array[3:5, 6].mean())
-
-    # Cells with no data are ignored rather than poisoning their block.
-    holed = array.copy()
-    holed[0, 0] = np.nan
-    assert magnetic_maps._block_mean(holed, 3)[0, 0] == pytest.approx(
-        (array[0:3, 0:3].sum() - array[0, 0]) / 8.0
-    )
-    # A block with nothing in it stays empty.
-    empty = np.full((3, 3), np.nan)
-    assert np.isnan(magnetic_maps._block_mean(empty, 3)[0, 0])
+    grid = np.arange(1751 * 1668, dtype=float).reshape(1668, 1751)
+    image = magnetic_maps._render_image(grid, magnetic_maps.DIVERGING, 0.0, float(grid.max()))
+    assert (image.width, image.height) == (1751, 1668)
+    mask = np.zeros((1668, 1751), dtype=bool)
+    mask[:, 1700:] = True
+    hatch = magnetic_maps._hatch_image(mask)
+    assert (hatch.width, hatch.height) == (1751, 1668)
+    alpha = np.frombuffer(hatch.alpha or b"", dtype=np.uint8).reshape(1668, 1751)
+    assert not alpha[:, :1700].any() and alpha[:, 1700:].any()
 
 
 def test_grid_values_are_read_from_the_cell_holding_each_point_of_a_south_first_grid():

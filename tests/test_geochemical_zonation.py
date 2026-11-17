@@ -397,6 +397,36 @@ def test_trench_readings_are_numbered_from_their_codes_and_leave_controls_out(tm
     assert any("without a sample number" in note for note in notes)
 
 
+@pytest.mark.parametrize("small", [False, True])
+def test_the_summary_draws_a_map_only_where_each_cell_keeps_a_pixel(tmp_path, monkeypatch, small):
+    """The summary's thumbnails are a fifth of the sheet wide; where one would give a cell less
+    than a pixel (a 12 m grid over a licence), the summary says so and leaves the maps to the
+    population's own sheets, which draw each at the size of a full map."""
+
+    from mining_pipeline.products import map_sheets
+    from tests.helpers.sheets import record
+
+    if small:
+        monkeypatch.setattr(map_sheets, "cell_pixels", lambda *args, **kwargs: 0.7)
+    panels = record(monkeypatch)
+    soil_campaign(tmp_path)
+    path = tmp_path / "zonation.json"
+    path.write_text(json.dumps(zonation_spec()), encoding="utf-8")
+    workflow.execute(
+        path, tmp_path / "out", data_prefix="T", project_name="Test", run_id="r1",
+        assay_run=tmp_path / "assay_run",
+    )  # fmt: skip
+    maps = [p for p in panels if p.sheet == "00_Zonation_Summary.png" and p.equal]
+    if small:
+        assert maps == []
+    else:
+        assert len(maps) == 3
+        for panel in maps:
+            frame = panel.limits[0], panel.limits[1], panel.limits[2], panel.limits[3]
+            slot = (panel.drawn[0] / 11.69, 0.0, panel.drawn[2] / 11.69, panel.drawn[3] / 8.27)
+            assert map_sheets.cell_pixels(slot, frame, 25.0) >= 1.0
+
+
 def test_the_operation_delivers_its_package_sheets_and_summary(tmp_path):
     soil_campaign(tmp_path)
     path = tmp_path / "zonation.json"

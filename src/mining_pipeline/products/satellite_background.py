@@ -186,6 +186,23 @@ def _shading(light: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
     return np.where(np.isfinite(light), light / flat, 1.0)
 
 
+def _faded(values: np.ndarray, shading: np.ndarray | None) -> np.ndarray | None:
+    """The natural colour ``values`` (three bands of reflectance, north row first), multiplied
+    by ``shading`` where given, as the faded RGBA background (0 to 1), clear where a band holds
+    no value; ``None`` where none holds one."""
+
+    valid = np.isfinite(values).all(axis=0)
+    if not valid.any():
+        return None
+    linear = np.clip(np.nan_to_num(values / NATURAL_COLOUR_MAXIMUM), 0.0, 1.0)
+    if shading is not None:
+        linear = np.clip(linear * shading, 0.0, 1.0)
+    encoded = srgb(linear)
+    grey = np.tensordot(np.asarray(LUMA), encoded, axes=1)
+    faded = grey + BACKGROUND_SATURATION * (encoded - grey)
+    return np.dstack([*np.clip(faded, 0.0, 1.0), valid.astype(float)])
+
+
 @dataclass(frozen=True)
 class Background:
     """A package's background: the natural colour of ``scene`` from the run ``run_id``, shaded
@@ -254,40 +271,47 @@ class Background:
         values, _cell = map_sheets.raster_to_frame(
             self.scene.path, bounds, epsg, bands=[1, 2, 3], pixels=pixels
         )
-        valid = np.isfinite(values).all(axis=0)
-        if not valid.any():
-            return None
-        linear = np.clip(np.nan_to_num(values / NATURAL_COLOUR_MAXIMUM), 0.0, 1.0)
-        if light is not None:
-            linear = np.clip(linear * _shading(light, linear.shape[1:]), 0.0, 1.0)
-        encoded = srgb(linear)
-        grey = np.tensordot(np.asarray(LUMA), encoded, axes=1)
-        faded = grey + BACKGROUND_SATURATION * (encoded - grey)
-        return np.dstack([*np.clip(faded, 0.0, 1.0), valid.astype(float)])
+        shading = None if light is None else _shading(light, values.shape[1:])
+        return _faded(values, shading)
 
-    def ground(self, frame, epsg: int, light=None) -> map_sheets.Ground | None:
+    def ground(
+        self, frame, epsg: int, relief: map_sheets.Relief | None = None
+    ) -> map_sheets.Ground | None:
         """What a map panel over ``frame`` (west, east, south, north) draws beneath its data: the
-        frame's hillshade ``light`` (0 to 1, or ``None``) with the background over it, on the
-        hillshade's pixels (``map_sheets.TERRAIN_PIXELS`` across without one). ``None`` where the
+        terrain's ``relief`` (or ``None``) with the background over it on the scene's own cells,
+        each shaded by the hillshade of the terrain cell beneath its centre. ``None`` where the
         scene holds no value in the frame, so the panel draws its hillshade alone and names no
         background."""
 
-        pixels = map_sheets.TERRAIN_PIXELS if light is None else int(np.shape(light)[1])
-        image = self.image(frame, epsg, pixels=pixels, light=light)
+        read = map_sheets.raster_window(self.scene.path, [1, 2, 3], frame, epsg)
+        if read is None:
+            return None
+        values, extent = read
+        shading = None
+        if relief is not None:
+            rows, columns = values.shape[1:]
+            west, east, south, north = extent
+            x = west + (np.arange(columns) + 0.5) * (east - west) / columns
+            y = north - (np.arange(rows) + 0.5) * (north - south) / rows
+            shading = _shading(relief.at(x[None, :], y[:, None]), (rows, columns))
+        image = _faded(values, shading)
         if image is None:
             return None
         return map_sheets.Ground(
-            relief=light, image=image, opacity=BACKGROUND_OPACITY, credit=self.credit
-        )
+            relief=relief, image=image, extent=extent, opacity=BACKGROUND_OPACITY,
+            credit=self.credit,
+        )  # fmt: skip
 
-    def draw(self, axes, frame, epsg: int, light=None, *, credit: bool = True) -> None:
+    def draw(
+        self, axes, frame, epsg: int, relief: map_sheets.Relief | None = None, *, credit=True
+    ) -> None:
         """Draw the background over ``frame`` (west, east, south, north) on ``axes``, above the
-        hillshade ``light`` (0 to 1) the caller has drawn there itself, with its credit where
+        terrain's ``relief`` the caller has drawn there itself, with its credit where
         ``credit``."""
 
         from dataclasses import replace
 
-        ground = self.ground(frame, epsg, light)
+        ground = self.ground(frame, epsg, relief)
         if ground is not None:
             map_sheets.draw_relief(axes, replace(ground, relief=None), frame, credit=credit)
 
@@ -370,7 +394,6 @@ class Background:
             minimum=0.0,
             maximum=255.0,
             opacity=BACKGROUND_OPACITY,
-            resampling="bilinear",
         )
 
 

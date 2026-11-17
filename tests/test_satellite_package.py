@@ -104,7 +104,7 @@ def test_provider_classes_are_drawn_cell_by_cell_in_their_own_colours(built):
 
     run, _, package, _ = built
     drawing = _drawing(run)
-    pages = plan(drawing.run, [])
+    pages = plan(drawing.run, [], drawing.frame)
     prepare(drawing, pages)
     page = next(page for page in pages if page.kind == "classes")
     product = page.products[0]
@@ -118,7 +118,7 @@ def test_provider_classes_are_drawn_cell_by_cell_in_their_own_colours(built):
     drawn = next(image for image in images if image.get_array().dtype == np.uint8 and
                  image.get_array().shape[:2] == (fixture.CELLS, fixture.CELLS)
                  and image.get_alpha() in (None, 1.0))  # fmt: skip
-    assert drawn.get_interpolation() == "nearest"
+    assert drawn.get_interpolation() == "none"
     pixels = np.asarray(drawn.get_array())
     seen = {tuple(int(v) for v in pixel[:3]) for pixel in pixels.reshape(-1, 4) if pixel[3]}
     allowed = {
@@ -177,15 +177,41 @@ def test_the_words_are_the_librarys_and_the_runs(built):
     assert library.dry_vegetation.basis in words
 
 
+def test_a_sheet_holds_only_as_many_panels_as_give_every_cell_a_pixel():
+    """Over Nudengiin Khar's licence, three to six panels a sheet drew 17 to 34 m a pixel
+    against 20 m cells; a sheet now holds the most panels that still give each cell of its
+    finest product a pixel, one where none can."""
+
+    from types import SimpleNamespace
+
+    from mining_pipeline.products import map_sheets
+    from mining_pipeline.products.satellite_sheets import MOST_PANELS, _aspect, _most, _rects
+
+    frame = (500_000.0, 520_000.0, 5_000_000.0, 5_015_000.0)
+    for cell, below in ((20.0, 0.0), (30.0, 0.42), (90.0, 0.0), (10.0, 0.0)):
+        products = [SimpleNamespace(native_m=cell)] * MOST_PANELS
+        count = _most(frame, products, below=below)
+        rect = _rects(count, _aspect(frame), below=below)[0]
+        if count > 1:
+            assert map_sheets.cell_pixels(rect, frame, cell) >= 1.0
+        if count < MOST_PANELS:
+            wider = _rects(count + 1, _aspect(frame), below=below)[0]
+            assert map_sheets.cell_pixels(wider, frame, cell) < 1.0
+    # 20 m cells over a 20 km frame take a sheet each; 90 m ASTER cells share one.
+    assert _most(frame, [SimpleNamespace(native_m=20.0)]) == 1
+    assert _most(frame, [SimpleNamespace(native_m=90.0)]) == MOST_PANELS
+
+
 def test_a_run_without_a_product_draws_no_sheet_for_it(tmp_path):
     from mining_pipeline.products.satellite_run import read_run
     from mining_pipeline.products.satellite_sheets import plan
 
-    run = read_run(fixture.satellite_run(tmp_path / "work", omit=("S2", "EMIT_L2B")))
-    kinds = {page.kind for page in plan(run, [("West", fixture.AREA)])}
+    folder = fixture.satellite_run(tmp_path / "work", omit=("S2", "EMIT_L2B"))
+    run, frame = read_run(folder), _drawing(folder).frame
+    kinds = {page.kind for page in plan(run, [("West", fixture.AREA)], frame)}
     # No Sentinel-2 natural colour: no natural-colour or detail-area sheet; no L2B: no classes.
     assert kinds == {"coverage", "scalar", "bands"}
-    names = [page.name for page in plan(run, [])]
+    names = [page.name for page in plan(run, [], frame)]
     assert names == ["Coverage", "EMIT_AlOH_Sericite_2p20um", f"Emissivity_{fixture.AST05}"]
 
 

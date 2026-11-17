@@ -219,11 +219,30 @@ def _chunks(items: Sequence[Any], size: int = MOST_PANELS) -> list[Sequence[Any]
     return [items[start : start + size] for start in range(0, len(items), size)] or [[]]
 
 
+def _most(
+    frame, products: Sequence[Product | Any], *, below: float = 0.0, most: int = MOST_PANELS
+) -> int:
+    """The most panels of ``products`` one sheet over the licence's ``frame`` holds while each
+    cell of the finest of them (``native_m``) keeps a pixel of its own at the sheet's resolution
+    (``map_sheets.cell_pixels``); one where even a single panel cannot. Over Nudengiin Khar's
+    licence, three to six panels a sheet drew 17 to 34 m a pixel against 20 m cells."""
+
+    cells = [product.native_m for product in products if product.native_m]
+    if not cells:
+        return most
+    aspect = _aspect(frame)
+    for count in range(most, 1, -1):
+        rect = _rects(count, aspect, below=below)[0]
+        if map_sheets.cell_pixels(rect, frame, min(cells)) >= 1.0:
+            return count
+    return 1
+
+
 def _numbered(name: str, index: int, total: int) -> str:
     return name if total == 1 else f"{name}_{index}"
 
 
-def _composites(run: SatelliteRun) -> list[Page]:
+def _composites(run: SatelliteRun, frame) -> list[Page]:
     by_name: dict[tuple[str, str], list[Product]] = {}
     for product in run.products:
         if product.bands == 3 and product.quantity in {"surface_reflectance", "display_rgb"}:
@@ -232,7 +251,7 @@ def _composites(run: SatelliteRun) -> list[Page]:
     names = [name for _, name in keys]
     pages = []
     for sensor, name in keys:
-        parts = _chunks(by_name[(sensor, name)])
+        parts = _chunks(by_name[(sensor, name)], _most(frame, by_name[(sensor, name)]))
         natural = (sensor, name) == ("SENTINEL2", NATURAL_COLOUR)
         own = name if names.count(name) == 1 else f"{sensor}_{name}"
         for index, part in enumerate(parts, start=1):
@@ -253,7 +272,7 @@ def _composites(run: SatelliteRun) -> list[Page]:
     return pages
 
 
-def _analytical(run: SatelliteRun) -> list[Page]:
+def _analytical(run: SatelliteRun, frame) -> list[Page]:
     """The product sheets in the run's sensor order: per sensor its scalar products (one sheet
     per product, a panel per scene), its provider classes (a sheet per scene and group, with
     the group's depth beside) and its emissivity (a sheet per scene, a panel per band)."""
@@ -277,7 +296,7 @@ def _analytical(run: SatelliteRun) -> list[Page]:
             ):
                 scalars.setdefault(product.name, []).append(product)
         for name, products in scalars.items():
-            parts = _chunks(products, 4)
+            parts = _chunks(products, _most(frame, products, most=4))
             for index, part in enumerate(parts, start=1):
                 scene = run.scene(part[0].scene)
                 pages.append(
@@ -306,7 +325,7 @@ def _analytical(run: SatelliteRun) -> list[Page]:
             )
         for scene in (s for s in run.scenes if s.sensor == sensor):
             bands = [p for p in scene.products if p.quantity == "surface_emissivity"]
-            parts = _chunks(bands)
+            parts = _chunks(bands, _most(frame, bands, below=0.42))
             for index, part in enumerate(parts, start=1):
                 if not part:
                     continue
@@ -338,7 +357,7 @@ def _scenes_of(run: SatelliteRun, name: str) -> list[str]:
     return [product.scene for product in run.products if product.name == name]
 
 
-def plan(run: SatelliteRun, areas: Sequence[tuple[str, Any]]) -> list[Page]:
+def plan(run: SatelliteRun, areas: Sequence[tuple[str, Any]], frame) -> list[Page]:
     """Every sheet of products the run gives, in order: coverage, colour composites, the detail
     areas in natural colour, then the analytical products. A product the run does not hold has no
     sheet."""
@@ -352,11 +371,11 @@ def plan(run: SatelliteRun, areas: Sequence[tuple[str, Any]]) -> list[Page]:
             kind="coverage",
             scenes=tuple(part),
         )
-        for parts in [_chunks(held)]
+        for parts in [_chunks(held, _most(frame, [p for s in held for p in s.products]))]
         for index, part in enumerate(parts, start=1)
         if part
     ]
-    pages += _composites(run)
+    pages += _composites(run, frame)
     natural = [p for p in run.products if p.name == NATURAL_COLOUR and p.sensor == "SENTINEL2"]
     if natural and areas:
         parts = _chunks(list(areas))
@@ -370,7 +389,7 @@ def plan(run: SatelliteRun, areas: Sequence[tuple[str, Any]]) -> list[Page]:
             )
             for index, part in enumerate(parts, start=1)
         ]
-    return pages + _analytical(run)
+    return pages + _analytical(run, frame)
 
 
 def drawn(pages: Sequence[Page]) -> dict[tuple[str, str], str]:
@@ -561,10 +580,7 @@ def _panel(figure, d: Drawing, rect, frame, *, relief, single: bool, title: str)
 
 def _image(axes, rgba: np.ndarray, extent: Sequence[float], *, alpha: float = 1.0) -> None:
     west, south, east, north = extent
-    axes.imshow(
-        rgba, extent=(west, east, south, north), origin="upper", interpolation="nearest",
-        zorder=1, alpha=alpha,
-    )  # fmt: skip
+    map_sheets.draw_cells(axes, rgba, (west, east, south, north), zorder=1, alpha=alpha)
 
 
 def natural_rgba(values: np.ndarray) -> np.ndarray:

@@ -884,10 +884,7 @@ def _coverage_sheet(c: _Context):
     if density is not None:
         style = color_ramps.quantity_style("reading_count", unit="readings per hectare")
         colour_scale = color_ramps.resolve_scale(style, density)
-        right.imshow(
-            color_ramps.colourize(density, colour_scale), extent=extent, origin="upper",
-            interpolation="nearest", zorder=1,
-        )  # fmt: skip
+        map_sheets.draw_cells(right, color_ramps.colourize(density, colour_scale), extent, zorder=1)
         map_sheets.ramp_bar(
             figure, colour_scale, (0.56, 0.135, 0.36, 0.018),
             title="Readings per hectare (100 m cell), UAV and walking added", horizontal=True,
