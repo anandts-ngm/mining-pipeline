@@ -16,7 +16,7 @@ from shapely.geometry import Point, box
 from shapely.ops import substring
 
 from mining_pipeline.core.drilling.package_scene import region_footprint
-from mining_pipeline.products import color_ramps
+from mining_pipeline.products import color_ramps, sheet_package
 from mining_pipeline.products.drill_package_sections import (
     HALO,
     OPTION_COLOUR,
@@ -583,33 +583,34 @@ def plan_figure(D: PackageDrawing):
     if not clusters:
         # Without target volumes there are no detail panels, so the overview takes the page beside
         # the legend.
-        ax1 = fig.add_axes((0.04, 0.05, 0.70, 0.87))
+        first = (0.04, 0.05, 0.70, 0.87)
         boxes = []
         legend_at = (0.765, 0.92)
     elif wide:
         # A wide extent takes the top of the page and the detail panels share a row beneath it.
-        ax1 = fig.add_axes((0.04, 0.50, 0.66, 0.43))
+        first = (0.04, 0.50, 0.66, 0.43)
         width = (0.66 - 0.03 * (len(clusters) - 1)) / len(clusters)
         boxes = [(0.04 + k * (width + 0.03), 0.05, width, 0.38) for k in range(len(clusters))]
         legend_at = (0.72, 0.93)
     elif len(clusters) == 1:
-        ax1 = fig.add_axes((0.04, 0.05, 0.50, 0.87))
+        first = (0.04, 0.05, 0.50, 0.87)
         boxes = [(0.585, 0.37, 0.40, 0.55)]
         legend_at = (0.585, 0.30)
     else:
         # The overview narrows so the detail panels, two to a row, keep a useful size.
-        ax1 = fig.add_axes((0.04, 0.05, 0.40, 0.87))
+        first = (0.04, 0.05, 0.40, 0.87)
         height = 0.60 / math.ceil(len(clusters) / 2)
         boxes = [
             (0.48 + (k % 2) * 0.26, 0.93 - (k // 2 + 1) * height + 0.025, 0.24, height - 0.05)
             for k in range(len(clusters))
         ]
         legend_at = (0.48, 0.31)
-    plan_layers(ax1, D, overview, False)
+    ax1 = fig.add_axes(first)
+    plan_layers(ax1, D, sheet_package.to_panel(overview, first, A3L), False)
     ax1.set_title("Overview: the drill calculation's analysis extent", fontsize=9, loc="left")
     for k, (volumes, position) in enumerate(zip(clusters, boxes, strict=False)):
         ax = fig.add_axes(position)
-        bounds = cluster_bounds(D, volumes)
+        bounds = sheet_package.to_panel(cluster_bounds(D, volumes), position, A3L)
         plan_layers(ax, D, bounds, True)
         ax1.add_patch(
             plt.Rectangle(

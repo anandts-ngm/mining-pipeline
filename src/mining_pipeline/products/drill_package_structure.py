@@ -13,7 +13,7 @@ import numpy as np
 from shapely.geometry import Point, box
 
 from mining_pipeline.core.drilling.package_scene import STRUCTURE_SOURCES
-from mining_pipeline.products import color_ramps
+from mining_pipeline.products import color_ramps, sheet_package
 from mining_pipeline.products.drill_package_plan import (
     A3L,
     SOIL_CLASSES,
@@ -35,10 +35,13 @@ LINE_STYLES: dict[str, tuple[str, float, str]] = {
 }
 CORROBORATED = "#e31a1c"
 LOGGED_COLOUR = "#c51b8a"
+#: Where the structure map lies on its A3 landscape page.
+_MAP = (0.04, 0.05, 0.66, 0.87)
 
 
 def structure_bounds(D: PackageDrawing, margin: float = 300.0):
-    """The drawn holes, the trench attitudes and the logged zones, ``margin`` metres around."""
+    """The drawn holes, the trench attitudes and the logged zones, ``margin`` metres around,
+    widened to the shape of the map (``sheet_package.to_panel``)."""
 
     S = D.scene
     points = [np.c_[d["e"], d["n"]] for d in S.designs if d["programme"]]
@@ -47,14 +50,12 @@ def structure_bounds(D: PackageDrawing, margin: float = 300.0):
             points.append(table[["easting", "northing"]].to_numpy(float))
     if not points:
         x0, y0, x1, y1 = S.extent.total_bounds
-        return (x0, x1, y0, y1)
+        return sheet_package.to_panel((x0, x1, y0, y1), _MAP, A3L)
     xy = np.vstack(points)
     cx, cy = (xy[:, 0].min() + xy[:, 0].max()) / 2, (xy[:, 1].min() + xy[:, 1].max()) / 2
     half_x = (xy[:, 0].max() - xy[:, 0].min()) / 2 + margin
     half_y = (xy[:, 1].max() - xy[:, 1].min()) / 2 + margin
-    # The map panel is about 1.3 times as wide as it is high.
-    half_x, half_y = max(half_x, 1.3 * half_y), max(half_y, half_x / 1.3)
-    return (cx - half_x, cx + half_x, cy - half_y, cy + half_y)
+    return sheet_package.to_panel((cx - half_x, cx + half_x, cy - half_y, cy + half_y), _MAP, A3L)
 
 
 def structure_figure(D: PackageDrawing):
@@ -63,7 +64,7 @@ def structure_figure(D: PackageDrawing):
     x0, x1, y0, y1 = bounds = structure_bounds(D)
     view = box(x0, y0, x1, y1)
     fig = plt.figure(figsize=A3L)
-    ax = fig.add_axes((0.04, 0.05, 0.66, 0.87))
+    ax = fig.add_axes(_MAP)
     labels: list = []
     shade, extent = hillshade_grid(S.terrain_path, S.epsg, (x0 - 60, y0 - 60, x1 + 60, y1 + 60))
     ax.imshow(shade, extent=extent, cmap=color_ramps.colormap("hillshade"), alpha=0.55, zorder=0,
