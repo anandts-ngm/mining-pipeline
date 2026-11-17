@@ -1054,6 +1054,22 @@ def collar_azimuths(S: PackageScene, e, n, z, azimuth_grid: float) -> dict[str, 
     }
 
 
+def _with_planned(held: pd.DataFrame, whole: pd.DataFrame, planned: set[str]) -> pd.DataFrame:
+    """``held`` with the rows of ``whole`` the contingent plan names that it left out, in
+    ``whole``'s order."""
+
+    if not len(whole) or not planned:
+        return held
+    ids = set(held["design_id"].astype(str)) if len(held) else set()
+    wanted = whole["design_id"].astype(str)
+    order = {design: i for i, design in enumerate(wanted)}
+    added = whole[wanted.isin(planned - ids)]
+    if not len(added):
+        return held
+    joined = pd.concat([held, added], ignore_index=True)
+    return joined.iloc[np.argsort([order[str(d)] for d in joined["design_id"]], kind="stable")]
+
+
 def _build_designs(S: PackageScene) -> None:
     folder = S.design_root / "06_designs"
     settings = S.settings
@@ -1082,7 +1098,16 @@ def _build_designs(S: PackageScene) -> None:
     if S.hole_values is not None:
         from mining_pipeline.core.economics.information_value import worth_drilling
 
-        programme, pareto = worth_drilling(S.hole_values, S.run_id, programme, pareto)
+        kept = worth_drilling(S.hole_values, S.run_id, programme, pareto)
+        # A hole the contingent plan names is drawn whatever the hole values class it as: the plan
+        # may drill it, and a package that told the reader to drill a hole it does not show would
+        # be incomplete. Such a hole carries no class or value, as the package names no hole not
+        # worth drilling.
+        planned = {str(hole) for hole in S.adaptive.get("hole", [])} - {"stop"}
+        programme, pareto = (
+            _with_planned(held, whole, planned)
+            for held, whole in zip(kept, (programme, pareto), strict=True)
+        )
     programme = renumbered(S, programme)
     rows = drawn_rows(programme, pareto)
     S.designs = []

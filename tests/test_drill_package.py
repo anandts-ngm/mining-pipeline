@@ -1168,6 +1168,29 @@ def test_a_plan_amount_in_the_search_s_units_carries_its_standard_error():
     assert _plan_amount(float("nan"), "utility", 0.1) == "-"
 
 
+def test_a_hole_the_contingent_plan_names_is_drawn_whatever_its_hole_value(tmp_path):
+    spec, run = _synthetic_run(tmp_path)
+    classes = {"D-0001": "resource", "D-0002": "not worth drilling", "D-0003": "exploration"}
+    values = _hole_values(tmp_path / "values", classes)
+    pd.DataFrame(
+        [
+            {"step": 1, "branch": "1", "hole": "D-0001", "unit": "utility"},
+            {"step": 2, "branch": "1/R1", "hole": "D-0002", "unit": "utility"},
+            {"step": 2, "branch": "1/R2", "hole": "stop", "unit": "utility"},
+        ]
+    ).to_csv(run / "06_designs" / "Adaptive_Programme.csv", index=False)
+    settings = PackageSettings(area="Test", declination_date="2026-10-28")
+    scene = load_scene(
+        spec, run, settings, tmp_path / "cache", hole_values=pd.read_csv(values / "Hole_Values.csv")
+    )
+    drawn = {d["design_id"]: d for d in scene.designs}
+    # D-0002 is not worth drilling by its value, but the plan may drill it, so it is drawn, in
+    # the run's order, with no class or value.
+    assert list(drawn) == ["D-0001", "D-0002", "D-0003"]
+    assert isinstance(drawn["D-0001"]["row"].get("value"), dict)
+    assert not isinstance(drawn["D-0002"]["row"].get("value"), dict)
+
+
 def test_long_sections_are_drawn_only_along_lines_a_drawn_hole_lies_by(monkeypatch):
     from mining_pipeline.core.drilling.package_models import StraightPlane
     from mining_pipeline.products import drill_package_long as sections
