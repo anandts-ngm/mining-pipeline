@@ -38,7 +38,7 @@ from mining_pipeline.core.drilling.package_scene import (
     quantiles,
     rng,
 )
-from mining_pipeline.products import color_ramps
+from mining_pipeline.products import color_ramps, sheet_package
 from mining_pipeline.products.ip_section_display import (
     CONTOUR_DASHES,
     DOI_LINE,
@@ -52,6 +52,10 @@ from mining_pipeline.products.ip_section_display import (
 )
 
 A4L = (11.69, 8.27)
+#: A hole section's panels on its A4 landscape page: a. and b. on top, c. below a.
+SECTION_PANELS = ((0.05, 0.51, 0.255, 0.35), (0.405, 0.51, 0.255, 0.35), (0.05, 0.06, 0.255, 0.35))
+#: Every long section's page width, left margin and panel width and height, in inches.
+LONG_PAGE_IN, LONG_LEFT_IN, LONG_PANEL_IN = 18.0, 1.3, (14.3, 6.0)
 # The drilled composites are geochemistry, coloured by the shared standard's palette for it.
 COMPOSITE_CMAP = color_ramps.colormap("concentration")
 OPTION_COLOUR = "deepskyblue"
@@ -401,10 +405,12 @@ class Section:
     geophysical models are drawn on a finer display grid, interpolated between their cell centres.
     """
 
-    def __init__(self, D: PackageDrawing, name: str, plane, xs, zs):
+    def __init__(self, D: PackageDrawing, name: str, plane, xs, zs, limits=None):
         S = D.scene
         self.D, self.name, self.plane = D, name, plane
         self.xs, self.zs = np.asarray(xs, float), np.asarray(zs, float)
+        # What its panels show (x0, x1, z0, z1): its grid, or a window fitted to their shape.
+        self.limits = limits or (self.xs[0], self.xs[-1], self.zs[0], self.zs[-1])
         e, n = plane.xy(self.xs)
         self.e, self.n = np.asarray(e, float), np.asarray(n, float)
         self.ground = S.ground(self.e, self.n)
@@ -507,6 +513,9 @@ class LongSection:
 
 
 def section_for(D: PackageDrawing, d: dict) -> Section:
+    """The hole's section, from behind its collar past its end and below its foot, reaching
+    further along or deeper to fill its panels at true scale."""
+
     reach = d["length"] * math.cos(math.radians(abs(d["dip"])))
     depth = d["length"] * math.sin(math.radians(abs(d["dip"])))
     xs = np.arange(-100.0, reach + 150.0 + 0.1, 5.0)
@@ -515,13 +524,18 @@ def section_for(D: PackageDrawing, d: dict) -> Section:
     ground = D.scene.ground(e, n)
     z1 = 10 * math.ceil((np.nanmax(ground) + 30) / 10)
     z0 = 10 * math.floor((np.nanmin(ground) - max(depth + 120.0, 250.0)) / 10)
-    return Section(D, d["name"], plane, xs, np.arange(z0, z1 + 0.1, 5.0))
+    x0, x1, z0, z1 = sheet_package.to_panel(
+        (xs[0], xs[-1], z0, z1), SECTION_PANELS[0], A4L, anchor="NW"
+    )
+    steps = (np.arange(x0, x1 + 5.0, 5.0), np.arange(z1, z0 - 5.0, -5.0)[::-1])
+    return Section(D, d["name"], plane, *steps, limits=(x0, x1, z0, z1))
 
 
 def long_sections(D: PackageDrawing) -> list[LongSection]:
     """A long section along every IP line the specification reads, so a run without targets still
     shows its IP evidence, and one through each target volume no line passes over, along its long
-    axis."""
+    axis: from above its ground to at least 350 m below it, deeper where its panels hold more at
+    true scale, and blank past its end where they are longer than it."""
 
     S = D.scene
     planes: list[tuple[Any, str, str, str, np.ndarray]] = [
@@ -555,11 +569,11 @@ def long_sections(D: PackageDrawing) -> list[LongSection]:
         ground = S.ground(e, n)
         z0 = 10 * math.floor((np.nanmin(ground) - 350.0) / 10)
         z1 = 10 * math.ceil((np.nanmax(ground) + 70.0) / 10)
-        out.append(
-            LongSection(
-                name, label, axis, Section(D, name, plane, xs, np.arange(z0, z1 + 0.1, 5.0))
-            )
+        limits = sheet_package.to_aspect(
+            (xs[0], xs[-1], z0, z1), LONG_PANEL_IN[0] / LONG_PANEL_IN[1], anchor="NW"
         )
+        zs = np.arange(z1, limits[2] - 5.0, -5.0)[::-1]
+        out.append(LongSection(name, label, axis, Section(D, name, plane, xs, zs, limits)))
     return out
 
 
@@ -1153,8 +1167,8 @@ def draw_panel(
             bar.ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}"))
         bar.ax.tick_params(labelsize=5.5)
         bar.set_label(unit, fontsize=6)
-    ax.set_xlim(sec.xs[0], sec.xs[-1])
-    ax.set_ylim(sec.zs[0], sec.zs[-1])
+    ax.set_xlim(*sec.limits[:2])
+    ax.set_ylim(*sec.limits[2:])
     ax.plot(sec.xs, sec.ground, color="black", lw=1.0, zorder=5)
     draw_regions(ax, D, sec)
     sec.labels = []
@@ -1386,7 +1400,6 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
     # Panels read left to right, then down: a. and b. on top, c. below a.; the slot below b. holds
     # the key, and the text column on the right reads alongside. Panel b. sits a little left of
     # centre so its two-line colour-bar label clears the text column.
-    boxes = [(0.05, 0.51, 0.255, 0.35), (0.405, 0.51, 0.255, 0.35), (0.05, 0.06, 0.255, 0.35)]
     ip_names = (
         ", ".join(
             S.ip_lines[k].line_id for k in sorted(set(sec.ip_pick[sec.ip_pick >= 0].tolist()))
@@ -1398,7 +1411,7 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
         "rho": f"b. Resistivity (ohm m, log10), {ip_names} 2.5-D model; DOI: DC index",
         "chi": f"c. Susceptibility (SI, linear), 3-D model ({', '.join(S.mag_names)})",
     }
-    for position, kind in zip(boxes, ("charge", "rho", "chi"), strict=True):
+    for position, kind in zip(SECTION_PANELS, ("charge", "rho", "chi"), strict=True):
         ax = fig.add_axes(position)
         cax = ax.inset_axes((1.02, 0.0, 0.035, 1.0))
         draw_panel(ax, cax, D, sec, kind, window=S.settings.section_window_m, own=d)
@@ -1469,8 +1482,7 @@ def long_section_figure(D: PackageDrawing, ls: LongSection):
             f"c. Magnetic susceptibility (SI, linear 0-{D.chi_top:g}), 3-D model {', '.join(S.mag_names)}; {short}",
         ),
     ]
-    W, left, AW = 18.0, 1.3, 14.3
-    PH = AW * (sec.extent[3] - sec.extent[2]) / (sec.extent[1] - sec.extent[0])
+    W, left, (AW, PH) = LONG_PAGE_IN, LONG_LEFT_IN, LONG_PANEL_IN
     top_h, title_h, bottom_h = 1.25, 0.34, 1.7
     H = top_h + len(kinds) * (PH + title_h) + bottom_h
     fig = plt.figure(figsize=(W, H))
@@ -1492,11 +1504,11 @@ def long_section_figure(D: PackageDrawing, ls: LongSection):
                 ax.axvline(s, color="purple", lw=0.6, ls=":", zorder=3)
     if ax is not None:
         ax.set_xlabel(ls.axis, fontsize=8)
-    scale = (sec.extent[1] - sec.extent[0]) / (AW * 0.0254)
+    scale = (sec.limits[1] - sec.limits[0]) / (AW * 0.0254)
     fig.text(
         left / W,
         1 - 0.3 / H,
-        f"{S.title}: long section {ls.label}, ground to 350 m below it, true scale (1:1)"
+        f"{S.title}: long section {ls.label}, ground to at least 350 m below it, true scale (1:1)"
         f"{S.at.replace(' at ', '; targets and designs at ')}",
         fontsize=14,
         fontweight="bold",
