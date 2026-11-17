@@ -51,6 +51,8 @@ DATA_REFERENCES = ("scope_median", "campaign_median")
 DOI_BASES = ("usable_pair", "sensitivity", "reference_pair")
 #: Which models carry a posterior standard deviation (``inversion_posterior_sd``).
 POSTERIOR_SD_MODELS = ("off", "scalar", "both")
+#: Which scopes' models it is estimated for (``inversion_posterior_scopes``).
+POSTERIOR_SCOPES = ("all", "areas")
 #: The kinds of survey a campaign may hold, each with its own settings overlay.
 SURVEY_KINDS = ("ground", "airborne")
 #: Licence facts and the overlay machinery itself, which no kind of survey sets for itself.
@@ -293,6 +295,12 @@ class CampaignSettings:
     #: cubed of sparse solves (three times as many for the MVI);
     #: ``inversion_posterior_check_cells`` cells are solved exactly to measure the error.
     inversion_posterior_sd: str = "off"
+    #: ``areas`` estimates it only for the scopes of declared ``inversion_areas``
+    #: (``inversion_scopes.posterior_withheld``), ``all`` for every scope. A run over a whole
+    #: licence (its flown blocks, tiles and targets) already holds 19 to 21 GB of the
+    #: workstation's 31.7 GB, and the kept directions, one vector of the model's size each, do
+    #: not fit beside it.
+    inversion_posterior_scopes: str = "all"
     inversion_posterior_max_rank: int = 2000
     inversion_posterior_period_cells: int = 8
     inversion_posterior_check_cells: int = 16
@@ -565,6 +573,10 @@ class CampaignSettings:
         if self.inversion_posterior_sd not in POSTERIOR_SD_MODELS:
             raise MagneticCampaignError(
                 f"inversion_posterior_sd must be one of {', '.join(POSTERIOR_SD_MODELS)}"
+            )
+        if self.inversion_posterior_scopes not in POSTERIOR_SCOPES:
+            raise MagneticCampaignError(
+                f"inversion_posterior_scopes must be one of {', '.join(POSTERIOR_SCOPES)}"
             )
         for name, least in (
             ("inversion_posterior_max_rank", 1),

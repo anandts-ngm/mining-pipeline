@@ -205,6 +205,27 @@ def area_scopes(frame, coverage, settings: CampaignSettings, areas, *, walked: b
     return scopes, skipped
 
 
+#: Why a scope's models carry no posterior although its settings ask for one.
+POSTERIOR_AREAS_ONLY = (
+    "inversion_posterior_scopes is areas: the linearised posterior is estimated only for the "
+    "scopes of declared inversion areas, and this scope is not one (a run over a whole licence "
+    "cannot hold the posterior's kept directions beside its fit)"
+)
+
+
+def posterior_withheld(scope: Scope) -> str | None:
+    """Why the scope's settings ask for a posterior its models will not carry, or ``None``."""
+
+    settings = scope.settings
+    if (
+        settings.inversion_posterior_sd != "off"
+        and settings.inversion_posterior_scopes == "areas"
+        and scope.area is None
+    ):
+        return POSTERIOR_AREAS_ONLY
+    return None
+
+
 #: Scope names of the walked blocks: ``ground.py`` names them ``GROUND-B<n>``.
 GROUND_SCOPE_PREFIX = "block_GROUND_"
 GROUND_ELEVATION_NOTE = "terrain plus the carried sensor height"
