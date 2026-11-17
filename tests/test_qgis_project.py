@@ -10,6 +10,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
+from mining_pipeline.products import color_ramps
 from mining_pipeline.products.qgis_project import (
     Point3DColorRule,
     Point3DStyle,
@@ -25,6 +26,7 @@ from mining_pipeline.products.qgis_project import (
     pseudocolor_style,
     read_qgz_layers,
     rgb_style,
+    style_from_scale,
     write_layered_qgz,
 )
 
@@ -164,7 +166,15 @@ def test_continuous_raster_resampling_is_explicit_and_can_preserve_cells(tmp_pat
     assert sampler is not None
     expected = "bilinear" if resampling == "bilinear" else None
     assert sampler.get("zoomedInResampler") == sampler.get("zoomedOutResampler") == expected
-    assert pseudocolor_style(0, 1, quantity="magnitude").resampling == "bilinear"
+
+
+def test_continuous_raster_styles_draw_each_cell_unless_told_otherwise():
+    """A data layer is drawn cell by cell, as the sheets draw it: 158 of the 272 rasters of
+    Nudengiin Khar's licence project were smoothed between cells by default."""
+
+    scale = color_ramps.resolve_scale(color_ramps.quantity_style("chargeability"), [1.0, 9.0])
+    assert pseudocolor_style(0, 1, quantity="magnitude").resampling == "nearest"
+    assert style_from_scale(scale).resampling == "nearest"
 
 
 def test_duplicate_display_names_keep_distinct_layers_and_references(tmp_path):

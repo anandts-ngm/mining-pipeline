@@ -370,7 +370,6 @@ class Background:
             minimum=0.0,
             maximum=255.0,
             opacity=BACKGROUND_OPACITY,
-            resampling="bilinear",
         )
 
 
