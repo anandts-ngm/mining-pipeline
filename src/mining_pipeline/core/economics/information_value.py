@@ -476,13 +476,18 @@ def tested_targets(
     return found
 
 
-def classify(tests_go: bool, value_of_information_usd: float, cost_usd: float) -> str:
+def classify(
+    tests_go: bool, value_of_information_usd: float, cost_usd: float, *, opens_plan: bool = False
+) -> str:
     """A hole testing a target that is a go is a resource hole; otherwise an exploration hole
-    where what it would learn is worth more than it costs, and not worth drilling where not."""
+    where what it would learn is worth more than it costs, or where it is the first hole of a
+    contingent plan that drills it (``opens_plan``: the plan's value, which counts what its
+    result lets the next hole be chosen for, exceeds its cost), and not worth drilling where
+    neither."""
 
     if tests_go:
         return CLASSES[0]
-    return CLASSES[1] if value_of_information_usd > cost_usd else CLASSES[2]
+    return CLASSES[1] if value_of_information_usd > cost_usd or opens_plan else CLASSES[2]
 
 
 def worth_drilling(values, run_id: str, holes, options):

@@ -9,6 +9,14 @@ hole is not credited with again; the licence's compiled hypotheses give the like
 hole's results are drawn from. The value of information is ``core.economics.information_value``'s
 and the outputs ``products.hole_value``'s.
 
+Where the drill calculation valued its own designs over its realisations (its deposit-type
+link's economics on: ``06_designs/Design_Values.csv``), the holes take those values and nothing
+is drawn here, so a hole's value is the one its economic contingent plan's first step gives it
+and the two never differ; the classes then follow the go rule's decision on the linked target
+over the same realisations (``CLASS_RULES_REALISED``). Without those values (no link, an earlier
+run, or a value run that declared no drilling cost) the holes are valued by the targets they
+test (``CLASS_RULES``), as before. A run whose link's economics is off values no hole.
+
 It is an operation of its own rather than a stage of ``drilling.calculate`` because it weighs
 the calculation's finished designs against the economic inputs, which are proposals the owner
 will revise: a revised price or cost revalues the holes in seconds, where the calculation takes
@@ -338,10 +346,13 @@ def _programme_value(group: pd.DataFrame | None) -> dict[str, Any]:
     }
 
 
-#: How a hole's value of information was taken, by whether its crossing shares are by type.
+#: How a hole's value of information was taken: by whether its crossing shares are by type, or
+#: by the drill calculation's realisations.
 INFORMATION_BASES = {
     False: "crossing share times the value of a crossing hole's information",
     True: "crossing shares by deposit type: a crossing and a miss both inform",
+    "realisations": "realisations: the drill calculation's value of the hole drilled first and "
+    "alone, its economic contingent plan's first step",
 }
 
 
@@ -475,16 +486,11 @@ def execute(
     spec_path: Path, output: Path, *, drill_run: Path, value_run: Path, hypotheses_run: Path
 ) -> dict[str, Any]:
     """Class and rank every candidate hole of ``drill_run`` and write the outputs into
-    ``output``."""
+    ``output``: by the drill calculation's own values of its designs where it recorded them (its
+    deposit-type link's economics on), else by the targets each hole tests."""
 
     from mining_pipeline.core.economics.deposit_value import Decision
-    from mining_pipeline.core.economics.information_value import (
-        CLASSES,
-        crossing_results,
-        hole_readings,
-        information_value,
-        tested_targets,
-    )
+    from mining_pipeline.core.economics.information_value import CLASSES, tested_targets
     from mining_pipeline.core.economics.mine_economics import load_economics
     from mining_pipeline.core.interpretation.deposit_models import load_licence
     from mining_pipeline.products import hole_value as product
@@ -518,6 +524,7 @@ def execute(
     for name, layer in (("areas", hypotheses.areas), ("bodies", hypotheses.bodies)):
         if len(layer) and layer.crs is not None and layer.crs.to_epsg() != spec.epsg:
             raise ValueError(f"{hypotheses.run_id}'s {name} are in {layer.crs}")
+    realised = realised_values(drill, drill_id)
     found = candidates(drill)
     decided = decided_regions(drill)
     if found.empty:
@@ -525,6 +532,58 @@ def execute(
     rule = Decision(**values.decision_rule())
     targets = _targets(values, rule, _evidence_held(hypotheses))
     tested = tested_targets(found, hypotheses.areas, hypotheses.bodies)
+    if realised is None:
+        holes, target_rows, basis = _by_targets(
+            compiled, spec, found, tested, targets, rule, drilling, decided
+        )
+        basis["crossing"] = _crossing_record(drill, hypotheses.run_id, found)
+    else:
+        _check_realised(realised, values.run_id, drilling, drill_id)
+        holes, target_rows, basis = _by_realisations(
+            found, tested, targets, realised, drilling, decided
+        )
+    unconfirmed = sorted(
+        {*economics.unconfirmed(), *values.facts.get("economics", {}).get("unconfirmed", [])}
+    )
+    status = (
+        f"PROVISIONAL: {len(unconfirmed)} economic inputs await the owner's confirmation"
+        if unconfirmed
+        else "Every economic input is confirmed by the owner"
+    )
+    facts = {
+        "project": spec.project,
+        "epsg": spec.epsg,
+        "status": status,
+        "unconfirmed": unconfirmed,
+        "runs": {
+            "drill_run": drill_id,
+            "value_run": values.run_id,
+            "hypotheses_run": hypotheses.run_id,
+        },
+        "decision": values.facts["settings"]["decision"],
+        "drilling": {
+            name: getattr(drilling, name).model_dump()
+            for name in ("cost_per_m", "mobilisation_per_hole")
+        },
+        "licence": {"path": compiled.paths.get("licence"), "barren": compiled.barren},
+        "not_worth_drilling": holes.loc[holes["hole_class"] == CLASSES[2], "hole_id"].tolist(),
+        "target_volumes_decided": decided,
+        **basis,
+    }
+    return product.write_hole_values(Path(output), holes=holes, targets=target_rows, facts=facts)
+
+
+def _by_targets(compiled, spec, found, tested, targets, rule, drilling, decided):
+    """Every candidate valued by what it would learn about the deposit-value run's targets it
+    tests, with the targets' table and the facts of this basis."""
+
+    from mining_pipeline.core.economics.information_value import (
+        CLASSES,
+        crossing_results,
+        hole_readings,
+        information_value,
+    )
+
     wanted = sorted({key for keys in tested.values() for key in keys if key in targets})
     # Each target's results are drawn once and read by every hole into it, whether the hole's
     # value is taken by its crossing shares by type or by one share.
@@ -579,42 +638,199 @@ def execute(
             for key in wanted
         ]
     )
-    unconfirmed = sorted(
-        {*economics.unconfirmed(), *values.facts.get("economics", {}).get("unconfirmed", [])}
-    )
-    status = (
-        f"PROVISIONAL: {len(unconfirmed)} economic inputs await the owner's confirmation"
-        if unconfirmed
-        else "Every economic input is confirmed by the owner"
-    )
-    facts = {
-        "project": spec.project,
-        "epsg": spec.epsg,
-        "status": status,
-        "unconfirmed": unconfirmed,
-        "runs": {
-            "drill_run": drill_id,
-            "value_run": values.run_id,
-            "hypotheses_run": hypotheses.run_id,
-        },
+    basis = {
+        "basis": BASES[0],
         "method": METHOD,
         "classes": dict(zip(CLASSES, CLASS_RULES, strict=True)),
-        "decision": values.facts["settings"]["decision"],
-        "drilling": {
-            name: getattr(drilling, name).model_dump()
-            for name in ("cost_per_m", "mobilisation_per_hole")
-        },
         "draws": spec.draws,
         "seed": spec.seed,
         "readings": {
             name: [list(s) for s in sets] for name, sets in hole_readings(compiled).items()
         },
-        "licence": {"path": compiled.paths.get("licence"), "barren": compiled.barren},
-        "not_worth_drilling": holes.loc[holes["hole_class"] == CLASSES[2], "hole_id"].tolist(),
-        "target_volumes_decided": decided,
-        "crossing": _crossing_record(drill, hypotheses.run_id, found),
     }
-    return product.write_hole_values(Path(output), holes=holes, targets=target_rows, facts=facts)
+    return holes, target_rows, basis
+
+
+#: What a run's values rest on: the targets each hole tests, or the drill calculation's
+#: realisations.
+BASES = ("targets", "realisations")
+
+
+def realised_values(drill: Path, drill_id: str) -> dict[str, Any] | None:
+    """The drill calculation's own values of its designs and what they rest on, where it
+    recorded them (``06_designs/Design_Values.csv``, with its deposit-type link's economics on);
+    ``None`` for a run without the link, made before the calculation valued its designs, or
+    whose value run declared no drilling cost. A run whose link's economics is off is refused:
+    it is geological alone and values no hole."""
+
+    folder = Path(drill) / DESIGNS
+    path = folder / "Designs_Summary.json"
+    record = (
+        json.loads(path.read_text(encoding="utf-8")).get("economics") if path.is_file() else None
+    )
+    if not record:
+        return None
+    if record.get("mode") == "off":
+        raise ValueError(
+            f"{drill_id} declares its economics off ({record.get('why')}): it is geological "
+            "alone and values no hole; turn targets.deposit_types.economics on and run it again "
+            "to value its holes"
+        )
+    table = folder / "Design_Values.csv"
+    if not record.get("values") or not table.is_file():
+        return None
+    values = pd.read_csv(table, dtype={"design_id": str})
+    summary = json.loads((Path(drill) / "05_targets" / "Target_Summary.json").read_text("utf-8"))
+    link = summary.get("deposit_types") or {}
+    target = link.get("target") or {}
+    plan = record.get("economic_plan") or {}
+    return {
+        "record": record,
+        "values": {str(row["design_id"]): row for row in values.to_dict("records")},
+        "target": (str(target.get("kind", "")), str(target.get("name", ""))),
+        "go_now": record["now"]["decision_now"] == "go",
+        "plan_first": plan.get("first_hole") if plan.get("drill_first_hole") else None,
+        "drill_run": drill_id,
+    }
+
+
+def _check_realised(realised, value_run: str, drilling, drill_id: str) -> None:
+    """Refuse a value run or drilling costs other than those the drill calculation valued its
+    designs with: its values and this run's targets and costs would rest on two files."""
+
+    record = realised["record"]
+    if record.get("value_run") != value_run:
+        raise ValueError(
+            f"{drill_id} valued its designs against {record.get('value_run')}, not {value_run}: "
+            "value its holes against that run"
+        )
+    now = record["now"]
+    declared = (drilling.cost_per_m.value, drilling.mobilisation_per_hole.value)
+    costed = (now["cost_per_m_usd"], now["cost_per_hole_usd"])
+    if not all(_same(a, b) for a, b in zip(costed, declared, strict=True)):
+        raise ValueError(
+            f"{drill_id} costed its designs at USD {now['cost_per_m_usd']} a metre and "
+            f"{now['cost_per_hole_usd']} a hole, not at the declared {declared[0]} and "
+            f"{declared[1]}"
+        )
+
+
+def _by_realisations(found, tested, targets, realised, drilling, decided):
+    """Every candidate valued as the drill calculation valued it, over its realisations, and
+    classed by the go rule's decision on the linked target over the same realisations, with
+    the linked target's row and the facts of this basis."""
+
+    from mining_pipeline.core.economics.information_value import CLASSES
+
+    holes = _rank(
+        pd.DataFrame(
+            [
+                _realised_row(item, tested[item["hole_id"]], targets, realised, decided)
+                for item in found.to_dict("records")
+            ]
+        )
+    )
+    groups = _information_groups(holes)
+    holes = _with_alternatives(holes, groups)
+    kind, name = realised["target"]
+    now = realised["record"]["now"]
+    target_rows = pd.DataFrame(
+        [
+            {
+                "target": name,
+                "kind": kind,
+                "decision": now["decision_now"],
+                "value_mean_usd": now["value_mean_usd"],
+                "p_economic_low": now["p_economic_low"],
+                "weight_not_valued": now["weight_not_valued"],
+                "basis": TARGET_REALISED,
+                **_programme_value(groups.get((kind, name))),
+            }
+        ]
+    )
+    record = realised["record"]
+    basis = {
+        "basis": BASES[1],
+        "method": METHOD_REALISED,
+        "classes": dict(zip(CLASSES, CLASS_RULES_REALISED, strict=True)),
+        "economics": record,
+        "realised": {
+            "drill_values": f"{DESIGNS}/Design_Values.csv",
+            "target": {"kind": kind, "name": name},
+            "decision_now": now["decision_now"],
+            "economic_plan_first_hole": realised["plan_first"],
+            "types_counted_worth_nothing": record.get("types_counted_worth_nothing", {}),
+        },
+    }
+    return holes, target_rows, basis
+
+
+def _realised_row(item, tested, targets, realised, decided) -> dict[str, Any]:
+    """A candidate's row by the drill calculation's own value of it: its value of information
+    drilled first and alone and its cost, and its class by the go rule's decision now over the
+    calculation's realisations. The targets it tests, with their values from the deposit-value
+    run, are given as they are by the other basis, for context; they decide nothing here."""
+
+    from mining_pipeline.core.economics.information_value import classify
+
+    design = str(item["design_id"])
+    value = realised["values"].get(design)
+    if value is None:
+        raise ValueError(f"{realised['drill_run']} recorded no value of its design {design}")
+    share = float(item["crossing_share"]) if math.isfinite(item["crossing_share"]) else 0.0
+    region_decided = bool(decided.get(str(item.get("region_id")), False))
+    rows = [(key, targets[key][1]) for key in tested if key in targets]
+    shown, row = max(rows, key=lambda pair: pair[1]["value_mean_usd"]) if rows else (None, {})
+    kind, name = realised["target"]
+    # A hole tests the linked target where it meets it in some plausible model; it is a
+    # resource hole only where the realisations decide the target a go and its volume is decided.
+    resource = realised["go_now"] and region_decided and share > 0
+    gain, cost = float(value["value_of_information_usd"]), float(value["hole_cost_usd"])
+    opens = design == realised["plan_first"]
+    by_type = item.get("crossing_share_by_type")
+    return {
+        "hole_id": item["hole_id"],
+        "candidate": item["candidate"],
+        "design_id": design,
+        "region_id": item.get("region_id"),
+        "region_decided": region_decided,
+        "easting": item["easting"],
+        "northing": item["northing"],
+        "rl_m": item["rl_m"],
+        "azimuth_deg": item["azimuth_deg"],
+        "dip_deg": item["dip_deg"],
+        "planned_depth_m": item["planned_depth_m"],
+        "hit_fraction": item.get("hit_fraction"),
+        "deviated_hit_fraction": item.get("deviated_hit_fraction"),
+        "crossing_share": share,
+        "crossing_basis": item["crossing_basis"],
+        "crossing_share_by_type": json.dumps(by_type) if by_type else None,
+        "entry_m_p50": item["entry_m"],
+        "exit_m_p50": item["exit_m"],
+        "information_gain_nats": item.get("information_gain_nats"),
+        "targets_tested": "; ".join(f"{k}:{n}" for k, n in tested),
+        "go_targets_tested": name if resource else "",
+        "target": shown[1] if shown else None,
+        "target_kind": shown[0] if shown else None,
+        "target_decision": row.get("decision"),
+        "target_value_mean_usd": row.get("value_mean_usd"),
+        "target_value_p10_usd": row.get("value_p10_usd"),
+        "target_value_p50_usd": row.get("value_p50_usd"),
+        "target_value_p90_usd": row.get("value_p90_usd"),
+        "target_p_economic_low": row.get("p_economic_low"),
+        "target_p_economic_high": row.get("p_economic_high"),
+        "information_target": name,
+        "information_target_kind": kind,
+        "value_of_information_usd": gain,
+        "value_of_information_se_usd": float(value["value_of_information_se_usd"]),
+        "information_basis": INFORMATION_BASES["realisations"],
+        "value_of_information_on_miss_usd": None,
+        "types_at_overall_crossing_share": None,
+        "first_hole_of_economic_plan": opens,
+        "hole_cost_usd": cost,
+        "net_value_of_information_usd": gain - cost,
+        "hole_class": classify(resource, gain, cost, opens_plan=opens),
+    }
 
 
 #: How a hole's meeting its target enters the value of its information.
@@ -686,6 +902,45 @@ METHOD = (
     "holes. What a second hole adds by meeting a target the first misses is not valued, since "
     "the crossing shares of two holes are not known together.",
     "A hole costs its mobilisation plus its planned length at the cost per metre.",
+)
+#: The linked target's row of the targets table on the realisations basis, in words.
+TARGET_REALISED = (
+    "The linked target as the drill calculation's realisations hold it: each realisation worth "
+    "its deposit type's mean value where it holds the target in a target volume, nothing "
+    "elsewhere; the decision is the go rule's on that value and lower P(economic) now."
+)
+#: The method on the realisations basis, as the facts and the summary state it.
+METHOD_REALISED = (
+    "Value of information (Eidsvik, Mukerji and Bhattacharjya 2015) over the drill "
+    "calculation's own realisations: how much better the go rule's decision on the linked "
+    "target is made once the hole's log is known, averaged over the logs the hole could read.",
+    "The values are the drill calculation's (06_designs/Design_Values.csv), each that of the "
+    "hole drilled first and alone, given no result before it, as its economic contingent plan's "
+    "first step values it, with its Monte Carlo standard error; this run computes none, so a "
+    "hole's value here and in the plan are one number. Each realisation, drawn as a deposit "
+    "type by the deposit-type link, is worth its type's mean value over the deposit-value run's "
+    "draws where it holds the target in one of the run's target volumes and nothing elsewhere; "
+    "types the value run does not value count as worth nothing. A scenario is a realisation "
+    "drawn by its weight and the log the hole reads there through the logging channel the "
+    "designs were scored with; the log re-weights the realisations by Bayes' rule, and the gain "
+    "is what the go rule's decision pays after the log less what it pays now, both at the value "
+    "the log leaves (information_value.decision_gains).",
+    "The go rule's decision now is taken on the linked target over the same realisations, and "
+    "classes the holes. The targets each hole's predicted interval lies in, with their values "
+    "from the deposit-value run, are given for context and decide nothing.",
+    "The values of holes are alternatives, not a sum: every hole's value is of the one linked "
+    "target, and what two holes are worth together is what the contingent plan values them at.",
+    "A hole costs its mobilisation plus its planned length at the cost per metre, as the drill "
+    "calculation costed it from the same inputs.",
+)
+CLASS_RULES_REALISED = (
+    "the go rule decides the linked target a go now over the drill calculation's realisations, "
+    "the hole is aimed at a decided target volume, and it meets the target in at least one "
+    "plausible model.",
+    "is no resource hole, and the value of what it would learn drilled first and alone exceeds "
+    "its cost, or it is the first hole of the calculation's economic contingent plan, which "
+    "drills it where the plan is worth more than nothing.",
+    "neither; listed here only, never in a drill package.",
 )
 CLASS_RULES = (
     "tests a target whose deposit-value decision is go: its predicted target interval lies in "

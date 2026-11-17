@@ -2,9 +2,9 @@
 
 The stages run in order: holes, geology, surface, then the targets (``drill_targeting``), the
 hold-out tests (``drill_holdout``), the designs, which read the hold-out, with the contingent
-plan over them (``drill_adaptive``), and the sensitivity variants (``drill_holdout``). A run
-asks for some of them (``stages``); a run without designs designs nothing, in its variants
-either.
+plans over them and the economic layer (``drill_adaptive``, ``drill_economics``), and the
+sensitivity variants (``drill_holdout``). A run asks for some of them (``stages``); a run
+without designs designs nothing, in its variants either.
 """
 
 from __future__ import annotations
@@ -107,11 +107,9 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
             result["designs"] = (
                 designs["programme"].to_dict("records") if len(designs["programme"]) else []
             )
-            # The contingent plan re-weights the base run's realisations; a sensitivity
-            # variant's designs are compared by their programme alone and get none.
-            adaptive = adaptive_programme(ctx, targets, designs)
-            if adaptive is not None:
-                result["adaptive_programme"] = adaptive
+            # The contingent plans re-weight the base run's realisations; a sensitivity
+            # variant's designs are compared by their programme alone and get none, nor values.
+            result.update(adaptive_programme(ctx, targets, designs))
         if "sensitivity" in wanted and historical is not None and blind is not None:
             result["sensitivity"] = sensitivity_runs(
                 ctx,
@@ -134,6 +132,13 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
             "blind": result.get("holdout", {}).get("blind_summary"),
             "sensitivity": result.get("sensitivity"),
             "adaptive_programme": result.get("adaptive_programme"),
+            # Only a run with a deposit-type link records these, so a run without one writes
+            # the record it always wrote.
+            **{
+                key: result[key]
+                for key in ("adaptive_programme_economic", "economics")
+                if key in result
+            },
         },
     )
     return result

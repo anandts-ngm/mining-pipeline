@@ -110,6 +110,7 @@ def _link(runs, **changes) -> dict:
                 "basis": "test: the readings the catalogue's levels stand for",
             }
         },
+        "economics": "on",
         "basis": "test",
         **changes,
     }
@@ -392,3 +393,59 @@ def test_the_run_binds_what_the_link_reads_and_a_variant_cannot_set_shares_it_re
     ctx.spec["sensitivity"] = {"variants": [{"name": "own_shares", "overrides": shares}]}
     with pytest.raises(ValueError, match="own_shares"):
         drill_holdout.check_variants(ctx)
+
+
+def test_with_economics_off_the_realisations_carry_their_types_alone(tmp_path):
+    import shutil
+
+    runs = _runs(tmp_path)
+    on = _context(tmp_path, runs)
+    on.output = tmp_path / "on"
+    _targets(on)
+    # The value run is not read: the link resolves without it.
+    shutil.rmtree(runs["value"])
+    ctx = _context(tmp_path, runs, link=_link(runs, economics="off"))
+    found = _targets(ctx)
+    assert found["model"].deposit_type is not None
+    table = pd.read_csv(ctx.output / "05_targets" / "Realisations.csv")
+    assert "value_usd" not in table and not any(str(c).startswith("value_in_") for c in table)
+    # The types and every source's option are those drawn with economics on.
+    drawn = pd.read_csv(on.output / "05_targets" / "Realisations.csv")
+    for column in ("deposit_type", "group", "option_magnetics"):
+        assert (table[column] == drawn[column]).all()
+    summary = json.loads((ctx.output / "05_targets" / "Target_Summary.json").read_text())
+    block = summary["deposit_types"]
+    assert block["economics"] == "off" and block["value_run"] is None
+    assert block["valuation"] == {} and "economics is off" in block["value_rule"]
+    assert all("mean_value_usd" not in region for region in block["regions"].values())
+    bound = drill_deposit_link.deposit_link_source_paths(ctx.spec, ctx.path)
+    assert bound and not any(runs["value"] in path.parents for path in bound)
+
+
+def test_the_processing_standard_turns_economics_on_where_a_link_is_declared():
+    from types import SimpleNamespace
+
+    from mining_pipeline.core.processing_standard import standard_specification
+    from mining_pipeline.engine.workflows.drill_economics import economic_layer
+
+    def laid(targets, **document):
+        return standard_specification("drilling.calculate", {"targets": targets, **document})
+
+    link = {"hypotheses": "licence.json"}
+    assert laid({"deposit_types": link})["targets"]["deposit_types"]["economics"] == "on"
+    assert laid({"deposit_types": None})["targets"]["deposit_types"] is None
+    assert "deposit_types" not in laid({})["targets"]
+    with pytest.raises(ValueError, match="restates"):
+        laid({"deposit_types": {**link, "economics": "on"}})
+    with pytest.raises(ValueError, match="standard_exceptions"):
+        laid({"deposit_types": {**link, "economics": "off"}})
+    reason = "test: the owner reviews the geology alone first"
+    spec = laid(
+        {"deposit_types": {**link, "economics": "off"}},
+        standard_exceptions={"targets.deposit_types.economics": reason},
+    )
+    off = SimpleNamespace(block=SimpleNamespace(economics="off"))
+    layer = economic_layer(SimpleNamespace(spec=spec), off, None, {})  # ty: ignore[invalid-argument-type]
+    assert layer is not None and layer.reward is None
+    assert layer.record == {"mode": "off", "why": reason}
+    assert economic_layer(SimpleNamespace(spec=spec), None, None, {}) is None  # ty: ignore[invalid-argument-type]

@@ -16,7 +16,6 @@ import math
 import re
 import shutil
 import textwrap
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -200,8 +199,7 @@ def write_package(
                 "utf-8-sig",
             ),
         }
-    if not getattr(S, "adaptive", pd.DataFrame()).empty:
-        tables[f"{stem}_Contingent_Plan"] = (S.adaptive, "utf-8-sig")
+    tables.update(drill_package_outputs.plan_tables(S))
     near = logged_near(S)
     comparison = compare_runs(S, compare_run) if compare_run is not None else None
 
@@ -530,12 +528,6 @@ def table_pages(title, columns, rows, size=5.8, figsize=A4L, subtitle="") -> lis
     return pages
 
 
-def _text(value) -> bool:
-    """Whether a design-table cell holds text: the table's empty cells read back as NaN."""
-
-    return isinstance(value, str) and bool(value)
-
-
 def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
     def triple(r, name):
         return [
@@ -557,26 +549,10 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
                 "exit": f"{fmt_q(triple(r, 'exit_along_m'), '.1f')} along; {fmt_q(triple(r, 'exit_vertical_m'), '.1f')} vertical",
                 "minerals": r["expected_minerals"],
                 "values": r["expected_values"],
-                "class": (
-                    f"{r['hole_class']}; {r['target_tested']} "
-                    f"{_usd_m(r['target_value_mean_usd'])} "
-                    f"({_usd_m(r['target_value_p10_usd'])}-{_usd_m(r['target_value_p90_usd'])}); "
-                    f"information {_usd_m(r['value_of_information_usd'])}{_about(r)}"
-                    + (
-                        f", alternatives {r['value_alternatives'].replace('; ', ', ')}"
-                        if _text(r.get("value_alternatives"))
-                        else ""
-                    )
-                    + f"; cost {num(r['hole_cost_usd']) / 1e6:,.2f}"
-                    if _text(r.get("hole_class"))
-                    # A hole drawn because the contingent plan names it carries no class or value.
-                    else "in the contingent plan"
-                    if drill_package_outputs.contingent_role(S, {"design_id": str(r["design_id"])})
-                    else ""
-                ),
+                "class": drill_package_outputs.class_cell(S, r),
             }
         )
-    valued = "hole_class" in table
+    valued = "value_of_information_usd" in table
     columns = [
         ("Hole / design", 0.07, "hole"),
         ("Status", 0.07, "status"),
@@ -608,14 +584,7 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
         )
         + "Entry and exit along the hole and in vertical depth below the collar; hit fraction = share of plausible "
         "realisations in which the hole meets the target. Full columns in the CSV."
-        + (
-            "\nClass: a resource hole tests a target valued as a go; an exploration hole will show more than it "
-            "costs. The target's mean value with its P10-P90, the value of the hole's information with the target "
-            "it is about and its cost, in USD M. The values of holes about the same target are alternatives, not "
-            "a sum."
-            if valued
-            else ""
-        )
+        + (f"\n{drill_package_outputs.CLASS_NOTE}" if valued else "")
     )
     return table_pages(
         f"{S.title}: design table (run {S.run_id}{', ' + S.variant_label if S.variant else ''})",
@@ -636,42 +605,6 @@ def _cells(values) -> str:
     return "  ".join(f"{v:7.1f}" if np.isfinite(v) else f"{'-':>7}" for v in values)
 
 
-def _usd_m(value) -> str:
-    return f"{num(value) / 1e6:,.1f}"
-
-
-def _about(value: Mapping[Any, Any]) -> str:
-    about = value.get("information_target")
-    return f" about {about}" if isinstance(about, str) else ""
-
-
-def value_words(value: dict[str, Any]) -> str:
-    """A drawn hole's class and value: the target it tests with its value (mean, P10-P90), the
-    value of what the hole will show about the target it learns about against its cost, and the
-    other drawn holes whose value is of that target, which are its alternatives."""
-
-    target = (
-        f"{value['target_tested']}, valued at a mean of USD "
-        f"{_usd_m(value['target_value_mean_usd'])} M (P10-P90 USD {_usd_m(value['target_value_p10_usd'])}-"
-        f"{_usd_m(value['target_value_p90_usd'])} M)"
-    )
-    learn = (
-        f"the value of what it will show{_about(value)} is USD "
-        f"{_usd_m(value['value_of_information_usd'])} M against its cost of USD "
-        f"{num(value['hole_cost_usd']) / 1e3:,.0f} k"
-    )
-    others = str(value.get("value_alternatives") or "").split("; ")
-    alternatives = (
-        f" Its value and {'that' if len(others) == 1 else 'those'} of {', '.join(others)} are "
-        "of the same target: they are alternatives, not a sum."
-        if others[0]
-        else ""
-    )
-    if value["hole_class"] == "resource":
-        return f"Resource hole: it tests {target}; {learn}.{alternatives}"
-    return f"Exploration hole: it tests {target}; {learn}.{alternatives}"
-
-
 def design_lines(S: PackageScene, d: dict) -> list[str]:
     e, n, z = d["collar"]
     row, dip = d["row"], d["dip"]
@@ -682,7 +615,11 @@ def design_lines(S: PackageScene, d: dict) -> list[str]:
         "PURPOSE",
         *_wrap(d["purpose"]),
         "",
-        *(["CLASS AND VALUE", *_wrap(value_words(value)), ""] if value else []),
+        *(
+            ["CLASS AND VALUE", *_wrap(drill_package_outputs.value_words(value)), ""]
+            if value
+            else []
+        ),
         *(["CONTINGENT PLAN", *_wrap(role), ""] if role else []),
         "COLLAR AND SURVEY",
         f"  collar E {e:.1f}  N {n:.1f}  RL {z:.1f} m ({S.vertical_datum})   {d['lat']:.6f} N {d['lon']:.6f} E   EPSG:{S.epsg}",
@@ -822,7 +759,7 @@ def summary_lines(S: PackageScene) -> list[str]:
             f"({fmt_q(vertical(d['exit'], dip), '.1f')} m vertical); hit fraction {num(d['row'].get('hit_fraction')):.2f}."
         )
         value = drill_package_outputs.value_of(d)
-        out += _wrap(value_words(value), "    ") if value else []
+        out += _wrap(drill_package_outputs.value_words(value), "    ") if value else []
         out += _wrap(d["expect"][0], "    ") if d["expect"] else []
     logs = "; logs of the drilled holes near the targets with their composites" if S.holes else ""
     if declared:
@@ -838,21 +775,22 @@ def summary_lines(S: PackageScene) -> list[str]:
     in_programme = sum(d["pareto"] for d in S.designs if d["programme"])
     out += [
         "",
-        f"PARETO-OPTIMAL DESIGN OPTIONS ({len(options) + in_programme} in the run, {in_programme} of them in the "
-        "programme)",
+        f"PARETO-OPTIMAL DESIGN OPTIONS ({sum(d['pareto'] for d in S.designs)} in the run, {in_programme} of them in "
+        "the programme)"
+        + (
+            ", WITH THE OTHER DESIGNS OF THE CONTINGENT PLANS"
+            if not all(d["pareto"] for d in options)
+            else ""
+        ),
     ]
     for d in options:
         value = drill_package_outputs.value_of(d)
         out.append(
-            f"  {d['design_id']}: E {d['collar'][0]:.0f} N {d['collar'][1]:.0f}, az {d['azimuth_grid']:.0f}, dip "
+            f"  {d['design_id']}{'' if d['pareto'] else ' (contingent plan)'}: E {d['collar'][0]:.0f} N "
+            f"{d['collar'][1]:.0f}, az {d['azimuth_grid']:.0f}, dip "
             f"{d['dip']:.0f}, {d['length']:.0f} m; hit {num(d['row'].get('hit_fraction')):.2f}; entry p50 "
             f"{d['entry'][1]:.1f} m, exit p50 {d['exit'][1]:.1f} m"
-            + (
-                f"; {value['hole_class']} hole, value of information USD "
-                f"{_usd_m(value['value_of_information_usd'])} M{_about(value)}"
-                if value
-                else ""
-            )
+            + (f"; {drill_package_outputs.value_brief(value)}" if value else "")
         )
     out += drill_package_outputs.contingent_plan_lines(S)
     out += ["", "PAGES"]
@@ -1453,6 +1391,7 @@ def package_facts(
         "hole_data_files": hole_data,
         "notes": S.notes,
         "methods": drill_package_outputs.methods(D),
+        "economics": drill_package_outputs.economics_record(S),
         "inputs": drill_package_outputs.inputs(S),
     }
     for d in S.designs:

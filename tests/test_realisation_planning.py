@@ -856,7 +856,7 @@ def test_a_declared_hole_is_scored_as_the_same_searched_design_is(tmp_path):
         rng=np.random.default_rng(0),
         terrain=_terrain,
     )
-    table = declared_designs(
+    table, outcomes = declared_designs(
         ctx,
         [
             dict(declared, region_id=regions[0]["region_id"]),
@@ -875,6 +875,7 @@ def test_a_declared_hole_is_scored_as_the_same_searched_design_is(tmp_path):
     assert table.status.tolist() == ["evaluated", "region not among this run's drill regions"]
     assert table.hit_fraction.iloc[0] == pytest.approx(best["hit_fraction"])
     assert table.deviated_hit_fraction.iloc[0] > 0.3
+    assert list(outcomes) == ["PROPOSED-1"] and outcomes["PROPOSED-1"].shape[0] == model.count
     logs = pd.read_csv(tmp_path / "Declared_Predicted_Logs.csv")
     assert set(logs.drill_hole_id) == {"PROPOSED-1"}
     with pytest.raises(ValueError, match="negative down"):
@@ -1068,10 +1069,12 @@ def test_a_contingent_plan_is_drawn_from_the_searched_designs_and_written_beside
         )
         targets = {"model": model, "regions": [dict(region) for region in regions]}
         designs = design_programme(ctx, holes, targets)
-        return ctx, designs, drill_adaptive.adaptive_programme(ctx, targets, designs)
+        found = drill_adaptive.adaptive_programme(ctx, targets, designs)
+        return ctx, designs, found.get("adaptive_programme"), found
 
     # Without the deposit-type link the plan is scored by the designs' own utility.
-    ctx, designs, summary = planned("plain", None)
+    ctx, designs, summary, plain = planned("plain", None)
+    assert set(plain) == {"adaptive_programme"}
     folder = tmp_path / "plain" / "06_designs"
     record = json.loads((folder / "Adaptive_Programme.json").read_text(encoding="utf-8"))
     table = pd.read_csv(folder / "Adaptive_Programme.csv")
@@ -1082,6 +1085,9 @@ def test_a_contingent_plan_is_drawn_from_the_searched_designs_and_written_beside
     assert summary["first_hole"] in set(designs["designs"].design_id)
     assert set(table.step) <= {1, 2} and (table.step == 2).any()
     assert any(note.startswith("Contingent plan (information") for note in ctx.notes)
+    assert not (folder / "Design_Values.csv").exists()
+    assert not (folder / "Adaptive_Programme_Economic.csv").exists()
+    assert "economics" not in json.loads((folder / "Designs_Summary.json").read_text())
     # Each realisation's true width is the one the search averaged into the design's row.
     for row in designs["designs"].head(4).to_dict("records"):
         region = designs["regions"][row["region_id"]]
@@ -1091,7 +1097,7 @@ def test_a_contingent_plan_is_drawn_from_the_searched_designs_and_written_beside
     # With the link, each realisation is worth its type's mean draw where it holds the target.
     draws = pd.DataFrame({"value_usd": [0.0, 300e6, 500e6, 0.0]})
     link = SimpleNamespace(
-        block=SimpleNamespace(value_run="value"),
+        block=SimpleNamespace(value_run="value", economics="on"),
         valuations={
             "skarn": TypeValuation("valued", "open_pit", draws),
             "vein": TypeValuation("not valued"),
@@ -1110,27 +1116,82 @@ def test_a_contingent_plan_is_drawn_from_the_searched_designs_and_written_beside
         "minimum_value_usd": 50e6,
     }
     value_run = SimpleNamespace(
-        run_id="value-run", economic_inputs=inputs, decision_rule=lambda: rule
+        run_id="value-run",
+        economic_inputs=inputs,
+        decision_rule=lambda: rule,
+        facts={"economics": {"unconfirmed": ["prices.Cu"]}},
     )
     monkeypatch.setattr(deposit_value, "read_results", lambda folder: value_run)
-    _, _, summary = planned("valued", link)
+    _, designs, summary, valued = planned("valued", link)
     folder = tmp_path / "valued" / "06_designs"
-    record = json.loads((folder / "Adaptive_Programme.json").read_text(encoding="utf-8"))
-    assert record["reward"]["kind"] == "value of information" and summary["unit"] == "USD"
+    # With the link's economics on the run draws two plans with one machinery: the geological
+    # plan on the hole search's score, the same as without the link, and the economic plan.
+    geological = json.loads((folder / "Adaptive_Programme.json").read_text(encoding="utf-8"))
+    assert geological["reward"]["unit"] == summary["unit"] == "utility"
+    assert "whatever the economics" in geological["reward"]["why"]
+    pd.testing.assert_frame_equal(
+        pd.read_csv(folder / "Adaptive_Programme.csv"),
+        pd.read_csv(tmp_path / "plain" / "06_designs" / "Adaptive_Programme.csv"),
+    )
+    record = json.loads((folder / "Adaptive_Programme_Economic.json").read_text(encoding="utf-8"))
+    economic = valued["adaptive_programme_economic"]
+    assert record["reward"]["kind"] == "value of information" and economic["unit"] == "USD"
+    assert record["table"] == "Adaptive_Programme_Economic.csv"
     assert record["reward"]["cost_per_m_usd"] == 275.0
     # Half the realisations are a skarn worth USD 200 M on average and paying in half its draws,
     # the rest a vein the value run does not value: a go now, at 0.25 and USD 100 M.
     assert record["reward"]["decision_now"] == "go"
     assert record["reward"]["value_mean_usd"] == pytest.approx(100e6)
     assert record["first_hole"]["drill"] and record["values"]["adaptive_plan"]["mean"] > 0
+    for plan in (geological, record):
+        assert plan["values"]["adaptive_plan"]["se"] > 0
+    # Every searched design is valued as the economic plan's first step values it.
+    values = pd.read_csv(folder / "Design_Values.csv")
+    assert set(values.design_id) == set(designs["designs"].design_id)
+    first = values.set_index("design_id").loc[record["first_hole"]["design_id"]]
+    assert first["net_value_usd"] == record["first_hole"]["one_hole_value_at_choice"]
+    assert (
+        values["net_value_usd"]
+        == values["value_of_information_usd"] - 275.0 * values["planned_depth_m"]
+    ).all()
+    assert set(values.loc[values.candidate == "programme", "drill_hole_id"]) == set(
+        designs["programme"].drill_hole_id
+    )
+    economics = json.loads((folder / "Designs_Summary.json").read_text())["economics"]
+    assert economics == valued["economics"]
+    assert economics["mode"] == "on" and "processing standard" in economics["why"]
+    assert economics["now"]["decision_now"] == "go"
+    assert economics["economic_inputs_awaiting_confirmation"] == ["prices.Cu"]
+    assert economics["types_counted_worth_nothing"] == {"vein": pytest.approx(0.5, abs=0.05)}
+    assert economics["values"]["designs"] == len(values)
+    assert economics["economic_plan"]["first_hole"] == economic["first_hole"]
+
+    # With the link's economics off the run is what it is without the link: one plan on the
+    # search's score, and no value read or written.
+    link.block.economics = "off"
+    ctx, _, summary, off = planned("off", link)
+    folder = tmp_path / "off" / "06_designs"
+    pd.testing.assert_frame_equal(
+        pd.read_csv(folder / "Adaptive_Programme.csv"),
+        pd.read_csv(tmp_path / "plain" / "06_designs" / "Adaptive_Programme.csv"),
+    )
+    assert not (folder / "Design_Values.csv").exists()
+    assert not (folder / "Adaptive_Programme_Economic.csv").exists()
+    assert (
+        off["economics"]["mode"] == "off"
+        and "economics is off"
+        in (json.loads((folder / "Adaptive_Programme.json").read_text())["reward"]["why"])
+    )
+    link.block.economics = "on"
 
     # The ECED policy is drawn beside the lookahead plan it is valued against.
     eced = {"scenarios": 256, "result_classes": 4, "policy": "eced", "eced_holes": 3}
-    ctx, _, summary = planned("eced", link, adaptive=eced)
+    ctx, _, _, found = planned("eced", link, adaptive=eced)
+    summary = found["adaptive_programme_economic"]
     folder = tmp_path / "eced" / "06_designs"
-    record = json.loads((folder / "Adaptive_Programme.json").read_text(encoding="utf-8"))
-    table = pd.read_csv(folder / "Adaptive_Programme.csv")
-    assert record["policy"] == summary["policy"] == "eced"
+    record = json.loads((folder / "Adaptive_Programme_Economic.json").read_text(encoding="utf-8"))
+    table = pd.read_csv(folder / "Adaptive_Programme_Economic.csv")
+    assert record["policy"] == summary["policy"] == found["adaptive_programme"]["policy"]
     assert record["method"][0].startswith("ECED") and record["lookahead"]["method"]
     assert (table.policy == "eced").all() and table.hole.iloc[0] == summary["first_hole"]
     assert {"eced_policy", "adaptive_plan", "eced_over_lookahead"} <= set(record["values"])
@@ -1139,9 +1200,15 @@ def test_a_contingent_plan_is_drawn_from_the_searched_designs_and_written_beside
 
     # A value run that declares no drilling cost cannot cost a hole in money.
     value_run.economic_inputs = inputs.iloc[:1]
-    _, _, summary = planned("uncosted", link)
+    _, _, summary, found = planned("uncosted", link)
     assert summary["reward"] == "information and target metres"
-    # A specification may declare no plan.
-    _, _, summary = planned("none", None, adaptive=None)
-    assert summary is None
+    assert "adaptive_programme_economic" not in found
+    assert "no drilling costs" in found["economics"]["why_no_values"]
+    # A specification may declare no plan; with economics on its designs are valued all the same.
+    _, _, summary, found = planned("none", None, adaptive=None)
+    assert summary is None and found == {}
     assert not (tmp_path / "none" / "06_designs" / "Adaptive_Programme.csv").exists()
+    value_run.economic_inputs = inputs
+    _, _, summary, found = planned("unplanned", link, adaptive=None)
+    assert summary is None and set(found) == {"economics"}
+    assert (tmp_path / "unplanned" / "06_designs" / "Design_Values.csv").is_file()

@@ -55,8 +55,8 @@ def _check_linked_sources(block, sources_spec: dict[str, Any]) -> None:
 def _resolve_link(block: dict[str, Any], resolve):
     """The link read through the repository's own loaders: the licence's hypotheses compiled
     against their catalogue, the deposit-hypotheses run (refused where it was scored with other
-    priors), and the deposit-value run (refused where it valued another run), with the value
-    run's valuation and draws of each type at the linked target."""
+    priors), and, with economics on, the deposit-value run (refused where it valued another
+    run), with the value run's valuation and draws of each type at the linked target."""
 
     from mining_pipeline.core.interpretation.deposit_models import load_licence
     from mining_pipeline.core.interpretation.deposit_type_link import (
@@ -72,12 +72,6 @@ def _resolve_link(block: dict[str, Any], resolve):
     compiled = load_licence(resolve(link.hypotheses))
     hypotheses = read_hypotheses(resolve(link.hypotheses_run))
     hypotheses.check_licence(compiled)
-    values = read_values(resolve(link.value_run))
-    if values.facts.get("hypotheses_run") != hypotheses.run_id:
-        raise ValueError(
-            f"targets.deposit_types: {values.run_id} valued "
-            f"{values.facts.get('hypotheses_run')}, not {hypotheses.run_id}"
-        )
     kind, name = link.target.kind, link.target.name
     weights = hypotheses.posteriors(name, kind)
     if not weights:
@@ -85,6 +79,16 @@ def _resolve_link(block: dict[str, Any], resolve):
         raise ValueError(
             f"targets.deposit_types: {hypotheses.run_id} ranks no {kind} {name!r}; its "
             f"{kind}s are {sorted(ranked['target'].astype(str).unique())}"
+        )
+    if link.economics == "off":
+        return linked_types(
+            link, compiled, weights, {}, hypotheses_run=hypotheses.run_id, value_run=None
+        )
+    values = read_values(resolve(link.value_run))
+    if values.facts.get("hypotheses_run") != hypotheses.run_id:
+        raise ValueError(
+            f"targets.deposit_types: {values.run_id} valued "
+            f"{values.facts.get('hypotheses_run')}, not {hypotheses.run_id}"
         )
     types = values.target_types
     mine = types[(types["kind"] == kind) & (types["target"].astype(str) == name)]
@@ -116,7 +120,8 @@ def _resolve_link(block: dict[str, Any], resolve):
 def deposit_link_source_paths(spec: dict[str, Any], resolve) -> list[Path]:
     """The files the deposit-type link reads, in the run and in every sensitivity variant that
     declares another: the licence's hypotheses with the catalogue and mineral-systems library
-    behind them, and what the two runs' packages are read back from."""
+    behind them, and what the two runs' packages are read back from (the value run's only where
+    the link's economics is on)."""
 
     from mining_pipeline.engine.workflows import deposit_hypotheses
     from mining_pipeline.products.deposit_hypotheses import FOLDER
@@ -134,7 +139,7 @@ def deposit_link_source_paths(spec: dict[str, Any], resolve) -> list[Path]:
         found += deposit_hypotheses.source_paths(
             {"hypotheses": str(licence), "detail_areas": []}, licence.parent
         )
-        for key, patterns in (
+        runs = (
             (
                 "hypotheses_run",
                 (
@@ -155,7 +160,8 @@ def deposit_link_source_paths(spec: dict[str, Any], resolve) -> list[Path]:
                     "tables/economic_inputs.csv",
                 ),
             ),
-        ):
+        )
+        for key, patterns in runs[:1] if block.get("economics") == "off" else runs:
             # The run's record is named whether or not it is there, so a run folder that is
             # missing is refused with the calculation's other missing inputs.
             folder = resolve(block[key])
@@ -202,12 +208,13 @@ TYPE_GROUPS = (
 def _realisation_types(
     ctx: Context, out: Path, model, regions, sources, link, *, minimum_cells: int, note: bool
 ) -> dict[str, Any]:
-    """Each realisation's deposit type, interpretation group, option of every source and
-    deposit, and whether it holds the target in each target volume and what that is worth
-    there (``Realisations.csv``), with the summary the run records of them.
+    """Each realisation's deposit type, interpretation group, option of every source and, with
+    the link's economics on, its deposit, and whether it holds the target in each target volume
+    and what that is worth there (``Realisations.csv``), with the summary the run records of
+    them. With economics off no deposit is drawn and nothing is valued.
 
     The deposits are drawn from a generator of their own, so they change no other draw of the
-    run. Where a linked source's own declared reading shares stand apart from what the types
+    run, nor does leaving them out. Where a linked source's own declared reading shares stand apart from what the types
     draw (they are not read), a run note says so."""
 
     from mining_pipeline.core.interpretation.deposit_type_link import (
@@ -219,8 +226,11 @@ def _realisation_types(
 
     names = model.deposit_types
     kinds = model.deposit_type
-    deposits = realisation_deposits(
-        kinds, names, link.valuations, np.random.default_rng((ctx.seed, 81))
+    valued = link.value_run is not None
+    deposits = (
+        realisation_deposits(kinds, names, link.valuations, np.random.default_rng((ctx.seed, 81)))
+        if valued
+        else pd.DataFrame({"deposit_type": [names[k] for k in kinds]})
     )
     table = pd.DataFrame(
         {
@@ -234,19 +244,19 @@ def _realisation_types(
         }
     )
     table = pd.concat([table, deposits.drop(columns="deposit_type")], axis=1)
-    value = deposits["value_usd"].to_numpy(float)
     weights = model.weights
     held = {}
     for region, flags in held_in_regions(model.target, regions, minimum_cells).items():
-        worth = np.where(flags, value, 0.0)
         table[f"target_in_{region}"] = flags
-        table[f"value_in_{region}_usd"] = worth
         held[region] = {
             "share_holding_target": float(weights @ flags),
             "share_holding_target_by_type": model.share_by_type(flags),
-            "mean_value_usd": float(weights @ worth),
-            "share_worth_more_than_nothing": float(weights @ (worth > 0)),
         }
+        if valued:
+            worth = np.where(flags, deposits["value_usd"].to_numpy(float), 0.0)
+            table[f"value_in_{region}_usd"] = worth
+            held[region]["mean_value_usd"] = float(weights @ worth)
+            held[region]["share_worth_more_than_nothing"] = float(weights @ (worth > 0))
     table.to_csv(out / "Realisations.csv", index=False)
     record = link.record()
     for source in sources:
@@ -272,11 +282,18 @@ def _realisation_types(
         ),
         "groups": TYPE_GROUPS,
         "group_names": list(model.group_names),
-        "value_rule": VALUE_RULE,
+        "value_rule": VALUE_RULE if valued else ECONOMICS_OFF,
         "held_rule": HELD_RULE,
         "regions": held,
         "file": "Realisations.csv",
     }
+
+
+#: What the realisations hold where the link's economics is off, as the records state it.
+ECONOMICS_OFF = (
+    "The link's economics is off: the realisations carry their deposit types alone, the value "
+    "run is not read and no realisation holds a deposit or a value."
+)
 
 
 def _shares(shares: dict[str, float]) -> str:

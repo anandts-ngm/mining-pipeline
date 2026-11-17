@@ -53,6 +53,7 @@ from mining_pipeline.core.drilling.package_models import (
     straight_trace,
     vertical,
 )
+from mining_pipeline.core.drilling.package_plans import RunPlans, drawn_designs, read_plans
 from mining_pipeline.core.drilling.trench_tables import endpoint_trenches, trench_id, trench_zones
 
 __all__ = ["PackageScene", "PackageSettings", "load_scene"]
@@ -108,6 +109,11 @@ class PackageSettings(BaseModel):
         default_factory=dict, description="label of each drawn hole, keyed by its id in the run"
     )
     renumber_by: Literal["none", "hit"] = "none"
+    economics_filter: bool = Field(
+        default=False,
+        description="with hole values, draw only the holes they class as resource or "
+        "exploration holes (package_plans.drawn_designs); off, they inform and choose nothing",
+    )
     hole_data: bool = Field(
         default=False, description="write the data each drawn hole was read from (Hole_Data/)"
     )
@@ -208,10 +214,10 @@ class PackageScene:
     composite_ranges: dict[str, tuple[float, float]]
     designs: list[dict[str, Any]]
     hole_values: pd.DataFrame | None
-    #: The run's contingent plan (``Adaptive_Programme.csv``), empty where it made none, and the
-    #: values its record compares it with (``Adaptive_Programme.json`` ``values``).
-    adaptive: pd.DataFrame
-    adaptive_values: dict[str, Any]
+    #: The facts of the hole-value run (``Hole_Value_Facts.json``), where one was given.
+    hole_value_facts: dict[str, Any] | None
+    #: The run's contingent plans and economics record (``package_plans.read_plans``).
+    plans: RunPlans
 
     def resolve(self, value) -> Path:
         return beside(value, self.spec_path.parent)
@@ -322,6 +328,7 @@ def load_scene(
     terrain_run: Path | None = None,
     geology_run: Path | None = None,
     hole_values: pd.DataFrame | None = None,
+    hole_value_facts: dict[str, Any] | None = None,
 ) -> PackageScene:
     """Read a finished drill calculation for drawing.
 
@@ -330,12 +337,13 @@ def load_scene(
     paths resolve beside it. The magnetics along each design are sampled here, so the
     expectations quote each model's own cells. ``magnetics_run``, ``terrain_run`` and
     ``geology_run``, sealed runs of the area, add a structure sheet (:func:`_read_structure`).
-    ``hole_values``, the table of a ``drilling.hole-value`` run of this run, leaves out the holes
-    not worth drilling and gives each drawn hole its class and value.
+    ``hole_values``, the table of a ``drilling.hole-value`` run of this run with its facts
+    ``hole_value_facts``, gives each drawn hole its class and value, and with
+    ``economics_filter`` leaves out the holes not worth drilling (``package_plans``).
     """
 
     S = PackageScene()
-    S.hole_values = hole_values
+    S.hole_values, S.hole_value_facts = hole_values, hole_value_facts
     if hole_values is not None and settings.variant:
         raise ValueError("hole values are those of the run's own designs, not a variant's")
     S.settings, S.run, S.spec_path, S.cache = settings, Path(run), Path(spec_path), Path(cache)
@@ -1054,22 +1062,6 @@ def collar_azimuths(S: PackageScene, e, n, z, azimuth_grid: float) -> dict[str, 
     }
 
 
-def _with_planned(held: pd.DataFrame, whole: pd.DataFrame, planned: set[str]) -> pd.DataFrame:
-    """``held`` with the rows of ``whole`` the contingent plan names that it left out, in
-    ``whole``'s order."""
-
-    if not len(whole) or not planned:
-        return held
-    ids = set(held["design_id"].astype(str)) if len(held) else set()
-    wanted = whole["design_id"].astype(str)
-    order = {design: i for i, design in enumerate(wanted)}
-    added = whole[wanted.isin(planned - ids)]
-    if not len(added):
-        return held
-    joined = pd.concat([held, added], ignore_index=True)
-    return joined.iloc[np.argsort([order[str(d)] for d in joined["design_id"]], kind="stable")]
-
-
 def _build_designs(S: PackageScene) -> None:
     folder = S.design_root / "06_designs"
     settings = S.settings
@@ -1082,12 +1074,7 @@ def _build_designs(S: PackageScene) -> None:
         return pd.DataFrame()
 
     tables = design_tables(folder, settings.declared, read)
-    S.adaptive = pd.DataFrame() if settings.declared else read("Adaptive_Programme.csv")
-    S.adaptive_values = {}
-    record = folder / "Adaptive_Programme.json"
-    if not S.adaptive.empty and record.is_file():
-        S.inputs.append(("designs: Adaptive_Programme.json", record, True))
-        S.adaptive_values = json.loads(record.read_text(encoding="utf-8")).get("values") or {}
+    S.plans = read_plans(folder, read, S.inputs, declared=bool(settings.declared))
     programme, pareto = tables.programme, tables.pareto
     logs, grade_intervals, grade_bins = tables.logs, tables.grade_intervals, tables.grade_bins
     if programme.empty:
@@ -1095,23 +1082,17 @@ def _build_designs(S: PackageScene) -> None:
             f"{S.run_id} designed no hole, so the package has nothing to draw; its "
             f"{folder.name} stage says why (Designs_Summary.json, Search_Coverage.csv)"
         )
-    if S.hole_values is not None:
-        from mining_pipeline.core.economics.information_value import worth_drilling
-
-        kept = worth_drilling(S.hole_values, S.run_id, programme, pareto)
-        # A hole the contingent plan names is drawn whatever the hole values class it as: the plan
-        # may drill it, and a package that told the reader to drill a hole it does not show would
-        # be incomplete. Such a hole carries no class or value, as the package names no hole not
-        # worth drilling.
-        planned = {str(hole) for hole in S.adaptive.get("hole", [])} - {"stop"}
-        programme, pareto = (
-            _with_planned(held, whole, planned)
-            for held, whole in zip(kept, (programme, pareto), strict=True)
-        )
+    pareto_ids = set(pareto.design_id.astype(str)) if len(pareto) else set()
+    # Read through design_tables' own input already, so not recorded again.
+    every = folder / "Design_Options.csv"
+    options = pd.read_csv(every) if every.is_file() and not settings.declared else pd.DataFrame()
+    programme, pareto = drawn_designs(
+        programme, pareto, options, S.hole_values, S.plans,
+        filtered=settings.economics_filter, run_id=S.run_id,
+    )  # fmt: skip
     programme = renumbered(S, programme)
     rows = drawn_rows(programme, pareto)
     S.designs = []
-    pareto_ids = set(pareto.design_id) if len(pareto) else set()
     for i, (row, in_programme) in enumerate(rows):
         e, n = float(row["easting"]), float(row["northing"])
         z = num(row.get("rl_m"))
@@ -1126,7 +1107,7 @@ def _build_designs(S: PackageScene) -> None:
             "row": row,
             "programme": in_programme,
             "index": i,
-            "pareto": row["design_id"] in pareto_ids,
+            "pareto": str(row["design_id"]) in pareto_ids,
             "collar": [e, n, z],
             "dip": -abs(float(row["dip_deg"])),
             "length": float(row["planned_depth_m"]),
@@ -1141,6 +1122,8 @@ def _build_designs(S: PackageScene) -> None:
             + f", design {d['design_id']})"
             if in_programme
             else f"{name} (Pareto-optimal option)"
+            if d["pareto"]
+            else f"{name} (a design of the contingent plan)"
         )
         d["label"] = settings.labels.get(run_id or name, d["label"])
         d.update(collar_azimuths(S, e, n, z, float(row["azimuth_deg"])))

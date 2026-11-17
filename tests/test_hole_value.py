@@ -828,3 +828,167 @@ def test_the_operation_binds_its_runs_and_specification(project, tmp_path):
     operation.run(ctx)
     report = operation.qaqc(ctx)
     assert any(item.decision.name == "PENDING" for item in report.items)
+
+
+def _realised(
+    drill: Path,
+    gains: dict[str, float],
+    *,
+    decision: str = "undecided",
+    plan_first: str | None = None,
+    plan_drills: bool = True,
+    mode: str = "on",
+    value_run: str = "value",
+) -> None:
+    """The drill calculation's own values of its designs and its economics record, as a run
+    with its deposit-type link's economics on writes them (``drill_economics``)."""
+
+    designs = drill / "06_designs"
+    lengths = {"TV01-0001": 200.0, "TV02-0001": 250.0, "TV03-0001": 200.0, "TV02-0002": 300.0}
+    rows = []
+    for design, gain in gains.items():
+        cost = 5_000.0 + 275.0 * lengths.get(design, 200.0)
+        rows.append(
+            {
+                "design_id": design,
+                "value_of_information_usd": gain,
+                "value_of_information_se_usd": gain / 10.0,
+                "hole_cost_usd": cost,
+                "net_value_usd": gain - cost,
+            }
+        )
+    pd.DataFrame(rows).to_csv(designs / "Design_Values.csv", index=False)
+    record = {
+        "mode": mode,
+        "why": "test",
+        "value_run": value_run,
+        "now": {
+            "value_mean_usd": 4.0e8,
+            "p_economic_low": 0.2,
+            "weight_not_valued": 0.17,
+            "decision_now": decision,
+            "cost_per_m_usd": 275.0,
+            "cost_per_hole_usd": 5_000.0,
+        },
+        "values": {"file": "Design_Values.csv"},
+        "types_counted_worth_nothing": {"intrusion_related_gold": 0.17},
+        "economic_plan": {"first_hole": plan_first, "drill_first_hole": plan_drills}
+        if plan_first
+        else None,
+    }
+    (designs / "Designs_Summary.json").write_text(json.dumps({"economics": record}))
+    summary = drill / "05_targets" / "Target_Summary.json"
+    found = json.loads(summary.read_text(encoding="utf-8"))
+    found["deposit_types"] = {"target": {"kind": "area", "name": "Porphyry ground"}}
+    summary.write_text(json.dumps(found), encoding="utf-8")
+
+
+#: The drill calculation's values of its designs: the first worth more than its cost, the
+#: programme's second and the inclined option unable to change any decision, the third worth
+#: less than its cost.
+GAINS = {
+    "TV01-0001": 2.0e6,
+    "TV02-0001": 0.0,
+    "TV03-0001": 1.0e4,
+    "TV02-0002": 0.0,
+    "DECL-1": 0.0,
+}
+
+
+def test_holes_take_the_drill_calculation_s_own_values_where_it_recorded_them(tmp_path):
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    spec, inputs = _inputs(tmp_path)
+    _realised(inputs["drill_run"], GAINS, plan_first="TV03-0001")
+    result = execute(spec, tmp_path / "out", **inputs)
+    holes = pd.read_csv(tmp_path / "out" / "Hole_Values.csv", dtype={"design_id": str})
+    holes = holes.set_index("design_id")
+    # Every value is the calculation's, its plan's first step, and nothing is drawn here.
+    for design, gain in GAINS.items():
+        assert holes.loc[design, "value_of_information_usd"] == gain
+        assert holes.loc[design, "value_of_information_se_usd"] == gain / 10.0
+    assert holes["information_basis"].str.startswith("realisations").all()
+    assert set(holes["information_target"]) == {"Porphyry ground"}
+    # The target is undecided over the realisations, so no hole is a resource hole: a hole
+    # worth more than its cost explores, and so does the economic plan's first hole, which the
+    # plan drills although alone it is worth less than its cost. A hole that can change no
+    # decision is worth nothing and is not worth drilling.
+    assert holes["hole_class"].to_dict() == {
+        "TV01-0001": "exploration",
+        "TV03-0001": "exploration",
+        "TV02-0001": "not worth drilling",
+        "TV02-0002": "not worth drilling",
+        "DECL-1": "not worth drilling",
+    }
+    assert holes.loc["TV03-0001", "first_hole_of_economic_plan"]
+    assert holes["net_value_of_information_usd"].to_dict()["TV03-0001"] < 0
+    assert holes.loc["TV01-0001", "hole_cost_usd"] == pytest.approx(5_000 + 275 * 200)
+    # The targets each hole tests stay as context, valued by the deposit-value run.
+    assert holes.loc["TV01-0001", "target"] == "Porphyry ground"
+    targets = pd.read_csv(tmp_path / "out" / "Target_Information.csv")
+    assert len(targets) == 1
+    row = targets.iloc[0]
+    assert (row["target"], row["decision"], row["best_hole"]) == (
+        "Porphyry ground",
+        "undecided",
+        "TH-01",
+    )
+    assert row["programme_value_of_information_usd"] == 2.0e6
+    facts = json.loads((tmp_path / "out" / "Hole_Value_Facts.json").read_text(encoding="utf-8"))
+    assert facts["basis"] == "realisations" and "readings" not in facts
+    assert facts["economics"]["types_counted_worth_nothing"] == {"intrusion_related_gold": 0.17}
+    assert "economic contingent plan" in facts["classes"]["exploration"]
+    assert "first step" in " ".join(facts["method"])
+    assert result["basis"] == "realisations" and "realisations" in result["qualification"]
+    summary = (tmp_path / "out" / "Hole_Value_Summary.md").read_text(encoding="utf-8")
+    assert "Basis: the drill calculation's own values (economics on: test)." in summary
+    assert "intrusion_related_gold (17% of the realisations)" in summary
+    assert "first hole is TV03-0001" in summary
+
+
+def test_with_the_target_a_go_over_the_realisations_its_crossing_holes_are_resource_holes(
+    tmp_path,
+):
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    spec, inputs = _inputs(tmp_path)
+    _realised(inputs["drill_run"], GAINS, decision="go")
+    execute(spec, tmp_path / "out", **inputs)
+    holes = pd.read_csv(tmp_path / "out" / "Hole_Values.csv").set_index("design_id")
+    # Each hole aimed at a decided volume that meets the target in some plausible model drills
+    # for a resource, whatever its value; the declared hole meets it in none.
+    assert holes.loc["TV02-0001", "hole_class"] == "resource"
+    assert holes.loc["TV02-0002", "hole_class"] == "resource"
+    assert holes.loc["DECL-1", "hole_class"] == "not worth drilling"
+    # Without the plan drilling it, the hole worth less than its cost is not worth drilling.
+    _realised(inputs["drill_run"], GAINS, plan_first="TV03-0001", plan_drills=False)
+    execute(spec, tmp_path / "again", **inputs)
+    holes = pd.read_csv(tmp_path / "again" / "Hole_Values.csv").set_index("design_id")
+    assert holes.loc["TV03-0001", "hole_class"] == "not worth drilling"
+
+
+def test_the_drill_calculation_s_values_are_read_only_as_it_made_them(tmp_path):
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    spec, inputs = _inputs(tmp_path)
+    drill = inputs["drill_run"]
+    _realised(drill, GAINS, mode="off")
+    with pytest.raises(ValueError, match="economics off"):
+        execute(spec, tmp_path / "off", **inputs)
+    _realised(drill, GAINS, value_run="other-value")
+    with pytest.raises(ValueError, match="against other-value, not value"):
+        execute(spec, tmp_path / "other", **inputs)
+    economics = tmp_path / "mine_economics.json"
+    document = json.loads(economics.read_text(encoding="utf-8"))
+    _realised(drill, GAINS)
+    document["drilling"]["cost_per_m"]["value"] = 300.0
+    economics.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ValueError, match="costed its designs at USD 275.0 a metre"):
+        execute(spec, tmp_path / "costs", **inputs)
+
+
+def test_the_first_hole_of_a_plan_worth_drilling_is_worth_drilling():
+    assert iv.classify(False, 0.0, 1e5) == "not worth drilling"
+    assert iv.classify(False, 0.0, 1e5, opens_plan=True) == "exploration"
+    assert iv.classify(False, 2e5, 1e5) == "exploration"
+    assert iv.classify(True, -1.0, 1e5) == "resource"

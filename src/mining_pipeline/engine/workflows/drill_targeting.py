@@ -885,7 +885,7 @@ def declared_designs(
     search,
     channel,
     out: Path,
-) -> pd.DataFrame:
+) -> tuple[pd.DataFrame, dict[str, np.ndarray]]:
     """Holes proposed outside the search (``designs.declared``), forecast as programme holes are.
 
     Each declared hole names the target region it is aimed at (``region_id``) and is scored on
@@ -894,12 +894,13 @@ def declared_designs(
     region the run did not make is recorded with that reason instead. A declared hole's
     information gain is that of its log read through the run's ``channel``, estimated on the
     run's one stream, which no estimate uses up, and its deviated paths and grades are drawn
-    from generators of its own, so declaring holes changes no other result of the run.
+    from generators of its own, so declaring holes changes no other result of the run. Returns
+    the table and each evaluated hole's predicted log in every realisation, by its id.
     """
 
     from mining_pipeline.core.drilling.planning import declared_design, deviation_intervals
 
-    rows, logs, grade_bins, grade_runs = [], [], [], []
+    rows, logs, grade_bins, grade_runs, outcomes = [], [], [], [], {}
     ids = [str(item.get("hole_id")) for item in declared]
     if len(set(ids)) != len(ids):
         raise ValueError(f"designs.declared repeats a hole_id: {ids}")
@@ -945,6 +946,7 @@ def declared_designs(
         )
         row["status"] = "evaluated"
         rows.append(row)
+        outcomes[row["design_id"]] = outcome
         if grade is not None and grade.models:
             bins, runs = programme_grades(ctx, grade, row, search, index=index, stream=63)
             grade_bins.append(bins)
@@ -970,7 +972,7 @@ def declared_designs(
         pd.concat(grade_runs, ignore_index=True).to_csv(
             out / "Declared_Predicted_Grade_Intervals.csv", index=False
         )
-    return table
+    return table, outcomes
 
 
 def design_programme(
@@ -993,7 +995,9 @@ def design_programme(
     on the historical ``holdout`` table (``drill_holdout.holdout_predictions``) where it has a
     withheld interval, and declared in ``designs.search`` otherwise. ``Designs_Summary.json``
     records which, with the counts behind an estimate. The searched regions, the search and the
-    channel are returned with the designs for the contingent plan (``drill_adaptive``).
+    channel are returned with the designs for the contingent plan (``drill_adaptive``), and the
+    declared holes with their predicted logs, which the economic layer values beside them
+    (``drill_economics``).
     """
 
     import geopandas as gpd
@@ -1121,8 +1125,9 @@ def design_programme(
             model.grid,
             reach_m=float(inventory.get("reach_m", 0.0)),
         ).to_csv(out / "Target_Bodies.csv", index=False)
+    declared, declared_outcomes = pd.DataFrame(), {}
     if spec.get("declared"):
-        declared_designs(
+        declared, declared_outcomes = declared_designs(
             ctx,
             spec["declared"],
             {region["region_id"]: region for region in drill_regions},
@@ -1224,6 +1229,8 @@ def design_programme(
         "regions": searched_regions,
         "search": search,
         "channel": channel,
+        "declared": declared,
+        "declared_outcomes": declared_outcomes,
     }
 
 

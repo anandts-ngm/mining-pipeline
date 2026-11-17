@@ -15,12 +15,14 @@ catalogue row summed over the group's levels (:class:`target_model.DepositTypes`
 source's own group shares are the types' mixture of these rows, the options are drawn as often
 over all realisations as without the link; what changes is that they now go with a type.
 
-Every realisation also holds one deposit of its type, drawn from the draws of the
+Where the link's economics is on (``economics``, the processing standard's default), every
+realisation also holds one deposit of its type, drawn from the draws of the
 ``interpretation.deposit-value`` run the link names, which valued the same deposit-hypotheses
 run (:func:`realisation_deposits`). Its value is that draw's value at the linked target's mining
 method, nothing for a type without commodities, and nothing, recorded as not valued, for a type
 the run does not value, as the value run counts them. A realisation whose target is absent from
-a target volume holds no deposit there (:func:`held_in_regions`).
+a target volume holds no deposit there (:func:`held_in_regions`). With economics off the
+realisations carry their types alone: no value run is read and no deposit is drawn.
 """
 
 from __future__ import annotations
@@ -104,7 +106,10 @@ class DepositTypeLink(Contract):
     run that valued it, ``target`` the area or body whose relative weights are the prior over
     types, ``include_barren`` whether the barren model is one of the types (left out, every
     realisation is a deposit type and the prior is the weights over the deposit models), and
-    ``sources`` the linked sources by name.
+    ``sources`` the linked sources by name. ``economics`` (``on``, the processing standard's
+    default, or ``off``) says whether the realisations also hold the value run's deposits, from
+    which the drill calculation values its holes and draws an economic contingent plan; with
+    ``off`` the value run is named but not read, and the calculation is geological alone.
     """
 
     hypotheses: str = Field(min_length=1)
@@ -113,6 +118,7 @@ class DepositTypeLink(Contract):
     target: LinkedTarget
     include_barren: bool
     sources: dict[str, LinkedSource] = Field(min_length=1)
+    economics: Literal["on", "off"]
     basis: str = Field(min_length=1)
 
 
@@ -135,12 +141,13 @@ class TypeValuation:
 
 @dataclass(frozen=True)
 class LinkedTypes:
-    """A resolved link: the block, the runs it read, the types with how each linked source
-    follows them, and how each type is valued."""
+    """A resolved link: the block, the runs it read (no value run with economics off), the
+    types with how each linked source follows them, and how each type is valued (none with
+    economics off)."""
 
     block: DepositTypeLink
     hypotheses_run: str
-    value_run: str
+    value_run: str | None
     barren: str
     types: DepositTypes
     valuations: Mapping[str, TypeValuation]
@@ -169,6 +176,7 @@ class LinkedTypes:
             "value_run": self.value_run,
             "target": self.block.target.model_dump(),
             "include_barren": self.block.include_barren,
+            "economics": self.block.economics,
             "barren": self.barren,
             "prior": dict(zip(names, self.types.prior.tolist(), strict=True)),
             "sources": sources,
@@ -209,10 +217,11 @@ def linked_types(
     valuations: Mapping[str, TypeValuation],
     *,
     hypotheses_run: str,
-    value_run: str,
+    value_run: str | None,
 ) -> LinkedTypes:
     """The link resolved against the licence's compiled hypotheses (``compiled``), the linked
-    target's relative ``weights`` and the value run's ``valuations`` of its types.
+    target's relative ``weights`` and the value run's ``valuations`` of its types, which every
+    type must have unless no value run was read (``value_run`` ``None``, economics off).
 
     Each linked source's group probability under a type is the type's catalogue row for the
     source's kind summed over the levels the group stands for. A kind the catalogue does not
@@ -220,7 +229,7 @@ def linked_types(
 
     prior = type_prior(weights, compiled.barren, include_barren=block.include_barren)
     names = tuple(prior)
-    missing = sorted(set(names) - set(valuations))
+    missing = sorted(set(names) - set(valuations)) if value_run is not None else []
     if missing:
         raise ValueError(f"{value_run} does not value the linked target's types {missing}")
     linked: dict[str, dict[str, np.ndarray]] = {}
@@ -254,7 +263,7 @@ def linked_types(
         value_run=value_run,
         barren=compiled.barren,
         types=DepositTypes(names, np.array([prior[kind] for kind in names]), linked),
-        valuations={kind: valuations[kind] for kind in names},
+        valuations={kind: valuations[kind] for kind in names if kind in valuations},
     )
 
 

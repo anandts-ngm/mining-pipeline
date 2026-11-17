@@ -6,12 +6,14 @@ Written beside the operation's records, as the drill calculation writes its tabl
 - ``Hole_Values.csv``: every candidate (programme holes, the other searched options and the
   declared holes), ranked by class and then by the value of its information less its cost,
   with the target that value is of and the other candidates whose value is of the same target;
-- ``Target_Information.csv``: every target a candidate tests, with its value and decision, the
-  value of a crossing hole's information about it and the part of it the floor on P(economic)
-  turns away, the evidence a hole reads that the target has not already shown, whether the
-  floor alone holds it back, how far the family-weighted update drifts from an exact one, and
-  its one value at programme level: that of the best of the holes whose value is of it, which
-  are alternatives;
+- ``Target_Information.csv``: by the targets basis, every target a candidate tests, with its
+  value and decision, the value of a crossing hole's information about it and the part of it
+  the floor on P(economic) turns away, the evidence a hole reads that the target has not already
+  shown, whether the floor alone holds it back, how far the family-weighted update drifts from
+  an exact one, and its one value at programme level: that of the best of the holes whose value
+  is of it, which are alternatives; by the realisations basis, the linked target as the drill
+  calculation's realisations hold it, with the go rule's decision now and its value at
+  programme level;
 - ``Hole_Value_Facts.json`` (everything above with every setting, cost and source) and
   ``Hole_Value_Summary.md``.
 
@@ -25,7 +27,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +39,7 @@ __all__ = [
     "FACTS",
     "HOLES",
     "QUALIFICATION",
+    "QUALIFICATION_REALISED",
     "TARGETS",
     "HoleValues",
     "read_hole_values",
@@ -66,6 +69,25 @@ QUALIFICATION = (
     "of the same target are alternatives and are never added. Nothing here is a resource or a "
     "reserve, and no tonnage comes from geophysics."
 )
+#: The qualification where the values are the drill calculation's own, over its realisations.
+QUALIFICATION_REALISED = (
+    "Value of information before drilling, over the drill calculation's own plausible "
+    "realisations, as its economic contingent plan values a first hole. Each realisation is a "
+    "deposit type drawn by the deposit-hypotheses run's relative weights (its posterior under "
+    "the catalogue's drafted likelihoods and the licence's priors, not a probability of "
+    "discovery), worth, where it holds the target in a target volume, the mean conditional "
+    "value of a deposit of its type from the deposit-value run (each deposit drawn from the "
+    "published USGS grade-tonnage models and valued as a mine by its after-tax net present "
+    "value at the decision to pursue the target, nothing where that is not positive); types "
+    "the deposit-value run does not value count as worth nothing, so the values are lower "
+    "bounds by their share. What a hole would log is its predicted log in each realisation "
+    "read through the logging channel the designs were scored with. The go rule's minimum "
+    "value is read as the cost of pursuing a target, and a value of information below zero "
+    "means that following the rule after the hole is expected to pay less than following it "
+    "now. Every hole's value is of the one linked target; the values of holes are alternatives "
+    "and are never added. Nothing here is a resource or a reserve, and no tonnage comes from "
+    "geophysics."
+)
 #: How the values of holes into one target are read, above the summary's tables.
 ALTERNATIVES = (
     "A hole's value of information is of the one target named with it. The values of holes "
@@ -93,15 +115,23 @@ def _thousands(value: Any) -> str:
     return f"{number / 1e3:,.0f}" if math.isfinite(number) else "-"
 
 
+def qualification(facts: Mapping[str, Any]) -> str:
+    """The qualification of a run's values, by what they rest on (``basis``)."""
+
+    return QUALIFICATION_REALISED if facts.get("basis") == "realisations" else QUALIFICATION
+
+
 def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFrame) -> str:
     drilling = facts["drilling"]
+    realised = facts.get("basis") == "realisations"
     lines = [
         f"# {facts['project']}: drill holes by value of information",
         "",
         facts["status"],
         "",
-        QUALIFICATION,
+        qualification(facts),
         "",
+        *(_economics_lines(facts["economics"]) if realised else []),
         f"Runs: drill calculation {facts['runs']['drill_run']}, deposit value "
         f"{facts['runs']['value_run']}, deposit hypotheses {facts['runs']['hypotheses_run']}.",
         "",
@@ -138,7 +168,25 @@ def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFram
             f"{others if isinstance(others, str) and others else 'none'} | "
             f"{_thousands(row.hole_cost_usd)} |"
         )
-    if len(targets):
+    if len(targets) and realised:
+        lines += [
+            "",
+            "## Target",
+            "",
+            "| Target | Kind | Decision now | Mean value now, USD M | Lower P(economic) now | "
+            "Holes whose value is of it (alternatives) | Value at programme level (best hole), "
+            "USD M |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        for row in targets.itertuples():
+            best = f" ({row.best_hole})" if isinstance(row.best_hole, str) else ""
+            lines.append(
+                f"| {row.target} | {row.kind} | {row.decision} | "
+                f"{_millions(row.value_mean_usd)} | {row.p_economic_low:.3f} | "
+                f"{row.holes_valued_on_it or 'none'} | "
+                f"{_millions(row.programme_value_of_information_usd)}{best} |"
+            )
+    elif len(targets):
         lines += [
             "",
             "## Targets tested",
@@ -164,6 +212,45 @@ def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFram
     return "\n".join(lines) + "\n"
 
 
+def _economics_lines(economics: Mapping[str, Any]) -> list[str]:
+    """What the drill calculation's values rest on: its economics mode and why, the deposit
+    types counted as worth nothing and the economic plan's first hole."""
+
+    worthless = economics.get("types_counted_worth_nothing") or {}
+    plan = economics.get("economic_plan") or {}
+    return [
+        f"Basis: the drill calculation's own values (economics {economics['mode']}: "
+        f"{economics['why']}).",
+        "",
+        *(
+            [
+                "Types the deposit-value run does not value, counted as worth nothing: "
+                + ", ".join(
+                    f"{name} ({share:.0%} of the realisations)" for name, share in worthless.items()
+                )
+                + ".",
+                "",
+            ]
+            if worthless
+            else []
+        ),
+        *(
+            [
+                f"The economic contingent plan's first hole is {plan['first_hole']}"
+                + (
+                    ""
+                    if plan.get("drill_first_hole")
+                    else ", whose plan is worth no more than its cost"
+                )
+                + ".",
+                "",
+            ]
+            if plan.get("first_hole")
+            else []
+        ),
+    ]
+
+
 def write_hole_values(
     output: Path, *, holes: pd.DataFrame, targets: pd.DataFrame, facts: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -180,7 +267,7 @@ def write_hole_values(
         "holes": holes.to_dict("records"),
         "targets": targets.to_dict("records"),
         "alternatives": ALTERNATIVES,
-        "qualification": QUALIFICATION,
+        "qualification": qualification(facts),
     }
     atomic_bytes(
         output / FACTS,
@@ -209,7 +296,8 @@ def write_hole_values(
             if isinstance(row["best_hole"], str)
         },
         "outputs": [HOLES, TARGETS, FACTS, SUMMARY],
-        "qualification": QUALIFICATION,
+        "basis": facts.get("basis"),
+        "qualification": qualification(facts),
     }
 
 
@@ -223,12 +311,15 @@ def _plain(value):
 
 @dataclass(frozen=True)
 class HoleValues:
-    """A finished ``drilling.hole-value`` run: its id, the drill run it valued, and every
-    candidate hole's row (``Hole_Values.csv``)."""
+    """A finished ``drilling.hole-value`` run: its id, the drill run it valued, every candidate
+    hole's row (``Hole_Values.csv``) and its facts (``Hole_Value_Facts.json``), whose ``basis``
+    says what the values rest on and whose ``status`` whether the economic inputs are
+    confirmed."""
 
     run_id: str
     drill_run: str
     holes: pd.DataFrame
+    facts: Mapping[str, Any] = field(default_factory=dict)
 
     def drawn(self, design_ids: Sequence[str]) -> list[str]:
         """Those of ``design_ids`` worth putting in a package: the resource and exploration
@@ -246,4 +337,4 @@ def read_hole_values(folder: Path) -> HoleValues:
     folder, run_id = sheet_package.run_folder(Path(folder), "drilling.hole-value", FACTS)
     facts = json.loads((folder / FACTS).read_text(encoding="utf-8"))
     holes = pd.read_csv(folder / HOLES, dtype={"design_id": str, "hole_id": str})
-    return HoleValues(run_id, str(facts["runs"]["drill_run"]), holes)
+    return HoleValues(run_id, str(facts["runs"]["drill_run"]), holes, facts)

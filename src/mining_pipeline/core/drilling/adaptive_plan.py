@@ -103,6 +103,8 @@ __all__ = [
     "ContingentPlan",
     "InformationReward",
     "ValueReward",
+    "first_step_values",
+    "one_hole_values",
     "plan_programme",
     "result_weights",
     "searched",
@@ -182,11 +184,12 @@ VALUE_BASIS = (
 )
 #: The information reward as the records state it.
 INFORMATION_BASIS = (
-    "The realisations carry no deposit type and value, so the plan is scored by the designs' own "
-    "utility (planning.select_programme): the information its logs give about the "
-    "interpretation groups (nats) plus each hole's true width of target over the reference "
-    "target length, less each hole's length over the reference length and, where crossing "
-    "weights are declared, its crossing penalty, each at a weight of one. It is not money."
+    "The plan is scored by the designs' own utility (planning.select_programme), the hole "
+    "search's score, whatever deposit values the realisations carry: the information its logs "
+    "give about the interpretation groups (nats) plus each hole's true width of target over the "
+    "reference target length, less each hole's length over the reference length and, where "
+    "crossing weights are declared, its crossing penalty, each at a weight of one. It is not "
+    "money."
 )
 
 
@@ -236,11 +239,10 @@ def plan_programme(
     by_id = {c.design_id: c for c in candidates}
     order = {c.design_id: i for i, c in enumerate(candidates)}
 
-    alone = {}
-    for hole in candidates:
-        alone[hole.design_id] = float(search.gains(search.choice, [hole], None).mean())
-        alone[hole.design_id] -= search.cost(hole)
-        search.choice.cache.pop((hole.design_id, 0), None)
+    alone = {
+        key: found["gain"] - found["cost"]
+        for key, found in one_hole_values(search, candidates).items()
+    }
     ranked = sorted(candidates, key=lambda c: (-alone[c.design_id], order[c.design_id]))
     search.rank = {hole.design_id: i for i, hole in enumerate(ranked)}
     planned = [by_id[d] for d in programme if d in by_id]
@@ -269,6 +271,7 @@ def plan_programme(
     fixed, fixed_value = best_fixed(search, found, nexts, alone, by_id)
     values, table = _evaluate(search, root, fixed, planned[: settings.depth], programme, greedy)
     record = _record(search, found[root_id], root, trees, values, first, nexts)
+    record["first_hole"]["one_hole_value_at_choice"] = alone[root_id]
     record["values"]["best_fixed_plan"]["holes"] = [hole.design_id for hole in fixed]
     record["values"]["best_fixed_plan"]["at_choice"] = fixed_value
     if "fixed_programme" in record["values"]:
@@ -321,6 +324,59 @@ def searched(
         bin_m=float(bin_m),
         cells=np.asarray(reward.cells(), dtype=np.int64),
     )
+
+
+def one_hole_values(search: Search, holes: Sequence[Candidate]) -> dict[str, dict[str, float]]:
+    """Each of ``holes`` valued as a contingent plan's first step values it: drilled first and
+    alone, on the choice stream's scenarios, given no result before it. ``gain`` is its mean
+    gain against drilling nothing, ``se`` that mean's Monte Carlo standard error and ``cost``
+    what the hole costs; the plan ranks its candidates by ``gain - cost``."""
+
+    found = {}
+    for hole in holes:
+        gain = search.gains(search.choice, [hole])
+        found[hole.design_id] = {
+            "gain": float(gain.mean()),
+            "se": _mean_se(gain)[1],
+            "cost": search.cost(hole),
+        }
+        # A first hole's logs are read again only for the few searched to a second hole.
+        search.choice.cache.pop((hole.design_id, 0), None)
+    return found
+
+
+def first_step_values(
+    candidates: Sequence[Candidate],
+    weights,
+    reward,
+    *,
+    channel: LoggingChannel,
+    class_names: Sequence[str],
+    bin_m: float,
+    settings: AdaptiveSettings,
+    seed: Sequence[int],
+) -> dict[str, dict[str, float]]:
+    """Every one of ``candidates`` valued as the contingent plan of the same ``seed`` and
+    ``settings`` values it at its first step (:func:`one_hole_values`), whether or not the plan
+    searches it.
+
+    The holes need not be the plan's candidates: the choice stream draws its realisations first
+    and then the numbers of each step bin by bin, so a hole's first step reads the same scenarios
+    and numbers whatever the other holes beside it and however many bins the longest of them has.
+    A hole the plan searches is therefore valued here exactly as the plan values it."""
+
+    search = searched(
+        candidates,
+        weights,
+        reward,
+        channel=channel,
+        class_names=class_names,
+        bin_m=bin_m,
+        settings=settings,
+        seed=seed,
+        minimum_separation_m=0.0,
+    )
+    return one_hole_values(search, candidates)
 
 
 def _shortlist(ranked: list[Candidate], count: int, kept: list[Candidate]) -> list[Candidate]:

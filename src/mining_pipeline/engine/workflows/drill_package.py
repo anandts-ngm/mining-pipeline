@@ -44,8 +44,10 @@ def execute(
     folder (the specification's when not given). ``compare_run``, another run of the same area,
     adds a page and a table of what changed. ``magnetics_run``, ``terrain_run`` and
     ``geology_run``, sealed runs of the area, add a structure sheet. ``value_run``, a
-    ``drilling.hole-value`` run of ``drill_run``, draws only its resource and exploration holes,
-    each with its class, the value of the target it tests and the value of its information.
+    ``drilling.hole-value`` run of ``drill_run``, gives each drawn hole its class, the value of
+    the target it tests and the value of its information, and draws every design of the run's
+    contingent plans; with ``economics_filter`` it draws only its resource and exploration holes
+    (``package_plans.drawn_designs``).
     ``satellite_run``, a ``remote-sensing.process`` run, adds its natural colour as the plans'
     faded background.
     """
@@ -80,7 +82,8 @@ def execute(
             magnetics_run=Path(magnetics_run).resolve() if magnetics_run else None,
             terrain_run=Path(terrain_run).resolve() if terrain_run else None,
             geology_run=Path(geology_run).resolve() if geology_run else None,
-            hole_values=values,
+            hole_values=values.holes if values is not None else None,
+            hole_value_facts=dict(values.facts) if values is not None else None,
         )
         # A file the package read inside another run is that run's output, so the lineage
         # follows the run; the files outside any run are the package's own.
@@ -111,8 +114,7 @@ def execute(
 
 
 def _hole_values(drill_run: Path, value_run: Path | None):
-    """The candidate holes of a ``drilling.hole-value`` run, refused unless it valued
-    ``drill_run``."""
+    """A ``drilling.hole-value`` run, refused unless it valued ``drill_run``."""
 
     if value_run is None:
         return None
@@ -123,7 +125,7 @@ def _hole_values(drill_run: Path, value_run: Path | None):
     _folder, drill_id = run_folder(drill_run, "drilling.calculate", "Operation_Native_Spec.json")
     if values.drill_run != drill_id:
         raise ValueError(f"{values.run_id} valued the holes of {values.drill_run}, not {drill_id}")
-    return values.holes
+    return values
 
 
 #: The parameters that name where the package's Sources come from, beside its PackageSettings.

@@ -503,3 +503,92 @@ def test_holes_too_close_are_never_planned_together():
     for a, b in itertools.combinations(set(planned), 2):
         assert {a, b} != {"A", "B0"}
     assert set(plan.table.loc[plan.table.step == 2, "hole"]) == {"stop"}
+
+
+def test_a_design_s_value_is_the_plan_s_first_step_whatever_is_valued_beside_it():
+    from mining_pipeline.core.drilling.adaptive_plan import (
+        first_step_values,
+        one_hole_values,
+        searched,
+    )
+
+    holes, value, _ = _random_set(3)
+    channel = LoggingChannel(0.1, 0.4, 0.1)
+    plan = _plan(holes, value, channel=channel, result_classes=4)
+    count = len(holes[0].outcome)
+    weights = np.full(count, 1.0 / count)
+    settings = AdaptiveSettings.declared({"scenarios": 256, "result_classes": 4})
+    assert settings is not None
+    # A hole longer than any the plan searches, as a declared hole may be: its stream reads more
+    # bins, and the plan's holes must still read the numbers the plan read.
+    rng = np.random.default_rng(9)
+    longer = _hole(
+        "LONG",
+        rng.integers(0, 3, (count, BINS + 4)),
+        20.0,
+        at=5000.0,
+        flags=rng.integers(0, 2, (count, BINS + 4)),
+    )
+    found = first_step_values(
+        [*holes, longer],
+        weights,
+        value,
+        channel=channel,
+        class_names=NAMES,
+        bin_m=10.0,
+        settings=settings,
+        seed=(7, 91),
+    )
+    first = plan.record["first_hole"]
+    item = found[first["design_id"]]
+    assert item["gain"] - item["cost"] == first["one_hole_value_at_choice"]
+    own = searched(
+        holes,
+        weights,
+        value,
+        channel=channel,
+        class_names=NAMES,
+        bin_m=10.0,
+        settings=settings,
+        seed=(7, 91),
+        minimum_separation_m=50.0,
+    )
+    alone = one_hole_values(own, holes)
+    assert all(found[hole.design_id] == alone[hole.design_id] for hole in holes)
+    assert found["LONG"]["se"] >= 0 and np.isfinite(found["LONG"]["gain"])
+
+
+def test_a_design_that_can_change_no_decision_is_worth_nothing():
+    from mining_pipeline.core.drilling.adaptive_plan import first_step_values
+
+    holes, reward, count = _zones()
+    found = first_step_values(
+        holes,
+        np.full(count, 1.0 / count),
+        reward,
+        channel=LoggingChannel(),
+        class_names=ZONES,
+        bin_m=10.0,
+        settings=AdaptiveSettings(scenarios=256),
+        seed=(5, 91),
+    )
+    # Every zone holds the deposit in half its ground, so reading the zone leaves the target's
+    # value where it is: the go now stays a go after every result, and the hole is worth exactly
+    # nothing. Alone, a hole that tells whether the deposit is in one zone leaves the target
+    # worth more than the minimum whatever it logs, so it too is worth exactly nothing.
+    for hole in ("Z", "D0"):
+        assert found[hole]["gain"] == 0.0 and found[hole]["se"] == 0.0
+        assert found[hole]["cost"] == 1e5
+    # A hole that tells the state apart turns away the half of the ground worth nothing.
+    state = _state()
+    reveal = first_step_values(
+        [_hole("A", state, 100.0, at=0.0)],
+        np.full(len(state), 1.0 / len(state)),
+        _value_reward(),
+        channel=LoggingChannel(),
+        class_names=NAMES,
+        bin_m=10.0,
+        settings=AdaptiveSettings(scenarios=256),
+        seed=(5, 91),
+    )["A"]
+    assert reveal["gain"] == pytest.approx(0.5 * 50e6, rel=0.1) and reveal["se"] > 0

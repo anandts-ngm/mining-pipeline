@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -485,9 +486,12 @@ def _hole_values(folder, classes: dict[str, str], drill_run: str = "test-run"):
     (folder / "Operation_Facts.json").write_text(
         json.dumps({"operation": "drilling.hole-value"}), encoding="utf-8"
     )
-    (folder / "Hole_Value_Facts.json").write_text(
-        json.dumps({"runs": {"drill_run": drill_run}}), encoding="utf-8"
-    )
+    facts = {
+        "runs": {"drill_run": drill_run},
+        "basis": "realisations",
+        "status": "PROVISIONAL: 3 economic inputs await the owner's confirmation",
+    }
+    (folder / "Hole_Value_Facts.json").write_text(json.dumps(facts), encoding="utf-8")
     pd.DataFrame(
         [
             {
@@ -509,16 +513,15 @@ def _hole_values(folder, classes: dict[str, str], drill_run: str = "test-run"):
     return folder
 
 
-def test_a_package_given_hole_values_draws_only_the_holes_worth_drilling(tmp_path):
+def test_with_the_economics_filter_a_package_draws_only_the_holes_worth_drilling(tmp_path):
     from mining_pipeline.products.drill_package import design_lines
 
     spec, run = _synthetic_run(tmp_path)
     classes = {"D-0001": "resource", "D-0002": "not worth drilling", "D-0003": "exploration"}
     values = _hole_values(tmp_path / "values", classes)
     out = tmp_path / "package"
-    result = execute(
-        spec, run, out, area="Test", declination_date="2026-10-28", dpi=30, value_run=values
-    )
+    filtered: Any = {"area": "Test", "declination_date": "2026-10-28", "economics_filter": True}
+    result = execute(spec, run, out, dpi=30, value_run=values, **filtered)
     # The hole not worth drilling is left out; the others carry their class and value.
     assert result["designs"] == ["AR-01"]
     table = pd.read_csv(out / "package" / "tables" / "Test_Design_Table.csv")
@@ -538,7 +541,9 @@ def test_a_package_given_hole_values_draws_only_the_holes_worth_drilling(tmp_pat
         "Class and value" in statement and "alternatives, not a sum" in statement
         for statement in facts["methods"]
     )
-    settings = PackageSettings(area="Test", declination_date="2026-10-28")
+    assert any("(economics_filter on)" in statement for statement in facts["methods"])
+    assert facts["economics"]["economics_filter"] is True
+    settings = PackageSettings(**filtered)
     scene = load_scene(
         spec, run, settings, tmp_path / "cache", hole_values=pd.read_csv(values / "Hole_Values.csv")
     )
@@ -562,22 +567,125 @@ def test_a_package_given_hole_values_draws_only_the_holes_worth_drilling(tmp_pat
             spec,
             run,
             tmp_path / "other",
-            area="Test",
-            declination_date="2026-10-28",
             value_run=_hole_values(tmp_path / "other_values", classes, drill_run="other-run"),
+            **filtered,
         )
     with pytest.raises(ValueError, match="no programme hole of test-run"):
         execute(
             spec,
             run,
             tmp_path / "none",
-            area="Test",
-            declination_date="2026-10-28",
             value_run=_hole_values(
                 tmp_path / "none_values",
                 {"D-0001": "not worth drilling", "D-0002": "not worth drilling"},
             ),
+            **filtered,
         )
+
+
+def _plan_rows(first: str, then: str, unit: str) -> pd.DataFrame:
+    """A contingent plan in the run's table shape: ``first``, then ``then`` or stop."""
+
+    common = {
+        "unit": unit,
+        "logged_classes": "volcanic 0-200 m",
+        "logged_mineralised": "",
+        "result_probability": 0.5,
+        "target_met_after": 0.5,
+        "hole_value": 1.0e6 if unit == "USD" else 1.0,
+        "plan_value_given_result": 2.0e6 if unit == "USD" else 2.0,
+    }
+    return pd.DataFrame(
+        [
+            {**common, "step": 1, "branch": "1", "hole": first},
+            {**common, "step": 2, "branch": "1/R1", "hole": then},
+            {**common, "step": 2, "branch": "1/R2", "hole": "stop"},
+        ]
+    )
+
+
+def test_without_the_filter_hole_values_inform_and_every_planned_design_is_drawn(tmp_path):
+    from mining_pipeline.products.drill_package import design_lines, summary_lines
+
+    spec, run = _synthetic_run(tmp_path)
+    designs = run / "06_designs"
+    # A searched design off the Pareto front that only the economic plan names.
+    options = pd.read_csv(designs / "Design_Options.csv")
+    other = _design("D-0004", "", 600300.0, 5400400.0, 180.0, hit=0.5, pareto_optimal=False)
+    pd.concat([options, pd.DataFrame([other])]).to_csv(designs / "Design_Options.csv", index=False)
+    _plan_rows("D-0001", "D-0003", "utility").to_csv(
+        designs / "Adaptive_Programme.csv", index=False
+    )
+    _plan_rows("D-0004", "D-0002", "USD").to_csv(
+        designs / "Adaptive_Programme_Economic.csv", index=False
+    )
+    economics = {
+        "mode": "on",
+        "why": "the processing standard's default where a deposit-type link is declared",
+        "types_counted_worth_nothing": {"intrusion_related_gold": 0.17},
+    }
+    (designs / "Designs_Summary.json").write_text(json.dumps({"economics": economics}))
+    classes = {
+        "D-0001": "resource",
+        "D-0002": "not worth drilling",
+        "D-0003": "exploration",
+        "D-0004": "not worth drilling",
+    }
+    values = _hole_values(tmp_path / "values", classes)
+    out = tmp_path / "package"
+    result = execute(
+        spec, run, out, area="Test", declination_date="2026-10-28", dpi=30, value_run=values
+    )
+    # Every programme hole is drawn whatever its value, and so is every design a plan names.
+    assert result["designs"] == ["AR-01", "AR-02"]
+    table = pd.read_csv(out / "package" / "tables" / "Test_Design_Table.csv")
+    assert list(table.design_id) == ["D-0001", "D-0002", "D-0003", "D-0004"]
+    # Each carries its value; a hole whose value does not exceed its cost carries no class.
+    assert table.hole_class.fillna("").tolist() == ["resource", "", "exploration", ""]
+    assert list(table.value_of_information_usd) == [1.2e7] * 4
+    facts = json.loads(
+        (out / "package" / "Test_Drill_Design_Package_Facts.json").read_text(encoding="utf-8")
+    )
+    assert facts["economics"] == {
+        "drill_run_economics": "on",
+        "why": economics["why"],
+        "basis": "realisations",
+        "status": "PROVISIONAL: 3 economic inputs await the owner's confirmation",
+        "economics_filter": False,
+        "types_counted_worth_nothing": {"intrusion_related_gold": 0.17},
+    }
+    mode = next(s for s in facts["methods"] if "(economics_filter off)" in s)
+    assert "intrusion_related_gold, 17% of the realisations" in mode and "PROVISIONAL" in mode
+    assert any("economic contingent plan values its first hole" in s for s in facts["methods"])
+    assert any(s.startswith("Contingent plans: the run draws two") for s in facts["methods"])
+    tables = out / "package" / "tables"
+    assert (tables / "Test_Contingent_Plan.csv").is_file()
+    assert (tables / "Test_Contingent_Plan_Economic.csv").is_file()
+    settings = PackageSettings(area="Test", declination_date="2026-10-28")
+    scene = load_scene(
+        spec,
+        run,
+        settings,
+        tmp_path / "cache",
+        hole_values=pd.read_csv(values / "Hole_Values.csv"),
+    )
+    drawn = {d["design_id"]: d for d in scene.designs}
+    assert drawn["D-0004"]["label"] == "D-0004 (a design of the contingent plan)"
+    # The package names no hole as not worth drilling: the value is given without a label.
+    text = " ".join(" ".join(design_lines(scene, drawn["D-0002"])).split())
+    assert "CLASS AND VALUE It tests Test area, valued at a mean of USD 2,500.0 M" in text
+    assert "the value of what it will show about Test area is USD 12.0 M" in text
+    assert "Hole 2 of the economic contingent plan where" in text
+    assert "not worth" not in text.lower()
+    text = " ".join(" ".join(design_lines(scene, drawn["D-0004"])).split())
+    assert "The first hole of the run's economic contingent plan." in text
+    # Both plans are told, the geological first.
+    words = " ".join(" ".join(summary_lines(scene)).split())
+    geological = words.index("CONTINGENT PLAN, GEOLOGICAL (in the units of the hole search's")
+    economic = words.index("CONTINGENT PLAN, ECONOMIC (value of information, USD; the ")
+    assert geological < economic
+    assert "Test_Contingent_Plan_Economic table" in words
+    assert "not worth" not in words.lower()
 
 
 def test_the_run_s_contingent_plan_is_told_on_the_summary_and_the_design_pages(tmp_path):
@@ -648,7 +756,6 @@ def test_the_run_s_contingent_plan_is_told_on_the_summary_and_the_design_pages(t
     assert "CONTINGENT PLAN Hole 2 of the contingent plan where AR-01 (design D-0001)" in text
     for retired in ("no-go", "undecided"):
         assert retired not in words and retired not in text
-    from typing import Any
 
     from mining_pipeline.products.drill_package_outputs import methods
 
@@ -660,7 +767,7 @@ def test_the_run_s_contingent_plan_is_told_on_the_summary_and_the_design_pages(t
     assert not any("ECED" in statement for statement in methods(drawing))
     # A package of declared holes draws no plan.
     declared = PackageSettings(area="Test", declination_date="2026-10-28", declared=["V-1"])
-    assert load_scene(spec, run, declared, tmp_path / "cache2").adaptive.empty
+    assert not load_scene(spec, run, declared, tmp_path / "cache2").plans.drawn()
 
     # A plan drawn by ECED says so, how many holes its policy drills, and how many of a group's
     # results take the next action the table gives.
@@ -1213,19 +1320,28 @@ def test_a_hole_the_contingent_plan_names_is_drawn_whatever_its_hole_value(tmp_p
             {**common, "step": 2, "branch": "1/R2", "hole": "stop"},
         ]
     ).to_csv(run / "06_designs" / "Adaptive_Programme.csv", index=False)
-    settings = PackageSettings(area="Test", declination_date="2026-10-28")
+    settings = PackageSettings(area="Test", declination_date="2026-10-28", economics_filter=True)
     scene = load_scene(
         spec, run, settings, tmp_path / "cache", hole_values=pd.read_csv(values / "Hole_Values.csv")
     )
     drawn = {d["design_id"]: d for d in scene.designs}
-    # D-0002 is not worth drilling by its value, but the plan may drill it, so it is drawn, in
-    # the run's order, with no class or value.
+    # With the economics filter, D-0002 is not worth drilling by its value, but the plan may
+    # drill it, so it is drawn, in the run's order, with no class or value.
     assert list(drawn) == ["D-0001", "D-0002", "D-0003"]
     assert isinstance(drawn["D-0001"]["row"].get("value"), dict)
     assert not isinstance(drawn["D-0002"]["row"].get("value"), dict)
     # The whole package draws it, its design-table class saying only that the plan names it.
     out = tmp_path / "package"
-    execute(spec, run, out, area="Test", declination_date="2026-10-28", dpi=30, value_run=values)
+    execute(
+        spec,
+        run,
+        out,
+        area="Test",
+        declination_date="2026-10-28",
+        dpi=30,
+        value_run=values,
+        economics_filter=True,
+    )
     table = pd.read_csv(out / "package" / "tables" / "Test_Design_Table.csv")
     assert list(table.design_id) == ["D-0001", "D-0002", "D-0003"]
     assert table.hole_class.isna().tolist() == [False, True, False]

@@ -47,13 +47,19 @@ from mining_pipeline.products.drill_package_structure import (
 )
 
 __all__ = [
+    "CLASS_NOTE",
     "SourceSettings",
+    "class_cell",
     "closing_sheets",
     "contingent_plan_lines",
     "contingent_role",
     "design_stage",
+    "economics_record",
     "layers",
     "methods",
+    "plan_tables",
+    "value_brief",
+    "value_words",
     "write_outputs",
 ]
 
@@ -97,16 +103,117 @@ VALUE_COLUMNS = {
 VALUE_FIELDS = (*VALUE_COLUMNS, "value_alternatives")
 
 
+#: The classes a package names; a hole the hole values class otherwise carries its value with no
+#: class, as the package names no hole as not worth drilling.
+NAMED_CLASSES = ("resource", "exploration")
+#: What the design table page's class column holds, under its table.
+CLASS_NOTE = (
+    "Class: a resource hole tests a target valued as a go; an exploration hole will show more than "
+    "it costs, or opens the economic contingent plan. The target's mean value with its P10-P90, "
+    "the value of the hole's information with the target it is about and its cost, in USD M. The "
+    "values of holes about the same target are alternatives, not a sum."
+)
+
+
 def value_of(d: dict) -> dict[str, Any]:
-    """A drawn hole's class and value (``VALUE_FIELDS``), or nothing without hole values."""
+    """A drawn hole's class and value (``VALUE_FIELDS``), or nothing without hole values; the
+    class is left empty unless it is one the package names (``NAMED_CLASSES``)."""
 
     value = d["row"].get("value")
     if not isinstance(value, dict):
         return {}
-    return {
-        **{name: value.get(key) for name, key in VALUE_COLUMNS.items()},
-        "value_alternatives": "; ".join(d.get("value_alternatives", ())),
-    }
+    found = {name: value.get(key) for name, key in VALUE_COLUMNS.items()}
+    if found["hole_class"] not in NAMED_CLASSES:
+        found["hole_class"] = ""
+    return {**found, "value_alternatives": "; ".join(d.get("value_alternatives", ()))}
+
+
+def _text(value) -> bool:
+    """Whether a design-table cell holds text: the table's empty cells read back as NaN."""
+
+    return isinstance(value, str) and bool(value)
+
+
+def usd_m(value) -> str:
+    number = num(value)
+    return f"{number / 1e6:,.1f}" if np.isfinite(number) else "-"
+
+
+def about(value) -> str:
+    target = value.get("information_target")
+    return f" about {target}" if isinstance(target, str) else ""
+
+
+def value_words(value: dict[str, Any]) -> str:
+    """A drawn hole's class and value: the target it tests with its value (mean, P10-P90), the
+    value of what the hole will show about the target it learns about against its cost, and the
+    other drawn holes whose value is of that target, which are its alternatives. A hole of no
+    class the package names carries its value with no class."""
+
+    tested = value.get("target_tested")
+    target = (
+        f"it tests {tested}, valued at a mean of USD {usd_m(value['target_value_mean_usd'])} M "
+        f"(P10-P90 USD {usd_m(value['target_value_p10_usd'])}-"
+        f"{usd_m(value['target_value_p90_usd'])} M)"
+        if _text(tested)
+        else "its predicted interval lies in no valued target"
+    )
+    learn = (
+        f"the value of what it will show{about(value)} is USD "
+        f"{usd_m(value['value_of_information_usd'])} M against its cost of USD "
+        f"{num(value['hole_cost_usd']) / 1e3:,.0f} k"
+    )
+    others = [name for name in str(value.get("value_alternatives") or "").split("; ") if name]
+    alternatives = (
+        f" Its value and {'that' if len(others) == 1 else 'those'} of {', '.join(others)} are of "
+        "the same target: they are alternatives, not a sum."
+        if 0 < len(others) <= 3
+        else f" Its value and those of the {len(others)} other drawn holes valued on the same "
+        "target are alternatives, not a sum."
+        if others
+        else ""
+    )
+    label = {"resource": "Resource hole: ", "exploration": "Exploration hole: "}.get(
+        str(value.get("hole_class") or ""), ""
+    )
+    sentence = f"{target}; {learn}."
+    return (label + sentence if label else sentence[0].upper() + sentence[1:]) + alternatives
+
+
+def value_brief(value: dict[str, Any]) -> str:
+    """A drawn option's class and value in a few words, for the summary's list of options."""
+
+    kind = f"{value['hole_class']} hole, " if _text(value.get("hole_class")) else ""
+    return (
+        f"{kind}value of information USD {usd_m(value['value_of_information_usd'])} M{about(value)}"
+    )
+
+
+def class_cell(S: PackageScene, r) -> str:
+    """The design table page's class column for the design-table row ``r``: its class where it
+    has one the package names, the target it tests with that target's mean and P10-P90, the
+    value of its information with the target it is about and its alternatives, and its cost; a
+    hole drawn because a contingent plan names it, with no value, says only that."""
+
+    if not np.isfinite(num(r.get("value_of_information_usd"))):
+        named = contingent_role(S, {"design_id": str(r["design_id"])})
+        return "in the contingent plan" if named else ""
+    tested = (
+        f"{r['target_tested']} {usd_m(r['target_value_mean_usd'])} "
+        f"({usd_m(r['target_value_p10_usd'])}-{usd_m(r['target_value_p90_usd'])}); "
+        if _text(r.get("target_tested"))
+        else ""
+    )
+    alternatives = (
+        f", alternatives {r['value_alternatives'].replace('; ', ', ')}"
+        if _text(r.get("value_alternatives"))
+        else ""
+    )
+    return (
+        (f"{r['hole_class']}; " if _text(r.get("hole_class")) else "")
+        + f"{tested}information {usd_m(r['value_of_information_usd'])}{about(r)}{alternatives}"
+        + f"; cost {num(r['hole_cost_usd']) / 1e6:,.2f}"
+    )
 
 
 def design_stage(d: dict) -> str:
@@ -130,7 +237,7 @@ def _plan_amount(value, unit: str, se=None) -> str:
 
 
 def _plan_hole(S: PackageScene, design_id: str) -> str:
-    """A design of the contingent plan by the name the package draws it under, if drawn."""
+    """A design of a contingent plan by the name the package draws it under, if drawn."""
 
     drawn = {d["design_id"]: d["name"] for d in S.designs}
     name = drawn.get(design_id)
@@ -161,18 +268,41 @@ def _plan_result(S: PackageScene, plan: pd.DataFrame, row) -> str:
     return f"{words} ({left})"
 
 
-def contingent_plan_lines(S: PackageScene) -> list[str]:
-    """The run's contingent plan in words for the summary page: the first hole and, for each
-    group of its results, the next hole or stop, with their probabilities and expected values
-    (``Adaptive_Programme.csv``); nothing where the run made no plan."""
+def _drawn_plans(S: PackageScene) -> list[tuple[str, pd.DataFrame, dict[str, Any]]]:
+    """The run's plans as the package names them: each with its kind (``geological``,
+    ``economic``) where the run drew two, else no kind, its table and its values."""
 
+    plans = getattr(S, "plans", None)
+    drawn = plans.drawn() if plans is not None else []
+    return drawn if len(drawn) > 1 else [("", table, values) for _, table, values in drawn]
+
+
+def plan_tables(S: PackageScene) -> dict[str, tuple[pd.DataFrame, str]]:
+    """The tables of the run's contingent plans the package writes, by name."""
+
+    return {
+        f"{S.stem}_Contingent_Plan{'_Economic' if kind == 'economic' else ''}": (table, "utf-8-sig")
+        for kind, table, _ in _drawn_plans(S)
+    }
+
+
+def contingent_plan_lines(S: PackageScene) -> list[str]:
+    """The run's contingent plans in words for the summary page, the geological first: each
+    one's first hole and, for each group of its results, the next hole or stop, with their
+    probabilities and expected values (``Adaptive_Programme.csv``,
+    ``Adaptive_Programme_Economic.csv``); nothing where the run made no plan."""
+
+    out = []
+    for kind, plan, values in _drawn_plans(S):
+        out += _plan_lines(S, plan, values, kind)
+    return out
+
+
+def _plan_lines(S: PackageScene, plan: pd.DataFrame, values, kind: str) -> list[str]:
     import textwrap
 
-    plan = getattr(S, "adaptive", None)
-    if plan is None or plan.empty:
-        return []
     unit = str(plan["unit"].iloc[0])
-    kind = (
+    reward = (
         "value of information, USD"
         if unit == "USD"
         else "in the units of the hole search's score: information about the interpretations "
@@ -180,10 +310,11 @@ def contingent_plan_lines(S: PackageScene) -> list[str]:
     )
     first = plan[plan["step"] == 1].iloc[0]
     eced = "policy" in plan and str(first["policy"]) == "eced"
+    table = f"{S.stem}_Contingent_Plan{'_Economic' if kind == 'economic' else ''}"
     out = [
         "",
-        f"CONTINGENT PLAN ({'ECED policy; ' if eced else ''}{kind}; the {S.stem}_Contingent_Plan "
-        "table)",
+        f"CONTINGENT PLAN{', ' + kind.upper() if kind else ''} ({'ECED policy; ' if eced else ''}"
+        f"{reward}; the {table} table)",
     ]
     opening = (
         f"First hole {_plan_hole(S, str(first['hole']))}; "
@@ -198,7 +329,6 @@ def contingent_plan_lines(S: PackageScene) -> list[str]:
             first["plan_value_given_result"], unit, first.get("plan_value_given_result_se")
         )
     )
-    values = getattr(S, "adaptive_values", None) or {}
     programme = values.get("fixed_programme")
     adapting = values.get("eced_over_programme" if eced else "adaptive_over_programme")
     if programme and adapting:
@@ -240,20 +370,39 @@ def contingent_plan_lines(S: PackageScene) -> list[str]:
 
 
 def contingent_role(S: PackageScene, d: dict) -> str:
-    """Where a drawn design stands in the run's contingent plan, in words, or nothing."""
+    """Where a drawn design stands in the run's contingent plans, in words, or nothing."""
 
-    plan = getattr(S, "adaptive", None)
-    if plan is None or plan.empty:
-        return ""
-    rows = plan[plan["hole"].astype(str) == d["design_id"]]
-    if rows.empty:
-        return ""
-    if (rows["step"] == 1).any():
-        return "The first hole of the run's contingent plan."
-    return " ".join(
-        f"Hole {int(row['step'])} of the contingent plan where {_plan_result(S, plan, row)}."
-        for _, row in rows.iterrows()
-    )
+    found = []
+    for kind, plan, _ in _drawn_plans(S):
+        rows = plan[plan["hole"].astype(str) == d["design_id"]]
+        name = f"{kind} contingent plan" if kind else "contingent plan"
+        if (rows["step"] == 1).any():
+            found.append(f"The first hole of the run's {name}.")
+            continue
+        found += [
+            f"Hole {int(row['step'])} of the {name} where {_plan_result(S, plan, row)}."
+            for _, row in rows.iterrows()
+        ]
+    return " ".join(found)
+
+
+def economics_record(S: PackageScene) -> dict[str, Any]:
+    """Which economics the package was drawn with and why: the drill calculation's mode and
+    reason, the hole-value run's basis and status, whether the hole values filter the drawn
+    holes, and what the values rest on (the deposit types counted as worth nothing)."""
+
+    plans = getattr(S, "plans", None)
+    run = plans.economics if plans is not None else None
+    facts = getattr(S, "hole_value_facts", None) or {}
+    valued = getattr(S, "hole_values", None) is not None
+    return {
+        "drill_run_economics": (run or {}).get("mode"),
+        "why": (run or {}).get("why"),
+        "basis": facts.get("basis") if valued else None,
+        "status": facts.get("status") if valued else None,
+        "economics_filter": bool(S.settings.economics_filter) if valued else None,
+        "types_counted_worth_nothing": (run or {}).get("types_counted_worth_nothing", {}),
+    }
 
 
 # ---- the GeoPackage ----------------------------------------------------------------------------
@@ -839,6 +988,127 @@ def closing_sheets(D: PackageDrawing, provenance, stem: str) -> list[sheet_packa
     )  # fmt: skip
 
 
+#: How a hole's class and value were taken, by what the hole-value run's values rest on.
+VALUE_METHODS = {
+    "targets": "Class and value: each hole's row of the drilling.hole-value run drawn with the "
+    "package. A resource hole's predicted target interval lies in an area or passes through a "
+    "body the deposit-value run values as a go; an exploration hole's value of information "
+    "(Eidsvik, Mukerji and Bhattacharjya 2015: what the go rule's decision on the target it "
+    "learns about pays after each of its possible results less what the decision now pays, "
+    "averaged over the results by the target's relative weights and taken times its hit "
+    "fraction) exceeds its cost, its length at the declared cost per metre and its cost per "
+    "hole. Target values are the mean and P10-P90 of the deposit-value run, from published "
+    "grade-tonnage models. Each hole's value of information is of one target, named with it; "
+    "the values of holes whose value is of the same target are alternatives, not a sum, since "
+    "a second hole into a target reads the same kinds of evidence as the first, and each hole "
+    "names the other drawn holes valued on its target.",
+    "realisations": "Class and value: each hole's row of the drilling.hole-value run drawn with "
+    "the package, which takes the drill calculation's own value of each design: the value of "
+    "the hole's information drilled first and alone, as the run's economic contingent plan "
+    "values its first hole (Eidsvik, Mukerji and Bhattacharjya 2015: what the go rule's "
+    "decision on the linked target pays after the hole's log less what it pays now, averaged "
+    "over the logs the hole could read in the run's realisations, each worth its deposit "
+    "type's mean value from published grade-tonnage models where it holds the target in a "
+    "target volume), set against its cost, its length at the declared cost per metre and its "
+    "cost per hole. A resource hole is aimed at a decided target volume of a target the go rule "
+    "decides a go over the realisations; an exploration hole's value exceeds its cost, or it is "
+    "the first hole of the economic plan. The target each hole's predicted interval lies in is "
+    "given with the deposit-value run's mean and P10-P90. Every hole's value is of the one "
+    "linked target, so the values of holes are alternatives, not a sum.",
+}
+
+
+def _value_methods(S: PackageScene) -> list[str]:
+    """The statements of how the drawn holes' classes and values were taken and of which
+    economics the package was drawn with, and why."""
+
+    record = economics_record(S)
+    if record["drill_run_economics"] == "off":
+        return [
+            "Economics: the drill calculation is geological alone (its deposit-type link's "
+            f"economics is off: {record['why']}); no hole is valued or classed."
+        ]
+    if getattr(S, "hole_values", None) is None:
+        return (
+            [
+                "Economics: the drill calculation values its designs and draws an economic "
+                "contingent plan (its deposit-type link's economics is on); the package was given "
+                "no hole-value run, so it draws no class or value."
+            ]
+            if record["drill_run_economics"] == "on"
+            else []
+        )
+    found = [VALUE_METHODS.get(str(record["basis"]), VALUE_METHODS["targets"])]
+    worthless = record["types_counted_worth_nothing"]
+    why = f"the economic inputs stand as the hole-value run gives them ({record['status']})" + (
+        "; deposit types the deposit-value run does not value count as worth nothing ("
+        + ", ".join(f"{name}, {share:.0%} of the realisations" for name, share in worthless.items())
+        + "), so every value is a lower bound by their share"
+        if worthless
+        else ""
+    )
+    if record["economics_filter"]:
+        found.append(
+            "Economics filters the drawn holes (economics_filter on): only the programme holes "
+            "and Pareto-optimal options the hole-value run classes as resource or exploration "
+            "holes are drawn, with the contingent plans' holes among them. The values rest on "
+            f"what follows: {why}."
+        )
+    else:
+        found.append(
+            "Economics informs and chooses nothing (economics_filter off): every programme "
+            "hole, Pareto-optimal option and design of a contingent plan is drawn whatever its "
+            "value, and a hole whose value does not exceed its cost carries its value with no "
+            f"class. The values are shown and not acted on because {why}."
+        )
+    return found
+
+
+def _plan_methods(S: PackageScene) -> list[str]:
+    """The statements of how the run's contingent plans were drawn."""
+
+    drawn = _drawn_plans(S)
+    if not drawn:
+        return []
+    plans = [table for _, table, _ in drawn]
+    eced = any("policy" in plan and (plan["policy"] == "eced").any() for plan in plans)
+    files = (
+        "Adaptive_Programme.csv and Adaptive_Programme_Economic.csv"
+        if len(drawn) > 1
+        else "Adaptive_Programme.csv"
+    )
+    found = []
+    if len(drawn) > 1:
+        found.append(
+            "Contingent plans: the run draws two with one machinery on the same scenarios, the "
+            "geological plan on the hole search's own score (information about the "
+            "interpretations and target metres, less metres drilled) and the economic plan on "
+            "the value of information in USD under the go rule; the geological plan is given "
+            "first, and the economics chooses neither the programme nor it."
+        )
+    if eced:
+        found.append(
+            f"Contingent plan: the run's own ({files}), by ECED (Chen, Hassani and Krause 2017): "
+            "after each result the hole that best settles the decision per unit of cost, given "
+            "the run's realisations re-weighted by Bayes' rule with the logging channel the "
+            "designs were scored with, until the decision is settled, no hole is worth its cost "
+            "or the hole limit is reached. It is valued by playing it out on scenarios its "
+            "choices did not read, beside the lookahead plan; the table gives its first hole "
+            "and, for each group of that hole's results, the next action most of the group "
+            "takes."
+        )
+    else:
+        found.append(
+            f"Contingent plan: the run's own ({files}). A first hole and, for each group of its "
+            "possible results, the next hole or none, chosen by looking ahead over the run's "
+            "realisations re-weighted by Bayes' rule with the logging channel the designs were "
+            "scored with (Mern et al. 2024, arXiv:2410.10610); results are grouped by the "
+            "weights they leave. Probabilities and values are taken on scenarios apart from "
+            "those the holes were chosen on."
+        )
+    return found
+
+
 def methods(D: PackageDrawing) -> list[str]:
     """What the package draws and how, in the words of its Methods sheet."""
 
@@ -876,43 +1146,7 @@ def methods(D: PackageDrawing) -> list[str]:
             f"Targets and designs at {S.variant_label} from {S.design_root.name}; holes, geology, "
             "soil and geophysics from the base run."
         )
-    if getattr(S, "hole_values", None) is not None:
-        statements.append(
-            "Class and value: each hole's row of the drilling.hole-value run drawn with the "
-            "package. A resource hole's predicted target interval lies in an area or passes "
-            "through a body the deposit-value run values as a go; an exploration hole's value of "
-            "information (Eidsvik, Mukerji and Bhattacharjya 2015: what the go rule's decision on "
-            "the target it learns about pays after each of its possible results less what the "
-            "decision now pays, averaged over the results by the target's relative weights and "
-            "taken times its hit fraction) exceeds its cost, its length at the declared cost per "
-            "metre and its cost per hole. Target values are the mean and P10-P90 of the "
-            "deposit-value run, from published grade-tonnage models. Each hole's value of "
-            "information is of one target, named with it; the values of holes whose value is of "
-            "the same target are alternatives, not a sum, since a second hole into a target "
-            "reads the same kinds of evidence as the first, and each hole names the other drawn "
-            "holes valued on its target."
-        )
-    adaptive = getattr(S, "adaptive", pd.DataFrame())
-    if not adaptive.empty and "policy" in adaptive and (adaptive["policy"] == "eced").any():
-        statements.append(
-            "Contingent plan: the run's own (Adaptive_Programme.csv), by ECED (Chen, Hassani and "
-            "Krause 2017): after each result the hole that best settles the decision per unit "
-            "of cost, given the run's realisations re-weighted by Bayes' rule with the logging "
-            "channel the designs were scored with, until the decision is settled, no hole is "
-            "worth its cost or the hole limit is reached. It is valued by playing it out on "
-            "scenarios its choices did not read, beside the lookahead plan; the table gives its "
-            "first hole and, for each group of that hole's results, the next action most of the "
-            "group takes."
-        )
-    elif not adaptive.empty:
-        statements.append(
-            "Contingent plan: the run's own (Adaptive_Programme.csv). A first hole and, for each "
-            "group of its possible results, the next hole or none, chosen by looking ahead over "
-            "the run's realisations re-weighted by Bayes' rule with the logging channel the "
-            "designs were scored with (Mern et al. 2024, arXiv:2410.10610); results are grouped "
-            "by the weights they leave. Probabilities and values are taken on scenarios apart "
-            "from those the holes were chosen on."
-        )
+    statements += _value_methods(S) + _plan_methods(S)
     geophysics = (
         "Geophysics: the nearest declared 2.5-D IP section within its lateral support, at its "
         "own elevations shifted per station to the package's terrain, between the line's first "
