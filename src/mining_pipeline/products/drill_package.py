@@ -247,6 +247,7 @@ def write_package(
     makers += [
         (lambda d=d: section_figure(D, d, sections[d["name"]]), f"{stem}_Section_{d['name']}.png")
         for d in S.designs
+        if _paged(S, d)
     ]
     log_figures = log_pages(D, near)
     sheets = [sheet_package.Sheet(name, lambda fig=fig: fig) for fig, name in pages]
@@ -528,6 +529,15 @@ def table_pages(title, columns, rows, size=5.8, figsize=A4L, subtitle="") -> lis
     return pages
 
 
+def _paged(S: PackageScene, d: dict) -> bool:
+    """Whether a drawn design has a section page of its own: a programme or declared hole, or one
+    a contingent plan names. A Pareto-optimal option no plan names is a row of the tables and a
+    trace on the plan and long sections, as the owner asked that a package draw no figure a
+    proposed hole does not need (17 November 2026)."""
+
+    return bool(d["programme"] or drill_package_outputs.contingent_role(S, d))
+
+
 def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
     def triple(r, name):
         return [
@@ -796,9 +806,9 @@ def summary_lines(S: PackageScene) -> list[str]:
     out += ["", "PAGES"]
     out += _wrap(
         "Design page for each programme hole; design table; plan; long sections along the IP lines the holes lie by; a "
-        "vertical section along every programme "
-        "hole and every Pareto-optimal option (a. chargeability, b. resistivity, c. magnetic susceptibility, with the "
-        f"target volumes and the predicted intervals){logs}."
+        "vertical section along every programme hole and every hole a contingent plan names (a. chargeability, b. "
+        "resistivity, c. magnetic susceptibility, with the target volumes and the predicted intervals); the "
+        f"Pareto-optimal options are listed above and drawn on the plan and long sections{logs}."
     )
     return out
 

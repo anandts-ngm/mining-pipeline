@@ -1345,6 +1345,13 @@ def test_a_hole_the_contingent_plan_names_is_drawn_whatever_its_hole_value(tmp_p
     table = pd.read_csv(out / "package" / "tables" / "Test_Design_Table.csv")
     assert list(table.design_id) == ["D-0001", "D-0002", "D-0003"]
     assert table.hole_class.isna().tolist() == [False, True, False]
+    # The option no plan names is a row of the table but has no section page of its own.
+    facts = json.loads(
+        (out / "package" / "Test_Drill_Design_Package_Facts.json").read_text(encoding="utf-8")
+    )
+    sections = [page for page in facts["pages"] if "_Section_" in page and "_Long_" not in page]
+    assert sections and not [page for page in sections if "D-0003" in page]
+    assert len(sections) == 2
 
 
 def test_long_sections_are_drawn_only_along_lines_a_drawn_hole_lies_by(monkeypatch):
