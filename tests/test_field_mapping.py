@@ -553,3 +553,78 @@ def test_case_variant_field_names_are_folded_so_a_geopackage_can_hold_them(tmp_p
     destination = tmp_path / "out.gpkg"
     routes.to_file(destination, layer="plan_route", driver="GPKG")
     assert destination.is_file()
+
+
+def _qgis_merged(records):
+    """Structure records as QGIS's Merge Vector Layers writes them: each tagged with the name
+    and source of the layer it was merged from."""
+
+    source = "D:/merge/Field_merge.gpkg|layername="
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "structure_id": [identifier for identifier, _, _ in records],
+            "dip": [60.0] * len(records),
+            "note": [note for _, note, _ in records],
+            "updated_at": ["2026-05-27T10:26:04"] * len(records),
+            "layer": [f"Field_merge — {day}" for _, _, day in records],
+            "path": [f"{source}{day}" for _, _, day in records],
+        },
+        geometry=[Point(500000, 5100000)] * len(records),
+        crs="EPSG:32647",
+    )
+
+
+def test_copies_differing_only_in_qgis_merge_columns_are_one_record():
+    """Buduunkhad: a device's daily layers each carried the days before them, and QGIS merged
+    them, so one reading arrived from two days' layers identical but for ``layer`` and ``path``.
+    """
+
+    merged = _qgis_merged(
+        [("S1", "contact", "Structure_AZ_20260527"), ("S1", "contact", "Structure_AZ_20260528")]
+    )
+    result = fm._deduplicate(merged.assign(source_capture=["a", "b"]), "structure")
+
+    assert len(result.frame) == 1 and result.dropped == 1 and not result.conflicts
+    assert "edit_conflict" not in result.frame.columns
+    (copy,) = result.merge_copies
+    assert copy["identifier"] == "S1"
+    assert (copy["kept_capture"], copy["copy_capture"]) == ("a", "b")
+    assert copy["kept_merge_layer"] == "Field_merge — Structure_AZ_20260527"
+    assert copy["copy_merge_layer"] == "Field_merge — Structure_AZ_20260528"
+    assert copy["copy_merge_path"].endswith("layername=Structure_AZ_20260528")
+
+
+def test_merged_copies_whose_content_differs_stay_an_edit_conflict():
+    """A note changed between the two days' layers with the edit time unchanged is two versions
+    no edit time orders: both are kept and flagged, whatever the merge columns say."""
+
+    merged = _qgis_merged(
+        [("S2", "5 m long", "Structure_AZ_20260527"), ("S2", "fracture", "Structure_AZ_20260528")]
+    )
+    result = fm._deduplicate(merged, "structure")
+
+    assert len(result.frame) == 2 and result.conflicts == ("S2",)
+    assert result.frame["edit_conflict"].all() and not result.merge_copies
+
+
+def test_a_layer_column_alone_is_content_not_merge_provenance():
+    """QGIS adds ``layer`` and ``path`` together; a template's own ``layer`` field is a value."""
+
+    merged = _qgis_merged(
+        [("S3", "", "Structure_AZ_20260527"), ("S3", "", "Structure_AZ_20260528")]
+    ).drop(columns="path")
+    result = fm._deduplicate(merged, "structure")
+
+    assert fm.merge_provenance(merged) == ()
+    assert len(result.frame) == 2 and result.conflicts == ("S3",)
+
+
+def test_records_without_identifiers_also_collapse_across_merge_columns():
+    merged = _qgis_merged(
+        [("", "fault", "Structure_AZ_20260527"), ("", "fault", "Structure_AZ_20260528")]
+    ).drop(columns="structure_id")
+    result = fm._deduplicate(merged, "structure")
+
+    assert len(result.frame) == 1 and result.dropped == 1
+    (copy,) = result.merge_copies
+    assert copy["identifier"] == "" and copy["copy_merge_layer"].endswith("20260528")

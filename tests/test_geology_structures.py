@@ -169,6 +169,57 @@ def test_copies_of_one_record_across_captures_are_read_once(tmp_path):
     assert len(structures.source_paths(_spec(layer), tmp_path)) == 3
 
 
+def _merged_day_layers(rows):
+    """Rows as QGIS's Merge Vector Layers writes them from a device's daily layers: each tagged
+    with the name and source of the day's layer, every day carrying the days before it."""
+
+    return [
+        row | {"layer": f"Field_merge — {day}", "path": f"D:/merge.gpkg|layername={day}"}
+        for row, day in rows
+    ]
+
+
+@pytest.mark.parametrize("returns", [("day1",), ("day1", "day2")])
+def test_a_reading_qgis_merged_from_two_layers_is_one_reading(tmp_path, returns):
+    """Buduunkhad: one reading from two days' layers, identical but for QGIS's ``layer`` and
+    ``path``, is one reading; a reading whose note changed between them, with its edit time
+    unchanged, stays two flagged versions."""
+
+    s1 = {"obs_id": "S1", "kind": "Fault", "strike": 10.0, "dip_dir": "100", "dip": 70.0, "note": "", "updated_at": "2026-05-27T10:00:00", "xy": (X0, Y0)}  # fmt: skip
+    s2 = s1 | {"obs_id": "S2", "kind": "Bedding", "note": "5 m long", "xy": (X0 + 50, Y0)}
+    s3 = s1 | {"obs_id": "S3", "xy": (X0 + 100, Y0)}
+    rows = _merged_day_layers(
+        [
+            (s1, "Structure_AZ_20260527"), (s2, "Structure_AZ_20260527"),
+            (s1, "Structure_AZ_20260528"), (s2 | {"note": "fracture"}, "Structure_AZ_20260528"),
+            (s3, "Structure_AZ_20260528"),
+        ]
+    )  # fmt: skip
+    root = tmp_path / "returns"
+    for day in returns:
+        (root / day).mkdir(parents=True)
+        _points(root / day / "merged.gpkg", rows)
+    glob = len(returns) > 1
+    layer = _layer(
+        root / returns[0] / "merged.gpkg" if not glob else root,
+        glob="**/merged.gpkg" if glob else None,
+        identifier="observation_id" if glob else "obs_id",
+    )
+
+    read = structures.read_measurements(_spec(layer), tmp_path, EPSG)
+
+    assert sorted(read.frame["identifier"]) == ["S1", "S2", "S2", "S3"]
+    (source,) = read.sources
+    assert source["rows"] == 4 and source["kept"] == 4
+    assert source["copies_dropped"] == 5 * len(returns) - 4
+    (copy,) = source["merge_copies"]
+    assert copy["identifier"] == "S1"
+    assert copy["kept_merge_layer"] == "Field_merge — Structure_AZ_20260527"
+    assert copy["copy_merge_layer"] == "Field_merge — Structure_AZ_20260528"
+    assert copy["copy_capture"].endswith("| observation | row 3")
+    assert source["edit_conflicts"] == ["S2"]
+
+
 def test_traces_keep_their_declared_types_and_count_the_rest(tmp_path):
     path = tmp_path / "map.gpkg"
     gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]

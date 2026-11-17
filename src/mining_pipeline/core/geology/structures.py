@@ -214,8 +214,11 @@ def _column(frame, name: str) -> str:
 
 
 def _read_layer(item: _Layer, base: Path, epsg: int, *, kind: str):
-    """The layer's rows in ``epsg`` with ``source_file`` and ``source_row``; copies of one record
-    read from several files are kept once (``field_mapping._deduplicate``)."""
+    """The layer's rows in ``epsg`` with ``source_file`` and ``source_row``, the files read, and
+    what the merging of copies decided.
+
+    Copies of one record read from several files, or merged twice into one file by QGIS's merge
+    tool, are kept once (``field_mapping._deduplicate``)."""
 
     import geopandas as gpd
 
@@ -223,6 +226,7 @@ def _read_layer(item: _Layer, base: Path, epsg: int, *, kind: str):
         _canonicalise,
         _deduplicate,
         _fold_case_variant_columns,
+        merge_provenance,
     )
     from mining_pipeline.core.spatial.vector_io import layer_named, read_layer_in
 
@@ -246,11 +250,15 @@ def _read_layer(item: _Layer, base: Path, epsg: int, *, kind: str):
             )
         )
     merged = gpd.GeoDataFrame(pd.concat(frames, ignore_index=True), crs=f"EPSG:{epsg}")  # ty: ignore[no-matching-overload]
-    duplicates = 0
-    if item.glob is not None and len(merged):
+    merging: dict[str, Any] = {"copies_dropped": 0, "merge_copies": [], "edit_conflicts": []}
+    if (item.glob is not None or merge_provenance(merged)) and len(merged):
         merged, _ = _fold_case_variant_columns(merged, kind)
         result = _deduplicate(merged, kind)
-        duplicates = result.dropped
+        merging = {
+            "copies_dropped": result.dropped,
+            "merge_copies": [_merge_copy(copy, root) for copy in result.merge_copies],
+            "edit_conflicts": list(result.conflicts),
+        }
         merged = result.frame
     parts = [str(value).split("\t") for value in merged["source_capture"]]
     merged = merged.assign(
@@ -259,7 +267,20 @@ def _read_layer(item: _Layer, base: Path, epsg: int, *, kind: str):
         source_row=[int(row) for _, _, row in parts],
     ).drop(columns="source_capture")
     merged = merged.sort_values(["source_file", "source_row"], kind="stable")
-    return merged.reset_index(drop=True), files, duplicates
+    return merged.reset_index(drop=True), files, merging
+
+
+def _merge_copy(copy: dict[str, str], root: Path) -> dict[str, str]:
+    """A merge copy's record with each capture written as its file, layer and row."""
+
+    def where(capture: str) -> str:
+        name, layer, row = capture.split("\t")
+        return f"{root / name if name else root} | {layer} | row {row}"
+
+    return {
+        key: where(value) if key in ("kept_capture", "copy_capture") else value
+        for key, value in copy.items()
+    }
 
 
 def _types(item: _Layer, frame) -> tuple[pd.Series, Counter]:
@@ -384,7 +405,7 @@ def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurement
     sources: list[dict[str, Any]] = []
     for item in spec.measurements:
         identifier_kind = (item.identifier or "").removesuffix("_id")
-        frame, files, duplicates = _read_layer(item, base, epsg, kind=identifier_kind)
+        frame, files, merging = _read_layer(item, base, epsg, kind=identifier_kind)
         if len(frame) and not frame.geom_type.isin(["Point"]).all():
             raise ValueError(f"{item.title}: a measurement layer holds single points")
         kinds, undeclared = _types(item, frame)
@@ -454,7 +475,7 @@ def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurement
                 "kind": "measurements",
                 "files": len(files),
                 "rows": len(frame),
-                "copies_dropped": duplicates,
+                **merging,
                 "rows_of_declared_types": read,
                 "kept": read - reasons,
                 "set_aside": reasons,
@@ -484,7 +505,7 @@ def read_traces(spec: StructureSpec, base: Path, epsg: int) -> Traces:
     frames = []
     sources = []
     for item in spec.traces:
-        frame, files, duplicates = _read_layer(item, base, epsg, kind="")
+        frame, files, merging = _read_layer(item, base, epsg, kind="")
         lines = frame.geom_type.isin(["LineString", "MultiLineString"])
         if not lines.all():
             raise ValueError(f"{item.title}: a trace layer holds lines, not {set(frame.geom_type)}")
@@ -505,7 +526,7 @@ def read_traces(spec: StructureSpec, base: Path, epsg: int) -> Traces:
                 "kind": "traces",
                 "files": len(files),
                 "rows": len(frame),
-                "copies_dropped": duplicates,
+                **merging,
                 "kept": int(declared.sum()),
                 "length_km": round(float(part.length.sum()) / 1000.0, 3),
                 "undeclared_type_values": dict(sorted(undeclared.items())),

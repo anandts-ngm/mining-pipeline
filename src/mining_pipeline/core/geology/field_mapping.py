@@ -522,6 +522,25 @@ def _shared_identifiers(frame, kind: str) -> tuple[str, ...]:
 #: comparison has to ignore them or nothing would ever match.
 _PROVENANCE = ("source_capture", "source_geologist", "source_is_master", "edit_conflict")
 
+#: Columns QGIS's Merge Vector Layers tool (``native:mergevectorlayers``, with its default "Add
+#: source layer information") adds to every record it merges: ``layer``, the name the input layer
+#: had in the QGIS project, and ``path``, that layer's data source. Daily capture layers each carry
+#: the days before them, so one record merged from two of them arrives twice, differing only
+#: there. They say where a copy came from, not what was observed.
+MERGE_PROVENANCE = ("layer", "path")
+
+
+def merge_provenance(frame) -> tuple[str, ...]:
+    """The columns of ``frame`` that QGIS's merge tool added, or none.
+
+    The tool adds the two together, and adds neither name where an input layer already has a
+    field of that name in any case, so the pair spelled exactly as the tool spells it is what
+    marks a merge.
+    """
+
+    return MERGE_PROVENANCE if all(name in frame.columns for name in MERGE_PROVENANCE) else ()
+
+
 #: Columns that carry a record's edit time, most authoritative first.
 _RECENCY_COLUMNS = ("updated_at", "created_at", "work_date")
 
@@ -587,9 +606,8 @@ def _readings(frame) -> tuple[list[str], list[tuple]]:
 
     import pandas as pd
 
-    columns = [
-        column for column in frame.columns if column not in _PROVENANCE and column != "geometry"
-    ]
+    ignored = {*_PROVENANCE, *merge_provenance(frame), "geometry"}
+    columns = [column for column in frame.columns if column not in ignored]
     readings = []
     for column in columns:
         raw = frame[column].tolist()
@@ -641,6 +659,10 @@ class Deduplication:
     superseded: list[dict[str, str]]
     #: Identifiers kept as several flagged versions because no edit time orders them.
     conflicts: tuple[str, ...]
+    #: Records not kept because they repeat a kept record in everything but the columns QGIS's
+    #: merge tool added (:data:`MERGE_PROVENANCE`): the identifier, and each one's capture and
+    #: merge columns (``kept_merge_layer``, ``copy_merge_layer`` and so on).
+    merge_copies: list[dict[str, str]] = field(default_factory=list)
 
 
 def _strictly_newer(first, second) -> bool:
@@ -715,6 +737,12 @@ def _deduplicate(merged: gpd.GeoDataFrame, kind: str) -> Deduplication:
     stub id ``BK26-`` and the structure layer ``BK26-S``, each shared by rows metres or kilometres
     apart. Collapsing on the identifier alone deleted real field measurements - a fault and a
     foliation reading among them - and reported the loss as a resync.
+
+    A layer made with QGIS's Merge Vector Layers tool tags each record with the layer it was
+    merged from (:data:`MERGE_PROVENANCE`). At Buduunkhad a device's daily structure layers
+    each carried the days before them, so one reading was merged from two days' layers and
+    arrived twice, identical but for those tags. Compared on its content it is one record; each
+    copy dropped that way is listed with both records' tags.
     """
 
     import pandas as pd
@@ -727,10 +755,20 @@ def _deduplicate(merged: gpd.GeoDataFrame, kind: str) -> Deduplication:
         index=merged.index,
     )
     key = f"{kind}_id"
+    first: dict[str, int] = {}
+    for row in range(len(merged)):
+        first.setdefault(content[row], row)
 
     if not (key in merged.columns and merged[key].notna().any()):
         repeated = content.duplicated()
-        return Deduplication(merged[~repeated].reset_index(drop=True), int(repeated.sum()), [], ())
+        twins = {int(row): first[content[row]] for row in merged.index[repeated]}
+        return Deduplication(
+            merged[~repeated].reset_index(drop=True),
+            int(repeated.sum()),
+            [],
+            (),
+            _merge_copies(merged, twins, repeated, key),
+        )
 
     recency = _recency_frame(merged)
     # A frame with no edit-time column yields no tuples at all, not one empty tuple per row.
@@ -741,6 +779,8 @@ def _deduplicate(merged: gpd.GeoDataFrame, kind: str) -> Deduplication:
     )
     identified = merged[key].notna()
     drop = content.duplicated() & ~identified
+    # Each record dropped as a copy, and the record it was dropped in favour of.
+    twins = {int(row): first[content[row]] for row in merged.index[drop]}
     conflicting = []
     superseded: list[dict[str, str]] = []
     flagged = []
@@ -752,6 +792,7 @@ def _deduplicate(merged: gpd.GeoDataFrame, kind: str) -> Deduplication:
         for row in list(positions):  # most recently edited first
             if content[row] in versions:
                 drop[row] = True  # an exact repeat of a version already kept
+                twins[row] = versions[content[row]]
             else:
                 versions[content[row]] = row
         if len(versions) == 1:
@@ -765,6 +806,7 @@ def _deduplicate(merged: gpd.GeoDataFrame, kind: str) -> Deduplication:
         if copies_agree and all(_strictly_newer(times[newest], times[o]) for o in opposed):
             _fill_gaps(kept, newest, copies, columns, readings)
             drop[others] = True
+            twins.update(dict.fromkeys(copies, newest))
             for other in opposed:
                 superseded.append(
                     {
@@ -785,8 +827,52 @@ def _deduplicate(merged: gpd.GeoDataFrame, kind: str) -> Deduplication:
     if flagged:
         kept["edit_conflict"] = False
         kept.loc[flagged, "edit_conflict"] = True
+    copies = _merge_copies(merged, twins, drop, key)
     kept = kept[~drop].reset_index(drop=True)
-    return Deduplication(kept, int(drop.sum()), superseded, tuple(sorted(set(conflicting))))
+    return Deduplication(kept, int(drop.sum()), superseded, tuple(sorted(set(conflicting))), copies)
+
+
+def _merge_copies(frame, twins: dict[int, int], drop, key: str) -> list[dict[str, str]]:
+    """The dropped copies whose merge columns differ from the record kept in their place, one per
+    kept record and merge source: the same merged file carried in several returns is one copy.
+
+    A copy of a copy is traced to the record finally kept; a copy of a version a newer edit
+    replaced is not listed here, because the replaced version is listed as superseded.
+    """
+
+    import pandas as pd
+
+    columns = merge_provenance(frame)
+    if not columns:
+        return []
+
+    def text(row: int, column: str) -> str:
+        value = frame.at[row, column]
+        return (
+            "" if value is None or (not isinstance(value, str) and pd.isna(value)) else str(value)
+        )
+
+    found = []
+    seen = set()
+    for copy, twin in twins.items():
+        while twin in twins:
+            twin = twins[twin]
+        merged_from = tuple(text(copy, c) for c in columns)
+        if drop[twin] or merged_from == tuple(text(twin, c) for c in columns):
+            continue
+        if (twin, merged_from) in seen:
+            continue
+        seen.add((twin, merged_from))
+        record = {
+            "identifier": text(copy, key) if key in frame.columns else "",
+            "kept_capture": text(twin, "source_capture") if "source_capture" in frame else "",
+            "copy_capture": text(copy, "source_capture") if "source_capture" in frame else "",
+        }
+        for column in columns:
+            record[f"kept_merge_{column}"] = text(twin, column)
+            record[f"copy_merge_{column}"] = text(copy, column)
+        found.append(record)
+    return found
 
 
 def _first_time(frame, row: int) -> str:

@@ -187,6 +187,7 @@ def test_the_tables_hold_the_analysis_and_what_was_set_aside(built):
     sources = pd.read_csv(tables / "sources.csv")
     field = sources[sources.title == "Field attitudes"].iloc[0]
     assert json.loads(field.undeclared_type_values) == {"--- PLANAR (S) ---": 1}
+    assert json.loads(field.merge_copies) == [] and json.loads(field.edit_conflicts) == []
     facts = json.loads((package / "Lic_Geology_Facts.json").read_text(encoding="utf-8"))
     assert facts["settings"]["bootstrap_samples"] == 100
     assert facts["areas"] == ["Licence", "West"]

@@ -323,9 +323,19 @@ def tables(analysis, measurements, sources) -> list:
         easting=crossings.geometry.x, northing=crossings.geometry.y
     )
     source_table = pd.DataFrame(
-        [{**s, "undeclared_type_values": json.dumps(s.get("undeclared_type_values", {}),
-                                                    ensure_ascii=False)} for s in sources]
-    )  # fmt: skip
+        [
+            {
+                key: json.dumps(value, ensure_ascii=False)
+                if isinstance(value, (dict, list))
+                else value
+                for key, value in {
+                    **s,
+                    "undeclared_type_values": s.get("undeclared_type_values", {}),
+                }.items()
+            }
+            for s in sources
+        ]
+    )
     return [
         Table("orientations", analysis.orientations),
         Table("fold_axes", analysis.fold_axes),
