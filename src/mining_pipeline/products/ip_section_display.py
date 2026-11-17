@@ -1,12 +1,13 @@
 """How a 2.5-D DC/IP section is drawn, for every product that draws one.
 
-A section is drawn in its own (station, depth) frame: values are interpolated linearly between
-the model's cell centres for the picture, the depth of investigation is one line per panel, read
-from the model cells over each electrode station and smoothed along the line, and each line keeps
-its own colour stretch over the cells that speak for the ground. The drill design package, the IP
-packages and the line sheets draw sections this way: :func:`line_section` lays a line's 2.5-D
-model on its display grid, and :func:`volume_section` a joint 3-D model's cells along the same
-line. Nothing here changes a model value.
+A section is drawn cell for cell in its own (station, elevation) frame: each pixel of the picture
+takes the value of the model cell that contains it (:class:`CellIndex`), so the picture holds no
+value the model does not and shows each cell at its true size. The depth of investigation is one
+line per panel, read from the model cells over each electrode station and smoothed along the
+line, and each line keeps its own colour stretch over the cells that speak for the ground. The
+drill design package, the IP packages, the line sheets and the 3-D view draw sections this way:
+:func:`line_section` lays a line's 2.5-D model on its display grid, and :func:`volume_section` a
+joint 3-D model's cells along the same line. Nothing here changes a model value.
 """
 
 from __future__ import annotations
@@ -28,12 +29,14 @@ __all__ = [
     "DOI_LINE",
     "DOI_MEDIAN_STATIONS",
     "HALO",
+    "CellIndex",
     "Section",
+    "cell_index",
+    "cells_to_grid",
     "column_doi_depth",
     "crop",
     "decade_ticks",
     "doi_window",
-    "interpolators",
     "kept_cells",
     "line_section",
     "running_median",
@@ -64,31 +67,80 @@ MINIMUM_STRETCH_CELLS = 10
 DEPTH_MARGIN = 0.10
 
 
-def interpolators(cells: pd.DataFrame) -> dict[str, Any]:
-    """Linear interpolators between a section's cell centres in its (station, depth) frame.
+@dataclass(frozen=True)
+class CellIndex:
+    """Which cell of a 2-D section's model holds each point of its (along, elevation) plane.
 
-    Chargeability and the DOI indices are interpolated linearly, resistivity in log10
-    (``log_resistivity``). Each top-layer cell is repeated at depth 0 so the interpolation reaches
-    the ground instead of stopping at the shallowest cell centre. A point outside the cell
-    centres' hull reads NaN.
+    ``grid[row, column]`` is the number of the cell (its row in the section's cell table) whose
+    square holds the centre of that pixel of a lattice ``step`` metres a side, laid from ``x0``
+    along and ``z0`` up; -1 where no cell does. The 2.5-D inversion's tree mesh refines a cell by
+    halving it, so on a lattice of its finest cell laid from the cells' own lowest edges every
+    pixel lies wholly inside one cell, and a point reads exactly the cell that contains it.
     """
 
-    from scipy.interpolate import LinearNDInterpolator
-    from scipy.spatial import Delaunay
+    grid: np.ndarray
+    x0: float
+    z0: float
+    step: float
 
-    top = cells[(cells.depth_m - cells.cell_m / 2) <= 0.01]
-    points = np.r_[np.c_[cells.along_m, cells.depth_m], np.c_[top.along_m, np.zeros(len(top))]]
-    table = pd.concat([cells, top], ignore_index=True)
-    triangulation = Delaunay(points)
-    rho = np.log10(np.maximum(table.resistivity_ohm_m.to_numpy(float), 1e-6))
-    return {
-        "chargeability_mv_v": LinearNDInterpolator(
-            triangulation, table.chargeability_mv_v.to_numpy(float)
-        ),
-        "log_resistivity": LinearNDInterpolator(triangulation, rho),
-        "doi_ip_index": LinearNDInterpolator(triangulation, table.doi_ip_index.to_numpy(float)),
-        "doi_dc_index": LinearNDInterpolator(triangulation, table.doi_dc_index.to_numpy(float)),
-    }
+    def at(self, along, elevation) -> np.ndarray:
+        """The number of the cell holding each point (``along``, ``elevation``), -1 where none."""
+
+        along, elevation = np.broadcast_arrays(
+            np.asarray(along, float), np.asarray(elevation, float)
+        )
+        rows, columns = self.grid.shape
+        with np.errstate(invalid="ignore"):
+            column = np.floor((along - self.x0) / self.step)
+            row = np.floor((elevation - self.z0) / self.step)
+        inside = (column >= 0) & (column < columns) & (row >= 0) & (row < rows)
+        out = np.full(along.shape, -1)
+        out[inside] = self.grid[row[inside].astype(int), column[inside].astype(int)]
+        return out
+
+    def values(self, cells: pd.DataFrame, column: str, along, elevation) -> np.ndarray:
+        """``column`` of the cell holding each point, NaN where no cell does."""
+
+        held = self.at(along, elevation)
+        return np.where(held >= 0, cells[column].to_numpy(float)[np.maximum(held, 0)], np.nan)
+
+
+def cell_index(cells: pd.DataFrame, step: float | None = None) -> CellIndex:
+    """The cells of a 2-D section (``along_m``, ``elevation_m``, ``cell_m``, each a square)
+    painted onto a lattice of ``step`` metres, the finest cell's size where none is given, laid
+    from the cells' lowest left corner. A pixel takes the cell its centre lies in; where cells
+    overlap, the smaller is painted last and keeps it."""
+
+    along = cells["along_m"].to_numpy(float)
+    elevation = cells["elevation_m"].to_numpy(float)
+    half = cells["cell_m"].to_numpy(float) / 2.0
+    step = float(step or 2.0 * np.nanmin(half))
+    x0, z0 = float((along - half).min()), float((elevation - half).min())
+    columns = max(1, math.ceil(((along + half).max() - x0) / step - 1e-6))
+    rows = max(1, math.ceil(((elevation + half).max() - z0) / step - 1e-6))
+    grid = np.full((rows, columns), -1)
+
+    # Pixel k is centred at (k + 1/2) steps from the lattice's corner; it lies in a cell from
+    # ``low`` to ``high`` when low <= centre < high.
+    def first(edge: np.ndarray, origin: float, count: int) -> np.ndarray:
+        return np.clip(np.ceil((edge - origin) / step - 0.5 - 1e-9), 0, count).astype(int)
+
+    left, right = first(along - half, x0, columns), first(along + half, x0, columns)
+    bottom, top = first(elevation - half, z0, rows), first(elevation + half, z0, rows)
+    for index in np.argsort(-half, kind="stable"):
+        grid[bottom[index] : top[index], left[index] : right[index]] = index
+    return CellIndex(grid=grid, x0=x0, z0=z0, step=step)
+
+
+def cells_to_grid(cells: pd.DataFrame, column: str, step: float | None = None):
+    """``column`` of a 2-D section's cells on the lattice of :func:`cell_index`: ``(grid,
+    (x0, z0), step)`` with ``grid[row, column]`` from the lattice's lower left corner up and NaN
+    where no cell lies."""
+
+    index = cell_index(cells, step)
+    values = cells[column].to_numpy(float)
+    grid = np.where(index.grid >= 0, values[np.maximum(index.grid, 0)], np.nan)
+    return grid, (index.x0, index.z0), index.step
 
 
 def kept_cells(cells: pd.DataFrame, electrode_from: float, electrode_to: float, bounds):
@@ -246,7 +298,8 @@ def crop(s: Section, low: float, high: float) -> Section:
 
 def line_section(line) -> Section:
     """The line's chargeability and resistivity (``core.ip.package.PackageLine``) on the display
-    grid over its electrode spread, each panel's DOI line by the run's rule, and the line's colour
+    grid over its electrode spread, each pixel the value of the model cell holding its centre
+    and blank above the ground, each panel's DOI line by the run's rule, and the line's colour
     scales."""
 
     cells = line.cells
@@ -260,15 +313,15 @@ def line_section(line) -> Section:
         ground.max() + DISPLAY_STEP_M,
         DISPLAY_STEP_M,
     )
-    depth = ground[None, :] - z[:, None]
-    query = np.c_[np.broadcast_to(x[None, :], depth.shape).ravel(), depth.ravel()]
-    inside = (depth >= 0) & (depth <= deepest)
-    smooth = interpolators(cells)
-    fields = {}
-    for name, key in (("chargeability", "chargeability_mv_v"), ("resistivity", "log_resistivity")):
-        values = smooth[key](query).reshape(depth.shape)
-        values = 10.0**values if name == "resistivity" else values
-        fields[name] = np.where(inside, values, np.nan)
+    held = cell_index(cells).at(x[None, :], z[:, None])
+    held[z[:, None] > ground[None, :]] = -1
+    fields = {
+        name: np.where(held >= 0, cells[column].to_numpy(float)[np.maximum(held, 0)], np.nan)
+        for name, column in (
+            ("chargeability", "chargeability_mv_v"),
+            ("resistivity", "resistivity_ohm_m"),
+        )
+    }
     stations = line.stations.station_m.to_numpy(float)
     stations = stations[(stations >= line.electrode_from) & (stations <= line.electrode_to)]
     if not len(stations):

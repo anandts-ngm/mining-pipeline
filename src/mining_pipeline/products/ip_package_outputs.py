@@ -135,7 +135,8 @@ def methods(c: _Context) -> list[str]:
         "Each line was inverted on its own by ip.process: DC readings recover a bounded "
         "log-conductivity model, then the chargeability is recovered with that conductivity fixed "
         "(two-stage DC-to-IP inversion in SimPEG 2.5-D). Each section is drawn from its run's "
-        "model cells, interpolated between cell centres on a 2.5 m display grid, with the run's "
+        "model cells on a 2.5 m display grid, each pixel the value of the cell that contains it, "
+        "with the run's "
         "depth of investigation, chargeable threshold and fit records.",
         f"Colours: chargeability on {charge}, linear, and resistivity on {rho}, logarithmic, each "
         "line over the 2nd-98th percentiles of its cells inside that quantity's depth of "

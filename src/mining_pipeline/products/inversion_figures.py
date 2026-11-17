@@ -1273,29 +1273,15 @@ def euler_page(
 
 
 def _cells_to_grid(cells, column: str, step: float | None = None):
-    """Paint irregular 2-D model cells (along, elevation, size) onto a regular grid.
+    """2-D model cells painted cell for cell onto a regular grid
+    (``ip_section_display.cells_to_grid``, shared with every product drawing a section).
 
     Returns ``(grid, (x0, z0), step)`` with ``grid[iz, ix]`` and NaN where no cell paints.
     """
 
-    along = cells["along_m"].to_numpy(float)
-    elevation = cells["elevation_m"].to_numpy(float)
-    size = cells["cell_m"].to_numpy(float)
-    values = cells[column].to_numpy(float)
-    step = float(step or np.nanmin(size))
-    x0 = float(np.floor((along - size / 2.0).min() / step) * step)
-    z0 = float(np.floor((elevation - size / 2.0).min() / step) * step)
-    nx = int(np.ceil(((along + size / 2.0).max() - x0) / step))
-    nz = int(np.ceil(((elevation + size / 2.0).max() - z0) / step))
-    grid = np.full((nz, nx), np.nan)
-    order = np.argsort(-size)  # large cells first so refinements overwrite them
-    for index in order:
-        ix0 = int(np.floor((along[index] - size[index] / 2.0 - x0) / step + 1e-6))
-        ix1 = int(np.ceil((along[index] + size[index] / 2.0 - x0) / step - 1e-6))
-        iz0 = int(np.floor((elevation[index] - size[index] / 2.0 - z0) / step + 1e-6))
-        iz1 = int(np.ceil((elevation[index] + size[index] / 2.0 - z0) / step - 1e-6))
-        grid[max(iz0, 0) : max(iz1, iz0 + 1), max(ix0, 0) : max(ix1, ix0 + 1)] = values[index]
-    return grid, (x0, z0), step
+    from mining_pipeline.products.ip_section_display import cells_to_grid
+
+    return cells_to_grid(cells, column, step)
 
 
 def _ip_line_geometry(stations):

@@ -63,7 +63,7 @@ KIND = "line sheets"
 MINIMUM_STRETCH_CELLS = 10
 QUALIFICATION = (
     "Presentation of finished runs along each DC/IP line: the sections are the runs' own models "
-    "(the 2.5-D model interpolated between cell centres, the 3-D models' cells as inverted) with "
+    "(the 2.5-D model and the 3-D models drawn cell for cell as inverted) with "
     "their own depths of investigation and thresholds; the soil results, magnetic grids, maps, "
     "drill traces and deposit-hypothesis bodies are those of their runs and files, placed at "
     "their chainage along the line."
@@ -656,8 +656,8 @@ def methods(c: _Context) -> list[str]:
         "true scale, the same along the line and in elevation, over one elevation window, "
         f"{window}. The joint 3-D DC/IP model that fitted a line is named in its notes and drawn "
         "beside the line's 2.5-D model in the IP 3-D package.",
-        "Sections: the 2.5-D model interpolated between cell centres on a 2.5 m grid, the "
-        "magnetic models' cells on the vertical plane through the stations as inverted (the "
+        "Sections: the 2.5-D model on a 2.5 m grid, each pixel the value of the cell that "
+        "contains it, the magnetic models' cells on the vertical plane through the stations as inverted (the "
         "finest where they overlap), each with its DOI line by its run's rule.",
         f"Soils: the declared populations' results within {half:g} m either side, each over its "
         "population's fence as the deposit hypotheses judge it (deposit_sources.judged_samples), "
