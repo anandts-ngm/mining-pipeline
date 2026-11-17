@@ -1199,3 +1199,7 @@ def test_long_sections_are_drawn_only_along_lines_a_drawn_hole_lies_by(monkeypat
     hole["e"] = np.full(5, 900.0)
     drawn = sections.long_sections(SimpleNamespace(scene=scene))  # ty: ignore[invalid-argument-type]
     assert [item.name for item in drawn] == ["L-near"]
+    # An evidence package, of no hole, draws every line.
+    scene.designs = []
+    drawn = sections.long_sections(SimpleNamespace(scene=scene))  # ty: ignore[invalid-argument-type]
+    assert [item.name for item in drawn] == ["L-near", "L-far"]

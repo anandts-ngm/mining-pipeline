@@ -41,11 +41,11 @@ class LongSection:
 
 def long_sections(D: PackageDrawing) -> list[LongSection]:
     """A long section along each IP line the specification reads and through each target volume
-    no line passes over, along its long axis, but only where a drawn hole lies within the long
-    section's window of it (the window in which the section projects holes onto itself): a line
-    no hole of the package comes near says nothing about the holes the package proposes. Where no
-    line or volume has one, the one nearest a drawn hole is kept, so the package still shows the
-    IP evidence beside its holes."""
+    no line passes over, along its long axis. A package of holes draws only those a drawn hole
+    lies within the long section's window of (the window in which the section projects holes
+    onto itself): a line no hole of the package comes near says nothing about the holes it
+    proposes. Where none has one, the one nearest a drawn hole is kept, so the package still
+    shows the IP evidence beside its holes. An evidence package, of no hole, draws every one."""
 
     S = D.scene
     planes: list[tuple[Any, str, str, str, np.ndarray]] = [
@@ -75,7 +75,7 @@ def long_sections(D: PackageDrawing) -> list[LongSection]:
         )
     window = S.settings.long_window_m
     offsets = [_nearest_design(S.designs, plane, xs) for plane, *_, xs in planes]
-    near = [offset <= window for offset in offsets]
+    near = [offset <= window or not S.designs for offset in offsets]
     if planes and not any(near):
         near[int(np.argmin(offsets))] = True
     out = []
