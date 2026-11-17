@@ -9,7 +9,9 @@ statements that a naive parse flattens into missing data.
 Analytes are not elements. ``Au``, ``Au(R)`` and ``Au(S)`` are three columns of the same element
 - the assay and the lab's own replicates - and collapsing them loses exactly the repeats a
 laboratory QA/QC check exists to compare. The tidy output keeps the analyte and carries the
-element beside it.
+element beside it. A screen fire assay is the exception that renames: its calculated total
+``Au(Calc)`` is the analyte ``Au``, and its fraction weights and assays keep their own names
+with the fraction they describe (``screen_fraction``), never read as replicates.
 
 Everything is normalised to ppm where the unit is a concentration; a preparation column such as
 ``-75um`` (percent passing a screen) keeps its native value and no ppm, because 982,100 ppm of

@@ -25,7 +25,14 @@ from mining_pipeline.core.geochemistry.surface_indicators import (
     surface_source_paths,
 )
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
-from tests.helpers.assays import STATIONS, background, laboratory, molybdenum, position
+from tests.helpers.assays import (
+    STATIONS,
+    background,
+    certificate,
+    laboratory,
+    molybdenum,
+    position,
+)
 
 KRIGING = {
     "minimum_detections": 10,
@@ -409,6 +416,35 @@ def test_a_field_duplicate_is_paired_with_its_parent_by_the_same_method(tmp_path
     ]
     assert pairs.method.tolist() == ["IC40A"]
     assert pairs.rpd_pct.tolist() == pytest.approx([0.0])
+
+
+def test_a_screen_fire_assay_gives_its_total_and_no_laboratory_replicates(tmp_path):
+    """A screen fire assay's calculated total is the sample's gold; its fraction assays are
+    parts of the sample, not repeats of that result."""
+
+    path = laboratory(tmp_path)
+    screen = [
+        ("Wt", "SCR32", "0.01", "0", "G"),
+        ("+75µm", "SCR32", "0.01", "0", "G"),
+        ("+75µm", "SCR32", "0.01", "0", "%"),
+        ("Au(+75)", "FAS30K", "0.01", "1000", "PPM"),
+        ("Au(-75)", "FAS30K", "0.01", "1000", "PPM"),
+        ("Au-75 (1)", "FAS30K", "0.01", "1000", "PPM"),
+        ("Au-75 (2)", "FAS30K", "0.01", "1000", "PPM"),
+        ("Au(Calc)", "FAS30K", "0.01", "1000", "PPM"),
+    ]
+    values = ["500", "20.00", "4.00", "12.4", "0.85", "0.80", "0.90", "1.31"]
+    certificate(tmp_path / "UB000003.CSV", "UB000003", [("S7-SS", values)], screen)
+    spec = json.loads(path.read_text(encoding="utf-8"))
+    spec["populations"][0]["certificates"].append("UB000003.CSV")
+    path.write_text(json.dumps(spec), encoding="utf-8")
+
+    data = _read(path)
+
+    gold = data.observations.set_index(["sample_id", "element"]).loc[("S7", "Au")]
+    assert (gold.value_ppm, gold.method) == (pytest.approx(1.31), "FAS30K")
+    assert not data.pairs.job.eq("UB000003").any()
+    assert data.pairs.comparison_kind.eq("laboratory_replicate").sum() == 1
 
 
 def test_bounded_results_enter_the_fence_and_the_indicator_as_bounds(tmp_path):

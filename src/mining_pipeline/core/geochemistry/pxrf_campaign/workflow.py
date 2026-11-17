@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.geochemistry import geochem, pxrf_accuracy, qc_controls
-from mining_pipeline.core.geochemistry.pxrf import ELEMENT_SYMBOLS
+from mining_pipeline.core.geochemistry.elements import ELEMENT_SYMBOLS
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
     CampaignSpec,
     instrument_models,

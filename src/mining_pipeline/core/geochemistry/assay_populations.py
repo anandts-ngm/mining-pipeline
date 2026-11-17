@@ -961,8 +961,17 @@ def _pairs(results: pd.DataFrame, primary: pd.DataFrame) -> pd.DataFrame:
                 "duplicate_ppm": row.measured_ppm,
             }
         )
+    # A screen fire assay's fraction assays are parts of the sample, not repeats of its result.
+    fraction = (
+        results.screen_fraction.fillna("").astype(str)
+        if "screen_fraction" in results
+        else pd.Series("", index=results.index)
+    )
     replicates = results[
-        results.element.notna() & results.analyte.ne(results.element) & ~results.not_analysed
+        results.element.notna()
+        & results.analyte.ne(results.element)
+        & ~results.not_analysed
+        & fraction.eq("")
     ]
     for row in replicates.itertuples():
         bounded = bool(row.censored) or bool(row.over_limit)

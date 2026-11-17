@@ -230,6 +230,98 @@ def test_the_same_element_in_two_columns_keeps_each_column_its_own_units(tmp_pat
     assert results["value_ppm"].max() <= PHYSICAL_CEILING_PPM
 
 
+#: A screen fire assay in SGS's layout (Buduunkhad's UB123243): the crushed sample's weight and
+#: the share passing 2 mm, the 500 g pulp screened at 75 um (SCR32: the weight screened and
+#: each fraction in grams and again in per cent under the same name), the fire assay of the
+#: entire plus fraction and the undersize in duplicate (FAS30K: the fraction weights, each
+#: fraction's gold, the two undersize assays and the calculated total), then ICP and the
+#: ore-grade copper re-assay.
+SCREEN_FIRE_CERTIFICATE = """\
+"UB123243      1               520"
+Received 13-Jun-26,
+Reported 29-Jun-26,
+"260613-3            ","WtKg","-2.00mm","Wt","+75µm","+75µm","-75µm","-75µm","Wt(Total)","Wt(+75)","Wt(-75)","Au(+75)","Au(-75)","Au-75 (1)","Au-75 (2)","Au(Calc)","Ag","Cu","Cu"
+"METHOD","WGH79","SCR34","SCR32","SCR32","SCR32","SCR32","SCR32","FAS30K","FAS30K","FAS30K","FAS30K","FAS30K","FAS30K","FAS30K","FAS30K","IC40A","IC40A","AAS43B"
+"LDETECTION","0.01","0.01","0.01","0.01","0.01","0.01","0.01","0.01","0.01","0.01","0.01","0.01","0.01","0.01","0.01","2","0.5","0.01"
+"UDETECTION","100","100","0","0","0","0","0","0","0","0","1000","1000","1000","1000","1000","100","10000","40"
+"UNITS","KG","%","G","G","%","G","%","G","G","G","PPM","PPM","PPM","PPM","PPM","PPM","PPM","%"
+"BK26-170-1RC",1.57,83.28,500,32.01,6.40,467.99,93.60,500.00,32.01,468.0,0.05,0.02,0.01,0.02,0.02,17,>10000,1.13
+"BK26-171-1RC",1.20,85.10,500,20.00,4.00,480.00,96.00,500.00,20.00,480.0,12.4,0.85,0.80,0.90,1.31,<2,85,-
+"""
+
+
+@pytest.fixture
+def screen_fire(tmp_path):
+    path = tmp_path / "UB123243.CSV"
+    path.write_bytes(SCREEN_FIRE_CERTIFICATE.encode("cp1252"))
+    return assay_lab.read_sgs_certificate(path)
+
+
+def test_a_screen_fire_assay_reports_its_calculated_total_as_the_gold_result(screen_fire):
+    by_name = {a.name: a for a in screen_fire.analytes}
+    gold = by_name["Au"]
+    assert (gold.element, gold.method, gold.label, gold.screen_fraction) == (
+        "Au", "FAS30K", "Au(Calc)", "total"
+    )  # fmt: skip
+    assert gold.upper_detection_ppm == pytest.approx(1000.0)
+
+    chosen = assay_lab.selected_assays(screen_fire.results)
+    by_sample = chosen[chosen.element.eq("Au")].set_index("sample_id")
+    assert by_sample.value_ppm.to_dict() == pytest.approx(
+        {"BK26-170-1RC": 0.02, "BK26-171-1RC": 1.31}
+    )
+    assert set(by_sample.method) == {"FAS30K"} and set(by_sample.label) == {"Au(Calc)"}
+    copper = chosen[chosen.element.eq("Cu")].set_index("sample_id")
+    assert copper.loc["BK26-170-1RC", "method"] == "AAS43B"
+
+
+def test_a_screen_fire_assay_keeps_its_fractions_apart_from_the_result(screen_fire):
+    fractions = {a.name: a.screen_fraction for a in screen_fire.analytes if a.screen_fraction}
+    assert fractions == {
+        "Wt": "total",
+        "+75µm (G)": "+75 um",
+        "+75µm (%)": "+75 um",
+        "-75µm (G)": "-75 um",
+        "-75µm (%)": "-75 um",
+        "Wt(Total)": "total",
+        "Wt(+75)": "+75 um",
+        "Wt(-75)": "-75 um",
+        "Au(+75)": "+75 um",
+        "Au(-75)": "-75 um",
+        "Au-75 (1)": "-75 um assay 1",
+        "Au-75 (2)": "-75 um assay 2",
+        "Au": "total",
+    }
+    by_name = {a.name: a for a in screen_fire.analytes}
+    # A weight is spelled like an element symbol and is none.
+    assert by_name["Wt"].element is None and by_name["Wt(Total)"].element is None
+    # The fractions' gold keeps its ppm; the weights and shares keep their own units.
+    results = screen_fire.results.set_index(["sample_id", "analyte", "method"]).sort_index()
+    assert results.loc[("BK26-171-1RC", "Au(+75)", "FAS30K"), "value_ppm"] == pytest.approx(12.4)
+    assert pd.isna(results.loc[("BK26-171-1RC", "+75µm (G)", "SCR32"), "value_ppm"])
+    assert results.loc[("BK26-171-1RC", "+75µm (%)", "SCR32"), "raw_value"] == "4.00"
+    assert results.loc[("BK26-171-1RC", "+75µm (%)", "SCR32"), "label"] == "+75µm"
+    selection = (
+        assay_lab.assay_selection(screen_fire.results)
+        .set_index(["sample_id", "analyte", "method"])
+        .sort_index()
+    )
+    assert selection.loc[("BK26-171-1RC", "Au(+75)", "FAS30K"), "selection_status"] == (
+        "not_primary"
+    )
+    # The repeated screening columns no longer contradict each other when jobs are combined.
+    combined = assay_lab.combine_certificates([screen_fire])
+    assert len(combined.analytes) == len(screen_fire.analytes)
+
+
+def test_a_column_repeated_in_one_unit_is_refused(tmp_path):
+    repeated = SCREEN_FIRE_CERTIFICATE.replace(',"%","G","%","G"', ',"G","G","%","G"', 1)
+    path = tmp_path / "UB123244.CSV"
+    path.write_bytes(repeated.encode("cp1252"))
+    with pytest.raises(assay_lab.AssayLabError, match="cannot be told apart"):
+        assay_lab.read_sgs_certificate(path)
+
+
 def _copper_certificate(job: str, sample_id: str, value: float) -> assay_lab.SgsCertificate:
     analyte = assay_lab.Analyte(
         name="Cu",
