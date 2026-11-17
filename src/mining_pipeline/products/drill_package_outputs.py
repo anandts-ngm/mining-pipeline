@@ -1209,8 +1209,9 @@ def methods(D: PackageDrawing) -> list[str]:
         f"({settings.section_window_m:.0f} m window); long sections along each IP line and along "
         "the long axis of each target volume no line passes over, where a drawn hole passes within "
         f"the long section's window ({settings.long_window_m:.0f} m; the nearest where none does, "
-        "every one in a package of no hole). Holes within the window are projected with "
-        "their distance"
+        "every one in a package of no hole), each drawn at true scale across a page of its own "
+        "for chargeability, for resistivity and for magnetic susceptibility. Holes within the "
+        "window are projected with their distance"
         + (f"; drilled holes carry their {composite_words(S)}." if S.holes else "."),
         geophysics,
         doi,
