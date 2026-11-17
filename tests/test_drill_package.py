@@ -1166,3 +1166,36 @@ def test_a_plan_amount_in_the_search_s_units_carries_its_standard_error():
     assert _plan_amount(-0.194, "utility", 0.127) == "-0.19 ± 0.13"
     assert _plan_amount(1.696, "utility") == "1.70"
     assert _plan_amount(float("nan"), "utility", 0.1) == "-"
+
+
+def test_long_sections_are_drawn_only_along_lines_a_drawn_hole_lies_by(monkeypatch):
+    from mining_pipeline.core.drilling.package_models import StraightPlane
+    from mining_pipeline.products import drill_package_long as sections
+
+    monkeypatch.setattr(
+        sections, "Section", lambda D, name, plane, xs, zs: SimpleNamespace(name=name)
+    )
+
+    def line(easting: float) -> StraightPlane:
+        plane = StraightPlane(easting, 0.0, 0.0)
+        plane.s = np.array([0.0, 1000.0])  # ty: ignore[unresolved-attribute]
+        return plane
+
+    hole = {"e": np.full(5, 540.0), "n": np.linspace(400.0, 450.0, 5)}
+    scene = SimpleNamespace(
+        ip_lines=[
+            SimpleNamespace(line=line(500.0), line_id="L-near"),
+            SimpleNamespace(line=line(2000.0), line_id="L-far"),
+        ],
+        volumes=[],
+        settings=SimpleNamespace(long_window_m=100.0),
+        designs=[hole],
+        ground=lambda e, n: np.full(np.shape(e), 1000.0),
+    )
+    # The hole passes 40 m off the near line: only that line's long section is drawn.
+    drawn = sections.long_sections(SimpleNamespace(scene=scene))  # ty: ignore[invalid-argument-type]
+    assert [item.name for item in drawn] == ["L-near"]
+    # A hole no line comes within the window of still has the IP evidence nearest it drawn.
+    hole["e"] = np.full(5, 900.0)
+    drawn = sections.long_sections(SimpleNamespace(scene=scene))  # ty: ignore[invalid-argument-type]
+    assert [item.name for item in drawn] == ["L-near"]
