@@ -1160,32 +1160,20 @@ def methods(D: PackageDrawing) -> list[str]:
         "Geophysics: the nearest declared 2.5-D IP section within its lateral support, at its "
         "own elevations shifted per station to the package's terrain, between the line's first "
         "and last electrode; the declared scalar susceptibility models, the finest cell where "
-        f"several reach a point. Drawn on a {DISPLAY_STEP_M:g} m section grid, interpolated "
-        "linearly between cell centres (IP in the line's station-depth frame; resistivity and "
-        "susceptibility in log10)."
+        f"several reach a point. Drawn cell for cell on a {DISPLAY_STEP_M:g} m section grid: "
+        "each pixel takes the value of the model cell that contains it, as the drill calculation "
+        "reads the models, so chargeability, resistivity and susceptibility are drawn alike, "
+        "neither interpolated nor smoothed."
     )
-    if settings.mag_smooth_m > 0:
-        geophysics += (
-            f" The drawn susceptibility is smoothed by a Gaussian of sigma "
-            f"{settings.mag_smooth_m:g} m; its scale, DOI line and quoted values use the "
-            "unsmoothed field."
-        )
-    if settings.ip_smooth_m > 0:
-        geophysics += (
-            f" The drawn chargeability and resistivity (in log10) are smoothed the same way, by a "
-            f"Gaussian of sigma {settings.ip_smooth_m:g} m within each IP line's columns, so two "
-            "lines are never blended; their stretches, the chargeable contour, the DOI line and "
-            "quoted values use the unsmoothed field."
-        )
     ip_rule = (
         "the base of the deepest admitted cell"
         if deepest
         else "the top of the shallowest cell not admitted"
     )
     magnetic_rule = (
-        "deepest depth at which the interpolated sensitivity index is still at or below"
+        "deepest depth at which the cells' sensitivity index is still at or below"
         if deepest
-        else "depth at which the interpolated sensitivity index first exceeds"
+        else "depth at which the cells' sensitivity index first exceeds"
     )
     mag_core = D.mag_core_m if np.isfinite(D.mag_core_m) else 25.0
     doi = (
