@@ -71,6 +71,9 @@ DEFAULT_DETAIL_QUANTITIES = (
 EULER_MARKERS = {0.0: "D", 1.0: "o", 2.0: "s", 3.0: "^"}
 #: Readings are counted in cells of this size on the coverage sheet: one hectare.
 DENSITY_CELL_M = 100.0
+#: Where the coverage sheet's two maps and a detail area's Euler map lie on the page.
+_COVERAGE_MAPS = ((0.05, 0.2, 0.42, 0.68), (0.53, 0.2, 0.42, 0.68))
+_EULER_MAP = (0.05, 0.11, 0.58, 0.76)
 _SCOPE_LABELS = {"airborne": "Airborne block", "ground": "Walking block"}
 
 
@@ -115,6 +118,8 @@ class _Detail:
 
     name: str
     geometry: Any
+    #: The area with the specification's margin: the picks and Euler solutions its sheets and
+    #: tables list. Its maps show this frame widened to their shape (:attr:`view`).
     frame: tuple[float, float, float, float]
     scope: str | None = None
     block_id: str | None = None
@@ -125,6 +130,12 @@ class _Detail:
     @property
     def label(self) -> str:
         return f"{_SCOPE_LABELS[self.scope]} {self.block_id}" if self.scope else ""
+
+    @property
+    def view(self) -> tuple[float, float, float, float]:
+        """What its grid sheets' maps show: its frame widened to their shape."""
+
+        return magnetic_grids.map_frame(self.frame)
 
 
 @dataclass
@@ -438,6 +449,7 @@ def _field_sheet(c: _Context, name: str, sheet: str):
         *_rtp_note(c.run, scope, name),
         _relief_note(c),
     ]
+    frame = magnetic_grids.map_frame(c.frame)
     figure, axes = magnetic_grids.draw_sheet(
         values=values,
         extent=extent,
@@ -451,12 +463,12 @@ def _field_sheet(c: _Context, name: str, sheet: str):
         status_note=_status(c),
         epsg=c.epsg,
         notes=[note for note in notes if note],
-        frame=c.frame,
-        relief=c.shade(c.frame),
+        frame=frame,
+        relief=c.shade(frame),
         legend=_area_handles(c),
     )
     _draw_areas(axes, c.details, labels=True)
-    geology_map.draw_sheet_maps(axes, c.geology, c.frame, fill=False)
+    geology_map.draw_sheet_maps(axes, c.geology, frame, fill=False)
     raster = _keep_grid(
         c, sheet, name, path, values, (transform, crs, tags), colour_scale, layers.LICENCE,
         visible=name == c.quantities[0],
@@ -468,10 +480,11 @@ def _field_sheet(c: _Context, name: str, sheet: str):
 def _detail_sheet(c: _Context, detail: _Detail, name: str, sheet: str):
     scope = str(detail.scope)
     path = c.run.grids[scope][name]
-    values, transform, tags, crs = _block_values(path, detail.block, detail.frame)
+    view = detail.view
+    values, transform, tags, crs = _block_values(path, detail.block, view)
     extent = _extent(transform, values.shape)
     colour_scale = magnetic_grids.scale(name, values)
-    picks = _picks_in(c, detail.frame)
+    picks = _picks_in(c, view)
     notes = [
         f"{detail.label} covers {_percent(detail.share)} of {detail.name}; cells outside the "
         "block are not drawn.",
@@ -492,13 +505,13 @@ def _detail_sheet(c: _Context, detail: _Detail, name: str, sheet: str):
         status_note=_status(c),
         epsg=c.epsg,
         notes=[note for note in notes if note],
-        frame=detail.frame,
-        relief=c.shade(detail.frame),
+        frame=view,
+        relief=c.shade(view),
         legend=[_area_handle(detail.name), *_pick_handles(picks)],
     )
     _draw_areas(axes, [detail], labels=False)
     _draw_picks(axes, picks)
-    geology_map.draw_sheet_maps(axes, c.geology, detail.frame, area=detail.name, fill=False)
+    geology_map.draw_sheet_maps(axes, c.geology, view, area=detail.name, fill=False)
     raster = _keep_grid(
         c, sheet, name, path, values, (transform, crs, tags), colour_scale, detail.name
     )
@@ -836,7 +849,8 @@ def _coverage_sheet(c: _Context):
 
     figure = map_sheets.new_sheet()
     _titles(figure, c, "Survey coverage and reading density")
-    left = _map(figure, c, (0.05, 0.2, 0.42, 0.68), c.frame)
+    frame = sheet_package.to_panel(c.frame, _COVERAGE_MAPS[0])
+    left = _map(figure, c, _COVERAGE_MAPS[0], frame)
     blocks = [
         (scope, str(block_id), part.geometry.union_all())
         for scope, frame in c.run.coverage.items()
@@ -845,8 +859,8 @@ def _coverage_sheet(c: _Context):
     colours = color_ramps.categorical_colours(len(blocks))
     for (_scope, _block_id, geometry), colour in zip(blocks, colours, strict=True):
         _fill(left, geometry, colour, alpha=0.35, width=0.6)
-    for frame in c.run.lines.values():
-        for geometry in frame.geometry:
+    for lines in c.run.lines.values():
+        for geometry in lines.geometry:
             map_sheets.draw_outline(left, geometry, colour=LINE_COLOUR, width=0.15)
     _draw_areas(left, c.details, labels=True)
     for scope, block_id, geometry in blocks:
@@ -865,7 +879,7 @@ def _coverage_sheet(c: _Context):
         handles=handles, loc="upper left", bbox_to_anchor=(0.04, 0.165), ncols=5, fontsize=6.5,
         frameon=False,
     )  # fmt: skip
-    right = _map(figure, c, (0.53, 0.2, 0.42, 0.68), c.frame)
+    right = _map(figure, c, _COVERAGE_MAPS[1], frame)
     density, extent = _density(c)
     if density is not None:
         style = color_ramps.quantity_style("reading_count", unit="readings per hectare")
@@ -972,10 +986,11 @@ def _euler_sheet(c: _Context, detail: _Detail):
 
     solutions = _euler_in(c, detail.frame)
     picks = _picks_in(c, detail.frame)
+    frame = sheet_package.to_panel(detail.frame, _EULER_MAP)
     figure = map_sheets.new_sheet()
     title = "Euler solutions" + (" and anomaly picks" if len(picks) else "")
     _titles(figure, c, f"{detail.name}: {title}", sub=detail.label)
-    axes = _map(figure, c, (0.05, 0.11, 0.58, 0.76), detail.frame)
+    axes = _map(figure, c, _EULER_MAP, frame)
     map_sheets.draw_outline(
         axes, map_sheets.exterior(detail.block), colour=magnetic_grids.COVERAGE_COLOUR, width=0.9
     )

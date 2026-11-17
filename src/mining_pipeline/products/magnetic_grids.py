@@ -356,6 +356,15 @@ def sheet_frame(extent) -> tuple[float, float, float, float]:
 
 #: How opaque a grid is drawn over a terrain hillshade, so the relief shows through it.
 RELIEF_GRID_ALPHA = 0.85
+#: Where a grid sheet's map lies on the page (left, bottom, width, height).
+MAP_RECT = (0.07, 0.11, 0.6, 0.76)
+
+
+def map_frame(frame) -> tuple[float, float, float, float]:
+    """``frame`` widened to the shape of a grid sheet's map, which then fills its whole panel
+    (``sheet_package.to_panel``)."""
+
+    return sheet_package.to_panel(frame, MAP_RECT)
 
 
 def draw_sheet(
@@ -380,9 +389,10 @@ def draw_sheet(
     the map axes, so a caller can draw more on the map before saving it.
 
     ``values`` are top-row-first cells over ``extent`` (left, right, bottom, top). ``frame`` is
-    the map's extent, by default :func:`sheet_frame`. ``relief``, a hillshade from 0 to 1 over the
-    frame or the satellite background over it (``map_sheets.draw_relief``), is drawn under the
-    grid and the grid at :data:`RELIEF_GRID_ALPHA` over it.
+    the map's extent, already widened to the map's shape (:func:`map_frame`), by default
+    :func:`sheet_frame` so widened. ``relief``, a hillshade from 0 to 1 over the frame or the
+    satellite background over it (``map_sheets.draw_relief``), is drawn under the grid and the
+    grid at :data:`RELIEF_GRID_ALPHA` over it.
     ``legend`` adds handles after the boundary and the outline.
     """
 
@@ -397,8 +407,8 @@ def draw_sheet(
         0.04, 0.915, f"{product.title} ({product.unit})", fontsize=12, va="top", color="#222222"
     )
 
-    frame = sheet_frame(extent) if frame is None else tuple(frame)
-    axes = figure.add_axes((0.07, 0.11, 0.6, 0.76))
+    frame = map_frame(sheet_frame(extent)) if frame is None else tuple(frame)
+    axes = figure.add_axes(MAP_RECT)
     axes.set_facecolor(BACKGROUND)
     map_sheets.draw_relief(axes, relief, frame)
     axes.imshow(
