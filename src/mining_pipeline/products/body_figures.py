@@ -577,13 +577,11 @@ def magnetic_data_graphs(
     predicted = residuals["predicted_nt"].to_numpy(float)
     x = residuals["easting_m"].to_numpy(float)
     y = residuals["northing_m"].to_numpy(float)
-    _low, limit = color_ramps.stretch_limits(np.concatenate((observed, predicted)), "signed")
-    _plan_scatter(
-        axes[0], x, y, observed, title="Observed (nT)", vmin=-limit, vmax=limit, unit="nT"
-    )
-    _plan_scatter(
-        axes[1], x, y, predicted, title="Predicted (nT)", vmin=-limit, vmax=limit, unit="nT"
-    )
+    # The observed and predicted field are magnetic field maps: one rainbow stretch for both, so
+    # a colour is the same value in either.
+    low, high = color_ramps.stretch_limits(np.concatenate((observed, predicted)), "magnitude")
+    _plan_scatter(axes[0], x, y, observed, title="Observed (nT)", vmin=low, vmax=high, unit="nT")
+    _plan_scatter(axes[1], x, y, predicted, title="Predicted (nT)", vmin=low, vmax=high, unit="nT")
     axes[1].set_yticklabels([])
     _histogram_panel(
         axes[2],
