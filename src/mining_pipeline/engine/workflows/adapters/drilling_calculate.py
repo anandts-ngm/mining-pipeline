@@ -33,8 +33,11 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
 
 
 def _sources(operation: OperationPhase, spec: dict[str, Any], base: Path):
-    from mining_pipeline.engine.workflows import drill_targeting
+    from mining_pipeline.engine.workflows import drill_backtest, drill_targeting
 
+    # Binding the invocation reads the specification first, so a back-test that could not
+    # run is refused before a run exists.
+    drill_backtest.check_backtest(spec)
     return drill_targeting.source_paths(spec, base)
 
 
@@ -60,5 +63,6 @@ OPERATION = ScientificOperation(
         "06_designs/Adaptive_Programme.json",
         "06_designs/Trench_Designs.csv",
         "07_holdout/Historical_Holdout_Summary.json",
+        "07_holdout/Backtest_Summary.json",
     ),
 )

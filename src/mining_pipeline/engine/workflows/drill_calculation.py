@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.engine.workflows.drill_adaptive import adaptive_programme
+from mining_pipeline.engine.workflows.drill_backtest import check_backtest
 from mining_pipeline.engine.workflows.drill_deposit_link import deposit_type_link
 from mining_pipeline.engine.workflows.drill_holdout import (
     blind_tests,
@@ -56,6 +57,7 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
     # The deposit-type link reads two finished runs; one it cannot resolve is refused here,
     # before the hours of geology rather than after them.
     deposit_type_link(ctx)
+    check_backtest(spec)
     if "sensitivity" in wanted:
         check_variants(ctx)
     build_grid(ctx)
