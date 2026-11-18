@@ -3,19 +3,21 @@ them all and one PDF per detail area.
 
 The IP package (``SECTIONS``) draws the 2.5-D DC/IP sections: a summary of the lines and their
 fits, a plan of every line on the licence, a sheet of chargeability and resistivity sections for
-each line, and for each detail area a plan of its lines and their sections side by side at one
-scale. The IP 3-D package (``VOLUMES``) draws the joint 3-D models of some of the lines: the plan
-of the lines, for each line a sheet setting the 3-D model's cells along it beside its 2.5-D
-sections on the line's own colour stretch, each depth slice its run wrote, and each detail area's
-plan. A model whose lines measured chargeability over more than one decay window has one
-chargeability fit per window (``core.ip.package.PackageVolume``); each fit's lines are drawn with
-their own fit, and each fit has its own depth sheets, threshold and colour stretch. Each section
-is redrawn from the run's own model cells with the shared colour standard
-(``products.ip_section_display``): interpolated linearly between the model's cell centres for
-display, resistivity in log10, so every value drawn is a cell's; each line keeps its own colour
-stretch over its cells, and the depth of investigation follows the run's own rule. Every document closes with the package's Table 1 (``products.table1``) and the Methods and
-Sources sheets every package ends with, and beside the sheets lie the package's standard outputs
-(``products.ip_package_outputs``). Nothing here computes a scientific quantity.
+each line at that line's own true scale, and for each detail area a plan of its lines, which the
+area's own document follows with its lines' sheets. The IP 3-D package (``VOLUMES``) draws the
+joint 3-D models of some of the lines: the plan of the lines, for each line a sheet setting the
+3-D model's cells along it beside its 2.5-D sections on the line's own colour stretch, each depth
+slice its run wrote, and each detail area's plan. A model whose lines measured chargeability over
+more than one decay window has one chargeability fit per window
+(``core.ip.package.PackageVolume``); each fit's lines are drawn with their own fit, and each fit
+has its own depth sheets, threshold and colour stretch. Each section is redrawn from the run's
+own model cells with the shared colour standard (``products.ip_section_display``): interpolated
+linearly between the model's cell centres for display, resistivity in log10, so every value drawn
+is a cell's; each line keeps its own colour stretch over its cells, and the depth of
+investigation follows the run's own rule. Every document closes with the package's Table 1
+(``products.table1``) and the Methods and Sources sheets every package ends with, and beside the
+sheets lie the package's standard outputs (``products.ip_package_outputs``). Nothing here
+computes a scientific quantity.
 """
 
 from __future__ import annotations
@@ -226,7 +228,6 @@ def write_package(
         for name in ("chargeability", "resistivity"):
             context.volume_scales[(volume.key, name)] = _volume_scale(volume, name)
     stem = sheet_package.safe_name(project, "area")
-    by_id = {line.line_id: line for line in lines}
     # Each page names the PDFs it belongs to: the package's, and an area's for that area's pages.
     makers: list[tuple[str, Callable[[], Any], tuple[str, ...]]] = (
         [("Summary", lambda: _summary_sheet(context), ())] if kind == SECTIONS else []
@@ -263,6 +264,9 @@ def write_package(
                     owners,
                 )
             )
+    # An area's lines are drawn on their own pages, one line a page at its own scale, which the
+    # area's document gives after its plan; a page of the area's sections beside one another
+    # would repeat them.
     for name, geometry, ids, colour in areas:
         makers.append(
             (
@@ -271,17 +275,6 @@ def write_package(
                 (name,),
             )
         )
-        held = [by_id[line_id] for line_id in ids] if kind == SECTIONS else []
-        for start in range(0, len(held), 2):
-            part = held[start : start + 2]
-            suffix = f"_{start // 2 + 1}" if len(held) > 2 else ""
-            makers.append(
-                (
-                    f"{sheet_package.safe_name(name, 'area')}_Sections{suffix}",
-                    lambda n=name, p=part: _area_sections(context, n, p),
-                    (name,),
-                )
-            )
     package_stem = f"{stem}_IP_Package" if kind == SECTIONS else f"{stem}_IP_3D_Package"
     drawn = "DC/IP sections" if kind == SECTIONS else "joint 3-D DC/IP models"
     pdf_path = folder / f"{package_stem}.pdf"
@@ -307,9 +300,9 @@ def write_package(
         footer=footer,
     )
     files = {record["sheet"]: record["file"] for record in records}
-    # An area's own document opens with its plan and sections and then gives its lines' sheets,
-    # so its sheets are drawn again in that order rather than taken in the package's order. Each
-    # keeps the footer naming its sheet's PNG in the package.
+    # An area's own document opens with its plan and then gives its lines' sheets, so its sheets
+    # are drawn again in that order rather than taken in the package's order. Each keeps the
+    # footer naming its sheet's PNG in the package.
     area_paths = {
         name: folder
         / f"{stem}_IP{'' if kind == SECTIONS else '_3D'}_{sheet_package.safe_name(name, 'area')}.pdf"
@@ -520,58 +513,6 @@ def _stretch_words(s: Section, name: str, label: str) -> str:
     if s.stretched_in_doi[name]:
         return f"inside its {label} DOI"
     return f"across its electrode spread (its {label} DOI admits too few cells for percentiles)"
-
-
-def _area_sections(c: _Context, name: str, lines: Sequence[Any]):
-    """The area's lines one under another at one true scale, each in
-    its own colour stretch."""
-
-    figure = map_sheets.new_sheet()
-    ids = ", ".join(line.line_id for line in lines)
-    map_sheets.titles(figure, c.project, f"{name}: sections of {ids}")
-    sections = [c.sections[line.line_id] for line in lines]
-    panels = [
-        (s, quantity, label)
-        for s in sections
-        for quantity, label in (("chargeability", "Chargeability"), ("resistivity", "Resistivity"))
-    ]
-    top, bottom, gap = 0.86, 0.10, 0.05
-    height = (top - bottom - gap * (len(panels) - 1)) / len(panels)
-    placed = _fit(
-        [(0.06, top - row * (height + gap), 0.70, height) for row in range(len(panels))],
-        [s for s, _, _ in panels],
-    )
-    right = 0.0
-    for (rect, s, limits), (_, quantity, label) in zip(placed, panels, strict=True):
-        axes = _draw_section(
-            figure, rect, s, quantity, limits=limits,
-            title=f"{label}, {s.line.line_id}", size=6.2,
-        )  # fmt: skip
-        right = max(right, axes.get_position().x1)
-    notes = [
-        f"Each line in its own colour stretch: chargeability ({_palette('chargeability')}, "
-        "linear) and resistivity "
-        f"({_palette('resistivity')}, logarithmic) over the 2nd-98th percentiles of the line's "
-        "cells inside its DOI. Dashed contour and the dashed mark on the colour bar: the line's "
-        "chargeable threshold. Black line: the depth of investigation by the run's rule.",
-        "One true scale for every panel, the same along the line and in depth; each line drawn "
-        f"at least to {DEPTH_MARGIN:.0%} of its elevation range below its deepest DOI, in full "
-        "colour under the DOI line.",
-    ]
-    for s in sections:
-        line = s.line
-        notes.append(
-            f"{line.line_id}: {line.length_m:,.0f} m, DC {fit_words(line.metadata.get('dc', {}))}, "
-            f"IP {fit_words(line.metadata.get('ip', {}))}; chargeable threshold "
-            f"{line.chargeable_mv_v:.1f} mV/V; run {line.run_id}."
-        )
-    # A short, deep line leaves the panels narrower than their slots; the notes follow the
-    # panels' colour bars rather than a fixed column.
-    left = min(right + 0.09, 0.80)
-    map_sheets.wrapped(
-        figure, notes, x=left, y=0.86, width=int(34 * (0.97 - left) / 0.14), bottom=0.06, size=6.4
-    )
-    return figure
 
 
 # ---- joint 3-D models ----------------------------------------------------------------------------

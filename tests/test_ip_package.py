@@ -336,7 +336,6 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
         "Line_L1_Sections.png",
         "Line_L2_Sections.png",
         "Area_A_Plan.png",
-        "Area_A_Sections.png",
         "Methods.png",
         "Sources.png",
     ]
@@ -344,17 +343,16 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
     assert (out / "package" / "Test_licence_IP_Package_JORC_Table1.csv").is_file()
     assert all((out / "package" / page).is_file() for page in pages)
     assert len(PdfReader(out / "package" / facts["pdf"]).pages) == len(pages)
-    # The area's own document opens with its plan and sections, then gives its line's sheets,
-    # and closes with the package's Methods and Sources.
+    # The area's own document opens with its plan, then gives its lines' sheets, one line a
+    # page, and closes with the package's Methods and Sources.
     area = [
         page.extract_text().replace(" ", "")
         for page in PdfReader(out / "package" / facts["area_pdfs"]["Area A"]).pages
     ]
     assert [next(name for name in pages if name in text) for text in area] == [
         pages[4],
-        pages[5],
         pages[2],
-        *pages[6:],
+        *pages[5:],
     ]
     line = facts["lines"][0]
     assert line["run_id"] == "ip-l1" and line["area"] == "Area A"
