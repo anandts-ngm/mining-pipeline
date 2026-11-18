@@ -1,7 +1,9 @@
 """The hold-out tests and the sensitivity variants of a drill calculation (``drilling.calculate``).
 
 Blind holes are predicted from target models built without them and scored against their logs
-and analyses; each historical hole's analyses are withheld in turn and the rest of the evidence
+and analyses, and those predicted together can be back-tested (``drill_backtest``): put in the
+order the model would have drilled them, against the order they were drilled in; each
+historical hole's analyses are withheld in turn and the rest of the evidence
 asked to rank its intervals; each declared variant rebuilds the targets with one setting changed
 and repeats both tests on the same withheld intervals, paired with the base run.
 """
@@ -16,8 +18,10 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.drilling.backtest import HolePath
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
 from mining_pipeline.core.drilling.positions import HolePosition, position_draws
+from mining_pipeline.engine.workflows.drill_backtest import backtest
 from mining_pipeline.engine.workflows.drill_deposit_link import (
     check_link_overrides,
     deposit_type_link,
@@ -67,7 +71,9 @@ def blind_tests(ctx, holes: HoleEvidence, shared: SharedEvidence) -> dict[str, A
     then all of them are predicted from one model built without any of them, as if none had
     been drilled, which asks whether a campaign's results could have been foreseen from what
     was known before it. The pooled skill ranks every measured bin of every blind hole by its
-    forecast target fraction (``validation.holdout_metrics``).
+    forecast target fraction (``validation.holdout_metrics``). A declared ``holdout.backtest``
+    then orders the holes predicted together as that model would have drilled them
+    (``drill_backtest``), on the model and the paths their forecasts were frozen on.
     """
 
     from mining_pipeline.core.drilling.validation import holdout_metrics
@@ -77,13 +83,16 @@ def blind_tests(ctx, holes: HoleEvidence, shared: SharedEvidence) -> dict[str, A
     together = bool(spec.get("blind_together", False))
     out = ctx.stage("07_holdout")
     scored = []
+    together_model = None
     if together and names:
-        model = _blind_model(
+        together_model = _blind_model(
             ctx, holes, shared, exclude=tuple(names), rng=_fold_rng(ctx, 21, 0), label="_blind"
         )
         for index, hole in enumerate(names):
             scored.append(
-                _score_blind_hole(ctx, holes, model, hole, rng=_fold_rng(ctx, 22, index), out=out)
+                _score_blind_hole(
+                    ctx, holes, together_model, hole, rng=_fold_rng(ctx, 22, index), out=out
+                )
             )
     else:
         for index, hole in enumerate(names):
@@ -93,7 +102,7 @@ def blind_tests(ctx, holes: HoleEvidence, shared: SharedEvidence) -> dict[str, A
                 ctx, holes, shared, exclude=(hole,), rng=rng, label=f"_blind_{hole}"
             )
             scored.append(_score_blind_hole(ctx, holes, model, hole, rng=rng, out=out))
-    bins = pd.concat([table for _, table in scored], ignore_index=True) if scored else None
+    bins = pd.concat([table for _, table, _ in scored], ignore_index=True) if scored else None
     summary: dict[str, Any] = {
         "blind_holes": names,
         "together": together,
@@ -120,8 +129,21 @@ def blind_tests(ctx, holes: HoleEvidence, shared: SharedEvidence) -> dict[str, A
             )
             summary.update(metrics)
             summary["roc_auc"] = metrics["roc_auc_pooled"]
+    if spec.get("backtest") is not None:
+        found = backtest(
+            ctx,
+            holes,
+            None if together_model is None else together_model["model"],
+            [path for _, _, path in scored],
+            bins,
+            out=out,
+        )
+        # Only a run that back-tests records it, so a run without the block writes the summary
+        # it always wrote.
+        if found is not None:
+            summary["backtest"] = found
     _json(out / "Blind_Test_Summary.json", summary)
-    return {"holes": [scores for scores, _ in scored], "summary": summary, "bins": bins}
+    return {"holes": [scores for scores, _, _ in scored], "summary": summary, "bins": bins}
 
 
 def _blind_model(ctx, holes: HoleEvidence, shared: SharedEvidence, *, exclude, rng, label: str):
@@ -163,7 +185,10 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
 
     The forecast along the hole's recorded collar and nominal path - class and target in each
     bin - is written before the comparison is made, so the comparison cannot shape it. Returns
-    the scores and the hole's bins with their forecast and observed target.
+    the scores, the hole's bins with their forecast and observed target, and the path the
+    forecast was read along with the class the log gives each bin (``backtest.HolePath``). A
+    bin's observed target is whether its analyses reach the specification's outcome level
+    (``evidence_sources.outcome_level``), as the calibration counts a mineralised interval.
     """
 
     from mining_pipeline.core.drilling.validation import (
@@ -172,7 +197,11 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
         interval_iou,
         log_score,
     )
-    from mining_pipeline.core.interpretation.evidence_sources import downhole_favour, outcome_known
+    from mining_pipeline.core.interpretation.evidence_sources import (
+        downhole_favour,
+        outcome_known,
+        outcome_level,
+    )
 
     spec = ctx.spec["holdout"]
     record = next(r for r in holes.records if r["position"].hole_id == hole_id)
@@ -223,7 +252,7 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
     )
     observed_target, analysed = binned_outcomes(
         analyses[["from_m", "to_m"]].to_numpy(float) if len(analyses) else np.zeros((0, 2)),
-        outcome_known(analyses, 0.5),
+        outcome_known(analyses, outcome_level(ctx.spec["targets"])),
         centres,
         step=step,
     )
@@ -277,7 +306,7 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
     bins = forecast[["hole_id", "from_m", "to_m", "target_fraction"]].assign(
         observed_target=observed_target
     )
-    return scores, bins
+    return scores, bins, HolePath(hole_id, position.length_m, cells, edges, observed_class)
 
 
 def holdout_predictions(ctx, holes: HoleEvidence, shared: SharedEvidence) -> pd.DataFrame:

@@ -1,7 +1,8 @@
 """A drill design package from a finished drill calculation: one PDF with a PNG of every page and
 the standard outputs of every package beside them (``products.drill_package_outputs``).
 
-Pages, in order: a summary, a design page per drawn hole, the design table, the plan, the long
+Pages, in order: a summary, a design page per drawn hole, the design table, the blind back-test
+where the run made one (``drill_backtest_page``), the plan, the long
 sections (``drill_package_long``: along the IP lines and through the target volumes no line
 passes over), each on a page of chargeability, one of resistivity and one of magnetic
 susceptibility, a vertical section along every drawn hole and Pareto-optimal option, the logs of
@@ -46,6 +47,7 @@ from mining_pipeline.products import (
     package_outputs,
     sheet_package,
 )
+from mining_pipeline.products.drill_backtest_page import backtest_figure, read_backtest
 from mining_pipeline.products.drill_package_long import long_section_sheets, long_sections
 from mining_pipeline.products.drill_package_outputs import design_stage
 from mining_pipeline.products.drill_package_plan import plan_figure
@@ -264,6 +266,11 @@ def write_package(
             (fig, f"{stem}_Run_Comparison" + (f"_{i + 1}" if len(figures) > 1 else "") + ".png")
             for i, fig in enumerate(figures)
         ]
+    backtest = read_backtest(S.design_root / "07_holdout")
+    if backtest is not None:
+        tables.update(backtest.tables(stem))
+        page = backtest_figure(backtest, f"{S.title}: blind back-test{S.at}")
+        pages.append((page, f"{stem}_Backtest.png"))
     makers: list[tuple[Callable[[], Any], str]] = [(lambda: plan_figure(D), f"{stem}_Plan.png")]
     if S.structure is not None:
         from mining_pipeline.products.drill_package_structure import structure_figure

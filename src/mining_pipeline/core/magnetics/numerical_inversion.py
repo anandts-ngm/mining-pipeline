@@ -22,6 +22,11 @@ from mining_pipeline.core.magnetics.depth_of_investigation import (
     sensitivity_doi,
 )
 from mining_pipeline.core.magnetics.field_basis import uniform_grid_field
+from mining_pipeline.core.magnetics.inversion_mesh import (
+    refine_ground,
+    surface_levels,
+    surface_record,
+)
 from mining_pipeline.core.magnetics.inversion_scopes import (
     GROUND_ELEVATION_NOTE,
     Scope,
@@ -48,6 +53,7 @@ from mining_pipeline.core.magnetics.response_validation import (
     validate_original_response,
     write_response_validation,
 )
+from mining_pipeline.core.magnetics.smoothing import smoothing_record
 from mining_pipeline.core.magnetics.solvers import (
     _irls_iterations,
     _iterations,
@@ -217,9 +223,28 @@ def _invert_scope(
     metrics[f"{name}_observations"] = len(prepared["observed"])
     metrics[f"{name}_production_lines"] = int(frame["line_id"].nunique())
     cell, spacing, agl = _mesh_resolution(frame, regional=scope.regional)
+    # The smoothing lengths are declared in model cells or line spacings (``smoothing.py``).
+    prepared["model_cell_m"], prepared["line_spacing_m"] = cell, spacing
+    if settings.continues_readings:
+        from mining_pipeline.core.magnetics.continuation import continue_readings
+
+        prepared = continue_readings(
+            frame,
+            prepared,
+            settings,
+            line_spacing_m=spacing,
+            reference=lambda field: _data_reference(field, scope.level),
+        )
     prepared_hash = cache.prepared_digest(prepared, (cell, spacing, agl), depth, scope.geometry)
     padding = _padding(settings, depth, cell)
-    mesh, active = _mesh(prepared["locations"], prepared["topography"], cell, depth, padding)
+    mesh, active = _mesh(
+        prepared["locations"],
+        prepared["topography"],
+        cell,
+        depth,
+        padding,
+        settings.inversion_surface_cell_m,
+    )
     # Off the node planes first, since that settles which column each receiver stands in, and
     # again after, since a raised receiver can land on a node plane of the cells above the ground.
     placed, prepared["receiver_heights"] = stand_above_ground(
@@ -775,6 +800,9 @@ def _scope_record(
             "padding_basis": "declared inversion_padding_m"
             if settings.inversion_padding_m is not None
             else "core depth plus four core cells, at least 200 m",
+            "ground_cells": surface_record(
+                cell, settings.inversion_surface_cell_m, fit.mesh, active
+            ),
         },
         "fit": {
             "scalar_rmse_nt": scalar["rmse"],
@@ -797,6 +825,9 @@ def _scope_record(
         "model_quality": quality,
         "sensitivity_ensemble": ensemble,
         "regularization_length_scale": settings.inversion_regularization_scale,
+        "smoothing_lengths": smoothing_record(settings, fit.mesh, prepared),
+        "observation_continuation": prepared.get("continuation")
+        or {"status": "NOT_APPLIED", "reason": "each bin is fitted where its readings were taken"},
         "data_reference": prepared.get("data_reference")
         or {"method": "scope_median", "level_nt": prepared.get("removed_median_nt")},
         "forward_physics": {
@@ -1228,19 +1259,31 @@ def _representative_parallel_line_spacing(frame) -> float:
     return float(np.median(nearest)) if nearest else 50.0
 
 
-def _mesh(locations, topography, cell: float, depth: float, padding: float | None = None):
+def _mesh(
+    locations,
+    topography,
+    cell: float,
+    depth: float,
+    padding: float | None = None,
+    surface_cell: float | None = None,
+):
+    """The scope's octree on model cells of ``cell``, its ground cells split to
+    ``surface_cell`` where one is given (``inversion_mesh.refine_ground``)."""
+
     from discretize.utils import active_from_xyz, mesh_builder_xyz
 
+    levels = surface_levels(cell, surface_cell)
+    finest = cell / 2.0**levels
     padding = max(depth + cell * 4.0, 200.0) if padding is None else float(padding)
     mesh = mesh_builder_xyz(
         locations,
-        [cell, cell, cell],
+        [finest, finest, finest],
         padding_distance=np.ones((3, 2)) * padding,
         depth_core=depth,
         mesh_type="tree",
         tree_diagonal_balance=True,
     )
-    mesh.refine_surface(topography, padding_cells_by_level=[2, 2], finalize=True)
+    refine_ground(mesh, topography, levels=levels)
     active = active_from_xyz(mesh, topography)
     if int(active.sum()) < 8:
         raise MagneticCampaignError("inversion mesh has too few active cells")
@@ -1272,6 +1315,8 @@ def _uncertainty_summary(prepared) -> dict[str, float]:
         ("reading_uncertainty", "reading"),
         ("position_uncertainty", "position"),
         ("representation_uncertainty", "representation"),
+        ("continuation_misfit_uncertainty", "continuation_misfit"),
+        ("continuation_lolo_uncertainty", "continuation_leave_one_line_out"),
     ):
         if key in prepared:
             values = np.asarray(prepared[key], float)
@@ -1298,7 +1343,13 @@ def _write_residuals(frame, indices, observed, predicted, path: Path, *, prepare
         selected["uncertainty_nt"] = prepared["uncertainty"]
         # A block-averaged bin's uncertainty is its readings' and its representation error
         # together; both parts are kept so a reader can tell sensor noise from binning.
-        for key in ("reading_uncertainty", "position_uncertainty", "representation_uncertainty"):
+        for key in (
+            "reading_uncertainty",
+            "position_uncertainty",
+            "representation_uncertainty",
+            "continuation_misfit_uncertainty",
+            "continuation_lolo_uncertainty",
+        ):
             if key in prepared:
                 selected[f"{key}_nt"] = prepared[key]
         for key in ("bin_gradient_nt_m", "diurnal_uncorrected_fraction"):

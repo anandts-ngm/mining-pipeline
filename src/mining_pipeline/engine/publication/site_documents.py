@@ -10,6 +10,11 @@ listed:
 - a package gives every PDF its ``package/*_Index.json`` lists: the package's own PDF first, then
   its per-area PDFs.
 
+Each document is filed under a group, the tab the view lists it in and the heading the documents
+page lists it under: the licence project under ``QGIS project``, a PDF under the subject of its
+package's kind, the ``package`` its index names (``licence_project.SUBJECTS``), or under
+``Other`` where no subject has that kind.
+
 The run must be finished with its seals intact, as for a view, and every file is checked against
 the run's seal: a PDF before it is copied, and each file of a project as it goes into the zip.
 The zip is built the same way every time (files in the order of their paths, a fixed time, fixed
@@ -61,6 +66,7 @@ from mining_pipeline.engine.publication.web_site import (
 from mining_pipeline.engine.storage.run_manifest import load_run_manifest
 from mining_pipeline.engine.storage.run_storage import RunLayout
 from mining_pipeline.products.licence_project import FOLDER as PROJECT_FOLDER
+from mining_pipeline.products.licence_project import PACKAGE_SUBJECTS, SUBJECTS
 
 #: Where each licence's list of final deliverables is, named by the licence's path with
 #: underscores: Nudengiin Khar's is ``nudengiin_khar.json``.
@@ -70,6 +76,22 @@ PACKAGE_INDEX = re.compile(r"^phases/[^/]+/scientific/package/(?P<stem>[^/]+)_In
 LICENCE_PROJECT = re.compile(
     rf"^(?P<folder>phases/[^/]+/scientific/{PROJECT_FOLDER})/(?P<stem>[^/]+_Licence)\.qgz$"
 )
+PROJECT_GROUP, OTHER = "QGIS project", "Other"
+#: The groups in the order the view's tabs and the documents page list them.
+GROUPS = (PROJECT_GROUP, *(subject.name for subject in SUBJECTS), OTHER)
+#: Each group's name in Mongolian, for the documents page. The view's dictionary
+#: (``products/viewer/scene_i18n.ts``) must give each the same, which a test holds.
+MONGOLIAN = {
+    PROJECT_GROUP: "QGIS төсөл",
+    "Magnetics": "Соронзон хайгуул",
+    "IP": "Өдөөгдсөн туйлшрал (ӨТ)",
+    "Geology": "Геологи",
+    "Geochemistry": "Геохими",
+    "Remote sensing": "Зайнаас тандан судлал",
+    "Targeting": "Хайгуулын зорилт",
+    "Drilling": "Өрөмдлөг",
+    OTHER: "Бусад",
+}
 #: The earliest time a zip can hold, given to every file of a project's zip.
 ZIP_TIME = (1980, 1, 1, 0, 0, 0)
 ZIP_LEVEL = 6
@@ -147,10 +169,12 @@ def load_deliverables(path: Path, licence: str | None = None) -> Deliverables:
 class SiteDocument:
     """One document of a licence: the file the site serves, and the run and deliverable it is of.
 
-    ``origin`` is what it was made from in its run: the PDF, or the project's folder.
+    ``origin`` is what it was made from in its run: the PDF, or the project's folder. ``group``
+    is one of ``GROUPS``.
     """
 
     kind: str
+    group: str
     title: str
     what: str
     run_id: str
@@ -183,14 +207,14 @@ def _readable(stem: str) -> str:
     return stem.replace("_", " ").strip()
 
 
-def _package_pdfs(run_dir: Path, sealed: Mapping[str, RunOutputArtifact]) -> list[str]:
-    """The path in the run of each PDF the run's package indexes list.
+def _package_pdfs(run_dir: Path, sealed: Mapping[str, RunOutputArtifact]) -> list[tuple[str, str]]:
+    """The path in the run of each PDF the run's package indexes list, with its package's kind.
 
     A package's own PDF (``<stem>.pdf`` beside ``<stem>_Index.json``) comes first, then the others
     in the index's order. Each must be sealed, with the SHA-256 the index records.
     """
 
-    found: list[str] = []
+    found: list[tuple[str, str]] = []
     for index, match in sorted((path, PACKAGE_INDEX.match(path)) for path in sealed):
         if match is None:
             continue
@@ -205,13 +229,14 @@ def _package_pdfs(run_dir: Path, sealed: Mapping[str, RunOutputArtifact]) -> lis
             if isinstance(item, dict) and str(item.get("file", "")).lower().endswith(".pdf")
         ]
         listed.sort(key=lambda item: item[0] != f"{stem}.pdf")
+        kind = str(document.get("package") or "")
         for name, digest in listed:
             relative = (PurePosixPath(index).parent / name).as_posix()
             if ".." in PurePosixPath(name).parts or relative not in sealed:
                 raise ValueError(f"{index} lists {name}, which its run did not seal")
             if digest and digest != sealed[relative].sha256:
                 raise ValueError(f"{index} records another SHA-256 for {name} than the run sealed")
-            found.append(relative)
+            found.append((relative, kind))
     return found
 
 
@@ -284,6 +309,7 @@ def _run_documents(entry: _Deliverable, workspace: Path) -> list[SiteDocument]:
         found.append(
             SiteDocument(
                 kind=PROJECT,
+                group=PROJECT_GROUP,
                 title=f"{_readable(stem)} QGIS project",
                 what=entry.what,
                 run_id=layout.run_id,
@@ -294,13 +320,14 @@ def _run_documents(entry: _Deliverable, workspace: Path) -> list[SiteDocument]:
                 members=len(members),
             )
         )
-    for relative in pdfs:
+    for relative, package in pdfs:
         record = sealed[relative]
         name = served_name(f"{entry.run_id}/{PurePosixPath(relative).name}")
         source = accessible_path(layout.run_dir / relative)
         found.append(
             SiteDocument(
                 kind=PDF,
+                group=PACKAGE_SUBJECTS.get(package, OTHER),
                 title=_readable(PurePosixPath(relative).stem),
                 what=entry.what,
                 run_id=layout.run_id,
@@ -316,8 +343,9 @@ def _run_documents(entry: _Deliverable, workspace: Path) -> list[SiteDocument]:
 def sealed_documents(deliverables: Deliverables, workspace: Path) -> SealedDocuments:
     """The documents of the deliverables' runs, each checked against its run's seal.
 
-    Projects are zipped into ``workspace``, which must outlive the publish. The licence's
-    projects come first, then the PDFs, each in the order the deliverables list their runs.
+    Projects are zipped into ``workspace``, which must outlive the publish. The documents are in
+    the order of their groups (``GROUPS``), so the licence's projects come first, and within a
+    group in the order the deliverables list their runs.
     """
 
     documents: list[SiteDocument] = []
@@ -329,7 +357,7 @@ def sealed_documents(deliverables: Deliverables, workspace: Path) -> SealedDocum
         documents += found
         if not found:
             without.append(entry.run_id)
-    documents.sort(key=lambda item: item.kind != PROJECT)
+    documents.sort(key=lambda item: GROUPS.index(item.group))
     return SealedDocuments(deliverables, tuple(documents), tuple(without))
 
 
@@ -346,6 +374,8 @@ _PAGE_STYLE = (
     "th,td{padding:6px 10px;text-align:left;vertical-align:top;"
     "border-bottom:1px solid rgba(255,255,255,.12)}"
     "th{color:#9fb4c7;font-weight:600}td.size{white-space:nowrap;text-align:right}"
+    "tbody th{padding-top:18px;color:#e6e6e6;font-size:15px;"
+    "border-bottom:1px solid rgba(255,255,255,.3)}"
     "small{display:block;color:#9fb4c7}code{font:12px Consolas,monospace;word-break:break-all}"
 )
 
@@ -360,7 +390,8 @@ def documents_page(
     documents: Sequence[SiteDocument],
     published_at: datetime,
 ) -> str:
-    """The documents release's own page: every file with its title, size, run and SHA-256.
+    """The documents release's own page: every file with its title, size, run and SHA-256, under
+    a heading of its group, the groups in the order of ``GROUPS``.
 
     The page's words are in English and Mongolian; the titles, file names and the deliverables'
     descriptions stay as recorded.
@@ -368,8 +399,8 @@ def documents_page(
 
     english = names.get("en") or licence
     mongolian = names.get("mn") or english
-    rows = []
-    for item in documents:
+    rows: dict[str, list[str]] = {}
+    for item in sorted(documents, key=lambda item: GROUPS.index(item.group)):
         if item.kind == PROJECT:
             title = _both("QGIS project", "QGIS төсөл")
             note = _both(
@@ -379,8 +410,10 @@ def documents_page(
         else:
             title, note = html.escape(item.title), ""
         name = PurePosixPath(item.file.name).name
-        rows.append(
-            f'<tr><td><a href="{html.escape(quote(item.file.name))}" download>{title}</a>'
+        # A PDF opens in the browser to be read; the project, a zip, can only be saved.
+        opens = "download" if item.kind == PROJECT else 'target="_blank" rel="noopener"'
+        rows.setdefault(item.group, []).append(
+            f'<tr><td><a href="{html.escape(quote(item.file.name))}" {opens}>{title}</a>'
             f"<small>{html.escape(name)}</small>"
             + (f"<small>{note}</small>" if note else "")
             + (f"<small>{html.escape(item.what)}</small>" if item.what else "")
@@ -388,6 +421,12 @@ def documents_page(
             f"{size_text(item.file.size_bytes)}</td>"
             f"<td>{html.escape(item.run_id)}</td><td><code>{item.file.sha256}</code></td></tr>"
         )
+    groups = "".join(
+        f'<tbody>\n<tr><th colspan="4" scope="rowgroup">{_both(group, MONGOLIAN[group])}</th></tr>\n'
+        + "\n".join(listed)
+        + "\n</tbody>\n"
+        for group, listed in rows.items()
+    )
     day = f"{published_at:%Y-%m-%d %H:%M} UTC"
     return (
         '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">\n'
@@ -407,9 +446,9 @@ def documents_page(
         )
         + "</p>\n<table><thead><tr>"
         f"<th>{_both('Document', 'Баримт бичиг')}</th><th>{_both('Size', 'Хэмжээ')}</th>"
-        f"<th>{_both('Run', 'Ажиллагаа')}</th><th>SHA-256</th></tr></thead>\n<tbody>\n"
-        + "\n".join(rows)
-        + "\n</tbody></table></body></html>\n"
+        f"<th>{_both('Run', 'Ажиллагаа')}</th><th>SHA-256</th></tr></thead>\n"
+        + groups
+        + "</table></body></html>\n"
     )
 
 
@@ -467,6 +506,7 @@ def publish_documents(
             {
                 "file": item.file.name,
                 "kind": item.kind,
+                "group": item.group,
                 "bytes": item.file.size_bytes,
                 "sha256": item.file.sha256,
             }
@@ -492,6 +532,7 @@ def publish_documents(
             {
                 "file": item.file.name,
                 "kind": item.kind,
+                "group": item.group,
                 "title": item.title,
                 "what": item.what,
                 "run_id": item.run_id,

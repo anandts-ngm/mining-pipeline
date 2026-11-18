@@ -4,8 +4,8 @@ The stages run in order: holes, geology, surface, then the targets (``drill_targ
 hold-out tests (``drill_holdout``), the designs, which read the hold-out, with the trenches
 beside them (``drill_trenches``), the contingent plans over them and the economic layer
 (``drill_adaptive``, ``drill_economics``) and the surveys that would settle the ground that came
-close (``drill_surveys``), and the sensitivity variants (``drill_holdout``). A run asks for some of them (``stages``); a run
-without designs designs nothing, in its variants either.
+close (``drill_surveys``), and the sensitivity variants (``drill_holdout``). A run asks for some
+of them (``stages``); a run without designs designs nothing, in its variants either.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.engine.workflows.drill_adaptive import adaptive_programme
+from mining_pipeline.engine.workflows.drill_backtest import check_backtest
 from mining_pipeline.engine.workflows.drill_deposit_link import deposit_type_link
 from mining_pipeline.engine.workflows.drill_holdout import (
     blind_tests,
@@ -58,6 +59,7 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
     # The deposit-type link reads two finished runs; one it cannot resolve is refused here,
     # before the hours of geology rather than after them.
     deposit_type_link(ctx)
+    check_backtest(spec)
     if "designs" in wanted:
         from mining_pipeline.core.drilling.survey_design import check_surveys
 

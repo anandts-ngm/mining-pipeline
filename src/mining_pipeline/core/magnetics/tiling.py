@@ -169,20 +169,24 @@ def plan_tiles(
     buffer_m: float,
     minimum_readings: int = 20,
     ground_level_offset: int | None = 2,
+    surface_levels: int = 0,
 ) -> list[Tile]:
     """Square tiles of ``size_m`` over the readings, each with its own coarsened mesh.
 
     A tile holding fewer than ``minimum_readings`` joins the nearest larger tile, so no local
     mesh is refined around a handful of edge readings. Each local mesh is refined like the
-    global one (two cells per octree level around the ground) over the tile's ground points and
-    any within ``buffer_m`` of it, so sources just across a tile edge keep full resolution.
-    Everywhere else the ground is followed by cells ``2**ground_level_offset`` base cells wide.
+    global one (``inversion_mesh.refine_ground``, its ground cells split ``surface_levels``
+    times as the global mesh's are) over the tile's ground points and any within ``buffer_m``
+    of it, so sources just across a tile edge keep full resolution. Everywhere else the ground
+    is followed by cells ``2**ground_level_offset`` model cells wide.
     On the Zuun regional scope (1 km tiles, 250 m buffer, offset 2) the tiled prediction of the
     untiled MVI model differed by 0.5 nT RMS against a 2 nT noise floor, with a 44.6 GiB kernel
     reduced to 6.6 GiB.
     """
 
     from discretize import TreeMesh
+
+    from mining_pipeline.core.magnetics.inversion_mesh import refine_ground
 
     xy = np.asarray(locations, dtype=float)[:, :2]
     ground = np.asarray(topography, dtype=float)
@@ -213,9 +217,11 @@ def plan_tiles(
             # Far cells that straddle the ground average magnetisation with air, lifting the
             # source towards the readings; a bounded cell size along all the ground limits that.
             local.refine_surface(
-                ground, level=local.max_level - ground_level_offset, finalize=False
+                ground,
+                level=local.max_level - ground_level_offset - surface_levels,
+                finalize=False,
             )
-        local.refine_surface(ground[near], padding_cells_by_level=[2, 2], finalize=True)
+        refine_ground(local, ground[near], levels=surface_levels)
         local_active, cell, weight = _projection(local, cell_centres, cell_volumes)
         tiles.append(
             Tile(rows=rows, mesh=local, local_active=local_active, cell=cell, weight=weight)
