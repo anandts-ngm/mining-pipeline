@@ -191,7 +191,13 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
 
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from tests.helpers.coincidence import joint_ip_run, magnetic_run
-    from tests.helpers.proposed import drill_run, empty_drill_run, hole_value_run, with_trenches
+    from tests.helpers.proposed import (
+        drill_run,
+        empty_drill_run,
+        hole_value_run,
+        with_surveys,
+        with_trenches,
+    )
     from tests.helpers.zonation import zonation_run
     from tests.test_drill_pxrf_tracks import database_run
     from tests.test_interpretation_scene import _area_view
@@ -205,7 +211,8 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
         epsg=EPSG,
     )
     # Proposed holes in the north: one run classed by a hole-value run, one unclassed, one that
-    # designed no hole, and one that designed no hole but programme trenches.
+    # designed no hole, and one that designed no hole but programme trenches and the surveys
+    # that would settle its near miss.
     classed = drill_run(tmp_path / "drill-north", E0 + 150.0, N0 + 250.0, epsg=EPSG)
     unclassed = drill_run(tmp_path / "drill-east", E0 + 450.0, N0 + 250.0, epsg=EPSG, prefix="UH")
     valued = hole_value_run(
@@ -239,11 +246,15 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
             classed,
             unclassed,
             empty_drill_run(tmp_path / "drill-none", epsg=EPSG),
-            with_trenches(
-                empty_drill_run(tmp_path / "drill-trenched", epsg=EPSG),
-                E0 + 200.0,
-                N0 + 380.0,
-                ("TR-01", "TR-02"),
+            with_surveys(
+                with_trenches(
+                    empty_drill_run(tmp_path / "drill-trenched", epsg=EPSG),
+                    E0 + 200.0,
+                    N0 + 380.0,
+                    ("TR-01", "TR-02"),
+                ),
+                E0 + 300.0,
+                N0 + 300.0,
             ),
         ],
         hole_value_runs=[valued],
@@ -275,6 +286,7 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
         *(hole["id"] for hole in scene["drillholes"]),
         *facts["historical"]["trenches"],
         *(trench for item in facts["proposed_trenches"] for trench in item["drawn"]),
+        *(survey for item in facts["proposed_surveys"] for survey in item["drawn"]),
         *(volume["magnetic_body"]["id"] for volume in facts["coincidence"]["volumes"]),
         *(volume["chargeable_body"]["id"] for volume in facts["coincidence"]["volumes"]),
         *facts["coincidence"]["drawn"],
