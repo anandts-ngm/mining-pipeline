@@ -273,6 +273,13 @@ def _shells(bodies: Sequence[dict]) -> Iterator[_Element]:
             if body.get("colour")
             else None
         )
+        # A surface the view contoured itself (a certainty shell, a coincidence volume) is one
+        # element, described by the view.
+        if body.get("description"):
+            if body.get("faces"):
+                points, faces = decode_display_surface(body)
+                yield _Element("surface", name, body["description"], points, faces, colour=colour)
+            continue
         solid = body.get("doi_solid") or {}
         if solid.get("faces"):
             share = optional_finite(body.get("inside_doi_fraction"))

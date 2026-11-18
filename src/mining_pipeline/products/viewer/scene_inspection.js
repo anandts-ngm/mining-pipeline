@@ -15,8 +15,16 @@ const SceneInspection = (() => {
     // A shell by its quantity and level, as the layer tree, legend, details and snapshot name it.
     // The chargeable ground split by the resistivity is drawn at its fit's chargeable threshold.
     const CLASS_NAMES = { chargeable_conductive: "Chargeable, conductive", chargeable_resistive: "Chargeable, resistive" };
+    // A shell's certain core and widest extent are named by their shell and what they are.
+    const CERTAINTY_NAMES = { core: "certain core, every member", widest: "widest extent, any member" };
     function shellName(body) {
         const key = String(body.quantity || "").toLowerCase();
+        if (body.certainty) {
+            const { certainty, ...shell } = body;
+            return `${shellName(shell)} · ${say(CERTAINTY_NAMES[certainty])}`;
+        }
+        if (key === "coincidence")
+            return format("Coincidence {0}", body.name);
         if (CLASS_NAMES[key])
             return `${say(CLASS_NAMES[key])} (${say("chargeable threshold")})`;
         if (!QUANTITY_NAMES[key] || body.level == null)
@@ -197,12 +205,49 @@ const SceneInspection = (() => {
             ["Surface smoothing", taubin > 0 ? format("{0} Taubin iterations, pass band {1}", taubin, number(drawn.taubin_pass_band, 3)) : say("None: left as contoured")],
         ];
     }
+    const percentOf = (share) => finite(share) ? `${number(100 * share, 0)} %` : say("Unknown");
+    // How many members of the model's sensitivity ensemble draw a body, counted on its cells.
+    function agreementRows(agreement) {
+        if (!agreement)
+            return [];
+        return [["Ensemble members", String(agreement.members)],
+            ["Held by every member", format("{0} of the body's volume", percentOf(agreement.all_members_share))],
+            ["Members agreeing, on average", percentOf(agreement.mean_agreement)],
+            ["Body volume", number(agreement.volume_m3, 0, "m³")],
+            ["Certain core volume", number(agreement.core_volume_m3, 0, "m³")],
+            ["Widest extent volume", number(agreement.widest_volume_m3, 0, "m³")],
+            ["Counted on", agreement.basis]];
+    }
+    function heading(item) { return [item.heading.scope_area && say(item.heading.scope_area), item.heading.scope_method && say(item.heading.scope_method)].filter(Boolean).join(" — "); }
+    // The ground a magnetic and a chargeable body both hold: how much, where, and of which bodies.
+    function coincidenceDetails(body, epsg, bounds) {
+        const c = body.coincidence, magnetic = c.magnetic_body, chargeable = c.chargeable_body;
+        const rows = [["Type", say("Magnetic and chargeable coincidence")], ["Volume", number(c.volume_m3, 0, "m³")],
+            ["Top depth", number(c.depth_to_top_m, 1, "m")], ["Share of the magnetic body", percentOf(c.magnetic_share)],
+            ["Share of the chargeable body", percentOf(c.chargeable_share)], ["Share inside both depths of investigation", percentOf(c.inside_both_doi_share)],
+            ["Pieces", String(c.pieces)], ["Cells", format("{0} cells of {1} m", c.cells, c.cell_m)], ...surfaceRows(body.surface_smoothing)];
+        for (const [key, label] of [["decision_use", "Decision use"], ["decision_basis", "Decision basis"]])
+            if (body[key])
+                rows.push([label, body[key]]);
+        const side = (item, digits) => [["Body", item.id], ["Inversion", heading(item) || item.model], ["Model", item.model],
+            ["Level", number(item.level, digits, item.unit)], ["Level basis", say(item.level_basis)], ["Body volume", number(item.volume_m3, 0, "m³")]];
+        const location = [["CRS", `EPSG:${epsg}`]];
+        if (bounds)
+            for (let a = 0; a < 3; a++)
+                location.push([["Easting", "Northing", "Elevation"][a], `${number(bounds[a], 1)}–${number(bounds[a + 3], 1)} m`]);
+        return { title: shellName(body), subtitle: "Magnetic and chargeable coincidence", rows,
+            sections: [{ title: "Magnetic body", open: true, rows: side(magnetic, 4) }, { title: "Chargeable body", open: true, rows: side(chargeable, 2) }, { title: "Location", rows: location }] };
+    }
     function bodyDetails(body, epsg, part = null, bounds = null) {
+        if (body.coincidence)
+            return coincidenceDetails(body, epsg, bounds);
         const calibration = body.quantity_calibration, pending = body.calibration_state === 'pending';
         const unit = pending ? (calibration?.source_unit || say('unit unknown')) : (body.unit || '');
         const rows = [["Type", quantity(body.quantity)], ["Threshold", number(body.level, 6, unit)]];
         if (pending)
             rows.push(["Intended physical unit", value(calibration?.unit)], ["Calibration", format("Pending: stored value × {0} + {1}; raw values retained", value(calibration?.calibration_scale), value(calibration?.calibration_offset))]);
+        if (body.certainty)
+            rows.push(["Drawn", say(body.certainty === "core" ? "The ground every member of the ensemble puts at or above the level" : "The ground any member of the ensemble puts at or above the level")]);
         if (body.render_method)
             rows.push(["Surface", body.render_method]);
         rows.push(...surfaceRows(body.surface_smoothing));
@@ -237,7 +282,7 @@ const SceneInspection = (() => {
             for (let a = 0; a < 3; a++)
                 location.push([["Easting", "Northing", "Elevation"][a], `${number(bounds[a], 1)}–${number(bounds[a + 3], 1)} m`]);
         return { title: (shellName(body) || say("Model body")) + (part ? ` · ${format("Part {0}", part.part)}` : ""), subtitle: "Inversion body", rows,
-            sections: [{ title: "Location and model", rows: location }, ...(part ? [] : (body.parts || []).map(p => ({ title: format("Part {0}", p.part), rows: partRows(p) }))), ...evidenceSections(body)] };
+            sections: [...(body.member_agreement ? [{ title: "How certain the body is", open: true, rows: agreementRows(body.member_agreement) }] : []), { title: "Location and model", rows: location }, ...(part ? [] : (body.parts || []).map(p => ({ title: format("Part {0}", p.part), rows: partRows(p) }))), ...evidenceSections(body)] };
     }
     function featureDetails(overlay, feature, epsg) {
         if (feature.historical_hole)

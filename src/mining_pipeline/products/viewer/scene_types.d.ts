@@ -136,6 +136,52 @@ type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
     doi_state?: string;
     decision_use?: string;
     decision_basis?: string;
+    node_id?: string;
+    /** How many members of its model's sensitivity ensemble draw the body
+        (``scene_certainty.certainty_shells``). */
+    member_agreement?: SceneMemberAgreement;
+    /** A shell's certain core (every member draws it) or widest extent (any member does), drawn
+        with the shell named by ``certainty_of`` (its ``node_id``). */
+    certainty?: 'core' | 'widest';
+    certainty_of?: string;
+    /** The ground a magnetic and a chargeable body both hold (``scene_coincidence``). */
+    coincidence?: SceneCoincidence;
+};
+
+type SceneMemberAgreement = {
+    members: number;
+    level: number;
+    volume_m3: number;
+    core_volume_m3: number;
+    widest_volume_m3: number;
+    all_members_share: number | null;
+    mean_agreement: number | null;
+    basis: string;
+};
+
+type SceneCoincidenceBody = {
+    id: string;
+    model: string;
+    heading: {scope_area?: string; scope_method?: string; scope_lines?: string};
+    level: number;
+    unit: string;
+    level_basis: string;
+    cells: number;
+    volume_m3: number;
+};
+
+type SceneCoincidence = {
+    cells: number;
+    cell_m: number;
+    volume_m3: number;
+    pieces: number;
+    depth_to_top_m: number | null;
+    elevation_top_m: number;
+    magnetic_share: number;
+    chargeable_share: number;
+    inside_both_doi_share: number | null;
+    magnetic_body: SceneCoincidenceBody;
+    chargeable_body: SceneCoincidenceBody;
 };
 
 type SceneTerrain = {
