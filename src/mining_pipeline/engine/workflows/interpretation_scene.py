@@ -271,13 +271,7 @@ def execute(
         )
         if layer is not None
     ]
-    focus_areas = [
-        {"name": name, "bounds": tuple(bounds), "elevation_m": _ground(terrain, bounds)}
-        for name, bounds in (
-            (spec.project, extent),
-            *((name, geometry.bounds) for name, geometry in areas),
-        )
-    ]
+    focus_areas = _focus_areas(spec, extent, areas, terrain)
     stem = safe_name(spec.project, "Licence")
     html = output / f"{stem}_3D_View.html"
     ground = terrain(np.linspace(extent[0], extent[2], 64), np.linspace(extent[1], extent[3], 64))
@@ -742,6 +736,18 @@ def _coincidence_notes(coincidence: dict[str, Any]) -> list[str]:
                 f"{pair['nearest_gap_m']:.0f} m apart."
             )
     return notes
+
+
+def _focus_areas(spec, extent, areas, terrain) -> list[dict]:
+    """The places the page can go to: the licence's extent and each named area."""
+
+    return [
+        {"name": name, "bounds": tuple(bounds), "elevation_m": _ground(terrain, bounds)}
+        for name, bounds in (
+            (spec.project, extent),
+            *((name, geometry.bounds) for name, geometry in areas),
+        )
+    ]
 
 
 def modelled_faults(drill_runs) -> list[dict]:
