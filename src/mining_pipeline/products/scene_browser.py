@@ -228,6 +228,12 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 #panel a{color:#8dd8ff}
 #panel .note{color:#9fb4c7;margin-top:6px;font-size:11px;max-width:44em;font-family:system-ui,Segoe UI,Arial}
 #warn{position:fixed;left:12px;bottom:40px;background:rgba(120,30,30,.9);padding:8px 10px;border-radius:6px;max-width:420px}
+#isolation{position:fixed;left:50%;transform:translateX(-50%);bottom:38px;background:rgba(16,20,24,.94);border:1px solid rgba(141,216,255,.5);padding:5px 10px;border-radius:6px;z-index:4;font-size:12px;max-width:70vw;gap:10px;align-items:center}#isolation:not([hidden]){display:flex}
+#context-menu{position:fixed;z-index:8;background:rgba(16,20,24,.97);border:1px solid rgba(255,255,255,.25);border-radius:6px;padding:4px;min-width:150px;max-width:280px;box-shadow:0 6px 18px rgba(0,0,0,.45);flex-direction:column;gap:3px}#context-menu:not([hidden]){display:flex}
+#context-menu .name{font-size:11px;opacity:.8;padding:2px 4px;overflow-wrap:anywhere}
+#isolation button,#context-menu button{background:#1c2630;color:#e6e6e6;border:1px solid rgba(255,255,255,.2);border-radius:4px;padding:3px 8px;font:12px system-ui,Segoe UI,Arial;cursor:pointer;text-align:left}#isolation button:hover,#context-menu button:hover{background:#2c3640}
+#feature-inspector .actions{margin:-2px 0 8px}#feature-inspector .actions button{position:static;margin-right:6px}
+#legend .entry.ghost{opacity:.45}
 </style></head><body>
 <canvas id="c"></canvas>
 <div id="toolbar" role="toolbar"><strong id="toolbar-title"></strong><button type="button" id="licence-switch" hidden aria-haspopup="menu" aria-expanded="false" aria-controls="licence-menu" data-tip="Change licence">&#9662;</button>
@@ -242,6 +248,7 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 <div id="compass"><svg viewBox="-22 -22 44 44" aria-label="North arrow"><circle r="20" fill="rgba(16,20,24,.7)" stroke="rgba(255,255,255,.35)"/><g id="north-arrow"><path d="M0,-17 L6,4 L0,0 L-6,4 Z" fill="#e6e6e6"/><text y="15" text-anchor="middle" fill="#e6e6e6" font-size="9" data-letter="N">N</text></g></svg><div id="scale-bar"></div><div id="scale-text"></div></div>
 <div id="coords"></div>
 <div id="slice-panel" hidden></div><div id="measure-panel" hidden></div>
+<div id="isolation" role="status" hidden></div><div id="context-menu" role="menu" hidden></div>
 <dialog id="about"></dialog><div id="warn" hidden></div>
 <script id="scene" type="application/json">__SCENE_JSON__</script>
 <script id="drill-log-data" type="application/json">__DRILL_LOG_DATA__</script>

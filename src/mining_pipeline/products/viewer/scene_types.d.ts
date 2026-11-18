@@ -705,7 +705,12 @@ type InspectionState = {
     /** The camera as the drill symbols were last drawn, so they are picked where they are drawn. */
     drill?: DrillView | null;
     drillStyle?: DrillholeStyle | null;
+    /** Whether a feature is drawn as a ghost while another layer is isolated; ghosts are not picked. */
+    ghost?: (key: string) => boolean;
 };
+
+/** Something the details of a feature offer to do, as a button under their heading. */
+type DetailAction = {label: string; run: () => void};
 
 type InspectionOptions = {
     canvas: HTMLCanvasElement;
@@ -723,6 +728,8 @@ type InspectionOptions = {
     active?: () => boolean;
     onOpen?: () => void;
     onClose?: () => void;
+    /** What a feature's details offer to do, by its key. */
+    actions?: (key: string) => DetailAction[];
 };
 
 /** An embedded image as a data URI, vector rings, or a layer's geometry. */

@@ -84,6 +84,9 @@ CHECKS = r"""
    ...drillLogs.picks.map(p=>p.key),...overlayBufs.map(m=>`overlay:${m.ov}:${m.ri}`)];
   for(const key of new Set(keys)){inspector.inspect(key);const panel=document.getElementById('feature-inspector');
    for(const details of panel.querySelectorAll('details'))details.open=true;sweep('details '+key,panel);}
+  // A shell isolated: the banner, the legend's note and the menu a right-click opens.
+  if(S.bodies.length){isolate('body',0);sweep('isolation',document.getElementById('isolation'));sweep('legend isolated',document.getElementById('legend'));
+   openMenu(canvas.width/2,canvas.height/2);sweep('menu',document.getElementById('context-menu'));closeMenu();showAll();}
   document.querySelector('#feature-inspector button')?.click();
   document.getElementById('parts-table')?.click();sweep('parts',document.getElementById('panel'));
   const about=document.getElementById('about');about.showModal();sweep('about',about);about.close();

@@ -342,8 +342,9 @@ const SceneInspection = (() => {
                 for (const priority of [false, true]) {
                     if (priority) gl.clear(gl.DEPTH_BUFFER_BIT);
                     for (const entry of entries.slice(1) as Entry[]) {
-                        // A shell shown while its geometry is still loading has nothing to pick yet.
-                        if (entry.priority !== priority || !entry.shown() || !entry.mesh?.count) continue;
+                        // A shell shown while its geometry is still loading has nothing to pick yet,
+                        // and a ghost (drawn faint while another layer is isolated) is never picked.
+                        if (entry.priority !== priority || !entry.shown() || !entry.mesh?.count || view.ghost?.(entry.key)) continue;
                         gl.depthFunc(entry.key.startsWith('interval:')||entry.key.startsWith('point:')?gl.LEQUAL:gl.LESS);
                         const mesh = entry.mesh, id = entry.id!;
                         gl.uniform3f(identity, (id & 255) / 255, ((id >> 8) & 255) / 255, ((id >> 16) & 255) / 255);
@@ -365,7 +366,9 @@ const SceneInspection = (() => {
             return true;
         }
 
-        function pick(x: number, y: number) {
+        // ``accept`` keeps to the features whose key it accepts (a shell, say), so a nearer hole
+        // or outline does not win the pick.
+        function pick(x: number, y: number, accept?: (key: string) => boolean) {
             const rect = canvas.getBoundingClientRect();
             if (x < rect.left || y < rect.top || x >= rect.right || y >= rect.bottom) return null;
             const previous = gl.getParameter(gl.CURRENT_PROGRAM);
@@ -381,7 +384,7 @@ const SceneInspection = (() => {
                     const d=(left+col-px)**2+(bottom+row-py)**2;
                     if(d>radius**2)continue;
                     const index=4*(row*width+col),entry=entries[decodeId(pixels.subarray(index,index+4))];
-                    if(!entry)continue;
+                    if(!entry||(accept&&!accept(entry.key)))continue;
                     if(!best || (entry.priority&&!best.priority) || (entry.priority===best.priority&&d<distance)){best=entry;distance=d;}
                 }
                 return best;
@@ -404,6 +407,13 @@ const SceneInspection = (() => {
             const content = entry.details(), header = document.createElement("header"), heading = document.createElement("h2"); header.className = "inspection-header"; heading.textContent = value(content.title); header.append(heading); panel.append(header);
             if(content.subtitle){const subtitle=document.createElement("div");subtitle.className="note";subtitle.textContent=say(value(content.subtitle));header.append(subtitle);}
             const close = document.createElement("button"); close.type = "button"; close.textContent = say("Back"); close.setAttribute("aria-label", "Back to overview"); close.addEventListener("click", clear); header.append(close);
+            // What the page offers to do with the feature (isolating a shell), under its heading.
+            const actions = options.actions?.(entry.key) || [];
+            if (actions.length) {
+                const row = document.createElement("div"); row.className = "actions";
+                for (const action of actions) { const button = document.createElement("button"); button.type = "button"; button.textContent = say(action.label); button.addEventListener("click", action.run); row.append(button); }
+                panel.append(row);
+            }
             function rows(items: DetailRow[], parent: HTMLElement) {
                 const list = document.createElement("dl");
                 for (const [label, item] of items) { const term = document.createElement("dt"), detail = document.createElement("dd"); term.textContent = say(value(label)); detail.textContent = value(item); list.append(term, detail); }
@@ -460,7 +470,9 @@ const SceneInspection = (() => {
         setIntervals(options.intervals || []);
         // Open details follow the page into another language.
         if (typeof SceneI18n !== "undefined") SceneI18n.onChange(() => { if (pinned) { displayed = null; show(pinned, false); } });
-        return {inspect: (key: string) => { const entry = keys.get(key); if (entry?.shown()) show(entry); }, changed: () => { if (pinned && !pinned.shown()) clear(); }, pick, setIntervals, setOverlays};
+        return {inspect: (key: string) => { const entry = keys.get(key); if (entry?.shown()) show(entry); }, changed: () => { if (pinned && !pinned.shown()) clear(); }, pick, setIntervals, setOverlays,
+            // The open details again, after what they offer to do has changed.
+            refresh: () => { if (pinned) { displayed = null; show(pinned, false); } }};
     }
     function safeLink(value: unknown){
         if(typeof value!=='string'||!value.trim()||/[\x00-\x20\\]/.test(value))return null;

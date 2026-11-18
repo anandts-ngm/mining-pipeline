@@ -134,6 +134,30 @@ const isCoincidence=(i: number)=>S.bodies[i].quantity==='coincidence';
 // solid whatever the opacity, so lowering it shows them inside the shells around them.
 const CERTAINTY_SHELL_ALPHA=0.4,WIDEST_ALPHA=0.2;
 function bodyOpacity(i: number){const kind=S.bodies[i].certainty;if(isCoincidence(i)||kind==='core')return 1;if(kind==='widest')return WIDEST_ALPHA*bodyAlpha;return showCertainty&&certainShells.has(i)?CERTAINTY_SHELL_ALPHA*bodyAlpha:bodyAlpha;}
+// Isolating a shell (its certainty shells with it) or a geological surface draws every other
+// shell and surface shown as a faint ghost, GHOST_ALPHA opaque: with the translucent surfaces,
+// after the solid ones and writing no depth, so it never hides the one isolated, and never
+// picked. Drapes, sections, holes, outlines on the ground and labels stay as they are.
+const GHOST_ALPHA=0.12;
+type Isolation={kind: 'body' | 'geology'; index: number};
+let isolated: Isolation | null=null;
+const ownerOf=(i: number)=>certaintyOf[i]>=0?certaintyOf[i]:i;
+function ghostBody(i: number){return !!isolated&&!(isolated.kind==='body'&&ownerOf(i)===isolated.index);}
+function ghostGeology(i: number){return !!isolated&&!(isolated.kind==='geology'&&i===isolated.index);}
+function isolate(kind: Isolation['kind'],index: number){isolated={kind,index:kind==='body'?ownerOf(index):index};isolationChanged();}
+function showAll(){if(!isolated)return;isolated=null;isolationChanged();}
+function isolationChanged(){renderIsolation();updateLegend();if(inspector)inspector.refresh();draw();}
+// Switching the isolated layer off ends the isolation, so nothing stays ghosted for it.
+function syncIsolation(){if(isolated&&!(isolated.kind==='body'?visible[isolated.index]:geoVisible[isolated.index])){isolated=null;renderIsolation();updateLegend();if(inspector)inspector.refresh();}}
+function isolatedName(){if(!isolated)return '';if(isolated.kind==='geology')return geoMeshes[isolated.index].name;const bd=S.bodies[isolated.index];return shellName(bd)+(bd.scope_area?` · ${say(bd.scope_area)}`:'');}
+function renderIsolation(){const bar=document.getElementById('isolation')!;bar.hidden=!isolated;if(!isolated){bar.replaceChildren();return;}
+ bar.innerHTML=`<span>${escapeHTML(format('Isolated: {0}',isolatedName()))}</span><button type="button" id="show-all">${escapeHTML(say('Show all'))}</button>`;
+ document.getElementById('show-all')!.addEventListener('click',showAll);}
+// What a feature's details offer: to isolate a shell or surface, or, while one is, to show all.
+function isolationActions(key: string): DetailAction[]{const [kind,index]=key.split(':'),i=+index;
+ const target: Isolation | null=kind==='body'?{kind:'body',index:ownerOf(i)}:kind==='part'?{kind:'body',index:ownerOf(parts[i].body)}:kind==='geology'?{kind:'geology',index:i}:null;
+ if(target&&!(isolated&&isolated.kind===target.kind&&isolated.index===target.index))return [{label:'Isolate',run:()=>isolate(target.kind,target.index)},...(isolated?[{label:'Show all',run:showAll}]:[])];
+ return isolated?[{label:'Show all',run:showAll}]:[];}
 // The layers shown whose geometry is still in its file are loaded once, the first time they are
 // shown, and stay on the graphics card as the layers drawn from the page do. A load that failed is
 // tried again once its layer has been switched off and on.
@@ -493,7 +517,7 @@ function fmt(v: number | null | undefined,d?: number){return v==null||!isFinite(
 function mat4(){return new Float32Array(16);}
 function persp(fov: number,asp: number,near: number,far: number){const f=1/Math.tan(fov/2),m=mat4();m[0]=f/asp;m[5]=f;m[10]=(far+near)/(near-far);m[11]=-1;m[14]=2*far*near/(near-far);return m;}
 function mul(a: ArrayLike<number>,b: ArrayLike<number>){const o=mat4();for(let i=0;i<4;i++)for(let j=0;j<4;j++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+j]*b[i*4+k];o[i*4+j]=s;}return o;}
-function draw(){syncCertainty();if(contextLost||applyingRestoredState||switchingArea||gl.isContextLost())return;syncSurfaceTexture();syncTexturedTextures();syncBodies();sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}transparency.begin(w,h);
+function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestoredState||switchingArea||gl.isContextLost())return;syncSurfaceTexture();syncTexturedTextures();syncBodies();sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}transparency.begin(w,h);
  // Near and far follow the camera distance, so zooming to a metre or out to orbit both
  // still render instead of clipping the model away.
  const dist=camera.distance;const near=Math.max(span*1e-10,dist*1e-3),far=Math.max(span*40,dist*20);
@@ -515,12 +539,12 @@ function draw(){syncCertainty();if(contextLost||applyingRestoredState||switching
  // side, and their quantity's stripes; outlines and grid lines keep the plain light.
  const drawBody=(m: BodyMesh,alpha: number)=>{gl.uniform1i(U.lit,1);gl.uniform1f(U.gloss,SceneShading.BODY_GLOSS);gl.uniform1i(U.stripes,m.stripes?1:0);drawMesh(m,alpha,solid(m));gl.uniform1f(U.gloss,0);gl.uniform1i(U.stripes,0);gl.uniform1i(U.lit,0);};
  gl.uniform1i(transparencyPass,0);gl.disable(gl.BLEND);gl.depthMask(true);
- meshes.forEach((m,i)=>{if(visible[i]&&bodyOpacity(i)>=1)drawBody(m,1);});
- if(showOutlines)OUTLINES.draw(meshes.filter((m,i)=>visible[i]&&m.geometry==='ready').map(outlineOf),{proj,mv:view,vexag,clip});
+ meshes.forEach((m,i)=>{if(visible[i]&&bodyOpacity(i)>=1&&!ghostBody(i))drawBody(m,1);});
+ if(showOutlines)OUTLINES.draw(meshes.filter((m,i)=>visible[i]&&!ghostBody(i)&&m.geometry==='ready').map(outlineOf),{proj,mv:view,vexag,clip});
  transparency.blend(pass=>{
   gl.uniform1i(transparencyPass,pass);
-  meshes.forEach((m,i)=>{const alpha=bodyOpacity(i);if(visible[i]&&alpha<1)drawBody(m,alpha);});
-  gl.uniform1i(U.lit,1);geoMeshes.forEach((m,i)=>{if(geoVisible[i])drawMesh(m,0.45);});gl.uniform1i(U.lit,0);
+  meshes.forEach((m,i)=>{const alpha=ghostBody(i)?GHOST_ALPHA:bodyOpacity(i);if(visible[i]&&alpha<1)drawBody(m,alpha);});
+  gl.uniform1i(U.lit,1);geoMeshes.forEach((m,i)=>{if(geoVisible[i])drawMesh(m,ghostGeology(i)?GHOST_ALPHA:0.45);});gl.uniform1i(U.lit,0);
   const surf=surfaceIndex>=0?surfaces[surfaceIndex]:null;
   if(surf&&surf.tex&&surf.shape.ib&&surfaceAlpha>0){const shape=surf.shape,ex=shape.extent;gl.uniform1i(U.useTex,1);gl.uniform1i(U.unlit,shadeDrapes?0:1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,surf.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,surfaceAlpha);
    gl.uniform4f(U.box,ex[0]-O[0],ex[1]-O[1],ex[2]-O[0],ex[3]-O[1]);gl.uniform2f(U.pad,surf.pad[0],surf.pad[1]);
@@ -682,6 +706,7 @@ function qualifications(){let html='';const note=(text: string)=>`<div class="gr
 // What the page does to show the data that changes no value: each note says so.
 function displayNotes(note: (text: string)=>string){let html='';
  if(S.bodies.length||(S.geology||[]).length)html+=note(say("Presentation only: bodies, shells and geological surfaces are lit by a key light from the viewer's upper right, a lighter sky above and a darker ground below, added in linear colour with a soft roll-off toward white; a face lit head-on shows its legend colour, within 1.4 CIEDE2000. Draped images, sections, samples and holes are drawn unlit in their legends' colours."));
+ if(S.bodies.length||(S.geology||[]).length)html+=note(say("Presentation only: Isolate, in a shell's or a geological surface's details or by right-clicking or long-pressing a shell, draws every other shell and surface as a faint ghost, each surface at 12 % opacity (a closed shell seen through both its sides about 23 %), which cannot be picked; drapes, sections, holes and labels stay as they are. Show all or Esc ends it."));
  html+=note(say("Presentation only: with Depth fog on, whatever lies beyond the point the view turns about fades toward the background, by at most 60 %, so its colours leave their legends; nothing nearer is tinted. It is off when the page opens."));
  if(S.bodies.length)html+=note(format("Presentation only: with Outline the bodies on, each body's silhouette and its edges sharper than {0}° are drawn as thin dark lines. They are off when the page opens, since on the many small shells of a licence-wide view they darken the shells' colours.",SceneShading.CREASE_DEGREES));
  if(S.bodies.length||(S.textured||[]).length||(S.geology||[]).length)html+=note(say("Presentation only: the corners of the shells, sections and sample markers are stored in steps of at most 5 cm within each one's box, so none is drawn more than 2.5 cm from where it was computed; the models' cells and the runs' records stay the data."));
@@ -798,7 +823,8 @@ function updateLegend(){const body=document.getElementById('legend-body');if(!bo
  const sd=surfaceIndex>=0?S.surfaces![surfaceIndex]:null;document.getElementById('surface-entry')!.hidden=!sd;document.getElementById('surface-name')!.textContent=sd?say(sd.name):'';
  syncCertainty();
  const rgb=(colour: Colour)=>colour.map(v=>Math.round(v*255));
- meshes.forEach((m,i)=>{if(!visible[i]||certaintyOf[i]>=0||isCoincidence(i))return;const c=rgb(m.colour),bd=S.bodies[i];html+=`<div class="entry"><span class="sw" style="background:${swatchBackground(c,!!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${bd.scope_area?` <small>${escapeHTML(say(bd.scope_area))}</small>`:''}</div>`;});
+ // A ghost is not drawn in its swatch's colour, so its entry is dimmed as it is.
+ meshes.forEach((m,i)=>{if(!visible[i]||certaintyOf[i]>=0||isCoincidence(i))return;const c=rgb(m.colour),bd=S.bodies[i];html+=`<div class="entry${ghostBody(i)?' ghost':''}"><span class="sw" style="background:${swatchBackground(c,!!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${bd.scope_area?` <small>${escapeHTML(say(bd.scope_area))}</small>`:''}</div>`;});
  // The coincidence volumes share one entry, and the certainty shown one more, in the colours of
  // the first shell it is shown for.
  const coincident=meshes.filter((_,i)=>visible[i]&&isCoincidence(i));
@@ -813,6 +839,7 @@ function updateLegend(){const body=document.getElementById('legend-body');if(!bo
  (S.overlays||[]).forEach((ov,oi)=>{if(!overlayVisible[oi])return;const name=ov.name||ov.title||'',classes=outlines.get(name)||[];outlines.set(name,classes);
   ov.classes.forEach(c=>{const held=classes.find(k=>k.key===c.key);if(held)held.count+=c.count;else classes.push({...c});});});
  outlines.forEach((classes,name)=>{html+=`<div class="entry"><b>${escapeHTML(say(name))}</b>${classes.slice(0,8).map(c=>{const k=c.colour.map(v=>Math.round(v*255));return `<div><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${escapeHTML(say(c.label))} (${escapeHTML(c.count)})</div>`;}).join('')}</div>`;});
+ if(isolated)html=`<div class="entry"><b>${escapeHTML(format('Isolated: {0}',isolatedName()))}</b><div><small>${escapeHTML(say('The other shells and surfaces are drawn as faint ghosts and cannot be picked.'))}</small></div></div>`+html;
  html=proposedLegend()+drillLogs.legendHTML(showHoles&&!!holeBuf)+html;
  document.getElementById('legend-layers')!.innerHTML=html;updateSurfaceLegend();document.getElementById('legend')!.hidden=!html&&!sd;}
 // The toolbar: where to go, which way to look, the tools and the language.
@@ -840,7 +867,7 @@ function buildAbout(){const about=document.getElementById('about') as HTMLDialog
 document.getElementById('about-open')!.addEventListener('click',()=>{const about=document.getElementById('about') as HTMLDialogElement;if(typeof about.showModal==='function')about.showModal();else about.setAttribute('open','');});
 // The status bar: coordinate system, the ground under the cursor and the vertical exaggeration.
 const depthPicker=SceneTools.depthPicker(gl);
-function pickMeshes(){const list: DrawableMesh[]=[];meshes.forEach((m,i)=>{if(visible[i])list.push(m);});geoMeshes.forEach((m,i)=>{if(geoVisible[i])list.push(m);});
+function pickMeshes(){const list: DrawableMesh[]=[];meshes.forEach((m,i)=>{if(visible[i]&&!ghostBody(i))list.push(m);});geoMeshes.forEach((m,i)=>{if(geoVisible[i]&&!ghostGeology(i))list.push(m);});
  const surf=surfaceIndex>=0?surfaces[surfaceIndex]:null;if(surf&&surf.shape.ib&&surfaceAlpha>0)list.push({vb:surf.shape.vb,ib:surf.shape.ib,count:surf.shape.count,type:surf.shape.type});
  textured.forEach(m=>{if(texturedVisible[m.toggle])list.push(m);});
  if(showHoles)[histMesh,...propMeshes,...drillLogs.meshes].forEach(m=>{if(m)list.push(m);});return list;}
@@ -902,6 +929,25 @@ function measureAt(x: number,y: number){const q=depthPicker.pick(pickView(),x,y)
 canvas.addEventListener('pointerdown',e=>{press=[e.clientX,e.clientY];});
 canvas.addEventListener('click',e=>{if(!measuring||!press||Math.hypot(e.clientX-press[0],e.clientY-press[1])>4)return;measureAt(e.clientX,e.clientY);});
 document.getElementById('tool-measure')!.addEventListener('click',()=>{measuring=!measuring;if(!measuring){measurePoints=[];measureMessage='';updateMeasureLine();}renderMeasure();draw();});
+// A right-click (a right press released where it was pressed, since a right drag pans) or a long
+// press on a shell or surface opens a small menu to isolate it, or to show all while one is.
+const LONG_PRESS_MS=550;
+const menu=document.getElementById('context-menu')!;
+let secondaryPress: number[] | null=null,longPress: {x: number; y: number; timer: number} | null=null;
+function closeMenu(){menu.hidden=true;menu.replaceChildren();}
+function openMenu(x: number,y: number){if(!inspector||!currentMvp||contextLost)return;
+ const entry=inspector.pick(x,y,key=>key.startsWith('body:')||key.startsWith('geology:')),items: DetailAction[]=entry?isolationActions(entry.key):isolated?[{label:'Show all',run:showAll}]:[];
+ closeMenu();if(!items.length)return;
+ if(entry){const [kind,index]=entry.key.split(':'),name=document.createElement('div');name.className='name';name.textContent=kind==='body'?shellName(S.bodies[+index]):geoMeshes[+index].name;menu.append(name);}
+ for(const item of items){const button=document.createElement('button');button.type='button';button.setAttribute('role','menuitem');button.textContent=say(item.label);button.addEventListener('click',()=>{closeMenu();item.run();});menu.append(button);}
+ menu.style.left=`${Math.min(x,window.innerWidth-200)}px`;menu.style.top=`${Math.min(y,window.innerHeight-120)}px`;menu.hidden=false;}
+document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target as Node))closeMenu();});
+canvas.addEventListener('pointerdown',e=>{if(e.button===2)secondaryPress=[e.clientX,e.clientY];
+ if(e.pointerType==='touch'||e.pointerType==='pen'){if(longPress)clearTimeout(longPress.timer);const x=e.clientX,y=e.clientY;longPress={x,y,timer:setTimeout(()=>{longPress=null;openMenu(x,y);},LONG_PRESS_MS)};}});
+window.addEventListener('pointermove',e=>{if(longPress&&Math.hypot(e.clientX-longPress.x,e.clientY-longPress.y)>8){clearTimeout(longPress.timer);longPress=null;}});
+window.addEventListener('pointerup',e=>{if(longPress){clearTimeout(longPress.timer);longPress=null;}
+ if(e.button===2&&secondaryPress&&Math.hypot(e.clientX-secondaryPress[0],e.clientY-secondaryPress[1])<=4)openMenu(e.clientX,e.clientY);if(e.button===2)secondaryPress=null;});
+window.addEventListener('pointercancel',()=>{if(longPress){clearTimeout(longPress.timer);longPress=null;}secondaryPress=null;});
 // Snapshot: the view as drawn, with its labels, title, coordinate system, north arrow, scale bar
 // and the shells shown.
 document.getElementById('tool-snapshot')!.addEventListener('click',()=>{draw();const shot=canvas.toDataURL('image/png'),image=new Image();
@@ -936,12 +982,14 @@ toggle.addEventListener('click',()=>{panelsOn=!panelsOn;applyPanels();});
 window.addEventListener('keydown',e=>{if((e.target as Element).closest?.('input,select,textarea'))return;if(e.key==='h'||e.key==='H'){panelsOn=!panelsOn;applyPanels();}
  // Unlimited zoom makes it easy to end up nowhere; R comes back to the opening view.
  if(e.key==='r'||e.key==='R'){camera.reset();draw();}
- if(e.key==='Escape'&&measuring&&measurePoints.length){measurePoints=[];measureMessage='';updateMeasureLine();renderMeasure();draw();}});
-function rebuildAll(){buildToolbar();buildHud();buildAbout();updateLegend();renderPartsTable();renderSlice();renderMeasure();applyPanels();}
+ if(e.key==='Escape'&&measuring&&measurePoints.length){measurePoints=[];measureMessage='';updateMeasureLine();renderMeasure();draw();}
+ if(e.key==='Escape'){closeMenu();showAll();}});
+function rebuildAll(){buildToolbar();buildHud();buildAbout();updateLegend();renderPartsTable();renderSlice();renderMeasure();renderIsolation();closeMenu();applyPanels();}
 buildToolbar();buildHud();buildAbout();updateLegend();
 SceneI18n.onChange(()=>{rebuildAll();draw();});
 SceneSite.install(window.location.href);
-inspector=SceneInspection.install({canvas,gl,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,intervals:drillLogs.picks,state:()=>({mvp:currentMvp,vexag,revision:sceneRevision,gpuLocal:true,visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,clip,drill:drillView,drillStyle}),sidebar:panel,active:()=>!measuring,onOpen:()=>{inspecting=true;panelsOn=true;applyPanels();},onClose:()=>{inspecting=false;applyPanels();}});
+inspector=SceneInspection.install({canvas,gl,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,intervals:drillLogs.picks,state:()=>({mvp:currentMvp,vexag,revision:sceneRevision,gpuLocal:true,visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,clip,drill:drillView,drillStyle,
+ ghost:key=>key.startsWith('body:')?ghostBody(+key.slice(5)):key.startsWith('geology:')&&ghostGeology(+key.slice(8))}),sidebar:panel,active:()=>!measuring,actions:isolationActions,onOpen:()=>{inspecting=true;panelsOn=true;applyPanels();},onClose:()=>{inspecting=false;applyPanels();}});
 renderPartsTable();applyPanels();
 if(restoredState){
  applyingRestoredState=true;
