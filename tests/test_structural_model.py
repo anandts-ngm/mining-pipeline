@@ -310,6 +310,28 @@ def test_faults_are_off_unless_declared():
         )
 
 
+def test_a_fault_offsets_only_units_with_contacts_on_both_sides():
+    from types import SimpleNamespace
+
+    from mining_pipeline.core.geology.gempy_solve import offset_units
+
+    structure = _fault_structure(fm.FaultSettings(aspect_ratio=0.25, tip_extension=3.0))
+    (fault,) = structure.fault_inputs(None)
+    # A second fault on the same trace splits every unit's points exactly as the first does.
+    twin = dataclasses.replace(fault, key="F02")
+    units = [SimpleNamespace(code=code) for code in ("both", "north", "basement")]
+    contacts = pd.DataFrame(
+        {
+            "easting": [600_400.0, 600_800.0, 600_400.0, 600_500.0],
+            "northing": [FAULT_Y + 200.0, FAULT_Y - 200.0, FAULT_Y + 100.0, FAULT_Y + 300.0],
+            "elevation_m": [900.0] * 4,
+            "unit": ["both", "both", "north", "north"],
+        }
+    )
+    # Only the unit with points on both sides is offset, and only by the first of the twins.
+    assert offset_units([fault, twin], units, contacts) == [[0], []]
+
+
 def test_contacts_on_a_fault_trace_are_left_to_the_fault():
     structure = _fault_structure()
     contacts = pd.DataFrame(

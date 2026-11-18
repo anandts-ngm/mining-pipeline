@@ -13,6 +13,13 @@ A mapped fault ends, so its block is multiplied by a taper that is one at the ce
 trace and falls to zero on an ellipse in the fault plane (gempy-engine's finite faults,
 ``FaultsData.finite_fault_data``, with its cubic Hermite taper): beyond the ellipse the fault no
 longer offsets anything, even though its implicit surface runs on.
+
+The jump is solved from a unit's contacts on both sides of the fault, so a fault offsets only
+the units with contact points on both sides of it inside its ellipse (``offset_units``). Where a
+unit's points all lie on one side, the fault's drift is the same at every one of them and the
+cokriging system is singular; where a fault splits a unit's points as an earlier fault already
+does, the two drifts are one and the system is singular again, so the later fault does not
+offset that unit.
 """
 
 from __future__ import annotations
@@ -116,6 +123,54 @@ def _finite_taper(fault: FaultSurface, model):
     )
 
 
+def offset_units(faults: Sequence[FaultSurface], units, contacts) -> list[list[int]]:
+    """For each fault, the positions in ``units`` (those with a surface) of the units it
+    offsets: the units with contact points on both sides of it where its taper is above zero,
+    whose points it splits otherwise than the faults before it (longest first) do."""
+
+    from gempy_engine.modules.faults.finite_faults import FiniteFault
+
+    blocks: list[dict[int, np.ndarray]] = []
+    for fault in faults:
+        ellipse = FiniteFault(
+            center=np.asarray(fault.centre, dtype=float),
+            strike_radius=float(fault.strike_radius_m),
+            dip_radius=float(fault.dip_radius_m),
+        )
+        trace = np.asarray(fault.orientation_points, dtype=float)
+        normals = np.asarray(fault.normals, dtype=float)
+        mine: dict[int, np.ndarray] = {}
+        for position, unit in enumerate(units[:-1]):
+            points = contacts.loc[
+                contacts["unit"] == unit.code, ["easting", "northing", "elevation_m"]
+            ].to_numpy(float)
+            if not len(points):
+                continue
+            nearest = np.argmin(
+                np.hypot(
+                    points[:, None, 0] - trace[None, :, 0], points[:, None, 1] - trace[None, :, 1]
+                ),
+                axis=1,
+            )
+            side = np.einsum("ij,ij->i", points - trace[nearest], normals[nearest]) > 0
+            weight = ellipse.calculate_slip(points, np.asarray(fault.normal, dtype=float))
+            live = weight > 1e-3
+            if (live & side).any() and (live & ~side).any():
+                mine[position] = np.where(side, weight, 0.0)
+        blocks.append(mine)
+    offsets: list[list[int]] = [[] for _ in faults]
+    for position in range(len(units) - 1):
+        columns: list[np.ndarray] = []
+        for number, mine in enumerate(blocks):
+            if position not in mine:
+                continue
+            trial = np.column_stack([np.ones(len(mine[position])), *columns, mine[position]])
+            if np.linalg.matrix_rank(trial, tol=1e-6) == trial.shape[1]:
+                columns.append(mine[position])
+                offsets[number].append(position)
+    return offsets
+
+
 def compute(
     units,
     contacts,
@@ -195,7 +250,7 @@ def compute(
         )
     # One group per unit with a surface, youngest first; GemPy appends the basement (the oldest
     # unit) itself, so it gets no element of its own.
-    groups = fault_groups + [
+    unit_groups = [
         gp.data.StructuralGroup(
             name=f"{element.name}_group",
             elements=[element],
@@ -203,6 +258,14 @@ def compute(
         )
         for element in elements
     ]
+    offsets = offset_units(faults, units, contacts)
+    for group, offset in zip(fault_groups, offsets, strict=True):
+        group.fault_relations = (
+            [unit_groups[position] for position in offset]
+            if offset
+            else gp.data.FaultsRelationSpecialCase.OFFSET_NONE
+        )
+    groups = fault_groups + unit_groups
     frame = gp.data.StructuralFrame(structural_groups=groups, color_gen=gp.data.ColorsGenerator())
     if hasattr(frame, "basement_color"):
         frame.basement_color = hex_colour(units[-1].colour)
@@ -266,4 +329,8 @@ def compute(
     if count:
         record["fault_fields"] = scalar[:count]
         record["fault_values"] = np.asarray(surface_values[:count])
+        record["fault_offsets"] = {
+            fault.key: [units[position].key for position in offset]
+            for fault, offset in zip(faults, offsets, strict=True)
+        }
     return record, element_ids

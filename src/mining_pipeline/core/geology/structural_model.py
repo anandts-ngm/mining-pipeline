@@ -56,6 +56,8 @@ class ModelStructure:
     notes: list[str] = field(default_factory=list)
     base: list[fm.FaultAttitude] = field(default_factory=list)
     drawn: dict[str, list[fm.FaultAttitude]] = field(default_factory=dict)
+    #: The units each fault offsets in the base model (``gempy_solve.offset_units``).
+    base_offsets: dict[str, list[str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.base:
@@ -176,6 +178,7 @@ class ModelStructure:
         written: list[tuple[str, Path]] = []
         if not self.faults or "fault_fields" not in fields:
             return written
+        self.base_offsets = dict(fields.get("fault_offsets", {}))
         for number, surface in enumerate(self.fault_inputs(None)):
             mesh = _fault_mesh(fields, number, surface, extent, resolution, ground)
             if mesh is None:
@@ -237,6 +240,7 @@ class ModelStructure:
                     "half_extent_m": round(half, 1),
                     "pieces": list(fault.pieces),
                     "measurements": list(fault.measurement_ids),
+                    "offsets_in_base_model": self.base_offsets.get(fault.fault_id, []),
                     "base_dip_deg": attitude.dip_deg,
                     "base_dip_direction_deg": round(attitude.dip_direction_deg, 2),
                     "scenario_dip_range_deg": _range([d["dip_deg"] for d in mine]),
@@ -261,7 +265,8 @@ class ModelStructure:
                 "offset": "not prescribed: GemPy enters each fault's block as a drift in the "
                 "cokriging of every unit it offsets and solves the jump from the units' contacts "
                 "on both sides (de la Varga, Schaaf and Wellmann 2019, GMD 12, 1-32; GemPy "
-                "2026.0.3); each fault offsets every unit and no other fault",
+                "2026.0.3); a fault offsets the units with contact points on both sides of it "
+                "inside its ellipse, unless an earlier fault splits them alike, and no other fault",
                 "base": "unmeasured faults vertical, the side being unknown; measured faults at "
                 "their measured attitude in every model",
             },
