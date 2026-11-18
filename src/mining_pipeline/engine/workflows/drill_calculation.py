@@ -1,8 +1,8 @@
 """A drill calculation (``drilling.calculate``) from its specification to its results.
 
 The stages run in order: holes, geology, surface, then the targets (``drill_targeting``), the
-hold-out tests (``drill_holdout``), the designs, which read the hold-out, with the contingent
-plans over them and the economic layer (``drill_adaptive``, ``drill_economics``), and the
+hold-out tests (``drill_holdout``), the designs, which read the hold-out, with the trenches
+beside them (``drill_trenches``) and the contingent plans over them and the economic layer (``drill_adaptive``, ``drill_economics``), and the
 sensitivity variants (``drill_holdout``). A run asks for some of them (``stages``); a run
 without designs designs nothing, in its variants either.
 """
@@ -107,6 +107,7 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
             result["designs"] = (
                 designs["programme"].to_dict("records") if len(designs["programme"]) else []
             )
+            result["trenches"] = designs["trenches"].to_dict("records")
             # The contingent plans re-weight the base run's realisations; a sensitivity
             # variant's designs are compared by their programme alone and get none, nor values.
             result.update(adaptive_programme(ctx, targets, designs))

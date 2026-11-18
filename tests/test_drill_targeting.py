@@ -873,7 +873,7 @@ def test_the_designs_run_after_the_hold_out_and_read_its_table_in_the_run_and_ev
 
     def designs(ctx, holes, targets, *, holdout=None):
         calls.append(("designs", None if holdout is None else holdout.attrs["name"]))
-        return {"programme": pd.DataFrame({"region_id": []})}
+        return {"programme": pd.DataFrame({"region_id": []}), "trenches": pd.DataFrame()}
 
     geophysics = {
         "ip": {"lines": [], "members": []},
