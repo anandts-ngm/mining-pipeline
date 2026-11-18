@@ -246,6 +246,8 @@ const SceneI18n = (() => {
         // How certain a body is, and where a magnetic and a chargeable body coincide
         'Show how certain each body is': 'Биет бүр хэр тодорхойг харуулах', 'How certain each body is': 'Биет бүр хэр тодорхой вэ',
         // How the page draws, which changes no value (displayNotes)
+        "Presentation only: bodies, shells and geological surfaces are lit by a key light from the viewer's upper right, a lighter sky above and a darker ground below, added in linear colour with a soft roll-off toward white; a face lit head-on shows its legend colour, within 1.4 CIEDE2000. Draped images, sections, samples and holes are drawn unlit in their legends' colours.":
+            'Зөвхөн дүрслэл: биет, бүрхүүл, геологийн гадаргууг харагчийн баруун дээд талаас тусах гол гэрэл, дээрээс цайвар тэнгэр, доороос бараан газрын гэрлээр шугаман өнгөөр нэмж гэрэлтүүлэн, тод хэсгийг цагаан руу зөөлөн шилжүүлдэг; гэрэлд шууд харсан гадаргуу тэмдэглэгээний өнгөө CIEDE2000-аар 1.4-өөс ихгүй зөрүүтэй харуулна. Газарт буулгасан зураг, огтлол, дээж, цооногийг гэрэлтүүлэлгүйгээр тэмдэглэгээний өнгөөр нь зурна.',
         "Presentation only: the corners of the shells, sections and sample markers are stored in steps of at most 5 cm within each one's box, so none is drawn more than 2.5 cm from where it was computed; the models' cells and the runs' records stay the data.":
             'Зөвхөн дүрслэл: бүрхүүл, огтлол, дээжийн тэмдэгтийн оройн цэгүүдийг тус бүрийн хүрээн дотор 5 см-ээс ихгүй алхмаар хадгалдаг тул аль нь ч тооцоолсон байрлалаасаа 2.5 см-ээс илүү зөрж зурагдахгүй; загварын нүднүүд болон ажлын бүртгэлүүд өгөгдөл хэвээр байна.',
         'How certain the body is': 'Биет хэр тодорхой вэ',
