@@ -26,6 +26,7 @@ from mining_pipeline.products.ip_section_display import (
     DISPLAY_STEP_M,
     DOI_LINE,
     HALO,
+    clip_to_ground,
     decade_ticks,
 )
 
@@ -89,7 +90,9 @@ def layout(
     """The panels of a package's line sheets: ``profiles`` (name, height in inches) stacked from
     the top across the page left of the plan and notes, then ``sections`` section slots sharing
     the height left above the chainage labels. Every sheet of the package takes this layout,
-    whatever its own line's length, window and number of sections."""
+    whatever its own line's length, window and number of sections, its panels narrowed from
+    their left edge to its line where the window at the sheet's true scale needs more height
+    than the slots have (``ip_section_display.line_views``)."""
 
     width_in, height_in = size
     stacked = sum(height for _, height in profiles) + GAP_IN * (len(profiles) + sections)
@@ -185,17 +188,22 @@ def draw_section(figure, rect, s, panel, *, x_limits, window, holes, bodies, lab
     axes = _axes(figure, rect, x_limits)
     half = DISPLAY_STEP_M / 2
     rgba = color_ramps.colourize(panel.field, panel.scale)
-    map_sheets.draw_cells(
-        axes, rgba, (s.x[0] - half, s.x[-1] + half, s.z[0] - half, s.z[-1] + half),
-        origin="lower", zorder=1, aspect="auto",
-    )  # fmt: skip
+    drawn = [
+        map_sheets.draw_cells(
+            axes, rgba, (s.x[0] - half, s.x[-1] + half, s.z[0] - half, s.z[-1] + half),
+            origin="lower", zorder=1, aspect="auto",
+        )
+    ]  # fmt: skip
     if math.isfinite(panel.threshold):
         values = np.ma.masked_invalid(panel.field)
         if values.count() > 10 and values.min() < panel.threshold < values.max():
-            axes.contour(
-                s.x, s.z, values, levels=[panel.threshold], colors="black", linewidths=0.5,
-                linestyles=[CONTOUR_DASHES], zorder=4,
+            drawn.append(
+                axes.contour(
+                    s.x, s.z, values, levels=[panel.threshold], colors="black", linewidths=0.5,
+                    linestyles=[CONTOUR_DASHES], zorder=4,
+                )
             )  # fmt: skip
+    clip_to_ground(axes, s.x, s.ground, *drawn)
     if panel.doi is not None:
         axes.plot(s.x, panel.doi, zorder=4, **DOI_LINE)
     axes.plot(s.x, s.ground, color="black", lw=0.8, zorder=5)

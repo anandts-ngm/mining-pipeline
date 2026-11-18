@@ -1,14 +1,20 @@
 """A section is drawn interpolated linearly between the centres of its model's cells, never
 smoothed: through every centre's value exactly, never beyond the range of the centres around a
 point, never across cells that do not touch, and each point no triangle of touching cells covers
-keeps the value of the cell that contains it."""
+keeps the value of the cell that contains it. Each column's uppermost cell is drawn up to the
+ground line, and nothing above it."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from mining_pipeline.products.section_interpolation import centre_mesh, cut_cells, drawn
+from mining_pipeline.products.section_interpolation import (
+    centre_mesh,
+    cut_cells,
+    drawn,
+    up_to_ground,
+)
 
 
 def _squares(along, elevation, size):
@@ -104,3 +110,50 @@ def test_a_cut_section_interpolates_each_model_among_its_own_cells():
         step=step,
     )["w"]  # fmt: skip
     assert at[-2] == 1.0 and at[-1] == pytest.approx(1.25)
+
+
+def test_each_column_s_uppermost_cell_is_drawn_up_to_the_ground_and_nothing_above_it():
+    """The cells follow the terrain in steps under a ground line that slopes between them: no
+    pixel between the ground and the model below it is blank, each takes its column's
+    uppermost cell's value, a pixel inside a cell keeps its drawn value, and no pixel above the
+    ground is drawn."""
+
+    elevation = np.arange(950.0, 1000.0, 2.5) + 1.25
+    along = np.arange(0.0, 40.0, 2.5) + 1.25
+    ground = 990.0 + along / 4.0  # 990.3 to 999.7 m
+    # 10 m cells, their tops at 990 m under the first 30 m and at 1000 m beyond, where the
+    # uppermost cell rises above the ground; each cell's value is its column and its level.
+    tops = np.where(along < 30.0, 990.0, 1000.0)
+    held = elevation[:, None] <= tops[None, :]
+    level = np.floor(elevation[:, None] / 10.0) + 0.0 * along[None, :]
+    cell = np.where(held, 10.0 * np.floor(along[None, :] / 10.0) + level, np.nan)
+    shown = np.where(held, cell + 0.5, np.nan)
+    out = up_to_ground(shown, cell, elevation, ground)
+    below = elevation[:, None] <= ground[None, :]
+    # Nothing above the ground; nothing blank between the ground and the model below it.
+    assert np.isnan(out[~below]).all() and np.isfinite(out[below]).all()
+    # Inside the cells the drawing is unchanged; above them each pixel takes its column's
+    # uppermost cell, the 980-990 m cell.
+    assert np.array_equal(out[held & below], shown[held & below])
+    gap = below & ~held
+    assert gap[:, along < 30.0].any() and not gap[:, along > 30.0].any()
+    columns = np.nonzero(gap)[1]
+    assert np.array_equal(out[gap], 10.0 * np.floor(along[columns] / 10.0) + 98.0)
+    # A column no cell reaches stays blank, and a grid laid pixel by pixel is read alike.
+    outside = along[None, :] < 5.0
+    empty = up_to_ground(
+        np.where(outside, np.nan, shown), np.where(outside, np.nan, cell), elevation, ground
+    )
+    assert np.isnan(empty[:, along < 5.0]).all()
+    grid = np.broadcast_to(elevation[:, None], shown.shape)
+    assert np.array_equal(up_to_ground(shown, cell, grid, ground), out, equal_nan=True)
+    # Rows laid from the top down are read alike.
+    flipped = up_to_ground(shown[::-1], cell[::-1], elevation[::-1], ground)
+    assert np.array_equal(flipped[::-1], out, equal_nan=True)
+    # With half a pixel's reach every pixel the ground line crosses is drawn whole, for the page
+    # to clip at the line, and none lying wholly above the ground.
+    whole = up_to_ground(shown, cell, elevation, ground, reach=1.25)
+    crossed = (elevation[:, None] - 1.25 < ground[None, :]) & ~below
+    assert crossed.any() and np.isfinite(whole[crossed]).all()
+    assert np.isnan(whole[(elevation[:, None] - 1.25 >= ground[None, :])]).all()
+    assert np.array_equal(whole[below], out[below])

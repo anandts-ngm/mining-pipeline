@@ -18,6 +18,12 @@ interpolate between cells far apart. A point no such triangle covers, which is t
 between the outermost centres and the model's edge or the ground, keeps the value of the cell
 that contains it, and a point no cell contains stays blank (:func:`drawn`). Colour stretches,
 thresholds, depths of investigation and every quoted value are still read from the cells.
+
+A model follows the terrain in steps of its cells, while the section's ground line follows the
+terrain itself, so the uppermost cell of a column can stop several metres short of the ground
+drawn over it. That cell is drawn up to the ground line, as the drill calculation's trench
+profiles draw it, so no blank notch lies under the line, and the page shows nothing above it
+(:func:`up_to_ground`, ``ip_section_display.clip_to_ground``).
 """
 
 from __future__ import annotations
@@ -34,6 +40,7 @@ __all__ = [
     "centre_mesh",
     "cut_cells",
     "drawn",
+    "up_to_ground",
 ]
 
 #: Two cells of a section touch where the gap between their outlines is at most this, in metres,
@@ -160,6 +167,39 @@ def drawn(located: Barycentric, values, cell_values, *, log: bool = False) -> np
     between = located.interpolate(values, log=log)
     held = np.isfinite(cell_values)
     return np.where(held & np.isfinite(between), between, cell_values)
+
+
+def up_to_ground(shown, cell_values, elevation, ground, held=None, *, reach=0.0) -> np.ndarray:
+    """A field as drawn on a section's display grid, drawn up to its ground line.
+
+    ``shown`` is the field as drawn, one column per ``ground`` elevation: ``elevation`` holds
+    each row's elevation, or each pixel's. ``cell_values`` is the value of the cell holding each
+    pixel and ``held`` marks the pixels a cell holds (by default those whose cell value is
+    finite). A pixel at or below its column's ground keeps its drawn value; one between the
+    ground and the uppermost cell of its column takes that cell's value; one above the ground is
+    blank. A column no cell reaches stays blank.
+
+    ``reach`` is how far above the ground a pixel's centre may lie and still count as at the
+    ground: half a pixel, so a pixel the ground line crosses is drawn whole and the page shows it
+    only below the line (``ip_section_display.clip_to_ground``). Pixels are whole squares, the
+    line is not, so without it a half-pixel sliver would stay blank under a sloping line."""
+
+    shown = np.asarray(shown, float)
+    cell_values = np.asarray(cell_values, float)
+    elevation = np.asarray(elevation, float)
+    elevation = np.broadcast_to(
+        elevation[:, None] if elevation.ndim == 1 else elevation, shown.shape
+    )
+    ground = np.asarray(ground, float)[None, :]
+    held = np.isfinite(cell_values) if held is None else np.asarray(held, bool)
+    below = (elevation <= ground) | (elevation - reach < ground)
+    if not below.size:
+        return np.full(shown.shape, np.nan)
+    lying = held & below
+    top = np.argmax(np.where(lying, elevation, -np.inf), axis=0)
+    columns = np.arange(shown.shape[1])
+    gap = below & lying.any(axis=0) & (elevation > elevation[top, columns])
+    return np.where(gap, cell_values[top, columns], np.where(below, shown, np.nan))
 
 
 def cut_cells(

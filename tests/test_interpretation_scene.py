@@ -199,6 +199,49 @@ def test_a_section_hangs_from_the_view_terrain_in_full_colour_with_its_doi_line(
     assert charge["interpolation"] == "nearest"
 
 
+def test_a_curtain_meets_the_ground_where_the_model_s_cells_stop_short_of_it():
+    """The model's cells follow the terrain in 10 m steps, its surface 6 m above their tops:
+    the curtain's top rows, hung from the ground, take each column's uppermost cell, with no
+    gap under the ground."""
+
+    import base64
+    import io
+
+    from PIL import Image
+
+    from mining_pipeline.products.ip_section_display import line_section
+    from mining_pipeline.products.licence_scene import section_layers
+
+    along, depth = np.meshgrid(np.arange(5.0, 100.0, 10.0), np.arange(11.0, 60.0, 10.0))
+    along, depth = along.ravel(), depth.ravel()
+    cells = pd.DataFrame(
+        {
+            "along_m": along,
+            "elevation_m": 1006.0 - depth,
+            "depth_m": depth,
+            "cell_m": 10.0,
+            "chargeability_mv_v": along / 10.0 + depth / 100.0,
+            "resistivity_ohm_m": 100.0 + along,
+        }
+    )
+    stations = pd.DataFrame(
+        {"station_m": [5.0, 95.0], "easting": [WEST + 5, WEST + 95], "northing": [SOUTH] * 2}
+    )
+    line = SimpleNamespace(
+        line_id="L1", run_id="run-l1", cells=cells, electrode_from=5.0, electrode_to=95.0,
+        stations=stations, bounds=None, admitted=lambda quantity: np.ones(len(cells), bool),
+    )  # fmt: skip
+    section = line_section(line)
+    assert np.allclose(section.ground, 1006.0)
+    layers = section_layers(line, section, lambda e, n: np.full(np.shape(e), 1006.0), visible=True)
+    for layer in layers:
+        image = np.asarray(
+            Image.open(io.BytesIO(base64.b64decode(layer["image"].split(",", 1)[1])))
+        )
+        # The rows over the model's top, from the ground down to 6 m, are drawn opaque.
+        assert (image[:3, :-1, 3] == 255).all()
+
+
 def test_the_hillshade_is_shaded_on_the_terrain_s_own_cells_and_drawn_as_a_picture(
     tmp_path, monkeypatch
 ):

@@ -5,7 +5,9 @@ centres of its model's cells for display, resistivity in log10 (:class:`SectionC
 ``products.section_interpolation``): every cell's value, every peak and every low drawn is the
 model's, at its cell's centre, and only the steps between cells are filled; nothing is smoothed.
 The half-cell between the outermost centres and the model's edge keeps the value of the cell
-that contains it, and above the ground the section is blank. The depth of investigation is one
+that contains it, each column's uppermost cell is drawn up to the ground line, which the model's
+cells follow only in steps of a cell, and above the ground the section is blank
+(``section_interpolation.up_to_ground``). The depth of investigation is one
 line per panel, read from the model cells over each electrode station and smoothed along the
 line, and each line keeps its own colour stretch over the cells that speak for the ground. The
 drill design package, the IP packages, the line sheets and the 3-D view draw sections this way:
@@ -41,13 +43,16 @@ __all__ = [
     "SectionCells",
     "cell_index",
     "cells_to_grid",
+    "clip_to_ground",
     "column_doi_depth",
     "crop",
     "decade_ticks",
     "doi_window",
     "kept_cells",
     "line_section",
+    "line_views",
     "running_median",
+    "scale_denominator",
     "section_cells",
     "section_views",
     "station_doi_depths",
@@ -55,6 +60,9 @@ __all__ = [
     "volume_doi",
     "volume_section",
 ]
+
+#: A rectangle on a sheet (left, bottom, width, height) or a panel's view (x0, x1, z0, z1).
+type Box = tuple[float, float, float, float]
 
 HALO = [pe.withStroke(linewidth=2.4, foreground="white")]
 CONTOUR_DASHES = (0, (3.0, 1.6))
@@ -71,8 +79,8 @@ DISPLAY_STEP_M = 2.5
 LOG_INTERPOLATED = frozenset({"resistivity", "resistivity_ohm_m"})
 #: What a page drawing an interpolated section says of it.
 INTERPOLATED_WORDS = (
-    "interpolated linearly between cell centres for display (resistivity in log10); the values "
-    "are the model's cells'"
+    "interpolated linearly between cell centres for display (resistivity in log10), each "
+    "column's uppermost cell drawn up to the ground; the values are the model's cells'"
 )
 #: Fewer admitted cells than this give no stable percentiles, so the stretch then takes every
 #: cell the line keeps.
@@ -285,8 +293,10 @@ def station_doi_depths(
 @dataclass
 class Section:
     """A line drawn in its own (station, elevation) frame on a 2.5 m display grid: ``fields`` as
-    drawn, interpolated between cell centres, and ``cell_fields``, the value of the model cell
-    holding each pixel, which every value a page quotes is read from."""
+    drawn, interpolated between cell centres up to the ground, each pixel the ground line crosses
+    drawn whole for the page to clip at the line (:func:`clip_to_ground`), and ``cell_fields``,
+    the value of the model cell holding each pixel under the ground, which every value a page
+    quotes is read from."""
 
     line: Any
     x: np.ndarray
@@ -332,30 +342,97 @@ def doi_window(*sections: Section) -> tuple[float, float]:
     return low, top + max(10.0, 0.03 * (top - low))
 
 
+def _inches_per_metre(pairs, size) -> float:
+    """The largest true scale at which every window of ``pairs`` (window, rectangle) fits its
+    rectangle on a sheet ``size`` inches wide and high, in inches of sheet per metre."""
+
+    width, height = size
+    return min(
+        min(rect[2] * width / (x1 - x0), rect[3] * height / (z1 - z0))
+        for (x0, x1, z0, z1), rect in pairs
+    )
+
+
 def section_views(windows, rects, size) -> list[tuple[float, float, float, float]]:
-    """What each section panel of a sheet shows, every panel at one true scale and in its whole
-    rectangle.
+    """What each panel of a section with no ends of its own shows, such as a plane along a hole,
+    every panel at one true scale and in its whole rectangle.
 
     ``windows`` are the sections' (x0, x1, z0, z1) in metres, each as far along and as deep as
     it must be drawn, and ``rects`` their panels (left, bottom, width, height as fractions of a
     sheet ``size`` inches wide and high). The scale is the larger at which every window fits its
-    panel, the same along the line and in elevation, so no section is exaggerated vertically.
+    panel, the same along the plane and in elevation, so no section is exaggerated vertically.
     Each panel shows from its window's start and top as far along and as far down as the panel
-    then reaches: more of a long shallow section's model below its window, blank past the end of
-    a short deep one. A panel is then the same size on every sheet. Returns each panel's
-    (x0, x1, z0, z1).
+    then reaches. A section along a line, which ends where the line does, is fitted by
+    :func:`line_views` instead. Returns each panel's (x0, x1, z0, z1).
     """
 
     width, height = size
     pairs = list(zip(windows, rects, strict=True))
-    inches = min(
-        min(rect[2] * width / (x1 - x0), rect[3] * height / (z1 - z0))
-        for (x0, x1, z0, z1), rect in pairs
-    )
+    inches = _inches_per_metre(pairs, size)
     return [
         (x0, x0 + rect[2] * width / inches, z1 - rect[3] * height / inches, z1)
         for (x0, _x1, _z0, z1), rect in pairs
     ]
+
+
+def line_views(windows, rects, size) -> list[tuple[Box, Box]]:
+    """Where each panel of a page of sections along a line lies and what it shows: every panel
+    at one true scale, spanning its line's own extent.
+
+    ``windows`` are the sections' (x0, x1, z0, z1) in metres, each over its line's electrode
+    spread and as deep as it must be drawn, and ``rects`` their slots (left, bottom, width,
+    height as fractions of a sheet ``size`` inches wide and high). The scale is the larger at
+    which every window fits its slot, the same along the line and in elevation, so no section is
+    exaggerated vertically: a line fills its slot's width unless its depth needs more height than
+    the slot has. A panel spans exactly its window's length, from its slot's left edge, narrower
+    than its slot where the line is shorter than the slot at that scale, so nothing past the
+    line's ends is drawn; it shows from its window's top as far down as its slot reaches. Returns
+    each panel's rectangle and its (x0, x1, z0, z1).
+    """
+
+    width, height = size
+    pairs = list(zip(windows, rects, strict=True))
+    inches = _inches_per_metre(pairs, size)
+    return [
+        (
+            (left, bottom, min(across, (x1 - x0) * inches / width), up),
+            (x0, x1, z1 - up * height / inches, z1),
+        )
+        for (x0, x1, _z0, z1), (left, bottom, across, up) in pairs
+    ]
+
+
+def scale_denominator(x_limits, rect, size) -> float:
+    """The true scale of a section panel ``rect`` (as fractions of a sheet ``size`` inches wide
+    and high) showing ``x_limits`` metres along, as the n of 1:n."""
+
+    return (x_limits[1] - x_limits[0]) / (rect[2] * size[0] * 0.0254)
+
+
+def clip_to_ground(axes, x, ground, *artists) -> None:
+    """Show each of ``artists`` (a section's image, its contours) only below its ground line, the
+    line as drawn through ``x`` and ``ground`` and level for half a display pixel past each end.
+
+    The display grid draws each pixel the line crosses whole (the ``reach`` of
+    ``section_interpolation.up_to_ground``), so clipped at the line the colours meet it with
+    neither a gap nor anything above it. A line with a gap in it clips nothing."""
+
+    from matplotlib.patches import Polygon
+
+    x, ground = np.asarray(x, float), np.asarray(ground, float)
+    if not len(x) or not np.isfinite(ground).all():
+        return
+    half = DISPLAY_STEP_M / 2
+    along = np.r_[x[0] - half, x, x[-1] + half]
+    top = np.r_[ground[0], ground, ground[-1]]
+    floor = np.full(len(along), float(ground.min()) - 1.0e6)
+    outline = Polygon(
+        np.c_[np.r_[along, along[::-1]], np.r_[top, floor]], closed=True,
+        transform=axes.transData,
+    )  # fmt: skip
+    for artist in artists:
+        if artist is not None:
+            artist.set_clip_path(outline)
 
 
 def crop(s: Section, low: float, high: float) -> Section:
@@ -373,8 +450,8 @@ def crop(s: Section, low: float, high: float) -> Section:
 def line_section(line) -> Section:
     """The line's chargeability and resistivity (``core.ip.package.PackageLine``) on the display
     grid over its electrode spread, interpolated between the model's cell centres
-    (:class:`SectionCells`) and blank above the ground, each panel's DOI line by the run's rule,
-    and the line's colour scales."""
+    (:class:`SectionCells`), each column's uppermost cell drawn up to the ground and blank above
+    it, each panel's DOI line by the run's rule, and the line's colour scales."""
 
     cells = line.cells
     frame = cells.assign(surface=cells.elevation_m + cells.depth_m)
@@ -388,9 +465,16 @@ def line_section(line) -> Section:
         DISPLAY_STEP_M,
     )
     names = {"chargeability": "chargeability_mv_v", "resistivity": "resistivity_ohm_m"}
-    drawn, own = section_cells(cells).values(names.values(), x[None, :], z[:, None])
+    model = section_cells(cells)
+    drawn, own = model.values(names.values(), x[None, :], z[:, None])
+    held = model.index.at(x[None, :], z[:, None]) >= 0
     air = z[:, None] > ground[None, :]
-    fields = {name: np.where(air, np.nan, drawn[column]) for name, column in names.items()}
+    fields = {
+        name: section_interpolation.up_to_ground(
+            drawn[column], own[column], z, ground, held, reach=DISPLAY_STEP_M / 2
+        )
+        for name, column in names.items()
+    }
     cell_fields = {name: np.where(air, np.nan, own[column]) for name, column in names.items()}
     stations = line.stations.station_m.to_numpy(float)
     stations = stations[(stations >= line.electrode_from) & (stations <= line.electrode_to)]
@@ -433,8 +517,9 @@ def line_section(line) -> Section:
 def volume_section(line, s: Section, volume) -> Section:
     """The joint 3-D model (``core.ip.package.PackageVolume``) in the line's own section frame on
     the vertical plane through the line's stations: drawn interpolated between the centres of the
-    model cells the plane cuts (``section_interpolation.cut_cells``, resistivity in log10), with
-    the cell under each pixel in ``cell_fields``, on the line's colour stretch, with each panel's
+    model cells the plane cuts (``section_interpolation.cut_cells``, resistivity in log10), each
+    column's uppermost cell drawn up to the line's ground, with the cell under each pixel in
+    ``cell_fields``, on the line's colour stretch, with each panel's
     depth of investigation from the 3-D model's own index and level and the 3-D run's chargeable
     threshold. A line the run inverted for resistivity only has no 3-D chargeability: what the
     model holds under it came from other lines' readings."""
@@ -466,10 +551,21 @@ def volume_section(line, s: Section, volume) -> Section:
         grid[below] = flat
         return grid
 
+    # A joint 3-D mesh keeps its air cells, which hold no value, so the uppermost cell of a
+    # column is the uppermost that holds one.
     return replace(
         s,
         line=replace(line, chargeable_mv_v=volume.chargeable_mv_v),
-        fields={name: laid(drawn[name], held) for name in names},
+        fields={
+            name: section_interpolation.up_to_ground(
+                laid(drawn[name], held),
+                laid(found[name]),
+                s.z,
+                s.ground,
+                reach=DISPLAY_STEP_M / 2,
+            )  # fmt: skip
+            for name in names
+        },
         cell_fields={name: laid(found[name]) for name in names},
         doi={
             name: volume_doi(s, laid(found[index]), volume.doi_threshold)

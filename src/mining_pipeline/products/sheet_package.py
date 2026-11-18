@@ -167,8 +167,8 @@ def to_panel(frame, rect, size=map_sheets.SHEET_SIZE_IN) -> tuple[float, float, 
     A map is drawn at one scale east and north, so over a frame of another shape its panel
     would shrink to the ground it shows and differ from sheet to sheet. Over this frame it
     fills its whole panel, and the extra ground shows around what the map is drawn for. A
-    section is fitted to its panels by ``ip_section_display.section_views`` instead, which keeps
-    its start and its top where they are.
+    section is fitted to its panels by ``ip_section_display.line_views`` (along a line) or
+    ``section_views`` instead, which keep its start and its top where they are.
     """
 
     width, height = size

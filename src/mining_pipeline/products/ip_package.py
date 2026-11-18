@@ -3,19 +3,21 @@ them all and one PDF per detail area.
 
 The IP package (``SECTIONS``) draws the 2.5-D DC/IP sections: a summary of the lines and their
 fits, a plan of every line on the licence, a sheet of chargeability and resistivity sections for
-each line, and for each detail area a plan of its lines and their sections side by side at one
-scale. The IP 3-D package (``VOLUMES``) draws the joint 3-D models of some of the lines: the plan
-of the lines, for each line a sheet setting the 3-D model's cells along it beside its 2.5-D
-sections on the line's own colour stretch, each depth slice its run wrote, and each detail area's
-plan. A model whose lines measured chargeability over more than one decay window has one
-chargeability fit per window (``core.ip.package.PackageVolume``); each fit's lines are drawn with
-their own fit, and each fit has its own depth sheets, threshold and colour stretch. Each section
-is redrawn from the run's own model cells with the shared colour standard
-(``products.ip_section_display``): interpolated linearly between the model's cell centres for
-display, resistivity in log10, so every value drawn is a cell's; each line keeps its own colour
-stretch over its cells, and the depth of investigation follows the run's own rule. Every document closes with the package's Table 1 (``products.table1``) and the Methods and
-Sources sheets every package ends with, and beside the sheets lie the package's standard outputs
-(``products.ip_package_outputs``). Nothing here computes a scientific quantity.
+each line at that line's own true scale, and for each detail area a plan of its lines, which the
+area's own document follows with its lines' sheets. The IP 3-D package (``VOLUMES``) draws the
+joint 3-D models of some of the lines: the plan of the lines, for each line a sheet setting the
+3-D model's cells along it beside its 2.5-D sections on the line's own colour stretch, each depth
+slice its run wrote, and each detail area's plan. A model whose lines measured chargeability over
+more than one decay window has one chargeability fit per window
+(``core.ip.package.PackageVolume``); each fit's lines are drawn with their own fit, and each fit
+has its own depth sheets, threshold and colour stretch. Each section is redrawn from the run's
+own model cells with the shared colour standard (``products.ip_section_display``): interpolated
+linearly between the model's cell centres for display, resistivity in log10, so every value drawn
+is a cell's; each line keeps its own colour stretch over its cells, and the depth of
+investigation follows the run's own rule. Every document closes with the package's Table 1
+(``products.table1``) and the Methods and Sources sheets every package ends with, and beside the
+sheets lie the package's standard outputs (``products.ip_package_outputs``). Nothing here
+computes a scientific quantity.
 """
 
 from __future__ import annotations
@@ -64,11 +66,13 @@ from mining_pipeline.products.ip_section_display import (
     HALO,
     INTERPOLATED_WORDS,
     Section,
+    clip_to_ground,
     crop,
     decade_ticks,
     doi_window,
     line_section,
-    section_views,
+    line_views,
+    scale_denominator,
     volume_section,
 )
 
@@ -225,7 +229,6 @@ def write_package(
         for name in ("chargeability", "resistivity"):
             context.volume_scales[(volume.key, name)] = _volume_scale(volume, name)
     stem = sheet_package.safe_name(project, "area")
-    by_id = {line.line_id: line for line in lines}
     # Each page names the PDFs it belongs to: the package's, and an area's for that area's pages.
     makers: list[tuple[str, Callable[[], Any], tuple[str, ...]]] = (
         [("Summary", lambda: _summary_sheet(context), ())] if kind == SECTIONS else []
@@ -262,6 +265,9 @@ def write_package(
                     owners,
                 )
             )
+    # An area's lines are drawn on their own pages, one line a page at its own scale, which the
+    # area's document gives after its plan; a page of the area's sections beside one another
+    # would repeat them.
     for name, geometry, ids, colour in areas:
         makers.append(
             (
@@ -270,17 +276,6 @@ def write_package(
                 (name,),
             )
         )
-        held = [by_id[line_id] for line_id in ids] if kind == SECTIONS else []
-        for start in range(0, len(held), 2):
-            part = held[start : start + 2]
-            suffix = f"_{start // 2 + 1}" if len(held) > 2 else ""
-            makers.append(
-                (
-                    f"{sheet_package.safe_name(name, 'area')}_Sections{suffix}",
-                    lambda n=name, p=part: _area_sections(context, n, p),
-                    (name,),
-                )
-            )
     package_stem = f"{stem}_IP_Package" if kind == SECTIONS else f"{stem}_IP_3D_Package"
     drawn = "DC/IP sections" if kind == SECTIONS else "joint 3-D DC/IP models"
     pdf_path = folder / f"{package_stem}.pdf"
@@ -306,9 +301,9 @@ def write_package(
         footer=footer,
     )
     files = {record["sheet"]: record["file"] for record in records}
-    # An area's own document opens with its plan and sections and then gives its lines' sheets,
-    # so its sheets are drawn again in that order rather than taken in the package's order. Each
-    # keeps the footer naming its sheet's PNG in the package.
+    # An area's own document opens with its plan and then gives its lines' sheets, so its sheets
+    # are drawn again in that order rather than taken in the package's order. Each keeps the
+    # footer naming its sheet's PNG in the package.
     area_paths = {
         name: folder
         / f"{stem}_IP{'' if kind == SECTIONS else '_3D'}_{sheet_package.safe_name(name, 'area')}.pdf"
@@ -340,30 +335,33 @@ def write_package(
 
 
 # ---- sections ------------------------------------------------------------------------------------
-def _layout(slots, sections: Sequence[Section], x_span: float):
-    """Every panel in its whole slot, at one true scale for the sheet, the same along the line
-    and in depth: sections are never exaggerated vertically, so a body's shape and dip read as
-    they are in the ground, and a panel of a slot is the same size on every sheet.
+def _layout(slots, sections: Sequence[Section]):
+    """The panels of one line's page, at one true scale, the same along the line and in depth:
+    sections are never exaggerated vertically, so a body's shape and dip read as they are in
+    the ground.
 
     ``slots`` are (left, top, width, height) in figure fractions and ``sections`` the sections
-    as far as each must be drawn (to its depth of investigation and margin). The scale is the
-    larger at which every section's length and depth fit their slots; where a slot holds more
-    at that scale, the panel shows more ground below the section (under its DOI line) or blank
-    beyond the line's end. Returns each panel's rectangle and its (x, z) limits in metres.
+    as far as each must be drawn (to its depth of investigation and margin), each over its
+    line's electrode spread. The scale is the larger at which every section's length and depth
+    fit their slots (``ip_section_display.line_views``): the line fills its slot's width, or,
+    where its depth needs more height than the slot has, the panel is narrowed to the line;
+    nothing past the line's ends is drawn. Where a slot holds more depth at that scale, the
+    panel shows more ground below the section, under its DOI line. Returns each panel's
+    rectangle and its (x, z) limits in metres.
     """
 
     half = DISPLAY_STEP_M / 2
     rects = [(left, top - height, width, height) for left, top, width, height in slots]
     deepest = max(s.z_span for s in sections)
-    windows = [
-        (x0, x0 + x_span, z1 - deepest, z1)
-        for x0, z1 in ((float(s.x[0]) - half, float(s.z[-1]) + half) for s in sections)
-    ]
-    views = section_views(windows, rects, map_sheets.SHEET_SIZE_IN)
-    return [(rect, (view[:2], view[2:])) for rect, view in zip(rects, views, strict=True)]
+    windows = []
+    for s in sections:
+        x0, z1 = float(s.x[0]) - half, float(s.z[-1]) + half
+        windows.append((x0, x0 + s.x_span, z1 - deepest, z1))
+    views = line_views(windows, rects, map_sheets.SHEET_SIZE_IN)
+    return [(rect, (view[:2], view[2:])) for rect, view in views]
 
 
-def _fit(slots, fulls: Sequence[Section], *, joint: bool = False, x_span: float | None = None):
+def _fit(slots, fulls: Sequence[Section], *, joint: bool = False):
     """Each whole section of ``fulls`` placed in its slot (:func:`_layout`): the scale is set by
     the sections cut to their depth of investigation and margin (each its own, or with
     ``joint`` the deepest of them all), and each is drawn as deep as its panel then reaches.
@@ -371,42 +369,53 @@ def _fit(slots, fulls: Sequence[Section], *, joint: bool = False, x_span: float 
 
     windows = [doi_window(*fulls)] * len(fulls) if joint else [doi_window(f) for f in fulls]
     shown = [crop(full, *window) for full, window in zip(fulls, windows, strict=True)]
-    span = x_span if x_span is not None else max(item.x_span for item in shown)
     return [
         (rect, crop(full, min(limits[1][0], window[0]), window[1]), limits)
-        for (rect, limits), full, window in zip(
-            _layout(slots, shown, span), fulls, windows, strict=True
-        )
+        for (rect, limits), full, window in zip(_layout(slots, shown), fulls, windows, strict=True)
     ]
+
+
+def _scale_words(placed) -> str:
+    """A page's true scale in words, from its first placed panel (:func:`_fit`)."""
+
+    rect, _, (x_limits, _) = placed[0]
+    denominator = scale_denominator(x_limits, rect, map_sheets.SHEET_SIZE_IN)
+    return f"true scale 1:{denominator:,.0f}, no vertical exaggeration"
 
 
 def _draw_section(
     figure, rect, s: Section, name: str, *, limits, title: str,
-    bar: bool = True, size: float = 6.5,
+    bar: bool = True, size: float = 6.5, true_scale: str = "",
 ):  # fmt: skip
     """One panel over ``limits`` ((x, z) in metres, :func:`_layout`): the field on its line's
-    scale in full colour, the DOI line, the ground and the electrodes, with its colour bar to the right of the panel. The chargeable threshold is a
-    dashed contour on the section and a dashed mark on the bar."""
+    scale in full colour, the DOI line, the ground and the electrodes, with its colour bar to
+    the right of the panel and the page's ``true_scale`` under its station axis. The chargeable
+    threshold is a dashed contour on the section and a dashed mark on the bar."""
 
     axes = figure.add_axes(rect)
     scale = s.scales[name]
     half = DISPLAY_STEP_M / 2
     rgba = color_ramps.colourize(s.fields[name], scale)
     beyond = s.z[:, None] < np.asarray(s.doi[name], float)[None, :]
-    map_sheets.draw_cells(
-        axes, rgba, (s.x[0] - half, s.x[-1] + half, s.z[0] - half, s.z[-1] + half),
-        origin="lower", zorder=1,
-    )  # fmt: skip
+    drawn = [
+        map_sheets.draw_cells(
+            axes, rgba, (s.x[0] - half, s.x[-1] + half, s.z[0] - half, s.z[-1] + half),
+            origin="lower", zorder=1,
+        )
+    ]  # fmt: skip
     threshold = s.line.chargeable_mv_v if name == "chargeability" else math.nan
     if math.isfinite(threshold):
         # Below the DOI line the model is the reference model's, so the threshold is not
         # contoured there.
         values = np.ma.masked_invalid(np.where(beyond, np.nan, s.fields[name]))
         if values.count() > 10 and values.min() < threshold < values.max():
-            axes.contour(
-                s.x, s.z, values, levels=[threshold], colors="black", linewidths=0.6,
-                linestyles=[CONTOUR_DASHES], zorder=4,
+            drawn.append(
+                axes.contour(
+                    s.x, s.z, values, levels=[threshold], colors="black", linewidths=0.6,
+                    linestyles=[CONTOUR_DASHES], zorder=4,
+                )
             )  # fmt: skip
+    clip_to_ground(axes, s.x, s.ground, *drawn)
     axes.plot(s.x, s.doi[name], zorder=4, **DOI_LINE)
     axes.plot(s.x, s.ground, color="black", lw=0.9, zorder=5)
     axes.plot(
@@ -417,7 +426,7 @@ def _draw_section(
     axes.set_ylim(*limits[1])
     axes.set_aspect(1.0, adjustable="box", anchor="NW")
     axes.set_title(title, fontsize=size + 1, loc="left", pad=3)
-    axes.set_xlabel("station (m)", fontsize=size)
+    axes.set_xlabel(f"station (m); {true_scale}" if true_scale else "station (m)", fontsize=size)
     axes.set_ylabel("elevation (m)", fontsize=size)
     axes.tick_params(labelsize=size - 0.5, length=2.5)
     axes.grid(alpha=0.18, lw=0.4)
@@ -444,20 +453,21 @@ def _line_sheet(c: _Context, line):
         f"Line {line.line_id}{f' ({area})' if area else ''}: chargeability and resistivity, 2.5-D model",
     )  # fmt: skip
     placed = _fit(((0.06, 0.85, 0.66, 0.33), (0.06, 0.45, 0.66, 0.33)), (full, full))
+    scale = _scale_words(placed)
     for (rect, s, limits), name, label in zip(
         placed, ("chargeability", "resistivity"), ("Chargeability", "Resistivity"), strict=True
     ):
         _draw_section(
             figure, rect, s, name, limits=limits,
-            title=f"{label}, {line.line_id}", size=7.0,
+            title=f"{label}, {line.line_id}", size=7.0, true_scale=scale,
         )  # fmt: skip
     _locator(figure, c, (0.80, 0.63, 0.17, 0.25), line.line_id)
-    notes = _line_notes(c, line, full)
+    notes = _line_notes(c, line, full, scale)
     map_sheets.wrapped(figure, notes, x=0.80, y=0.60, width=43, bottom=0.06, size=6.6)
     return figure
 
 
-def _line_notes(c: _Context, line, s: Section) -> list[str]:
+def _line_notes(c: _Context, line, s: Section, scale: str) -> list[str]:
     meta, support = line.metadata, line.support
     qc = meta.get("qc", {})
     doi = meta.get("depth_of_investigation", {})
@@ -495,10 +505,12 @@ def _line_notes(c: _Context, line, s: Section) -> list[str]:
             "values and left out of the colour stretch."
         )
     notes += [
-        "True scale, no vertical exaggeration, every line's panels the same size: drawn at "
-        f"least to {DEPTH_MARGIN:.0%} of the section's elevation range below its deepest DOI "
-        "and as deep as the panel then holds, in full colour; below the DOI line the model is the "
-        "inversion's reference model rather than the readings'. Ground: the model's surface "
+        f"{scale[:1].upper()}{scale[1:]}: the panels span the line's electrode spread at the "
+        "scale at which it fills their width, narrower where its depth needs more height than "
+        f"they have; drawn at least to {DEPTH_MARGIN:.0%} of the section's elevation range below "
+        "its deepest DOI and as deep as the panel then holds, in full colour; below the DOI line "
+        "the model is the inversion's reference model rather than the readings'. Ground: the "
+        "model's surface "
         f"({Path(str(meta.get('terrain_source') or 'station elevations')).stem}); ticks: "
         f"electrodes. Sections {INTERPOLATED_WORDS}.",
         "Run record: decision use "
@@ -514,58 +526,6 @@ def _stretch_words(s: Section, name: str, label: str) -> str:
     if s.stretched_in_doi[name]:
         return f"inside its {label} DOI"
     return f"across its electrode spread (its {label} DOI admits too few cells for percentiles)"
-
-
-def _area_sections(c: _Context, name: str, lines: Sequence[Any]):
-    """The area's lines one under another at one true scale, each in
-    its own colour stretch."""
-
-    figure = map_sheets.new_sheet()
-    ids = ", ".join(line.line_id for line in lines)
-    map_sheets.titles(figure, c.project, f"{name}: sections of {ids}")
-    sections = [c.sections[line.line_id] for line in lines]
-    panels = [
-        (s, quantity, label)
-        for s in sections
-        for quantity, label in (("chargeability", "Chargeability"), ("resistivity", "Resistivity"))
-    ]
-    top, bottom, gap = 0.86, 0.10, 0.05
-    height = (top - bottom - gap * (len(panels) - 1)) / len(panels)
-    placed = _fit(
-        [(0.06, top - row * (height + gap), 0.70, height) for row in range(len(panels))],
-        [s for s, _, _ in panels],
-    )
-    right = 0.0
-    for (rect, s, limits), (_, quantity, label) in zip(placed, panels, strict=True):
-        axes = _draw_section(
-            figure, rect, s, quantity, limits=limits,
-            title=f"{label}, {s.line.line_id}", size=6.2,
-        )  # fmt: skip
-        right = max(right, axes.get_position().x1)
-    notes = [
-        f"Each line in its own colour stretch: chargeability ({_palette('chargeability')}, "
-        "linear) and resistivity "
-        f"({_palette('resistivity')}, logarithmic) over the 2nd-98th percentiles of the line's "
-        "cells inside its DOI. Dashed contour and the dashed mark on the colour bar: the line's "
-        "chargeable threshold. Black line: the depth of investigation by the run's rule.",
-        "One true scale for every panel, the same along the line and in depth; each line drawn "
-        f"at least to {DEPTH_MARGIN:.0%} of its elevation range below its deepest DOI, in full "
-        "colour under the DOI line.",
-    ]
-    for s in sections:
-        line = s.line
-        notes.append(
-            f"{line.line_id}: {line.length_m:,.0f} m, DC {fit_words(line.metadata.get('dc', {}))}, "
-            f"IP {fit_words(line.metadata.get('ip', {}))}; chargeable threshold "
-            f"{line.chargeable_mv_v:.1f} mV/V; run {line.run_id}."
-        )
-    # A short, deep line leaves the panels narrower than their slots; the notes follow the
-    # panels' colour bars rather than a fixed column.
-    left = min(right + 0.09, 0.80)
-    map_sheets.wrapped(
-        figure, notes, x=left, y=0.86, width=int(34 * (0.97 - left) / 0.14), bottom=0.06, size=6.4
-    )
-    return figure
 
 
 # ---- joint 3-D models ----------------------------------------------------------------------------
@@ -594,13 +554,14 @@ def _volume_line_sheet(c: _Context, line, volume):
     slots = ((0.05, 0.86, 0.37, 0.30), (0.05, 0.50, 0.37, 0.30))
     slots += ((0.53, 0.86, 0.37, 0.30), (0.53, 0.50, 0.37, 0.30))
     placed = _fit(slots, [panel[0] for panel in panels], joint=True)
+    scale = _scale_words(placed)
     for (rect, section, limits), (whole, name, label, kind) in zip(placed, panels, strict=True):
         if alone and whole is v and name == "chargeability":
             _resistivity_only_panel(figure, rect, line, volume)
             continue
         _draw_section(
             figure, rect, section, name, limits=limits,
-            title=f"{label}, {line.line_id}, {kind}", size=6.4,
+            title=f"{label}, {line.line_id}, {kind}", size=6.4, true_scale=scale,
         )  # fmt: skip
     charge, rho = s.scales["chargeability"], s.scales["resistivity"]
     meta = volume.metadata
@@ -636,11 +597,12 @@ def _volume_line_sheet(c: _Context, line, volume):
         f"Joint 3-D fit: DC {fit_words(meta.get('dc', {}))}, IP {fit_words(meta.get('ip', {}))}"
         + (" (this chargeability fit)" if volume.fits > 1 else "")
         + ". "
-        "One true scale for every panel, the same along the line and in depth, drawn at least "
-        f"to {DEPTH_MARGIN:.0%} of the elevation range below the deeper of the two models' DOI, "
-        "in full colour under each DOI line.",
+        f"{scale[:1].upper()}{scale[1:]}: every panel spans the line's electrode spread, filling "
+        "its width or narrower where the depth needs more height, and reaches at least "
+        f"{DEPTH_MARGIN:.0%} of the elevation range below the deeper of the two models' DOI, in "
+        "full colour under each DOI line.",
     ]
-    map_sheets.wrapped(figure, notes, x=0.05, y=0.15, width=200, bottom=0.05, size=6.4)
+    map_sheets.wrapped(figure, notes, x=0.05, y=0.15, width=235, bottom=0.04, size=6.4)
     return figure
 
 

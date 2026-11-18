@@ -6,10 +6,11 @@ their cells (``products.section_interpolation``): an IP line's 2.5-D cells in it
 elevation, resistivity in log10, and the magnetic models' cells the section cuts, so
 chargeability, resistivity and susceptibility are drawn alike, every value, peak and low drawn
 is a cell's, and nothing is smoothed. The half-cell beyond the outermost centres keeps the value
-of the cell that contains it. Each pixel's containing cell, read as the drill calculation reads
-the models, is kept beside the drawing for the colour stretches and the depths of investigation,
-and every number quoted beside a section comes from the models' own cell values along the hole
-(``core.drilling.package_scene``).
+of the cell that contains it, and each column's uppermost cell is drawn up to the ground
+(``section_interpolation.up_to_ground``). Each pixel's containing cell, read as the drill
+calculation reads the models, is kept beside the drawing for the colour stretches and the depths
+of investigation, and every number quoted beside a section comes from the models' own cell
+values along the hole (``core.drilling.package_scene``).
 """
 
 from __future__ import annotations
@@ -49,6 +50,7 @@ from mining_pipeline.products.ip_section_display import (
     DOI_LINE,
     DOI_MEDIAN_STATIONS,
     HALO,
+    clip_to_ground,
     kept_cells,
     running_median,
     section_cells,
@@ -80,7 +82,8 @@ DISPLAY_STEP_M = 2.5  # the pixel of the geophysics on every section
 #: What a section page says of how its geophysics is drawn.
 INTERPOLATED_WORDS = (
     "IP and magnetics interpolated linearly between cell centres for display (resistivity in "
-    "log10); the values are the models' cells'"
+    "log10), each column's uppermost cell drawn up to the ground; the values are the models' "
+    "cells'"
 )
 DOI_MEDIAN_MAG_CELLS = (
     5  # magnetics: running median over this many core-cell widths along a section
@@ -276,7 +279,9 @@ def ip_section_cells(D: PackageDrawing, e, n, z):
     """The IP fields on a section grid (rows of elevations z under columns at e, n): each pixel
     the value of the model cell that contains it, and the drawn chargeability and resistivity
     (``<field>_display``) interpolated linearly between the line's cell centres in its station
-    and elevation, resistivity in log10 (``ip_section_display.SectionCells``).
+    and elevation, resistivity in log10 (``ip_section_display.SectionCells``), each column's
+    uppermost cell drawn up to the package's ground there, every pixel the ground line crosses
+    whole for the panel to clip at the line (``ip_section_display.clip_to_ground``).
 
     Each column takes the nearest line whose lateral support reaches it, as the drill calculation
     does, and only stations inside that line's electrode spread; a line's values are interpolated
@@ -319,6 +324,11 @@ def ip_section_cells(D: PackageDrawing, e, n, z):
                 depth, top[None, :], pale[None, :], S.settings.doi_fade_floor
             )
             out[f"line:{name}"][cols] = line_ground - top
+    ground = S.ground(e, n)
+    for name in IP_DRAWN_FIELDS:
+        out[f"{name}_display"] = section_interpolation.up_to_ground(
+            out[f"{name}_display"], out[name], z, ground, reach=DISPLAY_STEP_M / 2
+        )
     return out, drawn
 
 
@@ -376,8 +386,9 @@ class Section:
         self.fground = S.ground(fe, fn)
         self.fair = self.fground[None, :] < FZ
         self.fine, self.fine_pick = ip_section_cells(D, fe, fn, FZ)
-        for v in self.fine.values():
-            if v.ndim == 2:
+        # The drawn fields keep the pixels the ground line crosses, which the panels clip at it.
+        for key, v in self.fine.items():
+            if v.ndim == 2 and not key.endswith("_display"):
                 v[self.fair] = np.nan
         FE, FN = np.broadcast_to(fe[None, :], FX.shape), np.broadcast_to(fn[None, :], FX.shape)
         self.mag_points: np.ndarray | None = np.c_[FE[~self.fair], FN[~self.fair], FZ[~self.fair]]
@@ -388,7 +399,8 @@ class Section:
         (:func:`section_magnetics`): each pixel's containing cell under ``chi`` and ``mag_doi``,
         and the susceptibility drawn under ``chi_display``, interpolated linearly between the
         centres of the cells the section cuts, each model's among its own
-        (``section_interpolation.cut_cells``)."""
+        (``section_interpolation.cut_cells``), each column's uppermost cell drawn up to the
+        ground."""
 
         D = self.D
         S = D.scene
@@ -405,8 +417,13 @@ class Section:
             sampled["model"][held], sampled["cell"][held], sampled["centre"][held],
             {"chi": sampled["chi"][held]}, step=DISPLAY_STEP_M,
         )["chi"]  # fmt: skip
-        self.fine["chi_display"] = np.full(self.fair.shape, np.nan)
-        self.fine["chi_display"][~self.fair] = shown
+        drawn = np.full(self.fair.shape, np.nan)
+        drawn[~self.fair] = shown
+        # A model's air cells hold no value, so a column's uppermost cell is the uppermost that
+        # holds one.
+        self.fine["chi_display"] = section_interpolation.up_to_ground(
+            drawn, self.fine["chi"], self.fzs, self.fground, reach=DISPLAY_STEP_M / 2
+        )
         self.mag_points = None
         # The magnetic depth of investigation, read down each column from the ground and smoothed
         # along the section by a running median over DOI_MEDIAN_MAG_CELLS core-cell widths, as the
@@ -987,8 +1004,13 @@ def draw_panel(
     cmap = color_ramps.colormap(PANEL_QUANTITIES[kind])
     values = sec.fine[f"{name}_display"]
     alpha = np.nan_to_num(sec.fine[f"alpha:{doi_name}"], nan=1.0)
+    drawn = []
     if kind == "chi":
-        draw_field(ax, sec, values, D.norms["chi"], alpha=alpha, extent=sec.fine_extent, cmap=cmap)
+        drawn.append(
+            draw_field(
+                ax, sec, values, D.norms["chi"], alpha=alpha, extent=sec.fine_extent, cmap=cmap
+            )
+        )
         image = plt.cm.ScalarMappable(norm=D.norms["chi"], cmap=cmap)
         unit = f"SI, linear, 0-{D.chi_top:g} SI\nhigher values saturate"
     else:
@@ -1000,7 +1022,9 @@ def draw_panel(
             L = S.ip_lines[k]
             this_line = np.where((sec.fine_pick == k)[None, :], values, np.nan)
             norm = L.display["charge_norm"] if kind == "charge" else L.display["rho_norm"]
-            draw_field(ax, sec, this_line, norm, alpha=alpha, extent=sec.fine_extent, cmap=cmap)
+            drawn.append(
+                draw_field(ax, sec, this_line, norm, alpha=alpha, extent=sec.fine_extent, cmap=cmap)
+            )
         if len(picks):
             L = S.ip_lines[int(np.bincount(picks).argmax())]
             norm = L.display["charge_norm"] if kind == "charge" else L.display["rho_norm"]
@@ -1020,6 +1044,7 @@ def draw_panel(
                         linestyles=[CONTOUR_DASHES],
                         zorder=4,
                     )
+                    drawn.append(contour)
                     for text in ax.clabel(
                         contour,
                         fmt=lambda v: f"{v:.1f} mV/V",
@@ -1049,6 +1074,7 @@ def draw_panel(
     ax.set_xlim(*sec.limits[:2])
     ax.set_ylim(*sec.limits[2:])
     ax.plot(sec.xs, sec.ground, color="black", lw=1.0, zorder=5)
+    clip_to_ground(ax, sec.xs, sec.ground, *drawn)
     draw_regions(ax, D, sec)
     sec.labels = []
     draw_historical(ax, D, sec, window, long_section=long_section)
