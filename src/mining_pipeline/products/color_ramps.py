@@ -156,6 +156,20 @@ PROPOSED_HOLE_COLOURS = {"resource": "#00ffea", "exploration": "#8087ff", "uncla
 #: from plasma's blue end, spring green 9 from the terrain palette; a trench is labelled with
 #: its id wherever it is drawn, so it is never read as a value.
 PROPOSED_TRENCH_COLOURS = ("#ff003c", "#000fe1", "#00ffa5")
+#: The surveys a drill calculation values over the ground that came close to a target
+#: (``06_designs/Survey_Options.csv``), in its drill package and every 3-D view, by kind: an IP
+#: line maroon, magnetic infill jade and soil infill salmon. They are drawn over the near-miss
+#: shading in the persistence palette and the hillshade greys, beside the packages' programme
+#: holes, area outline and historical trenches, so they are kept far (CIEDE2000) from all of
+#: these. Maroon: 49 from the drilled traces' magenta, 94, 52 and 44 from the resource,
+#: exploration and unclassed holes, 34, 38 and 99 from the three trench colours, 42 and 24 from
+#: the historical trenches' browns (view and package), 78 from the coincidence blue, at least 27
+#: from every package hole, option, volume and outline colour, 31 from the persistence palette
+#: and 23 from the greys. Jade: 52; 29, 46 and 40; 74, 56 and 26; 44 and 50; 39; 22 (the area's
+#: dark green outline); 23 and 25. Salmon: 37; 54, 39 and 30; 25, 62 and 60; 26 and 38; 48; 23
+#: (chocolate); 27 and 22. The three lie at least 54 from one another; a recommended survey is
+#: labelled with its id, so none is read as a value.
+PROPOSED_SURVEY_COLOURS = {"ip": "#550011", "magnetics": "#119966", "soil": "#ffaa99"}
 #: The ground a magnetic body and a chargeable body both hold, in every 3-D view: sky blue, far
 #: (CIEDE2000) from both kinds of body it joins and from every hole and trench colour: 65 from
 #: the susceptibility shells' red, 61 from the magnetisation amplitude's magenta, 51 from the

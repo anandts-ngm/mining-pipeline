@@ -2,9 +2,10 @@
 
 The stages run in order: holes, geology, surface, then the targets (``drill_targeting``), the
 hold-out tests (``drill_holdout``), the designs, which read the hold-out, with the trenches
-beside them (``drill_trenches``) and the contingent plans over them and the economic layer (``drill_adaptive``, ``drill_economics``), and the
-sensitivity variants (``drill_holdout``). A run asks for some of them (``stages``); a run
-without designs designs nothing, in its variants either.
+beside them (``drill_trenches``), the contingent plans over them and the economic layer
+(``drill_adaptive``, ``drill_economics``) and the surveys that would settle the ground that came
+close (``drill_surveys``), and the sensitivity variants (``drill_holdout``). A run asks for some
+of them (``stages``); a run without designs designs nothing, in its variants either.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from mining_pipeline.engine.workflows.drill_holdout import (
     historical_holdout,
     sensitivity_runs,
 )
+from mining_pipeline.engine.workflows.drill_surveys import survey_options
 from mining_pipeline.engine.workflows.drill_targeting import (
     Context,
     _json,
@@ -58,6 +60,10 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
     # before the hours of geology rather than after them.
     deposit_type_link(ctx)
     check_backtest(spec)
+    if "designs" in wanted:
+        from mining_pipeline.core.drilling.survey_design import check_surveys
+
+        check_surveys(spec)
     if "sensitivity" in wanted:
         check_variants(ctx)
     build_grid(ctx)
@@ -113,6 +119,9 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
             # The contingent plans re-weight the base run's realisations; a sensitivity
             # variant's designs are compared by their programme alone and get none, nor values.
             result.update(adaptive_programme(ctx, targets, designs))
+            # Surveys are valued on the base run's realisations, after its holes and plans, and
+            # also where it designed no hole: settling such ground is what they are for.
+            result.update(survey_options(ctx, targets, geophysics))
         if "sensitivity" in wanted and historical is not None and blind is not None:
             result["sensitivity"] = sensitivity_runs(
                 ctx,
@@ -139,7 +148,7 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
             # the record it always wrote.
             **{
                 key: result[key]
-                for key in ("adaptive_programme_economic", "economics")
+                for key in ("adaptive_programme_economic", "economics", "surveys")
                 if key in result
             },
         },

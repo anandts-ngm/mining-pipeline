@@ -133,7 +133,7 @@ def execute(
     trench interval tables their logged zones are read from. ``drill_runs`` are finished drill
     calculations whose designed holes are drawn as proposed holes, and ``hole_value_runs`` the
     hole-value runs that class and rank them (``products.proposed_holes``); their programme
-    trenches lie on the ground (``products.proposed_trenches``).
+    trenches and best surveys lie on the ground (``proposed_trenches``, ``proposed_surveys``).
     """
 
     from mining_pipeline.core.drilling.hole_support import read_specification_holes
@@ -252,6 +252,7 @@ def execute(
         drill_runs, hole_value_runs, epsg=spec.epsg, areas=areas, terrain=terrain
     )
     planned, planned_runs = proposed_trenches(drill_runs)
+    survey_overlays, survey_runs = _proposed_surveys(drill_runs, areas)
     drawn_trenches = _trenches(supports, trenches, extent)
     overlays = [
         layer
@@ -265,6 +266,7 @@ def execute(
             ),
             *_trench_layers(drawn_trenches, trench_tables, areas),
             *trench_layers(planned, areas),
+            *survey_overlays,
             *mineral_overlays,
         )
         if layer is not None
@@ -289,7 +291,7 @@ def execute(
         zonation=zonation_run is not None,
         hillshade=hillshade,
     )
-    notes += _proposal_notes(proposed, proposals, planned_runs) + models["notes"]
+    notes += _proposal_notes(proposed, proposals, planned_runs, survey_runs) + models["notes"]
     layers: dict[str, Any] = {
         "project_name": spec.project,
         "run_id": _run_id(output),
@@ -370,6 +372,7 @@ def execute(
         },
         "proposed_holes": proposals,
         "proposed_trenches": planned_runs,
+        "proposed_surveys": survey_runs,
         "natural_colour": natural["selection"] if natural is not None else None,
         **models["facts"],
         "historical": _historical_facts(
@@ -392,6 +395,7 @@ def execute(
             "historical_holes": len(historical),
             "proposed_holes": len(proposed),
             "proposed_trenches": len(planned),
+            "proposed_surveys": sum(len(item["drawn"]) for item in survey_runs),
             "trenches": len(drawn_trenches),
             "remote_sensing_drapes": sum(
                 str(drape.get("group", "")).startswith(("Satellite", "Mineral systems"))
@@ -739,19 +743,35 @@ def _coincidence_notes(coincidence: dict[str, Any]) -> list[str]:
     return notes
 
 
+def _proposed_surveys(drill_runs, areas) -> tuple[list[dict], list[dict]]:
+    """The drill runs' best surveys as ground layers (``products.proposed_surveys``), and what
+    each run drew."""
+
+    from mining_pipeline.products.proposed_surveys import proposed_surveys, survey_layers
+
+    surveys, runs = proposed_surveys(drill_runs)
+    return survey_layers(surveys, areas), runs
+
+
 def _proposal_notes(
-    proposed: Sequence[dict], proposals: Sequence[dict], trenches: Sequence[dict] = ()
+    proposed: Sequence[dict],
+    proposals: Sequence[dict],
+    trenches: Sequence[dict] = (),
+    surveys: Sequence[dict] = (),
 ) -> list[str]:
-    """The notes behind About on the proposed holes and trenches: how they are drawn, and each
-    drill run that draws no hole, with why and whether its trenches are drawn."""
+    """The notes behind About on the proposed holes, trenches and surveys: how they are drawn,
+    and each drill run that draws no hole, with why and whether its trenches are drawn."""
 
     from mining_pipeline.products.proposed_holes import PROPOSED_NOTE
+    from mining_pipeline.products.proposed_surveys import PROPOSED_SURVEY_NOTE
     from mining_pipeline.products.proposed_trenches import PROPOSED_TRENCH_NOTE
 
     drawn = {item["run"]: item["drawn"] for item in trenches}
     notes = [PROPOSED_NOTE] if proposed else []
     if any(drawn.values()):
         notes.append(PROPOSED_TRENCH_NOTE)
+    if any(item["drawn"] for item in surveys):
+        notes.append(PROPOSED_SURVEY_NOTE)
     for item in proposals:
         if item["note"] == "designed no hole" and drawn.get(item["run"]):
             notes.append(
