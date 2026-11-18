@@ -79,3 +79,36 @@ def test_a_block_averaged_survey_combines_reading_and_bin_uncertainty(tmp_path):
     written = pd.read_parquet(path)
     assert np.allclose(written.representation_uncertainty_nt, spread)
     assert np.allclose(written.reading_uncertainty_nt, reading)
+    # Bins of under four readings borrow an error and the record counts them.
+    assert prepared["error_model"]["bins_with_borrowed_representation"] >= 0
+
+
+def test_a_bin_of_under_four_readings_borrows_its_representation_error():
+    from mining_pipeline.core.magnetics.numerical_inversion import _bin_spreads
+
+    # Four bins of six readings in a row beside one bin of three disagreeing readings (the
+    # Nogoon Tolgoi bin of 13 November 2026, two readings at -25 nT and one at +3,885 nT), and
+    # a bin of one reading far from any bin with a plane.
+    groups = {(k, 0): np.arange(6 * k, 6 * k + 6) for k in range(4)}
+    groups[(4, 0)] = np.arange(24, 27)
+    groups[(9, 9)] = np.arange(27, 28)
+    values = np.zeros(28)
+    values[24:27] = [-25.0, -25.0, 3885.0]
+    spread = np.array([4.0, 6.0, 8.0, 10.0, 0.0, 0.0])
+    filled, borrowed = _bin_spreads(spread, values, groups)
+    # Bins with a plane keep their own scatter.
+    assert filled[:4] == pytest.approx(spread[:4])
+    assert borrowed.tolist() == [False] * 4 + [True, True]
+    # Three readings 3,900 nT apart carry their own standard deviation, far above the 10 nT of
+    # the one neighbour with a plane: the bin is no longer fitted as if its mean were exact.
+    assert filled[4] == pytest.approx(np.std(values[24:27], ddof=1))
+    # A lone reading with no neighbour takes the median of every bin with a plane.
+    assert filled[5] == pytest.approx(np.median(spread[:4]))
+
+
+def test_a_quiet_bin_of_two_readings_takes_its_neighbours_error():
+    from mining_pipeline.core.magnetics.numerical_inversion import _bin_spreads
+
+    groups = {(0, 0): np.arange(0, 5), (1, 0): np.arange(5, 10), (0, 1): np.arange(10, 12)}
+    filled, borrowed = _bin_spreads(np.array([3.0, 7.0, 0.0]), np.full(12, 100.0), groups)
+    assert filled[2] == pytest.approx(5.0) and borrowed.tolist() == [False, False, True]
