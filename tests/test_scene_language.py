@@ -71,7 +71,7 @@ CHECKS = r"""
   result.goto=[...document.getElementById('goto').options].map(o=>o.textContent);
   result.areas=[...document.querySelectorAll('details.area-group>summary')].map(s=>s.textContent.trim());
   result.headings=[...document.querySelectorAll('#layers-geophysics .grpnote b')].map(b=>b.textContent);
-  for(const id of ['toolbar','hud','legend','labels','coords','compass'])sweep(id,document.getElementById(id));
+  for(const id of ['toolbar','hud','legend','labels','coords','compass','minimap'])sweep(id,document.getElementById(id));
   check('title',document.title);
   // Every ground image with its legend, and every drill-log channel with its own.
   const drape=document.getElementById('drape');

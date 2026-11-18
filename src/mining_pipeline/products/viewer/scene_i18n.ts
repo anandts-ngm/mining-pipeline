@@ -248,6 +248,10 @@ const SceneI18n = (() => {
         // How the page draws, which changes no value (displayNotes)
         'Outline the bodies': 'Биетүүдийн хүрээг зурах', 'Depth fog': 'Гүний манан',
         'Isolate': 'Тусгаарлах', 'Show all': 'Бүгдийг харуулах', 'Isolated: {0}': 'Тусгаарласан: {0}',
+        'Overview map': 'Тойм зураг', 'Hide the overview map': 'Тойм зургийг хураах', 'Show the overview map': 'Тойм зургийг дэлгэх',
+        'Click a place to look at it': 'Газар дээр дарж тийш харах',
+        'Presentation only: the overview map at the lower right shows the licence, its areas and IP lines in plan, north up, at one scale east and north, with the camera, the ground it sees and the point it looks at; a click on it moves that point there. Hide panels hides it and its button folds it.':
+            'Зөвхөн дүрслэл: баруун доод буланд байрлах тойм зураг нь тусгай зөвшөөрөл, түүний талбай ба ӨТ шугамуудыг хойд зүг дээш, зүүн ба хойд чиглэлд нэг масштабтайгаар, камер, түүний харж буй газар болон харах цэгийн хамт харуулна; зураг дээр дарахад харах цэгийг тэнд шилжүүлнэ. «Самбар нуух» үүнийг нууж, өөрийн товч нь хураана.',
         'The other shells and surfaces are drawn as faint ghosts and cannot be picked.': 'Бусад бүрхүүл, гадаргууг бүдэг сүүдэр мэт зурсан бөгөөд сонгох боломжгүй.',
         "Presentation only: Isolate, in a shell's or a geological surface's details or by right-clicking or long-pressing a shell, draws every other shell and surface as a faint ghost, each surface at 12 % opacity (a closed shell seen through both its sides about 23 %), which cannot be picked; drapes, sections, holes and labels stay as they are. Show all or Esc ends it.":
             'Зөвхөн дүрслэл: бүрхүүл эсвэл геологийн гадаргуугийн дэлгэрэнгүйд, эсвэл бүрхүүл дээр баруун товч дарах буюу удаан дарж «Тусгаарлах»-ыг сонговол бусад бүх бүрхүүл, гадаргууг бүдэг сүүдэр мэт зурна: гадаргуу бүр 12 %-ийн тод байдалтай (битүү бүрхүүлийн хоёр талыг нэвт харахад ойролцоогоор 23 %), тэдгээрийг сонгох боломжгүй; газарт буулгасан зураг, огтлол, цооног, шошго хэвээр үлдэнэ. «Бүгдийг харуулах» эсвэл Esc үүнийг дуусгана.',

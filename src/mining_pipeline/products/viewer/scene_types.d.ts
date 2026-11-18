@@ -658,6 +658,12 @@ type ClipSlab = {mode: 1; n: Vec2; c: Vec2; w: number};
 type ClipAbove = {mode: 2; z: number};
 type Clip = {mode: 0} | ClipSlab | ClipAbove;
 
+/** A line on the overview map, in world eastings and northings, with its CSS colour and width. */
+type MinimapLine = {points: number[][]; colour: string; width: number};
+/** The camera on the overview map, in world eastings and northings: where it stands, the point
+    it looks at and the ground its view takes in. */
+type MinimapCamera = {eye: number[]; target: number[]; footprint: number[][]};
+
 /** A body's outline on the graphics card: its feature edges' line vertices
     (SceneShading.featureEdges), two per edge. */
 type OutlineMesh = {vb: WebGLBuffer | null; count: number};

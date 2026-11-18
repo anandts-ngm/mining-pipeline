@@ -95,8 +95,14 @@ const SceneCamera = (() => {
             target = point.slice();
             distance = extent * 1.6;
         }
+        // Look at a point from where the camera is turned and how far off it is now.
+        function lookAt(point) {
+            if (point.length !== 3 || !point.every(Number.isFinite))
+                return;
+            target = point.slice();
+        }
         reset();
-        return { view, rotate, pan, zoom, pointAt, reset, orient, frame, get distance() { return distance; },
+        return { view, rotate, pan, zoom, pointAt, reset, orient, frame, lookAt, get distance() { return distance; },
             get yaw() { return yaw; }, get pitch() { return pitch; }, get target() { return target.slice(); }, fov: FOV };
     }
     // ``anchorAt(clientX, clientY)`` gives the drawn point under a pixel in displayed metres, or

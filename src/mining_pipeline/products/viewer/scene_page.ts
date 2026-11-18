@@ -2,7 +2,8 @@
 "use strict";
 /* The page's start-up: the scene drawn with WebGL, the layer panel, the legend, the toolbar and
    its tools. It runs last, after the scripts that define SceneI18n, SceneTools, SceneInspection,
-   SceneCamera, SceneTransparency, SceneShading, SceneDrillLogs, SceneAssets and SceneSite. */
+   SceneCamera, SceneTransparency, SceneShading, SceneMinimap, SceneDrillLogs, SceneAssets and
+   SceneSite. */
 (function(){
 type CameraMethods = Record<string, (...args: unknown[]) => unknown>;
 type RestoredState = {
@@ -578,7 +579,7 @@ function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestored
  gl.depthFunc(gl.LESS);
  // The measured line stays visible through whatever lies in front of it.
  if(measureLine){gl.disable(gl.DEPTH_TEST);gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,0.84,1.0,0.35,1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,measureLine.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,measureLine.count);gl.enable(gl.DEPTH_TEST);}
- updateStatus();updateCompass();
+ updateStatus();updateCompass();if(minimap&&!minimapHost.hidden)minimap.draw(minimapLines(),minimapCamera(view,w/h));
  transparency.present();document.getElementById('transparency-status')!.textContent=transparency.supported?'':say('Opaque surfaces: this device does not support blended transparency.');drawLabels();}
 // A shell's outline, its feature edges made the first time it is drawn outlined.
 function outlineOf(m: BodyMesh): OutlineMesh{if(!m.outline){const source=m.outlineSource;m.outline=source?OUTLINES.build(localPositions(surfaceVertices(source)),meshFaces(source)):{vb:null,count:0};}return m.outline;}
@@ -706,6 +707,7 @@ function qualifications(){let html='';const note=(text: string)=>`<div class="gr
 // What the page does to show the data that changes no value: each note says so.
 function displayNotes(note: (text: string)=>string){let html='';
  if(S.bodies.length||(S.geology||[]).length)html+=note(say("Presentation only: bodies, shells and geological surfaces are lit by a key light from the viewer's upper right, a lighter sky above and a darker ground below, added in linear colour with a soft roll-off toward white; a face lit head-on shows its legend colour, within 1.4 CIEDE2000. Draped images, sections, samples and holes are drawn unlit in their legends' colours."));
+ if(!localHole)html+=note(say("Presentation only: the overview map at the lower right shows the licence, its areas and IP lines in plan, north up, at one scale east and north, with the camera, the ground it sees and the point it looks at; a click on it moves that point there. Hide panels hides it and its button folds it."));
  if(S.bodies.length||(S.geology||[]).length)html+=note(say("Presentation only: Isolate, in a shell's or a geological surface's details or by right-clicking or long-pressing a shell, draws every other shell and surface as a faint ghost, each surface at 12 % opacity (a closed shell seen through both its sides about 23 %), which cannot be picked; drapes, sections, holes and labels stay as they are. Show all or Esc ends it."));
  html+=note(say("Presentation only: with Depth fog on, whatever lies beyond the point the view turns about fades toward the background, by at most 60 %, so its colours leave their legends; nothing nearer is tinted. It is off when the page opens."));
  if(S.bodies.length)html+=note(format("Presentation only: with Outline the bodies on, each body's silhouette and its edges sharper than {0}° are drawn as thin dark lines. They are off when the page opens, since on the many small shells of a licence-wide view they darken the shells' colours.",SceneShading.CREASE_DEGREES));
@@ -892,6 +894,30 @@ function updateCompass(){const box=document.getElementById('compass')!;if(localH
  const perMetre=Math.max(Math.hypot(pe.x-p0.x,pe.y-p0.y),Math.hypot(pn.x-p0.x,pn.y-p0.y))/L,length=SceneTools.niceLength(110/perMetre);if(!length||!isFinite(perMetre))return;
  scaleState={px:length*perMetre,label:length>=1000?`${length/1000} km`:`${length} m`};
  document.getElementById('scale-bar')!.style.width=`${scaleState.px.toFixed(0)}px`;document.getElementById('scale-text')!.textContent=`${scaleState.label} · ${say('scale at the view centre')}`;}
+// The overview map (SceneMinimap) at the lower right, between the north arrow and the legend,
+// which moves up to make room: the licence in plan with its outlines, the camera and the ground
+// it sees. A click there looks at that place. A local hole log has no plan to show.
+const minimapHost=document.getElementById('minimap')!;
+function mapExtent(): Extent{const points=(S.boundary||[]).flat();if(!points.length)return GEXT;
+ const box=points.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[Infinity,Infinity,-Infinity,-Infinity]),pad=0.03*Math.max(box[2]-box[0],box[3]-box[1]);
+ return [box[0]-pad,box[1]-pad,box[2]+pad,box[3]+pad];}
+function placeLegend(){document.documentElement.style.setProperty('--minimap',minimapHost.hidden?'0px':`${minimapHost.offsetHeight+8}px`);}
+const minimap=localHole?null:SceneMinimap.create(minimapHost,mapExtent(),(e,n)=>{camera.lookAt([e-O[0],n-O[1],(GZ(e,n)-O[2])*vexag]);draw();},placeLegend);
+// The licence boundary over the outlines the Areas and lines group holds (the areas, the IP lines),
+// each in its own colour, whether or not the 3-D view shows them.
+function minimapLines(): MinimapLine[]{const lines: MinimapLine[]=[],css=(c: Colour)=>`rgb(${c.map(v=>Math.round(v*255)).join(',')})`;
+ (S.overlays||[]).forEach((ov,oi)=>{if(categoryOf(ov,'overlay')!=='context')return;const rings=Array.isArray(ov.rings)?ov.rings:overlayRings[oi];if(!rings)return;
+  const colours: Record<string, Colour>={};ov.classes.forEach(c=>{colours[c.key]=c.colour;});rings.forEach(r=>lines.push({points:r.pts,colour:css(colours[r.cls!]||[0.9,0.5,0.1]),width:1.2}));});
+ (S.boundary||[]).forEach(ring=>lines.push({points:ring,colour:css([0.95,0.2,0.2]),width:1.5}));return lines;}
+// Where the camera stands and the ground its view takes in: each corner of the view's sight
+// carried to the level of the point it looks at, or three spans out where it never reaches it.
+function minimapCamera(view: ArrayLike<number>,aspect: number): MinimapCamera{
+ const t=camera.target,distance=camera.distance,right=[view[0],view[4],view[8]],up=[view[1],view[5],view[9]],back=[view[2],view[6],view[10]];
+ const eye=t.map((v,i)=>v+back[i]*distance),half=Math.tan(camera.fov/2);
+ const footprint=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([sx,sy])=>{const dir=[0,1,2].map(i=>-back[i]+right[i]*sx*half*aspect+up[i]*sy*half);
+  let reach=3*span/Math.hypot(dir[0],dir[1],dir[2]);if(dir[2]<-1e-9){const hit=(t[2]-eye[2])/dir[2];if(hit>0)reach=Math.min(reach,hit);}
+  return [eye[0]+dir[0]*reach+O[0],eye[1]+dir[1]*reach+O[1]];});
+ return {eye:[eye[0]+O[0],eye[1]+O[1]],target:[t[0]+O[0],t[1]+O[1]],footprint};}
 // Slice: a vertical slab of chosen strike, position and thickness, or everything above an
 // elevation cut away. Every drawn, picked and measured fragment obeys it.
 let slicing=false,sliceMode='off',sliceAz=0,sliceOffset=0,sliceWidth=100,sliceZ=Math.round(SZ),sliceCentre: number[] | null=null;
@@ -977,14 +1003,15 @@ function renderPartsTable(){const overview=document.getElementById('scene-overvi
  if(ipOnly)overview.querySelectorAll('tr').forEach(tr=>{[11,10].forEach(k=>tr.children[k].remove());});
  overview.querySelectorAll<HTMLTableRowElement>('tbody tr').forEach(tr=>tr.addEventListener('click',()=>{const i=parseInt(tr.dataset.i!,10);selected=selected===i?-1:i;
   overview.querySelectorAll('tbody tr').forEach(o=>o.classList.remove('sel'));if(selected>=0)tr.classList.add('sel');draw();if(inspector)inspector.inspect(`part:${i}`);}));}
-function applyPanels(){hud.hidden=!panelsOn;panel.hidden=!(panelsOn&&(inspecting||tableOn));document.getElementById('legend')!.style.display=panelsOn?'':'none';toggle.textContent=say(panelsOn?'Hide panels':'Show panels');}
+function applyPanels(){hud.hidden=!panelsOn;panel.hidden=!(panelsOn&&(inspecting||tableOn));document.getElementById('legend')!.style.display=panelsOn?'':'none';toggle.textContent=say(panelsOn?'Hide panels':'Show panels');
+ const wasHidden=minimapHost.hidden;minimapHost.hidden=!panelsOn||!minimap;placeLegend();if(wasHidden&&!minimapHost.hidden&&!contextLost)draw();}
 toggle.addEventListener('click',()=>{panelsOn=!panelsOn;applyPanels();});
 window.addEventListener('keydown',e=>{if((e.target as Element).closest?.('input,select,textarea'))return;if(e.key==='h'||e.key==='H'){panelsOn=!panelsOn;applyPanels();}
  // Unlimited zoom makes it easy to end up nowhere; R comes back to the opening view.
  if(e.key==='r'||e.key==='R'){camera.reset();draw();}
  if(e.key==='Escape'&&measuring&&measurePoints.length){measurePoints=[];measureMessage='';updateMeasureLine();renderMeasure();draw();}
  if(e.key==='Escape'){closeMenu();showAll();}});
-function rebuildAll(){buildToolbar();buildHud();buildAbout();updateLegend();renderPartsTable();renderSlice();renderMeasure();renderIsolation();closeMenu();applyPanels();}
+function rebuildAll(){buildToolbar();buildHud();buildAbout();updateLegend();renderPartsTable();renderSlice();renderMeasure();renderIsolation();closeMenu();minimap?.relabel();applyPanels();}
 buildToolbar();buildHud();buildAbout();updateLegend();
 SceneI18n.onChange(()=>{rebuildAll();draw();});
 SceneSite.install(window.location.href);

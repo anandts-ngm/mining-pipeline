@@ -2,7 +2,8 @@
 "use strict";
 /* The page's start-up: the scene drawn with WebGL, the layer panel, the legend, the toolbar and
    its tools. It runs last, after the scripts that define SceneI18n, SceneTools, SceneInspection,
-   SceneCamera, SceneTransparency, SceneShading, SceneDrillLogs, SceneAssets and SceneSite. */
+   SceneCamera, SceneTransparency, SceneShading, SceneMinimap, SceneDrillLogs, SceneAssets and
+   SceneSite. */
 (function () {
     const S = JSON.parse(document.getElementById('scene').textContent);
     const drillLogData = JSON.parse(document.getElementById('drill-log-data').textContent);
@@ -1233,6 +1234,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         }
         updateStatus();
         updateCompass();
+        if (minimap && !minimapHost.hidden)
+            minimap.draw(minimapLines(), minimapCamera(view, w / h));
         transparency.present();
         document.getElementById('transparency-status').textContent = transparency.supported ? '' : say('Opaque surfaces: this device does not support blended transparency.');
         drawLabels();
@@ -1474,6 +1477,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         let html = '';
         if (S.bodies.length || (S.geology || []).length)
             html += note(say("Presentation only: bodies, shells and geological surfaces are lit by a key light from the viewer's upper right, a lighter sky above and a darker ground below, added in linear colour with a soft roll-off toward white; a face lit head-on shows its legend colour, within 1.4 CIEDE2000. Draped images, sections, samples and holes are drawn unlit in their legends' colours."));
+        if (!localHole)
+            html += note(say("Presentation only: the overview map at the lower right shows the licence, its areas and IP lines in plan, north up, at one scale east and north, with the camera, the ground it sees and the point it looks at; a click on it moves that point there. Hide panels hides it and its button folds it."));
         if (S.bodies.length || (S.geology || []).length)
             html += note(say("Presentation only: Isolate, in a shell's or a geological surface's details or by right-clicking or long-pressing a shell, draws every other shell and surface as a faint ghost, each surface at 12 % opacity (a closed shell seen through both its sides about 23 %), which cannot be picked; drapes, sections, holes and labels stay as they are. Show all or Esc ends it."));
         html += note(say("Presentation only: with Depth fog on, whatever lies beyond the point the view turns about fades toward the background, by at most 60 %, so its colours leave their legends; nothing nearer is tinted. It is off when the page opens."));
@@ -1850,6 +1855,53 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         document.getElementById('scale-bar').style.width = `${scaleState.px.toFixed(0)}px`;
         document.getElementById('scale-text').textContent = `${scaleState.label} · ${say('scale at the view centre')}`;
     }
+    // The overview map (SceneMinimap) at the lower right, between the north arrow and the legend,
+    // which moves up to make room: the licence in plan with its outlines, the camera and the ground
+    // it sees. A click there looks at that place. A local hole log has no plan to show.
+    const minimapHost = document.getElementById('minimap');
+    function mapExtent() {
+        const points = (S.boundary || []).flat();
+        if (!points.length)
+            return GEXT;
+        const box = points.reduce((b, p) => [Math.min(b[0], p[0]), Math.min(b[1], p[1]), Math.max(b[2], p[0]), Math.max(b[3], p[1])], [Infinity, Infinity, -Infinity, -Infinity]), pad = 0.03 * Math.max(box[2] - box[0], box[3] - box[1]);
+        return [box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad];
+    }
+    function placeLegend() { document.documentElement.style.setProperty('--minimap', minimapHost.hidden ? '0px' : `${minimapHost.offsetHeight + 8}px`); }
+    const minimap = localHole ? null : SceneMinimap.create(minimapHost, mapExtent(), (e, n) => { camera.lookAt([e - O[0], n - O[1], (GZ(e, n) - O[2]) * vexag]); draw(); }, placeLegend);
+    // The licence boundary over the outlines the Areas and lines group holds (the areas, the IP lines),
+    // each in its own colour, whether or not the 3-D view shows them.
+    function minimapLines() {
+        const lines = [], css = (c) => `rgb(${c.map(v => Math.round(v * 255)).join(',')})`;
+        (S.overlays || []).forEach((ov, oi) => {
+            if (categoryOf(ov, 'overlay') !== 'context')
+                return;
+            const rings = Array.isArray(ov.rings) ? ov.rings : overlayRings[oi];
+            if (!rings)
+                return;
+            const colours = {};
+            ov.classes.forEach(c => { colours[c.key] = c.colour; });
+            rings.forEach(r => lines.push({ points: r.pts, colour: css(colours[r.cls] || [0.9, 0.5, 0.1]), width: 1.2 }));
+        });
+        (S.boundary || []).forEach(ring => lines.push({ points: ring, colour: css([0.95, 0.2, 0.2]), width: 1.5 }));
+        return lines;
+    }
+    // Where the camera stands and the ground its view takes in: each corner of the view's sight
+    // carried to the level of the point it looks at, or three spans out where it never reaches it.
+    function minimapCamera(view, aspect) {
+        const t = camera.target, distance = camera.distance, right = [view[0], view[4], view[8]], up = [view[1], view[5], view[9]], back = [view[2], view[6], view[10]];
+        const eye = t.map((v, i) => v + back[i] * distance), half = Math.tan(camera.fov / 2);
+        const footprint = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => {
+            const dir = [0, 1, 2].map(i => -back[i] + right[i] * sx * half * aspect + up[i] * sy * half);
+            let reach = 3 * span / Math.hypot(dir[0], dir[1], dir[2]);
+            if (dir[2] < -1e-9) {
+                const hit = (t[2] - eye[2]) / dir[2];
+                if (hit > 0)
+                    reach = Math.min(reach, hit);
+            }
+            return [eye[0] + dir[0] * reach + O[0], eye[1] + dir[1] * reach + O[1]];
+        });
+        return { eye: [eye[0] + O[0], eye[1] + O[1]], target: [t[0] + O[0], t[1] + O[1]], footprint };
+    }
     // Slice: a vertical slab of chosen strike, position and thickness, or everything above an
     // elevation cut away. Every drawn, picked and measured fragment obeys it.
     let slicing = false, sliceMode = 'off', sliceAz = 0, sliceOffset = 0, sliceWidth = 100, sliceZ = Math.round(SZ), sliceCentre = null;
@@ -2108,7 +2160,17 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
                 inspector.inspect(`part:${i}`);
         }));
     }
-    function applyPanels() { hud.hidden = !panelsOn; panel.hidden = !(panelsOn && (inspecting || tableOn)); document.getElementById('legend').style.display = panelsOn ? '' : 'none'; toggle.textContent = say(panelsOn ? 'Hide panels' : 'Show panels'); }
+    function applyPanels() {
+        hud.hidden = !panelsOn;
+        panel.hidden = !(panelsOn && (inspecting || tableOn));
+        document.getElementById('legend').style.display = panelsOn ? '' : 'none';
+        toggle.textContent = say(panelsOn ? 'Hide panels' : 'Show panels');
+        const wasHidden = minimapHost.hidden;
+        minimapHost.hidden = !panelsOn || !minimap;
+        placeLegend();
+        if (wasHidden && !minimapHost.hidden && !contextLost)
+            draw();
+    }
     toggle.addEventListener('click', () => { panelsOn = !panelsOn; applyPanels(); });
     window.addEventListener('keydown', e => {
         if (e.target.closest?.('input,select,textarea'))
@@ -2134,7 +2196,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             showAll();
         }
     });
-    function rebuildAll() { buildToolbar(); buildHud(); buildAbout(); updateLegend(); renderPartsTable(); renderSlice(); renderMeasure(); renderIsolation(); closeMenu(); applyPanels(); }
+    function rebuildAll() { buildToolbar(); buildHud(); buildAbout(); updateLegend(); renderPartsTable(); renderSlice(); renderMeasure(); renderIsolation(); closeMenu(); minimap?.relabel(); applyPanels(); }
     buildToolbar();
     buildHud();
     buildAbout();
