@@ -468,3 +468,37 @@ def test_a_drill_package_draws_the_back_test_and_files_its_tables(tmp_path):
     order = pd.read_csv(package / "tables" / "Test_Backtest_Order.csv")
     assert list(order.model_rank.iloc[9:]) == [1, 2, 3]
     assert (package / "tables" / "Test_Backtest_Curves.csv").is_file()
+
+
+def test_with_every_hole_hidden_the_grade_model_has_nothing_to_fit_and_every_hole_ties(tmp_path):
+    # As if none had been drilled: the grade model, the only source, is fitted from no hole, so
+    # the model has no target anywhere, every hole ties and the calculation's order is a
+    # random one, which the summary says.
+    from mining_pipeline.core.drilling.logged_holes import ClassRule
+    from mining_pipeline.engine.workflows import drill_holdout
+    from tests.test_grade_model import HOLES, _evidence, _holdout_case
+
+    evidence = dataclasses.replace(
+        _evidence(),
+        classes=pd.DataFrame(columns=["hole_id", "from_m", "to_m", "class_index"]),
+        rules=(ClassRule("granite", ("granite",)),),
+    )
+    ctx, shared = _holdout_case(
+        tmp_path,
+        evidence,
+        {
+            "blind_holes": list(HOLES),
+            "blind_together": True,
+            "realisations": 4,
+            "bin_m": 20.0,
+            "position_draws": 2,
+            "bootstrap_draws": 50,
+            "backtest": {"shuffles": 200},
+        },
+    )
+    drill_holdout.blind_tests(ctx, evidence, shared)
+    summary = json.loads((tmp_path / "07_holdout" / "Backtest_Summary.json").read_text("utf-8"))
+    assert summary["back_tested"] == list(HOLES)
+    assert summary["tied_holes"] == len(HOLES)
+    order = pd.read_csv(tmp_path / "07_holdout" / "Backtest_Order.csv")
+    assert (order.hit_probability == 0).all() and order.tied.all()
