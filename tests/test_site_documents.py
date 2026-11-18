@@ -5,7 +5,9 @@ faked."""
 from __future__ import annotations
 
 import hashlib
+import html
 import json
+import re
 import zipfile
 from pathlib import Path
 
@@ -15,8 +17,12 @@ from typer.testing import CliRunner
 from mining_pipeline.cli import app
 from mining_pipeline.engine.publication import web_site
 from mining_pipeline.engine.publication.site_documents import (
+    GROUPS,
+    MONGOLIAN,
+    OTHER,
     PDF,
     PROJECT,
+    PROJECT_GROUP,
     ZIP_TIME,
     deliverables_file,
     documents_page,
@@ -34,6 +40,7 @@ from mining_pipeline.engine.publication.web_site import (
 )
 from mining_pipeline.engine.run_context import PhaseResult
 from mining_pipeline.pipeline import run_pipeline
+from mining_pipeline.products.licence_project import CATEGORIES, PACKAGE_CATEGORIES, SUBJECTS
 from tests.helpers.runs import LITERAL_WORKFLOW, literal_operation
 from tests.test_web_site import FakeServer, _at, _front, _inventory, _target, _view
 
@@ -72,8 +79,9 @@ def _run(project, monkeypatch, files: dict[str, bytes]) -> Path:
     return config.runs_root / manifest.run_id
 
 
-def _package_files(stem: str, pdfs: dict[str, bytes]) -> dict[str, bytes]:
-    """A package as its operation writes it: PDFs and a GeoPackage its index lists by name."""
+def _package_files(stem: str, pdfs: dict[str, bytes], kind: str = "ip") -> dict[str, bytes]:
+    """A package of ``kind`` as its operation writes it: PDFs and a GeoPackage its index lists by
+    name."""
 
     written = {**pdfs, f"{stem}.gpkg": b"layers"}
     outputs = [
@@ -85,7 +93,7 @@ def _package_files(stem: str, pdfs: dict[str, bytes]) -> dict[str, bytes]:
         }
         for name, data in sorted(written.items())
     ]
-    index = {"project": "Test Area", "package": "ip", "outputs": outputs}
+    index = {"project": "Test Area", "package": kind, "outputs": outputs}
     written[f"{stem}_Index.json"] = json.dumps(index).encode()
     return {f"scientific/package/{name}": data for name, data in written.items()}
 
@@ -131,10 +139,10 @@ def test_a_licences_documents_are_its_project_zip_then_its_package_pdfs(licence_
 
     documents = sealed_documents(deliverables, tmp_path / "work")
 
-    assert [(item.kind, item.file.name) for item in documents.documents] == [
-        (PROJECT, f"{licence.name}/Test_Area_Licence_QGIS_Project.zip"),
-        (PDF, f"{package.name}/{PACKAGE}.pdf"),
-        (PDF, f"{package.name}/Test_Area_IP_South.pdf"),
+    assert [(item.kind, item.group, item.file.name) for item in documents.documents] == [
+        (PROJECT, PROJECT_GROUP, f"{licence.name}/Test_Area_Licence_QGIS_Project.zip"),
+        (PDF, "IP", f"{package.name}/{PACKAGE}.pdf"),
+        (PDF, "IP", f"{package.name}/Test_Area_IP_South.pdf"),
     ]
     assert documents.without == (plain.name,)
     project, main, south = documents.documents
@@ -292,6 +300,7 @@ def test_documents_publish_as_a_checked_release_the_manifest_lists(licence_runs,
         "files": [
             {
                 "kind": item.kind,
+                "group": item.group,
                 "title": item.title,
                 "what": item.what,
                 "run_id": item.run_id,
@@ -382,6 +391,75 @@ def test_documents_need_the_licences_view_and_a_document(licence_runs, tmp_path)
     assert server.calls == calls
 
 
+def _headings(page: str) -> list[str]:
+    """The heading of each group of the documents page's table, in order."""
+
+    return re.findall(r'<tbody>\n<tr><th colspan="4" scope="rowgroup">(.*?)</th></tr>', page)
+
+
+def test_the_tabs_and_the_licence_projects_groups_come_from_one_table():
+    assert GROUPS == (
+        PROJECT_GROUP,
+        "Magnetics",
+        "IP",
+        "Geology",
+        "Geochemistry",
+        "Remote sensing",
+        "Targeting",
+        "Drilling",
+        OTHER,
+    )
+    assert set(MONGOLIAN) == set(GROUPS)
+    kinds = [kind for subject in SUBJECTS for kind in subject.kinds]
+    assert len(kinds) == len(set(kinds)) == len(PACKAGE_CATEGORIES)
+    assert {subject.category for subject in SUBJECTS} <= set(CATEGORIES)
+    # The site keeps magnetics and IP apart; the licence project files both under Geophysics.
+    assert {PACKAGE_CATEGORIES[kind] for kind in ("magnetics", "ip", "ip-3d")} == {"Geophysics"}
+
+
+def test_each_pdf_is_filed_under_its_packages_subject(project, monkeypatch, tmp_path):
+    """Whatever order the deliverables list their runs in, the documents come in the order of
+    their groups: the licence project, then each package's subject, and a package of a kind no
+    subject holds under Other, last. The page heads each group in both languages."""
+
+    def package(stem: str, kind: str) -> Path:
+        pdf = {f"{stem}.pdf": f"%PDF-1.7 {stem}\n".encode()}
+        return _run(project, monkeypatch, _package_files(stem, pdf, kind))
+
+    odd = package("Test_Area_Radiometrics", "radiometrics")
+    drill = package("Test_Area_Drill_Design", "drill design")
+    ip_3d = package("Test_Area_IP_3D", "ip-3d")
+    magnetics = package("Test_Area_Magnetics", "magnetics")
+    satellite = package("Test_Area_Satellite", "satellite")
+    licence = _run(
+        project,
+        monkeypatch,
+        {f"scientific/project/{name}": data for name, data in PROJECT_FILES.items()},
+    )
+    listed = [odd, drill, ip_3d, magnetics, satellite, licence]
+    path = _deliverables(tmp_path, [(run, run.name) for run in listed])
+
+    documents = sealed_documents(load_deliverables(path), tmp_path / "work").documents
+
+    expected = [
+        (licence, PROJECT_GROUP),
+        (magnetics, "Magnetics"),
+        (ip_3d, "IP"),
+        (satellite, "Remote sensing"),
+        (drill, "Drilling"),
+        (odd, OTHER),
+    ]
+    assert [(item.run_id, item.group) for item in documents] == [
+        (run.name, group) for run, group in expected
+    ]
+    page = documents_page(LICENCE, NAMES, documents, _at(2))
+    assert _headings(page) == [
+        f'{html.escape(group)} <span lang="mn">· {html.escape(MONGOLIAN[group])}</span>'
+        for _run_folder, group in expected
+    ]
+    assert 'Other <span lang="mn">· Бусад</span>' in page
+
+
 def test_the_documents_page_lists_every_file_in_english_and_mongolian(licence_runs, tmp_path):
     path, package, _plain, licence = licence_runs
     documents = sealed_documents(load_deliverables(path), tmp_path / "work").documents
@@ -393,9 +471,15 @@ def test_the_documents_page_lists_every_file_in_english_and_mongolian(licence_ru
     assert f'<a href="/{LICENCE}/">3-D view <span lang="mn">· 3D харагдац</span></a>' in page
     for english, mongolian in (("Document", "Баримт бичиг"), ("Size", "Хэмжээ")):
         assert f'<th>{english} <span lang="mn">· {mongolian}</span></th>' in page
-    rows = page.split("<tbody>")[1].split("</tr>")[:-1]
+    # The project first, named in both languages, then the package's PDFs, each group with a
+    # heading row of its own.
+    assert page.count("<tbody>") == 2
+    rows = [row for group in page.split("<tbody>")[1:] for row in group.split("</tr>")[1:-1]]
     assert len(rows) == 3
-    # The project first, named in both languages, then the package's PDFs.
+    assert _headings(page) == [
+        'QGIS project <span lang="mn">· QGIS төсөл</span>',
+        'IP <span lang="mn">· Өдөөгдсөн туйлшрал (ӨТ)</span>',
+    ]
     project, main, south = documents
     assert f'<a href="{project.file.name}" download>QGIS project' in rows[0]
     assert "QGIS төсөл" in rows[0] and "4 files; unzip and open the .qgz" in rows[0]

@@ -49,8 +49,11 @@ __all__ = [
     "CONTEXT",
     "FOLDER",
     "PACKAGE_CATEGORIES",
+    "PACKAGE_SUBJECTS",
+    "SUBJECTS",
     "LicenceProjectSpec",
     "Package",
+    "Subject",
     "read_package",
     "write_licence_project",
 ]
@@ -69,25 +72,40 @@ CATEGORIES = (
     "Geophysics",
     BASE,
 )
-#: The group each kind of package (the ``package`` its index names) is filed in, as the 3-D view
-#: files the runs behind it.
-PACKAGE_CATEGORIES = {
-    "geology": "Geology",
-    "geochemistry": "Geochemistry",
-    "magnetics": "Geophysics",
-    "ip": "Geophysics",
-    "ip-3d": "Geophysics",
-    "mineral systems": "Remote sensing",
-    "satellite": "Remote sensing",
-    "drillholes": "Drilling",
-    "model check": "Drilling",
-    "deposit check": "Drilling",
-    "drill design": "Drilling",
-    "deposit hypotheses": "Targeting",
-    "deposit maps": "Targeting",
-    "deposit value": "Targeting",
-    "line sheets": "Targeting",
-}
+
+
+@dataclass(frozen=True)
+class Subject:
+    """What some kinds of package (the ``package`` each index names) are about.
+
+    ``name`` is the tab the licence's documents on its web site list their PDFs under
+    (``engine/publication/site_documents``), and ``category`` the group the licence project files
+    their layers in.
+    """
+
+    name: str
+    category: str
+    kinds: tuple[str, ...]
+
+
+#: Every kind of package the licence project files, by subject, in the order the site lists the
+#: documents. The site keeps magnetics and IP apart, since a licence has many PDFs of each; the
+#: project files both under Geophysics, as the 3-D view files the runs behind them.
+SUBJECTS = (
+    Subject("Magnetics", "Geophysics", ("magnetics",)),
+    Subject("IP", "Geophysics", ("ip", "ip-3d")),
+    Subject("Geology", "Geology", ("geology",)),
+    Subject("Geochemistry", "Geochemistry", ("geochemistry",)),
+    Subject("Remote sensing", "Remote sensing", ("satellite", "mineral systems")),
+    Subject(
+        "Targeting",
+        "Targeting",
+        ("deposit hypotheses", "deposit maps", "deposit value", "line sheets"),
+    ),
+    Subject("Drilling", "Drilling", ("drill design", "drillholes", "model check", "deposit check")),
+)
+PACKAGE_SUBJECTS = {kind: subject.name for subject in SUBJECTS for kind in subject.kinds}
+PACKAGE_CATEGORIES = {kind: subject.category for subject in SUBJECTS for kind in subject.kinds}
 
 
 class LicenceProjectSpec(BaseModel):
