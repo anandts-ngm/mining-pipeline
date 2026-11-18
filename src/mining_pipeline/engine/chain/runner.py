@@ -31,7 +31,7 @@ from mining_pipeline.engine.chain.chain_file import (
     StepRun,
 )
 from mining_pipeline.engine.chain.code import CodeFolder, prepare_code
-from mining_pipeline.engine.processes import Finished, process_running, run_tracked
+from mining_pipeline.engine.processes import Finished, keep_awake, process_running, run_tracked
 from mining_pipeline.engine.storage.run_inventory import (
     MANIFEST_NAME,
     RunFolder,
@@ -490,8 +490,9 @@ class _Runner:
             + ", ".join(step.name for step in selected),
         )
         try:
-            for step in selected:
-                self.step(step)
+            with keep_awake():
+                for step in selected:
+                    self.step(step)
         except BaseException as exc:
             self.state["error"] = f"{type(exc).__name__}: {exc}"
             self.state["finished_at"] = _now().isoformat()

@@ -163,6 +163,40 @@ def test_steps_run_in_order_numbered_and_reading_the_runs_of_earlier_steps(setup
     assert status["steps"][0]["peak_memory_bytes"] == 3 * 1024**2
 
 
+def test_a_chain_keeps_the_machine_awake_while_its_steps_run(setup, monkeypatch):
+    """Idle sleep paused a chain left overnight for 12.6 hours on 17 November 2026: the runner
+    holds the system awake from its first step to its last, then lets it sleep again."""
+
+    from mining_pipeline.engine import processes
+
+    events: list[str] = []
+
+    class Awake:
+        def __enter__(self):
+            events.append("awake")
+
+        def __exit__(self, *exc):
+            events.append("may sleep")
+
+    monkeypatch.setattr("mining_pipeline.engine.chain.runner.keep_awake", Awake)
+    chain = setup.chain([setup.step("first"), setup.step("second")])
+    launch = InProcess(monkeypatch)
+
+    def launching(command, *args, **kwargs):
+        events.append(f"step {command.run_id}")
+        return launch(command, *args, **kwargs)
+
+    run_chain(chain, launcher=launching, sleep=_never_wait)
+    assert events[0] == "awake" and events[-1] == "may sleep"
+    assert [event for event in events if event.startswith("step")] == [
+        "step lit-first-r1",
+        "step lit-second-r1",
+    ]
+    # Off Windows the request is nothing; on Windows it is the thread's execution state.
+    with processes.keep_awake():
+        pass
+
+
 def test_a_failed_step_skips_its_dependants_and_the_rest_still_run(setup, monkeypatch):
     chain = setup.chain(
         [

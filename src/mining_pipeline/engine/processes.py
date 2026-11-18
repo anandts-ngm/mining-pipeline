@@ -12,7 +12,8 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import cache
@@ -308,3 +309,27 @@ def start_detached(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], ou
             return subprocess.Popen(
                 list(argv), creationflags=flags, startupinfo=hidden, **options
             ).pid
+
+
+#: Windows' execution-state flags: keep the system out of idle sleep until the state is reset.
+_ES_CONTINUOUS, _ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+
+
+@contextmanager
+def keep_awake() -> Iterator[None]:
+    """Keep Windows out of idle sleep while the block runs, as a chain of runs left overnight
+    needs: on 17 November 2026 the workstation slept for idleness as a chain's step began and
+    paused it for 12.6 hours. The request is the calling thread's (``SetThreadExecutionState``)
+    and ends with the block; the display may still turn off. Elsewhere it does nothing."""
+
+    if sys.platform != "win32":
+        yield
+        return
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.SetThreadExecutionState(_ES_CONTINUOUS | _ES_SYSTEM_REQUIRED)
+    try:
+        yield
+    finally:
+        kernel32.SetThreadExecutionState(_ES_CONTINUOUS)
