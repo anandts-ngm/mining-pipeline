@@ -14,6 +14,10 @@ const SceneI18n = (() => {
         'Documents': 'Баримт бичиг', 'QGIS project': 'QGIS төсөл',
         "The licence's QGIS project to download and its reports to read": 'Тусгай зөвшөөрлийн QGIS төслийг татаж авах, тайлангуудыг нээж унших',
         'All documents, with their checksums': 'Бүх баримт бичиг, хяналтын нийлбэрийн хамт',
+        // Groups `site documents` files a licence's documents in (site_documents.GROUPS), which the
+        // Documents panel names its tabs by; the others (QGIS project, Geology, Geochemistry, Remote
+        // sensing, Drilling, Other) are words the view already has.
+        'Magnetics': 'Соронзон хайгуул', 'IP': 'Өдөөгдсөн туйлшрал (ӨТ)', 'Targeting': 'Хайгуулын зорилт',
         'Plan view, north up': 'Дээрээс харах, хойд зүг дээш', 'Look north': 'Хойд зүг рүү харах',
         'Look south': 'Өмнөд зүг рүү харах', 'Look east': 'Зүүн зүг рүү харах', 'Look west': 'Баруун зүг рүү харах',
         'Oblique view': 'Ташуу харагдац', 'Reset': 'Анхны', 'Back to the opening view (R)': 'Анхны харагдац руу буцах (R)',
