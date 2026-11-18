@@ -1064,13 +1064,52 @@ def _bin_gradients(gradient: np.ndarray, keys) -> np.ndarray:
     return filled
 
 
+def _bin_spreads(spread: np.ndarray, values: np.ndarray, groups) -> tuple[np.ndarray, np.ndarray]:
+    """Each bin's representation error, and whether the bin borrowed it.
+
+    A bin of fewer than four readings fits no plane (``repeat_pairs.bin_planes``) and so shows no
+    scatter about one; fitted with no representation error it is weighted as if its mean were
+    exact. At Nogoon Tolgoi on 13 November 2026 one such bin of three readings held 89 % of the
+    scalar fit's misfit, and in each of the six Nudengiin Khar areas such bins, 6-13 % of all,
+    were three to eight of the ten worst fitted. Such a bin takes the larger of two errors: its
+    own readings' standard deviation about their mean, where it has two or three (it includes
+    their trend, so it overstates their scatter about a plane), and the median representation
+    error of the bins of four or more readings among the eight around it, as a missing gradient
+    is filled (:func:`_bin_gradients`), else of every such bin. Judgement: where a bin's error
+    cannot be measured it is taken to be like its neighbours'.
+    """
+
+    keys = list(groups)
+    finite = [np.asarray(members)[np.isfinite(values[members])] for members in groups.values()]
+    measured = np.array([len(members) >= 4 for members in finite])
+    known = {key: value for key, value, ok in zip(keys, spread, measured, strict=True) if ok}
+    overall = float(np.median(spread[measured])) if measured.any() else 0.0
+    filled = np.array(spread, dtype=float)
+    for ordinal, (bx, by) in enumerate(keys):
+        if measured[ordinal]:
+            continue
+        around = [
+            known[(bx + dx, by + dy)]
+            for dx in (-1, 0, 1)
+            for dy in (-1, 0, 1)
+            if (bx + dx, by + dy) in known
+        ]
+        own = values[finite[ordinal]]
+        filled[ordinal] = max(
+            float(np.median(around)) if around else overall,
+            float(np.std(own, ddof=1)) if len(own) >= 2 else 0.0,
+        )
+    return filled, ~measured
+
+
 def _prepare_block_averaged(frame, settings: CampaignSettings, *, level=None, position=None):
     """Average readings into square bins sized to the inversion mesh core cell.
 
     All contributing readings are retained through their means. Aggregate uncertainties include
     correlated base, line and position errors, so averaging cannot divide them by sqrt(n). Each
     bin's uncertainty is its readings' (at least the noise floor), the bin's horizontal gradient
-    times the position error of a reading, and its representation error (:func:`_bin_spread`),
+    times the position error of a reading, and its representation error (:func:`_bin_spread`,
+    borrowed by a bin of under four readings, :func:`_bin_spreads`),
     added in quadrature: the model is evaluated at the bin's mean position, which a bin mean over
     a steep source does not equal, and a reading recorded a few metres from where it was taken
     reads the field there. The gradient is the size ``repeat_pairs.bin_planes`` gives the bin,
@@ -1116,7 +1155,9 @@ def _prepare_block_averaged(frame, settings: CampaignSettings, *, level=None, po
         reading = np.maximum(bin_means("uncertainty_nt"), 0.25)
     if settings.inversion_noise_floor_nt is not None:
         reading = np.maximum(reading, float(settings.inversion_noise_floor_nt))
-    spread, _vectors, gradient = bin_planes(x, y, frame["levelled_nt"].to_numpy(float), groups)
+    values = frame["levelled_nt"].to_numpy(float)
+    spread, _vectors, gradient = bin_planes(x, y, values, groups)
+    spread, borrowed = _bin_spreads(spread, values, groups)
     gradient = _bin_gradients(gradient, list(groups))
     position = position or {"position_error_m": None, "basis": "none"}
     error_m = position.get("position_error_m")
@@ -1162,6 +1203,10 @@ def _prepare_block_averaged(frame, settings: CampaignSettings, *, level=None, po
             "gradient_basis": "plane fitted to each bin's readings where they spread across "
             "their line, else their along-line slope times the square root of two; the median "
             "of its neighbours' where a bin has under four readings",
+            "representation_basis": "scatter of each bin's readings about the plane or slope "
+            "fitted to them; a bin of under four readings takes the larger of its readings' "
+            "standard deviation and the median of its neighbours' representation errors",
+            "bins_with_borrowed_representation": int(borrowed.sum()),
             "bins_with_uncorrected_readings": int((uncorrected > 0).sum()),
             "readings_without_diurnal_correction": int(round(float(np.sum(uncorrected * counts)))),
         },

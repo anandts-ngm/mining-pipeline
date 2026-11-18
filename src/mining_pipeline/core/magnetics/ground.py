@@ -159,6 +159,54 @@ def estimate_dem_vertical_alignment(
     return (median if stable else 0.0), metrics
 
 
+#: The GSM-19 reading-quality code ``xy`` (GEM Systems, GSM-19 v7.0 instruction manual, release
+#: 7.4, March 2008, section 5.4.5 "Evaluating Signal Quality"): ``x`` is the measurement time the
+#: reading achieved, "a sort of gradient indicator", 9 when the full time was accomplished and 0
+#: when it was too short; ``y`` is the area under the signal amplitude over that time, 9 for
+#: optimal conditions and 0 for an unacceptable reading. Only 99, both at their best, is valid.
+VALID_SIGNAL_QUALITY = 99
+#: A reading further than this from the running median of the valid readings around it, the
+#: window that many readings of its own track, is a spike. Judgement, unchanged since the first
+#: walking runs: about four seconds of walking either side at one reading a second.
+SPIKE_LIMIT_NT = 50.0
+SPIKE_WINDOW = 11
+
+
+def flag_reading_quality(raw):
+    """``raw`` (one row per walking reading, ``_track`` naming its file) with its QA flags:
+    signal quality, satellites, spike, field range, and ``qa_usable`` for all of them.
+
+    A reading is judged a spike against the running median of the valid readings of its track
+    alone (quality 99 and within the field range), never against readings the instrument itself
+    marked as cut short or weak. Where a walker stands over a steep gradient most readings carry
+    low codes and the odd one reaches 99: at Nogoon Tolgoi on 2 August 2025 (Walk_007_0802.txt)
+    a two-minute stop from 10:10:02 to 10:12:08 UTC read 54,500-63,700 nT, 122 of its 127
+    readings under codes 05-86 and 13 of them zero, and its five readings at 99 all read about
+    62,400 nT, beside 58,400-58,540 nT on the line before. Judged among every reading the stop's
+    own invalid values made the median, and its 10:10:17 reading passed into a bin of three
+    readings that then held 89 % of the scalar fit's misfit.
+    """
+
+    raw["signal_quality_valid"] = raw["signal_quality_code"].eq(VALID_SIGNAL_QUALITY)
+    raw["satellite_quality_valid"] = raw["satellite_count"].ge(5)
+    raw["field_range_valid"] = raw["mag_nt"].between(40_000.0, 80_000.0)
+    valid = raw["mag_nt"].where(raw["signal_quality_valid"] & raw["field_range_valid"])
+
+    def running_median(values):
+        kept = values.dropna()
+        median = kept.rolling(SPIKE_WINDOW, center=True, min_periods=1).median()
+        # An invalid reading takes the median beside it, so its own flag still says whether it
+        # departs from the field there.
+        return median.reindex(values.index).ffill().bfill()
+
+    median = valid.groupby(raw["_track"], sort=False).transform(running_median)
+    raw["spike_free"] = raw["mag_nt"].sub(median).abs().le(SPIKE_LIMIT_NT)
+    raw["qa_usable"] = raw[
+        ["signal_quality_valid", "satellite_quality_valid", "spike_free", "field_range_valid"]
+    ].all(axis=1)
+    return raw
+
+
 def process_ground_campaign(
     paths: tuple[Path, ...],
     *,
@@ -220,21 +268,7 @@ def process_ground_campaign(
                 f"ground survey declares UTM zone {zone} (EPSG:{zone_epsg}) but the project CRS "
                 f"is EPSG:{settings.target_epsg}"
             )
-    raw["signal_quality_valid"] = raw["signal_quality_code"].eq(99)
-    raw["satellite_quality_valid"] = raw["satellite_count"].ge(5)
-    rolling_median = raw.groupby("_track", sort=False)["mag_nt"].transform(
-        lambda values: values.rolling(11, center=True, min_periods=1).median()
-    )
-    raw["spike_free"] = raw["mag_nt"].sub(rolling_median).abs().le(50.0)
-    raw["field_range_valid"] = raw["mag_nt"].between(40_000.0, 80_000.0)
-    raw["qa_usable"] = raw[
-        [
-            "signal_quality_valid",
-            "satellite_quality_valid",
-            "spike_free",
-            "field_range_valid",
-        ]
-    ].all(axis=1)
+    raw = flag_reading_quality(raw)
 
     inverse = Transformer.from_crs(settings.target_epsg, 4326, always_xy=True)
     longitude, latitude = inverse.transform(raw["easting_m"], raw["northing_m"])
