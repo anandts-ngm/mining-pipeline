@@ -122,8 +122,8 @@ def test_scene_gpu_encoding_holds_every_vertex_within_half_its_step(tmp_path, mo
     step = np.asarray(record["quantization_step_m"])
     assert record["encoding"] == "quantized_uint16" and (step <= 0.05).all()
     assert faces.tolist() == [[0, 1, 2]]
-    # A 2 cm triangle takes steps of a third of a micrometre.
-    assert np.max(np.abs(points - decoded)) <= step.max() / 2 < 1e-6
+    # A 2 cm triangle takes the least step there is, 2^-10 m, so it moves under half a millimetre.
+    assert np.max(np.abs(points - decoded)) <= step.max() / 2 <= 2**-11
     assert record["coordinate_rounding_m"] == pytest.approx(np.max(np.abs(points - decoded)))
 
 

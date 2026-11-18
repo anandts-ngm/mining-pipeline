@@ -55,6 +55,12 @@ def _dataset_reference(value):
 MAX_QUANTIZATION_STEP_M = 0.05
 #: The steps a 16-bit position takes across its mesh's bounding box.
 QUANTIZATION_STEPS = 65535
+#: A quantised mesh's origin and step are whole multiples of 2^-10 m (just under a millimetre), so
+#: every decoded position, origin + steps x step, is exact in float64 wherever it is computed (the
+#: page, the OMF writer, the native viewer) and holds no more significant bits than the float32
+#: offsets it replaces, which keeps the OMF file's compressed arrays as short. The step is the
+#: least multiple that spans the box in 65,535 steps, so a vertex still moves at most half a step.
+QUANTIZATION_GRID_M = 2.0**-10
 
 
 def _world_vector(record, key):
@@ -75,15 +81,17 @@ def encode_display_surface(points, faces):
     points, faces = triangle_arrays(points, faces)
     low = points.min(axis=0) if len(points) else np.zeros(3)
     high = points.max(axis=0) if len(points) else np.zeros(3)
-    step = (high - low) / QUANTIZATION_STEPS
+    grid = QUANTIZATION_GRID_M
+    corner = np.floor(low / grid) * grid
+    step = np.ceil((high - corner) / QUANTIZATION_STEPS / grid) * grid
     if len(points) and (step <= MAX_QUANTIZATION_STEP_M).all():
-        scaled = np.divide(points - low, step, out=np.zeros_like(points), where=step > 0)
+        scaled = np.divide(points - corner, step, out=np.zeros_like(points), where=step > 0)
         steps = np.clip(np.rint(scaled), 0, QUANTIZATION_STEPS).astype("<u2")
-        decoded = low + steps * step
+        decoded = corner + steps * step
         packed_points = steps.tobytes()
         placement = {
             "encoding": QUANTIZED_VERTICES,
-            "quantization_origin_m": low.tolist(),
+            "quantization_origin_m": corner.tolist(),
             "quantization_step_m": step.tolist(),
         }
     else:

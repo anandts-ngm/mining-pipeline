@@ -59,10 +59,16 @@ def test_a_mesh_takes_steps_of_at_most_five_centimetres_or_keeps_float32():
     step = np.asarray(record["quantization_step_m"])
     assert record["encoding"] == "quantized_uint16" and record["face_encoding"] == "delta_varint"
     assert (step <= MAX_QUANTIZATION_STEP_M).all()
-    np.testing.assert_allclose(record["quantization_origin_m"], points.min(axis=0))
+    # The box's corner and the step lie on a 2^-10 m grid, within a millimetre of the box's own.
+    origin = np.asarray(record["quantization_origin_m"])
+    assert (np.ldexp(origin, 10) % 1 == 0).all() and (np.ldexp(step, 10) % 1 == 0).all()
+    offset = points.min(axis=0) - origin
+    assert (offset >= 0).all() and (offset < 2**-10).all()
     decoded, decoded_faces = decode_display_surface(record)
     error = np.abs(decoded - points)
     assert (error <= step / 2 + 1e-9).all() and (decoded_faces == faces).all()
+    # So every decoded position is exact: origin + steps x step has no rounding.
+    assert (np.ldexp(decoded, 10) % 1 == 0).all()
     assert record["coordinate_rounding_m"] == pytest.approx(error.max())
     assert len(base64.b64decode(record["vertices"])) == 6 * len(points)
     # 4 km along one axis would need steps of 6.1 cm: the mesh keeps float32 offsets.
@@ -88,7 +94,8 @@ def test_a_reader_refuses_geometry_it_cannot_trust():
 
 def test_the_page_decodes_each_vertex_within_half_its_step(tmp_path):
     """The page reads a quantised shell, a float32 one and a uint32 view written before either
-    back to their positions (each within half its step) and their triangles exactly."""
+    back to their positions (each within half its step) and their triangles exactly; a quantised
+    shell to exactly the positions the pipeline's readers decode."""
 
     browser = require_browser("decoding quantised geometry")
     rng = np.random.default_rng(5)
@@ -109,6 +116,7 @@ def test_the_page_decodes_each_vertex_within_half_its_step(tmp_path):
         }
         for mesh, body in zip(meshes, scene["bodies"], strict=True)
     ]
+    expected[0]["decoded"] = decode_display_surface(scene["bodies"][0])[0].ravel().tolist()
     legacy = scene["geology"][0]
     expected.append({"points": np.frombuffer(base64.b64decode(legacy["vertices"]), "<f4").astype(float).tolist(),
                      "faces": np.frombuffer(base64.b64decode(legacy["faces"]), "<u4").tolist(), "step": [0, 0, 0]})  # fmt: skip
@@ -121,6 +129,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
    for(let i=0;i<want.points.length;i++){const error=Math.abs(decoded[i]-want.points[i]);worst=Math.max(worst,error);
     if(error>want.step[i%3]/2+(record.encoding==='quantized_uint16'?1e-9:1e-3))over++;}
    result.errors.push([worst,over,decoded.length===want.points.length]);
+   if(want.decoded)result.same=decoded.every((v,i)=>v===want.decoded[i]);
    result.faces.push(Array.from(meshFaces(record)).every((v,i)=>v===want.faces[i])&&meshFaces(record).length===want.faces.length);});
  }catch(e){result.error=String(e);}
  const out=document.createElement('pre');out.id='decode-result';out.textContent=JSON.stringify(result);document.body.append(out);
@@ -129,7 +138,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
     page = render_scene_html(scene).replace(FIRST_DRAW, checks + FIRST_DRAW)
     result = browser_result(browser, tmp_path, page, "decode-result")
     assert "error" not in result, result
-    assert result["faces"] == [True, True, True]
+    assert result["faces"] == [True, True, True] and result["same"] is True
     for _, over, complete in result["errors"]:
         assert over == 0 and complete, result
     # The quantised mesh's 2 km take steps of 3.1 cm, so a vertex moves at most 1.5 cm.
