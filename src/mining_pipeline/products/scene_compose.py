@@ -101,6 +101,7 @@ def write_scene_html(
             level_kind=level_kind,
             rank=int(body.get("rank") or 0),
         )
+        pattern = SHELL_PATTERNS.get(str(body.get("quantity") or "").casefold())
         body_records.append(
             {
                 "node_id": str(
@@ -112,6 +113,7 @@ def write_scene_html(
                 "level_tag": body.get("level_tag") or level_tag(body),
                 "visible_default": bool(body.get("visible_default", level_kind != "absolute")),
                 "colour": list(colour),
+                **({"pattern": pattern} if pattern else {}),
                 **encode_display_surface(points, faces),
                 **_doi_solid(body, elevation_shift),
                 **{
@@ -379,20 +381,22 @@ def drawn_surface(body: dict) -> dict:
     return surface_smoothing(sigma, smoothed_surface=sigma > 0)
 
 
-#: Where on its quantity's palette in the shared colour standard a shell is drawn: the wider
-#: halo and the tighter core of a percentile pair, then the absolute cutoffs from low to high.
-#: Susceptibility is drawn on lapaz reversed, where stronger is darker: its shells take the
-#: middle blues, whose darker core is still legible on the view's dark ground. Magnetisation
-#: amplitude shares that palette, so it takes the light beige end instead (its core the
-#: darker beige) and the two stay apart at the same level: the indigo end is lost on the dark
-#: view. Chargeability keeps to the yellow end of its palette, away from both. A joint IP model's conductors are drawn
+#: Where on its palette in the shared colour standard a shell is drawn: the wider halo and the
+#: tighter core of a percentile pair, then the absolute cutoffs from low to high. Magnetic shells
+#: are drawn in the anomaly colours of the magnetic field maps (the geophysics rainbow's red to
+#: magenta end, ``SHELL_PALETTES``), the owner's choice of 18 November 2026, so a body reads as the
+#: red high it sits under on the TMI and RTP maps; their sections and slices keep susceptibility's
+#: own lapaz. Susceptibility takes the red side and magnetisation amplitude the magenta side, so
+#: the two stay apart at the same level even where a reader cannot see the amplitude's stripes
+#: (``SHELL_PATTERNS``, QGIS). Chargeability keeps to the yellow end of its palette, away from
+#: both. A joint IP model's conductors are drawn
 #: on the resistivity palette (viridis), where low resistivity is dark: the more conductive core
 #: is the darker violet, its halo the blue above it, both well away from the yellow chargeability
 #: shells beside them. Its resistors mirror them at the bright end of the same palette: the more
 #: resistive core the brighter yellow-green, its halo the green below it.
 SHELL_POSITIONS: dict[str, tuple[tuple[float, float], tuple[float, ...]]] = {
-    "susceptibility": ((0.42, 0.62), (0.34, 0.5, 0.66)),
-    "mvi_amplitude": ((0.12, 0.24), (0.1, 0.18, 0.26)),
+    "susceptibility": ((0.86, 0.92), (0.86, 0.89, 0.92)),
+    "mvi_amplitude": ((0.95, 1.0), (0.95, 0.975, 1.0)),
     "chargeability": ((0.8, 0.94), (0.88, 0.76, 0.98)),
     "conductivity": ((0.3, 0.12), (0.24, 0.16, 0.08)),
     "resistivity": ((0.7, 0.88), (0.76, 0.84, 0.92)),
@@ -404,9 +408,14 @@ SHELL_POSITIONS: dict[str, tuple[tuple[float, float], tuple[float, ...]]] = {
 }
 #: The palette a quantity's shells are drawn on where it is not the quantity's own.
 SHELL_PALETTES = {
+    "susceptibility": "reduced_to_pole",
+    "mvi_amplitude": "reduced_to_pole",
     "chargeable_conductive": "chargeability",
     "chargeable_resistive": "chargeability",
 }
+#: A pattern the 3-D view draws over a quantity's shells, so two quantities of one colour family
+#: stay apart: magnetisation amplitude's shells are striped, susceptibility's plain.
+SHELL_PATTERNS = {"mvi_amplitude": "stripes"}
 
 
 def shell_colour(
@@ -417,9 +426,10 @@ def shell_colour(
     level_kind: str = "percentile",
     rank: int = 0,
 ) -> tuple[float, float, float]:
-    """A shell's colour on its quantity's palette (``color_ramps``), so a body is drawn in the
-    colour its model takes on the package sheets: susceptibility and magnetisation amplitude
-    lapaz (reversed), chargeability plasma, conductivity and resistivity viridis. The core of a percentile
+    """A shell's colour on its palette in the shared standard (``color_ramps``): susceptibility
+    and magnetisation amplitude the magnetic field maps' anomaly end (``SHELL_PALETTES``), so a
+    body is drawn in the colour of the high it makes, chargeability plasma, conductivity and
+    resistivity viridis. The core of a percentile
     pair sits beyond its halo, toward the end of the palette its quantity's anomaly lies at;
     absolute cutoffs step along it by ``rank``. A quantity without a palette position takes
     the categorical palette by ``index``."""

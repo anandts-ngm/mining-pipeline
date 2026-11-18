@@ -92,6 +92,8 @@ type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
     geometry?: SceneAssetReference;
     name: string;
     colour: Colour;
+    /** A pattern drawn over the shell (``scene_compose.SHELL_PATTERNS``): ``stripes``. */
+    pattern?: string;
     stem?: string;
     scope?: string;
     scope_area?: string;

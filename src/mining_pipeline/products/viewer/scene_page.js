@@ -61,6 +61,12 @@
     // A ground image opens unlit, in its legend's own colours; shading it by the terrain's relief
     // darkens a slope turned from the light by up to 55 %, so a cell no longer reads on its legend.
     let shadeDrapes = false;
+    /** The strength of a body's highlight, light from the viewer's upper right reflected back at the
+        viewer; zero keeps a mesh's plain light. */
+    const BODY_GLOSS = 0.22;
+    /** A legend swatch's CSS background: the colour, striped in a darker shade for a striped shell. */
+    function swatchBackground(c, striped) { const rgb = `rgb(${c[0]},${c[1]},${c[2]})`; if (!striped)
+        return rgb; const dark = `rgb(${Math.round(c[0] * 0.55)},${Math.round(c[1] * 0.55)},${Math.round(c[2] * 0.55)})`; return `repeating-linear-gradient(135deg,${rgb} 0 3px,${dark} 3px 5px)`; }
     let showGround = true, showDepths = false, showStrikes = false, labelAll = false, showBoundary = true, labelHistorical = false;
     function shown(p, i) {
         if (!visible[p.body])
@@ -81,8 +87,8 @@ precision highp float;
 #else
 precision mediump float;
 #endif
-uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int unlit;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}
-void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(outside)discard;if(c.a>0.)c.rgb/=c.a;}float a=clamp(alpha*c.a,0.,1.);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
+uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int unlit;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform float gloss;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}
+void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(outside)discard;if(c.a>0.)c.rgb/=c.a;}float a=clamp(alpha*c.a,0.,1.);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&gloss>0.){vec3 m=normalize(vn);if(m.z<0.)m=-m;float k=max(dot(m,L),0.);float s=pow(max(dot(m,normalize(L+vec3(0.,0.,1.))),0.),32.);rgb=c.rgb*(0.3+0.7*k)+gloss*s;}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
     function shader(t, s) { const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh); return sh; }
     const prog = gl.createProgram();
     gl.attachShader(prog, shader(gl.VERTEX_SHADER, vsrc));
@@ -93,7 +99,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     const CLIP = SceneTools.clipLocations(gl, prog);
     let clip = { mode: 0 };
     const A = { p: gl.getAttribLocation(prog, 'p'), n: gl.getAttribLocation(prog, 'nrm'), uv: gl.getAttribLocation(prog, 'uv') };
-    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), alpha: gl.getUniformLocation(prog, 'alpha'), rim: gl.getUniformLocation(prog, 'rim'), hatch: gl.getUniformLocation(prog, 'hatch'), halo: gl.getUniformLocation(prog, 'halo'), hatchCol: gl.getUniformLocation(prog, 'hatchCol'), box: gl.getUniformLocation(prog, 'box'), pad: gl.getUniformLocation(prog, 'pad') };
+    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), alpha: gl.getUniformLocation(prog, 'alpha'), rim: gl.getUniformLocation(prog, 'rim'), hatch: gl.getUniformLocation(prog, 'hatch'), halo: gl.getUniformLocation(prog, 'halo'), hatchCol: gl.getUniformLocation(prog, 'hatchCol'), stripes: gl.getUniformLocation(prog, 'stripes'), gloss: gl.getUniformLocation(prog, 'gloss'), box: gl.getUniformLocation(prog, 'box'), pad: gl.getUniformLocation(prog, 'pad') };
     const DRILL = SceneDrillLogs.drillLocations(gl, prog);
     function localPositions(arr) { const out = new Float32Array(arr.length); for (let i = 0; i < arr.length; i++)
         out[i] = arr[i] - O[i % 3]; return out; }
@@ -150,7 +156,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     // A shell that opens hidden may keep its geometry in a file beside the page (its record's
     // geometry) until it is first shown (ensureBody); until then it has no buffers and draws nothing.
     S.bodies.forEach((bd, i) => {
-        const m = { name: bd.name, colour: bd.colour, bounds: null, vb: null, nb: null, ib: null, count: 0, type: gl.UNSIGNED_SHORT, visible: true, uint: false, full: { vb: null, count: 0 }, geometry: 'idle' };
+        const m = { name: bd.name, colour: bd.colour, bounds: null, vb: null, nb: null, ib: null, count: 0, type: gl.UNSIGNED_SHORT, visible: true, uint: false, full: { vb: null, count: 0 }, geometry: 'idle', stripes: bd.pattern === 'stripes' };
         if (!bd.geometry)
             installBody(m, bd);
         meshes.push(m);
@@ -952,17 +958,20 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         function drawMesh(m, alpha, g = m) { if (!g.count)
             return; gl.uniform1i(U.useTex, 0); gl.uniform4f(U.col, m.colour[0], m.colour[1], m.colour[2], 1); gl.uniform1f(U.alpha, alpha); gl.bindBuffer(gl.ARRAY_BUFFER, g.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, g.nb); gl.enableVertexAttribArray(A.n); gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0); gl.disableVertexAttribArray(A.uv); gl.vertexAttrib2f(A.uv, 0, 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, g.ib); gl.drawElements(gl.TRIANGLES, g.count, g.type, 0); }
         const solid = (m) => m.judged ? m.solid : m.full;
+        // Bodies alone take the glossier light (more contrast and a faint highlight, so a shell's dents
+        // and bulges read from any side) and their quantity's stripes; every other mesh is lit as before.
+        const drawBody = (m, alpha) => { gl.uniform1f(U.gloss, BODY_GLOSS); gl.uniform1i(U.stripes, m.stripes ? 1 : 0); drawMesh(m, alpha, solid(m)); gl.uniform1f(U.gloss, 0); gl.uniform1i(U.stripes, 0); };
         gl.uniform1i(transparencyPass, 0);
         gl.disable(gl.BLEND);
         gl.depthMask(true);
         if (bodyAlpha === 1)
             meshes.forEach((m, i) => { if (visible[i])
-                drawMesh(m, 1, solid(m)); });
+                drawBody(m, 1); });
         transparency.blend(pass => {
             gl.uniform1i(transparencyPass, pass);
             if (bodyAlpha < 1)
                 meshes.forEach((m, i) => { if (visible[i])
-                    drawMesh(m, bodyAlpha, solid(m)); });
+                    drawBody(m, bodyAlpha); });
             geoMeshes.forEach((m, i) => { if (geoVisible[i])
                 drawMesh(m, 0.45); });
             const surf = surfaceIndex >= 0 ? surfaces[surfaceIndex] : null;
@@ -1401,7 +1410,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             }
             if (tested)
                 facts.push(escapeHTML(tested.join(', ')));
-            return `<label class="shell"><input type="checkbox" data-i="${i}" ${visible[i] ? 'checked' : ''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(shellName(bd))}${facts.length ? ` <small>${facts.join(' · ')}</small>` : ''}</label>`;
+            return `<label class="shell"><input type="checkbox" data-i="${i}" ${visible[i] ? 'checked' : ''}><span class="sw" style="background:${swatchBackground(c, !!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${facts.length ? ` <small>${facts.join(' · ')}</small>` : ''}</label>`;
         };
         // A declared magnetic level a model has no shell at is said under the model, in its place.
         const absentByScope = {};
@@ -1577,7 +1586,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         document.getElementById('surface-entry').hidden = !sd;
         document.getElementById('surface-name').textContent = sd ? say(sd.name) : '';
         meshes.forEach((m, i) => { if (!visible[i])
-            return; const c = m.colour.map(v => Math.round(v * 255)), bd = S.bodies[i]; html += `<div class="entry"><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(shellName(bd))}${bd.scope_area ? ` <small>${escapeHTML(say(bd.scope_area))}</small>` : ''}</div>`; });
+            return; const c = m.colour.map(v => Math.round(v * 255)), bd = S.bodies[i]; html += `<div class="entry"><span class="sw" style="background:${swatchBackground(c, !!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${bd.scope_area ? ` <small>${escapeHTML(say(bd.scope_area))}</small>` : ''}</div>`; });
         // A group the tree lists under several areas, and an outline layer listed once per area under
         // one name, keep one legend entry each, over the members shown.
         Object.keys(texturedGroups).forEach(g => { const shown = texturedGroups[g].filter(i => texturedVisible[textured[i].toggle]); if (shown.length)
@@ -1839,7 +1848,20 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             let y = band + 20;
             ctx.textAlign = 'left';
             meshes.forEach((m, i) => { if (!visible[i])
-                return; const c = m.colour.map(v => Math.round(v * 255)); ctx.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`; ctx.fillRect(12, y - 9, 10, 10); ctx.fillStyle = '#e6e6e6'; ctx.fillText(`${shellName(S.bodies[i])}${S.bodies[i].scope_area ? ' · ' + say(S.bodies[i].scope_area) : ''}`, 28, y); y += 16; });
+                return; const c = m.colour.map(v => Math.round(v * 255)); ctx.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`; ctx.fillRect(12, y - 9, 10, 10); if (m.stripes) {
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(12, y - 9, 10, 10);
+                ctx.clip();
+                ctx.strokeStyle = `rgb(${Math.round(c[0] * 0.55)},${Math.round(c[1] * 0.55)},${Math.round(c[2] * 0.55)})`;
+                for (let k = -8; k < 12; k += 4) {
+                    ctx.beginPath();
+                    ctx.moveTo(12 + k, y + 1);
+                    ctx.lineTo(22 + k, y - 9);
+                    ctx.stroke();
+                }
+                ctx.restore();
+            } ctx.fillStyle = '#e6e6e6'; ctx.fillText(`${shellName(S.bodies[i])}${S.bodies[i].scope_area ? ' · ' + say(S.bodies[i].scope_area) : ''}`, 28, y); y += 16; });
             const link = document.createElement('a');
             link.download = `${String(S.project || 'view').replace(/[^A-Za-z0-9]+/g, '_')}_3D_View_${new Date().toISOString().slice(0, 10)}.png`;
             link.href = out.toDataURL('image/png');

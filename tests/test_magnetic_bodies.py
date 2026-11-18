@@ -282,6 +282,12 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
     payload = html[html.index(">", start) + 1 : html.index("</script>", start)]
     scene_json = json.loads(payload, parse_constant=_reject_non_finite)
     assert len(scene_json["bodies"]) == 4 and scene_json["epsg"] == EPSG
+    # Magnetisation amplitude's shells carry the stripes the view draws over them; the
+    # susceptibility shells, in the same colour family, carry none.
+    for record, shell in zip(records, scene_json["bodies"], strict=True):
+        striped = record["quantity"] == "mvi_amplitude"
+        assert shell.get("pattern") == ("stripes" if striped else None), record["quantity"]
+    assert {record["quantity"] for record in records} == {"mvi_amplitude", "susceptibility"}
 
     from mining_pipeline.core.datasets.scientific_scene import decode_display_surface
 
@@ -629,8 +635,8 @@ def test_scene_carries_part_measurements_a_ground_grid_and_coordinate_labels(tmp
 
 
 def test_shells_take_their_quantitys_palette_and_stay_apart_by_level():
-    """A shell is drawn in the colour its model takes on the package sheets, and the four shells
-    of two magnetic quantities at two levels remain four colours."""
+    """A shell is drawn on its palette in the shared standard, and the four shells of two
+    magnetic quantities at two levels remain four colours."""
 
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.scene_compose import SHELL_POSITIONS, shell_colour
@@ -643,9 +649,10 @@ def test_shells_take_their_quantitys_palette_and_stay_apart_by_level():
     ]
     colours = [shell_colour(q, p, i) for i, (q, p) in enumerate(surfaces)]
     assert len(set(colours)) == 4
-    # Each is a sample of its quantity's palette: lapaz reversed for both magnetic quantities.
+    # Magnetic shells are samples of the magnetic field maps' palette, at its anomaly end; the
+    # two quantities' sections still share susceptibility's own palette.
     assert colours[3] == color_ramps.sample(
-        "susceptibility", SHELL_POSITIONS["susceptibility"][0][1]
+        color_ramps.palette_of("reduced_to_pole"), SHELL_POSITIONS["susceptibility"][0][1]
     )
     assert color_ramps.palette_of("mvi_amplitude") == color_ramps.palette_of("susceptibility")
     assert shell_colour("chargeability", 97.0) == color_ramps.sample(
