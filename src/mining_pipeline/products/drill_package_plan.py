@@ -16,7 +16,7 @@ from shapely.geometry import Point, box
 from shapely.ops import substring
 
 from mining_pipeline.core.drilling.package_scene import region_footprint
-from mining_pipeline.products import color_ramps, map_sheets, sheet_package
+from mining_pipeline.products import color_ramps, drill_package_trenches, map_sheets, sheet_package
 from mining_pipeline.products.drill_package_sections import (
     A4L,
     HALO,
@@ -312,6 +312,8 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
                     {"fontsize": 6.3, "color": "saddlebrown", "fontweight": "bold"},
                 )
             )
+    drill_package_trenches.draw_near_miss(ax, D, labels)
+    drill_package_trenches.draw_trenches(ax, D, view, detail, labels)
     for volume in S.volumes:
         footprint = region_footprint(S, volume["cells"])
         for part in getattr(footprint, "geoms", [footprint]):
@@ -497,6 +499,7 @@ def cluster_bounds(D: PackageDrawing, volumes: list[dict]):
     S = D.scene
     ids = {v["region_id"] for v in volumes}
     points = [np.c_[d["e"], d["n"]] for d in S.designs if d["region_id"] in ids]
+    points += [np.asarray(t["line"].coords) for t in S.trench_designs if t["region_id"] in ids]
     for volume in volumes:
         footprint = region_footprint(S, volume["cells"])
         if footprint is not None:
@@ -577,6 +580,7 @@ def plan_figure(D: PackageDrawing):
     ax1 = fig.add_axes(first)
     plan_layers(ax1, D, sheet_package.to_panel(overview, first, A4L), False)
     ax1.set_title("Overview: the drill calculation's analysis extent", fontsize=8, loc="left")
+    drill_package_trenches.near_miss_key(ax1, D)
     for k, (volumes, position) in enumerate(zip(clusters, boxes, strict=False)):
         ax = fig.add_axes(position)
         bounds = sheet_package.to_panel(cluster_bounds(D, volumes), position, A4L)
@@ -613,7 +617,7 @@ def plan_figure(D: PackageDrawing):
             "Detail panels: ticks every 50 m down the programme holes; > = p50 target entry, square = p50 exit; option "
             "collars labelled by design number."
         ]
-        if clusters
+        if clusters and S.designs
         else []
     )
     notes.append(
@@ -670,6 +674,7 @@ def plan_figure(D: PackageDrawing):
             )
         )
     handles += soil_handles(D)
+    handles += drill_package_trenches.plan_handles(D)
     if any(not d["programme"] for d in S.designs):
         handles.append(
             plt.Line2D(
@@ -716,7 +721,13 @@ def plan_figure(D: PackageDrawing):
         fontsize=5.8,
         frameon=True,
     )
-    what = "drill design plan" if S.designs else "plan of the drilling evidence"
+    what = (
+        "drill design plan"
+        if S.designs
+        else "trench design plan"
+        if S.trench_designs
+        else "plan of the drilling evidence"
+    )
     fig.suptitle(
         f"{S.title}: {what}{S.at.replace(' at ', ', targets and designs at ')}",
         fontsize=11,

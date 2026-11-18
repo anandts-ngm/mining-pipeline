@@ -1,0 +1,194 @@
+"""The trenches a drill calculation designed, why it designed no hole, and the ground that came
+close to a target, read for its drill package.
+
+The trenches are the run's ``06_designs/Trench_Designs.csv`` (``core.drilling.trench_design``),
+its programme first; why no hole was designed is ``core.drilling.no_hole``'s reading of the run's
+records; the near-miss ground is every column whose persistence reaches the package's
+``near_miss_persistence`` somewhere down it (in a package of no hole), and the undecided volumes
+are rebuilt from the run's persistence interval the way the calculation outlined them and
+checked against ``Undecided_Regions.csv``. Nothing is recalculated.
+"""
+
+from __future__ import annotations
+
+import copy
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import pandas as pd
+from shapely.geometry import LineString
+
+if TYPE_CHECKING:
+    from mining_pipeline.core.drilling.package_scene import PackageScene
+
+__all__ = ["read_trench_designs", "trench_profile"]
+
+
+def _variant_spec(S: PackageScene) -> dict[str, Any]:
+    """The specification as the drawn targets were made with it: the run's own, with a sensitivity
+    variant's overrides laid over it."""
+
+    spec = copy.deepcopy(S.spec)
+    for dotted, value in (S.variant_overrides or {}).items():
+        node = spec
+        *parents, leaf = dotted.split(".")
+        for key in parents:
+            node = node.setdefault(key, {})
+        node[leaf] = value
+    return spec
+
+
+def read_trench_designs(S: PackageScene, azimuths: Callable[..., dict[str, float]]) -> None:
+    """``S.trench_designs`` (each drawn trench, the programme in its order first, then the other
+    options by region), ``S.no_hole`` (why the run designed no hole, or what it designed),
+    ``S.near_miss`` (the near-miss columns) and ``S.undecided`` (the undecided volumes' cells).
+
+    ``azimuths`` is the scene's ``collar_azimuths``: each trench end's longitude and latitude and
+    the trench's true and magnetic azimuth come from it, as a collar's do.
+    """
+
+    from mining_pipeline.core.drilling.no_hole import why_no_hole
+
+    spec = _variant_spec(S)
+    S.no_hole = why_no_hole(S.design_root, spec)
+    folder = S.design_root / "06_designs"
+    path = folder / "Trench_Designs.csv"
+    S.trench_designs = []
+    if path.is_file():
+        S.inputs.append(("designs: Trench_Designs.csv", path, True))
+        table = pd.read_csv(path)
+        rank = pd.to_numeric(table["programme_rank"], errors="coerce").fillna(np.inf)
+        table = table.assign(_rank=rank).sort_values(
+            ["_rank", "region_id", "option_rank"], kind="stable"
+        )
+        for row in table.drop(columns="_rank").to_dict("records"):
+            programme = str(row.get("programme")).lower() == "true"
+            start = (float(row["start_easting"]), float(row["start_northing"]))
+            end = (float(row["end_easting"]), float(row["end_northing"]))
+            at_start = azimuths(S, *start, float(row["start_rl_m"]), float(row["azimuth_deg"]))
+            at_end = azimuths(S, *end, float(row["end_rl_m"]), float(row["azimuth_deg"]))
+            S.trench_designs.append(
+                {
+                    "name": str(row["trench_id"]) if programme else str(row["design_id"]),
+                    "design_id": str(row["design_id"]),
+                    "region_id": str(row["region_id"]),
+                    "programme": programme,
+                    "rank": int(row["programme_rank"]) if programme else None,
+                    "row": row,
+                    "line": LineString([start, end]),
+                    "azimuth_grid": float(row["azimuth_deg"]),
+                    "azimuth_true": at_start["azimuth_true"],
+                    "azimuth_magnetic": at_start["azimuth_magnetic"],
+                    "ends": [
+                        {"end": "start", "e": start[0], "n": start[1], "z": float(row["start_rl_m"]),
+                         "lon": at_start["lon"], "lat": at_start["lat"]},
+                        {"end": "end", "e": end[0], "n": end[1], "z": float(row["end_rl_m"]),
+                         "lon": at_end["lon"], "lat": at_end["lat"]},
+                    ],
+                }
+            )  # fmt: skip
+    _read_near_miss(S, spec)
+
+
+def _read_near_miss(S: PackageScene, spec: dict[str, Any]) -> None:
+    from mining_pipeline.core.interpretation.volume_stack import target_components
+
+    shape = S.grid.shape
+    persistence = np.asarray(S.target["persistence"], float).reshape(shape)
+    column = persistence.max(axis=2)
+    floor = float(S.settings.near_miss_persistence)
+    # Only a package of no hole shows how near the area came; one of holes draws its holes.
+    i, j = np.nonzero((column >= floor) & (not S.designs))
+    S.near_miss = {"floor": floor, "i": i, "j": j, "persistence": column[i, j]}
+    S.undecided = []
+    if "persistence_upper" not in S.target.files:
+        return
+    targets = spec.get("targets", {})
+    bar = float(targets.get("persistence_threshold", 0.5))
+    minimum = int(targets.get("minimum_cells", 8))
+    upper = np.asarray(S.target["persistence_upper"], float).reshape(shape)
+    labels, kept = target_components(upper >= bar, minimum_cells=minimum)
+    table = S.design_root / "05_targets" / "Undecided_Regions.csv"
+    try:
+        recorded = pd.read_csv(table) if table.is_file() else pd.DataFrame()
+    except pd.errors.EmptyDataError:
+        recorded = pd.DataFrame()
+    decided = S.region.reshape(shape) > 0
+    for value in kept:
+        cells = labels == value
+        if decided[cells].any():
+            continue
+        region_id = f"UV{len(S.undecided) + 1:02d}"
+        flat = np.flatnonzero(cells.ravel())
+        if len(recorded) and (recorded.region_id == region_id).any():
+            row = recorded[recorded.region_id == region_id].iloc[0].to_dict()
+            if int(row["cells"]) != len(flat):
+                raise ValueError(
+                    f"{region_id}: {len(flat)} cells rebuilt, {int(row['cells'])} in "
+                    "Undecided_Regions.csv"
+                )
+        else:
+            row = {"region_id": region_id, "cells": len(flat)}
+        S.undecided.append({"region_id": region_id, "cells": flat, "row": row})
+
+
+def trench_profile(S: PackageScene, trench: dict, step_m: float = 1.0) -> dict[str, Any]:
+    """The ground and the run's cells along a trench, every ``step_m`` of chainage from its
+    start: the ground the package draws on (``S.ground``), and in each column the uppermost
+    ground cell the trench reads, drawn up to the ground as the calculation reads it
+    (``trench_design.reach_cells``: the model holds nothing above it, and the surface evidence
+    enters there). ``persistence(z)`` and ``region(z)`` give each chainage's cell values at the
+    elevations ``z`` (NaN, and 0, above the ground); ``region_bottom`` is the base of the lowest
+    target volume cell in the columns the trench crosses (NaN where it crosses none)."""
+
+    from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
+
+    line = trench["line"]
+    length = float(line.length)
+    s = np.arange(0.0, length + step_m / 2, step_m)
+    start, end = np.asarray(line.coords[0]), np.asarray(line.coords[-1])
+    xy = start[None, :] + (s / length)[:, None] * (end - start)[None, :]
+    ground = S.ground(xy[:, 0], xy[:, 1])
+    grid = S.grid
+    nx, ny, nz = grid.shape
+    i = np.floor((xy[:, 0] - grid.origin[0]) / grid.cell).astype(int)
+    j = np.floor((xy[:, 1] - grid.origin[1]) / grid.cell).astype(int)
+    inside = (i >= 0) & (i < nx) & (j >= 0) & (j < ny)
+    e, n, z = grid.centres()
+    # The calculation stands each column on its terrain read at the column's centre, in the
+    # containing raster cell; its uppermost ground cell is the highest one centred below it.
+    column_ground = SceneRasterTerrain(S.terrain_path, epsg=S.epsg, fallback=np.nan)(
+        e[np.clip(i, 0, nx - 1)], n[np.clip(j, 0, ny - 1)]
+    )
+    below = z[None, :] < np.asarray(column_ground, float)[:, None]
+    top = np.where(below.any(axis=1), nz - 1 - np.argmax(below[:, ::-1], axis=1), -1)
+    top = np.where(inside, top, -1)
+    persistence = np.asarray(S.target["persistence"], float).reshape(grid.shape)
+    region = np.asarray(S.region).reshape(grid.shape)
+
+    def cell_of(elevation: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        k = np.floor((np.asarray(elevation, float)[:, None] - grid.origin[2]) / grid.cell)
+        k = np.minimum(k.astype(int), top[None, :])
+        ok = (k >= 0) & (top[None, :] >= 0) & (np.asarray(elevation)[:, None] <= ground[None, :])
+        return np.where(ok, k, 0), ok
+
+    def values(field: np.ndarray, elevation, empty) -> np.ndarray:
+        k, ok = cell_of(elevation)
+        ci, cj = np.clip(i, 0, nx - 1)[None, :], np.clip(j, 0, ny - 1)[None, :]
+        return np.where(ok, field[ci, cj, k], empty)
+
+    crossed = region[np.clip(i, 0, nx - 1)[inside], np.clip(j, 0, ny - 1)[inside], :] > 0
+    levels = np.flatnonzero(crossed.any(axis=0))
+    return {
+        "region_bottom": float(grid.origin[2] + levels.min() * grid.cell)
+        if len(levels)
+        else float("nan"),
+        "s": s,
+        "e": xy[:, 0],
+        "n": xy[:, 1],
+        "ground": ground,
+        "length": length,
+        "persistence": lambda elevation: values(persistence, elevation, np.nan),
+        "region": lambda elevation: values(region, elevation, 0),
+    }

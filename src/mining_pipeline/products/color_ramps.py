@@ -144,6 +144,18 @@ DRILL_TRACE_HALO = "#1a0420"
 #: kept here: green lies 12 from viridis; a view draws the best hole of each drill calculation
 #: wider instead.
 PROPOSED_HOLE_COLOURS = {"resource": "#00ffea", "exploration": "#8087ff", "unclassed": "#b27700"}
+#: The trenches a drill calculation proposes (``06_designs/Trench_Designs.csv``), in its drill
+#: package and every 3-D view: each programme trench in one colour of its own, taken in
+#: programme order and round again past the third. They lie on the ground, where no hole does,
+#: and are kept far (CIEDE2000) from every hole colour. Crimson: 34 from the drilled traces'
+#: magenta, 43 from periwinkle (exploration hole), 79 from aquamarine (resource hole), 36 from
+#: amber (unclassed), 30 from the historical trenches' brown and 92 from the packages' green
+#: best hole. Ultramarine: 35, 32, 72, 67, 63 and 85. Spring green: 62, 55, 16, 51, 56 and 14.
+#: The three lie at least 48 from one another. Every bright colour lies near some palette:
+#: crimson 8-9 from the reds of YlOrRd, plasma, RdBu_r and the geophysics rainbow, ultramarine 9
+#: from plasma's blue end, spring green 9 from the terrain palette; a trench is labelled with
+#: its id wherever it is drawn, so it is never read as a value.
+PROPOSED_TRENCH_COLOURS = ("#ff003c", "#000fe1", "#00ffa5")
 
 #: Matplotlib's categorical palettes for classes without a legend of their own: the first up to
 #: ten classes, the second beyond.

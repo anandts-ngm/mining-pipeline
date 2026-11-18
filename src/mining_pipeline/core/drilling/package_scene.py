@@ -54,6 +54,7 @@ from mining_pipeline.core.drilling.package_models import (
     vertical,
 )
 from mining_pipeline.core.drilling.package_plans import RunPlans, drawn_designs, read_plans
+from mining_pipeline.core.drilling.package_trenches import read_trench_designs
 from mining_pipeline.core.drilling.trench_tables import endpoint_trenches, trench_id, trench_zones
 
 __all__ = ["PackageScene", "PackageSettings", "load_scene"]
@@ -118,6 +119,13 @@ class PackageSettings(BaseModel):
         default=False, description="write the data each drawn hole was read from (Hole_Data/)"
     )
     trench_skip: tuple[str, ...] = ()
+    near_miss_persistence: float = Field(
+        default=0.1,
+        gt=0,
+        lt=1,
+        description="the least persistence a column reaches somewhere down it to be drawn as ground "
+        "that came near a target (presentation: what the plan shades, not a decision)",
+    )
     dpi: int = Field(default=300, gt=0)
     section_window_m: float = Field(default=150.0, gt=0)
     long_window_m: float = Field(default=100.0, gt=0)
@@ -209,6 +217,12 @@ class PackageScene:
     hole_facts: dict[str, dict[str, Any]]
     composite_ranges: dict[str, tuple[float, float]]
     designs: list[dict[str, Any]]
+    #: The run's trench designs, why it designed no hole, the columns that came near a target and
+    #: the undecided volumes (``package_trenches.read_trench_designs``).
+    trench_designs: list[dict[str, Any]]
+    no_hole: dict[str, Any]
+    near_miss: dict[str, Any]
+    undecided: list[dict[str, Any]]
     hole_values: pd.DataFrame | None
     #: The facts of the hole-value run (``Hole_Value_Facts.json``), where one was given.
     hole_value_facts: dict[str, Any] | None
@@ -396,6 +410,7 @@ def load_scene(
         trench_tables=trench_tables,
     )
     _build_designs(S)
+    read_trench_designs(S, collar_azimuths)
     along = sample_magnetics(S.mag_paths, {d["name"]: d["mag_points"] for d in S.designs})
     for d in S.designs:
         d["values"]["chi"], d["values"]["mag_doi"] = (
@@ -1073,11 +1088,8 @@ def _build_designs(S: PackageScene) -> None:
     S.plans = read_plans(folder, read, S.inputs, declared=bool(settings.declared))
     programme, pareto = tables.programme, tables.pareto
     logs, grade_intervals, grade_bins = tables.logs, tables.grade_intervals, tables.grade_bins
-    if programme.empty:
-        raise ValueError(
-            f"{S.run_id} designed no hole, so the package has nothing to draw; its "
-            f"{folder.name} stage says why (Designs_Summary.json, Search_Coverage.csv)"
-        )
+    # A run that designed no hole is drawn as the evidence it holds, with why no hole was
+    # designed (package_trenches); its trenches are drawn either way.
     pareto_ids = set(pareto.design_id.astype(str)) if len(pareto) else set()
     # Read through design_tables' own input already, so not recorded again.
     every = folder / "Design_Options.csv"

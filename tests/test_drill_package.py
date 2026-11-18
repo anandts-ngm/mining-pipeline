@@ -1287,17 +1287,230 @@ def test_the_key_names_drilled_holes_only_where_the_run_has_them():
     assert _drilled_key(undrilled, "vertical") == []  # ty: ignore[invalid-argument-type]
 
 
-def test_a_run_that_designed_no_hole_is_refused_by_name(tmp_path):
+def _trench(trench_id, design_id, start, end, *, programme, rank=None, option=1, expected=30.0):
+    """A row of a run's Trench_Designs.csv across TV01."""
+
+    from mining_pipeline.core.drilling.trench_design import TRENCH_COLUMNS
+
+    (x0, y0), (x1, y1) = start, end
+    length = float(np.hypot(x1 - x0, y1 - y0))
+    row = {
+        "design_id": design_id, "trench_id": trench_id, "programme": programme,
+        "programme_rank": rank, "region_id": "TV01", "option_rank": option,
+        "orientation": "swept", "azimuth_deg": float(np.degrees(np.arctan2(x1 - x0, y1 - y0)) % 180),
+        "angle_to_strike_deg": np.nan, "length_m": length, "ground_length_m": length,
+        "start_easting": x0, "start_northing": y0, "start_rl_m": 1000.0 + 0.01 * (x0 - 600000.0),
+        "end_easting": x1, "end_northing": y1, "end_rl_m": 1000.0 + 0.01 * (x1 - 600000.0),
+        "expected_target_m": expected, "target_m_p10": 0.0, "target_m_p50": expected,
+        "target_m_p90": 2 * expected, "crossing_fraction": 0.8,
+        "expected_target_m_per_m": expected / length, "footprint_m": 100.0,
+        "persistence_max": 0.8, "regions_crossed": "TV01",
+        "target_m_by_region": json.dumps({"TV01": expected}), "slope_max_deg": 0.6,
+        "slope_mean_deg": 0.6, "reach_m": 3.0, "background_margin_m": 10.0,
+    }  # fmt: skip
+    return {key: row[key] for key in TRENCH_COLUMNS}
+
+
+def _with_trenches(run) -> None:
+    """The run's trench designs across TV01: the programme trench TR-01 and one more option."""
+
+    pd.DataFrame(
+        [
+            _trench(
+                "TR-01",
+                "TV01-TR01",
+                (600190.0, 5400250.0),
+                (600310.0, 5400250.0),
+                programme=True,
+                rank=1,
+                expected=40.0,
+            ),
+            _trench(
+                "",
+                "TV01-TR02",
+                (600250.0, 5400190.0),
+                (600250.0, 5400310.0),
+                programme=False,
+                option=2,
+                expected=35.0,
+            ),
+        ]  # fmt: skip
+    ).to_csv(run / "06_designs" / "Trench_Designs.csv", index=False)
+
+
+def _no_hole(run) -> None:
+    """The synthetic run as a run that designed no hole: TV01 lay too near the surface for a
+    hole, its trenches were designed, and an undecided volume lay beside it."""
+
+    from mining_pipeline.core.interpretation.target_model import persistence_rule
+
+    designs = run / "06_designs"
+    for name in ("Drill_Programme.csv", "Design_Options.csv", "Predicted_Logs.csv"):
+        (designs / name).unlink()
+    _with_trenches(run)
+    pd.DataFrame(
+        [{"region_id": "TV01", "cells": 32, "deep_cells": 4, "expected_target_cells": 3.2,
+          "priority_rank": None, "status": "trench_target",
+          "reason": "fewer than 8 cells deeper than 30 m"}]
+    ).to_csv(designs / "Search_Coverage.csv", index=False)  # fmt: skip
+    (designs / "Designs_Summary.json").write_text(
+        json.dumps(
+            {
+                "designs": 0,
+                "minimum_target_depth_m": 30.0,
+                "trench_targets": ["TV01"],
+                "trenches": {
+                    "programme": [
+                        {
+                            "trench_id": "TR-01",
+                            "region_id": "TV01",
+                            "length_m": 120.0,
+                            "azimuth_deg": 90.0,
+                            "expected_target_m": 40.0,
+                        }
+                    ],
+                    "regions": [
+                        {"region_id": "TV01", "status": "trenched", "programme_trench": "TR-01"}
+                    ],
+                },
+            }  # fmt: skip
+        ),
+        encoding="utf-8",
+    )
+    # A second group of cells east of TV01 whose persistence could reach the bar but is not
+    # decided to: an undecided volume.
+    model = dict(np.load(run / "05_targets" / "Target_Model.npz"))
+    persistence = np.asarray(model["persistence"]).reshape(SHAPE)
+    persistence[14:16, 8:10, 4:6] = 0.48
+    lower, upper = persistence_rule().bounds(persistence.ravel(), 2100)
+    lower = np.where(persistence.ravel() >= 0.8, 0.79, lower)
+    np.savez(
+        run / "05_targets" / "Target_Model.npz",
+        **{**model, "persistence": persistence.ravel()},
+        persistence_lower=lower,
+        persistence_upper=upper,
+    )
+    pd.DataFrame(
+        [{"region_id": "UV01", "status": "undecided", "cells": 8, "decided_cells": 0,
+          "persistence_max": 0.48}]
+    ).to_csv(run / "05_targets" / "Undecided_Regions.csv", index=False)  # fmt: skip
+    (run / "05_targets" / "Target_Summary.json").write_text(
+        json.dumps({"realisations": 2100, "persistence_decision": {"confidence": 0.95}}),
+        encoding="utf-8",
+    )
+
+
+def test_a_run_that_designed_no_hole_is_drawn_with_why_and_its_trenches(tmp_path, monkeypatch):
+    import geopandas as gpd
+
+    from tests.helpers.sheets import a4_landscape, record
+
+    panels = record(monkeypatch)
+    spec, run = _synthetic_run(tmp_path)
+    _no_hole(run)
+    out = tmp_path / "package"
+    result = execute(spec, run, out, area="Test Area", declination_date="2026-10-28", dpi=30)
+    assert result["designs"] == [] and result["volumes"] == ["TV01"]
+    assert result["trenches"] == ["TR-01"]
+    package = out / "package"
+    facts = json.loads(
+        (package / "Test_Area_Drill_Design_Package_Facts.json").read_text(encoding="utf-8")
+    )
+    pages = facts["pages"]
+    # A page saying why no hole was designed, the plan, the trench table and the programme
+    # trench's profile, then the long sections and the closing sheets.
+    assert pages[:2] == ["Test_Area_Summary_1.png", "Test_Area_No_Hole.png"]
+    assert {
+        "Test_Area_Plan.png",
+        "Test_Area_Trench_Table.png",
+        "Test_Area_Trench_TR-01.png",
+    } <= set(pages)
+    assert any("_Long_Section_" in page for page in pages)
+    assert not any(page.startswith("Test_Area_Design_") for page in pages)
+    statement = facts["no_hole"]["statement"]
+    assert statement.startswith("No hole was designed because every target volume (TV01) lies")
+    reasons = " ".join(facts["no_hole"]["reasons"])
+    assert "4 of its cells lie deeper than the minimum target depth of 30 m" in reasons
+    assert "trench TR-01 crosses it" in reasons and "UV01, 8 cells" in reasons
+    assert any(statement in line for line in facts["methods"])
+    # The ends of every trench for the field, with WGS 84 coordinates.
+    ends = pd.read_csv(package / "tables" / "Test_Area_Trench_Ends.csv")
+    assert ends.trench.tolist() == ["TR-01", "TR-01", "TV01-TR02", "TV01-TR02"]
+    assert ends.end.tolist() == ["start", "end", "start", "end"]
+    assert ends.longitude.between(112, 113).all() and ends.latitude.between(48, 49).all()
+    gpkg = package / "Test_Area_Drill_Design_Package.gpkg"
+    lines = gpd.read_file(gpkg, layer="proposed_trenches")
+    assert lines.trench.tolist() == ["TR-01", "TV01-TR02"]
+    assert len(gpd.read_file(gpkg, layer="undecided_volumes")) >= 1
+    near = gpd.read_file(gpkg, layer="near_miss_columns")
+    assert (near.persistence_max >= 0.1).all() and near.persistence_max.max() == pytest.approx(0.8)
+    assert {"collars", "traces"}.isdisjoint(gpd.list_layers(gpkg).name)
+    # Every page is A4 landscape, and the trench's profile takes its whole panel at true scale.
+    (pdf,) = package.glob("*.pdf")
+    assert a4_landscape(pdf)
+    (profile,) = [p for p in panels if p.sheet == "Test_Area_Trench_TR-01.png" and p.title]
+    assert profile.equal and not profile.shrunk
+    x0, x1, z0, z1 = profile.limits
+    assert (x1 - x0) / profile.drawn[2] == pytest.approx((z1 - z0) / profile.drawn[3], rel=1e-3)
+
+
+def test_a_package_of_holes_draws_its_trenches_too(tmp_path):
     from mining_pipeline.core.drilling.package_scene import load_scene
+    from mining_pipeline.products.drill_package_sections import prepare_drawing
+    from mining_pipeline.products.drill_package_trenches import plan_handles, trench_colour
 
     spec, run = _synthetic_run(tmp_path)
-    programmes = list(run.rglob("Drill_Programme.csv"))
-    assert programmes
-    for path in programmes:
-        path.unlink()
-    settings = PackageSettings(area="Test Area", declination_date="2026-10-28")
-    with pytest.raises(ValueError, match="designed no hole, so the package has nothing to draw"):
-        load_scene(spec, run, settings, tmp_path / "cache")
+    _with_trenches(run)
+    out = tmp_path / "package"
+    result = execute(spec, run, out, area="Test Area", declination_date="2026-10-28", dpi=30)
+    assert result["designs"] == ["AR-01", "AR-02"] and result["trenches"] == ["TR-01"]
+    package = out / "package"
+    table = pd.read_csv(package / "tables" / "Test_Area_Trench_Table.csv")
+    assert table.trench.tolist() == ["TR-01", "TV01-TR02"]
+    facts = json.loads(
+        (package / "Test_Area_Drill_Design_Package_Facts.json").read_text(encoding="utf-8")
+    )
+    assert facts["no_hole"] is None
+    assert "Test_Area_Trench_Table.png" in facts["pages"]
+    assert "Test_Area_Trench_TR-01.png" in facts["pages"]
+    # Only a package of no hole shades the ground that came near a target.
+    layers = set(" ".join(facts["geopackage_layers"]).split())
+    assert {"proposed_trenches", "trench_ends"} <= layers and "near_miss_columns" not in layers
+    # The programme trench takes the standard's first trench colour, its region's option the
+    # same, both apart from every hole colour; the plan keys it.
+    scene = load_scene(
+        spec, run, PackageSettings(area="Test Area", declination_date="2026-10-28"),
+        tmp_path / "cache",
+    )  # fmt: skip
+    first, option = scene.trench_designs
+    assert trench_colour(scene, first) == color_ramps.PROPOSED_TRENCH_COLOURS[0]
+    assert trench_colour(scene, option) == trench_colour(scene, first)
+    assert not set(color_ramps.PROPOSED_TRENCH_COLOURS) & {
+        *color_ramps.PROPOSED_HOLE_COLOURS.values(),
+        color_ramps.DRILL_TRACE_COLOUR,
+    }
+    labels = [handle.get_label() for handle in plan_handles(prepare_drawing(scene))]
+    assert any(label.startswith("TR-01 (programme trench): 120 m at az 90") for label in labels)
+
+
+def test_a_package_reads_the_empty_valuation_of_a_run_of_no_hole(tmp_path):
+    from mining_pipeline.products.hole_value import HOLE_COLUMNS
+
+    spec, run = _synthetic_run(tmp_path)
+    _no_hole(run)
+    values = tmp_path / "values"
+    values.mkdir()
+    (values / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "drilling.hole-value"}), encoding="utf-8"
+    )
+    facts = {"runs": {"drill_run": "test-run"}, "basis": "no hole", "status": "PROVISIONAL"}
+    (values / "Hole_Value_Facts.json").write_text(json.dumps(facts), encoding="utf-8")
+    pd.DataFrame(columns=list(HOLE_COLUMNS)).to_csv(values / "Hole_Values.csv", index=False)
+    result = execute(
+        spec, run, tmp_path / "package", value_run=values, area="Test Area",
+        declination_date="2026-10-28", dpi=30,
+    )  # fmt: skip
+    assert result["designs"] == [] and result["trenches"] == ["TR-01"]
 
 
 def test_map_traces_without_their_class_are_refused_by_name(tmp_path):

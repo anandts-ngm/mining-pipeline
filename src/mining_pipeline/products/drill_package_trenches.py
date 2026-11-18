@@ -1,0 +1,525 @@
+"""The trenches of a drill design package, and what it says where its run designed no hole.
+
+The run's trench designs (``core.drilling.package_trenches``) are drawn on the plan, each
+programme trench in a colour of its own from the shared standard
+(``color_ramps.PROPOSED_TRENCH_COLOURS``) and its other options dashed in their region's colour;
+listed in a trench table and a table of trench ends for the field; and given a profile each
+along the programme trench, through the run's cells and the terrain at true scale. The plan
+outlines the undecided volumes and, in a package of no hole, shades the ground that came near a
+target (the columns whose persistence reaches the package's ``near_miss_persistence``), so a
+reader sees how close the area came; such a package also gets a page saying why no hole was
+designed, from ``core.drilling.no_hole``, and a summary of the evidence its pages draw.
+"""
+
+from __future__ import annotations
+
+import math
+import textwrap
+from typing import Any
+
+import matplotlib.patheffects as pe
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from matplotlib.collections import PatchCollection
+from matplotlib.colors import Normalize
+
+from mining_pipeline.core.drilling.package_scene import PackageScene, region_footprint
+from mining_pipeline.core.drilling.package_trenches import trench_profile
+from mining_pipeline.products import color_ramps, sheet_package
+from mining_pipeline.products.drill_package_sections import A4L, REGION_COLOUR, PackageDrawing
+
+__all__ = [
+    "draw_near_miss",
+    "evidence_lines",
+    "draw_trenches",
+    "near_miss_classes",
+    "near_miss_key",
+    "no_hole_lines",
+    "plan_handles",
+    "profile_figure",
+    "trench_colour",
+    "trench_lines",
+    "trench_table",
+    "trench_tables",
+]
+
+#: How the undecided volumes are outlined on the plan.
+UNDECIDED_COLOUR, UNDECIDED_WIDTH, UNDECIDED_DASH = REGION_COLOUR, 1.1, ":"
+#: The near-miss shading: each column in the class of the largest persistence down it, in steps
+#: of a tenth, on the persistence palette of the shared standard.
+NEAR_MISS_STEP = 0.1
+NEAR_MISS_ALPHA = 0.55
+#: An option whose region has no programme trench of its own.
+OTHER_OPTION_COLOUR = "dimgray"
+
+
+def _persistence_colours():
+    return color_ramps.colormap("persistence")
+
+
+def trench_colour(S: PackageScene, t: dict) -> str:
+    """A programme trench's own colour, in programme order; an option takes its region's
+    programme trench's colour."""
+
+    colours = color_ramps.PROPOSED_TRENCH_COLOURS
+    if t["programme"]:
+        return colours[(int(t["rank"]) - 1) % len(colours)]
+    own = next(
+        (p for p in S.trench_designs if p["programme"] and p["region_id"] == t["region_id"]), None
+    )
+    return trench_colour(S, own) if own is not None else OTHER_OPTION_COLOUR
+
+
+def _bar(S: PackageScene) -> float:
+    return float(S.no_hole.get("persistence_threshold", 0.5))
+
+
+def near_miss_classes(S: PackageScene) -> list[tuple[float, float]]:
+    """The near-miss classes the plan draws, one after another from the package's floor up to the
+    class of the largest persistence a column reached; the last closes at one."""
+
+    floor = float(S.near_miss["floor"])
+    values = np.asarray(S.near_miss["persistence"], float)
+    if not len(values):
+        return []
+    steps = round(1.0 / NEAR_MISS_STEP)
+    edges = sorted(
+        {round(floor, 6)}
+        | {
+            round(k * NEAR_MISS_STEP, 6)
+            for k in range(1, steps)
+            if floor < k * NEAR_MISS_STEP <= float(values.max())
+        }
+    )
+    return list(zip(edges, [*edges[1:], 1.0], strict=True))
+
+
+def near_miss_key(ax, D: PackageDrawing) -> None:
+    """The near-miss classes' key, a short colour bar in the corner of the plan's overview, the
+    persistence bar marked on it."""
+
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.colors import BoundaryNorm, ListedColormap
+
+    S = D.scene
+    classes = near_miss_classes(S)
+    if not classes:
+        return
+    edges = [classes[0][0], *(high for _, high in classes)]
+    cmap = _persistence_colours()
+    colours = ListedColormap([cmap((low + high) / 2) for low, high in classes])
+    key = ax.inset_axes((0.56, 0.035, 0.4, 0.03))
+    bar = ax.figure.colorbar(
+        ScalarMappable(BoundaryNorm(edges, len(classes)), colours), cax=key,
+        orientation="horizontal", ticks=edges, alpha=NEAR_MISS_ALPHA,
+    )  # fmt: skip
+    bar.ax.tick_params(labelsize=5.0, length=2, pad=1)
+    bar.ax.set_xticklabels([f"{edge:.1f}".rstrip("0").rstrip(".") for edge in edges])
+    if edges[0] <= _bar(S) <= edges[-1]:
+        bar.ax.axvline(_bar(S), color="black", lw=1.2)
+    bar.ax.set_title(f"largest persistence down each column (bar {_bar(S):g})", fontsize=5.4, pad=2)
+
+
+def draw_near_miss(ax, D: PackageDrawing, labels: list) -> None:
+    """The columns that came near a target, shaded by the class of their largest persistence,
+    and the undecided volumes outlined and named."""
+
+    S = D.scene
+    e, n, _ = S.grid.centres()
+    half = S.grid.cell / 2
+    values = np.asarray(S.near_miss["persistence"], float)
+    cmap = _persistence_colours()
+    for low, high in near_miss_classes(S):
+        chosen = (values >= low) & ((values < high) | (high >= 1.0))
+        if not chosen.any():
+            continue
+        squares = [
+            plt.Rectangle((e[a] - half, n[b] - half), 2 * half, 2 * half)
+            for a, b in zip(S.near_miss["i"][chosen], S.near_miss["j"][chosen], strict=True)
+        ]
+        ax.add_collection(
+            PatchCollection(
+                squares, facecolor=cmap(min(1.0, (low + high) / 2)), edgecolor="none",
+                alpha=NEAR_MISS_ALPHA, zorder=3.5,
+            )
+        )  # fmt: skip
+    for volume in S.undecided:
+        footprint = region_footprint(S, volume["cells"])
+        for part in getattr(footprint, "geoms", [footprint]):
+            xs, ys = part.exterior.xy
+            ax.plot(xs, ys, color=UNDECIDED_COLOUR, lw=UNDECIDED_WIDTH, ls=UNDECIDED_DASH, zorder=4)
+        centre = footprint.centroid
+        labels.append(
+            (centre.x, centre.y, volume["region_id"], {"color": "darkmagenta", "fontsize": 6.2})
+        )
+
+
+def draw_trenches(ax, D: PackageDrawing, view, detail: bool, labels: list) -> None:
+    """The run's trench designs: the options dashed beneath, each programme trench in its own
+    colour over them, labelled by its id."""
+
+    S = D.scene
+    for t in sorted(S.trench_designs, key=lambda t: t["programme"]):
+        xs, ys = t["line"].xy
+        colour = trench_colour(S, t)
+        if t["programme"]:
+            ax.plot(
+                xs, ys, color=colour, lw=3.4 if detail else 2.6, solid_capstyle="butt", zorder=12,
+                path_effects=[pe.withStroke(linewidth=5.2 if detail else 4.0, foreground="black")],
+            )  # fmt: skip
+            ax.plot(xs, ys, "o", ms=3.2, mfc="white", mec="black", mew=0.6, zorder=12.5)
+            middle = t["line"].interpolate(0.5, normalized=True)
+            if view.contains(middle):
+                labels.insert(
+                    0,
+                    (middle.x, middle.y, t["name"],
+                     {"fontsize": 7.4 if detail else 6.4, "fontweight": "bold", "color": "black"}),
+                )  # fmt: skip
+        else:
+            ax.plot(xs, ys, color=colour, lw=1.1 if detail else 0.8, ls="--", zorder=11)
+
+
+def plan_handles(D: PackageDrawing) -> list[Any]:
+    """The plan's key for the near-miss shading, the undecided volumes and the trenches."""
+
+    S = D.scene
+    handles: list[Any] = []
+    classes = near_miss_classes(S)
+    if classes:
+        handles.append(
+            plt.Rectangle(
+                (0, 0), 1, 1, fc=_persistence_colours()(0.5), alpha=NEAR_MISS_ALPHA, ec="none",
+                label=f"column whose persistence reaches {classes[0][0]:g} (key on the overview)",
+            )
+        )  # fmt: skip
+    if S.undecided:
+        handles.append(
+            plt.Line2D(
+                [], [], label=f"undecided volume (could reach {_bar(S):g}, not decided)",
+                color=UNDECIDED_COLOUR, lw=UNDECIDED_WIDTH, ls=UNDECIDED_DASH,
+            )
+        )  # fmt: skip
+    for t in S.trench_designs:
+        if t["programme"]:
+            row = t["row"]
+            handles.append(
+                plt.Line2D(
+                    [], [], color=trench_colour(S, t), lw=2.6,
+                    path_effects=[pe.withStroke(linewidth=4.0, foreground="black")],
+                    label=f"{t['name']} (programme trench): {float(row['length_m']):.0f} m at az "
+                    f"{t['azimuth_grid']:.0f}, expected {float(row['expected_target_m']):.0f} m of "
+                    "target",
+                )
+            )  # fmt: skip
+    if any(not t["programme"] for t in S.trench_designs):
+        handles.append(
+            plt.Line2D(
+                [], [], color="black", lw=0.8, ls="--", label="trench option (its region's colour)"
+            )
+        )
+    return handles
+
+
+def _fmt(value, spec=".1f") -> str:
+    try:
+        number = float(value)
+    except TypeError, ValueError:
+        return "-"
+    return format(number, spec) if math.isfinite(number) else "-"
+
+
+def _trench_words(t: dict) -> str:
+    row = t["row"]
+    return (
+        f"{float(row['length_m']):.0f} m (along the ground {float(row['ground_length_m']):.0f} m) "
+        f"at azimuth {t['azimuth_grid']:.0f} grid ({t['azimuth_true']:.1f} true, "
+        f"{t['azimuth_magnetic']:.1f} magnetic), {row['orientation']}; from E "
+        f"{float(row['start_easting']):.1f} N {float(row['start_northing']):.1f} to E "
+        f"{float(row['end_easting']):.1f} N {float(row['end_northing']):.1f}; expected "
+        f"{float(row['expected_target_m']):.1f} m of target (P10/P50/P90 "
+        f"{_fmt(row['target_m_p10'], '.0f')}/{_fmt(row['target_m_p50'], '.0f')}/"
+        f"{_fmt(row['target_m_p90'], '.0f')} m), {float(row['expected_target_m_per_m']):.2f} m "
+        f"per metre dug; crosses target in {float(row['crossing_fraction']):.0%} of the plausible "
+        f"models; steepest ground {float(row['slope_max_deg']):.0f} degrees; crosses "
+        f"{row['regions_crossed'] or '-'}"
+    )
+
+
+def trench_lines(S: PackageScene, wrap) -> list[str]:
+    """The summary's account of the trenches: each programme trench, the options, and each
+    target volume left without one with why."""
+
+    if not S.trench_designs and not any(r.get("trench_status") for r in S.no_hole["regions"]):
+        return []
+    out = [
+        "",
+        "PROPOSED TRENCHES (designed by the drill calculation across the near-surface footprint)",
+    ]
+    for t in S.trench_designs:
+        if t["programme"]:
+            out += wrap(f"{t['name']} across {t['region_id']}: {_trench_words(t)}.")
+    options = [t for t in S.trench_designs if not t["programme"]]
+    if options:
+        out += wrap(
+            "Other options: "
+            + "; ".join(
+                f"{t['name']} ({float(t['row']['length_m']):.0f} m at az {t['azimuth_grid']:.0f}, "
+                f"expected {float(t['row']['expected_target_m']):.1f} m)"
+                for t in options
+            )
+            + "."
+        )
+    for region in S.no_hole["regions"]:
+        if region.get("trench_status") and region["trench_status"] != "trenched":
+            out += wrap(f"{region['region_id']}: no trench, {region['trench_reason']}.")
+    return out
+
+
+def evidence_lines(S: PackageScene, wrap) -> list[str]:
+    """The summary of a package of no hole: the evidence each page shows. ``wrap`` is the
+    summary's own line wrapping."""
+
+    out = ["", "IP LINES"]
+    verb = "are" if "indices" in S.ip_doi_label else "is"
+    for L in S.ip_lines:
+        out += wrap(
+            f"{L.line_id}: 2.5-D model {L.path.name}; electrodes from station {L.electrode_from:.0f} to "
+            f"{L.electrode_to:.0f} m; weakly chargeable at {L.weak:.1f} mV/V, chargeable at {L.chargeable:.1f} mV/V; depth "
+            f"of investigation where {S.ip_doi_label} {verb} at or below {S.ip_doi_level:g}."
+        )
+    out += ["", "MAGNETICS"]
+    out += wrap(
+        f"3-D susceptibility model {', '.join(S.mag_names)}; depth of investigation where the sensitivity index is at or "
+        f"below {S.mag_doi_level:g}."
+    )
+    out += ["", f"DRILLED HOLES IN THE ANALYSIS EXTENT ({len(S.holes)})"]
+    for h in sorted(S.holes, key=lambda h: h["e"]):
+        out += wrap(f"{h['hole_id']}: E {h['e']:.0f} N {h['n']:.0f}, {h['length']:.1f} m.")
+    if S.trenches:
+        out += ["", f"TRENCHES ({len(S.trenches)})"]
+        for T in S.trenches:
+            zones = f"; logged zones: {T['zone_text']}." if T["zone_text"] else "."
+            out += wrap(f"{T['id']}: {T['length']:.0f} m at azimuth {T['azimuth']:.0f} grid{zones}")
+    trenches = (
+        "a trench table and a profile along every programme trench; " if S.trench_designs else ""
+    )
+    out += ["", "PAGES"]
+    out += wrap(
+        "Why no hole was designed; plan on terrain hillshade with the ground that came near a target; "
+        f"{trenches}a long section along every IP line, on a page of chargeability, one of "
+        "resistivity and one of magnetic susceptibility, each with the drilled holes and their composites; logs of "
+        "the drilled holes in the analysis extent with their composites."
+    )
+    return out
+
+
+def no_hole_lines(S: PackageScene) -> list[str]:
+    """The page saying why the run designed no hole, in plain words, and what the plan shows of
+    how near the area came."""
+
+    record = S.no_hole
+    wrap = _wrapper(100)
+    out = [*wrap(record["statement"], ""), ""]
+    for reason in record["reasons"]:
+        out += wrap(f"- {reason}", "")
+    out += [""]
+    out += wrap(
+        "On the plan, every column whose persistence reaches "
+        f"{S.near_miss['floor']:g} somewhere down it is shaded by the largest it reaches, in steps "
+        f"of {NEAR_MISS_STEP:g}, so the ground that came closest to the bar of {_bar(S):g} shows; "
+        "undecided volumes are outlined dotted.",
+        "",
+    )
+    if S.trench_designs:
+        out += [""] + wrap(
+            "The trenches the calculation designed are drawn on the plan, listed in the trench "
+            "table and drawn along their profiles.",
+            "",
+        )
+    return out
+
+
+def _wrapper(width: int):
+    def wrap(text: str, indent: str = "  ") -> list[str]:
+        return textwrap.wrap(text, width, initial_indent=indent, subsequent_indent=indent + "  ")
+
+    return wrap
+
+
+#: What the trench table page says above its rows.
+TRENCH_TABLE_NOTE = (
+    "Every trench the drill calculation designed, its programme first; each crosses its target "
+    "volume's near-surface footprint and runs into background at both ends. Expected target "
+    "metres are over the calculation's plausible models, with their P10/P50/P90. Ends with WGS 84 "
+    "longitude and latitude in tables/{stem}_Trench_Ends.csv."
+)
+
+
+def trench_table(S: PackageScene, stem: str) -> tuple[str, list, list[dict], str]:
+    """The trench table page's title, columns, rows and note: every trench design, the programme
+    first."""
+
+    rows = []
+    for t in S.trench_designs:
+        row = t["row"]
+        rows.append(
+            {
+                "trench": t["name"] + ("" if t["programme"] else " (option)"),
+                "region": f"{t['region_id']}; crosses {row['regions_crossed'] or '-'}",
+                "azimuth": f"{t['azimuth_grid']:.0f} grid / {t['azimuth_true']:.1f} true / "
+                f"{t['azimuth_magnetic']:.1f} mag; {row['orientation']}",
+                "ends": f"E {float(row['start_easting']):.1f} N {float(row['start_northing']):.1f} "
+                f"to E {float(row['end_easting']):.1f} N {float(row['end_northing']):.1f}",
+                "length": f"{float(row['length_m']):.0f} ({float(row['ground_length_m']):.0f} along ground)",
+                "target": f"{float(row['expected_target_m']):.1f}; "
+                f"{_fmt(row['target_m_p10'], '.0f')}/{_fmt(row['target_m_p50'], '.0f')}/"
+                f"{_fmt(row['target_m_p90'], '.0f')}",
+                "rate": f"{float(row['expected_target_m_per_m']):.2f}",
+                "crossing": f"{float(row['crossing_fraction']):.2f}",
+                "slope": f"{float(row['slope_max_deg']):.0f}",
+            }
+        )  # fmt: skip
+    columns = [
+        ("Trench", 0.08, "trench"),
+        ("Target volume; volumes crossed", 0.12, "region"),
+        ("Azimuth; orientation", 0.17, "azimuth"),
+        (f"Ends (EPSG:{S.epsg})", 0.2, "ends"),
+        ("Length (m)", 0.08, "length"),
+        ("Expected target m; P10/P50/P90", 0.11, "target"),
+        ("Target m per m dug", 0.07, "rate"),
+        ("Share crossing target", 0.07, "crossing"),
+        ("Steepest ground (deg)", 0.06, "slope"),
+    ]
+    title = f"{S.title}: trench table (run {S.run_id}{', ' + S.variant_label if S.variant else ''})"
+    return title, columns, rows, TRENCH_TABLE_NOTE.format(stem=stem)
+
+
+def trench_tables(S: PackageScene) -> dict[str, tuple[pd.DataFrame, str]]:
+    """The trench table and the trench ends for the field, as the trench pages name them."""
+
+    if not S.trench_designs:
+        return {}
+    table = pd.DataFrame(
+        [
+            {
+                "trench": t["name"], "programme": t["programme"],
+                **{k: t["row"].get(k) for k in t["row"] if k not in ("trench_id",)},
+                "azimuth_true_deg": round(t["azimuth_true"], 2),
+                "azimuth_magnetic_deg": round(t["azimuth_magnetic"], 2),
+            }
+            for t in S.trench_designs
+        ]
+    )  # fmt: skip
+    ends = pd.DataFrame(
+        [
+            {
+                "trench": t["name"], "programme": t["programme"], "region_id": t["region_id"],
+                "end": end["end"], "easting": round(end["e"], 2), "northing": round(end["n"], 2),
+                "rl_m": round(end["z"], 2), "longitude": round(float(end["lon"]), 7),
+                "latitude": round(float(end["lat"]), 7),
+                "azimuth_grid_deg": round(t["azimuth_grid"], 2),
+                "azimuth_true_deg": round(t["azimuth_true"], 2),
+                "azimuth_magnetic_deg": round(t["azimuth_magnetic"], 2),
+                "length_m": round(float(t["row"]["length_m"]), 1),
+            }
+            for t in S.trench_designs
+            for end in t["ends"]
+        ]
+    )  # fmt: skip
+    return {
+        f"{S.stem}_Trench_Table": (table, "utf-8"),
+        f"{S.stem}_Trench_Ends": (ends, "utf-8"),
+    }
+
+
+#: Where a trench profile's panel stands on its A4 landscape page, and its colour bar.
+PROFILE_PANEL = (0.07, 0.38, 0.8, 0.5)
+PROFILE_BAR = (0.9, 0.38, 0.012, 0.5)
+#: The deepest a trench's profile is drawn below its lowest ground.
+PROFILE_DEPTH_M = 150.0
+
+
+def profile_figure(D: PackageDrawing, t: dict):
+    """A programme trench's profile: the run's persistence in the cells it crosses, each pixel
+    its containing cell's value with each column's uppermost ground cell drawn up to the ground,
+    the target volumes outlined, the terrain and the trench to its reach, at true scale."""
+
+    S = D.scene
+    row = t["row"]
+    colour = trench_colour(S, t)
+    profile = trench_profile(S, t)
+    s, ground, length = profile["s"], profile["ground"], profile["length"]
+    reach = float(row["reach_m"])
+    # Down to the target volumes the trench crosses, at least two and a half cells below the
+    # ground and at most PROFILE_DEPTH_M.
+    low = float(np.nanmin(ground))
+    bottom = max(
+        low - PROFILE_DEPTH_M,
+        min(low - 2.5 * S.grid.cell, float(np.nan_to_num(profile["region_bottom"], nan=np.inf))),
+    )
+    top = float(np.nanmax(ground)) + 10.0
+    bounds = sheet_package.to_panel(
+        (-0.05 * length, 1.05 * length, bottom, top), PROFILE_PANEL, A4L
+    )
+    fig = plt.figure(figsize=A4L)
+    ax = fig.add_axes(PROFILE_PANEL)
+    z = np.arange(math.floor(bounds[2]), math.ceil(bounds[3]), 1.0) + 0.5
+    extent = (s[0] - 0.5, s[-1] + 0.5, z[0] - 0.5, z[-1] + 0.5)
+    norm = Normalize(0.0, 1.0)
+    image = ax.imshow(
+        profile["persistence"](z), extent=extent, origin="lower", cmap=_persistence_colours(),
+        norm=norm, interpolation="nearest", zorder=1,
+    )  # fmt: skip
+    inside = (profile["region"](z) > 0).astype(float)
+    if inside.any():
+        ax.contour(s, z, inside, levels=[0.5], colors=REGION_COLOUR, linewidths=1.2, zorder=3)
+    ax.plot(s, ground, color="black", lw=0.9, zorder=4)
+    ax.fill_between(s, ground - reach, ground, color=colour, alpha=0.9, lw=0, zorder=5)
+    ax.plot(s, ground, color=colour, lw=2.4, zorder=6)
+    for at, words in ((0.0, "start"), (length, "end")):
+        k = int(np.argmin(np.abs(s - at)))
+        ax.annotate(
+            words, (at, ground[k]), xytext=(0, 12), textcoords="offset points", ha="center",
+            fontsize=7, arrowprops={"arrowstyle": "-", "lw": 0.6}, zorder=7,
+        )  # fmt: skip
+    ax.set_xlim(bounds[0], bounds[1])
+    ax.set_ylim(bounds[2], bounds[3])
+    ax.set_aspect("equal")
+    ax.set_xlabel(
+        f"Chainage from the start (m), along azimuth {t['azimuth_grid']:.0f} grid", fontsize=7
+    )
+    ax.set_ylabel(f"Elevation (m, {S.vertical_datum})", fontsize=7)
+    ax.tick_params(labelsize=6)
+    ax.set_title(
+        f"{t['name']}: persistence along the trench (true scale; {S.grid.cell:.0f} m cells)",
+        fontsize=8, loc="left",
+    )  # fmt: skip
+    bar = fig.add_axes(PROFILE_BAR)
+    colorbar = fig.colorbar(image, cax=bar)
+    colorbar.ax.axhline(_bar(S), color="black", lw=1.0)
+    colorbar.set_label(
+        "persistence: share of the plausible models\nin which the cell is target "
+        f"(bar {_bar(S):g})",
+        fontsize=6.5,
+    )
+    colorbar.ax.tick_params(labelsize=6)
+    notes = [
+        f"{t['name']} across {t['region_id']}: {_trench_words(t)}.",
+        f"Drawn: each pixel is the persistence of the run's grid cell that contains it, read along "
+        f"the trench every metre; each column's uppermost ground cell is drawn up to the ground, "
+        f"because a trench reads it as the ground from the surface down, the model holding "
+        f"nothing above it. Magenta: the target volumes' cells. The trench is drawn in its colour "
+        f"from the ground to its reach of {reach:g} m; it runs {float(row['background_margin_m']):g} m "
+        "past the footprint into background at both ends. Terrain: the package's ground.",
+    ]
+    fig.text(
+        PROFILE_PANEL[0], 0.04,
+        "\n".join(line for note in notes for line in textwrap.wrap(note, 175)),
+        fontsize=6.6, va="bottom",
+    )  # fmt: skip
+    fig.suptitle(
+        f"{S.title}: trench {t['name']} profile{S.at}", fontsize=11, fontweight="bold", x=0.04,
+        ha="left", y=0.975,
+    )  # fmt: skip
+    return fig

@@ -104,6 +104,7 @@ def execute(
         "run": facts["run_id"],
         "designs": [design["name"] for design in facts["designs"] if design["programme"]],
         "volumes": [volume["region_id"] for volume in facts["volumes"]],
+        "trenches": [trench["name"] for trench in facts["trenches"] if trench["programme"]],
         "package": f"package/{facts['pdf']}",
         "pdf_pages": facts["pdf_pages"],
         "notes": facts["notes"],
