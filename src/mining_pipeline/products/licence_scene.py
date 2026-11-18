@@ -914,8 +914,9 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
     The image is the IP package's display grid read in depth below the inversion's surface, and
     the curtain hangs it the same depth below the view's terrain, so the section's top meets the
     ground the holes and shells are drawn on. Each of its pixels takes the section pixel holding
-    its centre, which holds its model cell's value, and the page draws it by nearest pixel, so
-    the curtain shows the model's cells and no value between them.
+    its centre, interpolated between the model's cell centres as the packages draw it
+    (``ip_section_display.line_section``), and the page draws it by nearest pixel, so the
+    curtain shows the section's own pixels, its DOI line unblended.
     """
 
     x, z = np.asarray(section.x, float), np.asarray(section.z, float)
@@ -961,7 +962,9 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
                 legend=legend(
                     section.scales[name],
                     note=f"Each line on its own 2nd-98th percentile stretch ({line.run_id}); "
-                    "the black line is the run's depth of investigation.",
+                    "the black line is the run's depth of investigation. Interpolated linearly "
+                    "between cell centres for display (resistivity in log10); the values are "
+                    "the model's cells'.",
                 ),
                 visible=visible and name == "chargeability",
                 nearest=True,

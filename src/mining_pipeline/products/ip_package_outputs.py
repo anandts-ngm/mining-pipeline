@@ -135,9 +135,11 @@ def methods(c: _Context) -> list[str]:
         "Each line was inverted on its own by ip.process: DC readings recover a bounded "
         "log-conductivity model, then the chargeability is recovered with that conductivity fixed "
         "(two-stage DC-to-IP inversion in SimPEG 2.5-D). Each section is drawn from its run's "
-        "model cells on a 2.5 m display grid, each pixel the value of the cell that contains it, "
-        "with the run's "
-        "depth of investigation, chargeable threshold and fit records.",
+        "model cells on a 2.5 m display grid, interpolated linearly between the cells' centres "
+        "in the line's station and elevation (resistivity in log10), so every value, peak and low "
+        "drawn is a cell's; the half-cell beyond the outermost centres takes its containing "
+        "cell's value, and nothing is smoothed. The run's depth of investigation, chargeable "
+        "threshold, colour stretch and fit records are read from the cells.",
         f"Colours: chargeability on {charge}, linear, and resistivity on {rho}, logarithmic, each "
         "line over the 2nd-98th percentiles of its cells inside that quantity's depth of "
         "investigation and electrode spread.",
@@ -145,10 +147,10 @@ def methods(c: _Context) -> list[str]:
         "run found it usable, else the sensitivity index) at or below the run's threshold; on a "
         "section, the base of the deepest such cell at each electrode, as a running median over "
         f"{DOI_MEDIAN_STATIONS} stations.",
-        "Chargeable stretches: where a section, as drawn, reaches its run's chargeable threshold "
+        "Chargeable stretches: where a section's cells reach its run's chargeable threshold "
         "(8 mV/V or the line's 90th percentile inside its IP depth of investigation, whichever is "
-        "higher) between the ground and its IP depth of investigation, with the peak value, its "
-        "depth and the shallowest depth at the threshold.",
+        "higher) between the ground and its IP depth of investigation, with the peak cell value, "
+        "its depth and the shallowest depth at the threshold.",
     ]
     statements.append(
         "GeoPackage: the lines, their electrodes with station chainage, the chargeable "
@@ -171,9 +173,10 @@ def _volume_methods(c: _Context) -> list[str]:
         "investigation, shells and ground (the lines' electrodes widened by half their spacing, "
         "split where two fits meet along the line midway between their nearest electrodes); a "
         "fit's values are never compared with another's.",
-        "Joint 3-D model along a line: the model cell under each point of the vertical plane "
-        "through the line's stations, as inverted, beside the line's 2.5-D sections on the "
-        "line's colour stretch. Depth slices: as the run wrote them, on one stretch per quantity "
+        "Joint 3-D model along a line: the vertical plane through the line's stations, "
+        "interpolated linearly for display between the centres of the model cells it cuts "
+        "(resistivity in log10), so every value drawn is a cell's, beside the line's 2.5-D "
+        "sections, drawn the same way, on the line's colour stretch. Depth slices: as the run wrote them, on one stretch per quantity "
         "and chargeability fit over the cells inside the model's depth of investigation (DOI "
         "index at or below its level) and not held at a bound, every cell in full colour and the "
         "edge of the depth of investigation a black line.",
@@ -319,13 +322,15 @@ def repeat_notes(c: _Context) -> list[str]:
 
 # ---- chargeable stretches ------------------------------------------------------------------------
 def chargeable_stretches(s: Section) -> list[dict[str, Any]]:
-    """The stretches along a line where its section, as drawn, reaches the run's chargeable
-    threshold between the ground and its IP depth of investigation.
+    """The stretches along a line where its section's cells reach the run's chargeable threshold
+    between the ground and its IP depth of investigation.
 
-    A display column belongs to a stretch where any of its points inside that depth reaches the
-    threshold. Each stretch runs from the first column's edge to the last's, within the electrode
-    spread, and carries its peak value, the peak's depth below ground and the shallowest depth at
-    which the threshold is reached, with its trace along the line in ``geometry``.
+    A display column belongs to a stretch where any of its points inside that depth lies in a
+    cell that reaches the threshold: the values are the cells' (``Section.cell_fields``), not
+    those interpolated between their centres for the drawing. Each stretch runs from the first
+    column's edge to the last's, within the electrode spread, and carries its peak value, the
+    peak's depth below ground and the shallowest depth at which the threshold is reached, with
+    its trace along the line in ``geometry``.
     """
 
     from shapely.geometry import LineString
@@ -335,7 +340,7 @@ def chargeable_stretches(s: Section) -> list[dict[str, Any]]:
     if not math.isfinite(threshold) or len(s.x) < 2:
         return []
     inside = (s.z[:, None] >= s.doi["chargeability"][None, :]) & (s.z[:, None] <= s.ground[None, :])
-    field = s.fields["chargeability"]
+    field = s.cell_fields["chargeability"]
     values = np.where(inside & np.isfinite(field), field, -np.inf)
     peaks = values.max(axis=0)
     reached = peaks >= threshold

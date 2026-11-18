@@ -461,22 +461,31 @@ def read_footprints(volume: PackageVolume, epsg: int, *, scope: str = IP3D_SCOPE
     return read_layer_in(path, None, epsg)
 
 
-def sample_volume(volume: PackageVolume, points: np.ndarray) -> dict[str, np.ndarray]:
+def sample_volume(
+    volume: PackageVolume, points: np.ndarray, *, cells: bool = False
+) -> dict[str, np.ndarray]:
     """Each of ``VOLUME_FIELDS`` at ``points`` (easting, northing, elevation): the value of the
     model cell holding each point, NaN where no cell does. Cells are read as inverted, not
-    interpolated."""
+    interpolated. With ``cells``, also the number of the cell holding each point (``cell``, -1
+    where none does) and its centre (``centre``: easting, northing, elevation), which a drawing
+    that interpolates between the cells' centres needs."""
 
     import pyvista as pv
 
     mesh = pv.read(volume.model)
     points = np.asarray(points, float).reshape(-1, 3)
-    cells = np.asarray(mesh.find_containing_cell(points)) if len(points) else np.zeros(0, int)
-    held = cells >= 0
+    ids = np.asarray(mesh.find_containing_cell(points)) if len(points) else np.zeros(0, int)
+    held = ids >= 0
     out = {}
     for name, candidates in VOLUME_FIELDS.items():
         values = np.full(len(points), np.nan)
         found = next((key for key in candidates if key in mesh.cell_data), None)
         if found is not None:
-            values[held] = np.asarray(mesh.cell_data[found], float)[cells[held]]
+            values[held] = np.asarray(mesh.cell_data[found], float)[ids[held]]
         out[name] = values
+    if cells:
+        centre = np.full((len(points), 3), np.nan)
+        if held.any():
+            centre[held] = np.asarray(mesh.cell_centers().points, float)[ids[held]]
+        out["cell"], out["centre"] = ids.astype(int), centre
     return out

@@ -1339,7 +1339,7 @@ def _two_by_two_line():
     surface at 1000 m; the package's ground stands 5 m higher."""
 
     from mining_pipeline.core.drilling.package_models import StationLine
-    from mining_pipeline.products.ip_section_display import cell_index
+    from mining_pipeline.products.ip_section_display import section_cells
 
     cells = pd.DataFrame(
         {
@@ -1371,7 +1371,7 @@ def _two_by_two_line():
         electrode_to=200.0,
         chargeable=10.0,
         display={
-            "cells": cell_index(cells),
+            "cells": section_cells(cells),
             "doi_surface": {"stations": [0.0, 200.0], "top": [50.0, 50.0], "pale": [60.0, 60.0]},
         },
     )
@@ -1381,10 +1381,10 @@ def _two_by_two_line():
     return SimpleNamespace(scene=scene), cells
 
 
-def test_the_ip_panels_draw_each_pixel_as_its_model_cell_on_the_package_ground():
-    """A section pixel takes the value of the model cell holding it, read at the model's own
-    elevation less the line's datum shift, as the drill calculation reads it: pixels either
-    side of a cell edge take one cell or the other, never a blend."""
+def test_the_ip_panels_read_each_pixel_s_cell_on_the_package_ground():
+    """A section pixel's cell is the model cell holding it, read at the model's own elevation
+    less the line's datum shift, as the drill calculation reads it: pixels either side of a cell
+    edge take one cell or the other, never a blend. The stretches and the DOI read these."""
 
     from mining_pipeline.products.drill_package_sections import ip_section_cells
 
@@ -1404,9 +1404,40 @@ def test_the_ip_panels_draw_each_pixel_as_its_model_cell_on_the_package_ground()
         assert set(np.unique(fields[name])) <= set(cells[name])
 
 
-def test_the_panels_draw_the_cell_values_unsmoothed_ip_and_susceptibility_alike(monkeypatch):
-    """Every geophysical panel hands its cell values to the image as they are: chargeability
-    within its line's columns and susceptibility alike, neither interpolated nor smoothed."""
+def test_the_ip_panels_draw_through_each_cell_centre_linear_between_on_the_package_ground():
+    """The IP panels are drawn interpolated between the line's cell centres in its station and
+    elevation, on the package's ground: at a centre the drawn value is the cell's, between two
+    centres it is linear (resistivity in log10), and beyond the outermost centres each pixel
+    keeps its containing cell's value."""
+
+    from mining_pipeline.products.drill_package_sections import ip_section_cells
+
+    drawing, cells = _two_by_two_line()
+    along = np.array([92.5, 95.0, 100.0, 105.0])
+    # The model's centres at 995 and 985 m stand at 1000 and 990 m on the package's ground; 1003
+    # m is above the model's top centres.
+    z = np.array([1003.0, 1000.0, 995.0, 990.0])[:, None] * np.ones(len(along))
+    fields, _ = ip_section_cells(drawing, 600000.0 + along, np.full(len(along), 5400000.0), z)
+    charge, rho = fields["chargeability_mv_v_display"], fields["resistivity_ohm_m_display"]
+    # At the centres exactly the cells' values.
+    assert [charge[1, 1], charge[1, 3], charge[3, 1], charge[3, 3]] == [2.0, 30.0, 7.0, 11.0]
+    assert [rho[1, 1], rho[1, 3], rho[3, 1], rho[3, 3]] == [100.0, 10.0, 1000.0, 50.0]
+    assert charge[1, 2] == pytest.approx(16.0) and charge[3, 2] == pytest.approx(9.0)
+    assert charge[2, 1] == pytest.approx(4.5)
+    assert rho[1, 2] == pytest.approx(np.sqrt(100.0 * 10.0))
+    assert rho[2, 1] == pytest.approx(np.sqrt(100.0 * 1000.0))
+    # The square's middle lies on one diagonal or the other, halfway between its two corners.
+    assert charge[2, 2] in (pytest.approx((2.0 + 11.0) / 2), pytest.approx((30.0 + 7.0) / 2))
+    # Half a cell beyond the first centre, and above the top centres, nothing is invented.
+    assert charge[:, 0].tolist() == [2.0, 2.0, 2.0, 7.0]
+    assert charge[0].tolist() == fields["chargeability_mv_v"][0].tolist()
+
+
+def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibility_alike(
+    monkeypatch,
+):
+    """Every geophysical panel hands the image its field interpolated between cell centres as it
+    is: chargeability within its line's columns and susceptibility alike, never smoothed."""
 
     from matplotlib.colors import LogNorm, Normalize
     from matplotlib.figure import Figure
@@ -1426,14 +1457,17 @@ def test_the_panels_draw_the_cell_values_unsmoothed_ip_and_susceptibility_alike(
     drawing.norms = {"chi": Normalize(0.0, 0.05)}
     drawing.chi_top = 0.05
     rng = np.random.default_rng(2)
-    cells = rng.choice([0.001, 0.02, 0.05], size=(12, 16))
-    charge = rng.choice([2.0, 7.0, 11.0, 30.0], size=(12, 16))
+    shown = rng.uniform(0.001, 0.05, size=(12, 16))
+    charge = rng.uniform(2.0, 30.0, size=(12, 16))
     pick = np.r_[np.zeros(12, int), np.full(4, -1)]
+    # The cells under each pixel go to the stretches, never to the image.
     sec = SimpleNamespace(
         fine={
-            "chi": cells,
+            "chi": np.zeros((12, 16)),
+            "chi_display": shown,
             "alpha:mag_doi": np.ones((12, 16)),
-            "chargeability_mv_v": charge,
+            "chargeability_mv_v": np.zeros((12, 16)),
+            "chargeability_mv_v_display": charge,
             "alpha:doi_ip_index": np.ones((12, 16)),
         },
         fine_pick=pick,
@@ -1450,14 +1484,15 @@ def test_the_panels_draw_the_cell_values_unsmoothed_ip_and_susceptibility_alike(
     sections.draw_panel(axes, None, drawing, sec, "chi")  # ty: ignore[invalid-argument-type]
     sections.draw_panel(axes, None, drawing, sec, "charge")  # ty: ignore[invalid-argument-type]
     chi, line_charge = drawn
-    assert chi is cells
+    assert chi is shown
     assert np.array_equal(line_charge[:, :12], charge[:, :12])
     assert np.isnan(line_charge[:, 12:]).all()
 
 
 def test_the_package_reads_susceptibility_from_the_finest_containing_cell(tmp_path):
-    """The drawn susceptibility and its DOI index are the containing cells' own values, as the
-    drill calculation reads them, and the finest cell read sets the magnetic DOI's median."""
+    """The susceptibility and its DOI index each pixel reads are the containing cells' own
+    values, as the drill calculation reads them, and the finest cell read sets the magnetic
+    DOI's median."""
 
     import pyvista as pv
 
@@ -1475,6 +1510,75 @@ def test_the_package_reads_susceptibility_from_the_finest_containing_cell(tmp_pa
     assert chi[:2].tolist() == [0.01, 0.05] and np.isnan(chi[2])
     assert doi[:2].tolist() == [0.1, 0.3]
     assert drawing.mag_core_m == pytest.approx(10.0)
+
+
+def test_the_susceptibility_is_drawn_through_each_cut_cell_s_centre_and_linear_between(tmp_path):
+    """A section through a 3-D magnetic model draws the susceptibility interpolated between the
+    centres of the cells it cuts: at a cut cell's centre the cell's own value, between two
+    centres linear, past the outermost centres each pixel its containing cell's value. The
+    cells under each pixel, which the stretch and DOI read, and the drill calculation's own
+    reading of the model are unchanged."""
+
+    import pyvista as pv
+
+    from mining_pipeline.core.drilling.package_models import sample_magnetics
+    from mining_pipeline.products.drill_package_sections import (
+        DISPLAY_STEP_M,
+        Section,
+        section_magnetics,
+    )
+
+    # Four 25 m cells along easting by three up, from 900 to 975 m; the section runs along
+    # easting through the cells' centres at northing 12.5 m.
+    grid = pv.ImageData(dimensions=(5, 2, 4), spacing=(25.0,) * 3, origin=(0.0, 0.0, 900.0))
+    centres = np.asarray(grid.cell_centers().points)
+    grid.cell_data["susceptibility_si"] = 0.001 * centres[:, 0] + 0.0001 * (centres[:, 2] - 900)
+    grid.cell_data["sensitivity_doi_index"] = np.full(grid.n_cells, 0.1)
+    path = tmp_path / "model.vtu"
+    grid.cast_to_unstructured_grid().save(path)
+    fxs = np.arange(1.25, 100.0, DISPLAY_STEP_M)
+    fzs = np.arange(901.25, 975.0, DISPLAY_STEP_M)
+    FX, FZ = np.meshgrid(fxs, fzs)
+    fair = np.zeros(FX.shape, bool)
+    points = np.c_[FX.ravel(), np.full(FX.size, 12.5), FZ.ravel()]
+    settings = SimpleNamespace(doi_fade_band=0.2, doi_fade_floor=1.0, doi_surface="deepest")
+    drawing = SimpleNamespace(
+        scene=SimpleNamespace(mag_paths=[path], mag_doi_level=0.4, settings=settings),
+        mag_core_m=np.inf,
+    )
+    sampled = section_magnetics(drawing, {"s": points})["s"]  # ty: ignore[invalid-argument-type]
+    sec = SimpleNamespace(
+        D=drawing, fxs=fxs, fzs=fzs, fair=fair, fground=np.full(len(fxs), 975.0), fine={},
+        mag_points=points,
+    )  # fmt: skip
+    Section.take_magnetics(sec, sampled)  # ty: ignore[invalid-argument-type]
+    shown, cells = sec.fine["chi_display"], sec.fine["chi"]
+
+    def chi(x, z):
+        return 0.001 * x + 0.0001 * (z - 900.0)
+
+    def at(frame, x, z):
+        return frame[int(np.argmin(abs(fzs - z))), int(np.argmin(abs(fxs - x)))]
+
+    # The pixels nearest the cut cells' centres (12.5 m along, 912.5 m and so on) lie 1.25 m
+    # off them; between centres the drawing is the plane through them, here exact.
+    for x in (13.75, 36.25, 61.25):
+        for z in (913.75, 936.25, 961.25):
+            assert at(shown, x, z) == pytest.approx(chi(x, z))
+    # Past the first and last centres along (12.5 and 87.5 m) and the top and bottom ones, each
+    # pixel keeps the cell holding it.
+    assert at(shown, 1.25, 936.25) == pytest.approx(chi(12.5, 937.5))
+    assert at(shown, 98.75, 913.75) == pytest.approx(chi(87.5, 912.5))
+    assert at(shown, 36.25, 973.75) == pytest.approx(chi(37.5, 962.5))
+    assert np.nanmin(shown) >= np.nanmin(cells) and np.nanmax(shown) <= np.nanmax(cells)
+    # The cells under each pixel are the containing cells', as the calculation reads them.
+    assert set(np.round(np.unique(cells), 9)) == set(
+        np.round(grid.cell_data["susceptibility_si"], 9)
+    )
+    calculation = sample_magnetics([path], {"s": points})["s"]
+    assert set(calculation) == {"chi", "doi", "size", "model", "per_model"}
+    assert np.array_equal(calculation["chi"], sampled["chi"])
+    assert np.array_equal(calculation["doi"], sampled["doi"])
 
 
 def test_the_package_settings_hold_no_display_smoothing():

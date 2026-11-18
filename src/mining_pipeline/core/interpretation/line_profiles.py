@@ -211,30 +211,42 @@ def grid_profile(path: Path, east, north) -> np.ndarray:
     return values
 
 
-def model_section(models: Sequence[SectionModel], points: np.ndarray) -> dict[str, np.ndarray]:
+def model_section(
+    models: Sequence[SectionModel], points: np.ndarray, *, cells: bool = False
+) -> dict[str, np.ndarray]:
     """The cells of ``models`` at ``points`` (easting, northing, elevation), as inverted.
 
     Where several models hold a point the one with the smallest cell there gives it, so a
     walking survey's fine core wins over a coarser block. Returns ``value``; ``doi``, the DOI
     index of that cell over its own model's level (a cell is resolved at or below 1, NaN where
     its model holds no index); and ``model``, the position in ``models`` of the model that gave
-    each point (-1 where none holds it)."""
+    each point (-1 where none holds it). With ``cells``, also the number of that cell in its
+    model (``cell``, -1 where none) and its centre (``centre``: easting, northing, elevation),
+    for a drawing that interpolates between the cells' centres."""
 
     points = np.asarray(points, float).reshape(-1, 3)
     value = np.full(len(points), np.nan)
     doi = np.full(len(points), np.nan)
     size = np.full(len(points), np.inf)
     which = np.full(len(points), -1)
+    cell = np.full(len(points), -1)
+    centre = np.full((len(points), 3), np.nan)
     for index, model in enumerate(models):
         fields: dict[str, tuple[str, ...]] = {"value": (model.field,)}
         if model.doi_field is not None:
             fields["doi"] = (model.doi_field,)
-        found = sample_cells([model.path], {"points": points}, fields, required=("value",))[
-            "points"
-        ]
+        found = sample_cells(
+            [model.path], {"points": points}, fields, required=("value",), cells=cells
+        )["points"]
         better = (found["model"] >= 0) & (found["size"] < size)
         value[better] = found["value"][better]
         doi[better] = found["doi"][better] / model.doi_level if "doi" in found else np.nan
         size[better] = found["size"][better]
         which[better] = index
-    return {"value": value, "doi": doi, "model": which}
+        if cells:
+            cell[better] = found["cell"][better]
+            centre[better] = found["centre"][better]
+    out = {"value": value, "doi": doi, "model": which}
+    if cells:
+        out |= {"cell": cell, "centre": centre}
+    return out

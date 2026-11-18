@@ -11,9 +11,9 @@ plan. A model whose lines measured chargeability over more than one decay window
 chargeability fit per window (``core.ip.package.PackageVolume``); each fit's lines are drawn with
 their own fit, and each fit has its own depth sheets, threshold and colour stretch. Each section
 is redrawn from the run's own model cells with the shared colour standard
-(``products.ip_section_display``): each pixel takes the value of the model cell that contains it,
-each line keeps its own colour stretch, and the depth of investigation follows the run's own
-rule. Every document closes with the package's Table 1 (``products.table1``) and the Methods and
+(``products.ip_section_display``): interpolated linearly between the model's cell centres for
+display, resistivity in log10, so every value drawn is a cell's; each line keeps its own colour
+stretch over its cells, and the depth of investigation follows the run's own rule. Every document closes with the package's Table 1 (``products.table1``) and the Methods and
 Sources sheets every package ends with, and beside the sheets lie the package's standard outputs
 (``products.ip_package_outputs``). Nothing here computes a scientific quantity.
 """
@@ -62,6 +62,7 @@ from mining_pipeline.products.ip_section_display import (
     DOI_LINE,
     DOI_MEDIAN_STATIONS,
     HALO,
+    INTERPOLATED_WORDS,
     Section,
     crop,
     decade_ticks,
@@ -499,7 +500,7 @@ def _line_notes(c: _Context, line, s: Section) -> list[str]:
         "and as deep as the panel then holds, in full colour; below the DOI line the model is the "
         "inversion's reference model rather than the readings'. Ground: the model's surface "
         f"({Path(str(meta.get('terrain_source') or 'station elevations')).stem}); ticks: "
-        "electrodes. Each pixel takes the value of the model cell that contains it.",
+        f"electrodes. Sections {INTERPOLATED_WORDS}.",
         "Run record: decision use "
         + str((meta.get("model_support") or {}).get("decision_use", "not recorded")).replace(
             "_", " "
@@ -604,10 +605,9 @@ def _volume_line_sheet(c: _Context, line, volume):
     charge, rho = s.scales["chargeability"], s.scales["resistivity"]
     meta = volume.metadata
     notes = [
-        f"Left: the line's 2.5-D model (run {line.run_id}), cell for cell as inverted. "
-        f"Right: the joint 3-D model of {', '.join(volume.lines)} (run {volume.run_id}), the "
-        "model cell under each point of the vertical plane through the line's stations, as "
-        "inverted"
+        f"Left: the line's 2.5-D model (run {line.run_id}). "
+        f"Right: the joint 3-D model of {', '.join(volume.lines)} (run {volume.run_id}) on the "
+        "vertical plane through the line's stations"
         + (
             f"; it holds the resistivity of {line.line_id} and the chargeability of "
             f"{', '.join(volume.chargeability_lines)} alone."
@@ -616,7 +616,9 @@ def _volume_line_sheet(c: _Context, line, volume):
             "whose receivers measured it over one decay window."
             if volume.fits > 1
             else "."
-        ),
+        )
+        + f" Both {INTERPOLATED_WORDS}, the 3-D model's between the centres of the cells the "
+        "plane cuts.",
         f"Both on the line's own colour stretch, so one colour is one value in both models: "
         f"chargeability {_palette('chargeability')}, linear {_value(charge.minimum)}-"
         f"{_value(charge.maximum)} mV/V; resistivity {_palette('resistivity')}, logarithmic "
@@ -1175,9 +1177,11 @@ def _facts(c: _Context, pdf_path: Path, area_paths: dict[str, Path], pages: list
         "pages": pages,
         "inputs": [{"path": str(path), "sha256": sha256_file(path)} for path in inputs],
         "qualification": "Presentation of finished 2.5-D DC/IP inversions: every section is "
-        "the run's own model, drawn cell for cell as inverted, with the "
-        "run's own DOI rule, chargeable threshold and fit records. A joint 3-D model is drawn "
-        "from its own cells and depth slices with its own DOI index, level, threshold and fit.",
+        "the run's own model, interpolated linearly between its cell centres for display only "
+        "(resistivity in log10), with the run's own DOI rule, chargeable threshold and fit "
+        "records. A joint 3-D model is drawn from its own cells, along a line interpolated "
+        "between the centres of the cells the section cuts and in its depth slices cell for "
+        "cell, with its own DOI index, level, threshold and fit.",
     }
 
 

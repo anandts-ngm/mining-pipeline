@@ -1,0 +1,106 @@
+"""A section is drawn interpolated linearly between the centres of its model's cells, never
+smoothed: through every centre's value exactly, never beyond the range of the centres around a
+point, never across cells that do not touch, and each point no triangle of touching cells covers
+keeps the value of the cell that contains it."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from mining_pipeline.products.section_interpolation import centre_mesh, cut_cells, drawn
+
+
+def _squares(along, elevation, size):
+    along, elevation = np.asarray(along, float), np.asarray(elevation, float)
+    half = np.broadcast_to(np.asarray(size, float) / 2.0, along.shape)
+    return np.c_[along - half, along + half, elevation - half, elevation + half]
+
+
+def test_the_drawing_passes_through_every_centre_and_is_linear_between_them():
+    along, elevation = np.meshgrid([5.0, 15.0, 25.0], [995.0, 985.0])
+    along, elevation = along.ravel(), elevation.ravel()
+    values = np.array([1.0, 4.0, 2.0, 8.0, 3.0, 6.0])
+    mesh = centre_mesh(along, elevation, _squares(along, elevation, 10.0))
+    at_centres = mesh.locate(along, elevation).interpolate(values)
+    assert at_centres.tolist() == values.tolist()
+    # Halfway along and halfway up an edge of the grid: the mean of its two ends.
+    located = mesh.locate([10.0, 20.0, 5.0], [995.0, 985.0, 990.0])
+    assert located.interpolate(values) == pytest.approx([2.5, 4.5, 4.5])
+    # In log10 between 10 and 1000 the middle is 100.
+    assert mesh.locate([10.0], [995.0]).interpolate([10.0, 1000.0, 1, 1, 1, 1], log=True) == (
+        pytest.approx([100.0])
+    )
+    # Equal centres give their value exactly, and nothing leaves the range of the centres.
+    points = np.random.default_rng(3).uniform([5.0, 985.0], [25.0, 995.0], (500, 2))
+    inside = mesh.locate(points[:, 0], points[:, 1]).interpolate(values)
+    assert np.isfinite(inside).all() and values.min() <= inside.min() <= inside.max() <= 8.0
+    flat = mesh.locate(points[:, 0], points[:, 1]).interpolate(np.full(6, 7.25))
+    assert (flat == 7.25).all()
+
+
+def test_beyond_the_outermost_centres_a_point_keeps_its_containing_cell():
+    along, elevation = np.meshgrid([5.0, 15.0], [995.0, 985.0])
+    along, elevation = along.ravel(), elevation.ravel()
+    values = np.array([1.0, 3.0, 5.0, 7.0])
+    mesh = centre_mesh(along, elevation, _squares(along, elevation, 10.0))
+    # Half a cell left of the first centre, above the top centres, and outside every cell.
+    located = mesh.locate([2.0, 10.0, 30.0], [995.0, 999.0, 995.0])
+    assert not located.inside.any()
+    assert drawn(located, values, [1.0, 3.0, np.nan]).tolist()[:2] == [1.0, 3.0]
+    assert np.isnan(drawn(located, values, [1.0, 3.0, np.nan])[2])
+
+
+def test_no_triangle_joins_cells_that_do_not_touch():
+    """Cells under a valley: the centres' hull spans the hollow between its two sides, but no
+    point there is interpolated between cells 100 m apart."""
+
+    # Two blocks of 10 m cells at 0-20 and 110-130 m along, 980-1000 m, on a 90 m cell between
+    # them reaching up to 985 m.
+    along = np.array([5.0, 15.0, 5.0, 15.0, 115.0, 125.0, 115.0, 125.0, 65.0])
+    elevation = np.array([995.0, 995.0, 985.0, 985.0, 995.0, 995.0, 985.0, 985.0, 940.0])
+    size = np.array([10.0] * 8 + [90.0])
+    values = np.array([1.0] * 4 + [9.0] * 4 + [5.0])
+    mesh = centre_mesh(along, elevation, _squares(along, elevation, size))
+    assert not mesh.kept.all()
+    # Over the valley floor, above the 90 m cell's top, no triangle is drawn.
+    assert not mesh.locate([65.0, 40.0], [990.0, 992.0]).inside.any()
+    # Inside the cells that touch, the drawing is between their centres.
+    assert mesh.locate([10.0], [990.0]).interpolate(values) == pytest.approx([1.0])
+
+
+def test_a_cut_section_interpolates_each_model_among_its_own_cells():
+    """Two models side by side along a section: each is drawn between its own cells' centres,
+    so the step between them stays where one model gives way to the other."""
+
+    # 10 m cells in two rows (980-990 and 990-1000 m), the first model's two columns at 0-20 m
+    # along a section in easting, the second model's at 20-40 m; values change along only.
+    step = 2.5
+    a, z = np.meshgrid(np.arange(0.0, 40.0, step) + step / 2, np.arange(980.0, 1000.0, step) + 1.25)
+    a, z = a.ravel(), z.ravel()
+    column, upper = np.floor(a / 10.0).astype(int), (z > 990.0).astype(int)
+    centre = np.c_[column * 10.0 + 5.0, np.zeros(len(a)), 985.0 + 10.0 * upper]
+    value = np.array([1.0, 3.0, 100.0, 300.0])[column]
+    model = (column >= 2).astype(int)
+    out = cut_cells(
+        a, z, np.c_[a, np.zeros(len(a))], model, column * 2 + upper, centre, {"v": value},
+        step=step,
+    )["v"]  # fmt: skip
+    row = np.isclose(z, 988.75)
+    shown = dict(zip(np.round(a[row], 2), out[row], strict=True))
+    # Between the first model's centres at 5 and 15 m along, linear.
+    assert shown[6.25] == pytest.approx(1.0 + 2.0 * 1.25 / 10.0)
+    assert shown[13.75] == pytest.approx(1.0 + 2.0 * 8.75 / 10.0)
+    # Past a model's last centre each pixel keeps its cell's value, never a blend of the two.
+    assert shown[18.75] == 3.0 and shown[21.25] == 100.0
+    assert shown[28.75] == pytest.approx(100.0 + 200.0 * 3.75 / 10.0)
+    # At a cut cell's centre in the section the drawing is the cell's own value, and halfway up
+    # to the centre above it the mean of the two.
+    along, up = np.r_[a, 5.0, 5.0], np.r_[z, 985.0, 990.0]
+    rise = np.r_[value + 0.5 * upper, 1.0, 1.0]
+    at = cut_cells(
+        along, up, np.c_[along, np.zeros(len(along))], np.r_[model, 0, 0],
+        np.r_[column * 2 + upper, 0, 0], np.r_[centre, [[5.0, 0.0, 985.0]] * 2], {"w": rise},
+        step=step,
+    )["w"]  # fmt: skip
+    assert at[-2] == 1.0 and at[-1] == pytest.approx(1.25)

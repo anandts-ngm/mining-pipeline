@@ -1160,10 +1160,14 @@ def methods(D: PackageDrawing) -> list[str]:
         "Geophysics: the nearest declared 2.5-D IP section within its lateral support, at its "
         "own elevations shifted per station to the package's terrain, between the line's first "
         "and last electrode; the declared scalar susceptibility models, the finest cell where "
-        f"several reach a point. Drawn cell for cell on a {DISPLAY_STEP_M:g} m section grid: "
-        "each pixel takes the value of the model cell that contains it, as the drill calculation "
-        "reads the models, so chargeability, resistivity and susceptibility are drawn alike, "
-        "neither interpolated nor smoothed."
+        f"several reach a point. Drawn on a {DISPLAY_STEP_M:g} m section grid, interpolated "
+        "linearly for display between the centres of the model cells: an IP line's cells in its "
+        "station and elevation (resistivity in log10), the magnetic models' cells the section "
+        "cuts, each model among its own, so chargeability, resistivity and susceptibility are "
+        "drawn alike and every value, peak and low drawn is a cell's; the half-cell beyond the "
+        "outermost centres takes its containing cell's value, and nothing is smoothed. The colour "
+        "stretches, the chargeable threshold, the depths of investigation and every value quoted "
+        "are the cells' own, read as the drill calculation reads the models."
     )
     ip_rule = (
         "the base of the deepest admitted cell"

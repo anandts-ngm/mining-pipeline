@@ -481,7 +481,7 @@ def test_table_1_gathers_each_lines_array_readings_fits_and_the_3d_model(tmp_pat
     assert "L1: pole-pole array" not in held(table1.SAMPLING)
 
 
-def test_a_chargeable_stretch_is_where_the_section_reaches_its_threshold_inside_its_doi():
+def test_a_chargeable_stretch_is_where_the_section_s_cells_reach_its_threshold_inside_its_doi():
     from mining_pipeline.products.ip_package_outputs import chargeable_stretches
 
     x = np.arange(0.0, 100.1, DISPLAY)
@@ -500,9 +500,11 @@ def test_a_chargeable_stretch_is_where_the_section_reaches_its_threshold_inside_
         line_id="L1", run_id="run", chargeable_mv_v=10.0, stations=stations,
         electrode_from=0.0, electrode_to=100.0,
     )  # fmt: skip
+    # The stretches are read from the cells under each pixel, not from the drawing interpolated
+    # between their centres, whose values here never reach the threshold.
     section = SimpleNamespace(
-        line=line, x=x, z=z, ground=ground, fields={"chargeability": field},
-        doi={"chargeability": np.full(x.size, 950.0)},
+        line=line, x=x, z=z, ground=ground, fields={"chargeability": np.full_like(field, 5.0)},
+        cell_fields={"chargeability": field}, doi={"chargeability": np.full(x.size, 950.0)},
     )  # fmt: skip
     (stretch,) = chargeable_stretches(section)  # ty: ignore[invalid-argument-type]
     assert (stretch["from_m"], stretch["to_m"]) == (25.0 - DISPLAY / 2, 47.5 + DISPLAY / 2)
@@ -681,12 +683,10 @@ def _refined_cells() -> pd.DataFrame:
     )
 
 
-def test_a_section_pixel_takes_exactly_the_value_of_the_cell_that_contains_it():
-    from mining_pipeline.products.ip_section_display import cell_index, line_section
+def test_a_point_reads_the_cell_that_contains_it_either_side_of_a_cell_edge():
+    from mining_pipeline.products.ip_section_display import cell_index
 
-    cells = _refined_cells()
-    index = cell_index(cells)
-    # Either side of a cell edge a point reads one cell or the other, never a blend of both.
+    index = cell_index(_refined_cells())
     assert index.at([23.6, 23.8, 33.6, 33.8], [999.0, 999.0, 989.9, 990.1]).tolist() == [
         0,
         1,
@@ -694,29 +694,80 @@ def test_a_section_pixel_takes_exactly_the_value_of_the_cell_that_contains_it():
         2,
     ]
     assert index.at([3.6, 43.8, 20.0], [990.0, 990.0, 1000.5]).tolist() == [-1, -1, -1]
+
+
+def _grid_line():
+    """A line over four by three 10 m cells under flat ground at 1000 m, centres at 5-35 m along
+    and 995, 985 and 975 m, so the 2.5 m display grid laid from the first electrode at 5 m has a
+    pixel on every centre. Chargeability rises 1 mV/V a metre along and 0.5 a metre down;
+    resistivity is ten times larger with each cell along."""
+
+    along, depth = np.meshgrid(np.arange(5.0, 40.0, 10.0), np.arange(5.0, 30.0, 10.0))
+    along, depth = along.ravel(), depth.ravel()
+    cells = pd.DataFrame(
+        {
+            "along_m": along,
+            "elevation_m": GROUND - depth,
+            "depth_m": depth,
+            "cell_m": 10.0,
+            "chargeability_mv_v": along + depth / 2,
+            "resistivity_ohm_m": 10.0 ** (1.0 + (along - 5.0) / 10.0),
+        }
+    )
     line = SimpleNamespace(
         cells=cells,
         electrode_from=5.0,
-        electrode_to=42.5,
-        stations=pd.DataFrame({"station_m": [5.0, 42.5]}),
+        electrode_to=40.0,
+        stations=pd.DataFrame({"station_m": [5.0, 40.0]}),
         bounds=None,
         admitted=lambda quantity: np.ones(len(cells), bool),
     )
+    return line, cells
+
+
+def test_a_section_is_drawn_through_every_cell_centre_and_linear_between_them():
+    """Interpolated for display between the cells' centres: at a centre the drawn value is the
+    cell's own, between two centres it is linear (resistivity in log10), beyond the outermost
+    centres each point keeps its containing cell's value and above the ground nothing is drawn.
+    The cell under each pixel is kept beside the drawing for every quoted value."""
+
+    from mining_pipeline.products.ip_section_display import line_section
+
+    line, cells = _grid_line()
     s = line_section(line)
 
-    def containing(x, z, column):
-        low = cells.along_m - cells.cell_m / 2, cells.elevation_m - cells.cell_m / 2
-        held = (low[0] <= x) & (x < low[0] + cells.cell_m)
-        held &= (low[1] <= z) & (z < low[1] + cells.cell_m)
-        return float(cells[column][held].iloc[0]) if held.any() and z <= 1000.0 else np.nan
+    def at(name, x, z, frame=None):
+        frame = s.fields if frame is None else frame
+        return frame[name][int(np.flatnonzero(np.isclose(s.z, z))[0]), int(np.argmin(abs(s.x - x)))]
 
-    for name, column in (
-        ("chargeability", "chargeability_mv_v"),
-        ("resistivity", "resistivity_ohm_m"),
-    ):
-        expected = np.array([[containing(x, z, column) for x in s.x] for z in s.z])
-        assert np.array_equal(s.fields[name], expected, equal_nan=True)
-        assert set(np.unique(s.fields[name][np.isfinite(s.fields[name])])) == set(cells[column])
+    for cell in cells.itertuples():
+        assert at("chargeability", cell.along_m, cell.elevation_m) == cell.chargeability_mv_v
+        assert at("resistivity", cell.along_m, cell.elevation_m) == cell.resistivity_ohm_m
+    # Halfway between two centres along and up: the mean, resistivity the mean of its log10.
+    assert at("chargeability", 10.0, 995.0) == pytest.approx(10.0 + 2.5)
+    assert at("chargeability", 7.5, 995.0) == pytest.approx(7.5 + 2.5)
+    assert at("chargeability", 15.0, 990.0) == pytest.approx(15.0 + 5.0)
+    assert at("resistivity", 10.0, 995.0) == pytest.approx(10.0**1.5)
+    assert at("resistivity", 30.0, 985.0) == pytest.approx(10.0**3.5)
+    # Beyond the last centre along (35 m) and above the top centres (995 m) nothing is invented:
+    # each point keeps the value of the cell holding it.
+    assert at("chargeability", 37.5, 985.0) == 35.0 + 7.5
+    assert at("chargeability", 15.0, 997.5) == 15.0 + 2.5
+    drawn = s.fields["chargeability"][np.isfinite(s.fields["chargeability"])]
+    assert drawn.min() >= cells.chargeability_mv_v.min()
+    assert drawn.max() <= cells.chargeability_mv_v.max()
+    # The cells under each pixel stay as inverted, for the values a page quotes.
+    assert at("chargeability", 10.0, 995.0, s.cell_fields) in (7.5, 17.5)
+    held = s.cell_fields["resistivity"][np.isfinite(s.cell_fields["resistivity"])]
+    assert set(np.unique(held)) == set(cells.resistivity_ohm_m)
+    # Where the model's surface lies 4 m below its top cells' tops, nothing is drawn above it.
+    lowered = SimpleNamespace(**{**vars(line), "cells": cells.assign(depth_m=cells.depth_m - 4.0)})
+    low = line_section(lowered)
+    assert np.allclose(low.ground, GROUND - 4.0)
+    for frame in (low.fields, low.cell_fields):
+        assert np.isnan(frame["chargeability"][low.z > GROUND - 4.0]).all()
+        # The cells end at 40 m along, where the last electrode stands.
+        assert np.isfinite(frame["chargeability"][low.z == 995.0][:, low.x < 40.0]).all()
 
 
 def test_the_run_s_own_ip_model_page_paints_its_cells_where_they_lie():
@@ -966,16 +1017,28 @@ def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path
     )
     assert "Line_L1_3D_Model" in area and "ip-3d_3D_Depth_025m" in area
 
-    # The 3-D panel holds the model's cells along the line on the line's own frame and stretch,
-    # with its DOI where the resolved cells end (850 m) and the 3-D run's threshold.
+    # The 3-D panel holds the model along the line on the line's own frame and stretch, with its
+    # DOI where the resolved cells end (850 m) and the 3-D run's threshold.
     line = read_runs([line_run], EPSG)[0]
     s = line_section(line)
     v = volume_section(line, s, read_volumes(volume_run)[0])
     assert v.scales is s.scales and v.line.chargeable_mv_v == 17.5
     column = int(np.argmin(np.abs(s.x - 250.0)))
-    upper, lower = np.argmin(np.abs(s.z - 950.0)), np.argmin(np.abs(s.z - 800.0))
-    assert v.fields["chargeability"][upper, column] == 30.0
-    assert v.fields["chargeability"][lower, column] == 5.0
+
+    def row(z):
+        return int(np.flatnonzero(np.isclose(s.z, z))[0])
+
+    # At the centres of the 25 m cells either side of the step at 900 m (887.5 and 912.5 m) the
+    # drawing is the cells' own 5 and 30 mV/V, and between them linear, resistivity in log10;
+    # the cells under each pixel are kept as inverted.
+    charge, rho = v.fields["chargeability"][:, column], v.fields["resistivity"][:, column]
+    assert charge[row(950.0)] == 30.0 and charge[row(800.0)] == 5.0
+    assert charge[row(912.5)] == 30.0 and charge[row(887.5)] == 5.0
+    assert charge[row(900.0)] == pytest.approx(17.5)
+    assert charge[row(905.0)] == pytest.approx(5.0 + (30.0 - 5.0) * (905.0 - 887.5) / 25.0)
+    assert rho[row(912.5)] == 1000.0 and rho[row(900.0)] == pytest.approx(10.0**2.5)
+    assert v.cell_fields["chargeability"][row(902.5), column] == 30.0
+    assert v.cell_fields["chargeability"][row(897.5), column] == 5.0
     assert v.doi["chargeability"][column] == pytest.approx(850.0, abs=DISPLAY)
 
 

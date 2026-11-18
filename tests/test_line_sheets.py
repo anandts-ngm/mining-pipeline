@@ -101,6 +101,61 @@ def test_the_finest_cell_gives_a_point_where_magnetic_models_overlap(tmp_path):
     # Each cell's DOI index is read against its own model's level: resolved at or below 1.
     assert found["doi"][:2] == pytest.approx([0.5, 1.5])
     assert np.isnan(found["value"][2])
+    # The cell and its centre come with each point where a drawing asks for them.
+    placed = line_profiles.model_section(models, np.array([[25, 25, 25], [75, 75, 75]]), cells=True)
+    assert placed["centre"].tolist() == [[25.0, 25.0, 25.0], [75.0, 75.0, 75.0]]
+    assert (placed["cell"] >= 0).all() and placed["value"] == pytest.approx([0.01, 0.05])
+
+
+def test_the_magnetic_panel_is_drawn_between_the_centres_of_the_cells_the_line_cuts(tmp_path):
+    """The 3-D magnetic model under a line is drawn interpolated between the centres of the
+    cells its vertical plane cuts: the cell's own value at a centre, linear between, each
+    pixel's containing cell past the outermost centres; its stretch is the cells'."""
+
+    from types import SimpleNamespace
+
+    import pyvista as pv
+
+    from mining_pipeline.products.ip_section_display import DISPLAY_STEP_M
+    from mining_pipeline.products.line_sheets import _magnetic_panel
+
+    # 25 m cells along the line's easting, 900-1000 m up, the line through their centres.
+    grid = pv.ImageData(
+        dimensions=(9, 2, 5), spacing=(25.0,) * 3, origin=(E0 - 50.0, N0 - 12.5, 900.0)
+    )
+    centres = np.asarray(grid.cell_centers().points)
+    grid.cell_data["susceptibility_si"] = 0.001 * (centres[:, 0] - E0) + 0.0001 * centres[:, 2]
+    grid.cell_data["sensitivity_doi_index"] = np.full(grid.n_cells, 0.1)
+    path = tmp_path / "model.vtu"
+    grid.cast_to_unstructured_grid().save(str(path))
+    model = line_profiles.SectionModel(
+        "mag-r1", path, "susceptibility_si", "sensitivity_doi_index", 0.2
+    )
+    along = np.arange(0.0, 151.0, 50.0)
+    stations = pd.DataFrame({"station_m": along, "easting": E0 + along, "northing": N0})
+    sheet = SimpleNamespace(magnetic_models=[model], line=SimpleNamespace(stations=stations))
+    x = np.arange(0.0, 150.1, DISPLAY_STEP_M)
+    z = np.arange(902.5, 1000.0, DISPLAY_STEP_M)
+    s = SimpleNamespace(
+        x=x, z=z, ground=np.full(len(x), 1000.0), stations=stations.station_m.to_numpy(float)
+    )
+    panel, used = _magnetic_panel(sheet, s)  # ty: ignore[invalid-argument-type]
+    assert panel is not None and used == ["mag-r1"]
+
+    def chi(along, elevation):
+        return 0.001 * along + 0.0001 * elevation
+
+    def at(along, elevation):
+        return panel.field[int(np.argmin(abs(z - elevation))), int(np.argmin(abs(x - along)))]
+
+    # At a centre the cell's own value; between the centres the plane through them, here exact.
+    assert at(62.5, 937.5) == chi(62.5, 937.5)
+    assert at(50.0, 925.0) == pytest.approx(chi(50.0, 925.0))
+    assert at(100.0, 960.0) == pytest.approx(chi(100.0, 960.0))
+    # Past the top centres (987.5 m) each pixel keeps its cell's value.
+    assert at(62.5, 997.5) == pytest.approx(chi(62.5, 987.5))
+    # The stretch is over the cells, as before.
+    assert panel.scale.maximum <= float(np.max(grid.cell_data["susceptibility_si"]))
 
 
 def test_a_grid_is_read_cell_by_cell_under_the_line(tmp_path):
