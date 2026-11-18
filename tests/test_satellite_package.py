@@ -293,3 +293,14 @@ def test_every_map_takes_its_whole_panel(tmp_path, monkeypatch):
     assert maps and not [(panel.sheet, panel.title) for panel in maps if panel.shrunk]
     (pdf,) = (tmp_path / "out" / "package").glob("*.pdf")
     assert a4_landscape(pdf)
+
+
+def test_a_lone_panel_takes_the_whole_map_region_whatever_the_licence_shape():
+    from mining_pipeline.products import satellite_sheets
+
+    wide, tall = satellite_sheets._rects(1, 4.0), satellite_sheets._rects(1, 0.5)
+    # The panel is the region less the graticule's margins and title, for every frame shape;
+    # the frame is widened to it (sheet_package.to_panel), so no part of the sheet is left empty.
+    assert wide == tall
+    (left, _, width, height), (x0, _, w, h) = wide[0], satellite_sheets.REGION
+    assert left + width == pytest.approx(x0 + w) and width > 0.9 * w and height > 0.8 * h

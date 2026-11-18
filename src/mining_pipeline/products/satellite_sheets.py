@@ -527,7 +527,9 @@ def _rects(
 ) -> list[tuple[float, float, float, float]]:
     """``count`` map panels of width over height ``aspect`` laid out in rows and columns over
     ``REGION``, as large as they can be, each with room for its title above and ``below`` inches
-    beneath it (a colour bar). One panel keeps room for the graticule's labels."""
+    beneath it (a colour bar). One panel keeps room for the graticule's labels and takes the
+    whole region, its frame widened to the panel's shape (``sheet_package.to_panel``) as every
+    package's maps are, so a wide licence does not leave half the sheet empty."""
 
     width_in, height_in = map_sheets.SHEET_SIZE_IN
     x0, y0, w, h = REGION
@@ -535,11 +537,9 @@ def _rects(
     if count == 1:
         left, bottom = 0.45, 0.45
         room_w, room_h = w * width_in - left, h * height_in - bottom - title - below
-        pw = min(room_w, room_h * aspect)
-        ph = pw / aspect
-        x = x0 * width_in + left + (room_w - pw) / 2
-        y = (y0 + h) * height_in - title - ph
-        return [(x / width_in, y / height_in, pw / width_in, ph / height_in)]
+        x = x0 * width_in + left
+        y = (y0 + h) * height_in - title - room_h
+        return [(x / width_in, y / height_in, room_w / width_in, room_h / height_in)]
     best: tuple[float, float, int] | None = None
     for columns in range(1, count + 1):
         rows = math.ceil(count / columns)
