@@ -15,7 +15,13 @@ from pyproj import CRS
 
 from mining_pipeline.core.datasets.scientific_contract import ScientificDatasetContract
 from mining_pipeline.core.model_support import DIAGNOSTIC_ONLY, ModelSupport
-from mining_pipeline.core.spatial.model_surfaces import decode_surface, triangle_arrays
+from mining_pipeline.core.spatial.model_surfaces import (
+    DELTA_VARINT_FACES,
+    QUANTIZED_VERTICES,
+    decode_surface,
+    pack_indices,
+    triangle_arrays,
+)
 
 SCENE_SCHEMA = "scientific-scene/1"
 
@@ -42,36 +48,85 @@ def _dataset_reference(value):
     return contract.model_dump(mode="json"), contract.fingerprint()
 
 
+#: The largest step a quantised vertex may take along any axis, so no vertex is drawn more than
+#: half of it, 2.5 cm, from where it was computed. Every mesh the view draws is contoured or
+#: laid out on cells of 12.5 m or more (the finest: a 25 m model contoured on a grid twice as fine,
+#: and the 2.5-D sections' 12.5 m cells), so the step is at most 0.4 % of the finest cell.
+MAX_QUANTIZATION_STEP_M = 0.05
+#: The steps a 16-bit position takes across its mesh's bounding box.
+QUANTIZATION_STEPS = 65535
+#: A quantised mesh's origin and step are whole multiples of 2^-10 m (just under a millimetre), so
+#: every decoded position, origin + steps x step, is exact in float64 wherever it is computed (the
+#: page, the OMF writer, the native viewer) and holds no more significant bits than the float32
+#: offsets it replaces, which keeps the OMF file's compressed arrays as short. The step is the
+#: least multiple that spans the box in 65,535 steps, so a vertex still moves at most half a step.
+QUANTIZATION_GRID_M = 2.0**-10
+
+
+def _world_vector(record, key):
+    value = np.asarray(record.get(key), dtype=float)
+    if value.shape != (3,) or not np.isfinite(value).all():
+        raise ValueError(f"scene surface requires a finite float64 {key}")
+    return value
+
+
 def encode_display_surface(points, faces):
-    """Subtract a float64 world origin before the display-only float32 conversion."""
+    """A display mesh as the page stores it: each vertex as three 16-bit steps within the mesh's
+    bounding box where a step of ``MAX_QUANTIZATION_STEP_M`` or less spans it on every axis,
+    else as float32 offsets from the box's centre (a float64 origin, so the float32 values stay
+    small); its triangle indices as varints of their changes (``pack_indices``). The positions
+    are display-only: the models' cells stay the data, and ``coordinate_rounding_m`` records the
+    furthest any vertex was moved."""
+
     points, faces = triangle_arrays(points, faces)
-    origin = (points.min(axis=0) + points.max(axis=0)) / 2 if len(points) else np.zeros(3)
-    local = (points - origin).astype("<f4")
-    if not np.isfinite(local).all():
-        raise ValueError("surface coordinates exceed scene precision range")
-    packed_points, packed_faces = local.tobytes(), faces.astype("<u4").tobytes()
+    low = points.min(axis=0) if len(points) else np.zeros(3)
+    high = points.max(axis=0) if len(points) else np.zeros(3)
+    grid = QUANTIZATION_GRID_M
+    corner = np.floor(low / grid) * grid
+    step = np.ceil((high - corner) / QUANTIZATION_STEPS / grid) * grid
+    if len(points) and (step <= MAX_QUANTIZATION_STEP_M).all():
+        scaled = np.divide(points - corner, step, out=np.zeros_like(points), where=step > 0)
+        steps = np.clip(np.rint(scaled), 0, QUANTIZATION_STEPS).astype("<u2")
+        decoded = corner + steps * step
+        packed_points = steps.tobytes()
+        placement = {
+            "encoding": QUANTIZED_VERTICES,
+            "quantization_origin_m": corner.tolist(),
+            "quantization_step_m": step.tolist(),
+        }
+    else:
+        origin = (low + high) / 2
+        local = (points - origin).astype("<f4")
+        if not np.isfinite(local).all():
+            raise ValueError("surface coordinates exceed scene precision range")
+        decoded = local + origin
+        packed_points = local.tobytes()
+        placement = {"encoding": "local_float32", "render_origin_m": origin.tolist()}
+    packed_faces = pack_indices(faces)
     return {
         "vertices": base64.b64encode(packed_points).decode("ascii"),
         "faces": base64.b64encode(packed_faces).decode("ascii"),
-        "encoding": "local_float32",
-        "render_origin_m": origin.tolist(),
+        **placement,
+        "face_encoding": DELTA_VARINT_FACES,
         "geometry_sha256": hashlib.sha256(packed_points + packed_faces).hexdigest(),
-        "coordinate_rounding_m": float(np.max(np.abs(points - (local + origin))))
-        if points.size
-        else 0.0,
+        "coordinate_rounding_m": float(np.max(np.abs(points - decoded))) if points.size else 0.0,
         "geometry_authority": "display_only",
     }
 
 
 def decode_display_surface(record):
-    """Read local scene surfaces and existing absolute-coordinate HTML records."""
+    """A scene surface's world positions and triangles, from any encoding a page holds: 16-bit
+    steps within its box, float32 offsets from a float64 origin, or the absolute float32
+    coordinates of views written before either."""
     points, faces = decode_surface(record)
     encoding = record.get("encoding", "absolute_float32")
-    if encoding == "local_float32":
-        origin = np.asarray(record.get("render_origin_m"), dtype=float)
-        if origin.shape != (3,) or not np.isfinite(origin).all():
-            raise ValueError("local scene surface requires a finite float64 world origin")
-        points = points + origin
+    if encoding == QUANTIZED_VERTICES:
+        step = _world_vector(record, "quantization_step_m")
+        if (step < 0).any() or (step > MAX_QUANTIZATION_STEP_M).any():
+            raise ValueError("quantised scene surface step lies outside its tolerance")
+        points = _world_vector(record, "quantization_origin_m") + points * step
+    elif encoding == "local_float32":
+        points = points + _world_vector(record, "render_origin_m")
     elif encoding != "absolute_float32":
         raise ValueError(f"unsupported scene surface encoding: {encoding}")
     return points, faces

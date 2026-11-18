@@ -71,7 +71,7 @@ CHECKS = r"""
   result.goto=[...document.getElementById('goto').options].map(o=>o.textContent);
   result.areas=[...document.querySelectorAll('details.area-group>summary')].map(s=>s.textContent.trim());
   result.headings=[...document.querySelectorAll('#layers-geophysics .grpnote b')].map(b=>b.textContent);
-  for(const id of ['toolbar','hud','legend','labels','coords','compass'])sweep(id,document.getElementById(id));
+  for(const id of ['toolbar','hud','legend','labels','coords','compass','minimap'])sweep(id,document.getElementById(id));
   check('title',document.title);
   // Every ground image with its legend, and every drill-log channel with its own.
   const drape=document.getElementById('drape');
@@ -84,6 +84,9 @@ CHECKS = r"""
    ...drillLogs.picks.map(p=>p.key),...overlayBufs.map(m=>`overlay:${m.ov}:${m.ri}`)];
   for(const key of new Set(keys)){inspector.inspect(key);const panel=document.getElementById('feature-inspector');
    for(const details of panel.querySelectorAll('details'))details.open=true;sweep('details '+key,panel);}
+  // A shell isolated: the banner, the legend's note and the menu a right-click opens.
+  if(S.bodies.length){isolate('body',0);sweep('isolation',document.getElementById('isolation'));sweep('legend isolated',document.getElementById('legend'));
+   openMenu(canvas.width/2,canvas.height/2);sweep('menu',document.getElementById('context-menu'));closeMenu();showAll();}
   document.querySelector('#feature-inspector button')?.click();
   document.getElementById('parts-table')?.click();sweep('parts',document.getElementById('panel'));
   const about=document.getElementById('about');about.showModal();sweep('about',about);about.close();

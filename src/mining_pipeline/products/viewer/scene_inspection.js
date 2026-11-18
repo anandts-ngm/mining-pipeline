@@ -446,8 +446,9 @@ const SceneInspection = (() => {
                     if (priority)
                         gl.clear(gl.DEPTH_BUFFER_BIT);
                     for (const entry of entries.slice(1)) {
-                        // A shell shown while its geometry is still loading has nothing to pick yet.
-                        if (entry.priority !== priority || !entry.shown() || !entry.mesh?.count)
+                        // A shell shown while its geometry is still loading has nothing to pick yet,
+                        // and a ghost (drawn faint while another layer is isolated) is never picked.
+                        if (entry.priority !== priority || !entry.shown() || !entry.mesh?.count || view.ghost?.(entry.key))
                             continue;
                         gl.depthFunc(entry.key.startsWith('interval:') || entry.key.startsWith('point:') ? gl.LEQUAL : gl.LESS);
                         const mesh = entry.mesh, id = entry.id;
@@ -483,7 +484,9 @@ const SceneInspection = (() => {
             }
             return true;
         }
-        function pick(x, y) {
+        // ``accept`` keeps to the features whose key it accepts (a shell, say), so a nearer hole
+        // or outline does not win the pick.
+        function pick(x, y, accept) {
             const rect = canvas.getBoundingClientRect();
             if (x < rect.left || y < rect.top || x >= rect.right || y >= rect.bottom)
                 return null;
@@ -503,7 +506,7 @@ const SceneInspection = (() => {
                         if (d > radius ** 2)
                             continue;
                         const index = 4 * (row * width + col), entry = entries[decodeId(pixels.subarray(index, index + 4))];
-                        if (!entry)
+                        if (!entry || (accept && !accept(entry.key)))
                             continue;
                         if (!best || (entry.priority && !best.priority) || (entry.priority === best.priority && d < distance)) {
                             best = entry;
@@ -562,6 +565,20 @@ const SceneInspection = (() => {
             close.setAttribute("aria-label", "Back to overview");
             close.addEventListener("click", clear);
             header.append(close);
+            // What the page offers to do with the feature (isolating a shell), under its heading.
+            const actions = options.actions?.(entry.key) || [];
+            if (actions.length) {
+                const row = document.createElement("div");
+                row.className = "actions";
+                for (const action of actions) {
+                    const button = document.createElement("button");
+                    button.type = "button";
+                    button.textContent = say(action.label);
+                    button.addEventListener("click", action.run);
+                    row.append(button);
+                }
+                panel.append(row);
+            }
             function rows(items, parent) {
                 const list = document.createElement("dl");
                 for (const [label, item] of items) {
@@ -675,7 +692,12 @@ const SceneInspection = (() => {
             } });
         return { inspect: (key) => { const entry = keys.get(key); if (entry?.shown())
                 show(entry); }, changed: () => { if (pinned && !pinned.shown())
-                clear(); }, pick, setIntervals, setOverlays };
+                clear(); }, pick, setIntervals, setOverlays,
+            // The open details again, after what they offer to do has changed.
+            refresh: () => { if (pinned) {
+                displayed = null;
+                show(pinned, false);
+            } } };
     }
     function safeLink(value) {
         if (typeof value !== 'string' || !value.trim() || /[\x00-\x20\\]/.test(value))

@@ -83,8 +83,13 @@ const SceneCamera = (() => {
             if (!point.every(Number.isFinite) || !Number.isFinite(extent) || extent <= 0) return;
             target=point.slice();distance=extent*1.6;
         }
+        // Look at a point from where the camera is turned and how far off it is now.
+        function lookAt(point: number[]) {
+            if (point.length !== 3 || !point.every(Number.isFinite)) return;
+            target=point.slice();
+        }
         reset();
-        return {view, rotate, pan, zoom, pointAt, reset, orient, frame, get distance() { return distance; },
+        return {view, rotate, pan, zoom, pointAt, reset, orient, frame, lookAt, get distance() { return distance; },
             get yaw() { return yaw; }, get pitch() { return pitch; }, get target() { return target.slice(); }, fov: FOV};
     }
     type SceneCameraView = ReturnType<typeof create>;

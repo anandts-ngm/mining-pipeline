@@ -115,12 +115,16 @@ def test_scene_terrain_preserves_original_validity():
     assert grid["planning_authority"] is False
 
 
-def test_scene_gpu_encoding_preserves_centimetre_geometry(tmp_path, monkeypatch):
+def test_scene_gpu_encoding_holds_every_vertex_within_half_its_step(tmp_path, monkeypatch):
     scene, points = _written_scene(tmp_path, monkeypatch)
     record = scene["bodies"][0]
-    encoded = np.frombuffer(base64.b64decode(record["vertices"]), dtype="<f4").reshape(-1, 3)
-    reconstructed = encoded + np.asarray(record.get("render_origin_m", [0, 0, 0]))
-    assert np.max(np.abs(points - reconstructed)) < 1e-5
+    decoded, faces = decode_display_surface(record)
+    step = np.asarray(record["quantization_step_m"])
+    assert record["encoding"] == "quantized_uint16" and (step <= 0.05).all()
+    assert faces.tolist() == [[0, 1, 2]]
+    # A 2 cm triangle takes the least step there is, 2^-10 m, so it moves under half a millimetre.
+    assert np.max(np.abs(points - decoded)) <= step.max() / 2 <= 2**-11
+    assert record["coordinate_rounding_m"] == pytest.approx(np.max(np.abs(points - decoded)))
 
 
 def test_scene_keeps_explicit_unknown_quantity_unit(tmp_path, monkeypatch):

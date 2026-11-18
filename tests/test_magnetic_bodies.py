@@ -293,8 +293,10 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
 
     rendered, _ = decode_display_surface(scene_json["bodies"][0])
     original, _ = bodies.read_surface(records[0]["path"])
-    np.testing.assert_allclose(rendered[:, :2], original[:, :2])
-    np.testing.assert_allclose(rendered[:, 2], original[:, 2] - 26, atol=0.001)
+    # The page holds each vertex to within half its 16-bit step (at most 5 cm) on every axis.
+    half = np.asarray(scene_json["bodies"][0]["quantization_step_m"]) / 2 + 1e-6
+    np.testing.assert_allclose(rendered[:, :2], original[:, :2], rtol=0, atol=half[:2].max())
+    np.testing.assert_allclose(rendered[:, 2], original[:, 2] - 26, rtol=0, atol=half[2])
     unchanged, _ = bodies.read_surface(records[0]["path"])
     np.testing.assert_array_equal(unchanged, original)
     for native, rendered_part in zip(
