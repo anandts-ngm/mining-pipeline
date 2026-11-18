@@ -31,15 +31,83 @@ def surface_geometry(points, faces):
     return shapely.multipolygons(shapely.polygons(points[faces]))
 
 
+#: A scene record's vertices stored as 16-bit steps within the mesh's bounding box
+#: (``scientific_scene.encode_display_surface``), where its other encodings store float32.
+QUANTIZED_VERTICES = "quantized_uint16"
+#: A scene record's triangle indices stored as varints of the change from the index before
+#: (``pack_indices``); a record without ``face_encoding`` stores them as uint32.
+DELTA_VARINT_FACES = "delta_varint"
+#: A uint32 index changes by less than 2^32 either way, which zigzag makes less than 2^33, or
+#: five bytes of seven bits.
+_VARINT_BYTES = 5
+
+
+def pack_indices(indices) -> bytes:
+    """Triangle indices as their changes from the index before (the first from zero), each
+    zigzagged to an unsigned number (0, -1, 1, -2 to 0, 1, 2, 3) and written as an unsigned
+    LEB128 varint: seven bits a byte, low bits first, the high bit set on every byte but a
+    number's last. A surface's neighbouring triangles share vertices numbered close together, so
+    most changes take one byte where a uint16 takes two and a uint32 four."""
+
+    values = np.asarray(indices, dtype=np.int64).ravel()
+    if values.size and (values.min() < 0 or values.max() > np.iinfo(np.uint32).max):
+        raise ValueError("triangle indices must fit in uint32")
+    delta = np.diff(values, prepend=0)
+    zigzag = np.where(delta >= 0, 2 * delta, -2 * delta - 1).astype(np.uint64)
+    sizes = np.ones(len(zigzag), dtype=np.int64)
+    for byte in range(1, _VARINT_BYTES):
+        sizes += zigzag >= np.uint64(1 << (7 * byte))
+    starts = np.cumsum(sizes) - sizes
+    out = np.zeros(int(sizes.sum()), dtype=np.uint8)
+    for byte in range(_VARINT_BYTES):
+        held = sizes > byte
+        part = (zigzag[held] >> np.uint64(7 * byte)) & np.uint64(0x7F)
+        more = np.where(sizes[held] > byte + 1, 0x80, 0)
+        out[starts[held] + byte] = part.astype(np.uint8) | more.astype(np.uint8)
+    return out.tobytes()
+
+
+def unpack_indices(data: bytes) -> np.ndarray:
+    """The triangle indices ``pack_indices`` wrote, refusing a truncated or overlong varint and an
+    index outside uint32."""
+
+    raw = np.frombuffer(data, dtype=np.uint8)
+    if not raw.size:
+        return np.zeros(0, dtype=np.int64)
+    ends = np.flatnonzero(raw < 0x80)
+    if not ends.size or ends[-1] != raw.size - 1:
+        raise ValueError("triangle indices end inside a varint")
+    starts = np.concatenate([[0], ends[:-1] + 1])
+    if (ends - starts).max() >= _VARINT_BYTES:
+        raise ValueError("a triangle index varint is longer than a uint32 needs")
+    position = np.arange(raw.size) - np.repeat(starts, ends - starts + 1)
+    bits = (raw & 0x7F).astype(np.uint64) << (np.uint64(7) * position.astype(np.uint64))
+    zigzag = np.add.reduceat(bits, starts).astype(np.int64)
+    indices = np.cumsum(np.where(zigzag & 1, -(zigzag >> 1) - 1, zigzag >> 1))
+    if indices.min() < 0 or indices.max() > np.iinfo(np.uint32).max:
+        raise ValueError("a triangle index lies outside uint32")
+    return indices
+
+
 def decode_surface(record):
+    """A scene record's stored positions (float32 coordinates, or 16-bit steps where it is
+    ``QUANTIZED_VERTICES``) and its triangles, checked against its geometry hash."""
+
     points = base64.b64decode(record["vertices"], validate=True)
     faces = base64.b64decode(record["faces"], validate=True)
     expected = record.get("geometry_sha256")
     if expected and expected != hashlib.sha256(points + faces).hexdigest():
         raise ValueError("surface geometry hash differs from its encoded arrays")
+    face_encoding = record.get("face_encoding", "uint32")
+    if face_encoding == DELTA_VARINT_FACES:
+        indices = unpack_indices(faces)
+    elif face_encoding == "uint32":
+        indices = np.frombuffer(faces, dtype="<u4")
+    else:
+        raise ValueError(f"unsupported scene triangle encoding: {face_encoding}")
+    vertex_type = "<u2" if record.get("encoding") == QUANTIZED_VERTICES else "<f4"
     return triangle_arrays(
-        np.frombuffer(points, dtype="<f4").reshape(-1, 3),
-        np.frombuffer(faces, dtype="<u4").reshape(-1, 3),
+        np.frombuffer(points, dtype=vertex_type).reshape(-1, 3), indices.reshape(-1, 3)
     )
 
 

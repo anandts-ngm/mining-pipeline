@@ -35,10 +35,30 @@
         }
     }
     catch { }
-    function b64f(s) { const b = atob(s); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++)
-        u[i] = b.charCodeAt(i); return new Float32Array(u.buffer); }
-    function b64u(s) { const b = atob(s); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++)
-        u[i] = b.charCodeAt(i); return new Uint32Array(u.buffer); }
+    function b64bytes(s) { const b = atob(s); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++)
+        u[i] = b.charCodeAt(i); return u; }
+    function b64f(s) { return new Float32Array(b64bytes(s).buffer); }
+    // A mesh's triangle indices: uint32, or (face_encoding delta_varint, model_surfaces.pack_indices)
+    // each the zigzagged change from the index before as an LEB128 varint, seven bits a byte, low
+    // bits first, the high bit set on every byte but a number's last.
+    function meshFaces(record) {
+        const bytes = b64bytes(record.faces);
+        if (record.face_encoding !== 'delta_varint')
+            return new Uint32Array(bytes.buffer);
+        const out = new Uint32Array(bytes.length);
+        let count = 0, index = 0, value = 0, shift = 0;
+        for (const byte of bytes) {
+            value += (byte & 0x7f) * 2 ** shift;
+            shift += 7;
+            if (byte < 0x80) {
+                index += value % 2 ? -(value + 1) / 2 : value / 2;
+                out[count++] = index;
+                value = 0;
+                shift = 0;
+            }
+        }
+        return out.slice(0, count);
+    }
     const O = S.origin;
     const B = S.bounds;
     const span = S.view_span_m || Math.max(B.emax - B.emin, B.nmax - B.nmin, 1);
@@ -104,8 +124,21 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     function localPositions(arr) { const out = new Float32Array(arr.length); for (let i = 0; i < arr.length; i++)
         out[i] = arr[i] - O[i % 3]; return out; }
     function positionBuffer(arr) { return buf(localPositions(arr)); }
-    function surfaceVertices(record) { const local = b64f(record.vertices), out = new Float64Array(local.length), o = record.encoding === 'local_float32' ? record.render_origin_m : [0, 0, 0]; for (let i = 0; i < local.length; i++)
-        out[i] = local[i] + o[i % 3]; return out; }
+    // A mesh's world positions: 16-bit steps within its bounding box (quantized_uint16, each axis's
+    // step at most 5 cm, scientific_scene.encode_display_surface), or float32 offsets from a float64
+    // origin (local_float32), or absolute float32 (views written before either).
+    function surfaceVertices(record) {
+        if (record.encoding === 'quantized_uint16') {
+            const steps = new Uint16Array(b64bytes(record.vertices).buffer), out = new Float64Array(steps.length), o = record.quantization_origin_m, s = record.quantization_step_m;
+            for (let i = 0; i < steps.length; i++)
+                out[i] = o[i % 3] + steps[i] * s[i % 3];
+            return out;
+        }
+        const local = b64f(record.vertices), out = new Float64Array(local.length), o = record.encoding === 'local_float32' ? record.render_origin_m : [0, 0, 0];
+        for (let i = 0; i < local.length; i++)
+            out[i] = local[i] + o[i % 3];
+        return out;
+    }
     function buf(arr, target) { const b = gl.createBuffer(); gl.bindBuffer(target || gl.ARRAY_BUFFER, b); gl.bufferData(target || gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW); return b; }
     function normals(v, f) { const n = new Float32Array(v.length); for (let i = 0; i < f.length; i += 3) {
         const a = f[i] * 3, b = f[i + 1] * 3, c = f[i + 2] * 3;
@@ -124,7 +157,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     const geoVisible = [];
     (S.geology || []).forEach((gd, i) => {
         const v = surfaceVertices(gd);
-        const f = b64u(gd.faces);
+        const f = meshFaces(gd);
         const idx = new Uint16Array(f.length);
         let ok = v.length / 3 < 65536;
         for (let k = 0; k < f.length; k++)
@@ -136,7 +169,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         geoVisible[i] = gd.visible_default !== false;
     });
     function surfaceMesh(r, v = surfaceVertices(r)) {
-        const f = b64u(r.faces), wide = v.length / 3 > 65535;
+        const f = meshFaces(r), wide = v.length / 3 > 65535;
         if (wide)
             gl.getExtension('OES_element_index_uint');
         return { vb: positionBuffer(v), nb: buf(normals(v, f)), ib: buf(wide ? f : new Uint16Array(f), gl.ELEMENT_ARRAY_BUFFER), count: f.length, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT };
@@ -485,7 +518,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     // A mesh whose layer opens hidden may keep its geometry in a file beside the page until the layer
     // is first shown (ensureTexturedGeometry), as a shell does.
     function installTextured(m, record) {
-        const v = surfaceVertices(record), f = b64u(record.faces), wide = v.length / 3 > 65535;
+        const v = surfaceVertices(record), f = meshFaces(record), wide = v.length / 3 > 65535;
         if (wide)
             gl.getExtension('OES_element_index_uint');
         Object.assign(m, { vb: positionBuffer(v), nb: buf(normals(v, f)), uvb: buf(b64f(record.uv)), ib: buf(wide ? f : new Uint16Array(f), gl.ELEMENT_ARRAY_BUFFER), count: f.length, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, geometry: 'ready' });
@@ -1374,6 +1407,13 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             html += note(format('Geometric long-axis bars and bearing describe the extracted surface, not a measured geological strike. By default, labels show the largest {0} parts.', LABELLED));
         if (arrows)
             html += note(format("Magnetisation direction (MVI): a {0} m cyan arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, remanent magnetisation may point along or across that field.", ARROW_M));
+        return html + displayNotes(note);
+    }
+    // What the page does to show the data that changes no value: each note says so.
+    function displayNotes(note) {
+        let html = '';
+        if (S.bodies.length || (S.textured || []).length || (S.geology || []).length)
+            html += note(say("Presentation only: the corners of the shells, sections and sample markers are stored in steps of at most 5 cm within each one's box, so none is drawn more than 2.5 cm from where it was computed; the models' cells and the runs' records stay the data."));
         return html;
     }
     // The layer tree, rebuilt from the view's state whenever the language changes.

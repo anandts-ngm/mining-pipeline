@@ -221,6 +221,8 @@ const SceneI18n = (() => {
         'Components': 'Бүрэлдэхүүн хэсэг', 'DOI coverage': 'Судалгааны гүнд хамрагдсан хувь', 'Location and model': 'Байрлал ба загвар',
         // How certain a body is, and where a magnetic and a chargeable body coincide
         'Show how certain each body is': 'Биет бүр хэр тодорхойг харуулах', 'How certain each body is': 'Биет бүр хэр тодорхой вэ',
+        // How the page draws, which changes no value (displayNotes)
+        "Presentation only: the corners of the shells, sections and sample markers are stored in steps of at most 5 cm within each one's box, so none is drawn more than 2.5 cm from where it was computed; the models' cells and the runs' records stay the data.": 'Зөвхөн дүрслэл: бүрхүүл, огтлол, дээжийн тэмдэгтийн оройн цэгүүдийг тус бүрийн хүрээн дотор 5 см-ээс ихгүй алхмаар хадгалдаг тул аль нь ч тооцоолсон байрлалаасаа 2.5 см-ээс илүү зөрж зурагдахгүй; загварын нүднүүд болон ажлын бүртгэлүүд өгөгдөл хэвээр байна.',
         'How certain the body is': 'Биет хэр тодорхой вэ',
         'certain core, every member': 'тодорхой цөм, бүх гишүүн', 'widest extent, any member': 'хамгийн өргөн хүрээ, аль нэг гишүүн',
         'Ensemble members': 'Ансамблийн гишүүд', 'Held by every member': 'Бүх гишүүнд байгаа', "{0} of the body's volume": 'биетийн эзлэхүүний {0}',

@@ -30,12 +30,19 @@ type EvidenceRecord = {
     scientific_metadata?: unknown;
 };
 
-/** Vertices and faces as base64 little-endian float32 and uint32 arrays. */
+/** Vertices and faces as base64 little-endian arrays: the vertices as 16-bit steps of
+    ``quantization_step_m`` from ``quantization_origin_m`` (``encoding`` ``quantized_uint16``)
+    or as float32 (offsets from ``render_origin_m`` where ``encoding`` is ``local_float32``);
+    the faces as uint32, or as varints of each index's change (``face_encoding``
+    ``delta_varint``). */
 type SceneMeshRecord = {
     vertices: string;
     faces: string;
     encoding?: string;
     render_origin_m?: Vec3;
+    quantization_origin_m?: Vec3;
+    quantization_step_m?: Vec3;
+    face_encoding?: string;
 };
 
 type SceneGeologySurface = SceneMeshRecord & {name: string; colour: Colour; visible_default?: boolean};
