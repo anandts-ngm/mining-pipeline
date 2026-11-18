@@ -390,3 +390,61 @@ def test_the_coincidence_colour_stands_apart_from_both_bodies_and_every_hole_and
     for colour in others:
         assert distance(color_ramps.hex_to_rgb(colour)) > 25, colour
     assert distance(TRENCH_COLOUR) > 25
+
+
+def test_bodies_that_touch_without_sharing_a_cell_are_said_to_touch(tmp_path):
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+
+    facts, out = _view(tmp_path, ((9, 12), (4, 8), (6, 9)), members=False)
+    (compared,) = facts["coincidence"]["compared"]
+    assert compared["coincidences"] == 0 and compared["nearest_gap_m"] == 0.0
+    notes = read_scene_payload(out / facts["html"])["scene_notes"]
+    assert (
+        "mag: block_GROUND_B01 and ip: IP_3D: no magnetic body shares a cell with a chargeable "
+        "body, though the nearest touch." in notes
+    )
+
+
+def test_every_sentence_the_view_writes_of_coincidence_and_certainty_has_its_mongolian(tmp_path):
+    """The notes, headings and bases the pipeline writes for the coincidence volumes and the
+    certainty are in the viewer's dictionary, the names they hold kept as recorded."""
+
+    from mining_pipeline.products.scene_certainty import CERTAINTY_NOTE
+    from mining_pipeline.products.scene_coincidence import COINCIDENCE_METHOD, COINCIDENCE_NOTE
+    from tests.helpers.browser import SRC_PRODUCTS, require_node, run_node
+
+    node = require_node("the coincidence and certainty sentences in Mongolian")
+    sentences = [
+        COINCIDENCE_NOTE,
+        CERTAINTY_NOTE,
+        COINCIDENCE_METHOD,
+        "No magnetic model of the view covers the ground of a joint 3-D IP model, so no "
+        "coincidence is drawn.",
+        "m-r1: block_GROUND_B01 and ip-r1: IP_3D: no coincidence, since ip-r1: IP_3D draws no "
+        "body at its level.",
+        "m-r1: block_GROUND_B01 and ip-r1: IP_3D: no magnetic body shares a cell with a "
+        "chargeable body, though the nearest touch.",
+        "m-r1: block_GROUND_B01 and ip-r1: IP_3D: no magnetic body shares a cell with a "
+        "chargeable body; the nearest lie 50 m apart.",
+        "These inversions carry no complete sensitivity ensemble, so how certain their bodies "
+        "are is not drawn: ip-r1: IP_3D, ip-r1: IP_3D_Conductors.",
+        "the chargeable threshold the run recorded for the fit",
+        *(
+            "the 90th percentile of the interpretable model, or its floor where higher "
+            f"(set by the {basis})"
+            for basis in ("percentile", "floor")
+        ),
+    ]
+    checks = f"""
+const assert=require('node:assert/strict');SceneI18n.set('mn');
+const DATA=['m-r1: block_GROUND_B01','ip-r1: IP_3D_Conductors','ip-r1: IP_3D','SI'];
+for(const sentence of {json.dumps(sentences)}){{const said=SceneI18n.t(sentence);
+ assert.notEqual(said,sentence,sentence);
+ const rest=DATA.reduce((text,name)=>text.split(name).join(' '),said);
+ assert.ok(!/[A-Za-z]{{4,}}/.test(rest),said);}}
+"""
+    run_node(
+        node,
+        tmp_path,
+        (SRC_PRODUCTS / "viewer" / "scene_i18n.js").read_text(encoding="utf-8") + checks,
+    )

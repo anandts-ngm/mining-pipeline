@@ -335,6 +335,8 @@ const SceneI18n = (() => {
         ['{0} source record(s)', '{0} эх бичлэг'],
         ['{0} and {1}: no magnetic body shares a cell with a chargeable body; the nearest lie {2} m apart.',
             '{0} ба {1}: аль ч соронзон биет цэнэглэгдэх биеттэй нүд хуваалцдаггүй; хамгийн ойрынх нь {2} m зайтай.'],
+        ['{0} and {1}: no magnetic body shares a cell with a chargeable body, though the nearest touch.',
+            '{0} ба {1}: аль ч соронзон биет цэнэглэгдэх биеттэй нүд хуваалцдаггүй, гэвч хамгийн ойрынх нь хүрэлцэнэ.'],
         ['{0} and {1}: no coincidence, since {2} draws no body at its level.', '{0} ба {1}: давхцал алга, учир нь {2} өөрийн түвшинд биет зурдаггүй.'],
         ['These inversions carry no complete sensitivity ensemble, so how certain their bodies are is not drawn: {0}.',
             'Эдгээр урвуу бодлого бүрэн мэдрэмжийн ансамбльгүй тул биетүүд нь хэр тодорхой болохыг зураагүй: {0}.'],

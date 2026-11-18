@@ -723,13 +723,19 @@ def _coincidence_notes(coincidence: dict[str, Any]) -> list[str]:
         empty = next(
             (pair[side] for side in ("magnetic", "chargeable") if not pair[f"{side}_bodies"]), None
         )
-        notes.append(
-            f"{pair['magnetic']} and {pair['chargeable']}: no coincidence, since {empty} draws no "
-            "body at its level."
-            if empty is not None
-            else f"{pair['magnetic']} and {pair['chargeable']}: no magnetic body shares a cell "
-            f"with a chargeable body; the nearest lie {pair['nearest_gap_m']:.0f} m apart."
-        )
+        named = f"{pair['magnetic']} and {pair['chargeable']}"
+        if empty is not None:
+            notes.append(f"{named}: no coincidence, since {empty} draws no body at its level.")
+        elif pair["nearest_gap_m"] == 0:
+            notes.append(
+                f"{named}: no magnetic body shares a cell with a chargeable body, though the "
+                "nearest touch."
+            )
+        else:
+            notes.append(
+                f"{named}: no magnetic body shares a cell with a chargeable body; the nearest lie "
+                f"{pair['nearest_gap_m']:.0f} m apart."
+            )
     return notes
 
 

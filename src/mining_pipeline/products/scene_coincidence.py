@@ -135,16 +135,20 @@ def _plan_overlap(left, right) -> bool:
 
 
 def _nearest_gap(magnetic, chargeable) -> float | None:
-    """The least distance between the faces of any magnetic and any chargeable body's cells."""
+    """The least distance between the faces of a magnetic and a chargeable body's cells, taken
+    over each magnetic cell and the chargeable cell whose centre lies nearest it: zero where
+    cells of the two touch at a face, an edge or a corner without either holding the other's."""
 
     from scipy.spatial import KDTree
 
     if not magnetic or not chargeable:
         return None
     cell = magnetic[0].painted.cell
-    tree = KDTree(np.vstack([body.index for body in chargeable]) * cell)
-    distance, _ = tree.query(np.vstack([body.index for body in magnetic]) * cell, k=1)
-    return max(0.0, float(np.min(distance)) - cell)
+    charged = np.vstack([body.index for body in chargeable])
+    own = np.vstack([body.index for body in magnetic])
+    _, nearest = KDTree(charged).query(own, k=1)
+    apart = np.maximum(np.abs(own - charged[nearest]) - 1, 0) * cell
+    return float(np.linalg.norm(apart, axis=1).min())
 
 
 def _body(body, heading: Mapping[str, Any], unit: str) -> dict[str, Any]:
