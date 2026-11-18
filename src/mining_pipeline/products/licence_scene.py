@@ -857,9 +857,10 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
     The image is the IP package's display grid read in depth below the inversion's surface, and
     the curtain hangs it the same depth below the view's terrain, so the section's top meets the
     ground the holes and shells are drawn on. Each of its pixels takes the section pixel holding
-    its centre, interpolated between the model's cell centres as the packages draw it
-    (``ip_section_display.line_section``), and the page draws it by nearest pixel, so the
-    curtain shows the section's own pixels, its DOI line unblended.
+    its centre, interpolated between the model's cell centres as the packages draw it, each
+    column's uppermost cell drawn up to the ground (``ip_section_display.line_section``), and the
+    page draws it by nearest pixel, so the curtain shows the section's own pixels, its DOI line
+    unblended and no gap under its top edge.
     """
 
     x, z = np.asarray(section.x, float), np.asarray(section.z, float)

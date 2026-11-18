@@ -26,6 +26,7 @@ from mining_pipeline.products.ip_section_display import (
     DISPLAY_STEP_M,
     DOI_LINE,
     HALO,
+    clip_to_ground,
     decade_ticks,
 )
 
@@ -185,17 +186,22 @@ def draw_section(figure, rect, s, panel, *, x_limits, window, holes, bodies, lab
     axes = _axes(figure, rect, x_limits)
     half = DISPLAY_STEP_M / 2
     rgba = color_ramps.colourize(panel.field, panel.scale)
-    map_sheets.draw_cells(
-        axes, rgba, (s.x[0] - half, s.x[-1] + half, s.z[0] - half, s.z[-1] + half),
-        origin="lower", zorder=1, aspect="auto",
-    )  # fmt: skip
+    drawn = [
+        map_sheets.draw_cells(
+            axes, rgba, (s.x[0] - half, s.x[-1] + half, s.z[0] - half, s.z[-1] + half),
+            origin="lower", zorder=1, aspect="auto",
+        )
+    ]  # fmt: skip
     if math.isfinite(panel.threshold):
         values = np.ma.masked_invalid(panel.field)
         if values.count() > 10 and values.min() < panel.threshold < values.max():
-            axes.contour(
-                s.x, s.z, values, levels=[panel.threshold], colors="black", linewidths=0.5,
-                linestyles=[CONTOUR_DASHES], zorder=4,
+            drawn.append(
+                axes.contour(
+                    s.x, s.z, values, levels=[panel.threshold], colors="black", linewidths=0.5,
+                    linestyles=[CONTOUR_DASHES], zorder=4,
+                )
             )  # fmt: skip
+    clip_to_ground(axes, s.x, s.ground, *drawn)
     if panel.doi is not None:
         axes.plot(s.x, panel.doi, zorder=4, **DOI_LINE)
     axes.plot(s.x, s.ground, color="black", lw=0.8, zorder=5)

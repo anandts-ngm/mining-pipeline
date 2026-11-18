@@ -604,6 +604,14 @@ def test_a_section_is_drawn_in_full_colour_below_its_doi_line():
     # Every cell keeps its whole colour, above and below the DOI line alike.
     assert (image[..., 3] == 255).all()
     assert np.array_equal(image, color_ramps.colourize(field, s.scales["chargeability"]))
+    # The page shows the section only below its ground line, at 797.5 m, the pixels the line
+    # crosses cut at it.
+    axes = figure.axes[0]
+    clip = axes.images[0].get_clip_path().get_fully_transformed_path()
+    for elevation, inside in ((797.4, True), (797.6, False), (701.0, True)):
+        for station in (1.0, 50.0, 98.0):
+            point = axes.transData.transform((station, elevation))
+            assert clip.contains_point(point) == inside
 
 
 def test_a_depth_slice_draws_the_edge_of_its_doi_as_the_sections_draw_their_doi_line():
@@ -768,6 +776,30 @@ def test_a_section_is_drawn_through_every_cell_centre_and_linear_between_them():
         assert np.isnan(frame["chargeability"][low.z > GROUND - 4.0]).all()
         # The cells end at 40 m along, where the last electrode stands.
         assert np.isfinite(frame["chargeability"][low.z == 995.0][:, low.x < 40.0]).all()
+    # Where the model's surface lies 6 m above its top cells' tops, as the terrain does between
+    # a mesh's steps, each column's uppermost cell is drawn up to the ground: no pixel between
+    # the ground and the model is blank, and none above the ground is drawn.
+    raised = SimpleNamespace(**{**vars(line), "cells": cells.assign(depth_m=cells.depth_m + 6.0)})
+    high = line_section(raised)
+    assert np.allclose(high.ground, GROUND + 6.0)
+    model = high.x < 40.0
+    below = high.z[:, None] <= high.ground[None, :]
+    gap = (high.z > GROUND - 0.01)[:, None] & below
+    assert gap.any()
+    for name, column in (
+        ("chargeability", "chargeability_mv_v"),
+        ("resistivity", "resistivity_ohm_m"),
+    ):
+        drawn = high.fields[name]
+        assert np.isnan(drawn[~below]).all()
+        assert np.isfinite(drawn[:, model][below[:, model] & (high.z >= 970.0)[:, None]]).all()
+        # Each pixel over the model's top takes its column's uppermost cell, unblended.
+        top = cells[cells.depth_m == 5.0].set_index("along_m")[column]
+        expected = top.reindex(5.0 + 10.0 * np.floor(high.x[model] / 10.0)).to_numpy()
+        rows = gap[:, model]
+        assert np.array_equal(drawn[:, model][rows], np.broadcast_to(expected, rows.shape)[rows])
+        # The cells under each pixel stay as inverted: none holds the pixels over the top.
+        assert np.isnan(high.cell_fields[name][gap]).all()
 
 
 def test_the_run_s_own_ip_model_page_paints_its_cells_where_they_lie():
@@ -819,14 +851,17 @@ def test_a_section_is_drawn_to_its_doi_and_a_margin_so_its_panel_takes_the_sheet
     assert doi_window(blind)[0] == pytest.approx(full.z[0] - DISPLAY_STEP_M / 2)
 
 
-def _volume_run(root, line_ids=("L1",), resistivity_only=(), *, resistors=True, second_fit=()):
+def _volume_run(
+    root, line_ids=("L1",), resistivity_only=(), *, resistors=True, second_fit=(), air_above=None
+):
     """A finished joint 3-D run over the lines: a cell model whose chargeability is 30 mV/V above
     900 m and 5 below, resolved (both DOI indices 0.1) above 850 m and not below (0.9), with two
     depth slices of each quantity and the footprints of two shells of each body set, all listed in
     its verified 3-D collection. ``resistivity_only`` lines entered its resistivity fit alone.
     Without ``resistors`` it is a run written before the resistor shells, which has none.
     ``second_fit`` lines measured chargeability over another decay window and are fitted on their
-    own (``IP_3D_2``, threshold 9 mV/V, 12 mV/V at 25 m)."""
+    own (``IP_3D_2``, threshold 9 mV/V, 12 mV/V at 25 m). Cells centred above ``air_above`` are
+    the mesh's air, holding no value, as an inversion's mesh keeps them."""
 
     import geopandas as gpd
     import pyvista as pv
@@ -845,6 +880,9 @@ def _volume_run(root, line_ids=("L1",), resistivity_only=(), *, resistors=True, 
     grid.cell_data["resistivity_ohm_m"] = np.where(z > 900.0, 1000.0, 100.0)
     for name in ("sensitivity_doi_ip_index", "sensitivity_doi_dc_index"):
         grid.cell_data[name] = np.where(z > 850.0, 0.1, 0.9)
+    if air_above is not None:
+        for name in list(grid.cell_data):
+            grid.cell_data[name] = np.where(z > air_above, np.nan, grid.cell_data[name])
     grid.save(scope / "IP_3D_Chargeability_Model_v01.vtu")
     profile = {
         "driver": "GTiff", "width": 32, "height": 8, "count": 1, "dtype": "float32",
@@ -1040,6 +1078,42 @@ def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path
     assert v.cell_fields["chargeability"][row(902.5), column] == 30.0
     assert v.cell_fields["chargeability"][row(897.5), column] == 5.0
     assert v.doi["chargeability"][column] == pytest.approx(850.0, abs=DISPLAY)
+    # Under a line whose ground stands 10 m above the 3-D model's top (1000 m), each column's
+    # uppermost cell is drawn up to that ground and nothing above it; the cells under the
+    # pixels between stay as inverted, none.
+    from dataclasses import replace
+
+    raised = replace(line, cells=line.cells.assign(depth_m=line.cells.depth_m + 10.0))
+    high = line_section(raised)
+    lifted = volume_section(raised, high, read_volumes(volume_run)[0])
+    inside = (high.x > 0.0) & (high.x < 500.0)
+    below = high.z[:, None] <= high.ground[None, :]
+    gap = (high.z > GROUND)[:, None] & below & inside[None, :]
+    assert gap.any()
+    for name, top in (("chargeability", 30.0), ("resistivity", 1000.0)):
+        drawn = lifted.fields[name]
+        assert (drawn[gap] == top).all() and np.isnan(drawn[~below]).all()
+        assert np.isfinite(drawn[:, inside][below[:, inside] & (high.z > 700.0)[:, None]]).all()
+        assert np.isnan(lifted.cell_fields[name][gap]).all()
+
+
+def test_a_joint_3d_model_s_air_cells_leave_no_gap_under_the_line_s_ground(tmp_path):
+    """The joint 3-D mesh keeps its air cells, holding no value, above its own terrain, here
+    everything above 950 m under a line whose ground stands at 1000 m: the uppermost cell that
+    holds a value (925-950 m, 30 mV/V and 1,000 ohm m) is drawn up to the ground."""
+
+    from mining_pipeline.core.ip.package import read_volumes
+    from mining_pipeline.products.ip_section_display import line_section, volume_section
+
+    line = read_runs([_ip_run(tmp_path, "L1")], EPSG)[0]
+    s = line_section(line)
+    v = volume_section(line, s, read_volumes(_volume_run(tmp_path, air_above=950.0))[0])
+    inside = (s.x > 0.0) & (s.x < 500.0)
+    gap = ((s.z > 950.0) & (s.z <= GROUND))[:, None] & inside[None, :]
+    for name, top in (("chargeability", 30.0), ("resistivity", 1000.0)):
+        assert (v.fields[name][gap] == top).all()
+        assert np.isnan(v.cell_fields[name][gap]).all()
+        assert np.isnan(v.fields[name][s.z > GROUND + DISPLAY / 2]).all()
 
 
 def test_every_map_and_section_fills_its_panel_whatever_the_shape_of_what_it_shows(

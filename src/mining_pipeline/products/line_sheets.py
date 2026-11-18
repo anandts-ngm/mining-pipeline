@@ -317,8 +317,9 @@ def _window(s: Section, depth_m: float | None) -> tuple[float, float, str]:
 def _magnetic_panel(sheet: LineSheet, s: Section) -> tuple[_Panel | None, list[str]]:
     """The 3-D magnetic models on the section below the line's ground, drawn interpolated between
     the centres of the cells the section cuts, each model's among its own
-    (``section_interpolation.cut_cells``), with their DOI line from each cell's own model and
-    level and their colour stretch over the cells, and the labels of the models drawn."""
+    (``section_interpolation.cut_cells``), each column's uppermost cell drawn up to the ground,
+    with their DOI line from each cell's own model and level and their colour stretch over the
+    cells, and the labels of the models drawn."""
 
     from mining_pipeline.core.interpretation.line_profiles import model_section
 
@@ -346,6 +347,11 @@ def _magnetic_panel(sheet: LineSheet, s: Section) -> tuple[_Panel | None, list[s
     )["value"]  # fmt: skip
     drawn = np.full(below.shape, np.nan)
     drawn[below] = shown
+    # A model's air cells hold no value, so a column's uppermost cell is the uppermost that
+    # holds one.
+    drawn = section_interpolation.up_to_ground(
+        drawn, value, s.z, s.ground, reach=DISPLAY_STEP_M / 2
+    )
     used = [sheet.magnetic_models[i].label for i in sorted(set(found["model"]) - {-1})]
     resolved = np.isfinite(index) & (index <= 1.0)
     chosen = value[resolved] if resolved.sum() >= MINIMUM_STRETCH_CELLS else value

@@ -156,6 +156,17 @@ def test_the_magnetic_panel_is_drawn_between_the_centres_of_the_cells_the_line_c
     assert at(62.5, 997.5) == pytest.approx(chi(62.5, 987.5))
     # The stretch is over the cells, as before.
     assert panel.scale.maximum <= float(np.max(grid.cell_data["susceptibility_si"]))
+    # Under a ground 10 m above the model's top (1000 m), each column's uppermost cell is drawn
+    # up to the ground, and nothing above it.
+    high = np.arange(902.5, 1020.0, DISPLAY_STEP_M)
+    raised = SimpleNamespace(**{**vars(s), "z": high, "ground": np.full(len(x), 1010.0)})
+    lifted, _ = _magnetic_panel(sheet, raised)  # ty: ignore[invalid-argument-type]
+    assert lifted is not None
+    gap = (high > 1000.0) & (high <= 1010.0)
+    for along in (12.5, 62.5, 137.5):
+        column = lifted.field[:, int(np.argmin(abs(x - along)))]
+        assert column[gap] == pytest.approx(chi(along // 25.0 * 25.0 + 12.5, 987.5))
+        assert np.isnan(column[high > 1010.0]).all() and np.isfinite(column[high <= 1010.0]).all()
 
 
 def test_a_grid_is_read_cell_by_cell_under_the_line(tmp_path):
@@ -548,6 +559,12 @@ def test_a_line_sheet_section_is_drawn_in_full_colour_below_its_doi_line():
     image = np.asarray(axes.images[0].get_array())
     assert (image[..., 3] == 255).all()
     assert np.array_equal(image, color_ramps.colourize(field, scale))
+    # The section and its threshold contour show only below the ground line, at 797.5 m.
+    assert axes.collections
+    for artist in (axes.images[0], *axes.collections[:1]):
+        clip = artist.get_clip_path().get_fully_transformed_path()
+        for elevation, inside in ((797.4, True), (797.6, False)):
+            assert clip.contains_point(axes.transData.transform((50.0, elevation))) == inside
 
 
 def test_the_package_is_filed_by_the_licence_project_under_targeting(drawn):

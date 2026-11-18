@@ -1646,6 +1646,28 @@ def test_the_ip_panels_draw_through_each_cell_centre_linear_between_on_the_packa
     assert charge[0].tolist() == fields["chargeability_mv_v"][0].tolist()
 
 
+def test_the_ip_panels_draw_each_column_s_uppermost_cell_up_to_the_package_ground():
+    """Where the package's ground stands above the model's top cells, as the terrain does
+    between a mesh's steps, each column's uppermost cell is drawn up to the ground and nothing
+    above it; the cells under the pixels between stay as inverted, none."""
+
+    from mining_pipeline.products.drill_package_sections import ip_section_cells
+
+    drawing, _cells = _two_by_two_line()
+    (line,) = drawing.scene.ip_lines
+    # The model's top stands at 1005 m on the package's ground, which is 1010 m.
+    line.model = SimpleNamespace(cells=line.model.cells, shift=lambda s: np.full(np.shape(s), 5.0))
+    drawing.scene.ground = lambda e, n: np.full(np.shape(e), 1010.0)
+    along = np.array([92.5, 107.5])
+    z = np.array([1012.0, 1009.0, 1006.0, 1004.0])[:, None] * np.ones(len(along))
+    fields, _ = ip_section_cells(drawing, 600000.0 + along, np.full(len(along), 5400000.0), z)
+    charge, rho = fields["chargeability_mv_v_display"], fields["resistivity_ohm_m_display"]
+    assert np.isnan(charge[0]).all() and np.isnan(rho[0]).all()
+    assert charge[1:3].tolist() == [[2.0, 30.0]] * 2 and rho[1:3].tolist() == [[100.0, 10.0]] * 2
+    assert charge[3].tolist() == [2.0, 30.0]
+    assert np.isnan(fields["chargeability_mv_v"][:3]).all()
+
+
 def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibility_alike(
     monkeypatch,
 ):
@@ -1700,6 +1722,18 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
     assert chi is shown
     assert np.array_equal(line_charge[:, :12], charge[:, :12])
     assert np.isnan(line_charge[:, 12:]).all()
+    # The chargeable contour shows only below the ground line, at 12 m.
+    from matplotlib.transforms import TransformedPath
+
+    (clip,) = [item.get_clip_path() for item in axes.collections if item.get_clip_path()]
+    assert isinstance(clip, TransformedPath)
+    outline = clip.get_fully_transformed_path()
+
+    def below_ground(along: float, elevation: float) -> bool:
+        x, y = axes.transData.transform((along, elevation))
+        return bool(outline.contains_point((float(x), float(y))))
+
+    assert below_ground(8.0, 11.9) and not below_ground(8.0, 12.1)
 
 
 def test_the_package_reads_susceptibility_from_the_finest_containing_cell(tmp_path):
@@ -1792,6 +1826,52 @@ def test_the_susceptibility_is_drawn_through_each_cut_cell_s_centre_and_linear_b
     assert set(calculation) == {"chi", "doi", "size", "model", "per_model"}
     assert np.array_equal(calculation["chi"], sampled["chi"])
     assert np.array_equal(calculation["doi"], sampled["doi"])
+
+
+def test_the_susceptibility_is_drawn_up_to_the_ground_over_the_model_s_top(tmp_path):
+    """Where the package's ground stands above a magnetic model's top cells, each column's
+    uppermost cell is drawn up to the ground and nothing above it."""
+
+    import pyvista as pv
+
+    from mining_pipeline.products.drill_package_sections import (
+        DISPLAY_STEP_M,
+        Section,
+        section_magnetics,
+    )
+
+    # Four 25 m cells along easting by three up, from 900 to 975 m, under ground at 985 m.
+    grid = pv.ImageData(dimensions=(5, 2, 4), spacing=(25.0,) * 3, origin=(0.0, 0.0, 900.0))
+    centres = np.asarray(grid.cell_centers().points)
+    grid.cell_data["susceptibility_si"] = 0.001 * centres[:, 0] + 0.0001 * (centres[:, 2] - 900)
+    grid.cell_data["sensitivity_doi_index"] = np.full(grid.n_cells, 0.1)
+    path = tmp_path / "model.vtu"
+    grid.cast_to_unstructured_grid().save(path)
+    fxs = np.arange(1.25, 100.0, DISPLAY_STEP_M)
+    fzs = np.arange(901.25, 995.0, DISPLAY_STEP_M)
+    FX, FZ = np.meshgrid(fxs, fzs)
+    fground = np.full(len(fxs), 985.0)
+    fair = fground[None, :] < FZ
+    points = np.c_[FX[~fair], np.full(int((~fair).sum()), 12.5), FZ[~fair]]
+    settings = SimpleNamespace(doi_fade_band=0.2, doi_fade_floor=1.0, doi_surface="deepest")
+    drawing = SimpleNamespace(
+        scene=SimpleNamespace(mag_paths=[path], mag_doi_level=0.4, settings=settings),
+        mag_core_m=np.inf,
+    )
+    sampled = section_magnetics(drawing, {"s": points})["s"]  # ty: ignore[invalid-argument-type]
+    sec = SimpleNamespace(
+        D=drawing, fxs=fxs, fzs=fzs, fair=fair, fground=fground, fine={}, mag_points=points,
+    )  # fmt: skip
+    Section.take_magnetics(sec, sampled)  # ty: ignore[invalid-argument-type]
+    shown = sec.fine["chi_display"]
+    gap = (fzs > 975.0) & (fzs <= 985.0)
+    assert gap.any()
+    for column, x in enumerate(fxs):
+        top = 0.001 * (np.floor(x / 25.0) * 25.0 + 12.5) + 0.0001 * 62.5
+        assert shown[gap, column] == pytest.approx(np.full(gap.sum(), top))
+        assert np.isnan(shown[fzs > 985.0, column]).all()
+        assert np.isfinite(shown[fzs <= 985.0, column]).all()
+    assert np.isnan(sec.fine["chi"][gap]).all()
 
 
 def test_the_package_settings_hold_no_display_smoothing():

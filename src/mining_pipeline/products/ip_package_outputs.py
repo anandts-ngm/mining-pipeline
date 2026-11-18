@@ -138,7 +138,9 @@ def methods(c: _Context) -> list[str]:
         "model cells on a 2.5 m display grid, interpolated linearly between the cells' centres "
         "in the line's station and elevation (resistivity in log10), so every value, peak and low "
         "drawn is a cell's; the half-cell beyond the outermost centres takes its containing "
-        "cell's value, and nothing is smoothed. The run's depth of investigation, chargeable "
+        "cell's value, each column's uppermost cell is drawn up to the ground line (the cells "
+        "follow the terrain only in steps of a cell), and nothing is smoothed. The run's depth of "
+        "investigation, chargeable "
         "threshold, colour stretch and fit records are read from the cells.",
         f"Colours: chargeability on {charge}, linear, and resistivity on {rho}, logarithmic, each "
         "line over the 2nd-98th percentiles of its cells inside that quantity's depth of "
@@ -175,8 +177,9 @@ def _volume_methods(c: _Context) -> list[str]:
         "fit's values are never compared with another's.",
         "Joint 3-D model along a line: the vertical plane through the line's stations, "
         "interpolated linearly for display between the centres of the model cells it cuts "
-        "(resistivity in log10), so every value drawn is a cell's, beside the line's 2.5-D "
-        "sections, drawn the same way, on the line's colour stretch. Depth slices: as the run wrote them, on one stretch per quantity "
+        "(resistivity in log10), so every value drawn is a cell's, each column's uppermost cell "
+        "drawn up to the line's ground, beside the line's 2.5-D sections, drawn the same way, on "
+        "the line's colour stretch. Depth slices: as the run wrote them, on one stretch per quantity "
         "and chargeability fit over the cells inside the model's depth of investigation (DOI "
         "index at or below its level) and not held at a bound, every cell in full colour and the "
         "edge of the depth of investigation a black line.",

@@ -1298,7 +1298,9 @@ def methods(D: PackageDrawing) -> list[str]:
         "station and elevation (resistivity in log10), the magnetic models' cells the section "
         "cuts, each model among its own, so chargeability, resistivity and susceptibility are "
         "drawn alike and every value, peak and low drawn is a cell's; the half-cell beyond the "
-        "outermost centres takes its containing cell's value, and nothing is smoothed. The colour "
+        "outermost centres takes its containing cell's value, each column's uppermost cell is "
+        "drawn up to the ground (the cells follow the terrain only in steps of a cell), and "
+        "nothing is smoothed. The colour "
         "stretches, the chargeable threshold, the depths of investigation and every value quoted "
         "are the cells' own, read as the drill calculation reads the models."
     )

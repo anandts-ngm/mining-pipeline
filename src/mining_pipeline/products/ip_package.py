@@ -64,6 +64,7 @@ from mining_pipeline.products.ip_section_display import (
     HALO,
     INTERPOLATED_WORDS,
     Section,
+    clip_to_ground,
     crop,
     decade_ticks,
     doi_window,
@@ -393,20 +394,25 @@ def _draw_section(
     half = DISPLAY_STEP_M / 2
     rgba = color_ramps.colourize(s.fields[name], scale)
     beyond = s.z[:, None] < np.asarray(s.doi[name], float)[None, :]
-    map_sheets.draw_cells(
-        axes, rgba, (s.x[0] - half, s.x[-1] + half, s.z[0] - half, s.z[-1] + half),
-        origin="lower", zorder=1,
-    )  # fmt: skip
+    drawn = [
+        map_sheets.draw_cells(
+            axes, rgba, (s.x[0] - half, s.x[-1] + half, s.z[0] - half, s.z[-1] + half),
+            origin="lower", zorder=1,
+        )
+    ]  # fmt: skip
     threshold = s.line.chargeable_mv_v if name == "chargeability" else math.nan
     if math.isfinite(threshold):
         # Below the DOI line the model is the reference model's, so the threshold is not
         # contoured there.
         values = np.ma.masked_invalid(np.where(beyond, np.nan, s.fields[name]))
         if values.count() > 10 and values.min() < threshold < values.max():
-            axes.contour(
-                s.x, s.z, values, levels=[threshold], colors="black", linewidths=0.6,
-                linestyles=[CONTOUR_DASHES], zorder=4,
+            drawn.append(
+                axes.contour(
+                    s.x, s.z, values, levels=[threshold], colors="black", linewidths=0.6,
+                    linestyles=[CONTOUR_DASHES], zorder=4,
+                )
             )  # fmt: skip
+    clip_to_ground(axes, s.x, s.ground, *drawn)
     axes.plot(s.x, s.doi[name], zorder=4, **DOI_LINE)
     axes.plot(s.x, s.ground, color="black", lw=0.9, zorder=5)
     axes.plot(
