@@ -71,6 +71,7 @@ def implementation_identity() -> dict:
             "gempy_solve.py",
             "structural_model.py",
             "fault_model.py",
+            "fold_model.py",
         )
     }
     package = directory.parents[1]

@@ -72,6 +72,8 @@ class ModelStructure:
         from mining_pipeline.core.geology.geological_model import Scenario
 
         scenarios = tuple(scenarios)
+        if self.folds is not None:
+            self.folds.attach(scenarios)
         if not self.faults:
             return scenarios
         if settings.scenario_sampling == "joint":
@@ -263,7 +265,7 @@ class ModelStructure:
                 "base": "unmeasured faults vertical, the side being unknown; measured faults at "
                 "their measured attitude in every model",
             },
-            "folds": None if self.folds is None else self.folds.record(),
+            "folds": None if self.folds is None else self.folds.record(fields),
             "notes": list(self.notes),
         }
 
@@ -359,27 +361,42 @@ def fault_surface_records(directory: Path, manifest: dict[str, Any]) -> list[dic
 def model_structure(spec, *, measured, resolve, epsg: int, terrain, extent, settings):
     """The structure a drill specification's ``geology`` block declares, or None.
 
-    ``faults`` (``fault_model.FaultSettings``) reads the declaration ``geology.structures``
-    names; ``measured`` is what it measured (``drill_ensemble.measured_structures``). Faults
-    are read over ``extent`` (xmin, ymin, xmax, ymax) and the model's margin around it.
-    Undeclared, the model is built as before.
+    ``faults`` (``fault_model.FaultSettings``) and ``folds`` (``fold_model.FoldSettings``) both
+    read the declaration ``geology.structures`` names; ``measured`` is what it measured
+    (``drill_ensemble.measured_structures``). Both are read over ``extent`` (xmin, ymin, xmax,
+    ymax) and the model's margin around it. Neither declared, the model is built as before.
     """
 
-    faults_spec = spec.get("faults")
-    if not faults_spec:
+    faults_spec, folds_spec = spec.get("faults"), spec.get("folds")
+    if not faults_spec and not folds_spec:
         return None
     if not spec.get("structures"):
         raise ValueError(
-            "geology.faults reads the structure declaration geology.structures names; declare it"
+            "geology.faults and geology.folds read the structure declaration "
+            "geology.structures names; declare it"
         )
     declaration = resolve(spec["structures"])
     margin = settings.margin_m
     window = (extent[0] - margin, extent[1] - margin, extent[2] + margin, extent[3] + margin)
-    fault_settings = fm.FaultSettings.from_spec(faults_spec)
-    faults, notes = fm.read_faults(
-        declaration, epsg=epsg, extent=window, measured=measured, settings=fault_settings
-    )
+    fault_settings = fm.FaultSettings.from_spec(faults_spec or {})
+    faults, notes = [], []
+    if faults_spec:
+        faults, notes = fm.read_faults(
+            declaration, epsg=epsg, extent=window, measured=measured, settings=fault_settings
+        )
     folds = None
+    if folds_spec:
+        from mining_pipeline.core.geology.fold_model import FoldModel, FoldSettings
+
+        folds = FoldModel.read(
+            declaration,
+            FoldSettings.from_spec(folds_spec),
+            epsg=epsg,
+            extent=window,
+            measured=measured,
+            terrain_of=terrain,
+        )
+        notes += folds.notes
     return ModelStructure(
         tuple(faults),
         fault_settings,

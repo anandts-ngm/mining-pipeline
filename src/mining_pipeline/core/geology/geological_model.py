@@ -2204,13 +2204,23 @@ def _orientation_basis(unit, index: int, count: int, settings: ModelSettings, or
     if index == count - 1:
         return "none: the basement has no surface of its own"
     own = orientations[orientations["unit"] == unit.code] if len(orientations) else orientations
-    measured = int(own["orientation_kind"].eq(MEASURED).sum()) if "orientation_kind" in own else 0
-    lead = (
-        f"{measured} of {len(own)} orientations from measured attitudes, the rest "
-        if measured
-        else ""
+    counts = (
+        {
+            str(k): int(v)
+            for k, v in own["orientation_kind"].astype(str).value_counts().items()
+            if k != "assumed"
+        }
+        if "orientation_kind" in own
+        else {}
     )
-    note = "assumed" if measured else "assumed; no structural measurement near the contact"
+    measured = counts.pop(MEASURED, 0)
+    # Orientations the model's structure set (the folded bedding: form line, fold axis).
+    parts = [f"{measured} of {len(own)} orientations from measured attitudes"] if measured else []
+    parts += [f"{n} of {len(own)} from the {kind}" for kind, n in sorted(counts.items())]
+    if parts and measured + sum(counts.values()) == len(own):
+        return ", ".join(parts)
+    lead = ", ".join(parts) + ", the rest " if parts else ""
+    note = "assumed" if parts else "assumed; no structural measurement near the contact"
     if unit.kind == "intrusive":
         return f"{lead}contact trend, {settings.intrusive_dip_deg:g} deg dip outward ({note})"
     return (
