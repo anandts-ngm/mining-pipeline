@@ -271,13 +271,7 @@ def execute(
         )
         if layer is not None
     ]
-    focus_areas = [
-        {"name": name, "bounds": tuple(bounds), "elevation_m": _ground(terrain, bounds)}
-        for name, bounds in (
-            (spec.project, extent),
-            *((name, geometry.bounds) for name, geometry in areas),
-        )
-    ]
+    focus_areas = _focus_areas(spec, extent, areas, terrain)
     stem = safe_name(spec.project, "Licence")
     html = output / f"{stem}_3D_View.html"
     ground = terrain(np.linspace(extent[0], extent[2], 64), np.linspace(extent[1], extent[3], 64))
@@ -314,6 +308,7 @@ def execute(
         "scene_notes": notes,
         "drapes": _placed(drapes, areas),
         "textured": textured,
+        "geology": modelled_faults(drill_runs),
         "title": title,
         "focus_areas": focus_areas,
         "initial_focus": _focus(spec.focus_area, focus_areas),
@@ -741,6 +736,36 @@ def _coincidence_notes(coincidence: dict[str, Any]) -> list[str]:
                 f"{pair['nearest_gap_m']:.0f} m apart."
             )
     return notes
+
+
+def _focus_areas(spec, extent, areas, terrain) -> list[dict]:
+    """The places the page can go to: the licence's extent and each named area."""
+
+    return [
+        {"name": name, "bounds": tuple(bounds), "elevation_m": _ground(terrain, bounds)}
+        for name, bounds in (
+            (spec.project, extent),
+            *((name, geometry.bounds) for name, geometry in areas),
+        )
+    ]
+
+
+def modelled_faults(drill_runs) -> list[dict]:
+    """The fault surfaces the drill runs' geological models modelled (``geology.faults``), as
+    the view's geology surfaces, hidden when it opens; none where no run modelled faults."""
+
+    from mining_pipeline.core.geology.structural_model import fault_surface_records
+    from mining_pipeline.products.sheet_package import run_folder
+
+    records = []
+    for path in drill_runs:
+        folder, run_id = run_folder(Path(path), "drilling.calculate", "Operation_Native_Spec.json")
+        for manifest in sorted((folder / "02_geology").glob("*_Geological_Model_v01.json")):
+            found = fault_surface_records(
+                manifest.parent, json.loads(manifest.read_text(encoding="utf-8"))
+            )
+            records += [{**r, "node_id": f"{r['node_id']}:{run_id}"} for r in found]
+    return records
 
 
 def _proposed_surveys(drill_runs, areas) -> tuple[list[dict], list[dict]]:

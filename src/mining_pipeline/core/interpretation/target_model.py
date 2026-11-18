@@ -185,6 +185,11 @@ class SourceModel:
     #: option is multiplied by it. A rescaled copy (``dataclasses.replace``) shares the stored
     #: layers, so refitting a reliability per hold-out fold does not rebuild them.
     scale: float = 1.0
+    #: A source whose options were built from the options of another (``follows`` names it):
+    #: block ``k`` of its options holds one option per option of that source, in its order, so
+    #: a realisation takes the option of the leader's draw in the block its own draw falls in.
+    #: The geology's modelled structure follows the geology, so both read one geological model.
+    follows: str | None = None
     _cache: dict[int, BeliefLayer] = field(default_factory=dict, repr=False)
     cache_limit: int = 64
     #: Compact layers by (cell set, option); see :meth:`_hold`.
@@ -518,6 +523,23 @@ class RealisationSet:
         return np.column_stack([axis.ravel() for axis in mesh])
 
 
+def _follow(sources: Sequence[SourceModel], draws: dict[str, np.ndarray]) -> None:
+    """Each following source's draws moved onto its leader's options: the block its own
+    stratified draw chose, the leader's option within it."""
+
+    by_name = {source.name: source for source in sources}
+    for source in sources:
+        if source.follows is None:
+            continue
+        leader = by_name.get(source.follows)
+        if leader is None:
+            raise ValueError(f"{source.name} follows {source.follows}, which is not a source")
+        size = len(leader.options)
+        if len(source.options) % size:
+            raise ValueError(f"{source.name}: one block of options per {leader.name} option")
+        draws[source.name] = (draws[source.name] // size) * size + draws[leader.name]
+
+
 def build_realisations(
     grid: VoxelGrid,
     *,
@@ -568,6 +590,7 @@ def build_realisations(
             raise ValueError(f"deposit types are linked to no declared source: {unlinked}")
         type_names = tuple(deposit_types.names)
         kinds, draws = deposit_types.draw(every, count, rng)
+    _follow(every, draws)
     group_labels = []
     for r in range(count):
         parts = [

@@ -132,6 +132,9 @@ class RegionGeometry:
     planar_realisations: float
     declared: bool
     basis: str
+    #: Upward normals of the planes each realisation crosses where the declared plane carries
+    #: its uncertainty (``measured_plane.plane_draws``); None for one fixed plane.
+    plane_draws: np.ndarray | None = None
 
     def attitude(self) -> tuple[float, float, float]:
         """Strike (right-hand rule), dip and dip azimuth of the plane, NaN for a volume."""
@@ -200,7 +203,11 @@ def region_geometry(
         normals = region_orientations(model, cells)
     planar = np.isfinite(normals[:, 0])
     basis = "belief-weighted principal axes of the region's cells"
+    drawn = None
     if declared is not None:
+        from mining_pipeline.core.drilling.measured_plane import plane_draws
+
+        drawn = plane_draws(declared, model.count, seed=int(declared.get("seed", 0)))
         normal = plane_normal(float(declared["dip_azimuth_deg"]), float(declared["dip_deg"]))
         shape, shape_class = "tabular", "tabular (declared plane)"
         basis = str(declared.get("basis", "declared plane"))
@@ -210,7 +217,11 @@ def region_geometry(
     else:
         normal, shape, shape_class = None, "volume", orientation.shape_class
     spread = [float("nan"), float("nan")]
-    if normal is not None and planar.any():
+    if drawn is not None and normal is not None:
+        # How far the drawn planes lie from the declared one.
+        angles = np.degrees(np.arccos(np.clip(np.abs(drawn @ normal), 0.0, 1.0)))
+        spread = _weighted_quantiles(angles, model.weights, (0.5, 0.9))
+    elif normal is not None and planar.any():
         angles = np.degrees(np.arccos(np.clip(np.abs(normals[planar] @ normal), 0.0, 1.0)))
         spread = _weighted_quantiles(angles, model.weights[planar], (0.5, 0.9))
     return RegionGeometry(
@@ -228,6 +239,7 @@ def region_geometry(
         planar_realisations=float(model.weights @ planar),
         declared=declared is not None,
         basis=basis,
+        plane_draws=drawn,
     )
 
 
@@ -235,8 +247,10 @@ def _crossing(geometry: RegionGeometry | None, normals, vector, metres, weights)
     """Crossing angle, true-thickness factor and true thickness of one design, and its penalty.
 
     Each realisation is crossed at the angle to its own plane where its target in the region is
-    tabular, else to the region's plane (always the region's where that plane is declared). The
-    penalty, one minus the expected sine of the crossing angle, is zero for a volume target.
+    tabular, else to the region's plane (always the region's where that plane is declared, or
+    the plane drawn for the realisation about it where the declared plane carries its
+    uncertainty). The penalty, one minus the expected sine of the crossing angle, is zero for a
+    volume target.
     """
 
     nan = float("nan")
@@ -254,11 +268,12 @@ def _crossing(geometry: RegionGeometry | None, normals, vector, metres, weights)
         }
     region_factor = abs(float(geometry.normal @ vector))
     own = np.abs(normals @ vector)
-    factors = (
-        np.full(len(weights), region_factor)
-        if geometry.declared
-        else np.where(np.isfinite(own), own, region_factor)
-    )
+    if geometry.plane_draws is not None:
+        factors = np.abs(geometry.plane_draws @ vector)
+    elif geometry.declared:
+        factors = np.full(len(weights), region_factor)
+    else:
+        factors = np.where(np.isfinite(own), own, region_factor)
     angles = np.degrees(np.arcsin(np.clip(factors, 0.0, 1.0)))
     angle_q = _weighted_quantiles(angles, weights, (0.1, 0.9))
     thickness_q = _weighted_quantiles(metres * factors, weights, (0.1, 0.5, 0.9))

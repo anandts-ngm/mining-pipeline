@@ -536,6 +536,10 @@ class CrushZone:
     trench wall); a zone cut by unoriented core leaves them ``None`` and borrows an attitude
     from the measured population in each realisation. ``group`` names the hole or trench that
     saw it, so a held-out hole's own zones can be withheld with its analyses.
+
+    A zone read off a model rather than observed (``modelled_structure``) exists in one
+    ``scenario`` only, the option drawn with that model, and commits ``weight`` times the
+    source's reliability: its feature's own declared reliability.
     """
 
     path: np.ndarray
@@ -545,6 +549,8 @@ class CrushZone:
     bounded: bool = True
     dip_azimuth_deg: float | None = None
     dip_deg: float | None = None
+    weight: float = 1.0
+    scenario: int | None = None
 
     def __post_init__(self) -> None:
         path = np.asarray(self.path, dtype=float).reshape(-1, 3)
@@ -640,9 +646,15 @@ def structural_source(
     # every zone's support a little, so the rounding is kept to leave results as they are.
     axes = [axis.astype(np.float32).astype(float) for axis in grid.centres()]
 
+    def present(draw: int) -> list[CrushZone]:
+        """The zones of this draw: every observed one and the modelled ones of its model."""
+
+        return [zone for zone in zones if zone.scenario is None or zone.scenario == draw]
+
     def realised(draw: int):
         """Each zone's plane normal and observed crushed segment in one attitude draw."""
 
+        zones = present(draw)
         rng = np.random.default_rng((seed, draw))
         chosen = np.empty((len(zones), 2))
         for index, zone in enumerate(zones):
@@ -672,7 +684,7 @@ def structural_source(
         def build():
             normals, segments = realised(draw)
             support = np.zeros(grid.count)
-            for zone, normal, (start, end) in zip(zones, normals, segments, strict=True):
+            for zone, normal, (start, end) in zip(present(draw), normals, segments, strict=True):
                 centre = (start + end) / 2.0
                 span = end - start
                 across_span = float(span @ normal)
@@ -685,8 +697,9 @@ def structural_source(
                     continue
                 across = offset @ normal
                 along = np.linalg.norm(offset - np.outer(across, normal), axis=1)
-                value = np.exp(-0.5 * (across / width) ** 2) * wendland(
-                    np.maximum(along - in_plane, 0.0), reach
+                value = zone.weight * (
+                    np.exp(-0.5 * (across / width) ** 2)
+                    * wendland(np.maximum(along - in_plane, 0.0), reach)
                 )
                 support[near] = np.maximum(support[near], value)
             return BeliefLayer(

@@ -52,6 +52,7 @@ def trench_designs(
     """Design the trenches of the run's target ``regions`` and write them into ``out``; return
     the summary ``Designs_Summary.json`` records under ``trenches`` and the programme."""
 
+    from mining_pipeline.core.drilling.measured_plane import specified_plane
     from mining_pipeline.core.drilling.planning import region_geometry
     from mining_pipeline.core.drilling.trench_design import (
         TRENCH_BASES,
@@ -61,7 +62,7 @@ def trench_designs(
 
     spec = ctx.spec["designs"]
     search = TrenchSearch.declared(spec.get("trenches"))
-    plane = spec.get("geometry", {}).get("plane")
+    plane = specified_plane(ctx.spec, resolve=ctx.path, grid=model.grid, seed=ctx.seed)
     placed = [
         dict(
             region,
