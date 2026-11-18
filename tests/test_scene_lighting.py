@@ -116,21 +116,25 @@ def test_a_section_stays_unlit_in_its_images_colours(tmp_path):
     rgba = np.zeros((2, 2, 4), dtype=np.uint8)
     rgba[...] = (200, 60, 30, 255)
     centres = [(-80.0, 0.0, 0.0), (80.0, 0.0, 0.0)]
-    scene["textured"] = [
-        textured_mesh(
-            f"Section {k}",
-            "Sections",
-            *_quad(centre, normal, half=40.0),
-            np.array([[0, 0], [1, 0], [1, 1], [0, 1]]),
-            rgba,
-            legend={},
-            visible=True,
-            nearest=True,
-        )  # fmt: skip
-        for k, (centre, normal) in enumerate(
-            zip(centres, (KEY_LIGHT, np.array([0.0, -0.8, 0.6])), strict=True)
+    uv = np.array([[0, 0], [1, 0], [1, 1], [0, 1]])
+    scene["textured"] = []
+    for k, (centre, normal) in enumerate(
+        zip(centres, (KEY_LIGHT, np.array([0.0, -0.8, 0.6])), strict=True)
+    ):
+        points, faces = _quad(centre, normal, half=40.0)
+        scene["textured"].append(
+            textured_mesh(
+                f"Section {k}",
+                "Sections",
+                points,
+                faces,
+                uv,
+                rgba,
+                legend={},
+                visible=True,
+                nearest=True,
+            )
         )
-    ]
     checks = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
