@@ -348,6 +348,43 @@ def measured_structures(declaration, *, resolve: Callable[[Any], Path], epsg: in
     return structures.read_measurements(structures.load(path), path.parent, epsg).frame
 
 
+def _saved_model_current(
+    model, out: Path, *, blind, unit_contacts, extent, settings, measured, structure
+) -> bool:
+    """Whether a saved model may be reused: built over this extent, with this scenario count,
+    on exactly the logged contacts its own units can take from today's logs, the same measured
+    attitudes and structure, and with the same holes left out as blind."""
+
+    from mining_pipeline.core.geology import measured_orientations
+    from mining_pipeline.core.geology.structural_model import structure_unchanged
+
+    # A saved model's cover was pinned by every hole except its own run's blind holes, so it is
+    # reused only where the same holes are blind. A model that records none was pinned by every
+    # hole.
+    if (_blind_holes_of(out) or []) != sorted(blind):
+        return False
+    modelled = {unit.code for unit in model.units}
+    assignable = (
+        0
+        if unit_contacts is None or not len(unit_contacts)
+        else int(
+            (
+                unit_contacts.upper.isin(modelled)
+                & unit_contacts.lower.isin(modelled)
+                & (unit_contacts.upper != unit_contacts.lower)
+            ).sum()
+        )
+    )
+    return not (
+        built_elsewhere(model.manifest, extent, margin_m=settings.margin_m, cell_m=settings.cell_m)
+        or model.manifest.get("scenario_design", {}).get("samples_requested")
+        != settings.scenario_samples
+        or model.manifest.get("logged_bedrock_contacts", {}).get("points", 0) != assignable
+        or not measured_orientations.measured_unchanged(model.manifest, measured, settings)
+        or not structure_unchanged(model.manifest, structure)
+    )
+
+
 def geology_ensemble(
     spec: dict[str, Any],
     holes: HoleEvidence,
@@ -373,7 +410,6 @@ def geology_ensemble(
     import pyvista as pv
 
     from mining_pipeline.core.geology import geological_model as gm
-    from mining_pipeline.core.geology import measured_orientations
     from mining_pipeline.core.geology.scenario_weighting import (
         OUTSIDE,
         LoggedClasses,
@@ -382,6 +418,7 @@ def geology_ensemble(
         leave_one_hole_out,
         posterior_weights,
     )
+    from mining_pipeline.core.geology.structural_model import fault_draws, model_structure
 
     rules = holes.rules
     blind = set(blind_holes)
@@ -407,35 +444,27 @@ def geology_ensemble(
     if unit_contacts is not None:
         unit_contacts.to_csv(out / "Geology_Logged_Contacts.csv", index=False)
     measured = measured_structures(spec.get("structures"), resolve=resolve, epsg=int(epsg))
+    structure = model_structure(
+        spec,
+        measured=measured,
+        resolve=resolve,
+        epsg=int(epsg),
+        terrain=terrain,
+        extent=model_extent,
+        settings=settings,
+    )
     model = gm.load_geological_model(out, prefix) if reuse else None
-    if model is not None and (_blind_holes_of(out) or []) != sorted(blind):
-        # A saved model's cover was pinned by every hole except its own run's blind holes, so it
-        # is reused only where the same holes are blind. A model that records none was pinned by
-        # every hole.
+    if model is not None and not _saved_model_current(
+        model,
+        out,
+        blind=blind,
+        unit_contacts=unit_contacts,
+        extent=model_extent,
+        settings=settings,
+        measured=measured,
+        structure=structure,
+    ):
         model = None
-    if model is not None:
-        modelled = {unit.code for unit in model.units}
-        assignable = (
-            0
-            if unit_contacts is None or not len(unit_contacts)
-            else int(
-                (
-                    unit_contacts.upper.isin(modelled)
-                    & unit_contacts.lower.isin(modelled)
-                    & (unit_contacts.upper != unit_contacts.lower)
-                ).sum()
-            )
-        )
-        if (
-            built_elsewhere(
-                model.manifest, model_extent, margin_m=settings.margin_m, cell_m=settings.cell_m
-            )
-            or model.manifest.get("scenario_design", {}).get("samples_requested")
-            != settings.scenario_samples
-            or model.manifest.get("logged_bedrock_contacts", {}).get("points", 0) != assignable
-            or not measured_orientations.measured_unchanged(model.manifest, measured, settings)
-        ):
-            model = None
     if model is None:
         model = gm.build_geological_model(
             geology,
@@ -449,9 +478,13 @@ def geology_ensemble(
             vertical_datum=vertical_datum,
             logged_contacts=unit_contacts,
             measured_orientations=measured,
+            structure=structure,
         )
     if model is None or model.voxels is None:
         raise ValueError("the geological model could not be built from the map")
+    faults = fault_draws(model.manifest)
+    if structure is not None:
+        faults.to_csv(out / "Geology_Faults.csv", index=False)
     voxels = pv.read(model.voxels)
     unit_class = np.array([classify_map_code(unit.code, rules) for unit in model.units])
     manifest = model.manifest
@@ -643,4 +676,5 @@ def geology_ensemble(
         "fields": fields,
         "summary": summary,
         "table": table,
+        "faults": faults,
     }

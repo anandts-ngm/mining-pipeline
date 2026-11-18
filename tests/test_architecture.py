@@ -108,7 +108,7 @@ def test_domain_processing_does_not_depend_on_runs_or_rendering():
 #: entry here.
 LARGE_MODULES = {
     "core/drilling/package_scene.py": 1750,
-    "core/geology/geological_model.py": 2650,
+    "core/geology/geological_model.py": 2575,
     "engine/workflows/magnetics.py": 1750,
     "products/inversion_figures.py": 2200,
     "products/magnetics.py": 1850,

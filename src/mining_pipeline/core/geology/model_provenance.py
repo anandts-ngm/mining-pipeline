@@ -64,7 +64,14 @@ def implementation_identity() -> dict:
     directory = Path(__file__).parent
     identities = {
         name: sha256_file(directory / name)
-        for name in ("geological_model.py", "chronostratigraphy.py", "model_provenance.py")
+        for name in (
+            "geological_model.py",
+            "chronostratigraphy.py",
+            "model_provenance.py",
+            "gempy_solve.py",
+            "structural_model.py",
+            "fault_model.py",
+        )
     }
     package = directory.parents[1]
     for name in (
@@ -221,6 +228,7 @@ def verify_model_manifest(
     selected = [package_filename]
     selected.extend(str(manifest[key]) for key in ("voxels", "bedrock_raster") if manifest.get(key))
     selected.extend(str(surface["file"]) for surface in manifest.get("surfaces", []))
+    selected.extend(str(surface["file"]) for surface in manifest.get("fault_surfaces", []))
     for name in selected:
         _portable_component(name)
         if (directory / name).is_symlink():

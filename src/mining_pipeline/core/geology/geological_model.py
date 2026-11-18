@@ -27,9 +27,7 @@ import dataclasses
 import json
 import math
 import re
-import tempfile
 import unicodedata
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -38,6 +36,8 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core.geology import chronostratigraphy
+from mining_pipeline.core.geology.gempy_solve import compute as _compute
+from mining_pipeline.core.geology.gempy_solve import hex_colour as _hex
 from mining_pipeline.core.geology.measured_orientations import (
     MEASURED,
     orientation_record,
@@ -285,11 +285,12 @@ class GeologicalModel:
     surfaces: tuple[tuple[str, Path], ...] = ()
     manifest_path: Path | None = None
     notes: tuple[str, ...] = field(default_factory=tuple)
+    fault_surfaces: tuple[tuple[str, Path], ...] = ()
 
     @property
     def outputs(self) -> tuple[Path, ...]:
         paths = [p for p in (self.geopackage, self.voxels, self.bedrock, self.manifest_path) if p]
-        paths.extend(path for _key, path in self.surfaces)
+        paths.extend(path for _key, path in (*self.surfaces, *self.fault_surfaces))
         return tuple(paths)
 
     def unit_by_key(self, key: str) -> UnitSpec | None:
@@ -1466,6 +1467,7 @@ def build_geological_model(
     source_hashes: dict[str, str] | None = None,
     logged_contacts=None,
     measured_orientations=None,
+    structure=None,
 ) -> GeologicalModel | None:
     """Build the model over ``extent_xy`` (xmin, ymin, xmax, ymax) and write every product.
 
@@ -1475,6 +1477,7 @@ def build_geological_model(
     where they were drilled; the drill check is then no longer independent at those holes.
     ``measured_orientations`` (``structures.read_measurements``) replace assumed contact dips
     near them in every model, base and alternative alike, since they are data, not assumptions.
+    ``structure`` (``structural_model.ModelStructure``) adds faults and folded bedding.
     """
 
     import geopandas as gpd
@@ -1568,7 +1571,15 @@ def build_geological_model(
     zc = z_bottom + (np.arange(nz) + 0.5) * cell
     above = zc[:, None, None] > ground[None, :, :]
 
-    def solve(order, scenario_contacts, scenario_orientations, scenario_settings):
+    def solve(order, scenario_contacts, scenario_orientations, scenario_settings, scenario=None):
+        faults = ()
+        if structure is not None:
+            faults = structure.fault_inputs(scenario)
+            scenario_contacts = structure.contacts(scenario_contacts)
+            if scenario is not None:
+                scenario_orientations = structure.orient(
+                    order, scenario_contacts, scenario_orientations, scenario
+                )
         fields, ids = _compute(
             order,
             scenario_contacts,
@@ -1577,6 +1588,7 @@ def build_geological_model(
             (nx, ny, nz),
             topography,
             backend=settings.engine_backend,
+            faults=faults,
         )
         series = _assign_units(fields, order, polygons, extent, cell, scenario_settings)
         return np.array([index_of[u.code] for u in order])[series], fields, ids
@@ -1592,6 +1604,8 @@ def build_geological_model(
         unit_grid, bedrock = _layered(bedrock_grid, thickness, ground, zc, bool(cover_units))
         return unit_grid, bedrock, thickness, cover
 
+    if structure is not None:
+        orientations = structure.orient(bedrock_units, contacts, orientations, None)
     base_bedrock_grid, fields, element_ids = solve(bedrock_units, contacts, orientations, settings)
     unit_grid, bedrock, thickness, cover = covered(base_bedrock_grid, settings)
     cover_qualified = cover.qualified_at(xx.ravel(), yy.ravel()).reshape(xx.shape)
@@ -1658,7 +1672,7 @@ def build_geological_model(
                 )
                 # Orientations follow the moved contacts, so trend and position stay consistent.
                 orientations_s = orient(kept_s, contacts_s, scenario.settings)
-            grid_s, _, _ = solve(kept_s, contacts_s, orientations_s, scenario.settings)
+            grid_s, _, _ = solve(kept_s, contacts_s, orientations_s, scenario.settings, scenario)
             return grid_s
 
         scenarios = (
@@ -1666,6 +1680,8 @@ def build_geological_model(
             if settings.scenario_sampling == "joint"
             else assumption_scenarios(bedrock_units, settings)
         )
+        if structure is not None:
+            scenarios = structure.scenarios(scenarios, settings)
         for scenario in scenarios:
             if scenario.parameters:
                 joint = joint_grid(scenario)
@@ -1688,13 +1704,19 @@ def build_geological_model(
                 )
                 if len(kept_s) < 2 or not len(contacts_s):
                     continue
-                grid_s, _, _ = solve(kept_s, contacts_s, orientations_s, scenario.settings)
+                grid_s, _, _ = solve(
+                    kept_s, contacts_s, orientations_s, scenario.settings, scenario
+                )
             elif scenario.jitter:
                 moved = _jittered(contacts, rng, settings.contact_position_sd_m, terrain_of)
-                grid_s, _, _ = solve(bedrock_units, moved, orientations, scenario.settings)
+                grid_s, _, _ = solve(
+                    bedrock_units, moved, orientations, scenario.settings, scenario
+                )
             else:
                 orientations_s = orient(bedrock_units, contacts, scenario.settings)
-                grid_s, _, _ = solve(bedrock_units, contacts, orientations_s, scenario.settings)
+                grid_s, _, _ = solve(
+                    bedrock_units, contacts, orientations_s, scenario.settings, scenario
+                )
             unit_grid_s, bedrock_s, _, cover_s = covered(grid_s, scenario.settings)
             cover_qualified &= cover_s.qualified_at(xx.ravel(), yy.ravel()).reshape(xx.shape)
             scenario_runs.append((scenario, unit_grid_s, bedrock_s))
@@ -1805,35 +1827,7 @@ def build_geological_model(
             package,
             ORIENTATION_LAYER,
         )
-    unit_rows = [
-        {
-            "unit_index": i,
-            "code": u.code,
-            "key": u.key,
-            "name": u.name,
-            "kind": u.kind,
-            "age_ma": u.age_ma if math.isfinite(u.age_ma) else None,
-            "age_source": u.age_source,
-            "age_term": u.age_term,
-            "age_younger_ma": u.age_interval_ma[0] if u.age_interval_ma else None,
-            "age_older_ma": u.age_interval_ma[1] if u.age_interval_ma else None,
-            "age_uncertainty_ma": u.age_uncertainty_ma,
-            "age_uncertainty_basis": u.age_uncertainty_basis,
-            "stack_basis": u.stack_basis,
-            "colour_hex": _hex(u.colour),
-            "colour_source": u.colour_source,
-            "relation": _relation(u, i, len(units)),
-            "relation_basis": _relation_basis(u, i, len(units)),
-            "orientation_basis": _orientation_basis(u, i, len(units), settings, orientations),
-            "reach_m": round(_reach_m(polygons, u, settings), 1)
-            if u.kind != "cover" and i < len(units) - 1
-            else None,
-            "scenario_stable_fraction": stability["per_unit_stable_fraction"].get(u.key),
-            "description": u.description,
-            "contact_points": int(counts.get(u.code, 0)),
-        }
-        for i, u in enumerate(units)
-    ]
+    unit_rows = _unit_rows(units, polygons, orientations, counts, stability, settings)
     vector_io.write_attribute_table(pd.DataFrame(unit_rows), package, UNIT_TABLE)
     if len(drill_check):
         vector_io.write_layer(
@@ -1925,6 +1919,11 @@ def build_geological_model(
             package,
             SURFACE_LAYER,
         )
+    fault_surfaces = (
+        structure.write(fields, extent, (nx, ny, nz), ground, output_dir, data_prefix)
+        if structure is not None
+        else []
+    )
     # Bedrock raster: unit index under the cover and cover thickness.
     bedrock_path = _write_bedrock(
         output_dir / f"{data_prefix}{BEDROCK_SUFFIX}.tif",
@@ -1962,7 +1961,7 @@ def build_geological_model(
         "engine": "GemPy",
         "provenance": provenance,
         "output_integrity": output_identity(
-            [package, voxels, bedrock_path, *(path for _key, path in surfaces)]
+            [package, voxels, bedrock_path, *(path for _key, path in (*surfaces, *fault_surfaces))]
         ),
         "ground_support": {
             "contract_version": "1.0",
@@ -2097,6 +2096,16 @@ def build_geological_model(
         ],
         "voxels": voxels.name,
         "surfaces": [{"unit": key, "file": path.name} for key, path in surfaces],
+        **(
+            {
+                "fault_surfaces": [{"fault": key, "file": p.name} for key, p in fault_surfaces],
+                "structure": structure.record(
+                    {s.id: _scenario_field(n) for n, (s, _g, _b) in enumerate(scenario_runs, 1)}
+                ),
+            }
+            if structure is not None
+            else {}
+        ),
         "element_ids": element_ids,
         "lith_agreement": fields.get("agreement", {}),
         "notes": notes,
@@ -2132,133 +2141,43 @@ def build_geological_model(
         surfaces=tuple(surfaces),
         manifest_path=manifest_path,
         notes=tuple(notes),
+        fault_surfaces=tuple(fault_surfaces),
     )
 
 
-def _hex(colour) -> str:
-    return "#" + "".join(f"{int(round(v * 255)):02x}" for v in colour)
+def _unit_rows(units, polygons, orientations, counts, stability, settings: ModelSettings):
+    """The unit table: each unit's age, place in the stack and why, colour, relation,
+    orientation basis, reach, scenario stability and contact points."""
 
-
-@contextmanager
-def _private_weight_cache():
-    """Give one GemPy solve a weight-cache folder of its own, removed afterwards.
-
-    GemPy writes every solve's weights to ``<temp>/gempy_cache/<project>.<group>.pkl`` whatever
-    its cache mode, and prunes that folder on each solve. The folder is shared by every process
-    of the user, so two processes solving at once (a test worker beside a pipeline run) collide
-    on Windows file locks. Each model here is solved once, so nothing is lost by not sharing.
-    """
-
-    from gempy_engine.modules.weights_cache.weights_cache_interface import WeightCache
-
-    shared = WeightCache.initialize_cache_dir
-    with tempfile.TemporaryDirectory(prefix="gempy_cache_") as folder:
-        WeightCache.initialize_cache_dir = staticmethod(  # ty: ignore[invalid-assignment]
-            lambda disk_cache_dir=None: shared(disk_cache_dir or folder)
-        )
-        try:
-            yield
-        finally:
-            WeightCache.initialize_cache_dir = shared
-
-
-def _compute(units, contacts, orientations, extent, resolution, topography_xyz, backend="numpy"):
-    """Run GemPy on the bedrock units: one ERODE group per unit, youngest first, oldest as basement.
-
-    Returns the per-series scalar fields on the regular grid with the value each surface takes,
-    GemPy's own lithology ids, and the cell indices; :func:`_assign_units` turns them into units.
-    """
-
-    import gempy as gp
-
-    nx, ny, nz = resolution
-    elements = []
-    for unit in units[:-1]:
-        points = contacts[contacts["unit"] == unit.code]
-        poles = orientations[orientations["unit"] == unit.code]
-        sp = gp.data.SurfacePointsTable.from_arrays(
-            x=points["easting"].to_numpy(float),
-            y=points["northing"].to_numpy(float),
-            z=points["elevation_m"].to_numpy(float),
-            names=[unit.key] * len(points),
-            nugget=points["nugget"].to_numpy(float),
-        )
-        ori = gp.data.OrientationsTable.from_arrays(
-            x=poles["easting"].to_numpy(float),
-            y=poles["northing"].to_numpy(float),
-            z=poles["elevation_m"].to_numpy(float),
-            G_x=poles["pole_x"].to_numpy(float),
-            G_y=poles["pole_y"].to_numpy(float),
-            G_z=poles["pole_z"].to_numpy(float),
-            names=[unit.key] * len(poles),
-        )
-        elements.append(
-            gp.data.StructuralElement(
-                name=unit.key, color=_hex(unit.colour), surface_points=sp, orientations=ori
-            )
-        )
-    # One group per unit with a surface, youngest first; GemPy appends the basement (the oldest
-    # unit) itself, so it gets no element of its own.
-    groups = [
-        gp.data.StructuralGroup(
-            name=f"{element.name}_group",
-            elements=[element],
-            structural_relation=gp.data.StackRelationType.ERODE,
-        )
-        for element in elements
+    return [
+        {
+            "unit_index": i,
+            "code": u.code,
+            "key": u.key,
+            "name": u.name,
+            "kind": u.kind,
+            "age_ma": u.age_ma if math.isfinite(u.age_ma) else None,
+            "age_source": u.age_source,
+            "age_term": u.age_term,
+            "age_younger_ma": u.age_interval_ma[0] if u.age_interval_ma else None,
+            "age_older_ma": u.age_interval_ma[1] if u.age_interval_ma else None,
+            "age_uncertainty_ma": u.age_uncertainty_ma,
+            "age_uncertainty_basis": u.age_uncertainty_basis,
+            "stack_basis": u.stack_basis,
+            "colour_hex": _hex(u.colour),
+            "colour_source": u.colour_source,
+            "relation": _relation(u, i, len(units)),
+            "relation_basis": _relation_basis(u, i, len(units)),
+            "orientation_basis": _orientation_basis(u, i, len(units), settings, orientations),
+            "reach_m": round(_reach_m(polygons, u, settings), 1)
+            if u.kind != "cover" and i < len(units) - 1
+            else None,
+            "scenario_stable_fraction": stability["per_unit_stable_fraction"].get(u.key),
+            "description": u.description,
+            "contact_points": int(counts.get(u.code, 0)),
+        }
+        for i, u in enumerate(units)
     ]
-    frame = gp.data.StructuralFrame(structural_groups=groups, color_gen=gp.data.ColorsGenerator())
-    if hasattr(frame, "basement_color"):
-        frame.basement_color = _hex(units[-1].colour)
-    model = gp.create_geomodel(
-        project_name="block",
-        extent=list(extent),
-        resolution=[nx, ny, nz],
-        refinement=1,
-        structural_frame=frame,
-    )
-    # Surfaces are contoured from the unit grid this module assigns, so GemPy's own
-    # dual-contouring meshes would be computed and discarded; skipping them leaves every cell's
-    # unit unchanged and saves about a fifth of each solve.
-    model.interpolation_options.evaluation_options.mesh_extraction = False
-    gp.set_topography_from_arrays(model.grid, xyz_vertices=np.asarray(topography_xyz, dtype=float))
-    model.update_transform()
-    config = None
-    if backend == "pytorch":
-        config = gp.data.GemPyEngineConfig(
-            backend=gp.data.AvailableBackends.PYTORCH, dtype="float64"
-        )
-    elif backend != "numpy":
-        raise ValueError(f"unknown GemPy backend {backend!r}: use numpy or pytorch")
-    with _private_weight_cache():
-        solution = gp.compute_model(model, engine_config=config)
-    values = model.grid.regular_grid.values  # (n, 3) cell centres
-    n_cells = len(values)
-    lith = np.asarray(solution.raw_arrays.lith_block, dtype=float)[:n_cells]
-    scalar = np.asarray(solution.raw_arrays.scalar_field_matrix, dtype=float)[:, :n_cells]
-    at_surface = np.asarray(solution.raw_arrays.scalar_field_at_surface_points, dtype=float)
-    surface_values = []
-    for series in range(len(elements)):
-        row = (
-            np.atleast_1d(at_surface[series]) if at_surface.ndim > 1 else np.atleast_1d(at_surface)
-        )
-        nonzero = np.flatnonzero(row != 0)
-        surface_values.append(
-            float(row[nonzero[0]] if len(nonzero) == 1 else row[min(series, len(row) - 1)])
-        )
-    cell = (extent[1] - extent[0]) / nx
-    element_ids = {
-        element.name: int(element.id) for element in model.structural_frame.structural_elements
-    }
-    return {
-        "scalar_fields": scalar,
-        "surface_values": np.asarray(surface_values),
-        "lith_ids": np.rint(lith).astype(int),
-        "ix": np.clip(((values[:, 0] - extent[0]) // cell).astype(int), 0, nx - 1),
-        "iy": np.clip(((values[:, 1] - extent[2]) // cell).astype(int), 0, ny - 1),
-        "iz": np.clip(((values[:, 2] - extent[4]) // cell).astype(int), 0, nz - 1),
-        "agreement": {"lith_ids_seen": [int(v) for v in np.unique(np.rint(lith))]},
-    }, element_ids
 
 
 def _reach_m(polygons, unit, settings: ModelSettings) -> float:
@@ -2536,6 +2455,11 @@ def load_geological_model(
         for s in manifest.get("surfaces", [])
         if (directory / s["file"]).is_file()
     )
+    fault_surfaces = tuple(
+        (s["fault"], directory / s["file"])
+        for s in manifest.get("fault_surfaces", [])
+        if (directory / s["file"]).is_file()
+    )
     voxels = directory / str(manifest.get("voxels", ""))
     bedrock = directory / str(manifest.get("bedrock_raster") or "")
     return GeologicalModel(
@@ -2550,6 +2474,7 @@ def load_geological_model(
         surfaces=surfaces,
         manifest_path=manifest_path,
         notes=tuple(manifest.get("notes", [])),
+        fault_surfaces=fault_surfaces,
     )
 
 
