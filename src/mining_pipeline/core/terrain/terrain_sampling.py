@@ -163,13 +163,15 @@ class SceneRasterTerrain:
         }
 
 
-def terrain_cells(path, extent, epsg: int):
+def terrain_cells(path, extent, epsg: int, *, bilinear: bool = False):
     """A terrain raster's own cells over ``extent`` (west, south, east, north): every cell the
     extent touches, whole, as elevations in metres (north row first, NaN where the raster holds
     none), with the cells' (west, south, east, north) and their size (east, north) in metres.
 
     A raster in another CRS is read through a warp to ``epsg`` at its own resolution by nearest
-    neighbour, so each cell keeps one of the raster's values."""
+    neighbour, so each cell keeps one of the raster's values, or, with ``bilinear``, interpolated
+    between the four cells around each new cell's centre, for a picture of the ground such as
+    a hillshade, in which nearest neighbour's repeated rows show as flat seams."""
 
     from rasterio.enums import Resampling
     from rasterio.vrt import WarpedVRT
@@ -179,13 +181,12 @@ def terrain_cells(path, extent, epsg: int):
     from mining_pipeline.core.terrain.global_dem import validate_terrain_source
 
     west, south, east, north = (float(value) for value in extent)
+    resampling = Resampling.bilinear if bilinear else Resampling.nearest
     with rasterio.open(path) as source:
         validate_terrain_source(source)
         same = source.crs is not None and source.crs.to_epsg() == int(epsg)
         dataset = (
-            source
-            if same
-            else WarpedVRT(source, crs=f"EPSG:{int(epsg)}", resampling=Resampling.nearest)
+            source if same else WarpedVRT(source, crs=f"EPSG:{int(epsg)}", resampling=resampling)
         )
         try:
             t = dataset.transform

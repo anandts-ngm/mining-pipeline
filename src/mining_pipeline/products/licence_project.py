@@ -21,6 +21,8 @@ package; where a package draws grids, their contacts are drawn again at the top 
 group, above every grid, since the grids would hide the fill. Where the licence project names a
 satellite run, its natural colour is drawn once in the base, faded over the hillshade as the
 package sheets draw it (``satellite_background``); a package's own background is not drawn again.
+The hillshade and the natural colour are pictures, resampled bilinearly
+(``image_kinds.ImageKind.PICTURE``); every data layer is drawn cell by cell.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import color_ramps, geology_map, map_sheets, package_outputs
 from mining_pipeline.products.geology_map import GeologyMap
+from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.sheet_package import AreaOutline, ProvenanceRegister, safe_name
 
 __all__ = [
@@ -448,7 +451,7 @@ def _base_layers(
                     provider="gdal",
                     group=BASE,
                     read_only=True,
-                    raster_style=gray_style(0.0, 1.0),
+                    raster_style=gray_style(0.0, 1.0, resampling=ImageKind.PICTURE.qgis_resampling),
                 )  # fmt: skip
             )
     return layers, contacts
@@ -467,9 +470,10 @@ def _extent(boundary, packages) -> tuple[float, float, float, float]:
 
 
 def _hillshade(terrain: Path, epsg: int, extent, path: Path) -> Path | None:
-    """The terrain's hillshade over ``extent`` (west, south, east, north) on the terrain's own
-    cells, lit as the package sheets light it, written to ``path``; ``None`` where the terrain
-    holds no value."""
+    """The terrain's hillshade over ``extent`` (west, south, east, north), shaded on the
+    terrain's own cells and moved into ``epsg`` bilinearly as the package sheets draw it
+    (``map_sheets.terrain_relief``), written to ``path``; ``None`` where the terrain holds no
+    value."""
 
     from affine import Affine
 

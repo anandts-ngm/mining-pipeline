@@ -305,12 +305,14 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     // coordinates by. An image keeps its own pixels unless it is larger than the device takes, when
     // it is shrunk to fit. Colours are stored multiplied by their opacity, so a clear pixel adds no
     // colour to the pixels filtered with it; the shader divides the opacity out again.
-    // Close up, an image drawn ``nearest`` gives each screen pixel the colour of the image pixel it
-    // falls in, so every cell of its source shows whole and none is blended with its neighbours. Far
-    // off, a continuous image is filtered between mipmap levels, each the average of the level above,
-    // and anisotropically when seen at a slant. A class image keeps every pixel one class: the
-    // nearest pixel, on levels each made by majority (classLevels), and no anisotropic filtering,
-    // which averages its samples.
+    // Close up, a data image is drawn ``nearest``: each screen pixel takes the colour of the image
+    // pixel it falls in, so every cell of its source shows whole and none is blended with its
+    // neighbours. A picture of the ground (``image_kind`` ``picture``: the hillshade, a natural
+    // colour) is context, not data, and is magnified linearly between its pixels. Far off, a
+    // continuous image is filtered between mipmap levels, each the average of the level above, and
+    // anisotropically when seen at a slant. A class image keeps every pixel one class: the nearest
+    // pixel, on levels each made by majority (classLevels), and no anisotropic filtering, which
+    // averages its samples.
     function uploadDrape(texture, image, classes, nearest = true) {
         const w0 = image.naturalWidth, h0 = image.naturalHeight, fit = classes ? 1 : Math.min(1, MAX_TEXTURE / Math.max(w0, h0, 1));
         const w = Math.max(1, Math.floor(w0 * fit)), h = Math.max(1, Math.floor(h0 * fit)), W = powerOfTwo(w), H = powerOfTwo(h);
@@ -421,7 +423,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
                     texture = gl.createTexture();
                     if (!texture)
                         throw Error('Texture unavailable');
-                    surface.pad = uploadDrape(texture, image, S.surfaces[index].classes === true, S.surfaces[index].interpolation !== 'linear');
+                    surface.pad = uploadDrape(texture, image, S.surfaces[index].classes === true, S.surfaces[index].image_kind !== 'picture');
                     surface.tex = texture;
                     surface.status = 'ready';
                 }

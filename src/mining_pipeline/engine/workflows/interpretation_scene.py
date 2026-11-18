@@ -416,13 +416,13 @@ def _historical_facts(drill_specs, historical, origin, drawn_trenches, trenches,
 
 
 def _ground_images(drapes) -> list[dict]:
-    """Each ground image's name, pixels, cell, interpolation and whether it is a class image, as
-    the view draws it."""
+    """Each ground image's name, pixels, cell, whether it is data or a picture, interpolation and
+    whether it is a class image, as the view draws it."""
 
     return [
         {
             key: drape[key]
-            for key in ("name", "pixels", "cell_m", "interpolation", "classes")
+            for key in ("name", "pixels", "cell_m", "image_kind", "interpolation", "classes")
             if key in drape
         }
         for drape in drapes
@@ -447,12 +447,14 @@ def _notes(
 
     notes = [
         f"Ground and hillshade: {terrain.name}, the raster the 2-D packages draw on.",
-        "Every ground image is drawn cell for cell, each pixel the value of the cell it shows and "
-        "drawn close up by nearest pixel, never blended with its neighbours: a ground image at "
-        "its source's own cells, the hillshade shaded on the terrain raster's own cells. A "
-        "section is interpolated linearly between its model's cell centres for display "
-        "(resistivity in log10); the values are the model's cells'. Ground images keep their "
-        "legend's colours; Shade drapes by terrain, under Display, darkens them by the relief.",
+        "Every ground image of data is drawn cell for cell, each pixel the value of the cell it "
+        "shows and drawn close up by nearest pixel, never blended with its neighbours, at its "
+        "source's own cells. The hillshade, shaded on the terrain raster's own cells, and the "
+        "satellite natural colour are pictures of the ground, not data, and are drawn "
+        "bilinearly. A section is interpolated linearly between its model's cell centres for "
+        "display (resistivity in log10); the values are the model's cells'. Ground images keep "
+        "their legend's colours; Shade drapes by terrain, under Display, darkens them by the "
+        "relief.",
         "Shell surfaces: a shell at a fixed level is contoured on its model as inverted and "
         "left as contoured; a shell at a percentile on its model smoothed by a Gaussian of one "
         f"cell, its surface then smoothed by {TAUBIN_ITERATIONS} Taubin iterations (pass band "

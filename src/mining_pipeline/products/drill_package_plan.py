@@ -42,8 +42,9 @@ SOIL_SIZES = {0.0: 2.2, 0.5: 3.0, 1.0: 4.2, 2.0: 5.4}
 
 
 def draw_relief(ax, D: PackageDrawing, frame, *, alpha: float, credit: bool = True) -> None:
-    """The terrain's hillshade over ``frame`` (west, east, south, north) on its own cells, with
-    the package's satellite background over it where it draws one."""
+    """The terrain's hillshade over ``frame`` (west, east, south, north), shaded on its own
+    cells, with the package's satellite background over it where it draws one, both pictures
+    drawn bilinearly (``map_sheets.draw_relief``)."""
 
     S = D.scene
     relief = map_sheets.terrain_relief(S.terrain_path, frame, S.epsg)
@@ -617,7 +618,7 @@ def plan_figure(D: PackageDrawing):
         else []
     )
     notes.append(
-        f"Relief: terrain hillshade (sun 315/45) on the terrain's own cells, elevations {S.vertical_datum}. Coordinates: EPSG:{S.epsg}. Run {S.run_id}"
+        f"Relief: terrain hillshade (sun 315/45) shaded on the terrain's own cells and drawn bilinearly, a picture, not data; elevations {S.vertical_datum}. Coordinates: EPSG:{S.epsg}. Run {S.run_id}"
         + (f", targets and designs at {S.variant_label} ({S.variant})." if S.variant else ".")
     )
     narrow = wide or not clusters

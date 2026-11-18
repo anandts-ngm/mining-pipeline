@@ -323,6 +323,6 @@ def _notes(D: PackageDrawing, bounds) -> list[str]:
             "on the digitised log."
         )
     notes.append(
-        f"Relief: terrain hillshade on the terrain's own cells. Coordinates: EPSG:{S.epsg}. Run {S.run_id}."
+        f"Relief: terrain hillshade shaded on the terrain's own cells and drawn bilinearly, a picture, not data. Coordinates: EPSG:{S.epsg}. Run {S.run_id}."
     )
     return notes

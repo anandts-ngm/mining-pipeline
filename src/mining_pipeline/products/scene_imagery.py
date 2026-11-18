@@ -10,7 +10,9 @@ maps and mineral-group maps are draped in the colours its package draws them in
 (``mineral_systems.system_classes`` and ``GROUP_CLASSES``), and its candidate areas and silica
 trend axes are outlines on the ground. An ``interpretation.geochemical-zonation`` run's proximity
 index and mapped P50 surfaces are draped in the colours of the geochemistry package's zonation
-section. Nothing is recomputed.
+section. Nothing is recomputed. Every image is data, drawn cell for cell, except the natural
+colour, a picture of the ground (``image_kinds.ImageKind.PICTURE``), which is warped and drawn
+bilinearly.
 """
 
 from __future__ import annotations
@@ -22,8 +24,10 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.products import color_ramps, mineral_systems, satellite
+from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.map_sheets import raster_in_crs
 from mining_pipeline.products.satellite_background import (
+    NATURAL_COLOUR_LAYER,
     NATURAL_COLOUR_MAXIMUM,
     natural_colour_scene,
     relief_shaded,
@@ -68,7 +72,9 @@ def _extent(bounds) -> list[float]:
 
 def satellite_drapes(run: Path, label: str, epsg: int) -> list[dict]:
     """Every layer a ``remote-sensing.process`` run shows (``visible`` in its style record), as
-    draped images in the view's ``epsg``. Cells the run masked are clear."""
+    draped images in the view's ``epsg``. Cells the run masked are clear. The natural colour
+    (``NATURAL_COLOUR_LAYER``) is a picture, warped and drawn bilinearly; every other layer is
+    data, warped by nearest cell and drawn cell for cell."""
 
     from mining_pipeline.products.licence_scene import legend
 
@@ -79,7 +85,9 @@ def satellite_drapes(run: Path, label: str, epsg: int) -> list[dict]:
         if not layer.get("visible"):
             continue
         path = run / layer["path"]
-        values, extent = raster_in_crs(path, list(layer["bands"]), epsg)
+        # The natural colour is a picture of the ground; every other layer is data.
+        kind = ImageKind.PICTURE if layer.get("name") == NATURAL_COLOUR_LAYER else ImageKind.DATA
+        values, extent = raster_in_crs(path, list(layer["bands"]), epsg, kind=kind)
         name = str(layer["name"]).replace("_", " ")
         categorical = bool(layer.get("categories")) and not (
             len(values) == 3 and layer.get("band_limits")
@@ -110,7 +118,7 @@ def satellite_drapes(run: Path, label: str, epsg: int) -> list[dict]:
                 "name": f"{layer['scene_id']}: {name}",
                 "group": f"Satellite ({label})",
                 "extent": extent,
-                **ground_image(image, extent, classes=categorical),
+                **ground_image(image, extent, classes=categorical, kind=kind),
                 "role": str(layer.get("purpose") or "observation"),
                 "legend": legend_record,
                 "visible_default": False,
@@ -135,7 +143,7 @@ def natural_colour_drape(
     if chosen is None:
         return None
     path = chosen.path
-    values, extent = raster_in_crs(path, [1, 2, 3], epsg)
+    values, extent = raster_in_crs(path, [1, 2, 3], epsg, kind=ImageKind.PICTURE)
     linear = np.clip(np.nan_to_num(values / NATURAL_COLOUR_MAXIMUM), 0.0, 1.0)
     valid = np.isfinite(values).all(axis=0)
     date = chosen.date
@@ -154,7 +162,7 @@ def natural_colour_drape(
         "name": f"Sentinel-2 natural colour, {date}",
         "group": f"Satellite ({label})",
         "extent": extent,
-        **ground_image(srgb_image(linear, valid), extent),
+        **ground_image(srgb_image(linear, valid), extent, kind=ImageKind.PICTURE),
         "role": "optical_context",
         "legend": legend,
         "visible_default": False,
@@ -166,7 +174,11 @@ def natural_colour_drape(
             "name": f"Sentinel-2 natural colour shaded by the terrain, {date}",
             "group": f"Satellite ({label})",
             "extent": extent,
-            **ground_image(srgb_image(np.clip(linear * shade, 0.0, 1.0), valid), extent),
+            **ground_image(
+                srgb_image(np.clip(linear * shade, 0.0, 1.0), valid),
+                extent,
+                kind=ImageKind.PICTURE,
+            ),  # fmt: skip
             "role": "optical_context",
             "shaded_by_terrain": True,
             "legend": {

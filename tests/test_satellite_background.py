@@ -104,6 +104,18 @@ def test_the_background_keeps_half_its_saturation_and_is_shaded_as_the_view_shad
     assert background.image((WEST + 1000, WEST + 1400, NORTH, NORTH + 400), EPSG) is None
 
 
+def test_qgis_resamples_the_background_and_the_hillshade_as_pictures_and_data_by_cell(tmp_path):
+    """The natural colour and the hillshade beneath a project's layers are pictures, resampled
+    bilinearly; a grey data layer keeps its cells."""
+
+    from mining_pipeline.products.image_kinds import ImageKind
+    from mining_pipeline.products.qgis_project import gray_style
+
+    assert _background(tmp_path).style().resampling == "bilinear"
+    assert ImageKind.PICTURE.qgis_resampling == "bilinear"
+    assert ImageKind.DATA.qgis_resampling == gray_style(0.0, 1.0).resampling == "nearest"
+
+
 def test_a_map_frame_draws_the_background_over_its_hillshade_only_where_one_is_named(tmp_path):
     import matplotlib
 
@@ -130,10 +142,11 @@ def test_a_map_frame_draws_the_background_over_its_hillshade_only_where_one_is_n
         sheet_package.FrameShade(terrain, EPSG, background)(beyond), map_sheets.Relief
     )
     # The hillshade is drawn as before and the background over it, at its opacity, with its
-    # credit; a hillshade alone names no background.
+    # credit; a hillshade alone names no background. Both are pictures, drawn bilinearly.
     figure = map_sheets.new_sheet()
     axes = map_sheets.base_map(figure, (0.1, 0.1, 0.5, 0.8), FRAME, epsg=EPSG, relief=ground)
     assert [image.get_alpha() for image in axes.get_images()] == [0.6, 0.5]
+    assert {image.get_interpolation() for image in axes.get_images()} == {"bilinear"}
     assert any(text.get_text() == background.credit for text in axes.texts)
     small = map_sheets.base_map(
         figure, (0.7, 0.1, 0.2, 0.2), FRAME, epsg=EPSG, relief=ground, furniture=False
@@ -148,7 +161,7 @@ def test_a_map_frame_draws_the_background_over_its_hillshade_only_where_one_is_n
     background.draw(axes, FRAME, EPSG, plain)
     (image,) = axes.get_images()
     assert image.get_array().shape[:2] == (40, 40) and image.get_alpha() == 0.5
-    assert tuple(image.get_extent()) == FRAME and image.get_interpolation() == "nearest"
+    assert tuple(image.get_extent()) == FRAME and image.get_interpolation() == "bilinear"
     assert [text.get_text() for text in axes.texts] == [background.credit]
 
 

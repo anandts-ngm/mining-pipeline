@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 
 from mining_pipeline.products import color_ramps, pdf_map
+from mining_pipeline.products.image_kinds import ImageKind
 
 __all__ = [
     "BACKGROUND",
@@ -64,7 +65,7 @@ BELOW_DETECTION = "#8c8c8c"
 #: What every sheet, table and report prints for a missing value.
 MISSING = "-"
 #: Pixels across an image shaded by the terrain where no grid of its own is given
-#: (:func:`frame_hillshade`); a sheet draws the terrain's own cells.
+#: (:func:`frame_hillshade`); a sheet draws the hillshade on the terrain's own cells.
 TERRAIN_PIXELS = 1200
 
 
@@ -99,9 +100,10 @@ def frame_hillshade(terrain: Path, frame, epsg: int, *, pixels: int = TERRAIN_PI
     where it holds none in the frame.
 
     An image of another grid that the terrain shades (the satellite background, the 3-D view's
-    natural colour) needs the shade on its own pixels. Each pixel takes the shade of the terrain
-    cell beneath its centre (:func:`terrain_relief`): the terrain is never resampled before it is
-    shaded, which smoothed its relief, and by nearest cell would show repeated rows as seams."""
+    natural colour) needs the shade on its own pixels. Each pixel takes the shade at its centre,
+    interpolated bilinearly between the relief's pixels (:meth:`Relief.at`), the relief being a
+    picture: the terrain is never resampled before it is shaded, which smoothed its relief, and by
+    nearest cell would show repeated rows as seams."""
 
     relief = terrain_relief(terrain, frame, epsg)
     if relief is None:
@@ -117,25 +119,48 @@ def frame_hillshade(terrain: Path, frame, epsg: int, *, pixels: int = TERRAIN_PI
 
 @dataclass(frozen=True)
 class Relief:
-    """A terrain's hillshade on the terrain's own cells: illumination 0 to 1 (NaN where the
-    terrain holds no value), north row first, over ``extent`` (west, east, south, north) in the
-    map's CRS (:func:`terrain_relief`)."""
+    """A terrain's hillshade, a picture (``ImageKind.PICTURE``): illumination 0 to 1 (NaN where
+    the terrain holds no value), north row first, over ``extent`` (west, east, south, north) in
+    the map's CRS (:func:`terrain_relief`)."""
 
     shade: np.ndarray
     extent: tuple[float, float, float, float]
 
     def at(self, x, y) -> np.ndarray:
-        """The shade of the cell holding each point (``x``, ``y``), NaN outside the relief."""
+        """The shade at each point (``x``, ``y``), interpolated bilinearly between the centres
+        of the relief's pixels, the edge pixels' own within half a pixel of the edge; a pixel
+        without a value takes no weight. NaN outside the relief and where no pixel around the
+        point holds a value."""
 
         rows, columns = self.shade.shape
         west, east, south, north = self.extent
-        column, row = np.broadcast_arrays(
-            np.floor((np.asarray(x, float) - west) / (east - west) * columns),
-            np.floor((north - np.asarray(y, float)) / (north - south) * rows),
-        )
-        inside = (column >= 0) & (column < columns) & (row >= 0) & (row < rows)
-        found = np.full(column.shape, np.nan)
-        found[inside] = self.shade[row[inside].astype(int), column[inside].astype(int)]
+        x, y = np.broadcast_arrays(np.asarray(x, float), np.asarray(y, float))
+        column = (x - west) / (east - west) * columns - 0.5
+        row = (north - y) / (north - south) * rows - 0.5
+        with np.errstate(invalid="ignore"):
+            inside = (column >= -0.5) & (column <= columns - 0.5)
+            inside &= (row >= -0.5) & (row <= rows - 0.5)
+        column = np.clip(np.nan_to_num(column), 0.0, columns - 1.0)
+        row = np.clip(np.nan_to_num(row), 0.0, rows - 1.0)
+        left = np.minimum(np.floor(column).astype(int), max(columns - 2, 0))
+        top = np.minimum(np.floor(row).astype(int), max(rows - 2, 0))
+        across, down = column - left, row - top
+        right, bottom = np.minimum(left + 1, columns - 1), np.minimum(top + 1, rows - 1)
+        total = np.zeros(x.shape)
+        weight = np.zeros(x.shape)
+        for r, c, w in (
+            (top, left, (1 - down) * (1 - across)),
+            (top, right, (1 - down) * across),
+            (bottom, left, down * (1 - across)),
+            (bottom, right, down * across),
+        ):
+            value = self.shade[r, c]
+            held = np.isfinite(value) & (w > 0)
+            total += np.where(held, w * np.nan_to_num(value), 0.0)
+            weight += np.where(held, w, 0.0)
+        found = np.full(x.shape, np.nan)
+        good = inside & (weight > 0)
+        found[good] = total[good] / weight[good]
         return found
 
 
@@ -144,11 +169,11 @@ def terrain_relief(terrain: Path, frame, epsg: int) -> Relief | None:
     terrain's own cells, or ``None`` where it holds no value there.
 
     The terrain is shaded where it is stored, its cells' size in metres taken on the ground for a
-    latitude-longitude raster, and only then moved into ``epsg``, cell for cell by nearest
-    neighbour (:func:`raster_in_crs`). Resampling the heights first, as the sheets once did to a
-    fixed 1,200 pixels, blurred the relief, and a nearest-neighbour copy of heights repeats a row
-    or column now and then, which a hillshade shows as a flat seam. The cells reach a little past
-    the frame, so its edges are shaded from both sides.
+    latitude-longitude raster, and only then moved into ``epsg``, bilinearly, as the picture it
+    is (``ImageKind.PICTURE``, :func:`_in_epsg`). Resampling the heights first, as the sheets once
+    did to a fixed 1,200 pixels, blurred the relief, and a nearest-neighbour copy of heights
+    repeats a row or column now and then, which a hillshade shows as a flat seam. The cells reach
+    a little past the frame, so its edges are shaded from both sides.
     """
 
     import rasterio
@@ -166,17 +191,20 @@ def terrain_relief(terrain: Path, frame, epsg: int) -> Relief | None:
     cell_x, cell_y = _ground_cell(transform, crs, elevation.shape)
     shade = hillshade(elevation, cell_x, cell_y=cell_y)
     shade[~np.isfinite(elevation)] = np.nan
-    shade, extent = _in_epsg(shade, transform, crs, epsg)
+    shade, extent = _in_epsg(shade, transform, crs, epsg, ImageKind.PICTURE)
     return Relief(shade, extent)
 
 
-def raster_window(path: Path, bands: Sequence[int], frame, epsg: int):
+def raster_window(
+    path: Path, bands: Sequence[int], frame, epsg: int, *, kind: ImageKind = ImageKind.DATA
+):
     """The ``bands`` of the raster at ``path`` over ``frame`` (west, east, south, north) on its own
     cells in ``epsg``, in the bands' physical units, masked cells NaN, north row first, with their
     extent (west, east, south, north); ``None`` where the raster does not reach the frame.
 
-    Only the cells over the frame are read; a raster stored in another CRS is moved cell for cell
-    by nearest neighbour, as :func:`raster_in_crs` moves a whole raster."""
+    Only the cells over the frame are read; a raster stored in another CRS is moved as its
+    ``kind`` is (:func:`_in_epsg`): data cell for cell by nearest neighbour, as
+    :func:`raster_in_crs` moves a whole raster, a picture bilinearly."""
 
     import rasterio
 
@@ -192,7 +220,7 @@ def raster_window(path: Path, bands: Sequence[int], frame, epsg: int):
             )
         transform = dataset.window_transform(window)
         crs = dataset.crs
-    moved = [_in_epsg(layer, transform, crs, epsg) for layer in values]
+    moved = [_in_epsg(layer, transform, crs, epsg, kind) for layer in values]
     return np.stack([layer for layer, _extent in moved]), moved[0][1]
 
 
@@ -237,10 +265,11 @@ def _ground_cell(transform, crs, shape: tuple[int, int]) -> tuple[float, float]:
     return across, down
 
 
-def _in_epsg(values: np.ndarray, transform, crs, epsg: int):
+def _in_epsg(values: np.ndarray, transform, crs, epsg: int, kind: ImageKind):
     """``values`` (one band on ``transform`` in ``crs``) in ``epsg`` and their extent (west, east,
-    south, north): as they are where ``crs`` is ``epsg``, else moved by nearest neighbour onto
-    square cells half the side of their smaller side on the ground.
+    south, north): as they are where ``crs`` is ``epsg``, else moved onto square cells half the
+    side of their smaller side on the ground, data by nearest neighbour and a picture bilinearly
+    (``ImageKind.warp``).
 
     Cells of about their own size would lose some: GEDTM30's 0.00025-degree cells are 19.6 by
     27.8 m at Nudengiin Khar, and onto 21.6 m squares one column in ten went missing. On cells
@@ -248,7 +277,7 @@ def _in_epsg(values: np.ndarray, transform, crs, epsg: int):
     quarter of a cell of where it is."""
 
     from rasterio.transform import array_bounds
-    from rasterio.warp import Resampling, calculate_default_transform, reproject
+    from rasterio.warp import calculate_default_transform, reproject
 
     rows, columns = values.shape
     west, south, east, north = array_bounds(rows, columns, transform)
@@ -263,7 +292,7 @@ def _in_epsg(values: np.ndarray, transform, crs, epsg: int):
     reproject(
         source=np.ascontiguousarray(values, dtype="float64"), destination=target,
         src_transform=transform, src_crs=crs, src_nodata=np.nan, dst_transform=moved,
-        dst_crs=destination, dst_nodata=np.nan, resampling=Resampling.nearest,
+        dst_crs=destination, dst_nodata=np.nan, resampling=kind.warp,
     )  # fmt: skip
     west, south, east, north = array_bounds(height, width, moved)
     return target, (float(west), float(east), float(south), float(north))
@@ -283,23 +312,26 @@ def cell_pixels(rect, frame, cell: float, *, size=SHEET_SIZE_IN, dpi: float = SH
     return float(cell) * dpi * min(width / span_x, height / span_y)
 
 
-def draw_cells(axes, image, extent, *, origin: str = "upper", context: bool = False, **style):
+def draw_cells(
+    axes, image, extent, *, origin: str = "upper", kind: ImageKind = ImageKind.DATA, **style
+):
     """Draw the raster ``image`` (colours, or values with a ``cmap`` in ``style``) over ``extent``
-    (west, east, south, north), every cell the square it is: no smoothing, no thinning. Every
-    grid and every ground a sheet draws is drawn here.
+    (west, east, south, north) as its ``kind`` is drawn (``ImageKind.sheet_interpolation``).
+    Every grid and every ground a sheet draws is drawn here.
 
-    A data raster goes into a PDF at its own cells, however many the panel's pixels are, and the
-    PNG takes each pixel from the cell beneath it (``interpolation="none"``). Matplotlib never
-    merges such an image with the images beneath it, so the ground under a grid stays an image
-    of its own and the viewer lays one over the other. The ground itself (``context``: a
-    hillshade, a satellite background) is drawn by nearest cell at the page's resolution in the
-    PDF as in the PNG: it is not data, and at its own cells, half a terrain cell where it was
-    moved between coordinate systems, it would make every map page of a PDF several megabytes
-    heavier.
+    Data are drawn every cell the square it is, neither smoothed nor thinned: the raster goes into
+    a PDF at its own cells, however many the panel's pixels are, and the PNG takes each pixel
+    from the cell beneath it (``interpolation="none"``). Matplotlib never merges such an image
+    with the images beneath it, so the ground under a grid stays an image of its own and the
+    viewer lays one over the other. A picture (a hillshade, a satellite background) is the ground
+    itself, not data, and is resampled bilinearly at the page's resolution in the PDF as in the
+    PNG; at its own cells, half a terrain cell where it was moved between coordinate systems, it
+    would make every map page of a PDF several megabytes heavier.
     """
 
-    interpolation = "nearest" if context else "none"
-    return axes.imshow(image, extent=extent, origin=origin, interpolation=interpolation, **style)
+    return axes.imshow(
+        image, extent=extent, origin=origin, interpolation=kind.sheet_interpolation, **style
+    )
 
 
 @dataclass(frozen=True)
@@ -322,7 +354,8 @@ def draw_relief(axes, relief, frame, *, alpha=None, zorder: float = 0.0, credit:
     ``relief`` is a :class:`Relief`, drawn in grey at ``alpha``, or a :class:`Ground`: its
     hillshade drawn so, then its satellite background over it at the ground's opacity, so the
     background is clear and only the hillshade shows where the scene holds no value, and, where
-    ``credit``, the background's credit above the scale bar. Each is drawn on its own cells.
+    ``credit``, the background's credit above the scale bar. Both are pictures, drawn bilinearly
+    (``ImageKind.PICTURE``).
     """
 
     ground = relief if isinstance(relief, Ground) else None
@@ -330,11 +363,14 @@ def draw_relief(axes, relief, frame, *, alpha=None, zorder: float = 0.0, credit:
     if shade is not None:
         draw_cells(
             axes, shade.shade, shade.extent, cmap=color_ramps.colormap("hillshade"), vmin=0.0,
-            vmax=1.0, alpha=alpha, zorder=zorder, context=True,
+            vmax=1.0, alpha=alpha, zorder=zorder, kind=ImageKind.PICTURE,
         )  # fmt: skip
     if ground is None:
         return
-    draw_cells(axes, ground.image, ground.extent, alpha=ground.opacity, zorder=zorder, context=True)
+    draw_cells(
+        axes, ground.image, ground.extent, alpha=ground.opacity, zorder=zorder,
+        kind=ImageKind.PICTURE,
+    )  # fmt: skip
     if credit:
         # Above the scale bar's box (``scale_bar``), at its left edge: the corner where the map's
         # furniture already stands, clear of the geological legend in the lower right.
@@ -604,9 +640,11 @@ def raster_to_frame(
     *,
     bands: Sequence[int],
     pixels: int,
+    kind: ImageKind = ImageKind.DATA,
 ):
-    """The raster's bands on a grid ``pixels`` across the frame's extent (north-up array), each
-    pixel the value of the cell beneath its centre (nearest neighbour), never a blend of cells.
+    """The raster's bands on a grid ``pixels`` across the frame's extent (north-up array): for
+    data each pixel the value of the cell beneath its centre (nearest neighbour), never a blend
+    of cells; for a picture the value interpolated bilinearly at its centre (``ImageKind.warp``).
 
     ``frame`` need only carry ``xmin``/``ymin``/``xmax``/``ymax``. Values are returned in the
     band's physical units, its stored scale and offset applied: GEDTM30 stores heights as
@@ -616,7 +654,6 @@ def raster_to_frame(
 
     import rasterio
     from affine import Affine
-    from rasterio.enums import Resampling
     from rasterio.warp import reproject
 
     span_x = frame.xmax - frame.xmin
@@ -637,24 +674,26 @@ def raster_to_frame(
                 dst_crs=f"EPSG:{epsg}",
                 dst_nodata=np.nan,
                 src_nodata=dataset.nodata,
-                resampling=Resampling.nearest,
+                resampling=kind.warp,
             )
             scale, offset = dataset.scales[band - 1], dataset.offsets[band - 1]
             stack[position] = target * scale + offset
     return stack, (cell_x + cell_y) / 2.0
 
 
-def raster_in_crs(path: Path, bands: Sequence[int], epsg: int) -> tuple[np.ndarray, list[float]]:
+def raster_in_crs(
+    path: Path, bands: Sequence[int], epsg: int, *, kind: ImageKind = ImageKind.DATA
+) -> tuple[np.ndarray, list[float]]:
     """A raster's ``bands`` in ``epsg`` at its own grid, north row first, masked cells NaN, and
     its extent (west, south, east, north).
 
-    A raster stored in another CRS (EMIT's latitude-longitude grid) is warped cell for cell by
-    nearest neighbour: a provider class code or a value is moved, never blended with its
-    neighbours into one the run did not hold.
+    A data raster stored in another CRS (EMIT's latitude-longitude grid) is warped cell for cell
+    by nearest neighbour: a provider class code or a value is moved, never blended with its
+    neighbours into one the run did not hold. A picture (a natural colour) is warped bilinearly
+    (``ImageKind.warp``).
     """
 
     import rasterio
-    from rasterio.enums import Resampling
     from rasterio.transform import array_bounds
     from rasterio.warp import calculate_default_transform, reproject
 
@@ -676,7 +715,7 @@ def raster_in_crs(path: Path, bands: Sequence[int], epsg: int) -> tuple[np.ndarr
                 dst_transform=transform,
                 dst_crs=crs,
                 dst_nodata=np.nan,
-                resampling=Resampling.nearest,
+                resampling=kind.warp,
             )
     west, south, east, north = array_bounds(height, width, transform)
     return values.astype(float), [float(west), float(south), float(east), float(north)]

@@ -208,6 +208,15 @@ def test_every_package_layer_is_drawn_with_its_own_style_from_a_copy_beside_the_
         if path[0] == "Context"
     )
     assert facts["layers_shown_on_opening"] == len(shown) == 6
+
+    # The hillshade beneath everything is a picture, resampled bilinearly; the data are drawn
+    # cell by cell.
+    def resampler(path):
+        sampler = layers[path][1].find("pipe/rasterresampler")
+        return None if sampler is None else sampler.get("zoomedInResampler")
+
+    assert resampler(("Base", "Terrain hillshade (dem.tif)")) == "bilinear"
+    assert resampler(("Geophysics", mag, "Licence field", "Residual field (nT)")) is None
     # It opens on the licence.
     assert float(root.findtext("mapcanvas/extent/xmin") or 0) == pytest.approx(499_800 - 50)
     # The project and its data move together: every path is relative and inside its folder.

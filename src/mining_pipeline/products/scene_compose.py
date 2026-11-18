@@ -24,6 +24,7 @@ from mining_pipeline.core.magnetics.contour_levels import UNSMOOTHED_MODEL
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 from mining_pipeline.core.spatial.model_surfaces import read_surface
 from mining_pipeline.core.terrain.scene_grid import terrain_grid
+from mining_pipeline.products.image_kinds import ImageKind
 
 
 def write_scene_html(
@@ -495,14 +496,18 @@ def png_data_uri(rgb: np.ndarray) -> str:
     return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
-def ground_image(rgba: np.ndarray, extent, *, classes: bool = False) -> dict:
+def ground_image(
+    rgba: np.ndarray, extent, *, classes: bool = False, kind: ImageKind = ImageKind.DATA
+) -> dict:
     """A draped image's own fields: the PNG at the image's own pixels, north row first, the
     pixels across and up (``pixels``), the ground cell each stands for (``cell_m``, east and
-    north), how the page draws the image close up (``interpolation``: ``nearest``, each screen
-    pixel the colour of the image pixel it falls in, so every cell is drawn as it is and none is
-    blended with its neighbours) and whether it is a class image (``classes``), whose levels for
-    far views are made by majority so its classes never blend into a colour no class has, where a
-    continuous image's are averaged."""
+    north), whether it is data or a picture (``image_kind``), how the page draws it close up
+    (``interpolation``, :attr:`ImageKind.texture_filter`: data ``nearest``, each screen pixel the
+    colour of the image pixel it falls in, so every cell is drawn as it is and none is blended
+    with its neighbours; a picture, the hillshade or a natural colour, ``linear`` between its
+    pixels) and whether it is a class image (``classes``), whose levels for far views are made
+    by majority so its classes never blend into a colour no class has, where a continuous
+    image's are averaged."""
 
     height, width = np.shape(rgba)[:2]
     west, south, east, north = (float(value) for value in extent)
@@ -510,7 +515,8 @@ def ground_image(rgba: np.ndarray, extent, *, classes: bool = False) -> dict:
         "image": png_data_uri(rgba),
         "pixels": [int(width), int(height)],
         "cell_m": [(east - west) / width, (north - south) / height],
-        "interpolation": "nearest",
+        "image_kind": kind.value,
+        "interpolation": kind.texture_filter,
         "classes": bool(classes),
     }
 
