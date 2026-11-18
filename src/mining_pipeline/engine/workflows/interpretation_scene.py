@@ -314,6 +314,7 @@ def execute(
         "scene_notes": notes,
         "drapes": _placed(drapes, areas),
         "textured": textured,
+        "geology": modelled_faults(drill_runs),
         "title": title,
         "focus_areas": focus_areas,
         "initial_focus": _focus(spec.focus_area, focus_areas),
@@ -741,6 +742,24 @@ def _coincidence_notes(coincidence: dict[str, Any]) -> list[str]:
                 f"{pair['nearest_gap_m']:.0f} m apart."
             )
     return notes
+
+
+def modelled_faults(drill_runs) -> list[dict]:
+    """The fault surfaces the drill runs' geological models modelled (``geology.faults``), as
+    the view's geology surfaces, hidden when it opens; none where no run modelled faults."""
+
+    from mining_pipeline.core.geology.structural_model import fault_surface_records
+    from mining_pipeline.products.sheet_package import run_folder
+
+    records = []
+    for path in drill_runs:
+        folder, run_id = run_folder(Path(path), "drilling.calculate", "Operation_Native_Spec.json")
+        for manifest in sorted((folder / "02_geology").glob("*_Geological_Model_v01.json")):
+            found = fault_surface_records(
+                manifest.parent, json.loads(manifest.read_text(encoding="utf-8"))
+            )
+            records += [{**r, "node_id": f"{r['node_id']}:{run_id}"} for r in found]
+    return records
 
 
 def _proposed_surveys(drill_runs, areas) -> tuple[list[dict], list[dict]]:

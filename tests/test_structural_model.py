@@ -377,3 +377,69 @@ def test_declared_faults_are_read_from_the_structure_declaration(tmp_path):
     ]
     with pytest.raises(ValueError, match="names no fault trace layer"):
         read({"traces": ["Other"]})
+
+
+def test_a_runs_fault_surfaces_reach_the_3d_views_geology_surfaces(tmp_path):
+    pytest.importorskip("gempy")
+    from mining_pipeline.core.datasets import scene_transport
+    from mining_pipeline.engine.workflows.interpretation_scene import modelled_faults
+    from mining_pipeline.products import scene_compose
+
+    run = tmp_path / "run"
+    (run / "02_geology").mkdir(parents=True)
+    (run / "Operation_Native_Spec.json").write_text("{}", encoding="utf-8")
+    gm.build_geological_model(
+        _offset_granite(),
+        run / "02_geology",
+        data_prefix="Offset",
+        target_epsg=EPSG,
+        extent_xy=BLOCK,
+        terrain_of=_terrain,
+        settings=_settings(),
+        structure=_fault_structure(),
+    )
+
+    records = modelled_faults([run])
+
+    (record,) = records
+    assert record["name"] == "Modelled fault F01" and record["node_id"] == "geology:fault:F01:run"
+    assert record["visible_default"] is False
+    path = scene_compose.write_scene_html(
+        tmp_path, "Test", project_name="Faults", run_id="r", epsg=EPSG, bodies=[],
+        surface_rgb=np.full((2, 2, 3), 128, dtype=np.uint8), surface_extent=BLOCK,
+        surface_elevation_m=900.0, boundary=None, status="test", geology=records,
+    )  # fmt: skip
+    (drawn,) = scene_transport.read_scene_payload(path)["geology"]
+    assert drawn["name"] == "Modelled fault F01" and drawn["visible_default"] is False
+    # A run whose model has no faults adds nothing to the view.
+    plain = tmp_path / "plain"
+    (plain / "02_geology").mkdir(parents=True)
+    (plain / "Operation_Native_Spec.json").write_text("{}", encoding="utf-8")
+    assert modelled_faults([plain]) == []
+
+
+def test_the_structure_sheet_draws_each_models_fault_where_it_lies_at_depth():
+    from mining_pipeline.core.interpretation.modelled_structure import fault_lines_at_depth
+
+    def row(field, dip, direction, dip_radius=400.0):
+        return {
+            "field": field, "fault_id": "F01", "dip_deg": dip, "dip_direction_deg": direction,
+            "strike_radius_m": 500.0, "dip_radius_m": dip_radius, "centre_easting": 0.0,
+            "centre_northing": 0.0, "trace_wkt": LineString([(-500, 0), (500, 0)]).wkt,
+        }  # fmt: skip
+
+    table = pd.DataFrame(
+        [
+            row("a", 45.0, 180.0),
+            row("b", 90.0, 0.0),
+            # Its ellipse ends 80 m down the dip, short of 100 m below ground.
+            row("c", 60.0, 0.0, dip_radius=80.0),
+        ]
+    )
+    found = fault_lines_at_depth(table, 100.0)
+    assert list(found["field"]) == ["a", "b"]
+    south, vertical = found["geometry"]
+    # 100 m below ground on a 45-degree fault is 100 m towards its dip, south; down the dip
+    # that is 141 m of a 400 m radius, so the line reaches 0.935 of the 500 m along strike.
+    assert south.bounds == pytest.approx((-467.7, -100.0, 467.7, -100.0), abs=0.5)
+    assert vertical.bounds == pytest.approx((-484.1, 0.0, 484.1, 0.0), abs=0.5)

@@ -417,6 +417,25 @@ def structure_unchanged(manifest: dict[str, Any], structure) -> bool:
     return recorded is not None and recorded.get("identity") == structure.identity()
 
 
+def structure_summary(manifest: dict[str, Any]) -> dict[str, Any] | None:
+    """The model's structure in brief for the geology summary: how many faults were modelled,
+    measured and assumed, and the fold axis; None for a model built without structure."""
+
+    recorded = manifest.get("structure")
+    if recorded is None:
+        return None
+    faults = recorded.get("faults") or {}
+    folds = recorded.get("folds") or {}
+    return {
+        "faults_modelled": faults.get("count", 0),
+        "faults_measured": faults.get("measured", 0),
+        "faults_assumed": faults.get("assumed", 0),
+        "fault_surfaces": [item["file"] for item in manifest.get("fault_surfaces", [])],
+        "fold_axis": folds.get("axis"),
+        "notes": recorded.get("notes", []),
+    }
+
+
 #: The columns of :func:`fault_draws`, so a model without faults writes them too.
 FAULT_DRAW_COLUMNS = (
     "field", "scenario", "fault_id", "kind", "dip_deg", "dip_direction_deg", "aspect_ratio",

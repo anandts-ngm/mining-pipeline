@@ -418,7 +418,11 @@ def geology_ensemble(
         leave_one_hole_out,
         posterior_weights,
     )
-    from mining_pipeline.core.geology.structural_model import fault_draws, model_structure
+    from mining_pipeline.core.geology.structural_model import (
+        fault_draws,
+        model_structure,
+        structure_summary,
+    )
 
     rules = holes.rules
     blind = set(blind_holes)
@@ -666,6 +670,8 @@ def geology_ensemble(
         },
         "model_manifest": str(model.voxels),
         "blind_holes": sorted(blind),
+        # Only a model built with structure records it, so other summaries stay as they were.
+        **({} if structure is None else {"structure": structure_summary(model.manifest)}),
     }
     return {
         "classes": target_classes,

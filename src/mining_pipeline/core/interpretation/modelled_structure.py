@@ -41,7 +41,13 @@ from mining_pipeline.core.interpretation.target_model import SourceModel
 from mining_pipeline.core.interpretation.target_sources import CrushZone, structural_source
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
-__all__ = ["FEATURES", "FaultPlane", "feature_zones", "modelled_structure_source"]
+__all__ = [
+    "FEATURES",
+    "FaultPlane",
+    "fault_lines_at_depth",
+    "feature_zones",
+    "modelled_structure_source",
+]
 
 FEATURES = ("fault_intersection", "fault_bend", "fault_near_intrusion", "intrusive_contact")
 #: Defaults of each feature's own settings and their bases.
@@ -182,6 +188,45 @@ def intersections(
             points = kept[0] + marks[:, None] * (kept[-1] - kept[0])
             out.append((f"{first.fault_id} x {second.fault_id}", points, [first, second]))
     return out
+
+
+def fault_lines_at_depth(table: pd.DataFrame, depth_m: float) -> pd.DataFrame:
+    """Where each model's faults lie ``depth_m`` below the ground of their trace: the trace moved
+    ``depth_m / tan(dip)`` towards its dip direction, kept where the fault's ellipse reaches that
+    deep. One row per model and fault (``field``, ``fault_id``, ``geometry``)."""
+
+    from shapely import affinity, wkt
+    from shapely.geometry import Polygon
+
+    rows = []
+    for row in table.to_dict("records"):
+        dip = math.radians(float(row["dip_deg"]))
+        down = depth_m / math.sin(dip)
+        a, b = float(row["strike_radius_m"]), float(row["dip_radius_m"])
+        if down >= b:
+            continue
+        reach = a * math.sqrt(1.0 - (down / b) ** 2)
+        shift = depth_m / math.tan(dip) if dip < math.radians(89.999) else 0.0
+        azimuth = math.radians(float(row["dip_direction_deg"]))
+        moved = affinity.translate(
+            wkt.loads(str(row["trace_wkt"])), shift * math.sin(azimuth), shift * math.cos(azimuth)
+        )
+        strike = math.radians(float(row["dip_direction_deg"]) - 90.0)
+        along = np.array([math.sin(strike), math.cos(strike)])
+        across = np.array([along[1], -along[0]])
+        centre = np.array([float(row["centre_easting"]), float(row["centre_northing"])])
+        centre = centre + shift * np.array([math.sin(azimuth), math.cos(azimuth)])
+        far = 10.0 * (a + b + depth_m)
+        strip = Polygon(
+            [
+                tuple(centre + sa * reach * along + sb * far * across)
+                for sa, sb in ((-1, -1), (1, -1), (1, 1), (-1, 1))
+            ]
+        )
+        kept = moved.intersection(strip)
+        if not kept.is_empty:
+            rows.append({"field": row["field"], "fault_id": row["fault_id"], "geometry": kept})
+    return pd.DataFrame(rows, columns=["field", "fault_id", "geometry"])
 
 
 def bends(planes: Sequence[FaultPlane], spacing: float, settings: dict[str, Any]):

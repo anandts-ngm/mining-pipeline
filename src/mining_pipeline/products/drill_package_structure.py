@@ -41,6 +41,10 @@ LINE_STYLES: dict[str, tuple[str, float, str]] = {
 }
 CORROBORATED = "#e31a1c"
 LOGGED_COLOUR = "#c51b8a"
+MODELLED_COLOUR = "#527682"
+#: How deep below ground the sheet draws the run's modelled faults: about where a scout hole
+#: first meets its target, a judgement.
+MODELLED_DEPTH_M = 100.0
 #: Where the structure map lies on its A4 landscape page.
 _MAP = (0.065, 0.05, 0.61, 0.86)
 
@@ -93,6 +97,10 @@ def structure_figure(D: PackageDrawing):
                     continue
                 xs, ys = part.xy
                 ax.plot(xs, ys, color=colour, lw=width, ls=dash, zorder=5)
+    for geometry in modelled_faults(D).geometry:
+        for part in getattr(geometry, "geoms", [geometry]):
+            xs, ys = part.xy
+            ax.plot(xs, ys, color=MODELLED_COLOUR, lw=0.6, alpha=0.3, zorder=4.5)
     if len(M.euler):
         for index, marker, colour in ((1.0, "+", "#006d2c"), (0.0, "x", "#525252")):
             points = M.euler[M.euler.structural_index == index]
@@ -237,6 +245,24 @@ def _pole_net(fig, attitudes) -> None:
     ax.axis("off")
 
 
+def modelled_faults(D: PackageDrawing):
+    """The run's modelled faults ``MODELLED_DEPTH_M`` below ground, one line per geological model
+    and fault (``modelled_structure.fault_lines_at_depth``); none where the run modelled none."""
+
+    import pandas as pd
+
+    from mining_pipeline.core.interpretation.modelled_structure import fault_lines_at_depth
+
+    S = D.scene
+    path = S.run / "02_geology" / "Geology_Faults.csv"
+    if not path.is_file():
+        return pd.DataFrame(columns=["field", "fault_id", "geometry"])
+    if all(entry[1] != path for entry in S.inputs):
+        S.inputs.append(("geological model faults", path, True))
+    table = pd.read_csv(path)
+    return fault_lines_at_depth(table[table["field"] != "unit_index"], MODELLED_DEPTH_M)
+
+
 def _handles(D: PackageDrawing) -> list[Any]:
     S = D.scene
     M = S.structure
@@ -250,6 +276,10 @@ def _handles(D: PackageDrawing) -> list[Any]:
     ]
     handles.append(plt.Line2D([], [], color=CORROBORATED, lw=5, alpha=0.45,
                               label="line another source also draws nearby, in the same strike"))  # fmt: skip
+    if len(modelled_faults(D)):
+        handles.append(plt.Line2D([], [], color=MODELLED_COLOUR, lw=0.8, alpha=0.6,
+                                  label=f"modelled fault {MODELLED_DEPTH_M:g} m below ground, one "
+                                  "line per geological model"))  # fmt: skip
     if M.tilt is not None:
         handles.append(plt.Rectangle((0, 0), 1, 1, fc=(0.5, 0.5, 0.8, 0.3), ec="none",
                                      label="magnetic tilt derivative (-90 to 90 degrees), faint"))  # fmt: skip
@@ -316,6 +346,12 @@ def _notes(D: PackageDrawing, bounds) -> list[str]:
         f"whose strike differs by at most {S.settings.structure_azimuth_tolerance_deg:g} degrees, "
         f"compared in {S.settings.structure_piece_m:g} m pieces."
     )
+    if len(modelled_faults(D)):
+        notes.append(
+            f"Modelled faults: where each mapped fault lies {MODELLED_DEPTH_M:g} m below ground in "
+            "each of the run's geological models, at the dip that model drew for it (the measured "
+            "dip where one was measured), within the ellipse its offset is confined to."
+        )
     if len(M.attitudes):
         trenches = ", ".join(sorted(set(M.attitudes.trench)))
         notes.append(
