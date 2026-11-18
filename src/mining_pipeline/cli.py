@@ -463,20 +463,89 @@ def site_publish(
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Check the run and the site and show the release; copy nothing."
     ),
+    skip_check: bool = typer.Option(
+        False,
+        "--skip-check",
+        help="Publish without first opening the view in a headless browser (see site check).",
+    ),
 ) -> None:
     """Copy the run's 3-D view to its licence's path on the site, check it and show it.
 
-    The run must be finished with its seals intact. The licence's previous releases stay for
-    rollback; the site's manifest and front page are written again.
+    The run must be finished with its seals intact. The view is first opened in a headless
+    browser as the site will serve it, and a view that raises an error, has no WebGL or draws
+    nothing is refused (``--skip-check`` publishes without that). The licence's previous
+    releases stay for rollback; the site's manifest and front page are written again.
     """
     from mining_pipeline.engine.publication.web_site import publish, sealed_view
 
     try:
         view = sealed_view(run, artifact)
         target, server = _site(servers, site)
-        _echo(publish(view, target, server, licence=licence, dry_run=dry_run))
+        checked = None if skip_check else _check(view, licence)
+        report = publish(view, target, server, licence=licence, dry_run=dry_run)
+        if checked is not None:
+            report["check"] = checked
+        _echo(report)
     except (ValueError, OSError, RuntimeError) as exc:
         _abort(exc)
+
+
+def _check(view, licence: str | None) -> dict:
+    """The browser check of ``view`` at its licence's path; refused where it fails."""
+
+    from mining_pipeline.engine.publication.view_check import check_view
+    from mining_pipeline.engine.publication.web_site import licence_path, licence_slug
+
+    path = licence_path(licence) if licence else licence_slug(view.names.get("en", ""))
+    report = check_view(view, path)
+    if not report["checked"]:
+        raise ValueError(f"the view was not checked: {report['reason']}; use --skip-check")
+    if not report["ok"]:
+        problems = report.get("errors") or []
+        if not report.get("webgl", True):
+            problems.append("no WebGL")
+        if not report.get("canvas"):
+            problems.append("nothing drawn")
+        raise ValueError("the view fails in a browser: " + "; ".join(map(str, problems))[:2000])
+    return report
+
+
+@site_app.command("check")
+def site_check(
+    run: Path = typer.Argument(
+        ..., exists=True, file_okay=False, help="The finished run's folder."
+    ),
+    artifact: str | None = typer.Option(
+        None, "--artifact", help="The page's path in the run, when it holds more than one view."
+    ),
+    licence: str | None = typer.Option(
+        None,
+        "--licence",
+        help=_LICENCE_HELP + " Made from the view's licence name by default.",
+    ),
+    screenshot: Path | None = typer.Option(
+        None, "--screenshot", dir_okay=False, help="Also save the opened view as a PNG here."
+    ),
+) -> None:
+    """Open the run's 3-D view in a headless browser, as the site would serve it, and report its
+    errors, WebGL, canvas and toolbar; exit 1 where it fails. Nothing is copied to a server."""
+
+    from mining_pipeline.engine.publication.view_check import check_view
+    from mining_pipeline.engine.publication.web_site import (
+        licence_path,
+        licence_slug,
+        sealed_view,
+    )
+
+    try:
+        view = sealed_view(run, artifact)
+        path = licence_path(licence) if licence else licence_slug(view.names.get("en", ""))
+        report = check_view(view, path, screenshot=screenshot)
+    except (ValueError, OSError, RuntimeError) as exc:
+        _abort(exc)
+    _echo(report)
+    if report["ok"] is not True:
+        raise typer.Exit(1)
 
 
 @site_app.command("documents")

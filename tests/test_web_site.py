@@ -16,7 +16,7 @@ import pytest
 from typer.testing import CliRunner
 
 from mining_pipeline.cli import app
-from mining_pipeline.engine.publication import web_site
+from mining_pipeline.engine.publication import view_check, web_site
 from mining_pipeline.engine.publication.web_site import (
     DOCUMENTS,
     VIEWS,
@@ -743,6 +743,13 @@ def test_the_site_commands_publish_show_roll_back_and_refresh(project, monkeypat
     inventory = _inventory(tmp_path)
     server = FakeServer()
     monkeypatch.setattr(web_site, "SshServer", lambda target: server)
+    checked = []
+
+    def passing(view, licence, **_):
+        checked.append(licence)
+        return {"checked": True, "ok": True, "errors": [], "webgl": True, "canvas": [1, 1]}
+
+    monkeypatch.setattr(view_check, "check_view", passing)
     runner = CliRunner()
     site = ["--servers", str(inventory)]
 
@@ -779,3 +786,30 @@ def test_the_site_commands_publish_show_roll_back_and_refresh(project, monkeypat
     refused = runner.invoke(app, ["site", "publish", str(tmp_path), *site])
     assert refused.exit_code == 2
     assert "not a run folder" in refused.output
+    # Every publish opened the view first, at the licence's path on the site.
+    assert checked and set(checked) == {"kheseg-uul"}
+
+
+def test_a_view_that_fails_in_a_browser_is_not_published(project, monkeypatch, tmp_path):
+    folder, _ = _sealed_run(project, monkeypatch)
+    server = FakeServer()
+    monkeypatch.setattr(web_site, "SshServer", lambda target: server)
+    failing = {"checked": True, "ok": False, "errors": ["error: boom"], "webgl": True}
+    monkeypatch.setattr(view_check, "check_view", lambda view, licence, **_: failing)
+    runner = CliRunner()
+    site = ["--servers", str(_inventory(tmp_path)), "--licence", "kheseg-uul"]
+
+    result = runner.invoke(app, ["site", "publish", str(folder), *site])
+    assert result.exit_code == 2 and "fails in a browser: error: boom" in result.output
+    assert server.current == {}
+    # Without a browser the view is not published unchecked unless asked.
+    monkeypatch.setattr(
+        view_check, "check_view", lambda view, licence, **_: {"checked": False, "ok": None,
+                                                              "reason": "no Chrome or Edge"}
+    )  # fmt: skip
+    result = runner.invoke(app, ["site", "publish", str(folder), *site])
+    assert result.exit_code == 2 and "--skip-check" in result.output
+    skipped = runner.invoke(app, ["site", "publish", str(folder), *site, "--skip-check"])
+    assert skipped.exit_code == 0, skipped.output
+    assert server.current["kheseg-uul"]
+    assert "check" not in json.loads(skipped.stdout)

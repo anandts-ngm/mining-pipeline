@@ -60,31 +60,15 @@ def require_typescript(purpose: str) -> Path:
 
 
 def browser_executable() -> str | None:
-    configured = os.environ.get("CHROME_BIN")
-    if configured:
-        if Path(configured).is_file():
-            return configured
-        resolved = shutil.which(configured)
-        if resolved and Path(resolved).is_file():
-            return resolved
-        pytest.fail(f"CHROME_BIN does not name an available browser executable: {configured}")
-    return next(
-        (
-            path
-            for path in (
-                shutil.which("google-chrome"),
-                shutil.which("google-chrome-stable"),
-                shutil.which("chromium"),
-                shutil.which("chromium-browser"),
-                "C:/Program Files/Google/Chrome/Application/chrome.exe",
-                "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
-                "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-                "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
-            )
-            if path and Path(path).is_file()
-        ),
-        None,
-    )
+    """The browser the tests drive: the pipeline's own choice (``view_check.find_browser``), a
+    ``CHROME_BIN`` that names none failing the test."""
+
+    from mining_pipeline.engine.publication.view_check import find_browser
+
+    try:
+        return find_browser()
+    except ValueError as exc:
+        pytest.fail(str(exc))
 
 
 def require_browser(purpose: str) -> str:
