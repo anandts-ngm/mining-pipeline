@@ -1259,7 +1259,14 @@ def _leave_one_line_out(
     depth=None,
     damping=1.0,
     depth_scale=None,
+    also=None,
 ):
+    """One row per withheld line: the error of predicting its readings from the others.
+
+    ``also(gridder, line_id)``, where given, returns more of the line's row from the sources
+    fitted without it (``continuation.py`` reads them at a height above the line).
+    """
+
     rows: list[dict[str, float | str | int]] = []
     explicit_lines = line_ids is not None
     line_ids = sorted(block["line_id"].unique()) if line_ids is None else line_ids
@@ -1306,6 +1313,7 @@ def _leave_one_line_out(
                 "rmse_nt": float(np.sqrt(np.mean(np.square(residual)))),
                 "bias_nt": float(np.mean(residual)),
                 "mean_rmse_nt": float(np.sqrt(np.mean(np.square(from_mean)))),
+                **(also(gridder, line_id) if also is not None else {}),
             }
         )
     return rows

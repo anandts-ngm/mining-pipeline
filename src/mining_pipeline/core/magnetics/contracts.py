@@ -244,6 +244,25 @@ class CampaignSettings:
     inversion_validate_original_response: bool = False
     inversion_validation_batch_size: int = 256
     inversion_regularization_scale: float = 1.0
+    #: The smoothing lengths across (x and y) and down (z) the model where they differ, in model
+    #: cells, the core cell the scope's mesh is built from; each, unset, is
+    #: ``inversion_regularization_scale``. ``inversion_regularization_horizontal_line_spacings``
+    #: sets the horizontal length instead as a multiple of the scope's measured line spacing.
+    #: How a length reaches the solver is in ``smoothing.py``.
+    inversion_regularization_scale_horizontal: float | None = None
+    inversion_regularization_scale_vertical: float | None = None
+    inversion_regularization_horizontal_line_spacings: float | None = None
+    #: Fit each bin of a block-averaged fit to the field continued upward from its readings to
+    #: this height above the terrain under it, through the equivalent sources the grids are made
+    #: with (``continuation.py``), or to ``inversion_continuation_line_spacings`` times the
+    #: scope's measured line spacing. Unset, each bin is fitted where its readings were taken.
+    inversion_continuation_height_m: float | None = None
+    inversion_continuation_line_spacings: float | None = None
+    #: Split the ground cells within about one model cell of the terrain down to this size, the
+    #: model cell halved one or more times (12.5 or 6.25 m of 25 m), so the model's ground
+    #: stands closer to the terrain and a walked sensor lies inside a ground cell less often and
+    #: is raised less (``receiver_heights.py``). Unset, the ground keeps the model cell.
+    inversion_surface_cell_m: float | None = None
     #: The data misfit of every magnetic fit: ``l2``, or ``huber`` with its threshold in standard
     #: deviations, as the DC/IP fits take it. Under Huber a reading's weight grows only linearly
     #: beyond the threshold, so the few readings a walker took off the line, or beside a fence,
@@ -554,6 +573,35 @@ class CampaignSettings:
             )
         for name in ("inversion_padding_m", "inversion_position_error_m"):
             positive(name, optional=True, zero=name == "inversion_position_error_m")
+        for name in (
+            "inversion_regularization_scale_horizontal",
+            "inversion_regularization_scale_vertical",
+            "inversion_regularization_horizontal_line_spacings",
+            "inversion_continuation_height_m",
+            "inversion_continuation_line_spacings",
+            "inversion_surface_cell_m",
+        ):
+            positive(name, optional=True)
+        positive("inversion_regularization_scale")
+        for first, second in (
+            (
+                "inversion_regularization_scale_horizontal",
+                "inversion_regularization_horizontal_line_spacings",
+            ),
+            ("inversion_continuation_height_m", "inversion_continuation_line_spacings"),
+        ):
+            if getattr(self, first) is not None and getattr(self, second) is not None:
+                raise MagneticCampaignError(f"set {first} or {second}, not both")
+        if self.continues_readings and self.inversion_observation_selection != "block":
+            raise MagneticCampaignError(
+                "readings are continued upward bin by bin, so continuation needs "
+                "inversion_observation_selection block"
+            )
+        if self.continues_readings and self.inversion_validate_original_response:
+            raise MagneticCampaignError(
+                "the original-response check compares a model with the readings it was fitted "
+                "to, and a fit to continued readings was fitted to none of them"
+            )
         positive("inversion_area_margin_m", zero=True)
         positive("inversion_mvi_amplitude_upper_si")
         bounds = tuple(self.inversion_susceptibility_bounds_si)
@@ -625,6 +673,15 @@ class CampaignSettings:
             raise MagneticCampaignError(f"survey kind must be one of {SURVEY_KINDS}")
         overlay = dict(getattr(self, f"{kind}_settings") or {})
         return replace(self, ground_settings=(), airborne_settings=(), survey_kind=kind, **overlay)
+
+    @property
+    def continues_readings(self) -> bool:
+        """Whether a fit replaces its readings by the field continued upward from them."""
+
+        return (
+            self.inversion_continuation_height_m is not None
+            or self.inversion_continuation_line_spacings is not None
+        )
 
     @property
     def reference_pair_requested(self) -> bool:

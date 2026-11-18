@@ -12,6 +12,7 @@ import numpy as np
 
 from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.core.magnetics.contracts import CampaignSettings
+from mining_pipeline.core.magnetics.smoothing import smoothing_lengths
 from mining_pipeline.core.magnetics.solver_resources import (
     admit_sensitivity_memory,
     solver_resources,
@@ -28,19 +29,13 @@ def _irls_iterations(settings: CampaignSettings | None, default: int) -> int:
     return default if value is None else int(value)
 
 
-def _length_scales(settings):
-    scale = float(getattr(settings, "inversion_regularization_scale", 1.0))
-    if not np.isfinite(scale) or scale <= 0:
-        raise ValueError("magnetic regularization scale must be positive and finite")
-    return {"length_scale_" + axis: scale for axis in "xyz"}
-
-
 def _forward_plan(mesh, active, prepared, settings, components: int):
     """Tiles for this fit, when tiling is enabled, and the dense kernel entries they hold."""
 
     size = getattr(settings, "inversion_tile_size_m", None)
     if not size:
         return None, len(prepared["observed"]) * int(active.sum()) * components
+    from mining_pipeline.core.magnetics.inversion_mesh import levels_of
     from mining_pipeline.core.magnetics.tiling import plan_tiles, tile_kernel_entries
 
     tiles = plan_tiles(
@@ -50,6 +45,7 @@ def _forward_plan(mesh, active, prepared, settings, components: int):
         prepared["topography"],
         size_m=float(size),
         buffer_m=float(getattr(settings, "inversion_tile_buffer_m", 100.0)),
+        surface_levels=levels_of(mesh, prepared.get("model_cell_m")),
     )
     return tiles, tile_kernel_entries(tiles, components)
 
@@ -303,6 +299,7 @@ def _scalar_fit(
             )
         )
     misfit = _data_misfit(simulation, observed, settings)
+    lengths = smoothing_lengths(settings, mesh, prepared)
     irls = _irls_iterations(settings, 2) if irls_iterations is None else int(irls_iterations)
     iterations = max_iterations or _iterations(settings, 8)
 
@@ -316,7 +313,7 @@ def _scalar_fit(
                 if reference_model is None
                 else np.asarray(reference_model),
                 norms=list(norms),
-                **_length_scales(settings),
+                **lengths,
             )
         )
         optimizer = optimization.ProjectedGNCG(
@@ -604,25 +601,26 @@ def _vector_fit(
             )
         )
     misfit = _data_misfit(simulation, observed, settings)
+    lengths = smoothing_lengths(settings, mesh, prepared)
     ceiling = float(getattr(settings, "inversion_mvi_amplitude_upper_si", 10.0))
     wires = maps.Wires(("x", count), ("y", count), ("z", count))
     reg_x = regularization.WeightedLeastSquares(
         mesh,
         active_cells=active,
         mapping=wires.x,  # ty: ignore[unresolved-attribute]
-        **_length_scales(settings),
+        **lengths,
     )
     reg_y = regularization.WeightedLeastSquares(
         mesh,
         active_cells=active,
         mapping=wires.y,  # ty: ignore[unresolved-attribute]
-        **_length_scales(settings),
+        **lengths,
     )
     reg_z = regularization.WeightedLeastSquares(
         mesh,
         active_cells=active,
         mapping=wires.z,  # ty: ignore[unresolved-attribute]
-        **_length_scales(settings),
+        **lengths,
     )
     regularizer = cache_constant_derivatives(reg_x + reg_y + reg_z)
     regularizer.reference_model = np.zeros(3 * count)
@@ -710,6 +708,7 @@ def _vector_fit(
             tiles=tiles,
             order=order,
             settings=settings,
+            lengths=lengths,
             irls=irls,
             ceiling=ceiling,
             amplitude_upper=amplitude_upper,
@@ -737,6 +736,7 @@ def _spherical_fit(
     tiles,
     order,
     settings,
+    lengths,
     irls,
     ceiling,
     amplitude_upper,
@@ -778,7 +778,7 @@ def _spherical_fit(
         mapping=wires.amp,  # ty: ignore[unresolved-attribute]
         norms=[0.0, 1.0, 1.0, 1.0],
         reference_model=np.zeros(3 * count),
-        **_length_scales(settings),
+        **lengths,
     )
     theta = regularization.Sparse(
         mesh,
@@ -787,7 +787,7 @@ def _spherical_fit(
         mapping=wires.theta,  # ty: ignore[unresolved-attribute]
         alpha_s=0.0,
         norms=[0.0, 1.0, 1.0, 1.0],
-        **_length_scales(settings),
+        **lengths,
     )
     phi = regularization.Sparse(
         mesh,
@@ -796,7 +796,7 @@ def _spherical_fit(
         mapping=wires.phi,  # ty: ignore[unresolved-attribute]
         alpha_s=0.0,
         norms=[0.0, 1.0, 1.0, 1.0],
-        **_length_scales(settings),
+        **lengths,
     )
     theta.units = "radian"
     phi.units = "radian"

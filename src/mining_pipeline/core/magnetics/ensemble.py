@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 
 from .model_quality import mvi_model_stage, settings_fit_quality
+from .smoothing import scaled
 from .solvers import _scalar_inversion, _vector_inversion
 
 
@@ -16,11 +17,7 @@ def run(mesh, active, prepared, settings, *, scalar, vector, baseline_quality, s
     for noise in (0.75, 1.0, 1.5):
         for length in (0.5, 1.0, 2.0):
             start = perf_counter()
-            member = replace(
-                settings,
-                inversion_sensitivity_ensemble=False,
-                inversion_regularization_scale=settings.inversion_regularization_scale * length,
-            )
+            member = replace(scaled(settings, length), inversion_sensitivity_ensemble=False)
             observations = dict(prepared, uncertainty=prepared["uncertainty"] * noise)
             quality = {}
             for kind in results:

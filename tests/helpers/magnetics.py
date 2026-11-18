@@ -41,6 +41,89 @@ def synthetic_block():
     return mesh, active, prepared
 
 
+#: The inducing field of the synthetic walking survey: amplitude (nT), inclination, declination.
+WALKED_FIELD = (58_000.0, 65.0, 0.0)
+WALKED_ORIGIN = (500_000.0, 5_500_000.0)
+
+
+def walked_ground(east, north):
+    """The synthetic walking survey's terrain: a plane rising 6 m in 100 m east, 2 m north."""
+
+    x0, y0 = WALKED_ORIGIN
+    return 1_000.0 + 0.06 * (np.asarray(east) - x0) + 0.02 * (np.asarray(north) - y0)
+
+
+def walked_sources():
+    """Prisms (west, east, south, north, bottom, top) and their susceptibilities: a 0.02 SI
+    block 120 m across, 40 m below the terrain, and forty 8 m pods of 0.05 SI just below it,
+    scattered without regard to the lines."""
+
+    x0, y0 = WALKED_ORIGIN
+    rng = np.random.default_rng(3)
+    cx, cy = x0 + 260.0, y0 + 260.0
+    top = float(walked_ground(cx, cy))
+    prisms = [(cx - 60, cx + 60, cy - 60, cy + 60, top - 160, top - 40)]
+    susceptibility = [0.02]
+    for _ in range(40):
+        px, py = x0 + rng.uniform(20, 500), y0 + rng.uniform(20, 500)
+        surface = float(walked_ground(px, py))
+        prisms.append((px - 4, px + 4, py - 4, py + 4, surface - 10, surface - 1))
+        susceptibility.append(0.05)
+    return np.array(prisms), np.array(susceptibility)
+
+
+def walked_tmi(east, north, up):
+    """The synthetic sources' total-field anomaly, in nT, at the given points."""
+
+    import harmonica as hm
+
+    prisms, susceptibility = walked_sources()
+    amplitude, inclination, declination = WALKED_FIELD
+    direction = np.array(hm.magnetic_angles_to_vec(1.0, inclination, declination))
+    inducing = amplitude * 1e-9 / (4e-7 * np.pi)
+    magnetization = tuple(susceptibility * inducing * component for component in direction)
+    field = hm.prism_magnetic((east, north, up), prisms, magnetization, field="b")
+    return sum(component * axis for component, axis in zip(field, direction, strict=True))
+
+
+def walked_prism_survey(spacing: float = 80.0):
+    """A walked block over :func:`walked_sources`: north-south lines ``spacing`` apart, a reading
+    every 2 m with the sensor 2 m above the terrain and 1 nT of noise, laid out as
+    ``inversion_scopes.ground_inversion_frame`` lays out a walked scope's readings."""
+
+    import geopandas as gpd
+
+    x0, y0 = WALKED_ORIGIN
+    east, north, lines = [], [], []
+    for number, offset in enumerate(np.arange(0.0, 520.0 + 1e-6, spacing)):
+        along = np.arange(0.0, 520.0, 2.0)
+        east.append(np.full_like(along, offset) + x0 + 0.37)
+        north.append(along + y0 + 0.21)
+        lines.append(np.full(len(along), f"GROUND-L{number:02d}"))
+    e, n, line = np.concatenate(east), np.concatenate(north), np.concatenate(lines)
+    terrain = walked_ground(e, n)
+    up = terrain + 2.0
+    field = walked_tmi(e, n, up) + np.random.default_rng(5).normal(0.0, 1.0, len(e))
+    amplitude, inclination, declination = WALKED_FIELD
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "block_id": "GROUND-B01",
+            "line_id": line,
+            "gps_altitude_m": up,
+            "terrain_m": terrain,
+            "agl_m": 2.0,
+            "levelled_nt": field,
+            "uncertainty_nt": 1.0,
+            "igrf_total_nt": amplitude,
+            "igrf_inclination_deg": inclination,
+            "igrf_declination_deg": declination,
+            "timestamp_utc": np.arange(len(e)) * 1.0,
+        },
+        geometry=gpd.points_from_xy(e, n),
+        crs="EPSG:32649",
+    )
+
+
 GSM19W_V7_HEADER = (
     "\n\n/Gem Systems GSM-19W 1124847 v7.0 12 IX 2011 M ew3fl.v7o\n"
     "/ID 1 file 01survey.wm  02 XI 25\n"
