@@ -1036,6 +1036,7 @@ def design_programme(
 
     from mining_pipeline.core.drilling.contracts import Rig, TrajectorySearch
     from mining_pipeline.core.drilling.information import logging_channel
+    from mining_pipeline.core.drilling.measured_plane import specified_plane
     from mining_pipeline.core.drilling.planning import (
         REGION_GEOMETRY_COLUMNS,
         admit_regions,
@@ -1106,7 +1107,9 @@ def design_programme(
         budget=spec.get("search_budget_regions"),
     )
     trench_targets = coverage.region_id[coverage.status == "trench_target"].tolist()
-    plane = spec.get("geometry", {}).get("plane")
+    plane = specified_plane(ctx.spec, resolve=ctx.path, grid=model.grid, seed=ctx.seed)
+    if plane is not None and "measurements" in plane:
+        _json(out / "Declared_Plane.json", plane)
     for region in drill_regions:
         if plane is not None and region["region_id"] in plane.get("regions", [region["region_id"]]):
             region["geometry"] = region_geometry(
