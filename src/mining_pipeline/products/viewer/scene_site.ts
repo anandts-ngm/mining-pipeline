@@ -5,8 +5,8 @@
    `site documents` write: every licence the site shows, with its names in each language, its path
    and its documents (its QGIS project and package PDFs). An arrow beside the licence's name in
    the toolbar then opens a menu of the licences, the page's own marked, and choosing another
-   opens its page; a Documents button opens a list of the page's own licence's documents, each a
-   download. A page opened from disk, or from a server without such a manifest, shows neither and
+   opens its page; a Documents button opens a list of the page's own licence's documents: the QGIS
+   project a download, each PDF opened in a new tab of the browser to read. A page opened from disk, or from a server without such a manifest, shows neither and
    nothing else changes; a licence without documents shows no Documents button. */
 const SceneSite = (() => {
     type SiteDocument = {kind: string; title: string; runId: string; href: string; bytes: number | null};
@@ -161,7 +161,9 @@ const SceneSite = (() => {
                 const label = document.createElement('span'), size = document.createElement('small');
                 link.className = 'document';
                 link.href = item.href;
-                link.download = '';
+                // A PDF opens in the browser to be read; the project, a zip, can only be saved.
+                if (item.kind === PROJECT) link.download = '';
+                else { link.target = '_blank'; link.rel = 'noopener'; }
                 label.textContent = item.kind === PROJECT ? say('QGIS project') : item.title;
                 size.textContent = item.bytes === null ? '' : sizeText(item.bytes);
                 link.append(label, size);

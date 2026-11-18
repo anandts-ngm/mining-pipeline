@@ -12,7 +12,7 @@ const SceneI18n = (() => {
         'Go to': 'Очих', 'Plan': 'План', '3-D': '3D',
         'Change licence': 'Тусгай зөвшөөрөл солих',
         'Documents': 'Баримт бичиг', 'QGIS project': 'QGIS төсөл',
-        "The licence's QGIS project and reports, to download": 'Тусгай зөвшөөрлийн QGIS төсөл ба тайлангуудыг татаж авах',
+        "The licence's QGIS project to download and its reports to read": 'Тусгай зөвшөөрлийн QGIS төслийг татаж авах, тайлангуудыг нээж унших',
         'All documents, with their checksums': 'Бүх баримт бичиг, хяналтын нийлбэрийн хамт',
         'Plan view, north up': 'Дээрээс харах, хойд зүг дээш', 'Look north': 'Хойд зүг рүү харах',
         'Look south': 'Өмнөд зүг рүү харах', 'Look east': 'Зүүн зүг рүү харах', 'Look west': 'Баруун зүг рүү харах',

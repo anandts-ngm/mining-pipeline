@@ -399,7 +399,9 @@ def test_the_documents_page_lists_every_file_in_english_and_mongolian(licence_ru
     project, main, south = documents
     assert f'<a href="{project.file.name}" download>QGIS project' in rows[0]
     assert "QGIS төсөл" in rows[0] and "4 files; unzip and open the .qgz" in rows[0]
-    assert f'<a href="{main.file.name}" download>Test Area IP Package</a>' in rows[1]
+    # A PDF opens in the browser to be read; only the project is a download.
+    opens = 'target="_blank" rel="noopener"'
+    assert f'<a href="{main.file.name}" {opens}>Test Area IP Package</a>' in rows[1]
     assert "IP package &lt;2.5-D&gt;" in rows[1]
     assert f"<td>{package.name}</td><td><code>{_sha(MAIN)}</code></td>" in rows[1]
     assert f'title="{len(SOUTH):,} B">1 kB</td>' in rows[2]

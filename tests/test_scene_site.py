@@ -273,7 +273,7 @@ DOCUMENTS_CHECKS = r"""
  ready.then(()=>{
   try{
    const button=document.getElementById('documents-open'),panel=document.getElementById('documents-panel');
-   const items=()=>[...panel.querySelectorAll('a.document')].map(a=>({text:a.querySelector('span').textContent,size:a.querySelector('small').textContent,href:a.getAttribute('href'),download:a.hasAttribute('download')}));
+   const items=()=>[...panel.querySelectorAll('a.document')].map(a=>({text:a.querySelector('span').textContent,size:a.querySelector('small').textContent,href:a.getAttribute('href'),download:a.hasAttribute('download'),target:a.getAttribute('target'),rel:a.getAttribute('rel')}));
    result.button={hidden:button.hidden,shown:button.checkVisibility(),text:button.textContent,title:button.title,expanded:button.getAttribute('aria-expanded')};
    result.panelShown=panel.checkVisibility();
    if(button.hidden){finish();return;}
@@ -316,7 +316,7 @@ def _documents_panel(tmp_path: Path, address: str | None, manifest: dict | None)
     )
 
 
-def test_a_served_view_offers_its_licences_documents_to_download(tmp_path):
+def test_a_served_view_offers_its_project_to_download_and_its_reports_to_read(tmp_path):
     result = _documents_panel(
         tmp_path, "http://mining.example/nudengiin-khar/", _manifest(_documents())
     )
@@ -325,7 +325,7 @@ def test_a_served_view_offers_its_licences_documents_to_download(tmp_path):
         "hidden": False,
         "shown": True,
         "text": "Documents",
-        "title": "The licence's QGIS project and reports, to download",
+        "title": "The licence's QGIS project to download and its reports to read",
         "expanded": "false",
     }
     assert result["panelShown"] is False
@@ -342,18 +342,25 @@ def test_a_served_view_offers_its_licences_documents_to_download(tmp_path):
                 "size": "96.4 MB",
                 "href": base + PROJECT_ZIP,
                 "download": True,
+                "target": None,
+                "rel": None,
             },
+            # A PDF opens in a new tab to be read, never as a download.
             {
                 "text": "Nudengiin Khar IP Package",
                 "size": "26.0 MB",
                 "href": base + PACKAGE_PDF,
-                "download": True,
+                "download": False,
+                "target": "_blank",
+                "rel": "noopener",
             },
             {
                 "text": "Nudengiin Khar IP Altan Jim",
                 "size": "512 kB",
                 "href": base + AREA_PDF,
-                "download": True,
+                "download": False,
+                "target": "_blank",
+                "rel": "noopener",
             },
         ],
         "all": ["All documents, with their checksums", base],
@@ -363,7 +370,7 @@ def test_a_served_view_offers_its_licences_documents_to_download(tmp_path):
     assert result["escaped"] == {"shown": False, "focus": True}
     assert result["mongolian"] == {
         "text": "Баримт бичиг",
-        "title": "Тусгай зөвшөөрлийн QGIS төсөл ба тайлангуудыг татаж авах",
+        "title": "Тусгай зөвшөөрлийн QGIS төслийг татаж авах, тайлангуудыг нээж унших",
         "heading": "Баримт бичиг",
         "items": ["QGIS төсөл", "Nudengiin Khar IP Package", "Nudengiin Khar IP Altan Jim"],
         "all": "Бүх баримт бичиг, хяналтын нийлбэрийн хамт",
@@ -376,7 +383,7 @@ def test_no_documents_button_from_disk_or_for_a_licence_without_documents(tmp_pa
             "hidden": True,
             "shown": False,
             "text": "Documents",
-            "title": "The licence's QGIS project and reports, to download",
+            "title": "The licence's QGIS project to download and its reports to read",
             "expanded": "false",
         },
         "panelShown": False,

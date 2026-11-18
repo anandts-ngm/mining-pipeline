@@ -379,8 +379,10 @@ def documents_page(
         else:
             title, note = html.escape(item.title), ""
         name = PurePosixPath(item.file.name).name
+        # A PDF opens in the browser to be read; the project, a zip, can only be saved.
+        opens = "download" if item.kind == PROJECT else 'target="_blank" rel="noopener"'
         rows.append(
-            f'<tr><td><a href="{html.escape(quote(item.file.name))}" download>{title}</a>'
+            f'<tr><td><a href="{html.escape(quote(item.file.name))}" {opens}>{title}</a>'
             f"<small>{html.escape(name)}</small>"
             + (f"<small>{note}</small>" if note else "")
             + (f"<small>{html.escape(item.what)}</small>" if item.what else "")
