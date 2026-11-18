@@ -85,6 +85,8 @@
     function swatchBackground(c, striped) { const rgb = `rgb(${c[0]},${c[1]},${c[2]})`; if (!striped)
         return rgb; const dark = `rgb(${Math.round(c[0] * 0.55)},${Math.round(c[1] * 0.55)},${Math.round(c[2] * 0.55)})`; return `repeating-linear-gradient(135deg,${rgb} 0 3px,${dark} 3px 5px)`; }
     let showGround = true, showDepths = false, showStrikes = false, labelAll = false, showBoundary = true, labelHistorical = false;
+    // Depth fog fades far data off its legend colours, so it opens off (SceneShading.applyFog).
+    let showFog = false, showOutlines = false;
     function shown(p, i) {
         if (!visible[p.body])
             return false;
@@ -97,15 +99,15 @@
     // the fragment shader leaves out what lies beyond the extent and scales the rest by the share of
     // its texture the image fills (pad). Every other mesh has box and pad zero and keeps its own.
     // Textures hold colours multiplied by their opacity, which the fragment shader divides out.
-    const vsrc = `attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat3 nm;uniform float vex;uniform vec3 org;uniform vec4 box;varying vec3 vn;varying vec2 vuv;varying float vz;varying vec3 wp;${SceneDrillLogs.GLSL}
-void main(){vec3 q=drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex);wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=box.z>box.x?vec2((q.x-box.x)/(box.z-box.x),1.0-(q.y-box.y)/(box.w-box.y)):uv;vz=p.z;}`;
+    const vsrc = `attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat4 mv;uniform mat3 nm;uniform float vex;uniform vec3 org;uniform vec4 box;varying vec3 vn;varying vec2 vuv;varying float vz;varying vec3 wp;varying float vd;${SceneDrillLogs.GLSL}
+void main(){vec3 q=drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex);wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);vd=length((mv*vec4(q,1.0)).xyz);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=box.z>box.x?vec2((q.x-box.x)/(box.z-box.x),1.0-(q.y-box.y)/(box.w-box.y)):uv;vz=p.z;}`;
     const fsrc = `#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
 precision mediump float;
 #endif
 uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform float gloss;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}
-void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(outside)discard;if(c.a>0.)c.rgb/=c.a;}float a=clamp(alpha*c.a,0.,1.);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up,gloss);}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
+void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(outside)discard;if(c.a>0.)c.rgb/=c.a;}float a=clamp(alpha*c.a,0.,1.);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up,gloss);}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));rgb=fogged(rgb);if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
     function shader(t, s) { const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh); return sh; }
     const prog = gl.createProgram();
     gl.attachShader(prog, shader(gl.VERTEX_SHADER, vsrc));
@@ -116,7 +118,9 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     const CLIP = SceneTools.clipLocations(gl, prog);
     let clip = { mode: 0 };
     const A = { p: gl.getAttribLocation(prog, 'p'), n: gl.getAttribLocation(prog, 'nrm'), uv: gl.getAttribLocation(prog, 'uv') };
-    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), lit: gl.getUniformLocation(prog, 'lit'), up: gl.getUniformLocation(prog, 'up'), alpha: gl.getUniformLocation(prog, 'alpha'), rim: gl.getUniformLocation(prog, 'rim'), hatch: gl.getUniformLocation(prog, 'hatch'), halo: gl.getUniformLocation(prog, 'halo'), hatchCol: gl.getUniformLocation(prog, 'hatchCol'), stripes: gl.getUniformLocation(prog, 'stripes'), gloss: gl.getUniformLocation(prog, 'gloss'), box: gl.getUniformLocation(prog, 'box'), pad: gl.getUniformLocation(prog, 'pad') };
+    const FOG = SceneShading.fogLocations(gl, prog), OUTLINES = SceneShading.outlines(gl);
+    gl.useProgram(prog);
+    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), mv: gl.getUniformLocation(prog, 'mv'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), lit: gl.getUniformLocation(prog, 'lit'), up: gl.getUniformLocation(prog, 'up'), alpha: gl.getUniformLocation(prog, 'alpha'), rim: gl.getUniformLocation(prog, 'rim'), hatch: gl.getUniformLocation(prog, 'hatch'), halo: gl.getUniformLocation(prog, 'halo'), hatchCol: gl.getUniformLocation(prog, 'hatchCol'), stripes: gl.getUniformLocation(prog, 'stripes'), gloss: gl.getUniformLocation(prog, 'gloss'), box: gl.getUniformLocation(prog, 'box'), pad: gl.getUniformLocation(prog, 'pad') };
     const DRILL = SceneDrillLogs.drillLocations(gl, prog);
     function localPositions(arr) { const out = new Float32Array(arr.length); for (let i = 0; i < arr.length; i++)
         out[i] = arr[i] - O[i % 3]; return out; }
@@ -176,7 +180,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     // shell beyond the depth of investigation is drawn: the data do not constrain that ground.
     function installBody(m, record) {
         const v = surfaceVertices(record), shell = surfaceMesh(record, v);
-        Object.assign(m, shell, { bounds: SceneInspection.vertexBounds(v), uint: shell.type === gl.UNSIGNED_INT, full: shell, geometry: 'ready' });
+        Object.assign(m, shell, { bounds: SceneInspection.vertexBounds(v), uint: shell.type === gl.UNSIGNED_INT, full: shell, geometry: 'ready', outlineSource: record.doi_solid ?? record, outline: null });
         if (record.doi_solid) {
             m.solid = surfaceMesh(record.doi_solid);
             m.judged = true;
@@ -982,8 +986,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         // still render instead of clipping the model away.
         const dist = camera.distance;
         const near = Math.max(span * 1e-10, dist * 1e-3), far = Math.max(span * 40, dist * 20);
-        const view = camera.view();
-        const mvp = mul(persp(camera.fov, w / h, near, far), view);
+        const view = camera.view(), proj = persp(camera.fov, w / h, near, far), mvp = mul(proj, view);
         currentMvp = mvp;
         viewW = w;
         viewH = h;
@@ -1004,6 +1007,9 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         SceneTools.applyClip(gl, CLIP, clip);
         // The world's up in view space (the view's third column), which the sky and ground light by.
         gl.uniform3f(U.up, view[8], view[9], view[10]);
+        // Fog, where it is on, starts at the point the camera turns about and deepens over the view's span.
+        gl.uniformMatrix4fv(U.mv, false, new Float32Array(view));
+        SceneShading.applyFog(gl, FOG, showFog, camera.distance, span);
         function drawMesh(m, alpha, g = m) { if (!g.count)
             return; gl.uniform1i(U.useTex, 0); gl.uniform4f(U.col, m.colour[0], m.colour[1], m.colour[2], 1); gl.uniform1f(U.alpha, alpha); gl.bindBuffer(gl.ARRAY_BUFFER, g.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, g.nb); gl.enableVertexAttribArray(A.n); gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0); gl.disableVertexAttribArray(A.uv); gl.vertexAttrib2f(A.uv, 0, 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, g.ib); gl.drawElements(gl.TRIANGLES, g.count, g.type, 0); }
         const solid = (m) => m.judged ? m.solid : m.full;
@@ -1016,6 +1022,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         gl.depthMask(true);
         meshes.forEach((m, i) => { if (visible[i] && bodyOpacity(i) >= 1)
             drawBody(m, 1); });
+        if (showOutlines)
+            OUTLINES.draw(meshes.filter((m, i) => visible[i] && m.geometry === 'ready').map(outlineOf), { proj, mv: view, vexag, clip });
         transparency.blend(pass => {
             gl.uniform1i(transparencyPass, pass);
             meshes.forEach((m, i) => { const alpha = bodyOpacity(i); if (visible[i] && alpha < 1)
@@ -1185,6 +1193,11 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         document.getElementById('transparency-status').textContent = transparency.supported ? '' : say('Opaque surfaces: this device does not support blended transparency.');
         drawLabels();
     }
+    // A shell's outline, its feature edges made the first time it is drawn outlined.
+    function outlineOf(m) { if (!m.outline) {
+        const source = m.outlineSource;
+        m.outline = source ? OUTLINES.build(localPositions(surfaceVertices(source)), meshFaces(source)) : { vb: null, count: 0 };
+    } return m.outline; }
     function drawLabels() {
         const host = document.getElementById('labels');
         const out = [];
@@ -1417,6 +1430,9 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         let html = '';
         if (S.bodies.length || (S.geology || []).length)
             html += note(say("Presentation only: bodies, shells and geological surfaces are lit by a key light from the viewer's upper right, a lighter sky above and a darker ground below, added in linear colour with a soft roll-off toward white; a face lit head-on shows its legend colour, within 1.4 CIEDE2000. Draped images, sections, samples and holes are drawn unlit in their legends' colours."));
+        html += note(say("Presentation only: with Depth fog on, whatever lies beyond the point the view turns about fades toward the background, by at most 60 %, so its colours leave their legends; nothing nearer is tinted. It is off when the page opens."));
+        if (S.bodies.length)
+            html += note(format("Presentation only: with Outline the bodies on, each body's silhouette and its edges sharper than {0}° are drawn as thin dark lines. They are off when the page opens, since on the many small shells of a licence-wide view they darken the shells' colours.", SceneShading.CREASE_DEGREES));
         if (S.bodies.length || (S.textured || []).length || (S.geology || []).length)
             html += note(say("Presentation only: the corners of the shells, sections and sample markers are stored in steps of at most 5 cm within each one's box, so none is drawn more than 2.5 cm from where it was computed; the models' cells and the runs' records stay the data."));
         return html;
@@ -1519,6 +1535,9 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         display += `<div class="row"><label>${escapeHTML(say('Shell opacity'))} <input id="body-alpha" type="range" min="0.05" max="1" step="0.05" value="${bodyAlpha}"></label></div>`;
         if (S.surfaces && S.surfaces.length)
             display += `<div class="row"><label><input id="shd" type="checkbox" ${shadeDrapes ? 'checked' : ''}> ${escapeHTML(say('Shade drapes by terrain'))}</label></div>`;
+        if (S.bodies.length)
+            display += `<div class="row"><label><input id="outl" type="checkbox" ${showOutlines ? 'checked' : ''}> ${escapeHTML(say('Outline the bodies'))}</label></div>`;
+        display += `<div class="row"><label><input id="fog" type="checkbox" ${showFog ? 'checked' : ''}> ${escapeHTML(say('Depth fog'))}</label></div>`;
         display += `<div class="row"><label><input id="grd" type="checkbox" ${showGround ? 'checked' : ''}> ${escapeHTML(say(localHole ? 'Relative origin grid (not ground)' : 'Ground grid and coordinates'))}</label></div>`;
         if (floorGrid)
             display += `<div class="row"><label title="${escapeHTML(floorNote())}"><input id="flr" type="checkbox" ${showFloor ? 'checked' : ''}> ${escapeHTML(say('Floor'))}: ${escapeHTML(say('RL'))} ${FLOOR_RL.toFixed(0)}</label></div>`;
@@ -1537,6 +1556,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         on('alp', 'input', e => { surfaceAlpha = parseFloat(e.target.value); draw(); });
         on('body-alpha', 'input', e => { bodyAlpha = parseFloat(e.target.value); draw(); });
         toggleOf('shd', v => { shadeDrapes = v; });
+        toggleOf('outl', v => { showOutlines = v; });
+        toggleOf('fog', v => { showFog = v; });
         toggleOf('grd', v => { showGround = v; });
         toggleOf('flr', v => { showFloor = v; });
         toggleOf('dep', v => { showDepths = v; });

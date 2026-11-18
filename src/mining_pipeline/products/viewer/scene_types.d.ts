@@ -658,6 +658,10 @@ type ClipSlab = {mode: 1; n: Vec2; c: Vec2; w: number};
 type ClipAbove = {mode: 2; z: number};
 type Clip = {mode: 0} | ClipSlab | ClipAbove;
 
+/** A body's outline on the graphics card: its feature edges' line vertices
+    (SceneShading.featureEdges), two per edge. */
+type OutlineMesh = {vb: WebGLBuffer | null; count: number};
+
 type PickView = {
     mvp: Float32Array;
     vexag: number;
