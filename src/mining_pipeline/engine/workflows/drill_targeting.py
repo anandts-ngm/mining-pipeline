@@ -656,6 +656,7 @@ def target_model(
             "fits": fits,
             "attainable": attainable,
             "grade": grade,
+            "sources": [geology_layer, *sources],
         }
     table.to_csv(out / "Target_Regions.csv", index=False)
     undecided = undecided_regions(
@@ -738,6 +739,7 @@ def target_model(
         "fits": fits,
         "attainable": attainable,
         "grade": grade,
+        "sources": [geology_layer, *sources],
     }
 
 
@@ -1383,15 +1385,19 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     """Every file the specification reads, so a sealed run binds and hashes its real inputs.
 
     The invocation is bound through this, so a specification whose holes and drilled evidence
-    disagree (:func:`check_drilled_evidence`) is refused before a run exists.
+    disagree (:func:`check_drilled_evidence`), or whose surveys cannot be valued
+    (``survey_design.check_surveys``), is refused before a run exists.
     """
 
     import glob
+
+    from mining_pipeline.core.drilling.survey_design import check_surveys
 
     def resolve(value) -> Path:
         return beside(value, base)
 
     check_drilled_evidence(spec)
+    check_surveys(spec)
     found: list[Path] = [
         resolve(spec[key]) for key in ("terrain", "boundary", "equipment") if key in spec
     ]
