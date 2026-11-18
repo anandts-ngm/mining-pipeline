@@ -1,13 +1,18 @@
 """How a 2.5-D DC/IP section is drawn, for every product that draws one.
 
-A section is drawn cell for cell in its own (station, elevation) frame: each pixel of the picture
-takes the value of the model cell that contains it (:class:`CellIndex`), so the picture holds no
-value the model does not and shows each cell at its true size. The depth of investigation is one
+A section is drawn in its own (station, elevation) frame, interpolated linearly between the
+centres of its model's cells for display, resistivity in log10 (:class:`SectionCells`,
+``products.section_interpolation``): every cell's value, every peak and every low drawn is the
+model's, at its cell's centre, and only the steps between cells are filled; nothing is smoothed.
+The half-cell between the outermost centres and the model's edge keeps the value of the cell
+that contains it, and above the ground the section is blank. The depth of investigation is one
 line per panel, read from the model cells over each electrode station and smoothed along the
 line, and each line keeps its own colour stretch over the cells that speak for the ground. The
 drill design package, the IP packages, the line sheets and the 3-D view draw sections this way:
 :func:`line_section` lays a line's 2.5-D model on its display grid, and :func:`volume_section` a
-joint 3-D model's cells along the same line. Nothing here changes a model value.
+joint 3-D model along the same line, interpolated between the centres of the cells the section
+cuts. The run's own IP model page draws its cells whole (:func:`cells_to_grid`). Nothing here
+changes a model value.
 """
 
 from __future__ import annotations
@@ -20,7 +25,7 @@ import matplotlib.patheffects as pe
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.products import color_ramps
+from mining_pipeline.products import color_ramps, section_interpolation
 
 __all__ = [
     "CONTOUR_DASHES",
@@ -29,8 +34,11 @@ __all__ = [
     "DOI_LINE",
     "DOI_MEDIAN_STATIONS",
     "HALO",
+    "INTERPOLATED_WORDS",
+    "LOG_INTERPOLATED",
     "CellIndex",
     "Section",
+    "SectionCells",
     "cell_index",
     "cells_to_grid",
     "column_doi_depth",
@@ -40,6 +48,7 @@ __all__ = [
     "kept_cells",
     "line_section",
     "running_median",
+    "section_cells",
     "section_views",
     "station_doi_depths",
     "stretch_cells",
@@ -57,6 +66,14 @@ DOI_LINE: dict[str, Any] = {
 DOI_MEDIAN_STATIONS = 5  # running median of the DOI depth over this many electrode stations
 #: The pixel of a section's display grid, along the line and in elevation.
 DISPLAY_STEP_M = 2.5
+#: The fields drawn interpolated between cell centres in log10, as they are drawn on a logarithmic
+#: scale: a section's own name for the field and its model column's.
+LOG_INTERPOLATED = frozenset({"resistivity", "resistivity_ohm_m"})
+#: What a page drawing an interpolated section says of it.
+INTERPOLATED_WORDS = (
+    "interpolated linearly between cell centres for display (resistivity in log10); the values "
+    "are the model's cells'"
+)
 #: Fewer admitted cells than this give no stable percentiles, so the stretch then takes every
 #: cell the line keeps.
 MINIMUM_STRETCH_CELLS = 10
@@ -132,10 +149,59 @@ def cell_index(cells: pd.DataFrame, step: float | None = None) -> CellIndex:
     return CellIndex(grid=grid, x0=x0, z0=z0, step=step)
 
 
+@dataclass(frozen=True)
+class SectionCells:
+    """A 2-D section's cells (``along_m``, ``elevation_m``, ``cell_m``, each a square) as they are
+    drawn: which cell holds each point (``index``, :func:`cell_index`) and their centres
+    triangulated for linear interpolation between them (``centres``,
+    ``section_interpolation.centre_mesh``)."""
+
+    cells: pd.DataFrame
+    index: CellIndex
+    centres: section_interpolation.CentreMesh
+
+    def values(self, columns, along, elevation) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Each of ``columns`` at the points (``along``, ``elevation``, broadcast together): as
+        drawn, interpolated between the centres of the cells around each point (in log10 for a
+        column of :data:`LOG_INTERPOLATED`), and as the cell that contains it holds it; NaN
+        where no cell does."""
+
+        along, elevation = np.broadcast_arrays(
+            np.asarray(along, float), np.asarray(elevation, float)
+        )
+        held = self.index.at(along, elevation).ravel()
+        located = self.centres.locate(along, elevation)
+        drawn, own = {}, {}
+        for column in columns:
+            values = self.cells[column].to_numpy(float)
+            cell = np.where(held >= 0, values[np.maximum(held, 0)], np.nan)
+            between = section_interpolation.drawn(
+                located, values, cell, log=column in LOG_INTERPOLATED
+            )
+            drawn[column] = between.reshape(along.shape)
+            own[column] = cell.reshape(along.shape)
+        return drawn, own
+
+
+def section_cells(cells: pd.DataFrame) -> SectionCells:
+    """A 2-D section's cells ready to be drawn (:class:`SectionCells`), each cell's outline its
+    square."""
+
+    along = cells["along_m"].to_numpy(float)
+    elevation = cells["elevation_m"].to_numpy(float)
+    half = cells["cell_m"].to_numpy(float) / 2.0
+    outline = np.c_[along - half, along + half, elevation - half, elevation + half]
+    return SectionCells(
+        cells=cells,
+        index=cell_index(cells),
+        centres=section_interpolation.centre_mesh(along, elevation, outline),
+    )
+
+
 def cells_to_grid(cells: pd.DataFrame, column: str, step: float | None = None):
     """``column`` of a 2-D section's cells on the lattice of :func:`cell_index`: ``(grid,
     (x0, z0), step)`` with ``grid[row, column]`` from the lattice's lower left corner up and NaN
-    where no cell lies."""
+    where no cell lies. Each cell is drawn whole, as the run's own IP model page draws it."""
 
     index = cell_index(cells, step)
     values = cells[column].to_numpy(float)
@@ -218,13 +284,16 @@ def station_doi_depths(
 
 @dataclass
 class Section:
-    """A line drawn in its own (station, elevation) frame on a 2.5 m display grid."""
+    """A line drawn in its own (station, elevation) frame on a 2.5 m display grid: ``fields`` as
+    drawn, interpolated between cell centres, and ``cell_fields``, the value of the model cell
+    holding each pixel, which every value a page quotes is read from."""
 
     line: Any
     x: np.ndarray
     z: np.ndarray
     ground: np.ndarray
     fields: dict[str, np.ndarray]
+    cell_fields: dict[str, np.ndarray]
     doi: dict[str, np.ndarray]
     scales: dict[str, color_ramps.ColorScale]
     #: Whether each scale spans the cells inside the DOI, or every kept cell where it admits too
@@ -293,14 +362,19 @@ def crop(s: Section, low: float, high: float) -> Section:
     """``s`` with only the display rows between ``low`` and ``high`` (one row of margin below)."""
 
     rows = (s.z >= low - DISPLAY_STEP_M) & (s.z <= high)
-    return replace(s, z=s.z[rows], fields={name: values[rows] for name, values in s.fields.items()})
+    return replace(
+        s,
+        z=s.z[rows],
+        fields={name: values[rows] for name, values in s.fields.items()},
+        cell_fields={name: values[rows] for name, values in s.cell_fields.items()},
+    )
 
 
 def line_section(line) -> Section:
     """The line's chargeability and resistivity (``core.ip.package.PackageLine``) on the display
-    grid over its electrode spread, each pixel the value of the model cell holding its centre
-    and blank above the ground, each panel's DOI line by the run's rule, and the line's colour
-    scales."""
+    grid over its electrode spread, interpolated between the model's cell centres
+    (:class:`SectionCells`) and blank above the ground, each panel's DOI line by the run's rule,
+    and the line's colour scales."""
 
     cells = line.cells
     frame = cells.assign(surface=cells.elevation_m + cells.depth_m)
@@ -313,15 +387,11 @@ def line_section(line) -> Section:
         ground.max() + DISPLAY_STEP_M,
         DISPLAY_STEP_M,
     )
-    held = cell_index(cells).at(x[None, :], z[:, None])
-    held[z[:, None] > ground[None, :]] = -1
-    fields = {
-        name: np.where(held >= 0, cells[column].to_numpy(float)[np.maximum(held, 0)], np.nan)
-        for name, column in (
-            ("chargeability", "chargeability_mv_v"),
-            ("resistivity", "resistivity_ohm_m"),
-        )
-    }
+    names = {"chargeability": "chargeability_mv_v", "resistivity": "resistivity_ohm_m"}
+    drawn, own = section_cells(cells).values(names.values(), x[None, :], z[:, None])
+    air = z[:, None] > ground[None, :]
+    fields = {name: np.where(air, np.nan, drawn[column]) for name, column in names.items()}
+    cell_fields = {name: np.where(air, np.nan, own[column]) for name, column in names.items()}
     stations = line.stations.station_m.to_numpy(float)
     stations = stations[(stations >= line.electrode_from) & (stations <= line.electrode_to)]
     if not len(stations):
@@ -350,6 +420,7 @@ def line_section(line) -> Section:
         z=z,
         ground=ground,
         fields=fields,
+        cell_fields=cell_fields,
         doi=doi,
         scales=scales,
         stretched_in_doi=stretched_in_doi,
@@ -360,12 +431,13 @@ def line_section(line) -> Section:
 
 
 def volume_section(line, s: Section, volume) -> Section:
-    """The joint 3-D model (``core.ip.package.PackageVolume``) in the line's own section frame:
-    the model cell under each display point of the vertical plane through the line's stations, on
-    the line's colour stretch, with each panel's depth of investigation from the 3-D model's own
-    index and level and the 3-D run's chargeable threshold. A line the run inverted for
-    resistivity only has no 3-D chargeability: what the model holds under it came from other
-    lines' readings."""
+    """The joint 3-D model (``core.ip.package.PackageVolume``) in the line's own section frame on
+    the vertical plane through the line's stations: drawn interpolated between the centres of the
+    model cells the plane cuts (``section_interpolation.cut_cells``, resistivity in log10), with
+    the cell under each pixel in ``cell_fields``, on the line's colour stretch, with each panel's
+    depth of investigation from the 3-D model's own index and level and the 3-D run's chargeable
+    threshold. A line the run inverted for resistivity only has no 3-D chargeability: what the
+    model holds under it came from other lines' readings."""
 
     from mining_pipeline.core.ip.package import sample_volume
 
@@ -373,22 +445,34 @@ def volume_section(line, s: Section, volume) -> Section:
     east = np.interp(s.x, along, line.stations.easting.to_numpy(float))
     north = np.interp(s.x, along, line.stations.northing.to_numpy(float))
     rows, columns = np.meshgrid(np.arange(len(s.z)), np.arange(len(s.x)), indexing="ij")
-    points = np.c_[east[columns.ravel()], north[columns.ravel()], s.z[rows.ravel()]]
-    values = {
-        key: value.reshape(rows.shape) for key, value in sample_volume(volume, points).items()
-    }
-    if line.line_id in volume.resistivity_only:
-        values["chargeability"] = np.full(rows.shape, np.nan)
-        values["doi_ip"] = np.full(rows.shape, np.nan)
     below = s.z[:, None] <= s.ground[None, :]
+    points = np.c_[east[columns[below]], north[columns[below]], s.z[rows[below]]]
+    found = sample_volume(volume, points, cells=True)
+    names = ("chargeability", "resistivity")
+    if line.line_id in volume.resistivity_only:
+        found["chargeability"] = np.full(len(points), np.nan)
+        found["doi_ip"] = np.full(len(points), np.nan)
+    held = found["cell"] >= 0
+    drawn = section_interpolation.cut_cells(
+        s.x[columns[below]][held], s.z[rows[below]][held], points[held, :2],
+        np.zeros(int(held.sum()), int), found["cell"][held], found["centre"][held],
+        {name: found[name][held] for name in names}, step=DISPLAY_STEP_M, log=LOG_INTERPOLATED,
+    )  # fmt: skip
+
+    def laid(values: np.ndarray, where=None) -> np.ndarray:
+        grid = np.full(below.shape, np.nan)
+        flat = np.full(len(points), np.nan)
+        flat[slice(None) if where is None else where] = values
+        grid[below] = flat
+        return grid
+
     return replace(
         s,
         line=replace(line, chargeable_mv_v=volume.chargeable_mv_v),
-        fields={
-            name: np.where(below, values[name], np.nan) for name in ("chargeability", "resistivity")
-        },
+        fields={name: laid(drawn[name], held) for name in names},
+        cell_fields={name: laid(found[name]) for name in names},
         doi={
-            name: volume_doi(s, np.where(below, values[index], np.nan), volume.doi_threshold)
+            name: volume_doi(s, laid(found[index]), volume.doi_threshold)
             for name, index in (("chargeability", "doi_ip"), ("resistivity", "doi_dc"))
         },
         held_cells=0,

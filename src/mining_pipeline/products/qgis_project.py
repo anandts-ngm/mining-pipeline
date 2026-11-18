@@ -70,6 +70,8 @@ class RasterStyle:
     ``continuous_legend`` shows the ramp as one labelled gradient bar in the layer panel
     instead of a row per stop. ``resampling`` is ``nearest``, each cell drawn as the square it
     is, as the sheets draw it: a smoothed raster shows values between cells the run never held.
+    A picture (``image_kinds.ImageKind.PICTURE``: a background hillshade or natural colour) takes
+    ``bilinear``.
     """
 
     kind: str
@@ -200,9 +202,9 @@ class Polygon3DStyle:
             raise ValueError("QGIS 3D polygon shininess must be a non-negative finite value")
 
 
-def gray_style(minimum: float, maximum: float) -> RasterStyle:
+def gray_style(minimum: float, maximum: float, *, resampling: str = "nearest") -> RasterStyle:
     """Black-to-white stretch - the right reading for a hillshade."""
-    return RasterStyle(kind="gray", minimum=minimum, maximum=maximum)
+    return RasterStyle(kind="gray", minimum=minimum, maximum=maximum, resampling=resampling)
 
 
 def pseudocolor_style(

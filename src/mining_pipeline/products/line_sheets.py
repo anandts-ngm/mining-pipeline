@@ -39,6 +39,7 @@ from mining_pipeline.products import (
     line_sheet_panels,
     map_sheets,
     package_outputs,
+    section_interpolation,
     sheet_package,
 )
 from mining_pipeline.products.deposit_hypotheses import factor_text
@@ -46,6 +47,7 @@ from mining_pipeline.products.ip_package_outputs import fit_words
 from mining_pipeline.products.ip_section_display import (
     DEPTH_MARGIN,
     DISPLAY_STEP_M,
+    INTERPOLATED_WORDS,
     Section,
     crop,
     doi_window,
@@ -63,7 +65,8 @@ KIND = "line sheets"
 MINIMUM_STRETCH_CELLS = 10
 QUALIFICATION = (
     "Presentation of finished runs along each DC/IP line: the sections are the runs' own models "
-    "(the 2.5-D model and the 3-D models drawn cell for cell as inverted) with "
+    "(the 2.5-D model and the 3-D magnetic models interpolated linearly between their cell "
+    "centres for display, resistivity in log10, so the values drawn are the models' cells') with "
     "their own depths of investigation and thresholds; the soil results, magnetic grids, maps, "
     "drill traces and deposit-hypothesis bodies are those of their runs and files, placed at "
     "their chainage along the line."
@@ -312,8 +315,10 @@ def _window(s: Section, depth_m: float | None) -> tuple[float, float, str]:
 
 
 def _magnetic_panel(sheet: LineSheet, s: Section) -> tuple[_Panel | None, list[str]]:
-    """The 3-D magnetic models' cells on the section, below the line's ground, with their DOI
-    line from each cell's own model and level, and the labels of the models drawn."""
+    """The 3-D magnetic models on the section below the line's ground, drawn interpolated between
+    the centres of the cells the section cuts, each model's among its own
+    (``section_interpolation.cut_cells``), with their DOI line from each cell's own model and
+    level and their colour stretch over the cells, and the labels of the models drawn."""
 
     from mining_pipeline.core.interpretation.line_profiles import model_section
 
@@ -326,12 +331,21 @@ def _magnetic_panel(sheet: LineSheet, s: Section) -> tuple[_Panel | None, list[s
     rows, columns = np.meshgrid(np.arange(len(s.z)), np.arange(len(s.x)), indexing="ij")
     below = s.z[:, None] <= s.ground[None, :]
     points = np.c_[east[columns[below]], north[columns[below]], s.z[rows[below]]]
-    found = model_section(sheet.magnetic_models, points)
+    found = model_section(sheet.magnetic_models, points, cells=True)
     value = np.full(below.shape, np.nan)
     index = np.full(below.shape, np.nan)
     value[below], index[below] = found["value"], found["doi"]
     if not np.isfinite(value).any():
         return None, []
+    held = found["model"] >= 0
+    shown = np.full(len(points), np.nan)
+    shown[held] = section_interpolation.cut_cells(
+        s.x[columns[below]][held], s.z[rows[below]][held], points[held, :2],
+        found["model"][held], found["cell"][held], found["centre"][held],
+        {"value": found["value"][held]}, step=DISPLAY_STEP_M,
+    )["value"]  # fmt: skip
+    drawn = np.full(below.shape, np.nan)
+    drawn[below] = shown
     used = [sheet.magnetic_models[i].label for i in sorted(set(found["model"]) - {-1})]
     resolved = np.isfinite(index) & (index <= 1.0)
     chosen = value[resolved] if resolved.sum() >= MINIMUM_STRETCH_CELLS else value
@@ -340,7 +354,7 @@ def _magnetic_panel(sheet: LineSheet, s: Section) -> tuple[_Panel | None, list[s
     scale = color_ramps.resolve_scale(color_ramps.quantity_style(quantity, unit="SI"), chosen)
     doi = volume_doi(s, index, 1.0) if np.isfinite(index).any() else None
     words = "Susceptibility" if "susceptibility" in model.field else "Magnetisation"
-    return _Panel("magnetic", f"{words}\n3-D magnetic model", value, doi, scale), used
+    return _Panel("magnetic", f"{words}\n3-D magnetic model", drawn, doi, scale), used
 
 
 def _profile(sheet: LineSheet, s: Section):
@@ -520,7 +534,8 @@ def _notes(c: _Context, d: _Drawing) -> list[str]:
     notes = [
         f"Sections {d.shown[0]:,.0f}-{d.shown[1]:,.0f} m elevation, at least to {d.depth_basis} "
         "and as deep as the panels then hold, every line's panels the same size, in full colour; "
-        "black line: each model's depth of investigation by its run's rule.",
+        "black line: each model's depth of investigation by its run's rule. Sections "
+        f"{INTERPOLATED_WORDS}.",
         f"2.5-D model, run {line.run_id}: DC {fit_words(meta.get('dc', {}))}, IP "
         f"{fit_words(meta.get('ip', {}))}; decision use "
         f"{_use((meta.get('model_support') or {}).get('decision_use'))}; dashed contour at its "
@@ -656,9 +671,13 @@ def methods(c: _Context) -> list[str]:
         "true scale, the same along the line and in elevation, over one elevation window, "
         f"{window}. The joint 3-D DC/IP model that fitted a line is named in its notes and drawn "
         "beside the line's 2.5-D model in the IP 3-D package.",
-        "Sections: the 2.5-D model on a 2.5 m grid, each pixel the value of the cell that "
-        "contains it, the magnetic models' cells on the vertical plane through the stations as inverted (the "
-        "finest where they overlap), each with its DOI line by its run's rule.",
+        "Sections: on a 2.5 m grid, interpolated linearly for display between the centres of the "
+        "2.5-D model's cells in the line's station and elevation (resistivity in log10), and "
+        "between the centres of the magnetic models' cells the vertical plane through the "
+        "stations cuts (the finest model where they overlap, each among its own cells), so every "
+        "value, peak and low drawn is a cell's; the half-cell beyond the outermost centres takes "
+        "its containing cell's value and nothing is smoothed. Each has its DOI line by its run's "
+        "rule, and its colour stretch and threshold are read from its cells.",
         f"Soils: the declared populations' results within {half:g} m either side, each over its "
         "population's fence as the deposit hypotheses judge it (deposit_sources.judged_samples), "
         f"a tenth to ten times the fence on one logarithmic stretch. The corridor: {basis}",

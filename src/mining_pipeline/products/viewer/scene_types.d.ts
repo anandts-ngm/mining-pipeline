@@ -178,8 +178,11 @@ type SceneSurface = EvidenceRecord & {
     area?: string;
     visible_default?: boolean;
     legend?: SurfaceLegend;
-    /** How the page draws the image close up: ``nearest``, each screen pixel the image pixel it
-        falls in (the default), or ``linear``, blended between pixels. */
+    /** What the image is (``image_kinds.ImageKind``): ``data`` (the default), drawn close up by
+        nearest pixel, each screen pixel the image pixel it falls in, or a ``picture`` of the
+        ground (the hillshade, a natural colour), magnified linearly between its pixels. */
+    image_kind?: 'data' | 'picture';
+    /** How the image is drawn close up, as its ``image_kind`` says: ``nearest`` or ``linear``. */
     interpolation?: 'nearest' | 'linear';
     /** A class image, whose levels for far views are made by majority so classes never blend. */
     classes?: boolean;

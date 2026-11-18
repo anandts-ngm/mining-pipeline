@@ -439,6 +439,7 @@ def sample_cells(
     *,
     required: tuple[str, ...] = (),
     per_model: Callable[[dict[str, np.ndarray]], float] | None = None,
+    cells: bool = False,
 ) -> dict[str, dict]:
     """Every field of ``fields`` at every requested point of the cell models at ``paths``, loading
     each model once, with the index of the model that gave each point (``model``, -1 where none
@@ -450,6 +451,10 @@ def sample_cells(
     wins over an airborne block's coarser cells, as in the drill calculation's magnetics source.
     ``per_model``, given each model's whole fields, says one number of it while it is loaded; the
     numbers are returned with every request's values under ``"per_model"``, in model order.
+    With ``cells``, each request also gives the number of the cell holding each point in the
+    model that gave it (``cell``, -1 where none) and that cell's centre (``centre``: easting,
+    northing, elevation), which a drawing that interpolates between the cells' centres needs;
+    the values read are the same either way.
     """
 
     import pyvista as pv
@@ -459,6 +464,11 @@ def sample_cells(
             **{name: np.full(len(p), np.nan) for name in fields},
             "size": np.full(len(p), np.inf),
             "model": np.full(len(p), -1),
+            **(
+                {"cell": np.full(len(p), -1), "centre": np.full((len(p), 3), np.nan)}
+                if cells
+                else {}
+            ),
         }
         for k, p in requests.items()
     }
@@ -476,6 +486,7 @@ def sample_cells(
         if per_model is not None:
             numbers.append(per_model(values))
         size = cell_volumes(mesh)
+        centres = np.asarray(mesh.cell_centers().points, float) if cells else None
         for k, points in requests.items():
             if not len(points):
                 continue
@@ -487,21 +498,28 @@ def sample_cells(
                 out[k][name][better] = values[name][ids[better]]
             out[k]["size"][better] = size[ids[better]]
             out[k]["model"][better] = index
+            if centres is not None:
+                out[k]["cell"][better] = ids[better]
+                out[k]["centre"][better] = centres[ids[better]]
         del mesh
     for result in out.values():
         result["per_model"] = np.asarray(numbers, float)
     return out
 
 
-def sample_magnetics(paths: list[Path], requests: dict[str, np.ndarray]) -> dict[str, dict]:
+def sample_magnetics(
+    paths: list[Path], requests: dict[str, np.ndarray], *, cells: bool = False
+) -> dict[str, dict]:
     """Susceptibility and its sensitivity DOI index at every requested point
-    (:func:`sample_cells`); every model must hold a DOI index."""
+    (:func:`sample_cells`, with each point's ``cell`` and its ``centre`` where ``cells``); every
+    model must hold a DOI index."""
 
     return sample_cells(
         paths,
         requests,
         {"chi": ("susceptibility_si",), "doi": MAGNETIC_DOI_FIELDS},
         required=("chi", "doi"),
+        cells=cells,
     )
 
 

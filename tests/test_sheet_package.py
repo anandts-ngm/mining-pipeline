@@ -137,6 +137,8 @@ def test_a_sheets_pdf_holds_its_grid_cell_for_cell_over_the_hillshade(tmp_path):
         [Sheet("Map", draw)], tmp_path, pdf, file_name=sheet_package.numbered("Area")
     )
     assert (columns, rows) in pdf_image_sizes(pdf)
+    # The hillshade is a picture, resampled bilinearly; the grid is data, drawn at its cells.
+    assert [image.get_interpolation() for image in drawn[0].get_images()] == ["bilinear", "none"]
     page = pypdfium2.PdfDocument(str(pdf))[0].render(scale=1.0).to_pil().convert("RGB")
     box = drawn[0].get_position()
 

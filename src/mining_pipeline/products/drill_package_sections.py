@@ -1,10 +1,14 @@
 """Vertical sections of a drill design package: along every drawn hole and along every IP line.
 
 Each section samples the run's own block grid (targets, grades, geology) at its cells and draws
-the geophysical models cell for cell on a finer display grid: each pixel takes the value of the
-model cell that contains it, as the drill calculation reads the models, so chargeability,
-resistivity and susceptibility are drawn alike and nothing is interpolated or smoothed. Every
-number quoted beside a section comes from the models' own cell values along the hole
+the geophysical models on a finer display grid, interpolated linearly between the centres of
+their cells (``products.section_interpolation``): an IP line's 2.5-D cells in its station and
+elevation, resistivity in log10, and the magnetic models' cells the section cuts, so
+chargeability, resistivity and susceptibility are drawn alike, every value, peak and low drawn
+is a cell's, and nothing is smoothed. The half-cell beyond the outermost centres keeps the value
+of the cell that contains it. Each pixel's containing cell, read as the drill calculation reads
+the models, is kept beside the drawing for the colour stretches and the depths of investigation,
+and every number quoted beside a section comes from the models' own cell values along the hole
 (``core.drilling.package_scene``).
 """
 
@@ -39,15 +43,15 @@ from mining_pipeline.core.drilling.package_scene import (
     quantiles,
     rng,
 )
-from mining_pipeline.products import color_ramps
+from mining_pipeline.products import color_ramps, section_interpolation
 from mining_pipeline.products.ip_section_display import (
     CONTOUR_DASHES,
     DOI_LINE,
     DOI_MEDIAN_STATIONS,
     HALO,
-    cell_index,
     kept_cells,
     running_median,
+    section_cells,
     section_views,
     station_doi_depths,
     stretch_cells,
@@ -73,6 +77,11 @@ PANEL_QUANTITIES = {"charge": "chargeability", "rho": "resistivity", "chi": "sus
 CHI_DISPLAY_FLOOR_SI = 0.005
 CLEAN_STEPS = (1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0)
 DISPLAY_STEP_M = 2.5  # the pixel of the geophysics on every section
+#: What a section page says of how its geophysics is drawn.
+INTERPOLATED_WORDS = (
+    "IP and magnetics interpolated linearly between cell centres for display (resistivity in "
+    "log10); the values are the models' cells'"
+)
 DOI_MEDIAN_MAG_CELLS = (
     5  # magnetics: running median over this many core-cell widths along a section
 )
@@ -157,12 +166,13 @@ def class_colours(S: PackageScene) -> dict[str, str]:
 
 # ---- IP display ----------------------------------------------------------------------------------
 def prepare_ip_lines(D: PackageDrawing) -> None:
-    """Per IP line, which model cell holds each point of its (station, elevation) plane
-    (``ip_section_display.cell_index``), its DOI surfaces and its colour stretches."""
+    """Per IP line, its cells as drawn in its (station, elevation) plane: which holds each point
+    and their centres for interpolating between them (``ip_section_display.section_cells``), its
+    DOI surfaces and its colour stretches."""
 
     for L in D.scene.ip_lines:
         cells = L.model.cells
-        L.display["cells"] = cell_index(cells)
+        L.display["cells"] = section_cells(cells)
         L.display["pinned_cells"] = int(rho_at_bound(L, cells.resistivity_ohm_m).sum())
         ip_doi_surfaces(D, L)
         line_norms(D, L)
@@ -255,24 +265,34 @@ def doi_ramp(depth, top, pale, floor):
     return 1.0 - np.clip((depth - top) / span, 0.0, 1.0) * (1.0 - floor)
 
 
-#: The IP fields a section draws, each pixel its containing cell's.
+#: The IP fields a section reads, each pixel its containing cell's.
 IP_SECTION_FIELDS = ("chargeability_mv_v", "resistivity_ohm_m", "doi_ip_index", "doi_dc_index")
+#: The IP fields a section draws, each also interpolated between cell centres under
+#: ``<field>_display``.
+IP_DRAWN_FIELDS = ("chargeability_mv_v", "resistivity_ohm_m")
 
 
 def ip_section_cells(D: PackageDrawing, e, n, z):
-    """The IP fields on a section grid (rows of elevations z under columns at e, n), each pixel
-    the value of the model cell that contains it.
+    """The IP fields on a section grid (rows of elevations z under columns at e, n): each pixel
+    the value of the model cell that contains it, and the drawn chargeability and resistivity
+    (``<field>_display``) interpolated linearly between the line's cell centres in its station
+    and elevation, resistivity in log10 (``ip_section_display.SectionCells``).
 
     Each column takes the nearest line whose lateral support reaches it, as the drill calculation
-    does, and only stations inside that line's electrode spread. A pixel is read at its station
-    and at its elevation less the line's datum shift there (``IPModel.shift``: the package's
-    ground less the model's surface), so the model's top meets the ground the holes are drawn on,
-    as the drill calculation reads it.
+    does, and only stations inside that line's electrode spread; a line's values are interpolated
+    among its own cells only. A pixel is read at its station and at its elevation less the line's
+    datum shift there (``IPModel.shift``: the package's ground less the model's surface), so the
+    model's top meets the ground the holes are drawn on, as the drill calculation reads it.
     """
 
     S = D.scene
     pick, station, _ = ip_columns(S.ip_lines, S.lateral, e, n)
-    names = (*IP_SECTION_FIELDS, "alpha:doi_ip_index", "alpha:doi_dc_index")
+    names = (
+        *IP_SECTION_FIELDS,
+        *(f"{name}_display" for name in IP_DRAWN_FIELDS),
+        "alpha:doi_ip_index",
+        "alpha:doi_dc_index",
+    )
     out = {name: np.full(z.shape, np.nan) for name in names}
     out.update(
         {f"line:{name}": np.full(z.shape[1], np.nan) for name in ("doi_ip_index", "doi_dc_index")}
@@ -286,10 +306,11 @@ def ip_section_cells(D: PackageDrawing, e, n, z):
         line_ground = S.ground(*L.line.xy(station[cols]))
         depth = line_ground[None, :] - z[:, cols]
         model_z = z[:, cols] - L.model.shift(station[cols])[None, :]
-        held = L.display["cells"].at(station[cols][None, :], model_z)
+        shown, own = L.display["cells"].values(IP_SECTION_FIELDS, station[cols][None, :], model_z)
         for name in IP_SECTION_FIELDS:
-            values = L.model.cells[name].to_numpy(float)
-            out[name][:, cols] = np.where(held >= 0, values[np.maximum(held, 0)], np.nan)
+            out[name][:, cols] = own[name]
+        for name in IP_DRAWN_FIELDS:
+            out[f"{name}_display"][:, cols] = shown[name]
         surface = L.display["doi_surface"]
         top = np.interp(station[cols], surface["stations"], surface["top"])
         pale = np.interp(station[cols], surface["stations"], surface["pale"])
@@ -304,10 +325,12 @@ def ip_section_cells(D: PackageDrawing, e, n, z):
 def section_magnetics(D: PackageDrawing, requests: dict[str, np.ndarray]) -> dict[str, dict]:
     """Susceptibility and its DOI index at every requested point: the value of the finest model
     cell that contains it, read as the drill calculation reads the magnetic models
-    (``package_models.sample_magnetics``). The finest cell any point reads sets ``mag_core_m``,
-    the cell the magnetic DOI line's running median is measured in."""
+    (``package_models.sample_magnetics``), with that cell's model, number and centre, which
+    :meth:`Section.take_magnetics` interpolates the drawing between. The finest cell any
+    point reads sets ``mag_core_m``, the cell the magnetic DOI line's running median is measured
+    in."""
 
-    out = sample_magnetics(D.scene.mag_paths, requests)
+    out = sample_magnetics(D.scene.mag_paths, requests, cells=True)
     sizes = np.concatenate([np.asarray(item["size"], float) for item in out.values()] or [[]])
     sizes = sizes[np.isfinite(sizes) & (sizes > 0)]
     if len(sizes):
@@ -320,7 +343,8 @@ class Section:
     or an IP line.
 
     The run's own cells (target, grade, geology) are sampled on the section's grid; the
-    geophysical models are drawn on a finer display grid, each pixel its containing cell's value.
+    geophysical models are drawn on a finer display grid, interpolated between their cell
+    centres (``<field>_display``), beside each pixel's containing cell's value.
     """
 
     def __init__(self, D: PackageDrawing, name: str, plane, xs, zs, limits=None):
@@ -360,12 +384,29 @@ class Section:
         self.labels: list = []
 
     def take_magnetics(self, sampled: dict) -> None:
+        """The susceptibility and its DOI index of the section's ground pixels
+        (:func:`section_magnetics`): each pixel's containing cell under ``chi`` and ``mag_doi``,
+        and the susceptibility drawn under ``chi_display``, interpolated linearly between the
+        centres of the cells the section cuts, each model's among its own
+        (``section_interpolation.cut_cells``)."""
+
         D = self.D
         S = D.scene
         for key, source in (("chi", "chi"), ("mag_doi", "doi")):
             values = np.full(self.fair.shape, np.nan)
             values[~self.fair] = sampled[source]
             self.fine[key] = values
+        assert self.mag_points is not None, "a section takes its magnetics once"
+        FX, FZ = np.meshgrid(self.fxs, self.fzs)
+        held = np.asarray(sampled["model"]) >= 0
+        shown = np.full(held.shape, np.nan)
+        shown[held] = section_interpolation.cut_cells(
+            FX[~self.fair][held], FZ[~self.fair][held], self.mag_points[held, :2],
+            sampled["model"][held], sampled["cell"][held], sampled["centre"][held],
+            {"chi": sampled["chi"][held]}, step=DISPLAY_STEP_M,
+        )["chi"]  # fmt: skip
+        self.fine["chi_display"] = np.full(self.fair.shape, np.nan)
+        self.fine["chi_display"][~self.fair] = shown
         self.mag_points = None
         # The magnetic depth of investigation, read down each column from the ground and smoothed
         # along the section by a running median over DOI_MEDIAN_MAG_CELLS core-cell widths, as the
@@ -933,7 +974,9 @@ def draw_panel(
     own=None,
 ):
     """One geophysical panel: chargeability, resistivity or susceptibility, each on its own colour
-    map, with the DOI line, the target volumes and the holes over it."""
+    map, with the DOI line, the target volumes and the holes over it. The field is drawn
+    interpolated between its model's cell centres (``<field>_display``), and the chargeable
+    contour follows it at the line's threshold, which, like the stretch, is the cells'."""
 
     S = D.scene
     name, doi_name = {
@@ -942,7 +985,8 @@ def draw_panel(
         "chi": ("chi", "mag_doi"),
     }[kind]
     cmap = color_ramps.colormap(PANEL_QUANTITIES[kind])
-    values, alpha = sec.fine[name], np.nan_to_num(sec.fine[f"alpha:{doi_name}"], nan=1.0)
+    values = sec.fine[f"{name}_display"]
+    alpha = np.nan_to_num(sec.fine[f"alpha:{doi_name}"], nan=1.0)
     if kind == "chi":
         draw_field(ax, sec, values, D.norms["chi"], alpha=alpha, extent=sec.fine_extent, cmap=cmap)
         image = plt.cm.ScalarMappable(norm=D.norms["chi"], cmap=cmap)
@@ -1131,7 +1175,7 @@ def colour_caption(D: PackageDrawing) -> str:
         f"{palette_name('resistivity')}, log10, each line over the same percentiles (cells held at an inversion "
         f"bound saturate at the ends); susceptibility {palette_name('susceptibility')}, linear 0-{D.chi_top:g} SI "
         f"(the larger of {CHI_DISPLAY_FLOOR_SI:g} SI and the area's 98th percentile inside the magnetic DOI, rounded "
-        "up), higher values saturate. Every model is drawn cell for cell, as inverted."
+        f"up), higher values saturate. {INTERPOLATED_WORDS}."
     )
 
 
@@ -1273,8 +1317,8 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
         f"Grey band = drilling deviation envelope (p5-p95 of {int(search.get('deviation_draws', 64))} paths: "
         f"{search.get('sd_azimuth_deg_per_100m', 2.0)} deg/100 m azimuth, {search.get('sd_dip_deg_per_100m', 1.0)} "
         f"deg/100 m dip, {search.get('setout_sd_m', 2.0)} m set-out). Thick part = p50 target entry to exit; black "
-        f"bars = p10 and p90 entry and exit; dots every 50 m. Magenta = target volume{S.at}. IP and magnetics "
-        f"drawn cell for cell, each pixel its model cell's value; {doi_caption(D)}; IP within the electrode spread. Colours: see the key."
+        f"bars = p10 and p90 entry and exit; dots every 50 m. Magenta = target volume{S.at}. "
+        f"{INTERPOLATED_WORDS}; {doi_caption(D)}; IP within the electrode spread. Colours: see the key."
     )
     fig.suptitle(
         f"{S.title}: {d['label']}{S.at} - vertical section along the hole, true scale (1:1); azimuth "

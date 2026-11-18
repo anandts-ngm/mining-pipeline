@@ -26,6 +26,7 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.values import finite_float, optional_finite
 from mining_pipeline.products import color_ramps, map_sheets
+from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.scene_compose import ground_image, surface_smoothing, textured_mesh
 
 __all__ = [
@@ -126,15 +127,16 @@ def hillshade_drape(terrain: Path, extent, epsg: int) -> dict | None:
     """The packages' grey hillshade over ``extent`` (west, south, east, north), as a drape.
 
     It is shaded on the terrain raster's own cells, every cell the extent touches
-    (``terrain_sampling.terrain_cells``), with the packages' sun (``map_sheets.hillshade``), one
-    pixel a cell, so the page draws each cell's light as it is. A terrain over more than
-    ``HILLSHADE_MAX_PIXELS`` cells along either side is shaded on blocks of the fewest whole
-    cells that fit, each the mean of its cells, and its legend says so. Cells without a value
-    are clear."""
+    (``terrain_sampling.terrain_cells``; a terrain in another CRS warped bilinearly), with the
+    packages' sun (``map_sheets.hillshade``), one pixel a cell. It is a picture
+    (``ImageKind.PICTURE``), so the page magnifies it linearly between its pixels, as the sheets
+    draw it bilinearly. A terrain over more than ``HILLSHADE_MAX_PIXELS`` cells along either side
+    is shaded on blocks of the fewest whole cells that fit, each the mean of its cells, and its
+    legend says so. Cells without a value are clear."""
 
     from mining_pipeline.core.terrain.terrain_sampling import terrain_cells
 
-    elevation, bounds, cell = terrain_cells(terrain, extent, epsg)
+    elevation, bounds, cell = terrain_cells(terrain, extent, epsg, bilinear=True)
     if not np.isfinite(elevation).any():
         return None
     block = math.ceil(max(elevation.shape) / HILLSHADE_MAX_PIXELS)
@@ -155,17 +157,20 @@ def hillshade_drape(terrain: Path, extent, epsg: int) -> dict | None:
     rgba = np.empty((*elevation.shape, 4), np.uint8)
     rgba[..., :3] = color_ramps.lut("hillshade", 257)[np.round(positions * 256).astype(int)]
     rgba[..., 3] = np.where(held, 255, 0)
-    note = f"Relief shading of {Path(terrain).name} on its own cells, one pixel a cell."
+    note = (
+        f"Relief shading of {Path(terrain).name} on its own cells, one pixel a cell, drawn "
+        "bilinearly: a picture, not data."
+    )
     if block > 1:
         note = (
             f"Relief shading of {Path(terrain).name} on blocks of {block} by {block} of its "
-            f"cells, each the mean of its block: the view draws at most "
+            f"cells, each the mean of its block, drawn bilinearly: the view draws at most "
             f"{HILLSHADE_MAX_PIXELS} pixels a side."
         )
     return {
         "name": "Terrain hillshade (sun 315/45)",
         "extent": [float(value) for value in bounds],
-        **ground_image(rgba, bounds),
+        **ground_image(rgba, bounds, kind=ImageKind.PICTURE),
         "block_cells": block,
         "role": "terrain_context",
         "legend": legend_record(
@@ -914,8 +919,9 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
     The image is the IP package's display grid read in depth below the inversion's surface, and
     the curtain hangs it the same depth below the view's terrain, so the section's top meets the
     ground the holes and shells are drawn on. Each of its pixels takes the section pixel holding
-    its centre, which holds its model cell's value, and the page draws it by nearest pixel, so
-    the curtain shows the model's cells and no value between them.
+    its centre, interpolated between the model's cell centres as the packages draw it
+    (``ip_section_display.line_section``), and the page draws it by nearest pixel, so the
+    curtain shows the section's own pixels, its DOI line unblended.
     """
 
     x, z = np.asarray(section.x, float), np.asarray(section.z, float)
@@ -961,7 +967,9 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
                 legend=legend(
                     section.scales[name],
                     note=f"Each line on its own 2nd-98th percentile stretch ({line.run_id}); "
-                    "the black line is the run's depth of investigation.",
+                    "the black line is the run's depth of investigation. Interpolated linearly "
+                    "between cell centres for display (resistivity in log10); the values are "
+                    "the model's cells'.",
                 ),
                 visible=visible and name == "chargeability",
                 nearest=True,

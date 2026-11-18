@@ -145,7 +145,8 @@ const drawElements=gl.drawElements.bind(gl);gl.drawElements=(...args)=>{const gr
 (function measure(){const ground=surfaces[surfaceIndex];if(!ground||ground.status!=='ready'){setTimeout(measure,20);return;}
  const frame=()=>{unlitAtGround.length=0;draw();return unlitAtGround.slice();};
  const opened=frame();gl.bindTexture(gl.TEXTURE_2D,ground.tex);
- const filters={magnification:gl.getTexParameter(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER)===gl.NEAREST,
+ const magnified=gl.getTexParameter(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER);
+ const filters={magnification:magnified===gl.NEAREST?'nearest':magnified===gl.LINEAR?'linear':String(magnified),
   minification:gl.getTexParameter(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER)===gl.LINEAR_MIPMAP_LINEAR};
  const tick=document.getElementById('shd'),label=tick.parentElement.textContent.trim();
  unlitAtGround.length=0;tick.click();const shaded=unlitAtGround.slice();
@@ -178,4 +179,34 @@ def test_a_ground_image_opens_unlit_in_its_own_colours_and_shading_is_a_display_
     assert result["shaded"] and set(result["shaded"]) == {0}
     assert result["unshaded"] and set(result["unshaded"]) == {1}
     assert result["label"] == "Shade drapes by terrain"
-    assert result["filters"] == {"magnification": True, "minification": True}
+    assert result["filters"] == {"magnification": "nearest", "minification": True}
+
+
+def test_a_picture_of_the_ground_is_magnified_linearly_and_a_data_drape_by_nearest_pixel(
+    tmp_path,
+):
+    """The hillshade and a natural colour are pictures of the ground (``image_kind``
+    ``picture``), blended between their pixels close up; every data image is drawn by nearest
+    pixel, each of its cells whole."""
+
+    import numpy as np
+
+    from mining_pipeline.products.image_kinds import ImageKind
+    from mining_pipeline.products.scene_compose import ground_image
+    from tests.helpers.browser import before_first_draw, browser_result, require_browser
+
+    browser = require_browser("a picture of the ground is magnified linearly")
+    rgba = np.zeros((2, 2, 4), np.uint8)
+    rgba[..., 1], rgba[..., 3] = [[30, 200], [90, 160]], 255
+    filters = {}
+    for kind in ImageKind:
+        scene = _scene()
+        record = ground_image(rgba, (0, 0, 1, 1), kind=kind)
+        assert record["image_kind"] == kind.value
+        scene["surfaces"] = [{"name": "Ground", "extent": [-100, -100, 100, 100], **record}]
+        page = before_first_draw(render_scene_html(scene), SHADING_CHECKS)
+        folder = tmp_path / kind.value
+        folder.mkdir()
+        filters[kind] = browser_result(browser, folder, page, "shading", budget_ms=5000)["filters"]
+    assert filters[ImageKind.PICTURE] == {"magnification": "linear", "minification": True}
+    assert filters[ImageKind.DATA] == {"magnification": "nearest", "minification": True}

@@ -7,7 +7,9 @@ natural colour of the scene the 3-D view opens on (:func:`natural_colour_scene`)
 and B2 from 0 to ``NATURAL_COLOUR_MAXIMUM`` reflectance with one sRGB gamma, multiplied by the
 terrain's relief shading as the view's opening image is (:func:`relief_shaded`). It is then kept
 subordinate to the data: its saturation is cut to ``BACKGROUND_SATURATION`` and it is drawn at
-``BACKGROUND_OPACITY``. Nothing here computes a scientific quantity.
+``BACKGROUND_OPACITY``. It is a picture, not data (``image_kinds.ImageKind.PICTURE``): moved
+between coordinate systems, shaded and drawn bilinearly on the sheets and in QGIS. Nothing here
+computes a scientific quantity.
 """
 
 from __future__ import annotations
@@ -22,10 +24,12 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.products import map_sheets
+from mining_pipeline.products.image_kinds import ImageKind
 
 __all__ = [
     "BACKGROUND_OPACITY",
     "BACKGROUND_SATURATION",
+    "NATURAL_COLOUR_LAYER",
     "NATURAL_COLOUR_MAXIMUM",
     "Background",
     "NaturalColourScene",
@@ -36,6 +40,8 @@ __all__ = [
     "srgb_image",
 ]
 
+#: The name a ``remote-sensing.process`` run gives its natural-colour layer in its style record.
+NATURAL_COLOUR_LAYER = "NaturalRGB"
 #: The natural colour's display: surface reflectance from 0 to ``NATURAL_COLOUR_MAXIMUM`` mapped
 #: onto the display range and sRGB-encoded (IEC 61966-2-1), the same for the red, green and blue
 #: bands, so the colours stay as the eye sees the ground. A stretch per band, as the run's
@@ -97,7 +103,7 @@ def natural_colour_scene(run: Path, within=None) -> NaturalColourScene | None:
     scenes = []
     for layer in layers:
         scene = str(layer.get("scene_id") or "")
-        if layer.get("name") != "NaturalRGB" or not scene.startswith("S2"):
+        if layer.get("name") != NATURAL_COLOUR_LAYER or not scene.startswith("S2"):
             continue
         mask = next(
             (
@@ -243,8 +249,9 @@ class Background:
             f"{shaded}, its saturation cut to {BACKGROUND_SATURATION:.0%} and drawn at "
             f"{BACKGROUND_OPACITY:.0%} opacity over the hillshade, so it shows the ground without "
             "competing with the data's colours (the saturation and opacity are judgement). It is "
-            "context, not evidence. Contains modified Copernicus Sentinel data "
-            f"{self.scene.date[:4]}."
+            "context, not evidence: a picture, resampled and drawn bilinearly as the hillshade "
+            "beneath it is, while every data layer is drawn cell for cell. Contains modified "
+            f"Copernicus Sentinel data {self.scene.date[:4]}."
         )
 
     def record(self) -> dict[str, Any]:
@@ -263,13 +270,14 @@ class Background:
         self, frame, epsg: int, *, pixels: int = map_sheets.TERRAIN_PIXELS, light=None
     ) -> np.ndarray | None:
         """The background over ``frame`` (west, east, south, north) in ``epsg`` as an RGBA image
-        (0 to 1, north row first, clear where the scene holds no value), ``pixels`` across;
-        ``light`` is the frame's hillshade on the same pixels, which shades it. ``None`` where the
-        scene holds no value in the frame."""
+        (0 to 1, north row first, clear where the scene holds no value), ``pixels`` across, each
+        pixel the scene interpolated bilinearly at its centre; ``light`` is the frame's hillshade
+        on the same pixels, which shades it. ``None`` where the scene holds no value in the
+        frame."""
 
         bounds = SimpleNamespace(xmin=frame[0], xmax=frame[1], ymin=frame[2], ymax=frame[3])
         values, _cell = map_sheets.raster_to_frame(
-            self.scene.path, bounds, epsg, bands=[1, 2, 3], pixels=pixels
+            self.scene.path, bounds, epsg, bands=[1, 2, 3], pixels=pixels, kind=ImageKind.PICTURE
         )
         shading = None if light is None else _shading(light, values.shape[1:])
         return _faded(values, shading)
@@ -279,11 +287,14 @@ class Background:
     ) -> map_sheets.Ground | None:
         """What a map panel over ``frame`` (west, east, south, north) draws beneath its data: the
         terrain's ``relief`` (or ``None``) with the background over it on the scene's own cells,
-        each shaded by the hillshade of the terrain cell beneath its centre. ``None`` where the
-        scene holds no value in the frame, so the panel draws its hillshade alone and names no
-        background."""
+        moved bilinearly from another CRS, each shaded by the hillshade at its centre
+        (``Relief.at``); both are pictures, drawn bilinearly (``ImageKind.PICTURE``). ``None``
+        where the scene holds no value in the frame, so the panel draws its hillshade alone and
+        names no background."""
 
-        read = map_sheets.raster_window(self.scene.path, [1, 2, 3], frame, epsg)
+        read = map_sheets.raster_window(
+            self.scene.path, [1, 2, 3], frame, epsg, kind=ImageKind.PICTURE
+        )
         if read is None:
             return None
         values, extent = read
@@ -385,7 +396,7 @@ class Background:
 
     def style(self):
         """The QGIS style the background is drawn with: its stored colours at
-        ``BACKGROUND_OPACITY``."""
+        ``BACKGROUND_OPACITY``, resampled bilinearly as the picture it is."""
 
         from mining_pipeline.products.qgis_project import RasterStyle
 
@@ -394,6 +405,7 @@ class Background:
             minimum=0.0,
             maximum=255.0,
             opacity=BACKGROUND_OPACITY,
+            resampling=ImageKind.PICTURE.qgis_resampling,
         )
 
 

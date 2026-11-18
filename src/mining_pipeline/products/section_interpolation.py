@@ -1,0 +1,220 @@
+"""How a section is drawn between the centres of its model's cells, for display only.
+
+Every model is drawn cell for cell, except where the owner agreed on 18 November 2026 that a
+section may be interpolated between the centres of its cells: a 2.5-D DC/IP section, and a
+section cut from a 3-D model (susceptibility, the joint 3-D IP model along a line). Their cells,
+drawn whole, read as blocks the smooth inversion does not hold.
+
+The interpolation is linear on a Delaunay triangulation of the centres in the section's own
+(along, elevation) frame, each point the weighted mean of the three centres around it (its
+barycentric weights), so it passes exactly through every centre's value and never leaves the
+range of the three: every peak and low drawn is a cell's own value at its cell's centre, and only
+the steps between cells are filled. Nothing is smoothed.
+
+A triangle is used only where its three cells touch one another in the section, along an edge or
+at a corner (:func:`centre_mesh`). The hull of the centres spans every hollow their outline
+leaves, such as a valley in the ground the cells lie under, and a triangle across one would
+interpolate between cells far apart. A point no such triangle covers, which is the half-cell
+between the outermost centres and the model's edge or the ground, keeps the value of the cell
+that contains it, and a point no cell contains stays blank (:func:`drawn`). Colour stretches,
+thresholds, depths of investigation and every quoted value are still read from the cells.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+
+__all__ = [
+    "TOUCH_TOLERANCE_M",
+    "Barycentric",
+    "CentreMesh",
+    "centre_mesh",
+    "cut_cells",
+    "drawn",
+]
+
+#: Two cells of a section touch where the gap between their outlines is at most this, in metres,
+#: so cell edges written with rounding still meet.
+TOUCH_TOLERANCE_M = 1e-3
+#: A point this close to a centre in barycentric weight takes the centre's value exactly, so the
+#: drawing at a cell's centre is its cell's value, not that value less a rounding error.
+AT_CENTRE = 1e-9
+
+
+@dataclass(frozen=True)
+class Barycentric:
+    """Where points lie among a :class:`CentreMesh`'s centres: for each point the three centres
+    of the triangle holding it (``nodes``, -1 where no triangle used for drawing holds it) and its
+    weight on each (``weights``, summing to one)."""
+
+    nodes: np.ndarray
+    weights: np.ndarray
+
+    @property
+    def inside(self) -> np.ndarray:
+        return self.nodes[:, 0] >= 0
+
+    def interpolate(self, values, *, log: bool = False) -> np.ndarray:
+        """``values`` (one per centre) at each point, linear between the three centres around it,
+        or between their log10 where ``log``; NaN where no triangle holds the point or a centre
+        around it holds no value (or, under ``log``, none above zero)."""
+
+        values = np.asarray(values, float)
+        out = np.full(len(self.nodes), np.nan)
+        inside = self.inside
+        if not inside.any():
+            return out
+        nodes, weights = self.nodes[inside], self.weights[inside]
+        corner = values[nodes]
+        if log:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                field = np.where(corner > 0, np.log10(corner), np.nan)
+        else:
+            field = corner
+        # The heaviest centre is the reference: three equal values give that value exactly, and a
+        # point at a centre takes it with no rounding error.
+        first = np.argmax(weights, axis=1)
+        rows = np.arange(len(nodes))
+        reference = field[rows, first]
+        mixed = reference + np.sum(weights * (field - reference[:, None]), axis=1)
+        result = 10.0**mixed if log else mixed
+        at_centre = weights[rows, first] >= 1.0 - AT_CENTRE
+        out[inside] = np.where(
+            at_centre & np.isfinite(field[rows, first]), corner[rows, first], result
+        )
+        return out
+
+
+@dataclass(frozen=True)
+class CentreMesh:
+    """The centres of a section's cells, triangulated for linear interpolation between them:
+    ``triangulation`` (``scipy.spatial.Delaunay``, ``None`` where the centres span no area) and
+    ``kept``, the triangles whose three cells touch one another, which alone are drawn."""
+
+    triangulation: Any
+    kept: np.ndarray
+
+    def locate(self, along, elevation) -> Barycentric:
+        """The centres around each point (``along``, ``elevation``) and its weights on them."""
+
+        points = np.c_[np.ravel(np.asarray(along, float)), np.ravel(np.asarray(elevation, float))]
+        nodes = np.full((len(points), 3), -1)
+        weights = np.zeros((len(points), 3))
+        if self.triangulation is None or not len(points):
+            return Barycentric(nodes, weights)
+        finite = np.isfinite(points).all(axis=1)
+        simplex = np.full(len(points), -1)
+        simplex[finite] = self.triangulation.find_simplex(points[finite])
+        held = simplex >= 0
+        held[held] = self.kept[simplex[held]]
+        if not held.any():
+            return Barycentric(nodes, weights)
+        transform = self.triangulation.transform[simplex[held]]
+        first = np.einsum("ijk,ik->ij", transform[:, :2, :], points[held] - transform[:, 2, :])
+        weights[held] = np.c_[first, 1.0 - first.sum(axis=1)]
+        nodes[held] = self.triangulation.simplices[simplex[held]]
+        return Barycentric(nodes, weights)
+
+
+def centre_mesh(along, elevation, outline) -> CentreMesh:
+    """The cells' centres (``along``, ``elevation``, one per cell, in the section's frame)
+    triangulated, keeping the triangles whose three cells touch one another.
+
+    ``outline`` gives each cell's extent in the section, (along from, along to, elevation from,
+    elevation to): its square for a 2-D section's cell, the part of the section a 3-D model's cell
+    is drawn on for a section cut from one. Two cells touch where neither outline lies more than
+    :data:`TOUCH_TOLERANCE_M` beyond the other, along or up."""
+
+    from scipy.spatial import Delaunay, QhullError
+
+    points = np.c_[np.asarray(along, float), np.asarray(elevation, float)]
+    outline = np.asarray(outline, float).reshape(-1, 4)
+    empty = CentreMesh(None, np.zeros(0, bool))
+    if len(points) < 3 or not np.isfinite(points).all():
+        return empty
+    try:
+        triangulation = Delaunay(points)
+    except QhullError:
+        return empty
+    simplices = triangulation.simplices
+    kept = np.ones(len(simplices), bool)
+    for a, b in ((0, 1), (1, 2), (2, 0)):
+        first, second = outline[simplices[:, a]], outline[simplices[:, b]]
+        apart_along = np.maximum(first[:, 0] - second[:, 1], second[:, 0] - first[:, 1])
+        apart_up = np.maximum(first[:, 2] - second[:, 3], second[:, 2] - first[:, 3])
+        kept &= (apart_along <= TOUCH_TOLERANCE_M) & (apart_up <= TOUCH_TOLERANCE_M)
+    return CentreMesh(triangulation, kept)
+
+
+def drawn(located: Barycentric, values, cell_values, *, log: bool = False) -> np.ndarray:
+    """A field as drawn at points :func:`CentreMesh.locate` placed: interpolated between the
+    centres around each point (``values``, one per centre; in log10 where ``log``), and where no
+    triangle used for drawing holds it, or a centre around it holds no value, the value of the
+    cell that contains it (``cell_values``, one per point). A point no cell contains (NaN in
+    ``cell_values``) stays blank."""
+
+    cell_values = np.ravel(np.asarray(cell_values, float))
+    between = located.interpolate(values, log=log)
+    held = np.isfinite(cell_values)
+    return np.where(held & np.isfinite(between), between, cell_values)
+
+
+def cut_cells(
+    along, elevation, plan, model, cell, centre, fields: dict[str, np.ndarray], *, step: float,
+    log=frozenset(),
+) -> dict[str, np.ndarray]:  # fmt: skip
+    """Fields of a vertical section cut from 3-D cell models, drawn interpolated between the
+    centres of the cells the section cuts.
+
+    The points are the section's pixels that lie in a cell, on a grid ``step`` metres a side:
+    each its ``along`` and ``elevation`` in the section's frame and its ``plan`` position
+    (easting, northing), the ``model`` and the ``cell`` of that model holding it, that cell's
+    ``centre`` (easting, northing, elevation) and each field's value of that cell (``fields``).
+
+    A cell's centre in the section is its centre's elevation, at the point of the section nearest
+    its centre in plan, kept within the stretch of the section the cell is drawn on: a section
+    through the centres of a row of cells has them exactly, and one that only clips a cell's
+    corner puts its centre on the corner it clips, not beside it in another cell's. Its outline
+    in the section is that stretch and the elevations it is drawn over, the outlines
+    :func:`centre_mesh` judges touching by. Each model's cells are interpolated among themselves,
+    never with another model's. Fields named in ``log`` are interpolated in log10. Returns each
+    field as drawn at each point (:func:`drawn`)."""
+
+    along = np.asarray(along, float).ravel()
+    elevation = np.asarray(elevation, float).ravel()
+    plan = np.asarray(plan, float).reshape(-1, 2)
+    model = np.asarray(model).ravel()
+    cell = np.asarray(cell).ravel()
+    centre = np.asarray(centre, float).reshape(-1, 3)
+    columns = {name: np.asarray(values, float).ravel() for name, values in fields.items()}
+    out = {name: values.copy() for name, values in columns.items()}
+    half = step / 2.0
+    for which in np.unique(model):
+        pick = np.flatnonzero(model == which)
+        _, node = np.unique(cell[pick], return_inverse=True)
+        node = node.ravel()
+        # Each cell's pixels by their place along the section: the first and last of each.
+        order = np.lexsort((along[pick], node))
+        breaks = np.flatnonzero(np.diff(node[order])) + 1
+        first = pick[order[np.r_[0, breaks]]]
+        last = pick[order[np.r_[breaks - 1, len(order) - 1]]]
+        bottom = np.full(len(first), np.inf)
+        top = np.full(len(first), -np.inf)
+        np.minimum.at(bottom, node, elevation[pick])
+        np.maximum.at(top, node, elevation[pick])
+        low, high = along[first], along[last]
+        way = plan[last] - plan[first]
+        length = np.einsum("ij,ij->i", way, way)
+        reach = np.einsum("ij,ij->i", centre[first, :2] - plan[first], way)
+        share = np.divide(reach, length, out=np.zeros(len(first)), where=length > 0)
+        place = np.clip(low + share * (high - low), low - half, high + half)
+        mesh = centre_mesh(
+            place, centre[first, 2], np.c_[low - half, high + half, bottom - half, top + half]
+        )
+        located = mesh.locate(along[pick], elevation[pick])
+        for name, values in columns.items():
+            out[name][pick] = drawn(located, values[first], values[pick], log=name in log)
+    return out

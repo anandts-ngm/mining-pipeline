@@ -151,11 +151,13 @@ def _bounds(path):
         return dataset.bounds
 
 
-def test_an_image_shaded_by_the_terrain_takes_each_pixel_from_the_cell_beneath(tmp_path):
+def test_an_image_shaded_by_the_terrain_takes_the_shade_interpolated_bilinearly_at_its_pixels(
+    tmp_path,
+):
     """The satellite background and the 3-D view's natural colour are shaded on their own
-    pixels, onto which the heights were resampled bilinearly before shading. Each pixel now takes
-    the shade of the terrain cell beneath its centre, so a 20 m cell shades its 4 by 4 pixels
-    of 5 m alike, with the shade the cell has on its own grid."""
+    pixels. The heights are shaded on the terrain's own cells, never resampled first, and the
+    shade, a picture, is interpolated bilinearly at each pixel's centre: at a terrain cell's
+    centre the cell's own shade, between two centres the mean of theirs, never beyond them."""
 
     path = tmp_path / "rough.tif"
     heights = 2_000.0 + 30.0 * np.random.default_rng(5).random((40, 40))
@@ -165,12 +167,21 @@ def test_an_image_shaded_by_the_terrain_takes_each_pixel_from_the_cell_beneath(t
         count=1, dtype="float32", indexes=1,
     )  # fmt: skip
     frame = (500_040.0, 500_760.0, 5_000_040.0, 5_000_760.0)
-    shade = map_sheets.frame_hillshade(path, frame, EPSG, pixels=144)
     relief = map_sheets.terrain_relief(path, frame, EPSG)
-    assert shade is not None and relief is not None and shade.shape == (144, 144)
-    blocks = shade.reshape(36, 4, 36, 4)
-    assert (blocks == blocks[:, :1, :, :1]).all()
-    assert np.array_equal(blocks[:, 0, :, 0], relief.shade[2:-2, 2:-2])
+    assert relief is not None
+    cells = relief.shade[2:-2, 2:-2]
+    # 36 pixels of 20 m centred on the cells' centres, then 72 of 10 m, every other one between
+    # two cells' centres.
+    on_centres = map_sheets.frame_hillshade(path, frame, EPSG, pixels=36)
+    assert on_centres is not None and np.allclose(on_centres, cells)
+    x = 500_050.0 + 20.0 * np.arange(35) + 10.0
+    between = relief.at(x, np.full(35, 5_000_750.0))
+    assert between == pytest.approx((cells[0, :-1] + cells[0, 1:]) / 2)
+    shade = map_sheets.frame_hillshade(path, frame, EPSG, pixels=144)
+    assert shade is not None and shade.shape == (144, 144)
+    assert np.nanmin(shade) >= np.nanmin(relief.shade) and np.nanmax(shade) <= np.nanmax(
+        relief.shade
+    )
 
 
 def test_a_latitude_longitude_raster_keeps_every_cell_when_moved_onto_the_map(tmp_path):
@@ -198,6 +209,29 @@ def test_a_latitude_longitude_raster_keeps_every_cell_when_moved_onto_the_map(tm
         for column in range(first_column, last_column + 1)
     }
     assert inside <= set(np.unique(values[0][np.isfinite(values[0])]).astype(int))
+
+
+def test_a_picture_is_moved_between_coordinate_systems_bilinearly_and_data_cell_for_cell(
+    tmp_path,
+):
+    """Moved from latitude and longitude onto the map, data keep the values of their cells and
+    nothing between them; a picture (the hillshade, a natural colour) is interpolated
+    bilinearly, between its cells' values and never beyond them."""
+
+    from mining_pipeline.products.image_kinds import ImageKind
+
+    path = tmp_path / "cells.tif"
+    source = np.arange(60 * 80, dtype=float).reshape(60, 80)
+    _geographic(path, source)
+    frame = _frame_of(path, EPSG, 200.0)
+    data = map_sheets.raster_window(path, [1], frame, EPSG)
+    picture = map_sheets.raster_window(path, [1], frame, EPSG, kind=ImageKind.PICTURE)
+    assert data is not None and picture is not None
+    held = data[0][np.isfinite(data[0])]
+    assert set(np.unique(held)) <= set(source.ravel())
+    blended = picture[0][np.isfinite(picture[0])]
+    assert not set(np.unique(blended)) <= set(source.ravel())
+    assert source.min() <= blended.min() and blended.max() <= source.max()
 
 
 def test_a_latitude_longitude_terrain_is_shaded_on_the_ground_where_it_is_stored(tmp_path):
