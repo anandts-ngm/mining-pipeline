@@ -54,6 +54,7 @@ from mining_pipeline.core.drilling.package_models import (
     vertical,
 )
 from mining_pipeline.core.drilling.package_plans import RunPlans, drawn_designs, read_plans
+from mining_pipeline.core.drilling.package_surveys import read_survey_designs
 from mining_pipeline.core.drilling.package_trenches import read_trench_designs
 from mining_pipeline.core.drilling.trench_tables import endpoint_trenches, trench_id, trench_zones
 
@@ -220,6 +221,8 @@ class PackageScene:
     #: The run's trench designs, why it designed no hole, the columns that came near a target and
     #: the undecided volumes (``package_trenches.read_trench_designs``).
     trench_designs: list[dict[str, Any]]
+    #: The surveys the run valued over the ground that came close (``package_surveys``).
+    survey_designs: list[dict[str, Any]]
     no_hole: dict[str, Any]
     near_miss: dict[str, Any]
     undecided: list[dict[str, Any]]
@@ -411,6 +414,7 @@ def load_scene(
     )
     _build_designs(S)
     read_trench_designs(S, collar_azimuths)
+    read_survey_designs(S)
     along = sample_magnetics(S.mag_paths, {d["name"]: d["mag_points"] for d in S.designs})
     for d in S.designs:
         d["values"]["chi"], d["values"]["mag_doi"] = (

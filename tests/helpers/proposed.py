@@ -174,6 +174,73 @@ def with_trenches(drill: Path, e: float, n: float, ids: tuple[str, ...] = ("TR-0
     return drill
 
 
+def survey_row(survey_id, kind, geometry, *, block=None, recommended=False, rank=1, changes=0.2):
+    """A row of a run's Survey_Options.csv over the ground F01."""
+
+    import numpy as np
+
+    from mining_pipeline.core.drilling.survey_design import SURVEY_COLUMNS
+
+    ends = np.asarray(geometry.coords)[[0, -1]] if kind == "ip" else np.full((2, 2), np.nan)
+    row = {
+        "survey_id": survey_id, "kind": kind, "focus_id": "F01", "focus_status": "near miss",
+        "option_rank": rank, "recommended": recommended,
+        "orientation": "parallel to the area's IP lines", "azimuth_deg": 90.0,
+        "amount": 0.4 if kind != "soil" else 12.0,
+        "unit": "samples" if kind == "soil" else "line km", "length_m": 400.0, "readings": 8,
+        "cells_read": 40, "focus_cells_read": 10, "depth_m": 120.0, "reliability": 0.4,
+        "base_rate": 0.1, "on_target": 0.46, "off_target": 0.1,
+        "information_gain_nats": 0.12, "information_gain_se_nats": 0.01,
+        "p_focus_changes": changes, "p_focus_changes_se": 0.012, "focus_target_now": False,
+        "p_focus_target_after": changes, "focus_peak_now": 0.25, "focus_peak_after_p10": 0.1,
+        "focus_peak_after_p50": 0.22, "focus_peak_after_p90": 0.6,
+        "focus_peak_change_mean_abs": 0.1, "p_new_region": changes, "p_region_lost": 0.0,
+        "p_regions_change": changes, "p_regions_change_se": 0.012,
+        "by_region": json.dumps({"F01": {"p_target_after": changes}}),
+        "survey_cost_usd": 1200.0, "value_of_information_usd": 2.5e6,
+        "value_of_information_se_usd": 0.4e6, "net_value_usd": 2.5e6 - 1200.0,
+        "p_decision_changes": 0.1, "decision_now": "undecided", "scenarios": 1024,
+        "start_easting": ends[0, 0], "start_northing": ends[0, 1], "end_easting": ends[1, 0],
+        "end_northing": ends[1, 1], "geometry_wkt": geometry.wkt,
+        "block_wkt": "" if block is None else block.wkt,
+    }  # fmt: skip
+    return {key: row[key] for key in SURVEY_COLUMNS}
+
+
+def with_surveys(drill: Path, e: float, n: float) -> Path:
+    """``drill`` (a drill run's scientific folder) with its surveys over the ground F01 around
+    (``e``, ``n``): the recommended IP line, a second IP line, magnetic infill of two lines and
+    soil infill of eight stations, each infill in a block 200 m square."""
+
+    from shapely.geometry import LineString, MultiLineString, MultiPoint, box
+
+    block = box(e - 100.0, n - 100.0, e + 100.0, n + 100.0)
+    pd.DataFrame(
+        [
+            survey_row(
+                "F01-IP01", "ip", LineString([(e - 200.0, n), (e + 200.0, n)]),
+                recommended=True, changes=0.31,
+            ),
+            survey_row(
+                "F01-IP02", "ip", LineString([(e - 200.0, n + 25.0), (e + 200.0, n + 25.0)]),
+                rank=2, changes=0.2,
+            ),
+            survey_row(
+                "F01-MAG01", "magnetics",
+                MultiLineString([[(e - 50.0, n - 100.0), (e - 50.0, n + 100.0)],
+                                 [(e + 50.0, n - 100.0), (e + 50.0, n + 100.0)]]),
+                block=block, changes=0.05,
+            ),
+            survey_row(
+                "F01-SOIL01", "soil",
+                MultiPoint([(e - 75.0 + 25 * i, n - 50.0) for i in range(8)]),
+                block=block, changes=0.0,
+            ),
+        ]
+    ).to_csv(Path(drill) / "06_designs" / "Survey_Options.csv", index=False)  # fmt: skip
+    return drill
+
+
 def hole_value_run(folder: Path, drill: Path, classes: dict[str, tuple[str, int]]) -> Path:
     """A finished hole-value run of ``drill`` (a drill run's scientific folder): each design id
     of ``classes`` with its class and rank, its value of information and cost."""

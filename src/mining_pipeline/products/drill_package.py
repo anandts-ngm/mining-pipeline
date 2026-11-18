@@ -41,6 +41,7 @@ from mining_pipeline.core.drilling.package_scene import (
 )
 from mining_pipeline.products import (
     drill_package_outputs,
+    drill_package_surveys,
     drill_package_trenches,
     package_outputs,
     sheet_package,
@@ -208,6 +209,7 @@ def write_package(
         }
     tables.update(drill_package_outputs.plan_tables(S))
     tables.update(drill_package_trenches.trench_tables(S))
+    tables.update(drill_package_surveys.survey_tables(S))
     near = logged_near(S)
     comparison = compare_runs(S, compare_run) if compare_run is not None else None
 
@@ -246,6 +248,13 @@ def write_package(
         figures = table_pages(heading, columns, rows, size=6.0, subtitle=subtitle)
         pages += [
             (fig, f"{stem}_Trench_Table" + (f"_{i + 1}" if len(figures) > 1 else "") + ".png")
+            for i, fig in enumerate(figures)
+        ]
+    if S.survey_designs:
+        heading, columns, rows, subtitle = drill_package_surveys.survey_table(S, stem)
+        figures = table_pages(heading, columns, rows, size=5.6, subtitle=subtitle)
+        pages += [
+            (fig, f"{stem}_Survey_Table" + (f"_{i + 1}" if len(figures) > 1 else "") + ".png")
             for i, fig in enumerate(figures)
         ]
     if comparison is not None and compare_run is not None:
@@ -749,9 +758,11 @@ def summary_lines(S: PackageScene) -> list[str]:
             + _wrap(S.no_hole["statement"])
             + volume_lines(S)
             + drill_package_trenches.trench_lines(S, _wrap)
+            + drill_package_surveys.survey_lines(S, _wrap)
             + drill_package_trenches.evidence_lines(S, _wrap)
         )
     out += volume_lines(S) + drill_package_trenches.trench_lines(S, _wrap)
+    out += drill_package_surveys.survey_lines(S, _wrap)
     return out + programme_lines(S)
 
 
@@ -1416,6 +1427,7 @@ def package_facts(
         "methods": drill_package_outputs.methods(D),
         "economics": drill_package_outputs.economics_record(S),
         "trenches": [{"name": t["name"], **t["row"]} for t in S.trench_designs],
+        "surveys": drill_package_surveys.survey_facts(S),
         "no_hole": None if S.designs else S.no_hole,
         "inputs": drill_package_outputs.inputs(S),
     }

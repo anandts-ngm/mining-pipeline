@@ -16,7 +16,13 @@ from shapely.geometry import Point, box
 from shapely.ops import substring
 
 from mining_pipeline.core.drilling.package_scene import region_footprint
-from mining_pipeline.products import color_ramps, drill_package_trenches, map_sheets, sheet_package
+from mining_pipeline.products import (
+    color_ramps,
+    drill_package_surveys,
+    drill_package_trenches,
+    map_sheets,
+    sheet_package,
+)
 from mining_pipeline.products.drill_package_sections import (
     A4L,
     HALO,
@@ -315,6 +321,7 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
             )
     drill_package_trenches.draw_near_miss(ax, D, labels)
     drill_package_trenches.draw_trenches(ax, D, view, detail, labels)
+    drill_package_surveys.draw_surveys(ax, D, view, detail, labels)
     for volume in S.volumes:
         footprint = region_footprint(S, volume["cells"])
         for part in getattr(footprint, "geoms", [footprint]):
@@ -676,6 +683,7 @@ def plan_figure(D: PackageDrawing):
         )
     handles += soil_handles(D)
     handles += drill_package_trenches.plan_handles(D)
+    handles += drill_package_surveys.plan_handles(D)
     if any(not d["programme"] for d in S.designs):
         handles.append(
             plt.Line2D(
@@ -714,12 +722,15 @@ def plan_figure(D: PackageDrawing):
         if d["programme"]
     ]
     columns = 1 if narrow else 2
+    # A key of more than twenty entries (trenches and surveys beside the evidence) is set a size
+    # smaller, so it stays clear of the relief note beneath it.
+    size = 5.8 if len(handles) <= 20 else 5.2
     fig.legend(
-        handles=wrapped_handles(handles, fig, legend_at[0], 5.8, columns),
+        handles=wrapped_handles(handles, fig, legend_at[0], size, columns),
         loc="upper left",
         bbox_to_anchor=legend_at,
         ncol=columns,
-        fontsize=5.8,
+        fontsize=size,
         frameon=True,
     )
     what = (
