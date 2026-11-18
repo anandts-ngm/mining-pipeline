@@ -1,0 +1,212 @@
+"""Why a finished drill calculation designed the holes it did, or none, in plain words.
+
+Read from the run's own records: the persistence each cell reached (``Target_Model.npz``), the
+target and undecided volumes (``Target_Regions.csv``, ``Undecided_Regions.csv``), the rule that
+decided them (``Target_Summary.json``), what the search did with each volume
+(``Search_Coverage.csv``), its programme (``Drill_Programme.csv``) and its trenches
+(``Designs_Summary.json``). The drill package's page saying why no hole was designed, the empty
+valuation of ``drilling.hole-value`` and the 3-D view's note all say it from here, so they say
+the same thing. Nothing is recalculated.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+__all__ = ["why_no_hole"]
+
+
+def _table(path: Path) -> pd.DataFrame:
+    try:
+        return pd.read_csv(path) if path.is_file() else pd.DataFrame()
+    except pd.errors.EmptyDataError:
+        return pd.DataFrame()
+
+
+def _json(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def _number(value, default=float("nan")) -> float:
+    try:
+        number = float(value)
+    except TypeError, ValueError:
+        return default
+    return number if np.isfinite(number) else default
+
+
+def why_no_hole(folder: Path, spec: dict[str, Any] | None = None) -> dict[str, Any]:
+    """What the drill calculation whose ``05_targets`` and ``06_designs`` lie in ``folder`` (its
+    scientific folder, or a sensitivity variant's) designed and why it designed no hole.
+
+    ``spec`` is the specification the run was made with, its ``Operation_Native_Spec.json``
+    where it is not given (a variant takes its overrides in it). Returns ``designed`` (whether
+    the programme holds a hole), ``statement`` (one sentence), ``reasons`` (one sentence per
+    finding), the persistence the area reached against its bar, each target volume with what
+    the search made of it, and the undecided volumes.
+    """
+
+    folder = Path(folder)
+    if spec is None:
+        spec = _json(folder / "Operation_Native_Spec.json")
+    targets_spec = spec.get("targets", {})
+    bar = _number(targets_spec.get("persistence_threshold"), 0.5)
+    minimum_cells = int(targets_spec.get("minimum_cells", 8))
+    depth = _number(spec.get("designs", {}).get("minimum_target_depth_m"))
+    summary = _json(folder / "05_targets" / "Target_Summary.json")
+    rule = summary.get("persistence_decision", {})
+    realisations = int(summary.get("realisations", 0) or 0)
+    model_path = folder / "05_targets" / "Target_Model.npz"
+    best = best_lower = float("nan")
+    decided = 0
+    if model_path.is_file():
+        with np.load(model_path) as model:
+            persistence = np.asarray(model["persistence"], float)
+            lower = (
+                np.asarray(model["persistence_lower"], float)
+                if "persistence_lower" in model.files
+                else persistence
+            )
+        best, best_lower = float(persistence.max()), float(lower.max())
+        decided = int((lower >= bar).sum())
+    regions = _table(folder / "05_targets" / "Target_Regions.csv")
+    undecided = _table(folder / "05_targets" / "Undecided_Regions.csv")
+    coverage = _table(folder / "06_designs" / "Search_Coverage.csv")
+    programme = _table(folder / "06_designs" / "Drill_Programme.csv")
+    designs = _json(folder / "06_designs" / "Designs_Summary.json")
+    if np.isnan(depth):
+        depth = _number(designs.get("minimum_target_depth_m"))
+    trenches = designs.get("trenches") or {}
+    trench_of = {str(record["region_id"]): record for record in trenches.get("regions", []) or []}
+    programme_trenches = {str(row["trench_id"]): row for row in trenches.get("programme", []) or []}
+    confidence = _number(rule.get("confidence"), 0.95)
+    found = []
+    for row in coverage.to_dict("records") if len(coverage) else []:
+        region = str(row["region_id"])
+        own = regions[regions.region_id.astype(str) == region] if len(regions) else regions
+        trench = trench_of.get(region, {})
+        found.append(
+            {
+                "region_id": region,
+                "cells": int(row.get("cells", 0) or 0),
+                "deep_cells": int(row.get("deep_cells", 0) or 0),
+                "persistence_max": _number(own["persistence_max"].iloc[0])
+                if len(own) and "persistence_max" in own
+                else float("nan"),
+                "status": str(row.get("status", "")),
+                "reason": "" if pd.isna(row.get("reason")) else str(row.get("reason", "")),
+                "feasible_designs": _number(row.get("feasible_designs")),
+                "trench": trench.get("programme_trench") or "",
+                "trench_status": trench.get("status", ""),
+                "trench_reason": trench.get("reason", ""),
+            }
+        )
+    record = {
+        "designed": bool(len(programme)),
+        "persistence_threshold": bar,
+        "minimum_cells": minimum_cells,
+        "minimum_target_depth_m": depth,
+        "realisations": realisations,
+        "confidence": confidence,
+        "persistence_max": best,
+        "persistence_lower_max": best_lower,
+        "decided_cells": decided,
+        "regions": found,
+        "undecided": undecided.to_dict("records") if len(undecided) else [],
+        "trenches": sorted(programme_trenches),
+    }
+    record["reasons"] = _reasons(record, programme_trenches)
+    record["statement"] = _statement(record)
+    return record
+
+
+def _statement(record: dict[str, Any]) -> str:
+    regions = record["regions"]
+    if record["designed"]:
+        return "The calculation designed holes."
+    if not regions:
+        return (
+            "No hole was designed because the evidence outlines no target volume: no group of "
+            f"{record['minimum_cells']} or more cells reached the persistence bar of "
+            f"{record['persistence_threshold']:g}."
+        )
+    if all(region["status"] == "trench_target" for region in regions):
+        names = ", ".join(region["region_id"] for region in regions)
+        return (
+            f"No hole was designed because every target volume ({names}) lies too near the "
+            f"surface for a hole: each has fewer than {record['minimum_cells']} cells deeper "
+            f"than the minimum target depth of {record['minimum_target_depth_m']:g} m, so it is "
+            "tested by trenching."
+        )
+    return (
+        "No hole was designed: no target volume has a collar and path that meets the search's "
+        "limits, or each lies too near the surface for a hole."
+    )
+
+
+def _reasons(record: dict[str, Any], trenches: dict[str, dict]) -> list[str]:
+    """One plain sentence per finding: the area's best persistence against its bar, each target
+    volume and what became of it, and each undecided volume."""
+
+    bar, cells = record["persistence_threshold"], record["minimum_cells"]
+    out = []
+    if not record["regions"] and np.isfinite(record["persistence_max"]):
+        out.append(
+            f"A cell counts towards a target volume where its persistence, the share of the "
+            f"{record['realisations']:,} plausible models in which the evidence there coincides "
+            f"enough to call it target, reaches {bar:g} at the lower end of its "
+            f"{100 * record['confidence']:g} % interval, and a volume needs {cells} such cells "
+            "together. The most persistent cell of the area reached "
+            f"{record['persistence_max']:.2f} ({record['persistence_lower_max']:.2f} at the "
+            "lower end of its interval)"
+            + (
+                f"; {record['decided_cells']} cells reached the bar, too few or too scattered "
+                "to make a volume."
+                if record["decided_cells"]
+                else f", short of the bar of {bar:g}."
+            )
+        )
+    for region in record["regions"]:
+        top = (
+            f" (persistence up to {region['persistence_max']:.2f})"
+            if np.isfinite(region["persistence_max"])
+            else ""
+        )
+        name = f"{region['region_id']}, {region['cells']} cells{top},"
+        if region["status"] == "trench_target":
+            text = (
+                f"{name} lies too near the surface for a hole: {region['deep_cells']} of its "
+                f"cells lie deeper than the minimum target depth of "
+                f"{record['minimum_target_depth_m']:g} m, and a hole is designed only for a "
+                f"volume with at least {cells} cells that deep. It is a trench target"
+            )
+        elif region["status"] == "searched" and region["feasible_designs"] == 0:
+            text = (
+                f"{name} was searched for holes, but {region['reason'] or 'no design was feasible'}"
+            )
+        elif region["status"] == "searched":
+            text = f"{name} was searched for holes and has designs"
+        else:
+            text = f"{name} was not searched for holes: {region['reason']}"
+        trench = trenches.get(region["trench"])
+        if trench:
+            text += (
+                f"; trench {region['trench']} crosses it ({float(trench['length_m']):.0f} m at "
+                f"azimuth {float(trench['azimuth_deg']):.0f}, expected "
+                f"{float(trench['expected_target_m']):.1f} m of target)"
+            )
+        elif region["trench_status"] and region["trench_status"] != "trenched":
+            text += f"; no trench is designed for it: {region['trench_reason']}"
+        out.append(text + ".")
+    for row in record["undecided"]:
+        out.append(
+            f"{row['region_id']}, {int(row['cells'])} cells (persistence up to "
+            f"{_number(row.get('persistence_max')):.2f}), could reach the bar of {bar:g} but is "
+            "not decided to by the realisations; no hole is designed for an undecided volume."
+        )
+    return out

@@ -992,3 +992,78 @@ def test_the_first_hole_of_a_plan_worth_drilling_is_worth_drilling():
     assert iv.classify(False, 0.0, 1e5, opens_plan=True) == "exploration"
     assert iv.classify(False, 2e5, 1e5) == "exploration"
     assert iv.classify(True, -1.0, 1e5) == "resource"
+
+
+def _no_hole(drill: Path) -> None:
+    """The drill run of ``_drill_run`` as a run that designed no hole: its one target volume lay
+    too near the surface for a hole and was trenched."""
+
+    designs = drill / "06_designs"
+    for name in ("Drill_Programme.csv", "Design_Options.csv", "Declared_Designs.csv"):
+        (designs / name).unlink()
+    pd.DataFrame(
+        [
+            {
+                "region_id": "TV01",
+                "cells": 12,
+                "deep_cells": 4,
+                "expected_target_cells": 1.9,
+                "priority_rank": None,
+                "status": "trench_target",
+                "reason": "fewer than 8 cells deeper than 30 m",
+            }
+        ]
+    ).to_csv(designs / "Search_Coverage.csv", index=False)
+    trench = {"trench_id": "TR-01", "length_m": 85.0, "azimuth_deg": 120.0}
+    (designs / "Designs_Summary.json").write_text(
+        json.dumps(
+            {
+                "designs": 0,
+                "minimum_target_depth_m": 30.0,
+                "trenches": {
+                    "programme": [{**trench, "region_id": "TV01", "expected_target_m": 31.5}],
+                    "regions": [
+                        {"region_id": "TV01", "status": "trenched", "programme_trench": "TR-01"}
+                    ],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_a_run_that_designed_no_hole_is_valued_as_empty_and_says_why(tmp_path):
+    from mining_pipeline.engine.workflows.hole_value import execute
+    from mining_pipeline.products.hole_value import (
+        HOLE_COLUMNS,
+        TARGET_COLUMNS,
+        read_hole_values,
+    )
+
+    spec, inputs = _inputs(tmp_path)
+    # A run with holes writes exactly the columns a run of none writes empty.
+    execute(spec, tmp_path / "valued", **inputs)
+    assert list(pd.read_csv(tmp_path / "valued" / "Hole_Values.csv").columns) == list(HOLE_COLUMNS)
+    targets = pd.read_csv(tmp_path / "valued" / "Target_Information.csv")
+    assert list(targets.columns) == list(TARGET_COLUMNS)
+    _no_hole(inputs["drill_run"])
+    out = tmp_path / "out"
+    result = execute(spec, out, **inputs)
+    assert result["holes"] == [] and set(result["classes"].values()) == {0}
+    holes = pd.read_csv(out / "Hole_Values.csv")
+    assert holes.empty and list(holes.columns) == list(HOLE_COLUMNS)
+    assert pd.read_csv(out / "Target_Information.csv").empty
+    facts = json.loads((out / "Hole_Value_Facts.json").read_text(encoding="utf-8"))
+    assert facts["basis"] == "no hole" and facts["holes"] == []
+    statement = facts["no_hole"]["statement"]
+    assert statement.startswith("No hole was designed because every target volume (TV01)")
+    assert any("trench TR-01 crosses it" in reason for reason in facts["no_hole"]["reasons"])
+    assert facts["runs"]["drill_run"] == "drill"
+    summary = (out / "Hole_Value_Summary.md").read_text(encoding="utf-8")
+    assert "## No hole designed" in summary and statement in summary
+    # A drill package reads the record as any other: no hole to class.
+    (out / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "drilling.hole-value"}), encoding="utf-8"
+    )
+    read = read_hole_values(out)
+    assert read.drill_run == "drill" and read.holes.empty and read.drawn(["TV01-0001"]) == []
