@@ -227,7 +227,10 @@ def load_geology(ctx: Context) -> dict[str, Any]:
     folder = ctx.output / "02_geology"
     saved = np.load(folder / "Geology_Classes.npz")
     summary = json.loads((folder / "Geology_Summary.json").read_text(encoding="utf-8"))
+    faults = folder / "Geology_Faults.csv"
     return {
+        "faults": pd.read_csv(faults) if faults.is_file() else None,
+        "fields": list(pd.read_csv(folder / "Geology_Scenario_Weights.csv")["field"]),
         "classes": saved["classes"],
         "weights": saved["weights"],
         "log_likelihood": saved.get("log_likelihood"),
@@ -441,6 +444,8 @@ def shared_evidence(
         surface=surface,
         satellite=satellite,
     )
+    if sources_spec.get("modelled_structure") is not None:
+        fixed += modelled_structure(ctx, holes, geology)
     intervals = outcome_intervals(holes, spec)
     draws = int(spec.get("calibration", {}).get("position_draws", 16))
     # Positions of the outcome intervals have their own generator, so every fold and every
@@ -465,6 +470,30 @@ def shared_evidence(
         support,
         posterior=geophysics.get("posterior", {}),
     )
+
+
+def modelled_structure(ctx: Context, holes: HoleEvidence, geology) -> list:
+    """The modelled-structure source (``targets.sources.modelled_structure``), its sampled
+    sites written beside the targets, or nothing where no declared site lies below ground."""
+
+    from mining_pipeline.core.interpretation.modelled_structure import modelled_structure_source
+
+    assert ctx.grid is not None
+    built = modelled_structure_source(
+        ctx.spec["targets"]["sources"]["modelled_structure"],
+        geology,
+        ctx.grid,
+        class_names=[rule.name for rule in holes.rules],
+        terrain=ctx.terrain,
+        seed=int(ctx.seed),
+    )
+    out = ctx.stage("05_targets")
+    built.table.to_csv(out / "Modelled_Structure_Sites.csv", index=False)
+    _json(out / "Modelled_Structure_Summary.json", built.record)
+    if built.source is None:
+        ctx.notes.append("Modelled structure: no declared site lies below ground in any model")
+        return []
+    return [built.source]
 
 
 def _write_grade(out: Path, grade, source_spec: dict[str, Any]) -> None:

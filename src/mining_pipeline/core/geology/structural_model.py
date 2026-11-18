@@ -420,20 +420,24 @@ def structure_unchanged(manifest: dict[str, Any], structure) -> bool:
 #: The columns of :func:`fault_draws`, so a model without faults writes them too.
 FAULT_DRAW_COLUMNS = (
     "field", "scenario", "fault_id", "kind", "dip_deg", "dip_direction_deg", "aspect_ratio",
-    "strike_deg", "length_m", "centre_easting", "centre_northing", "half_extent_m", "trace_wkt",
+    "strike_deg", "length_m", "centre_easting", "centre_northing", "half_extent_m",
+    "strike_radius_m", "dip_radius_m", "trace_wkt",
 )  # fmt: skip
 
 
 def fault_draws(manifest: dict[str, Any]):
-    """One row per model and fault: the attitude and extent each took, with the fault's trace."""
+    """One row per model and fault: the attitude and extent each took, with the fault's trace
+    and the radii of the ellipse its offset is confined to."""
 
     import pandas as pd
 
     faults = (manifest.get("structure") or {}).get("faults") or {}
     items = {item["fault_id"]: item for item in faults.get("items", [])}
+    tip = float((faults.get("settings") or {}).get("tip_extension", 1.0))
     rows = []
     for draw in faults.get("draws", []):
         item = items[draw["fault_id"]]
+        strike_radius = float(item["half_extent_m"]) * tip
         rows.append(
             {
                 **{key: draw[key] for key in FAULT_DRAW_COLUMNS[:7]},
@@ -442,6 +446,8 @@ def fault_draws(manifest: dict[str, Any]):
                 "centre_easting": item["centre"][0],
                 "centre_northing": item["centre"][1],
                 "half_extent_m": item["half_extent_m"],
+                "strike_radius_m": round(strike_radius, 2),
+                "dip_radius_m": round(strike_radius / float(draw["aspect_ratio"]), 2),
                 "trace_wkt": item["trace_wkt"],
             }
         )
