@@ -325,6 +325,21 @@ def test_contacts_on_a_fault_trace_are_left_to_the_fault():
     # The mapped point on the trace goes; the one off it and the logged one at depth stay.
     assert list(kept.index) == [1, 2]
     assert Point(600_500.0, FAULT_Y).distance(structure.faults[0].line) == 0.0
+    # A unit whose every mapped point lies on the fault keeps them: GemPy needs its surface.
+    along = pd.DataFrame(
+        {
+            "easting": [600_100.0, 600_300.0, 600_500.0],
+            "northing": [FAULT_Y] * 3,
+            "elevation_m": [900.0] * 3,
+            "unit": ["γJ"] * 3,
+            "source": ["geology map"] * 3,
+        }
+    )
+    assert len(structure.contacts(along)) == 3
+    orientations = along.assign(
+        pole_x=0.0, pole_y=1.0, pole_z=0.0, orientation_kind="assumed", unit=["γJ", "D₂", "D₂"]
+    )
+    assert len(structure.orient([], along, orientations, None)) == 3
 
 
 def test_declared_faults_are_read_from_the_structure_declaration(tmp_path):

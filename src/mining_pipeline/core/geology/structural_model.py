@@ -146,7 +146,7 @@ class ModelStructure:
             if "source" in contacts.columns
             else np.zeros(len(contacts), dtype=bool)
         )
-        return contacts[logged | ~self.on_faults(contacts)]
+        return contacts[_keep_each_unit(contacts, logged | ~self.on_faults(contacts), 2)]
 
     def orient(self, units, contacts, orientations, scenario):
         """``orientations`` without the assumed ones on a fault trace (as :meth:`contacts`), with
@@ -159,7 +159,7 @@ class ModelStructure:
                 if "orientation_kind" in out
                 else np.full(len(out), "assumed")
             )
-            out = out[(kinds == "measured") | ~self.on_faults(out)]
+            out = out[_keep_each_unit(out, (kinds == "measured") | ~self.on_faults(out), 1)]
         if self.folds is not None:
             out = self.folds.orient(units, contacts, out, scenario)
         return out
@@ -268,6 +268,22 @@ class ModelStructure:
             "folds": None if self.folds is None else self.folds.record(fields),
             "notes": list(self.notes),
         }
+
+
+def _keep_each_unit(frame, keep: np.ndarray, minimum: int) -> np.ndarray:
+    """``keep``, except that a unit left with fewer than ``minimum`` rows keeps all of its own:
+    GemPy needs two points and one orientation per surface, and a unit whose every mapped
+    contact runs along a fault would otherwise lose its surface."""
+
+    keep = np.asarray(keep, dtype=bool).copy()
+    if not len(frame):
+        return keep
+    units = frame["unit"].to_numpy()
+    for unit in np.unique(units):
+        mine = units == unit
+        if keep[mine].sum() < minimum:
+            keep[mine] = True
+    return keep
 
 
 def _right_of(dip_direction: float, strike: float) -> bool:
