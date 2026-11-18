@@ -45,6 +45,7 @@ __all__ = [
     "merged_source",
     "outcome_intervals",
     "outcome_known",
+    "outcome_level",
 ]
 
 
@@ -66,11 +67,19 @@ def outcome_intervals(holes: HoleEvidence, spec: dict[str, Any]) -> pd.DataFrame
     composites_table = holes.composites
     chosen = composites_table[composites_table.source.isin(sources)]
     intervals = downhole_favour(chosen, downhole["elements"])
-    known = outcome_known(intervals, float(calibration.get("outcome_favour", 0.5)))
+    known = outcome_known(intervals, outcome_level(spec))
     # An interval whose readings below detection leave the outcome level open is neither
     # mineralised nor barren, so it can neither calibrate a source nor test one.
     intervals = intervals[np.isfinite(known)].assign(mineralised=known[np.isfinite(known)] > 0)
     return intervals.reset_index(drop=True)
+
+
+def outcome_level(spec: dict[str, Any]) -> float:
+    """The favour at which a drilled interval counts as mineralised: ``calibration.
+    outcome_favour`` of the ``targets`` block ``spec``, one half (the declared follow-up level)
+    where it declares none. The calibration, the hold-outs and the blind tests all count it."""
+
+    return float(spec.get("calibration", {}).get("outcome_favour", 0.5))
 
 
 def measured_support(
