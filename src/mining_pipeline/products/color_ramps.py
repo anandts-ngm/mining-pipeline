@@ -156,6 +156,17 @@ PROPOSED_HOLE_COLOURS = {"resource": "#00ffea", "exploration": "#8087ff", "uncla
 #: from plasma's blue end, spring green 9 from the terrain palette; a trench is labelled with
 #: its id wherever it is drawn, so it is never read as a value.
 PROPOSED_TRENCH_COLOURS = ("#ff003c", "#000fe1", "#00ffa5")
+#: The ground a magnetic body and a chargeable body both hold, in every 3-D view: sky blue, far
+#: (CIEDE2000) from both kinds of body it joins and from every hole and trench colour: 65 from
+#: the susceptibility shells' red, 61 from the magnetisation amplitude's magenta, 51 from the
+#: chargeability shells' yellow and orange, 61 and 60 from the chargeable ground's violet and
+#: rose, 35 from the conductors' blues and 42 from the resistors' greens; 55 from the drilled
+#: traces' magenta, 27 from the resource holes' aquamarine, 26 from the exploration holes'
+#: periwinkle and 54 from the unclassed amber; 66, 55 and 42 from the programme trenches, 53
+#: from the historical trenches' brown and 63 from the licence boundary's red. It lies nearer
+#: the ground images' palettes (8 from RdBu_r's blues, 14 from the geophysics rainbow, 18 from
+#: lapaz), which are drawn on the ground and not as solids.
+COINCIDENCE_COLOUR = "#40c8ff"
 
 #: Matplotlib's categorical palettes for classes without a legend of their own: the first up to
 #: ten classes, the second beyond.

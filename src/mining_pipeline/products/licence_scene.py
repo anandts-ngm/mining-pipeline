@@ -28,6 +28,14 @@ from mining_pipeline.core.datasets.values import finite_float, optional_finite
 from mining_pipeline.products import color_ramps, map_sheets
 from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.scene_compose import ground_image, surface_smoothing, textured_mesh
+from mining_pipeline.products.scene_models import (
+    CLASS_QUANTITIES,
+    MODEL_VOLUMES,
+    QUANTITY_FIELDS,
+    doi_fields,
+    recorded_doi_level,
+    shell_model,
+)
 
 __all__ = [
     "MAGNETIC_DRAPE_GRIDS",
@@ -39,7 +47,6 @@ __all__ = [
     "hillshade_drape",
     "historical_holes",
     "doi_solids",
-    "recorded_doi_level",
     "layer_area",
     "line_overlay",
     "magnetic_field_drapes",
@@ -270,13 +277,6 @@ def magnetic_field_drapes(run: Path, label: str, seen: set[str] | None = None) -
     return found
 
 
-#: The sealed volume of each magnetic quantity a scope may hold, and the field contoured.
-MODEL_VOLUMES = (
-    ("mvi_amplitude", "MVI_Sparse_Spherical_Model", "magnetization_amplitude_si"),
-    ("susceptibility", "Scalar_Susceptibility_Model", "susceptibility_si"),
-)
-
-
 def model_shells(
     scope_dir: Path, output_dir: Path, terrain, epsg: int, *, levels_si: Sequence[float] = ()
 ) -> list[dict]:
@@ -394,23 +394,6 @@ def model_shells(
     return shells
 
 
-#: Where an IP model records the depth-of-investigation index its run judged it by (its reference
-#: pair where that pair is usable, else its sensitivity DOI), the sensitivity index only for a
-#: model recording no judged one. The level a solid is cut at is the judged DOI's
-#: (``recorded_doi_level``); read against the sensitivity index, which sees less of a joint model
-#: (12 % of Altan Jim's core against the pair's 41 %), it left most of the chargeable ground the
-#: run ranked inside its DOI out of every solid. The magnetic models' fields are
-#: ``package_models.MAGNETIC_DOI_FIELDS``.
-IP_DOI_FIELDS = ("doi_ip_index", "sensitivity_doi_ip_index")
-#: Where a joint 3-D IP model records its resistivity's judged depth-of-investigation index, which
-#: its conductor and resistor shells (``DC_QUANTITIES``) are judged against.
-DC_DOI_FIELDS = ("doi_dc_index", "sensitivity_doi_dc_index")
-DC_QUANTITIES = frozenset({"conductivity", "resistivity"})
-#: A joint 3-D IP model's chargeable ground split by its resistivity (``ip.contracts``): judged,
-#: as the chargeability is, against the chargeability's depth of investigation.
-CLASS_QUANTITIES = frozenset({"chargeable_conductive", "chargeable_resistive"})
-
-
 #: How many times finer than its display cell a solid is contoured. On a model's own cells (50 m
 #: for a joint 3-D IP model) a surface cuts every cell corner and reads as faceted; on a grid
 #: interpolated between them it follows the field. The voxel shares are counted on the cells. A
@@ -424,37 +407,6 @@ SOLID_SMOOTHING_CELLS = 1.0
 #: Cells kept around the masked model when its grid is cut for contouring: the Gaussian of one
 #: cell a percentile level is smoothed with reads four cells (four standard deviations) away.
 CROP_MARGIN_CELLS = 4
-
-#: The display field each shell's quantity is contoured from in its model.
-QUANTITY_FIELDS = {
-    "susceptibility": "susceptibility_si",
-    "mvi_amplitude": "magnetization_amplitude_si",
-    "chargeability": "chargeability_mv_v",
-    "conductivity": "conductivity_ms_m",
-    "resistivity": "resistivity_ohm_m",
-    "chargeable_conductive": "chargeable_conductive_ratio",
-    "chargeable_resistive": "chargeable_resistive_ratio",
-}
-
-
-def recorded_doi_level(model: Path, quantity: str) -> float | None:
-    """The level a model's own inversion judged its depth of investigation at, as the record
-    beside it (``<scope>_Inversion_Metadata_v01.json``) states it: the MVI's own where an
-    amplitude model records one, else the scope's; None where the record states none."""
-
-    from mining_pipeline.core.magnetics import bodies
-
-    metadata = bodies.scope_metadata(Path(model).parent)
-    keys = ("depth_of_investigation",)
-    if quantity == "mvi_amplitude":
-        keys = ("mvi_depth_of_investigation", *keys)
-    for key in keys:
-        record = metadata.get(key) or {}
-        for value in (record.get("threshold"), (record.get("sensitivity") or {}).get("threshold")):
-            level = finite_float(value)
-            if np.isfinite(level) and level > 0:
-                return level
-    return None
 
 
 def doi_solids(
@@ -502,16 +454,10 @@ def doi_solids(
     from mining_pipeline.core.drilling.package_models import MAGNETIC_DOI_FIELDS
     from mining_pipeline.core.magnetics import bodies, contour_levels
 
-    stems = {quantity: stem for quantity, stem, _ in MODEL_VOLUMES}
     by_model: dict[str, list[dict]] = {}
     for shell in shells:
-        model = (shell.get("authoritative_vtu") or {}).get("path")
-        if not model and shell.get("path") and shell.get("quantity") in stems:
-            # Runs written before their manifests named each shell's model keep it beside the
-            # shell, under the scope's name.
-            scope_dir = Path(shell["path"]).parent
-            model = scope_dir / f"{scope_dir.name}_{stems[shell['quantity']]}_v01.vtu"
-        if model and Path(model).is_file():
+        model = shell_model(shell)
+        if model is not None:
             by_model.setdefault(str(model), []).append(shell)
     for model, group in by_model.items():
         mesh = pv.read(model)
@@ -523,16 +469,8 @@ def doi_solids(
         for shell in group:
             quantity = str(shell.get("quantity") or "").casefold()
             values_field = shell.get("quantity_field") or QUANTITY_FIELDS.get(quantity)
-            fields, fallback = (
-                (IP_DOI_FIELDS, ip)
-                if quantity == "chargeability" or quantity in CLASS_QUANTITIES
-                else (DC_DOI_FIELDS, ip)
-                if quantity in DC_QUANTITIES
-                else (
-                    MAGNETIC_DOI_FIELDS,
-                    magnetic,
-                )
-            )
+            fields = doi_fields(quantity)
+            fallback = magnetic if fields is MAGNETIC_DOI_FIELDS else ip
             recorded = recorded_doi_level(Path(model), quantity)
             level = recorded if recorded is not None else fallback
             if level is None:

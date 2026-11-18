@@ -182,13 +182,15 @@ TRANSLATIONS = {
 
 def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
     """Switched to Mongolian, a view of every kind of layer - magnetic and joint 3-D IP shells
-    (chargeability, conductors and resistors), IP sections and lines, samples, zonation,
+    (chargeability, conductors and resistors), how certain the magnetic bodies are and where a
+    magnetic and a chargeable body coincide, IP sections and lines, samples, zonation,
     historical holes with their logs, proposed holes classed and unclassed, trenches, a geological
     map and sub-areas - shows no
     English but its data names, in its tree, legends, labels, details, notes, tools, status bar
     and snapshot; the licence's names reach every heading, list and title they appear in."""
 
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from tests.helpers.coincidence import joint_ip_run, magnetic_run
     from tests.helpers.proposed import drill_run, empty_drill_run, hole_value_run, with_trenches
     from tests.helpers.zonation import zonation_run
     from tests.test_drill_pxrf_tracks import database_run
@@ -215,10 +217,24 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
             "TV01-0004": ("exploration", 3),
         },
     )
+    # A magnetic model with its sensitivity ensemble and a joint 3-D IP model in the south whose
+    # bodies coincide, so the view draws a coincidence volume and how certain the magnetic
+    # bodies are.
+    ground = (E0 + 300.0, N0 - 275.0, 700.0)
     facts, out = _area_view(
         tmp_path,
         areas=True,
         translations=TRANSLATIONS,
+        more_magnetics=(
+            magnetic_run(
+                tmp_path / "mag-ensemble",
+                ground,
+                ((4, 8), (4, 8), (6, 9)),
+                members=lambda index, values: [
+                    values * factor for factor in np.linspace(0.6, 1.4, 9)
+                ],
+            ),
+        ),
         drill_runs=[
             classed,
             unclassed,
@@ -231,11 +247,17 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
             ),
         ],
         hole_value_runs=[valued],
-        ip_volume_runs=[_joint_ip_run(tmp_path / "joint")],
+        ip_volume_runs=[
+            _joint_ip_run(tmp_path / "joint"),
+            joint_ip_run(
+                tmp_path / "joint-coincident", ground, ((7, 11), (4, 8), (6, 9)), epsg=EPSG
+            ),
+        ],
         zonation_run=zonation_run(tmp_path / "zonation"),
         database_run=database,
     )
     assert facts["layers"]["pxrf_tracks"]["offered"] == ["Cu"]
+    assert facts["layers"]["coincidence_volumes"] == 1 and facts["layers"]["certainty_shells"]
     scene = read_scene_payload(out / facts["html"])
     assert {body["quantity"] for body in scene["bodies"]} >= {
         "susceptibility",
@@ -253,6 +275,9 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
         *(hole["id"] for hole in scene["drillholes"]),
         *facts["historical"]["trenches"],
         *(trench for item in facts["proposed_trenches"] for trench in item["drawn"]),
+        *(volume["magnetic_body"]["id"] for volume in facts["coincidence"]["volumes"]),
+        *(volume["chargeable_body"]["id"] for volume in facts["coincidence"]["volumes"]),
+        *facts["coincidence"]["drawn"],
         "L1",
         "L2",
         "Bruker",

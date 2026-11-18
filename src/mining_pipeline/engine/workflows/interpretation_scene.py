@@ -64,7 +64,7 @@ class SceneSpec(BaseModel):
     level in SI, shown or hidden when the page opens (``licence_scene.magnetic_levels``).
     ``focus_area`` is the area the page opens on, the licence when none is named. A shell is drawn
     solid where its model's DOI index is at most the level its own inversion judged its depth of
-    investigation at (``licence_scene.recorded_doi_level``). ``translations`` maps a language
+    investigation at (``scene_models.recorded_doi_level``). ``translations`` maps a language
     the page offers (``mn``) to the project's own names in it. The processing standard
     (``interpretation.scene``) sets the elements, the margin, the terrain cells and the magnetic
     shells;
@@ -216,14 +216,11 @@ def execute(
         drapes += _tagged(
             scene_imagery.zonation_drapes(Path(zonation_run), str(zonation)), "geochemistry"
         )
-    runs: dict[str, list[str]] = {"magnetics": [], "ip_lines": [], "ip_volume": []}
-    shells, grids, modelled = _magnetics(magnetics_runs, output, terrain, spec, areas)
-    drapes += _tagged(grids, "geophysics")
-    runs["magnetics"] = [_run_id(run) for run in magnetics_runs]
-    runs["ip_volume"] = [_run_id(run) for run in ip_volume_runs]
-    shells += _ip_volumes(ip_volume_runs)
+    models = _models(magnetics_runs, ip_volume_runs, output, terrain, spec, areas)
+    runs: dict[str, list[str]] = {"ip_lines": [], **models["runs"]}
+    drapes += _tagged(models["grids"], "geophysics")
     licence_scene.open_drape(drapes)
-    shells, absent = _opening_shells(shells, spec, modelled, areas, terrain)
+    shells, absent = models["shells"], models["absent"]
 
     lines = read_runs([Path(run) for run in ip_runs], spec.epsg) if ip_runs else []
     textured: list[dict] = _ip_sections(lines, terrain, areas)
@@ -292,12 +289,12 @@ def execute(
         zonation=zonation_run is not None,
         hillshade=hillshade,
     )
-    notes += _proposal_notes(proposed, proposals, planned_runs)
+    notes += _proposal_notes(proposed, proposals, planned_runs) + models["notes"]
     layers: dict[str, Any] = {
         "project_name": spec.project,
         "run_id": _run_id(output),
         "epsg": spec.epsg,
-        "bodies": shells,
+        "bodies": models["bodies"],
         "surface_rgb": None,
         "surface_opacity": licence_scene.OPENING_GROUND_OPACITY,
         "drillholes": proposed,
@@ -374,12 +371,14 @@ def execute(
         "proposed_holes": proposals,
         "proposed_trenches": planned_runs,
         "natural_colour": natural["selection"] if natural is not None else None,
+        **models["facts"],
         "historical": _historical_facts(
             drill_specs, historical, origin, drawn_trenches, trenches, history_notes
         ),
         "layers": {
             "shells": len(shells),
             "magnetic_levels_absent": absent,
+            **models["layers"],
             "drapes": [drape["name"] for drape in drapes],
             "ground_images": _ground_images(drapes),
             "sections": sum(record["group"].startswith("IP sections") for record in textured),
@@ -621,20 +620,123 @@ def _ip_volumes(runs: Sequence[Path]) -> list[dict]:
 
 def _opening_shells(
     shells: list[dict], spec: SceneSpec, modelled, areas, terrain
-) -> tuple[list[dict], list[dict]]:
+) -> tuple[list[dict], list[dict], list[dict], list[str]]:
     """The shells the view lists, each with its solid inside its depth of investigation and
     opened or hidden as the view opens (``licence_scene.open_shells``), and the declared magnetic
     levels a model has no shell at. An inversion is headed before its magnetic shells are
     narrowed to the view's levels, so a model that reaches none of them is still headed by its
-    area in the note saying so."""
+    area in the note saying so. Also each shell's certain core and widest extent, solidified
+    with the shells (``scene_certainty``), and the inversions without a complete ensemble."""
 
-    from mining_pipeline.products import licence_scene
+    from mining_pipeline.products import licence_scene, scene_certainty
 
     licence_scene.name_scopes(shells, areas)
     shells, absent = licence_scene.magnetic_levels(shells, spec.magnetic_shells, modelled)
-    licence_scene.doi_solids(shells, terrain)
+    candidates, without = scene_certainty.certainty_shells(shells)
+    licence_scene.doi_solids([*shells, *candidates], terrain)
     licence_scene.open_shells(shells, spec.magnetic_shells)
-    return shells, absent
+    return shells, absent, scene_certainty.finish_certainty(candidates), without
+
+
+def _models(
+    magnetics_runs: Sequence[Path],
+    ip_volume_runs: Sequence[Path],
+    output: Path,
+    terrain,
+    spec,
+    areas,
+) -> dict[str, Any]:
+    """The view's 3-D models: their runs' ids (``runs``), the magnetic runs' grids (``grids``)
+    and every body the view draws (``bodies``): the runs' shells (``shells``, with ``absent``,
+    the declared magnetic levels a model has no shell at), each shell's certain core and widest
+    extent where its model holds its sensitivity ensemble, and the coincidence volumes of the
+    magnetic and joint 3-D IP models (``products.scene_coincidence``); with the notes behind
+    About and what ``Scene_Facts.json`` records of the certainty and the coincidences
+    (``facts``, and the counts among its ``layers``)."""
+
+    from mining_pipeline.products.scene_certainty import CERTAINTY_NOTE
+    from mining_pipeline.products.scene_coincidence import coincidence_layers
+
+    shells, grids, modelled = _magnetics(magnetics_runs, output, terrain, spec, areas)
+    shells += _ip_volumes(ip_volume_runs)
+    shells, absent, certain, without = _opening_shells(shells, spec, modelled, areas, terrain)
+    keys = ("scope_area", "scope_method", "scope_lines")
+    headings: dict[str, dict] = {}
+    for scope, heading in [*((shell.get("scope"), shell) for shell in shells), *modelled.items()]:
+        headings.setdefault(str(scope or ""), {key: heading[key] for key in keys if key in heading})
+    coincident, coincidence = coincidence_layers(
+        [(_run_id(run), Path(run)) for run in magnetics_runs],
+        [(_run_id(run), Path(run)) for run in ip_volume_runs],
+        terrain,
+        headings,
+    )
+    notes = [CERTAINTY_NOTE] if certain else []
+    if without:
+        notes.append(
+            "These inversions carry no complete sensitivity ensemble, so how certain their "
+            f"bodies are is not drawn: {', '.join(without)}."
+        )
+    if magnetics_runs and ip_volume_runs:
+        notes += _coincidence_notes(coincidence)
+    coincidence["drawn"] = [record["label"] for record in coincident]
+    certainty = {
+        "drawn": [record["node_id"] for record in certain],
+        "without_ensemble": without,
+        "agreement": [
+            {"shell": shell["node_id"], "scope": shell.get("scope"), **shell["member_agreement"]}
+            for shell in shells
+            if "member_agreement" in shell
+        ],
+    }
+    return {
+        "runs": {
+            "magnetics": [_run_id(run) for run in magnetics_runs],
+            "ip_volume": [_run_id(run) for run in ip_volume_runs],
+        },
+        "shells": shells,
+        "absent": absent,
+        "grids": grids,
+        "bodies": [*shells, *certain, *coincident],
+        "notes": notes,
+        "facts": {"coincidence": coincidence, "certainty": certainty},
+        "layers": {"coincidence_volumes": len(coincident), "certainty_shells": len(certain)},
+    }
+
+
+def _coincidence_notes(coincidence: dict[str, Any]) -> list[str]:
+    """The notes behind About on the coincidence volumes: how they are drawn, and for each pair
+    of models over common ground that makes none, why: one draws no body, or how far apart their
+    nearest bodies lie."""
+
+    from mining_pipeline.products.scene_coincidence import COINCIDENCE_NOTE
+
+    compared = coincidence["compared"]
+    if not compared:
+        return [
+            "No magnetic model of the view covers the ground of a joint 3-D IP model, so no "
+            "coincidence is drawn."
+        ]
+    notes = [COINCIDENCE_NOTE]
+    for pair in compared:
+        if pair["coincidences"]:
+            continue
+        empty = next(
+            (pair[side] for side in ("magnetic", "chargeable") if not pair[f"{side}_bodies"]), None
+        )
+        named = f"{pair['magnetic']} and {pair['chargeable']}"
+        if empty is not None:
+            notes.append(f"{named}: no coincidence, since {empty} draws no body at its level.")
+        elif pair["nearest_gap_m"] == 0:
+            notes.append(
+                f"{named}: no magnetic body shares a cell with a chargeable body, though the "
+                "nearest touch."
+            )
+        else:
+            notes.append(
+                f"{named}: no magnetic body shares a cell with a chargeable body; the nearest lie "
+                f"{pair['nearest_gap_m']:.0f} m apart."
+            )
+    return notes
 
 
 def _proposal_notes(

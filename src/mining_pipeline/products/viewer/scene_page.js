@@ -162,6 +162,21 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         meshes.push(m);
         visible[i] = bd.visible_default !== false && (!bd.planning_excluded || !!bd.shown_despite_exclusion);
     });
+    // A shell's certain core and widest extent (its record's certainty) are no layers of their own:
+    // each is shown while its shell is and "Show how certain each body is" is on (syncCertainty).
+    const nodeIndex = new Map(S.bodies.map((bd, i) => [bd.node_id, i]));
+    const certaintyOf = S.bodies.map(bd => bd.certainty_of != null ? nodeIndex.get(bd.certainty_of) ?? -1 : -1), certainShells = new Set(certaintyOf.filter(i => i >= 0));
+    let showCertainty = false;
+    function syncCertainty() { certaintyOf.forEach((shell, i) => { if (shell >= 0)
+        visible[i] = showCertainty && !!visible[shell]; }); }
+    const isCoincidence = (i) => S.bodies[i].quantity === 'coincidence';
+    // Shells take the shell opacity; a shell whose certainty is shown is translucent, so its solid
+    // core shows inside it, and its widest extent fainter. A coincidence volume and a certain core are
+    // solid whatever the opacity, so lowering it shows them inside the shells around them.
+    const CERTAINTY_SHELL_ALPHA = 0.4, WIDEST_ALPHA = 0.2;
+    function bodyOpacity(i) { const kind = S.bodies[i].certainty; if (isCoincidence(i) || kind === 'core')
+        return 1; if (kind === 'widest')
+        return WIDEST_ALPHA * bodyAlpha; return showCertainty && certainShells.has(i) ? CERTAINTY_SHELL_ALPHA * bodyAlpha : bodyAlpha; }
     // The layers shown whose geometry is still in its file are loaded once, the first time they are
     // shown, and stay on the graphics card as the layers drawn from the page do. A load that failed is
     // tried again once its layer has been switched off and on.
@@ -916,6 +931,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             o[i * 4 + j] = s;
         } return o; }
     function draw() {
+        syncCertainty();
         if (contextLost || applyingRestoredState || switchingArea || gl.isContextLost())
             return;
         syncSurfaceTexture();
@@ -964,14 +980,12 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         gl.uniform1i(transparencyPass, 0);
         gl.disable(gl.BLEND);
         gl.depthMask(true);
-        if (bodyAlpha === 1)
-            meshes.forEach((m, i) => { if (visible[i])
-                drawBody(m, 1); });
+        meshes.forEach((m, i) => { if (visible[i] && bodyOpacity(i) >= 1)
+            drawBody(m, 1); });
         transparency.blend(pass => {
             gl.uniform1i(transparencyPass, pass);
-            if (bodyAlpha < 1)
-                meshes.forEach((m, i) => { if (visible[i])
-                    drawBody(m, bodyAlpha); });
+            meshes.forEach((m, i) => { const alpha = bodyOpacity(i); if (visible[i] && alpha < 1)
+                drawBody(m, alpha); });
             geoMeshes.forEach((m, i) => { if (geoVisible[i])
                 drawMesh(m, 0.45); });
             const surf = surfaceIndex >= 0 ? surfaces[surfaceIndex] : null;
@@ -1211,7 +1225,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     const blockInfo = {};
     (S.blocks || []).forEach(b => { blockInfo[b.scope] = b; });
     const byScope = {};
-    S.bodies.forEach((bd, i) => { const k = bd.scope || ''; (byScope[k] = byScope[k] || []).push(i); });
+    S.bodies.forEach((bd, i) => { if (certaintyOf[i] >= 0)
+        return; const k = bd.scope || ''; (byScope[k] = byScope[k] || []).push(i); });
     const shellName = SceneInspection.shellName;
     function scopeTitle(scope) { const bd = S.bodies[byScope[scope][0]]; if (bd.scope_area || bd.scope_method)
         return [bd.scope_area && say(bd.scope_area), bd.scope_method && say(bd.scope_method)].filter(Boolean).join(' — ') + (bd.scope_lines ? ` (${bd.scope_lines})` : ''); const info = blockInfo[scope]; return info ? say(info.title) : scope.replace(/_/g, ' '); }
@@ -1432,6 +1447,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             return rows && `<div class="grp">${escapeHTML(say('3-D models'))}</div>${rows}`;
         };
         let switches = '';
+        if (certainShells.size)
+            switches += `<div class="row"><label><input id="certainty" type="checkbox" ${showCertainty ? 'checked' : ''}> ${escapeHTML(say('Show how certain each body is'))}</label></div>`;
         if (parts.length)
             switches += `<div class="row"><button type="button" id="parts-table" aria-pressed="${tableOn}">${escapeHTML(say('Table of shell parts'))}</button></div>`;
         const sections = (area) => { const rows = texturedRows('geophysics', area); return rows && `<div class="grp">${escapeHTML(say('Sections'))}</div>${rows}`; };
@@ -1479,6 +1496,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         toggleOf('flr', v => { showFloor = v; });
         toggleOf('dep', v => { showDepths = v; });
         toggleOf('stk', v => { showStrikes = v; });
+        toggleOf('certainty', v => { showCertainty = v; });
         toggleOf('arw', v => { showArrows = v; });
         toggleOf('all', v => { labelAll = v; });
         toggleOf('hol', v => { showHoles = v; });
@@ -1585,8 +1603,20 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         const sd = surfaceIndex >= 0 ? S.surfaces[surfaceIndex] : null;
         document.getElementById('surface-entry').hidden = !sd;
         document.getElementById('surface-name').textContent = sd ? say(sd.name) : '';
-        meshes.forEach((m, i) => { if (!visible[i])
-            return; const c = m.colour.map(v => Math.round(v * 255)), bd = S.bodies[i]; html += `<div class="entry"><span class="sw" style="background:${swatchBackground(c, !!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${bd.scope_area ? ` <small>${escapeHTML(say(bd.scope_area))}</small>` : ''}</div>`; });
+        syncCertainty();
+        const rgb = (colour) => colour.map(v => Math.round(v * 255));
+        meshes.forEach((m, i) => { if (!visible[i] || certaintyOf[i] >= 0 || isCoincidence(i))
+            return; const c = rgb(m.colour), bd = S.bodies[i]; html += `<div class="entry"><span class="sw" style="background:${swatchBackground(c, !!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${bd.scope_area ? ` <small>${escapeHTML(say(bd.scope_area))}</small>` : ''}</div>`; });
+        // The coincidence volumes share one entry, and the certainty shown one more, in the colours of
+        // the first shell it is shown for.
+        const coincident = meshes.filter((_, i) => visible[i] && isCoincidence(i));
+        if (coincident.length)
+            html += `<div class="entry"><span class="sw" style="background:rgb(${rgb(coincident[0].colour).join(',')})"></span>${escapeHTML(say('Magnetic and chargeable coincidence'))} (${coincident.length})<div><small>${escapeHTML(say('Drawn solid: lower Shell opacity, under Display, to see them inside the shells.'))}</small></div></div>`;
+        const certain = (kind) => meshes.find((_, i) => visible[i] && S.bodies[i].certainty === kind);
+        if (certain('core') || certain('widest')) {
+            const swatch = (m) => m ? `<span class="sw" style="background:rgb(${rgb(m.colour).join(',')})"></span>` : '';
+            html += `<div class="entry"><b>${escapeHTML(say('How certain each body is'))}</b><div>${swatch(certain('core'))}${escapeHTML(say('Solid: every member of the ensemble draws it'))}</div><div>${escapeHTML(say('Translucent: the model'))}</div><div>${swatch(certain('widest'))}${escapeHTML(say('Faint and paler: any member draws it'))}</div></div>`;
+        }
         // A group the tree lists under several areas, and an outline layer listed once per area under
         // one name, keep one legend entry each, over the members shown.
         Object.keys(texturedGroups).forEach(g => { const shown = texturedGroups[g].filter(i => texturedVisible[textured[i].toggle]); if (shown.length)
@@ -1847,7 +1877,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             }
             let y = band + 20;
             ctx.textAlign = 'left';
-            meshes.forEach((m, i) => { if (!visible[i])
+            meshes.forEach((m, i) => { if (!visible[i] || certaintyOf[i] >= 0)
                 return; const c = m.colour.map(v => Math.round(v * 255)); ctx.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`; ctx.fillRect(12, y - 9, 10, 10); if (m.stripes) {
                 ctx.save();
                 ctx.beginPath();

@@ -86,7 +86,10 @@ def write_scene_html(
     body_records = []
     all_points = []
     for index, body in enumerate(bodies):
-        points, faces = read_surface(body["path"])
+        # A shell the view contoured itself (a certainty shell, a coincidence volume) carries its
+        # surface; every other is the file its run wrote.
+        points, faces = body["surface"] if "surface" in body else read_surface(body["path"])
+        stem = str(body.get("stem") or Path(body["path"]).stem)
         elevation_shift = float(body.get("elevation_shift_m", 0))
         if not np.isfinite(elevation_shift):
             raise ValueError("body elevation shift must be finite")
@@ -101,13 +104,12 @@ def write_scene_html(
             level_kind=level_kind,
             rank=int(body.get("rank") or 0),
         )
+        if body.get("certainty") == "widest":
+            colour = widest_colour(colour)
         pattern = SHELL_PATTERNS.get(str(body.get("quantity") or "").casefold())
         body_records.append(
             {
-                "node_id": str(
-                    body.get("node_id")
-                    or f"body:{body.get('scope') or ''}:{Path(body['path']).stem}"
-                ),
+                "node_id": str(body.get("node_id") or f"body:{body.get('scope') or ''}:{stem}"),
                 "name": body.get("label") or body_label(body, body.get("field_nt")),
                 "level_kind": level_kind,
                 "level_tag": body.get("level_tag") or level_tag(body),
@@ -125,13 +127,18 @@ def write_scene_html(
                         "scope_lines",
                         "scope_method",
                         "run_id",
+                        "member_agreement",
+                        "certainty",
+                        "certainty_of",
+                        "coincidence",
+                        "description",
                     )
                     if key in body
                 },
                 **scene_body_context(body, epsg=epsg),
                 "scope": str(body.get("scope") or ""),
                 "elevation_shift_m": elevation_shift,
-                "stem": Path(body["path"]).stem,
+                "stem": stem,
                 "quantity": body.get("quantity"),
                 "unit": body["unit"]
                 if "unit" in body
@@ -365,13 +372,16 @@ def surface_smoothing(model_sigma_cells: float, *, smoothed_surface: bool, refin
 
 
 def drawn_surface(body: dict) -> dict:
-    """How the surface the page draws for a shell was made (:func:`surface_smoothing`): its
-    solid's where the view redrew it inside the depth of investigation (``doi_solid_surface``),
-    else the run's own. A run contours a level of its model as inverted on the model's cells and
+    """How the surface the page draws for a shell was made (:func:`surface_smoothing`): as a
+    surface the view contoured itself records it (``drawn_surface``, a certainty shell or a
+    coincidence volume), its solid's where the view redrew it inside the depth of investigation
+    (``doi_solid_surface``), else the run's own. A run contours a level of its model as inverted on the model's cells and
     leaves the surface as contoured; any other level, and a shell recorded before its run
     recorded which model its level is of, on the model smoothed by the run's
     ``smoothing_cells`` (one cell where the run recorded none), its surface Taubin-filtered."""
 
+    if body.get("drawn_surface"):
+        return dict(body["drawn_surface"])
     if body.get("doi_solid") is not None and body.get("doi_solid_surface"):
         return dict(body["doi_solid_surface"])
     if body.get("level_model") == UNSMOOTHED_MODEL:
@@ -431,12 +441,15 @@ def shell_colour(
     body is drawn in the colour of the high it makes, chargeability plasma, conductivity and
     resistivity viridis. The core of a percentile
     pair sits beyond its halo, toward the end of the palette its quantity's anomaly lies at;
-    absolute cutoffs step along it by ``rank``. A quantity without a palette position takes
-    the categorical palette by ``index``."""
+    absolute cutoffs step along it by ``rank``. A coincidence of a magnetic and a chargeable body
+    takes ``color_ramps.COINCIDENCE_COLOUR``. A quantity without a palette position takes the
+    categorical palette by ``index``."""
 
     from mining_pipeline.products import color_ramps
 
     key = str(quantity or "").casefold()
+    if key == "coincidence":
+        return color_ramps.hex_to_rgb(color_ramps.COINCIDENCE_COLOUR)
     positions = SHELL_POSITIONS.get(key)
     if positions is None:
         return color_ramps.hex_to_rgb(color_ramps.categorical_colours(10)[index % 10])
@@ -446,6 +459,18 @@ def shell_colour(
         core = percentile is not None and float(percentile) >= max(BODY_LEVELS)
         position = positions[0][1] if core else positions[0][0]
     return color_ramps.sample(color_ramps.palette_of(SHELL_PALETTES.get(key, key)), position)
+
+
+#: How far a body's widest extent (any member of its ensemble draws it) is paled toward white
+#: from its shell's colour, so it reads as the same body's looser outline.
+WIDEST_PALING = 0.45
+
+
+def widest_colour(colour) -> tuple[float, float, float]:
+    """A shell's colour paled for its widest extent (``WIDEST_PALING``)."""
+
+    red, green, blue = (float(value) + (1.0 - float(value)) * WIDEST_PALING for value in colour)
+    return red, green, blue
 
 
 def _scene_terrain(

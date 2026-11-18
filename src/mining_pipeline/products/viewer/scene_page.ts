@@ -108,6 +108,18 @@ function installBody(m: BodyMesh,record: SceneMeshRecord & Pick<SceneBody,'doi_s
 S.bodies.forEach((bd,i)=>{const m={name:bd.name,colour:bd.colour,bounds:null,vb:null,nb:null,ib:null,count:0,type:gl.UNSIGNED_SHORT,visible:true,uint:false,full:{vb:null,count:0},geometry:'idle',stripes:bd.pattern==='stripes'} as BodyMesh;
  if(!bd.geometry)installBody(m,bd as SceneBody & SceneMeshRecord);
  meshes.push(m);visible[i]=bd.visible_default!==false&&(!bd.planning_excluded||!!bd.shown_despite_exclusion);});
+// A shell's certain core and widest extent (its record's certainty) are no layers of their own:
+// each is shown while its shell is and "Show how certain each body is" is on (syncCertainty).
+const nodeIndex=new Map(S.bodies.map((bd,i)=>[bd.node_id,i]));
+const certaintyOf=S.bodies.map(bd=>bd.certainty_of!=null?nodeIndex.get(bd.certainty_of)??-1:-1),certainShells=new Set(certaintyOf.filter(i=>i>=0));
+let showCertainty=false;
+function syncCertainty(){certaintyOf.forEach((shell,i)=>{if(shell>=0)visible[i]=showCertainty&&!!visible[shell];});}
+const isCoincidence=(i: number)=>S.bodies[i].quantity==='coincidence';
+// Shells take the shell opacity; a shell whose certainty is shown is translucent, so its solid
+// core shows inside it, and its widest extent fainter. A coincidence volume and a certain core are
+// solid whatever the opacity, so lowering it shows them inside the shells around them.
+const CERTAINTY_SHELL_ALPHA=0.4,WIDEST_ALPHA=0.2;
+function bodyOpacity(i: number){const kind=S.bodies[i].certainty;if(isCoincidence(i)||kind==='core')return 1;if(kind==='widest')return WIDEST_ALPHA*bodyAlpha;return showCertainty&&certainShells.has(i)?CERTAINTY_SHELL_ALPHA*bodyAlpha:bodyAlpha;}
 // The layers shown whose geometry is still in its file are loaded once, the first time they are
 // shown, and stay on the graphics card as the layers drawn from the page do. A load that failed is
 // tried again once its layer has been switched off and on.
@@ -467,7 +479,7 @@ function fmt(v: number | null | undefined,d?: number){return v==null||!isFinite(
 function mat4(){return new Float32Array(16);}
 function persp(fov: number,asp: number,near: number,far: number){const f=1/Math.tan(fov/2),m=mat4();m[0]=f/asp;m[5]=f;m[10]=(far+near)/(near-far);m[11]=-1;m[14]=2*far*near/(near-far);return m;}
 function mul(a: ArrayLike<number>,b: ArrayLike<number>){const o=mat4();for(let i=0;i<4;i++)for(let j=0;j<4;j++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+j]*b[i*4+k];o[i*4+j]=s;}return o;}
-function draw(){if(contextLost||applyingRestoredState||switchingArea||gl.isContextLost())return;syncSurfaceTexture();syncTexturedTextures();syncBodies();sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}transparency.begin(w,h);
+function draw(){syncCertainty();if(contextLost||applyingRestoredState||switchingArea||gl.isContextLost())return;syncSurfaceTexture();syncTexturedTextures();syncBodies();sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}transparency.begin(w,h);
  // Near and far follow the camera distance, so zooming to a metre or out to orbit both
  // still render instead of clipping the model away.
  const dist=camera.distance;const near=Math.max(span*1e-10,dist*1e-3),far=Math.max(span*40,dist*20);
@@ -484,10 +496,10 @@ function draw(){if(contextLost||applyingRestoredState||switchingArea||gl.isConte
  // and bulges read from any side) and their quantity's stripes; every other mesh is lit as before.
  const drawBody=(m: BodyMesh,alpha: number)=>{gl.uniform1f(U.gloss,BODY_GLOSS);gl.uniform1i(U.stripes,m.stripes?1:0);drawMesh(m,alpha,solid(m));gl.uniform1f(U.gloss,0);gl.uniform1i(U.stripes,0);};
  gl.uniform1i(transparencyPass,0);gl.disable(gl.BLEND);gl.depthMask(true);
- if(bodyAlpha===1)meshes.forEach((m,i)=>{if(visible[i])drawBody(m,1);});
+ meshes.forEach((m,i)=>{if(visible[i]&&bodyOpacity(i)>=1)drawBody(m,1);});
  transparency.blend(pass=>{
   gl.uniform1i(transparencyPass,pass);
-  if(bodyAlpha<1)meshes.forEach((m,i)=>{if(visible[i])drawBody(m,bodyAlpha);});
+  meshes.forEach((m,i)=>{const alpha=bodyOpacity(i);if(visible[i]&&alpha<1)drawBody(m,alpha);});
   geoMeshes.forEach((m,i)=>{if(geoVisible[i])drawMesh(m,0.45);});
   const surf=surfaceIndex>=0?surfaces[surfaceIndex]:null;
   if(surf&&surf.tex&&surf.shape.ib&&surfaceAlpha>0){const shape=surf.shape,ex=shape.extent;gl.uniform1i(U.useTex,1);gl.uniform1i(U.unlit,shadeDrapes?0:1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,surf.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,surfaceAlpha);
@@ -569,7 +581,7 @@ function escapeHTML(value: unknown){return String(value??'').replace(/[&<>"']/g,
 const hud=document.getElementById('hud')!;const panel=document.getElementById('panel')!;
 // Shells grouped by the inversion they came from; the heading names its area and survey.
 const blockInfo: Record<string, SceneBlock>={};(S.blocks||[]).forEach(b=>{blockInfo[b.scope]=b;});
-const byScope: Record<string, number[]>={};S.bodies.forEach((bd,i)=>{const k=bd.scope||'';(byScope[k]=byScope[k]||[]).push(i);});
+const byScope: Record<string, number[]>={};S.bodies.forEach((bd,i)=>{if(certaintyOf[i]>=0)return;const k=bd.scope||'';(byScope[k]=byScope[k]||[]).push(i);});
 const shellName=SceneInspection.shellName;
 function scopeTitle(scope: string){const bd=S.bodies[byScope[scope][0]];if(bd.scope_area||bd.scope_method)return [bd.scope_area&&say(bd.scope_area),bd.scope_method&&say(bd.scope_method)].filter(Boolean).join(' — ')+(bd.scope_lines?` (${bd.scope_lines})`:'');const info=blockInfo[scope];return info?say(info.title):scope.replace(/_/g,' ');}
 function categoryOf(record: {category?: string; group?: string},kind: string){if(record.category)return record.category;if(kind==='textured')return String(record.group||'').startsWith('Surface samples')?'geochemistry':'geophysics';return 'context';}
@@ -685,6 +697,7 @@ function buildHud(){
    rows+=absentRows(scope);});
   return rows&&`<div class="grp">${escapeHTML(say('3-D models'))}</div>${rows}`;};
  let switches='';
+ if(certainShells.size)switches+=`<div class="row"><label><input id="certainty" type="checkbox" ${showCertainty?'checked':''}> ${escapeHTML(say('Show how certain each body is'))}</label></div>`;
  if(parts.length)switches+=`<div class="row"><button type="button" id="parts-table" aria-pressed="${tableOn}">${escapeHTML(say('Table of shell parts'))}</button></div>`;
  const sections=(area: string | null)=>{const rows=texturedRows('geophysics',area);return rows&&`<div class="grp">${escapeHTML(say('Sections'))}</div>${rows}`;};
  if(AREAS.length)geo+=areaGroups('layers-geophysics',area=>models(area)+sections(area))+(S.bodies.length?`<div id="model-layer-controls">${switches}</div>`:'');
@@ -718,7 +731,7 @@ function buildHud(){
  on('alp','input',e=>{surfaceAlpha=parseFloat((e.target as HTMLInputElement).value);draw();});
  on('body-alpha','input',e=>{bodyAlpha=parseFloat((e.target as HTMLInputElement).value);draw();});
  toggleOf('shd',v=>{shadeDrapes=v;});toggleOf('grd',v=>{showGround=v;});toggleOf('flr',v=>{showFloor=v;});toggleOf('dep',v=>{showDepths=v;});toggleOf('stk',v=>{showStrikes=v;});
- toggleOf('arw',v=>{showArrows=v;});toggleOf('all',v=>{labelAll=v;});toggleOf('hol',v=>{showHoles=v;});toggleOf('hlab',v=>{labelHistorical=v;});toggleOf('bnd',v=>{showBoundary=v;});
+ toggleOf('certainty',v=>{showCertainty=v;});toggleOf('arw',v=>{showArrows=v;});toggleOf('all',v=>{labelAll=v;});toggleOf('hol',v=>{showHoles=v;});toggleOf('hlab',v=>{labelHistorical=v;});toggleOf('bnd',v=>{showBoundary=v;});
  on('parts-table','click',()=>{tableOn=!tableOn;document.getElementById('parts-table')!.setAttribute('aria-pressed',String(tableOn));renderPartsTable();applyPanels();});
  hud.querySelectorAll<HTMLInputElement>('input[data-ov]').forEach(cb=>cb.addEventListener('change',e=>{const oi=+(e.target as HTMLInputElement).dataset.ov!;overlayVisible[oi]=(e.target as HTMLInputElement).checked;if(overlayVisible[oi])ensureOverlay(oi);else releaseOverlay(oi);updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-g]').forEach(cb=>cb.addEventListener('change',e=>{geoVisible[parseInt((e.target as HTMLInputElement).dataset.g!,10)]=(e.target as HTMLInputElement).checked;draw();}));
@@ -752,7 +765,16 @@ function proposedLegend(){if(!showHoles)return '';const shownHoles=holes.filter(
 function updateLegend(){const body=document.getElementById('legend-body');if(!body)return;let html='';
  if(!document.getElementById('surface-entry'))body.innerHTML='<div class="entry" id="surface-entry"><b id="surface-name"></b><div id="surface-legend"></div></div><div id="legend-layers"></div>';
  const sd=surfaceIndex>=0?S.surfaces![surfaceIndex]:null;document.getElementById('surface-entry')!.hidden=!sd;document.getElementById('surface-name')!.textContent=sd?say(sd.name):'';
- meshes.forEach((m,i)=>{if(!visible[i])return;const c=m.colour.map(v=>Math.round(v*255)),bd=S.bodies[i];html+=`<div class="entry"><span class="sw" style="background:${swatchBackground(c,!!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${bd.scope_area?` <small>${escapeHTML(say(bd.scope_area))}</small>`:''}</div>`;});
+ syncCertainty();
+ const rgb=(colour: Colour)=>colour.map(v=>Math.round(v*255));
+ meshes.forEach((m,i)=>{if(!visible[i]||certaintyOf[i]>=0||isCoincidence(i))return;const c=rgb(m.colour),bd=S.bodies[i];html+=`<div class="entry"><span class="sw" style="background:${swatchBackground(c,!!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${bd.scope_area?` <small>${escapeHTML(say(bd.scope_area))}</small>`:''}</div>`;});
+ // The coincidence volumes share one entry, and the certainty shown one more, in the colours of
+ // the first shell it is shown for.
+ const coincident=meshes.filter((_,i)=>visible[i]&&isCoincidence(i));
+ if(coincident.length)html+=`<div class="entry"><span class="sw" style="background:rgb(${rgb(coincident[0].colour).join(',')})"></span>${escapeHTML(say('Magnetic and chargeable coincidence'))} (${coincident.length})<div><small>${escapeHTML(say('Drawn solid: lower Shell opacity, under Display, to see them inside the shells.'))}</small></div></div>`;
+ const certain=(kind: string)=>meshes.find((_,i)=>visible[i]&&S.bodies[i].certainty===kind);
+ if(certain('core')||certain('widest')){const swatch=(m: BodyMesh | undefined)=>m?`<span class="sw" style="background:rgb(${rgb(m.colour).join(',')})"></span>`:'';
+  html+=`<div class="entry"><b>${escapeHTML(say('How certain each body is'))}</b><div>${swatch(certain('core'))}${escapeHTML(say('Solid: every member of the ensemble draws it'))}</div><div>${escapeHTML(say('Translucent: the model'))}</div><div>${swatch(certain('widest'))}${escapeHTML(say('Faint and paler: any member draws it'))}</div></div>`;}
  // A group the tree lists under several areas, and an outline layer listed once per area under
  // one name, keep one legend entry each, over the members shown.
  Object.keys(texturedGroups).forEach(g=>{const shown=texturedGroups[g].filter(i=>texturedVisible[textured[i].toggle]);if(shown.length)html+=`<div class="entry"><b>${escapeHTML(say(g))}</b>${legendHTML(shown)}</div>`;});
@@ -860,7 +882,7 @@ document.getElementById('tool-snapshot')!.addEventListener('click',()=>{draw();c
   ctx.font='12px system-ui, Segoe UI, Arial';ctx.fillText(`${SceneTools.crsName(S)}${heights().replace('  |  ',' · ')} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0,10)}`,12,42);
   const cx=W-40,cy=band+40;ctx.save();ctx.translate(cx,cy);ctx.rotate(compassAngle);ctx.beginPath();ctx.moveTo(0,-17);ctx.lineTo(6,4);ctx.lineTo(0,0);ctx.lineTo(-6,4);ctx.closePath();ctx.fill();ctx.restore();ctx.textAlign='center';ctx.fillText(letter('N'),cx,cy+30);
   if(scaleState){const x0=W-20-scaleState.px,y0=out.height-24;ctx.fillRect(x0,y0,scaleState.px,4);ctx.textAlign='right';ctx.fillText(scaleState.label,W-20,y0-6);}
-  let y=band+20;ctx.textAlign='left';meshes.forEach((m,i)=>{if(!visible[i])return;const c=m.colour.map(v=>Math.round(v*255));ctx.fillStyle=`rgb(${c[0]},${c[1]},${c[2]})`;ctx.fillRect(12,y-9,10,10);if(m.stripes){ctx.save();ctx.beginPath();ctx.rect(12,y-9,10,10);ctx.clip();ctx.strokeStyle=`rgb(${Math.round(c[0]*0.55)},${Math.round(c[1]*0.55)},${Math.round(c[2]*0.55)})`;for(let k=-8;k<12;k+=4){ctx.beginPath();ctx.moveTo(12+k,y+1);ctx.lineTo(22+k,y-9);ctx.stroke();}ctx.restore();}ctx.fillStyle='#e6e6e6';ctx.fillText(`${shellName(S.bodies[i])}${S.bodies[i].scope_area?' · '+say(S.bodies[i].scope_area):''}`,28,y);y+=16;});
+  let y=band+20;ctx.textAlign='left';meshes.forEach((m,i)=>{if(!visible[i]||certaintyOf[i]>=0)return;const c=m.colour.map(v=>Math.round(v*255));ctx.fillStyle=`rgb(${c[0]},${c[1]},${c[2]})`;ctx.fillRect(12,y-9,10,10);if(m.stripes){ctx.save();ctx.beginPath();ctx.rect(12,y-9,10,10);ctx.clip();ctx.strokeStyle=`rgb(${Math.round(c[0]*0.55)},${Math.round(c[1]*0.55)},${Math.round(c[2]*0.55)})`;for(let k=-8;k<12;k+=4){ctx.beginPath();ctx.moveTo(12+k,y+1);ctx.lineTo(22+k,y-9);ctx.stroke();}ctx.restore();}ctx.fillStyle='#e6e6e6';ctx.fillText(`${shellName(S.bodies[i])}${S.bodies[i].scope_area?' · '+say(S.bodies[i].scope_area):''}`,28,y);y+=16;});
   const link=document.createElement('a');link.download=`${String(S.project||'view').replace(/[^A-Za-z0-9]+/g,'_')}_3D_View_${new Date().toISOString().slice(0,10)}.png`;link.href=out.toDataURL('image/png');link.click();};
  image.src=shot;});
 // The shells' parts, listed on request for the shells shown.
