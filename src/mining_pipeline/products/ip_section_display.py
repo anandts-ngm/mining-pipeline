@@ -50,7 +50,9 @@ __all__ = [
     "doi_window",
     "kept_cells",
     "line_section",
+    "line_views",
     "running_median",
+    "scale_denominator",
     "section_cells",
     "section_views",
     "station_doi_depths",
@@ -58,6 +60,9 @@ __all__ = [
     "volume_doi",
     "volume_section",
 ]
+
+#: A rectangle on a sheet (left, bottom, width, height) or a panel's view (x0, x1, z0, z1).
+type Box = tuple[float, float, float, float]
 
 HALO = [pe.withStroke(linewidth=2.4, foreground="white")]
 CONTOUR_DASHES = (0, (3.0, 1.6))
@@ -337,30 +342,71 @@ def doi_window(*sections: Section) -> tuple[float, float]:
     return low, top + max(10.0, 0.03 * (top - low))
 
 
+def _inches_per_metre(pairs, size) -> float:
+    """The largest true scale at which every window of ``pairs`` (window, rectangle) fits its
+    rectangle on a sheet ``size`` inches wide and high, in inches of sheet per metre."""
+
+    width, height = size
+    return min(
+        min(rect[2] * width / (x1 - x0), rect[3] * height / (z1 - z0))
+        for (x0, x1, z0, z1), rect in pairs
+    )
+
+
 def section_views(windows, rects, size) -> list[tuple[float, float, float, float]]:
-    """What each section panel of a sheet shows, every panel at one true scale and in its whole
-    rectangle.
+    """What each panel of a section with no ends of its own shows, such as a plane along a hole,
+    every panel at one true scale and in its whole rectangle.
 
     ``windows`` are the sections' (x0, x1, z0, z1) in metres, each as far along and as deep as
     it must be drawn, and ``rects`` their panels (left, bottom, width, height as fractions of a
     sheet ``size`` inches wide and high). The scale is the larger at which every window fits its
-    panel, the same along the line and in elevation, so no section is exaggerated vertically.
+    panel, the same along the plane and in elevation, so no section is exaggerated vertically.
     Each panel shows from its window's start and top as far along and as far down as the panel
-    then reaches: more of a long shallow section's model below its window, blank past the end of
-    a short deep one. A panel is then the same size on every sheet. Returns each panel's
-    (x0, x1, z0, z1).
+    then reaches. A section along a line, which ends where the line does, is fitted by
+    :func:`line_views` instead. Returns each panel's (x0, x1, z0, z1).
     """
 
     width, height = size
     pairs = list(zip(windows, rects, strict=True))
-    inches = min(
-        min(rect[2] * width / (x1 - x0), rect[3] * height / (z1 - z0))
-        for (x0, x1, z0, z1), rect in pairs
-    )
+    inches = _inches_per_metre(pairs, size)
     return [
         (x0, x0 + rect[2] * width / inches, z1 - rect[3] * height / inches, z1)
         for (x0, _x1, _z0, z1), rect in pairs
     ]
+
+
+def line_views(windows, rects, size) -> list[tuple[Box, Box]]:
+    """Where each panel of a page of sections along a line lies and what it shows: every panel
+    at one true scale, spanning its line's own extent.
+
+    ``windows`` are the sections' (x0, x1, z0, z1) in metres, each over its line's electrode
+    spread and as deep as it must be drawn, and ``rects`` their slots (left, bottom, width,
+    height as fractions of a sheet ``size`` inches wide and high). The scale is the larger at
+    which every window fits its slot, the same along the line and in elevation, so no section is
+    exaggerated vertically: a line fills its slot's width unless its depth needs more height than
+    the slot has. A panel spans exactly its window's length, from its slot's left edge, narrower
+    than its slot where the line is shorter than the slot at that scale, so nothing past the
+    line's ends is drawn; it shows from its window's top as far down as its slot reaches. Returns
+    each panel's rectangle and its (x0, x1, z0, z1).
+    """
+
+    width, height = size
+    pairs = list(zip(windows, rects, strict=True))
+    inches = _inches_per_metre(pairs, size)
+    return [
+        (
+            (left, bottom, min(across, (x1 - x0) * inches / width), up),
+            (x0, x1, z1 - up * height / inches, z1),
+        )
+        for (x0, x1, _z0, z1), (left, bottom, across, up) in pairs
+    ]
+
+
+def scale_denominator(x_limits, rect, size) -> float:
+    """The true scale of a section panel ``rect`` (as fractions of a sheet ``size`` inches wide
+    and high) showing ``x_limits`` metres along, as the n of 1:n."""
+
+    return (x_limits[1] - x_limits[0]) / (rect[2] * size[0] * 0.0254)
 
 
 def clip_to_ground(axes, x, ground, *artists) -> None:

@@ -12,8 +12,9 @@ The joint 3-D DC/IP model that fitted the line is named in the notes but not dra
 package (``products.ip_package``) draws it beside the line's 2.5-D model, and leaving it out
 here gives the sections the page's height. Every section is at one true scale over one elevation
 window (``products.line_sheet_panels``), in full colour with its model's depth of
-investigation as a line, and
-every panel lies in the same place and at the same size on every sheet of a package. The workflow
+investigation as a line. Every panel lies in the same place on every sheet of a package and
+spans its line's electrode spread, at the scale at which the line fills the panels' width, or
+narrower where the window needs more height than the panels have. The workflow
 (``engine.workflows.line_sheets``) places everything along the line; this module draws it from
 the runs' own values and writes the package's standard outputs (``products.package_outputs``).
 Nothing here computes a scientific quantity.
@@ -52,7 +53,8 @@ from mining_pipeline.products.ip_section_display import (
     crop,
     doi_window,
     line_section,
-    section_views,
+    line_views,
+    scale_denominator,
     volume_doi,
 )
 
@@ -134,9 +136,11 @@ class _Drawing:
     profile_scale: color_ramps.ColorScale | None
     magnetic_used: list[str]
     bodies: list[dict[str, Any]]
-    #: The sheet's true scale, one to this, and the chainage and elevations its panels show,
-    #: set when the package is laid out (:func:`_placed`).
+    #: The sheet's true scale, one to this, the width of its panels (a fraction of the page's)
+    #: and the chainage and elevations they show, set when the package is laid out
+    #: (:func:`_placed`).
     scale_denominator: float = math.nan
+    width: float = math.nan
     x_limits: tuple[float, float] = (math.nan, math.nan)
     shown: tuple[float, float] = (math.nan, math.nan)
 
@@ -408,7 +412,8 @@ def _numbered_bodies(sheet: LineSheet, panels: Sequence[str]) -> list[dict[str, 
 # ---- the sheet ------------------------------------------------------------------------------------
 def _layout(c: _Context) -> line_sheet_panels.Layout:
     """The package's one layout: room for the most map rows, soil elements and sections any of
-    its sheets draws, so every sheet's panels lie in the same place at the same size."""
+    its sheets draws, so every sheet's panels lie in the same place, each sheet's as wide as its
+    line at its scale (:func:`_placed`)."""
 
     panels = line_sheet_panels
     profiles = [
@@ -421,20 +426,20 @@ def _layout(c: _Context) -> line_sheet_panels.Layout:
 
 
 def _placed(c: _Context, d: _Drawing) -> _Drawing:
-    """``d`` at its sheet's true scale in the package's layout: the chainage and elevations its
-    panels show, drawn again down to the foot of its panels where they reach below its window."""
+    """``d`` at its sheet's true scale in the package's layout (``ip_section_display.line_views``):
+    the panels' width, the chainage and elevations they show, drawn again down to the foot of
+    the panels where they reach below its window."""
 
     assert c.layout is not None
     s = d.section
     start = float(s.x[0]) - DISPLAY_STEP_M / 2
-    slot = c.layout.sections[0]
-    ((_, end, low, high),) = section_views(
-        [(start, start + s.x_span, *d.window)], [slot], c.layout.size
+    ((rect, (_, end, low, high)),) = line_views(
+        [(start, start + s.x_span, *d.window)], [c.layout.sections[0]], c.layout.size
     )
     if low < d.window[0] - DISPLAY_STEP_M / 2:
         d = drawing(d.sheet, c.depth_m, reach=low)
-    d.scale_denominator = (end - start) / (slot[2] * c.layout.size[0] * 0.0254)
-    d.x_limits, d.shown = (start, end), (low, high)
+    d.scale_denominator = scale_denominator((start, end), rect, c.layout.size)
+    d.x_limits, d.shown, d.width = (start, end), (low, high), rect[2]
     return d
 
 
@@ -448,7 +453,10 @@ def _line_sheet(c: _Context, d: _Drawing):
         figure, c.project,
         f"{line.line_id}{f' ({sheet.area})' if sheet.area else ''}: integrated section",
     )  # fmt: skip
-    rects, x_limits = c.layout.rects, d.x_limits
+    # Every panel shares the sections' chainage, so each is as wide as they are.
+    rects = {name: (*rect[:2], d.width, rect[3]) for name, rect in c.layout.rects.items()}
+    sections = [(*rect[:2], d.width, rect[3]) for rect in c.layout.sections]
+    x_limits = d.x_limits
     panels.draw_geology(
         figure, rects["geology"], sheet.geology, c.colours(), sheet.structures, x_limits=x_limits,
         capacity=c.rows,
@@ -464,7 +472,7 @@ def _line_sheet(c: _Context, d: _Drawing):
         figure, rects["field"], s.x, d.profile, d.profile_scale, x_limits=x_limits,
         empty="No magnetic grid of the runs read lies under the line.",
     )  # fmt: skip
-    for index, (panel, rect) in enumerate(zip(d.panels, c.layout.sections, strict=False)):
+    for index, (panel, rect) in enumerate(zip(d.panels, sections, strict=False)):
         last = panels.draw_section(
             figure, rect, s, panel, x_limits=x_limits, window=d.shown,
             holes=sheet.holes, bodies=[b for b in d.bodies if b["panel"] == panel.key],
@@ -539,7 +547,9 @@ def _notes(c: _Context, d: _Drawing) -> list[str]:
     panels = {panel.key: panel for panel in d.panels}
     notes = [
         f"Sections {d.shown[0]:,.0f}-{d.shown[1]:,.0f} m elevation, at least to {d.depth_basis} "
-        "and as deep as the panels then hold, every line's panels the same size, in full colour; "
+        "and as deep as the panels then hold, in full colour; the panels span the line's "
+        "electrode spread at the scale at which it fills their width, narrower where the window "
+        "needs more height than they have; "
         "black line: each model's depth of investigation by its run's rule. Sections "
         f"{INTERPOLATED_WORDS}.",
         f"2.5-D model, run {line.run_id}: DC {fit_words(meta.get('dc', {}))}, IP "
@@ -675,14 +685,18 @@ def methods(c: _Context) -> list[str]:
         "3-D magnetic model, the 2.5-D chargeability and resistivity, the drill traces in the "
         "corridor and the deposit-hypothesis bodies the line crosses. Every section is at one "
         "true scale, the same along the line and in elevation, over one elevation window, "
-        f"{window}. The joint 3-D DC/IP model that fitted a line is named in its notes and drawn "
+        f"{window}; every panel spans the line's electrode spread, at the scale at which the "
+        "line fills the panels' width, or narrower where the window needs more height than the "
+        "panels have. The joint 3-D DC/IP model that fitted a line is named in its notes and drawn "
         "beside the line's 2.5-D model in the IP 3-D package.",
         "Sections: on a 2.5 m grid, interpolated linearly for display between the centres of the "
         "2.5-D model's cells in the line's station and elevation (resistivity in log10), and "
         "between the centres of the magnetic models' cells the vertical plane through the "
         "stations cuts (the finest model where they overlap, each among its own cells), so every "
         "value, peak and low drawn is a cell's; the half-cell beyond the outermost centres takes "
-        "its containing cell's value and nothing is smoothed. Each has its DOI line by its run's "
+        "its containing cell's value, each column's uppermost cell is drawn up to the ground "
+        "(the cells follow the terrain only in steps of a cell) and nothing is smoothed. Each "
+        "has its DOI line by its run's "
         "rule, and its colour stretch and threshold are read from its cells.",
         f"Soils: the declared populations' results within {half:g} m either side, each over its "
         "population's fence as the deposit hypotheses judge it (deposit_sources.judged_samples), "

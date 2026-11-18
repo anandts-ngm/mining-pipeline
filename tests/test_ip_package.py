@@ -4,6 +4,7 @@ own records: the 2.5-D sections, and the joint 3-D models."""
 from __future__ import annotations
 
 import json
+import re
 from types import SimpleNamespace
 
 import numpy as np
@@ -634,43 +635,77 @@ def test_a_depth_slice_draws_the_edge_of_its_doi_as_the_sections_draw_their_doi_
     assert not axes.collections
 
 
-def test_every_panel_of_a_sheet_is_drawn_at_one_true_scale_in_its_whole_slot():
+def test_each_page_draws_its_line_at_the_true_scale_that_fills_its_panels():
+    """A page's panels share one true scale and span the line's own electrode spread: a long
+    shallow line fills its slots' width and shows more ground below, a short deep one keeps the
+    slots' height on panels narrowed to the line, never blank past its end."""
+
     from mining_pipeline.products import map_sheets
 
-    shallow = SimpleNamespace(x=np.array([0.0, 2000.0]), z=np.array([500.0, 800.0]), z_span=300.0)
-    deep = SimpleNamespace(x=np.array([0.0, 2000.0]), z=np.array([350.0, 800.0]), z_span=450.0)
-    slots = [(0.06, 0.86, 0.70, 0.16), (0.06, 0.66, 0.70, 0.16)]
-    placed = _layout(slots, [shallow, deep], 2000.0)  # ty: ignore[invalid-argument-type]
     sheet_w, sheet_h = map_sheets.SHEET_SIZE_IN
-    for (rect, (xs, zs)), (left, top, width, height) in zip(placed, slots, strict=True):
-        # Every panel fills its slot, so a slot's panel is the same size on every sheet.
-        assert rect == pytest.approx((left, top - height, width, height))
-        # A metre along the line is as long on the sheet as a metre in depth.
-        assert (width * sheet_w) / (xs[1] - xs[0]) == pytest.approx(
-            (height * sheet_h) / (zs[1] - zs[0])
-        )
-    # One scale for the sheet, the larger at which the deeper section fits: it fills its depth.
-    (_, (_, shallow_z)), (_, (deep_x, deep_z)) = placed
-    assert deep_z[1] - deep_z[0] == pytest.approx(450.0)
-    assert shallow_z[1] - shallow_z[0] == pytest.approx(450.0)
-    assert deep_x[1] - deep_x[0] >= 2000.0
+    slots = [(0.06, 0.86, 0.70, 0.16), (0.06, 0.66, 0.70, 0.16)]
+    for length, depth in ((2000.0, 300.0), (500.0, 450.0)):
+        section = SimpleNamespace(
+            x=np.array([0.0, length]), z=np.array([800.0 - depth, 800.0]),
+            x_span=length, z_span=depth,
+        )  # fmt: skip
+        placed = _layout(slots, [section, section])  # ty: ignore[invalid-argument-type]
+        for (rect, (xs, zs)), (left, top, width, height) in zip(placed, slots, strict=True):
+            # The panel starts at its slot's top left corner and is never wider than its slot.
+            assert rect[:2] == pytest.approx((left, top - height)) and rect[3] == height
+            assert rect[2] <= width + 1e-12
+            # A metre along the line is as long on the sheet as a metre in depth.
+            assert (rect[2] * sheet_w) / (xs[1] - xs[0]) == pytest.approx(
+                (rect[3] * sheet_h) / (zs[1] - zs[0])
+            )
+            # The panel spans the line's electrode spread and nothing past it.
+            assert xs == pytest.approx((-DISPLAY / 2, length - DISPLAY / 2))
+            assert zs[1] == pytest.approx(800.0 + DISPLAY / 2) and zs[1] - zs[0] >= depth - 1e-9
+        (rect, (xs, zs)), _ = placed
+        if length == 2000.0:
+            # The long line fills the width and the panel shows more ground below it.
+            assert rect[2] == pytest.approx(0.70) and zs[1] - zs[0] > depth
+        else:
+            # The short deep line keeps true scale on a narrower panel, its full depth shown.
+            assert rect[2] < 0.70 and zs[1] - zs[0] == pytest.approx(depth)
 
 
 def test_sections_fill_their_panels_at_one_scale_growing_along_or_down_never_back_or_up():
+    """A section with no ends of its own, such as a plane along a hole, fills its panel."""
+
     from mining_pipeline.products.ip_section_display import section_views
 
     size = (10.0, 5.0)
     rects = [(0.1, 0.5, 0.4, 0.4), (0.1, 0.0, 0.4, 0.4)]  # each 4 x 2 inches
-    # A long shallow section sets the scale along the line; the panel shows more below it.
+    # A long shallow section sets the scale along the plane; the panel shows more below it.
     ((x0, x1, z0, z1),) = section_views([(0, 3000, 500, 800)], rects[:1], size)
     assert (x0, x1, z0, z1) == pytest.approx((0, 3000, -700, 800))
-    # A short deep one sets it in depth; the panel runs on past its end.
+    # A short deep one sets it in depth; the panel shows more of the plane along.
     ((x0, x1, z0, z1),) = section_views([(100, 400, 500, 800)], rects[:1], size)
     assert (x0, x1, z0, z1) == pytest.approx((100, 700, 500, 800))
     # Two sections on one sheet share the scale at which both fit: the deeper one's.
     shallow, deep = section_views([(0, 600, 700, 800), (0, 600, 500, 800)], rects, size)
     assert deep == pytest.approx((0, 600, 500, 800))
     assert shallow == pytest.approx((0, 600, 500, 800))
+
+
+def test_a_section_along_a_line_spans_the_line_at_one_true_scale():
+    from mining_pipeline.products.ip_section_display import line_views, scale_denominator
+
+    size = (10.0, 5.0)
+    rects = [(0.1, 0.5, 0.4, 0.4), (0.1, 0.0, 0.4, 0.4)]  # each 4 x 2 inches
+    # A long shallow line fills the panel's width; the panel shows more below it.
+    ((rect, view),) = line_views([(0, 3000, 500, 800)], rects[:1], size)
+    assert rect == pytest.approx(rects[0]) and view == pytest.approx((0, 3000, -700, 800))
+    assert scale_denominator(view[:2], rect, size) == pytest.approx(3000 / (4 * 0.0254))
+    # A short deep one keeps true scale on a narrower panel and is never drawn past its end.
+    ((rect, view),) = line_views([(100, 400, 500, 800)], rects[:1], size)
+    assert rect == pytest.approx((0.1, 0.5, 0.2, 0.4)) and view == pytest.approx(
+        (100, 400, 500, 800)
+    )
+    # Two panels of one page share the scale at which both fit.
+    (_, shallow), (_, deep) = line_views([(0, 600, 700, 800), (0, 600, 500, 800)], rects, size)
+    assert deep == pytest.approx((0, 600, 500, 800)) and shallow == pytest.approx(deep)
 
 
 def _refined_cells() -> pd.DataFrame:
@@ -1140,6 +1175,51 @@ def test_every_map_and_section_fills_its_panel_whatever_the_shape_of_what_it_sho
     pdfs = [*(tmp_path / "out" / "package").glob("*.pdf")]
     pdfs += [*(tmp_path / "volumes" / "package").glob("*.pdf")]
     assert len(pdfs) >= 4 and all(a4_landscape(pdf) for pdf in pdfs)
+
+
+def test_each_line_page_spans_its_line_at_the_true_scale_it_states(tmp_path, monkeypatch):
+    """Every section panel of a line's page, in the IP package and the IP 3-D package, spans the
+    line's electrode spread (0 to 500 m, with half a display step either side) and nothing
+    beyond it, and the page states the true scale its panels are drawn at."""
+
+    from mining_pipeline.products import sheet_package
+    from tests.helpers.sheets import record
+
+    panels = record(monkeypatch)
+    labels: dict[str, list[str]] = {}
+    saving = sheet_package.save_sheet
+
+    def keeping_labels(figure, destination, **kwargs):
+        labels[destination.name] = [axes.get_xlabel() for axes in figure.axes]
+        return saving(figure, destination, **kwargs)
+
+    monkeypatch.setattr(sheet_package, "save_sheet", keeping_labels)
+    line_run = _ip_run(tmp_path, "L1")
+    execute(_spec(tmp_path), tmp_path / "out", ip_runs=[line_run])
+    execute_volumes(
+        _spec(tmp_path), tmp_path / "volumes", ip_runs=[line_run],
+        ip_volume_runs=[_volume_run(tmp_path)],
+    )  # fmt: skip
+    for suffix, count in (("Line_L1_Sections.png", 2), ("Line_L1_3D_Model.png", 4)):
+        page = next(name for name in labels if name.endswith(suffix))
+        sections = [
+            p for p in panels
+            if p.sheet == page and p.title.startswith(("Chargeability", "Resistivity"))
+        ]  # fmt: skip
+        assert len(sections) == count
+        for panel in sections:
+            x0, x1, z0, z1 = panel.limits
+            assert (x0, x1) == pytest.approx((-DISPLAY / 2, 500.0 + DISPLAY / 2))
+            assert not panel.shrunk
+            assert (x1 - x0) / panel.drawn[2] == pytest.approx((z1 - z0) / panel.drawn[3])
+            # The page states the scale its panels are drawn at.
+            stated = [
+                float(value.replace(",", ""))
+                for label in labels[page]
+                for value in re.findall(r"true scale 1:([\d,]+),", label)
+            ]
+            denominator = (x1 - x0) / (panel.drawn[2] * 0.0254)
+            assert stated and stated == pytest.approx([denominator] * len(stated), rel=1e-3)
 
 
 def test_a_line_inverted_for_resistivity_only_has_no_3d_chargeability(tmp_path):

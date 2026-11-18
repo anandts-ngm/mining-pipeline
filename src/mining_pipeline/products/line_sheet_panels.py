@@ -90,7 +90,9 @@ def layout(
     """The panels of a package's line sheets: ``profiles`` (name, height in inches) stacked from
     the top across the page left of the plan and notes, then ``sections`` section slots sharing
     the height left above the chainage labels. Every sheet of the package takes this layout,
-    whatever its own line's length, window and number of sections."""
+    whatever its own line's length, window and number of sections, its panels narrowed from
+    their left edge to its line where the window at the sheet's true scale needs more height
+    than the slots have (``ip_section_display.line_views``)."""
 
     width_in, height_in = size
     stacked = sum(height for _, height in profiles) + GAP_IN * (len(profiles) + sections)

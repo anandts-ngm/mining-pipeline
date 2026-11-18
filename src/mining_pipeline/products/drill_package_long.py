@@ -35,12 +35,13 @@ from mining_pipeline.products.drill_package_sections import (
 from mining_pipeline.products.ip_section_display import (
     CONTOUR_DASHES,
     DOI_LINE,
-    section_views,
+    line_views,
+    scale_denominator,
 )
 
-#: A long section's one panel on each of its A4 landscape pages, as wide as the page holds with
-#: the elevation axis to its left and the colour bar and its label to its right. Above it is room
-#: for a title of two lines and notes of eight, below it for the key.
+#: A long section's one panel slot on each of its A4 landscape pages, as wide as the page holds
+#: with the elevation axis to its left and the colour bar and its label to its right. Above it is
+#: room for a title of two lines and notes of eight, below it for the key.
 LONG_PANEL = (0.06, 0.18, 0.81, 0.58)
 #: A long section is drawn from above its ground to at least this far below it.
 LONG_DEPTH_M = 350.0
@@ -54,10 +55,15 @@ LONG_PAGE_WORDS = {
 
 @dataclass
 class LongSection:
+    """A long section and its panel on its pages (left, bottom, width, height as fractions of
+    the page), narrower than ``LONG_PANEL`` where its depth needs more height than the slot has
+    at the scale its length would fill it at."""
+
     name: str
     label: str
     axis: str
     sec: Section
+    panel: tuple[float, float, float, float] = LONG_PANEL
 
 
 def long_sections(D: PackageDrawing) -> list[LongSection]:
@@ -67,8 +73,10 @@ def long_sections(D: PackageDrawing) -> list[LongSection]:
     onto itself): a line no hole of the package comes near says nothing about the holes it
     proposes. Where none has one, the one nearest a drawn hole is kept, so the package still
     shows the IP evidence beside its holes. An evidence package, of no hole, draws every one.
-    Each is drawn from above its ground to at least ``LONG_DEPTH_M`` below it, deeper where its
-    panel holds more at true scale, and blank past its end where the panel is longer than it."""
+    Each is drawn from above its ground to at least ``LONG_DEPTH_M`` below it over its own
+    extent, at the true scale at which it fills its panel's width (``ip_section_display.line_views``):
+    deeper where the panel holds more, and on a narrower panel where its depth needs more height
+    than the panel has, so nothing past its ends is drawn."""
 
     S = D.scene
     planes: list[tuple[Any, str, str, str, np.ndarray]] = [
@@ -109,9 +117,10 @@ def long_sections(D: PackageDrawing) -> list[LongSection]:
         ground = S.ground(e, n)
         z0 = 10 * math.floor((np.nanmin(ground) - LONG_DEPTH_M) / 10)
         z1 = 10 * math.ceil((np.nanmax(ground) + 70.0) / 10)
-        (limits,) = section_views([(xs[0], xs[-1], z0, z1)], [LONG_PANEL], A4L)
+        ((panel, limits),) = line_views([(xs[0], xs[-1], z0, z1)], [LONG_PANEL], A4L)
         zs = np.arange(z1, limits[2] - 5.0, -5.0)[::-1]
-        out.append(LongSection(name, label, axis, Section(D, name, plane, xs, zs, limits=limits)))
+        section = Section(D, name, plane, xs, zs, limits=limits)
+        out.append(LongSection(name, label, axis, section, panel))
     return out
 
 
@@ -160,7 +169,7 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
         f"{', '.join(S.mag_names)}",
     }[kind]
     fig = plt.figure(figsize=A4L)
-    ax = fig.add_axes(LONG_PANEL)
+    ax = fig.add_axes(ls.panel)
     cax = ax.inset_axes((1.01, 0.0, 0.012, 1.0))
     draw_panel(ax, cax, D, sec, kind, long_section=True, window=S.settings.long_window_m)
     ax.set_title(textwrap.fill(f"{caption}; {doi_caption(D)}", 175), fontsize=6.4, loc="left")
@@ -181,7 +190,7 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
         heading = [" ".join(heading)]
     heading = [line for part in heading for line in textwrap.wrap(part, width)]
     fig.text(0.04, 0.975, "\n".join(heading), fontsize=11, fontweight="bold", va="top")
-    scale = (sec.limits[1] - sec.limits[0]) / (LONG_PANEL[2] * A4L[0] * 0.0254)
+    scale = scale_denominator(sec.limits[:2], ls.panel, A4L)
     fig.text(
         0.04,
         0.965 - 0.026 * len(heading),

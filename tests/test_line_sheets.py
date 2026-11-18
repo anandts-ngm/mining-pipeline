@@ -457,7 +457,7 @@ def test_the_soils_are_the_corridors_results_of_the_areas_leading_models_suites(
 
 
 def test_every_section_of_a_sheet_is_at_one_true_scale_over_one_elevation_window(drawn):
-    from mining_pipeline.products.ip_section_display import section_views
+    from mining_pipeline.products.ip_section_display import line_views
     from mining_pipeline.products.line_sheet_panels import layout
 
     _result, facts, _package, _runs, _notes = drawn
@@ -477,18 +477,22 @@ def test_every_section_of_a_sheet_is_at_one_true_scale_over_one_elevation_window
     assert place.column[0] > place.sections[0][0] + place.sections[0][2]
     width, height = place.sections[0][2] * size[0], place.sections[0][3] * size[1]
     # A short deep section and a long shallow one take the same slot, each at its own true
-    # scale: the short one is blank past its end, the long one shows more below its window.
+    # scale and each over its own line alone: the short one on a narrower panel, the long one
+    # across the slot, showing more below its window.
     for x_span, z_span in ((300.0, 400.0), (5000.0, 100.0)):
         window = (-10.0, x_span - 10.0, 1000.0 - z_span, 1000.0)
-        ((x0, x1, z0, z1),) = section_views([window], [place.sections[0]], size)
-        assert (x0, z1) == (-10.0, 1000.0)
-        assert (x1 - x0) / width == pytest.approx((z1 - z0) / height)
-        assert x1 - x0 >= x_span - 1e-9 and z1 - z0 >= z_span - 1e-9
-        assert x1 - x0 == pytest.approx(x_span) or z1 - z0 == pytest.approx(z_span)
+        ((rect, (x0, x1, z0, z1)),) = line_views([window], [place.sections[0]], size)
+        assert (x0, x1, z1) == (-10.0, x_span - 10.0, 1000.0)
+        across = rect[2] * size[0]
+        assert rect[3] * size[1] == pytest.approx(height) and across <= width + 1e-9
+        assert (x1 - x0) / across == pytest.approx((z1 - z0) / height)
+        assert z1 - z0 >= z_span - 1e-9
+        assert across == pytest.approx(width) or z1 - z0 == pytest.approx(z_span)
+        assert (across < width) == (x_span == 300.0)
 
 
 @pytest.mark.parametrize("deep", [False, True])
-def test_every_panel_takes_its_slot_however_long_and_deep_its_line(tmp_path, monkeypatch, deep):
+def test_every_panel_spans_its_line_however_long_and_deep_the_line(tmp_path, monkeypatch, deep):
     from mining_pipeline.engine.workflows.line_sheets import execute
     from mining_pipeline.products.line_sheet_panels import (
         COLUMN_IN,
@@ -513,24 +517,29 @@ def test_every_panel_takes_its_slot_however_long_and_deep_its_line(tmp_path, mon
     assert len(sections) == 2
     # The soils, one row here, take only the height their colour bar and key need.
     assert stack[1].drawn[3] == pytest.approx(SOILS_MIN_IN)
-    # Every panel is as wide as the page allows, whatever the line's length, and every section
-    # is one size, none shrunk to its content.
+    # Every panel of a sheet is as wide as its sections, at most as wide as the page allows,
+    # every section is one size and none is shrunk to its content.
     across = 11.69 - LEFT_IN - RIGHT_IN - COLUMN_IN
-    assert {round(p.drawn[2], 2) for p in stack} == {round(across, 2)}
+    assert len({round(p.drawn[2], 2) for p in stack}) == 1 and stack[0].drawn[2] <= across + 0.01
     assert len({round(p.drawn[3], 2) for p in sections}) == 1
     assert not any(p.shrunk for p in stack)
     (x0, x1, z0, z1), (_, _, width, height) = sections[0].limits, sections[0].drawn
     assert (x1 - x0) / width == pytest.approx((z1 - z0) / height)
     start, end = line["chainage_m"]
     low, _high = line["elevation_m"]
+    # Every panel spans the line's electrode spread and nothing past it.
+    assert {(round(p.limits[0], 2), round(p.limits[1], 2)) for p in stack} == {
+        (round(x0, 2), round(x1, 2))
+    }
+    assert x1 - x0 == pytest.approx(end - start + DISPLAY)
     if not deep:
-        # Two sections over a window some 100 m deep: the line sets the scale, and the panel
-        # shows more below the window, under its DOI line.
-        assert x1 - x0 == pytest.approx(end - start + DISPLAY) and z0 < low
+        # Two sections over a window some 100 m deep: the line fills the page's width, and the
+        # panel shows more below the window, under its DOI line.
+        assert width == pytest.approx(across, abs=0.01) and z0 < low
     else:
         # Two sections over a window to the model's foot: the window sets the scale, and the
-        # panel runs on past the line's end, blank there.
-        assert z0 == pytest.approx(low, abs=0.1) and x1 - x0 > end - start + DISPLAY
+        # panels are narrowed to the line rather than drawn blank past its end.
+        assert z0 == pytest.approx(low, abs=0.1) and width < across - 0.1
 
 
 def test_a_line_sheet_section_is_drawn_in_full_colour_below_its_doi_line():
