@@ -88,7 +88,8 @@
       },
       "ground_settings": {
         "ground_sensor_height_m": 2.0,
-        "inversion_position_error_m": 3.0
+        "inversion_position_error_m": 3.0,
+        "inversion_regularization_horizontal_line_spacings": 1.0
       },
       "airborne_settings": {
         "inversion_position_error_m": 2.0
@@ -162,6 +163,7 @@
     "magnetic_survey.inversion_settings.body_absolute_levels_si": "Judgement: 0.01 SI is read as magnetite-bearing rock and 0.05 SI as a strongly magnetite-rich core, with 0.02 SI between; no published classification was checked, and both values also lie inside the ranges of ordinary granite, gabbro and basalt.",
     "magnetic_survey.ground_settings.ground_sensor_height_m": "The walking magnetometer's sensor is carried on a 2 m staff; each walked reading is modelled at the terrain plus that height, not at its handheld GPS altitude.",
     "magnetic_survey.ground_settings.inversion_position_error_m": "Judgement: 3 m per axis for a handheld GPS where a survey's repeats give no estimate.",
+    "magnetic_survey.ground_settings.inversion_regularization_horizontal_line_spacings": "Judgement from sampling, tested on Nudengiin Khar: walked lines sample the field across them only at their spacing, so lateral structure narrower than about one spacing across the lines is not resolved; a horizontal smoothing length of one measured line spacing asks the model to vary across the lines no faster than the lines sample it, the vertical length staying one model cell. On 18 November 2026 (code 1d7b0595) it lowered the semivariance of the shallowest cells from 0.39/0.72/0.89 to 0.25/0.52/0.79 at 25/50/100 m at Altan Jim and from 0.32/0.54/0.69 to 0.18/0.34/0.54 at Nogoon Tolgoi, and the zero cells from 20 to 6 % and 23 to 10 %, at the same fit (objective nRMSE 1.01), with no loss of peak susceptibility and the bodies above 0.02 SI kept (21 of 23; 4 against 3). 1.5 spacings added little continuity, and at 2.0 the Altan Jim bodies above 0.02 SI fell to 14. SimPEG counts length scales in the mesh's smallest edge; core/magnetics/smoothing.py converts.",
     "magnetic_survey.airborne_settings.inversion_position_error_m": "Judgement: 2 m per axis for a drone's receiver; a flown survey's repeats differ in height as well and give no estimate."
   },
   "operations": {

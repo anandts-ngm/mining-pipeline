@@ -37,6 +37,9 @@ def test_the_standard_sets_the_inversions_and_differs_by_kind_of_survey_only_whe
     # A walker's handheld GPS and a drone's receiver place their readings differently.
     assert walked.inversion_position_error_m != flown.inversion_position_error_m
     assert walked.ground_sensor_height_m == 2.0
+    # A walked survey is smoothed across its lines over one line spacing; a flown one is not.
+    assert walked.inversion_regularization_horizontal_line_spacings == 1.0
+    assert flown.inversion_regularization_horizontal_line_spacings is None
 
 
 @pytest.mark.parametrize(
