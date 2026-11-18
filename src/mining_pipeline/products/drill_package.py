@@ -39,7 +39,12 @@ from mining_pipeline.core.drilling.package_scene import (
     logged_near,
     quantiles,
 )
-from mining_pipeline.products import drill_package_outputs, package_outputs, sheet_package
+from mining_pipeline.products import (
+    drill_package_outputs,
+    drill_package_trenches,
+    package_outputs,
+    sheet_package,
+)
 from mining_pipeline.products.drill_package_long import long_section_sheets, long_sections
 from mining_pipeline.products.drill_package_outputs import design_stage
 from mining_pipeline.products.drill_package_plan import plan_figure
@@ -202,6 +207,7 @@ def write_package(
             ),
         }
     tables.update(drill_package_outputs.plan_tables(S))
+    tables.update(drill_package_trenches.trench_tables(S))
     near = logged_near(S)
     comparison = compare_runs(S, compare_run) if compare_run is not None else None
 
@@ -213,6 +219,11 @@ def write_package(
         (fig, f"{stem}_Summary_{i + 1}.png")
         for i, fig in enumerate(text_pages(title, summary_lines(S)))
     ]
+    if not S.designs:
+        why = drill_package_trenches.no_hole_lines(S)
+        pages.append(
+            (text_page(f"{S.title}: why no hole was designed", why, 9.0), f"{stem}_No_Hole.png")
+        )
     for d in [d for d in S.designs if d["programme"]]:
         # The page title holds only the hole's name, so a long label cannot run off the page; the
         # full label opens the page body.
@@ -230,6 +241,13 @@ def write_package(
         (fig, f"{stem}_Design_Table" + (f"_{i + 1}" if len(table_figures) > 1 else "") + ".png")
         for i, fig in enumerate(table_figures)
     ]
+    if S.trench_designs:
+        heading, columns, rows, subtitle = drill_package_trenches.trench_table(S, stem)
+        figures = table_pages(heading, columns, rows, size=6.0, subtitle=subtitle)
+        pages += [
+            (fig, f"{stem}_Trench_Table" + (f"_{i + 1}" if len(figures) > 1 else "") + ".png")
+            for i, fig in enumerate(figures)
+        ]
     if comparison is not None and compare_run is not None:
         tables[f"{stem}_Run_Comparison"] = (comparison, "utf-8-sig")
         figures = comparison_pages(S, comparison, compare_run)
@@ -242,6 +260,11 @@ def write_package(
         from mining_pipeline.products.drill_package_structure import structure_figure
 
         makers.append((lambda: structure_figure(D), f"{stem}_Structure.png"))
+    makers += [
+        (lambda t=t: drill_package_trenches.profile_figure(D, t), f"{stem}_Trench_{t['name']}.png")
+        for t in S.trench_designs
+        if t["programme"]
+    ]
     makers += long_section_sheets(D, longs, stem)
     makers += [
         (lambda d=d: section_figure(D, d, sections[d["name"]]), f"{stem}_Section_{d['name']}.png")
@@ -719,9 +742,25 @@ def summary_lines(S: PackageScene) -> list[str]:
         f"EPSG:{S.epsg}; elevations {S.vertical_datum}.",
         "",
     )
-    if not S.designs and not S.volumes:
-        return out + no_programme_lines(S)
-    out += ["", "TARGET VOLUMES"]
+    if not S.designs:
+        return (
+            out
+            + ["", "WHY NO HOLE WAS DESIGNED"]
+            + _wrap(S.no_hole["statement"])
+            + volume_lines(S)
+            + drill_package_trenches.trench_lines(S, _wrap)
+            + drill_package_trenches.evidence_lines(S, _wrap)
+        )
+    out += volume_lines(S) + drill_package_trenches.trench_lines(S, _wrap)
+    return out + programme_lines(S)
+
+
+def volume_lines(S: PackageScene) -> list[str]:
+    """The summary's account of the run's target volumes."""
+
+    if not S.volumes:
+        return []
+    out = ["", "TARGET VOLUMES"]
     for v in S.volumes:
         r = v["row"]
         carried = ", ".join(f"{k} {'/'.join(ids)}" for k, ids in v["carried"].items())
@@ -750,6 +789,13 @@ def summary_lines(S: PackageScene) -> list[str]:
                 f"Outlined in {len(v['carried'])} of the run's {len(S.variants)} other {S.sets}: {carried}.",
                 "    ",
             )
+    return out
+
+
+def programme_lines(S: PackageScene) -> list[str]:
+    """The summary's account of the drawn holes and the pages."""
+
+    out: list[str] = []
     declared = bool(S.settings.declared)
     out += [
         "",
@@ -770,7 +816,9 @@ def summary_lines(S: PackageScene) -> list[str]:
         value = drill_package_outputs.value_of(d)
         out += _wrap(drill_package_outputs.value_words(value), "    ") if value else []
         out += _wrap(d["expect"][0], "    ") if d["expect"] else []
-    logs = "; logs of the drilled holes near the targets with their composites" if S.holes else ""
+    logs = (
+        "; logs of the drilled holes near the targets with their composites" if S.holes else ""
+    ) + ("; a trench table and a profile along every programme trench" if S.trench_designs else "")
     if declared:
         out += ["", "PAGES"]
         out += _wrap(
@@ -810,42 +858,6 @@ def summary_lines(S: PackageScene) -> list[str]:
         "vertical section along every programme hole and every hole a contingent plan names (a. chargeability, b. "
         "resistivity, c. magnetic susceptibility, with the target volumes and the predicted intervals); the "
         f"Pareto-optimal options are listed above and drawn on the plan and long sections{logs}."
-    )
-    return out
-
-
-def no_programme_lines(S: PackageScene) -> list[str]:
-    """The summary of an evidence package: what each page shows, for a run that outlines no target
-    volume."""
-
-    out = ["", "IP LINES"]
-    verb = "are" if "indices" in S.ip_doi_label else "is"
-    for L in S.ip_lines:
-        out += _wrap(
-            f"{L.line_id}: 2.5-D model {L.path.name}; electrodes from station {L.electrode_from:.0f} to "
-            f"{L.electrode_to:.0f} m; weakly chargeable at {L.weak:.1f} mV/V, chargeable at {L.chargeable:.1f} mV/V; depth "
-            f"of investigation where {S.ip_doi_label} {verb} at or below {S.ip_doi_level:g}."
-        )
-    out += ["", "MAGNETICS"]
-    out += _wrap(
-        f"3-D susceptibility model {', '.join(S.mag_names)}; depth of investigation where the sensitivity index is at or "
-        f"below {S.mag_doi_level:g}."
-    )
-    out += ["", f"DRILLED HOLES IN THE ANALYSIS EXTENT ({len(S.holes)})"]
-    for h in sorted(S.holes, key=lambda h: h["e"]):
-        out += _wrap(f"{h['hole_id']}: E {h['e']:.0f} N {h['n']:.0f}, {h['length']:.1f} m.")
-    if S.trenches:
-        out += ["", f"TRENCHES ({len(S.trenches)})"]
-        for T in S.trenches:
-            zones = f"; logged zones: {T['zone_text']}." if T["zone_text"] else "."
-            out += _wrap(
-                f"{T['id']}: {T['length']:.0f} m at azimuth {T['azimuth']:.0f} grid{zones}"
-            )
-    out += ["", "PAGES"]
-    out += _wrap(
-        "Plan on terrain hillshade; a long section along every IP line, on a page of chargeability, one of "
-        "resistivity and one of magnetic susceptibility, each with the drilled holes and their composites; logs of "
-        "the drilled holes in the analysis extent with their composites."
     )
     return out
 
@@ -1403,6 +1415,8 @@ def package_facts(
         "notes": S.notes,
         "methods": drill_package_outputs.methods(D),
         "economics": drill_package_outputs.economics_record(S),
+        "trenches": [{"name": t["name"], **t["row"]} for t in S.trench_designs],
+        "no_hole": None if S.designs else S.no_hole,
         "inputs": drill_package_outputs.inputs(S),
     }
     for d in S.designs:

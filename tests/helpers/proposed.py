@@ -132,6 +132,48 @@ def empty_drill_run(folder: Path, *, epsg: int) -> Path:
     return folder
 
 
+def with_trenches(drill: Path, e: float, n: float, ids: tuple[str, ...] = ("TR-01",)) -> Path:
+    """``drill`` (a drill run's scientific folder) with programme trenches ``ids``, each 80 m
+    east to west from (``e``, ``n``), the next 60 m north, in programme order, and an option
+    beside the first that is not in the programme."""
+
+    from mining_pipeline.core.drilling.trench_design import TRENCH_COLUMNS
+
+    rows = []
+    for rank, trench in enumerate([*ids, ""], start=1):
+        programme = bool(trench)
+        north = n + 60.0 * (rank - 1) if programme else n + 30.0
+        rows.append(
+            {
+                **dict.fromkeys(TRENCH_COLUMNS),
+                "design_id": f"TV{rank:02d}-TR01" if programme else "TV01-TR02",
+                "trench_id": trench,
+                "programme": programme,
+                "programme_rank": rank if programme else None,
+                "region_id": f"TV{rank:02d}" if programme else "TV01",
+                "option_rank": 1 if programme else 2,
+                "orientation": "swept",
+                "azimuth_deg": 90.0,
+                "length_m": 80.0,
+                "start_easting": e,
+                "start_northing": north,
+                "end_easting": e + 80.0,
+                "end_northing": north,
+                "expected_target_m": 31.25,
+                "target_m_p10": 0.0,
+                "target_m_p50": 35.0,
+                "target_m_p90": 60.0,
+                "expected_target_m_per_m": 0.39,
+                "regions_crossed": f"TV{rank:02d}",
+                "slope_max_deg": 6.5,
+            }
+        )
+    pd.DataFrame(rows, columns=list(TRENCH_COLUMNS)).to_csv(
+        Path(drill) / "06_designs" / "Trench_Designs.csv", index=False
+    )
+    return drill
+
+
 def hole_value_run(folder: Path, drill: Path, classes: dict[str, tuple[str, int]]) -> Path:
     """A finished hole-value run of ``drill`` (a drill run's scientific folder): each design id
     of ``classes`` with its class and rank, its value of information and cost."""

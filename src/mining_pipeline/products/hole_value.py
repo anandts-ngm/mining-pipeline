@@ -50,6 +50,29 @@ HOLES = "Hole_Values.csv"
 TARGETS = "Target_Information.csv"
 FACTS = "Hole_Value_Facts.json"
 SUMMARY = "Hole_Value_Summary.md"
+#: The columns of ``Hole_Values.csv`` and ``Target_Information.csv`` valued by the targets each
+#: hole tests, which a run of no hole writes empty, so every reader finds its columns.
+HOLE_COLUMNS = (
+    "hole_id", "candidate", "design_id", "region_id", "region_decided", "easting", "northing",
+    "rl_m", "azimuth_deg", "dip_deg", "planned_depth_m", "hit_fraction", "deviated_hit_fraction",
+    "crossing_share", "crossing_basis", "crossing_share_by_type", "entry_m_p50", "exit_m_p50",
+    "information_gain_nats", "targets_tested", "go_targets_tested", "target", "target_kind",
+    "target_decision", "target_value_mean_usd", "target_value_p10_usd", "target_value_p50_usd",
+    "target_value_p90_usd", "target_p_economic_low", "target_p_economic_high",
+    "information_target", "information_target_kind", "value_of_information_usd",
+    "value_of_information_se_usd", "information_basis", "value_of_information_on_miss_usd",
+    "types_at_overall_crossing_share", "hole_cost_usd", "net_value_of_information_usd",
+    "hole_class", "rank", "holes_sharing_information_target",
+)  # fmt: skip
+TARGET_COLUMNS = (
+    "target", "kind", "decision", "value_mean_usd", "value_p10_usd", "value_p90_usd",
+    "p_economic_low", "p_economic_high", "value_of_information_given_crossing_usd",
+    "value_of_information_se_usd", "payoff_lost_to_floor_usd", "share_changing_decision",
+    "held_back_by_probability_floor_alone", "value_mean_now_usd", "value_mean_after_p10_usd",
+    "value_mean_after_p50_usd", "value_mean_after_p90_usd", "largest_weight_drift", "kinds_read",
+    "evidence_read", "draws", "holes_valued_on_it", "best_hole",
+    "programme_value_of_information_usd", "programme_value_of_information_se_usd",
+)  # fmt: skip
 QUALIFICATION = (
     "Value of information before drilling. Each target's value is the deposit-value run's "
     "conditional value: what a deposit of each type its deposit-hypotheses run ranks would be "
@@ -132,6 +155,7 @@ def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFram
         qualification(facts),
         "",
         *(_economics_lines(facts["economics"]) if realised else []),
+        *(_no_hole_lines(facts["no_hole"]) if facts.get("no_hole") else []),
         f"Runs: drill calculation {facts['runs']['drill_run']}, deposit value "
         f"{facts['runs']['value_run']}, deposit hypotheses {facts['runs']['hypotheses_run']}.",
         "",
@@ -210,6 +234,19 @@ def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFram
                 f"{_millions(row.programme_value_of_information_usd)}{best} |"
             )
     return "\n".join(lines) + "\n"
+
+
+def _no_hole_lines(record: Mapping[str, Any]) -> list[str]:
+    """Why the drill calculation designed no hole, so there is nothing to value."""
+
+    return [
+        "## No hole designed",
+        "",
+        str(record["statement"]),
+        "",
+        *(f"- {reason}" for reason in record["reasons"]),
+        "",
+    ]
 
 
 def _economics_lines(economics: Mapping[str, Any]) -> list[str]:

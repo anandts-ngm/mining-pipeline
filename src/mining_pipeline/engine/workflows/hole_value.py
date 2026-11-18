@@ -487,7 +487,8 @@ def execute(
 ) -> dict[str, Any]:
     """Class and rank every candidate hole of ``drill_run`` and write the outputs into
     ``output``: by the drill calculation's own values of its designs where it recorded them (its
-    deposit-type link's economics on), else by the targets each hole tests."""
+    deposit-type link's economics on), else by the targets each hole tests. A drill run that
+    designed no hole is valued as empty, its record saying why (``core.drilling.no_hole``)."""
 
     from mining_pipeline.core.economics.deposit_value import Decision
     from mining_pipeline.core.economics.information_value import CLASSES, tested_targets
@@ -524,11 +525,17 @@ def execute(
     for name, layer in (("areas", hypotheses.areas), ("bodies", hypotheses.bodies)):
         if len(layer) and layer.crs is not None and layer.crs.to_epsg() != spec.epsg:
             raise ValueError(f"{hypotheses.run_id}'s {name} are in {layer.crs}")
-    realised = realised_values(drill, drill_id)
     found = candidates(drill)
     decided = decided_regions(drill)
+    unconfirmed = sorted(
+        {*economics.unconfirmed(), *values.facts.get("economics", {}).get("unconfirmed", [])}
+    )
+    runs = {"drill_run": drill_id, "value_run": values.run_id, "hypotheses_run": hypotheses.run_id}
     if found.empty:
-        raise ValueError(f"{drill_id} designed no hole, so there is no candidate to value")
+        return _no_hole(
+            Path(output), spec, drill, runs, values, compiled, drilling, decided, unconfirmed
+        )
+    realised = realised_values(drill, drill_id)
     rule = Decision(**values.decision_rule())
     targets = _targets(values, rule, _evidence_held(hypotheses))
     tested = tested_targets(found, hypotheses.areas, hypotheses.bodies)
@@ -542,35 +549,66 @@ def execute(
         holes, target_rows, basis = _by_realisations(
             found, tested, targets, realised, drilling, decided
         )
-    unconfirmed = sorted(
-        {*economics.unconfirmed(), *values.facts.get("economics", {}).get("unconfirmed", [])}
-    )
+    facts = {
+        **_common_facts(spec, runs, values, compiled, drilling, decided, unconfirmed),
+        "not_worth_drilling": holes.loc[holes["hole_class"] == CLASSES[2], "hole_id"].tolist(),
+        **basis,
+    }
+    return product.write_hole_values(Path(output), holes=holes, targets=target_rows, facts=facts)
+
+
+def _common_facts(spec, runs, values, compiled, drilling, decided, unconfirmed) -> dict[str, Any]:
+    """What every valuation records, whatever its basis: the runs, the economic inputs' status,
+    the go rule, the drilling costs, the licence and which target volumes are decided."""
+
     status = (
         f"PROVISIONAL: {len(unconfirmed)} economic inputs await the owner's confirmation"
         if unconfirmed
         else "Every economic input is confirmed by the owner"
     )
-    facts = {
+    return {
         "project": spec.project,
         "epsg": spec.epsg,
         "status": status,
         "unconfirmed": unconfirmed,
-        "runs": {
-            "drill_run": drill_id,
-            "value_run": values.run_id,
-            "hypotheses_run": hypotheses.run_id,
-        },
+        "runs": runs,
         "decision": values.facts["settings"]["decision"],
         "drilling": {
             name: getattr(drilling, name).model_dump()
             for name in ("cost_per_m", "mobilisation_per_hole")
         },
         "licence": {"path": compiled.paths.get("licence"), "barren": compiled.barren},
-        "not_worth_drilling": holes.loc[holes["hole_class"] == CLASSES[2], "hole_id"].tolist(),
         "target_volumes_decided": decided,
-        **basis,
     }
-    return product.write_hole_values(Path(output), holes=holes, targets=target_rows, facts=facts)
+
+
+def _no_hole(output, spec, drill, runs, values, compiled, drilling, decided, unconfirmed):
+    """The valuation of a drill calculation that designed no hole: its tables empty with their
+    columns, and its facts and summary saying why no hole was designed, so a chain that values
+    every area's holes goes on past an area without one."""
+
+    from mining_pipeline.core.drilling.no_hole import why_no_hole
+    from mining_pipeline.core.economics.information_value import CLASSES
+    from mining_pipeline.products import hole_value as product
+
+    why = why_no_hole(Path(drill))
+    facts = {
+        **_common_facts(spec, runs, values, compiled, drilling, decided, unconfirmed),
+        "not_worth_drilling": [],
+        "basis": "no hole",
+        "method": [
+            f"{runs['drill_run']} designed no hole, so no hole is valued. {why['statement']}",
+            *why["reasons"],
+        ],
+        "classes": dict(zip(CLASSES, CLASS_RULES, strict=True)),
+        "no_hole": {key: why[key] for key in ("statement", "reasons", "regions", "trenches")},
+    }
+    return product.write_hole_values(
+        output,
+        holes=pd.DataFrame(columns=list(product.HOLE_COLUMNS)),
+        targets=pd.DataFrame(columns=list(product.TARGET_COLUMNS)),
+        facts=facts,
+    )
 
 
 def _by_targets(compiled, spec, found, tested, targets, rule, drilling, decided):

@@ -14,10 +14,11 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import matplotlib.colors
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
-from shapely.geometry import LineString, MultiLineString, Point
+from shapely.geometry import LineString, MultiLineString, Point, box
 from shapely.ops import substring
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
@@ -27,7 +28,7 @@ from mining_pipeline.core.drilling.package_scene import (
     composite_words,
     region_footprint,
 )
-from mining_pipeline.products import package_outputs, sheet_package
+from mining_pipeline.products import color_ramps, package_outputs, sheet_package
 from mining_pipeline.products.drill_package_plan import SOIL_CLASSES, SOIL_SIZES, soil_ratios
 from mining_pipeline.products.drill_package_sections import (
     CHI_DISPLAY_FLOOR_SI,
@@ -422,6 +423,7 @@ def layers(D: PackageDrawing, table: pd.DataFrame, survey: pd.DataFrame):
     S = D.scene
     frames = _design_frames(S, table, survey)
     frames.update(_context_frames(D))
+    frames.update(_trench_frames(S))
     out = []
     for name, title, group, style, visible in _catalogue(S):
         frame = frames.get(name)
@@ -455,6 +457,10 @@ def _catalogue(S: PackageScene):
                   1), True),
         ("survey_10m", "Planned survey every 10 m", "Drill designs",
          _designs(colours, lambda colour, programme: _marker(colour, 2.4), 0), False),
+        ("proposed_trenches", "Proposed trenches", "Drill designs", _proposed_trench_style(S),
+         True),
+        ("trench_ends", "Proposed trench ends", "Drill designs", _proposed_trench_style(S, 0),
+         True),
         ("historical_holes", "Drilled holes", "Drilled holes and trenches", _hole_style, True),
         ("trench_zones", "Trench logged zones", "Drilled holes and trenches",
          lambda frame: _by("zone", [(name, name, _line(colour, 4.2))
@@ -465,7 +471,11 @@ def _catalogue(S: PackageScene):
          True),  # fmt: skip
         ("target_footprints", "Target volumes", "Target volumes", _footprint_style, True),
         ("target_spread", f"Target volume extent across the run's other {other}",
-         "Target volumes", _spread_style, False),  # fmt: skip
+         "Target volumes", _spread_style, False),
+        ("undecided_volumes", "Undecided volumes", "Target volumes",
+         _outline(REGION_COLOUR, 1.1, ":"), True),
+        ("near_miss_columns", "Columns near a target (largest persistence down each)",
+         "Target volumes", _near_miss_style(S), True),  # fmt: skip
         ("ip_lines", "IP lines (electrode spread)", "Geophysics", _ip_style, True),
         ("survey_coverage", "Magnetic survey coverage", "Geophysics", _coverage_style, False),
         ("structure_corroborated", "Lines another source draws nearby, in the same strike",
@@ -723,6 +733,129 @@ def _design_frames(S: PackageScene, table: pd.DataFrame, survey: pd.DataFrame) -
     frames["trenches"] = _frame(trenches, crs) if trenches else None
     frames["trench_zones"] = _frame(zones, crs) if zones else None
     return frames
+
+
+def _trench_frames(S: PackageScene) -> dict[str, Any]:
+    """The trench designs as lines and as their ends for the field, the undecided volumes and the
+    columns that came near a target."""
+
+    crs = f"EPSG:{S.epsg}"
+    lines, ends = [], []
+    for trench in S.trench_designs:
+        row = trench["row"]
+        fields = {
+            "trench": trench["name"],
+            "design_id": trench["design_id"],
+            "programme": trench["programme"],
+            "target_id": trench["region_id"],
+            "azimuth_grid_deg": round(trench["azimuth_grid"], 1),
+            "azimuth_true_deg": round(trench["azimuth_true"], 2),
+            "azimuth_magnetic_deg": round(trench["azimuth_magnetic"], 2),
+            "length_m": round(float(row["length_m"]), 1),
+        }
+        lines.append(
+            {
+                **fields,
+                **{key: row.get(key) for key in TRENCH_FIELDS},
+                "geometry": trench["line"],
+            }
+        )
+        ends += [
+            {
+                **fields,
+                "end": end["end"],
+                "easting": round(end["e"], 2),
+                "northing": round(end["n"], 2),
+                "rl_m": round(end["z"], 2),
+                "longitude": round(float(end["lon"]), 7),
+                "latitude": round(float(end["lat"]), 7),
+                "geometry": Point(end["e"], end["n"]),
+            }
+            for end in trench["ends"]
+        ]
+    footprints = [(volume, region_footprint(S, volume["cells"])) for volume in S.undecided]
+    undecided = [
+        {
+            "region_id": volume["region_id"],
+            "cells": len(volume["cells"]),
+            "persistence_max": num(volume["row"].get("persistence_max")),
+            "geometry": polygon,
+        }
+        for volume, footprint in footprints
+        for polygon in getattr(footprint, "geoms", [footprint])
+    ]
+    e, n, _ = S.grid.centres()
+    half = S.grid.cell / 2
+    near = [
+        {
+            "persistence_max": round(float(value), 4),
+            "geometry": box(e[a] - half, n[b] - half, e[a] + half, n[b] + half),
+        }
+        for a, b, value in zip(
+            S.near_miss["i"], S.near_miss["j"], S.near_miss["persistence"], strict=True
+        )
+    ]
+    return {
+        "proposed_trenches": _frame(lines, crs),
+        "trench_ends": _frame(ends, crs),
+        "undecided_volumes": _frame(undecided, crs),
+        "near_miss_columns": _frame(near, crs),
+    }
+
+
+#: The trench design columns the proposed trenches' table carries.
+TRENCH_FIELDS = (
+    "orientation", "ground_length_m", "expected_target_m", "target_m_p10", "target_m_p50",
+    "target_m_p90", "crossing_fraction", "expected_target_m_per_m", "regions_crossed",
+    "slope_max_deg", "reach_m", "background_margin_m",
+)  # fmt: skip
+
+
+def _proposed_trench_style(S: PackageScene, geometry_type: int = 1):
+    """One category per trench in the colour the plan gives it, a programme trench drawn wide and
+    an option dashed; their ends as dots of the same colour."""
+
+    from mining_pipeline.products.drill_package_trenches import trench_colour
+
+    def style(frame) -> str:
+        categories = []
+        for trench in S.trench_designs:
+            colour = trench_colour(S, trench)
+            symbol = (
+                _marker(colour, 3.2 if trench["programme"] else 2.0)
+                if geometry_type == 0
+                else _line(colour, 2.6, "-")
+                if trench["programme"]
+                else _line(colour, 0.9, "--")
+            )
+            label = trench["name"] + ("" if trench["programme"] else " (option)")
+            categories.append((trench["name"], label, symbol))
+        return _by("trench", categories, geometry_type)
+
+    return style
+
+
+def _near_miss_style(S: PackageScene):
+    """The plan's classes of a column's largest persistence, on the persistence palette."""
+
+    from mining_pipeline.products.drill_package_trenches import NEAR_MISS_ALPHA, near_miss_classes
+    from mining_pipeline.products.qgis_project import graduated_qml, polygon_fill
+
+    def style(frame) -> str:
+        classes = near_miss_classes(S)
+        cmap = color_ramps.colormap("persistence")
+        symbols = [
+            polygon_fill(
+                _rgba(matplotlib.colors.to_hex(cmap(min(1.0, (low + high) / 2))), NEAR_MISS_ALPHA),
+                _rgba("white", 0.0),
+                0.0,
+            )
+            for low, high in classes
+        ]
+        edges = [classes[0][0], *(high for _, high in classes)]
+        return graduated_qml("persistence_max", edges, symbols, geometry_type=2, label_precision=1)
+
+    return style
 
 
 def _context_frames(D: PackageDrawing) -> dict[str, Any]:
@@ -1239,9 +1372,14 @@ def methods(D: PackageDrawing) -> list[str]:
             "Trenches: logged zones from the trench interval tables, laid along the trench by "
             f"the logged length; {zones}."
         )
+    statements += trench_methods(S)
     held = [
         *(["collars with WGS 84 longitude and latitude, planned traces, the 10 m survey, the "
            "target along each hole"] if S.designs else []),
+        *(["proposed trenches and their ends with WGS 84 longitude and latitude"]
+          if S.trench_designs else []),
+        *(["the undecided volumes and the columns that came near a target"]
+          if S.undecided or len(S.near_miss["persistence"]) else []),
         *(["target volumes"] if S.volumes else []),
         *(["drilled holes"] if S.holes else []),
         *(["IP lines"] if S.ip_lines else []),
@@ -1261,6 +1399,38 @@ def methods(D: PackageDrawing) -> list[str]:
         )
     statements.append(outputs)
     return statements
+
+
+def trench_methods(S: PackageScene) -> list[str]:
+    """The Methods statements on the trench designs, the near-miss ground and why no hole was
+    designed."""
+
+    out = [
+        "Undecided volumes (cells whose persistence interval could reach the bar but does not "
+        "decide it, 26-connected, at least the run's minimum cells, rebuilt from Target_Model.npz "
+        "and checked against Undecided_Regions.csv) are outlined dotted"
+        + (
+            f"; every column whose persistence reaches {S.near_miss['floor']:g} somewhere down it "
+            "is shaded on the plan by the largest it reaches, in steps of a tenth, on the "
+            "persistence palette, to show how near the area came to a target."
+            if len(S.near_miss["persistence"])
+            else "."
+        )
+    ]
+    if S.trench_designs:
+        out.append(
+            "Trenches: the drill calculation's trench designs (06_designs/Trench_Designs.csv), "
+            "each straight across its target volume's near-surface footprint and past it into "
+            "background at both ends, ranked by expected target metres over the run's "
+            "realisations; each programme trench in a colour of its own from the shared "
+            "standard, its region's other options dashed in that colour. A trench's profile "
+            "draws the run's persistence cell for cell along it, each column's uppermost ground "
+            "cell drawn up to the ground as the calculation reads it, at true scale."
+        )
+    if not S.designs:
+        out.append(f"No hole: {S.no_hole['statement']} From the run's own records "
+                   "(Search_Coverage.csv, Target_Summary.json, Target_Model.npz).")  # fmt: skip
+    return out
 
 
 def inputs(S: PackageScene) -> list[dict[str, str]]:

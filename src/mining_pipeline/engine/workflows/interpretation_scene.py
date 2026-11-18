@@ -132,7 +132,8 @@ def execute(
     ``trenches`` is an end-point table of further trenches and ``trench_tables`` the folders of
     trench interval tables their logged zones are read from. ``drill_runs`` are finished drill
     calculations whose designed holes are drawn as proposed holes, and ``hole_value_runs`` the
-    hole-value runs that class and rank them (``products.proposed_holes``).
+    hole-value runs that class and rank them (``products.proposed_holes``); their programme
+    trenches lie on the ground (``products.proposed_trenches``).
     """
 
     from mining_pipeline.core.drilling.hole_support import read_specification_holes
@@ -151,6 +152,7 @@ def execute(
     )
     from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
     from mining_pipeline.products.proposed_holes import proposed_holes
+    from mining_pipeline.products.proposed_trenches import proposed_trenches, trench_layers
     from mining_pipeline.products.sheet_package import safe_name
 
     spec_path = Path(spec_path).resolve()
@@ -252,6 +254,7 @@ def execute(
     proposed, proposals = proposed_holes(
         drill_runs, hole_value_runs, epsg=spec.epsg, areas=areas, terrain=terrain
     )
+    planned, planned_runs = proposed_trenches(drill_runs)
     drawn_trenches = _trenches(supports, trenches, extent)
     overlays = [
         layer
@@ -264,6 +267,7 @@ def execute(
                 "context",
             ),
             *_trench_layers(drawn_trenches, trench_tables, areas),
+            *trench_layers(planned, areas),
             *mineral_overlays,
         )
         if layer is not None
@@ -288,7 +292,7 @@ def execute(
         zonation=zonation_run is not None,
         hillshade=hillshade,
     )
-    notes += _proposal_notes(proposed, proposals)
+    notes += _proposal_notes(proposed, proposals, planned_runs)
     layers: dict[str, Any] = {
         "project_name": spec.project,
         "run_id": _run_id(output),
@@ -368,6 +372,7 @@ def execute(
             "hole_value": [_run_id(run) for run in hole_value_runs],
         },
         "proposed_holes": proposals,
+        "proposed_trenches": planned_runs,
         "natural_colour": natural["selection"] if natural is not None else None,
         "historical": _historical_facts(
             drill_specs, historical, origin, drawn_trenches, trenches, history_notes
@@ -387,6 +392,7 @@ def execute(
             "pxrf_tracks": pxrf,
             "historical_holes": len(historical),
             "proposed_holes": len(proposed),
+            "proposed_trenches": len(planned),
             "trenches": len(drawn_trenches),
             "remote_sensing_drapes": sum(
                 str(drape.get("group", "")).startswith(("Satellite", "Mineral systems"))
@@ -631,15 +637,26 @@ def _opening_shells(
     return shells, absent
 
 
-def _proposal_notes(proposed: Sequence[dict], proposals: Sequence[dict]) -> list[str]:
-    """The notes behind About on the proposed holes: how they are drawn, and each drill run that
-    draws none, with why."""
+def _proposal_notes(
+    proposed: Sequence[dict], proposals: Sequence[dict], trenches: Sequence[dict] = ()
+) -> list[str]:
+    """The notes behind About on the proposed holes and trenches: how they are drawn, and each
+    drill run that draws no hole, with why and whether its trenches are drawn."""
 
     from mining_pipeline.products.proposed_holes import PROPOSED_NOTE
+    from mining_pipeline.products.proposed_trenches import PROPOSED_TRENCH_NOTE
 
+    drawn = {item["run"]: item["drawn"] for item in trenches}
     notes = [PROPOSED_NOTE] if proposed else []
+    if any(drawn.values()):
+        notes.append(PROPOSED_TRENCH_NOTE)
     for item in proposals:
-        if item["note"] == "designed no hole":
+        if item["note"] == "designed no hole" and drawn.get(item["run"]):
+            notes.append(
+                f"{item['run']} designed no hole; no proposed hole of it is drawn, only its "
+                f"programme trenches ({', '.join(drawn[item['run']])})."
+            )
+        elif item["note"] == "designed no hole":
             notes.append(f"{item['run']} designed no hole; no proposed hole of it is drawn.")
         elif item["note"]:
             notes.append(
