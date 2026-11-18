@@ -525,8 +525,10 @@ def site_front(
 def _documents_entry(licence: str, state: LicenceState) -> dict[str, Any]:
     """A licence's documents as the manifest lists them, from its documents release's record.
 
-    The record lists each document with its ``file`` in the release, ``kind``, ``title``,
-    ``what``, ``run_id``, ``bytes`` and ``sha256``; each gets the address it is served at.
+    The record lists each document with its ``file`` in the release, ``kind``, ``group``,
+    ``title``, ``what``, ``run_id``, ``bytes`` and ``sha256``; each gets the address it is served
+    at. A record written before documents had groups gives none, and the view then lists its
+    documents as one list.
     """
 
     record = state.record or {}
@@ -538,6 +540,7 @@ def _documents_entry(licence: str, state: LicenceState) -> dict[str, Any]:
         "files": [
             {
                 "kind": item.get("kind"),
+                "group": item.get("group"),
                 "title": item.get("title"),
                 "what": item.get("what"),
                 "run_id": item.get("run_id"),
