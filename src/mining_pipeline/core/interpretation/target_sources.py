@@ -92,8 +92,11 @@ def geophysical_source(
     increasing: bool = True,
     groups: Sequence[str] | None = None,
     ranked: bool = False,
+    member_weights: Sequence[float] | None = None,
 ) -> SourceModel:
-    """Options are every accepted member at every threshold bracket, equally weighted.
+    """Options are every accepted member at every threshold bracket, equally weighted unless
+    ``member_weights`` gives each member's share of the source's prior, which its brackets then
+    divide equally (the IP source's two inversions, ``geophysical_members.reading_shares``).
 
     The threshold is that member's own percentile of its supported cells, so a member that is
     smoother or rougher is judged against its own distribution. The logistic width is
@@ -115,7 +118,9 @@ def geophysical_source(
 
     if not members or not threshold_percentiles:
         raise ValueError(f"{name}: at least one member and one threshold bracket are needed")
-    options, labels, option_groups = [], [], []
+    if member_weights is not None and len(member_weights) != len(members):
+        raise ValueError(f"{name}: one weight per member")
+    options, labels, option_groups, weights = [], [], [], []
     low, high = min(threshold_percentiles), max(threshold_percentiles)
 
     def level(member: GridMember, q: float) -> float:
@@ -158,10 +163,11 @@ def geophysical_source(
             options.append(build)
             labels.append(f"{member.label}@P{q:g}")
             option_groups.append(groups[index] if groups is not None else "all")
+            weights.append(1.0 if member_weights is None else float(member_weights[index]))
     return SourceModel(
         name,
         options,
-        np.ones(len(options)),
+        np.asarray(weights),
         labels,
         option_groups=option_groups if groups is not None else None,
     )

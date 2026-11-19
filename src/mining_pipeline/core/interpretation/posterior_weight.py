@@ -1,10 +1,10 @@
 """How far the readings constrain each cell of a geophysical model, as a weight on its evidence.
 
-A magnetic model or a DC/IP section whose run asked for its linearised posterior
-(``core/linearised_posterior.py``) holds, per cell, the ratio of the posterior standard
-deviation to the regularisation's own read as a prior (``posterior_sd_ratio_*``): 1 where the
-readings add nothing to the prior, towards 0 where they fix the value. A drill calculation reads
-it as the cell's information::
+A magnetic model, a DC/IP section or a joint 3-D DC/IP model whose run asked for its linearised
+posterior (``core/linearised_posterior.py``) holds, per cell, the ratio of the posterior
+standard deviation to the regularisation's own read as a prior (``posterior_sd_ratio_*``): 1
+where the readings add nothing to the prior, towards 0 where they fix the value. A drill
+calculation reads it as the cell's information::
 
     information = 1 - ratio^2
 
@@ -156,10 +156,14 @@ def information_record(field: str, ratio, supported) -> dict[str, Any]:
 
 
 def posterior_summary(
-    reading: str, lines: list[dict[str, Any]], scopes: list[dict[str, Any]]
+    reading: str,
+    lines: list[dict[str, Any]],
+    scopes: list[dict[str, Any]],
+    volumes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The run's record of how the posterior was read: the reading, the weight, and which IP
-    lines and magnetic models were weighed by it (each line's and scope's ``posterior``)."""
+    lines, joint 3-D IP models (where the specification lists any) and magnetic models were
+    weighed by it (each line's, model's and scope's ``posterior``)."""
 
     def split(items, name):
         read = [name(item) for item in items if item.get("posterior", {}).get("read")]
@@ -169,6 +173,11 @@ def posterior_summary(
         "reading": reading,
         "weight": WEIGHT if reading == "information" else None,
         "ip_lines": split(lines, lambda line: str(line["line_id"])),
+        **(
+            {"ip_volumes": split(volumes, lambda volume: str(volume["volume_id"]))}
+            if volumes is not None
+            else {}
+        ),
         "magnetic_models": split(scopes, lambda scope: Path(scope["path"]).name),
         "basis": "core/interpretation/posterior_weight.py: the share of each cell's prior "
         "variance the readings remove weighs its evidence, the depth of investigation still "
@@ -177,12 +186,25 @@ def posterior_summary(
     }
 
 
+#: The kinds of model a summary counts, in the order its notes name them.
+_KINDS = (
+    ("ip_lines", "IP lines"),
+    ("ip_volumes", "joint 3-D IP models"),
+    ("magnetic_models", "magnetic models"),
+)
+
+
 def _counts(summary: Mapping[str, Any]) -> str:
     return ", ".join(
         f"{label} {len(summary[key]['read'])} of "
         f"{len(summary[key]['read']) + len(summary[key]['not_read'])}"
-        for key, label in (("ip_lines", "IP lines"), ("magnetic_models", "magnetic models"))
+        for key, label in _KINDS
+        if key in summary
     )
+
+
+def _named(summary: Mapping[str, Any], state: str) -> list[str]:
+    return [name for key, _ in _KINDS if key in summary for name in summary[key][state]]
 
 
 def posterior_brief(summary: Mapping[str, Any]) -> str:
@@ -204,23 +226,21 @@ def posterior_note(summary: Mapping[str, Any]) -> str:
             "member counts each cell its depth of investigation admits at the source's full "
             "reliability."
         )
-    read = summary["ip_lines"]["read"] + summary["magnetic_models"]["read"]
+    read, not_read = _named(summary, "read"), _named(summary, "not_read")
     if not read:
         return (
             "Geophysical posterior: no IP line or magnetic model the specification reads carries "
             "a posterior standard deviation ratio, so every member is read on its depth of "
             "investigation alone."
         )
-    lines, models = summary["ip_lines"], summary["magnetic_models"]
     return (
         "Geophysical posterior: within its depth of investigation each cell counts at the "
         "source's reliability times the readings' information there, 1 - (posterior over prior "
         f"standard deviation)^2, the base fit's for every member. Read on {_counts(summary)} "
-        f"({', '.join(lines['read'] + models['read'])}); "
+        f"({', '.join(read)}); "
         + (
-            f"{', '.join(lines['not_read'] + models['not_read'])} have none and are read on "
-            "their depth of investigation alone."
-            if lines["not_read"] or models["not_read"]
+            f"{', '.join(not_read)} have none and are read on their depth of investigation alone."
+            if not_read
             else "every model the specification reads has one."
         )
     )

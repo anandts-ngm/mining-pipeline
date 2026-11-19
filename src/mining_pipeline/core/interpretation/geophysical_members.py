@@ -2,8 +2,10 @@
 
 Each member keeps where it may be trusted: a 2.5-D section only beside its own line, between
 its first and last electrode, above its depth of investigation and where the member is not held
-at a limit its inversion was given by choice; a magnetic model only inside its core, its depth-of-investigation
-threshold and its sensitivity floor. Ground no member can see stays unsupported. Members never
+at a limit its inversion was given by choice; a joint 3-D DC/IP model under the same rules,
+beside the lines whose chargeability it fitted (``geophysics.ip.volume_models``); a magnetic model
+only inside its core, its depth-of-investigation threshold and its sensitivity floor. Ground no
+member can see stays unsupported. Members never
 ran a reference-model pair of their own, so where a run wrote sensitivity DOIs a member is
 judged against its sensitivity DOI, unless the specification declares that IP members take
 the base model's judged DOI instead (``geophysics.ip.member_doi``).
@@ -41,9 +43,16 @@ from mining_pipeline.core.interpretation.posterior_weight import (
 )
 from mining_pipeline.core.interpretation.target_sources import GridMember
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+from mining_pipeline.core.ip.contracts import (
+    CHARGEABILITY_GROUP_FIELD,
+    IP3D_SCOPE,
+    chargeability_views,
+)
+from mining_pipeline.core.ip.iris_binary import REMOTE_M
 from mining_pipeline.core.ip.model_support import (
     BOUND_RELATIVE_TOLERANCE,
     ELECTRODE_SPAN_COLUMNS,
+    FIT_TARGET_REACHED,
     at_bound,
     chargeability_electrode_span,
     member_bounds,
@@ -52,12 +61,41 @@ from mining_pipeline.core.ip.results import POSTERIOR_RATIO_CHARGEABILITY
 
 __all__ = [
     "MEMBER_DOI_CHOICES",
+    "VOLUME_MODEL",
     "cell_centres",
     "ground_of_cells",
+    "ip_members",
     "ip_section_members",
+    "ip_volume_members",
     "magnetic_members",
+    "reading_shares",
+    "volume_model_files",
+    "volume_model_patterns",
     "within_line_ranks",
 ]
+
+#: A joint 3-D DC/IP model's cell model, the record beside it and the readings it fitted
+#: (``core/ip/inversion_3d.py``), which a drill specification's ``geophysics.ip.volume_models``
+#: names by the first, and the model's fields marking the cells each fit held at a bound
+#: (``core/ip/volume_bodies.py``). The last three are spelled here rather than imported: the
+#: modules that define them import the inversion, which would bring it into the drill
+#: calculation's code identity, and ``core/ip/contracts.py``, where shared names otherwise live,
+#: is inside the code digest every IP fit's checkpoint is keyed on, so moving them there would
+#: make every IP inversion refit from the start. A test holds them equal.
+VOLUME_MODEL = f"{IP3D_SCOPE}_Chargeability_Model_v01.vtu"
+VOLUME_METADATA = f"{IP3D_SCOPE}_Inversion_Metadata_v01.json"
+VOLUME_DATA = "*_Phase11_IP_Inversion_3D_Data_v01.parquet"
+RESISTIVITY_AT_BOUND = "resistivity_at_bound"
+CHARGEABILITY_AT_BOUND = "chargeability_at_bound"
+#: The columns of a joint model's fitted readings that place its lines: each electrode's
+#: chainage and position, the remote flags and whether the chargeability fit used the reading.
+VOLUME_TRACE_COLUMNS = (
+    "line_id",
+    "use_ip",
+    "remote_b",
+    "remote_n",
+    *(f"{axis}_{end}" for end in "abmn" for axis in ("x", "e", "n")),
+)
 
 #: Which depth of investigation judges an IP section member: its own sensitivity DOI
 #: (``member_sensitivity``, the default), or the DOI the run judged the base model by, the
@@ -115,6 +153,33 @@ _BOUND_RULES = (
 
 def _listed(counts: list[int]) -> str:
     return "/".join(str(count) for count in counts)
+
+
+def _member_doi(spec: dict[str, Any]) -> str:
+    member_doi = str(spec.get("member_doi", "member_sensitivity"))
+    if member_doi not in MEMBER_DOI_CHOICES:
+        raise ValueError(f"geophysics.ip.member_doi must be one of {MEMBER_DOI_CHOICES}")
+    return member_doi
+
+
+def _doi_fields(member_doi: str, suffix: str | None, present) -> tuple[tuple[str, str | None], str]:
+    """The chargeability and conductivity DOI fields that judge one IP member, the second
+    ``None`` where chargeability alone judges it, and how the record names them.
+
+    With ``member_sensitivity`` a member is judged against its own sensitivity DOI where the run
+    wrote one; older runs hold only the base model's DOI, which every member then shares, and a
+    base model read as its own member (``suffix`` ``None``) is judged by the DOI its run judged
+    it by. With ``base_judged`` every member takes that judged DOI (the reference pair where
+    usable), and with ``base_judged_ip`` only its chargeability index. ``present`` holds the
+    model's field names.
+    """
+
+    own = (f"sensitivity_doi_ip_index_{suffix}", f"sensitivity_doi_dc_index_{suffix}")
+    if member_doi == "base_judged_ip":
+        return ("doi_ip_index", None), "base model's judged chargeability DOI"
+    if member_doi == "member_sensitivity" and suffix and all(name in present for name in own):
+        return own, "member sensitivity DOI"
+    return ("doi_ip_index", "doi_dc_index"), "base model's judged DOI"
 
 
 @dataclass(frozen=True, eq=False)
@@ -211,7 +276,9 @@ class _LineCells:
     information: np.ndarray | None = None
 
 
-def _line_options(lines: list[_LineCells], count: int) -> list[GridMember]:
+def _line_options(
+    lines: list[_LineCells], count: int, label: str = "ip-option"
+) -> list[GridMember]:
     """One grid member per option over ``count`` grid cells, each cell read from one line.
 
     Lines are independent inversions, so an option pairs one accepted member of every line; a
@@ -249,24 +316,26 @@ def _line_options(lines: list[_LineCells], count: int) -> list[GridMember]:
         pieces = [line.pieces[number % len(line.pieces)] for line in ordered if line.pieces]
         bound = _pooled_bound(pieces, support)
         members.append(
-            GridMember(f"ip-option-{number + 1:02d}", value, support, bound, weight=weight)
+            GridMember(f"{label}-{number + 1:02d}", value, support, bound, weight=weight)
         )
     return members
 
 
 def _line_posterior(
-    model: pd.DataFrame, supports: list[np.ndarray], posterior: str
+    model, supports: list[np.ndarray], posterior: str
 ) -> tuple[np.ndarray | None, dict[str, Any]]:
-    """A section's information per cell from its base fit's chargeability posterior, and the
-    line's record of it; no information where the posterior is ignored or was not estimated."""
+    """A section's or joint model's information per cell from its base fit's chargeability
+    posterior, and its record of it; no information where the posterior is ignored or was not
+    estimated. ``model`` maps field names to per-cell values: a section's table or a joint
+    model's cell data."""
 
     field = POSTERIOR_RATIO_CHARGEABILITY
     if posterior == "ignore":
         return None, not_read(IGNORED)
     if field not in model:
         return None, not_read(NO_FIELD.format(field=field))
-    ratio = model[field].to_numpy(float)
-    seen = np.logical_or.reduce(supports) if supports else np.zeros(len(model), dtype=bool)
+    ratio = np.asarray(model[field], dtype=float)
+    seen = np.logical_or.reduce(supports) if supports else np.zeros(len(ratio), dtype=bool)
     return cell_information(ratio), information_record(field, ratio, seen)
 
 
@@ -436,9 +505,7 @@ def ip_section_members(
     below = (centres[:, 2] < ground_of_cells(grid, ground)).ravel()
     lateral_limit = float(spec["lateral_support_m"])
     doi_limit = float(spec["doi_threshold"])
-    member_doi = str(spec.get("member_doi", "member_sensitivity"))
-    if member_doi not in MEMBER_DOI_CHOICES:
-        raise ValueError(f"geophysics.ip.member_doi must be one of {MEMBER_DOI_CHOICES}")
+    member_doi = _member_doi(spec)
     body_test = spec.get("body_test")
     # Cubes are tested at every half body size across the line, out to the lateral limit.
     step = float(body_test["body_size_m"]) / 2.0 if body_test else 0.0
@@ -503,11 +570,6 @@ def ip_section_members(
                     ok &= model[dc_column].to_numpy(float) <= doi_limit
                 return ok
 
-            # With member_sensitivity a member is judged against its own sensitivity DOI where
-            # the run wrote one; older runs hold only the base model's DOI, which every member
-            # then shares. With base_judged every member takes the DOI the run judged the base
-            # model by (the reference pair where usable), and with base_judged_ip only that
-            # DOI's chargeability index.
             supports, judged_by, unbounded, admitted = [], set(), [], []
             unknown: dict[str, list[int]] = {
                 "outside_electrode_span": [],
@@ -515,13 +577,7 @@ def ip_section_members(
             }
             for item in accepted_members:
                 suffix = item["member_field_suffix"]
-                own = (f"sensitivity_doi_ip_index_{suffix}", f"sensitivity_doi_dc_index_{suffix}")
-                if member_doi == "base_judged_ip":
-                    columns, label = ("doi_ip_index", None), "base model's judged chargeability DOI"
-                elif member_doi == "member_sensitivity" and all(c in model for c in own):
-                    columns, label = own, "member sensitivity DOI"
-                else:
-                    columns, label = ("doi_ip_index", "doi_dc_index"), "base model's judged DOI"
+                columns, label = _doi_fields(member_doi, suffix, model)
                 judged_by.add(label)
                 judged = section_ok(*columns)
                 bounds = member_bounds(item)
@@ -639,6 +695,412 @@ def ip_section_members(
         "lines": lines_used,
         "footprints": footprints,
     }
+
+
+def volume_model_patterns(spec: dict[str, Any] | None) -> list[str]:
+    """The joint 3-D DC/IP models a specification's ``geophysics.ip`` block lists
+    (``volume_models``: paths or patterns of model files, each named :data:`VOLUME_MODEL`),
+    none where it lists none."""
+
+    declared = (spec or {}).get("volume_models", [])
+    if not isinstance(declared, list) or not all(
+        isinstance(pattern, str) and Path(pattern).name == VOLUME_MODEL for pattern in declared
+    ):
+        raise ValueError(
+            "geophysics.ip.volume_models must be a list of paths or patterns of joint 3-D IP "
+            f"model files, each named {VOLUME_MODEL}"
+        )
+    return declared
+
+
+def volume_model_files(path) -> list[Path]:
+    """What a joint 3-D model is read with beside its cell model: its record and the readings
+    it fitted, which place its lines."""
+
+    folder = Path(path).parent
+    data = sorted(folder.glob(VOLUME_DATA))
+    if len(data) != 1:
+        raise FileNotFoundError(
+            f"{folder}: a joint 3-D IP model is read with its one fitted-readings file "
+            f"({VOLUME_DATA}), and {len(data)} are there"
+        )
+    return [folder / VOLUME_METADATA, data[0]]
+
+
+def _chargeability_traces(readings: pd.DataFrame) -> dict[str, np.ndarray]:
+    """Each line's grounded electrodes of the readings the chargeability fit used, as (east,
+    north) in chainage order. A line inverted for resistivity only used none and has none."""
+
+    traces = {}
+    for line_id, part in readings[readings["use_ip"].astype(bool)].groupby("line_id"):
+        points = np.vstack(
+            [
+                (part if end in "am" else part[~part[f"remote_{end}"].astype(bool)])[
+                    [f"x_{end}", f"e_{end}", f"n_{end}"]
+                ].to_numpy(float)
+                for end in "abmn"
+            ]
+        )
+        points = points[np.abs(points[:, 0]) < REMOTE_M]
+        _, first = np.unique(points[:, 0], return_index=True)
+        if len(first) >= 2:
+            traces[str(line_id)] = points[first, 1:]
+    return traces
+
+
+def _beside_trace(points: np.ndarray, trace: np.ndarray, reach: float) -> np.ndarray:
+    """Each point's horizontal distance from a line's electrodes where it lies within ``reach``
+    of them and between the perpendiculars to the line at its first and last electrode, as a
+    section cell lies between them along its line; infinite elsewhere."""
+
+    from shapely import distance
+    from shapely import points as shapely_points
+    from shapely.geometry import LineString
+
+    across = distance(LineString(trace), shapely_points(points[:, 0], points[:, 1]))
+    after_first = (points - trace[0]) @ (trace[1] - trace[0]) >= 0.0
+    before_last = (points - trace[-1]) @ (trace[-1] - trace[-2]) <= 0.0
+    return np.where(after_first & before_last & (across <= reach), across, np.inf)
+
+
+def _nearest_trace(points: np.ndarray, traces: dict[str, np.ndarray], reach: float) -> np.ndarray:
+    return np.min([_beside_trace(points, trace, reach) for trace in traces.values()], axis=0)
+
+
+def _volume_held(fields, item: dict[str, Any] | None) -> dict[str, np.ndarray] | None:
+    """The cells a joint model's member was held at a bound in, by rule (:data:`_BOUND_RULES`),
+    or ``None`` where it records no bounds. An ensemble member is judged on its own fits'
+    recorded bounds, as a section's is. The base model (``item`` ``None``) reads the cells its
+    run marked, each chargeability fit by its own bounds, by the same rule."""
+
+    if item is None:
+        marked = dict(
+            zip(
+                (rule for rule, _ in _BOUND_RULES),
+                (RESISTIVITY_AT_BOUND, CHARGEABILITY_AT_BOUND),
+                strict=True,
+            )
+        )
+        if not all(name in fields for name in marked.values()):
+            return None
+        return {rule: np.asarray(fields[name], dtype=float) > 0.5 for rule, name in marked.items()}
+    bounds = member_bounds(item)
+    if bounds is None:
+        return None
+    suffix = item["member_field_suffix"]
+    return {
+        rule: at_bound(fields[f"{field}_{suffix}"], getattr(bounds, field))
+        for rule, field in _BOUND_RULES
+    }
+
+
+def _ranks_within_fits(values, supported, volumes, fits) -> np.ndarray:
+    """Each value's rank among the supported values of its own chargeability fit, by volume
+    (:func:`within_line_ranks`): a model whose lines measured chargeability over more than one
+    decay window fits each window on its own, and their values are not on one scale."""
+
+    out = np.full(len(values), np.nan)
+    for fit in np.unique(fits[supported]):
+        own = supported & (fits == fit)
+        out[own] = within_line_ranks(values, own, volumes)[own]
+    return out
+
+
+def _volume_id(path: Path) -> str:
+    parts = path.parts
+    return parts[parts.index("runs") + 1] if "runs" in parts[:-1] else str(path)
+
+
+def _read_volume(
+    path: str,
+    centres: np.ndarray,
+    below: np.ndarray,
+    *,
+    lateral_limit: float,
+    doi_limit: float,
+    member_doi: str,
+    posterior: str,
+    notes: list[str],
+) -> tuple[_LineCells, dict[str, Any]] | None:
+    """One joint 3-D model on the grid, as its members read beside its lines, and its record;
+    ``None`` where no member of it is used."""
+
+    import pyvista as pv
+
+    metadata_path, data_path = volume_model_files(path)
+    meta = json.loads(metadata_path.read_text(encoding="utf-8"))
+    volume_id = _volume_id(Path(path))
+    fit = {
+        "dc": meta["dc"]["status"],
+        **{
+            str(view["chargeability_scope"]): view["ip"]["status"]
+            for view in chargeability_views(meta)
+        },
+    }
+    ensemble = meta.get("sensitivity_ensemble") or {}
+    accepted = [
+        item
+        for item in ensemble.get("members", [])
+        if item.get("accepted") and item.get("member_field_suffix")
+    ]
+    reached = all(status == FIT_TARGET_REACHED for status in fit.values())
+    if ensemble and not accepted:
+        notes.append(f"IP joint model {volume_id}: no ensemble member reached its fit; not used")
+        return None
+    if not ensemble and not reached:
+        notes.append(
+            f"IP joint model {volume_id}: base fit {fit} and no ensemble, so no model of it "
+            "reached its fit; not used"
+        )
+        return None
+    if accepted and not reached:
+        notes.append(
+            f"IP joint model {volume_id}: base fit {fit}; {len(accepted)} accepted members used"
+        )
+    # A model of more than one chargeability fit cannot carry an ensemble (``inversion_3d``),
+    # so a model without one is read as its base model, one member, as a magnetic block
+    # without an ensemble is (``None`` stands for it).
+    members: list[dict[str, Any] | None] = list(accepted) or [None]
+    traces = _chargeability_traces(pd.read_parquet(data_path, columns=list(VOLUME_TRACE_COLUMNS)))
+    if not traces:
+        raise ValueError(f"IP joint model {volume_id}: no line of it has a fitted chargeability")
+    mesh = pv.read(path)
+    fields = mesh.cell_data
+    present = set(fields.keys())
+    model_centres = np.asarray(mesh.cell_centers().points, dtype=float)
+    sizes = mesh.compute_cell_sizes(length=False, area=False, volume=True)
+    volumes = np.abs(np.asarray(sizes.cell_data["Volume"], dtype=float))
+    beside = np.isfinite(_nearest_trace(model_centres[:, :2], traces, lateral_limit))
+    in_core = (
+        np.asarray(fields["in_core"], dtype=float) > 0
+        if "in_core" in present
+        else np.ones(mesh.n_cells, dtype=bool)
+    )
+    fits = (
+        np.asarray(fields[CHARGEABILITY_GROUP_FIELD], dtype=float)
+        if CHARGEABILITY_GROUP_FIELD in present
+        else np.ones(mesh.n_cells)
+    )
+    near = np.flatnonzero(below)
+    across = _nearest_trace(centres[near, :2], traces, lateral_limit)
+    near, across = near[np.isfinite(across)], across[np.isfinite(across)]
+    index = (
+        np.asarray(mesh.find_containing_cell(centres[near]), dtype=int).reshape(-1)
+        if len(near)
+        else np.zeros(0, dtype=int)
+    )
+    held_by = index >= 0
+
+    def values(name: str) -> np.ndarray:
+        return np.asarray(fields[name], dtype=float)
+
+    ranks, supports, judged_by, unbounded, admitted = [], [], set(), [], []
+    unknown: dict[str, list[int]] = {
+        "outside_line_footprint": [],
+        **{rule: [] for rule, _ in _BOUND_RULES},
+    }
+    for item in members:
+        suffix = None if item is None else str(item["member_field_suffix"])
+        (ip_column, dc_column), label = _doi_fields(member_doi, suffix, present)
+        judged_by.add(label)
+        judged = in_core & (values(ip_column) <= doi_limit)
+        if dc_column is not None:
+            judged &= values(dc_column) <= doi_limit
+        held = _volume_held(fields, item)
+        if held is None:
+            unbounded.append(suffix or "base model")
+            held = {rule: np.zeros(mesh.n_cells, dtype=bool) for rule, _ in _BOUND_RULES}
+        chargeability = values(
+            "chargeability_mv_v" if suffix is None else f"chargeability_mv_v_{suffix}"
+        )
+        # Each count is of cells the DOI admits; a cell outside the footprint and at a bound is
+        # counted under both.
+        admitted.append(int(judged.sum()))
+        unknown["outside_line_footprint"].append(int((judged & ~beside).sum()))
+        for rule, mask in held.items():
+            unknown[rule].append(int((judged & mask).sum()))
+        ok = judged & beside & ~np.logical_or.reduce(list(held.values()))
+        ok &= np.isfinite(chargeability)
+        supports.append(ok)
+        ranks.append(_ranks_within_fits(chargeability, ok, volumes, fits))
+    unfitted = sorted(str(line) for line in meta.get("resistivity_only_lines") or ())
+    notes.append(
+        f"IP joint model {volume_id}: "
+        + ("read as its base model, its run having made no ensemble; " if not accepted else "")
+        + f"cells count only within {lateral_limit:g} m of the electrodes of a line whose "
+        f"chargeability it fitted ({', '.join(sorted(traces))}), between that line's first "
+        "and last such electrode, and where a member is not held at a resistivity bound or "
+        f"the chargeability ceiling. Per member, the DOI admits {_listed(admitted)} model "
+        f"cells, of which {_listed(unknown['outside_line_footprint'])} lie outside that "
+        f"ground, {_listed(unknown['at_resistivity_bound'])} at a resistivity bound and "
+        f"{_listed(unknown['at_chargeability_bound'])} at the chargeability ceiling"
+        + (
+            f"; it fitted {', '.join(unfitted)} for resistivity alone, so no chargeability is "
+            "read beside them"
+            if unfitted
+            else ""
+        )
+        + ". No body test is made for it: ground its members cannot see stays uncommitted."
+    )
+    if unbounded:
+        notes.append(
+            f"IP joint model {volume_id}: {', '.join(unbounded)} record no inversion bounds, so "
+            "no cell of theirs is set aside for sitting at one"
+        )
+    information, posterior_record = _line_posterior(fields, supports, posterior)
+    corridor = _LineCells(
+        (volume_id, str(path)),
+        near[held_by],
+        index[held_by],
+        across[held_by],
+        ranks,
+        supports,
+        [],
+        information,
+    )
+    record = {
+        "volume_id": volume_id,
+        "path": str(path),
+        "members": len(members),
+        "ensemble": bool(accepted),
+        "fit": fit,
+        "member_doi": member_doi,
+        "judged_by": sorted(judged_by),
+        "base_doi_basis": (meta.get("depth_of_investigation") or {}).get("basis"),
+        "chargeability_lines": sorted(traces),
+        "resistivity_only_lines": unfitted,
+        "bound_relative_tolerance": BOUND_RELATIVE_TOLERANCE,
+        "members_without_recorded_bounds": unbounded,
+        "doi_admitted_model_cells_per_member": admitted,
+        "unknown_model_cells_per_member": unknown,
+        "supported_model_cells_per_member": [int(ok.sum()) for ok in supports],
+        "grid_cells_beside_lines": int(held_by.sum()),
+        "posterior": posterior_record,
+        "body_test_applied": False,
+    }
+    return corridor, record
+
+
+def ip_volume_members(
+    spec: dict[str, Any],
+    grid: VoxelGrid,
+    ground: np.ndarray,
+    *,
+    resolve: Callable[[Any], Path],
+    notes: list[str],
+    posterior: str = "information",
+) -> dict[str, Any]:
+    """Every member of the joint 3-D DC/IP models ``spec`` lists (``volume_models``), lifted
+    onto the grid beside their lines only, under the rules :func:`ip_section_members` reads a
+    section by.
+
+    A joint model interpolates between its lines, and no reading measured the ground there, so a
+    grid cell takes the model cell it lies in only within ``lateral_support_m`` of the
+    electrodes of a line whose chargeability the model fitted, between the perpendiculars at
+    that line's first and last such electrode. A line the model fitted for resistivity alone has
+    no such electrode, and the model leaves chargeability blank under it, so it gives none. The
+    model cell supports or opposes only inside the model's core, where the DOI that ``member_doi``
+    names admits it (a model without an ensemble read as its base model, by the DOI its run
+    judged it by) and where the member is not held at a resistivity bound or the chargeability
+    ceiling. Chargeability is ranked among the model's cells left, by volume, within each of its
+    chargeability fits (:func:`_ranks_within_fits`). Where two models' ground overlaps, a cell
+    is read from the model with the line nearest it that sees it (:func:`_line_options`). The
+    base fit's chargeability posterior weighs every member where ``posterior`` reads it, as for
+    the sections. No body test is made, so ground no member sees stays uncommitted.
+    """
+
+    import glob
+
+    posterior_reading({"posterior": posterior})
+    centres = cell_centres(grid)
+    below = centres[:, 2] < ground_of_cells(grid, ground)
+    corridors, records = [], []
+    for pattern in volume_model_patterns(spec):
+        for path in sorted(glob.glob(str(resolve(pattern)))):
+            read = _read_volume(
+                path,
+                centres,
+                below,
+                lateral_limit=float(spec["lateral_support_m"]),
+                doi_limit=float(spec["doi_threshold"]),
+                member_doi=_member_doi(spec),
+                posterior=posterior,
+                notes=notes,
+            )
+            if read is not None:
+                corridors.append(read[0])
+                records.append(read[1])
+    return {
+        "members": _line_options(corridors, grid.count, label="ip-volume-option"),
+        "volumes": records,
+    }
+
+
+def reading_shares(counts: list[int]) -> list[float] | None:
+    """Each option's share of the IP source's prior where the source holds options of both
+    inversions of the readings (``counts``: the sections' options, then the joint models');
+    ``None`` where it holds options of one, which all weigh the same.
+
+    Judgement: the 2.5-D sections and the joint 3-D models invert the same readings under two
+    models of the ground, one taking it to continue unchanged across each line and the other
+    not, and neither is preferred, so each inversion takes half the source's prior and its
+    options share that half equally. Counted per option instead, as the magnetic source counts
+    its scalar and vector members, an inversion's share would be set by how many sensitivity
+    scenarios its run made: a joint model of two chargeability fits can make none, and would
+    weigh one part in ten beside nine section members.
+    """
+
+    filled = [count for count in counts if count]
+    if len(filled) < 2:
+        return None
+    return [1.0 / (len(filled) * count) for count in counts for _ in range(count)]
+
+
+def ip_members(
+    spec: dict[str, Any] | None,
+    grid: VoxelGrid,
+    ground: np.ndarray,
+    *,
+    resolve: Callable[[Any], Path],
+    notes: list[str],
+    active: np.ndarray | None = None,
+    posterior: str = "information",
+) -> dict[str, Any]:
+    """The IP source's members: the sections' options (:func:`ip_section_members`) and, where
+    the specification lists joint 3-D models, theirs (:func:`ip_volume_members`, recorded under
+    ``volumes``).
+
+    Both invert the same readings, so they are options of the one source, never two sources
+    that Dempster's rule would let corroborate each other: each realisation draws one option of
+    one inversion, and how often the realisations hold a cell as target (its persistence) says
+    how far the inversions agree there. ``member_weights`` gives each option's share of the
+    source's prior (:func:`reading_shares`). A specification without ``volume_models`` reads
+    exactly the sections, as before.
+    """
+
+    sections = ip_section_members(
+        spec, grid, ground, resolve=resolve, notes=notes, active=active, posterior=posterior
+    )
+    if spec is None or "volume_models" not in spec:
+        return sections
+    volumes = ip_volume_members(
+        spec, grid, ground, resolve=resolve, notes=notes, posterior=posterior
+    )
+    found = {
+        **sections,
+        "members": sections["members"] + volumes["members"],
+        "volumes": volumes["volumes"],
+    }
+    counts = [len(sections["members"]), len(volumes["members"])]
+    shares = reading_shares(counts)
+    if shares is not None:
+        found["member_weights"] = shares
+        notes.append(
+            f"IP: the 2.5-D sections' {counts[0]} options and the joint 3-D models' {counts[1]} "
+            "are options of one source, since both invert the same readings; each inversion "
+            "takes half the source's prior, shared equally among its options"
+        )
+    return found
 
 
 def magnetic_members(
