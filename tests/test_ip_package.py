@@ -708,6 +708,35 @@ def test_a_section_along_a_line_spans_the_line_at_one_true_scale():
     assert deep == pytest.approx((0, 600, 500, 800)) and shallow == pytest.approx(deep)
 
 
+def test_a_panel_is_cut_short_where_its_model_ends_at_the_same_scale():
+    """A long line's slot holds more depth than its model reaches: the panel stops at the
+    model's base, its top and its scale kept, rather than run on blank below the last cells."""
+
+    from mining_pipeline.products.ip_section_display import (
+        filled_floor,
+        line_views,
+        scale_denominator,
+    )
+
+    size = (10.0, 5.0)
+    slot = (0.1, 0.5, 0.4, 0.4)
+    ((whole, view),) = line_views([(0, 3000, 500, 800)], [slot], size)
+    ((cut, short),) = line_views([(0, 3000, 500, 800)], [slot], size, [200.0])
+    assert view[2] == pytest.approx(-700) and short == pytest.approx((0, 3000, 200, 800))
+    # The top stays where it was; the height is the model's depth at the page's scale.
+    assert cut[1] + cut[3] == pytest.approx(whole[1] + whole[3]) and cut[2] == whole[2]
+    assert cut[3] / whole[3] == pytest.approx((800 - 200) / (800 + 700))
+    assert scale_denominator(short[:2], cut, size) == scale_denominator(view[:2], whole, size)
+    # A floor the slot does not reach changes nothing.
+    assert line_views([(0, 3000, 500, 800)], [slot], size, [-900.0]) == [(whole, view)]
+    # A model whose base steps with the ground fills every column down to its highest step.
+    z = np.arange(901.25, 1000.0, 2.5)
+    values = np.where(z[:, None] >= np.array([910.0, 930.0, 920.0])[None, :], 1.0, np.nan)
+    assert filled_floor(values, z, 2.5) == pytest.approx(931.25 - 1.25)
+    assert filled_floor(values[::-1], z[::-1], 2.5) == pytest.approx(930.0)
+    assert filled_floor(np.full((3, 2), np.nan), [1.0, 2.0, 3.0], 2.5) is None
+
+
 def _refined_cells() -> pd.DataFrame:
     """A tree mesh's cells as a 2.5-D run writes them: one 20 m cell beside four 10 m cells under
     a surface at 1000 m, the mesh laid from 3.7 m along, off every 2.5 m display step."""
@@ -826,11 +855,17 @@ def test_a_section_is_drawn_through_every_cell_centre_and_linear_between_them():
         drawn = high.fields[name]
         assert np.isnan(drawn[~below]).all()
         assert np.isfinite(drawn[:, model][below[:, model] & (high.z >= 970.0)[:, None]]).all()
-        # Each pixel over the model's top takes its column's uppermost cell, unblended.
-        top = cells[cells.depth_m == 5.0].set_index("along_m")[column]
-        expected = top.reindex(5.0 + 10.0 * np.floor(high.x[model] / 10.0)).to_numpy()
+        # Each pixel over the model's top takes the drawing at its column's top: level with the
+        # top cells' centres, linear between them (resistivity in log10), and past the last
+        # centre in line with it.
+        top = cells[cells.depth_m == 5.0].set_index("along_m")[column].sort_index()
+        centres, values = top.index.to_numpy(float), top.to_numpy(float)
+        if name == "resistivity":
+            expected = 10.0 ** np.interp(high.x[model], centres, np.log10(values))
+        else:
+            expected = np.interp(high.x[model], centres, values)
         rows = gap[:, model]
-        assert np.array_equal(drawn[:, model][rows], np.broadcast_to(expected, rows.shape)[rows])
+        assert drawn[:, model][rows] == pytest.approx(np.broadcast_to(expected, rows.shape)[rows])
         # The cells under each pixel stay as inverted: none holds the pixels over the top.
         assert np.isnan(high.cell_fields[name][gap]).all()
 

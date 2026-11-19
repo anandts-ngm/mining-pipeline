@@ -73,6 +73,12 @@ REGION_COLOUR = "magenta"
 # The quantity each geophysical panel draws; the shared standard gives each its own palette, so
 # chargeability, resistivity and susceptibility cannot be mistaken for one another at a glance.
 PANEL_QUANTITIES = {"charge": "chargeability", "rho": "resistivity", "chi": "susceptibility"}
+#: Each panel's field on the section and the DOI index it fades by.
+PANEL_FIELDS = {
+    "charge": ("chargeability_mv_v", "doi_ip_index"),
+    "rho": ("resistivity_ohm_m", "doi_dc_index"),
+    "chi": ("chi", "mag_doi"),
+}
 # Susceptibility is drawn linear from 0 to the larger of this floor and the area's 98th percentile
 # inside the magnetic DOI, rounded up to a clean value: weakly magnetic areas share the same scale,
 # and a strongly magnetic area keeps its structure instead of saturating.
@@ -996,11 +1002,7 @@ def draw_panel(
     contour follows it at the line's threshold, which, like the stretch, is the cells'."""
 
     S = D.scene
-    name, doi_name = {
-        "charge": ("chargeability_mv_v", "doi_ip_index"),
-        "rho": ("resistivity_ohm_m", "doi_dc_index"),
-        "chi": ("chi", "mag_doi"),
-    }[kind]
+    name, doi_name = PANEL_FIELDS[kind]
     cmap = color_ramps.colormap(PANEL_QUANTITIES[kind])
     values = sec.fine[f"{name}_display"]
     alpha = np.nan_to_num(sec.fine[f"alpha:{doi_name}"], nan=1.0)

@@ -14,15 +14,22 @@ the steps between cells are filled. Nothing is smoothed.
 A triangle is used only where its three cells touch one another in the section, along an edge or
 at a corner (:func:`centre_mesh`). The hull of the centres spans every hollow their outline
 leaves, such as a valley in the ground the cells lie under, and a triangle across one would
-interpolate between cells far apart. A point no such triangle covers, which is the half-cell
-between the outermost centres and the model's edge or the ground, keeps the value of the cell
-that contains it, and a point no cell contains stays blank (:func:`drawn`). Colour stretches,
-thresholds, depths of investigation and every quoted value are still read from the cells.
+interpolate between cells far apart.
+
+No triangle covers the half-cell between the outermost centres and the model's edge: under the
+ground, above the uppermost centres; at depth, below the deepest, where a model's cells are
+largest; and past the centres at a section's ends. A point there is drawn as the field is level
+with its own cell's centre, else in line with it, else at it (:func:`edges`, :func:`drawn`), so
+the drawing runs on from the edge of the triangles to the cell's edge without a step. Drawn in
+its cell's own value instead, each such half-cell read as a block, the widest at depth, where a
+mesh's cells are coarse. Only a point that none of the three reaches keeps its cell's value, and a
+point no cell contains stays blank. Colour stretches, thresholds, depths of investigation and
+every quoted value are still read from the cells.
 
 A model follows the terrain in steps of its cells, while the section's ground line follows the
 terrain itself, so the uppermost cell of a column can stop several metres short of the ground
-drawn over it. That cell is drawn up to the ground line, as the drill calculation's trench
-profiles draw it, so no blank notch lies under the line, and the page shows nothing above it
+drawn over it. The drawing of that cell is carried up to the ground line as it is drawn at the
+cell's top, so no blank notch lies under the line, and the page shows nothing above it
 (:func:`up_to_ground`, ``ip_section_display.clip_to_ground``).
 """
 
@@ -40,6 +47,7 @@ __all__ = [
     "centre_mesh",
     "cut_cells",
     "drawn",
+    "edges",
     "up_to_ground",
 ]
 
@@ -156,15 +164,42 @@ def centre_mesh(along, elevation, outline) -> CentreMesh:
     return CentreMesh(triangulation, kept)
 
 
-def drawn(located: Barycentric, values, cell_values, *, log: bool = False) -> np.ndarray:
+def edges(
+    mesh: CentreMesh, located: Barycentric, along, elevation, centre, held
+) -> tuple[tuple[np.ndarray, Barycentric], ...]:
+    """Where the points of a section that lie in a cell (``held``) but that no triangle used for
+    drawing reaches (``located``, :meth:`CentreMesh.locate`) are drawn from: level with their
+    cell's centre, then in line with it, then at it. ``along`` and ``elevation`` are the points'
+    places in the section and ``centre`` their cells' centres there, (along, elevation) per point.
+    Returns, per try, the indices of the points it moves and where those lie among the centres,
+    for :func:`drawn`."""
+
+    along = np.ravel(np.asarray(along, float))
+    elevation = np.ravel(np.asarray(elevation, float))
+    centre = np.asarray(centre, float).reshape(-1, 2)
+    index = np.flatnonzero(np.ravel(np.asarray(held, bool)) & ~located.inside)
+    if not len(index):
+        return ()
+    level = (along[index], centre[index, 1])
+    in_line = (centre[index, 0], elevation[index])
+    at = (centre[index, 0], centre[index, 1])
+    return tuple((index, mesh.locate(*place)) for place in (level, in_line, at))
+
+
+def drawn(located: Barycentric, values, cell_values, *, log: bool = False, reach=()) -> np.ndarray:
     """A field as drawn at points :func:`CentreMesh.locate` placed: interpolated between the
-    centres around each point (``values``, one per centre; in log10 where ``log``), and where no
-    triangle used for drawing holds it, or a centre around it holds no value, the value of the
-    cell that contains it (``cell_values``, one per point). A point no cell contains (NaN in
-    ``cell_values``) stays blank."""
+    centres around each point (``values``, one per centre; in log10 where ``log``); where no
+    triangle used for drawing holds it, or a centre around it holds no value, as the field is
+    where ``reach`` (:func:`edges`) moves it, by the first of its tries that gives a value; and
+    only then the value of the cell that contains it (``cell_values``, one per point). A point no
+    cell contains (NaN in ``cell_values``) stays blank."""
 
     cell_values = np.ravel(np.asarray(cell_values, float))
     between = located.interpolate(values, log=log)
+    for index, moved in reach:
+        empty = ~np.isfinite(between[index])
+        if empty.any():
+            between[index[empty]] = moved.interpolate(values, log=log)[empty]
     held = np.isfinite(cell_values)
     return np.where(held & np.isfinite(between), between, cell_values)
 
@@ -176,8 +211,9 @@ def up_to_ground(shown, cell_values, elevation, ground, held=None, *, reach=0.0)
     each row's elevation, or each pixel's. ``cell_values`` is the value of the cell holding each
     pixel and ``held`` marks the pixels a cell holds (by default those whose cell value is
     finite). A pixel at or below its column's ground keeps its drawn value; one between the
-    ground and the uppermost cell of its column takes that cell's value; one above the ground is
-    blank. A column no cell reaches stays blank.
+    ground and the uppermost cell of its column takes the drawing at the top of that cell (the
+    cell's value where nothing is drawn there); one above the ground is blank. A column no cell
+    reaches stays blank.
 
     ``reach`` is how far above the ground a pixel's centre may lie and still count as at the
     ground: half a pixel, so a pixel the ground line crosses is drawn whole and the page shows it
@@ -199,7 +235,10 @@ def up_to_ground(shown, cell_values, elevation, ground, held=None, *, reach=0.0)
     top = np.argmax(np.where(lying, elevation, -np.inf), axis=0)
     columns = np.arange(shown.shape[1])
     gap = below & lying.any(axis=0) & (elevation > elevation[top, columns])
-    return np.where(gap, cell_values[top, columns], np.where(below, shown, np.nan))
+    uppermost = np.where(
+        np.isfinite(shown[top, columns]), shown[top, columns], cell_values[top, columns]
+    )
+    return np.where(gap, uppermost, np.where(below, shown, np.nan))
 
 
 def cut_cells(
@@ -221,7 +260,8 @@ def cut_cells(
     in the section is that stretch and the elevations it is drawn over, the outlines
     :func:`centre_mesh` judges touching by. Each model's cells are interpolated among themselves,
     never with another model's. Fields named in ``log`` are interpolated in log10. Returns each
-    field as drawn at each point (:func:`drawn`)."""
+    field as drawn at each point (:func:`drawn`), a point past the triangles drawn from its cell's
+    centre in the section (:func:`edges`)."""
 
     along = np.asarray(along, float).ravel()
     elevation = np.asarray(elevation, float).ravel()
@@ -255,6 +295,12 @@ def cut_cells(
             place, centre[first, 2], np.c_[low - half, high + half, bottom - half, top + half]
         )
         located = mesh.locate(along[pick], elevation[pick])
+        reach = edges(
+            mesh, located, along[pick], elevation[pick], np.c_[place, centre[first, 2]][node],
+            np.ones(len(pick), bool),
+        )  # fmt: skip
         for name, values in columns.items():
-            out[name][pick] = drawn(located, values[first], values[pick], log=name in log)
+            out[name][pick] = drawn(
+                located, values[first], values[pick], log=name in log, reach=reach
+            )
     return out

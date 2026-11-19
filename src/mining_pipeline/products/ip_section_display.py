@@ -50,6 +50,7 @@ __all__ = [
     "doi_window",
     "kept_cells",
     "line_section",
+    "filled_floor",
     "line_views",
     "running_median",
     "scale_denominator",
@@ -171,20 +172,28 @@ class SectionCells:
     def values(self, columns, along, elevation) -> tuple[dict[str, Any], dict[str, Any]]:
         """Each of ``columns`` at the points (``along``, ``elevation``, broadcast together): as
         drawn, interpolated between the centres of the cells around each point (in log10 for a
-        column of :data:`LOG_INTERPOLATED`), and as the cell that contains it holds it; NaN
-        where no cell does."""
+        column of :data:`LOG_INTERPOLATED`; past the outermost centres as the field is level
+        with, or in line with, the centre of the cell holding the point,
+        ``section_interpolation.edges``), and as the cell that contains it holds it; NaN where no
+        cell does."""
 
         along, elevation = np.broadcast_arrays(
             np.asarray(along, float), np.asarray(elevation, float)
         )
         held = self.index.at(along, elevation).ravel()
         located = self.centres.locate(along, elevation)
+        holding = self.cells.iloc[np.maximum(held, 0)]
+        reach = section_interpolation.edges(
+            self.centres, located, along, elevation,
+            np.c_[holding["along_m"].to_numpy(float), holding["elevation_m"].to_numpy(float)],
+            held >= 0,
+        )  # fmt: skip
         drawn, own = {}, {}
         for column in columns:
             values = self.cells[column].to_numpy(float)
             cell = np.where(held >= 0, values[np.maximum(held, 0)], np.nan)
             between = section_interpolation.drawn(
-                located, values, cell, log=column in LOG_INTERPOLATED
+                located, values, cell, log=column in LOG_INTERPOLATED, reach=reach
             )
             drawn[column] = between.reshape(along.shape)
             own[column] = cell.reshape(along.shape)
@@ -375,7 +384,7 @@ def section_views(windows, rects, size) -> list[tuple[float, float, float, float
     ]
 
 
-def line_views(windows, rects, size) -> list[tuple[Box, Box]]:
+def line_views(windows, rects, size, floors=None) -> list[tuple[Box, Box]]:
     """Where each panel of a page of sections along a line lies and what it shows: every panel
     at one true scale, spanning its line's own extent.
 
@@ -386,20 +395,45 @@ def line_views(windows, rects, size) -> list[tuple[Box, Box]]:
     exaggerated vertically: a line fills its slot's width unless its depth needs more height than
     the slot has. A panel spans exactly its window's length, from its slot's left edge, narrower
     than its slot where the line is shorter than the slot at that scale, so nothing past the
-    line's ends is drawn; it shows from its window's top as far down as its slot reaches. Returns
-    each panel's rectangle and its (x0, x1, z0, z1).
+    line's ends is drawn; it shows from its window's top as far down as its slot reaches, but no
+    deeper than its model is drawn: ``floors`` gives each window's (:func:`filled_floor`, or
+    ``None``), and a panel whose slot reaches below its floor is cut short there, its top kept,
+    at the same scale, rather than run on blank below the model's last cells. Returns each
+    panel's rectangle and its (x0, x1, z0, z1).
     """
 
     width, height = size
     pairs = list(zip(windows, rects, strict=True))
     inches = _inches_per_metre(pairs, size)
-    return [
-        (
-            (left, bottom, min(across, (x1 - x0) * inches / width), up),
-            (x0, x1, z1 - up * height / inches, z1),
+    floors = [None] * len(pairs) if floors is None else list(floors)
+    views = []
+    for ((x0, x1, _z0, z1), (left, bottom, across, up)), floor in zip(pairs, floors, strict=True):
+        low = z1 - up * height / inches
+        if floor is not None and math.isfinite(floor) and floor > low:
+            kept = (z1 - floor) * inches / height
+            bottom, up, low = bottom + up - kept, kept, float(floor)
+        views.append(
+            ((left, bottom, min(across, (x1 - x0) * inches / width), up), (x0, x1, low, z1))
         )
-        for (x0, x1, _z0, z1), (left, bottom, across, up) in pairs
-    ]
+    return views
+
+
+def filled_floor(values, elevation, step: float) -> float | None:
+    """The deepest elevation to which a section's drawn field (rows at ``elevation``, columns
+    along the section, pixels ``step`` metres a side) fills every column it draws: the base of
+    the lowest pixel of the column whose drawing stops highest. A model's cells follow the
+    ground, so their base steps up and down along a line; a panel drawn no deeper than this shows
+    the model across its whole length with no blank below it. ``None`` where nothing is drawn."""
+
+    values = np.asarray(values, float)
+    elevation = np.asarray(elevation, float)
+    held = np.isfinite(values)
+    columns = held.any(axis=0)
+    if not columns.any():
+        return None
+    order = np.argsort(elevation)
+    lowest = elevation[order][np.argmax(held[order][:, columns], axis=0)]
+    return float(lowest.max() - step / 2.0)
 
 
 def scale_denominator(x_limits, rect, size) -> float:

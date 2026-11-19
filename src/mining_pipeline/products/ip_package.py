@@ -70,6 +70,7 @@ from mining_pipeline.products.ip_section_display import (
     crop,
     decade_ticks,
     doi_window,
+    filled_floor,
     line_section,
     line_views,
     scale_denominator,
@@ -335,7 +336,7 @@ def write_package(
 
 
 # ---- sections ------------------------------------------------------------------------------------
-def _layout(slots, sections: Sequence[Section]):
+def _layout(slots, sections: Sequence[Section], floors=None):
     """The panels of one line's page, at one true scale, the same along the line and in depth:
     sections are never exaggerated vertically, so a body's shape and dip read as they are in
     the ground.
@@ -346,8 +347,9 @@ def _layout(slots, sections: Sequence[Section]):
     fit their slots (``ip_section_display.line_views``): the line fills its slot's width, or,
     where its depth needs more height than the slot has, the panel is narrowed to the line;
     nothing past the line's ends is drawn. Where a slot holds more depth at that scale, the
-    panel shows more ground below the section, under its DOI line. Returns each panel's
-    rectangle and its (x, z) limits in metres.
+    panel shows more ground below the section, under its DOI line, down to its model's
+    ``floors`` (one per section, :func:`ip_section_display.filled_floor`), where it is cut short.
+    Returns each panel's rectangle and its (x, z) limits in metres.
     """
 
     half = DISPLAY_STEP_M / 2
@@ -357,22 +359,33 @@ def _layout(slots, sections: Sequence[Section]):
     for s in sections:
         x0, z1 = float(s.x[0]) - half, float(s.z[-1]) + half
         windows.append((x0, x0 + s.x_span, z1 - deepest, z1))
-    views = line_views(windows, rects, map_sheets.SHEET_SIZE_IN)
+    views = line_views(windows, rects, map_sheets.SHEET_SIZE_IN, floors)
     return [(rect, (view[:2], view[2:])) for rect, view in views]
 
 
 def _fit(slots, fulls: Sequence[Section], *, joint: bool = False):
     """Each whole section of ``fulls`` placed in its slot (:func:`_layout`): the scale is set by
     the sections cut to their depth of investigation and margin (each its own, or with
-    ``joint`` the deepest of them all), and each is drawn as deep as its panel then reaches.
-    Returns (rectangle, section to draw, limits) per panel."""
+    ``joint`` the deepest of them all), and each is drawn as deep as its panel then reaches and
+    its model is drawn, every column filled (:func:`ip_section_display.filled_floor`, the higher
+    of its two fields'). Returns (rectangle, section to draw, limits) per panel."""
 
     windows = [doi_window(*fulls)] * len(fulls) if joint else [doi_window(f) for f in fulls]
     shown = [crop(full, *window) for full, window in zip(fulls, windows, strict=True)]
+    floors = [_floor(full) for full in fulls]
     return [
         (rect, crop(full, min(limits[1][0], window[0]), window[1]), limits)
-        for (rect, limits), full, window in zip(_layout(slots, shown), fulls, windows, strict=True)
+        for (rect, limits), full, window in zip(
+            _layout(slots, shown, floors), fulls, windows, strict=True
+        )
     ]
+
+
+def _floor(s: Section) -> float | None:
+    """The deepest elevation both of a section's fields fill every column to."""
+
+    floors = [filled_floor(values, s.z, DISPLAY_STEP_M) for values in s.fields.values()]
+    return max((floor for floor in floors if floor is not None), default=None)
 
 
 def _scale_words(placed) -> str:

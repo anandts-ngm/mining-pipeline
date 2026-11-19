@@ -1,8 +1,10 @@
 """A section is drawn interpolated linearly between the centres of its model's cells, never
 smoothed: through every centre's value exactly, never beyond the range of the centres around a
-point, never across cells that do not touch, and each point no triangle of touching cells covers
-keeps the value of the cell that contains it. Each column's uppermost cell is drawn up to the
-ground line, and nothing above it."""
+point, never across cells that do not touch. A point past the outermost centres is drawn as the
+field is level with its cell's centre, else in line with it, so the half-cell at a model's edge
+reads as no block; only a point none of those reaches keeps the value of the cell that contains
+it. Each column's uppermost cell is drawn up to the ground line as it is drawn at its top, and
+nothing above it."""
 
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ from mining_pipeline.products.section_interpolation import (
     centre_mesh,
     cut_cells,
     drawn,
+    edges,
     up_to_ground,
 )
 
@@ -45,16 +48,66 @@ def test_the_drawing_passes_through_every_centre_and_is_linear_between_them():
     assert (flat == 7.25).all()
 
 
-def test_beyond_the_outermost_centres_a_point_keeps_its_containing_cell():
+def test_past_the_outermost_centres_a_point_is_drawn_from_its_cells_centre_line():
+    """The half-cell between the outermost centres and a model's edge (above the top centres,
+    below the deepest, past the ends) is drawn as the field is level with, or in line with, the
+    centre of the cell holding each point: the edge of the triangles carried on to the cell's
+    edge, so it reads as no block of the cell's own value."""
+
     along, elevation = np.meshgrid([5.0, 15.0], [995.0, 985.0])
     along, elevation = along.ravel(), elevation.ravel()
     values = np.array([1.0, 3.0, 5.0, 7.0])
     mesh = centre_mesh(along, elevation, _squares(along, elevation, 10.0))
-    # Half a cell left of the first centre, above the top centres, and outside every cell.
-    located = mesh.locate([2.0, 10.0, 30.0], [995.0, 999.0, 995.0])
+    # Above the top centres halfway between them, half a cell left of the first centre halfway
+    # down, at the lower left corner, and outside every cell.
+    points = np.array([[10.0, 999.0], [2.0, 990.0], [1.0, 981.0], [30.0, 995.0]])
+    centre = np.array([[5.0, 995.0], [5.0, 995.0], [5.0, 985.0], [np.nan, np.nan]])
+    cell = np.array([1.0, 1.0, 5.0, np.nan])
+    located = mesh.locate(points[:, 0], points[:, 1])
     assert not located.inside.any()
-    assert drawn(located, values, [1.0, 3.0, np.nan]).tolist()[:2] == [1.0, 3.0]
-    assert np.isnan(drawn(located, values, [1.0, 3.0, np.nan])[2])
+    reach = edges(mesh, located, points[:, 0], points[:, 1], centre, np.isfinite(cell))
+    out = drawn(located, values, cell, reach=reach)
+    # Level with the top centres: between their 1 and 3. In line with the first column's
+    # centres: between its 1 and 5. In the corner: the corner cell's centre, 5.
+    assert out[:3] == pytest.approx([2.0, 3.0, 5.0])
+    assert np.isnan(out[3])
+    # With nothing to reach, a point keeps its cell's value, as it does in the cells' gaps.
+    assert drawn(located, values, cell)[:3].tolist() == [1.0, 1.0, 5.0]
+
+
+def test_the_coarse_cells_at_a_models_depth_are_drawn_on_from_the_deepest_centres():
+    """At depth a model's cells are largest: the band below their centres is drawn level with
+    them, varying along the section as they do, not as blocks of each cell's value."""
+
+    step = 2.5
+    a, z = np.meshgrid(
+        np.arange(0.0, 200.0, step) + step / 2, np.arange(800.0, 1000.0, step) + 1.25
+    )
+    a, z = a.ravel(), z.ravel()
+    # Two 100 m cells side by side (800-900 m) under a row of 25 m cells (900-1000 m deep 100 m
+    # across four rows), values rising along the section.
+    deep = z < 900.0
+    column = np.where(deep, np.floor(a / 100.0), np.floor(a / 25.0)).astype(int)
+    row = np.where(deep, 0, 1 + np.floor((z - 900.0) / 25.0)).astype(int)
+    cell = np.where(deep, column, 2 + row * 8 + column)
+    size = np.where(deep, 100.0, 25.0)
+    centre = np.c_[
+        (column + 0.5) * size, np.zeros(len(a)), np.where(deep, 850.0, 900.0 + (row - 0.5) * 25.0)
+    ]
+    value = np.where(deep, 10.0 + 20.0 * column, 10.0 + 20.0 * (column + 0.5) * 25.0 / 100.0)
+    out = cut_cells(
+        a, z, np.c_[a, np.zeros(len(a))], np.zeros(len(a), int), cell, centre, {"v": value},
+        step=step,
+    )["v"]  # fmt: skip
+    band = np.isclose(z, 801.25)
+    shown = dict(zip(np.round(a[band], 2), out[band], strict=True))
+    # Below the deepest centres the drawing is the line between them: 10 at 50 m, 30 at 150 m,
+    # 20 halfway, not the 10 and 30 of the two blocks meeting at 100 m.
+    assert shown[51.25] == pytest.approx(10.0 + 20.0 * 1.25 / 100.0)
+    assert shown[98.75] == pytest.approx(10.0 + 20.0 * 48.75 / 100.0)
+    assert shown[101.25] == pytest.approx(10.0 + 20.0 * 51.25 / 100.0)
+    # Every pixel is drawn, and nothing leaves the range of the cells.
+    assert np.isfinite(out).all() and value.min() <= out.min() <= out.max() <= value.max()
 
 
 def test_no_triangle_joins_cells_that_do_not_touch():
@@ -97,7 +150,8 @@ def test_a_cut_section_interpolates_each_model_among_its_own_cells():
     # Between the first model's centres at 5 and 15 m along, linear.
     assert shown[6.25] == pytest.approx(1.0 + 2.0 * 1.25 / 10.0)
     assert shown[13.75] == pytest.approx(1.0 + 2.0 * 8.75 / 10.0)
-    # Past a model's last centre each pixel keeps its cell's value, never a blend of the two.
+    # Past a model's last centre each pixel is drawn in line with its cell's centre, never a
+    # blend of the two models.
     assert shown[18.75] == 3.0 and shown[21.25] == 100.0
     assert shown[28.75] == pytest.approx(100.0 + 200.0 * 3.75 / 10.0)
     # At a cut cell's centre in the section the drawing is the cell's own value, and halfway up
@@ -114,9 +168,9 @@ def test_a_cut_section_interpolates_each_model_among_its_own_cells():
 
 def test_each_column_s_uppermost_cell_is_drawn_up_to_the_ground_and_nothing_above_it():
     """The cells follow the terrain in steps under a ground line that slopes between them: no
-    pixel between the ground and the model below it is blank, each takes its column's
-    uppermost cell's value, a pixel inside a cell keeps its drawn value, and no pixel above the
-    ground is drawn."""
+    pixel between the ground and the model below it is blank, each takes the drawing at the top
+    of its column's uppermost cell, a pixel inside a cell keeps its drawn value, and no pixel
+    above the ground is drawn."""
 
     elevation = np.arange(950.0, 1000.0, 2.5) + 1.25
     along = np.arange(0.0, 40.0, 2.5) + 1.25
@@ -132,13 +186,16 @@ def test_each_column_s_uppermost_cell_is_drawn_up_to_the_ground_and_nothing_abov
     below = elevation[:, None] <= ground[None, :]
     # Nothing above the ground; nothing blank between the ground and the model below it.
     assert np.isnan(out[~below]).all() and np.isfinite(out[below]).all()
-    # Inside the cells the drawing is unchanged; above them each pixel takes its column's
-    # uppermost cell, the 980-990 m cell.
+    # Inside the cells the drawing is unchanged; above them each pixel takes the drawing at
+    # the top of its column's uppermost cell, the 980-990 m cell.
     assert np.array_equal(out[held & below], shown[held & below])
     gap = below & ~held
     assert gap[:, along < 30.0].any() and not gap[:, along > 30.0].any()
     columns = np.nonzero(gap)[1]
-    assert np.array_equal(out[gap], 10.0 * np.floor(along[columns] / 10.0) + 98.0)
+    assert np.array_equal(out[gap], 10.0 * np.floor(along[columns] / 10.0) + 98.5)
+    # Where nothing is drawn at a column's top, its uppermost cell's own value.
+    bare = up_to_ground(np.where(held, np.nan, shown), cell, elevation, ground)
+    assert np.array_equal(bare[gap], 10.0 * np.floor(along[columns] / 10.0) + 98.0)
     # A column no cell reaches stays blank, and a grid laid pixel by pixel is read alike.
     outside = along[None, :] < 5.0
     empty = up_to_ground(

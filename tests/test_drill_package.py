@@ -477,6 +477,45 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
     assert ["chargeable threshold" in keys[page] for page in longs] == [True, False, False]
 
 
+def test_a_long_section_page_stops_where_its_model_ends(tmp_path, monkeypatch):
+    """A 2.5-D IP model ends a few hundred metres down while the page's frame reaches deeper:
+    each page is drawn no deeper than its model fills every column, its panel cut short at the
+    same scale with its top kept, and its title says how deep it reaches."""
+
+    from mining_pipeline.products import drill_package_long, sheet_package
+    from tests.helpers.sheets import record
+
+    panels = record(monkeypatch)
+    words: dict[str, list[str]] = {}
+    saving = sheet_package.save_sheet
+
+    def keeping_words(figure, destination, **kwargs):
+        words[destination.name] = [text.get_text() for text in figure.texts]
+        return saving(figure, destination, **kwargs)
+
+    monkeypatch.setattr(sheet_package, "save_sheet", keeping_words)
+    # Every model on the page ends halfway down its frame.
+    monkeypatch.setattr(
+        drill_package_long,
+        "filled_floor",
+        lambda values, z, step: float(np.asarray(z)[len(z) // 2]),
+    )
+    spec, run = _synthetic_run(tmp_path)
+    out = tmp_path / "package"
+    execute(spec, run, out, area="Test", declination_date="2026-10-28", dpi=30)
+    facts = json.loads(
+        (out / "package" / "Test_Drill_Design_Package_Facts.json").read_text("utf-8")
+    )
+    (page, *_) = [page for page in facts["pages"] if "_Long_Section_" in page]
+    (panel,) = [p for p in panels if p.sheet == page and p.title]
+    x0, x1, z0, z1 = panel.limits
+    # Still at true scale, the panel's height now the model's depth.
+    assert (x1 - x0) / panel.drawn[2] == pytest.approx((z1 - z0) / panel.drawn[3], rel=1e-3)
+    assert panel.drawn[3] < 0.6 * drill_package_long.LONG_PANEL[3] * panel.page[1]
+    assert "ground to the model's base, " in words[page][0]
+    assert "m below its lowest ground, true scale (1:1)" in words[page][0]
+
+
 def test_declared_holes_are_drawn_in_the_order_given_and_the_first_is_the_best(tmp_path):
     spec, run = _synthetic_run(tmp_path)
     out = tmp_path / "package"
@@ -1621,7 +1660,7 @@ def test_the_ip_panels_draw_through_each_cell_centre_linear_between_on_the_packa
     """The IP panels are drawn interpolated between the line's cell centres in its station and
     elevation, on the package's ground: at a centre the drawn value is the cell's, between two
     centres it is linear (resistivity in log10), and beyond the outermost centres each pixel
-    keeps its containing cell's value."""
+    is drawn level with, or in line with, its cell's centre."""
 
     from mining_pipeline.products.drill_package_sections import ip_section_cells
 
@@ -1641,9 +1680,11 @@ def test_the_ip_panels_draw_through_each_cell_centre_linear_between_on_the_packa
     assert rho[2, 1] == pytest.approx(np.sqrt(100.0 * 1000.0))
     # The square's middle lies on one diagonal or the other, halfway between its two corners.
     assert charge[2, 2] in (pytest.approx((2.0 + 11.0) / 2), pytest.approx((30.0 + 7.0) / 2))
-    # Half a cell beyond the first centre, and above the top centres, nothing is invented.
-    assert charge[:, 0].tolist() == [2.0, 2.0, 2.0, 7.0]
-    assert charge[0].tolist() == fields["chargeability_mv_v"][0].tolist()
+    # Half a cell beyond the first centre each pixel is drawn in line with its cell's centre (at
+    # 995 m halfway between its 2 and 7), and above the top centres level with them (at 100 m
+    # halfway between 2 and 30): nothing beyond the range of the cells around it.
+    assert charge[:, 0] == pytest.approx([2.0, 2.0, 4.5, 7.0])
+    assert charge[0] == pytest.approx([2.0, 2.0, 16.0, 30.0])
 
 
 def test_the_ip_panels_draw_each_column_s_uppermost_cell_up_to_the_package_ground():
@@ -1812,11 +1853,12 @@ def test_the_susceptibility_is_drawn_through_each_cut_cell_s_centre_and_linear_b
     for x in (13.75, 36.25, 61.25):
         for z in (913.75, 936.25, 961.25):
             assert at(shown, x, z) == pytest.approx(chi(x, z))
-    # Past the first and last centres along (12.5 and 87.5 m) and the top and bottom ones, each
-    # pixel keeps the cell holding it.
-    assert at(shown, 1.25, 936.25) == pytest.approx(chi(12.5, 937.5))
-    assert at(shown, 98.75, 913.75) == pytest.approx(chi(87.5, 912.5))
-    assert at(shown, 36.25, 973.75) == pytest.approx(chi(37.5, 962.5))
+    # Past the first and last centres along (12.5 and 87.5 m) each pixel is drawn in line with
+    # its cell's centre, and above the top centres (962.5 m) level with it: the plane carried on
+    # to the model's edge, not a block of the cell's value.
+    assert at(shown, 1.25, 936.25) == pytest.approx(chi(12.5, 936.25))
+    assert at(shown, 98.75, 913.75) == pytest.approx(chi(87.5, 913.75))
+    assert at(shown, 36.25, 973.75) == pytest.approx(chi(36.25, 962.5))
     assert np.nanmin(shown) >= np.nanmin(cells) and np.nanmax(shown) <= np.nanmax(cells)
     # The cells under each pixel are the containing cells', as the calculation reads them.
     assert set(np.round(np.unique(cells), 9)) == set(
@@ -1830,7 +1872,7 @@ def test_the_susceptibility_is_drawn_through_each_cut_cell_s_centre_and_linear_b
 
 def test_the_susceptibility_is_drawn_up_to_the_ground_over_the_model_s_top(tmp_path):
     """Where the package's ground stands above a magnetic model's top cells, each column's
-    uppermost cell is drawn up to the ground and nothing above it."""
+    drawing at its top is carried up to the ground, and nothing is drawn above it."""
 
     import pyvista as pv
 
@@ -1867,7 +1909,8 @@ def test_the_susceptibility_is_drawn_up_to_the_ground_over_the_model_s_top(tmp_p
     gap = (fzs > 975.0) & (fzs <= 985.0)
     assert gap.any()
     for column, x in enumerate(fxs):
-        top = 0.001 * (np.floor(x / 25.0) * 25.0 + 12.5) + 0.0001 * 62.5
+        # Level with the top cells' centres (962.5 m), linear between them along.
+        top = 0.001 * np.clip(x, 12.5, 87.5) + 0.0001 * 62.5
         assert shown[gap, column] == pytest.approx(np.full(gap.sum(), top))
         assert np.isnan(shown[fzs > 985.0, column]).all()
         assert np.isfinite(shown[fzs <= 985.0, column]).all()
