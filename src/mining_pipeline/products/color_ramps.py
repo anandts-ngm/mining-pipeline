@@ -32,7 +32,7 @@ import numpy as np
 RGB = tuple[float, float, float]
 Stop = tuple[float, str]
 
-STYLE_VERSION = "4.0.0"
+STYLE_VERSION = "5.0.0"
 PALETTE_VERSION = (
     f"matplotlib-{matplotlib.__version__}; cmcrameri-{importlib.metadata.version('cmcrameri')}"
 )
@@ -46,6 +46,17 @@ CRAMERI_REFERENCE = "https://doi.org/10.5281/zenodo.1243862"
 #: Australia and the USGS: cold blues for lows, green and yellow through the middle, red for
 #: highs and magenta for the peaks beyond red.
 GEOPHYSICS_RAINBOW_REFERENCE = "Geosoft Oasis montaj default magnetics colour table (clra128)"
+#: Its eight equally spaced stops: indigo, blue, teal, green, yellow, orange, red and magenta.
+GEOPHYSICS_RAINBOW = (
+    (0.0, "#210d70"),
+    (1 / 7, "#1c5cc2"),
+    (2 / 7, "#29adb8"),
+    (3 / 7, "#5ccc59"),
+    (4 / 7, "#d9e033"),
+    (5 / 7, "#f58c1c"),
+    (6 / 7, "#d92121"),
+    (1.0, "#b826a1"),
+)
 
 
 @dataclass(frozen=True)
@@ -78,28 +89,20 @@ class Palette:
 #: The registered palettes, keyed by the kind of data each one draws.
 PALETTES = {
     "signed_geophysics": Palette("RdBu_r", COLORBREWER_REFERENCE, diverging=True),
-    # The traditional geophysics rainbow (GEOPHYSICS_RAINBOW_REFERENCE): eight equally spaced
-    # stops, indigo, blue, teal, green, yellow, orange, red and magenta. It is not perceptually
+    # The traditional geophysics rainbow (GEOPHYSICS_RAINBOW_REFERENCE). It is not perceptually
     # uniform; it is kept for the magnetic field maps because exploration readers compare them
     # with the contractors' and survey agencies' sheets drawn this way.
     "magnetic_field": Palette(
-        "geophysics rainbow",
-        GEOPHYSICS_RAINBOW_REFERENCE,
-        table=(
-            (0.0, "#210d70"),
-            (1 / 7, "#1c5cc2"),
-            (2 / 7, "#29adb8"),
-            (3 / 7, "#5ccc59"),
-            (4 / 7, "#d9e033"),
-            (5 / 7, "#f58c1c"),
-            (6 / 7, "#d92121"),
-            (1.0, "#b826a1"),
-        ),
+        "geophysics rainbow", GEOPHYSICS_RAINBOW_REFERENCE, table=GEOPHYSICS_RAINBOW
     ),
     "signed_terrain": Palette("BrBG", COLORBREWER_REFERENCE, diverging=True),
-    # Crameri's lapaz reversed: low susceptibility near-white, the most magnetic ground deep
-    # indigo, so the strongest bodies stand out on the white sheets most of them are drawn on.
-    "susceptibility": Palette("cmc.lapaz_r", CRAMERI_REFERENCE, label="lapaz reversed"),
+    # The magnetic field maps' rainbow, low susceptibility indigo and the most magnetic ground
+    # red to magenta, so every magnetic quantity reads alike, maps, sections, slices and the 3-D
+    # view's shells (the owner's choice of 19 November 2026; lapaz reversed before), as Oasis
+    # montaj and VOXI draw susceptibility models. Like the maps it is not perceptually uniform.
+    "susceptibility": Palette(
+        "geophysics rainbow", GEOPHYSICS_RAINBOW_REFERENCE, table=GEOPHYSICS_RAINBOW
+    ),
     "chargeability": Palette("plasma"),
     "resistivity": Palette("viridis"),
     "geochemistry": Palette("YlOrRd", COLORBREWER_REFERENCE),
@@ -121,9 +124,8 @@ PALETTE_NAMES = {key: palette.name for key, palette in PALETTES.items()}
 #: The colour of every drill-hole trace in every 3-D view: neon magenta, the sRGB red and blue
 #: primaries at full strength. Of the neon colours compared it lies farthest (CIEDE2000) from
 #: every palette a view draws data in: 39 from YlOrRd, so a trace never reads as a pXRF class
-#: or a surface sample; 36 from viridis (resistivity), 20 from plasma (chargeability), 21 from
-#: lapaz (susceptibility), 18 from the geophysics rainbow (magnetic drapes, whose peaks are a
-#: darker magenta), 29 from RdBu_r (magnetic derivatives), 32 from the terrain and hillshade
+#: or a surface sample; 36 from viridis (resistivity), 20 from plasma (chargeability), 18 from
+#: the geophysics rainbow (magnetic drapes and susceptibility, whose peaks are a darker magenta), 29 from RdBu_r (magnetic derivatives), 32 from the terrain and hillshade
 #: greys and 13 from the nearest geology unit colour (tab20b's pink). Neon blue lies 11 from
 #: RdBu_r and 9 from the geology colours, neon green 11 from viridis.
 DRILL_TRACE_COLOUR = "#ff00ff"
@@ -134,11 +136,11 @@ DRILL_TRACE_HALO = "#1a0420"
 #: hole-value run has classed amber. They are drawn dashed, so a planned path never reads as a
 #: drilled one, and each lies far (CIEDE2000) from the drilled traces' magenta and from every
 #: palette a view draws data in. Aquamarine: 58 from magenta, 22 from viridis (resistivity),
-#: 37 from plasma (chargeability), 27 from lapaz (susceptibility), 18 from the geophysics
-#: rainbow (magnetic drapes), 23 from RdBu_r (magnetic derivatives), 28 from YlOrRd (samples
+#: 37 from plasma (chargeability), 18 from the geophysics rainbow (magnetic drapes and
+#: susceptibility), 23 from RdBu_r (magnetic derivatives), 28 from YlOrRd (samples
 #: and pXRF classes), 25 from the hillshade greys, 21 from the terrain palette and 18 from the
-#: nearest geology unit colour. Periwinkle: 25, 22, 31, 14, 17, 15, 46, 27, 30 and 10. Amber:
-#: 63, 32, 17, 24, 14, 23, 17, 26, 15 and 11. The three lie at least 46 from one another. The
+#: nearest geology unit colour. Periwinkle: 25, 22, 31, 17, 15, 46, 27, 30 and 10. Amber: 63,
+#: 32, 17, 14, 23, 17, 26, 15 and 11. The three lie at least 46 from one another. The
 #: rainbow spans nearly every hue, so these are the bright colours left farthest from it; the
 #: electric blue used before lay 11 from its blues. The drill packages' green best hole is not
 #: kept here: green lies 12 from viridis; a view draws the best hole of each drill calculation
@@ -178,8 +180,8 @@ PROPOSED_SURVEY_COLOURS = {"ip": "#550011", "magnetics": "#119966", "soil": "#ff
 #: traces' magenta, 27 from the resource holes' aquamarine, 26 from the exploration holes'
 #: periwinkle and 54 from the unclassed amber; 66, 55 and 42 from the programme trenches, 53
 #: from the historical trenches' brown and 63 from the licence boundary's red. It lies nearer
-#: the ground images' palettes (8 from RdBu_r's blues, 14 from the geophysics rainbow, 18 from
-#: lapaz), which are drawn on the ground and not as solids.
+#: the ground images' palettes (8 from RdBu_r's blues, 14 from the geophysics rainbow), which are
+#: drawn on the ground and not as solids.
 COINCIDENCE_COLOUR = "#40c8ff"
 
 #: Matplotlib's categorical palettes for classes without a legend of their own: the first up to

@@ -6,6 +6,7 @@ grade model against the downhole groups, and every declared sensitivity variant.
 """
 
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -386,7 +387,15 @@ def test_a_nudengiin_khar_target_needs_independent_evidence_to_coincide(stem):
         for name, source in choice["targets"]["sources"].items():
             if source is None:
                 continue
-            assert source["reliability"] < cutoff, (name, source["reliability"])
+            # A source of several features (the modelled structure) commits, at most, what
+            # all of them together would: one less the chance that none holds.
+            features = source.get("features") or {}
+            reliability = (
+                1.0 - math.prod(1.0 - feature["reliability"] for feature in features.values())
+                if features
+                else source["reliability"]
+            )
+            assert reliability < cutoff, (name, reliability)
             # Only the satellite source requires a prior count, which no fit uses here.
             assert "fit_prior_count" not in source or name == "satellite", name
         search = choice["designs"]["search"]
@@ -396,7 +405,7 @@ def test_a_nudengiin_khar_target_needs_independent_evidence_to_coincide(stem):
     # the area's own magnetic models, and sections that one run of the licence's lines inverted,
     # with the ensemble a drill calculation reads.
     for model in spec["geophysics"]["magnetics"]["models"]:
-        assert re.search(rf"/runs/nkh-mag-3d-{area}-\d{{8}}-r\d+/", model["pattern"])
+        assert re.search(rf"/runs/nkh-mag-3d-{area}-(?:[a-z]+-)?\d{{8}}-r\d+/", model["pattern"])
     sections = spec["geophysics"].get("ip", {}).get("section_models", [])
     runs = {path.split("/runs/")[1].split("/")[0] for path in sections}
     assert len(runs) == 1 and runs.pop().startswith("nkh-ip-lines-")

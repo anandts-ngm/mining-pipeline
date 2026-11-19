@@ -708,60 +708,6 @@ def test_a_section_along_a_line_spans_the_line_at_one_true_scale():
     assert deep == pytest.approx((0, 600, 500, 800)) and shallow == pytest.approx(deep)
 
 
-def test_a_row_of_panels_cut_short_draws_the_row_below_up_under_it():
-    """Two rows of two panels: where the upper row is cut short at its model's base, the lower
-    row moves up under it at the slots' own spacing, its size and limits kept; where it is not,
-    nothing moves."""
-
-    from mining_pipeline.products.ip_package import _stacked
-
-    slots = ((0.05, 0.86, 0.37, 0.30), (0.05, 0.50, 0.37, 0.30))
-    slots += ((0.53, 0.86, 0.37, 0.30), (0.53, 0.50, 0.37, 0.30))
-    # The upper row cut to 0.12 and 0.10 high, its tops kept at 0.86; the lower to 0.12.
-    rects = [(0.05, 0.74, 0.37, 0.12), (0.05, 0.38, 0.37, 0.12)]
-    rects += [(0.53, 0.76, 0.37, 0.10), (0.53, 0.38, 0.37, 0.12)]
-    placed = [(rect, f"s{i}", (i,)) for i, rect in enumerate(rects)]
-    out = _stacked(slots, placed)
-    assert [item[0] for item in out[0::2]] == [rects[0], rects[2]]
-    # The slots leave 0.06 between the rows; the deeper upper panel's foot is at 0.74.
-    for item, rect in zip(out[1::2], rects[1::2], strict=True):
-        assert item[0][1] + item[0][3] == pytest.approx(0.74 - 0.06)
-        assert item[0][2:] == rect[2:] and item[0][0] == rect[0]
-    assert [item[1:] for item in out] == [item[1:] for item in placed]
-    # Panels that fill their slots stay where they are.
-    whole = [((left, top - height, width, height), "s", ()) for left, top, width, height in slots]
-    assert _stacked(slots, whole) == whole
-
-
-def test_a_panel_is_cut_short_where_its_model_ends_at_the_same_scale():
-    """A long line's slot holds more depth than its model reaches: the panel stops at the
-    model's base, its top and its scale kept, rather than run on blank below the last cells."""
-
-    from mining_pipeline.products.ip_section_display import (
-        filled_floor,
-        line_views,
-        scale_denominator,
-    )
-
-    size = (10.0, 5.0)
-    slot = (0.1, 0.5, 0.4, 0.4)
-    ((whole, view),) = line_views([(0, 3000, 500, 800)], [slot], size)
-    ((cut, short),) = line_views([(0, 3000, 500, 800)], [slot], size, [200.0])
-    assert view[2] == pytest.approx(-700) and short == pytest.approx((0, 3000, 200, 800))
-    # The top stays where it was; the height is the model's depth at the page's scale.
-    assert cut[1] + cut[3] == pytest.approx(whole[1] + whole[3]) and cut[2] == whole[2]
-    assert cut[3] / whole[3] == pytest.approx((800 - 200) / (800 + 700))
-    assert scale_denominator(short[:2], cut, size) == scale_denominator(view[:2], whole, size)
-    # A floor the slot does not reach changes nothing.
-    assert line_views([(0, 3000, 500, 800)], [slot], size, [-900.0]) == [(whole, view)]
-    # A model whose base steps with the ground fills every column down to its highest step.
-    z = np.arange(901.25, 1000.0, 2.5)
-    values = np.where(z[:, None] >= np.array([910.0, 930.0, 920.0])[None, :], 1.0, np.nan)
-    assert filled_floor(values, z, 2.5) == pytest.approx(931.25 - 1.25)
-    assert filled_floor(values[::-1], z[::-1], 2.5) == pytest.approx(930.0)
-    assert filled_floor(np.full((3, 2), np.nan), [1.0, 2.0, 3.0], 2.5) is None
-
-
 def _refined_cells() -> pd.DataFrame:
     """A tree mesh's cells as a 2.5-D run writes them: one 20 m cell beside four 10 m cells under
     a surface at 1000 m, the mesh laid from 3.7 m along, off every 2.5 m display step."""
@@ -820,10 +766,39 @@ def _grid_line():
     return line, cells
 
 
+def test_a_section_is_run_flush_to_its_panels_foot_with_its_model_base_kept():
+    """A panel at true scale reaches below the model's last cells: the section is drawn down to
+    the panel's foot, each column's deepest cell carried on below it, nothing above the ground,
+    the cells under the added rows none, and the model's base kept for the page's dashed line."""
+
+    from mining_pipeline.products.ip_section_display import flush, line_section
+
+    line, _cells = _grid_line()
+    s = line_section(line)
+    low = float(s.z.min()) - 40.0
+    out = flush(s, low)
+    assert out.z.min() <= low + 2.5 and np.all(np.diff(out.z) > 0)
+    below = out.z[:, None] <= out.ground[None, :]
+    added = out.z < s.z.min()
+    for name in ("chargeability", "resistivity"):
+        drawn = out.fields[name]
+        assert np.isfinite(drawn[below]).all() and np.isnan(drawn[~below]).all()
+        # Each added row repeats the column's deepest drawn value; a column no cell reaches (past
+        # the last electrode) takes its row's nearest drawn one.
+        deepest = s.fields[name][int(np.argmin(s.z))]
+        reached = np.isfinite(deepest)
+        assert reached.any() and np.allclose(drawn[added][:, reached], deepest[None, reached])
+        assert np.isnan(out.cell_fields[name][added]).all()
+        assert out.base is not None
+        assert np.allclose(out.base[name][reached], s.z.min() - 1.25)
+        assert np.isnan(out.base[name][~reached]).all()
+
+
 def test_a_section_is_drawn_through_every_cell_centre_and_linear_between_them():
     """Interpolated for display between the cells' centres: at a centre the drawn value is the
     cell's own, between two centres it is linear (resistivity in log10), beyond the outermost
-    centres each point keeps its containing cell's value and above the ground nothing is drawn.
+    centres each point is drawn from its cell's centre line and above the ground nothing is
+    drawn.
     The cell under each pixel is kept beside the drawing for every quoted value."""
 
     from mining_pipeline.products.ip_section_display import line_section
@@ -1286,12 +1261,13 @@ def test_each_line_page_spans_its_line_at_the_true_scale_it_states(tmp_path, mon
             denominator = (x1 - x0) / (panel.drawn[2] * 0.0254)
             assert stated and stated == pytest.approx([denominator] * len(stated), rel=1e-3)
     # A joint 3-D page's notes start under its lowest panel and none is cut off.
-    from mining_pipeline.products.ip_package import NOTES_BELOW_PANEL
+    from mining_pipeline.products.ip_package import NOTES_BELOW_PANEL, NOTES_TOP
 
     page = next(name for name in labels if name.endswith("Line_L1_3D_Model.png"))
     lowest = min(p.drawn[1] for p in panels if p.sheet == page and p.title) / panels[0].page[1]
     body = [(y, text) for y, text in notes[page] if y < lowest]
-    assert body and max(y for y, _ in body) <= lowest - NOTES_BELOW_PANEL + 1e-6
+    top = max(NOTES_TOP, lowest - NOTES_BELOW_PANEL)
+    assert body and max(y for y, _ in body) <= top + 1e-6
     assert "..." not in [text for _, text in body]
 
 

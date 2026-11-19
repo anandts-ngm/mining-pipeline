@@ -48,6 +48,7 @@ __all__ = [
     "Barycentric",
     "CentreMesh",
     "Reach",
+    "carried",
     "centre_mesh",
     "cut_cells",
     "drawn",
@@ -284,6 +285,61 @@ def drawn(
         fill(reach.in_line)
         fill(reach.at)
     return np.where(held & np.isfinite(between), between, cell_values)
+
+
+def carried(shown, elevation, ground, *, step: float) -> tuple[np.ndarray, np.ndarray]:
+    """A section's drawn field run flush to its panel's frame, and where its model ends.
+
+    ``shown`` is the field as drawn (:func:`up_to_ground`), one row per ``elevation`` (in any
+    order) and one column per ``ground`` elevation, on pixels ``step`` metres a side. A panel at
+    true scale reaches further than a model whose cells end above its foot or short of its
+    sides, and left blank that part read as a gap in the figure (the owner's request of
+    19 November 2026 for panels filled flush). Each column's deepest drawn pixel is carried down
+    to the panel's foot; each row's nearest drawn pixel fills the columns it leaves blank (beyond
+    a line's end electrodes, or between two lines); and each column's highest drawn pixel is
+    carried up to the ground, half a pixel's reach above it as :func:`up_to_ground` draws it.
+    Nothing is drawn above the ground. Returns the field and each column's base, the bottom of
+    its deepest pixel drawn from the model (NaN where none is): below it the colours are the
+    model's deepest cells carried down, not model, which a page marks with a dashed line."""
+
+    shown = np.asarray(shown, float)
+    elevation = np.asarray(elevation, float)
+    ground = np.asarray(ground, float)
+    order = np.argsort(elevation, kind="stable")
+    grid = shown[order].copy()
+    z = elevation[order]
+    rows, columns = grid.shape
+    if not rows or not columns:
+        return shown.copy(), np.full(columns, np.nan)
+    drawn = np.isfinite(grid)
+    held = drawn.any(axis=0)
+    deepest = np.argmax(drawn, axis=0)
+    base = np.where(held, z[deepest] - step / 2.0, np.nan)
+    every = np.arange(columns)
+    down = (np.arange(rows)[:, None] < deepest[None, :]) & held[None, :]
+    grid = np.where(down, grid[deepest, every][None, :], grid)
+    # Across each row, the nearest drawn pixel on either side.
+    finite = np.isfinite(grid)
+    if finite.any() and not finite.all():
+        place = np.broadcast_to(every[None, :], grid.shape)
+        left = np.maximum.accumulate(np.where(finite, place, -1), axis=1)
+        right = np.minimum.accumulate(np.where(finite, place, columns)[:, ::-1], axis=1)[:, ::-1]
+        gap_left = np.where(left >= 0, place - left, np.inf)
+        gap_right = np.where(right < columns, right - place, np.inf)
+        source = np.where(gap_left <= gap_right, left, right)
+        reached = ~finite & np.isfinite(np.minimum(gap_left, gap_right))
+        row_index = np.broadcast_to(np.arange(rows)[:, None], grid.shape)
+        grid[reached] = grid[row_index[reached], source[reached]]
+    below = (z[:, None] <= ground[None, :]) | (z[:, None] - step / 2.0 < ground[None, :])
+    finite = np.isfinite(grid) & below
+    if finite.any():
+        top = rows - 1 - np.argmax(finite[::-1], axis=0)
+        up = below & (np.arange(rows)[:, None] > top[None, :]) & finite.any(axis=0)[None, :]
+        grid = np.where(up, grid[top, every][None, :], grid)
+    grid[~below] = np.nan
+    out = np.empty_like(grid)
+    out[order] = grid
+    return out, base
 
 
 def up_to_ground(shown, cell_values, elevation, ground, held=None, *, reach=0.0) -> np.ndarray:

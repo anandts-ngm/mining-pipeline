@@ -58,11 +58,13 @@ from mining_pipeline.products.ip_package_outputs import (
     set_aside_words,
 )
 from mining_pipeline.products.ip_section_display import (
+    BASE_LINE,
     CONTOUR_DASHES,
     DEPTH_MARGIN,
     DISPLAY_STEP_M,
     DOI_LINE,
     DOI_MEDIAN_STATIONS,
+    FLUSH_WORDS,
     HALO,
     INTERPOLATED_WORDS,
     Section,
@@ -70,7 +72,7 @@ from mining_pipeline.products.ip_section_display import (
     crop,
     decade_ticks,
     doi_window,
-    filled_floor,
+    flush,
     line_section,
     line_views,
     scale_denominator,
@@ -342,7 +344,7 @@ NOTES_TOP = 0.15
 NOTES_BELOW_PANEL = 0.075
 
 
-def _layout(slots, sections: Sequence[Section], floors=None):
+def _layout(slots, sections: Sequence[Section]):
     """The panels of one line's page, at one true scale, the same along the line and in depth:
     sections are never exaggerated vertically, so a body's shape and dip read as they are in
     the ground.
@@ -353,9 +355,8 @@ def _layout(slots, sections: Sequence[Section], floors=None):
     fit their slots (``ip_section_display.line_views``): the line fills its slot's width, or,
     where its depth needs more height than the slot has, the panel is narrowed to the line;
     nothing past the line's ends is drawn. Where a slot holds more depth at that scale, the
-    panel shows more ground below the section, under its DOI line, down to its model's
-    ``floors`` (one per section, :func:`ip_section_display.filled_floor`), where it is cut short.
-    Returns each panel's rectangle and its (x, z) limits in metres.
+    panel shows more ground below the section, under its DOI line, its model run flush to its
+    foot (:func:`_fit`). Returns each panel's rectangle and its (x, z) limits in metres.
     """
 
     half = DISPLAY_STEP_M / 2
@@ -365,58 +366,24 @@ def _layout(slots, sections: Sequence[Section], floors=None):
     for s in sections:
         x0, z1 = float(s.x[0]) - half, float(s.z[-1]) + half
         windows.append((x0, x0 + s.x_span, z1 - deepest, z1))
-    views = line_views(windows, rects, map_sheets.SHEET_SIZE_IN, floors)
+    views = line_views(windows, rects, map_sheets.SHEET_SIZE_IN)
     return [(rect, (view[:2], view[2:])) for rect, view in views]
 
 
 def _fit(slots, fulls: Sequence[Section], *, joint: bool = False):
     """Each whole section of ``fulls`` placed in its slot (:func:`_layout`): the scale is set by
     the sections cut to their depth of investigation and margin (each its own, or with
-    ``joint`` the deepest of them all), and each is drawn as deep as its panel then reaches and
-    its model is drawn, every column filled (:func:`ip_section_display.filled_floor`, the higher
-    of its two fields'). Returns (rectangle, section to draw, limits) per panel."""
+    ``joint`` the deepest of them all), and each is drawn as deep as its panel then reaches, its
+    model run flush to the panel's foot below its last cells (``ip_section_display.flush``), so
+    every panel of a page fills its slot. Returns (rectangle, section to draw, limits) per
+    panel."""
 
     windows = [doi_window(*fulls)] * len(fulls) if joint else [doi_window(f) for f in fulls]
     shown = [crop(full, *window) for full, window in zip(fulls, windows, strict=True)]
-    floors = [_floor(full) for full in fulls]
-    return _stacked(
-        slots,
-        [
-            (rect, crop(full, min(limits[1][0], window[0]), window[1]), limits)
-            for (rect, limits), full, window in zip(
-                _layout(slots, shown, floors), fulls, windows, strict=True
-            )
-        ],
-    )
-
-
-def _stacked(slots, placed):
-    """``placed`` (:func:`_fit`) with each row of panels moved up under the row above it, at
-    the slots' own spacing, where that row was cut short at its model's base: a long shallow
-    line's panels are short at the scale its length sets, and left in their slots they would
-    leave a band of white between the rows. A row is the slots of one top; each keeps its
-    height, width and limits."""
-
-    out = list(placed)
-    tops = sorted({float(top) for _, top, _, _ in slots}, reverse=True)
-    for upper, lower in zip(tops, tops[1:], strict=False):
-        above = [i for i, slot in enumerate(slots) if float(slot[1]) == upper]
-        below = [i for i, slot in enumerate(slots) if float(slot[1]) == lower]
-        spacing = min(float(slots[i][1]) - float(slots[i][3]) for i in above) - lower
-        foot = min(out[i][0][1] for i in above)
-        rise = foot - spacing - lower
-        if rise > 1e-9:
-            for i in below:
-                (left, bottom, width, height), section, limits = out[i]
-                out[i] = ((left, bottom + rise, width, height), section, limits)
-    return out
-
-
-def _floor(s: Section) -> float | None:
-    """The deepest elevation both of a section's fields fill every column to."""
-
-    floors = [filled_floor(values, s.z, DISPLAY_STEP_M) for values in s.fields.values()]
-    return max((floor for floor in floors if floor is not None), default=None)
+    return [
+        (rect, flush(crop(full, min(limits[1][0], window[0]), window[1]), limits[1][0]), limits)
+        for (rect, limits), full, window in zip(_layout(slots, shown), fulls, windows, strict=True)
+    ]
 
 
 def _scale_words(placed) -> str:
@@ -461,6 +428,9 @@ def _draw_section(
             )  # fmt: skip
     clip_to_ground(axes, s.x, s.ground, *drawn)
     axes.plot(s.x, s.doi[name], zorder=4, **DOI_LINE)
+    base = (getattr(s, "base", None) or {}).get(name)
+    if base is not None and np.isfinite(base).any() and np.nanmax(base) > limits[1][0]:
+        axes.plot(s.x, base, zorder=4, **BASE_LINE)
     axes.plot(s.x, s.ground, color="black", lw=0.9, zorder=5)
     axes.plot(
         s.stations, s.station_ground, ls="none", marker="|", markersize=3, color="black",
@@ -553,8 +523,8 @@ def _line_notes(c: _Context, line, s: Section, scale: str) -> list[str]:
         "scale at which it fills their width, narrower where its depth needs more height than "
         f"they have; drawn at least to {DEPTH_MARGIN:.0%} of the section's elevation range below "
         "its deepest DOI and as deep as the panel then holds, in full colour; below the DOI line "
-        "the model is the inversion's reference model rather than the readings'. Ground: the "
-        "model's surface "
+        "the model is the inversion's reference model rather than the readings'. "
+        f"{FLUSH_WORDS}. Ground: the model's surface "
         f"({Path(str(meta.get('terrain_source') or 'station elevations')).stem}); ticks: "
         f"electrodes. Sections {INTERPOLATED_WORDS}.",
         "Run record: decision use "
@@ -623,7 +593,7 @@ def _volume_line_sheet(c: _Context, line, volume):
             else "."
         )
         + f" Both {INTERPOLATED_WORDS}, the 3-D model's between the centres of the cells the "
-        "plane cuts.",
+        f"plane cuts. {FLUSH_WORDS}.",
         f"Both on the line's own colour stretch, so one colour is one value in both models: "
         f"chargeability {_palette('chargeability')}, linear {_value(charge.minimum)}-"
         f"{_value(charge.maximum)} mV/V; resistivity {_palette('resistivity')}, logarithmic "

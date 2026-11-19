@@ -19,9 +19,7 @@ from mining_pipeline.core.drilling.package_scene import PackageScene, composite_
 from mining_pipeline.products.drill_package_sections import (
     A4L,
     COMPOSITE_CMAP,
-    DISPLAY_STEP_M,
     OPTION_COLOUR,
-    PANEL_FIELDS,
     PANEL_QUANTITIES,
     REGION_COLOUR,
     PackageDrawing,
@@ -37,7 +35,6 @@ from mining_pipeline.products.drill_package_sections import (
 from mining_pipeline.products.ip_section_display import (
     CONTOUR_DASHES,
     DOI_LINE,
-    filled_floor,
     line_views,
     scale_denominator,
 )
@@ -161,11 +158,10 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
     """The page of ``ls`` for one quantity (``kind``, a key of ``PANEL_QUANTITIES``): its panel
     across the page at true scale with its colour bar, the notes above it and the key below.
 
-    The three pages of a long section share its frame, but each quantity's model reaches its own
-    depth: a 2.5-D IP model stops a few hundred metres down, its base stepping with the ground,
-    while a 3-D magnetic model runs far deeper. A page is drawn no deeper than its model fills
-    every column (``ip_section_display.filled_floor``), its panel cut short at the same scale with
-    its top kept, rather than run on blank below the model."""
+    The three pages of a long section share its frame, though each quantity's model reaches its
+    own depth and extent: a 2.5-D IP model stops a few hundred metres down and at its line's end
+    electrodes, a 3-D magnetic model runs far deeper. Each panel is filled flush to the frame
+    past its model (``drill_package_sections.draw_panel``), its model's base dashed."""
 
     S = D.scene
     sec = ls.sec
@@ -181,17 +177,6 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
     ax = fig.add_axes(ls.panel)
     cax = ax.inset_axes((1.01, 0.0, 0.012, 1.0))
     draw_panel(ax, cax, D, sec, kind, long_section=True, window=S.settings.long_window_m)
-    panel, (z0, z1) = ls.panel, sec.limits[2:]
-    floor = filled_floor(sec.fine[f"{PANEL_FIELDS[kind][0]}_display"], sec.fzs, DISPLAY_STEP_M)
-    if floor is not None and floor > z0:
-        left, bottom, width, height = panel
-        kept = height * (z1 - floor) / (z1 - z0)
-        panel = (left, bottom + height - kept, width, kept)
-        ax.set_position(panel)
-        ax.set_ylim(floor, z1)
-        z0 = floor
-    # The deepest the page reaches below the section's lowest ground, in whole tens of metres.
-    reached = 10 * math.floor((float(np.nanmin(sec.ground)) - z0) / 10)
     ax.set_title(textwrap.fill(f"{caption}; {doi_caption(D)}", 175), fontsize=6.4, loc="left")
     ax.set_xlabel(ls.axis, fontsize=6.2)
     L = next((L for L in S.ip_lines if L.line is sec.plane), None)
@@ -201,14 +186,10 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
     # The page holds about 118 characters of the bold title across. A longer title breaks after
     # the quantity, so a section's three pages break it alike, and the notes start below it.
     width = 118
-    depth = (
-        f"ground to at least {LONG_DEPTH_M:.0f} m below it"
-        if reached >= LONG_DEPTH_M
-        else f"ground to the model's base, {reached:.0f} m below its lowest ground"
-    )
     heading = [
         f"{S.title}: long section {ls.label}, {LONG_PAGE_WORDS[kind]},",
-        f"{depth}, true scale (1:1){S.at.replace(' at ', '; targets and designs at ')}",
+        f"ground to at least {LONG_DEPTH_M:.0f} m below it, true scale (1:1)"
+        f"{S.at.replace(' at ', '; targets and designs at ')}",
     ]
     if len(" ".join(heading)) <= width:
         heading = [" ".join(heading)]
@@ -223,12 +204,10 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
         va="top",
         wrap=True,
     )
-    # The key and the drilled-grade bars keep their place under the panel when it is cut short.
-    below = panel[1] - LONG_PANEL[1]
     fig.legend(
         handles=_key(S, kind),
         loc="upper left",
-        bbox_to_anchor=(LONG_PANEL[0], 0.13 + below),
+        bbox_to_anchor=(LONG_PANEL[0], 0.13),
         ncol=3,
         fontsize=6.0,
         frameon=False,
@@ -236,7 +215,7 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
     for i, el in enumerate([el for el in S.elements if el in D.composite_norms]):
         bar = plt.colorbar(
             plt.cm.ScalarMappable(norm=D.composite_norms[el], cmap=COMPOSITE_CMAP),
-            cax=fig.add_axes((0.64 + i * 0.085, 0.11 + below, 0.07, 0.012)),
+            cax=fig.add_axes((0.64 + i * 0.085, 0.11, 0.07, 0.012)),
             orientation="horizontal",
         )
         tidy_log_bar(bar, 5.5)

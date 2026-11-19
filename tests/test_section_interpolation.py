@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from mining_pipeline.products.section_interpolation import (
+    carried,
     centre_mesh,
     cut_cells,
     drawn,
@@ -111,6 +112,40 @@ def test_a_top_cell_standing_above_its_neighbours_is_drawn_on_from_the_edge_belo
     assert len({next(iter(values)) for values in by_column.values()}) == len(by_column)
     # Nothing leaves the range of the cells around it, and every point is drawn.
     assert np.isfinite(out).all() and value.min() <= out.min() <= out.max() <= value.max()
+
+
+def test_a_section_is_carried_flush_to_its_frame_below_and_beside_its_model():
+    """A panel reaches below a model's last cells and past its line's ends: each column's deepest
+    drawn pixel is carried down to the foot, each row's nearest drawn pixel out to the sides and
+    each column's highest drawn pixel up to the ground, nothing above it; each column's base is
+    the bottom of its deepest pixel drawn from the model."""
+
+    z = np.arange(900.0, 1000.0, 2.5) + 1.25
+    ground = np.array([990.0, 990.0, 995.0, 995.0, 998.0])
+    shown = np.full((len(z), 5), np.nan)
+    # The model spans the middle three columns, from 950 m (950 m in the third) up to 985 m.
+    for column, bottom in ((1, 950.0), (2, 960.0), (3, 950.0)):
+        rows = (z > bottom) & (z < 985.0)
+        shown[rows, column] = 10.0 * column + (z[rows] - 900.0) / 100.0
+    out, base = carried(shown, z, ground, step=2.5)
+    below = (z[:, None] <= ground[None, :]) | (z[:, None] - 1.25 < ground[None, :])
+    assert np.isfinite(out[below]).all() and np.isnan(out[~below]).all()
+    # Down: the deepest drawn pixel of each model column, all the way to the foot.
+    assert out[0, 2] == shown[np.flatnonzero(np.isfinite(shown[:, 2]))[0], 2]
+    # Beside: the end columns take their rows' nearest drawn pixels.
+    assert np.allclose(out[below[:, 0], 0], out[below[:, 0], 1])
+    # Up: above the model's top, its highest drawn pixel, up to the ground.
+    top = np.flatnonzero(np.isfinite(shown[:, 2]))[-1]
+    assert np.allclose(out[top:, 2][below[top:, 2]], shown[top, 2])
+    # Where the model was drawn the drawing is unchanged.
+    assert np.array_equal(out[np.isfinite(shown)], shown[np.isfinite(shown)])
+    assert np.isnan(base[[0, 4]]).all() and base[1:4] == pytest.approx(
+        [951.25 - 1.25, 961.25 - 1.25, 951.25 - 1.25]
+    )
+    # Rows laid from the top down are read alike.
+    flipped, flipped_base = carried(shown[::-1], z[::-1], ground, step=2.5)
+    assert np.array_equal(flipped[::-1], out, equal_nan=True)
+    assert np.array_equal(flipped_base, base, equal_nan=True)
 
 
 def test_the_coarse_cells_at_a_models_depth_are_drawn_on_from_the_deepest_centres():

@@ -395,8 +395,8 @@ def drawn_surface(body: dict) -> dict:
 #: tighter core of a percentile pair, then the absolute cutoffs from low to high. Magnetic shells
 #: are drawn in the anomaly colours of the magnetic field maps (the geophysics rainbow's red to
 #: magenta end, ``SHELL_PALETTES``), the owner's choice of 18 November 2026, so a body reads as the
-#: red high it sits under on the TMI and RTP maps; their sections and slices keep susceptibility's
-#: own lapaz. Susceptibility takes the red side and magnetisation amplitude the magenta side, so
+#: red high it sits under on the TMI and RTP maps, and their sections and slices are drawn in the
+#: same rainbow. Susceptibility takes the red side and magnetisation amplitude the magenta side, so
 #: the two stay apart at the same level even where a reader cannot see the amplitude's stripes
 #: (``SHELL_PATTERNS``, QGIS). Chargeability keeps to the yellow end of its palette, away from
 #: both. A joint IP model's conductors are drawn

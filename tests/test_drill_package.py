@@ -381,7 +381,7 @@ def test_a_programme_is_drawn_from_the_runs_own_tables(tmp_path):
     for words in (
         "chargeability plasma",
         "resistivity viridis",
-        "susceptibility lapaz reversed",
+        "susceptibility geophysics rainbow",
         "YlOrRd",
     ):
         assert words in flat
@@ -475,45 +475,6 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
     # threshold its panel contours.
     assert all("depth of investigation" in keys[page] for page in longs)
     assert ["chargeable threshold" in keys[page] for page in longs] == [True, False, False]
-
-
-def test_a_long_section_page_stops_where_its_model_ends(tmp_path, monkeypatch):
-    """A 2.5-D IP model ends a few hundred metres down while the page's frame reaches deeper:
-    each page is drawn no deeper than its model fills every column, its panel cut short at the
-    same scale with its top kept, and its title says how deep it reaches."""
-
-    from mining_pipeline.products import drill_package_long, sheet_package
-    from tests.helpers.sheets import record
-
-    panels = record(monkeypatch)
-    words: dict[str, list[str]] = {}
-    saving = sheet_package.save_sheet
-
-    def keeping_words(figure, destination, **kwargs):
-        words[destination.name] = [text.get_text() for text in figure.texts]
-        return saving(figure, destination, **kwargs)
-
-    monkeypatch.setattr(sheet_package, "save_sheet", keeping_words)
-    # Every model on the page ends halfway down its frame.
-    monkeypatch.setattr(
-        drill_package_long,
-        "filled_floor",
-        lambda values, z, step: float(np.asarray(z)[len(z) // 2]),
-    )
-    spec, run = _synthetic_run(tmp_path)
-    out = tmp_path / "package"
-    execute(spec, run, out, area="Test", declination_date="2026-10-28", dpi=30)
-    facts = json.loads(
-        (out / "package" / "Test_Drill_Design_Package_Facts.json").read_text("utf-8")
-    )
-    (page, *_) = [page for page in facts["pages"] if "_Long_Section_" in page]
-    (panel,) = [p for p in panels if p.sheet == page and p.title]
-    x0, x1, z0, z1 = panel.limits
-    # Still at true scale, the panel's height now the model's depth.
-    assert (x1 - x0) / panel.drawn[2] == pytest.approx((z1 - z0) / panel.drawn[3], rel=1e-3)
-    assert panel.drawn[3] < 0.6 * drill_package_long.LONG_PANEL[3] * panel.page[1]
-    assert "ground to the model's base, " in words[page][0]
-    assert "m below its lowest ground, true scale (1:1)" in words[page][0]
 
 
 def test_declared_holes_are_drawn_in_the_order_given_and_the_first_is_the_best(tmp_path):
@@ -1057,7 +1018,7 @@ def test_the_package_colours_come_from_the_shared_standard():
     assert {
         kind: color_ramps.PALETTE_NAMES[color_ramps.palette_of(quantity)]
         for kind, quantity in PANEL_QUANTITIES.items()
-    } == {"charge": "plasma", "rho": "viridis", "chi": "lapaz reversed"}
+    } == {"charge": "plasma", "rho": "viridis", "chi": "geophysics rainbow"}
     # The soil classes on the plan step along the geochemistry palette.
     assert [colour for _, _, colour, _ in SOIL_CLASSES] == [
         "#{:02x}{:02x}{:02x}".format(
@@ -1732,6 +1693,8 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
     rng = np.random.default_rng(2)
     shown = rng.uniform(0.001, 0.05, size=(12, 16))
     charge = rng.uniform(2.0, 30.0, size=(12, 16))
+    # No IP cell lies past the line's end electrodes, beyond the twelfth column.
+    charge[:, 12:] = np.nan
     pick = np.r_[np.zeros(12, int), np.full(4, -1)]
     # The cells under each pixel go to the stretches, never to the image.
     sec = SimpleNamespace(
@@ -1750,6 +1713,7 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
         limits=(0.0, 16.0, 0.0, 12.0),
         xs=np.arange(16.0),
         ground=np.full(16, 12.0),
+        fground=np.full(16, 12.0),
         labels=[],
     )
     # A figure of its own, drawn by no window backend.
@@ -1757,9 +1721,10 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
     sections.draw_panel(axes, None, drawing, sec, "chi")  # ty: ignore[invalid-argument-type]
     sections.draw_panel(axes, None, drawing, sec, "charge")  # ty: ignore[invalid-argument-type]
     chi, line_charge = drawn
-    assert chi is shown
+    assert np.array_equal(chi, shown)
     assert np.array_equal(line_charge[:, :12], charge[:, :12])
-    assert np.isnan(line_charge[:, 12:]).all()
+    # Past the line's end electrodes the panel is carried on, flush, in the line's own colours.
+    assert np.array_equal(line_charge[:, 12:], np.repeat(charge[:, 11:12], 4, axis=1))
     # The chargeable contour shows only below the ground line, at 12 m.
     from matplotlib.transforms import TransformedPath
 

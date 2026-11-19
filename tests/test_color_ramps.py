@@ -14,7 +14,7 @@ from mining_pipeline.products import color_ramps, qgis_project
         ("signed_geophysics", ["#053061", "#f7f7f7", "#67001f"]),
         ("signed_terrain", ["#543005", "#f5f5f5", "#003c30"]),
         ("magnetic_field", ["#210d70", "#9bd646", "#b826a1"]),
-        ("susceptibility", ["#fef2f3", "#5b8ba3", "#1a0c64"]),
+        ("susceptibility", ["#210d70", "#9bd646", "#b826a1"]),
         ("chargeability", ["#0d0887", "#cc4778", "#f0f921"]),
         ("resistivity", ["#440154", "#21918c", "#fde725"]),
         ("geochemistry", ["#ffffcc", "#fd8d3c", "#800026"]),
@@ -66,7 +66,7 @@ def test_reference_palette_endpoints_and_midpoints(ramp, expected):
                 "magnetization_amplitude",
                 "magnetization_amplitude_si",
             ),
-            "lapaz reversed",
+            "geophysics rainbow",
         ),
         (
             (
@@ -145,7 +145,9 @@ def test_elevation_takes_only_the_land_part_of_terrain():
 
 @pytest.mark.parametrize(
     "ramp",
-    ["susceptibility", "chargeability", "resistivity", "geochemistry", "slope", "magnitude"],
+    # Susceptibility, like the magnetic field maps, takes the geophysics rainbow, whose lightness
+    # rises and falls by design.
+    ["chargeability", "resistivity", "geochemistry", "slope", "magnitude"],
 )
 def test_sequential_palettes_have_no_lightness_reversals(ramp):
     colours = color_ramps.lut(ramp).astype(float) / 255
@@ -177,7 +179,7 @@ def test_a_colour_record_of_an_earlier_standard_is_refused():
         color_ramps.quantity_style("first_vertical_derivative", unit="nT/m"), [-1.0, 2.0]
     )
     record = scale.as_dict()
-    assert record["version"] == color_ramps.STYLE_VERSION == "4.0.0"
+    assert record["version"] == color_ramps.STYLE_VERSION == "5.0.0"
     assert record["palette_name"] == "RdBu_r"
     assert record["palette_reference"] == color_ramps.COLORBREWER_REFERENCE
     assert "cmcrameri-" in record["palette_version"]
@@ -185,7 +187,7 @@ def test_a_colour_record_of_an_earlier_standard_is_refused():
         color_ramps.color_scale_from_dict({**record, "version": "3.0.0"})
 
 
-def test_magnetic_fields_take_the_geophysics_rainbow_and_susceptibility_lapaz_reversed():
+def test_magnetic_fields_and_susceptibility_take_the_geophysics_rainbow():
     # The rainbow is the table chosen on 4 September 2026, its eight stops kept exactly.
     rainbow = color_ramps.PALETTES["magnetic_field"]
     assert [colour for _, colour in rainbow.table] == [
@@ -199,17 +201,14 @@ def test_magnetic_fields_take_the_geophysics_rainbow_and_susceptibility_lapaz_re
         )
     scale = color_ramps.resolve_scale(color_ramps.quantity_style("rtp", unit="nT"), [-90.0, -10.0])
     assert scale.as_dict()["center"] is None and scale.minimum < scale.maximum < 0
-    # Lapaz reversed: Crameri's map, darker where the ground is more magnetic.
-    import cmcrameri.cm  # noqa: F401
-
-    np.testing.assert_allclose(
-        color_ramps.lut("susceptibility", 257) / 255.0,
-        matplotlib.colormaps["cmc.lapaz_r"](np.linspace(0.0, 1.0, 257))[:, :3],
-        atol=1 / 255,
+    # Susceptibility is drawn in the same rainbow, so every magnetic quantity reads alike: low
+    # indigo, the most magnetic ground red to magenta.
+    np.testing.assert_array_equal(
+        color_ramps.lut("susceptibility", 257), color_ramps.lut("magnetic_field", 257)
     )
-    low, high = (color_ramps.sample("susceptibility", p) for p in (0.0, 1.0))
-    assert sum(low) > sum(high)
-    assert color_ramps.PALETTES["susceptibility"].reference == color_ramps.CRAMERI_REFERENCE
+    assert (
+        color_ramps.PALETTES["susceptibility"].reference == color_ramps.GEOPHYSICS_RAINBOW_REFERENCE
+    )
 
 
 def test_quantity_policy_distinguishes_total_fields_anomalies_and_logarithmic_properties():

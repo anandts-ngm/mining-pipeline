@@ -46,9 +46,11 @@ from mining_pipeline.core.drilling.package_scene import (
 )
 from mining_pipeline.products import color_ramps, section_interpolation
 from mining_pipeline.products.ip_section_display import (
+    BASE_LINE,
     CONTOUR_DASHES,
     DOI_LINE,
     DOI_MEDIAN_STATIONS,
+    FLUSH_WORDS,
     HALO,
     clip_to_ground,
     kept_cells,
@@ -89,7 +91,7 @@ DISPLAY_STEP_M = 2.5  # the pixel of the geophysics on every section
 INTERPOLATED_WORDS = (
     "IP and magnetics interpolated linearly between cell centres for display (resistivity in "
     "log10), each column's uppermost cell drawn up to the ground; the values are the models' "
-    "cells'"
+    f"cells'. {FLUSH_WORDS}"
 )
 DOI_MEDIAN_MAG_CELLS = (
     5  # magnetics: running median over this many core-cell widths along a section
@@ -999,12 +1001,23 @@ def draw_panel(
     """One geophysical panel: chargeability, resistivity or susceptibility, each on its own colour
     map, with the DOI line, the target volumes and the holes over it. The field is drawn
     interpolated between its model's cell centres (``<field>_display``), and the chargeable
-    contour follows it at the line's threshold, which, like the stretch, is the cells'."""
+    contour follows it at the line's threshold, which, like the stretch, is the cells'. The
+    panel is filled flush to its frame past the model (``section_interpolation.carried``): below
+    its last cells and past an IP line's end electrodes, each IP line's columns carried on with
+    that line's colours, the model's base a thin dashed line; the contour is drawn on the model
+    alone."""
 
     S = D.scene
     name, doi_name = PANEL_FIELDS[kind]
     cmap = color_ramps.colormap(PANEL_QUANTITIES[kind])
-    values = sec.fine[f"{name}_display"]
+    model = sec.fine[f"{name}_display"]
+    values, base = section_interpolation.carried(model, sec.fzs, sec.fground, step=DISPLAY_STEP_M)
+    picks = np.asarray(sec.fine_pick)
+    if (picks >= 0).any():
+        # The columns past a line's ends take the line whose columns they are carried from.
+        held = np.flatnonzero(picks >= 0)
+        nearest = held[np.abs(np.arange(len(picks))[:, None] - held[None, :]).argmin(axis=1)]
+        picks = picks[nearest]
     alpha = np.nan_to_num(sec.fine[f"alpha:{doi_name}"], nan=1.0)
     drawn = []
     if kind == "chi":
@@ -1019,27 +1032,27 @@ def draw_panel(
         # Every line keeps its own colour stretch, so a section crossing two lines draws each
         # line's columns with that line's scale; the colour bar shows the line drawn over most of
         # the section.
-        picks = sec.fine_pick[sec.fine_pick >= 0]
-        for k in sorted(set(picks.tolist())):
+        for k in sorted(set(picks[picks >= 0].tolist())):
             L = S.ip_lines[k]
-            this_line = np.where((sec.fine_pick == k)[None, :], values, np.nan)
+            this_line = np.where((picks == k)[None, :], values, np.nan)
             norm = L.display["charge_norm"] if kind == "charge" else L.display["rho_norm"]
             drawn.append(
                 draw_field(ax, sec, this_line, norm, alpha=alpha, extent=sec.fine_extent, cmap=cmap)
             )
-        if len(picks):
-            L = S.ip_lines[int(np.bincount(picks).argmax())]
+        drawn_picks = sec.fine_pick[sec.fine_pick >= 0]
+        if len(drawn_picks):
+            L = S.ip_lines[int(np.bincount(drawn_picks).argmax())]
             norm = L.display["charge_norm"] if kind == "charge" else L.display["rho_norm"]
             if kind == "charge":
                 unit = (
                     f"mV/V ({L.line_id}), linear {norm.vmin:.1f}-{norm.vmax:.1f} (2-98 %)\n"
                     f"lower and higher values saturate\ndashed contour = {L.chargeable:.1f}, chargeable"
                 )
-                if np.isfinite(values).sum() > 10:
+                if np.isfinite(model).sum() > 10:
                     contour = ax.contour(
                         sec.fxs,
                         sec.fzs,
-                        np.ma.masked_invalid(values),
+                        np.ma.masked_invalid(model),
                         levels=[L.chargeable],
                         colors="black",
                         linewidths=0.6,
@@ -1065,6 +1078,8 @@ def draw_panel(
     line = sec.fine.get(f"line:{doi_name}")
     if line is not None and np.isfinite(line).any():
         ax.plot(sec.fxs, line, zorder=4, **DOI_LINE)
+    if np.isfinite(base).any() and np.nanmax(base) > sec.limits[2]:
+        ax.plot(sec.fxs, base, zorder=4, **BASE_LINE)
     if cax is not None:
         bar = plt.colorbar(image, cax=cax, extend="max" if kind == "chi" else "both")
         if kind == "rho":

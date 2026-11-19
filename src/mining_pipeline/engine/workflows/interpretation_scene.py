@@ -469,8 +469,8 @@ def _notes(
         "Colours follow the shared colour standard "
         f"{color_ramps.STYLE_VERSION}: magnetic shells in the anomaly colours of the magnetic "
         "field maps (susceptibility red, magnetisation amplitude magenta and striped), magnetic "
-        "sections and slices lapaz (reversed, darker is more magnetic), magnetic field maps the "
-        "geophysics rainbow, magnetic derivatives RdBu_r, chargeability plasma, resistivity "
+        "field maps, sections and slices the geophysics rainbow, magnetic derivatives RdBu_r, "
+        "chargeability plasma, resistivity "
         "viridis, and every "
         "concentration, the core pXRF classes too, YlOrRd.",
         "A section hangs below its line from the view's terrain in full colour, its run's depth "

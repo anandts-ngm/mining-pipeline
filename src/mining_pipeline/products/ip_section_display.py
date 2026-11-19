@@ -36,6 +36,8 @@ __all__ = [
     "DOI_LINE",
     "DOI_MEDIAN_STATIONS",
     "HALO",
+    "BASE_LINE",
+    "FLUSH_WORDS",
     "INTERPOLATED_WORDS",
     "LOG_INTERPOLATED",
     "CellIndex",
@@ -50,7 +52,7 @@ __all__ = [
     "doi_window",
     "kept_cells",
     "line_section",
-    "filled_floor",
+    "flush",
     "line_views",
     "running_median",
     "scale_denominator",
@@ -83,6 +85,13 @@ INTERPOLATED_WORDS = (
     "interpolated linearly between cell centres for display (resistivity in log10), each "
     "column's uppermost cell drawn up to the ground; the values are the model's cells'"
 )
+#: How a page says its panels run flush to their frames past the model (``flush``).
+FLUSH_WORDS = (
+    "Below the thin dashed line, and past a line's end electrodes, there is no model: the "
+    "model's last cells are carried on to fill the panel"
+)
+#: The thin dashed line at a model's base.
+BASE_LINE = {"color": "#3a3a3a", "lw": 0.6, "ls": (0, (2.0, 2.0))}
 #: Fewer admitted cells than this give no stable percentiles, so the stretch then takes every
 #: cell the line keeps.
 MINIMUM_STRETCH_CELLS = 10
@@ -321,6 +330,9 @@ class Section:
     held_cells: int
     stations: np.ndarray
     station_ground: np.ndarray
+    #: Each field's model base along the section (:func:`flush`), where its drawing is run on
+    #: flush to the panel's frame below it; ``None`` until then.
+    base: dict[str, np.ndarray] | None = None
 
     @property
     def x_span(self) -> float:
@@ -384,7 +396,7 @@ def section_views(windows, rects, size) -> list[tuple[float, float, float, float
     ]
 
 
-def line_views(windows, rects, size, floors=None) -> list[tuple[Box, Box]]:
+def line_views(windows, rects, size) -> list[tuple[Box, Box]]:
     """Where each panel of a page of sections along a line lies and what it shows: every panel
     at one true scale, spanning its line's own extent.
 
@@ -395,45 +407,46 @@ def line_views(windows, rects, size, floors=None) -> list[tuple[Box, Box]]:
     exaggerated vertically: a line fills its slot's width unless its depth needs more height than
     the slot has. A panel spans exactly its window's length, from its slot's left edge, narrower
     than its slot where the line is shorter than the slot at that scale, so nothing past the
-    line's ends is drawn; it shows from its window's top as far down as its slot reaches, but no
-    deeper than its model is drawn: ``floors`` gives each window's (:func:`filled_floor`, or
-    ``None``), and a panel whose slot reaches below its floor is cut short there, its top kept,
-    at the same scale, rather than run on blank below the model's last cells. Returns each
-    panel's rectangle and its (x0, x1, z0, z1).
+    line's ends is drawn; it shows from its window's top as far down as its slot reaches, its
+    model run flush to its frame below its last cells (:func:`flush`). Returns each panel's
+    rectangle and its (x0, x1, z0, z1).
     """
 
     width, height = size
     pairs = list(zip(windows, rects, strict=True))
     inches = _inches_per_metre(pairs, size)
-    floors = [None] * len(pairs) if floors is None else list(floors)
-    views = []
-    for ((x0, x1, _z0, z1), (left, bottom, across, up)), floor in zip(pairs, floors, strict=True):
-        low = z1 - up * height / inches
-        if floor is not None and math.isfinite(floor) and floor > low:
-            kept = (z1 - floor) * inches / height
-            bottom, up, low = bottom + up - kept, kept, float(floor)
-        views.append(
-            ((left, bottom, min(across, (x1 - x0) * inches / width), up), (x0, x1, low, z1))
+    return [
+        (
+            (left, bottom, min(across, (x1 - x0) * inches / width), up),
+            (x0, x1, z1 - up * height / inches, z1),
         )
-    return views
+        for (x0, x1, _z0, z1), (left, bottom, across, up) in pairs
+    ]
 
 
-def filled_floor(values, elevation, step: float) -> float | None:
-    """The deepest elevation to which a section's drawn field (rows at ``elevation``, columns
-    along the section, pixels ``step`` metres a side) fills every column it draws: the base of
-    the lowest pixel of the column whose drawing stops highest. A model's cells follow the
-    ground, so their base steps up and down along a line; a panel drawn no deeper than this shows
-    the model across its whole length with no blank below it. ``None`` where nothing is drawn."""
+def flush(s: Section, low: float) -> Section:
+    """``s`` drawn down to ``low`` (its panel's foot) and run flush to its frame: rows added
+    below its grid, each field carried into every blank pixel under the ground
+    (``section_interpolation.carried``), the cells under the added rows none, and each field's
+    model base kept in ``base`` for the page's dashed line."""
 
-    values = np.asarray(values, float)
-    elevation = np.asarray(elevation, float)
-    held = np.isfinite(values)
-    columns = held.any(axis=0)
-    if not columns.any():
-        return None
-    order = np.argsort(elevation)
-    lowest = elevation[order][np.argmax(held[order][:, columns], axis=0)]
-    return float(lowest.max() - step / 2.0)
+    step = DISPLAY_STEP_M
+    order = np.argsort(s.z)
+    z = np.asarray(s.z, float)[order]
+    added = np.arange(z[0] - step, low - step / 2.0, -step)[::-1] if len(z) else np.zeros(0)
+    elevation = np.r_[added, z]
+
+    def deepened(values: np.ndarray) -> np.ndarray:
+        rows = np.asarray(values, float)[order]
+        return np.vstack([np.full((len(added), rows.shape[1]), np.nan), rows])
+
+    fields, base = {}, {}
+    for name, values in s.fields.items():
+        fields[name], base[name] = section_interpolation.carried(
+            deepened(values), elevation, s.ground, step=step
+        )
+    cells = {name: deepened(values) for name, values in s.cell_fields.items()}
+    return replace(s, z=elevation, fields=fields, cell_fields=cells, base=base)
 
 
 def scale_denominator(x_limits, rect, size) -> float:
