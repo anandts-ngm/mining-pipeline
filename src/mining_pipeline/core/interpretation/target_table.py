@@ -737,8 +737,10 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
     import pandas as pd
 
     from mining_pipeline.core.datasets.fingerprints import sha256_file
+    from mining_pipeline.core.interpretation.section_cells import section_set_aside
     from mining_pipeline.core.ip.inversion_2d import LINE_LAYER
     from mining_pipeline.core.ip.model_support import (
+        chargeability_electrode_span,
         electrical_cell_support,
         electrical_model_support,
         ip_doi_basis,
@@ -875,8 +877,12 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
                 prefix=f"{line_id}-IP",
             )
         )
+        # A cell past the end electrodes or held at a bound the inversion was given supports no
+        # decision, whatever its DOI says (``section_cells``).
+        admitted = electrical_cell_support(model, line.metadata)
+        aside = section_set_aside(model, line.metadata, chargeability_electrode_span(line.readings))
         held_model = model.copy()
-        held_model["decision_supported"] = electrical_cell_support(model, line.metadata)
+        held_model["decision_supported"] = admitted & ~aside.base.cells
         models[line_id] = held_model
         finite = tg.finite_section_model_cells(model)
         supported = np.asarray(held_model["decision_supported"], dtype=bool) & finite
@@ -914,6 +920,7 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
                 if tg.section_model_geometry_complete(model, finite)
                 else "incomplete",
                 "model_domain": domain,
+                **aside.record(admitted),
                 "supported_model_cells": int(supported.sum()),
                 "above_threshold_cells": int(positive.sum()) if positive is not None else None,
                 "supported_above_threshold_cells": int((positive & supported).sum())
@@ -943,9 +950,7 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
                 & model["along_m"].between(target.along_from_m, target.along_to_m)
                 & model["elevation_m"].between(target.elevation_bottom_m, target.elevation_top_m)
             )
-            held = model[inside].copy()
-            held["decision_supported"] = electrical_cell_support(held, line.metadata)
-            cells[target.target_id] = held
+            cells[target.target_id] = held_model[inside].copy()
         geometry[line_id] = lines.loc[line_id, "geometry"]
         targets.extend(
             replace(target, acquisition_ids=(f"IP:{line_id}",), **state.fields())

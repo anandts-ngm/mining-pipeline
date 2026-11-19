@@ -61,9 +61,20 @@ def _canonical_inputs(root):
         )
         base = root / f"{prefix}_Phase11_IP_Inversion_{identifier}"
         cells.to_parquet(f"{base}_Model_v01.parquet", index=False)
-        pd.DataFrame({"line_id": [identifier], "r_ohm": [1.0]}).to_parquet(
-            f"{base}_Data_v01.parquet", index=False
-        )
+        # One pole-pole reading between electrodes at either end of the section's cells.
+        pd.DataFrame(
+            {
+                "line_id": [identifier],
+                "r_ohm": [1.0],
+                "x_a": [0.0],
+                "x_m": [float(along.max() + 12.5)],
+                "x_b": [99999.99],
+                "x_n": [99999.99],
+                "remote_b": [True],
+                "remote_n": [True],
+                "use_ip": [True],
+            }
+        ).to_parquet(f"{base}_Data_v01.parquet", index=False)
         pair = {"usable": True, "method": "reference pair"}
         metadata = {
             "line_id": identifier,

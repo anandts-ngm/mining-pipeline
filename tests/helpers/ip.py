@@ -12,6 +12,15 @@ import pytest
 
 from mining_pipeline.core.ip.contracts import IpInversionSupport, LineInversion
 
+#: The decision state a run records (``model_support``) for a section or joint model whose fits
+#: reached their target and whose DOI was computed: decision evidence to every reader of it.
+ELIGIBLE_SUPPORT = {
+    "fit_status": "DC FIT_TARGET_REACHED; IP FIT_TARGET_REACHED",
+    "doi_state": "computed",
+    "decision_use": "eligible",
+    "decision_basis": "DC and IP fits reached their target; IP judged against its reference-model DOI.",
+}
+
 
 @pytest.fixture
 def toy_problem():

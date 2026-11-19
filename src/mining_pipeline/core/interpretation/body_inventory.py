@@ -5,8 +5,9 @@ A body is drawn exactly as the interpreted-body table draws it (:mod:`target_tab
 the 25th-percentile sensitivity floor and the depth core), painted on a 25 m lattice and cut at
 the 90th percentile of what is left, or at the model's floor where that is higher
 (``target_table.LevelFloor``); a 2.5-D section zone is the line's chargeable cells at its
-recorded chargeable threshold, within the line's judged chargeability depth of investigation.
-That base body keeps its identifier.
+recorded chargeable threshold, within the line's judged chargeability depth of investigation,
+among the cells its readings determine (:mod:`inventory_sections`). That base body keeps its
+identifier.
 
 No single cut is the body, so every body is redrawn in variants that each change one choice:
 
@@ -38,7 +39,6 @@ cutoffs is not exported.
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -48,6 +48,11 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core.interpretation import target_geometry as tg
+from mining_pipeline.core.interpretation.inventory_sections import (
+    SectionModel,
+    ip_doi_fields,
+    section_doi,
+)
 from mining_pipeline.core.interpretation.target_table import (
     BRACKET_PERCENTILES,
     CELL_M,
@@ -76,7 +81,6 @@ __all__ = [
     "InventoryBody",
     "Lattice",
     "ModelBodies",
-    "SectionModel",
     "VolumeModel",
     "bodies_in_regions",
     "ip_volume_models",
@@ -86,9 +90,7 @@ __all__ = [
     "persistence",
     "plan_footprint",
     "plan_trace",
-    "section_doi",
     "section_inventory",
-    "section_model",
     "volume_inventory",
 ]
 
@@ -232,30 +234,6 @@ class VolumeModel:
     @property
     def key(self) -> str:
         return f"{self.scope}:{self.tag}"
-
-
-@dataclass
-class SectionModel:
-    """One 2.5-D DC/IP line: its cells, chargeable threshold and depth-of-investigation fields."""
-
-    line_id: str
-    path: Path
-    metadata: dict
-    cells: Any
-    threshold_mv_v: float
-    chargeable_min_mv_v: float
-    dois: dict[str, str]
-    judged: str | None
-    doi_threshold: float
-    members: tuple[str, ...]
-    support: ModelSupport
-    electrode_spacing_m: float
-    resistivity_split_ohm_m: float | None
-    doi_notes: tuple[str, ...] = ()
-
-    @property
-    def key(self) -> str:
-        return f"IP2D:{self.line_id}"
 
 
 @dataclass
@@ -471,21 +449,6 @@ def ip_volume_models(path: Path, metadata: Mapping) -> list[VolumeModel]:
     return models
 
 
-def _ip_doi_fields(basis: str | None, fields) -> tuple[dict[str, str], str | None]:
-    """The chargeability DOI measures among a DC/IP model's ``fields`` (a volume's arrays or a
-    section's columns) and the one it is judged by, from the ``basis`` its record names."""
-
-    dois: dict[str, str] = {}
-    judged_field = "doi_ip_index" if "doi_ip_index" in fields else "doi_index"
-    if basis == "reference_pair" and judged_field in fields:
-        dois["reference_pair"] = judged_field
-    if "sensitivity_doi_ip_index" in fields:
-        dois["sensitivity"] = "sensitivity_doi_ip_index"
-    elif basis == "sensitivity" and judged_field in fields:
-        dois["sensitivity"] = judged_field
-    return dois, "reference_pair" if "reference_pair" in dois else next(iter(dois), None)
-
-
 def _ip_volume_model(path: Path, metadata: Mapping, centres, widths, arrays, number: int):
     """One chargeability fit of a joint 3-D model, read from the view of its own record."""
 
@@ -495,7 +458,7 @@ def _ip_volume_model(path: Path, metadata: Mapping, centres, widths, arrays, num
         recorded_doi_threshold,
     )
 
-    dois, judged = _ip_doi_fields(ip_doi_basis(metadata), arrays)
+    dois, judged = ip_doi_fields(ip_doi_basis(metadata), arrays)
     threshold = recorded_doi_threshold(metadata)
     # The chargeability comes from the lines whose chargeability was inverted.
     lines = [
@@ -531,58 +494,6 @@ def _ip_volume_model(path: Path, metadata: Mapping, centres, widths, arrays, num
         depth_caveat=tg.ELECTRICAL_DEPTH_CAVEAT,
         in_core=arrays.get("in_core"),
         acquisition_ids=tuple(f"IP:{line}" for line in lines),
-    )
-
-
-def section_model(path: Path) -> SectionModel:
-    """One 2.5-D line from its model table and the metadata written beside it."""
-
-    import pandas as pd
-
-    from mining_pipeline.core.ip.model_support import (
-        electrical_model_support,
-        ip_doi_basis,
-        recorded_doi_threshold,
-    )
-
-    path = Path(path)
-    cells = pd.read_parquet(path).reset_index(drop=True)
-    metadata = json.loads(
-        Path(str(path).replace("_Model_v01.parquet", "_Metadata_v01.json")).read_text("utf-8")
-    )
-    line_id = str(metadata.get("line_id") or cells["line_id"].iloc[0])
-    if "in_core" in cells:
-        cells = cells[cells["in_core"].eq(True)].reset_index(drop=True)
-    dois, judged = _ip_doi_fields(ip_doi_basis(metadata), cells)
-    settings = metadata.get("settings") or {}
-    classes = metadata.get("class_section") or {}
-    threshold = (metadata.get("chargeable_zones") or {}).get("threshold_mv_v")
-    if threshold is None:
-        threshold = classes.get("chargeable_threshold_mv_v")
-    if threshold is None:
-        raise ValueError(f"{line_id}: the section records no chargeable threshold")
-    members = tuple(
-        str(item["member_field_suffix"])
-        for item in (metadata.get("sensitivity_ensemble") or {}).get("members", [])
-        if item.get("accepted")
-        and item.get("member_field_suffix")
-        and f"chargeability_mv_v_{item['member_field_suffix']}" in cells
-    )
-    held = recorded_doi_threshold(metadata)
-    return SectionModel(
-        line_id=line_id,
-        path=path,
-        metadata=metadata,
-        cells=cells,
-        threshold_mv_v=float(threshold),
-        chargeable_min_mv_v=float(settings.get("chargeable_min_mv_v", 0.0)),
-        dois=dois,
-        judged=judged,
-        doi_threshold=held if held is not None else 0.4,
-        members=members,
-        support=electrical_model_support(metadata),
-        electrode_spacing_m=float(metadata.get("electrode_spacing_m") or float("nan")),
-        resistivity_split_ohm_m=classes.get("resistivity_split_ohm_m"),
     )
 
 
@@ -1129,22 +1040,13 @@ def _fraction(cube: np.ndarray, mask: np.ndarray, threshold: float) -> float | N
 # --------------------------------------------------------------------------- 2.5-D sections
 
 
-def section_doi(section: SectionModel, basis: str | None) -> np.ndarray:
-    """Cells of the line within one of its chargeability DOI measures (all without one)."""
-
-    cells = section.cells
-    if basis is None:
-        return np.ones(len(cells), dtype=bool)
-    index = cells[section.dois[basis]].to_numpy(float)
-    return np.isfinite(index) & (index >= 0) & (index <= section.doi_threshold)
-
-
 def _section_variants(section: SectionModel) -> list[tuple[_Variant, np.ndarray, float]]:
     from mining_pipeline.core.ip.section_products import chargeable_level
 
     charge = section.cells["chargeability_mv_v"].to_numpy(float)
     judged = section_doi(section, section.judged)
-    base = np.where(judged, charge, np.nan)
+    readable = ~section.set_aside.base.cells
+    base = np.where(judged & readable, charge, np.nan)
     found = [
         (
             _Variant("base", "base", "chargeability_mv_v", section.judged),
@@ -1163,7 +1065,7 @@ def _section_variants(section: SectionModel) -> list[tuple[_Variant, np.ndarray,
     found += [
         (
             _Variant(f"doi {basis}", "doi", "chargeability_mv_v", basis),
-            np.where(section_doi(section, basis), charge, np.nan),
+            np.where(section_doi(section, basis) & readable, charge, np.nan),
             section.threshold_mv_v,
         )
         for basis in section.dois
@@ -1172,9 +1074,10 @@ def _section_variants(section: SectionModel) -> list[tuple[_Variant, np.ndarray,
     areas = section.cells["cell_m"].to_numpy(float) ** 2
     for suffix in section.members:
         values = section.cells[f"chargeability_mv_v_{suffix}"].to_numpy(float)
+        kept = judged & ~section.set_aside.members[suffix].cells
         # A member's own chargeable-zone threshold: the line's floor, or the P90 by area of the
-        # member's cells inside the judged DOI.
-        own = chargeable_level(values[judged], areas[judged], section.chargeable_min_mv_v)
+        # member's cells inside the judged DOI that its readings determine.
+        own = chargeable_level(values[kept], areas[kept], section.chargeable_min_mv_v)
         found.append(
             (
                 _Variant(
@@ -1183,7 +1086,7 @@ def _section_variants(section: SectionModel) -> list[tuple[_Variant, np.ndarray,
                     f"chargeability_mv_v_{suffix}",
                     section.judged,
                 ),
-                np.where(judged, values, np.nan),
+                np.where(kept, values, np.nan),
                 own,
             )
         )
@@ -1231,6 +1134,7 @@ def section_inventory(section: SectionModel) -> ModelBodies:
             for variant, _values, level in variants
         ],
         "variant_presence": PRESENCE_BASIS,
+        **section.set_aside.record(section_doi(section, section.judged)),
         **section.support.fields(),
     }
     base_plane = painted["_v0"]

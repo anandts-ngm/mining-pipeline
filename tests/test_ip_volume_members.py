@@ -31,6 +31,7 @@ from mining_pipeline.core.interpretation.posterior_weight import (
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 from mining_pipeline.core.ip.contracts import CHARGEABILITY_GROUP_FIELD
 from mining_pipeline.core.ip.results import POSTERIOR_RATIO_CHARGEABILITY
+from tests.helpers.ip import ELIGIBLE_SUPPORT
 
 pytest.importorskip("pyvista")
 
@@ -93,8 +94,10 @@ def _write_volume(
     fits=None,
     ensemble=None,
     member_fields=None,
+    support=ELIGIBLE_SUPPORT,
 ) -> Path:
-    """A finished joint 3-D run under ``folder``, its model on the grid's own cells.
+    """A finished joint 3-D run under ``folder``, its model on the grid's own cells, whose run
+    recorded the decision state ``support`` (``None`` for none).
 
     Chargeability rises east, then north, then up (:func:`_chargeability`). The chargeability
     DOI index is 0.9 in the columns east at ``unseen_ip``, the conductivity's in those at
@@ -147,6 +150,7 @@ def _write_volume(
             {
                 "dc": {"status": "FIT_TARGET_REACHED"},
                 "ip": {"status": "FIT_TARGET_REACHED"},
+                **({"model_support": support} if support is not None else {}),
                 "depth_of_investigation": {"basis": {"dc": "sensitivity", "ip": "reference_pair"}},
                 "sensitivity_ensemble": ensemble,
                 **({"resistivity_only_lines": list(resistivity_only)} if resistivity_only else {}),
@@ -327,9 +331,9 @@ def test_an_ensemble_s_members_are_read_from_their_own_fields_and_bounds(tmp_pat
     assert record["members_without_recorded_bounds"] == ["member_03"]
 
 
-def _write_section(folder: Path) -> Path:
+def _write_section(folder: Path, line_id: str = "L1", support=ELIGIBLE_SUPPORT) -> Path:
     """One 2.5-D section of the line at 5 m north with one accepted member, its cells the grid's
-    own along the line."""
+    own along the line, whose run recorded the decision state ``support`` (``None`` for none)."""
 
     folder.mkdir(parents=True, exist_ok=True)
     along, elevation = (
@@ -337,7 +341,7 @@ def _write_section(folder: Path) -> Path:
     )
     pd.DataFrame(
         {
-            "line_id": "L1",
+            "line_id": line_id,
             "along_m": along,
             "easting": along,
             "northing": 5.0,
@@ -349,7 +353,7 @@ def _write_section(folder: Path) -> Path:
             "chargeability_mv_v_member_01": along,
             "resistivity_ohm_m_member_01": 100.0,
         }
-    ).to_parquet(folder / "L1_Model_v01.parquet")
+    ).to_parquet(folder / f"{line_id}_Model_v01.parquet")
     pd.DataFrame(
         {
             "x_a": [20.0],
@@ -360,12 +364,13 @@ def _write_section(folder: Path) -> Path:
             "remote_n": True,
             "use_ip": [True],
         }
-    ).to_parquet(folder / "L1_Data_v01.parquet")
-    (folder / "L1_Metadata_v01.json").write_text(
+    ).to_parquet(folder / f"{line_id}_Data_v01.parquet")
+    (folder / f"{line_id}_Metadata_v01.json").write_text(
         json.dumps(
             {
                 "dc": {"status": "FIT_TARGET_REACHED"},
                 "ip": {"status": "FIT_TARGET_REACHED"},
+                **({"model_support": support} if support is not None else {}),
                 "sensitivity_ensemble": {
                     "members": [{"accepted": True, "member_field_suffix": "member_01"}]
                 },
@@ -373,7 +378,7 @@ def _write_section(folder: Path) -> Path:
         ),
         encoding="utf-8",
     )
-    return folder / "L1_Model_v01.parquet"
+    return folder / f"{line_id}_Model_v01.parquet"
 
 
 def _ip(spec):
@@ -409,7 +414,7 @@ def test_a_specification_without_joint_models_reads_the_sections_as_before(tmp_p
     before = ip_section_members(
         spec, GRID, GROUND, resolve=lambda pattern: Path(pattern), notes=[], active=None
     )
-    assert set(found) == {"members", "lines", "footprints"}
+    assert set(found) == {"members", "lines", "footprints", "left_out"}
     assert [m.label for m in found["members"]] == [m.label for m in before["members"]]
     for member, old in zip(found["members"], before["members"], strict=True):
         assert np.array_equal(member.supported, old.supported)
@@ -505,3 +510,102 @@ def test_a_calculation_binds_a_joint_model_s_files_and_refuses_a_missing_one(tmp
     spec["geophysics"]["ip"]["volume_models"].pop()
     with pytest.raises(FileNotFoundError, match="fitted-readings"):
         source_paths(spec, tmp_path)
+
+
+#: The decision state ZN-L3's runs record: its fits reached their targets, but two of its
+#: stations cannot be placed.
+DIAGNOSTIC_SUPPORT = {
+    "fit_status": "DC FIT_TARGET_REACHED; IP FIT_TARGET_REACHED",
+    "doi_state": "computed",
+    "decision_use": "diagnostic_only",
+    "decision_basis": "L2: ambiguous station geometry at chainages -150, -100 m; local electrical "
+    "observations remain available, but spatial decision support is withheld. Drawn for "
+    "diagnosis, not for decisions.",
+}
+
+
+def _members(spec):
+    notes: list[str] = []
+    found = ip_members(
+        spec, GRID, GROUND, resolve=lambda pattern: Path(pattern), notes=notes, active=None
+    )
+    return found, notes
+
+
+def _sections(*paths: Path, **changes):
+    return {
+        "section_models": [str(path) for path in paths],
+        "lateral_support_m": 10.0,
+        "doi_threshold": 0.4,
+        **changes,
+    }
+
+
+@pytest.mark.parametrize("support", [DIAGNOSTIC_SUPPORT, None])
+def test_a_section_recorded_as_diagnostic_only_is_left_out_and_the_record_says_why(
+    tmp_path, support
+):
+    # L2 lies where L1 does, so with L2 left out the source is L1's exactly. A section whose run
+    # recorded no decision state is diagnostic only too, as every reader of the record takes it.
+    eligible = _write_section(tmp_path / "eligible")
+    diagnostic = _write_section(tmp_path / "diagnostic", "L2", support)
+    alone, _ = _members(_sections(eligible))
+    found, notes = _members(_sections(eligible, diagnostic))
+    (line,) = found["lines"]
+    assert line["line_id"] == "L1" and line["decision_use"] == "eligible"
+    assert "admitted_diagnostic" not in line
+    assert len(found["members"]) == len(alone["members"]) == 1
+    for member, old in zip(found["members"], alone["members"], strict=True):
+        assert np.array_equal(member.supported, old.supported)
+        assert np.array_equal(member.values, old.values, equal_nan=True)
+    (left,) = found["left_out"]
+    assert left["line_id"] == "L2" and left["path"] == str(diagnostic)
+    assert left["decision_use"] == "diagnostic_only" and left["reason"] == "diagnostic only"
+    reason = "ambiguous station geometry" if support else "qualification is unrecorded"
+    assert reason in left["decision_basis"]
+    (note,) = [note for note in notes if note.startswith("IP L2:")]
+    assert "diagnostic_only" in note and reason in note and "left out" in note
+
+
+def test_a_specification_admits_a_diagnostic_section_with_its_basis(tmp_path):
+    eligible = _write_section(tmp_path / "eligible")
+    diagnostic = _write_section(tmp_path / "diagnostic", "L2", DIAGNOSTIC_SUPPORT)
+    basis = "its unplaced stations lie outside every target corridor"
+    found, notes = _members(
+        _sections(eligible, diagnostic, admit_diagnostic={"L2": basis, "L9": basis})
+    )
+    assert found["left_out"] == []
+    lines = {line["line_id"]: line for line in found["lines"]}
+    assert lines["L2"]["decision_use"] == "diagnostic_only"
+    assert lines["L2"]["admitted_diagnostic"] == basis
+    assert "admitted_diagnostic" not in lines["L1"]
+    assert any(note.startswith("IP L2:") and note.endswith(f"admits it: {basis}") for note in notes)
+    # An entry naming no diagnostic model read here admits nothing, and the run says so.
+    assert any("admit_diagnostic names L9," in note for note in notes)
+    # An eligible section needs no admission: one naming it admits nothing either.
+    _found, notes = _members(_sections(eligible, admit_diagnostic={"L1": basis}))
+    assert any("admit_diagnostic names L1," in note for note in notes)
+
+
+@pytest.mark.parametrize("declared", [["L2"], {"L2": ""}, {"L2": 3}])
+def test_an_admitted_diagnostic_section_needs_its_basis(tmp_path, declared):
+    section = _write_section(tmp_path)
+    with pytest.raises(ValueError, match="admit_diagnostic maps"):
+        _members(_sections(section, admit_diagnostic=declared))
+
+
+def test_a_joint_model_recorded_as_diagnostic_only_is_left_out_unless_admitted(tmp_path):
+    basis = "chargeability fit 2: IP fit MISFIT_ABOVE_TARGET. Drawn for diagnosis."
+    path = _write_volume(tmp_path, support={**DIAGNOSTIC_SUPPORT, "decision_basis": basis})
+    found, notes = _read(_spec(path))
+    assert found["members"] == [] and found["volumes"] == []
+    (left,) = found["left_out"]
+    assert left["volume_id"] == "ip-3d" and left["reason"] == "diagnostic only"
+    assert left["decision_basis"] == basis
+    assert any(note.startswith("IP joint model ip-3d:") and "left out" in note for note in notes)
+    admitted, _ = _read(_spec(path, admit_diagnostic={"ip-3d": "the misfit is one fit's"}))
+    (record,) = admitted["volumes"]
+    assert record["admitted_diagnostic"] == "the misfit is one fit's"
+    assert len(admitted["members"]) == 1 and admitted["left_out"] == []
+    eligible, _ = _read(_spec(_write_volume(tmp_path / "eligible")))
+    assert eligible["volumes"][0]["decision_use"] == "eligible"
