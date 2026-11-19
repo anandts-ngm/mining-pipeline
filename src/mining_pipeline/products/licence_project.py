@@ -23,11 +23,19 @@ satellite run, its natural colour is drawn once in the base, faded over the hill
 package sheets draw it (``satellite_background``); a package's own background is not drawn again.
 The hillshade and the natural colour are pictures, resampled bilinearly
 (``image_kinds.ImageKind.PICTURE``); every data layer is drawn cell by cell.
+
+The project holds a spatial bookmark and a map theme for the licence and for each declared area
+(``qgis_views``). No package records which area a layer is of, but the packages name what they
+draw of one area after it: a drill design package by its area, a population, a magnetic detail
+area or a joint 3-D model's run by theirs. A layer is therefore of the areas named by its title,
+else by its group in its package, else by its package's title; one naming none is of the whole
+licence. An area's theme is the project as it opens without the other areas' layers.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -41,6 +49,7 @@ from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import color_ramps, geology_map, map_sheets, package_outputs
 from mining_pipeline.products.geology_map import GeologyMap
 from mining_pipeline.products.image_kinds import ImageKind
+from mining_pipeline.products.qgis_views import QgzBookmark, QgzTheme
 from mining_pipeline.products.sheet_package import AreaOutline, ProvenanceRegister, safe_name
 
 __all__ = [
@@ -48,6 +57,7 @@ __all__ = [
     "CATEGORIES",
     "CONTEXT",
     "FOLDER",
+    "LICENCE_VIEW",
     "PACKAGE_CATEGORIES",
     "PACKAGE_SUBJECTS",
     "SUBJECTS",
@@ -61,6 +71,9 @@ __all__ = [
 #: The licence project's own folder in the run: the project, its data and its records.
 FOLDER = "project"
 BASE, CONTEXT = "Base", "Context"
+#: The name of the spatial bookmark and map theme of the whole licence; each area's are named by
+#: the area.
+LICENCE_VIEW = "Licence"
 #: The project's top groups, from the top of the layer list: what is drawn last comes first.
 CATEGORIES = (
     "Drilling",
@@ -276,7 +289,9 @@ def write_licence_project(
     maps (``geology_map.GeologyLayer``), are filled in Base and, where a package draws a grid,
     drawn as contacts at the top of Context; a package's own geology layers go to Context,
     hidden, as its outlines do. ``background``, a ``satellite_background.Background``, is drawn
-    in Base over the hillshade, in its own group ``Background``. Returns the facts."""
+    in Base over the hillshade, in its own group ``Background``. The licence and each area get a
+    spatial bookmark and a map theme named after them (``LICENCE_VIEW`` for the licence), so two
+    areas named alike, or an area named as the licence's are, are refused. Returns the facts."""
 
     folder = Path(output) / FOLDER
     if folder.exists() and any(folder.iterdir()):
@@ -293,6 +308,14 @@ def write_licence_project(
                 f"{package.stem} is drawn in EPSG:{package.project['epsg']}, not the licence "
                 f"project's EPSG:{spec.epsg}"
             )
+    names = [name for name, _ in areas]
+    words = [_phrase(name) for name in (LICENCE_VIEW, *names)]
+    if len(set(words)) != len(words):
+        raise ValueError(
+            f"areas {names}: each needs a name of its own, case and punctuation aside, and none "
+            f"may be {LICENCE_VIEW!r}: an area's spatial bookmark and map theme take its name, "
+            "and its layers are known by it"
+        )
     labels = _labels(packages, run_ids)
     placed = [_copy_data(package, folder / "data" / package.stem) for package in packages]
     base, contacts = _base_layers(
@@ -305,14 +328,17 @@ def write_licence_project(
     structures = any(package.kind == "geology" for package in packages)
     # The IP 3-D package draws the same lines as the IP package; beside it, its copy is context.
     sections = any(package.kind == "ip" for package in packages)
-    layers = []
+    patterns = _area_patterns(names, spec.project)
+    # Each layer with the number of its package and the areas it is of, or None for the base,
+    # the contacts and the context copies, which every map theme draws as the project opens.
+    drawn: list[tuple[Any, tuple[int, frozenset[str]] | None]] = []
     for category in CATEGORIES:
         if category == BASE:
-            layers += base
+            drawn += [(layer, None) for layer in base]
             continue
         if category == CONTEXT and gridded:
-            layers += contacts
-        for package, label in zip(packages, labels, strict=True):
+            drawn += [(layer, None) for layer in contacts]
+        for number, (package, label) in enumerate(zip(packages, labels, strict=True)):
             for record in package.layers():
                 outline = (
                     record["group"] == package_outputs.OUTLINES
@@ -322,29 +348,115 @@ def write_licence_project(
                 )
                 if (CONTEXT if outline else package.category) != category:
                     continue
-                layers.append(
-                    package_outputs.project_layer(
-                        record,
-                        folder=f"data/{package.stem}",
-                        group=(category, label, record["group"]),
-                        visible=record["visible"] and not outline,
-                    )
+                layer = package_outputs.project_layer(
+                    record,
+                    folder=f"data/{package.stem}",
+                    group=(category, label, record["group"]),
+                    visible=record["visible"] and not outline,
                 )
+                texts = (record["title"], str(record["group"]), str(package.project["title"]))
+                drawn.append((layer, None if outline else (number, _named(patterns, texts))))
+    layers = [layer for layer, _ in drawn]
+    opening = package_outputs.opening_extent([boundary])
+    bookmarks = _bookmarks(opening, areas)
+    themes = _themes(names, drawn)
     title = spec.title or f"{spec.project}: licence"
     package_outputs.write_project(
-        folder, stem, title=title, epsg=spec.epsg, layers=layers,
-        extent=package_outputs.opening_extent([boundary]),
+        folder, stem, title=title, epsg=spec.epsg, layers=layers, extent=opening,
+        bookmarks=bookmarks, themes=themes,
     )  # fmt: skip
     records, files = provenance
     package_outputs.write_sources(folder / f"{stem}_Sources.csv", files)
     facts = _facts(spec, title, stem, packages, run_ids, labels, placed, records, layers)
     facts["background"] = None if background is None else background.record()
+    facts["bookmarks"] = [{"name": item.name, "extent": list(item.extent)} for item in bookmarks]
+    facts["themes"] = [{"name": item.name, "layers_shown": sum(item.visible)} for item in themes]
     atomic_bytes(
         folder / f"{stem}_Facts.json",
         (json.dumps(facts, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
     )
     package_outputs.write_index(folder, stem, project=spec.project, package="licence project")
     return facts
+
+
+def _phrase(text: str) -> str:
+    """``text``'s words in lower case, one space apart, whatever its punctuation."""
+
+    return " ".join(re.findall(r"[^\W_]+", text.casefold()))
+
+
+def _area_patterns(names: Sequence[str], licence: str) -> list[tuple[str | None, re.Pattern]]:
+    """What ``_named`` looks for: each area's name and the licence's own (``None``), each as
+    whole words, the longest first."""
+
+    keyed = [(None, _phrase(licence)), *((name, _phrase(name)) for name in names)]
+    return [
+        (key, re.compile(rf"(?<!\S){re.escape(phrase)}(?!\S)"))
+        for key, phrase in sorted(keyed, key=lambda item: len(item[1]), reverse=True)
+        if phrase
+    ]
+
+
+def _named(patterns: Sequence[tuple[str | None, re.Pattern]], texts: Sequence[str]) -> frozenset:
+    """The areas the first of ``texts`` to name any area names: a layer's title, its group in its
+    package and its package's title, from the most particular. A name is read as whole words in
+    any case and punctuation, so a run id's ``altan-jim`` names Altan Jim.
+
+    Each name found is struck out before the shorter ones are looked for, the licence's own name
+    among them, so "Zuun North" does not also name Zuun, and an area called Khar is not named by
+    every Nudengiin Khar title."""
+
+    for text in texts:
+        words, found = _phrase(text), set()
+        for name, pattern in patterns:
+            if pattern.search(words):
+                words = pattern.sub("|", words)
+                if name is not None:
+                    found.add(name)
+        if found:
+            return frozenset(found)
+    return frozenset()
+
+
+def _bookmarks(opening, areas: Sequence[tuple[str, Any]]) -> list[QgzBookmark]:
+    """The licence's spatial bookmark, at the extent the project opens on, then one per area at
+    its outline widened as that extent is (``package_outputs.opening_extent``)."""
+
+    import geopandas as gpd
+
+    extents = [(LICENCE_VIEW, opening)] + [
+        (name, package_outputs.opening_extent([gpd.GeoSeries([shape])])) for name, shape in areas
+    ]
+    return [
+        QgzBookmark(name, (extent.xmin, extent.ymin, extent.xmax, extent.ymax))
+        for name, extent in extents
+    ]
+
+
+def _themes(names: Sequence[str], drawn) -> list[QgzTheme]:
+    """The licence's map theme, showing what the project shows as it opens, then one per area:
+    the same without the layers of the other areas.
+
+    A package may show none of an area's own layers as the project opens: one that opens on its
+    first population, or on the licence's field rather than an area's, leaves the other
+    populations and areas hidden. The area's theme then shows the first of them, which is the
+    layer the package lists first for that area, as it lists first the one it opens on."""
+
+    themes = [QgzTheme(LICENCE_VIEW, tuple(layer.visible for layer, _ in drawn))]
+    for name in names:
+        shown = [
+            layer.visible and (owner is None or not owner[1] or name in owner[1])
+            for layer, owner in drawn
+        ]
+        own: dict[int, list[int]] = {}
+        for place, (_, owner) in enumerate(drawn):
+            if owner is not None and name in owner[1]:
+                own.setdefault(owner[0], []).append(place)
+        for places in own.values():
+            if not any(shown[place] for place in places):
+                shown[places[0]] = True
+        themes.append(QgzTheme(name, tuple(shown)))
+    return themes
 
 
 def _base_layers(

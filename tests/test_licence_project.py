@@ -312,6 +312,186 @@ def test_beside_the_ip_package_the_ip_3d_packages_lines_are_context(tmp_path):
     }
 
 
+ZUUN = box(500_000, 5_400_000, 500_400, 5_400_400)
+SANT = box(499_850, 5_399_850, 499_950, 5_399_950)
+
+
+def _views(root: ET.Element):
+    """The project's spatial bookmarks, each name with its extent, and its map themes, each name
+    with the paths of the layers it shows; every theme names layers the project holds."""
+
+    from shapely import wkt
+
+    paths = {layer.findtext("id"): path for path, (_, layer) in _layers(root).items()}
+    bookmarks = {}
+    for bookmark in root.findall("Bookmarks/Bookmark"):
+        assert bookmark.findtext("spatialrefsys/authid") == "EPSG:32649"
+        bookmarks[bookmark.get("name")] = wkt.loads(bookmark.get("extent") or "").bounds
+    themes = {}
+    for preset in root.findall("visibility-presets/visibility-preset"):
+        assert {entry.get("visible") for entry in preset.findall("layer")} <= {"1"}
+        themes[preset.get("name")] = {paths[entry.get("id")] for entry in preset.findall("layer")}
+    return bookmarks, themes
+
+
+def _area_packages(tmp_path: Path) -> list[Path]:
+    """A licence of two areas, Zuun and Sant. Its geochemistry package has a population at each
+    and opens on Zuun's; its magnetics package opens on the licence's field, with Sant's detail
+    grids and a model of Zuun (known by its run) hidden; and Sant has drill designs."""
+
+    def outline() -> package_outputs.Layer:
+        return package_outputs.Layer("licence", _frame([LICENCE]), "Licence", "Outlines")
+
+    def samples(x: float) -> gpd.GeoDataFrame:
+        return _frame([Point(x, 5_400_100), Point(x + 50, 5_400_150)], Cu_ppm=[10.0, 30.0])
+
+    geochemistry = tmp_path / "geochem-r1" / "package"
+    package_outputs.write_outputs(
+        geochemistry, "Lic_Geochemistry_Package", title="Lic: surface geochemistry", epsg=32649,
+        layers=[
+            package_outputs.Layer("zuun_cu", samples(500_100), "Cu (ppm)", "Zuun soil"),
+            package_outputs.Layer("zuun_zn", samples(500_100), "Zn (ppm)", "Zuun soil", visible=False),
+            package_outputs.Layer("sant_cu", samples(499_860), "Cu (ppm)", "Sant soil", visible=False),
+            package_outputs.Layer("sant_zn", samples(499_860), "Zn (ppm)", "Sant soil", visible=False),
+            outline(),
+        ],
+    )  # fmt: skip
+    package_outputs.write_index(geochemistry, "Lic_Geochemistry_Package", project="Lic",
+                                package="geochemistry")  # fmt: skip
+    magnetics = tmp_path / "mag-r1" / "package"
+    write_raster(
+        magnetics / "rasters" / "tmi.tif", np.linspace(-80, 80, 64, dtype="float32").reshape(8, 8),
+        crs=CRS, transform=from_origin(499_900, 5_400_500, 50, 50),
+    )  # fmt: skip
+    field = pseudocolor_style(-80.0, 80.0, quantity="residual_tmi", resampling="nearest")
+    model = "Model, 50 m below ground (lic-mag-3d-zuun-r1)"
+    package_outputs.write_outputs(
+        magnetics, "Lic_Magnetics_Package", title="Lic: magnetics", epsg=32649, layers=[outline()],
+        rasters=[
+            package_outputs.Raster("rasters/tmi.tif", "Residual field (nT)", "Licence field",
+                                   field, visible=True),
+            package_outputs.Raster("rasters/tmi.tif", "Residual field (nT)", "Sant", field),
+            package_outputs.Raster("rasters/tmi.tif", "Vertical derivative (nT/m)", "Sant", field),
+            package_outputs.Raster("rasters/tmi.tif", "Susceptibility (SI)", model, field),
+        ],
+    )  # fmt: skip
+    package_outputs.write_index(magnetics, "Lic_Magnetics_Package", project="Lic",
+                                package="magnetics")  # fmt: skip
+    drilling = tmp_path / "drill-sant-r1" / "package"
+    collars = _frame([Point(499_900, 5_399_900)], hole_id=["SD-01"])
+    package_outputs.write_outputs(
+        drilling, "Sant_Drill_Design_Package", title="Lic - Sant: drill designs", epsg=32649,
+        layers=[
+            package_outputs.Layer("collars", collars, "Collars", "Drill designs"),
+            package_outputs.Layer("survey", collars, "Planned survey every 10 m", "Drill designs",
+                                  visible=False),
+            outline(),
+        ],
+    )  # fmt: skip
+    package_outputs.write_index(drilling, "Sant_Drill_Design_Package", project="Lic - Sant",
+                                package="drill design")  # fmt: skip
+    return [geochemistry, magnetics, drilling]
+
+
+def test_each_area_has_a_bookmark_and_a_map_theme_of_its_own_layers(tmp_path):
+    folders = _area_packages(tmp_path)
+    spec = licence_project.LicenceProjectSpec(project="Lic", epsg=32649, boundary="licence.shp")
+    facts = licence_project.write_licence_project(
+        tmp_path / "out", spec, [licence_project.read_package(folder) for folder in folders],
+        run_ids=["geochem-r1", "mag-r1", "drill-sant-r1"], boundary=_frame([LICENCE]),
+        areas=[("Zuun", ZUUN), ("Sant", SANT)], terrain=None, provenance=([], []),
+    )  # fmt: skip
+    root = _project(tmp_path / "out" / licence_project.FOLDER)
+    bookmarks, themes = _views(root)
+    # The licence at the extent the project opens on, each area at its outline widened as that
+    # is: by 5% of its longer side, and at least 50 m.
+    assert bookmarks == {
+        "Licence": (499_750, 5_399_750, 500_650, 5_400_650),
+        "Zuun": (499_950, 5_399_950, 500_450, 5_400_450),
+        "Sant": (499_800, 5_399_800, 500_000, 5_400_000),
+    }
+    geochem, mag, drill = "Lic: surface geochemistry", "Lic: magnetics", "Lic - Sant: drill designs"
+    base = {("Base", "Areas"), ("Base", "Licence")}
+    licence_field = ("Geophysics", mag, "Licence field", "Residual field (nT)")
+    collars = ("Drilling", drill, "Drill designs", "Collars")
+    # The licence's theme is the project as it opens.
+    opening = {path for path, (node, _) in _layers(root).items() if node.get("checked") == "Qt::Checked"}  # fmt: skip
+    assert themes["Licence"] == opening == {
+        ("Geochemistry", geochem, "Zuun soil", "Cu (ppm)"), licence_field, collars, *base,
+    }  # fmt: skip
+    # An area's theme hides the other areas' layers and keeps the licence's. Where a package
+    # shows none of the area's own layers on opening, it shows the first of them: Sant's first
+    # element and first detail grid, and the model whose run names Zuun.
+    assert themes["Zuun"] == {
+        ("Geochemistry", geochem, "Zuun soil", "Cu (ppm)"), licence_field,
+        ("Geophysics", mag, "Model, 50 m below ground (lic-mag-3d-zuun-r1)", "Susceptibility (SI)"),
+        *base,
+    }  # fmt: skip
+    assert themes["Sant"] == {
+        ("Geochemistry", geochem, "Sant soil", "Cu (ppm)"), licence_field,
+        ("Geophysics", mag, "Sant", "Residual field (nT)"), collars, *base,
+    }  # fmt: skip
+    assert facts["bookmarks"][1] == {"name": "Zuun", "extent": [499_950, 5_399_950, 500_450, 5_400_450]}  # fmt: skip
+    assert facts["themes"] == [
+        {"name": "Licence", "layers_shown": 5},
+        {"name": "Zuun", "layers_shown": 5},
+        {"name": "Sant", "layers_shown": 6},
+    ]
+
+
+@pytest.mark.parametrize("areas", [[("Zuun", ZUUN)], []], ids=["one area", "no area"])
+def test_a_licence_of_one_area_or_none_has_the_licence_view_beside_it(tmp_path, packages, areas):
+    spec = licence_project.LicenceProjectSpec(project="Lic", epsg=32649, boundary="licence.shp")
+    licence_project.write_licence_project(
+        tmp_path / "out", spec, [licence_project.read_package(folder) for folder in packages],
+        run_ids=["geochem-r1", "mag-r1"], boundary=_frame([LICENCE]), areas=areas, terrain=None,
+        provenance=([], []),
+    )  # fmt: skip
+    bookmarks, themes = _views(_project(tmp_path / "out" / licence_project.FOLDER))
+    assert list(bookmarks) == list(themes) == ["Licence", *(name for name, _ in areas)]
+    # Every layer of the one area's packages is either Zuun's (its soil) or the licence's (the
+    # field), so Zuun's theme shows what the project shows as it opens.
+    assert all(shown == themes["Licence"] for shown in themes.values())
+
+
+@pytest.mark.parametrize("names", [("Zuun", "zuun"), ("Zuun", "Licence")])
+def test_areas_named_alike_or_as_the_licence_view_are_refused(tmp_path, packages, names):
+    spec = licence_project.LicenceProjectSpec(project="Lic", epsg=32649, boundary="licence.shp")
+    with pytest.raises(ValueError, match="each needs a name of its own"):
+        licence_project.write_licence_project(
+            tmp_path / "out", spec, [licence_project.read_package(folder) for folder in packages],
+            run_ids=["geochem-r1", "mag-r1"], boundary=_frame([LICENCE]),
+            areas=[(name, ZUUN) for name in names], terrain=None, provenance=([], []),
+        )  # fmt: skip
+
+
+def test_a_layer_is_of_the_areas_its_most_particular_name_names():
+    patterns = licence_project._area_patterns(
+        ["Zuun", "Zuun North", "Khar", "Altan Jim"], "Nudengiin Khar"
+    )
+
+    def named(*texts: str) -> set[str]:
+        return set(licence_project._named(patterns, texts))
+
+    # The layer's title first, then its group, then its package's title.
+    assert named("Cu (ppm)", "Zuun soil", "Lic: geochemistry") == {"Zuun"}
+    assert named("Zuun North: Cu", "Soil", "Nudengiin Khar - Altan Jim: drill designs") == {
+        "Zuun North"
+    }
+    assert named("Collars", "Drill designs", "Nudengiin Khar - Altan Jim: drill designs") == {
+        "Altan Jim"
+    }
+    # Whole words in any case and punctuation, so a run id names its area.
+    assert named("Chargeability", "25 m below ground (nkh-ip-3d-altan-jim-20261116-r1)") == {
+        "Altan Jim"
+    }
+    assert named("Zuunbayan soil", "Soil", "Lic") == set()
+    # The licence's own name is no area's, and a text may name several.
+    assert named("Field", "Licence field", "Nudengiin Khar licence: magnetics") == set()
+    assert named("Field", "Khar", "Nudengiin Khar licence") == {"Khar"}
+    assert named("Zuun and Altan Jim lines", "Lines", "Lic") == {"Zuun", "Altan Jim"}
+
+
 def test_a_package_file_changed_since_its_index_is_refused(tmp_path, packages):
     gpkg = packages[1] / "Lic_Magnetics_Package.gpkg"
     gpkg.write_bytes(gpkg.read_bytes() + b"\0")

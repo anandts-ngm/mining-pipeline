@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import os
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
@@ -42,6 +43,36 @@ class ProjectProfile(BaseModel):
 
 def _source(value):
     return value.replace("\\", "/").removeprefix("./")
+
+
+def _rebase_source(value, source, target, *, copied_sources=None, require_mapped_sources=False):
+    path_part, separator, layer_part = value.partition("|")
+    if not path_part:
+        raise ValueError("QGIS project contains an empty datasource")
+    resolved = (source.parent / path_part).resolve(strict=True)
+    if not resolved.is_file():
+        raise ValueError(f"QGIS datasource is not a regular file: {resolved}")
+    mappings = copied_sources or {}
+    if require_mapped_sources and resolved not in mappings:
+        raise ValueError(f"QGIS datasource has no curated copy: {resolved}")
+    destination = mappings.get(resolved, resolved)
+    relative = os.path.relpath(destination, target.parent.resolve()).replace("\\", "/")
+    return f"{relative}{separator}{layer_part}"
+
+
+def _remove_layer_references(root, removed):
+    # Only QGIS layer-reference fields are retired; scientific text may contain an identical ID.
+    attributes = ("id", "layerid", "layerId", "layer", "referencingLayer", "referencedLayer")
+    for parent in list(root.iter()):
+        for child in list(parent):
+            if (
+                child.tag == "maplayer"
+                and child.findtext("id") in removed
+                or any(child.get(key) in removed for key in attributes)
+                or child.tag in {"item", "layer"}
+                and child.text in removed
+            ):
+                parent.remove(child)
 
 
 def merge_projects(
@@ -103,7 +134,7 @@ def merge_projects(
                     node.text = new
             datasource = layer.findtext("datasource") or ""
             if layer.findtext("provider") in {"ogr", "gdal"}:
-                datasource = qgis_project._rebase_source(datasource, source, target)
+                datasource = _rebase_source(datasource, source, target)
                 layer.find("datasource").text = datasource
             registry.append(layer)
             group_name = " / ".join((heading, *group_names))
@@ -228,7 +259,7 @@ def write_project_profile(source: Path, target: Path, profile: ProjectProfile) -
             if spec.subset:
                 datasource += "|subset=" + spec.subset
         if layer.findtext("provider") in {"ogr", "gdal"}:
-            datasource = qgis_project._rebase_source(datasource, source, target)
+            datasource = _rebase_source(datasource, source, target)
         layer.find("datasource").text = datasource
         registry.append(layer)
         if spec.group not in groups:
@@ -257,7 +288,7 @@ def write_project_profile(source: Path, target: Path, profile: ProjectProfile) -
                 if "layerName" in node.attrib:
                     node.set("layerName", spec.name)
 
-    qgis_project._remove_layer_references(root, all_ids - selected_ids)
+    _remove_layer_references(root, all_ids - selected_ids)
     for tag in ("layerorder", "legend", "visibility-presets"):
         for node in root.findall(tag):
             root.remove(node)

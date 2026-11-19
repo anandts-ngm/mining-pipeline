@@ -583,15 +583,21 @@ def _background_layers(folder: Path, background, opening, epsg: int) -> list:
     ]
 
 
-def write_project(folder: Path, stem: str, *, title: str, epsg: int, layers, extent) -> Path:
+def write_project(
+    folder: Path, stem: str, *, title: str, epsg: int, layers, extent, bookmarks=(), themes=()
+) -> Path:
     """``<stem>.qgz`` drawing ``layers`` (``qgis_project.QgzLayer``, sources relative to
-    ``folder``) and opening on ``extent`` (a ``qgis_project.QgzExtent``); the index is started
-    with a record of every layer, which ``write_index`` keeps."""
+    ``folder``) and opening on ``extent`` (a ``qgis_project.QgzExtent``), with its spatial
+    ``bookmarks`` and map ``themes`` (``qgis_views``); the index is started with a record of
+    every layer, which ``write_index`` keeps."""
 
     from mining_pipeline.products.qgis_project import write_layered_qgz
 
     qgz = Path(folder) / f"{stem}.qgz"
-    write_layered_qgz(qgz, epsg=epsg, title=title, layers=list(layers), initial_extent=extent)
+    write_layered_qgz(
+        qgz, epsg=epsg, title=title, layers=list(layers), initial_extent=extent,
+        bookmarks=bookmarks, themes=themes,
+    )  # fmt: skip
     _start_index(
         folder,
         stem,

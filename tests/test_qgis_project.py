@@ -1241,6 +1241,72 @@ def test_a_group_path_nests_groups_and_opens_only_the_outermost(tmp_path):
     assert len(root.findall("projectlayers/maplayer")) == len(root.findall("layerorder/layer")) == 4
 
 
+def test_bookmarks_and_map_themes_are_written_as_qgis_writes_them(tmp_path):
+    from mining_pipeline.products.qgis_views import QgzBookmark, QgzTheme
+
+    # Two layers share a name: a theme names layers by their place, not by name.
+    layers = [
+        QgzLayer("Cu", "a.gpkg|layername=zuun", "Point", group="Zuun"),
+        QgzLayer("Cu", "a.gpkg|layername=sant", "Point", group="Sant", visible=False),
+        QgzLayer("Licence", "b.gpkg|layername=licence", "Polygon", group="Base"),
+    ]
+    root = _project_xml(
+        write_layered_qgz(
+            tmp_path / "views.qgz",
+            epsg=32649,
+            title="Views",
+            layers=layers,
+            bookmarks=[
+                QgzBookmark("Licence", (499_750.0, 5_399_750.0, 500_650.0, 5_400_650.0)),
+                QgzBookmark("Sant", (499_900.5, 5_399_900.0, 500_100.0, 5_400_100.25)),
+            ],
+            themes=[
+                QgzTheme("Licence", (True, False, True)),
+                QgzTheme("Sant", (False, True, True)),
+            ],
+        )
+    )
+    # A project's bookmarks and themes stand directly under <qgis>, where QGIS reads them.
+    bookmarks = root.findall("Bookmarks/Bookmark")
+    assert [b.get("name") for b in bookmarks] == ["Licence", "Sant"]
+    assert len({b.get("id") for b in bookmarks}) == 2
+    assert bookmarks[1].get("extent") == (
+        "POLYGON((499900.5 5399900.0, 500100.0 5399900.0, 500100.0 5400100.25, "
+        "499900.5 5400100.25, 499900.5 5399900.0))"
+    )
+    assert all(b.findtext("spatialrefsys/authid") == "EPSG:32649" for b in bookmarks)
+    ids = [layer.findtext("id") for layer in root.findall("projectlayers/maplayer")]
+    shown = {
+        preset.get("name"): [(entry.get("id"), entry.get("visible")) for entry in preset]
+        for preset in root.findall("visibility-presets/visibility-preset")
+    }
+    # Each theme lists only the layers it shows, so applying it hides every other one.
+    assert shown == {
+        "Licence": [(ids[0], "1"), (ids[2], "1")],
+        "Sant": [(ids[1], "1"), (ids[2], "1")],
+    }
+    # A project given neither has none, as before.
+    plain = _project_xml(
+        write_layered_qgz(tmp_path / "plain.qgz", epsg=32649, title="P", layers=layers)
+    )
+    assert plain.find("Bookmarks") is None and plain.find("visibility-presets") is None
+
+
+def test_a_map_theme_must_say_of_every_layer_whether_it_shows_it(tmp_path):
+    from mining_pipeline.products.qgis_views import QgzBookmark, QgzTheme
+
+    layers = [QgzLayer("Cu", "a.gpkg|layername=cu", "Point")]
+    write = partial(write_layered_qgz, tmp_path / "bad.qgz", epsg=32649, title="T", layers=layers)
+    with pytest.raises(ValueError, match="names 2 layers; the project holds 1"):
+        write(themes=[QgzTheme("Zuun", (True, False))])
+    with pytest.raises(ValueError, match="named more than once"):
+        write(themes=[QgzTheme("Zuun", (True,)), QgzTheme("Zuun", (False,))])
+    with pytest.raises(ValueError, match="positive width"):
+        QgzBookmark("Zuun", (500_000.0, 5_400_000.0, 500_000.0, 5_400_100.0))
+    with pytest.raises(ValueError, match="finite"):
+        QgzBookmark("Zuun", (float("nan"), 5_400_000.0, 500_100.0, 5_400_100.0))
+
+
 def test_terrain_support_ramps_render_with_current_palette():
     from mining_pipeline.products import color_ramps
 
