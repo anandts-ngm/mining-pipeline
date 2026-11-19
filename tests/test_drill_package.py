@@ -1439,97 +1439,94 @@ def _no_hole(run) -> None:
     )
 
 
-def test_a_run_that_designed_no_hole_is_drawn_with_why_and_its_trenches(tmp_path, monkeypatch):
+def test_a_run_that_designed_no_hole_is_drawn_with_why_and_names_its_trench_package(tmp_path):
     import geopandas as gpd
 
-    from tests.helpers.sheets import a4_landscape, record
-
-    panels = record(monkeypatch)
     spec, run = _synthetic_run(tmp_path)
     _no_hole(run)
     out = tmp_path / "package"
     result = execute(spec, run, out, area="Test Area", declination_date="2026-10-28", dpi=30)
     assert result["designs"] == [] and result["volumes"] == ["TV01"]
-    assert result["trenches"] == ["TR-01"]
+    assert result["trench_package"] == {
+        "package": "Test_Area_Trench_Package",
+        "trenches": ["TR-01"],
+    }
     package = out / "package"
     facts = json.loads(
         (package / "Test_Area_Drill_Design_Package_Facts.json").read_text(encoding="utf-8")
     )
     pages = facts["pages"]
-    # A page saying why no hole was designed, the plan, the trench table and the programme
-    # trench's profile, then the long sections and the closing sheets.
+    # A page saying why no hole was designed, the plan, then the long sections and the closing
+    # sheets; the trenches are the trench package's.
     assert pages[:2] == ["Test_Area_Summary_1.png", "Test_Area_No_Hole.png"]
-    assert {
-        "Test_Area_Plan.png",
-        "Test_Area_Trench_Table.png",
-        "Test_Area_Trench_TR-01.png",
-    } <= set(pages)
+    assert "Test_Area_Plan.png" in pages
     assert any("_Long_Section_" in page for page in pages)
-    assert not any(page.startswith("Test_Area_Design_") for page in pages)
+    assert not any(page.startswith(("Test_Area_Design_", "Test_Area_Trench")) for page in pages)
+    assert not list((package / "tables").glob("*Trench*"))
     statement = facts["no_hole"]["statement"]
     assert statement.startswith("No hole was designed because every target volume (TV01) lies")
     reasons = " ".join(facts["no_hole"]["reasons"])
     assert "4 of its cells lie deeper than the minimum target depth of 30 m" in reasons
     assert "trench TR-01 crosses it" in reasons and "UV01, 8 cells" in reasons
     assert any(statement in line for line in facts["methods"])
-    # The ends of every trench for the field, with WGS 84 coordinates.
-    ends = pd.read_csv(package / "tables" / "Test_Area_Trench_Ends.csv")
-    assert ends.trench.tolist() == ["TR-01", "TR-01", "TV01-TR02", "TV01-TR02"]
-    assert ends.end.tolist() == ["start", "end", "start", "end"]
-    assert ends.longitude.between(112, 113).all() and ends.latitude.between(48, 49).all()
+    assert not any(line.startswith("Trenches: the drill") for line in facts["methods"])
     gpkg = package / "Test_Area_Drill_Design_Package.gpkg"
-    lines = gpd.read_file(gpkg, layer="proposed_trenches")
-    assert lines.trench.tolist() == ["TR-01", "TV01-TR02"]
     assert len(gpd.read_file(gpkg, layer="undecided_volumes")) >= 1
     near = gpd.read_file(gpkg, layer="near_miss_columns")
     assert (near.persistence_max >= 0.1).all() and near.persistence_max.max() == pytest.approx(0.8)
-    assert {"collars", "traces"}.isdisjoint(gpd.list_layers(gpkg).name)
-    # Every page is A4 landscape, and the trench's profile takes its whole panel at true scale.
-    (pdf,) = package.glob("*.pdf")
-    assert a4_landscape(pdf)
-    (profile,) = [p for p in panels if p.sheet == "Test_Area_Trench_TR-01.png" and p.title]
-    assert profile.equal and not profile.shrunk
-    x0, x1, z0, z1 = profile.limits
-    assert (x1 - x0) / profile.drawn[2] == pytest.approx((z1 - z0) / profile.drawn[3], rel=1e-3)
+    listed = set(gpd.list_layers(gpkg).name)
+    assert {"collars", "traces", "proposed_trenches", "trench_ends"}.isdisjoint(listed)
 
 
-def test_a_package_of_holes_draws_its_trenches_too(tmp_path):
+def test_a_package_of_holes_leaves_its_trenches_to_the_trench_package(tmp_path):
+    import geopandas as gpd
+
     from mining_pipeline.core.drilling.package_scene import load_scene
+    from mining_pipeline.core.drilling.package_trenches import drill_view
+    from mining_pipeline.products.drill_package import summary_lines
+    from mining_pipeline.products.drill_package_plan import plan_figure
     from mining_pipeline.products.drill_package_sections import prepare_drawing
-    from mining_pipeline.products.drill_package_trenches import plan_handles, trench_colour
+    from mining_pipeline.products.drill_package_trenches import trench_package_line
 
     spec, run = _synthetic_run(tmp_path)
     _with_trenches(run)
     out = tmp_path / "package"
     result = execute(spec, run, out, area="Test Area", declination_date="2026-10-28", dpi=30)
-    assert result["designs"] == ["AR-01", "AR-02"] and result["trenches"] == ["TR-01"]
+    assert result["designs"] == ["AR-01", "AR-02"]
+    assert result["trench_package"] == {
+        "package": "Test_Area_Trench_Package",
+        "trenches": ["TR-01"],
+    }
     package = out / "package"
-    table = pd.read_csv(package / "tables" / "Test_Area_Trench_Table.csv")
-    assert table.trench.tolist() == ["TR-01", "TV01-TR02"]
     facts = json.loads(
         (package / "Test_Area_Drill_Design_Package_Facts.json").read_text(encoding="utf-8")
     )
     assert facts["no_hole"] is None
-    assert "Test_Area_Trench_Table.png" in facts["pages"]
-    assert "Test_Area_Trench_TR-01.png" in facts["pages"]
-    # Only a package of no hole shades the ground that came near a target.
-    layers = set(" ".join(facts["geopackage_layers"]).split())
-    assert {"proposed_trenches", "trench_ends"} <= layers and "near_miss_columns" not in layers
-    # The programme trench takes the standard's first trench colour, its region's option the
-    # same, both apart from every hole colour; the plan keys it.
-    scene = load_scene(
-        spec, run, PackageSettings(area="Test Area", declination_date="2026-10-28"),
-        tmp_path / "cache",
-    )  # fmt: skip
-    first, option = scene.trench_designs
-    assert trench_colour(scene, first) == color_ramps.PROPOSED_TRENCH_COLOURS[0]
-    assert trench_colour(scene, option) == trench_colour(scene, first)
-    assert not set(color_ramps.PROPOSED_TRENCH_COLOURS) & {
-        *color_ramps.PROPOSED_HOLE_COLOURS.values(),
-        color_ramps.DRILL_TRACE_COLOUR,
-    }
-    labels = [handle.get_label() for handle in plan_handles(prepare_drawing(scene))]
-    assert any(label.startswith("TR-01 (programme trench): 120 m at az 90") for label in labels)
+    # No trench page, table or layer: the drill package draws the holes alone.
+    assert not any(page.startswith("Test_Area_Trench") for page in facts["pages"])
+    assert not list((package / "tables").glob("*Trench*"))
+    layers = set(gpd.list_layers(package / "Test_Area_Drill_Design_Package.gpkg").name)
+    assert {"proposed_trenches", "trench_ends", "near_miss_columns"}.isdisjoint(layers)
+    # Its summary names the trench package in one line, and its plan draws and keys no trench.
+    settings = PackageSettings(area="Test Area", declination_date="2026-10-28")
+    scene = load_scene(spec, run, settings, tmp_path / "cache")
+
+    def wrap(text: str, indent: str = "  ") -> list[str]:
+        return [indent + text]
+
+    (line,) = [line for line in trench_package_line(scene, wrap) if line]
+    assert line == "TRENCHES: the run's proposed trench TR-01 is in the area's trench package, " \
+        "Test_Area_Trench_Package."  # fmt: skip
+    words = " ".join(" ".join(summary_lines(drill_view(scene), [line])).split())
+    assert words.count("Test_Area_Trench_Package") == 1 and "PROPOSED TRENCHES" not in words
+    figure = plan_figure(prepare_drawing(drill_view(scene)))
+    try:
+        labels = [text.get_text() for legend in figure.legends for text in legend.get_texts()]
+        assert not any("trench" in label for label in labels)
+    finally:
+        import matplotlib.pyplot as plt
+
+        plt.close(figure)
 
 
 def test_a_package_reads_the_empty_valuation_of_a_run_of_no_hole(tmp_path):
@@ -1549,7 +1546,7 @@ def test_a_package_reads_the_empty_valuation_of_a_run_of_no_hole(tmp_path):
         spec, run, tmp_path / "package", value_run=values, area="Test Area",
         declination_date="2026-10-28", dpi=30,
     )  # fmt: skip
-    assert result["designs"] == [] and result["trenches"] == ["TR-01"]
+    assert result["designs"] == [] and result["trench_package"]["trenches"] == ["TR-01"]
 
 
 def test_map_traces_without_their_class_are_refused_by_name(tmp_path):

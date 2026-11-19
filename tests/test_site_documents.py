@@ -407,9 +407,13 @@ def test_the_tabs_and_the_licence_projects_groups_come_from_one_table():
         "Remote sensing",
         "Targeting",
         "Drilling",
+        "Trenching",
         OTHER,
     )
     assert set(MONGOLIAN) == set(GROUPS)
+    assert MONGOLIAN["Trenching"] == "Шуудуу"
+    # Trench packages have their own tab; the licence project files them with the drilling.
+    assert PACKAGE_CATEGORIES["trench design"] == PACKAGE_CATEGORIES["drill design"] == "Drilling"
     kinds = [kind for subject in SUBJECTS for kind in subject.kinds]
     assert len(kinds) == len(set(kinds)) == len(PACKAGE_CATEGORIES)
     assert {subject.category for subject in SUBJECTS} <= set(CATEGORIES)
@@ -427,6 +431,7 @@ def test_each_pdf_is_filed_under_its_packages_subject(project, monkeypatch, tmp_
         return _run(project, monkeypatch, _package_files(stem, pdf, kind))
 
     odd = package("Test_Area_Radiometrics", "radiometrics")
+    trench = package("Test_Area_Trench_Package", "trench design")
     drill = package("Test_Area_Drill_Design", "drill design")
     ip_3d = package("Test_Area_IP_3D", "ip-3d")
     magnetics = package("Test_Area_Magnetics", "magnetics")
@@ -436,17 +441,19 @@ def test_each_pdf_is_filed_under_its_packages_subject(project, monkeypatch, tmp_
         monkeypatch,
         {f"scientific/project/{name}": data for name, data in PROJECT_FILES.items()},
     )
-    listed = [odd, drill, ip_3d, magnetics, satellite, licence]
+    listed = [odd, trench, drill, ip_3d, magnetics, satellite, licence]
     path = _deliverables(tmp_path, [(run, run.name) for run in listed])
 
     documents = sealed_documents(load_deliverables(path), tmp_path / "work").documents
 
+    # A trench package has a tab of its own after the drill packages'.
     expected = [
         (licence, PROJECT_GROUP),
         (magnetics, "Magnetics"),
         (ip_3d, "IP"),
         (satellite, "Remote sensing"),
         (drill, "Drilling"),
+        (trench, "Trenching"),
         (odd, OTHER),
     ]
     assert [(item.run_id, item.group) for item in documents] == [

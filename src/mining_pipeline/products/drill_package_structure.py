@@ -1,5 +1,6 @@
-"""The structure sheet of a drill design package: faults, contacts, veins and dykes around the
-drawn holes, each source as its run drew it, with the lines another source corroborates."""
+"""The structure sheet of a drill or trench package: faults, contacts, veins and dykes around the
+drawn holes or the proposed trenches, each source as its run drew it, with the lines another
+source corroborates."""
 
 from __future__ import annotations
 
@@ -13,7 +14,12 @@ import numpy as np
 from shapely.geometry import Point, box
 
 from mining_pipeline.core.drilling.package_scene import STRUCTURE_SOURCES
-from mining_pipeline.products import color_ramps, map_sheets, sheet_package
+from mining_pipeline.products import (
+    color_ramps,
+    drill_package_trenches,
+    map_sheets,
+    sheet_package,
+)
 from mining_pipeline.products.drill_package_plan import (
     SOIL_CLASSES,
     characters_across,
@@ -50,11 +56,12 @@ _MAP = (0.065, 0.05, 0.61, 0.86)
 
 
 def structure_bounds(D: PackageDrawing, margin: float = 300.0):
-    """The drawn holes, the trench attitudes and the logged zones, ``margin`` metres around,
-    widened to the shape of the map (``sheet_package.to_panel``)."""
+    """The drawn holes or proposed trenches, the trench attitudes and the logged zones,
+    ``margin`` metres around, widened to the shape of the map (``sheet_package.to_panel``)."""
 
     S = D.scene
     points = [np.c_[d["e"], d["n"]] for d in S.designs if d["programme"]]
+    points += [np.asarray(t["line"].coords) for t in S.trench_designs if t["programme"]]
     for table in (S.structure.attitudes, S.structure.logged):
         if len(table):
             points.append(table[["easting", "northing"]].to_numpy(float))
@@ -160,6 +167,7 @@ def structure_figure(D: PackageDrawing):
         if view.contains(Point(d["e"][0], d["n"][0])):
             labels.insert(0, (d["e"][0], d["n"][0], d["name"],
                               {"fontsize": 8.0, "fontweight": "bold", "zorder": 18}))  # fmt: skip
+    drill_package_trenches.draw_trenches(ax, D, view, True, labels)
     ax.set_xlim(x0, x1)
     ax.set_ylim(y0, y1)
     ax.set_aspect("equal")
@@ -181,7 +189,8 @@ def structure_figure(D: PackageDrawing):
              fontsize=6.2, va="bottom")  # fmt: skip
     if len(shown):
         _pole_net(fig, shown)
-    fig.suptitle(f"{S.title}: structure around the drawn holes{S.at}", fontsize=11,
+    around = "the proposed trenches" if S.trench_designs and not S.designs else "the drawn holes"
+    fig.suptitle(f"{S.title}: structure around {around}{S.at}", fontsize=11,
                  fontweight="bold", x=0.04, ha="left", y=0.975)  # fmt: skip
     return fig
 
@@ -320,7 +329,7 @@ def _handles(D: PackageDrawing) -> list[Any]:
         for d in S.designs
         if d["programme"]
     ]
-    return handles
+    return handles + drill_package_trenches.trench_handles(D)
 
 
 def _notes(D: PackageDrawing, bounds) -> list[str]:

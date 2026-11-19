@@ -1,14 +1,17 @@
-"""The trenches of a drill design package, and what it says where its run designed no hole.
+"""The trenches a drill calculation designed, drawn for its trench package, and what its drill
+package says where the run designed no hole.
 
 The run's trench designs (``core.drilling.package_trenches``) are drawn on the plan, each
 programme trench in a colour of its own from the shared standard
 (``color_ramps.PROPOSED_TRENCH_COLOURS``) and its other options dashed in their region's colour;
 listed in a trench table and a table of trench ends for the field; and given a profile each
-along the programme trench, through the run's cells and the terrain at true scale. The plan
-outlines the undecided volumes and, in a package of no hole, shades the ground that came near a
-target (the columns whose persistence reaches the package's ``near_miss_persistence``), so a
-reader sees how close the area came; such a package also gets a page saying why no hole was
-designed, from ``core.drilling.no_hole``, and a summary of the evidence its pages draw.
+along the programme trench, through the run's cells and the terrain at true scale. The trench
+package (``products.trench_package``) draws them, and the drill package names it in one line.
+The drill package's plan outlines the undecided volumes and, in a package of no hole, shades the
+ground that came near a target (the columns whose persistence reaches the package's
+``near_miss_persistence``), so a reader sees how close the area came; such a package also gets a
+page saying why no hole was designed, from ``core.drilling.no_hole``, and a summary of the
+evidence its pages draw.
 """
 
 from __future__ import annotations
@@ -39,9 +42,12 @@ __all__ = [
     "plan_handles",
     "profile_figure",
     "trench_colour",
-    "trench_lines",
+    "trench_handles",
+    "trench_package_line",
+    "trench_package_name",
     "trench_table",
     "trench_tables",
+    "trench_words",
 ]
 
 #: How the undecided volumes are outlined on the plan.
@@ -200,6 +206,14 @@ def plan_handles(D: PackageDrawing) -> list[Any]:
                 color=UNDECIDED_COLOUR, lw=UNDECIDED_WIDTH, ls=UNDECIDED_DASH,
             )
         )  # fmt: skip
+    return handles + trench_handles(D)
+
+
+def trench_handles(D: PackageDrawing) -> list[Any]:
+    """The key's entries for the trench designs: each programme trench, and the options."""
+
+    S = D.scene
+    handles: list[Any] = []
     for t in S.trench_designs:
         if t["programme"]:
             row = t["row"]
@@ -229,7 +243,10 @@ def _fmt(value, spec=".1f") -> str:
     return format(number, spec) if math.isfinite(number) else "-"
 
 
-def _trench_words(t: dict) -> str:
+def trench_words(t: dict) -> str:
+    """A trench in one clause: its length, azimuths and ends, and what it is expected to
+    cross."""
+
     row = t["row"]
     return (
         f"{float(row['length_m']):.0f} m (along the ground {float(row['ground_length_m']):.0f} m) "
@@ -246,34 +263,27 @@ def _trench_words(t: dict) -> str:
     )
 
 
-def trench_lines(S: PackageScene, wrap) -> list[str]:
-    """The summary's account of the trenches: each programme trench, the options, and each
-    target volume left without one with why."""
+def trench_package_name(S: PackageScene) -> str:
+    """The stem of the area's trench package's files, which its drill package names."""
 
-    if not S.trench_designs and not any(r.get("trench_status") for r in S.no_hole["regions"]):
+    return f"{S.stem}_Trench_Package"
+
+
+def trench_package_line(S: PackageScene, wrap) -> list[str]:
+    """The drill package's one line on the run's trenches: they are in the area's trench
+    package. ``S`` is the scene as loaded, with its trench designs; nothing where the run
+    designed no trench."""
+
+    names = [t["name"] for t in S.trench_designs if t["programme"]]
+    if not names:
         return []
-    out = [
+    one = len(names) == 1
+    listed = names[0] if one else f"{', '.join(names[:-1])} and {names[-1]}"
+    return [""] + wrap(
+        f"TRENCHES: the run's proposed {'trench' if one else 'trenches'} {listed} "
+        f"{'is' if one else 'are'} in the area's trench package, {trench_package_name(S)}.",
         "",
-        "PROPOSED TRENCHES (designed by the drill calculation across the near-surface footprint)",
-    ]
-    for t in S.trench_designs:
-        if t["programme"]:
-            out += wrap(f"{t['name']} across {t['region_id']}: {_trench_words(t)}.")
-    options = [t for t in S.trench_designs if not t["programme"]]
-    if options:
-        out += wrap(
-            "Other options: "
-            + "; ".join(
-                f"{t['name']} ({float(t['row']['length_m']):.0f} m at az {t['azimuth_grid']:.0f}, "
-                f"expected {float(t['row']['expected_target_m']):.1f} m)"
-                for t in options
-            )
-            + "."
-        )
-    for region in S.no_hole["regions"]:
-        if region.get("trench_status") and region["trench_status"] != "trenched":
-            out += wrap(f"{region['region_id']}: no trench, {region['trench_reason']}.")
-    return out
+    )
 
 
 def evidence_lines(S: PackageScene, wrap) -> list[str]:
@@ -301,13 +311,10 @@ def evidence_lines(S: PackageScene, wrap) -> list[str]:
         for T in S.trenches:
             zones = f"; logged zones: {T['zone_text']}." if T["zone_text"] else "."
             out += wrap(f"{T['id']}: {T['length']:.0f} m at azimuth {T['azimuth']:.0f} grid{zones}")
-    trenches = (
-        "a trench table and a profile along every programme trench; " if S.trench_designs else ""
-    )
     out += ["", "PAGES"]
     out += wrap(
         "Why no hole was designed; plan on terrain hillshade with the ground that came near a target; "
-        f"{trenches}a long section along every IP line, on a page of chargeability, one of "
+        "a long section along every IP line, on a page of chargeability, one of "
         "resistivity and one of magnetic susceptibility, each with the drilled holes and their composites; logs of "
         "the drilled holes in the analysis extent with their composites."
     )
@@ -331,12 +338,6 @@ def no_hole_lines(S: PackageScene) -> list[str]:
         "undecided volumes are outlined dotted.",
         "",
     )
-    if S.trench_designs:
-        out += [""] + wrap(
-            "The trenches the calculation designed are drawn on the plan, listed in the trench "
-            "table and drawn along their profiles.",
-            "",
-        )
     return out
 
 
@@ -505,7 +506,7 @@ def profile_figure(D: PackageDrawing, t: dict):
     )
     colorbar.ax.tick_params(labelsize=6)
     notes = [
-        f"{t['name']} across {t['region_id']}: {_trench_words(t)}.",
+        f"{t['name']} across {t['region_id']}: {trench_words(t)}.",
         f"Drawn: each pixel is the persistence of the run's grid cell that contains it, read along "
         f"the trench every metre; each column's uppermost ground cell is drawn up to the ground, "
         f"because a trench reads it as the ground from the surface down, the model holding "

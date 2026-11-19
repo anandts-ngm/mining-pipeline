@@ -3,20 +3,30 @@
 The workflow only orchestrates. The run and the models its specification names are read by
 ``core.drilling.package_scene`` and drawn by ``products.drill_package``; nothing of the run's
 results is recalculated. The package's lineage, back from the runs it draws to the raw data, is
-gathered here (``package_layers.package_lineage``) for its Sources.
+gathered here (``package_layers.package_lineage``) for its Sources. :func:`draw` does both for
+every package of a drill calculation; the trench package (``drilling.trench-package``,
+``engine.workflows.trench_package``) is drawn through it too.
 """
 
 from __future__ import annotations
 
 import glob
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.drilling.package_scene import PackageSettings, load_scene
 
-__all__ = ["SOURCE_KEYS", "execute", "provenance_tables", "source_paths", "source_settings"]
+__all__ = [
+    "SOURCE_KEYS",
+    "draw",
+    "execute",
+    "provenance_tables",
+    "source_paths",
+    "source_settings",
+]
 
 
 def execute(
@@ -52,9 +62,75 @@ def execute(
     faded background.
     """
 
+    from mining_pipeline.products.drill_package import write_package
+
+    def write(scene, out, provenance, backdrop):
+        return write_package(
+            scene,
+            out,
+            compare_run=Path(compare_run).resolve() if compare_run else None,
+            provenance=provenance,
+            background=backdrop,
+        )
+
+    facts = draw(
+        write,
+        spec_path,
+        drill_run,
+        output,
+        trenches=trenches,
+        trench_tables=trench_tables,
+        context_runs=(compare_run,),
+        magnetics_run=magnetics_run,
+        terrain_run=terrain_run,
+        geology_run=geology_run,
+        value_run=value_run,
+        satellite_run=satellite_run,
+        settings_base=settings_base,
+        parameters=parameters,
+    )
+    return {
+        "run": facts["run_id"],
+        "designs": [design["name"] for design in facts["designs"] if design["programme"]],
+        "volumes": [volume["region_id"] for volume in facts["volumes"]],
+        "trench_package": facts["trench_package"],
+        "package": f"package/{facts['pdf']}",
+        "pdf_pages": facts["pdf_pages"],
+        "notes": facts["notes"],
+        "qualification": "Presentation of a finished drill calculation: every entry, exit and hit "
+        "fraction is the run's, and every value quoted along a hole is a model's own cell value; "
+        "the drawn geophysics is interpolated linearly between the models' cell centres for "
+        "display only, so every value drawn is a cell's.",
+    }
+
+
+def draw(
+    write: Callable[[Any, Path, Any, Any], dict[str, Any]],
+    spec_path: Path,
+    drill_run: Path,
+    output: Path,
+    *,
+    trenches: Path | None,
+    trench_tables: list[Path] | tuple[Path, ...],
+    context_runs: tuple[Path | None, ...] = (),
+    magnetics_run: Path | None,
+    terrain_run: Path | None,
+    geology_run: Path | None,
+    value_run: Path | None = None,
+    satellite_run: Path | None,
+    settings_base: Path | None,
+    parameters: dict[str, Any],
+) -> dict[str, Any]:
+    """Load the scene of the run in ``drill_run`` and draw it with ``write`` (the scene, the
+    output folder, the package's lineage and its satellite background, giving its facts), the
+    way every package of a drill calculation is drawn; returns the facts.
+
+    ``context_runs`` are other runs a writer reads itself (a drill package's ``compare_run``),
+    which the lineage follows.
+    """
+
     from mining_pipeline.core.datasets.package_lineage import run_root
     from mining_pipeline.engine.workflows.package_layers import background, package_lineage
-    from mining_pipeline.products.drill_package import write_package
     from mining_pipeline.products.drill_package_outputs import read_files
 
     sources = source_settings(parameters)
@@ -65,7 +141,7 @@ def execute(
     runs = [
         Path(run).resolve()
         for run in (
-            drill_run, compare_run, magnetics_run, terrain_run, geology_run, value_run,
+            drill_run, *context_runs, magnetics_run, terrain_run, geology_run, value_run,
             satellite_run,
         )
         if run is not None
@@ -91,28 +167,12 @@ def execute(
         runs += [root for path in read if (root := run_root(path)) is not None]
         own = [path for path in read if run_root(path) is None]
         base = Path(settings_base) if settings_base is not None else Path(spec_path).parent
-        facts = write_package(
+        return write(
             scene,
             output,
-            compare_run=Path(compare_run).resolve() if compare_run else None,
-            provenance=package_lineage(sources, base, runs, own),
-            background=background(
-                satellite_run, boundary=scene.licence, terrain=scene.terrain_path
-            ),
+            package_lineage(sources, base, runs, own),
+            background(satellite_run, boundary=scene.licence, terrain=scene.terrain_path),
         )
-    return {
-        "run": facts["run_id"],
-        "designs": [design["name"] for design in facts["designs"] if design["programme"]],
-        "volumes": [volume["region_id"] for volume in facts["volumes"]],
-        "trenches": [trench["name"] for trench in facts["trenches"] if trench["programme"]],
-        "package": f"package/{facts['pdf']}",
-        "pdf_pages": facts["pdf_pages"],
-        "notes": facts["notes"],
-        "qualification": "Presentation of a finished drill calculation: every entry, exit and hit "
-        "fraction is the run's, and every value quoted along a hole is a model's own cell value; "
-        "the drawn geophysics is interpolated linearly between the models' cell centres for "
-        "display only, so every value drawn is a cell's.",
-    }
 
 
 def _hole_values(drill_run: Path, value_run: Path | None):

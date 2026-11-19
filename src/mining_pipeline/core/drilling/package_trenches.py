@@ -1,17 +1,23 @@
-"""The trenches a drill calculation designed, why it designed no hole, and the ground that came
-close to a target, read for its drill package.
+"""The trenches a drill calculation designed, why it designed no hole or no trench, and the
+ground that came close to a target, read for its drill and trench packages.
 
 The trenches are the run's ``06_designs/Trench_Designs.csv`` (``core.drilling.trench_design``),
-its programme first; why no hole was designed is ``core.drilling.no_hole``'s reading of the run's
-records; the near-miss ground is every column whose persistence reaches the package's
-``near_miss_persistence`` somewhere down it (in a package of no hole), and the undecided volumes
-are rebuilt from the run's persistence interval the way the calculation outlined them and
-checked against ``Undecided_Regions.csv``. Nothing is recalculated.
+its programme first, with what its designs stage recorded of the search for each target volume
+(``Designs_Summary.json``); why no hole was designed is ``core.drilling.no_hole``'s reading of the
+run's records, and why no trench was, :func:`why_no_trench`'s; the near-miss ground is every
+column whose persistence reaches the package's ``near_miss_persistence`` somewhere down it (in a
+package of no hole), and the undecided volumes are rebuilt from the run's persistence interval the
+way the calculation outlined them and checked against ``Undecided_Regions.csv``. Nothing is
+recalculated.
+
+One loaded scene serves both packages, each drawing its own programme from it:
+:func:`drill_view` the holes and :func:`trench_view` the trenches.
 """
 
 from __future__ import annotations
 
 import copy
+import json
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -22,7 +28,7 @@ from shapely.geometry import LineString
 if TYPE_CHECKING:
     from mining_pipeline.core.drilling.package_scene import PackageScene
 
-__all__ = ["read_trench_designs", "trench_profile"]
+__all__ = ["drill_view", "read_trench_designs", "trench_profile", "trench_view", "why_no_trench"]
 
 
 def _variant_spec(S: PackageScene) -> dict[str, Any]:
@@ -41,7 +47,9 @@ def _variant_spec(S: PackageScene) -> dict[str, Any]:
 
 def read_trench_designs(S: PackageScene, azimuths: Callable[..., dict[str, float]]) -> None:
     """``S.trench_designs`` (each drawn trench, the programme in its order first, then the other
-    options by region), ``S.no_hole`` (why the run designed no hole, or what it designed),
+    options by region), ``S.trench_record`` (the trench search the run recorded: its programme,
+    settings and method, and each target volume's ``regions`` record with its ``status`` and
+    ``reason``), ``S.no_hole`` (why the run designed no hole, or what it designed),
     ``S.near_miss`` (the near-miss columns) and ``S.undecided`` (the undecided volumes' cells).
 
     ``azimuths`` is the scene's ``collar_azimuths``: each trench end's longitude and latitude and
@@ -55,6 +63,11 @@ def read_trench_designs(S: PackageScene, azimuths: Callable[..., dict[str, float
     folder = S.design_root / "06_designs"
     path = folder / "Trench_Designs.csv"
     S.trench_designs = []
+    summary = folder / "Designs_Summary.json"
+    S.trench_record = {}
+    if summary.is_file():
+        S.inputs.append(("designs: Designs_Summary.json", summary, True))
+        S.trench_record = json.loads(summary.read_text(encoding="utf-8")).get("trenches") or {}
     if path.is_file():
         S.inputs.append(("designs: Trench_Designs.csv", path, True))
         table = pd.read_csv(path)
@@ -131,6 +144,74 @@ def _read_near_miss(S: PackageScene, spec: dict[str, Any]) -> None:
         else:
             row = {"region_id": region_id, "cells": len(flat)}
         S.undecided.append({"region_id": region_id, "cells": flat, "row": row})
+
+
+def drill_view(S: PackageScene) -> PackageScene:
+    """The scene as the drill package draws it: its holes, surveys and evidence without the trench
+    programme, which the trench package draws."""
+
+    view = copy.copy(S)
+    view.trench_designs = []
+    return view
+
+
+def trench_view(S: PackageScene) -> PackageScene:
+    """The scene as the trench package draws it: the trench designs over the target volumes and
+    the evidence, without the holes, the surveys, the undecided volumes or the ground that came
+    near a target, which belong to the drill package."""
+
+    view = copy.copy(S)
+    view.designs, view.survey_designs, view.undecided = [], [], []
+    view.near_miss = {
+        **S.near_miss,
+        "i": np.array([], int),
+        "j": np.array([], int),
+        "persistence": np.array([], float),
+    }
+    return view
+
+
+def why_no_trench(S: PackageScene) -> dict[str, Any] | None:
+    """Why the run designed no trench, from what it recorded: ``statement``, one sentence, and
+    ``reasons``, one per finding (each target volume searched and why it has none, or why the
+    evidence outlines no volume, and each undecided volume); None where it designed one."""
+
+    from mining_pipeline.core.drilling.no_hole import persistence_reason, undecided_reasons
+
+    if any(t["programme"] for t in S.trench_designs):
+        return None
+    designs = S.design_root / "06_designs" / "Trench_Designs.csv"
+    if not S.trench_record and not designs.is_file():
+        return {
+            "statement": "No trench was designed: the run records no trench search (its designs "
+            "stage wrote no Trench_Designs.csv).",
+            "reasons": [],
+        }
+    regions = S.trench_record.get("regions") or []
+    names = ", ".join(str(region["region_id"]) for region in regions)
+    if not regions:
+        statement = (
+            "No trench was designed because the evidence outlines no target volume: no group of "
+            f"{S.no_hole['minimum_cells']} or more cells reached the persistence bar of "
+            f"{S.no_hole['persistence_threshold']:g}."
+        )
+    else:
+        statement = (
+            f"No trench was designed: no target volume ({names}) has a trench that crosses target "
+            "within the search's limits."
+        )
+    found = None if regions else persistence_reason(S.no_hole)
+    reasons = [found] if found else []
+    reasons += [
+        f"{region['region_id']}: {region.get('status') or 'not searched'}"
+        + (f", {region['reason']}" if region.get("reason") else "")
+        + "."
+        for region in regions
+    ]
+    return {
+        "statement": statement,
+        "reasons": reasons + undecided_reasons(S.no_hole, "trench"),
+    }
 
 
 def trench_profile(S: PackageScene, trench: dict, step_m: float = 1.0) -> dict[str, Any]:
