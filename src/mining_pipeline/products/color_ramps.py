@@ -491,19 +491,34 @@ def categorical_colours(count: int) -> tuple[str, ...]:
     return tuple(to_hex(colours[index % palette.N]) for index in range(count))
 
 
-def geology_unit_colours(units) -> dict[str, str]:
-    """Each unit code and its colour: the codes (the union over every geological map declared
-    for a licence) sorted and given :data:`GEOLOGY_PALETTES` in turn, repeating beyond sixty."""
-
+def _geology_sequence() -> list[str]:
     from matplotlib.colors import to_hex
 
-    sequence = [
+    return [
         to_hex(colour)
         for name in GEOLOGY_PALETTES
         for colour in matplotlib.colormaps[name](np.arange(matplotlib.colormaps[name].N))
     ]
+
+
+def geology_unit_colours(units) -> dict[str, str]:
+    """Each unit code and its colour: the codes (the union over every geological map declared
+    for a licence) sorted and given :data:`GEOLOGY_PALETTES` in turn, repeating beyond sixty."""
+
+    sequence = _geology_sequence()
     codes = sorted({str(unit) for unit in units})
     return {code: sequence[index % len(sequence)] for index, code in enumerate(codes)}
+
+
+def logged_unit_colours(codes, mapped) -> dict[str, str]:
+    """Colours for unit codes a log records that no declared map holds (``mapped``, the maps'
+    codes): sorted and given the geology sequence continued past the maps' own codes, so a logged
+    code takes no mapped unit's colour while the two number sixty or fewer."""
+
+    sequence = _geology_sequence()
+    offset = len({str(unit) for unit in mapped})
+    ordered = sorted({str(code) for code in codes})
+    return {code: sequence[(offset + index) % len(sequence)] for index, code in enumerate(ordered)}
 
 
 @dataclass(frozen=True)

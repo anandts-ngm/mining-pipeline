@@ -327,6 +327,32 @@ const SceneI18n = (() => {
         'Logged lithology (2026 log)': 'Бүртгэсэн чулуулаг (2026 оны бүртгэл)',
         'Rock class read from core pXRF chemistry (not a log)': 'Кернийн pXRF химиэс уншсан чулуулгийн ангилал (бүртгэл биш)',
         'projected onto plan': 'төлөвлөгөөнд проекцолсон',
+        // Dug trenches (products.dug_trenches) and their details
+        '{0} m as logged': 'бүртгэлээр {0} m', '{0}–{1} m as logged': 'бүртгэлээр {0}–{1} m',
+        "{0} m, the view's default, where the log records none": 'бүртгэлд байхгүй хэсэгт харагдацын анхдагч утга {0} m',
+        "{0} m, the view's default: the log records none": 'харагдацын анхдагч утга {0} m: бүртгэлд байхгүй',
+        'about {0} m': 'ойролцоогоор {0} m', 'row {0}': 'мөр {0}', 'Logged intervals ({0})': 'Бүртгэсэн интервал ({0})',
+        "{0} m from where the log places the trench's end": 'бүртгэлийн байршуулсан сувгийн төгсгөлөөс {0} m',
+        "{0} m from where the log places the trench's start": 'бүртгэлийн байршуулсан сувгийн эхлэлээс {0} m',
+        'Dug trenches': 'Ухсан суваг', 'Dug trench': 'Ухсан суваг', 'Lithology': 'Чулуулаг',
+        'Alteration': 'Хувирал', 'Mineralisation': 'Эрдэсжилт', 'Vein': 'Судал', 'Structure': 'Бүтэц',
+        'Left wall': 'Зүүн хана', 'Right wall': 'Баруун хана', 'Both walls': 'Хоёр хана',
+        'Bedding': 'Давхаргалал', 'Foliation': 'Фолиаци', 'Fault': 'Хагарал', 'Joint': 'Ан цав',
+        'Dyke': 'Дайк', 'Contact': 'Хил', 'Undifferentiated': 'Ялгаагүй',
+        'Georeference': 'Газарзүйн байршуулалт', 'Position uncertainty': 'Байршлын тодорхойгүй байдал',
+        'Planes drawn': 'Зурсан хавтгай', 'Layout': 'Файлын бүтэц', 'Record': 'Бичлэг',
+        'Chainage': 'Сувгийн дагуух зай', 'Chainage drawn': 'Зурсан хэсгийн зай', 'Code': 'Код', 'Name': 'Нэр', 'Intensity': 'Эрчим',
+        'Dip direction/dip': 'Уналын азимут/өнцөг', 'Wall': 'Хана', 'Description': 'Тайлбар',
+        'Georeference checks': 'Байршуулалтын шалгалт', 'Check points': 'Шалгах цэг',
+        'Start': 'Эхлэл', 'End': 'Төгсгөл', 'Files': 'Файлууд', 'File': 'Файл', 'Measured': 'Хэмжсэн',
+        'Unverified: placed by hand from its drawing': 'Баталгаажаагүй: гар зургаас гараар байршуулсан',
+        'Not estimated: the file records no check point': 'Тооцоогүй: файлд шалгах цэг бүртгэгдээгүй',
+        'Wall, lithology not coded': 'Хана, чулуулгийг кодлоогүй',
+        'Floor and ends, not logged': 'Ёроол ба төгсгөлүүд, бүртгээгүй',
+        'no dip': 'уналын өнцөггүй', 'dip outside 0-90 degrees': 'уналын өнцөг 0-90 градусаас гадуур',
+        'no dip direction': 'уналын азимутгүй',
+        'dip direction outside 0-360 degrees': 'уналын азимут 0-360 градусаас гадуур',
+        "Dug trenches are drawn as channels cut into the ground at true scale: a floor at the dug depth and two walls up to the ground, the trench's width apart, hung from the view's ground along the line the trench's log places it on. A log that records no depth or width is drawn at the view's default, and its details and legend say so. Each wall is painted by the lithology logged on it, in the geological map's unit colour where the map holds the code; the floor, and any stretch whose lithology is not coded, are dark earth. Veins and structures are small planes at their measured attitudes. A trench is a few metres across, so it shows only when the view is zoomed in on it; its label marks its start. A drawing whose georeference is unverified may lie metres from where the trench was dug: its details give the position uncertainty its own check points show.": 'Ухсан сувгийг газарт ухсан зүсэлт болгон бодит масштабаар зурсан: ухсан гүнд ёроол, газар хүртэл өргөгдсөн хоёр хана, хоорондоо сувгийн өргөнөөр зайтай, сувгийн бүртгэлийн байршуулсан шугамын дагуу харагдацын газраас өлгөсөн. Гүн эсвэл өргөнийг бүртгээгүй бол харагдацын анхдагч утгаар зурж, дэлгэрэнгүй ба тэмдэглэгээнд үүнийг бичсэн. Хана бүрийг түүн дээр бүртгэсэн чулуулгаар будсан бөгөөд геологийн зураг тухайн кодыг агуулж байвал зургийн нэгжийн өнгийг авна; ёроол болон чулуулгийг кодлоогүй хэсэг бараан шороон өнгөтэй. Судал ба бүтцийг хэмжсэн байршлаар нь жижиг хавтгай болгон зурсан. Суваг хэдхэн метр өргөн тул зөвхөн ойртуулж томруулахад харагдана; нэр нь эхлэлийг заана. Байршуулалт нь баталгаажаагүй зураг сувгийг ухсан газраас хэдэн метрийн зайтай байж болно: түүний дэлгэрэнгүйд өөрийн шалгах цэгүүдээр тодорхойлсон байршлын тодорхойгүй байдлыг өгсөн.',
     };
     // The sentences the pipeline writes into the page around a name or a number. Each {0}, {1}
     // stands for what the sentence holds there, which stays as recorded unless the licence's
@@ -404,6 +430,10 @@ const SceneI18n = (() => {
             'Ордын таамаглалын биетүүдийг зураагүй, учир нь тэдгээрийн загвар одоо ажиллагааны үнэлснээс өөр газрыг зурж байна: {0}.'],
         ['Deposit-hypothesis bodies not drawn, since their cells make no closed surface: {0}.',
             'Ордын таамаглалын биетүүдийг зураагүй, учир нь тэдгээрийн нүднүүд битүү гадарга үүсгэдэггүй: {0}.'],
+        ['Trench log {0} could not be read and is not drawn; Scene_Facts.json gives the reason.',
+            'Сувгийн бүртгэл {0}-г уншиж чадаагүй тул зураагүй; шалтгааныг Scene_Facts.json-д бичсэн.'],
+        ["Trench {0} could not be placed on the view's ground and is not drawn; Scene_Facts.json gives the reason.",
+            'Суваг {0}-г харагдацын газарт байршуулж чадаагүй тул зураагүй; шалтгааныг Scene_Facts.json-д бичсэн.'],
     ];
     // The compass letters, kept out of the dictionary so that a one-letter data name (a map unit
     // S, a log class N) is never read as a direction.

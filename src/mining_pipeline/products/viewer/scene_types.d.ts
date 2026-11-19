@@ -295,6 +295,65 @@ type TexturedLegend = {
     normalization?: string;
     palette?: string;
     note?: string;
+    /** A class legend: each class's label and its colour, in the mesh's own colours. */
+    classes?: {label: string; colour: string}[];
+};
+
+/** A dug trench's depth or width: the range its log records, and the view's default where the
+    log records none on part (or all) of the trench. */
+type TrenchDimension = {
+    recorded_m: [number, number] | null;
+    default_m: number | null;
+    defaulted_share: number;
+};
+
+/** A check of a trench's georeference: a recorded position of its start or end and how far it
+    lies from where the log places it, or the difference the file itself records. */
+type TrenchCheck = {
+    code: string;
+    stands_for: 'start' | 'end';
+    chainage_m: number;
+    difference_m: number;
+    recorded_difference_m: number | null;
+    source: string;
+};
+
+/** One logged interval or attitude of a dug trench, as its log records it. */
+type TrenchInterval = {
+    kind: 'lithology' | 'alteration' | 'mineralisation' | 'vein' | 'structure';
+    from_m: number | null;
+    to_m: number | null;
+    code: string;
+    name: string | null;
+    intensity: string | null;
+    thickness: string | number | null;
+    attitude: string | null;
+    attitude_check: string | null;
+    structure_type: string | null;
+    wall: 'left' | 'right' | 'both';
+    description: string | null;
+    /** The file, layer and row (fid) the interval was read from. */
+    source: [file: string, layer: string, row: number];
+};
+
+/** A dug trench drawn as a channel in the ground (``products.dug_trenches``). */
+type SceneTrench = {
+    id: string;
+    source: string;
+    layout: string;
+    files: string[];
+    start: [number, number, number];
+    end: [number, number];
+    length_m: number;
+    /** The chainage the channel is drawn over: what its log covers. */
+    drawn_m: [number, number];
+    azimuth_deg: number;
+    depth: TrenchDimension;
+    width: TrenchDimension;
+    georeference: {status: 'measured' | 'unverified'; position_sd_m: number | null; basis: string; checks: TrenchCheck[]};
+    placement: {fit: string; records_fitted: number; records_off_line: number; rms_m: number};
+    planes: number;
+    intervals: TrenchInterval[];
 };
 
 /** A textured mesh's vertices, faces and texture coordinates are on the record, or in the file
@@ -313,6 +372,9 @@ type SceneTextured = Partial<SceneMeshRecord> & {
     alpha?: number | null;
     visible_default?: boolean;
     legend?: TexturedLegend;
+    /** A dug trench's channel: drawn opaque and only from inside, listed under Drilling,
+        labelled at its start and picked for its details. */
+    trench?: SceneTrench;
 };
 
 type OverlayRing = {
@@ -770,6 +832,9 @@ type InspectionOptions = {
     overlayBufs: OverlayMesh[];
     parts: ScenePart[];
     intervals?: DrillPick[];
+    /** The dug trenches' channels, by their index among the scene's textured meshes, with
+        whether each is shown. */
+    trenches?: {index: number; mesh: DrawableMesh; shown: () => boolean}[];
     state: () => InspectionState;
     sidebar?: HTMLElement;
     active?: () => boolean;

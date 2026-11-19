@@ -18,6 +18,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.geology.trench_logs import TrenchLogSource
 from mining_pipeline.core.processing_standard import read_specification
 from mining_pipeline.products.geology_map import GeologyMap, check_areas
 from mining_pipeline.products.sheet_package import AreaOutline
@@ -50,6 +51,15 @@ class MagneticShell(BaseModel):
     shown: bool = False
 
 
+class TrenchDimensions(BaseModel):
+    """The dug depth and floor width a trench is drawn at where its log records none."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    depth_m: float = Field(default=1.0, gt=0)
+    width_m: float = Field(default=1.0, gt=0)
+
+
 class SceneSpec(BaseModel):
     """What the view draws beside its runs; every setting is presentation.
 
@@ -65,10 +75,11 @@ class SceneSpec(BaseModel):
     ``focus_area`` is the area the page opens on, the licence when none is named. A shell is drawn
     solid where its model's DOI index is at most the level its own inversion judged its depth of
     investigation at (``scene_models.recorded_doi_level``). ``translations`` maps a language
-    the page offers (``mn``) to the project's own names in it. The processing standard
-    (``interpretation.scene``) sets the elements, the margin, the terrain cells and the magnetic
-    shells;
-    ``standard_exceptions`` names a licence's departures from it.
+    the page offers (``mn``) to the project's own names in it. ``trench_logs`` are the dug
+    trenches drawn as channels in the ground (``products.dug_trenches``), each at its log's depth
+    and width, else at ``trench_dimensions``. The processing standard (``interpretation.scene``)
+    sets the elements, the margin, the terrain cells, the magnetic shells and the trench
+    dimensions; ``standard_exceptions`` names a licence's departures from it.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -90,6 +101,8 @@ class SceneSpec(BaseModel):
     title: str | None = None
     focus_area: str | None = None
     translations: dict[str, dict[str, str]] = Field(default_factory=dict)
+    trench_logs: tuple[TrenchLogSource, ...] = ()
+    trench_dimensions: TrenchDimensions = TrenchDimensions()
     standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -229,6 +242,8 @@ def execute(
             licence_scene.layer_area(areas, within=_samples(population)),
         )
 
+    dug = _dug_trenches(spec, base, ground_mesh, areas)
+    textured += dug["layers"]
     history_notes: list[str] = []
     supports = [
         read_specification_holes(path, epsg=spec.epsg, terrain=terrain, notes=history_notes)
@@ -274,6 +289,7 @@ def execute(
         hillshade=hillshade,
     )
     notes += _proposal_notes(proposed, proposals, planned_runs, survey_runs) + models["notes"]
+    notes += dug["notes"]
     layers: dict[str, Any] = {
         "project_name": spec.project,
         "run_id": run_id or _run_id(output),
@@ -355,6 +371,7 @@ def execute(
         "proposed_holes": proposals,
         "proposed_trenches": planned_runs,
         "proposed_surveys": survey_runs,
+        "dug_trenches": dug["facts"],
         "natural_colour": natural["selection"] if natural is not None else None,
         **models["facts"],
         "historical": _historical_facts(
@@ -379,6 +396,7 @@ def execute(
             "proposed_trenches": len(planned),
             "proposed_surveys": sum(len(item["drawn"]) for item in survey_runs),
             "trenches": len(drawn_trenches),
+            "dug_trenches": len(dug["layers"]),
             "remote_sensing_drapes": sum(
                 str(drape.get("group", "")).startswith(("Satellite", "Mineral systems"))
                 for drape in drapes
@@ -979,6 +997,57 @@ def _trench_layers(trenches: Sequence[dict], tables: Sequence[Path], areas) -> l
     ]
 
 
+def _dug_trenches(spec: SceneSpec, base: Path, terrain, areas) -> dict[str, Any]:
+    """The declared trench logs' trenches as channels in the ground (``products.dug_trenches``),
+    hung from ``terrain``, the ground the page draws, and painted in the geological maps' unit
+    colours where their codes match; with what the facts record and the notes behind About."""
+
+    if not spec.trench_logs:
+        return {"layers": [], "facts": None, "notes": []}
+    from mining_pipeline.core.geology.trench_logs import read_trench_logs
+    from mining_pipeline.core.processing_standard import processing_standard
+    from mining_pipeline.products import dug_trenches, geology_map
+
+    read = read_trench_logs(spec.trench_logs, base, spec.epsg)
+    maps = geology_map.read_all(spec.geology, base, spec.epsg)
+    mapped = {unit: colour for layer in maps for unit, colour in layer.colours.items()}
+    dimensions = spec.trench_dimensions
+    layers, drawn = dug_trenches.trench_layers(
+        read.trenches,
+        terrain,
+        areas=areas,
+        mapped_colours=mapped,
+        depth_m=dimensions.depth_m,
+        width_m=dimensions.width_m,
+    )
+    basis = processing_standard()["operations"]["interpretation.scene"]["basis"]
+    notes = [dug_trenches.DUG_TRENCH_NOTE] if layers else []
+    notes += [
+        f"Trench log {item['file']} could not be read and is not drawn; Scene_Facts.json gives "
+        "the reason."
+        for item in read.refused
+    ]
+    unplaced = [item["trench_id"] for source in read.sources for item in source["not_placed"]]
+    unplaced += [item["id"] for item in drawn if not item["drawn"]]
+    notes += [
+        f"Trench {name} could not be placed on the view's ground and is not drawn; "
+        "Scene_Facts.json gives the reason."
+        for name in unplaced
+    ]
+    facts = {
+        "sources": read.sources,
+        "refused": read.refused,
+        "trenches": drawn,
+        "default_dimensions": dimensions.model_dump(),
+        "default_basis": {
+            key: spec.standard_exceptions.get(f"trench_dimensions.{key}")
+            or basis["trench_dimensions"]
+            for key in ("depth_m", "width_m")
+        },
+    }
+    return {"layers": layers, "facts": facts, "notes": notes}
+
+
 def _ground(terrain, bounds) -> float:
     """The median ground elevation over ``bounds`` (west, south, east, north)."""
 
@@ -1121,8 +1190,12 @@ def _log_specification(
 
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
-    """The files the specification names: the terrain, the licence boundary and the areas."""
+    """The files the specification names: the terrain, the licence boundary, the areas, the
+    geological maps, and the trench logs with the layouts they are read by."""
 
+    from mining_pipeline.core.geology import trench_logs
     from mining_pipeline.engine.workflows.package_layers import source_paths as layer_paths
 
-    return layer_paths(spec, base)
+    sources = [TrenchLogSource.model_validate(item) for item in spec.get("trench_logs", [])]
+    found = [*layer_paths(spec, base), *trench_logs.source_paths(sources, base)]
+    return list(dict.fromkeys(found))

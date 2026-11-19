@@ -579,6 +579,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         (texturedToggles[m.toggle] = texturedToggles[m.toggle] || []).push(i);
         return m;
     });
+    const isTrench = (m) => !!S.textured[m.index].trench;
     function ensureTexturedGeometry(m) {
         const record = S.textured[m.index];
         if (m.geometry !== 'idle' || !record.geometry || contextLost)
@@ -1077,6 +1078,22 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         gl.depthMask(true);
         meshes.forEach((m, i) => { if (visible[i] && bodyOpacity(i) >= 1 && !ghostBody(i))
             drawBody(m, 1); });
+        const drawTextured = (m) => { if (!texturedVisible[m.toggle] || !m.tex || !m.count)
+            return; gl.uniform1i(U.useTex, 1); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, m.tex); gl.uniform1i(U.tex, 0); gl.uniform1f(U.alpha, m.alpha); gl.bindBuffer(gl.ARRAY_BUFFER, m.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.nb); gl.enableVertexAttribArray(A.n); gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.uvb); gl.enableVertexAttribArray(A.uv); gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib); gl.drawElements(gl.TRIANGLES, m.count, m.type, 0); };
+        // A dug trench is drawn opaque and only from inside, its faces wound to face into the channel:
+        // seen through the translucent ground its near wall would otherwise cover the cut it bounds,
+        // and blended with the far wall each pixel would take a colour no logged rock has.
+        if (textured.some(m => isTrench(m) && texturedVisible[m.toggle])) {
+            gl.enable(gl.CULL_FACE);
+            gl.cullFace(gl.BACK);
+            gl.uniform1i(U.unlit, 1);
+            textured.forEach(m => { if (isTrench(m))
+                drawTextured(m); });
+            gl.uniform1i(U.unlit, 0);
+            gl.disable(gl.CULL_FACE);
+            gl.disableVertexAttribArray(A.uv);
+            gl.vertexAttrib2f(A.uv, 0, 0);
+        }
         if (showOutlines)
             OUTLINES.draw(meshes.filter((m, i) => visible[i] && !ghostBody(i) && m.geometry === 'ready').map(outlineOf), { proj, mv: view, vexag, clip });
         transparency.blend(pass => {
@@ -1114,8 +1131,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             }
             // Sections and sample points keep the colours of their images: no shading.
             gl.uniform1i(U.unlit, 1);
-            textured.forEach(m => { if (!texturedVisible[m.toggle] || !m.tex || !m.count)
-                return; gl.uniform1i(U.useTex, 1); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, m.tex); gl.uniform1i(U.tex, 0); gl.uniform1f(U.alpha, m.alpha); gl.bindBuffer(gl.ARRAY_BUFFER, m.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.nb); gl.enableVertexAttribArray(A.n); gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.uvb); gl.enableVertexAttribArray(A.uv); gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib); gl.drawElements(gl.TRIANGLES, m.count, m.type, 0); });
+            textured.forEach(m => { if (!isTrench(m))
+                drawTextured(m); });
             gl.uniform1i(U.unlit, 0);
             gl.disableVertexAttribArray(A.uv);
             gl.vertexAttrib2f(A.uv, 0, 0);
@@ -1314,6 +1331,9 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             const a = measurePoints[0], b = measurePoints[1], r = SceneTools.measure(a, b);
             put('measure', `${fmt(r.slope, 1)} m`, project((a[0] + b[0]) / 2 + O[0], (a[1] + b[1]) / 2 + O[1], (a[2] + b[2]) / 2 + O[2]));
         }
+        // A dug trench shown is named at its start, where its chainage begins.
+        textured.forEach(m => { const trench = S.textured[m.index].trench; if (trench && texturedVisible[m.toggle])
+            put('line', trench.id, at(trench.start[0], trench.start[1], trench.start[2] + LIFT), `trench:${m.index}`); });
         // An outline that carries a label (an IP line) is named on the ground at its midpoint.
         (S.overlays || []).forEach((_ov, oi) => { if (!overlayVisible[oi])
             return; (overlayRings[oi] || []).forEach((r, ri) => { if (!r.label)
@@ -1359,6 +1379,13 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             return '';
         const colours = (legend.colours || []).filter(c => /^#[0-9a-f]{6}$/i.test(c));
         let out = '';
+        if (legend.classes) {
+            const trench = S.textured[members[0]].trench;
+            out += legend.classes.filter(c => /^#[0-9a-f]{6}$/i.test(c.colour)).map(c => `<div><span class="sw" style="background:${c.colour}"></span>${escapeHTML(say(c.label))}</div>`).join('');
+            if (trench)
+                out += `<div><small>${escapeHTML(say('Depth'))}: ${escapeHTML(SceneInspection.trenchDimension(trench.depth))}; ${escapeHTML(say('Width'))}: ${escapeHTML(SceneInspection.trenchDimension(trench.width))}</small></div>`;
+            return out;
+        }
         if (colours.length > 1)
             out += `<div style="height:10px;margin:4px 0 2px;background:linear-gradient(to right,${colours.join(',')})"></div>`;
         const shared = legends.every(l => l.minimum === legend.minimum && l.maximum === legend.maximum);
@@ -1401,6 +1428,13 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     // A category's rows, all of them (area null) or those of one area ('' the licence-wide ones).
     function inArea(record, area) { return area === null || layerArea(record) === area; }
     function overlayRows(category, area = null) { return (S.overlays || []).map((ov, oi) => [ov, oi]).filter(([ov]) => categoryOf(ov, 'overlay') === category && inArea(ov, area)).map(([ov, oi]) => `<div class="row"><label><input type="checkbox" data-ov="${oi}" ${overlayVisible[oi] ? 'checked' : ''}> ${escapeHTML(say(ov.name || ov.title))}</label></div><div id="overlay-status-${oi}" class="grpnote" role="status"></div>`).join(''); }
+    // Each dug trench a row of its own: its tick and a button to its details.
+    function trenchRows(area) {
+        const own = textured.filter(m => isTrench(m) && (area === null || m.area === area));
+        if (!own.length)
+            return '';
+        return `<div class="grp">${escapeHTML(say('Dug trenches'))}</div>` + own.map(m => `<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(m.toggle)}" ${texturedVisible[m.toggle] ? 'checked' : ''}></label> <button type="button" data-inspect="trench:${m.index}">${escapeHTML(m.name)}</button></div>`).join('');
+    }
     function texturedRows(category, area = null) { return (texturedByCategory[category] || []).filter(t => area === null || textured[texturedToggles[t][0]].area === area).map(t => `<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(t)}" ${texturedVisible[t] ? 'checked' : ''}> ${escapeHTML(say(textured[texturedToggles[t][0]].group))} (${texturedToggles[t].length})</label></div>`).join(''); }
     const groupOpen = {};
     function group(id, title, content, open) { if (!content)
@@ -1546,7 +1580,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             drilling += `<div class="row"><label><input id="hlab" type="checkbox" ${labelHistorical ? 'checked' : ''}> ${escapeHTML(say('Label historical holes'))}</label></div>`;
         drilling += areaGroups('layers-drilling', area => {
             const own = area === null || !holeBuf ? [] : holes.filter(o => layerArea(o.h) === area && o.kind !== 'proposed');
-            return (area !== null && own.length ? `<div class="row"><label><input type="checkbox" data-holes="${escapeHTML(area)}" ${holeAreaOn[area] ? 'checked' : ''}> ${holeCount(own)}</label></div>` : '') + overlayRows('drilling', area);
+            return (area !== null && own.length ? `<div class="row"><label><input type="checkbox" data-holes="${escapeHTML(area)}" ${holeAreaOn[area] ? 'checked' : ''}> ${holeCount(own)}</label></div>` : '') + overlayRows('drilling', area) + trenchRows(area);
         });
         if (drillLogData.unlocated_hole_indices.length)
             drilling += `<div class="grpnote">${escapeHTML(say('No display trajectory: collar or trajectory coordinates are incomplete. Inspect source records:'))} ${drillLogData.unlocated_hole_indices.map(i => `<button type="button" data-inspect="hole:${i}">${escapeHTML(S.drillholes[i].id)}</button>`).join(' ')}</div>`;
@@ -2238,7 +2272,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     updateLegend();
     SceneI18n.onChange(() => { rebuildAll(); draw(); });
     SceneSite.install(window.location.href);
-    inspector = SceneInspection.install({ canvas, gl, scene: S, meshes, geoMeshes, holes, holeMesh, overlayBufs, parts, intervals: drillLogs.picks, state: () => ({ mvp: currentMvp, vexag, revision: sceneRevision, gpuLocal: true, visible, geoVisible, showHoles, holeShown: holeAreaShown, overlayVisible, clip, drill: drillView, drillStyle,
+    inspector = SceneInspection.install({ canvas, gl, scene: S, meshes, geoMeshes, holes, holeMesh, overlayBufs, parts, intervals: drillLogs.picks, trenches: textured.filter(isTrench).map(m => ({ index: m.index, mesh: m, shown: () => !!texturedVisible[m.toggle] })), state: () => ({ mvp: currentMvp, vexag, revision: sceneRevision, gpuLocal: true, visible, geoVisible, showHoles, holeShown: holeAreaShown, overlayVisible, clip, drill: drillView, drillStyle,
             ghost: key => key.startsWith('body:') ? ghostBody(+key.slice(5)) : key.startsWith('geology:') && ghostGeology(+key.slice(8)) }), sidebar: panel, active: () => !measuring, actions: isolationActions, onOpen: () => { inspecting = true; panelsOn = true; applyPanels(); }, onClose: () => { inspecting = false; applyPanels(); } });
     renderPartsTable();
     applyPanels();
