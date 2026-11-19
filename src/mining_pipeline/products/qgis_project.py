@@ -28,7 +28,7 @@ from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree as ET
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
-from mining_pipeline.products import color_ramps
+from mining_pipeline.products import color_ramps, qgis_views
 
 #: config geometry vocab -> QGIS maplayer ``geometry`` attribute
 #: The only symbol class that draws for each geometry class. QGIS pairs SimpleMarker with points,
@@ -1360,9 +1360,13 @@ def write_layered_qgz(
     terrain_offset_m: float = 0.0,
     qgis_version: str = "3.34.0",
     terrain_view_center_z_m: float = 0.0,
+    bookmarks: Sequence[qgis_views.QgzBookmark] = (),
+    themes: Sequence[qgis_views.QgzTheme] = (),
 ) -> Path:
     """Write a .qgz whose project contains ``layers`` top-to-bottom in tree order.
 
+    ``bookmarks`` and ``themes`` are the project's spatial bookmarks and map themes
+    (``qgis_views``); a theme says of each of ``layers``, in order, whether it shows it.
     When ``terrain_layer_name`` identifies a raster layer, the project also contains a named
     3D view (``terrain_view_name``) whose terrain generator uses that layer.  The ordinary 2D
     project remains complete for QGIS builds that ignore the 3D-view metadata.
@@ -1460,7 +1464,7 @@ def write_layered_qgz(
     terrain_layer_id: str | None = None
     terrain_layer_source: str = ""
     scene_layer_ids: list[str] = []
-    identifiers: set[str] = set()
+    identifiers: list[str] = []
 
     for lyr in layers:
         geometry_attr = GEOMETRY_ATTR[lyr.geometry]
@@ -1469,7 +1473,7 @@ def write_layered_qgz(
         while lid in identifiers:
             occurrence += 1
             lid = _layer_id(f"{lyr.name}_{occurrence}")
-        identifiers.add(lid)
+        identifiers.append(lid)
         layer_source = lyr.source
         if lyr.subset_string is not None and lyr.provider not in RASTER_PROVIDERS:
             layer_source = f"{layer_source}|subset={lyr.subset_string}"
@@ -1720,6 +1724,9 @@ def write_layered_qgz(
             },
         )
 
+    qgis_views.append_views(
+        qgis, bookmarks=bookmarks, themes=themes, layer_ids=identifiers, crs=_srs_element(epsg)
+    )
     ET.indent(qgis)
     _write_qgz(
         path, {f"{path.stem}.qgs": ET.tostring(qgis, encoding="utf-8", xml_declaration=True)}
@@ -1793,36 +1800,6 @@ def _write_qgz(path, members):
     payload = stream.getvalue()
     atomic_bytes(path, payload)
     return payload
-
-
-def _rebase_source(value, source, target, *, copied_sources=None, require_mapped_sources=False):
-    path_part, separator, layer_part = value.partition("|")
-    if not path_part:
-        raise ValueError("QGIS project contains an empty datasource")
-    resolved = (source.parent / path_part).resolve(strict=True)
-    if not resolved.is_file():
-        raise ValueError(f"QGIS datasource is not a regular file: {resolved}")
-    mappings = copied_sources or {}
-    if require_mapped_sources and resolved not in mappings:
-        raise ValueError(f"QGIS datasource has no curated copy: {resolved}")
-    destination = mappings.get(resolved, resolved)
-    relative = os.path.relpath(destination, target.parent.resolve()).replace("\\", "/")
-    return f"{relative}{separator}{layer_part}"
-
-
-def _remove_layer_references(root, removed):
-    # Only QGIS layer-reference fields are retired; scientific text may contain an identical ID.
-    attributes = ("id", "layerid", "layerId", "layer", "referencingLayer", "referencedLayer")
-    for parent in list(root.iter()):
-        for child in list(parent):
-            if (
-                child.tag == "maplayer"
-                and child.findtext("id") in removed
-                or any(child.get(key) in removed for key in attributes)
-                or child.tag in {"item", "layer"}
-                and child.text in removed
-            ):
-                parent.remove(child)
 
 
 #: GeoPandas geometry names -> the ``layerGeometryType`` QGIS writes in a .qml.
