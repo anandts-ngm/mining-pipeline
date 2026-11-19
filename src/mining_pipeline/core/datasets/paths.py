@@ -57,6 +57,21 @@ def logical_path(path: Path) -> Path:
     return resolved
 
 
+def comparison_key(text: str) -> str | None:
+    """A path's spelling for comparison: absolute, normalised, case-folded where the platform
+    folds case, without Windows' extended-length prefix. None for text that is no absolute path."""
+
+    if not text or len(text) > 4096 or "\n" in text:
+        return None
+    if text.startswith(_EXTENDED_PREFIX):
+        text = text[len(_EXTENDED_PREFIX) :]
+        if text[:4].casefold() == "unc\\":
+            text = "\\\\" + text[4:]
+    if not os.path.isabs(text):
+        return None
+    return os.path.normcase(os.path.normpath(text))
+
+
 def iter_tree_paths(root: Path) -> Iterator[Path]:
     """Yield a complete deterministic tree while exposing ordinary logical paths to callers.
 

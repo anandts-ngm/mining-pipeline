@@ -1,0 +1,210 @@
+"""After an update's chain has run: point the licence's deliverables and run graph at its runs.
+
+Only the deliverables naming a run the update superseded are repointed (its record lists each
+superseded run and the step or run that supersedes it), and each to the new run. Where two
+entries come to name one run, the one that offers documents is kept. Every deliverable's folder
+must exist before anything is written, and the deliverables and the graph are each copied into
+the chain's logs folder first. Nothing is published: the site and the repository are published
+by their own commands, which the report names.
+"""
+
+from __future__ import annotations
+
+import shutil
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any, cast
+
+from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.paths import comparison_key
+from mining_pipeline.engine.chain.chain_file import Chain, load_chain
+from mining_pipeline.engine.chain.run_graph import (
+    CapturedChain,
+    GraphStep,
+    RunGraph,
+    SealedRun,
+    load_graph,
+    write_graph,
+)
+from mining_pipeline.engine.chain.update import UPDATE_FORMAT
+from mining_pipeline.engine.storage.run_inventory import RunFolder, run_succeeded
+from mining_pipeline.strict_json import StrictJSONError, dump_json, load_json
+
+
+def _object(path: Path, label: str) -> dict[str, Any]:
+    try:
+        document = load_json(path, label=label)
+    except StrictJSONError as exc:
+        raise ValueError(str(exc)) from exc
+    if not isinstance(document, dict):
+        raise ValueError(f"{label} {path} is not a JSON object")
+    return cast(dict[str, Any], document)
+
+
+def _new_runs(chain: Chain) -> dict[str, RunFolder]:
+    """Each step's run, once every step of the chain has a sealed one."""
+
+    state = _object(chain.state_path, "chain state") if chain.state_path.is_file() else {}
+    steps = state.get("steps") or {}
+    runs: dict[str, RunFolder] = {}
+    unsealed: list[str] = []
+    for step in chain.steps:
+        record = steps.get(step.name) if isinstance(steps, dict) else None
+        data = cast(dict[str, Any], record) if isinstance(record, dict) else {}
+        run_id, root = data.get("run_id"), data.get("runs_root")
+        if data.get("state") != "succeeded" or not run_id or not root:
+            unsealed.append(f"{step.name} is {data.get('state', 'not run')}")
+        elif not run_succeeded(Path(root), run_id):
+            unsealed.append(f"{step.name}'s run {run_id} is not sealed")
+        else:
+            runs[step.name] = RunFolder(Path(root), run_id)
+    if unsealed:
+        raise ValueError(
+            f"chain {chain.name} has not sealed every step, so nothing is recorded: "
+            + "; ".join(unsealed)
+        )
+    return runs
+
+
+def _backup(source: Path, target: Path) -> str:
+    """Copy ``source`` to ``target`` unless an earlier recording of this update already did."""
+
+    if target.exists():
+        return f"{target} (kept from the first recording)"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+    return str(target)
+
+
+def _folder_key(text: object) -> str:
+    """An entry's run folder for comparison; text that is no absolute path stays itself, so two
+    such entries are never taken for one run."""
+
+    return comparison_key(str(text)) or f"as written: {text}"
+
+
+def repoint(entries: list[dict[str, Any]], replacement: dict[str, RunFolder]) -> dict[str, Any]:
+    """``entries`` with each one naming a superseded run moved to its new run, and the moves."""
+
+    kept: list[dict[str, Any]] = []
+    where: dict[str, int] = {}
+    moved: list[dict[str, str]] = []
+    merged: list[dict[str, str]] = []
+    for entry in entries:
+        new = replacement.get(_folder_key(entry.get("run", "")))
+        if new is not None:
+            moved.append({"from": str(entry.get("run_id")), "to": new.run_id})
+            entry = {**entry, "run_id": new.run_id, "run": new.path.as_posix()}
+        key = _folder_key(entry.get("run", ""))
+        if key not in where:
+            where[key] = len(kept)
+            kept.append(entry)
+            continue
+        earlier = kept[where[key]]
+        if earlier.get("documents", True) is False and entry.get("documents", True) is not False:
+            kept[where[key]] = entry
+            earlier, entry = entry, earlier
+        merged.append(
+            {
+                "run_id": str(earlier.get("run_id")),
+                "kept": str(earlier.get("what", "")),
+                "dropped": str(entry.get("what", "")),
+            }
+        )
+    return {"entries": kept, "repointed": moved, "merged": merged}
+
+
+def record_update(record_path: Path, graph_path: Path, deliverables: Path) -> dict[str, Any]:
+    """Point ``deliverables`` and the graph at the runs of the update ``record_path`` names."""
+
+    record = _object(record_path, "update record")
+    if record.get("format") != UPDATE_FORMAT:
+        raise ValueError(f"{record_path} is no update record of format {UPDATE_FORMAT}")
+    chain = load_chain(Path(record["chain"]))
+    runs = _new_runs(chain)
+    replacement: dict[str, RunFolder] = {}
+    for item in record.get("replaced", []):
+        by = item["by"]
+        if "step" in by:
+            if by["step"] not in runs:
+                raise ValueError(f"{record_path} names step {by['step']}, which {chain.name} lacks")
+            new = runs[by["step"]]
+        else:
+            new = RunFolder(Path(by["run"]).parent, Path(by["run"]).name)
+        replacement[_folder_key(item["run"])] = new
+    document = _object(deliverables, "deliverables")
+    result = repoint(list(document.get("deliverables") or []), replacement)
+    missing = [entry["run"] for entry in result["entries"] if not Path(entry["run"]).is_dir()]
+    if missing:
+        raise ValueError(
+            f"{deliverables} would name run folders that do not exist, so it is left as it "
+            "is: " + ", ".join(missing)
+        )
+    graph = load_graph(graph_path)
+    backups = [
+        _backup(deliverables, chain.logs / f"{chain.name}.deliverables.before.json"),
+        _backup(graph_path, chain.logs / f"{chain.name}.graph.before.json"),
+    ]
+    document = {
+        **document,
+        "updated": date.today().isoformat(),
+        "deliverables": result["entries"],
+    }
+    atomic_bytes(deliverables, dump_json(document).encode("utf-8"))
+    write_graph(graph_path, _advanced(graph, chain, record, runs))
+    return {
+        "chain": chain.name,
+        "deliverables": str(deliverables),
+        "graph": str(graph_path),
+        "backups": backups,
+        "repointed": result["repointed"],
+        "merged": result["merged"],
+        "runs": {name: run.path.as_posix() for name, run in runs.items()},
+        "next": next_steps(graph, chain, runs),
+    }
+
+
+def _advanced(
+    graph: RunGraph, chain: Chain, record: dict[str, Any], runs: dict[str, RunFolder]
+) -> RunGraph:
+    """The graph holding the update's runs, and the run folders its reruns read in place of
+    those their invocations name."""
+
+    replaced = {name: Path(path) for name, path in record.get("replaced_steps", {}).items()}
+    steps: list[GraphStep] = []
+    for step in graph.steps:
+        data = step.model_dump(mode="json")
+        if step.name in runs:
+            run = runs[step.name]
+            data |= {
+                "run": SealedRun(run_id=run.run_id, runs_root=run.runs_root).model_dump(),
+                "rebind": record.get("rebind", {}).get(step.name, data["rebind"]),
+                "chain": chain.name,
+            }
+        elif step.name in replaced:
+            folder = replaced[step.name]
+            data["run"] = {"run_id": folder.name, "runs_root": str(folder.parent)}
+        steps.append(GraphStep.model_validate(data))
+    captured = CapturedChain(
+        chain=chain.path,
+        name=chain.name,
+        tag=str(record.get("tag", "")),
+        captured_at=datetime.now().astimezone().isoformat(timespec="seconds"),
+    )
+    return graph.model_copy(update={"steps": tuple(steps), "chains": (*graph.chains, captured)})
+
+
+def next_steps(graph: RunGraph, chain: Chain, runs: dict[str, RunFolder]) -> list[str]:
+    """The commands that publish what the update made; each is the owner's to run."""
+
+    licence = graph.licence.replace("_", "-")
+    steps = [
+        f'mining-pipeline site publish "{runs[step.name].path}" --licence {licence}'
+        for step in chain.steps
+        if step.workflow == "interpretation.scene" and step.name in runs
+    ]
+    return [
+        *steps,
+        f"mining-pipeline site documents {licence}",
+        "git publish (the code, when the owner asks)",
+    ]
