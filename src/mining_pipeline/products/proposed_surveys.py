@@ -86,6 +86,22 @@ def _lines(row: dict) -> list:
     return list(getattr(geometry, "geoms", [geometry]))
 
 
+def _place(folder: Path, run_id: str) -> str:
+    """The place a drill run calculated, as its specification names its project after the
+    licence ("Nudengiin Khar - Altan Jim" gives "Altan Jim"), else the run's id."""
+
+    import json
+
+    try:
+        project = json.loads((folder / "Operation_Native_Spec.json").read_text(encoding="utf-8"))[
+            "project"
+        ]
+    except OSError, ValueError, KeyError, TypeError:
+        return run_id
+    text = str(project).strip()
+    return text.rsplit(" - ", 1)[-1].strip() or run_id
+
+
 def proposed_surveys(
     drill_runs: Sequence[Path],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -102,12 +118,14 @@ def proposed_surveys(
     for path in drill_runs:
         folder, run_id = run_folder(Path(path), "drilling.calculate", "Operation_Native_Spec.json")
         best = _best(folder / "06_designs")
+        place = _place(folder, run_id)
         runs.append({"run": run_id, "drawn": best["survey_id"].tolist() if len(best) else []})
         for row in best.to_dict("records"):
             surveys.append(
                 {
                     "id": str(row["survey_id"]),
                     "run": run_id,
+                    "place": place,
                     "lines": _lines(row),
                     "colour": list(
                         color_ramps.hex_to_rgb(color_ramps.PROPOSED_SURVEY_COLOURS[row["kind"]])
@@ -135,13 +153,19 @@ def survey_layers(surveys: Sequence[dict[str, Any]], areas) -> list[dict[str, An
     layers = []
     for area, group in groups.items():
         # Every drill run numbers its grounds from F01, so the same id comes up in every area;
-        # each area's surveys are a layer of their own, so a label needs its run's id only where
-        # two surveys of one layer share an id (two runs of one area), not across the licence.
+        # each area's surveys are a layer of their own, so a label needs telling apart only where
+        # two surveys of one layer share an id (surveys no area holds share the licence-wide
+        # layer), and then by the place its run calculated, its run's id only where two runs of one place
+        # share it.
         shared = Counter(survey["id"] for survey in group)
+        placed = Counter((survey["id"], survey["place"]) for survey in group)
         for survey in group:
-            survey["label"] = (
-                survey["id"] if shared[survey["id"]] == 1 else f"{survey['id']} ({survey['run']})"
-            )
+            if shared[survey["id"]] == 1:
+                survey["label"] = survey["id"]
+            elif placed[(survey["id"], survey["place"])] == 1:
+                survey["label"] = f"{survey['id']} ({survey['place']})"
+            else:
+                survey["label"] = f"{survey['id']} ({survey['run']})"
         layer: dict[str, Any] = {
             "name": SURVEY_LAYER,
             "title": SURVEY_LAYER,

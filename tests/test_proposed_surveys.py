@@ -100,6 +100,17 @@ def test_surveys_of_different_areas_keep_their_short_ids_and_one_areas_twins_nam
     for area in ("West", "East"):
         labels = [item["label"] for item in layers[area]["classes"]]
         assert labels == ["F01-IP01", "F01-MAG01", "F01-SOIL01"], (area, labels)
+    # Surveys no area holds share the licence-wide layer, told apart by their runs' places.
+    surveys, _ = proposed_surveys([west, east])
+    for survey, place in zip(surveys, ["West ground"] * 3 + ["East ground"] * 3, strict=True):
+        survey["place"] = place
+    (licence_wide,) = survey_layers(surveys, [])
+    assert {item["label"] for item in licence_wide["classes"]} == {
+        f"{survey} ({place})"
+        for survey in ("F01-IP01", "F01-MAG01", "F01-SOIL01")
+        for place in ("West ground", "East ground")
+    }
+    # Two runs of one place keep their run ids.
     again = with_surveys(empty_drill_run(tmp_path / "again", epsg=EPSG), E0 - 250.0, N0)
     surveys, _ = proposed_surveys([west, again])
     (layer,) = survey_layers(surveys, AREAS)
