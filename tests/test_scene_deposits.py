@@ -80,7 +80,12 @@ def test_the_view_draws_the_ranked_bodies_and_opens_on_the_top_ranked(tmp_path):
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from mining_pipeline.core.datasets.scientific_scene import decode_display_surface
     from mining_pipeline.products import color_ramps
-    from mining_pipeline.products.scene_deposits import DEPOSIT_METHOD, DEPOSIT_NOTE, OPENING_RULE
+    from mining_pipeline.products.scene_deposits import (
+        DEPOSIT_METHOD,
+        DEPOSIT_NOTE,
+        OPENING_RULE,
+        SHELL_RULE,
+    )
     from tests.test_scene_omf import _read
 
     facts, out = _view(tmp_path)
@@ -126,6 +131,18 @@ def test_the_view_draws_the_ranked_bodies_and_opens_on_the_top_ranked(tmp_path):
     points, _faces = decode_display_surface(magnetic)
     assert 125.0 < float(np.ptp(points[:, 0])) < 150.0
     assert DEPOSIT_NOTE in scene["scene_notes"]
+    # Each shell of a body's inversion names the body, which draws it translucent while shown;
+    # the view opens with the chargeable body shown, so its inversion's shells open translucent.
+    assert record["shell_rule"] == SHELL_RULE
+    assert record["inversions"] == {
+        "ip IP3D-01": "ip: IP_3D", "mag G01-SCALAR-01": "mag: block_GROUND_B01"
+    }  # fmt: skip
+    assert record["translucent_at_opening"] == ["ip: IP_3D"]
+    shells = [body for body in scene["bodies"] if "deposit" not in body]
+    for shell in shells:
+        named = chargeable if shell["scope"].startswith("ip: ") else magnetic
+        assert shell["deposit_bodies"] == [named["node_id"]], shell["node_id"]
+    assert {shell["scope"] for shell in shells if shell["visible_default"]} >= {"ip: IP_3D"}
     described = {
         element.name: element.description for element in _read(out / facts["omf"]).elements
     }
@@ -380,12 +397,17 @@ window.addEventListener('load',()=>setTimeout(()=>{
   result.ticks=[...document.querySelectorAll('#layers-deposits input[data-i]')].map(t=>[+t.dataset.i,t.checked]);
   result.inGeophysics=[...document.querySelectorAll('#layers-geophysics input[data-i]')].map(t=>+t.dataset.i).filter(i=>i===top||i===other);
   result.visible=[visible[top],visible[other]];result.opacity=bodyOpacity(top);
+  const around=j=>S.bodies.map((_,i)=>i).filter(i=>(S.bodies[i].deposit_bodies||[]).includes(S.bodies[j].node_id));
+  const chargeable=around(top),magnetic=around(other);
+  result.opening=[chargeable.map(i=>visible[i]),chargeable.map(bodyOpacity),magnetic.map(bodyOpacity)];
   result.labels=[...document.querySelectorAll('#labels .deposit')].map(l=>l.textContent);
   result.legend=document.getElementById('legend-layers').textContent;
   inspector.inspect('body:'+top);
   result.details=document.getElementById('feature-inspector').textContent;
   document.querySelector(`#layers-deposits input[data-i="${other}"]`).click();
-  result.after=visible[other];
+  result.after=visible[other];result.magneticAfter=magnetic.map(bodyOpacity);
+  document.querySelector(`#layers-deposits input[data-i="${top}"]`).click();
+  result.chargeableAfter=[visible[top],chargeable.map(bodyOpacity)];
   result.glError=gl.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='deposit-result';out.textContent=JSON.stringify(result);document.body.append(out);
@@ -395,9 +417,10 @@ window.addEventListener('load',()=>setTimeout(()=>{
 
 def test_the_page_lists_the_bodies_by_rank_opens_the_top_and_describes_each(tmp_path):
     """In the page the bodies are listed under Deposit hypotheses, not among the inversions, by
-    rank with their leading model and weight; the top-ranked is shown, solid and labelled, the
-    other a tick away; the legend names them, and a body's details give its rank, the run's
-    ranking with Bayes factors and weights, and the model it was drawn from."""
+    rank with their leading model and weight; the top-ranked is shown, solid and labelled, inside
+    its inversion's translucent shells, the other a tick away; the legend names them, and a
+    body's details give its rank, the run's ranking with Bayes factors and weights, and the model
+    it was drawn from."""
 
     from tests.helpers.browser import before_first_draw, browser_result, require_browser
 
@@ -415,6 +438,14 @@ def test_the_page_lists_the_bodies_by_rank_opens_the_top_and_describes_each(tmp_
     assert [checked for _, checked in result["ticks"]] == [True, False]
     assert result["inGeophysics"] == []
     assert result["visible"] == [True, False] and result["opacity"] == 1
+    # The chargeable body opens solid inside its inversion's shells, shown and translucent; the
+    # hidden magnetic body leaves its shells as they are. Showing a body draws its inversion's
+    # shells translucent, and hiding it draws them opaque again.
+    shown, chargeable, magnetic = result["opening"]
+    assert chargeable and magnetic and all(shown)
+    assert chargeable == [pytest.approx(0.4)] * len(chargeable) and set(magnetic) == {1}
+    assert result["magneticAfter"] == [pytest.approx(0.4)] * len(magnetic)
+    assert result["chargeableAfter"] == [False, [1] * len(chargeable)]
     assert result["labels"] == ["#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.64"]
     assert "Deposit-hypothesis bodies (1)" in result["legend"]
     for words in (

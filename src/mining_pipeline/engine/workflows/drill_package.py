@@ -220,7 +220,13 @@ def provenance_tables(parameters: dict[str, Any], base: Path) -> list[Path]:
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     """The files the package reads beyond the run itself: the terrain, the boundary and area
-    footprints, and the IP sections and magnetic models with their records."""
+    footprints, the IP sections, joint 3-D IP models and magnetic models with their records."""
+
+    from mining_pipeline.core.interpretation.geophysical_members import (
+        volume_model_files,
+        volume_model_patterns,
+    )
+    from mining_pipeline.core.ip.storage import MANIFEST
 
     def resolve(value) -> Path:
         return beside(value, base)
@@ -241,6 +247,10 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
                 for suffix in ("_Metadata_v01.json", "_Data_v01.parquet")
             ]
             found += sorted(path.parents[2].glob("*IP_Line_Support_v01.gpkg"))
+    for pattern in volume_model_patterns(geophysics.get("ip", {})):
+        for name in sorted(glob.glob(str(resolve(pattern)))):
+            path = Path(name)
+            found += [path, *volume_model_files(path), path.parent / MANIFEST]
     for model in geophysics.get("magnetics", {}).get("models", []):
         if model.get("kind", "scalar") != "scalar":
             continue

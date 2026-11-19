@@ -132,6 +132,7 @@ def write_scene_html(
                         "certainty_of",
                         "coincidence",
                         "deposit",
+                        "deposit_bodies",
                         "description",
                     )
                     if key in body
