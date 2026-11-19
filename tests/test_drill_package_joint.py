@@ -188,7 +188,7 @@ def test_the_joint_model_is_drawn_where_the_calculation_reads_it(tmp_path):
     from mining_pipeline.products.drill_package_sections import prepare_drawing, section_for
 
     spec, run = _run(tmp_path, joint=True)
-    settings = PackageSettings(area="Test", declination_date="2026-10-28")  # ty: ignore[invalid-argument-type]
+    settings = PackageSettings(area="Test", declination_date="2026-10-28")
     S = load_scene(spec, run, settings, tmp_path / "cache")
     (model,) = S.joint_models
     assert model.run_id == "ip-3d" and sorted(model.traces) == ["L1", "L2"]
