@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 import scipy.sparse as sp
@@ -11,6 +13,7 @@ from mining_pipeline.core.linearised_posterior import (
     PosteriorSettings,
     conjugate_gradients,
     posterior_spread,
+    prior_scale,
     probe_colours,
 )
 
@@ -224,3 +227,12 @@ def test_conjugate_gradients_stop_on_the_energy_error():
 def test_the_settings_refuse_a_period_that_probes_neighbours_together():
     with pytest.raises(ValueError, match="period_cells"):
         PosteriorSettings(period_cells=1)
+
+
+def test_a_prior_wider_than_numpy_bounds_is_recorded_as_a_plain_flag():
+    # A NumPy float on the right of a comparison makes the result a NumPy bool, which JSON
+    # refuses; the 2.5-D sections pass their bounds as NumPy floats.
+    record = prior_scale(np.full(4, 2.0), np.ones(4, bool), np.float64(0.5))
+    assert record["prior_wider_than_bounds"] is True
+    assert type(record["bounds_span"]) is float
+    assert json.loads(json.dumps(record))["prior_wider_than_bounds"] is True

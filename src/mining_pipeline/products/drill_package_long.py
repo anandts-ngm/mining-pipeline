@@ -7,7 +7,7 @@ from __future__ import annotations
 import math
 import textwrap
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import matplotlib.patheffects as pe
@@ -58,13 +58,19 @@ LONG_PAGE_WORDS = {
 class LongSection:
     """A long section and its panel on its pages (left, bottom, width, height as fractions of
     the page), narrower than ``LONG_PANEL`` where its depth needs more height than the slot has
-    at the scale its length would fill it at."""
+    at the scale its length would fill it at.
+
+    A long section along an IP line that a joint 3-D model holds also has the joint model's
+    pages (``joints``, ``drill_package_joint``): the same section, its IP drawn from the joint
+    model (``joint``, the model's chargeability fit as drawn) on the line's own stretch."""
 
     name: str
     label: str
     axis: str
     sec: Section
     panel: tuple[float, float, float, float] = LONG_PANEL
+    joint: Any = None
+    joints: list[LongSection] = field(default_factory=list)
 
 
 def long_sections(D: PackageDrawing) -> list[LongSection]:
@@ -143,16 +149,25 @@ def long_section_sheets(
 ) -> list[tuple[Callable[[], Any], str]]:
     """How to draw each page of ``longs`` and its file name: per long section a page of
     chargeability, one of resistivity and one of magnetic susceptibility, in that order, named
-    ``<stem>_Long_Section_<name>_<Quantity>.png`` so a section's pages sort together."""
+    ``<stem>_Long_Section_<name>_<Quantity>.png`` so a section's pages sort together. Each
+    joint 3-D model page of chargeability or resistivity follows the line's own page of it
+    (``_<Quantity>_Joint_3D.png``, its model's run added where two models hold the line), so
+    the two are seen one after the other on one stretch."""
 
-    return [
-        (
-            lambda ls=ls, kind=kind: long_section_figure(D, ls, kind),
-            f"{stem}_Long_Section_{ls.name}_{quantity.capitalize()}.png",
-        )
-        for ls in longs
-        for kind, quantity in PANEL_QUANTITIES.items()
-    ]
+    pages = []
+    for ls in longs:
+        for kind, quantity in PANEL_QUANTITIES.items():
+            name = f"{stem}_Long_Section_{ls.name}_{quantity.capitalize()}"
+            pages.append((lambda ls=ls, kind=kind: long_section_figure(D, ls, kind), f"{name}.png"))
+            for joint in ls.joints if kind != "chi" else ():
+                run = f"_{joint.joint.model.run_id}" if len(ls.joints) > 1 else ""
+                pages.append(
+                    (
+                        lambda joint=joint, kind=kind: long_section_figure(D, joint, kind),
+                        f"{name}_Joint_3D{run}.png",
+                    )
+                )
+    return pages
 
 
 def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
@@ -174,6 +189,8 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
         "chi": f"Magnetic susceptibility (SI, linear 0-{D.chi_top:g}), 3-D model "
         f"{', '.join(S.mag_names)}",
     }[kind]
+    if ls.joint is not None:
+        caption = ls.joint.caption[kind]
     fig = plt.figure(figsize=A4L)
     ax = fig.add_axes(ls.panel)
     cax = ax.inset_axes((1.01, 0.0, 0.012, 1.0))
@@ -187,8 +204,9 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
     # The page holds about 118 characters of the bold title across. A longer title breaks after
     # the quantity, so a section's three pages break it alike, and the notes start below it.
     width = 118
+    quantity = LONG_PAGE_WORDS[kind] + (", joint 3-D model" if ls.joint is not None else "")
     heading = [
-        f"{S.title}: long section {ls.label}, {LONG_PAGE_WORDS[kind]},",
+        f"{S.title}: long section {ls.label}, {quantity},",
         f"ground to at least {LONG_DEPTH_M:.0f} m below it, true scale (1:1)"
         f"{S.at.replace(' at ', '; targets and designs at ')}",
     ]
@@ -197,14 +215,8 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
     heading = [line for part in heading for line in textwrap.wrap(part, width)]
     fig.text(0.04, 0.975, "\n".join(heading), fontsize=11, fontweight="bold", va="top")
     scale = scale_denominator(sec.limits[:2], ls.panel, A4L)
-    fig.text(
-        0.04,
-        0.965 - 0.026 * len(heading),
-        _notes(D, scale),
-        fontsize=6.2,
-        va="top",
-        wrap=True,
-    )
+    notes = _notes(D, scale) + (f" {ls.joint.note}" if ls.joint is not None else "")
+    fig.text(0.04, 0.965 - 0.026 * len(heading), notes, fontsize=6.2, va="top", wrap=True)
     fig.legend(
         handles=_key(S, kind),
         loc="upper left",

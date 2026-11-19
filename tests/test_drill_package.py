@@ -1710,6 +1710,7 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
             "alpha:doi_ip_index": np.ones((12, 16)),
         },
         fine_pick=pick,
+        ip_sources=[line],
         fxs=np.arange(16.0),
         fzs=np.arange(12.0),
         fine_extent=(0.0, 16.0, 0.0, 12.0),

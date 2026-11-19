@@ -52,6 +52,7 @@ from mining_pipeline.products import (
     sheet_package,
 )
 from mining_pipeline.products.drill_backtest_page import backtest_figure, read_backtest
+from mining_pipeline.products.drill_package_joint import joint_facts, take_joint_models
 from mining_pipeline.products.drill_package_long import long_section_sheets, long_sections
 from mining_pipeline.products.drill_package_outputs import design_stage
 from mining_pipeline.products.drill_package_plan import plan_figure
@@ -207,6 +208,7 @@ def write_package(
     for ls in longs:
         ls.sec.take_magnetics(magnetics[f"long:{ls.name}"])
     del magnetics, requests
+    take_joint_models(D, list(sections.values()), longs)
     build_norms(D, [*sections.values(), *(ls.sec for ls in longs)])
 
     stem = S.stem
@@ -330,6 +332,7 @@ def write_package(
     )
     facts = package_facts(D, pdf_path, png, gpkg_layers, hole_data, trench_package=trenched)
     facts["target_model_test"] = drill_model_test.facts(tested)
+    facts["joint_ip_models"] = joint_facts(D, longs, list(sections.values()))
     if background is not None:
         facts["background"] = background.record()
     atomic_bytes(

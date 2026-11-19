@@ -22,7 +22,9 @@ from pathlib import Path
 from typing import Any, cast
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.paths import beside, comparison_key
 from mining_pipeline.core.resource_budget import available_memory_bytes
+from mining_pipeline.engine import processes
 from mining_pipeline.engine.chain.chain_file import (
     CHAIN_SPEC_SUFFIX,
     GIB,
@@ -125,11 +127,43 @@ def _minutes(started: str | None, finished: str | None) -> float | None:
     return round((end - datetime.fromisoformat(started)).total_seconds() / 60.0, 1)
 
 
-def materialise(spec: Path, inputs: dict[str, object], run_id: str) -> Path:
+def _rebound(value: object, folders: Sequence[tuple[str, int, str]]) -> object:
+    """``value`` with every path inside one of ``folders`` (its comparison key, the number of
+    parts of that key and the folder read in its place) moved into the folder read instead."""
+
+    if isinstance(value, dict):
+        return {key: _rebound(item, folders) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_rebound(item, folders) for item in value]
+    if not isinstance(value, str) or (key := comparison_key(value)) is None:
+        return value
+    for old, depth, new in folders:
+        if key == old or key.startswith(old + os.sep):
+            rest = Path(os.path.normpath(value)).parts[depth:]
+            return "/".join((new, *rest))
+    return value
+
+
+def _write_record(target: Path, document: object) -> Path:
+    data = dump_json(document).encode("utf-8")
+    if target.exists():
+        if target.read_bytes() != data:
+            raise ValueError(f"{target} exists with other inputs; it is the record of another run")
+        return target
+    atomic_bytes(target, data)
+    return target
+
+
+def materialise(
+    spec: Path, inputs: dict[str, object], run_id: str, rebind: dict[str, Path] | None = None
+) -> Path:
     """Write the invocation ``spec`` with ``inputs`` replaced beside it, for run ``run_id``.
 
     It is written beside the specification because the paths an invocation names, its native
-    specification's and some parameters', resolve against the specification's own folder.
+    specification's and some parameters', resolve against the specification's own folder. Each
+    run folder ``rebind`` names is read in the run given in its place, in the invocation and in
+    its native specification; a native specification that changes is written beside its own
+    file in the same way, for the same reason.
     """
 
     document = load_json(spec, label="invocation")
@@ -140,14 +174,22 @@ def materialise(spec: Path, inputs: dict[str, object], run_id: str) -> Path:
     if not isinstance(current, dict):
         raise ValueError(f"the inputs of invocation {spec} are not a JSON object")
     invocation["inputs"] = {**current, **inputs}
-    target = spec.with_name(f"{spec.stem}.{run_id}{CHAIN_SPEC_SUFFIX}")
-    data = dump_json(invocation).encode("utf-8")
-    if target.exists():
-        if target.read_bytes() != data:
-            raise ValueError(f"{target} exists with other inputs; it is the record of another run")
-        return target
-    atomic_bytes(target, data)
-    return target
+    folders = [
+        (key, len(Path(key).parts), new.as_posix())
+        for old, new in (rebind or {}).items()
+        if (key := comparison_key(old)) is not None
+    ]
+    if folders:
+        invocation = cast(dict[str, Any], _rebound(invocation, folders))
+        native = invocation.get("source_spec")
+        if isinstance(native, str):
+            native_path = beside(native, spec.parent)
+            original = load_json(native_path, label="native specification")
+            changed = _rebound(original, folders)
+            if changed != original:
+                record = native_path.with_name(f"{native_path.stem}.{run_id}{CHAIN_SPEC_SUFFIX}")
+                invocation["source_spec"] = _write_record(record, changed).as_posix()
+    return _write_record(spec.with_name(f"{spec.stem}.{run_id}{CHAIN_SPEC_SUFFIX}"), invocation)
 
 
 class _ChainLock:
@@ -324,6 +366,14 @@ class _Runner:
             for key, given in step.inputs.items()
         }
 
+    def rebind(self, step: ChainStep) -> dict[str, Path]:
+        return {
+            folder: cast(RunFolder, self.run_of(run.step)).path
+            if isinstance(run, StepRun)
+            else Path(run)
+            for folder, run in step.rebind.items()
+        }
+
     # ---- waiting ------------------------------------------------------------- #
 
     def wait(self, step: ChainStep, root: Path) -> str:
@@ -444,8 +494,8 @@ class _Runner:
         try:
             run_id = step.run_id or next_run_id(root, cast(str, step.run_id_stem))
             spec = self.code.resolve(step.spec)
-            if step.inputs:
-                spec = materialise(spec, self.inputs(step), run_id)
+            if step.inputs or step.rebind:
+                spec = materialise(spec, self.inputs(step), run_id, self.rebind(step))
             command = self.command(step, run_id, spec)
         except (OSError, ValueError) as exc:
             self.finish(step, "failed", f"{type(exc).__name__}: {exc}")
@@ -575,6 +625,30 @@ def run_chain(
             echo=echo,
         )
         return runner.run(selected, lock.replaced)
+
+
+def start_chain(
+    chain: Chain,
+    *,
+    only: Sequence[str] = (),
+    start: str | None = None,
+    clear_stale_locks: bool = False,
+) -> dict[str, Any]:
+    """Start ``chain`` in a hidden process that outlives the caller; return where to follow it."""
+
+    argv = [sys.executable, "-m", "mining_pipeline.cli", "chain", "run", str(chain.path)]
+    argv += [part for value in only for part in ("--only", value)]
+    argv += ["--from", start] if start else []
+    argv += ["--clear-stale-locks"] if clear_stale_locks else []
+    output = chain.logs / f"{chain.name}.chain.out.txt"
+    pid = processes.start_detached(argv, cwd=Path.cwd(), env=dict(os.environ), output=output)
+    return {
+        "chain": chain.name,
+        "pid": pid,
+        "status_log": str(chain.status_log),
+        "state": str(chain.state_path),
+        "output": str(output),
+    }
 
 
 def plan_chain(

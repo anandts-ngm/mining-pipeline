@@ -56,6 +56,7 @@ from mining_pipeline.core.drilling.package_models import (
 from mining_pipeline.core.drilling.package_plans import RunPlans, drawn_designs, read_plans
 from mining_pipeline.core.drilling.package_surveys import read_survey_designs
 from mining_pipeline.core.drilling.package_trenches import read_trench_designs
+from mining_pipeline.core.drilling.package_volumes import JointModel, read_joint_models
 from mining_pipeline.core.drilling.trench_tables import endpoint_trenches, trench_id, trench_zones
 
 __all__ = ["PackageScene", "PackageSettings", "load_scene"]
@@ -196,6 +197,7 @@ class PackageScene:
     ip_doi_label: str
     ip_doi_words: str
     ip_lines: list[IPLine]
+    joint_models: list[JointModel]
     mag_doi_level: float
     mag_paths: list[Path]
     mag_names: list[str]
@@ -401,6 +403,7 @@ def load_scene(
     _read_targets(S)
     _read_geology(S)
     _read_ip_lines(S)
+    S.joint_models = read_joint_models(S.spec, S.resolve, S.inputs)
     _read_magnetics(S)
     _build_volumes(S)
     _read_extent_layers(S)

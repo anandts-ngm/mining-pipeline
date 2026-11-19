@@ -13,7 +13,7 @@ line, and each line keeps its own colour stretch over the cells that speak for t
 drill design package, the IP packages, the line sheets and the 3-D view draw sections this way:
 :func:`line_section` lays a line's 2.5-D model on its display grid, and :func:`volume_section` a
 joint 3-D model along the same line, interpolated between the centres of the cells the section
-cuts. The run's own IP model page draws its cells whole (:func:`cells_to_grid`). Nothing here
+cuts (:func:`volume_fields`, which draws one on any vertical section). The run's own IP model page draws its cells whole (:func:`cells_to_grid`). Nothing here
 changes a model value.
 """
 
@@ -54,13 +54,16 @@ __all__ = [
     "line_section",
     "flush",
     "line_views",
+    "resolved_base",
     "running_median",
     "scale_denominator",
     "section_cells",
+    "section_points",
     "section_views",
     "station_doi_depths",
     "stretch_cells",
     "volume_doi",
+    "volume_fields",
     "volume_section",
 ]
 
@@ -564,31 +567,68 @@ def line_section(line) -> Section:
 def volume_section(line, s: Section, volume) -> Section:
     """The joint 3-D model (``core.ip.package.PackageVolume``) in the line's own section frame on
     the vertical plane through the line's stations: drawn interpolated between the centres of the
-    model cells the plane cuts (``section_interpolation.cut_cells``, resistivity in log10), each
-    column's uppermost cell drawn up to the line's ground, with the cell under each pixel in
-    ``cell_fields``, on the line's colour stretch, with each panel's
-    depth of investigation from the 3-D model's own index and level and the 3-D run's chargeable
-    threshold. A line the run inverted for resistivity only has no 3-D chargeability: what the
-    model holds under it came from other lines' readings."""
+    model cells the plane cuts (:func:`volume_fields`), each column's uppermost cell drawn up to
+    the line's ground, with the cell under each pixel in ``cell_fields``, on the line's colour
+    stretch, with each panel's depth of investigation from the 3-D model's own index and level
+    and the 3-D run's chargeable threshold. A line the run inverted for resistivity only has no
+    3-D chargeability: what the model holds under it came from other lines' readings."""
 
     from mining_pipeline.core.ip.package import sample_volume
 
     along = line.stations.station_m.to_numpy(float)
     east = np.interp(s.x, along, line.stations.easting.to_numpy(float))
     north = np.interp(s.x, along, line.stations.northing.to_numpy(float))
-    rows, columns = np.meshgrid(np.arange(len(s.z)), np.arange(len(s.x)), indexing="ij")
-    below = s.z[:, None] <= s.ground[None, :]
-    points = np.c_[east[columns[below]], north[columns[below]], s.z[rows[below]]]
+    below, points = section_points(s.x, s.z, s.ground, east, north)
     found = sample_volume(volume, points, cells=True)
-    names = ("chargeability", "resistivity")
     if line.line_id in volume.resistivity_only:
         found["chargeability"] = np.full(len(points), np.nan)
         found["doi_ip"] = np.full(len(points), np.nan)
-    held = found["cell"] >= 0
+    fields, cells = volume_fields(found, s.x, s.z, s.ground, below, points)
+    return replace(
+        s,
+        line=replace(line, chargeable_mv_v=volume.chargeable_mv_v),
+        fields=fields,
+        cell_fields={name: cells[name] for name in fields},
+        doi={
+            name: volume_doi(s, cells[index], volume.doi_threshold)
+            for name, index in (("chargeability", "doi_ip"), ("resistivity", "doi_dc"))
+        },
+        held_cells=0,
+    )
+
+
+def section_points(x, z, ground, east, north) -> tuple[np.ndarray, np.ndarray]:
+    """The pixels of a vertical section's display grid at or below its ground, columns at ``x``
+    along it standing at (``east``, ``north``) and rows at elevations ``z``: which they are
+    (rows by columns) and each one's easting, northing and elevation, row by row."""
+
+    x, z, ground = (np.asarray(values, float) for values in (x, z, ground))
+    rows, columns = np.meshgrid(np.arange(len(z)), np.arange(len(x)), indexing="ij")
+    below = z[:, None] <= ground[None, :]
+    east, north = np.asarray(east, float), np.asarray(north, float)
+    return below, np.c_[east[columns[below]], north[columns[below]], z[rows[below]]]
+
+
+def volume_fields(found, x, z, ground, below, points) -> tuple[dict, dict]:
+    """A joint 3-D model on a vertical section from the model cells ``found`` at its pixels below
+    the ground (``below`` and ``points``, :func:`section_points`): each pixel's cell (``cell``,
+    -1 where none holds it), that cell's ``centre`` and its value of each quantity of
+    ``core.ip.package.VOLUME_FIELDS``, as ``sample_volume`` or ``package_models.sample_cells``
+    read them.
+
+    Returns the chargeability and resistivity as drawn, interpolated between the centres of the
+    cells the section cuts (``section_interpolation.cut_cells``, resistivity in log10), each
+    column's uppermost cell drawn up to the ground and blank above it; and every quantity found
+    as the cell under each pixel holds it, NaN where no cell does."""
+
+    x, z, ground = (np.asarray(values, float) for values in (x, z, ground))
+    rows, columns = np.nonzero(below)
+    names = ("chargeability", "resistivity")
+    held = np.asarray(found["cell"]) >= 0
     drawn = section_interpolation.cut_cells(
-        s.x[columns[below]][held], s.z[rows[below]][held], points[held, :2],
-        np.zeros(int(held.sum()), int), found["cell"][held], found["centre"][held],
-        {name: found[name][held] for name in names}, step=DISPLAY_STEP_M, log=LOG_INTERPOLATED,
+        x[columns][held], z[rows][held], points[held, :2], np.zeros(int(held.sum()), int),
+        found["cell"][held], found["centre"][held], {name: found[name][held] for name in names},
+        step=DISPLAY_STEP_M, log=LOG_INTERPOLATED,
     )  # fmt: skip
 
     def laid(values: np.ndarray, where=None) -> np.ndarray:
@@ -598,49 +638,50 @@ def volume_section(line, s: Section, volume) -> Section:
         grid[below] = flat
         return grid
 
+    from mining_pipeline.core.ip.package import VOLUME_FIELDS
+
+    cells = {name: laid(found[name]) for name in VOLUME_FIELDS if name in found}
     # A joint 3-D mesh keeps its air cells, which hold no value, so the uppermost cell of a
     # column is the uppermost that holds one.
-    return replace(
-        s,
-        line=replace(line, chargeable_mv_v=volume.chargeable_mv_v),
-        fields={
-            name: section_interpolation.up_to_ground(
-                laid(drawn[name], held),
-                laid(found[name]),
-                s.z,
-                s.ground,
-                reach=DISPLAY_STEP_M / 2,
-            )  # fmt: skip
-            for name in names
-        },
-        cell_fields={name: laid(found[name]) for name in names},
-        doi={
-            name: volume_doi(s, laid(found[index]), volume.doi_threshold)
-            for name, index in (("chargeability", "doi_ip"), ("resistivity", "doi_dc"))
-        },
-        held_cells=0,
-    )
+    fields = {
+        name: section_interpolation.up_to_ground(
+            laid(drawn[name], held), cells[name], z, ground, reach=DISPLAY_STEP_M / 2
+        )
+        for name in names
+    }
+    return fields, cells
 
 
 def volume_doi(s: Section, index: np.ndarray, level: float) -> np.ndarray:
-    """A 3-D model's depth of investigation along the section, by the 2.5-D sections' rule: at
-    each electrode station, the base of the run of resolved cells (DOI index at most ``level``)
-    reached from the ground down (none where the top cell is not resolved), then a running
-    median over ``DOI_MEDIAN_STATIONS`` stations. ``index`` is the model's DOI index on the
+    """A 3-D model's depth of investigation along the section, by the 2.5-D sections' rule
+    (:func:`resolved_base`) at its electrode stations. ``index`` is the model's DOI index on the
     section's display grid."""
 
+    return resolved_base(s.x, s.z, s.ground, s.stations, index, level)
+
+
+def resolved_base(x, z, ground, stations, index: np.ndarray, level: float) -> np.ndarray:
+    """The elevation of a 3-D model's depth of investigation under each column of a section's
+    display grid (columns at ``x``, rows at elevations ``z``, under ``ground``), by the 2.5-D
+    sections' rule: at each of ``stations`` (positions along the section), the base of the run
+    of resolved cells (DOI index ``index`` at most ``level``) reached from the ground down (none
+    where the top cell is not resolved), then a running median over ``DOI_MEDIAN_STATIONS``
+    stations, interpolated between them."""
+
+    x, z, ground = (np.asarray(values, float) for values in (x, z, ground))
+    stations = np.asarray(stations, float)
     resolved = np.isfinite(index) & (index <= level)
     depths = []
-    for station in s.stations:
-        column = int(np.argmin(np.abs(s.x - station)))
+    for station in stations:
+        column = int(np.argmin(np.abs(x - station)))
         held = np.flatnonzero(resolved[:, column])
         row = held.max() if held.size else -1
         while row > 0 and resolved[row - 1, column]:
             row -= 1
-        base = s.z[row] - DISPLAY_STEP_M / 2 if row >= 0 else s.ground[column]
-        depths.append(s.ground[column] - base)
+        base = z[row] - DISPLAY_STEP_M / 2 if row >= 0 else ground[column]
+        depths.append(ground[column] - base)
     smoothed = running_median(depths, DOI_MEDIAN_STATIONS)
-    return s.ground - np.interp(s.x, s.stations, smoothed)
+    return ground - np.interp(x, stations, smoothed)
 
 
 def decade_ticks(bar, scale: color_ramps.ColorScale, *, horizontal: bool = False) -> None:

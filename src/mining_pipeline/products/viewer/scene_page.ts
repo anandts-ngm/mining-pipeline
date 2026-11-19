@@ -131,12 +131,17 @@ let showCertainty=false;
 function syncCertainty(){certaintyOf.forEach((shell,i)=>{if(shell>=0)visible[i]=showCertainty&&!!visible[shell];});}
 const isCoincidence=(i: number)=>S.bodies[i].quantity==='coincidence';
 const isDeposit=(i: number)=>!!S.bodies[i].deposit;
-// Shells take the shell opacity; a shell whose certainty is shown is translucent, so its solid
-// core shows inside it, and its widest extent fainter. A coincidence volume, a body a
-// deposit-hypotheses run ranked and a certain core are solid whatever the opacity, so lowering it
-// shows them inside the shells around them.
-const CERTAINTY_SHELL_ALPHA=0.4,WIDEST_ALPHA=0.2;
-function bodyOpacity(i: number){const kind=S.bodies[i].certainty;if(isCoincidence(i)||isDeposit(i)||kind==='core')return 1;if(kind==='widest')return WIDEST_ALPHA*bodyAlpha;return showCertainty&&certainShells.has(i)?CERTAINTY_SHELL_ALPHA*bodyAlpha:bodyAlpha;}
+// The deposit-hypothesis bodies found in each shell's inversion. Such a body lies at its model's
+// 90th percentile, almost the surface of that model's own shells, so the two are never drawn
+// opaque together: the shells go translucent while one of the bodies is shown.
+const depositsIn=S.bodies.map(bd=>(bd.deposit_bodies||[]).map(id=>nodeIndex.get(id)??-1).filter(j=>j>=0));
+const aroundDeposit=(i: number)=>depositsIn[i].some(j=>visible[j]);
+// Shells take the shell opacity; a shell whose certainty is shown, or around a deposit-hypothesis
+// body shown, is translucent, so the solid inside it shows, and a widest extent fainter. A
+// coincidence volume, a body a deposit-hypotheses run ranked and a certain core are solid
+// whatever the opacity, so lowering it shows them inside the shells around them.
+const ENCLOSING_SHELL_ALPHA=0.4,WIDEST_ALPHA=0.2;
+function bodyOpacity(i: number){const kind=S.bodies[i].certainty;if(isCoincidence(i)||isDeposit(i)||kind==='core')return 1;if(kind==='widest')return WIDEST_ALPHA*bodyAlpha;return (showCertainty&&certainShells.has(i))||aroundDeposit(i)?ENCLOSING_SHELL_ALPHA*bodyAlpha:bodyAlpha;}
 // Isolating a shell (its certainty shells with it) or a geological surface draws every other
 // shell and surface shown as a faint ghost, GHOST_ALPHA opaque: with the translucent surfaces,
 // after the solid ones and writing no depth, so it never hides the one isolated, and never
@@ -868,7 +873,7 @@ function updateLegend(){const body=document.getElementById('legend-body');if(!bo
  if(coincident.length)html+=`<div class="entry"><span class="sw" style="background:rgb(${rgb(coincident[0].colour).join(',')})"></span>${escapeHTML(say('Magnetic and chargeable coincidence'))} (${coincident.length})<div><small>${escapeHTML(say('Drawn solid: lower Shell opacity, under Display, to see them inside the shells.'))}</small></div></div>`;
  // The deposit bodies shown share one entry: each is named by its label above it.
  const deposits=meshes.filter((_,i)=>visible[i]&&isDeposit(i));
- if(deposits.length)html+=`<div class="entry"><span class="sw" style="background:rgb(${rgb(deposits[0].colour).join(',')})"></span>${escapeHTML(say('Deposit-hypothesis bodies'))} (${deposits.length})<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model and that model's relative weight. Drawn solid: lower Shell opacity, under Display, to see them inside the shells."))}</small></div></div>`;
+ if(deposits.length)html+=`<div class="entry"><span class="sw" style="background:rgb(${rgb(deposits[0].colour).join(',')})"></span>${escapeHTML(say('Deposit-hypothesis bodies'))} (${deposits.length})<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model and that model's relative weight. Drawn solid, the shells of their inversions translucent around them."))}</small></div></div>`;
  const certain=(kind: string)=>meshes.find((_,i)=>visible[i]&&S.bodies[i].certainty===kind);
  if(certain('core')||certain('widest')){const swatch=(m: BodyMesh | undefined)=>m?`<span class="sw" style="background:rgb(${rgb(m.colour).join(',')})"></span>`:'';
   html+=`<div class="entry"><b>${escapeHTML(say('How certain each body is'))}</b><div>${swatch(certain('core'))}${escapeHTML(say('Solid: every member of the ensemble draws it'))}</div><div>${escapeHTML(say('Translucent: the model'))}</div><div>${swatch(certain('widest'))}${escapeHTML(say('Faint and paler: any member draws it'))}</div></div>`;}

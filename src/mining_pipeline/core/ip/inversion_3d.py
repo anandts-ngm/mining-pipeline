@@ -12,6 +12,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from mining_pipeline.core.datasets.json_values import numpy_values_or_text
 from mining_pipeline.core.datasets.run_artifacts import sha256_file
 
 from .chargeability_groups import (
@@ -1147,7 +1148,8 @@ def _invert_lines_3d(
     ).fields()
     metadata_path = scope_dir / f"{IP3D_SCOPE}_Inversion_Metadata_v01.json"
     metadata_path.write_text(
-        json.dumps(metadata, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf-8"
+        json.dumps(metadata, indent=2, ensure_ascii=False, default=numpy_values_or_text) + "\n",
+        encoding="utf-8",
     )
 
     return Ip3DResult(

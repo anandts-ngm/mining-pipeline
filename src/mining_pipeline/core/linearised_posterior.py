@@ -815,6 +815,7 @@ def prior_scale(prior_sd, ground, span: float) -> dict:
     2.5-D chargeability fit of the tests, at trade-off 2e-4, allows about 90 V/V a cell against
     a ceiling of 0.5. The ratio field is then the one to read."""
 
+    span = float(span)
     summary = spread_summary(prior_sd, ground)
     wider = bool(summary.get("cells")) and summary["median"] > span
     return {
