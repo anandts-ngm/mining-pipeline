@@ -33,6 +33,7 @@ from mining_pipeline.products.drill_package_sections import (
     tidy_log_bar,
 )
 from mining_pipeline.products.ip_section_display import (
+    BASE_LINE,
     CONTOUR_DASHES,
     DOI_LINE,
     line_views,
@@ -253,13 +254,20 @@ def _notes(D: PackageDrawing, scale: float) -> str:
 
 def _key(S: PackageScene, kind: str) -> list[Any]:
     """The symbols of a long section's page of ``kind``; only the chargeability page draws the
-    chargeable threshold."""
+    chargeable threshold, and only the IP pages, whose 2.5-D models end within the panel, the
+    model's base."""
 
     stroke = [pe.withStroke(linewidth=3.4, foreground="black")]
     handles: list[Any] = _drilled_key(S, "vertical")
     if S.volumes:
         handles.append(plt.Line2D([], [], color=REGION_COLOUR, lw=1.6, label="target volume"))
     handles.append(plt.Line2D([], [], label="depth of investigation", **DOI_LINE))
+    if kind in ("charge", "rho"):
+        handles.append(
+            plt.Line2D(
+                [], [], label="model base: no model below, its last cells carried on", **BASE_LINE
+            )
+        )
     if kind == "charge":
         handles.append(
             plt.Line2D(

@@ -475,6 +475,9 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
     # threshold its panel contours.
     assert all("depth of investigation" in keys[page] for page in longs)
     assert ["chargeable threshold" in keys[page] for page in longs] == [True, False, False]
+    # The IP pages key the dashed line where their model ends and the panel is carried on.
+    base = [any(key.startswith("model base") for key in keys[page]) for page in longs]
+    assert base == [True, True, False]
 
 
 def test_declared_holes_are_drawn_in_the_order_given_and_the_first_is_the_best(tmp_path):

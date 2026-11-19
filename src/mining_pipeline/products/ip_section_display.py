@@ -91,7 +91,7 @@ FLUSH_WORDS = (
     "model's last cells are carried on to fill the panel"
 )
 #: The thin dashed line at a model's base.
-BASE_LINE = {"color": "#3a3a3a", "lw": 0.6, "ls": (0, (2.0, 2.0))}
+BASE_LINE: dict[str, Any] = {"color": "#3a3a3a", "lw": 0.6, "ls": (0, (2.0, 2.0))}
 #: Fewer admitted cells than this give no stable percentiles, so the stretch then takes every
 #: cell the line keeps.
 MINIMUM_STRETCH_CELLS = 10
