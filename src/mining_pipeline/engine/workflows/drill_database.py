@@ -45,6 +45,7 @@ def execute(spec_path: Path, output: Path, *, prefix: str) -> dict[str, Any]:
         "reference_scale": core["reference"],
         "converted_elements": core["converted_elements"],
         "converted_readings": core["converted_readings"],
+        "core_pxrf_files_not_read": core["files_not_read"],
         "duplicate_copies": summary["duplicates"]["copies"],
         "rock_class_test": (
             None if summary["rock_classes"] is None else summary["rock_classes"]["held_out_test"]

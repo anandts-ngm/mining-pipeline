@@ -1121,6 +1121,11 @@ class CorePXRF:
                 if len(self.series)
                 else 0
             ),
+            "files_not_read": [
+                {"hole_id": record["hole_id"], "file": record["file"], "reason": record["not_read"]}
+                for record in self.sources
+                if "not_read" in record
+            ],
         }
 
 

@@ -149,7 +149,9 @@ def _read_register(path: Path, columns: dict | None = None):
 
     import pandas as pd
 
-    with pd.ExcelFile(path) as workbook:
+    from mining_pipeline.core.datasets.spreadsheets import open_workbook
+
+    with open_workbook(path) as workbook:
         holes = pd.DataFrame()
         lithology = pd.DataFrame()
         samples = pd.DataFrame()
@@ -232,18 +234,21 @@ def read_collar_sheet(path: Path, sheet: str):
 
     import pandas as pd
 
-    raw = pd.read_excel(path, sheet_name=sheet, header=None)
-    header = next(
-        (
-            index
-            for index in range(min(len(raw), 10))
-            if any(str(value).strip().casefold() == "hole id" for value in raw.iloc[index])
-        ),
-        None,
-    )
-    if header is None:
-        raise ValueError(f"{path.name}:{sheet} has no 'Hole Id' header row")
-    table = pd.read_excel(path, sheet_name=sheet, header=header)
+    from mining_pipeline.core.datasets.spreadsheets import open_workbook
+
+    with open_workbook(path) as workbook:
+        raw = pd.read_excel(workbook, sheet_name=sheet, header=None)
+        header = next(
+            (
+                index
+                for index in range(min(len(raw), 10))
+                if any(str(value).strip().casefold() == "hole id" for value in raw.iloc[index])
+            ),
+            None,
+        )
+        if header is None:
+            raise ValueError(f"{path.name}:{sheet} has no 'Hole Id' header row")
+        table = pd.read_excel(workbook, sheet_name=sheet, header=header)
     lookup = {str(column).strip().casefold(): column for column in table.columns}
 
     def column(*names):
@@ -301,16 +306,18 @@ def read_depth_log(path: Path, sheet: str):
 
     import pandas as pd
 
-    raw = pd.read_excel(path, sheet_name=sheet, header=None)
+    from mining_pipeline.core.datasets.spreadsheets import open_workbook
 
     def is_header(row) -> bool:
         cells = [str(value).strip().casefold() for value in row]
         return any(c.startswith("from") for c in cells) and any(c.startswith("to") for c in cells)
 
-    header = next((i for i in range(min(len(raw), 30)) if is_header(raw.iloc[i])), None)
-    if header is None:
-        raise ValueError(f"{path.name}:{sheet} has no From/To header row")
-    table = pd.read_excel(path, sheet_name=sheet, header=header)
+    with open_workbook(path) as workbook:
+        raw = pd.read_excel(workbook, sheet_name=sheet, header=None)
+        header = next((i for i in range(min(len(raw), 30)) if is_header(raw.iloc[i])), None)
+        if header is None:
+            raise ValueError(f"{path.name}:{sheet} has no From/To header row")
+        table = pd.read_excel(workbook, sheet_name=sheet, header=header)
     renamed = {}
     for original in table.columns:
         key = " ".join(str(original).split()).casefold()
@@ -421,9 +428,12 @@ def read_interval_table(
 
     import pandas as pd
 
+    from mining_pipeline.core.datasets.spreadsheets import open_workbook
+
     if not {"from_m", "to_m"} <= set(columns):
         raise ValueError("an interval table declares its from_m and to_m columns")
-    raw = pd.read_excel(path, sheet_name=sheet, header=None)
+    with open_workbook(path) as workbook:
+        raw = pd.read_excel(workbook, sheet_name=sheet, header=None)
     header, found = None, None
     for end in range(header_rows - 1, min(len(raw), 40)):
         found = _matched_columns(_header_labels(raw, end, header_rows), columns)

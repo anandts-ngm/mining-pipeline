@@ -23,6 +23,8 @@ dependencies = [
     "pandas>=2.1",
     "pyarrow==25.0.1",
     "openpyxl>=3.1",
+    # pandas reads OpenDocument spreadsheets (.ods, as Google Sheets exports them) through odfpy.
+    "odfpy==1.4.1",
     "pypdf>=6.21.4,<7",
     "matplotlib>=3.8,<4",
     "Pillow>=13,<14",
