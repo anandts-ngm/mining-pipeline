@@ -24,6 +24,10 @@ Every kept row keeps its source file, layer, row, identifier and the values as r
 
 A trace layer (:class:`TraceLayer`) is a line layer of mapped structures (faults, veins,
 contacts, dykes, bedding form lines), each with its declared type.
+
+Trench logs (``trench_logs``, :class:`~mining_pipeline.core.geology.trench_logs.TrenchLogSource`)
+add their veins' and structures' attitudes, each at its chainage along its trench, flagged by
+the trench's georeference and its position uncertainty; the other rows are ``recorded`` points.
 """
 
 from __future__ import annotations
@@ -41,6 +45,15 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.datasets.values import as_float
+from mining_pipeline.core.geology.attitudes import (
+    FABRIC_TYPES,
+    TYPES,
+    StructureType,
+    azimuth_correction,
+    grid_convergence,
+    plane_strike,
+)
+from mining_pipeline.core.geology.trench_logs import TrenchLogSource
 
 __all__ = [
     "FABRIC_TYPES",
@@ -50,6 +63,7 @@ __all__ = [
     "StructureSpec",
     "TraceLayer",
     "Traces",
+    "grid_convergence",
     "load",
     "plane_strike",
     "read_measurements",
@@ -57,19 +71,11 @@ __all__ = [
     "source_paths",
 ]
 
-#: The structure types a declaration may name. ``undifferentiated`` is an attitude whose source
-#: does not say what structure it is, such as a dip symbol digitised from an old map.
-TYPES = ("bedding", "foliation", "fault", "joint", "vein", "dyke", "contact", "undifferentiated")
-StructureType = Literal[
-    "bedding", "foliation", "fault", "joint", "vein", "dyke", "contact", "undifferentiated"
-]
-#: The planar fabrics whose poles a fold bends onto a girdle.
-FABRIC_TYPES = ("bedding", "foliation")
 MEASUREMENT_COLUMNS = (
     "measurement_id", "type", "source_type", "dip_direction_deg", "dip_deg", "strike_deg",
     "easting", "northing", "recorded_dip_direction", "recorded_strike", "recorded_dip",
     "convention", "azimuth_reference", "azimuth_correction_deg", "identifier", "source_title",
-    "source_file", "source_layer", "source_row",
+    "source_file", "source_layer", "source_row", "georeference", "position_sd_m",
 )  # fmt: skip
 SET_ASIDE_COLUMNS = (
     "source_title", "source_file", "source_layer", "source_row", "identifier", "source_type",
@@ -150,10 +156,11 @@ class StructureSpec(BaseModel):
     project: str = Field(min_length=1)
     measurements: tuple[MeasurementLayer, ...] = ()
     traces: tuple[TraceLayer, ...] = ()
+    trench_logs: tuple[TrenchLogSource, ...] = ()
 
     @model_validator(mode="after")
     def _unique_titles(self) -> Self:
-        titles = [item.title for item in (*self.measurements, *self.traces)]
+        titles = [item.title for item in (*self.measurements, *self.traces, *self.trench_logs)]
         repeated = sorted({title for title in titles if titles.count(title) > 1})
         if repeated:
             raise ValueError(f"structure layers declared more than once: {repeated}")
@@ -172,16 +179,14 @@ def _files(item: _Layer, base: Path) -> list[Path]:
 
 
 def source_paths(spec: StructureSpec, base: Path) -> list[Path]:
-    """Every file the declaration names, its glob patterns expanded."""
+    """Every file the declaration names, its glob patterns expanded, with the trench logs' and
+    the layouts they are read by."""
+
+    from mining_pipeline.core.geology import trench_logs
 
     found = [path for item in (*spec.measurements, *spec.traces) for path in _files(item, base)]
+    found += trench_logs.source_paths(spec.trench_logs, base)
     return list(dict.fromkeys(found))
-
-
-def plane_strike(dip_direction) -> np.ndarray:
-    """The right-hand-rule strike of planes dipping towards ``dip_direction``."""
-
-    return (np.asarray(dip_direction, float) - 90.0) % 360.0
 
 
 @dataclass
@@ -361,31 +366,12 @@ def _attitude(item: MeasurementLayer, dip_direction, strike, dip) -> tuple[float
     return expected, "", ""
 
 
-def grid_convergence(eastings, northings, epsg: int) -> np.ndarray:
-    """The angle from true north to grid north at each point, degrees clockwise: a true azimuth
-    less this is a grid azimuth."""
-
-    from pyproj import Geod, Transformer
-
-    eastings = np.asarray(eastings, float)
-    northings = np.asarray(northings, float)
-    if not eastings.size:
-        return np.zeros(0)
-    to_lonlat = Transformer.from_crs(epsg, 4326, always_xy=True)
-    lon, lat = to_lonlat.transform(eastings, northings)
-    lon_n, lat_n = to_lonlat.transform(eastings, northings + 1000.0)
-    forward, _back, _distance = Geod(ellps="WGS84").inv(lon, lat, lon_n, lat_n)
-    return np.asarray(forward, float)
-
-
 def _grid_correction(item: MeasurementLayer, frame, epsg: int) -> np.ndarray:
     """What is added to each recorded azimuth to measure it from grid north."""
 
-    if item.azimuth_reference == "grid":
-        return np.zeros(len(frame))
-    convergence = grid_convergence(frame.geometry.x, frame.geometry.y, epsg)
-    declination = item.declination_deg if item.azimuth_reference == "magnetic" else 0.0
-    return float(declination or 0.0) - convergence
+    return azimuth_correction(
+        item.azimuth_reference, item.declination_deg, frame.geometry.x, frame.geometry.y, epsg
+    )
 
 
 def _text(value) -> str:
@@ -395,9 +381,11 @@ def _text(value) -> str:
 
 
 def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurements:
-    """Every declared measurement layer's attitudes in ``epsg``, as grid dip direction and dip."""
+    """Every declared measurement layer's and trench log's attitudes in ``epsg``, as grid dip
+    direction and dip."""
 
     import geopandas as gpd
+    from shapely.geometry import Point
 
     kept: list[dict[str, Any]] = []
     geometries = []
@@ -466,6 +454,8 @@ def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurement
                     "convention": item.convention,
                     "azimuth_reference": item.azimuth_reference,
                     "azimuth_correction_deg": round(float(correction[position]), 3),
+                    "georeference": "recorded",
+                    "position_sd_m": math.nan,
                 }
             )
             geometries.append(point)
@@ -487,6 +477,10 @@ def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurement
                 "basis": item.basis,
             }
         )
+    trench_rows, trench_sources = _trench_planes(spec, base, epsg)
+    kept += trench_rows
+    geometries += [Point(row["easting"], row["northing"]) for row in trench_rows]
+    sources += trench_sources
     for number, row in enumerate(kept, start=1):
         row["measurement_id"] = f"M{number:04d}"
     measured = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
@@ -539,3 +533,72 @@ def read_traces(spec: StructureSpec, base: Path, epsg: int) -> Traces:
         return Traces(empty, sources)
     merged = gpd.GeoDataFrame(pd.concat(frames, ignore_index=True), crs=f"EPSG:{epsg}")  # ty: ignore[no-matching-overload]
     return Traces(merged[columns], sources)
+
+
+def _trench_planes(spec: StructureSpec, base: Path, epsg: int):
+    """The measured planes of the declared trench logs as measurement rows, each at its chainage
+    along its trench, and per source what was read. A plane whose code the source's layout gives
+    no structure type is counted by its code and not read, as a layer's undeclared values are."""
+
+    from mining_pipeline.core.geology import trench_logs
+
+    if not spec.trench_logs:
+        return [], []
+    read = trench_logs.read_trench_logs(spec.trench_logs, base, epsg)
+    rows: list[dict[str, Any]] = []
+    sources: list[dict[str, Any]] = []
+    for source in spec.trench_logs:
+        own = [trench for trench in read.trenches if trench.source == source.title]
+        frames = [trench_logs.measured_planes(trench) for trench in own]
+        frame = pd.concat(
+            [item for item in frames if len(item)]
+            or [pd.DataFrame(columns=trench_logs.PLANE_COLUMNS)],
+            ignore_index=True,
+        )
+        typed = frame["structure_type"].fillna("").astype(str).ne("")
+        for row in frame[typed].to_dict("records"):
+            rows.append(
+                {
+                    "type": row["structure_type"],
+                    "source_type": row["code"],
+                    "dip_direction_deg": row["dip_direction_deg"],
+                    "dip_deg": row["dip_deg"],
+                    "strike_deg": row["strike_deg"],
+                    "easting": row["easting"],
+                    "northing": row["northing"],
+                    "recorded_dip_direction": f"{row['recorded_dip_direction']:g}",
+                    "recorded_strike": "",
+                    "recorded_dip": f"{row['dip_deg']:g}",
+                    "convention": "dip_direction",
+                    "azimuth_reference": source.azimuth_reference,
+                    "azimuth_correction_deg": row["azimuth_correction_deg"],
+                    "identifier": f"{row['trench_id']} at {row['chainage_m']:g} m",
+                    "source_title": source.title,
+                    "source_file": row["source_file"],
+                    "source_layer": row["source_layer"],
+                    "source_row": int(row["source_row"]),
+                    "georeference": row["georeference"],
+                    "position_sd_m": math.nan
+                    if row["position_sd_m"] is None
+                    else float(row["position_sd_m"]),
+                }
+            )
+        record = next(item for item in read.sources if item["title"] == source.title)
+        sources.append(
+            {
+                "title": source.title,
+                "kind": "trench_logs",
+                "files": record["files"],
+                "refused": [item for item in read.refused if item["source"] == source.title],
+                "trenches": [trench.trench_id for trench in own],
+                "not_placed": record["not_placed"],
+                "kept": int(typed.sum()),
+                "undeclared_type_values": dict(sorted(Counter(frame.loc[~typed, "code"]).items())),
+                "georeference": source.georeference,
+                "azimuth_reference": source.azimuth_reference,
+                "declination_deg": source.declination_deg,
+                "declination_basis": source.declination_basis,
+                "basis": source.basis,
+            }
+        )
+    return rows, sources
