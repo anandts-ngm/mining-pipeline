@@ -8,7 +8,9 @@ only inside its core, its depth-of-investigation threshold and its sensitivity f
 member can see stays unsupported. Members never
 ran a reference-model pair of their own, so where a run wrote sensitivity DOIs a member is
 judged against its sensitivity DOI, unless the specification declares that IP members take
-the base model's judged DOI instead (``geophysics.ip.member_doi``).
+the base model's judged DOI instead (``geophysics.ip.member_doi``). A section or joint model its
+run records as diagnostic only is no decision evidence and is left out, unless the specification
+admits it with a basis (``geophysics.ip.admit_diagnostic``).
 
 Where the specification declares a ``body_test`` for a method, ground a member cannot see still
 carries what the readings say against a target body there: each member gets a
@@ -41,6 +43,12 @@ from mining_pipeline.core.interpretation.posterior_weight import (
     not_read,
     posterior_reading,
 )
+from mining_pipeline.core.interpretation.section_cells import (
+    BOUND_RULES,
+    RULES,
+    read_electrode_span,
+    set_aside,
+)
 from mining_pipeline.core.interpretation.target_sources import GridMember
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 from mining_pipeline.core.ip.contracts import (
@@ -51,13 +59,12 @@ from mining_pipeline.core.ip.contracts import (
 from mining_pipeline.core.ip.iris_binary import REMOTE_M
 from mining_pipeline.core.ip.model_support import (
     BOUND_RELATIVE_TOLERANCE,
-    ELECTRODE_SPAN_COLUMNS,
     FIT_TARGET_REACHED,
     at_bound,
-    chargeability_electrode_span,
     member_bounds,
 )
 from mining_pipeline.core.ip.results import POSTERIOR_RATIO_CHARGEABILITY
+from mining_pipeline.core.model_support import DECISION_ELIGIBLE, ModelSupport
 
 __all__ = [
     "MEMBER_DOI_CHOICES",
@@ -143,16 +150,59 @@ def within_line_ranks(values, supported, area):
     return out
 
 
-#: Each bound rule, with the member field whose value it tests (also the name of the matching
-#: :class:`~mining_pipeline.core.ip.model_support.MemberBounds` entry).
-_BOUND_RULES = (
-    ("at_resistivity_bound", "resistivity_ohm_m"),
-    ("at_chargeability_bound", "chargeability_mv_v"),
-)
-
-
 def _listed(counts: list[int]) -> str:
     return "/".join(str(count) for count in counts)
+
+
+def _admissions(spec: dict[str, Any] | None) -> dict[str, str]:
+    """The diagnostic sections and joint models a specification reads as decision evidence all
+    the same (``geophysics.ip.admit_diagnostic``: each section's line id or joint model's run id,
+    with the basis for admitting it), none by default."""
+
+    declared = (spec or {}).get("admit_diagnostic", {})
+    if not isinstance(declared, dict) or not all(
+        isinstance(name, str) and isinstance(basis, str) and basis.strip()
+        for name, basis in declared.items()
+    ):
+        raise ValueError(
+            "geophysics.ip.admit_diagnostic maps each admitted section's line id or joint model's "
+            "run id to the basis for admitting it"
+        )
+    return declared
+
+
+def _decision_state(meta: dict[str, Any], name: str, admissions: dict[str, str]) -> dict[str, Any]:
+    """A model's decision state as its run recorded it (``model_support``), with the
+    specification's basis for admitting it where it is diagnostic only and admitted. A record
+    without a complete state is diagnostic only, as every reader of a recorded state takes it
+    (``ModelSupport.from_fields``)."""
+
+    support = ModelSupport.from_fields(meta.get("model_support") or {})
+    state = {"decision_use": support.decision_use, "decision_basis": support.decision_basis}
+    if not support.eligible and name in admissions:
+        state["admitted_diagnostic"] = admissions[name]
+    return state
+
+
+def _read_as_evidence(state: dict[str, Any], label: str, notes: list[str]) -> bool:
+    """Whether a model in decision ``state`` (:func:`_decision_state`) is read as evidence,
+    noting why where it is diagnostic only: it is left out unless the specification admits it."""
+
+    if state["decision_use"] == DECISION_ELIGIBLE:
+        return True
+    admission = state.get("admitted_diagnostic")
+    if admission is None:
+        notes.append(
+            f"{label}: its run records it as {state['decision_use']} ({state['decision_basis']}), "
+            "so it is not decision evidence and is left out; geophysics.ip.admit_diagnostic "
+            "admits it with a basis"
+        )
+        return False
+    notes.append(
+        f"{label}: its run records it as {state['decision_use']} ({state['decision_basis']}); "
+        f"read as decision evidence because the specification admits it: {admission}"
+    )
+    return True
 
 
 def _member_doi(spec: dict[str, Any]) -> str:
@@ -465,14 +515,17 @@ def ip_section_members(
 ) -> dict[str, Any]:
     """Every accepted 2.5-D section member, lifted onto the grid beside its own line only.
 
+    A section its run records as diagnostic only (``model_support.decision_use``) is not decision
+    evidence: it is left out, noted, and listed under ``left_out`` with its run's reason, unless
+    the specification admits it with a basis (``admit_diagnostic``, by line id), which its line's
+    record then carries. A record without a complete decision state counts as diagnostic only.
+
     A section says nothing about ground away from its line, so cells farther than the declared
     lateral distance stay unsupported. Along the line, a section cell supports or opposes only
-    between the first and last electrode of the readings its chargeability fit used: the core
-    the inversion wrote reaches two electrode spacings past either end, where nothing was
-    measured. A member's cell whose resistivity the inversion held at either bound, or whose
-    chargeability it held at the ceiling, is unknown in that member too, because a chosen limit
-    set it, not the readings. A cell held at zero chargeability keeps its evidence: zero is the
-    physical floor, and the readings asked for no chargeability there. Chargeability is
+    between the first and last electrode of the readings its chargeability fit used, and a
+    member's cell its inversion held at a resistivity bound or the chargeability ceiling is
+    unknown in that member (:mod:`~mining_pipeline.core.interpretation.section_cells`, the rules
+    every reader of section cells applies). Chargeability is
     replaced by its rank within the line and member among the cells left, by section area
     (:func:`within_line_ranks`): lines whose instruments state no chargeability unit, or whose
     levels differ, are then compared on where a cell stands in its own line, not on absolute
@@ -500,18 +553,20 @@ def ip_section_members(
 
     posterior_reading({"posterior": posterior})
     if spec is None:
-        return {"members": [], "lines": [], "footprints": []}
+        return {"members": [], "lines": [], "footprints": [], "left_out": []}
     centres = cell_centres(grid)
     below = (centres[:, 2] < ground_of_cells(grid, ground)).ravel()
     lateral_limit = float(spec["lateral_support_m"])
     doi_limit = float(spec["doi_threshold"])
     member_doi = _member_doi(spec)
+    admissions = _admissions(spec)
     body_test = spec.get("body_test")
     # Cubes are tested at every half body size across the line, out to the lateral limit.
     step = float(body_test["body_size_m"]) / 2.0 if body_test else 0.0
     offsets = np.arange(0.0, lateral_limit + step / 2.0, step) if body_test else np.zeros(0)
     corridors: list[_LineCells] = []
-    lines_used = []
+    lines_used: list[dict[str, Any]] = []
+    left_out: list[dict[str, Any]] = []
     footprints = []
     for pattern in spec["section_models"]:
         for path in sorted(glob.glob(str(resolve(pattern)))):
@@ -528,29 +583,32 @@ def ip_section_members(
                     "a drill calculation reads only a section's accepted ensemble members; "
                     "invert the line again with sensitivity_ensemble on"
                 )
+            state = _decision_state(meta, line_id, admissions)
+            if not _read_as_evidence(state, f"IP {line_id}", notes):
+                left_out.append(
+                    {"line_id": line_id, "path": path, **state, "reason": "diagnostic only"}
+                )
+                continue
             accepted_members = [
                 item
                 for item in ensemble.get("members", [])
                 if item.get("accepted") and item.get("member_field_suffix")
             ]
-            # A line whose base model misses its target under the assumed error can still be
-            # fitted by members with a larger error scale: that says the assumed error was too
-            # small, not that the line carries no information. Only accepted members are used.
+            # A line whose base model missed its target is diagnostic only, so it is read only
+            # where the specification admits it: its members, fitted under a larger error scale,
+            # say the assumed error was too small, not that the line carries no information.
+            # Only accepted members are used.
             if not accepted_members:
                 notes.append(f"IP {line_id}: no ensemble member reached its fit; not used")
+                left_out.append(
+                    {"line_id": line_id, "path": path, **state, "reason": "no accepted member"}
+                )
                 continue
             if any(status != "FIT_TARGET_REACHED" for status in fit.values()):
                 notes.append(
                     f"IP {line_id}: base fit {fit}; {len(accepted_members)} accepted members used"
                 )
-            first, last = chargeability_electrode_span(
-                pd.read_parquet(
-                    path.replace("_Model_v01.parquet", "_Data_v01.parquet"),
-                    columns=list(ELECTRODE_SPAN_COLUMNS),
-                )
-            )
-            along = model.along_m.to_numpy(float)
-            spanned = (along >= first) & (along <= last)
+            first, last = span = read_electrode_span(path)
             line = LineString(model.sort_values("along_m")[["easting", "northing"]].to_numpy())
             footprints.append(line)
             across = shapely_distance(line, shapely_points(centres[:, 0], centres[:, 1]))
@@ -571,31 +629,21 @@ def ip_section_members(
                 return ok
 
             supports, judged_by, unbounded, admitted = [], set(), [], []
-            unknown: dict[str, list[int]] = {
-                "outside_electrode_span": [],
-                **{rule: [] for rule, _ in _BOUND_RULES},
-            }
+            unknown: dict[str, list[int]] = {rule: [] for rule in RULES}
             for item in accepted_members:
                 suffix = item["member_field_suffix"]
                 columns, label = _doi_fields(member_doi, suffix, model)
                 judged_by.add(label)
                 judged = section_ok(*columns)
-                bounds = member_bounds(item)
-                if bounds is None:
+                aside = set_aside(model, span, member_bounds(item), suffix)
+                if not aside.bounded:
                     unbounded.append(suffix)
-                held = {
-                    rule: np.zeros(len(model), dtype=bool)
-                    if bounds is None
-                    else at_bound(model[f"{field}_{suffix}"], getattr(bounds, field))
-                    for rule, field in _BOUND_RULES
-                }
                 # Each count is of cells the DOI admits; a cell outside the span and at a bound
                 # is counted under both.
                 admitted.append(int(judged.sum()))
-                unknown["outside_electrode_span"].append(int((judged & ~spanned).sum()))
-                for rule, mask in held.items():
-                    unknown[rule].append(int((judged & mask).sum()))
-                supports.append(judged & spanned & ~np.logical_or.reduce(list(held.values())))
+                for rule, count in aside.counts(judged).items():
+                    unknown[rule].append(count)
+                supports.append(judged & ~aside.cells)
             notes.append(
                 f"IP {line_id}: section cells count only between the first and last electrode "
                 f"with chargeability readings ({first:g} to {last:g} m along) and where a member "
@@ -668,6 +716,7 @@ def ip_section_members(
                     "line_id": line_id,
                     "members": len(ranks),
                     "fit": fit,
+                    **state,
                     "member_doi": member_doi,
                     "judged_by": sorted(judged_by),
                     "base_doi_basis": (meta.get("depth_of_investigation") or {}).get("basis"),
@@ -694,6 +743,7 @@ def ip_section_members(
         "members": _line_options(corridors, grid.count),
         "lines": lines_used,
         "footprints": footprints,
+        "left_out": left_out,
     }
 
 
@@ -768,7 +818,7 @@ def _nearest_trace(points: np.ndarray, traces: dict[str, np.ndarray], reach: flo
 
 
 def _volume_held(fields, item: dict[str, Any] | None) -> dict[str, np.ndarray] | None:
-    """The cells a joint model's member was held at a bound in, by rule (:data:`_BOUND_RULES`),
+    """The cells a joint model's member was held at a bound in, by rule (:data:`BOUND_RULES`),
     or ``None`` where it records no bounds. An ensemble member is judged on its own fits'
     recorded bounds, as a section's is. The base model (``item`` ``None``) reads the cells its
     run marked, each chargeability fit by its own bounds, by the same rule."""
@@ -776,7 +826,7 @@ def _volume_held(fields, item: dict[str, Any] | None) -> dict[str, np.ndarray] |
     if item is None:
         marked = dict(
             zip(
-                (rule for rule, _ in _BOUND_RULES),
+                (rule for rule, _ in BOUND_RULES),
                 (RESISTIVITY_AT_BOUND, CHARGEABILITY_AT_BOUND),
                 strict=True,
             )
@@ -790,7 +840,7 @@ def _volume_held(fields, item: dict[str, Any] | None) -> dict[str, np.ndarray] |
     suffix = item["member_field_suffix"]
     return {
         rule: at_bound(fields[f"{field}_{suffix}"], getattr(bounds, field))
-        for rule, field in _BOUND_RULES
+        for rule, field in BOUND_RULES
     }
 
 
@@ -819,17 +869,26 @@ def _read_volume(
     lateral_limit: float,
     doi_limit: float,
     member_doi: str,
+    admissions: dict[str, str],
     posterior: str,
     notes: list[str],
-) -> tuple[_LineCells, dict[str, Any]] | None:
+) -> tuple[_LineCells | None, dict[str, Any]]:
     """One joint 3-D model on the grid, as its members read beside its lines, and its record;
-    ``None`` where no member of it is used."""
+    where no member of it is used, no corridor and the record of why it is left out.
+
+    A model its run records as diagnostic only (``model_support.decision_use``, eligible only
+    where every chargeability fit is) is left out unless ``admissions`` admits it by its run id,
+    as a section is."""
 
     import pyvista as pv
 
     metadata_path, data_path = volume_model_files(path)
     meta = json.loads(metadata_path.read_text(encoding="utf-8"))
     volume_id = _volume_id(Path(path))
+    state = _decision_state(meta, volume_id, admissions)
+    left_out = {"volume_id": volume_id, "path": str(path), **state}
+    if not _read_as_evidence(state, f"IP joint model {volume_id}", notes):
+        return None, {**left_out, "reason": "diagnostic only"}
     fit = {
         "dc": meta["dc"]["status"],
         **{
@@ -846,13 +905,13 @@ def _read_volume(
     reached = all(status == FIT_TARGET_REACHED for status in fit.values())
     if ensemble and not accepted:
         notes.append(f"IP joint model {volume_id}: no ensemble member reached its fit; not used")
-        return None
+        return None, {**left_out, "reason": "no accepted member"}
     if not ensemble and not reached:
         notes.append(
             f"IP joint model {volume_id}: base fit {fit} and no ensemble, so no model of it "
             "reached its fit; not used"
         )
-        return None
+        return None, {**left_out, "reason": "base fit missed and no ensemble"}
     if accepted and not reached:
         notes.append(
             f"IP joint model {volume_id}: base fit {fit}; {len(accepted)} accepted members used"
@@ -897,7 +956,7 @@ def _read_volume(
     ranks, supports, judged_by, unbounded, admitted = [], [], set(), [], []
     unknown: dict[str, list[int]] = {
         "outside_line_footprint": [],
-        **{rule: [] for rule, _ in _BOUND_RULES},
+        **{rule: [] for rule, _ in BOUND_RULES},
     }
     for item in members:
         suffix = None if item is None else str(item["member_field_suffix"])
@@ -909,7 +968,7 @@ def _read_volume(
         held = _volume_held(fields, item)
         if held is None:
             unbounded.append(suffix or "base model")
-            held = {rule: np.zeros(mesh.n_cells, dtype=bool) for rule, _ in _BOUND_RULES}
+            held = {rule: np.zeros(mesh.n_cells, dtype=bool) for rule, _ in BOUND_RULES}
         chargeability = values(
             "chargeability_mv_v" if suffix is None else f"chargeability_mv_v_{suffix}"
         )
@@ -964,6 +1023,7 @@ def _read_volume(
         "members": len(members),
         "ensemble": bool(accepted),
         "fit": fit,
+        **state,
         "member_doi": member_doi,
         "judged_by": sorted(judged_by),
         "base_doi_basis": (meta.get("depth_of_investigation") or {}).get("basis"),
@@ -1006,7 +1066,9 @@ def ip_volume_members(
     chargeability fits (:func:`_ranks_within_fits`). Where two models' ground overlaps, a cell
     is read from the model with the line nearest it that sees it (:func:`_line_options`). The
     base fit's chargeability posterior weighs every member where ``posterior`` reads it, as for
-    the sections. No body test is made, so ground no member sees stays uncommitted.
+    the sections. No body test is made, so ground no member sees stays uncommitted. A model its
+    run records as diagnostic only is left out, as a section is, unless ``admit_diagnostic``
+    admits it by its run id; every model left out is listed under ``left_out`` with why.
     """
 
     import glob
@@ -1014,25 +1076,29 @@ def ip_volume_members(
     posterior_reading({"posterior": posterior})
     centres = cell_centres(grid)
     below = centres[:, 2] < ground_of_cells(grid, ground)
-    corridors, records = [], []
+    corridors, records, left_out = [], [], []
     for pattern in volume_model_patterns(spec):
         for path in sorted(glob.glob(str(resolve(pattern)))):
-            read = _read_volume(
+            corridor, record = _read_volume(
                 path,
                 centres,
                 below,
                 lateral_limit=float(spec["lateral_support_m"]),
                 doi_limit=float(spec["doi_threshold"]),
                 member_doi=_member_doi(spec),
+                admissions=_admissions(spec),
                 posterior=posterior,
                 notes=notes,
             )
-            if read is not None:
-                corridors.append(read[0])
-                records.append(read[1])
+            if corridor is None:
+                left_out.append(record)
+            else:
+                corridors.append(corridor)
+                records.append(record)
     return {
         "members": _line_options(corridors, grid.count, label="ip-volume-option"),
         "volumes": records,
+        "left_out": left_out,
     }
 
 
@@ -1056,6 +1122,26 @@ def reading_shares(counts: list[int]) -> list[float] | None:
     return [1.0 / (len(filled) * count) for count in counts for _ in range(count)]
 
 
+def _note_unused_admissions(
+    spec: dict[str, Any] | None, read: list[dict[str, Any]], notes: list[str]
+) -> None:
+    """Note each ``admit_diagnostic`` entry that admitted none of the ``read`` sections and joint
+    models: a name no model bears, or one whose run records it eligible, admits nothing."""
+
+    used = {
+        str(record.get("line_id") or record.get("volume_id"))
+        for record in read
+        if "admitted_diagnostic" in record
+    }
+    unused = sorted(set(_admissions(spec)) - used)
+    if unused:
+        notes.append(
+            f"IP: geophysics.ip.admit_diagnostic names {', '.join(unused)}, which no section or "
+            "joint model read here that its run records as diagnostic only bears; it admits "
+            "nothing"
+        )
+
+
 def ip_members(
     spec: dict[str, Any] | None,
     grid: VoxelGrid,
@@ -1075,13 +1161,15 @@ def ip_members(
     one inversion, and how often the realisations hold a cell as target (its persistence) says
     how far the inversions agree there. ``member_weights`` gives each option's share of the
     source's prior (:func:`reading_shares`). A specification without ``volume_models`` reads
-    exactly the sections, as before.
+    exactly the sections, as before. An entry of ``admit_diagnostic`` that admits no section or
+    joint model read here is noted, since it admits nothing.
     """
 
     sections = ip_section_members(
         spec, grid, ground, resolve=resolve, notes=notes, active=active, posterior=posterior
     )
     if spec is None or "volume_models" not in spec:
+        _note_unused_admissions(spec, [*sections["lines"], *sections["left_out"]], notes)
         return sections
     volumes = ip_volume_members(
         spec, grid, ground, resolve=resolve, notes=notes, posterior=posterior
@@ -1090,7 +1178,11 @@ def ip_members(
         **sections,
         "members": sections["members"] + volumes["members"],
         "volumes": volumes["volumes"],
+        "left_out": sections["left_out"] + volumes["left_out"],
     }
+    _note_unused_admissions(
+        spec, [*sections["lines"], *volumes["volumes"], *found["left_out"]], notes
+    )
     counts = [len(sections["members"]), len(volumes["members"])]
     shares = reading_shares(counts)
     if shares is not None:

@@ -22,6 +22,7 @@ import numpy as np
 
 from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.interpretation import body_inventory as inventory
+from mining_pipeline.core.interpretation.inventory_sections import section_model
 from mining_pipeline.core.processing_standard import read_specification
 
 __all__ = ["execute", "source_paths"]
@@ -45,7 +46,10 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
             beside(scope[key], base) for key in ("scalar", "mvi", "metadata") if scope.get(key)
         )
     for path in _section_paths(spec, base):
-        found.extend((path, Path(str(path).replace("_Model_v01.parquet", "_Metadata_v01.json"))))
+        found.extend(
+            Path(str(path).replace("_Model_v01.parquet", suffix))
+            for suffix in ("_Model_v01.parquet", "_Metadata_v01.json", "_Data_v01.parquet")
+        )
     volume = spec.get("ip", {}).get("volume")
     if volume:
         found.extend(beside(volume[key], base) for key in ("model", "metadata"))
@@ -77,7 +81,7 @@ def _magnetic(spec: dict[str, Any], base: Path):
 
 
 def _electrical(spec: dict[str, Any], base: Path):
-    sections = [inventory.section_model(path) for path in _section_paths(spec, base)]
+    sections = [section_model(path) for path in _section_paths(spec, base)]
     results = [inventory.section_inventory(section) for section in sections]
     volume = spec.get("ip", {}).get("volume")
     if volume:

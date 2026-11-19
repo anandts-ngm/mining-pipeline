@@ -15,6 +15,7 @@ from mining_pipeline.core.sensitivity_doi import (
     doi_agreement,
     sensitivity_doi_index,
 )
+from tests.helpers.ip import ELIGIBLE_SUPPORT
 
 
 def _index(values, *, mode, cutoff, threshold=0.2, volumes=None, population=None):
@@ -593,6 +594,7 @@ def _ip_members(tmp_path, base_dc_index=0.1, **declared):
         json.dumps(
             {
                 "dc": {"status": "FIT_TARGET_REACHED"},
+                "model_support": ELIGIBLE_SUPPORT,
                 "ip": {"status": "FIT_TARGET_REACHED"},
                 "sensitivity_ensemble": {"members": members},
             }

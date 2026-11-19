@@ -11,6 +11,7 @@ from mining_pipeline.core.drilling.structure_zones import crush_zones
 from mining_pipeline.core.interpretation.evidence_sources import downhole_favour
 from mining_pipeline.core.interpretation.geophysical_members import within_line_ranks
 from mining_pipeline.engine.workflows.drill_targeting import source_paths
+from tests.helpers.ip import ELIGIBLE_SUPPORT
 
 ELEMENTS = {
     "Cu": {"threshold": 0.1, "width_log10": 0.25},
@@ -426,6 +427,7 @@ def _section_with_padding(tmp_path):
         json.dumps(
             {
                 "dc": {"status": "FIT_TARGET_REACHED"},
+                "model_support": ELIGIBLE_SUPPORT,
                 "ip": {"status": "FIT_TARGET_REACHED"},
                 "sensitivity_ensemble": {"members": members},
             }
@@ -531,6 +533,7 @@ def _write_line(folder, line_id, northing, chargeability, *, unseen=(), cell_m=1
         json.dumps(
             {
                 "dc": {"status": "FIT_TARGET_REACHED"},
+                "model_support": ELIGIBLE_SUPPORT,
                 "ip": {"status": "FIT_TARGET_REACHED"},
                 "sensitivity_ensemble": {"members": members},
             }
@@ -640,7 +643,7 @@ def test_an_area_no_ip_line_crosses_declares_no_ip_and_has_no_ip_source():
         ground=np.full((4, 4), 100.0),
     )
     members = geophysical_members(ctx)
-    assert members["ip"] == {"members": [], "lines": [], "footprints": []}
+    assert members["ip"] == {"members": [], "lines": [], "footprints": [], "left_out": []}
     # The targets block then declares no IP source either.
     sources = fixed_sources(
         {"magnetics": {}},
