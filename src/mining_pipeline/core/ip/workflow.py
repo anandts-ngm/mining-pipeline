@@ -9,6 +9,8 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
+from mining_pipeline.core.datasets.json_values import numpy_values
+
 from .contracts import InversionSettings, IpInversionSupport, LineInversion
 from .ensemble import solve_side_by_side
 from .geometry import chainage_mapper, place_remote_electrodes
@@ -243,7 +245,8 @@ def _invert_delivered_lines(
         readings_out.to_parquet(f"{stem}_Data_v01.parquet", index=False)
         result.qc_readings.to_parquet(f"{stem}_QC_v01.parquet", index=False)
         Path(f"{stem}_Metadata_v01.json").write_text(
-            json.dumps(result.metadata, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            json.dumps(result.metadata, indent=2, ensure_ascii=False, default=numpy_values) + "\n",
+            encoding="utf-8",
         )
         outputs.extend(
             Path(p)
