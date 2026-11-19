@@ -394,6 +394,10 @@ class Section:
         self.fground = S.ground(fe, fn)
         self.fair = self.fground[None, :] < FZ
         self.fine, self.fine_pick = ip_section_cells(D, fe, fn, FZ)
+        # What each column's IP is drawn from: the IP lines its picks index, or the joint 3-D
+        # models drawn in their place (``drill_package_joint``), which also name the panels.
+        self.ip_sources: list[Any] = S.ip_lines
+        self.ip_words: dict[str, str] = {}
         # The drawn fields keep the pixels the ground line crosses, which the panels clip at it.
         for key, v in self.fine.items():
             if v.ndim == 2 and not key.endswith("_display"):
@@ -554,13 +558,22 @@ def line_norms(D: PackageDrawing, L) -> None:
         kept_cells(cells, L.electrode_from, L.electrode_to, L.bounds),
         ip_admitted(S, cells, S.ip_doi_level),
     )
-    low, high = color_ramps.stretch_limits(cells.chargeability_mv_v[chosen].to_numpy(float))
-    L.display["charge_norm"] = Normalize(low, high)
-    rho = cells.resistivity_ohm_m[chosen].to_numpy(float)
+    L.display["charge_norm"], L.display["rho_norm"] = ip_norms(
+        cells.chargeability_mv_v[chosen].to_numpy(float),
+        cells.resistivity_ohm_m[chosen].to_numpy(float),
+    )
+
+
+def ip_norms(charge, rho) -> tuple[Normalize, LogNorm]:
+    """The colour stretches of chargeability, linear, and resistivity, in log10, each over the
+    2nd to the 98th percentile of the values given."""
+
+    low, high = color_ramps.stretch_limits(np.asarray(charge, float))
+    rho = np.asarray(rho, float)
     rho_low, rho_high = (
         float(10.0**v) for v in np.percentile(np.log10(np.maximum(rho, 1e-6)), [2, 98])
     )
-    L.display["rho_norm"] = LogNorm(rho_low, max(rho_high, 1.01 * rho_low))
+    return Normalize(low, high), LogNorm(rho_low, max(rho_high, 1.01 * rho_low))
 
 
 def tidy_log_bar(bar, size: float) -> None:
@@ -1033,7 +1046,7 @@ def draw_panel(
         # line's columns with that line's scale; the colour bar shows the line drawn over most of
         # the section.
         for k in sorted(set(picks[picks >= 0].tolist())):
-            L = S.ip_lines[k]
+            L = sec.ip_sources[k]
             this_line = np.where((picks == k)[None, :], values, np.nan)
             norm = L.display["charge_norm"] if kind == "charge" else L.display["rho_norm"]
             drawn.append(
@@ -1041,14 +1054,14 @@ def draw_panel(
             )
         drawn_picks = sec.fine_pick[sec.fine_pick >= 0]
         if len(drawn_picks):
-            L = S.ip_lines[int(np.bincount(drawn_picks).argmax())]
+            L = sec.ip_sources[int(np.bincount(drawn_picks).argmax())]
             norm = L.display["charge_norm"] if kind == "charge" else L.display["rho_norm"]
             if kind == "charge":
                 unit = (
                     f"mV/V ({L.line_id}), linear {norm.vmin:.1f}-{norm.vmax:.1f} (2-98 %)\n"
                     f"lower and higher values saturate\ndashed contour = {L.chargeable:.1f}, chargeable"
                 )
-                if np.isfinite(model).sum() > 10:
+                if np.isfinite(model).sum() > 10 and np.isfinite(L.chargeable):
                     contour = ax.contour(
                         sec.fxs,
                         sec.fzs,
@@ -1319,14 +1332,15 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
         "charge": f"a. Chargeability (mV/V), {ip_names} 2.5-D model; DOI: {S.ip_doi_label}",
         "rho": f"b. Resistivity (ohm m, log10), {ip_names} 2.5-D model; DOI: DC index",
         "chi": f"c. Susceptibility (SI, linear), 3-D model ({', '.join(S.mag_names)})",
-    }
+        "note": "; ".join(ip_note(D, sec)),
+    } | sec.ip_words
     for position, kind in zip(SECTION_PANELS, ("charge", "rho", "chi"), strict=True):
         ax = fig.add_axes(position)
         cax = ax.inset_axes((1.02, 0.0, 0.035, 1.0))
         draw_panel(ax, cax, D, sec, kind, window=S.settings.section_window_m, own=d)
         title = titles[kind]
         if kind == "charge":
-            title += "\n" + textwrap.fill("; ".join(ip_note(D, sec)), 72)
+            title += "\n" + textwrap.fill(titles["note"], 72)
         ax.set_title(title, fontsize=6.4, loc="left")
         ax.set_xlabel(
             f"distance along azimuth {d['azimuth_grid']:.0f} from the collar (m)", fontsize=6.0
