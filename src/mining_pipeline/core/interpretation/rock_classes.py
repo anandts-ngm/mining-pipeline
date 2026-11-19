@@ -35,12 +35,8 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.core.interpretation.body_inventory import (
-    InventoryBody,
-    ModelBodies,
-    SectionModel,
-    section_doi,
-)
+from mining_pipeline.core.interpretation.body_inventory import InventoryBody, ModelBodies
+from mining_pipeline.core.interpretation.inventory_sections import SectionModel, section_doi
 
 __all__ = ["ROCK_CLASSES", "class_shares", "classify", "line_classes", "resistivity_split"]
 
@@ -211,7 +207,7 @@ def line_classes(
         cells["chargeability_mv_v"].to_numpy(float),
         cells["resistivity_ohm_m"].to_numpy(float),
         susceptibility,
-        ip_constrained=section_doi(section, section.judged),
+        ip_constrained=section_doi(section, section.judged) & ~section.set_aside.base.cells,
         dc_constrained=dc_ok,
         magnetic_constrained=magnetic_ok,
         chargeable_mv_v=section.threshold_mv_v,

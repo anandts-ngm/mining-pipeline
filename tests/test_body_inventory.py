@@ -12,6 +12,8 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.interpretation import body_inventory as inventory
+from mining_pipeline.core.interpretation import inventory_sections
+from mining_pipeline.core.interpretation.section_cells import section_set_aside
 
 EPSG = 32649
 CELL = 25.0
@@ -412,13 +414,14 @@ def test_a_members_chargeable_threshold_weights_its_cells_by_their_area():
     charge = [30.0] * 4 + [9.0, 10.0, 11.0, 12.0]
     cells = pd.DataFrame(
         {
+            "along_m": np.arange(8.0),
             "chargeability_mv_v": charge,
             "chargeability_mv_v_member_01": charge,
             "cell_m": [12.5] * 4 + [50.0] * 4,
             "doi_ip_index": 0.1,
         }
     )
-    section = inventory.SectionModel(
+    section = inventory_sections.SectionModel(
         line_id="T-L1",
         path=Path("T-L1_Model_v01.parquet"),
         metadata={},
@@ -432,6 +435,7 @@ def test_a_members_chargeable_threshold_weights_its_cells_by_their_area():
         support=ModelSupport.from_fields({}),
         electrode_spacing_m=25.0,
         resistivity_split_ohm_m=None,
+        set_aside=section_set_aside(cells, {}, (0.0, 7.0), ("member_01",)),
     )
     (member,) = [
         level
@@ -592,6 +596,18 @@ def _write_section(root: Path, *, line_id: str = "T-L1") -> Path:
     )
     model = folder / f"Test_IP_Inversion_{line_id.replace('-', '_')}_Model_v01.parquet"
     frame.to_parquet(model)
+    # Pole-pole readings from electrodes at either end of the section's cells.
+    pd.DataFrame(
+        {
+            "x_a": [0.0, 400.0],
+            "x_m": [400.0, 800.0],
+            "x_b": 99999.99,
+            "x_n": 99999.99,
+            "remote_b": True,
+            "remote_n": True,
+            "use_ip": True,
+        }
+    ).to_parquet(str(model).replace("_Model_v01.parquet", "_Data_v01.parquet"))
     pair = {"usable": True, "method": "reference pair"}
     metadata = {
         "line_id": line_id,
@@ -760,6 +776,70 @@ def test_a_section_zone_carries_its_doi_and_member_spread(built):
     assert bottom["families"]["doi"][0] < bottom["base"]
     assert zone["attitude"]["shape"] == "section"
     assert "length_m" not in zone["ranges"]
+
+
+def test_a_section_cell_past_the_electrodes_or_at_a_bound_is_in_no_zone(tmp_path):
+    """The inventory reads a section by the drill calculation's rules, the base model and each
+    member by its own bounds, and records how many cells each rule set aside."""
+
+    import math
+
+    model = _write_section(tmp_path)
+    # Electrodes 25 m apart from 50 to 750 m along. The core runs from 6.25 to 793.75 m, so its
+    # four columns at either end lie within two spacings past the end electrodes.
+    pd.DataFrame(
+        {
+            "x_a": [50.0, 400.0],
+            "x_m": [400.0, 750.0],
+            "x_b": 99999.99,
+            "x_n": 99999.99,
+            "remote_b": True,
+            "remote_n": True,
+            "use_ip": True,
+        }
+    ).to_parquet(str(model).replace("_Model_v01.parquet", "_Data_v01.parquet"))
+    metadata_path = Path(str(model).replace("_Model_v01.parquet", "_Metadata_v01.json"))
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    bounds = {"dc": [math.log(1e-5), math.log(10.0)], "ip": [0.0, 0.5]}
+    for fit in ("dc", "ip"):
+        metadata[fit]["bounds"] = bounds[fit]
+    (member,) = metadata["sensitivity_ensemble"]["members"]
+    member.update({f"{fit}_fit": {"bounds": bounds[fit]} for fit in ("dc", "ip")})
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    frame = pd.read_parquet(model)
+    floor = ((frame.along_m == 406.25) & (frame.elevation_m == 506.25)).to_numpy()
+    ceiling = ((frame.along_m == 306.25) & (frame.elevation_m == 606.25)).to_numpy()
+    frame.loc[floor, ["resistivity_ohm_m", "resistivity_ohm_m_member_01"]] = 0.1
+    # The member alone is held at the ceiling: each model is judged by its own values.
+    frame.loc[ceiling, "chargeability_mv_v_member_01"] = 500.0
+    frame.to_parquet(model)
+
+    section = inventory_sections.section_model(model)
+    outside = ~section.cells["along_m"].between(50.0, 750.0).to_numpy()
+    for variant, values, _level in inventory._section_variants(section):
+        assert np.isnan(values[outside | floor]).all(), variant.name
+        assert np.isnan(values[ceiling]).all() == (variant.family == "member"), variant.name
+    result = inventory.section_inventory(section)
+    # 2,048 cells in 64 columns of 32, all inside the judged DOI.
+    assert result.facts["electrode_span_m"] == [50.0, 750.0]
+    assert result.facts["set_aside_cells"] == {
+        "base": {
+            "outside_electrode_span": 256,
+            "at_resistivity_bound": 1,
+            "at_chargeability_bound": 0,
+        },
+        "member_01": {
+            "outside_electrode_span": 256,
+            "at_resistivity_bound": 1,
+            "at_chargeability_bound": 1,
+        },
+    }
+    assert result.facts["without_recorded_bounds"] == []
+    assert result.bodies
+    for body in result.bodies:
+        along, rows = np.asarray(body.along, dtype=float), np.asarray(body.rows)
+        assert ((along >= 50.0) & (along <= 750.0)).all(), body.body_id
+        assert not np.isin(rows, np.flatnonzero(floor)).any(), body.body_id
 
 
 # --------------------------------------------------------------------------- the pieces

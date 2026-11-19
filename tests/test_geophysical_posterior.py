@@ -30,6 +30,7 @@ from mining_pipeline.core.interpretation.target_sources import (
 )
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 from mining_pipeline.core.ip.results import POSTERIOR_RATIO_CHARGEABILITY
+from tests.helpers.ip import ELIGIBLE_SUPPORT
 
 RATIO = POSTERIOR_RATIO_CHARGEABILITY
 ALONG = np.arange(5.0, 100.0, 10.0)
@@ -93,6 +94,7 @@ def _write_line(folder, line_id, northing, chargeability, *, ratio=None, unseen=
         json.dumps(
             {
                 "dc": {"status": "FIT_TARGET_REACHED"},
+                "model_support": ELIGIBLE_SUPPORT,
                 "ip": {"status": "FIT_TARGET_REACHED"},
                 "sensitivity_ensemble": {"members": members},
             }

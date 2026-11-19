@@ -43,9 +43,19 @@ def _ip_delivery(root: Path, prefix: str, *, terrain_source: str = "a recorded D
             "doi_index": 0.1,
         }
     ).to_parquet(f"{base}_Model_v01.parquet", index=False)
-    pd.DataFrame({"line_id": ["L1"], "r_ohm": [1.0]}).to_parquet(
-        f"{base}_Data_v01.parquet", index=False
-    )
+    pd.DataFrame(
+        {
+            "line_id": ["L1"],
+            "r_ohm": [1.0],
+            "x_a": [0.0],
+            "x_m": [100.0],
+            "x_b": [99999.99],
+            "x_n": [99999.99],
+            "remote_b": [True],
+            "remote_n": [True],
+            "use_ip": [True],
+        }
+    ).to_parquet(f"{base}_Data_v01.parquet", index=False)
     pair = {"usable": True, "method": "reference pair"}
     Path(f"{base}_Metadata_v01.json").write_text(
         json.dumps(
