@@ -746,7 +746,11 @@ def _models(
     coincident, coincidence = coincidence_layers(magnetic, electrical, terrain, headings)
     deposits, deposit_facts, deposit_notes = (
         deposit_bodies(
-            Path(deposit_hypotheses_run), magnetic, electrical, [name for name, _ in areas]
+            Path(deposit_hypotheses_run),
+            magnetic,
+            electrical,
+            [name for name, _ in areas],
+            shells=shells,
         )
         if deposit_hypotheses_run is not None
         else ([], None, [])

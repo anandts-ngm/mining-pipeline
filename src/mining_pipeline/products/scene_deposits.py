@@ -9,7 +9,8 @@ magnetic and joint 3-D IP runs, painted as the inventory paints it, and draws it
 body found there has the footprint and depths the run recorded, so the solid is the ground the run
 scored. A body is contoured as a coincidence volume is (``scene_coincidence.cell_surface``): its
 model's value over the body's level, on a grid twice as fine as its cells interpolated linearly
-between their centres, neither the model nor the surface smoothed.
+between their centres, neither the model nor the surface smoothed. While a body is shown, the
+shells of the inversion it was found in are drawn translucent around it (``SHELL_RULE``).
 
 An ``interpretation.deposit-maps`` run's rasters lie on the ground as its package draws them: each
 deposit model's log10 Bayes factor against the other models and against barren ground and each
@@ -33,6 +34,7 @@ __all__ = [
     "DEPOSIT_METHOD",
     "DEPOSIT_NOTE",
     "OPENING_RULE",
+    "SHELL_RULE",
     "deposit_bodies",
     "deposit_map_drapes",
     "ranked_bodies",
@@ -50,6 +52,15 @@ OPENING_RULE = (
     "where it is ranked first in its group and the run ranks a deposit model, not barren ground, "
     "first for it; every other body opens hidden."
 )
+#: How a shown body and the shells around it are drawn. A body lies at its model's 90th
+#: percentile, almost the surface of that model's own 90th-percentile and chargeable-threshold
+#: shells, which open shown too; drawn opaque together, the two surfaces cut through each other.
+SHELL_RULE = (
+    "While a deposit-hypothesis body is shown, every shell of the inversion it was found in (a "
+    "magnetic run's block, or a joint 3-D IP run's chargeability fits and its conductor, resistor "
+    "and class shells) is drawn translucent, as a shell whose certain core is shown is, so the "
+    "solid body reads inside them; hiding the body draws them as before."
+)
 DEPOSIT_NOTE = (
     "Deposit-hypothesis bodies (near white) are the bodies a deposit-hypotheses run ranked: each "
     "the body inventory's base body of a magnetic model or a joint 3-D IP chargeability fit (its "
@@ -64,8 +75,11 @@ DEPOSIT_NOTE = (
     "factor says how many times likelier the body's evidence is under the model than under a "
     "barren rock unit, by the catalogue's drafted likelihoods alone; a relative weight is "
     "conditional on those likelihoods and the licence's priors. Neither is the probability that a "
-    "deposit exists. The bodies are drawn solid whatever the shell opacity, so lowering Shell "
-    "opacity, under Display, shows them inside the shells."
+    "deposit exists. The bodies are drawn solid whatever the shell opacity. A body lies close to "
+    "its model's own shells, so while it is shown every shell of the inversion it was found in "
+    "is drawn translucent and the body reads inside them: the page opens with the first-ranked "
+    "bodies solid and their inversions' shells translucent, and hiding a body draws its "
+    "inversion's shells as before."
 )
 DEPOSIT_MAPS_NOTE = (
     "Deposit maps lie on the ground as their package draws them, each cell scored as the centre "
@@ -301,18 +315,53 @@ def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, area
     }
 
 
+def _inversion(run_id: str, scope: str) -> str:
+    """The inversion a shell or model of ``scope`` in the run ``run_id`` belongs to: a joint 3-D
+    IP run's chargeability fits and its conductor, resistor and class shells are one inversion
+    of its readings, and each block of a magnetic run is one of its own."""
+
+    from mining_pipeline.core.ip.contracts import IP3D_SCOPE
+
+    return f"{run_id}: {IP3D_SCOPE if scope.startswith(IP3D_SCOPE) else scope}"
+
+
+def _inversion_of(shell: dict) -> str:
+    """The inversion of one of the view's shells, which are headed ``<run>: <scope>`` and carry
+    their ``run_id``."""
+
+    scope = str(shell.get("scope") or "").rpartition(": ")[2]
+    return _inversion(str(shell.get("run_id") or ""), scope)
+
+
+def _glaze(inversions: dict[str, str], shells: Sequence[dict]) -> None:
+    """Name on each of the view's ``shells`` the deposit-hypothesis bodies found in its
+    inversion (``deposit_bodies``, their node ids; ``inversions`` gives each body's), which
+    the page draws it translucent while one of them is shown (``SHELL_RULE``)."""
+
+    bodies: dict[str, list[str]] = {}
+    for node, inversion in inversions.items():
+        bodies.setdefault(inversion, []).append(node)
+    for shell in shells:
+        found = bodies.get(_inversion_of(shell))
+        if found:
+            shell["deposit_bodies"] = found
+
+
 def deposit_bodies(
     run: Path,
     magnetics_runs: Sequence[tuple[str, Path]],
     ip_volume_runs: Sequence[tuple[str, Path]],
     areas: Sequence[str],
+    shells: Sequence[dict] = (),
 ) -> tuple[list[dict], dict[str, Any], list[str]]:
     """The bodies a deposit-hypotheses run (its scientific folder) ranked, as shells the scene
     writer draws, each found in the model of the view's magnetic or joint 3-D IP runs (each given
     as its run id and its scientific folder) the run drew it from; what the view records of them
-    (the opening rule, every body's rank, those drawn and shown, and those not drawn with why);
-    and the notes behind About. ``areas`` are the view's: a body is listed under the area the run
-    assigned it to where the view has it, else licence-wide."""
+    (the opening rule, every body's rank, those drawn and shown, the inversion each was found
+    in, and those not drawn with why); and the notes behind About. ``areas`` are the view's: a
+    body is listed under the area the run assigned it to where the view has it, else
+    licence-wide. Each of the view's ``shells`` in a drawn body's inversion is told which bodies
+    draw it translucent while they are shown (``SHELL_RULE``)."""
 
     from mining_pipeline.core.interpretation.body_coincidence import inventory_bodies
     from mining_pipeline.products.deposit_hypotheses import read_results
@@ -337,6 +386,7 @@ def deposit_bodies(
         for key, model in painted.items()
     }
     records: list[dict] = []
+    inversions: dict[str, str] = {}
     not_drawn: dict[str, str] = {}
     for row in frame.itertuples():
         target = str(row.target)
@@ -358,18 +408,29 @@ def deposit_bodies(
         records.append(
             _record(hypotheses, row, lattice, body, ranks[target], ranking, surface, refine, areas)
         )
+        inversions[records[-1]["node_id"]] = _inversion(source[0], model.model.scope)
+    _glaze(inversions, shells)
     notes = [DEPOSIT_NOTE] if records else []
     for reason, template in REASON_NOTES.items():
         left = [target for target, why in not_drawn.items() if why == reason]
         if left:
             notes.append(template.format(", ".join(left)))
     drawn = [record["deposit"]["target"] for record in records]
+    shown = [record for record in records if record["visible_default"]]
     facts = {
         "run": hypotheses.run_id,
         "rule": OPENING_RULE,
+        "shell_rule": SHELL_RULE,
         "bodies": len(frame),
         "drawn": drawn,
-        "shown": [record["deposit"]["target"] for record in records if record["visible_default"]],
+        "shown": [record["deposit"]["target"] for record in shown],
+        "inversions": {
+            record["deposit"]["target"]: inversions[record["node_id"]] for record in records
+        },
+        "translucent_at_opening": sorted(
+            {inversions[record["node_id"]] for record in shown}
+            & {_inversion_of(shell) for shell in shells}
+        ),
         "not_drawn": not_drawn,
         "unread": unread,
         "ranks": [{"target": target, **rank} for target, rank in ranks.items()],

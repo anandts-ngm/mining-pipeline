@@ -155,6 +155,9 @@ type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
     coincidence?: SceneCoincidence;
     /** A body a deposit-hypotheses run ranked (``scene_deposits``). */
     deposit?: SceneDeposit;
+    /** The deposit-hypothesis bodies found in this shell's inversion, by ``node_id``: while one
+        is shown the shell is drawn translucent around it (``scene_deposits.SHELL_RULE``). */
+    deposit_bodies?: string[];
 };
 
 /** A model as a deposit-hypotheses run ranked it for one body. */
