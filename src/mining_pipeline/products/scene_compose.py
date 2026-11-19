@@ -131,6 +131,7 @@ def write_scene_html(
                         "certainty",
                         "certainty_of",
                         "coincidence",
+                        "deposit",
                         "description",
                     )
                     if key in body
@@ -426,6 +427,8 @@ SHELL_PALETTES = {
 #: A pattern the 3-D view draws over a quantity's shells, so two quantities of one colour family
 #: stay apart: magnetisation amplitude's shells are striped, susceptibility's plain.
 SHELL_PATTERNS = {"mvi_amplitude": "stripes"}
+#: The quantity a body a deposit-hypotheses run ranks is drawn as (``scene_deposits``).
+DEPOSIT_QUANTITY = "deposit_body"
 
 
 def shell_colour(
@@ -442,14 +445,19 @@ def shell_colour(
     resistivity viridis. The core of a percentile
     pair sits beyond its halo, toward the end of the palette its quantity's anomaly lies at;
     absolute cutoffs step along it by ``rank``. A coincidence of a magnetic and a chargeable body
-    takes ``color_ramps.COINCIDENCE_COLOUR``. A quantity without a palette position takes the
+    takes ``color_ramps.COINCIDENCE_COLOUR`` and a deposit-hypotheses body
+    ``color_ramps.DEPOSIT_BODY_COLOUR``. A quantity without a palette position takes the
     categorical palette by ``index``."""
 
     from mining_pipeline.products import color_ramps
 
     key = str(quantity or "").casefold()
-    if key == "coincidence":
-        return color_ramps.hex_to_rgb(color_ramps.COINCIDENCE_COLOUR)
+    fixed = {
+        "coincidence": color_ramps.COINCIDENCE_COLOUR,
+        DEPOSIT_QUANTITY: color_ramps.DEPOSIT_BODY_COLOUR,
+    }
+    if key in fixed:
+        return color_ramps.hex_to_rgb(fixed[key])
     positions = SHELL_POSITIONS.get(key)
     if positions is None:
         return color_ramps.hex_to_rgb(color_ramps.categorical_colours(10)[index % 10])

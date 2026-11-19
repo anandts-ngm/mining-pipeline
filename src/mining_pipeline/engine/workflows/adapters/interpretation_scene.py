@@ -39,6 +39,9 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         zonation_run=operation.path("zonation_run", optional=True),
         drill_runs=operation.paths("drill_runs"),
         hole_value_runs=operation.paths("hole_value_runs"),
+        deposit_hypotheses_run=operation.path("deposit_hypotheses_run", optional=True),
+        deposit_maps_run=operation.path("deposit_maps_run", optional=True),
+        run_id=ctx.run_id,
     )
 
 
@@ -92,6 +95,8 @@ OPERATION = ScientificOperation(
         "zonation_run",
         "drill_runs",
         "hole_value_runs",
+        "deposit_hypotheses_run",
+        "deposit_maps_run",
     ),
     run_folder_inputs=(
         "database_run",
@@ -106,6 +111,8 @@ OPERATION = ScientificOperation(
         "zonation_run",
         "drill_runs",
         "hole_value_runs",
+        "deposit_hypotheses_run",
+        "deposit_maps_run",
     ),
     native_spec=True,
     native_keys=frozenset(

@@ -202,6 +202,7 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 #labels .floor{color:#e6b98f;background:rgba(16,20,24,.7);padding:1px 4px;border-radius:3px}
 #labels .ground{color:#cfe6ff}
 #labels .line{color:#e9c4ff;background:rgba(16,20,24,.72);padding:1px 4px;border-radius:3px;cursor:help}
+#labels .deposit{color:#f0e8f8;background:rgba(16,20,24,.72);padding:1px 4px;border-radius:3px;border:1px solid rgba(240,232,248,.6)}
 #labels .measure{color:#d7ff5a;background:rgba(16,20,24,.8);padding:1px 4px;border-radius:3px}
 #labels [data-inspect]{pointer-events:auto;cursor:pointer}
 #feature-inspector{font:12px/1.4 system-ui,Segoe UI,Arial}

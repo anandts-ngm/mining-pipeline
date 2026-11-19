@@ -40,7 +40,7 @@ __all__ = [
     "PaintedModel",
     "chargeable_bodies",
     "coincidences",
-    "magnetic_bodies",
+    "inventory_bodies",
 ]
 
 
@@ -113,6 +113,40 @@ class LatticeBody:
     def cells(self) -> int:
         return len(self.index)
 
+    def field(self, margin: int = 2) -> tuple[np.ndarray, tuple[float, float, float], float]:
+        """The body as one field to contour at 1: in each cell its model's value over the body's
+        level, on a (z, y, x) grid around the body ``margin`` cells wide, with the grid's lower
+        corner and cell. A cell of another body of the model, at or above the level, and a cell
+        the model does not interpret are blank, which a contour counts as below the level, so the
+        surface wraps this body alone and crosses between cells where its model falls below its
+        level."""
+
+        return _field(
+            self.index,
+            self.painted.cell,
+            lambda index: self.painted.values(index) / self.level,
+            margin,
+        )
+
+
+def _field(
+    index: np.ndarray, cell: float, ratio: Callable[[np.ndarray], np.ndarray], margin: int
+) -> tuple[np.ndarray, tuple[float, float, float], float]:
+    """``ratio`` (a field that is at least 1 in exactly the cells of ``index`` and of other
+    bodies) on a (z, y, x) grid around ``index`` ``margin`` cells wide, every cell of another body
+    blank; with the grid's lower corner and ``cell``."""
+
+    low = index.min(axis=0) - margin
+    shape = index.max(axis=0) - low + 1 + margin
+    nx, ny, nz = (int(size) for size in shape)
+    iz, iy, ix = np.meshgrid(np.arange(nz), np.arange(ny), np.arange(nx), indexing="ij")
+    grid = ratio(np.column_stack((ix.ravel(), iy.ravel(), iz.ravel())) + low).reshape(nz, ny, nx)
+    own = np.zeros((nz, ny, nx), dtype=bool)
+    local = index - low
+    own[local[:, 2], local[:, 1], local[:, 0]] = True
+    grid = np.where(own | ~(grid >= 1.0), grid, np.nan)
+    return grid, (float(low[0] * cell), float(low[1] * cell), float(low[2] * cell)), cell
+
 
 def _index(points: np.ndarray, cell: float) -> np.ndarray:
     """Whole cells along x, y and z from the coordinate origin of lattice cell centres."""
@@ -120,8 +154,10 @@ def _index(points: np.ndarray, cell: float) -> np.ndarray:
     return np.rint(np.asarray(points, float) / cell - 0.5).astype(np.int64)
 
 
-def magnetic_bodies(painted: PaintedModel) -> list[LatticeBody]:
-    """The inventory's base bodies of a magnetic model, at the level it drew them."""
+def inventory_bodies(painted: PaintedModel) -> list[LatticeBody]:
+    """The inventory's base bodies of a model, at the level it drew them: for a magnetic model
+    the bodies the drill calculation and the deposit hypotheses read, for a chargeability fit
+    the bodies the deposit hypotheses score."""
 
     level = painted.result.level
     if level is None:
@@ -231,23 +267,15 @@ class Coincidence:
         level. A cell of another coincidence, of a body no coincidence was kept for, or that
         either model does not interpret is blank, which a contour counts as below the level."""
 
-        cell = self.cell
-        low = self.index.min(axis=0) - margin
-        shape = self.index.max(axis=0) - low + 1 + margin
-        nx, ny, nz = (int(size) for size in shape)
-        iz, iy, ix = np.meshgrid(np.arange(nz), np.arange(ny), np.arange(nx), indexing="ij")
-        index = np.column_stack((ix.ravel(), iy.ravel(), iz.ravel())) + low
-        magnetic = self.magnetic.painted.values(index) / self.magnetic.level
-        chargeable = self.chargeable.painted.values(index) / self.chargeable.level
-        with np.errstate(invalid="ignore"):
-            joint = np.fmin(magnetic, chargeable)
-            joint[~(np.isfinite(magnetic) & np.isfinite(chargeable))] = np.nan
-        own = np.zeros((nz, ny, nx), dtype=bool)
-        local = self.index - low
-        own[local[:, 2], local[:, 1], local[:, 0]] = True
-        grid = joint.reshape(nz, ny, nx)
-        grid = np.where(own | ~(grid >= 1.0), grid, np.nan)
-        return grid, (float(low[0] * cell), float(low[1] * cell), float(low[2] * cell)), cell
+        def joint(index: np.ndarray) -> np.ndarray:
+            magnetic = self.magnetic.painted.values(index) / self.magnetic.level
+            chargeable = self.chargeable.painted.values(index) / self.chargeable.level
+            with np.errstate(invalid="ignore"):
+                found = np.fmin(magnetic, chargeable)
+                found[~(np.isfinite(magnetic) & np.isfinite(chargeable))] = np.nan
+            return found
+
+        return _field(self.index, self.cell, joint, margin)
 
 
 def _shared(left: np.ndarray, right: np.ndarray) -> np.ndarray:

@@ -17,12 +17,20 @@ const SceneInspection = (() => {
     const CLASS_NAMES = { chargeable_conductive: "Chargeable, conductive", chargeable_resistive: "Chargeable, resistive" };
     // A shell's certain core and widest extent are named by their shell and what they are.
     const CERTAINTY_NAMES = { core: "certain core, every member", widest: "widest extent, any member" };
+    // A body a deposit-hypotheses run ranked: its rank in its area, its id, its leading deposit
+    // model and that model's relative weight.
+    function depositName(deposit) {
+        const lead = deposit.leading;
+        return `#${deposit.rank} ${deposit.body} · ${lead ? `${say(lead.label)} · ${format("weight {0}", lead.relative_weight.toFixed(2))}` : say("no deposit model ranked")}`;
+    }
     function shellName(body) {
         const key = String(body.quantity || "").toLowerCase();
         if (body.certainty) {
             const { certainty, ...shell } = body;
             return `${shellName(shell)} · ${say(CERTAINTY_NAMES[certainty])}`;
         }
+        if (body.deposit)
+            return depositName(body.deposit);
         if (key === "coincidence")
             return format("Coincidence {0}", body.name);
         if (CLASS_NAMES[key])
@@ -238,7 +246,41 @@ const SceneInspection = (() => {
         return { title: shellName(body), subtitle: "Magnetic and chargeable coincidence", rows,
             sections: [{ title: "Magnetic body", open: true, rows: side(magnetic, 4) }, { title: "Chargeable body", open: true, rows: side(chargeable, 2) }, { title: "Location", rows: location }] };
     }
+    // The kind of inventory body a deposit-hypotheses run ranked.
+    const DEPOSIT_SOURCES = { magnetic: "Magnetic body", electrical: "Chargeable body" };
+    // A body a deposit-hypotheses run ranked: its rank in its area, how the run ranks the deposit
+    // models for it, and the model and inventory body it was drawn from.
+    function depositDetails(body, epsg, bounds) {
+        const d = body.deposit, lead = d.leading;
+        const rows = [["Area", d.area ? say(d.area) : say("Outside the detail areas")],
+            ["Rank", format("{0} of {1} in its area, by its leading deposit model's Bayes factor against barren ground", d.rank, d.ranked)],
+            ["Leading deposit model", lead ? say(lead.label) : say("None")]];
+        if (lead)
+            rows.push(["Bayes factor against barren ground", lead.factor_text], ["Relative weight", lead.relative_weight.toFixed(2)]);
+        if (d.top)
+            rows.push(["Ranked first", say(d.top.label)]);
+        rows.push(["Barren ground's relative weight", finite(d.barren_weight) ? d.barren_weight.toFixed(2) : say("Unknown")], ["When the page opens", say(d.shown ? "Shown: ranked first in its area, a deposit model above barren ground" : "Hidden")]);
+        const ranking = { title: "Deposit models", open: true, table: {
+                columns: [["rank", "Rank"], ["model", "Model"], ["factor", "Bayes factor against barren ground"], ["weight", "Relative weight"]],
+                records: d.models.map(item => ({ rank: item.rank, model: say(item.label), factor: item.barren ? say("reference (1)") : item.factor_text, weight: item.relative_weight.toFixed(2) }))
+            } };
+        const source = [["Drawn from", say(DEPOSIT_SOURCES[d.method] || d.method)], ["Body", d.body], ["Model", d.model],
+            ["Level", number(d.level, d.unit === "SI" ? 4 : 2, d.unit)], ["Level basis", say(d.level_basis)],
+            ["Cells", format("{0} cells of {1} m", d.cells, d.cell_m)], ["Volume", number(d.volume_m3, 0, "m³")],
+            ["Top depth", number(d.depth_from_m, 1, "m")], ["Base depth", number(d.depth_to_m, 1, "m")], ...surfaceRows(body.surface_smoothing)];
+        for (const [key, label] of [["decision_use", "Decision use"], ["decision_basis", "Decision basis"]])
+            if (body[key])
+                source.push([label, body[key]]);
+        const location = [["CRS", `EPSG:${epsg}`]];
+        if (bounds)
+            for (let a = 0; a < 3; a++)
+                location.push([["Easting", "Northing", "Elevation"][a], `${number(bounds[a], 1)}–${number(bounds[a + 3], 1)} m`]);
+        return { title: `${d.body} · ${lead ? say(lead.label) : say("no deposit model ranked")}`, subtitle: "Deposit-hypothesis body", rows,
+            sections: [ranking, { title: "Drawn from", open: true, rows: source }, { title: "Runs", rows: [["Deposit-hypotheses run", d.run], ["Target", d.target]] }, { title: "Location", rows: location }] };
+    }
     function bodyDetails(body, epsg, part = null, bounds = null) {
+        if (body.deposit)
+            return depositDetails(body, epsg, bounds);
         if (body.coincidence)
             return coincidenceDetails(body, epsg, bounds);
         const calibration = body.quantity_calibration, pending = body.calibration_state === 'pending';
@@ -708,5 +750,6 @@ const SceneInspection = (() => {
             return null;
         return value;
     }
-    return { drillDetails, historicalDetails, bodyDetails, featureDetails, vertexBounds, decodeId, value, safeLink, shellName, install };
+    const depositSource = (deposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
+    return { drillDetails, historicalDetails, bodyDetails, featureDetails, vertexBounds, decodeId, value, safeLink, shellName, depositSource, install };
 })();

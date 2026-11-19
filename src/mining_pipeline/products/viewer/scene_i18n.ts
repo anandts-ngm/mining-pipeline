@@ -250,6 +250,47 @@ const SceneI18n = (() => {
         'Components': 'Бүрэлдэхүүн хэсэг', 'DOI coverage': 'Судалгааны гүнд хамрагдсан хувь', 'Location and model': 'Байрлал ба загвар',
         // How certain a body is, and where a magnetic and a chargeable body coincide
         'Show how certain each body is': 'Биет бүр хэр тодорхойг харуулах', 'How certain each body is': 'Биет бүр хэр тодорхой вэ',
+        // Deposit hypotheses: the bodies a run ranked, the deposit models of the catalogue
+        // (config/methodology/deposit_models.json) and the deposit maps
+        'Deposit hypotheses': 'Ордын таамаглал', 'deposit hypotheses': 'ордын таамаглал',
+        'Deposit-hypothesis body': 'Ордын таамаглалын биет', 'Deposit-hypothesis bodies': 'Ордын таамаглалын биетүүд',
+        'weight {0}': 'жин {0}', 'no deposit model ranked': 'ордын загвар эрэмбэлэгдээгүй',
+        'Outside the detail areas': 'Нарийвчилсан талбайнуудаас гадна',
+        "{0} of {1} in its area, by its leading deposit model's Bayes factor against barren ground":
+            '{1}-ээс {0}-р, талбайдаа, тэргүүлэх ордын загварын хүдэржилтгүй чулуулагтай харьцуулсан Байесийн фактороор',
+        'Leading deposit model': 'Тэргүүлэх ордын загвар', 'Bayes factor against barren ground': 'Хүдэржилтгүй чулуулагтай харьцуулсан Байесийн фактор',
+        'Relative weight': 'Харьцангуй жин', 'Ranked first': 'Нэгдүгээр эрэмбэтэй', "Barren ground's relative weight": 'Хүдэржилтгүй чулуулгийн харьцангуй жин',
+        'When the page opens': 'Хуудас нээгдэхэд', 'Hidden': 'Нуугдсан',
+        'Shown: ranked first in its area, a deposit model above barren ground': 'Харагдана: талбайдаа нэгдүгээр эрэмбэтэй, ордын загвар нь хүдэржилтгүй чулуулгаас дээгүүр эрэмбэлэгдсэн',
+        'Deposit models': 'Ордын загварууд', 'reference (1)': 'жишиг (1)', 'Drawn from': 'Эх биет',
+        'Deposit-hypotheses run': 'Ордын таамаглалын ажиллагаа', 'Target': 'Зорилт',
+        "Each labelled with its rank in its area, its leading deposit model and that model's relative weight. Drawn solid: lower Shell opacity, under Display, to see them inside the shells.":
+            'Тус бүрийг талбай дахь эрэмбэ, тэргүүлэх ордын загвар, тэр загварын харьцангуй жингээр нэрлэсэн. Цул зурсан: биетүүдийн дотор харахын тулд Харагдац хэсгийн Биетийн тод байдлыг багасгана уу.',
+        'Porphyry Cu-Mo(-Au) stockwork': 'Порфирын Cu-Mo(-Au) штокверк', 'Porphyry Mo(-W-Cu) stockwork, low fluorine': 'Порфирын Mo(-W-Cu) штокверк, фтор багатай',
+        'Buried mineralised intrusion (cupola)': 'Далд хүдэржсэн интрузив (купол)', 'Cu(-Au-Mo) skarn': 'Cu(-Au-Mo) скарн', 'Fe-Zn(-Pb) skarn': 'Fe-Zn(-Pb) скарн',
+        'Polymetallic Ag-Pb-Zn(-Cu) vein or replacement': 'Олон металлын Ag-Pb-Zn(-Cu) судал эсвэл орлуулалт',
+        'Epithermal Ag-Au vein (low or intermediate sulphidation)': 'Эпитермал Ag-Au судал (бага эсвэл дунд сульфиджилттай)',
+        'Greisen Sn-W': 'Грейзен Sn-W', 'Intrusion-related gold (reduced)': 'Интрузитэй холбоотой алт (ангижирсан)',
+        'Cu-Zn volcanogenic massive sulphide': 'Cu-Zn галт уулын гаралтай массив сульфид',
+        'Pyritic silicified replacement (distal or epithermal)': 'Пириттэй цахиуржсан орлуулалт (алслагдсан эсвэл эпитермал)',
+        'Barren rock unit': 'Хүдэржилтгүй чулуулгийн нэгж',
+        'Bayes factor against the other models (log10)': 'Бусад загваруудтай харьцуулсан Байесийн фактор (log10)',
+        'Bayes factor against barren ground (log10)': 'Хүдэржилтгүй чулуулагтай харьцуулсан Байесийн фактор (log10)',
+        'relative weight': 'харьцангуй жин', 'Deposit model ranked first': 'Нэгдүгээр эрэмбэтэй ордын загвар',
+        'Families of evidence observing each cell': 'Нүд бүрийг ажигласан нотолгооны бүлгүүд',
+        'no family observes the cell': 'нүдийг нэг ч нотолгооны бүлэг ажиглаагүй', 'no family': 'бүлэг алга', '1 family': '1 бүлэг',
+        "log10 of the Bayes factor of each cell's evidence under the model against the licence's other models together, each weighted by its prior: 0 favours neither, 2 is a factor of 100, where Jeffreys calls evidence decisive; larger factors saturate.":
+            'Нүд бүрийн нотолгооны энэ загвар ба тусгай зөвшөөрлийн бусад загваруудыг (тус бүрийг априори магадлалаар нь жинлэн) нийтэд нь харьцуулсан Байесийн факторын log10: 0 нь аль алиныг дэмжихгүй, 2 нь 100 дахин буюу Жеффрисийн шийдвэрлэх нотолгоо гэж нэрлэсэн хэмжээ; түүнээс их фактор ижил өнгөөр ханана.',
+        "log10 of the Bayes factor of each cell's evidence under the model against barren ground: 0 favours neither, 2 is a factor of 100, where Jeffreys calls evidence decisive; larger factors saturate.":
+            'Нүд бүрийн нотолгооны энэ загвар ба хүдэржилтгүй чулуулгийг харьцуулсан Байесийн факторын log10: 0 нь аль алиныг дэмжихгүй, 2 нь 100 дахин буюу Жеффрисийн шийдвэрлэх нотолгоо гэж нэрлэсэн хэмжээ; түүнээс их фактор ижил өнгөөр ханана.',
+        "The model's relative weight under the catalogue's drafted likelihoods and the licence's priors; not the probability that a deposit exists.":
+            'Каталогийн төсөл үнэний хувь бүхий функцууд ба тусгай зөвшөөрлийн априори магадлалын дор загварын харьцангуй жин; орд байх магадлал биш.',
+        'The model with the greatest relative weight at each cell.': 'Нүд бүрт хамгийн их харьцангуй жинтэй загвар.',
+        "How many families of evidence observe each cell's window.": 'Нүд бүрийн цонхыг хэдэн нотолгооны бүлэг ажигласан.',
+        "Deposit-hypothesis bodies (near white) are the bodies a deposit-hypotheses run ranked: each the body inventory's base body of a magnetic model or a joint 3-D IP chargeability fit (its interpretable cells at or above the model's 90th percentile, or the model's floor where that is higher), found in the same model of this view's runs and drawn only where it holds the footprint and depths the run recorded, contoured on its cells as a coincidence volume is. Each is labelled with its rank in its area, its leading deposit model and that model's relative weight. In each area the bodies are ranked by their leading deposit model's Bayes factor against barren ground, highest first, equal factors sharing a rank; the bodies the run assigned to no area are ranked among themselves. A first-ranked body opens shown where the run ranks a deposit model above barren ground for it; the others open hidden. A Bayes factor says how many times likelier the body's evidence is under the model than under a barren rock unit, by the catalogue's drafted likelihoods alone; a relative weight is conditional on those likelihoods and the licence's priors. Neither is the probability that a deposit exists. The bodies are drawn solid whatever the shell opacity, so lowering Shell opacity, under Display, shows them inside the shells.":
+            'Ордын таамаглалын биетүүд (цайвар цагаан) нь ордын таамаглалын ажиллагааны эрэмбэлсэн биетүүд: тус бүр нь соронзон загвар эсвэл хамтарсан 3D ӨТ-ийн цэнэглэгдэх чадварын тохирлын биетийн бүртгэлийн үндсэн биет (загварын 90-р перцентиль, эсвэл түүнээс өндөр бол загварын доод хязгаараас дээш тайлбарлах боломжтой нүднүүд) бөгөөд энэ харагдацын ажиллагаануудын мөн тэр загвараас олж, ажиллагааны бүртгэсэн ул мөр ба гүнтэй таарсан тохиолдолд л зурж, давхцлын эзлэхүүний адил нүднүүд дээр нь контурласан. Тус бүрийг талбай дахь эрэмбэ, тэргүүлэх ордын загвар, тэр загварын харьцангуй жингээр нэрлэсэн. Талбай бүрт биетүүдийг тэргүүлэх ордын загварын хүдэржилтгүй чулуулагтай харьцуулсан Байесийн фактороор нь ихээс бага руу эрэмбэлж, ижил факторууд нэг эрэмбэ хуваалцана; ажиллагаа аль ч талбайд хамааруулаагүй биетүүдийг хооронд нь эрэмбэлнэ. Нэгдүгээр эрэмбэтэй биет нь ажиллагаа ордын загварыг хүдэржилтгүй чулуулгаас дээгүүр эрэмбэлсэн бол хуудас нээгдэхэд харагдана; бусад нь нуугдмал нээгдэнэ. Байесийн фактор нь биетийн нотолгоо хүдэржилтгүй чулуулгийн нэгжээс тухайн загварын дор хэд дахин илүү магадлалтайг зөвхөн каталогийн төсөл үнэний хувь бүхий функцуудаар хэлнэ; харьцангуй жин нь эдгээр функц ба тусгай зөвшөөрлийн априори магадлалаас хамаарна. Аль нь ч орд байх магадлал биш. Биетүүдийг биетийн тод байдлаас үл хамааран цул зурдаг тул Харагдац хэсгийн Биетийн тод байдлыг багасгавал биетүүдийн дотор харагдана.',
+        'Deposit maps lie on the ground as their package draws them, each cell scored as the centre of a window treated as a detail area is: a deposit model\'s log10 Bayes factor against the other models together and against barren ground, from -2 to 2 on one diverging scale, each model\'s relative weight from 0 to 1, the model ranked first and how many families of evidence observe each cell. A map is not the probability that a deposit exists.':
+            'Ордын зургууд газрын гадарга дээр багцынхаа зурдгаар хэвтэнэ; нүд бүрийг нарийвчилсан талбайн адил үнэлсэн цонхны төв гэж тооцсон: ордын загварын бусад загваруудтай нийтэд нь болон хүдэржилтгүй чулуулагтай харьцуулсан Байесийн факторын log10 (нэг хоёр талт шкалаар -2-оос 2 хүртэл), загвар бүрийн харьцангуй жин (0-ээс 1 хүртэл), нэгдүгээр эрэмбэтэй загвар, нүд бүрийг хэдэн нотолгооны бүлэг ажигласан. Зураг нь орд байх магадлал биш.',
         // How the page draws, which changes no value (displayNotes)
         'Outline the bodies': 'Биетүүдийн хүрээг зурах', 'Depth fog': 'Гүний манан',
         'Isolate': 'Тусгаарлах', 'Show all': 'Бүгдийг харуулах', 'Isolated: {0}': 'Тусгаарласан: {0}',
@@ -396,6 +437,16 @@ const SceneI18n = (() => {
         ['{0} and {1}: no coincidence, since {2} draws no body at its level.', '{0} ба {1}: давхцал алга, учир нь {2} өөрийн түвшинд биет зурдаггүй.'],
         ['These inversions carry no complete sensitivity ensemble, so how certain their bodies are is not drawn: {0}.',
             'Эдгээр урвуу бодлого бүрэн мэдрэмжийн ансамбльгүй тул биетүүд нь хэр тодорхой болохыг зураагүй: {0}.'],
+        ['Deposit maps ({0})', 'Ордын зураг ({0})'],
+        ['{0} families', '{0} бүлэг'],
+        ['Deposit-hypothesis bodies not drawn, since no run of the view holds their model: {0}.',
+            'Ордын таамаглалын биетүүдийг зураагүй, учир нь харагдацын аль ч ажиллагаа тэдгээрийн загварыг агуулдаггүй: {0}.'],
+        ['Deposit-hypothesis bodies not drawn, since their model could not be read: {0}.',
+            'Ордын таамаглалын биетүүдийг зураагүй, учир нь тэдгээрийн загварыг уншиж чадсангүй: {0}.'],
+        ['Deposit-hypothesis bodies not drawn, since their model now draws other ground than the run scored: {0}.',
+            'Ордын таамаглалын биетүүдийг зураагүй, учир нь тэдгээрийн загвар одоо ажиллагааны үнэлснээс өөр газрыг зурж байна: {0}.'],
+        ['Deposit-hypothesis bodies not drawn, since their cells make no closed surface: {0}.',
+            'Ордын таамаглалын биетүүдийг зураагүй, учир нь тэдгээрийн нүднүүд битүү гадарга үүсгэдэггүй: {0}.'],
     ];
     // The compass letters, kept out of the dictionary so that a one-letter data name (a map unit
     // S, a log class N) is never read as a direction.

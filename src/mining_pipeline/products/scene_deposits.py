@@ -1,0 +1,456 @@
+"""A licence's deposit hypotheses in its 3-D view: the bodies a deposit-hypotheses run ranks, as
+solids, and a deposit-maps run's rasters, as ground images.
+
+``interpretation.deposit-hypotheses`` scores every body the body inventory draws
+(``body_inventory.volume_inventory``, base bodies) in the magnetic models and the joint 3-D IP
+chargeability fits it reads, and records each body's ranking of the deposit models with its plan
+footprint and depths, not its cells. The view finds each body in the same model of its own
+magnetic and joint 3-D IP runs, painted as the inventory paints it, and draws it only where the
+body found there has the footprint and depths the run recorded, so the solid is the ground the run
+scored. A body is contoured as a coincidence volume is (``scene_coincidence.cell_surface``): its
+model's value over the body's level, on a grid twice as fine as its cells interpolated linearly
+between their centres, neither the model nor the surface smoothed.
+
+An ``interpretation.deposit-maps`` run's rasters lie on the ground as its package draws them: each
+deposit model's log10 Bayes factor against the other models and against barren ground and each
+model's relative weight on the limits the run recorded, on the palette the colour standard now
+gives the quantity, and the model ranked first and the number of families of evidence observing
+each cell in the package's class colours.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+__all__ = [
+    "DEPOSIT_MAPS_NOTE",
+    "DEPOSIT_METHOD",
+    "DEPOSIT_NOTE",
+    "OPENING_RULE",
+    "deposit_bodies",
+    "deposit_map_drapes",
+    "ranked_bodies",
+]
+
+#: How the layer tree and a body's details head the bodies of a deposit-hypotheses run.
+DEPOSIT_METHOD = "deposit hypotheses"
+#: The bodies the view opens with: the owner's opening view of 12 November 2026 shows the deposit
+#: hypotheses' top-ranked bodies, which this rule reads from the run's own records.
+OPENING_RULE = (
+    "Within each area a deposit-hypotheses run assigned bodies to (the bodies it assigned to no "
+    "area form one group of their own), the bodies are ranked by the Bayes factor against barren "
+    "ground of their leading deposit model, the model the run ranks highest other than barren "
+    "ground, highest first, equal factors sharing a rank. A body is shown when the page opens "
+    "where it is ranked first in its group and the run ranks a deposit model, not barren ground, "
+    "first for it; every other body opens hidden."
+)
+DEPOSIT_NOTE = (
+    "Deposit-hypothesis bodies (near white) are the bodies a deposit-hypotheses run ranked: each "
+    "the body inventory's base body of a magnetic model or a joint 3-D IP chargeability fit (its "
+    "interpretable cells at or above the model's 90th percentile, or the model's floor where that "
+    "is higher), found in the same model of this view's runs and drawn only where it holds the "
+    "footprint and depths the run recorded, contoured on its cells as a coincidence volume is. "
+    "Each is labelled with its rank in its area, its leading deposit model and that model's "
+    "relative weight. In each area the bodies are ranked by their leading deposit model's Bayes "
+    "factor against barren ground, highest first, equal factors sharing a rank; the bodies the "
+    "run assigned to no area are ranked among themselves. A first-ranked body opens shown where "
+    "the run ranks a deposit model above barren ground for it; the others open hidden. A Bayes "
+    "factor says how many times likelier the body's evidence is under the model than under a "
+    "barren rock unit, by the catalogue's drafted likelihoods alone; a relative weight is "
+    "conditional on those likelihoods and the licence's priors. Neither is the probability that a "
+    "deposit exists. The bodies are drawn solid whatever the shell opacity, so lowering Shell "
+    "opacity, under Display, shows them inside the shells."
+)
+DEPOSIT_MAPS_NOTE = (
+    "Deposit maps lie on the ground as their package draws them, each cell scored as the centre "
+    "of a window treated as a detail area is: a deposit model's log10 Bayes factor against the "
+    "other models together and against barren ground, from -2 to 2 on one diverging scale, each "
+    "model's relative weight from 0 to 1, the model ranked first and how many families of "
+    "evidence observe each cell. A map is not the probability that a deposit exists."
+)
+#: Why a body of the run is not drawn, and the note behind About naming the bodies left out so.
+NOT_HELD = "no run of the view holds its model"
+NOT_READ = "its model could not be read"
+MOVED = "its model now draws other ground than the run scored"
+NO_SURFACE = "its cells make no closed surface"
+REASON_NOTES = {
+    NOT_HELD: "Deposit-hypothesis bodies not drawn, since no run of the view holds their model: {0}.",
+    NOT_READ: "Deposit-hypothesis bodies not drawn, since their model could not be read: {0}.",
+    MOVED: "Deposit-hypothesis bodies not drawn, since their model now draws other ground than "
+    "the run scored: {0}.",
+    NO_SURFACE: "Deposit-hypothesis bodies not drawn, since their cells make no closed surface: "
+    "{0}.",
+}
+#: Two Bayes factors within a part in a billion are one: bodies whose evidence the run read at
+#: the same levels score the same factor up to rounding, and share a rank.
+TIE = 1e-9
+#: The most a body's depths may differ from those the run recorded, in metres: they are measured
+#: from the same cells and terrain, so only a changed model moves them.
+DEPTH_TOLERANCE_M = 0.01
+MAP_NAMES = {
+    "against_others": "Bayes factor against the other models (log10)",
+    "against_barren": "Bayes factor against barren ground (log10)",
+    "weight": "relative weight",
+}
+MAP_NOTES = {
+    "against_others": "log10 of the Bayes factor of each cell's evidence under the model against "
+    "the licence's other models together, each weighted by its prior: 0 favours neither, 2 is a "
+    "factor of 100, where Jeffreys calls evidence decisive; larger factors saturate.",
+    "against_barren": "log10 of the Bayes factor of each cell's evidence under the model against "
+    "barren ground: 0 favours neither, 2 is a factor of 100, where Jeffreys calls evidence "
+    "decisive; larger factors saturate.",
+    "weight": "The model's relative weight under the catalogue's drafted likelihoods and the "
+    "licence's priors; not the probability that a deposit exists.",
+}
+LEADING_MAP = "Deposit model ranked first"
+LEADING_NOTE = "The model with the greatest relative weight at each cell."
+FAMILIES_MAP = "Families of evidence observing each cell"
+FAMILIES_NOTE = "How many families of evidence observe each cell's window."
+
+
+def _area(value) -> str | None:
+    if value is None or (isinstance(value, float) and math.isnan(value)) or str(value) == "":
+        return None
+    return str(value)
+
+
+def ranked_bodies(bodies, barren: str) -> dict[str, dict[str, Any]]:
+    """Each body of a deposit-hypotheses run (its ``bodies`` layer: ``target``, ``area``,
+    ``top_model``, ``leading_bayes_factor``) with the area it is ranked in, its rank there, how
+    many bodies it is ranked among and whether the view opens with it shown (``OPENING_RULE``)."""
+
+    from mining_pipeline.core.datasets.values import optional_finite
+
+    groups: dict[str | None, list[tuple[str, float, bool]]] = {}
+    for row in bodies.itertuples():
+        factor = optional_finite(getattr(row, "leading_bayes_factor", None))
+        groups.setdefault(_area(row.area), []).append(
+            (str(row.target), -math.inf if factor is None else factor, row.top_model != barren)
+        )
+    ranked = {}
+    for area, members in groups.items():
+        for target, factor, deposit_first in members:
+            rank = 1 + sum(
+                other > factor and not math.isclose(other, factor, rel_tol=TIE)
+                for _, other, _ in members
+            )
+            ranked[target] = {
+                "area": area,
+                "rank": rank,
+                "ranked": len(members),
+                "shown": rank == 1 and deposit_first,
+            }
+    return ranked
+
+
+def _models(kind: str, run: Path):
+    """The models of a magnetic run's inversion scopes or of a joint 3-D IP run's chargeability
+    fits, as the body inventory reads them."""
+
+    from mining_pipeline.core.interpretation import body_inventory as inventory
+    from mining_pipeline.core.interpretation.target_table import block_models
+    from mining_pipeline.core.ip.contracts import IP3D_SCOPE
+
+    if kind == "magnetic":
+        for scope, paths, metadata in block_models(run):
+            yield from inventory.magnetic_models(scope, paths, metadata)
+        return
+    folder = run / "inversion" / IP3D_SCOPE
+    record = folder / f"{IP3D_SCOPE}_Inversion_Metadata_v01.json"
+    metadata = json.loads(record.read_text(encoding="utf-8"))
+    yield from inventory.ip_volume_models(
+        folder / f"{IP3D_SCOPE}_Chargeability_Model_v01.vtu", metadata
+    )
+
+
+def _painted(magnetics_runs, ip_volume_runs, wanted: set[tuple[str, str]]):
+    """The ``wanted`` models (run id, model key) of the view's runs, painted as the body
+    inventory paints them for the deposit hypotheses (base bodies, no variant), and each run
+    whose models could not be read, with why."""
+
+    from mining_pipeline.core.interpretation import body_inventory as inventory
+    from mining_pipeline.core.interpretation.body_coincidence import PaintedModel
+
+    painted, unread = {}, {}
+    for kind, runs in (("magnetic", magnetics_runs), ("electrical", ip_volume_runs)):
+        for run_id, run in runs:
+            if not any(key[0] == run_id for key in wanted):
+                continue
+            try:
+                for model in _models(kind, Path(run)):
+                    if (run_id, model.key) in wanted:
+                        painted[run_id, model.key] = PaintedModel(
+                            f"{run_id}: {model.key}",
+                            model,
+                            inventory.volume_inventory(model, variants=False),
+                        )
+            except (OSError, ValueError, KeyError) as error:
+                unread[run_id] = str(error)
+    return painted, unread
+
+
+def _same_ground(body, row) -> bool:
+    """Whether an inventory body has the footprint and depths the run recorded for it."""
+
+    from mining_pipeline.core.interpretation.deposit_sources import body_target
+
+    target = body_target(body, "", None)
+    apart = target.footprint.symmetric_difference(row.geometry).area
+    return (
+        apart <= 0.5 * float(body.cell) ** 2
+        and abs(target.depth_from_m - float(row.depth_from_m)) <= DEPTH_TOLERANCE_M
+        and abs(target.depth_to_m - float(row.depth_to_m)) <= DEPTH_TOLERANCE_M
+    )
+
+
+def _ranking(hypotheses, target: str, barren: str) -> dict[str, Any]:
+    """A body's ranking of the deposit models, as its run recorded it: every model by rank with
+    its Bayes factor against barren ground and relative weight, the leading deposit model, the
+    model ranked first and barren ground's weight."""
+
+    from mining_pipeline.products.deposit_hypotheses import factor_text
+
+    rows = hypotheses.rankings[
+        (hypotheses.rankings["target"] == target) & (hypotheses.rankings["kind"] == "body")
+    ].sort_values("rank")
+    weights = hypotheses.posteriors(target, "body")
+    factors = hypotheses.bayes_factors(target, barren)
+    models = [
+        {
+            "rank": int(row.rank),
+            "model": str(row.model),
+            "label": str(row.label),
+            "barren": str(row.model) == barren,
+            "bayes_factor_vs_barren": factors[str(row.model)],
+            "factor_text": factor_text(factors[str(row.model)]),
+            "relative_weight": weights[str(row.model)],
+        }
+        for row in rows.itertuples()
+    ]
+    leading = next((item for item in models if not item["barren"]), None)
+    return {
+        "leading": leading,
+        "top": models[0] if models else None,
+        "barren_weight": weights.get(barren),
+        "models": models,
+    }
+
+
+def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, areas) -> dict:
+    """A drawn body as the scene writer takes it, with what its details show (``deposit``)."""
+
+    from mining_pipeline.products.scene_compose import DEPOSIT_QUANTITY, surface_smoothing
+    from mining_pipeline.products.sheet_package import safe_name
+
+    model = lattice.painted
+    target = str(row.target)
+    area = rank["area"]
+    leading = ranking["leading"]
+    record = {
+        "run": hypotheses.run_id,
+        "target": target,
+        "body": lattice.body_id,
+        **rank,
+        "method": body.method,
+        "model": model.label,
+        "level": float(lattice.level),
+        "unit": model.model.unit,
+        "level_basis": lattice.level_basis,
+        "cells": lattice.cells,
+        "cell_m": model.cell,
+        "volume_m3": lattice.cells * model.cell**3,
+        "depth_from_m": float(row.depth_from_m),
+        "depth_to_m": float(row.depth_to_m),
+        **ranking,
+    }
+    named = (
+        f"leading deposit model {leading['label']}, Bayes factor {leading['factor_text']} "
+        f"against barren ground, relative weight {leading['relative_weight']:.2f}"
+        if leading
+        else "no deposit model ranked"
+    )
+    return {
+        "surface": (np.asarray(surface.points, float), surface.faces.reshape(-1, 4)[:, 1:]),
+        "node_id": f"deposit:{hypotheses.run_id}:{target}",
+        "stem": safe_name(target, "body"),
+        "label": lattice.body_id,
+        "quantity": DEPOSIT_QUANTITY,
+        "unit": model.model.unit,
+        "level": float(lattice.level),
+        "level_kind": "absolute",
+        "level_tag": DEPOSIT_METHOD,
+        "visible_default": rank["shown"],
+        "leading": True,
+        "scope": f"Deposit hypotheses: {hypotheses.run_id}",
+        **({"scope_area": area} if area in areas else {}),
+        "scope_method": DEPOSIT_METHOD,
+        "run_id": hypotheses.run_id,
+        "depth_to_top_m": float(row.depth_from_m),
+        "volume_m3": record["volume_m3"],
+        "drawn_surface": surface_smoothing(0.0, smoothed_surface=False, refine=refine),
+        "description": f"Body {lattice.body_id} of {model.label}, ranked {rank['rank']} of "
+        f"{rank['ranked']} in {area or 'no area'} by {hypotheses.run_id}: {named}.",
+        "deposit": record,
+        **model.model.support.fields(),
+    }
+
+
+def deposit_bodies(
+    run: Path,
+    magnetics_runs: Sequence[tuple[str, Path]],
+    ip_volume_runs: Sequence[tuple[str, Path]],
+    areas: Sequence[str],
+) -> tuple[list[dict], dict[str, Any], list[str]]:
+    """The bodies a deposit-hypotheses run (its scientific folder) ranked, as shells the scene
+    writer draws, each found in the model of the view's magnetic or joint 3-D IP runs (each given
+    as its run id and its scientific folder) the run drew it from; what the view records of them
+    (the opening rule, every body's rank, those drawn and shown, and those not drawn with why);
+    and the notes behind About. ``areas`` are the view's: a body is listed under the area the run
+    assigned it to where the view has it, else licence-wide."""
+
+    from mining_pipeline.core.interpretation.body_coincidence import inventory_bodies
+    from mining_pipeline.products.deposit_hypotheses import read_results
+    from mining_pipeline.products.scene_coincidence import cell_surface
+
+    hypotheses = read_results(Path(run))
+    barren = str(hypotheses.facts["licence"]["barren"])
+    frame = hypotheses.bodies
+    ranks = ranked_bodies(frame, barren)
+    held = [run_id for run_id, _ in (*magnetics_runs, *ip_volume_runs)]
+    sources: dict[str, tuple[str, str, str]] = {}
+    for row in frame.itertuples():
+        target = str(row.target)
+        run_id = next((item for item in held if target.startswith(f"{item} ")), None)
+        if run_id is not None:
+            sources[target] = (run_id, str(row.model), target.removeprefix(f"{run_id} "))
+    painted, unread = _painted(
+        magnetics_runs, ip_volume_runs, {source[:2] for source in sources.values()}
+    )
+    lattices = {
+        key: {item.body_id: item for item in inventory_bodies(model)}
+        for key, model in painted.items()
+    }
+    records: list[dict] = []
+    not_drawn: dict[str, str] = {}
+    for row in frame.itertuples():
+        target = str(row.target)
+        source = sources.get(target)
+        if source is None or source[:2] not in painted:
+            not_drawn[target] = NOT_HELD if source is None else NOT_READ
+            continue
+        model = painted[source[:2]]
+        body = next((item for item in model.result.bodies if item.body_id == source[2]), None)
+        lattice = lattices[source[:2]].get(source[2])
+        if body is None or lattice is None or not _same_ground(body, row):
+            not_drawn[target] = MOVED
+            continue
+        surface, refine = cell_surface(*lattice.field())
+        if surface is None:
+            not_drawn[target] = NO_SURFACE
+            continue
+        ranking = _ranking(hypotheses, target, barren)
+        records.append(
+            _record(hypotheses, row, lattice, body, ranks[target], ranking, surface, refine, areas)
+        )
+    notes = [DEPOSIT_NOTE] if records else []
+    for reason, template in REASON_NOTES.items():
+        left = [target for target, why in not_drawn.items() if why == reason]
+        if left:
+            notes.append(template.format(", ".join(left)))
+    drawn = [record["deposit"]["target"] for record in records]
+    facts = {
+        "run": hypotheses.run_id,
+        "rule": OPENING_RULE,
+        "bodies": len(frame),
+        "drawn": drawn,
+        "shown": [record["deposit"]["target"] for record in records if record["visible_default"]],
+        "not_drawn": not_drawn,
+        "unread": unread,
+        "ranks": [{"target": target, **rank} for target, rank in ranks.items()],
+    }
+    return records, facts, notes
+
+
+def _drape(name: str, group: str, extent, image, legend: dict, *, classes: bool) -> dict:
+    from mining_pipeline.products.scene_compose import ground_image
+
+    return {
+        "name": name,
+        "group": group,
+        "extent": extent,
+        **ground_image(image, extent, classes=classes),
+        "role": "interpretation",
+        "legend": legend,
+        "visible_default": False,
+    }
+
+
+def deposit_map_drapes(run: Path, epsg: int) -> tuple[list[dict], str]:
+    """A deposit-maps run's rasters (its scientific folder) as ground images in the view's
+    ``epsg``, hidden when the page opens, with the run's id: each model's maps on the limits the
+    run recorded, then the model ranked first and the families of evidence observing each cell
+    in the package's classes. Cells outside the licence and where nothing is observed are clear."""
+
+    from mining_pipeline.products import color_ramps, mineral_systems
+    from mining_pipeline.products.deposit_maps import SUMMARY_FILE, coverage_classes
+    from mining_pipeline.products.licence_scene import legend
+    from mining_pipeline.products.map_sheets import raster_in_crs
+    from mining_pipeline.products.scene_imagery import class_legend
+    from mining_pipeline.products.sheet_package import run_folder
+
+    folder, run_id = run_folder(Path(run), "interpretation.deposit-maps", SUMMARY_FILE)
+    summary = json.loads((folder / SUMMARY_FILE).read_text(encoding="utf-8"))
+    group = f"Deposit maps ({run_id})"
+    labels = {item["model"]: item["label"] for item in summary["models"]}
+    rasters = summary["rasters"]
+    drapes = []
+    for model in labels:
+        for quantity, name in MAP_NAMES.items():
+            if quantity not in rasters.get(model, {}):
+                continue
+            item = rasters[model][quantity]
+            values, extent = raster_in_crs(folder / item["path"], [1], epsg)
+            recorded = item["colour_scale"]
+            style = color_ramps.quantity_style(
+                recorded["quantity"],
+                unit=recorded["unit"],
+                signed=recorded["normalization"] == "symmetric",
+            )
+            scale = color_ramps.resolve_scale(
+                style, values[0], limits=(recorded["minimum"], recorded["maximum"])
+            )
+            drapes.append(
+                _drape(
+                    f"{labels[model]} · {name}",
+                    group,
+                    extent,
+                    color_ramps.colourize(values[0], scale),
+                    legend(scale, note=MAP_NOTES[quantity]),
+                    classes=False,
+                )
+            )
+    coverage = rasters.get("coverage") or {}
+    for key, name, note, found in (
+        ("leading_model", LEADING_MAP, LEADING_NOTE, coverage.get("leading_classes") or []),
+        (
+            "families_observed",
+            FAMILIES_MAP,
+            FAMILIES_NOTE,
+            coverage_classes(len(coverage.get("bands") or [])),
+        ),
+    ):
+        if key not in coverage or not found:
+            continue
+        values, extent = raster_in_crs(folder / coverage[key], [1], epsg)
+        classes = {int(code): (str(colour), 1.0, str(label)) for code, label, colour in found}
+        image = mineral_systems.class_rgba(values[0], classes, np.isfinite(values[0]))
+        drapes.append(
+            _drape(name, group, extent, image, class_legend(classes, note=note), classes=True)
+        )
+    return drapes, run_id

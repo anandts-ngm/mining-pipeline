@@ -129,9 +129,81 @@ def hypotheses_run(folder: Path, licence_path: Path, targets, selected=None) -> 
     drawn for and the levels that implies; what it shows of that kind is scored given them, as
     the operation scores it."""
 
+    from mining_pipeline.core.interpretation.deposit_evidence import Target
+
+    return _scored_run(
+        folder,
+        licence_path,
+        [
+            (
+                Target(
+                    f"{kind}:{name}",
+                    kind,
+                    name,
+                    area,
+                    polygon,
+                    top,
+                    base,
+                    {"method": "test"},
+                    selected=(selected or {}).get(name, {}),
+                ),
+                levels,
+            )
+            for kind, name, area, polygon, top, base, levels in targets
+        ],
+    )
+
+
+def body_hypotheses_run(
+    folder: Path,
+    licence_path: Path,
+    *,
+    magnetic_runs=(),
+    ip_volume_runs=(),
+    areas=(),
+    levels: dict[str, dict[str, list[str]]],
+) -> Path:
+    """A deposit-hypotheses run of ``areas`` (name, polygon) and of the bodies the operation
+    draws in ``magnetic_runs`` and ``ip_volume_runs`` (its own readers), each body named and
+    assigned to the area its footprint shares most, as the operation names and assigns it; each
+    target scored on ``levels`` (by area name or body id, ``{evidence: levels}``), a body given
+    what it was drawn for."""
+
+    import math
+    from dataclasses import replace
+
+    from mining_pipeline.core.interpretation.deposit_evidence import AREA, Target
+    from mining_pipeline.core.interpretation.deposit_sources import body_target
+    from mining_pipeline.engine.workflows.deposit_hypotheses import read_ip, read_magnetics
+
+    notes: list[str] = []
+    _cells, magnetic, _facts = read_magnetics(magnetic_runs, ("SCALAR",), notes)
+    _cells, electrical, _facts = read_ip(ip_volume_runs, (), EPSG, notes)
+    scored = [
+        (Target(f"area:{name}", AREA, name, name, polygon, 0.0, math.inf), levels.get(name, {}))
+        for name, polygon in areas
+    ]
+    for label, run_id, body in (*magnetic, *electrical):
+        target = body_target(body, f"body:{label}/{body.body_id}", None)
+        shared = max(
+            ((target.footprint.intersection(polygon).area, name) for name, polygon in areas),
+            default=(0.0, None),
+        )
+        target = replace(
+            target, name=f"{run_id} {body.body_id}", area=shared[1] if shared[0] > 0 else None
+        )
+        scored.append((target, levels.get(body.body_id, {})))
+    return _scored_run(folder, licence_path, scored)
+
+
+def _scored_run(folder: Path, licence_path: Path, targets) -> Path:
+    """A deposit-hypotheses run of ``targets`` (each a ``Target`` with ``{evidence: levels}``),
+    what a body shows of the kind of evidence it was drawn for scored given its selection, as the
+    operation scores it, written by the operation's own product writer with the operation facts a
+    sealed run carries."""
+
     from mining_pipeline.core.interpretation.deposit_evidence import (
         Observation,
-        Target,
         given_selection,
         score,
     )
@@ -140,23 +212,11 @@ def hypotheses_run(folder: Path, licence_path: Path, targets, selected=None) -> 
 
     compiled = load_licence(licence_path)
     results = []
-    for kind, name, area, polygon, top, base, levels in targets:
+    for target, levels in targets:
         observations = {key: Observation(tuple(value), "test") for key, value in levels.items()}
-        drawn_for = (selected or {}).get(name, {})
-        for drawn, drawn_levels in drawn_for.items():
+        for drawn, drawn_levels in target.selected.items():
             if drawn in observations:
                 observations[drawn] = given_selection(observations[drawn], drawn, drawn_levels)
-        target = Target(
-            f"{kind}:{name}",
-            kind,
-            name,
-            area,
-            polygon,
-            top,
-            base,
-            {"method": "test"},
-            selected=drawn_for,
-        )
         results.append((target, observations, score(compiled, observations)))
     folder.mkdir(parents=True, exist_ok=True)
     write_results(
@@ -285,5 +345,93 @@ def database_run(folder: Path) -> Path:
     )
     (folder / "Operation_Facts.json").write_text(
         json.dumps({"operation": "drilling.database"}), encoding="utf-8"
+    )
+    return folder
+
+
+def deposit_maps_run(
+    folder: Path,
+    bounds: tuple[float, float, float, float],
+    models: tuple[str, ...] = ("porphyry_cu_mo",),
+    *,
+    epsg: int = EPSG,
+    barren: str = "barren_lithology",
+    cell: float = 50.0,
+) -> Path:
+    """A deposit-maps run over ``bounds`` (west, south, east, north) as the operation records it
+    (``Deposit_Maps.json``, its rasters under ``package/rasters``): each of ``models``' log10
+    Bayes factors against the others and against barren ground and its relative weight, barren
+    ground's weight, the model ranked first and the families observing each cell. The grid's
+    northern row is outside the licence: no value, no class."""
+
+    import rasterio
+    from rasterio.transform import from_origin
+
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.deposit_maps import NO_EVIDENCE, OUTSIDE
+
+    catalogue = json.loads(CATALOGUE.read_text(encoding="utf-8"))["models"]
+    west, south, east, north = bounds
+    width, height = int(round((east - west) / cell)), int(round((north - south) / cell))
+    profile = {
+        "driver": "GTiff", "width": width, "height": height, "count": 1,
+        "crs": f"EPSG:{epsg}", "transform": from_origin(west, north, cell, cell),
+    }  # fmt: skip
+    rasters = folder / "package" / "rasters"
+    rasters.mkdir(parents=True)
+
+    def written(name: str, values: np.ndarray, dtype: str, nodata) -> str:
+        with rasterio.open(rasters / name, "w", dtype=dtype, nodata=nodata, **profile) as target:
+            target.write(values.astype(dtype), 1)
+        return f"package/rasters/{name}"
+
+    ramp = np.linspace(-3.0, 3.0, width)[None, :].repeat(height, axis=0)
+    ramp[0] = np.nan
+    factor = color_ramps.quantity_style("log10_bayes_factor", unit="log10", signed=True)
+    styles = {
+        "against_others": (factor, (-2.0, 2.0)),
+        "against_barren": (factor, (-2.0, 2.0)),
+        "weight": (color_ramps.quantity_style("relative_weight", unit="1"), (0.0, 1.0)),
+    }
+    record: dict[str, Any] = {}
+    for model in (*models, barren):
+        for quantity, (style, limits) in styles.items():
+            if model == barren and quantity != "weight":
+                continue
+            values = ramp if quantity != "weight" else (ramp + 3.0) / 6.0
+            record.setdefault(model, {})[quantity] = {
+                "path": written(f"{model}_{quantity}.tif", values, "float32", float("nan")),
+                "colour_scale": color_ramps.resolve_scale(style, values, limits=limits).as_dict(),
+            }
+    leading = np.where(ramp > 0, 1, 0)
+    leading[:, :2] = NO_EVIDENCE
+    leading[0] = OUTSIDE
+    families = np.clip(np.round(np.nan_to_num(ramp) + 3.0), 0, 7)
+    families[0] = OUTSIDE
+    record["coverage"] = {
+        "leading_model": written("leading_model.tif", leading, "uint8", OUTSIDE),
+        "families_observed": written("families_observed.tif", families, "uint8", OUTSIDE),
+        "bands": [
+            "magnetics", "chargeability", "resistivity", "soils", "rock_chips", "geology",
+            "satellite",
+        ],
+        "leading_classes": [
+            [0, catalogue[barren]["label"], "#d9d9d9"],
+            [1, catalogue[models[0]]["label"], "#1f77b4"],
+            [NO_EVIDENCE, "no family observes the cell", "#ffffff"],
+        ],
+    }  # fmt: skip
+    summary = {
+        "project": "Test licence",
+        "epsg": epsg,
+        "operation": "interpretation.deposit-maps",
+        "models": [
+            {"model": model, "label": catalogue[model]["label"]} for model in (*models, barren)
+        ],
+        "rasters": record,
+    }
+    (folder / "Deposit_Maps.json").write_text(json.dumps(summary), encoding="utf-8")
+    (folder / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "interpretation.deposit-maps"}), encoding="utf-8"
     )
     return folder

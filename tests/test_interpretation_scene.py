@@ -1593,7 +1593,7 @@ def test_the_view_takes_every_joint_3d_ip_model_it_is_given(tmp_path, monkeypatc
         path=lambda key, optional=False: None,
         paths=lambda key: volumes if key == "ip_volume_runs" else [],
     )
-    adapter._run(operation, None, tmp_path / "out")  # ty: ignore[invalid-argument-type]
+    adapter._run(operation, SimpleNamespace(run_id="scene-r1"), tmp_path / "out")  # ty: ignore[invalid-argument-type]
 
     assert seen["ip_volume_runs"] == volumes
 

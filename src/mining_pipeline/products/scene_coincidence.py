@@ -17,7 +17,13 @@ from typing import Any
 
 import numpy as np
 
-__all__ = ["COINCIDENCE_METHOD", "COINCIDENCE_NOTE", "COINCIDENCE_TAGS", "coincidence_layers"]
+__all__ = [
+    "COINCIDENCE_METHOD",
+    "COINCIDENCE_NOTE",
+    "COINCIDENCE_TAGS",
+    "cell_surface",
+    "coincidence_layers",
+]
 
 #: The magnetic models whose bodies are compared with the chargeable ones: the susceptibility,
 #: which the drill calculation reads (``package_models.sample_magnetics``) and the view opens
@@ -151,6 +157,20 @@ def _nearest_gap(magnetic, chargeable) -> float | None:
     return float(np.linalg.norm(apart, axis=1).min())
 
 
+def cell_surface(grid: np.ndarray, origin, cell: float):
+    """The surface at 1 of a field of whole lattice cells (``body_coincidence``'s ``field``), on
+    a grid ``licence_scene.SOLID_REFINE`` times finer interpolated linearly between the cell
+    centres where that grid stays within ``REFINED_SAMPLES``, neither the field nor the surface
+    smoothed, or ``None`` where nothing reaches 1; with how many times finer it was contoured."""
+
+    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.products.licence_scene import REFINED_SAMPLES, SOLID_REFINE
+
+    refine = SOLID_REFINE if grid.size * SOLID_REFINE**3 <= REFINED_SAMPLES else 1
+    fine, fine_origin, fine_cell = bodies.refine_grid(grid, origin, cell, refine)
+    return bodies.extract_isosurface(fine, fine_origin, fine_cell, 1.0, smooth=False), refine
+
+
 def _body(body, heading: Mapping[str, Any], unit: str) -> dict[str, Any]:
     return {
         "id": body.body_id,
@@ -180,10 +200,8 @@ def coincidence_layers(
 
     from mining_pipeline.core.interpretation.body_coincidence import (
         coincidences,
-        magnetic_bodies,
+        inventory_bodies,
     )
-    from mining_pipeline.core.magnetics import bodies
-    from mining_pipeline.products.licence_scene import REFINED_SAMPLES, SOLID_REFINE
     from mining_pipeline.products.scene_compose import surface_smoothing
 
     notes: list[str] = []
@@ -193,7 +211,7 @@ def coincidence_layers(
     compared: list[dict] = []
     volumes: list[dict] = []
     for left in magnetic:
-        own_magnetic = magnetic_bodies(left)
+        own_magnetic = inventory_bodies(left)
         for right, threshold, own_chargeable in chargeable:
             if not _plan_overlap(left, right):
                 continue
@@ -222,9 +240,7 @@ def coincidence_layers(
                 }
                 volumes.append(facts)
                 grid, origin, cell = item.field()
-                refine = SOLID_REFINE if grid.size * SOLID_REFINE**3 <= REFINED_SAMPLES else 1
-                fine, fine_origin, fine_cell = bodies.refine_grid(grid, origin, cell, refine)
-                surface = bodies.extract_isosurface(fine, fine_origin, fine_cell, 1.0, smooth=False)
+                surface, refine = cell_surface(grid, origin, cell)
                 facts["drawn"] = surface is not None
                 if surface is None:
                     continue

@@ -205,11 +205,13 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     function syncCertainty() { certaintyOf.forEach((shell, i) => { if (shell >= 0)
         visible[i] = showCertainty && !!visible[shell]; }); }
     const isCoincidence = (i) => S.bodies[i].quantity === 'coincidence';
+    const isDeposit = (i) => !!S.bodies[i].deposit;
     // Shells take the shell opacity; a shell whose certainty is shown is translucent, so its solid
-    // core shows inside it, and its widest extent fainter. A coincidence volume and a certain core are
-    // solid whatever the opacity, so lowering it shows them inside the shells around them.
+    // core shows inside it, and its widest extent fainter. A coincidence volume, a body a
+    // deposit-hypotheses run ranked and a certain core are solid whatever the opacity, so lowering it
+    // shows them inside the shells around them.
     const CERTAINTY_SHELL_ALPHA = 0.4, WIDEST_ALPHA = 0.2;
-    function bodyOpacity(i) { const kind = S.bodies[i].certainty; if (isCoincidence(i) || kind === 'core')
+    function bodyOpacity(i) { const kind = S.bodies[i].certainty; if (isCoincidence(i) || isDeposit(i) || kind === 'core')
         return 1; if (kind === 'widest')
         return WIDEST_ALPHA * bodyAlpha; return showCertainty && certainShells.has(i) ? CERTAINTY_SHELL_ALPHA * bodyAlpha : bodyAlpha; }
     // Isolating a shell (its certainty shells with it) or a geological surface draws every other
@@ -1294,6 +1296,14 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
                 const a = q.strike_azimuth_deg * Math.PI / 180, r = q.strike_length_m / 2;
                 put('strike', `${fmt(q.strike_azimuth_deg)}&deg;`, project(q.centroid_easting_m + Math.sin(a) * r, q.centroid_northing_m + Math.cos(a) * r, q.centroid_elevation_m));
             });
+        // A body a deposit-hypotheses run ranked is named, while shown, above its top by its rank, its
+        // leading deposit model and that model's weight.
+        meshes.forEach((m, i) => {
+            if (!isDeposit(i) || !visible[i] || ghostBody(i) || !m.bounds)
+                return;
+            const b = m.bounds;
+            put('deposit', SceneInspection.shellName(S.bodies[i]), at((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, b[5] + 10), `body:${i}`);
+        });
         if (showHoles)
             holeLabelOrder.forEach(i => { const o = holes[i]; if (o.path && holeAreaShown(i) && (o.kind !== 'historical' || labelHistorical))
                 put(o.kind === 'proposed' ? (o.h.proposal?.best ? 'hole proposed best' : 'hole proposed') : 'hole', o.h.label || o.h.id, at(o.h.e, o.h.n, o.z + 6), `hole:${i}`); });
@@ -1328,11 +1338,12 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     function escapeHTML(value) { return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
     const hud = document.getElementById('hud');
     const panel = document.getElementById('panel');
-    // Shells grouped by the inversion they came from; the heading names its area and survey.
+    // Shells grouped by the inversion they came from; the heading names its area and survey. The
+    // bodies a deposit-hypotheses run ranked are listed apart, under Deposit hypotheses.
     const blockInfo = {};
     (S.blocks || []).forEach(b => { blockInfo[b.scope] = b; });
     const byScope = {};
-    S.bodies.forEach((bd, i) => { if (certaintyOf[i] >= 0)
+    S.bodies.forEach((bd, i) => { if (certaintyOf[i] >= 0 || bd.deposit)
         return; const k = bd.scope || ''; (byScope[k] = byScope[k] || []).push(i); });
     const shellName = SceneInspection.shellName;
     function scopeTitle(scope) { const bd = S.bodies[byScope[scope][0]]; if (bd.scope_area || bd.scope_method)
@@ -1516,6 +1527,15 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         };
         if (holes.some(o => o.kind === 'proposed'))
             html += group('layers-proposed', 'Proposed drill holes', areaGroups('layers-proposed', proposedRows), true);
+        // The bodies a deposit-hypotheses run ranked follow, each area's in their rank order, every one
+        // a tick of its own: the top-ranked shown when the page opens, the others hidden.
+        const depositRows = (area) => S.bodies.map((bd, i) => ({ bd, i })).filter(({ bd }) => bd.deposit && inArea(bd, area))
+            .sort((a, b) => a.bd.deposit.rank - b.bd.deposit.rank || a.i - b.i).map(({ bd, i }) => {
+            const c = bd.colour.map(v => Math.round(v * 255));
+            return `<label class="shell"><input type="checkbox" data-i="${i}" ${visible[i] ? 'checked' : ''}><span class="sw" style="background:rgb(${c.join(',')})"></span>${escapeHTML(shellName(bd))} <small>${escapeHTML(SceneInspection.depositSource(bd.deposit))}</small></label>`;
+        }).join('');
+        if (S.bodies.some(bd => bd.deposit))
+            html += group('layers-deposits', 'Deposit hypotheses', areaGroups('layers-deposits', depositRows), true);
         const nhist = holes.filter(o => o.kind === 'historical').length;
         let drilling = localHole ? `<div class="grpnote"><b>${escapeHTML(say('LOCAL metres · no geospatial alignment'))}</b></div>` : '';
         drilling += '<div id="drill-log-controls"></div>';
@@ -1734,13 +1754,17 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         syncCertainty();
         const rgb = (colour) => colour.map(v => Math.round(v * 255));
         // A ghost is not drawn in its swatch's colour, so its entry is dimmed as it is.
-        meshes.forEach((m, i) => { if (!visible[i] || certaintyOf[i] >= 0 || isCoincidence(i))
+        meshes.forEach((m, i) => { if (!visible[i] || certaintyOf[i] >= 0 || isCoincidence(i) || isDeposit(i))
             return; const c = rgb(m.colour), bd = S.bodies[i]; html += `<div class="entry${ghostBody(i) ? ' ghost' : ''}"><span class="sw" style="background:${swatchBackground(c, !!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${bd.scope_area ? ` <small>${escapeHTML(say(bd.scope_area))}</small>` : ''}</div>`; });
         // The coincidence volumes share one entry, and the certainty shown one more, in the colours of
         // the first shell it is shown for.
         const coincident = meshes.filter((_, i) => visible[i] && isCoincidence(i));
         if (coincident.length)
             html += `<div class="entry"><span class="sw" style="background:rgb(${rgb(coincident[0].colour).join(',')})"></span>${escapeHTML(say('Magnetic and chargeable coincidence'))} (${coincident.length})<div><small>${escapeHTML(say('Drawn solid: lower Shell opacity, under Display, to see them inside the shells.'))}</small></div></div>`;
+        // The deposit bodies shown share one entry: each is named by its label above it.
+        const deposits = meshes.filter((_, i) => visible[i] && isDeposit(i));
+        if (deposits.length)
+            html += `<div class="entry"><span class="sw" style="background:rgb(${rgb(deposits[0].colour).join(',')})"></span>${escapeHTML(say('Deposit-hypothesis bodies'))} (${deposits.length})<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model and that model's relative weight. Drawn solid: lower Shell opacity, under Display, to see them inside the shells."))}</small></div></div>`;
         const certain = (kind) => meshes.find((_, i) => visible[i] && S.bodies[i].certainty === kind);
         if (certain('core') || certain('widest')) {
             const swatch = (m) => m ? `<span class="sw" style="background:rgb(${rgb(m.colour).join(',')})"></span>` : '';

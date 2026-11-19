@@ -188,11 +188,14 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
     (chargeability, conductors and resistors), how certain the magnetic bodies are and where a
     magnetic and a chargeable body coincide, IP sections and lines, samples, zonation,
     historical holes with their logs, proposed holes classed and unclassed, trenches, a geological
-    map and sub-areas - shows no
+    map, sub-areas, and the bodies and maps of the deposit hypotheses - shows no
     English but its data names, in its tree, legends, labels, details, notes, tools, status bar
     and snapshot; the licence's names reach every heading, list and title they appear in."""
 
+    from shapely.geometry import box
+
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from tests.helpers import deposit_runs
     from tests.helpers.coincidence import joint_ip_run, magnetic_run
     from tests.helpers.proposed import (
         drill_run,
@@ -231,20 +234,46 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
     # bodies coincide, so the view draws a coincidence volume and how certain the magnetic
     # bodies are.
     ground = (E0 + 300.0, N0 - 275.0, 700.0)
+    ensemble = magnetic_run(
+        tmp_path / "mag-ensemble",
+        ground,
+        ((4, 8), (4, 8), (6, 9)),
+        members=lambda index, values: [values * factor for factor in np.linspace(0.6, 1.4, 9)],
+    )
+    # The south's magnetic body and a chargeable body west of it ranked by a deposit-hypotheses
+    # run, the chargeable one with a deposit model first, and a deposit-maps run over the licence.
+    ranked = joint_ip_run(
+        tmp_path / "joint-ranked",
+        (E0 - 150.0, N0 - 275.0, 700.0),
+        ((2, 13), (2, 13), (3, 9)),
+        epsg=EPSG,
+        graded=True,
+    )
+    hypotheses = deposit_runs.body_hypotheses_run(
+        tmp_path / "hypotheses",
+        deposit_runs.licence(
+            tmp_path, {"porphyry_cu_mo": 0.25, "cu_au_skarn": 0.25, "barren_lithology": 0.5}
+        ),
+        magnetic_runs=[ensemble],
+        ip_volume_runs=[ranked],
+        areas=[("South", box(E0 - 200, N0 - 300, E0 + 700, N0 + 100))],
+        levels={
+            "IP3D-01": {
+                "ip": ["chargeable_conductive"],
+                "host_rock": ["felsic_intrusive"],
+                "intrusion_proximity": ["inside"],
+            },
+            "G01-SCALAR-01": {"magnetic": ["direct"], "intrusion_proximity": ["remote"]},
+        },
+    )
+    maps = deposit_runs.deposit_maps_run(
+        tmp_path / "maps", (E0 - 200, N0 - 300, E0 + 700, N0 + 500), epsg=EPSG
+    )
     facts, out = _area_view(
         tmp_path,
         areas=True,
         translations=TRANSLATIONS,
-        more_magnetics=(
-            magnetic_run(
-                tmp_path / "mag-ensemble",
-                ground,
-                ((4, 8), (4, 8), (6, 9)),
-                members=lambda index, values: [
-                    values * factor for factor in np.linspace(0.6, 1.4, 9)
-                ],
-            ),
-        ),
+        more_magnetics=(ensemble,),
         drill_runs=[
             classed,
             unclassed,
@@ -266,12 +295,16 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
             joint_ip_run(
                 tmp_path / "joint-coincident", ground, ((7, 11), (4, 8), (6, 9)), epsg=EPSG
             ),
+            ranked,
         ],
         zonation_run=zonation_run(tmp_path / "zonation"),
         database_run=database,
+        deposit_hypotheses_run=hypotheses,
+        deposit_maps_run=maps,
     )
     assert facts["layers"]["pxrf_tracks"]["offered"] == ["Cu"]
     assert facts["layers"]["coincidence_volumes"] == 1 and facts["layers"]["certainty_shells"]
+    assert facts["layers"]["deposit_bodies"] == 2 and facts["layers"]["deposit_bodies_shown"] == 1
     scene = read_scene_payload(out / facts["html"])
     assert {body["quantity"] for body in scene["bodies"]} >= {
         "susceptibility",
@@ -293,6 +326,7 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
         *(volume["magnetic_body"]["id"] for volume in facts["coincidence"]["volumes"]),
         *(volume["chargeable_body"]["id"] for volume in facts["coincidence"]["volumes"]),
         *facts["coincidence"]["drawn"],
+        *(item["target"].rpartition(" ")[2] for item in facts["deposit_hypotheses"]["ranks"]),
         "L1",
         "L2",
         "Bruker",

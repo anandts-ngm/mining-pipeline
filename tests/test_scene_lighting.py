@@ -28,7 +28,7 @@ KEY_LIGHT = np.array([0.4, 0.3, 0.85]) / math.hypot(0.4, 0.3, 0.85)
 
 def legend_colours() -> dict[str, tuple[float, float, float]]:
     """Every colour a shell's swatch can take: each quantity's palette positions, each paled for
-    its widest extent, the coincidence colour, and the categorical palette."""
+    its widest extent, the coincidence and deposit-body colours, and the categorical palette."""
 
     colours = {}
     for quantity, (pair, levels) in SHELL_POSITIONS.items():
@@ -38,6 +38,7 @@ def legend_colours() -> dict[str, tuple[float, float, float]]:
             colours[f"{quantity} {position}"] = colour
             colours[f"{quantity} {position} widest"] = widest_colour(colour)
     colours["coincidence"] = tuple(color_ramps.hex_to_rgb(color_ramps.COINCIDENCE_COLOUR))
+    colours["deposit body"] = tuple(color_ramps.hex_to_rgb(color_ramps.DEPOSIT_BODY_COLOUR))
     for index, colour in enumerate(color_ramps.categorical_colours(10)):
         colours[f"categorical {index}"] = tuple(color_ramps.hex_to_rgb(colour))
     return colours

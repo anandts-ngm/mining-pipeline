@@ -183,6 +183,20 @@ PROPOSED_SURVEY_COLOURS = {"ip": "#550011", "magnetics": "#119966", "soil": "#ff
 #: the ground images' palettes (8 from RdBu_r's blues, 14 from the geophysics rainbow), which are
 #: drawn on the ground and not as solids.
 COINCIDENCE_COLOUR = "#40c8ff"
+#: The bodies a deposit-hypotheses run ranks, in every 3-D view: a lavender white, among the
+#: colours left farthest (CIEDE2000) from every solid and hole a view draws, since every hue is
+#: already a shell's, a hole's, a trench's or a survey's: 45 from the susceptibility and
+#: magnetisation amplitude shells, 35 from the chargeability shells' yellow, 47 from the
+#: conductors, 37 from the resistors, 62 and 37 from the chargeable ground's violet and rose, 34
+#: from the coincidence blue; 37 from the drilled traces' magenta, 34, 33 and 44 from the
+#: resource, exploration and unclassed holes; 43, 63 and 35 from the programme trenches, 42 from
+#: the historical trenches' brown, 78, 42 and 24 from the IP, magnetic and soil surveys, 42 from
+#: the licence boundary's red. It lies 21 from the nearest shell's widest extent, which is drawn
+#: faint and only with the certainty switched on, and near the hillshade's bright greys and the
+#: white middle of RdBu_r, which are drawn on the ground and not as solids. Whiter colours
+#: (#fff8ff, a channel at full strength) lie as far but are lit up to 1.44 from their swatch on
+#: the light's roll-off toward white, beyond the 1.4 every shell colour keeps.
+DEPOSIT_BODY_COLOUR = "#f0e8f8"
 
 #: Matplotlib's categorical palettes for classes without a legend of their own: the first up to
 #: ten classes, the second beyond.
