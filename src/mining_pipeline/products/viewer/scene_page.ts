@@ -404,9 +404,9 @@ function gridOn(drop: number){const arr: number[]=[];
  return {vb:positionBuffer(arr),count:arr.length/3};}
 const groundGrid=gridOn(0);
 const RL_TOP=TER?Math.max(TER.max,B.zmax):B.zmax,RL_STEP=niceStep(Math.max(1,RL_TOP-B.zmin)),rlTicks: number[]=[];
-// The floor is level at one elevation under everything drawn, on the ground grid's own lines:
-// with the ground grid and the RL post it closes a true-scale box to read positions and depths
-// against, wherever the camera stands. The RL post runs from it to the top of the ground.
+// The floor is level at one elevation under everything drawn: the bottom of a true-scale box
+// whose top is the ground grid, to read positions and depths against wherever the camera
+// stands. The RL post runs from it to the top of the ground.
 const FLOOR_RL=Math.floor(B.zmin/RL_STEP)*RL_STEP;
 for(let z=FLOOR_RL;z<=RL_TOP;z+=RL_STEP)rlTicks.push(z);
 const rlPost=(()=>{if(localHole||rlTicks.length<2)return null;const x=GEXT[0],y=GEXT[1],d=STEP*0.12,arr=[x,y,rlTicks[0],x,y,rlTicks[rlTicks.length-1]];rlTicks.forEach(z=>arr.push(x,y,z,x+d,y,z));return {vb:positionBuffer(arr),count:arr.length/3};})();
@@ -416,12 +416,15 @@ const FLOOR_M=(S.core_depth_m!=null&&isFinite(S.core_depth_m))?S.core_depth_m:0;
 // The floor is a reference, not where bodies stop, so the view says where they do.
 function floorNote(){return FLOOR_M>0?format("A level floor at RL {0} under everything drawn. Each body is contoured down to its own model's core depth ({1} m below ground for this view's magnetic models); a part whose base is flat there was cut by that limit, not by geology.",FLOOR_RL.toFixed(0),FLOOR_M.toFixed(0))
  :format("A level floor at RL {0} under everything drawn. Each body is contoured down to its own model's core depth; a part whose base is flat there was cut by that limit, not by geology.",FLOOR_RL.toFixed(0));}
-function gridAt(z: number){const arr: number[]=[];const seg=(x0: number,y0: number,x1: number,y1: number)=>arr.push(x0,y0,z,x1,y1,z);
- gridE.forEach(x=>seg(x,GEXT[1],x,GEXT[3]));gridN.forEach(y=>seg(GEXT[0],y,GEXT[2],y));
- seg(GEXT[0],GEXT[1],GEXT[2],GEXT[1]);seg(GEXT[2],GEXT[1],GEXT[2],GEXT[3]);
- seg(GEXT[2],GEXT[3],GEXT[0],GEXT[3]);seg(GEXT[0],GEXT[3],GEXT[0],GEXT[1]);
+// The floor is the box's bottom edge at its RL and its upright edges up to the ground grid's
+// corners, the corner the RL post stands on left to the post. A full grid of lines at the floor
+// repeated the ground grid's a kilometre lower, and in perspective the two sets never lie over
+// one another: the floor showed as a second, offset grid (the owner's report of 19 November
+// 2026). The ground grid's labels name the lines; the floor names its RL.
+function floorFrame(z: number){const arr: number[]=[];const corners=[[GEXT[0],GEXT[1]],[GEXT[2],GEXT[1]],[GEXT[2],GEXT[3]],[GEXT[0],GEXT[3]]];
+ corners.forEach(([x,y],i)=>{const [nx,ny]=corners[(i+1)%4];arr.push(x,y,z,nx,ny,z);if(!(rlPost&&i===0))arr.push(x,y,z,x,y,GZ(x,y));});
  return {vb:positionBuffer(arr),count:arr.length/3};}
-const floorGrid=localHole?null:gridAt(FLOOR_RL);
+const floorGrid=localHole?null:floorFrame(FLOOR_RL);
 let showFloor=true;
 // One dropper per measured part: a vertical line from its shallowest point up to the ground.
 const parts: ScenePart[]=[];
@@ -592,15 +595,16 @@ function drawLabels(){const host=document.getElementById('labels')!;const out: s
  function put(cls: string,text: unknown,pos: ScreenPoint | null,key?: string){if(!pos||pos.x<-80||pos.y<-40||pos.x>viewW+80||pos.y>viewH+40)return;
   const safe=(s: unknown)=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   out.push(`<div class="${cls}"${key?` data-inspect="${safe(key)}"`:''} style="left:${pos.x.toFixed(1)}px;top:${pos.y.toFixed(1)}px">${safe(SceneInspection.value(text)).replace(/&amp;deg;/g,'&deg;')}</div>`);}
+ // The RL post stands at the grid's south-west corner, so the grid lines through that corner
+ // are left unlabelled there: their labels sat on the post's RL ticks.
+ const atPost=(x: number,y: number)=>!!rlPost&&x===GEXT[0]&&y===GEXT[1];
  if(showGround){
-  gridE.forEach(x=>put('tick',(localHole?'X':letter('E'))+' '+x.toFixed(0),project(x,GEXT[1],GZ(x,GEXT[1]))));
-  gridN.forEach(y=>put('tick',(localHole?'Y':letter('N'))+' '+y.toFixed(0),project(GEXT[0],y,GZ(GEXT[0],y))));
+  gridE.forEach(x=>{if(!atPost(x,GEXT[1]))put('tick',(localHole?'X':letter('E'))+' '+x.toFixed(0),project(x,GEXT[1],GZ(x,GEXT[1])));});
+  gridN.forEach(y=>{if(!atPost(GEXT[0],y))put('tick',(localHole?'Y':letter('N'))+' '+y.toFixed(0),project(GEXT[0],y,GZ(GEXT[0],y)));});
   if(rlPost)rlTicks.forEach(z=>put('tick',`${say('RL')} ${z.toFixed(0)}`,project(GEXT[0],GEXT[1],z)));
   const mx=(GEXT[0]+GEXT[2])/2;
   put('ground',localHole?say('Relative origin plane — not observed ground'):TER?format('ground surface ({0}-{1} m)',TER.min.toFixed(0),TER.max.toFixed(0)):format('ground {0} m',SZ.toFixed(0)),
    project(mx,GEXT[3],GZ(mx,GEXT[3])));}
- // The floor lies on the ground grid's own lines, whose labels name them; the floor names only
- // its level, so no coordinate is labelled twice and none sits on the RL post's lowest tick.
  if(floorGrid&&showFloor){
   put('floor',`${say('Floor')} ${say('RL')} ${FLOOR_RL.toFixed(0)}`,project((GEXT[0]+GEXT[2])/2,GEXT[3],FLOOR_RL));}
  if(showDepths)parts.forEach((p,i)=>{if(!shown(p,i))return;

@@ -803,7 +803,10 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
     assert "Top m below ground" in html and "Base m below ground" in html
     assert "Test hole" in html and "Where this survey says to test" in html
     # A level floor at one RL closes the box the ground grid opens, named with its RL.
-    assert "floorGrid" in html and "say('Floor')" in html and "gridAt(FLOOR_RL)" in html
+    assert "floorGrid" in html and "say('Floor')" in html and "floorFrame(FLOOR_RL)" in html
+    # The floor is the box's outline and upright edges, not a second grid, and the ground grid
+    # leaves unlabelled the lines through the RL post's corner, where they sat on its ticks.
+    assert "gridAt(" not in html and "atPost(" in html
     # Magnetisation arrows are no longer the drill-hole colour.
     assert "cyan arrow" in html and "purple arrow" not in html
     assert "Left-drag: rotate" in html and "R: reset view" in html
