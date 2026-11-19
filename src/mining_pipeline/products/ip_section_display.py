@@ -186,7 +186,7 @@ class SectionCells:
         reach = section_interpolation.edges(
             self.centres, located, along, elevation,
             np.c_[holding["along_m"].to_numpy(float), holding["elevation_m"].to_numpy(float)],
-            held >= 0,
+            held >= 0, held,
         )  # fmt: skip
         drawn, own = {}, {}
         for column in columns:

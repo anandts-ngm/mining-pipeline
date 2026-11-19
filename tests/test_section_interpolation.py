@@ -65,7 +65,9 @@ def test_past_the_outermost_centres_a_point_is_drawn_from_its_cells_centre_line(
     cell = np.array([1.0, 1.0, 5.0, np.nan])
     located = mesh.locate(points[:, 0], points[:, 1])
     assert not located.inside.any()
-    reach = edges(mesh, located, points[:, 0], points[:, 1], centre, np.isfinite(cell))
+    reach = edges(
+        mesh, located, points[:, 0], points[:, 1], centre, np.isfinite(cell), [0, 0, 2, -1]
+    )
     out = drawn(located, values, cell, reach=reach)
     # Level with the top centres: between their 1 and 3. In line with the first column's
     # centres: between its 1 and 5. In the corner: the corner cell's centre, 5.
@@ -73,6 +75,42 @@ def test_past_the_outermost_centres_a_point_is_drawn_from_its_cells_centre_line(
     assert np.isnan(out[3])
     # With nothing to reach, a point keeps its cell's value, as it does in the cells' gaps.
     assert drawn(located, values, cell)[:3].tolist() == [1.0, 1.0, 5.0]
+
+
+def test_a_top_cell_standing_above_its_neighbours_is_drawn_on_from_the_edge_below_it():
+    """The model's top cells step with the terrain: the middle one stands 10 m above its
+    neighbours, so the triangles' upper edge runs down from its centre to theirs. The points
+    above that edge in its column are drawn as the edge directly below them is, varying along
+    the section with it, not as a block of the cell's value."""
+
+    step = 2.5
+    a, z = np.meshgrid(np.arange(0.0, 30.0, step) + step / 2, np.arange(980.0, 1010.0, step) + 1.25)
+    a, z = a.ravel(), z.ravel()
+    column = np.floor(a / 10.0).astype(int)
+    top = np.where(column == 1, 1010.0, 1000.0)
+    keep = z < top
+    a, z, column = a[keep], z[keep], column[keep]
+    # Two rows of 10 m cells under each column, the middle column a row higher.
+    base = np.where(column == 1, 990.0, 980.0)
+    row = np.floor((z - base) / 10.0).astype(int)
+    cell = column * 2 + row
+    centre = np.c_[column * 10.0 + 5.0, np.zeros(len(a)), base + 10.0 * row + 5.0]
+    value = 10.0 * column + row
+    out = cut_cells(
+        a, z, np.c_[a, np.zeros(len(a))], np.zeros(len(a), int), cell, centre, {"v": value},
+        step=step,
+    )["v"]  # fmt: skip
+    # In the middle top cell, above the edge from its centre (15, 1005) down to its
+    # neighbours' (5, 995) and (25, 995): each column's points share one value, and the
+    # columns differ, as the edge's values do.
+    upper = (column == 1) & (z > 1000.0) & ~np.isclose(a, 13.75) & ~np.isclose(a, 16.25)
+    by_column = {
+        round(x, 2): set(np.round(out[upper & np.isclose(a, x)], 9)) for x in np.unique(a[upper])
+    }
+    assert by_column and all(len(values) == 1 for values in by_column.values())
+    assert len({next(iter(values)) for values in by_column.values()}) == len(by_column)
+    # Nothing leaves the range of the cells around it, and every point is drawn.
+    assert np.isfinite(out).all() and value.min() <= out.min() <= out.max() <= value.max()
 
 
 def test_the_coarse_cells_at_a_models_depth_are_drawn_on_from_the_deepest_centres():

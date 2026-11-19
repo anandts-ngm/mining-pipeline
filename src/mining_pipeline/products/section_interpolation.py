@@ -19,8 +19,11 @@ interpolate between cells far apart.
 No triangle covers the half-cell between the outermost centres and the model's edge: under the
 ground, above the uppermost centres; at depth, below the deepest, where a model's cells are
 largest; and past the centres at a section's ends. A point there is drawn as the field is level
-with its own cell's centre, else in line with it, else at it (:func:`edges`, :func:`drawn`), so
-the drawing runs on from the edge of the triangles to the cell's edge without a step. Drawn in
+with its own cell's centre; else as its own column is drawn nearest it in its cell (above a top
+cell that stands higher than its neighbours, the triangles' edge directly below); else in line
+with its cell's centre (a column wholly past a section's last centres); else at it
+(:class:`Reach`, :func:`edges`, :func:`drawn`). The drawing thus runs on from the edge of the
+triangles to the cell's edge without a step. Drawn in
 its cell's own value instead, each such half-cell read as a block, the widest at depth, where a
 mesh's cells are coarse. Only a point that none of the three reaches keeps its cell's value, and a
 point no cell contains stays blank. Colour stretches, thresholds, depths of investigation and
@@ -44,6 +47,7 @@ __all__ = [
     "TOUCH_TOLERANCE_M",
     "Barycentric",
     "CentreMesh",
+    "Reach",
     "centre_mesh",
     "cut_cells",
     "drawn",
@@ -164,43 +168,121 @@ def centre_mesh(along, elevation, outline) -> CentreMesh:
     return CentreMesh(triangulation, kept)
 
 
+@dataclass(frozen=True)
+class Reach:
+    """Where the points of a section that lie in a cell but that no triangle used for drawing
+    reaches are drawn from (:func:`edges`, :func:`drawn`), in this order:
+
+    - ``level``: the field level with the point's cell's centre;
+    - the drawing at the nearest drawn point of the point's own column in its own cell:
+      ``order`` sorts the points by cell, column and elevation, and ``first`` and ``last`` give,
+      in that order, the bounds of each point's run of its cell and column;
+    - ``in_line``: the field in line with the cell's centre, for a column wholly past a
+      section's last centres;
+    - ``at``: the field at the cell's centre.
+
+    Each of ``level``, ``in_line`` and ``at`` is the indices of the points it moves and where
+    those lie among the centres."""
+
+    level: tuple[np.ndarray, Barycentric]
+    order: np.ndarray
+    first: np.ndarray
+    last: np.ndarray
+    elevation: np.ndarray
+    in_line: tuple[np.ndarray, Barycentric]
+    at: tuple[np.ndarray, Barycentric]
+
+
 def edges(
-    mesh: CentreMesh, located: Barycentric, along, elevation, centre, held
-) -> tuple[tuple[np.ndarray, Barycentric], ...]:
+    mesh: CentreMesh, located: Barycentric, along, elevation, centre, held, cell
+) -> Reach | None:
     """Where the points of a section that lie in a cell (``held``) but that no triangle used for
-    drawing reaches (``located``, :meth:`CentreMesh.locate`) are drawn from: level with their
-    cell's centre, then in line with it, then at it. ``along`` and ``elevation`` are the points'
-    places in the section and ``centre`` their cells' centres there, (along, elevation) per point.
-    Returns, per try, the indices of the points it moves and where those lie among the centres,
-    for :func:`drawn`."""
+    drawing reaches (``located``, :meth:`CentreMesh.locate`) are drawn from (:class:`Reach`).
+    ``along`` and ``elevation`` are the points' places in the section (on a grid, so a column's
+    points share their ``along``), ``centre`` their cells' centres there, (along, elevation) per
+    point, and ``cell`` the cell holding each. ``None`` where every point is reached.
+
+    A model's top cells step with the terrain: where one stands above its neighbours, the
+    triangles' upper edge runs down from its centre to theirs, and the points above that edge in
+    its column do not lie level with its centre inside any triangle. The edge directly below
+    them, in their own column, varies along the section as the centres do; their cell's value
+    would be a block, and the field in line with the centre would not join the edge below."""
 
     along = np.ravel(np.asarray(along, float))
     elevation = np.ravel(np.asarray(elevation, float))
     centre = np.asarray(centre, float).reshape(-1, 2)
+    cell = np.ravel(np.asarray(cell))
     index = np.flatnonzero(np.ravel(np.asarray(held, bool)) & ~located.inside)
     if not len(index):
-        return ()
-    level = (along[index], centre[index, 1])
-    in_line = (centre[index, 0], elevation[index])
-    at = (centre[index, 0], centre[index, 1])
-    return tuple((index, mesh.locate(*place)) for place in (level, in_line, at))
+        return None
+    order = np.lexsort((elevation, along, cell))
+    starts = np.flatnonzero(
+        np.r_[True, (cell[order][1:] != cell[order][:-1]) | (along[order][1:] != along[order][:-1])]
+    )
+    run = np.cumsum(np.isin(np.arange(len(order)), starts)) - 1
+    ends = np.r_[starts[1:], len(order)] - 1
+    return Reach(
+        level=(index, mesh.locate(along[index], centre[index, 1])),
+        order=order,
+        first=starts[run],
+        last=ends[run],
+        elevation=elevation[order],
+        in_line=(index, mesh.locate(centre[index, 0], elevation[index])),
+        at=(index, mesh.locate(centre[index, 0], centre[index, 1])),
+    )
 
 
-def drawn(located: Barycentric, values, cell_values, *, log: bool = False, reach=()) -> np.ndarray:
+def _from_column(between: np.ndarray, held: np.ndarray, reach: Reach) -> np.ndarray:
+    """``between`` with each held point it leaves blank given the drawing at the nearest drawn
+    point of its own column in its own cell (:class:`Reach`), where there is one."""
+
+    sorted_values = between[reach.order]
+    drawn_here = np.isfinite(sorted_values)
+    gap = held[reach.order] & ~drawn_here
+    if not gap.any() or not drawn_here.any():
+        return between
+    positions = np.arange(len(sorted_values))
+    below = np.maximum.accumulate(np.where(drawn_here, positions, -1))
+    above = np.minimum.accumulate(np.where(drawn_here, positions, len(positions))[::-1])[::-1]
+    below = np.where(below >= reach.first, below, -1)
+    above = np.where(above <= reach.last, above, -1)
+    z = reach.elevation
+    far = np.inf
+    to_below = np.where(below >= 0, np.abs(z - z[np.maximum(below, 0)]), far)
+    to_above = np.where(above >= 0, np.abs(z[np.maximum(above, 0)] - z), far)
+    nearest = np.where(to_below <= to_above, below, above)
+    taken = gap & (nearest >= 0)
+    out = between.copy()
+    out[reach.order[taken]] = sorted_values[nearest[taken]]
+    return out
+
+
+def drawn(
+    located: Barycentric, values, cell_values, *, log: bool = False, reach: Reach | None = None
+) -> np.ndarray:
     """A field as drawn at points :func:`CentreMesh.locate` placed: interpolated between the
     centres around each point (``values``, one per centre; in log10 where ``log``); where no
-    triangle used for drawing holds it, or a centre around it holds no value, as the field is
-    where ``reach`` (:func:`edges`) moves it, by the first of its tries that gives a value; and
-    only then the value of the cell that contains it (``cell_values``, one per point). A point no
+    triangle used for drawing holds it, or a centre around it holds no value, as ``reach``
+    (:class:`Reach`, :func:`edges`) draws it: level with its cell's centre, else as its column
+    is drawn nearest it in its cell, else in line with its cell's centre, else at it; and only
+    then the value of the cell that contains it (``cell_values``, one per point). A point no
     cell contains (NaN in ``cell_values``) stays blank."""
 
     cell_values = np.ravel(np.asarray(cell_values, float))
     between = located.interpolate(values, log=log)
-    for index, moved in reach:
+    held = np.isfinite(cell_values)
+
+    def fill(moves: tuple[np.ndarray, Barycentric]) -> None:
+        index, moved = moves
         empty = ~np.isfinite(between[index])
         if empty.any():
             between[index[empty]] = moved.interpolate(values, log=log)[empty]
-    held = np.isfinite(cell_values)
+
+    if reach is not None:
+        fill(reach.level)
+        between = _from_column(between, held, reach)
+        fill(reach.in_line)
+        fill(reach.at)
     return np.where(held & np.isfinite(between), between, cell_values)
 
 
@@ -297,7 +379,7 @@ def cut_cells(
         located = mesh.locate(along[pick], elevation[pick])
         reach = edges(
             mesh, located, along[pick], elevation[pick], np.c_[place, centre[first, 2]][node],
-            np.ones(len(pick), bool),
+            np.ones(len(pick), bool), node,
         )  # fmt: skip
         for name, values in columns.items():
             out[name][pick] = drawn(
