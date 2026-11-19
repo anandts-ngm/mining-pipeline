@@ -535,6 +535,7 @@ def execute(
         return _no_hole(
             Path(output), spec, drill, runs, values, compiled, drilling, decided, unconfirmed
         )
+    common = _common_facts(spec, runs, values, compiled, drilling, decided, unconfirmed, drill)
     realised = realised_values(drill, drill_id)
     rule = Decision(**values.decision_rule())
     targets = _targets(values, rule, _evidence_held(hypotheses))
@@ -550,16 +551,22 @@ def execute(
             found, tested, targets, realised, drilling, decided
         )
     facts = {
-        **_common_facts(spec, runs, values, compiled, drilling, decided, unconfirmed),
+        **common,
         "not_worth_drilling": holes.loc[holes["hole_class"] == CLASSES[2], "hole_id"].tolist(),
         **basis,
     }
     return product.write_hole_values(Path(output), holes=holes, targets=target_rows, facts=facts)
 
 
-def _common_facts(spec, runs, values, compiled, drilling, decided, unconfirmed) -> dict[str, Any]:
+def _common_facts(
+    spec, runs, values, compiled, drilling, decided, unconfirmed, drill: Path
+) -> dict[str, Any]:
     """What every valuation records, whatever its basis: the runs, the economic inputs' status,
-    the go rule, the drilling costs, the licence and which target volumes are decided."""
+    the go rule, the drilling costs, the licence, which target volumes are decided and what the
+    drilled holes say of the drill calculation's target model (``target_model_test``, ``None``
+    where it tested none)."""
+
+    from mining_pipeline.products.drill_model_test import facts, read_target_test
 
     status = (
         f"PROVISIONAL: {len(unconfirmed)} economic inputs await the owner's confirmation"
@@ -579,6 +586,7 @@ def _common_facts(spec, runs, values, compiled, drilling, decided, unconfirmed) 
         },
         "licence": {"path": compiled.paths.get("licence"), "barren": compiled.barren},
         "target_volumes_decided": decided,
+        "target_model_test": facts(read_target_test(Path(drill) / "07_holdout")),
     }
 
 
@@ -593,7 +601,7 @@ def _no_hole(output, spec, drill, runs, values, compiled, drilling, decided, unc
 
     why = why_no_hole(Path(drill))
     facts = {
-        **_common_facts(spec, runs, values, compiled, drilling, decided, unconfirmed),
+        **_common_facts(spec, runs, values, compiled, drilling, decided, unconfirmed, drill),
         "not_worth_drilling": [],
         "basis": "no hole",
         "method": [

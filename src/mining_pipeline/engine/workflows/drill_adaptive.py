@@ -159,6 +159,8 @@ def _plan(ctx: Context, model, designs, candidates, reward, settings, *, why: st
         "basis": "Probabilities and values are over the stated plausible realisations and the "
         "logging channel the designs were scored with; none is a probability of discovery, and "
         "nothing is a resource.",
+        # What the drilled holes say of the realisations the plan is drawn over.
+        "target_model_test": ctx.target_test,
     }
     if eced:
         record["lookahead"] = {**record["lookahead"], "method": list(METHOD)}

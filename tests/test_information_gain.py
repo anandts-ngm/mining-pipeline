@@ -404,9 +404,9 @@ def test_a_target_mineralised_less_often_than_the_ground_outside_it_reads_worse_
     assert record["worse_than_chance"] and record["implied_reliability"] is None
     assert "worse than chance" in record["basis"]
     # The run's note says so too, in place of an implied reliability.
-    from mining_pipeline.engine.workflows.drill_targeting import _reading_note
+    from mining_pipeline.core.drilling.information import reading_note
 
-    note = _reading_note(record)
+    note = reading_note(record)
     assert "The target reads worse than chance" in note and "implied reliability" not in note
     assert "2.0 of 40.0 intervals' worth inside the target and 40.0 of 160.0 outside it" in note
 

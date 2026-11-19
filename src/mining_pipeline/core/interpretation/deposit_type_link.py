@@ -23,10 +23,18 @@ method, nothing for a type without commodities, and nothing, recorded as not val
 the run does not value, as the value run counts them. A realisation whose target is absent from
 a target volume holds no deposit there (:func:`held_in_regions`). With economics off the
 realisations carry their types alone: no value run is read and no deposit is drawn.
+
+Where the drilled holes falsify every one of the link's leading deposit types against the null
+(``target_test``), the realisations are drawn again from the next types of the run's weights
+(:class:`Rejuvenation`, :func:`rejuvenation`): reserve hypotheses taken up when the current ones
+fail, as the rejuvenation step of the hierarchical exploration code behind Mern et al. (2024,
+arXiv:2410.10610; Corso, HierarchicalMineralExploration.jl) takes them up, rather than carrying
+on with failed models.
 """
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -45,10 +53,12 @@ __all__ = [
     "DepositTypeLink",
     "LinkedSource",
     "LinkedTypes",
+    "Rejuvenation",
     "TypeValuation",
     "held_in_regions",
     "linked_types",
     "realisation_deposits",
+    "rejuvenation",
     "type_prior",
 ]
 
@@ -97,6 +107,17 @@ class LinkedSource(Contract):
         return self
 
 
+class Rejuvenation(Contract):
+    """When and how far the link's deposit types are renewed (``targets.deposit_types.
+    rejuvenation``, laid by the processing standard wherever a link is declared): where the holes
+    falsify every one of the ``leading`` highest-weighted deposit types, the realisations are
+    drawn again from at most ``reserve`` of the next types by the run's weights."""
+
+    leading: int = Field(ge=1)
+    reserve: int = Field(ge=1)
+    basis: str = ""
+
+
 class DepositTypeLink(Contract):
     """The ``targets.deposit_types`` block of a drill specification.
 
@@ -110,6 +131,8 @@ class DepositTypeLink(Contract):
     default, or ``off``) says whether the realisations also hold the value run's deposits, from
     which the drill calculation values its holes and draws an economic contingent plan; with
     ``off`` the value run is named but not read, and the calculation is geological alone.
+    ``rejuvenation`` says when the types are renewed after the holes falsify the leading ones;
+    without it they never are.
     """
 
     hypotheses: str = Field(min_length=1)
@@ -120,6 +143,7 @@ class DepositTypeLink(Contract):
     sources: dict[str, LinkedSource] = Field(min_length=1)
     economics: Literal["on", "off"]
     basis: str = Field(min_length=1)
+    rejuvenation: Rejuvenation | None = None
 
 
 @dataclass(frozen=True)
@@ -190,6 +214,105 @@ class LinkedTypes:
             },
             "basis": self.block.basis,
         }
+
+    def ranked(self) -> list[str]:
+        """The deposit types other than the barren model, highest prior first (by name where
+        two are equal), the order the run's weights put them in."""
+
+        prior = dict(zip(self.types.names, self.types.prior.tolist(), strict=True))
+        return sorted((name for name in prior if name != self.barren), key=lambda k: (-prior[k], k))
+
+    def restricted(self, names: Sequence[str]) -> LinkedTypes:
+        """The link drawing only ``names`` (and the barren model where it is a type), each by its
+        weight among them; the linked sources keep each type's rows and the valuations theirs."""
+
+        wanted = set(names)
+        kept = [
+            k
+            for k, name in enumerate(self.types.names)
+            if name in wanted or (name == self.barren and self.block.include_barren)
+        ]
+        chosen = tuple(self.types.names[k] for k in kept)
+        types = DepositTypes(
+            chosen,
+            self.types.prior[kept],
+            {
+                source: {group: np.asarray(rows)[kept] for group, rows in groups.items()}
+                for source, groups in self.types.linked.items()
+            },
+        )
+        return dataclasses.replace(
+            self,
+            types=types,
+            valuations={k: v for k, v in self.valuations.items() if k in chosen},
+        )
+
+
+def rejuvenation(link: LinkedTypes, verdicts: Mapping[str, str]) -> dict[str, Any]:
+    """Whether the holes falsify every leading deposit type of ``link``, and which types to draw
+    instead, by the link's :class:`Rejuvenation` and each type's verdict against the null
+    (``verdicts`` by type name, ``target_test``'s; a type absent is untested).
+
+    The leading types are the ``leading`` highest-weighted ones other than the barren model.
+    Only where every one of them is falsified are the types renewed: the next types by weight
+    are taken up in order, a type the holes also falsify passed over and named, until
+    ``reserve`` are taken. A type the holes could not test may be taken up, and is named so.
+    ``triggered`` is False, with why, where nothing changes; otherwise ``drawn`` lists the types
+    the realisations are drawn from (the barren model among them where it is a type) and
+    ``prior`` their weights.
+    """
+
+    settings = link.block.rejuvenation
+    if settings is None:
+        return {"triggered": False, "why": "the link declares no rejuvenation"}
+    order = link.ranked()
+    leading = order[: settings.leading]
+    record: dict[str, Any] = {
+        "leading": leading,
+        "leading_verdicts": {name: verdicts.get(name, "untested") for name in leading},
+        "settings": settings.model_dump(),
+    }
+    if any(verdicts.get(name) != "falsified" for name in leading):
+        return {
+            **record,
+            "triggered": False,
+            "why": "the holes do not falsify every leading deposit type against the null",
+        }
+    taken: list[str] = []
+    passed: list[str] = []
+    for name in order[settings.leading :]:
+        if len(taken) == settings.reserve:
+            break
+        (passed if verdicts.get(name) == "falsified" else taken).append(name)
+    record.update(
+        triggered=bool(taken),
+        brought_in=taken,
+        brought_in_verdicts={name: verdicts.get(name, "untested") for name in taken},
+        passed_over_as_falsified=passed,
+        left_out_beyond_reserve=[
+            name for name in order[settings.leading :] if name not in {*taken, *passed}
+        ],
+    )
+    if not taken:
+        record["why"] = (
+            "the holes falsify every leading deposit type, and no other type of the run's "
+            "weights is left that they do not falsify, so the realisations keep the leading types"
+        )
+        return record
+    prior = dict(zip(link.types.names, link.types.prior.tolist(), strict=True))
+    drawn = [
+        name
+        for name in link.types.names
+        if name in taken or (name == link.barren and link.block.include_barren)
+    ]
+    total = sum(prior[name] for name in drawn)
+    record.update(
+        why=f"the holes falsify the leading deposit types {', '.join(leading)} against the "
+        f"null, so the realisations are drawn from the next {len(taken)} by the run's weights",
+        drawn=drawn,
+        prior={name: prior[name] / total for name in drawn},
+    )
+    return record
 
 
 def type_prior(

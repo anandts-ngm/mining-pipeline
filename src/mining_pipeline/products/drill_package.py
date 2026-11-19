@@ -1,7 +1,9 @@
 """A drill design package from a finished drill calculation: one PDF with a PNG of every page and
 the standard outputs of every package beside them (``products.drill_package_outputs``).
 
-Pages, in order: a summary, a design page per drawn hole, the design table, the blind back-test
+Pages, in order: a summary (opening with the target model's test against the drilled holes
+where they falsify it, ``drill_model_test``), a design page per drawn hole, the design table,
+the blind back-test
 where the run made one (``drill_backtest_page``), the plan, the long
 sections (``drill_package_long``: along the IP lines and through the target volumes no line
 passes over), each on a page of chargeability, one of resistivity and one of magnetic
@@ -42,6 +44,7 @@ from mining_pipeline.core.drilling.package_scene import (
 )
 from mining_pipeline.core.drilling.package_trenches import drill_view
 from mining_pipeline.products import (
+    drill_model_test,
     drill_package_outputs,
     drill_package_surveys,
     drill_package_trenches,
@@ -211,6 +214,12 @@ def write_package(
     stem = S.stem
     package_stem = f"{stem}_Drill_Design_Package"
     table, survey, along = design_rows(S)
+    tested = drill_model_test.read_target_test(S.design_root / "07_holdout")
+    if tested is not None and len(table):
+        table = table.assign(
+            target_model_verdict=tested["verdict"],
+            targets_supported=drill_model_test.supported(tested),
+        )
     # The tables keep the names the design pages give them.
     tables: dict[str, tuple[pd.DataFrame, str]] = {}
     if S.designs:
@@ -234,7 +243,7 @@ def write_package(
     )
     pages = [
         (fig, f"{stem}_Summary_{i + 1}.png")
-        for i, fig in enumerate(text_pages(title, summary_lines(S, trench_line)))
+        for i, fig in enumerate(text_pages(title, summary_lines(S, trench_line, tested)))
     ]
     if not S.designs:
         why = drill_package_trenches.no_hole_lines(S)
@@ -246,7 +255,7 @@ def write_package(
         # full label opens the page body.
         design = text_pages(
             f"{S.title}: {d['name']} - design{S.at}",
-            [d["label"] + S.at, "", *design_lines(S, d)],
+            [d["label"] + S.at, *drill_model_test.design_lines(tested), "", *design_lines(S, d)],
             size=6.8,
         )
         pages += [
@@ -322,6 +331,7 @@ def write_package(
         D, folder, package_stem, table=table, survey=survey, tables=tables, files=provenance[1]
     )
     facts = package_facts(D, pdf_path, png, gpkg_layers, hole_data, trench_package=trenched)
+    facts["target_model_test"] = drill_model_test.facts(tested)
     facts["joint_ip_models"] = joint_facts(D, longs, list(sections.values()))
     if background is not None:
         facts["background"] = background.record()
@@ -666,11 +676,18 @@ def run_lines(S: PackageScene, specification: str = "hole specification") -> lis
     )
 
 
-def summary_lines(S: PackageScene, trenches: list[str] | tuple[str, ...] = ()) -> list[str]:
+def summary_lines(
+    S: PackageScene, trenches: list[str] | tuple[str, ...] = (), tested: dict | None = None
+) -> list[str]:
     """The summary page's lines; ``trenches`` is the line naming the area's trench package
-    (``drill_package_trenches.trench_package_line``)."""
+    (``drill_package_trenches.trench_package_line``), and ``tested`` the run's target model
+    against the null (``drill_model_test``), which opens the page where the holes falsify it."""
 
-    out = run_lines(S)
+    verdict = drill_model_test.summary_lines(tested, _wrap)
+    if drill_model_test.falsified(tested):
+        out = [*verdict[1:], "", *run_lines(S)]
+    else:
+        out = run_lines(S) + verdict
     if not S.designs:
         return (
             out

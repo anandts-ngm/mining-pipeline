@@ -40,6 +40,7 @@ __all__ = [
     "log_likelihoods",
     "logging_channel",
     "read_logs",
+    "reading_note",
     "unique_patterns",
 ]
 
@@ -466,6 +467,36 @@ def logging_channel(
         **support,
         "basis": basis,
     }
+
+
+def reading_note(reading: dict[str, Any]) -> str:
+    """How the information gains read a logged bin, and where that came from, in words."""
+
+    rates = (
+        f"a bin inside a realisation's target logged mineralised with probability "
+        f"{reading['on_target']:.3f} and any other bin with {reading['off_target']:.3f}"
+    )
+    if reading["target_reading"] != "fitted":
+        return f"Information gains read {rates}. {reading['basis']}"
+    estimated = (
+        f"Information gains read {rates}, estimated on {reading['intervals']} withheld drilled "
+        f"intervals ({reading['mineralised_intervals']} mineralised): "
+        f"{reading['target_support_mineralised']:.1f} of {reading['target_support']:.1f} "
+        f"intervals' worth inside the target and {reading['outside_support_mineralised']:.1f} "
+        f"of {reading['outside_support']:.1f} outside it, each shrunk towards the declared "
+        f"{reading['declared_on_target']:.3f} and {reading['declared_base_rate']:.3f} by "
+        f"{reading['prior_count']:g} intervals."
+    )
+    if reading["worse_than_chance"]:
+        return (
+            f"{estimated} The target reads worse than chance, mineralised less often inside it "
+            "than outside; the gains still measure how far the logs set the interpretations "
+            "apart."
+        )
+    return (
+        f"{estimated} The implied reliability is {reading['implied_reliability']:.3f} against "
+        f"the declared {reading['declared_reliability']:g}."
+    )
 
 
 def joint_predictions(*holes):
