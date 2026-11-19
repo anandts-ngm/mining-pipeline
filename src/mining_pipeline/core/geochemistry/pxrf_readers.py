@@ -88,17 +88,19 @@ def csv_source_records(
     separator: str = ",",
     skiprows: int = 0,
     content: bytes | None = None,
+    header: bool = True,
 ) -> list[int | None]:
     """Match pandas' retained rows to logical CSV records, including skipped blank records.
 
     ``content`` is the byte snapshot pandas parsed, when the caller read the file once; the
     records are then located in those bytes rather than in whatever the path holds now.
+    ``header`` is whether the first record names the columns rather than holding a row.
     """
     import csv
     from io import BytesIO, TextIOWrapper
 
     records: list[int | None] = []
-    header_seen = False
+    header_seen = not header
     opened = (
         TextIOWrapper(BytesIO(content), encoding="utf-8-sig", newline="")
         if content is not None
@@ -484,35 +486,235 @@ def without_repeated_headers(frame):
     return frame.loc[~repeated]
 
 
+def csv_dialect(path: Path) -> tuple[str, int]:
+    """The separator a CSV export's records use, and how many lines precede the first record.
+
+    A spreadsheet's export may name its separator on a line of its own (``sep=;``), which is
+    skipped. Otherwise the separator is a tab where it splits the first line into more fields
+    than a comma does: the Vanta app can write its export tab-separated under a ``.csv`` name,
+    which read with commas is a single column.
+    """
+
+    import csv
+
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        first = source.readline().rstrip("\r\n")
+    if first.strip().casefold().startswith("sep="):
+        return first.strip()[4:], 1
+
+    def width(separator: str) -> int:
+        return len(next(csv.reader([first], delimiter=separator), []))
+
+    return ("\t", 0) if width("\t") > width(",") else (",", 0)
+
+
+class VantaLayoutError(PXRFError):
+    """A Vanta export written without its header row whose rows no single known layout holds."""
+
+
+#: The fields every Vanta export writes before its elements, the fields it writes for each
+#: element, and those after its elements, before one ``Real Time`` per beam of its method.
+_VANTA_LEADING = (
+    "Instrument Serial Num",
+    "Reading #",
+    "Date",
+    "Time",
+    "Method Name",
+    "User Factor Name",
+    "Test Label",
+    "Collimation Status",
+    "Latitude",
+    "Longitude",
+    " Units",
+)
+_VANTA_ELEMENT_FIELDS = (
+    "Compound",
+    "Compound Level",
+    "Compound Error",
+    "Concentration",
+    "Error1s",
+    "User Factor Slope",
+    "User Factor Offset",
+)
+_VANTA_TRAILING = ("Sample ID", "Project No.", "Sample Type", "Operator", "Notes")
+_NUMBER = re.compile(r"^-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?$")
+
+
+@dataclass(frozen=True)
+class VantaLayout:
+    """The columns a Vanta export writes under one method: the method's ``elements``, separated
+    by spaces, in the order it reports them, and one beam time for each of its ``beams``.
+
+    An export saved without its header row is read only where its rows fit exactly one known
+    layout (:data:`VANTA_LAYOUTS`): the width, the method each row names, and a number or a
+    ``<LOD`` in every concentration, error and beam-time field. Nothing in such a row names its
+    elements, so a layout is known only from the header the instrument wrote under that method.
+    """
+
+    method: str
+    elements: str
+    beams: int
+    basis: str
+
+    @property
+    def columns(self) -> list[str]:
+        return [
+            *_VANTA_LEADING,
+            *(
+                f"{element} {name}"
+                for element in self.elements.split()
+                for name in _VANTA_ELEMENT_FIELDS
+            ),
+            *_VANTA_TRAILING,
+            *(f"Real Time {beam}" for beam in range(1, self.beams + 1)),
+        ]
+
+    def holds(self, rows: list[list[str]]) -> bool:
+        """Whether every row is a reading written in this layout (a blank last field, which
+        a trailing separator leaves, aside)."""
+
+        columns = self.columns
+        width = len(columns)
+        numeric = [
+            index
+            for index, name in enumerate(columns)
+            if name.endswith((" Concentration", " Error1s")) or name.startswith("Real Time")
+        ]
+        for row in rows:
+            cells = [cell.strip() for cell in row]
+            if len(cells) == width + 1 and not cells[-1]:
+                cells = cells[:-1]
+            if len(cells) != width or cells[4] != self.method:
+                return False
+            if not (cells[0].isdigit() and cells[1].isdigit() and ppm_per_unit(cells[10])):
+                return False
+            for index in numeric:
+                cell = cells[index]
+                if cell and not (_NUMBER.match(cell) or cell.startswith("<")):
+                    return False
+        return True
+
+
+#: The Vanta export layouts known from the headers the instruments wrote: the GeoChem
+#: three-beam method of Vanta 801119 and the two-beam method of Vanta 804716.
+VANTA_LAYOUTS: tuple[VantaLayout, ...] = (
+    VantaLayout(
+        "GeoChem(3)",
+        "Mg Al Si P S K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn As Se Rb Sr "
+        "Y Zr Nb Mo Pd Ag Cd Sn Sb Ba La Ce Pr Nd W Au Hg Pb Bi Th U LE",
+        3,
+        "the header of Vanta 801119's GeoChem(3) exports",
+    ),
+    VantaLayout(
+        "GeoChem(2) - Full (Au)",
+        "Mg Al Si P S K Ca Ti V Cr Mn Fe Co Ni Cu Zn As Se Rb Sr Y "
+        "Zr Nb Mo Pd Ag Cd Sn Sb Ba La Ce Pr Nd Ta W Au Hg Pb Bi Th U LE",
+        2,
+        "the header of Vanta 804716's GeoChem(2) - Full (Au) exports",
+    ),
+)
+
+_DATE = re.compile(r"^\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}$")
+_TIME = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?$")
+
+
+def headerless_vanta_layout(rows: list[list[str]], name: str) -> VantaLayout | None:
+    """The known layout of a Vanta export written without its header row.
+
+    ``None`` where the first row is not a Vanta reading (serial and reading numbers, a date and
+    a time), so the file is no such export. Otherwise exactly one known layout must hold every
+    row, and the export is refused, with the reason, where none does or several do.
+    """
+
+    first = [cell.strip() for cell in rows[0]] if rows else []
+    if not (
+        len(first) > len(_VANTA_LEADING)
+        and first[0].isdigit()
+        and first[1].isdigit()
+        and _DATE.match(first[2])
+        and _TIME.match(first[3])
+    ):
+        return None
+    holding = [layout for layout in VANTA_LAYOUTS if layout.holds(rows)]
+    if len(holding) == 1:
+        return holding[0]
+    widths = sorted({len(row) for row in rows})
+    methods = sorted({row[4].strip() for row in rows if len(row) > 4})
+    known = "; ".join(f"{layout.method}, {len(layout.columns)} fields" for layout in VANTA_LAYOUTS)
+    if holding:
+        raise VantaLayoutError(
+            f"{name} has no header row, and its rows fit {len(holding)} known Vanta layouts "
+            f"({', '.join(layout.basis for layout in holding)}), whose elements stand in "
+            "different orders, so which column holds which element cannot be told"
+        )
+    raise VantaLayoutError(
+        f"{name} has no header row, and its rows ({'/'.join(map(str, widths))} fields, method "
+        f"{', '.join(methods)}) fit no known Vanta export layout ({known}), so which column "
+        "holds which element cannot be told"
+    )
+
+
+def _read_csv_frame(path: Path):
+    """A CSV export's table: under its header row, or, for a Vanta export written without
+    one, under its known layout's columns (:func:`headerless_vanta_layout`)."""
+
+    import csv
+
+    import pandas as pd
+
+    separator, preamble = csv_dialect(path)
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        rows = [
+            row
+            for row in list(csv.reader(source, delimiter=separator))[preamble:]
+            if any(cell.strip() for cell in row)
+        ]
+    layout = headerless_vanta_layout(rows, path.name)
+    names = None
+    if layout is not None:
+        names = layout.columns
+        # A trailing separator leaves one more, blank, field on a row.
+        widest = max(len(row) for row in rows)
+        names += [f"__blank_{index}" for index in range(widest - len(names))]
+    frame = pd.read_csv(
+        path,
+        encoding="utf-8-sig",
+        sep=separator,
+        skiprows=preamble,
+        header=None if names else "infer",
+        names=names,
+        index_col=False if names else None,
+    )
+    if names:
+        frame = frame.drop(columns=[column for column in names if column.startswith("__blank_")])
+    return without_repeated_headers(
+        _source_frame(
+            frame,
+            "csv",
+            records=csv_source_records(
+                path,
+                len(frame),
+                separator=separator,
+                skiprows=preamble,
+                header=names is None,
+            ),
+        )
+    )
+
+
 def _read_frame(path: Path, sheet: str | None = None):
     """The readings table of a CSV export or of a workbook's first (or named) sheet."""
 
     import pandas as pd
 
+    from mining_pipeline.core.datasets.spreadsheets import open_workbook
+
     try:
         if path.suffix.casefold() == ".csv":
             if sheet is not None:
                 raise PXRFError(f"{path.name} is a CSV export and has no sheet {sheet!r}")
-            with path.open(encoding="utf-8-sig") as source:
-                first = source.readline().strip()
-            separator = first[4:] if first.casefold().startswith("sep=") else ","
-            preamble = first.casefold().startswith("sep=")
-            frame = pd.read_csv(
-                path,
-                encoding="utf-8-sig",
-                sep=separator,
-                skiprows=1 if preamble else 0,
-            )
-            return without_repeated_headers(
-                _source_frame(
-                    frame,
-                    "csv",
-                    records=csv_source_records(
-                        path, len(frame), separator=separator, skiprows=1 if preamble else 0
-                    ),
-                )
-            )
-        with pd.ExcelFile(path) as workbook:
+            return _read_csv_frame(path)
+        with open_workbook(path) as workbook:
             names = [str(name) for name in workbook.sheet_names]
             if sheet is not None and sheet not in names:
                 raise PXRFError(f"pXRF workbook {path.name} has no sheet {sheet!r}; it has {names}")
@@ -638,8 +840,10 @@ def read_screening_workbook(path: str | Path, *, projected_epsg: int | None = No
     if path.suffix.casefold() != ".csv" and (not columns or frame.empty):
         import pandas as pd
 
+        from mining_pipeline.core.datasets.spreadsheets import open_workbook
+
         try:
-            workbook = pd.ExcelFile(path)
+            workbook = open_workbook(path)
         except Exception as exc:  # noqa: BLE001 - converted to the reader's domain error below
             raise PXRFError(f"cannot inspect pXRF workbook {path.name}: {exc}") from exc
         try:
@@ -780,9 +984,11 @@ def read_declared_unit_workbook(
     import numpy as np
     import pandas as pd
 
+    from mining_pipeline.core.datasets.spreadsheets import open_workbook
+
     path = Path(path)
     try:
-        workbook = pd.ExcelFile(path)
+        workbook = open_workbook(path)
     except Exception as exc:  # noqa: BLE001
         raise PXRFError(f"cannot inspect pXRF workbook {path.name}: {exc}") from exc
     try:
@@ -885,6 +1091,8 @@ def _read_native_element_table(
     import numpy as np
     import pandas as pd
 
+    from mining_pipeline.core.datasets.spreadsheets import open_workbook
+
     path = Path(path)
     factor = None
     if native_unit is not None:
@@ -897,14 +1105,18 @@ def _read_native_element_table(
             "and no value of such a table is read"
         )
     try:
-        workbook = pd.ExcelFile(path)
+        workbook = open_workbook(path)
     except Exception as exc:  # noqa: BLE001
         raise PXRFError(f"cannot inspect pXRF workbook {path.name}: {exc}") from exc
     try:
         frame = None
         element_columns: list[str] = []
         for sheet in [sheet_name] if sheet_name is not None else workbook.sheet_names:
-            preview = pd.read_excel(workbook, sheet_name=sheet, header=None, nrows=12)
+            # A declared sheet is searched to its end for its header, since a team's review
+            # sheet can open on a block of notes; an undeclared one only near its top.
+            preview = pd.read_excel(
+                workbook, sheet_name=sheet, header=None, nrows=None if sheet_name else 12
+            )
             for header, row in enumerate(preview.itertuples(index=False, name=None)):
                 labels = {str(value).strip() for value in row if pd.notna(value)}
                 if "File #" not in labels:
@@ -1129,18 +1341,19 @@ def _read_pxrf(
     if Path(path).suffix.lower() == ".csv":
         try:
             return read_vanta_export(path, projected_epsg=projected_epsg)
-        except PXRFError:
-            pass
+        except PXRFError as vanta:
+            refusal = vanta
         try:
             return read_instrument_backup_csv(path, projected_epsg=projected_epsg)
         except PXRFError as backup:
             # A processed log exported from a spreadsheet as CSV keeps the screening dialect
             # (``<El>_ppm`` and ``QA_Type``). A CSV in none of the three dialects is refused
-            # with the backup reader's message, which says what an instrument export lacks.
+            # with the backup reader's message, which says what an instrument export lacks,
+            # unless it is a Vanta export without a header, whose own reason is the one.
             try:
                 return read_screening_workbook(path, projected_epsg=projected_epsg)
             except PXRFError:
-                raise backup from None
+                raise (refusal if isinstance(refusal, VantaLayoutError) else backup) from None
     try:
         return read_vanta_export(path, projected_epsg=projected_epsg)
     except PXRFError:

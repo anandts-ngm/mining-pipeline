@@ -19,11 +19,14 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import numpy as np
 
+    from mining_pipeline.core.geostatistics import NormalScore
+
 __all__ = [
     "PHYSICAL_CEILING_PPM",
     "CensoredDistribution",
     "RatioConversion",
     "background_fence",
+    "censored_normal_score",
     "element_thresholds",
     "flag_anomalies",
     "median_ratio_conversion",
@@ -204,6 +207,44 @@ def reverse_km_distribution(
     at_risk = np.cumsum(own) + limits_at_or_below
     below = np.cumprod((1.0 - own / at_risk)[::-1])[::-1]
     return CensoredDistribution(values, below, np.r_[below[1:], 1.0])
+
+
+def censored_normal_score(
+    measured, limits, *, measured_weights=None, limit_weights=None
+) -> NormalScore:
+    """Normal scores of a whole population: its measured values and its results below a limit.
+
+    The shares are the reverse Kaplan-Meier estimate's (:func:`reverse_km_distribution`), so
+    the results below detection hold their part of the distribution, and a limit scores as the
+    normal quantile of the share of the population below it. A transform of the measured values
+    alone would give the smallest of them the lowest scores of all and send every result below
+    detection far beneath them. A weight counts its result as that many equal ones.
+    """
+
+    import numpy as np
+
+    from mining_pipeline.core.geostatistics import NormalScore
+
+    limits = np.asarray(limits, dtype=float).reshape(-1)
+    if not len(limits):
+        # With nothing below a limit the estimate is the weighted sample's own distribution.
+        # The sample's transform gives it exactly, where the estimate's running product would
+        # round it, so a population without a limit scores exactly as its sample does.
+        return NormalScore.fit(measured, measured_weights)
+    distribution = reverse_km_distribution(
+        measured, limits, detected_weights=measured_weights, limit_weights=limit_weights
+    )
+    values, below, at_or_below = distribution.values, distribution.below, distribution.at_or_below
+    # The share below the smallest measured value belongs to results below limits no higher
+    # than it, so all of it lies under the highest of those limits and no value was measured
+    # between that limit and the smallest one: the limit has exactly that share below it.
+    if len(values) and below[0] > 0:
+        limit = float(np.max(limits[limits <= values[0]]))
+        if limit < values[0]:
+            values = np.r_[limit, values]
+            at_or_below = np.r_[below[0], at_or_below]
+            below = np.r_[below[0], below]
+    return NormalScore.from_distribution(values, below, at_or_below)
 
 
 def reverse_km_quantiles(detected, detection_limits, probabilities):

@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.drilling.positions import HolePosition
-from mining_pipeline.core.geochemistry import zonation, zonation_sources
+from mining_pipeline.core.geochemistry import geochem, zonation, zonation_sources
 from mining_pipeline.core.geostatistics import experimental_variogram, fit_variogram
 from mining_pipeline.core.interpretation.fractionation import (
     AffinityRatio,
@@ -143,9 +143,7 @@ def test_results_below_detection_are_part_of_the_distribution_the_scores_come_fr
     limit = float(np.quantile(true, share))
     below = true < limit
     reported = np.where(below, limit, true)
-    transform = zonation._population_transform(
-        reported[~below], reported[below], np.ones((~below).sum()), np.ones(below.sum())
-    )
+    transform = geochem.censored_normal_score(reported[~below], reported[below])
     # The limit's score is the normal quantile of the share of the population below it.
     assert float(transform.forward(limit)) == pytest.approx(norm.ppf(below.mean()), abs=0.02)
     scores, variance = transform.interval(np.where(below, 0.0, reported), reported)

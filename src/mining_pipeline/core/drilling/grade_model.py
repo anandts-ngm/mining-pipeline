@@ -3,9 +3,13 @@
 Every declared element's composites (from the declared analysis sources) become one model:
 
 * Transform. Grades are skewed - a few metres at tens of g/t Ag among many at background - so
-  they are kriged as normal scores (:class:`~mining_pipeline.core.geostatistics.NormalScore`),
-  fitted to the detected composites with cell declustering. One variogram then serves every
-  cutoff, the probabilities at different cutoffs cannot contradict each other, and the
+  they are kriged as normal scores (:class:`~mining_pipeline.core.geostatistics.NormalScore`)
+  of the population's distribution with cell declustering: the detected composites and those
+  below detection together, each of the latter left-censored at its upper bound
+  (:func:`~mining_pipeline.core.geochemistry.geochem.censored_normal_score`, as the zonation
+  surfaces do). A transform of the detections alone would give the smallest of them the lowest
+  scores and make the prior the distribution of the detections. One variogram then serves
+  every cutoff, the probabilities at different cutoffs cannot contradict each other, and the
   estimate, its spread and each exceedance come from one conditional distribution. Indicator
   kriging would need a variogram per cutoff, which a few holes cannot give at the high cutoffs
   that matter.
@@ -72,6 +76,7 @@ from mining_pipeline.core.drilling.grade_draws import (
 )
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence, composite_range
 from mining_pipeline.core.drilling.positions import nominal_positions
+from mining_pipeline.core.geochemistry.geochem import censored_normal_score
 from mining_pipeline.core.geostatistics import (
     Anisotropy,
     CovarianceModel,
@@ -115,6 +120,17 @@ _SUMMARY_BUDGET = 2_000_000
 #: 0.05, so a looser limit would sum mostly the prior along a hole. It lies above the fitted
 #: Cu and Mo nuggets (0.42-0.46), so those stay informed within about 40 m of their composites.
 INFORMED_RELATIVE_VARIANCE = 0.75
+
+#: What a model's ``transform`` record means, for its summary.
+TRANSFORM_BASIS = (
+    "Normal scores of the population's distribution, cell-declustered: the detected composites "
+    "and those partly or wholly below detection together, each of the latter at or below its "
+    "upper bound, by the reverse Kaplan-Meier estimate the zonation surfaces use, so a limit "
+    "scores as the normal quantile of the share of the population below it. A composite below "
+    "a limit nobody recorded is bounded below only, is in no distribution and enters as its "
+    "interval on this transform. prior_share_above is the share of a composite drilled beyond "
+    "the reach of every composite that exceeds each cutoff."
+)
 
 #: What a model's ``sampling`` record means, for its summary.
 SAMPLING_BASIS = (
@@ -658,9 +674,20 @@ def _fit_element(
         return None, summary
     xyz = data[["easting", "northing", "elevation"]].to_numpy(float)
     cell = merged.get("declustering_cell_m")
-    weights = _declustering_weights(xyz[detected], cell)
-    transform = NormalScore.fit(lower[detected], weights)
     upper = data.upper.to_numpy(float)
+    # A composite partly or wholly below detection, every limit of it recorded, lies at or
+    # below its upper bound, and the population's distribution counts it there. One with a
+    # limit nobody recorded is bounded below only, which the estimate cannot place; it enters
+    # as its interval on the others' transform.
+    below_limit = ~detected & np.isfinite(upper) & (upper > 0)
+    counted = detected | below_limit
+    weights = _declustering_weights(xyz[counted], cell)
+    transform = censored_normal_score(
+        lower[detected],
+        upper[below_limit],
+        measured_weights=weights[detected[counted]],
+        limit_weights=weights[below_limit[counted]],
+    )
     bottom = transform.forward(lower)
     top = np.maximum(bottom, transform.forward(np.where(np.isnan(upper), np.inf, upper)))
     interval = top - bottom > 1e-12
@@ -744,20 +771,23 @@ def _fit_element(
             scaled = experimental.loc[chosen, "lag_m"].to_numpy(float) / axis_range
             experimental.loc[chosen, "model_gamma"] = along.variogram(scaled)
     trend, plunge = anisotropy.major_trend_plunge()
-    detected_values = lower[detected]
     summary.update(
         status="estimated",
         interval_composites=int(interval.sum()),
         transform={
-            "basis": "normal scores of the detected composites, cell-declustered",
+            "basis": TRANSFORM_BASIS,
             "declustering_cell_m": cell,
+            "detected": int(detected.sum()),
+            "below_a_limit": int(below_limit.sum()),
+            "limit_unrecorded": int((~counted).sum()),
             "distinct_values": int(len(transform.values)),
             "minimum": float(transform.values[0]),
             "maximum": float(transform.values[-1]),
             "lower_tail_log_slope": transform.lower_slope,
             "upper_tail_log_slope": transform.upper_slope,
-            "declustered_share_above": {
-                f"{c:g}": float(weights[detected_values > c].sum() / weights.sum()) for c in cutoffs
+            "declustered_median": float(transform.back(np.asarray(0.0))),
+            "prior_share_above": {
+                f"{c:g}": float(transform.exceedance(c, 0.0, 1.0)) for c in cutoffs
             },
         },
         variogram={
