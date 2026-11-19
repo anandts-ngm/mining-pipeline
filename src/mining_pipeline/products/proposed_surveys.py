@@ -91,7 +91,8 @@ def proposed_surveys(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The best survey of each kind over each ground of every run in ``drill_runs`` (scientific
     folders of ``drilling.calculate`` runs), each with its lines, colour and values, and what
-    each run drew. Two runs whose surveys share an id are told apart by their run's id."""
+    each run drew. Each survey is labelled by its id; `survey_layers` tells apart the surveys of
+    one area's layer that share an id."""
 
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.sheet_package import run_folder
@@ -114,11 +115,8 @@ def proposed_surveys(
                     "row": row,
                 }
             )
-    ids = Counter(survey["id"] for survey in surveys)
     for survey in surveys:
-        survey["label"] = (
-            survey["id"] if ids[survey["id"]] == 1 else f"{survey['id']} · {survey['run']}"
-        )
+        survey["label"] = survey["id"]
     return surveys, runs
 
 
@@ -136,6 +134,14 @@ def survey_layers(surveys: Sequence[dict[str, Any]], areas) -> list[dict[str, An
         groups.setdefault(layer_area(areas, start=start), []).append(survey)
     layers = []
     for area, group in groups.items():
+        # Every drill run numbers its grounds from F01, so the same id comes up in every area;
+        # each area's surveys are a layer of their own, so a label needs its run's id only where
+        # two surveys of one layer share an id (two runs of one area), not across the licence.
+        shared = Counter(survey["id"] for survey in group)
+        for survey in group:
+            survey["label"] = (
+                survey["id"] if shared[survey["id"]] == 1 else f"{survey['id']} ({survey['run']})"
+            )
         layer: dict[str, Any] = {
             "name": SURVEY_LAYER,
             "title": SURVEY_LAYER,

@@ -82,3 +82,29 @@ def test_a_run_without_surveys_draws_none(tmp_path):
 
     surveys, runs = proposed_surveys([empty_drill_run(tmp_path / "none", epsg=EPSG)])
     assert surveys == [] and runs == [{"run": "none", "drawn": []}]
+
+
+def test_surveys_of_different_areas_keep_their_short_ids_and_one_areas_twins_name_their_run(
+    tmp_path,
+):
+    """Every drill run numbers its grounds from F01, so the same id comes up in every area: the
+    view names a survey by its id alone, adding its run only where two surveys of one area's
+    layer share an id."""
+
+    from mining_pipeline.products.proposed_surveys import proposed_surveys, survey_layers
+
+    west = with_surveys(empty_drill_run(tmp_path / "west", epsg=EPSG), E0 - 250.0, N0)
+    east = with_surveys(empty_drill_run(tmp_path / "east", epsg=EPSG), E0 + 250.0, N0)
+    surveys, _ = proposed_surveys([west, east])
+    layers = {layer["area"]: layer for layer in survey_layers(surveys, AREAS)}
+    for area in ("West", "East"):
+        labels = [item["label"] for item in layers[area]["classes"]]
+        assert labels == ["F01-IP01", "F01-MAG01", "F01-SOIL01"], (area, labels)
+    again = with_surveys(empty_drill_run(tmp_path / "again", epsg=EPSG), E0 - 250.0, N0)
+    surveys, _ = proposed_surveys([west, again])
+    (layer,) = survey_layers(surveys, AREAS)
+    assert {item["label"] for item in layer["classes"]} == {
+        f"{survey} ({run})"
+        for survey in ("F01-IP01", "F01-MAG01", "F01-SOIL01")
+        for run in ("west", "again")
+    }
