@@ -52,22 +52,6 @@ _OPERATION_RECORDS = (
 )
 #: A specification larger than this is no hand-written invocation; it is skipped with a warning.
 _LARGEST_SPECIFICATION = 64 * 1024**2
-_EXTENDED_PREFIX = "\\\\?\\"
-
-
-def _key(text: str) -> str | None:
-    """A path's spelling for comparison: absolute, normalised, case-folded where the platform
-    folds case, without Windows' extended-length prefix. None for text that is no absolute path."""
-
-    if not text or len(text) > 4096 or "\n" in text:
-        return None
-    if text.startswith(_EXTENDED_PREFIX):
-        text = text[len(_EXTENDED_PREFIX) :]
-        if text[:4].casefold() == "unc\\":
-            text = "\\\\" + text[4:]
-    if not os.path.isabs(text):
-        return None
-    return os.path.normcase(os.path.normpath(text))
 
 
 def _strings(value: object) -> Iterator[str]:
@@ -101,20 +85,20 @@ class _Runs:
         self._prefixes: tuple[str, ...] = ()
 
     def add_root(self, root: Path) -> None:
-        key = _key(str(Path(os.path.abspath(root))))
+        key = paths.comparison_key(str(Path(os.path.abspath(root))))
         if key is None or key in self.roots:
             return
         self.roots.add(key)
         self._prefixes = (*self._prefixes, key.rstrip(os.sep) + os.sep)
         for run in runs_in(root):
-            run_key = cast(str, _key(str(run.path)))
+            run_key = cast(str, paths.comparison_key(str(run.path)))
             self.folders[run_key] = run
             self.by_id.setdefault(run.run_id, []).append(run)
 
     def at(self, text: str) -> RunFolder | None:
         """The known run whose folder holds the path ``text``."""
 
-        key = _key(text)
+        key = paths.comparison_key(text)
         if key is None or not key.startswith(self._prefixes):
             return None
         while key is not None:
@@ -128,7 +112,9 @@ class _Runs:
         """The run ``run_id`` of ``runs_root``, learning that runs root; None if it is gone."""
 
         self.add_root(runs_root)
-        return self.folders.get(cast(str, _key(str(Path(os.path.abspath(runs_root)) / run_id))))
+        return self.folders.get(
+            cast(str, paths.comparison_key(str(Path(os.path.abspath(runs_root)) / run_id)))
+        )
 
 
 @dataclass
@@ -251,12 +237,12 @@ def _reads(run: RunFolder, manifest: object, runs: _Runs, warnings: list[str]) -
 
 
 def _specification_files(sources: Sequence[Path], runs_roots: Sequence[Path]) -> list[Path]:
-    inside = [cast(str, _key(str(root))) for root in runs_roots]
+    inside = [cast(str, paths.comparison_key(str(root))) for root in runs_roots]
     files: list[Path] = []
     for source in sources:
         candidates = [source] if source.is_file() else sorted(source.rglob("*.json"))
         for path in candidates:
-            key = cast(str, _key(str(path.absolute())))
+            key = cast(str, paths.comparison_key(str(path.absolute())))
             if path.name.endswith(CHAIN_SPEC_SUFFIX) or any(
                 key.startswith(root + os.sep) for root in inside
             ):
@@ -288,9 +274,11 @@ def _chain_seeds(chain: Chain, runs_roots: Sequence[Path]) -> Iterator[tuple[Run
     """The latest successful run of each step, in every runs root under its work root."""
 
     for step in chain.steps:
-        work_root = cast(str, _key(str(Path(os.path.abspath(chain.work_root(step))))))
+        work_root = cast(
+            str, paths.comparison_key(str(Path(os.path.abspath(chain.work_root(step)))))
+        )
         for root in runs_roots:
-            root_key = cast(str, _key(str(root)))
+            root_key = cast(str, paths.comparison_key(str(root)))
             if root_key != work_root and not root_key.startswith(work_root + os.sep):
                 continue
             if step.run_id is not None:
@@ -357,7 +345,7 @@ def plan_prune(
             warnings.append(f"{path} could not be read as JSON")
             continue
         for text in _strings(document):
-            relative = None if _key(text) else os.path.join(path.parent, text)
+            relative = None if paths.comparison_key(text) else os.path.join(path.parent, text)
             for hit in (known.at(text), known.at(relative) if relative else None):
                 if hit is not None:
                     seeds.append((hit, f"named by {path}"))
@@ -446,7 +434,11 @@ def _protector(
     for reader in sorted(readers - doomed):
         return f"still read by {reader.run_id} ({reader.runs_root})"
     for consumer in notes:
-        noted = known.at(consumer) if _key(consumer) else known.run(run.runs_root, consumer)
+        noted = (
+            known.at(consumer)
+            if paths.comparison_key(consumer)
+            else known.run(run.runs_root, consumer)
+        )
         if noted is None or noted not in doomed:
             return f"still bound by {consumer}, which left a consumer note"
     return ""
@@ -489,7 +481,11 @@ def _refusal(run: RunFolder, plan: PrunePlan, remaining: set[RunFolder], known: 
     if still:
         return f"{still[0].run_id} still reads it and was not deleted"
     for consumer in noted_consumers(run.runs_root, run.run_id):
-        noted = known.at(consumer) if _key(consumer) else known.run(run.runs_root, consumer)
+        noted = (
+            known.at(consumer)
+            if paths.comparison_key(consumer)
+            else known.run(run.runs_root, consumer)
+        )
         if noted is None or noted in remaining:
             return f"{consumer} still binds it"
     return ""

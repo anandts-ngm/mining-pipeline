@@ -5,7 +5,9 @@ invocation, the work root its run is written under, the stem its run ids are num
 pinned run id), the steps it needs and the free memory it waits for. A step's ``inputs`` replace
 inputs of its invocation, and an input may be ``{"step": "<name>"}``: the run folder of that
 earlier step's run, so a rerun of the earlier step reaches the later one without editing a path.
-An invocation that names a run folder literally keeps meaning exactly that folder.
+An invocation that names a run folder literally keeps meaning exactly that folder, unless the
+step's ``rebind`` names that folder: then every path inside it, in the invocation and in its native
+specification, is read inside the run given in its place.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from pydantic import (
     model_validator,
 )
 
-from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.datasets.paths import beside, comparison_key
 from mining_pipeline.core.datasets.run_records import RunStorageError, validate_run_id
 from mining_pipeline.strict_json import load_json
 
@@ -59,6 +61,8 @@ class StepRun(BaseModel):
 
 
 InputValue = str | StepRun | list[str | StepRun] | None
+#: The run read in place of a run folder: a run folder, or the run of a step.
+RunValue = str | StepRun
 
 
 class ChainStep(BaseModel):
@@ -81,6 +85,9 @@ class ChainStep(BaseModel):
     needs: tuple[StepName, ...] = ()
     #: Inputs replacing those of the invocation, key by key.
     inputs: dict[str, InputValue] = Field(default_factory=dict)
+    #: Run folders the invocation or its native specification names, each mapped to the run read
+    #: in its place.
+    rebind: dict[str, RunValue] = Field(default_factory=dict)
     #: Available memory, in GiB, the step waits for before it starts; the chain's when absent.
     min_free_memory_gb: float | None = Field(default=None, ge=0)
 
@@ -94,9 +101,21 @@ class ChainStep(BaseModel):
             raise ValueError(f"step {self.name}: {exc}") from exc
         return self
 
+    @field_validator("rebind")
+    @classmethod
+    def _rebinds_whole_runs(cls, value: dict[str, RunValue]) -> dict[str, RunValue]:
+        for folder, run in value.items():
+            if comparison_key(folder) is None:
+                raise ValueError(f"a rebound run folder must be an absolute path: {folder!r}")
+            if isinstance(run, StepRun) and run.path is not None:
+                raise ValueError(f"{folder} is rebound to the whole run of {run.step}, not a path")
+            if isinstance(run, str) and comparison_key(run) is None:
+                raise ValueError(f"{folder} must be rebound to an absolute run folder: {run!r}")
+        return value
+
     def references(self) -> tuple[StepRun, ...]:
         found: list[StepRun] = []
-        for value in self.inputs.values():
+        for value in (*self.inputs.values(), *self.rebind.values()):
             for item in value if isinstance(value, list) else (value,):
                 if isinstance(item, StepRun):
                     found.append(item)

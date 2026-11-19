@@ -1,0 +1,467 @@
+"""A licence's run graph is captured from a chain that ran, and an update reruns what a change
+reaches: the affected steps, their binding to sealed runs, the refusals, a raw input's readers,
+the rebinding of runs an invocation names, and the deliverables' repointing after the run.
+
+Each run is a real run of the literal operation (``tests/helpers/runs``), run in this process by
+the chain runner, so every manifest and input snapshot the update reads is a real one.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from mining_pipeline.cli import app
+from mining_pipeline.core.datasets.paths import comparison_key
+from mining_pipeline.engine.chain.chain_file import ChainFile, StepRun, load_chain
+from mining_pipeline.engine.chain.run_graph import (
+    RunGraph,
+    capture,
+    chain_tag,
+    load_graph,
+    write_graph,
+)
+from mining_pipeline.engine.chain.runner import materialise, run_chain
+from mining_pipeline.engine.chain.update import plan_update, write_update
+from mining_pipeline.engine.chain.update_record import record_update, repoint
+from mining_pipeline.engine.storage.run_inventory import RunFolder
+from tests.helpers.runs import literal_operation, run_under, write_literal_output_with_bindings
+from tests.test_chain import REPO_ROOT, InProcess
+
+TAG = "base-20261119"
+
+
+class Licence:
+    """A licence with one sealed chain: survey reads a raw file, model reads survey, package
+    reads model and an external run its invocation names, view reads package; side reads
+    nothing."""
+
+    def __init__(self, project, monkeypatch) -> None:
+        config, _register, work = project
+        self.work, self.monkeypatch = work, monkeypatch
+        self.config = work / "config" / "areas" / "buduunkhad.json"
+        assert config.base_dir == work
+        self.literal = literal_operation(monkeypatch, work, write_literal_output_with_bindings)
+        self.raw = work / "inputs" / "drilling" / "holes.csv"
+        self.raw.parent.mkdir(parents=True)
+        self.raw.write_text("hole,depth\nDH1,40\n", encoding="utf-8")
+        _manifest, self.external_root = run_under(
+            monkeypatch, self.config, work / "roots" / "external", self.literal, "ext-r1"
+        )
+        self.external = self.external_root / "ext-r1"
+        self.specs = work / "specs"
+        self.specs.mkdir()
+        self.invocation("package", {"satellite_run": (self.external / "phases/02").as_posix()})
+        steps = [
+            self.step("survey", inputs={"boundary": str(self.raw)}),
+            self.step("model", inputs={"terrain_run": {"step": "survey"}}),
+            self.step("package", inputs={"terrain_run": {"step": "model"}}),
+            self.step("view", inputs={"geology_run": {"step": "package", "path": "phases/02"}}),
+            self.step("side"),
+        ]
+        self.chain_path = self.specs / "t_base_20261119_chain.json"
+        document = {"name": f"t-{TAG}", "code": {"repository": str(REPO_ROOT)}, "steps": steps}
+        self.chain_path.write_text(json.dumps(document), encoding="utf-8")
+        summary = run_chain(load_chain(self.chain_path), launcher=InProcess(monkeypatch))
+        assert summary["succeeded"] == 5, summary
+
+    def invocation(self, name: str, inputs: dict) -> Path:
+        path = self.work / "specs" / f"{name}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"inputs": inputs}), encoding="utf-8")
+        return path
+
+    def step(self, name: str, **extra) -> dict:
+        spec = self.specs / f"{name}.json"
+        return {
+            "name": name,
+            "config": str(self.config),
+            "workflow": "remote-sensing.review",
+            "spec": str(spec if spec.is_file() else self.literal),
+            "work_root": str(self.work / "roots" / name),
+            "run_id_stem": f"t-{name}-{TAG}",
+            **extra,
+        }
+
+    def graph(self) -> RunGraph:
+        return capture([self.chain_path], licence="test_licence")
+
+    def run(self, graph: RunGraph, name: str) -> RunFolder:
+        return graph.step(name).run.folder
+
+    def plan(self, changed, **options):
+        options.setdefault("tag", "next-20261120")
+        options.setdefault("commit", None)
+        return plan_update(options.pop("graph", None) or self.graph(), changed, **options)
+
+
+@pytest.fixture
+def licence(project, monkeypatch) -> Licence:
+    return Licence(project, monkeypatch)
+
+
+def _step(name: str, stem: str) -> dict:
+    return {
+        "name": name,
+        "config": "config.json",
+        "workflow": "remote-sensing.review",
+        "spec": "spec.json",
+        "work_root": "roots",
+        "run_id_stem": stem,
+    }
+
+
+def test_capture_names_each_step_once_with_its_sealed_run_and_a_stem_without_the_tag(licence):
+    graph = licence.graph()
+
+    assert [step.name for step in graph.steps] == ["survey", "model", "package", "view", "side"]
+    assert graph.prefix == "t"
+    assert graph.chains[0].tag == TAG
+    survey = graph.step("survey")
+    assert survey.run_id_stem == "t-survey"
+    assert survey.run.run_id == f"t-survey-{TAG}-r1"
+    assert graph.step("model").inputs == {"terrain_run": StepRun(step="survey")}
+    assert graph.logs == licence.specs / "logs"
+    path = licence.work / "graph.json"
+    write_graph(path, graph)
+    assert load_graph(path) == graph
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert written["steps"][0]["work_root"] == (licence.work / "roots" / "survey").as_posix()
+
+    without = capture([licence.chain_path], licence="test_licence", leave_out=["si*"])
+    assert [step.name for step in without.steps] == ["survey", "model", "package", "view"]
+    with pytest.raises(ValueError, match="step model reads step survey, which the graph lacks"):
+        capture([licence.chain_path], licence="test_licence", leave_out=["s*"])
+    later = licence.specs / "t_later_chain.json"
+    other = {**licence.step("side"), "workflow": "remote-sensing.package"}
+    later.write_text(json.dumps({"name": "t-later", "steps": [other]}), encoding="utf-8")
+    state = json.loads(load_chain(licence.chain_path).state_path.read_text(encoding="utf-8"))
+    (licence.specs / "logs" / "t-later.state.json").write_text(
+        json.dumps({"steps": {"side": state["steps"]["side"]}}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="step side of chain t-later runs another operation"):
+        capture([later], licence="test_licence", base=graph)
+    merged = capture([licence.chain_path], licence="test_licence", base=graph)
+    assert [item.name for item in merged.chains] == [f"t-{TAG}", f"t-{TAG}"]
+    assert merged.steps == graph.steps
+
+
+def test_the_tag_is_the_ending_most_of_a_chains_name_and_stems_share(tmp_path):
+    def tag(name: str, *stems: str) -> str:
+        path = tmp_path / f"{name}.json"
+        steps = [_step(f"s{index}", stem) for index, stem in enumerate(stems)]
+        path.write_text(json.dumps({"name": name, "steps": steps}), encoding="utf-8")
+        return chain_tag(load_chain(path))
+
+    assert tag("nkh-ms-fix-20261116", "nkh-mineral-systems-fix-20261116") == "fix-20261116"
+    stems = ("nkh-a-colour5-20261119", "nkh-b-c-colour5-20261119", "nkh-d-colour5-20261119")
+    assert tag("nkh-colour5b-20261119", *stems) == "colour5-20261119"
+    assert tag("x-20261118", "nkh-a-20261118", "nkh-b-20261118", "nkh-c") == "20261118"
+    assert tag("x", "nkh-a-20261118", "nkh-b-20261118", "nkh-c") == ""
+
+
+def test_a_changed_step_reruns_with_every_step_downstream_and_the_rest_bound_sealed(licence):
+    graph = licence.graph()
+
+    plan = licence.plan(["model"], graph=graph)
+
+    assert plan.affected == {
+        "model": "named as changed",
+        "package": "reads step model",
+        "view": "reads step package",
+    }
+    steps = {step.name: step for step in plan.chain.steps}
+    assert steps["model"].run_id_stem == "t-model-next-20261120"
+    survey = licence.run(graph, "survey").path.as_posix()
+    assert steps["model"].inputs == {"terrain_run": survey}
+    assert steps["package"].inputs == {"terrain_run": StepRun(step="model")}
+    assert steps["view"].inputs == {"geology_run": StepRun(step="package", path="phases/02")}
+    assert plan.chain_path == licence.specs / "t_next_20261120_chain.json"
+    replaced = {item["by"]["step"]: item["run"] for item in plan.record["replaced"]}
+    assert replaced["package"] == licence.run(graph, "package").path.as_posix()
+
+    reused = licence.plan(["model"], reuse=["package"], graph=graph)
+
+    assert reused.affected == {"model": "named as changed"}
+    assert reused.reused == {"package": "reads step model"}
+
+
+def test_a_new_run_of_a_series_rebinds_the_steps_that_read_an_earlier_one(licence):
+    run_under(
+        licence.monkeypatch,
+        licence.config,
+        licence.work / "roots" / "external",
+        licence.literal,
+        "ext-r2",
+    )
+    newer = licence.external_root / "ext-r2"
+
+    plan = licence.plan([str(newer)])
+
+    assert plan.affected == {
+        "package": "read ext-r1, which ext-r2 replaces",
+        "view": "reads step package",
+    }
+    package = next(step for step in plan.chain.steps if step.name == "package")
+    assert package.rebind == {licence.external.as_posix(): newer.as_posix()}
+    write_update(plan)
+    launch = InProcess(licence.monkeypatch)
+    summary = run_chain(load_chain(plan.chain_path), launcher=launch)
+    assert summary["succeeded"] == 2, summary
+    written = json.loads(launch.commands[0].spec.read_text(encoding="utf-8"))
+    assert written["inputs"]["satellite_run"] == (newer / "phases" / "02").as_posix()
+
+
+def test_a_raw_input_reaches_the_steps_whose_runs_read_a_file_under_it(licence):
+    plan = licence.plan([str(licence.raw.parent)])
+
+    assert list(plan.affected) == ["survey", "model", "package", "view"]
+    assert plan.affected["survey"] == f"read files under {licence.raw.parent}"
+    empty = licence.work / "inputs" / "trenches"
+    empty.mkdir()
+    with pytest.raises(ValueError, match="no step's last run read a file under") as refused:
+        licence.plan([str(empty)])
+    assert f"steps read files under {licence.work / 'inputs'}" in str(refused.value)
+
+
+def test_updates_are_refused_with_their_reasons(licence):
+    graph = licence.graph()
+
+    def refused(changed: list[str], message: str, **options) -> None:
+        with pytest.raises(ValueError, match=message):
+            licence.plan(changed, graph=graph, **options)
+
+    def external(root: str, run_id: str) -> Path:
+        _manifest, runs_root = run_under(
+            licence.monkeypatch,
+            licence.config,
+            licence.work / "roots" / root,
+            licence.literal,
+            run_id,
+        )
+        return runs_root / run_id
+
+    refused(["nothing-here"], "names no step of the pipeline")
+    refused(["model"], "cannot be both changed and reused", reuse=["model"])
+    refused(["model"], "--reuse names other", reuse=["other"])
+    refused([str(external("unread", "u-r1"))], "no step of the pipeline read a run of the series")
+    broken = licence.external_root / "ext-r9"
+    shutil.copytree(licence.external, broken)
+    (broken / "run_manifest.json").write_text("{}", encoding="utf-8")
+    refused([str(broken)], "the changed run ext-r9 .* is not sealed")
+    newer = external("external", "ext-r2")
+    licence.invocation("package", {})
+    refused([str(newer)], "neither its invocation nor its native specification")
+    licence.raw.unlink()
+    refused(["survey"], "step survey: its input .*holes.csv is missing")
+    (licence.run(graph, "side").path / "run_manifest.json").write_text("{}", encoding="utf-8")
+    refused(["model"], "step side's last run .* is not sealed")
+
+
+def test_materialise_rebinds_runs_in_the_invocation_and_its_native_specification(tmp_path):
+    old = tmp_path / "runs" / "model-r1"
+    new = tmp_path / "runs" / "model-r2"
+    native = tmp_path / "config" / "targeting.json"
+    native.parent.mkdir()
+    native.write_text(
+        json.dumps(
+            {
+                "models": [str(old / "phases" / "11" / "model.vtu")],
+                "pattern": (old / "phases/11/inversion/*/*_Model.vtu").as_posix(),
+                "kept": str(tmp_path / "runs" / "model-r10" / "phases" / "11"),
+                "basis": "read from model-r1",
+            }
+        )
+    )
+    spec = tmp_path / "invocation.json"
+    spec.write_text(json.dumps({"source_spec": "config/targeting.json", "inputs": {}}))
+    folder = str(old).upper() if str(old)[1] == ":" else str(old)
+
+    written = materialise(spec, {"terrain_run": str(old)}, "next-r1", {folder: new})
+
+    invocation = json.loads(written.read_text(encoding="utf-8"))
+    assert invocation["inputs"]["terrain_run"] == new.as_posix()
+    record = Path(invocation["source_spec"])
+    assert record == native.with_name("targeting.next-r1.chain.json")
+    rebound = json.loads(record.read_text(encoding="utf-8"))
+    assert rebound["models"] == [(new / "phases/11/model.vtu").as_posix()]
+    assert rebound["pattern"] == (new / "phases/11/inversion/*/*_Model.vtu").as_posix()
+    assert rebound["kept"] == str(tmp_path / "runs" / "model-r10" / "phases" / "11")
+    assert rebound["basis"] == "read from model-r1"
+    unchanged = materialise(spec, {}, "other-r1", {str(tmp_path / "elsewhere"): new})
+    assert json.loads(unchanged.read_text())["source_spec"] == "config/targeting.json"
+
+
+@pytest.mark.parametrize(
+    ("rebind", "message"),
+    [
+        ({"relative/run-r1": "elsewhere"}, "must be an absolute path"),
+        ({"/runs/x-r1": {"step": "first", "path": "phases"}}, "whole run of first"),
+    ],
+)
+def test_chain_rebinds_name_whole_runs_by_absolute_folders(rebind, message):
+    folders = {
+        str(Path(key).absolute()) if key.startswith("/") else key: value
+        for key, value in rebind.items()
+    }
+    steps = [_step("first", "a"), {**_step("second", "b"), "rebind": folders}]
+    with pytest.raises(ValueError, match=message):
+        ChainFile.model_validate({"steps": steps})
+
+
+def _deliverables(licence: Licence, graph: RunGraph, extra: list[dict]) -> Path:
+    path = licence.work / "config" / "deliverables" / "test_licence.json"
+    path.parent.mkdir(parents=True)
+    entries = [
+        {"run_id": run.run_id, "what": what, "run": run.path.as_posix(), **flags}
+        for run, what, flags in (
+            (licence.run(graph, "view"), "The view", {}),
+            (licence.run(graph, "side"), "Untouched", {}),
+            (RunFolder(licence.external_root, "ext-r1"), "External, read by the package", {}),
+        )
+    ]
+    path.write_text(json.dumps({"licence": "Test", "deliverables": entries + extra}, indent=2))
+    return path
+
+
+def test_recording_repoints_only_the_replaced_deliverables_after_a_backup(licence):
+    run_under(
+        licence.monkeypatch,
+        licence.config,
+        licence.work / "roots" / "external",
+        licence.literal,
+        "ext-r2",
+    )
+    graph = licence.graph()
+    graph_path = licence.work / "config" / "pipelines" / "test_licence.json"
+    graph_path.parent.mkdir(parents=True)
+    write_graph(graph_path, graph)
+    deliverables = _deliverables(licence, graph, [])
+    before = deliverables.read_bytes()
+    plan = licence.plan([str(licence.external_root / "ext-r2")], graph=graph)
+    write_update(plan)
+    with pytest.raises(ValueError, match="has not sealed every step"):
+        record_update(plan.record_path, graph_path, deliverables)
+    assert deliverables.read_bytes() == before
+    run_chain(load_chain(plan.chain_path), launcher=InProcess(licence.monkeypatch))
+
+    report = record_update(plan.record_path, graph_path, deliverables)
+
+    entries = json.loads(deliverables.read_text(encoding="utf-8"))["deliverables"]
+    assert [entry["run_id"] for entry in entries] == [
+        "t-view-next-20261120-r1",
+        f"t-side-{TAG}-r1",
+        "ext-r2",
+    ]
+    assert {"from": f"t-view-{TAG}-r1", "to": "t-view-next-20261120-r1"} in report["repointed"]
+    backup = licence.specs / "logs" / "t-next-20261120.deliverables.before.json"
+    assert backup.read_bytes() == before
+    advanced = load_graph(graph_path)
+    assert advanced.step("package").run.run_id == "t-package-next-20261120-r1"
+    assert advanced.step("package").rebind == {
+        licence.external.as_posix(): (licence.external_root / "ext-r2").as_posix()
+    }
+    assert advanced.step("survey").run == graph.step("survey").run
+    assert [item.name for item in advanced.chains] == [f"t-{TAG}", "t-next-20261120"]
+    assert report["next"][-2:] == [
+        "mining-pipeline site documents test-licence",
+        "git publish (the code, when the owner asks)",
+    ]
+
+
+def test_recording_refuses_a_deliverable_whose_folder_is_missing(licence):
+    graph = licence.graph()
+    graph_path = licence.work / "graph.json"
+    write_graph(graph_path, graph)
+    gone = {"run_id": "gone-r1", "what": "Pruned", "run": (licence.work / "gone-r1").as_posix()}
+    deliverables = _deliverables(licence, graph, [gone])
+    before = deliverables.read_bytes()
+    plan = licence.plan(["view"], graph=graph)
+    write_update(plan)
+    run_chain(load_chain(plan.chain_path), launcher=InProcess(licence.monkeypatch))
+
+    with pytest.raises(ValueError, match="would name run folders that do not exist"):
+        record_update(plan.record_path, graph_path, deliverables)
+    assert deliverables.read_bytes() == before
+    assert not (licence.specs / "logs" / "t-next-20261120.deliverables.before.json").exists()
+
+
+def test_two_entries_on_one_new_run_keep_the_one_that_offers_documents(tmp_path):
+    new = RunFolder(tmp_path, "hyp-new-r1")
+    entries: list[dict[str, object]] = [
+        {"run_id": run_id, "what": what, "run": (tmp_path / run_id).as_posix()}
+        for run_id, what in (
+            ("hyp-old-r1", "Read by drilling"),
+            ("keep-r1", "Other"),
+            ("hyp-mid-r1", "Package"),
+        )
+    ]
+    entries[0]["documents"] = False
+    entries.append({"run_id": "loose-r1", "what": "Relative", "run": "loose-r1"})
+    entries.append({"run_id": "loose-r2", "what": "Relative", "run": "loose-r2"})
+    replacement = {
+        str(comparison_key(str(tmp_path / folder))): new for folder in ("hyp-old-r1", "hyp-mid-r1")
+    }
+
+    result = repoint(entries, replacement)
+
+    assert [(entry["run_id"], entry["what"]) for entry in result["entries"]] == [
+        ("hyp-new-r1", "Package"),
+        ("keep-r1", "Other"),
+        ("loose-r1", "Relative"),
+        ("loose-r2", "Relative"),
+    ]
+    assert result["merged"] == [
+        {"run_id": "hyp-new-r1", "kept": "Package", "dropped": "Read by drilling"}
+    ]
+
+
+def test_the_commands_capture_update_start_and_record(licence, monkeypatch):
+    from mining_pipeline.engine import processes
+
+    monkeypatch.chdir(licence.work)
+    runner = CliRunner()
+    captured = runner.invoke(
+        app, ["pipeline", "capture", str(licence.chain_path), "--licence", "test-licence"]
+    )
+    assert captured.exit_code == 0, captured.output
+    graph_path = licence.work / "config" / "pipelines" / "test_licence.json"
+    assert json.loads(captured.stdout)["graph"] == str(Path("config/pipelines/test_licence.json"))
+    again = runner.invoke(
+        app, ["pipeline", "capture", str(licence.chain_path), "--licence", "test-licence"]
+    )
+    assert again.exit_code == 2 and "add --merge" in again.output
+    started: dict = {}
+    monkeypatch.setattr(
+        processes, "start_detached", lambda argv, **options: started.update(argv=argv) or 4321
+    )
+
+    result = runner.invoke(
+        app,
+        ["update", "test-licence", "--tag", "next-20261120", "--changed", "view", "--unfrozen"]
+        + ["--run"],
+    )
+
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert report["steps"] == {"view": "named as changed"}
+    assert [step["run_id"] for step in report["dry_run"]["steps"]] == ["t-view-next-20261120-r1"]
+    assert report["started"]["pid"] == 4321
+    assert started["argv"][-1] == str(licence.specs / "t_next_20261120_chain.json")
+    assert report["next"][1].startswith("mining-pipeline update test-licence --tag")
+    chain = load_chain(licence.specs / "t_next_20261120_chain.json")
+    run_chain(chain, launcher=InProcess(monkeypatch))
+    _deliverables(licence, load_graph(graph_path), [])
+
+    recorded = runner.invoke(
+        app, ["update", "test-licence", "--tag", "next-20261120", "--record-deliverables"]
+    )
+
+    assert recorded.exit_code == 0, recorded.output
+    assert json.loads(recorded.stdout)["repointed"] == [
+        {"from": f"t-view-{TAG}-r1", "to": "t-view-next-20261120-r1"}
+    ]

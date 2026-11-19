@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 import tempfile
 import webbrowser
@@ -14,6 +13,7 @@ from typing import Any, Literal, Never, cast
 import typer
 
 from mining_pipeline.cli_intake import intake_app
+from mining_pipeline.cli_pipeline import pipeline_app, update
 from mining_pipeline.core.datasets.run_artifacts import (
     has_symlink_component,
     require_regular_file_under,
@@ -263,7 +263,7 @@ def chain_run(
     """Run the chain's steps one at a time, each a `run` of its own; see the status log."""
 
     from mining_pipeline.engine.chain.chain_file import load_chain
-    from mining_pipeline.engine.chain.runner import plan_chain, run_chain
+    from mining_pipeline.engine.chain.runner import plan_chain, run_chain, start_chain
 
     try:
         loaded = load_chain(chain)
@@ -272,22 +272,10 @@ def chain_run(
             _echo(plan_chain(loaded, only=only or (), start=start))
             return
         if detach:
-            from mining_pipeline.engine.processes import start_detached
-
-            argv = [sys.executable, "-m", "mining_pipeline.cli", "chain", "run", str(loaded.path)]
-            argv += [part for value in only or () for part in ("--only", value)]
-            argv += ["--from", start] if start else []
-            argv += ["--clear-stale-locks"] if clear_stale_locks else []
-            output = loaded.logs / f"{loaded.name}.chain.out.txt"
-            pid = start_detached(argv, cwd=Path.cwd(), env=dict(os.environ), output=output)
             _echo(
-                {
-                    "chain": loaded.name,
-                    "pid": pid,
-                    "status_log": str(loaded.status_log),
-                    "state": str(loaded.state_path),
-                    "output": str(output),
-                }
+                start_chain(
+                    loaded, only=only or (), start=start, clear_stale_locks=clear_stale_locks
+                )
             )
             return
         summary = run_chain(
@@ -733,6 +721,8 @@ def satellite_specs(
 
 
 app.add_typer(intake_app, name="intake")
+app.add_typer(pipeline_app, name="pipeline")
+app.command("update")(update)
 
 
 def main() -> None:
