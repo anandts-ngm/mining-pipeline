@@ -488,12 +488,14 @@ def check_variants(ctx: Context) -> None:
 
     The variants run last, after every other stage, so a variant found wrong only then costs the
     whole run. What can be known of one from the specification and the records it names is
-    checked here: its overrides name declared settings and no block every variant shares, a
-    satellite block it changes names an assemblage its mineral-systems run maps, with no more
-    ``minimum_groups`` than that assemblage has groups, and a deposit-type link it declares
-    resolves against the runs it names and leaves the linked sources' reading shares alone.
+    checked here: its overrides name declared settings and no block every variant shares, the
+    joint 3-D IP models it lists are named as model files, a satellite block it changes names
+    an assemblage its mineral-systems run maps, with no more ``minimum_groups`` than that
+    assemblage has groups, and a deposit-type link it declares resolves against the runs it
+    names and leaves the linked sources' reading shares alone.
     """
 
+    from mining_pipeline.core.interpretation.geophysical_members import volume_model_patterns
     from mining_pipeline.core.remote_sensing.assemblage_support import (
         SatelliteSource,
         read_assemblage,
@@ -503,6 +505,7 @@ def check_variants(ctx: Context) -> None:
         overrides = variant["overrides"]
         try:
             changed = _with_overrides(ctx.spec, overrides)
+            volume_model_patterns(changed.get("geophysics", {}).get("ip"))
             declared = changed.get("targets", {}).get("sources", {}).get("satellite")
             if "satellite" in variant_rebuilds(overrides) and declared is not None:
                 block = SatelliteSource.model_validate(declared)
@@ -606,7 +609,14 @@ def sensitivity_runs(
                 "programme_regions": " ".join(programme.region_id) if len(programme) else "",
                 "ip_members_judged_by": "; ".join(
                     sorted(
-                        {by for line in own_geophysics["ip"]["lines"] for by in line["judged_by"]}
+                        {
+                            by
+                            for read in (
+                                *own_geophysics["ip"]["lines"],
+                                *own_geophysics["ip"].get("volumes", []),
+                            )
+                            for by in read["judged_by"]
+                        }
                     )
                 ),
                 "geophysical_posterior": posterior_brief(own_geophysics.get("posterior", {})),

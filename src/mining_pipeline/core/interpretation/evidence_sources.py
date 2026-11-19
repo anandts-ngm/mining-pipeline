@@ -380,6 +380,7 @@ def fixed_sources(
                 reliability=float(ip_spec["reliability"]),
                 width_fraction=float(ip_spec["width_fraction"]),
                 ranked=True,
+                member_weights=geophysics["ip"].get("member_weights"),
             )
         )
     mag_spec = sources_spec["magnetics"]

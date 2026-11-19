@@ -250,7 +250,7 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
     read (``posterior``, ``posterior_weight.posterior_summary``)."""
 
     from mining_pipeline.core.interpretation.geophysical_members import (
-        ip_section_members,
+        ip_members,
         magnetic_members,
     )
     from mining_pipeline.core.interpretation.posterior_weight import (
@@ -263,7 +263,7 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
     spec = ctx.spec["geophysics"]
     reading = posterior_reading(spec)
     members = {
-        "ip": ip_section_members(
+        "ip": ip_members(
             spec.get("ip"),
             ctx.grid,
             ctx.ground,
@@ -282,7 +282,10 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
         ),
     }
     members["posterior"] = posterior_summary(
-        reading, members["ip"]["lines"], members["magnetics"]["scopes"]
+        reading,
+        members["ip"]["lines"],
+        members["magnetics"]["scopes"],
+        members["ip"].get("volumes"),
     )
     ctx.notes.append(posterior_note(members["posterior"]))
     for line in members["ip"]["lines"]:
@@ -1459,6 +1462,17 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
                 Path(path.replace("_Model_v01.parquet", suffix))
                 for suffix in ("_Metadata_v01.json", "_Data_v01.parquet")
             )
+    from mining_pipeline.core.interpretation.geophysical_members import (
+        volume_model_files,
+        volume_model_patterns,
+    )
+
+    for pattern in volume_model_patterns(geophysics.get("ip")):
+        models = sorted(glob.glob(str(resolve(pattern))))
+        # A listed joint model that is not there would leave its IP reading out unnoticed.
+        found.extend(Path(path) for path in models or [str(resolve(pattern))])
+        for path in models:
+            found.extend(volume_model_files(path))
     magnetics = geophysics.get("magnetics", {})
     for item in magnetics.get("models", []):
         for path in sorted(glob.glob(str(resolve(item["pattern"])))):

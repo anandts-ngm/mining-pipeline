@@ -16,7 +16,10 @@ from mining_pipeline.core.drilling.hole_evidence import method_precedence
 from mining_pipeline.core.geochemistry.surface_indicators import SurfaceSpec
 from mining_pipeline.core.geostatistics import Anisotropy
 from mining_pipeline.core.interpretation.evidence_sources import magnetic_hypothesis_prior
-from mining_pipeline.core.interpretation.geophysical_members import MEMBER_DOI_CHOICES
+from mining_pipeline.core.interpretation.geophysical_members import (
+    MEMBER_DOI_CHOICES,
+    volume_model_patterns,
+)
 from mining_pipeline.core.remote_sensing.assemblage_support import SatelliteSource
 from mining_pipeline.engine.phase_registry import operation_spec
 from mining_pipeline.engine.workflows.drill_targeting import _with_overrides, variant_rebuilds
@@ -84,12 +87,19 @@ def test_a_drill_specification_is_consistent(path):
         MEMBER_DOI_CHOICES
     )
     magnetic_hypothesis_prior(spec["targets"]["sources"]["magnetics"]["hypothesis_prior"])
-    for variant in spec.get("sensitivity", {}).get("variants", []):
+    variants = spec.get("sensitivity", {}).get("variants", [])
+    if volume_model_patterns(spec["geophysics"].get("ip")):
+        # What the joint 3-D IP models change is measured against the sections alone.
+        assert any(
+            variant["overrides"].get("geophysics.ip.volume_models") == [] for variant in variants
+        )
+    for variant in variants:
         changed = _with_overrides(spec, variant["overrides"])
         variant_rebuilds(variant["overrides"])
         assert changed["geophysics"].get("ip", {}).get("member_doi", "member_sensitivity") in (
             MEMBER_DOI_CHOICES
         )
+        volume_model_patterns(changed["geophysics"].get("ip"))
         magnetic_hypothesis_prior(changed["targets"]["sources"]["magnetics"]["hypothesis_prior"])
         satellite = changed["targets"]["sources"].get("satellite")
         if satellite is not None:
@@ -414,6 +424,9 @@ def test_a_nudengiin_khar_target_needs_independent_evidence_to_coincide(stem):
         *(f"Line_{number}" for number in lines),
         *iris,
     ]
+    # The joint 3-D models it reads, if any, are the area's own.
+    for pattern in volume_model_patterns(spec["geophysics"].get("ip")):
+        assert re.search(rf"/runs/nkh-ip-3d-{area}-(?:[a-z]+-)?\d{{8}}-r\d+/", pattern)
     # The satellite evidence is not read in the base calculation: the mineral-systems mapping
     # qualifies it only as a source whose reliability is fitted on drilled holes, and none has
     # been drilled here, so it enters as the with_satellite variant (16 November 2026).
