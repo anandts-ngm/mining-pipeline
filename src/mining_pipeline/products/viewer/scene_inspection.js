@@ -351,6 +351,39 @@ const SceneInspection = (() => {
         return { title: say(feature.label || feature.attributes?.hole_id || overlay.name || "Mapped feature"), subtitle: overlay.name || "Mapped feature", rows: rows.slice(0, 8),
             sections: [...(rows.length > 8 ? [{ title: "More values", rows: rows.slice(8) }] : []), { title: "Location", rows: location }, ...evidenceSections(overlay, attributes)] };
     }
+    // A dug trench: where its log places it, how deep and wide it is drawn and why, how sure its
+    // position is, and every interval and attitude as logged.
+    const TRENCH_KINDS = { lithology: "Lithology", alteration: "Alteration", mineralisation: "Mineralisation", vein: "Vein", structure: "Structure" };
+    const TRENCH_WALLS = { left: "Left wall", right: "Right wall", both: "Both walls" };
+    const STRUCTURE_TYPES = { bedding: "Bedding", foliation: "Foliation", fault: "Fault", joint: "Joint", vein: "Vein", dyke: "Dyke", contact: "Contact", undifferentiated: "Undifferentiated" };
+    function trenchDimension(item) {
+        const parts = [], range = item.recorded_m;
+        if (range)
+            parts.push(range[0] === range[1] ? format("{0} m as logged", number(range[0], 2)) : format("{0}–{1} m as logged", number(range[0], 2), number(range[1], 2)));
+        if (item.default_m != null)
+            parts.push(format(range ? "{0} m, the view's default, where the log records none" : "{0} m, the view's default: the log records none", number(item.default_m, 2)));
+        return parts.join("; ");
+    }
+    function trenchDetails(trench, epsg) {
+        const georeference = trench.georeference, sd = georeference.position_sd_m;
+        const chainage = (row) => row.from_m === row.to_m ? `${number(row.from_m, 2)} m` : `${number(row.from_m, 2)}–${number(row.to_m, 2)} m`;
+        const attitude = (row) => row.attitude ? `${row.attitude}${row.structure_type ? ` (${say(STRUCTURE_TYPES[row.structure_type] || row.structure_type)})` : ""}` : row.attitude_check ? say(row.attitude_check) : "";
+        const rows = [["Length", number(trench.length_m, 2, "m")], ["Chainage drawn", `${number(trench.drawn_m[0], 2)}–${number(trench.drawn_m[1], 2)} m`], ["Azimuth", number(trench.azimuth_deg, 1, "°")],
+            ["Depth", trenchDimension(trench.depth)], ["Width", trenchDimension(trench.width)],
+            ["Georeference", say(georeference.status === "unverified" ? "Unverified: placed by hand from its drawing" : "Measured")],
+            ["Position uncertainty", sd != null ? format("about {0} m", number(sd, 1)) : say("Not estimated: the file records no check point")],
+            ["Planes drawn", String(trench.planes)], ["Source", trench.source], ["Layout", trench.layout]];
+        const intervals = { title: format("Logged intervals ({0})", trench.intervals.length), open: true, table: {
+                columns: [["kind", "Record"], ["chainage", "Chainage"], ["code", "Code"], ["name", "Name"], ["intensity", "Intensity"], ["thickness", "Thickness"], ["attitude", "Dip direction/dip"], ["wall", "Wall"], ["description", "Description"], ["source", "Source"]],
+                records: trench.intervals.map(row => ({ kind: say(TRENCH_KINDS[row.kind]), chainage: chainage(row), code: row.code, name: row.name ?? "—", intensity: row.intensity ?? "—",
+                    thickness: row.thickness ?? "—", attitude: attitude(row) || "—", wall: say(TRENCH_WALLS[row.wall]), description: row.description ?? "—", source: `${row.source[0]} | ${row.source[1]} | ${format("row {0}", row.source[2])}` }))
+            } };
+        const checks = { title: "Georeference checks", rows: georeference.checks.length ? georeference.checks.map((check) => [check.code,
+                format(check.stands_for === "end" ? "{0} m from where the log places the trench's end" : "{0} m from where the log places the trench's start", number(check.recorded_difference_m ?? check.difference_m, 2))]) : [["Check points", say("None")]] };
+        const start = [["CRS", `EPSG:${epsg}`], ["Easting", number(trench.start[0], 1, "m")], ["Northing", number(trench.start[1], 1, "m")], ["Elevation", number(trench.start[2], 1, "m")]];
+        const end = [["Easting", number(trench.end[0], 1, "m")], ["Northing", number(trench.end[1], 1, "m")]];
+        return { title: trench.id, subtitle: "Dug trench", rows, sections: [intervals, checks, { title: "Start", rows: start }, { title: "End", rows: end }, { title: "Files", rows: trench.files.map((file) => ["File", file]) }] };
+    }
     function decodeId(pixel) { return pixel[0] + pixel[1] * 256 + pixel[2] * 65536; }
     function install(options) {
         const { canvas, gl, scene, meshes, geoMeshes, holes, holeMesh, overlayBufs, state } = options;
@@ -376,6 +409,9 @@ const SceneInspection = (() => {
             return details;
         }, true));
         options.parts.forEach((part, i) => keys.set(`part:${i}`, { key: `part:${i}`, shown: () => state().visible[part.body], details: () => bodyDetails(scene.bodies[part.body], scene.epsg, part.p) }));
+        // A dug trench is a few metres across, so it is picked before what lies around it.
+        for (const trench of options.trenches || [])
+            add(`trench:${trench.index}`, trench.mesh, trench.shown, () => trenchDetails(scene.textured[trench.index].trench, scene.epsg), true);
         const staticEntries = entries.slice(1), staticKeys = new Map(keys);
         let overlayMeshes = overlayBufs.slice(), intervalItems = [];
         function refreshEntries() {
@@ -751,5 +787,5 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return { drillDetails, historicalDetails, bodyDetails, featureDetails, vertexBounds, decodeId, value, safeLink, shellName, depositSource, install };
+    return { drillDetails, historicalDetails, bodyDetails, featureDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, depositSource, install };
 })();

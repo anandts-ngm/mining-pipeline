@@ -79,9 +79,10 @@ CHECKS = r"""
   const channel=document.getElementById('drill-log-channel');
   for(const option of channel?[...channel.options]:[]){channel.value=option.value;channel.dispatchEvent(new Event('change'));
    for(const details of document.querySelectorAll('#drill-log-legend details'))details.open=true;sweep('log '+option.value,document.getElementById('drill-log-controls'));}
-  // The details of every shell, part, hole, log reading and outline.
+  // The details of every shell, part, hole, log reading, outline and dug trench.
   const keys=[...S.bodies.map((_,i)=>'body:'+i),...parts.map((_,i)=>'part:'+i),...holes.map((_,i)=>'hole:'+i),
-   ...drillLogs.picks.map(p=>p.key),...overlayBufs.map(m=>`overlay:${m.ov}:${m.ri}`)];
+   ...drillLogs.picks.map(p=>p.key),...overlayBufs.map(m=>`overlay:${m.ov}:${m.ri}`),
+   ...(S.textured||[]).flatMap((t,i)=>t.trench?['trench:'+i]:[])];
   for(const key of new Set(keys)){inspector.inspect(key);const panel=document.getElementById('feature-inspector');
    for(const details of panel.querySelectorAll('details'))details.open=true;sweep('details '+key,panel);}
   // A shell isolated: the banner, the legend's note and the menu a right-click opens.

@@ -39,6 +39,7 @@ def test_only_active_processing_resources_remain():
         "mineral_systems.json",
         "processing_standard.json",
         "terrain_profiles.json",
+        "trench_log_layouts.json",
     }
 
 

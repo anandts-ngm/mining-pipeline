@@ -323,6 +323,7 @@ const textured=(S.textured||[]).map((td,i)=>{const group=td.group||td.name,area=
  const m: TexturedMesh={name:td.name,group,area,toggle:area?`${area} / ${group}`:group,vb:null,nb:null,uvb:null,ib:null,count:0,type:gl.UNSIGNED_SHORT,tex:null,image:null,status:'idle',index:i,alpha:td.alpha==null?1:td.alpha,geometry:'idle'};
  if(!td.geometry)installTextured(m,td as SceneTextured & SceneMeshRecord & {uv: string});
  (texturedGroups[m.group]=texturedGroups[m.group]||[]).push(i);(texturedToggles[m.toggle]=texturedToggles[m.toggle]||[]).push(i);return m;});
+const isTrench=(m: TexturedMesh)=>!!S.textured![m.index].trench;
 function ensureTexturedGeometry(m: TexturedMesh){const record=S.textured![m.index];if(m.geometry!=='idle'||!record.geometry||contextLost)return;
  const generation=textureGeneration;m.geometry='loading';
  SceneAssets.load<SceneLayerGeometry>(record.geometry).then(geometry=>{if(contextLost||generation!==textureGeneration)return;installTextured(m,{...record,...geometry} as SceneTextured & SceneMeshRecord & {uv: string});layerLoadStatus();draw();})
@@ -550,6 +551,12 @@ function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestored
  const drawBody=(m: BodyMesh,alpha: number)=>{gl.uniform1i(U.lit,1);gl.uniform1f(U.gloss,SceneShading.BODY_GLOSS);gl.uniform1i(U.stripes,m.stripes?1:0);drawMesh(m,alpha,solid(m));gl.uniform1f(U.gloss,0);gl.uniform1i(U.stripes,0);gl.uniform1i(U.lit,0);};
  gl.uniform1i(transparencyPass,0);gl.disable(gl.BLEND);gl.depthMask(true);
  meshes.forEach((m,i)=>{if(visible[i]&&bodyOpacity(i)>=1&&!ghostBody(i))drawBody(m,1);});
+ const drawTextured=(m: TexturedMesh)=>{if(!texturedVisible[m.toggle]||!m.tex||!m.count)return;gl.uniform1i(U.useTex,1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,m.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,m.alpha);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(gl.TRIANGLES,m.count,m.type,0);};
+ // A dug trench is drawn opaque and only from inside, its faces wound to face into the channel:
+ // seen through the translucent ground its near wall would otherwise cover the cut it bounds,
+ // and blended with the far wall each pixel would take a colour no logged rock has.
+ if(textured.some(m=>isTrench(m)&&texturedVisible[m.toggle])){gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.uniform1i(U.unlit,1);textured.forEach(m=>{if(isTrench(m))drawTextured(m);});
+  gl.uniform1i(U.unlit,0);gl.disable(gl.CULL_FACE);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);}
  if(showOutlines)OUTLINES.draw(meshes.filter((m,i)=>visible[i]&&!ghostBody(i)&&m.geometry==='ready').map(outlineOf),{proj,mv:view,vexag,clip});
  transparency.blend(pass=>{
   gl.uniform1i(transparencyPass,pass);
@@ -562,7 +569,7 @@ function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestored
    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,shape.ib);gl.drawElements(gl.TRIANGLES,shape.count,shape.type,0);gl.uniform4f(U.box,0,0,0,0);gl.uniform2f(U.pad,0,0);gl.uniform1i(U.unlit,0);}
   // Sections and sample points keep the colours of their images: no shading.
   gl.uniform1i(U.unlit,1);
-  textured.forEach(m=>{if(!texturedVisible[m.toggle]||!m.tex||!m.count)return;gl.uniform1i(U.useTex,1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,m.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,m.alpha);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(gl.TRIANGLES,m.count,m.type,0);});
+  textured.forEach(m=>{if(!isTrench(m))drawTextured(m);});
   gl.uniform1i(U.unlit,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);
  });
  gl.uniform1i(transparencyPass,0);gl.depthMask(true);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
@@ -624,6 +631,8 @@ function drawLabels(){const host=document.getElementById('labels')!;const out: s
  if(showHoles&&drillView)drillLogs.trackLabels(drillView,O).forEach(label=>put('track',label.text,at(...label.at)));
  measurePoints.forEach((q,i)=>put('measure',i?'B':'A',project(q[0]+O[0],q[1]+O[1],q[2]+O[2])));
  if(measurePoints.length===2){const a=measurePoints[0],b=measurePoints[1],r=SceneTools.measure(a,b);put('measure',`${fmt(r.slope,1)} m`,project((a[0]+b[0])/2+O[0],(a[1]+b[1])/2+O[1],(a[2]+b[2])/2+O[2]));}
+ // A dug trench shown is named at its start, where its chainage begins.
+ textured.forEach(m=>{const trench=S.textured![m.index].trench;if(trench&&texturedVisible[m.toggle])put('line',trench.id,at(trench.start[0],trench.start[1],trench.start[2]+LIFT),`trench:${m.index}`);});
  // An outline that carries a label (an IP line) is named on the ground at its midpoint.
  (S.overlays||[]).forEach((_ov,oi)=>{if(!overlayVisible[oi])return;(overlayRings[oi]||[]).forEach((r,ri)=>{if(!r.label)return;const m=r.pts[Math.floor(r.pts.length/2)];put('line',say(r.label),at(m[0],m[1],GZ(m[0],m[1])+LIFT),`overlay:${oi}:${ri}`);});});
  host.innerHTML=out.join('');}
@@ -650,6 +659,8 @@ function categoryOf(record: {category?: string; group?: string},kind: string){if
 // A group's limits are stated only where its members share one stretch; a line or population on
 // its own stretch says so instead of quoting the first member's numbers for all.
 function legendHTML(members: number[]){const legends=members.map((i): TexturedLegend=>S.textured![i].legend||{}),legend=legends[0];if(!legend)return '';const colours=(legend.colours||[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c));let out='';
+ if(legend.classes){const trench=S.textured![members[0]].trench;out+=legend.classes.filter(c=>/^#[0-9a-f]{6}$/i.test(c.colour)).map(c=>`<div><span class="sw" style="background:${c.colour}"></span>${escapeHTML(say(c.label))}</div>`).join('');
+  if(trench)out+=`<div><small>${escapeHTML(say('Depth'))}: ${escapeHTML(SceneInspection.trenchDimension(trench.depth))}; ${escapeHTML(say('Width'))}: ${escapeHTML(SceneInspection.trenchDimension(trench.width))}</small></div>`;return out;}
  if(colours.length>1)out+=`<div style="height:10px;margin:4px 0 2px;background:linear-gradient(to right,${colours.join(',')})"></div>`;
  const shared=legends.every(l=>l.minimum===legend.minimum&&l.maximum===legend.maximum);
  const limits=shared&&legend.minimum!=null?format('{0} to {1} {2}',Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:3}),Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:3}),say(legend.units||'')):say('low to high, each on its own stretch');
@@ -671,6 +682,9 @@ function drapeOptions(){let out='',current: string | null=null,opened=false;
 // A category's rows, all of them (area null) or those of one area ('' the licence-wide ones).
 function inArea(record: Parameters<typeof layerArea>[0],area: string | null){return area===null||layerArea(record)===area;}
 function overlayRows(category: string,area: string | null=null){return (S.overlays||[]).map((ov,oi): [SceneOverlay, number]=>[ov,oi]).filter(([ov])=>categoryOf(ov,'overlay')===category&&inArea(ov,area)).map(([ov,oi])=>`<div class="row"><label><input type="checkbox" data-ov="${oi}" ${overlayVisible[oi]?'checked':''}> ${escapeHTML(say(ov.name||ov.title))}</label></div><div id="overlay-status-${oi}" class="grpnote" role="status"></div>`).join('');}
+// Each dug trench a row of its own: its tick and a button to its details.
+function trenchRows(area: string | null){const own=textured.filter(m=>isTrench(m)&&(area===null||m.area===area));if(!own.length)return '';
+ return `<div class="grp">${escapeHTML(say('Dug trenches'))}</div>`+own.map(m=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(m.toggle)}" ${texturedVisible[m.toggle]?'checked':''}></label> <button type="button" data-inspect="trench:${m.index}">${escapeHTML(m.name)}</button></div>`).join('');}
 function texturedRows(category: string,area: string | null=null){return (texturedByCategory[category]||[]).filter(t=>area===null||textured[texturedToggles[t][0]].area===area).map(t=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(t)}" ${texturedVisible[t]?'checked':''}> ${escapeHTML(say(textured[texturedToggles[t][0]].group))} (${texturedToggles[t].length})</label></div>`).join('');}
 const groupOpen: Record<string, boolean>={};
 function group(id: string,title: string,content: string,open: boolean){if(!content)return '';const isOpen=groupOpen[id]??open;return `<details class="layer-group" id="${id}"${isOpen?' open':''}><summary>${escapeHTML(say(title))}</summary>${content}</details>`;}
@@ -752,7 +766,7 @@ function buildHud(){
  if(holeBuf&&!AREAS.length)drilling+=`<div class="row"><label><input id="hol" type="checkbox" ${showHoles?'checked':''}> ${holeCount(holes.filter(o=>o.kind!=='proposed'))}</label></div>`;
  if(nhist&&holeBuf)drilling+=`<div class="row"><label><input id="hlab" type="checkbox" ${labelHistorical?'checked':''}> ${escapeHTML(say('Label historical holes'))}</label></div>`;
  drilling+=areaGroups('layers-drilling',area=>{const own=area===null||!holeBuf?[]:holes.filter(o=>layerArea(o.h)===area&&o.kind!=='proposed');
-  return (area!==null&&own.length?`<div class="row"><label><input type="checkbox" data-holes="${escapeHTML(area)}" ${holeAreaOn[area]?'checked':''}> ${holeCount(own)}</label></div>`:'')+overlayRows('drilling',area);});
+  return (area!==null&&own.length?`<div class="row"><label><input type="checkbox" data-holes="${escapeHTML(area)}" ${holeAreaOn[area]?'checked':''}> ${holeCount(own)}</label></div>`:'')+overlayRows('drilling',area)+trenchRows(area);});
  if(drillLogData.unlocated_hole_indices.length)drilling+=`<div class="grpnote">${escapeHTML(say('No display trajectory: collar or trajectory coordinates are incomplete. Inspect source records:'))} ${drillLogData.unlocated_hole_indices.map(i=>`<button type="button" data-inspect="hole:${i}">${escapeHTML(S.drillholes![i].id)}</button>`).join(' ')}</div>`;
  html+=group('layers-drilling','Drilling',drilling,true);
  let geo='';
@@ -1039,7 +1053,7 @@ function rebuildAll(){buildToolbar();buildHud();buildAbout();updateLegend();rend
 buildToolbar();buildHud();buildAbout();updateLegend();
 SceneI18n.onChange(()=>{rebuildAll();draw();});
 SceneSite.install(window.location.href);
-inspector=SceneInspection.install({canvas,gl,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,intervals:drillLogs.picks,state:()=>({mvp:currentMvp,vexag,revision:sceneRevision,gpuLocal:true,visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,clip,drill:drillView,drillStyle,
+inspector=SceneInspection.install({canvas,gl,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,intervals:drillLogs.picks,trenches:textured.filter(isTrench).map(m=>({index:m.index,mesh:m,shown:()=>!!texturedVisible[m.toggle]})),state:()=>({mvp:currentMvp,vexag,revision:sceneRevision,gpuLocal:true,visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,clip,drill:drillView,drillStyle,
  ghost:key=>key.startsWith('body:')?ghostBody(+key.slice(5)):key.startsWith('geology:')&&ghostGeology(+key.slice(8))}),sidebar:panel,active:()=>!measuring,actions:isolationActions,onOpen:()=>{inspecting=true;panelsOn=true;applyPanels();},onClose:()=>{inspecting=false;applyPanels();}});
 renderPartsTable();applyPanels();
 if(restoredState){

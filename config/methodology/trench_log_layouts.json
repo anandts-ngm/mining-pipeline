@@ -1,0 +1,129 @@
+{
+  "format_version": "1.0.0",
+  "description": "How each layout of trench log is read into one form (core/geology/trench_logs.py). A layout names the layers a file must hold, by a pattern on the layer's name and the fields it must carry, and maps each layer's fields onto the trench log's columns: an interval's chainage (from_m, to_m, or at_m for a point), code, name, intensity, thickness, attitude (dip_direction_deg, dip_deg), wall and description; a stretch's dug depth and width; a check point's recorded position. A field given as a list is the first of them holding a value in the row; a list ending in null is optional. A file whose layers match no layout is refused with the reason. A new layout is a new entry here.",
+  "layouts": [
+    {
+      "name": "qfield_wall_panels",
+      "description": "The QField trench wall-panel template (NU_wall_panel.gpkg): one point per panel of a wall with the chainage it covers, the wall's dug height and the floor's width, its alteration and minerals as sets of codes, and rock types and structures as spots on a panel. A panel arrives in several dated returns; the returns are merged one record per panel (field_mapping's QField rules).",
+      "merge": "panel",
+      "walls": {"LW": "left", "RW": "right"},
+      "chainage_legs": true,
+      "placement": {
+        "fit": "stretches",
+        "maximum_residual_m": 15.0,
+        "position_sd_m": 5.0,
+        "basis": "Each panel point is the handheld GPS fix of the phone that logged it, about 5 m (the wall-panel position sd the ZN-L5 specification declares); a panel farther than 15 m from where its chainage puts it was saved somewhere else and is left out of the line's fit."
+      },
+      "tables": [
+        {
+          "kind": "stretch",
+          "layer": "wall_panel",
+          "columns": {"trench_id": "trench_id", "from_m": "ch_from", "to_m": "ch_to", "depth_m": "wall_height_m", "width_m": "trench_width_m", "wall": "wall", "description": ["wall_description", "notes", null]}
+        },
+        {
+          "kind": "alteration",
+          "layer": "wall_panel",
+          "multiple": true,
+          "names": {"layer": "lu_alteration", "code": "code", "name": "label_en"},
+          "columns": {"trench_id": "trench_id", "from_m": "ch_from", "to_m": "ch_to", "code": "alteration", "intensity": ["alt_intensity", null], "wall": "wall"}
+        },
+        {
+          "kind": "mineralisation",
+          "layer": "wall_panel",
+          "multiple": true,
+          "names": {"layer": "lu_mineral", "code": "code", "name": "label_en"},
+          "columns": {"trench_id": "trench_id", "from_m": "ch_from", "to_m": "ch_to", "code": "skarn_min", "intensity": ["min_intensity", null], "wall": "wall"}
+        },
+        {
+          "kind": "lithology",
+          "layer": "wall_spot",
+          "join": {"layer": "wall_panel", "left": "panel_uuid", "right": "uuid"},
+          "names": {"layer": "lu_rock_type", "code": "code", "name": "label_en"},
+          "columns": {"trench_id": "join.trench_id", "from_m": "join.ch_from", "to_m": "join.ch_to", "code": "litho_code", "wall": "join.wall", "top_m": ["h_from_m", null], "base_m": ["h_to_m", null], "description": ["macro_note", null]}
+        },
+        {
+          "kind": "structure",
+          "layer": "wall_spot",
+          "join": {"layer": "wall_panel", "left": "panel_uuid", "right": "uuid"},
+          "names": {"layer": "lu_struct_type", "code": "code", "name": "label_mn"},
+          "types": {"fault": ["FAULT", "SHEAR"], "joint": ["FRACTURE", "JOINT"], "vein": ["VEIN"], "bedding": ["BEDDING"], "foliation": ["FOLIATION"]},
+          "columns": {"trench_id": "join.trench_id", "from_m": "join.ch_from", "to_m": "join.ch_to", "code": "struct_type", "dip_direction_deg": "struct_dipdir", "dip_deg": "struct_dip", "wall": "join.wall", "description": ["struct_note", null]}
+        }
+      ]
+    },
+    {
+      "name": "channel_log_cyrillic_fields",
+      "description": "Altan Jim channel logs digitised on 2026-10-29 with Cyrillic field names (NK26-CH001, NK26-CH007): a layer per kind of record named '<trench>_suvag_<date> — <trench>_<kind>', chainage in эхлэл_m and төгсгөл_m, or зай_m for a point; the floor strip drawn true to scale (panel_undur_m its width across); attitudes as dip direction and dip, -9999 where none was drawn.",
+      "missing_values": [-9999],
+      "placement": {
+        "fit": "intervals",
+        "maximum_residual_m": 2.0,
+        "position_sd_m": null,
+        "basis": "The logs' intervals are polygons of the drawn floor strip, georeferenced from the drawing's start point and bearing, so each interval's centre lies on the trench's centre-line at its chainage; one more than 2 m off it was misdrawn. The position uncertainty is the files' own check points' differences."
+      },
+      "tables": [
+        {"kind": "lithology", "layer": "*_chuluulag_poligon", "columns": {"trench_id": "suvag_id", "from_m": "эхлэл_m", "to_m": "төгсгөл_m", "code": "kod", "name": "нэр", "thickness": ["зузаан_m", null], "description": ["тайлбар", null]}},
+        {"kind": "stretch", "layer": "*_chuluulag_poligon", "columns": {"trench_id": "suvag_id", "from_m": "эхлэл_m", "to_m": "төгсгөл_m", "width_m": "panel_undur_m"}},
+        {"kind": "alteration", "layer": "*_huvirliin_bus_poligon", "columns": {"trench_id": "suvag_id", "from_m": "эхлэл_m", "to_m": "төгсгөл_m", "code": "kod", "name": "нэр", "intensity": ["эрч", null], "description": ["тайлбар", null]}},
+        {"kind": "alteration", "layer": "*_tsahiurjilt_poligon", "required": false, "columns": {"trench_id": "suvag_id", "from_m": "эхлэл_m", "to_m": "төгсгөл_m", "code": "kod", "name": "нэр", "intensity": ["эрч", null], "description": ["тайлбар", null]}},
+        {"kind": "mineralisation", "layer": "*_sulfid_poligon", "columns": {"trench_id": "suvag_id", "from_m": "эхлэл_m", "to_m": "төгсгөл_m", "code": "kod", "name": "нэр", "intensity": ["эрч", "ангилал", null], "description": ["тайлбар", null]}},
+        {"kind": "vein", "layer": "*_kvartsyn_sudal_poligon", "types": {"vein": ["Qz"]}, "columns": {"trench_id": "suvag_id", "from_m": "эхлэл_m", "to_m": "төгсгөл_m", "code": "kod", "name": "нэр", "dip_direction_deg": "уналын_азимут", "dip_deg": "уналын_өнцөг", "thickness": ["зузаан", null], "description": ["тайлбар", null]}},
+        {"kind": "structure", "layer": "*_byrlaliin_element_tseg", "types": {"vein": ["Qz"], "fault": ["FR"], "joint": ["JT", "JT-P"], "contact": ["CT"]}, "columns": {"trench_id": "suvag_id", "at_m": "зай_m", "code": "kod", "name": "нэр", "dip_direction_deg": "уналын_азимут", "dip_deg": "уналын_өнцөг", "thickness": ["зузаан", null], "description": ["бичиглэл", null]}},
+        {"kind": "check", "layer": "*_georef_QC_tseg", "required": false, "stands_for": {"END-DRAWN": "end"}, "columns": {"code": "kod", "easting": "E", "northing": "N"}}
+      ]
+    },
+    {
+      "name": "channel_log_english_fields",
+      "description": "The Altan Jim channel log of NK26-CH002, digitised with English field names: the lithology intervals in the layer named for the trench (from_m, to_m, lith_name, kod), and layers _alteration, _sulphide, _struct and the check point _qc_pt with its recorded difference from the georeferenced end.",
+      "placement": {
+        "fit": "intervals",
+        "maximum_residual_m": 2.0,
+        "position_sd_m": null,
+        "basis": "As for the Cyrillic-field logs: the interval polygons lie on the georeferenced floor strip; the uncertainty is the recorded difference of the drawn end from the measured end."
+      },
+      "tables": [
+        {"kind": "lithology", "layer": "*", "columns": {"trench_id": "trench_id", "from_m": "from_m", "to_m": "to_m", "code": "kod", "name": "lith_name", "thickness": ["thickness_m", null], "description": ["note", null]}},
+        {"kind": "alteration", "layer": "*_alteration", "columns": {"trench_id": "trench_id", "from_m": "from_m", "to_m": "to_m", "code": "kod", "name": "alt_type", "intensity": ["alt_intensity", null], "description": ["alt_desc", null]}},
+        {"kind": "mineralisation", "layer": "*_sulphide", "columns": {"trench_id": "trench_id", "from_m": "from_m", "to_m": "to_m", "code": "kod", "name": ["sul_form", null], "intensity": ["sul_class", null], "description": ["sul_desc", null]}},
+        {"kind": "structure", "layer": "*_struct", "types": {"joint": ["JT"]}, "columns": {"trench_id": "trench_id", "at_m": "position_m", "code": "kod", "name": "struct_type", "dip_direction_deg": "dip_az_deg", "dip_deg": "dip_deg", "description": ["description", null]}},
+        {"kind": "check", "layer": "*_qc_pt", "stands_for": {"END_REC": "end"}, "columns": {"code": "pt_code", "easting": "easting", "northing": "northing", "difference_m": ["diff_m", null]}}
+      ]
+    },
+    {
+      "name": "channel_log_floor_plan",
+      "description": "The Altan Jim channel log of NK26-CH003, digitised from its floor plan with transliterated field names: geological units _ul_poly (ehlel_m, tugsgul_m, negj_ner, kod) on a strip zurvas_urgun_m wide, alteration _khuvirl, sulphides _sulfid, and the recorded end points _ul_point. Its attitudes are written as text and are not read.",
+      "missing_values": [-1],
+      "placement": {
+        "fit": "intervals",
+        "maximum_residual_m": 2.0,
+        "position_sd_m": null,
+        "basis": "As for the Cyrillic-field logs; the uncertainty is the difference of the recorded end point from where the drawing puts the end."
+      },
+      "tables": [
+        {"kind": "lithology", "layer": "*_ul_poly", "columns": {"trench_id": "suvag_id", "from_m": "ehlel_m", "to_m": "tugsgul_m", "code": "kod", "name": "negj_ner", "thickness": ["zuzaan_m", null], "description": ["interval_bichvar", null]}},
+        {"kind": "stretch", "layer": "*_ul_poly", "columns": {"trench_id": "suvag_id", "from_m": "ehlel_m", "to_m": "tugsgul_m", "width_m": "zurvas_urgun_m"}},
+        {"kind": "alteration", "layer": "*_khuvirl", "columns": {"trench_id": "suvag_id", "from_m": "ehlel_m", "to_m": "tugsgul_m", "code": "kod", "name": "khuvirl_turul", "intensity": ["erchim", null], "description": ["tailbar", null]}},
+        {"kind": "mineralisation", "layer": "*_sulfid", "columns": {"trench_id": "suvag_id", "from_m": "ehlel_m", "to_m": "tugsgul_m", "code": "kod", "name": ["tuvshin_ner", null], "intensity": ["tuvshin_ner", null], "description": ["tailbar", null]}},
+        {"kind": "check", "layer": "*_ul_point", "stands_for": {"END-CALC": "end"}, "columns": {"code": "kod", "easting": "easting", "northing": "northing"}}
+      ]
+    },
+    {
+      "name": "channel_log_local_frame",
+      "description": "The Altan Jim channel log of NK26-CH004, digitised in a local frame placed from its start point: lithology litologi_poly (ekh_m, tgsg_m, negj, kod, its Si-3 silicification zones written as units of their own), quartz veins kvarts_sudal_poly and structures baiguullalt_tseg_point at zai_m with dip direction and dip, a fracture zone an_tsav_bus_poly, and the start and recorded end ekh_tsegs_point. Its floor width of 1.0 m is the digitiser's assumption and is not read.",
+      "placement": {
+        "fit": "intervals",
+        "maximum_residual_m": 2.0,
+        "position_sd_m": null,
+        "basis": "As for the Cyrillic-field logs; the uncertainty is the difference of the field-recorded end point from where the drawing puts the end."
+      },
+      "tables": [
+        {"kind": "lithology", "layer": "litologi_poly", "exclude": {"kod": ["SIL"]}, "columns": {"trench_id": "suvag_id", "from_m": "ekh_m", "to_m": "tgsg_m", "code": "kod", "name": "negj", "description": ["bichiglel", null]}},
+        {"kind": "alteration", "layer": "litologi_poly", "where": {"kod": ["SIL"]}, "columns": {"trench_id": "suvag_id", "from_m": "ekh_m", "to_m": "tgsg_m", "code": "kod", "name": "negj", "description": ["bichiglel", null]}},
+        {"kind": "vein", "layer": "kvarts_sudal_poly", "types": {"vein": ["Qz"]}, "columns": {"trench_id": "suvag_id", "at_m": "zai_m", "code": "kod", "name": "negj", "thickness": ["zuzaan_sm", null], "thickness_m": ["zuzaan_dundaj_m", null], "dip_direction_deg": "unal_azimut", "dip_deg": "unal_untsug", "description": ["bichiglel", null]}},
+        {"kind": "structure", "layer": "baiguullalt_tseg_point", "types": {"fault": ["SHR", "FR"], "joint": ["JT"]}, "columns": {"trench_id": "suvag_id", "at_m": "zai_m", "code": "kod", "name": "torol", "dip_direction_deg": "unal_azimut", "dip_deg": "unal_untsug", "description": ["bichiglel", null]}},
+        {"kind": "structure", "layer": "an_tsav_bus_poly", "required": false, "types": {"joint": ["JNT-Z"]}, "columns": {"trench_id": "suvag_id", "from_m": "ekh_m", "to_m": "tgsg_m", "code": "kod", "name": "torol", "description": ["bichiglel", null]}},
+        {"kind": "check", "layer": "ekh_tsegs_point", "stands_for": {"END-CALC": "end"}, "columns": {"code": "kod", "easting": "x", "northing": "y"}}
+      ]
+    }
+  ]
+}

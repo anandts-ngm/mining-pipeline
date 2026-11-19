@@ -1,0 +1,358 @@
+"""Dug trenches in the licence's 3-D view: channels cut into the ground at true scale
+(``products.dug_trenches``), drawn by ``interpretation.scene``."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from tests.helpers import trench_logs as logs
+from tests.helpers.browser import before_first_draw, browser_result, require_browser
+
+EPSG = 32649
+#: Inside the licence of ``test_interpretation_scene._spec``.
+START = (683_480.0, 5_452_500.0)
+CLASSES = {
+    "GRN": 0,
+    "TUF": 1,
+    "unlogged": 2,
+    "floor": 3,
+    "vein": 4,
+    "fault": 5,
+    "undifferentiated": 6,
+}
+
+
+def terrain(eastings, northings):
+    """A tilted plane, so a wall's top follows the ground at the wall and not at the centre."""
+
+    return (
+        1000.0 + 0.1 * (np.asarray(eastings) - START[0]) + 0.05 * (np.asarray(northings) - START[1])
+    )
+
+
+def _trench(tmp_path: Path, writer=logs.cyrillic_log, azimuth: float = 90.0, **kwargs):
+    from mining_pipeline.core.geology.trench_logs import TrenchLogSource, read_trench_logs
+
+    path = writer(tmp_path / "log.gpkg", logs.Frame(START, azimuth, 0.5), EPSG, **kwargs)
+    source = TrenchLogSource(title="logs", path=str(path), azimuth_reference="grid")
+    (trench,) = read_trench_logs([source], tmp_path, EPSG).trenches
+    return trench
+
+
+def _frame(trench, points):
+    """Each point's chainage and its distance left of the centre-line."""
+
+    (x0, y0), (x1, y1) = trench.line.coords[0][:2], trench.line.coords[-1][:2]
+    along = np.array([x1 - x0, y1 - y0]) / trench.length_m
+    left = np.array([-along[1], along[0]])
+    offset = points[:, :2] - [x0, y0]
+    return offset @ along, offset @ left
+
+
+def test_the_channel_is_cut_into_the_ground_at_its_depth_and_width(tmp_path):
+    """Every wall and floor corner lies at the ground below it or the dug depth under that, the
+    walls the trench's width apart and the channel the trench's length, at true scale; every
+    face looks into the channel, which the page draws alone."""
+
+    from mining_pipeline.products.dug_trenches import channel_mesh
+
+    trench = _trench(tmp_path, azimuth=40.0)
+    points, faces, swatch, used, planes = channel_mesh(
+        trench, terrain, depth_m=1.2, width_m=9.0, classes=CLASSES
+    )
+    assert planes == 3 and set(used["depth"]) == {"default"} and set(used["width"]) == {"recorded"}
+    cut = swatch < CLASSES["vein"]
+    chainage, across = _frame(trench, points[cut])
+    assert chainage.min() == pytest.approx(0.0, abs=1e-9)
+    assert chainage.max() == pytest.approx(trench.length_m)
+    assert np.abs(across) == pytest.approx(np.full(cut.sum(), 0.25))
+    ground = terrain(points[cut, 0], points[cut, 1])
+    below = ground - points[cut, 2]
+    assert (np.isclose(below, 0.0) | np.isclose(below, 1.2)).all(), (
+        "a corner off the ground and the floor"
+    )
+    assert np.isclose(below, 0.0).any() and np.isclose(below, 1.2).any()
+    # The channel's floor is everywhere 1.2 m below the ground at its walls.
+    floor = swatch == CLASSES["floor"]
+    assert np.isclose(terrain(points[floor, 0], points[floor, 1]) - points[floor, 2], 1.2).sum() > 0
+    # Each face of the cut is wound to look into the channel, at mid-depth on its centre-line.
+    for triangle in faces[cut[faces].all(axis=1)]:
+        a, b, c = points[triangle]
+        normal = np.cross(b - a, c - a)
+        middle = (a + b + c) / 3
+        mid_chainage, _ = _frame(trench, middle[None, :])
+        centre = np.r_[
+            np.asarray(
+                trench.line.interpolate(
+                    float(np.clip(mid_chainage[0], 0.1, trench.length_m - 0.1))
+                ).coords[0]
+            ),
+            0.0,
+        ]
+        centre[2] = terrain(centre[:1], centre[1:2])[0] - 0.6
+        assert np.dot(normal, centre - middle) > 0
+
+
+def test_a_measured_plane_stands_at_its_attitude_on_the_centre_line(tmp_path):
+    from mining_pipeline.products.dug_trenches import channel_mesh
+
+    trench = _trench(tmp_path)
+    points, faces, swatch, _, _ = channel_mesh(
+        trench, terrain, depth_m=1.2, width_m=1.0, classes=CLASSES
+    )
+    fault = points[swatch == CLASSES["fault"]]
+    assert fault.shape == (4, 3)
+    centre = fault.mean(axis=0)
+    assert centre[:2] == pytest.approx([START[0] + 2.0, START[1]])
+    assert centre[2] == pytest.approx(terrain([START[0] + 2.0], [START[1]])[0] - 0.6)
+    normal = np.cross(fault[1] - fault[0], fault[2] - fault[0])
+    normal /= np.linalg.norm(normal)
+    dip_direction, dip = np.radians(310.0), np.radians(45.0)
+    pole = [np.sin(dip_direction) * np.sin(dip), np.cos(dip_direction) * np.sin(dip), np.cos(dip)]
+    assert abs(float(np.dot(normal, pole))) == pytest.approx(1.0)
+    # A side the trench's width (0.5 m), less than its depth, drawn from both sides.
+    assert np.linalg.norm(fault[1] - fault[0]) == pytest.approx(0.5)
+    plane_faces = faces[(swatch[faces] == CLASSES["fault"]).all(axis=1)]
+    assert len(plane_faces) == 4
+
+
+def test_the_walls_take_the_logged_lithology_and_the_floor_none(tmp_path):
+    """Both walls carry the lithology a log names for no wall, each stretch in its own class;
+    a wall-panel log paints only its logged wall, and the floor is never painted."""
+
+    from mining_pipeline.products.dug_trenches import channel_mesh
+
+    trench = _trench(tmp_path)
+    points, faces, swatch, _, _ = channel_mesh(
+        trench, terrain, depth_m=1.0, width_m=1.0, classes=CLASSES
+    )
+    walls = np.isin(swatch, [CLASSES["GRN"], CLASSES["TUF"], CLASSES["unlogged"]])
+    chainage, across = _frame(trench, points)
+    for quad in range(0, len(points), 4):
+        if not walls[quad]:
+            continue
+        middle = chainage[quad : quad + 4].mean()
+        assert swatch[quad] == (CLASSES["GRN"] if middle < 2.5 else CLASSES["TUF"])
+    assert {int(s) for s in swatch[walls]} == {CLASSES["GRN"], CLASSES["TUF"]}
+    floor = swatch == CLASSES["floor"]
+    assert floor.sum() > 0 and np.isclose(np.abs(across[floor]), 0.25).all()
+
+    from mining_pipeline.core.geology.trench_logs import TrenchLogSource, read_trench_logs
+
+    panels = tmp_path / "panels"
+    panels.mkdir()
+    logs.wall_panel_return(
+        panels / "r.gpkg", logs.Frame(START, 90.0, 1.3), EPSG, panels=range(0, 4), spots={1: "GRN"}
+    )
+    source = TrenchLogSource(title="panels", path=str(panels / "r.gpkg"), azimuth_reference="grid")
+    (logged,) = read_trench_logs([source], panels, EPSG).trenches
+    points, _, swatch, used, _ = channel_mesh(
+        logged, terrain, depth_m=1.0, width_m=1.0, classes={"GRN": 0, "unlogged": 1, "floor": 2}
+    )
+    assert set(used["depth"]) == {"recorded"}
+    chainage, across = _frame(logged, points)
+    painted: dict[tuple[str, int], set[int]] = {}
+    for quad in range(0, len(points), 4):
+        if swatch[quad] == 2:
+            continue
+        side = "left" if across[quad : quad + 4].mean() > 0 else "right"
+        metre = int(chainage[quad : quad + 4].mean())
+        painted.setdefault((side, metre), set()).add(int(swatch[quad]))
+    assert painted == {
+        ("left", 0): {1}, ("left", 1): {0}, ("left", 2): {1}, ("left", 3): {1},
+        ("right", 0): {1}, ("right", 1): {1}, ("right", 2): {1}, ("right", 3): {1},
+    }  # fmt: skip
+    # The panel log's depth and width, 2.0 m by 1.3 m.
+    assert np.abs(across[swatch != 2]).max() == pytest.approx(0.65)
+    below = terrain(points[:, 0], points[:, 1]) - points[:, 2]
+    assert below.max() == pytest.approx(2.0)
+
+
+def test_a_channel_is_drawn_over_the_chainage_its_log_covers(tmp_path):
+    """A wall-panel trench whose panels begin at 3 m (its first metres saved under another id)
+    is cut from 3 m, not from its line's start."""
+
+    from mining_pipeline.core.geology.trench_logs import TrenchLogSource, read_trench_logs
+    from mining_pipeline.products.dug_trenches import channel_mesh
+
+    logs.wall_panel_return(
+        tmp_path / "r.gpkg", logs.Frame(START, 90.0, 1.3), EPSG, panels=range(3, 7)
+    )
+    source = TrenchLogSource(
+        title="panels", path=str(tmp_path / "r.gpkg"), azimuth_reference="grid"
+    )
+    (logged,) = read_trench_logs([source], tmp_path, EPSG).trenches
+    points, _, _, used, _ = channel_mesh(
+        logged, terrain, depth_m=1.0, width_m=1.0, classes={"unlogged": 0, "floor": 1}
+    )
+    chainage, _ = _frame(logged, points)
+    assert used["drawn_m"] == [3.0, 7.0] and set(used["depth"]) == {"recorded"}
+    assert chainage.min() == pytest.approx(3.0) and chainage.max() == pytest.approx(7.0)
+
+
+def test_a_logged_code_takes_its_map_units_colour_else_the_sequence_past_the_maps(tmp_path):
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.dug_trenches import lithology_colours
+
+    trench = _trench(tmp_path)
+    mapped = {"grn ": "#123456", "Q1": "#abcdef"}
+    colours = lithology_colours([trench], mapped)
+    sequence = list(color_ramps.geology_unit_colours([f"{i:02d}" for i in range(60)]).values())
+    assert colours == {"GRN": "#123456", "TUF": sequence[2]}
+
+
+def _scene_spec(tmp_path: Path, **declared) -> Path:
+    from tests.test_interpretation_scene import _spec
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    spec = _spec(tmp_path)
+    document = json.loads(spec.read_text(encoding="utf-8"))
+    document.update(declared)
+    spec.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+    return spec
+
+
+def _payload(page: Path) -> dict:
+    found = re.search(
+        r'<script id="scene" type="application/json">(.*?)</script>',
+        page.read_text(encoding="utf-8"),
+        re.S,
+    )
+    assert found is not None
+    return json.loads(found.group(1))
+
+
+TRENCH_LOGS = [
+    {"title": "Channel logs", "path": "logs", "glob": "*.gpkg", "azimuth_reference": "grid"}
+]
+
+
+def _trench_view(tmp_path: Path) -> tuple[dict, Path]:
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+
+    (tmp_path / "logs").mkdir()
+    logs.cyrillic_log(tmp_path / "logs" / "a.gpkg", logs.Frame(START, 90.0, 0.5), EPSG)
+    spec = _scene_spec(
+        tmp_path,
+        trench_logs=TRENCH_LOGS,
+        translations={
+            "mn": {"Channel logs": "Сувгийн бүртгэл", "Test licence": "Туршилт", "Block": "Блок"}
+        },
+    )
+    facts = execute(spec, tmp_path / "out")
+    return facts, tmp_path / "out" / facts["html"]
+
+
+def test_the_view_draws_each_dug_trench_under_drilling_in_its_area(tmp_path):
+    from mining_pipeline.engine.workflows.interpretation_scene import source_paths
+    from mining_pipeline.products.dug_trenches import DUG_TRENCH_NOTE
+
+    facts, page = _trench_view(tmp_path)
+    assert facts["layers"]["dug_trenches"] == 1
+    (drawn,) = facts["dug_trenches"]["trenches"]
+    assert drawn["drawn"] and drawn["area"] == "Block" and drawn["planes"] == 3
+    assert drawn["depth"] == {"recorded_m": None, "default_m": 1.0, "defaulted_share": 1.0}
+    assert drawn["width"]["recorded_m"] == [0.5, 0.5] and drawn["width"]["default_m"] is None
+    assert facts["dug_trenches"]["default_basis"]["depth_m"].startswith("Judgement:")
+    scene = _payload(page)
+    (record,) = [item for item in scene["textured"] if "trench" in item]
+    assert record["category"] == "drilling" and record["area"] == "Block"
+    assert record["visible_default"] and record["interpolation"] == "nearest"
+    trench = record["trench"]
+    assert trench["id"] == "NK26-CH901" and trench["georeference"]["status"] == "unverified"
+    assert trench["georeference"]["position_sd_m"] == pytest.approx(0.5, abs=0.01)
+    assert len(trench["intervals"]) == 9
+    assert [c["label"] for c in record["legend"]["classes"]][:2] == ["GRN · Гранит", "TUF · Туф"]
+    assert DUG_TRENCH_NOTE in scene["scene_notes"]
+    spec = json.loads((tmp_path / "scene.json").read_text(encoding="utf-8"))
+    bound = source_paths(spec, tmp_path)
+    assert tmp_path / "logs" / "a.gpkg" in bound
+    assert any(path.name == "trench_log_layouts.json" for path in bound)
+
+
+def test_a_view_without_trench_logs_is_unchanged(tmp_path):
+    """Without trench logs the view draws no channel, notes none and records none, and a view
+    declaring none is the same page."""
+
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+    from mining_pipeline.products.dug_trenches import DUG_TRENCH_NOTE
+
+    plain = execute(_scene_spec(tmp_path / "a"), tmp_path / "a" / "out")
+    empty = execute(_scene_spec(tmp_path / "b", trench_logs=[]), tmp_path / "b" / "out")
+    assert plain["dug_trenches"] is None and plain["layers"]["dug_trenches"] == 0
+    scenes = [
+        _payload(tmp_path / name / "out" / facts["html"])
+        for name, facts in (("a", plain), ("b", empty))
+    ]
+    assert not any("trench" in item for item in scenes[0]["textured"])
+    assert DUG_TRENCH_NOTE not in scenes[0]["scene_notes"]
+    for scene in scenes:
+        scene.pop("run_id")
+        for key in ("terrain", "frame", "nodes"):
+            scene.pop(key, None)
+    assert scenes[0] == scenes[1]
+
+
+def test_the_page_lists_labels_details_and_cuts_the_trench(tmp_path):
+    """In the page a dug trench is a row under Drilling with its tick and its details, labelled
+    at its start, its legend listing its classes, and drawn from inside: looking straight down,
+    the floor shows between the walls, clear of the planes."""
+
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.dug_trenches import FLOOR_COLOUR
+
+    facts, page = _trench_view(tmp_path)
+    browser = require_browser("a dug trench in the 3-D view")
+    middle = [START[0] + 2.8, START[1], float(terrain([START[0] + 2.8], [START[1]])[0])]
+    checks = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={};
+ try {
+  const index=(S.textured||[]).findIndex(t=>t.trench),key='trench:'+index;
+  result.row=[...document.querySelectorAll('#layers-drilling button[data-inspect]')].map(b=>b.textContent);
+  result.tick=!!document.querySelector('#layers-drilling input[data-tx]');
+  draw();result.label=[...document.querySelectorAll('#labels [data-inspect]')].map(l=>l.dataset.inspect).filter(k=>k===key).length;
+  result.legend=document.getElementById('legend').textContent;
+  inspector.inspect(key);const panel=document.getElementById('feature-inspector');
+  result.title=panel.querySelector('h2').textContent;result.rows=panel.querySelectorAll('tbody tr').length;
+  surfaceAlpha=0;showGround=showFloor=false;camera.orient(0,0);
+  const t=S.textured[index].trench,z=terrainZ(t.start[0]+2.8,t.start[1]);
+  camera.frame([t.start[0]+2.8-O[0],t.start[1]-O[1],(z-1-O[2])*vexag],12);draw();
+  const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
+  const p=project(t.start[0]+2.8,t.start[1],z-1),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);
+  result.floor=[data[i],data[i+1],data[i+2]];result.glError=gl.getError();
+ }catch(e){result.error=String(e&&e.stack||e);}
+ const out=document.createElement('pre');out.id='trench-result';out.textContent=JSON.stringify(result);document.body.append(out);
+},100));
+"""
+    result = browser_result(
+        browser,
+        tmp_path,
+        before_first_draw(page.read_text(encoding="utf-8"), checks),
+        "trench-result",
+        window="900,700",
+    )
+    assert "error" not in result, result
+    assert result["row"] == ["NK26-CH901"] and result["tick"] and result["label"] == 1
+    assert "GRN · Гранит" in result["legend"] and "Floor and ends, not logged" in result["legend"]
+    assert result["title"] == "NK26-CH901" and result["rows"] == 9
+    floor = [round(255 * c) for c in color_ramps.hex_to_rgb(FLOOR_COLOUR)]
+    assert np.abs(np.array(result["floor"]) - floor).max() <= 2, (result["floor"], middle)
+    assert result["glError"] == 0
+
+
+def test_a_dug_trench_in_mongolian_keeps_only_its_data_names(tmp_path):
+    from tests.test_scene_language import _mongolian
+
+    facts, page = _trench_view(tmp_path)
+    scene = _payload(page)
+    (trench,) = [item["trench"] for item in scene["textured"] if "trench" in item]
+    data = {scene["run_id"], trench["id"], "Qz", "FR", "XX", "GRN", "TUF", "SIL", "SUL"}
+    result = _mongolian(tmp_path, page, data)
+    assert "error" not in result, result
+    assert result["leftovers"] == [], json.dumps(result["leftovers"], ensure_ascii=False, indent=1)
