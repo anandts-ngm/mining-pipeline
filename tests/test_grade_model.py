@@ -224,7 +224,8 @@ def test_a_composite_below_a_high_limit_stays_uncertain_about_the_cutoff():
     at = models["Ag"].hole == "H2"
     # Below 0.5 g/t is known to be far below 10 g/t; below 200 g/t says almost nothing, so its
     # draws spread over much more of the scores.
-    assert models["Ag"].scores[at].max() < high["Ag"].scores[at].min()
+    assert (models["Ag"].scores[at] <= float(models["Ag"].transform.forward(0.5))).all()
+    assert models["Ag"].scores[at].mean() < high["Ag"].scores[at].mean() - 1.0
 
     def spread(model):
         latent = np.concatenate([draw.latent for draw in model.draws])
@@ -234,7 +235,96 @@ def test_a_composite_below_a_high_limit_stays_uncertain_about_the_cutoff():
     position = _on_vein(470.0, 500.0)
     known = models["Ag"].exceedance(10.0, models["Ag"].predict(position[None]))
     unsure = high["Ag"].exceedance(10.0, high["Ag"].predict(position[None]))
-    assert known[0] < 0.2 < unsure[0]
+    assert known[0] < 0.4 < 0.7 < unsure[0]
+
+
+def _lognormal_evidence(share, *, seed=3):
+    """Every hole's 4 m Ag composites drawn alike from a lognormal population (median 10 g/t),
+    and those below the population's ``share`` quantile reported below that limit."""
+
+    rng = np.random.default_rng(seed)
+    records, rows = [], []
+    for hole, (x, y) in HOLES.items():
+        records.append(
+            {
+                "position": HolePosition(hole, x, y, 0.0, 0.0, 0.0, 0.0, 90.0, 260.0, None, "test"),
+                "role": "historical",
+            }
+        )
+        for start in np.arange(0.0, 260.0, 4.0):
+            true = 10.0 * float(np.exp(rng.normal(0.0, 1.0)))
+            rows.append({"hole_id": hole, "from_m": start, "to_m": start + 4.0, "true": true})
+    table = pd.DataFrame(rows)
+    limit = float(np.quantile(table.true, share)) if share else 0.0
+    below = (table.true < limit).to_numpy()
+    composites = table.drop(columns="true").assign(
+        value=np.where(below, 0.0, table.true),
+        reliability=0.75,
+        element="Ag",
+        source="assay",
+        censored=below.astype(float),
+        censored_bound=np.where(below, limit, 0.0),
+    )
+    evidence = HoleEvidence(
+        records=records,
+        holes=pd.DataFrame(),
+        classes=pd.DataFrame(),
+        analyses=composites[["hole_id", "element", "source"]].assign(unit="g/t"),
+        composites=composites,
+        rules=(),
+    )
+    return evidence, table, limit
+
+
+@pytest.mark.parametrize("share", [0.4, 0.6])
+def test_composites_below_detection_take_their_share_of_the_transform(share):
+    """Many composites below one limit: the limit scores as the normal quantile of the share of
+    the population below it, so the prior and each hole's conditional mean, kriged from the
+    others, keep the population's mean. A transform of the detections alone would put the
+    prior at the mean of the detections."""
+
+    from scipy.stats import norm
+
+    from mining_pipeline.core.geostatistics import NormalScore
+
+    evidence, table, limit = _lognormal_evidence(share)
+    models, summary = fit_grade_models(_settings(), evidence, terrain=_terrain)
+    model, record = models["Ag"], summary["Ag"]["transform"]
+    below = table.true < limit
+    assert (record["detected"], record["below_a_limit"]) == (int((~below).sum()), int(below.sum()))
+    assert float(model.transform.forward(limit)) == pytest.approx(norm.ppf(share), abs=0.01)
+    population_mean = float(table.true.mean())
+    prior = float(model.describe(model.prior())["mean"][0])
+    assert prior == pytest.approx(population_mean, rel=0.1)
+    detections_only = float(NormalScore.fit(table.true[~below]).expected(0.0, 1.0))
+    assert detections_only > 1.4 * population_mean
+    predicted = []
+    for hole, (x, y) in HOLES.items():
+        depths = ((table.from_m + table.to_m) / 2.0)[table.hole_id == hole].to_numpy(float)
+        points = np.column_stack(
+            [np.full(len(depths), x), np.full(len(depths), y), GROUND - depths]
+        )
+        prediction = model.predict(points, exclude_holes=(hole,))
+        predicted.append(model.describe(prediction)["mean"])
+    assert float(np.concatenate(predicted).mean()) == pytest.approx(population_mean, rel=0.15)
+
+
+def test_without_results_below_detection_the_transform_is_the_detected_sample():
+    from mining_pipeline.core.geostatistics import NormalScore
+
+    evidence, table, _ = _lognormal_evidence(0.0)
+    settings = {**_settings(), "declustering_cell_m": 50.0}
+    models, summary = fit_grade_models(settings, evidence, terrain=_terrain)
+    model = models["Ag"]
+    keys = np.floor(model.xyz / 50.0).astype(np.int64)
+    _, inverse, counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
+    data = grade_data(evidence, settings, terrain=_terrain)
+    sample = NormalScore.fit(data.lower, 1.0 / counts[inverse.reshape(-1)])
+    for name in ("values", "scores", "lower_slope", "upper_slope"):
+        assert np.array_equal(getattr(model.transform, name), getattr(sample, name))
+    assert np.array_equal(model.scores, sample.forward(data.lower))
+    assert summary["Ag"]["transform"]["below_a_limit"] == 0
+    assert summary["Ag"]["interval_composites"] == 0
 
 
 def test_too_few_pairs_fall_back_to_the_declared_model_and_say_so():

@@ -17,11 +17,13 @@ Five judgements carry the method.
 * **Transform.** Concentrations and their ratios are skewed, so a quantity is kriged as normal
   scores (:class:`~mining_pipeline.core.geostatistics.NormalScore`) of its population's
   distribution: the measured values and the results below a limit together, by the reverse
-  Kaplan-Meier estimate with cell-declustering weights, so that a limit scores as the normal
-  quantile of the share of the population below it. A bound enters as the standard normal
-  truncated to its interval, at the interval's mean with the interval's variance as extra
-  error, as the drilled grade model does in three dimensions. One variogram of the scores,
-  with its sill fixed at one, serves the median and the P10 and P90 alike.
+  Kaplan-Meier estimate with cell-declustering weights
+  (:func:`~mining_pipeline.core.geochemistry.geochem.censored_normal_score`), so that a limit
+  scores as the normal quantile of the share of the population below it. A bound enters as the
+  standard normal truncated to its interval, at the interval's mean with the interval's
+  variance as extra error, as the drilled grade model does in three dimensions, on the same
+  transform. One variogram of the scores, with its sill fixed at one, serves the median and the
+  P10 and P90 alike.
 * **Sparse elements.** Where too few values are measured to describe a distribution (portable
   XRF reads W, Sn and Bi below detection almost everywhere), the element is mapped instead as the
   probability of exceeding a level, by indicator kriging: a reading whose limit lies under the
@@ -53,7 +55,6 @@ from mining_pipeline.core.geochemistry import geochem
 from mining_pipeline.core.geostatistics import (
     CovarianceModel,
     Kind,
-    NormalScore,
     censored_indicator,
     cross_validate,
     experimental_variogram,
@@ -443,32 +444,6 @@ def _variogram_record(
     }
 
 
-def _population_transform(measured, limits, measured_weights, limit_weights) -> NormalScore:
-    """Normal scores of a whole population: its measured values and its results below a limit.
-
-    The shares are the reverse Kaplan-Meier estimate's, so the results below detection hold
-    their part of the distribution, and a limit scores as the normal quantile of the share of
-    the population below it. A transform of the measured values alone would give the smallest
-    of them the lowest scores of all and send every result below detection far beneath them.
-    """
-
-    limits = np.asarray(limits, dtype=float)
-    distribution = geochem.reverse_km_distribution(
-        measured, limits, detected_weights=measured_weights, limit_weights=limit_weights
-    )
-    values, below, at_or_below = distribution.values, distribution.below, distribution.at_or_below
-    # The share below the smallest measured value belongs to results below limits no higher
-    # than it, so all of it lies under the highest of those limits and no value was measured
-    # between that limit and the smallest one: the limit has exactly that share below it.
-    if below[0] > 0:
-        limit = float(np.max(limits[limits <= values[0]]))
-        if limit < values[0]:
-            values = np.r_[limit, values]
-            at_or_below = np.r_[below[0], at_or_below]
-            below = np.r_[below[0], below]
-    return NormalScore.from_distribution(values, below, at_or_below)
-
-
 def _normal_score_surface(
     points, located, lower, upper, measured, quantity, settings, xs, ys, summary
 ) -> Surface:
@@ -478,11 +453,11 @@ def _normal_score_surface(
     below_limit = located & ~measured & np.isfinite(upper) & (upper > 0)
     counted = measured | below_limit
     weights = _declustering_weights(points[counted], settings.declustering_cell_m)
-    transform = _population_transform(
+    transform = geochem.censored_normal_score(
         lower[measured],
         upper[below_limit],
-        weights[measured[counted]],
-        weights[below_limit[counted]],
+        measured_weights=weights[measured[counted]],
+        limit_weights=weights[below_limit[counted]],
     )
     usable = located & (np.isfinite(lower) | np.isfinite(upper))
     low = np.where(np.isfinite(lower), lower, 0.0)
