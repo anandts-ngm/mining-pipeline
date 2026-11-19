@@ -103,6 +103,7 @@ SUBJECTS = (
         ("deposit hypotheses", "deposit maps", "deposit value", "line sheets"),
     ),
     Subject("Drilling", "Drilling", ("drill design", "drillholes", "model check", "deposit check")),
+    Subject("Trenching", "Drilling", ("trench design",)),
 )
 PACKAGE_SUBJECTS = {kind: subject.name for subject in SUBJECTS for kind in subject.kinds}
 PACKAGE_CATEGORIES = {kind: subject.category for subject in SUBJECTS for kind in subject.kinds}

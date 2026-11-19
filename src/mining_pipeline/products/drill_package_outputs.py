@@ -57,10 +57,14 @@ __all__ = [
     "design_stage",
     "economics_record",
     "layers",
+    "logged_trench_methods",
     "methods",
+    "no_hole_methods",
     "plan_tables",
+    "soil_method",
     "value_brief",
     "value_words",
+    "volume_method",
     "write_outputs",
 ]
 
@@ -457,9 +461,9 @@ def _catalogue(S: PackageScene):
                   1), True),
         ("survey_10m", "Planned survey every 10 m", "Drill designs",
          _designs(colours, lambda colour, programme: _marker(colour, 2.4), 0), False),
-        ("proposed_trenches", "Proposed trenches", "Drill designs", _proposed_trench_style(S),
+        ("proposed_trenches", "Proposed trenches", "Trench designs", _proposed_trench_style(S),
          True),
-        ("trench_ends", "Proposed trench ends", "Drill designs", _proposed_trench_style(S, 0),
+        ("trench_ends", "Proposed trench ends", "Trench designs", _proposed_trench_style(S, 0),
          True),
         ("historical_holes", "Drilled holes", "Drilled holes and trenches", _hole_style, True),
         ("trench_zones", "Trench logged zones", "Drilled holes and trenches",
@@ -1090,9 +1094,11 @@ def write_outputs(
     survey: pd.DataFrame,
     tables: dict[str, tuple[pd.DataFrame, str]],
     files: Sequence[Any],
+    title: str = "drill designs",
 ) -> list[str]:
-    """The GeoPackage, the QGIS project, the sources list and the tables behind the design pages,
-    in ``folder``; returns the GeoPackage's tables with their feature counts.
+    """The GeoPackage, the QGIS project titled ``title`` after the area, the sources list and the
+    tables behind the design pages, in ``folder``; returns the GeoPackage's tables with their
+    feature counts.
 
     The tables keep the names the design pages give them and the encoding a spreadsheet opens
     them in: a byte-order mark where they hold text beyond ASCII, such as rock-unit names.
@@ -1101,7 +1107,7 @@ def write_outputs(
     S = D.scene
     drawn = layers(D, table, survey)
     package_outputs.write_outputs(
-        folder, stem, title=f"{S.title}: drill designs", epsg=S.epsg, layers=drawn, files=files,
+        folder, stem, title=f"{S.title}: {title}", epsg=S.epsg, layers=drawn, files=files,
         background=D.background,
     )  # fmt: skip
     for name, (frame, encoding) in tables.items():
@@ -1112,8 +1118,11 @@ def write_outputs(
 
 
 # ---- the closing sheets ------------------------------------------------------------------------
-def closing_sheets(D: PackageDrawing, provenance, stem: str) -> list[sheet_package.Sheet]:
-    """The Methods and Sources sheets every report ends with.
+def closing_sheets(
+    D: PackageDrawing, provenance, stem: str, statements: Sequence[str] | None = None
+) -> list[sheet_package.Sheet]:
+    """The Methods and Sources sheets every report ends with; ``statements`` are the Methods
+    sheet's, the drill package's (:func:`methods`) where none are given.
 
     The runs are listed without the statements their facts record: the package's own statements
     describe what each page draws, and a drill design package carries no statement of limits.
@@ -1123,8 +1132,9 @@ def closing_sheets(D: PackageDrawing, provenance, stem: str) -> list[sheet_packa
 
     S = D.scene
     runs, files = provenance
+    statements = methods(D) if statements is None else list(statements)
     return package_outputs.provenance_sheets(
-        S.title, statements=methods(D), runs=[replace(run, qualification="") for run in runs],
+        S.title, statements=statements, runs=[replace(run, qualification="") for run in runs],
         files=files, epsg=S.epsg, terrain=S.terrain_path, sources_name=f"{stem}_Sources.csv",
         background=D.background,
     )  # fmt: skip
@@ -1251,6 +1261,20 @@ def _plan_methods(S: PackageScene) -> list[str]:
     return found
 
 
+def volume_method(S: PackageScene) -> str:
+    """How the target volumes are drawn, in the words of the Methods sheet."""
+
+    return (
+        "Target volumes: the run's regions rebuilt from Target_Model.npz (26-connected cells whose "
+        "persistence is decided at or above the run's threshold, the lower end of its 95 % "
+        "interval over the run's realisations reaching it, at least its minimum cells, ranked "
+        "largest first, checked cell for cell against Target_Regions.csv), each named by the "
+        "nearest IP line and station (line@station) where a line passes within twice its lateral "
+        f"support, else by its centre; its dashed extent is the union of the regions of the run's "
+        f"other {S.sets} that share a cell with it."
+    )
+
+
 def methods(D: PackageDrawing) -> list[str]:
     """What the package draws and how, in the words of its Methods sheet."""
 
@@ -1272,17 +1296,7 @@ def methods(D: PackageDrawing) -> list[str]:
             " Programme holes are numbered by deviated hit fraction; the run's ids are kept in "
             "run_hole_id."
         )
-    statements = [
-        designs,
-        "Target volumes: the run's regions rebuilt from Target_Model.npz (26-connected cells whose "
-        "persistence is decided at or above the run's threshold, the lower end of its 95 % "
-        "interval over the run's realisations reaching it, at least its minimum cells, ranked "
-        "largest first, "
-        "checked cell for cell against Target_Regions.csv), each named by the nearest IP line and "
-        "station (line@station) where a line passes within twice its lateral support, else by "
-        f"its centre; its dashed extent is the union of the regions of the run's other {S.sets} "
-        "that share a cell with it.",
-    ]
+    statements = [designs, volume_method(S)]
     if S.variant:
         statements.append(
             f"Targets and designs at {S.variant_label} from {S.design_root.name}; holes, geology, "
@@ -1362,24 +1376,15 @@ def methods(D: PackageDrawing) -> list[str]:
         "the planned path; RL = collar RL minus vertical depth. Azimuths: grid from the run; true "
         "= grid + convergence; magnetic = true - IGRF-14 declination at the collar on "
         f"{settings.declination_date.isoformat()}.",
-        "Soil: the stations the run's surface stage used (04_surface/Surface_<element>_Stations"
-        ".csv), laboratory assays as reported and pXRF converted to the laboratory scale where "
-        "the laboratory took no sample; a design quotes the stations within 75 m of its target "
-        "zone's plan trace or its volume's footprint. On the plan each station takes the class "
-        "of its strongest element over that element's fence.",
+        soil_method(
+            "a design quotes the stations within 75 m of its target zone's plan trace or its "
+            "volume's footprint"
+        ),
     ]
-    if S.trenches:
-        zones = "; ".join(f"{T['id']}: {T['zone_text'] or 'no named zone'}" for T in S.trenches)
-        statements.append(
-            "Trenches: logged zones from the trench interval tables, laid along the trench by "
-            f"the logged length; {zones}."
-        )
-    statements += trench_methods(S)
+    statements += logged_trench_methods(S) + no_hole_methods(S)
     held = [
         *(["collars with WGS 84 longitude and latitude, planned traces, the 10 m survey, the "
            "target along each hole"] if S.designs else []),
-        *(["proposed trenches and their ends with WGS 84 longitude and latitude"]
-          if S.trench_designs else []),
         *(["the undecided volumes and the columns that came near a target"]
           if S.undecided or len(S.near_miss["persistence"]) else []),
         *(["target volumes"] if S.volumes else []),
@@ -1403,8 +1408,33 @@ def methods(D: PackageDrawing) -> list[str]:
     return statements
 
 
-def trench_methods(S: PackageScene) -> list[str]:
-    """The Methods statements on the trench designs, the near-miss ground and why no hole was
+def soil_method(quoted: str = "") -> str:
+    """How the soil stations are read and drawn; ``quoted`` says which a page quotes."""
+
+    return (
+        "Soil: the stations the run's surface stage used (04_surface/Surface_<element>_Stations"
+        ".csv), laboratory assays as reported and pXRF converted to the laboratory scale where "
+        "the laboratory took no sample"
+        + (f"; {quoted}." if quoted else ".")
+        + " On the plan each station takes the class of its strongest element over that "
+        "element's fence."
+    )
+
+
+def logged_trench_methods(S: PackageScene) -> list[str]:
+    """How the trenches already dug and logged are drawn, where the package draws any."""
+
+    if not S.trenches:
+        return []
+    zones = "; ".join(f"{T['id']}: {T['zone_text'] or 'no named zone'}" for T in S.trenches)
+    return [
+        "Trenches: logged zones from the trench interval tables, laid along the trench by the "
+        f"logged length; {zones}."
+    ]
+
+
+def no_hole_methods(S: PackageScene) -> list[str]:
+    """The Methods statements on the undecided volumes, the near-miss ground and why no hole was
     designed."""
 
     out = [
@@ -1419,16 +1449,6 @@ def trench_methods(S: PackageScene) -> list[str]:
             else "."
         )
     ]
-    if S.trench_designs:
-        out.append(
-            "Trenches: the drill calculation's trench designs (06_designs/Trench_Designs.csv), "
-            "each straight across its target volume's near-surface footprint and past it into "
-            "background at both ends, ranked by expected target metres over the run's "
-            "realisations; each programme trench in a colour of its own from the shared "
-            "standard, its region's other options dashed in that colour. A trench's profile "
-            "draws the run's persistence cell for cell along it, each column's uppermost ground "
-            "cell drawn up to the ground as the calculation reads it, at true scale."
-        )
     if not S.designs:
         out.append(f"No hole: {S.no_hole['statement']} From the run's own records "
                    "(Search_Coverage.csv, Target_Summary.json, Target_Model.npz).")  # fmt: skip

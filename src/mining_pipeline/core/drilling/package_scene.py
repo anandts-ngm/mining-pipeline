@@ -221,6 +221,8 @@ class PackageScene:
     #: The run's trench designs, why it designed no hole, the columns that came near a target and
     #: the undecided volumes (``package_trenches.read_trench_designs``).
     trench_designs: list[dict[str, Any]]
+    #: What the run's designs stage recorded of its trench search (``Designs_Summary.json``).
+    trench_record: dict[str, Any]
     #: The surveys the run valued over the ground that came close (``package_surveys``).
     survey_designs: list[dict[str, Any]]
     no_hole: dict[str, Any]

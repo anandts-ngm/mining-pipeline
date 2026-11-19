@@ -6,7 +6,8 @@ decided them (``Target_Summary.json``), what the search did with each volume
 (``Search_Coverage.csv``), its programme (``Drill_Programme.csv``) and its trenches
 (``Designs_Summary.json``). The drill package's page saying why no hole was designed, the empty
 valuation of ``drilling.hole-value`` and the 3-D view's note all say it from here, so they say
-the same thing. Nothing is recalculated.
+the same thing; the trench package's page saying why no trench was designed takes its sentences
+on the persistence and the undecided volumes from here too. Nothing is recalculated.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-__all__ = ["why_no_hole"]
+__all__ = ["persistence_reason", "undecided_reasons", "why_no_hole"]
 
 
 def _table(path: Path) -> pd.DataFrame:
@@ -149,28 +150,51 @@ def _statement(record: dict[str, Any]) -> str:
     )
 
 
+def persistence_reason(record: dict[str, Any]) -> str | None:
+    """Why the evidence outlines no target volume, from a :func:`why_no_hole` record: the area's
+    most persistent cell against the bar; None where the run outlined a volume or recorded no
+    persistence."""
+
+    bar, cells = record["persistence_threshold"], record["minimum_cells"]
+    if record["regions"] or not np.isfinite(record["persistence_max"]):
+        return None
+    return (
+        f"A cell counts towards a target volume where its persistence, the share of the "
+        f"{record['realisations']:,} plausible models in which the evidence there coincides "
+        f"enough to call it target, reaches {bar:g} at the lower end of its "
+        f"{100 * record['confidence']:g} % interval, and a volume needs {cells} such cells "
+        "together. The most persistent cell of the area reached "
+        f"{record['persistence_max']:.2f} ({record['persistence_lower_max']:.2f} at the "
+        "lower end of its interval)"
+        + (
+            f"; {record['decided_cells']} cells reached the bar, too few or too scattered "
+            "to make a volume."
+            if record["decided_cells"]
+            else f", short of the bar of {bar:g}."
+        )
+    )
+
+
+def undecided_reasons(record: dict[str, Any], design: str = "hole") -> list[str]:
+    """One sentence per undecided volume of a :func:`why_no_hole` record: none is decided, so no
+    ``design`` (a hole or a trench) is made for it."""
+
+    return [
+        f"{row['region_id']}, {int(row['cells'])} cells (persistence up to "
+        f"{_number(row.get('persistence_max')):.2f}), could reach the bar of "
+        f"{record['persistence_threshold']:g} but is not decided to by the realisations; no "
+        f"{design} is designed for an undecided volume."
+        for row in record["undecided"]
+    ]
+
+
 def _reasons(record: dict[str, Any], trenches: dict[str, dict]) -> list[str]:
     """One plain sentence per finding: the area's best persistence against its bar, each target
     volume and what became of it, and each undecided volume."""
 
-    bar, cells = record["persistence_threshold"], record["minimum_cells"]
-    out = []
-    if not record["regions"] and np.isfinite(record["persistence_max"]):
-        out.append(
-            f"A cell counts towards a target volume where its persistence, the share of the "
-            f"{record['realisations']:,} plausible models in which the evidence there coincides "
-            f"enough to call it target, reaches {bar:g} at the lower end of its "
-            f"{100 * record['confidence']:g} % interval, and a volume needs {cells} such cells "
-            "together. The most persistent cell of the area reached "
-            f"{record['persistence_max']:.2f} ({record['persistence_lower_max']:.2f} at the "
-            "lower end of its interval)"
-            + (
-                f"; {record['decided_cells']} cells reached the bar, too few or too scattered "
-                "to make a volume."
-                if record["decided_cells"]
-                else f", short of the bar of {bar:g}."
-            )
-        )
+    cells = record["minimum_cells"]
+    found = persistence_reason(record)
+    out = [found] if found else []
     for region in record["regions"]:
         top = (
             f" (persistence up to {region['persistence_max']:.2f})"
@@ -203,10 +227,4 @@ def _reasons(record: dict[str, Any], trenches: dict[str, dict]) -> list[str]:
         elif region["trench_status"] and region["trench_status"] != "trenched":
             text += f"; no trench is designed for it: {region['trench_reason']}"
         out.append(text + ".")
-    for row in record["undecided"]:
-        out.append(
-            f"{row['region_id']}, {int(row['cells'])} cells (persistence up to "
-            f"{_number(row.get('persistence_max')):.2f}), could reach the bar of {bar:g} but is "
-            "not decided to by the realisations; no hole is designed for an undecided volume."
-        )
-    return out
+    return out + undecided_reasons(record)

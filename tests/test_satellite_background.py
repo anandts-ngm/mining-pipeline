@@ -275,6 +275,7 @@ def test_the_licence_project_draws_one_background_over_its_hillshade(tmp_path):
         "ip.volume-package",
         "drilling.database-package",
         "drilling.package",
+        "drilling.trench-package",
         "interpretation.mineral-systems",
         "interpretation.licence-project",
     ],

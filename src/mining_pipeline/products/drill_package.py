@@ -40,6 +40,7 @@ from mining_pipeline.core.drilling.package_scene import (
     logged_near,
     quantiles,
 )
+from mining_pipeline.core.drilling.package_trenches import drill_view
 from mining_pipeline.products import (
     drill_package_outputs,
     drill_package_surveys,
@@ -62,6 +63,7 @@ from mining_pipeline.products.drill_package_sections import (
     section_for,
     section_magnetics,
 )
+from mining_pipeline.products.package_pages import table_pages, text_page, text_pages
 
 __all__ = ["write_package"]
 
@@ -165,9 +167,11 @@ def write_package(
 ) -> dict[str, Any]:
     """Draw the package of a loaded scene into ``out/package``; returns its facts.
 
-    ``provenance`` is the package's lineage, its run records and source files
-    (``package_layers.package_lineage``), for its Sources sheets and sources list.
-    ``background``, a ``satellite_background.Background``, lies faded under the plans.
+    The package draws the run's holes; its trenches are the trench package's
+    (``products.trench_package``), which the summary names. ``provenance`` is the package's
+    lineage, its run records and source files (``package_layers.package_lineage``), for its
+    Sources sheets and sources list. ``background``, a ``satellite_background.Background``, lies
+    faded under the plans.
     """
 
     # The pages are only saved, never shown; an interactive backend would also fail in a worker
@@ -175,6 +179,14 @@ def write_package(
     matplotlib.use("Agg")
     folder = Path(out) / package_outputs.FOLDER
     folder.mkdir(parents=True, exist_ok=True)
+    trench_line = drill_package_trenches.trench_package_line(S, _wrap)
+    names = [t["name"] for t in S.trench_designs if t["programme"]]
+    trenched = (
+        {"package": drill_package_trenches.trench_package_name(S), "trenches": names}
+        if names
+        else None
+    )
+    S = drill_view(S)
     D = prepare_drawing(S)
     D.background = background
     sections = {d["name"]: section_for(D, d) for d in S.designs}
@@ -210,7 +222,6 @@ def write_package(
             ),
         }
     tables.update(drill_package_outputs.plan_tables(S))
-    tables.update(drill_package_trenches.trench_tables(S))
     tables.update(drill_package_surveys.survey_tables(S))
     near = logged_near(S)
     comparison = compare_runs(S, compare_run) if compare_run is not None else None
@@ -221,7 +232,7 @@ def write_package(
     )
     pages = [
         (fig, f"{stem}_Summary_{i + 1}.png")
-        for i, fig in enumerate(text_pages(title, summary_lines(S)))
+        for i, fig in enumerate(text_pages(title, summary_lines(S, trench_line)))
     ]
     if not S.designs:
         why = drill_package_trenches.no_hole_lines(S)
@@ -245,13 +256,6 @@ def write_package(
         (fig, f"{stem}_Design_Table" + (f"_{i + 1}" if len(table_figures) > 1 else "") + ".png")
         for i, fig in enumerate(table_figures)
     ]
-    if S.trench_designs:
-        heading, columns, rows, subtitle = drill_package_trenches.trench_table(S, stem)
-        figures = table_pages(heading, columns, rows, size=6.0, subtitle=subtitle)
-        pages += [
-            (fig, f"{stem}_Trench_Table" + (f"_{i + 1}" if len(figures) > 1 else "") + ".png")
-            for i, fig in enumerate(figures)
-        ]
     if S.survey_designs:
         heading, columns, rows, subtitle = drill_package_surveys.survey_table(S, stem)
         figures = table_pages(heading, columns, rows, size=5.6, subtitle=subtitle)
@@ -276,11 +280,6 @@ def write_package(
         from mining_pipeline.products.drill_package_structure import structure_figure
 
         makers.append((lambda: structure_figure(D), f"{stem}_Structure.png"))
-    makers += [
-        (lambda t=t: drill_package_trenches.profile_figure(D, t), f"{stem}_Trench_{t['name']}.png")
-        for t in S.trench_designs
-        if t["programme"]
-    ]
     makers += long_section_sheets(D, longs, stem)
     makers += [
         (lambda d=d: section_figure(D, d, sections[d["name"]]), f"{stem}_Section_{d['name']}.png")
@@ -320,7 +319,7 @@ def write_package(
     gpkg_layers = drill_package_outputs.write_outputs(
         D, folder, package_stem, table=table, survey=survey, tables=tables, files=provenance[1]
     )
-    facts = package_facts(D, pdf_path, png, gpkg_layers, hole_data)
+    facts = package_facts(D, pdf_path, png, gpkg_layers, hole_data, trench_package=trenched)
     if background is not None:
         facts["background"] = background.record()
     atomic_bytes(
@@ -466,105 +465,6 @@ def design_rows(S: PackageScene):
         pd.DataFrame(survey),
         pd.concat(along, ignore_index=True) if along else pd.DataFrame(),
     )
-
-
-# ---- text pages ----------------------------------------------------------------------------------
-def text_page(title: str, lines: list[str], size: float = 7.4):
-    fig = plt.figure(figsize=A4L)
-    fig.text(0.04, 0.96, title, fontsize=12, fontweight="bold", va="top")
-    fig.text(0.04, 0.91, "\n".join(lines), fontsize=size, va="top", family="DejaVu Sans Mono")
-    return fig
-
-
-def text_pages(title: str, lines: list[str], per_page: int = 58, size: float = 7.0) -> list:
-    pages = []
-    for start in range(0, max(1, len(lines)), per_page):
-        heading = title if start == 0 else f"{title} (continued)"
-        pages.append(text_page(heading, lines[start : start + per_page], size=size))
-    return pages
-
-
-def table_pages(title, columns, rows, size=5.8, figsize=A4L, subtitle="") -> list:
-    """A table drawn as text in columns, each cell wrapped to its column; rows run on to further
-    pages."""
-
-    pages = []
-    line_h = size * 1.32 / 72 / figsize[1]
-    # DejaVu Sans Mono advances 0.602 em per character; two characters are kept free between columns.
-    chars = [max(4, int(width * figsize[0] * 72 / (size * 0.602)) - 2) for _, width, _ in columns]
-
-    def wrapped(row):
-        return [
-            textwrap.wrap(str(row.get(key, "")), c) or [""]
-            for (_, _, key), c in zip(columns, chars, strict=True)
-        ]
-
-    header = [textwrap.wrap(h, c) for (h, _, _), c in zip(columns, chars, strict=True)]
-    queue = [wrapped(r) for r in rows]
-    page = 0
-    while queue or page == 0:
-        page += 1
-        fig = plt.figure(figsize=figsize)
-        fig.text(
-            0.02,
-            0.975,
-            title + (f" (page {page})" if page > 1 else ""),
-            fontsize=11,
-            fontweight="bold",
-            va="top",
-        )
-        y, x = 0.925, 0.02
-        if subtitle:
-            # About 0.55 em a character, so the subtitle wraps within the page.
-            across = int(0.96 * figsize[0] * 72 / (7 * 0.55))
-            lines = [line for part in subtitle.splitlines() for line in textwrap.wrap(part, across)]
-            fig.text(0.02, 0.952, "\n".join(lines), fontsize=7, va="top")
-            y = min(y, 0.952 - len(lines) * 7 * 1.25 / 72 / figsize[1] - 0.008)
-        for h_lines, (_, width, _) in zip(header, columns, strict=True):
-            fig.text(
-                x,
-                y,
-                "\n".join(h_lines),
-                fontsize=size,
-                fontweight="bold",
-                va="top",
-                family="DejaVu Sans Mono",
-            )
-            x += width
-        y -= max(len(h) for h in header) * line_h + 0.006
-        fig.add_artist(
-            plt.Line2D(
-                [0.02, 0.98],
-                [y + 0.003, y + 0.003],
-                color="black",
-                lw=0.6,
-                transform=fig.transFigure,
-            )
-        )
-        while queue:
-            cells = queue[0]
-            height = max(len(c) for c in cells) * line_h + 0.006
-            if y - height < 0.03:
-                break
-            x = 0.02
-            for cell, (_, width, _) in zip(cells, columns, strict=True):
-                fig.text(x, y, "\n".join(cell), fontsize=size, va="top", family="DejaVu Sans Mono")
-                x += width
-            y -= height
-            fig.add_artist(
-                plt.Line2D(
-                    [0.02, 0.98],
-                    [y + 0.003, y + 0.003],
-                    color="0.75",
-                    lw=0.4,
-                    transform=fig.transFigure,
-                )
-            )
-            queue.pop(0)
-        pages.append(fig)
-        if not queue:
-            break
-    return pages
 
 
 def _paged(S: PackageScene, d: dict) -> bool:
@@ -746,9 +646,12 @@ def design_lines(S: PackageScene, d: dict) -> list[str]:
     return out
 
 
-def summary_lines(S: PackageScene) -> list[str]:
-    out = _wrap(
-        f"Drill calculation run {S.run_id} ({S.run}); hole specification {S.spec_path.name}."
+def run_lines(S: PackageScene, specification: str = "hole specification") -> list[str]:
+    """The summary's opening: the run drawn, its ``specification``, and the frame of every
+    page."""
+
+    return _wrap(
+        f"Drill calculation run {S.run_id} ({S.run}); {specification} {S.spec_path.name}."
         + (
             f" Targets and designs at {S.variant_label}: sensitivity variant {S.variant} of the run ({S.design_root})."
             if S.variant
@@ -758,17 +661,24 @@ def summary_lines(S: PackageScene) -> list[str]:
         f"EPSG:{S.epsg}; elevations {S.vertical_datum}.",
         "",
     )
+
+
+def summary_lines(S: PackageScene, trenches: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """The summary page's lines; ``trenches`` is the line naming the area's trench package
+    (``drill_package_trenches.trench_package_line``)."""
+
+    out = run_lines(S)
     if not S.designs:
         return (
             out
             + ["", "WHY NO HOLE WAS DESIGNED"]
             + _wrap(S.no_hole["statement"])
             + volume_lines(S)
-            + drill_package_trenches.trench_lines(S, _wrap)
+            + [*trenches]
             + drill_package_surveys.survey_lines(S, _wrap)
             + drill_package_trenches.evidence_lines(S, _wrap)
         )
-    out += volume_lines(S) + drill_package_trenches.trench_lines(S, _wrap)
+    out += volume_lines(S) + [*trenches]
     out += drill_package_surveys.survey_lines(S, _wrap)
     return out + programme_lines(S)
 
@@ -834,9 +744,7 @@ def programme_lines(S: PackageScene) -> list[str]:
         value = drill_package_outputs.value_of(d)
         out += _wrap(drill_package_outputs.value_words(value), "    ") if value else []
         out += _wrap(d["expect"][0], "    ") if d["expect"] else []
-    logs = (
-        "; logs of the drilled holes near the targets with their composites" if S.holes else ""
-    ) + ("; a trench table and a profile along every programme trench" if S.trench_designs else "")
+    logs = "; logs of the drilled holes near the targets with their composites" if S.holes else ""
     if declared:
         out += ["", "PAGES"]
         out += _wrap(
@@ -1374,8 +1282,17 @@ def comparison_pages(S: PackageScene, comparison: pd.DataFrame, other: Path) -> 
 
 # ---- facts ----------------------------------------------------------------------------------
 def package_facts(
-    D: PackageDrawing, pdf_path: Path, png: list[str], gpkg_layers: list[str], hole_data: list[str]
+    D: PackageDrawing,
+    pdf_path: Path,
+    png: list[str],
+    gpkg_layers: list[str],
+    hole_data: list[str],
+    *,
+    trench_package: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """The package's facts; ``trench_package`` names the area's trench package and the
+    programme trenches it draws, None where the run designed no trench."""
+
     from pypdf import PdfReader
 
     S = D.scene
@@ -1433,7 +1350,7 @@ def package_facts(
         "notes": S.notes,
         "methods": drill_package_outputs.methods(D),
         "economics": drill_package_outputs.economics_record(S),
-        "trenches": [{"name": t["name"], **t["row"]} for t in S.trench_designs],
+        "trench_package": trench_package,
         "surveys": drill_package_surveys.survey_facts(S),
         "no_hole": None if S.designs else S.no_hole,
         "inputs": drill_package_outputs.inputs(S),
