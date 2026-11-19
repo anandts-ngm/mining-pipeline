@@ -336,6 +336,12 @@ def write_package(
 
 
 # ---- sections ------------------------------------------------------------------------------------
+#: Where a joint 3-D page's notes start at the lowest, and how far below its lowest panel they
+#: start, in fractions of the page: clear of the panel's station axis and its stated scale.
+NOTES_TOP = 0.15
+NOTES_BELOW_PANEL = 0.075
+
+
 def _layout(slots, sections: Sequence[Section], floors=None):
     """The panels of one line's page, at one true scale, the same along the line and in depth:
     sections are never exaggerated vertically, so a body's shape and dip read as they are in
@@ -640,7 +646,12 @@ def _volume_line_sheet(c: _Context, line, volume):
         f"{DEPTH_MARGIN:.0%} of the elevation range below the deeper of the two models' DOI, in "
         "full colour under each DOI line.",
     ]
-    map_sheets.wrapped(figure, notes, x=0.05, y=0.15, width=235, bottom=0.04, size=6.4)
+    # The notes start under the lowest panel, below its station axis and the scale stated
+    # under it, so where the panels are cut short at their models' base the notes have the room
+    # the panels left rather than be cut off at the foot of the page.
+    lowest = min(rect[1] for rect, _, _ in placed)
+    top = max(NOTES_TOP, lowest - NOTES_BELOW_PANEL)
+    map_sheets.wrapped(figure, notes, x=0.05, y=top, width=235, bottom=0.04, size=6.4)
     return figure
 
 

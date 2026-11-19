@@ -1249,8 +1249,13 @@ def test_each_line_page_spans_its_line_at_the_true_scale_it_states(tmp_path, mon
     labels: dict[str, list[str]] = {}
     saving = sheet_package.save_sheet
 
+    notes: dict[str, list[tuple[float, str]]] = {}
+
     def keeping_labels(figure, destination, **kwargs):
         labels[destination.name] = [axes.get_xlabel() for axes in figure.axes]
+        notes[destination.name] = [
+            (text.get_position()[1], text.get_text()) for text in figure.texts
+        ]
         return saving(figure, destination, **kwargs)
 
     monkeypatch.setattr(sheet_package, "save_sheet", keeping_labels)
@@ -1280,6 +1285,14 @@ def test_each_line_page_spans_its_line_at_the_true_scale_it_states(tmp_path, mon
             ]
             denominator = (x1 - x0) / (panel.drawn[2] * 0.0254)
             assert stated and stated == pytest.approx([denominator] * len(stated), rel=1e-3)
+    # A joint 3-D page's notes start under its lowest panel and none is cut off.
+    from mining_pipeline.products.ip_package import NOTES_BELOW_PANEL
+
+    page = next(name for name in labels if name.endswith("Line_L1_3D_Model.png"))
+    lowest = min(p.drawn[1] for p in panels if p.sheet == page and p.title) / panels[0].page[1]
+    body = [(y, text) for y, text in notes[page] if y < lowest]
+    assert body and max(y for y, _ in body) <= lowest - NOTES_BELOW_PANEL + 1e-6
+    assert "..." not in [text for _, text in body]
 
 
 def test_a_line_inverted_for_resistivity_only_has_no_3d_chargeability(tmp_path):
