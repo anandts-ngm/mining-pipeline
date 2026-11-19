@@ -38,6 +38,8 @@ def test_public_commands_and_registered_scientific_capabilities():
         "runs",
         "site",
         "intake",
+        "pipeline",
+        "update",
     }
     satellite = command.commands["satellite"]
     assert isinstance(satellite, TyperGroup)
