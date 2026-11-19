@@ -373,12 +373,37 @@ def _fit(slots, fulls: Sequence[Section], *, joint: bool = False):
     windows = [doi_window(*fulls)] * len(fulls) if joint else [doi_window(f) for f in fulls]
     shown = [crop(full, *window) for full, window in zip(fulls, windows, strict=True)]
     floors = [_floor(full) for full in fulls]
-    return [
-        (rect, crop(full, min(limits[1][0], window[0]), window[1]), limits)
-        for (rect, limits), full, window in zip(
-            _layout(slots, shown, floors), fulls, windows, strict=True
-        )
-    ]
+    return _stacked(
+        slots,
+        [
+            (rect, crop(full, min(limits[1][0], window[0]), window[1]), limits)
+            for (rect, limits), full, window in zip(
+                _layout(slots, shown, floors), fulls, windows, strict=True
+            )
+        ],
+    )
+
+
+def _stacked(slots, placed):
+    """``placed`` (:func:`_fit`) with each row of panels moved up under the row above it, at
+    the slots' own spacing, where that row was cut short at its model's base: a long shallow
+    line's panels are short at the scale its length sets, and left in their slots they would
+    leave a band of white between the rows. A row is the slots of one top; each keeps its
+    height, width and limits."""
+
+    out = list(placed)
+    tops = sorted({float(top) for _, top, _, _ in slots}, reverse=True)
+    for upper, lower in zip(tops, tops[1:], strict=False):
+        above = [i for i, slot in enumerate(slots) if float(slot[1]) == upper]
+        below = [i for i, slot in enumerate(slots) if float(slot[1]) == lower]
+        spacing = min(float(slots[i][1]) - float(slots[i][3]) for i in above) - lower
+        foot = min(out[i][0][1] for i in above)
+        rise = foot - spacing - lower
+        if rise > 1e-9:
+            for i in below:
+                (left, bottom, width, height), section, limits = out[i]
+                out[i] = ((left, bottom + rise, width, height), section, limits)
+    return out
 
 
 def _floor(s: Section) -> float | None:

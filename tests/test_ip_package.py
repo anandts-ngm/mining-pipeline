@@ -708,6 +708,31 @@ def test_a_section_along_a_line_spans_the_line_at_one_true_scale():
     assert deep == pytest.approx((0, 600, 500, 800)) and shallow == pytest.approx(deep)
 
 
+def test_a_row_of_panels_cut_short_draws_the_row_below_up_under_it():
+    """Two rows of two panels: where the upper row is cut short at its model's base, the lower
+    row moves up under it at the slots' own spacing, its size and limits kept; where it is not,
+    nothing moves."""
+
+    from mining_pipeline.products.ip_package import _stacked
+
+    slots = ((0.05, 0.86, 0.37, 0.30), (0.05, 0.50, 0.37, 0.30))
+    slots += ((0.53, 0.86, 0.37, 0.30), (0.53, 0.50, 0.37, 0.30))
+    # The upper row cut to 0.12 and 0.10 high, its tops kept at 0.86; the lower to 0.12.
+    rects = [(0.05, 0.74, 0.37, 0.12), (0.05, 0.38, 0.37, 0.12)]
+    rects += [(0.53, 0.76, 0.37, 0.10), (0.53, 0.38, 0.37, 0.12)]
+    placed = [(rect, f"s{i}", (i,)) for i, rect in enumerate(rects)]
+    out = _stacked(slots, placed)
+    assert [item[0] for item in out[0::2]] == [rects[0], rects[2]]
+    # The slots leave 0.06 between the rows; the deeper upper panel's foot is at 0.74.
+    for item, rect in zip(out[1::2], rects[1::2], strict=True):
+        assert item[0][1] + item[0][3] == pytest.approx(0.74 - 0.06)
+        assert item[0][2:] == rect[2:] and item[0][0] == rect[0]
+    assert [item[1:] for item in out] == [item[1:] for item in placed]
+    # Panels that fill their slots stay where they are.
+    whole = [((left, top - height, width, height), "s", ()) for left, top, width, height in slots]
+    assert _stacked(slots, whole) == whole
+
+
 def test_a_panel_is_cut_short_where_its_model_ends_at_the_same_scale():
     """A long line's slot holds more depth than its model reaches: the panel stops at the
     model's base, its top and its scale kept, rather than run on blank below the last cells."""
