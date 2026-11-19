@@ -15,13 +15,14 @@ from tests.helpers.scenes import _scene
 
 
 def test_magnetic_shells_take_the_field_maps_anomaly_end_and_stay_apart():
-    """Both magnetic quantities draw their shells red to magenta, the colours a high takes on the
-    TMI and RTP maps, susceptibility on the red side and magnetisation amplitude on the magenta
-    side, while their sections keep susceptibility's own palette."""
+    """Both magnetic quantities draw their shells in the warm end of the TMI and RTP maps' rainbow,
+    the colours a high takes there: susceptibility steps from vermilion (its lowest cutoff,
+    0.01 SI) to crimson, so nested shells read hotter inwards, and magnetisation amplitude takes
+    the magenta side. No magnetic shell passes for a chargeability shell."""
 
     for quantity in ("susceptibility", "mvi_amplitude"):
         for position in (*SHELL_POSITIONS[quantity][0], *SHELL_POSITIONS[quantity][1]):
-            assert position >= 0.85
+            assert position >= 0.78
         red, green, blue = shell_colour(quantity, 97.0)
         assert red > 0.7 and green < 0.2, (quantity, red, green, blue)
         assert shell_colour(quantity, 97.0) == color_ramps.sample(
@@ -29,6 +30,22 @@ def test_magnetic_shells_take_the_field_maps_anomaly_end_and_stay_apart():
         )
     susceptibility = [shell_colour("susceptibility", p) for p in (90.0, 97.0)]
     amplitude = [shell_colour("mvi_amplitude", p) for p in (90.0, 97.0)]
+    # The lowest absolute cutoff is vermilion, the next crimson: each step inwards reads hotter,
+    # the two far enough apart to tell, and neither near the chargeability shells' colours.
+    from skimage.color import deltaE_ciede2000, rgb2lab
+
+    def lab(rgb):
+        return rgb2lab(np.array([[rgb]], float))[0, 0]
+
+    low, high = (shell_colour("susceptibility", level_kind="absolute", rank=r) for r in (0, 1))
+    assert low[1] > high[1] and deltaE_ciede2000(lab(low), lab(high)) > 15
+    chargeable = [
+        color_ramps.sample("chargeability", position)
+        for pair in SHELL_POSITIONS["chargeability"]
+        for position in pair
+    ]
+    for magnetic in (low, high):
+        assert min(deltaE_ciede2000(lab(magnetic), lab(c)) for c in chargeable) > 20
     # Amplitude is bluer (more magenta) than any susceptibility shell, so the two stay apart.
     assert min(c[2] for c in amplitude) > max(c[2] for c in susceptibility)
     assert color_ramps.palette_of("susceptibility") != color_ramps.palette_of("reduced_to_pole")

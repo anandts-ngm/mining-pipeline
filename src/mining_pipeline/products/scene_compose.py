@@ -397,7 +397,11 @@ def drawn_surface(body: dict) -> dict:
 #: are drawn in the anomaly colours of the magnetic field maps (the geophysics rainbow's red to
 #: magenta end, ``SHELL_PALETTES``), the owner's choice of 18 November 2026, so a body reads as the
 #: red high it sits under on the TMI and RTP maps, and their sections and slices are drawn in the
-#: same rainbow. Susceptibility takes the red side and magnetisation amplitude the magenta side, so
+#: same rainbow. Susceptibility steps from vermilion (0.01 SI) to crimson (0.05 SI), 18.7 CIEDE2000
+#: apart, so nested shells read hotter inwards as a map's highs do (the owner's choice of 19 November
+#: 2026; red and a red 7.5 from it before). The rainbow's orange would read hotter still but lies
+#: 4-9 from the chargeability shells' orange, so a magnetic body would pass for a chargeable one;
+#: vermilion keeps 21.7 from them. Magnetisation amplitude takes the magenta side, so
 #: the two stay apart at the same level even where a reader cannot see the amplitude's stripes
 #: (``SHELL_PATTERNS``, QGIS). Chargeability keeps to the yellow end of its palette, away from
 #: both. A joint IP model's conductors are drawn
@@ -406,7 +410,7 @@ def drawn_surface(body: dict) -> dict:
 #: shells beside them. Its resistors mirror them at the bright end of the same palette: the more
 #: resistive core the brighter yellow-green, its halo the green below it.
 SHELL_POSITIONS: dict[str, tuple[tuple[float, float], tuple[float, ...]]] = {
-    "susceptibility": ((0.86, 0.92), (0.86, 0.89, 0.92)),
+    "susceptibility": ((0.8, 0.9), (0.8, 0.9, 0.92)),
     "mvi_amplitude": ((0.95, 1.0), (0.95, 0.975, 1.0)),
     "chargeability": ((0.8, 0.94), (0.88, 0.76, 0.98)),
     "conductivity": ((0.3, 0.12), (0.24, 0.16, 0.08)),
