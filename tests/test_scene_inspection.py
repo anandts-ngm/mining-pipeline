@@ -56,6 +56,37 @@ def test_missing_configured_browser_does_not_fall_back(tmp_path, monkeypatch):
         _browser_executable()
 
 
+def test_the_depth_range_spans_the_scene_and_keeps_its_precision_close_in(tmp_path):
+    """The far plane lies just past the scene's farthest corner from the eye, and the near plane
+    within a ten thousandth of it, never more than half the camera's distance: a camera
+    20 m from a point of a 14 km scene keeps depth resolved to centimetres a kilometre away."""
+
+    node = require_node("depth range")
+    source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_camera.js"
+    checks = r"""
+const assert=require('node:assert/strict');
+const corners=[];for(const x of [0,14000])for(const y of [0,7000])for(const z of [-800,500])corners.push([x,y,z]);
+const far_corner=Math.hypot(14000-100,7000-100,-800-50);
+// Close in: 20 m from the pivot, the eye inside the scene.
+let r=SceneCamera.depthRange([100,100,50],corners,20);
+assert.ok(Math.abs(r.far-far_corner*1.05)<1e-6);
+assert.ok(Math.abs(r.near-r.far*1e-4)<1e-9 && r.near<=10);
+// The depth step a 24-bit buffer resolves at a kilometre: decimetres, not metres.
+const step=z=>z*z*(r.far-r.near)/(r.far*r.near*2**24);
+assert.ok(step(1000)<0.05, String(step(1000)));
+// Closer than the near plane's floor, the near plane stays at half the distance.
+r=SceneCamera.depthRange([100,100,50],corners,0.2);assert.ok(Math.abs(r.near-0.1)<1e-12);
+// Far out the far plane follows the eye and nothing is cut off.
+r=SceneCamera.depthRange([7000,3500,90000],corners,90000);
+assert.ok(r.far>=Math.hypot(7000,3500,90800)*1.0499 && r.near===90);
+// A box with no finite corner still gives a usable range.
+r=SceneCamera.depthRange([0,0,0],[[NaN,0,0]],5);assert.ok(r.far>=10 && r.near>0 && r.near<=2.5);
+"""
+    run_node(
+        node, tmp_path, source.read_text(encoding="utf8") + checks, name="depth.cjs", timeout=20
+    )
+
+
 def test_camera_restores_horizon_stable_orbit_and_legacy_limits(tmp_path):
     node = require_node("camera restores horizon stable orbit and legacy limits")
     source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_camera.js"

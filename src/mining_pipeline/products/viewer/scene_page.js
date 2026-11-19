@@ -999,6 +999,17 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         return { x: (c[0] / c[3] * 0.5 + 0.5) * viewW, y: (1 - (c[1] / c[3] * 0.5 + 0.5)) * viewH };
     }
     function fmt(v, d) { return v == null || !isFinite(v) ? '-' : v.toFixed(d === undefined ? 0 : d); }
+    // The corners of the box everything is drawn in, the ground grid's and the floor's included,
+    // scene-relative in displayed metres.
+    function sceneCorners() {
+        const x0 = Math.min(B.emin, GEXT[0]) - O[0], x1 = Math.max(B.emax, GEXT[2]) - O[0], y0 = Math.min(B.nmin, GEXT[1]) - O[1], y1 = Math.max(B.nmax, GEXT[3]) - O[1];
+        const z0 = (Math.min(B.zmin, FLOOR_RL) - O[2]) * vexag, z1 = (Math.max(B.zmax, RL_TOP) - O[2]) * vexag, out = [];
+        for (const x of [x0, x1])
+            for (const y of [y0, y1])
+                for (const z of [z0, z1])
+                    out.push([x, y, z]);
+        return out;
+    }
     function mat4() { return new Float32Array(16); }
     function persp(fov, asp, near, far) { const f = 1 / Math.tan(fov / 2), m = mat4(); m[0] = f / asp; m[5] = f; m[10] = (far + near) / (near - far); m[11] = -1; m[14] = 2 * far * near / (near - far); return m; }
     function mul(a, b) { const o = mat4(); for (let i = 0; i < 4; i++)
@@ -1027,19 +1038,15 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             canvas.height = h;
         }
         transparency.begin(w, h);
-        // Near and far follow the camera distance, so zooming to a metre or out to orbit both
-        // still render instead of clipping the model away.
-        const dist = camera.distance;
-        const near = Math.max(span * 1e-10, dist * 1e-3), far = Math.max(span * 40, dist * 20);
-        const view = camera.view(), proj = persp(camera.fov, w / h, near, far), mvp = mul(proj, view);
+        // The eye is the view's translation turned back by its rotation (the view is a rigid motion).
+        const view = camera.view(), t = [view[12], view[13], view[14]], eye = [0, 1, 2].map(j => -(view[j * 4] * t[0] + view[j * 4 + 1] * t[1] + view[j * 4 + 2] * t[2]));
+        // Near and far span the drawn scene as seen from the eye (``SceneCamera.depthRange``).
+        const { near, far } = SceneCamera.depthRange(eye, sceneCorners(), camera.distance);
+        const proj = persp(camera.fov, w / h, near, far), mvp = mul(proj, view);
         currentMvp = mvp;
         viewW = w;
         viewH = h;
-        // The eye is the view's translation turned back by its rotation (the view is a rigid motion).
-        {
-            const t = [view[12], view[13], view[14]], eye = [0, 1, 2].map(j => -(view[j * 4] * t[0] + view[j * 4 + 1] * t[1] + view[j * 4 + 2] * t[2]));
-            drillView = { eye, right: [view[0], view[4], view[8]], pxm: 2 * Math.tan(camera.fov / 2) / Math.max(1, h), vexag };
-        }
+        drillView = { eye, right: [view[0], view[4], view[8]], pxm: 2 * Math.tan(camera.fov / 2) / Math.max(1, h), vexag };
         SceneDrillLogs.applyView(gl, DRILL, drillView);
         gl.uniform1i(U.rim, 0);
         gl.uniform1i(U.hatch, 0);
@@ -1263,9 +1270,9 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             const mx = (GEXT[0] + GEXT[2]) / 2;
             put('ground', localHole ? say('Relative origin plane — not observed ground') : TER ? format('ground surface ({0}-{1} m)', TER.min.toFixed(0), TER.max.toFixed(0)) : format('ground {0} m', SZ.toFixed(0)), project(mx, GEXT[3], GZ(mx, GEXT[3])));
         }
+        // The floor lies on the ground grid's own lines, whose labels name them; the floor names only
+        // its level, so no coordinate is labelled twice and none sits on the RL post's lowest tick.
         if (floorGrid && showFloor) {
-            gridE.forEach(x => put('tick', letter('E') + ' ' + x.toFixed(0), project(x, GEXT[1], FLOOR_RL)));
-            gridN.forEach(y => put('tick', letter('N') + ' ' + y.toFixed(0), project(GEXT[0], y, FLOOR_RL)));
             put('floor', `${say('Floor')} ${say('RL')} ${FLOOR_RL.toFixed(0)}`, project((GEXT[0] + GEXT[2]) / 2, GEXT[3], FLOOR_RL));
         }
         if (showDepths)

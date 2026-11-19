@@ -105,6 +105,26 @@ const SceneCamera = (() => {
         return { view, rotate, pan, zoom, pointAt, reset, orient, frame, lookAt, get distance() { return distance; },
             get yaw() { return yaw; }, get pitch() { return pitch; }, get target() { return target.slice(); }, fov: FOV };
     }
+    // The near and far planes for a camera ``distance`` from its pivot with its eye at ``eye``,
+    // over a scene whose drawn box has ``corners`` (scene-relative, displayed metres). The far
+    // plane lies just past the farthest corner, so nothing drawn is cut off however far out the
+    // camera goes. A depth buffer resolves its range in proportion to the near plane, so the
+    // near plane is kept within a ten thousandth of the far one: a near plane a thousandth of
+    // a close camera's distance under a far plane fixed at forty spans resolved depth to metres a
+    // kilometre away, and distant shells, ground and grid lines fought over their pixels as the
+    // camera turned. It is never more than half the camera's distance, so what the camera looks
+    // at is never cut away.
+    function depthRange(eye, corners, distance) {
+        let farthest = 0;
+        for (const corner of corners) {
+            const reach = Math.hypot(corner[0] - eye[0], corner[1] - eye[1], corner[2] - eye[2]);
+            if (Number.isFinite(reach))
+                farthest = Math.max(farthest, reach);
+        }
+        const far = Math.max(farthest * 1.05, distance * 2, 1);
+        const near = Math.min(distance * 0.5, Math.max(distance * 1e-3, far * 1e-4));
+        return { near, far };
+    }
     // ``anchorAt(clientX, clientY)`` gives the drawn point under a pixel in displayed metres, or
     // null over empty space, where the wheel zooms about the pivot plane under the cursor.
     function install(camera, canvas, labels, draw, anchorAt = null) {
@@ -174,5 +194,5 @@ const SceneCamera = (() => {
         canvas.addEventListener('lostpointercapture', stop);
         window.addEventListener('blur', () => stop());
     }
-    return { create, install };
+    return { create, install, depthRange };
 })();
