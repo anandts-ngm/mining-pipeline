@@ -38,7 +38,15 @@ import pandas as pd
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import color_ramps, map_sheets, package_outputs, sheet_package
 
-__all__ = ["FACTOR_LIMIT", "QUALIFICATION", "SUMMARY_FILE", "write_maps"]
+__all__ = [
+    "FACTOR_LIMIT",
+    "NO_EVIDENCE",
+    "OUTSIDE",
+    "QUALIFICATION",
+    "SUMMARY_FILE",
+    "coverage_classes",
+    "write_maps",
+]
 
 SUMMARY_FILE = "Deposit_Maps.json"
 CELLS_FILE = "Deposit_Maps_Cells.parquet"
@@ -114,7 +122,10 @@ def _leading_classes(compiled, models: Sequence[str]) -> list[tuple[int, str, st
     return sorted(found)
 
 
-def _coverage_classes(families: int) -> list[tuple[int, str, str]]:
+def coverage_classes(families: int) -> list[tuple[int, str, str]]:
+    """The classes (code, label, colour) the families-observed raster is drawn in, by the
+    package and the 3-D view alike."""
+
     # A cell no family observes is drawn pale, so the ramp's darkest end is not read as evidence.
     colours = color_ramps.sample_colours("magnitude", families)
     return [(0, "no family", "#f0f0f0")] + [
@@ -186,7 +197,7 @@ def _rasters(folder: Path, grid, values, compiled) -> tuple[list, dict[str, dict
     )  # fmt: skip
     names = list(FAMILIES)
     count = values.families_observed
-    coverage = _coverage_classes(len(names))
+    coverage = coverage_classes(len(names))
     _write_raster(
         folder / "rasters/families_observed.tif", grid,
         [grid.spread(count.astype(np.uint8), fill=OUTSIDE)], dtype="uint8", nodata=OUTSIDE,
@@ -356,7 +367,7 @@ def _coverage_sheet(context):
     map_sheets.titles(figure, context["project"], "Which families of evidence observe each cell")
     axes = _map(figure, context, _MAP)
     count = context["grid"].spread(values.families_observed.astype(float))
-    classes = _coverage_classes(len(FAMILIES))
+    classes = coverage_classes(len(FAMILIES))
     rgba = np.zeros((*count.shape, 4), dtype=np.uint8)
     for code, _label, colour in classes:
         rgb = [int(round(255 * part)) for part in color_ramps.hex_to_rgb(colour)]

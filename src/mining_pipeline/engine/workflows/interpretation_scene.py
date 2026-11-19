@@ -124,6 +124,9 @@ def execute(
     zonation_run: Path | None = None,
     drill_runs: Sequence[Path] = (),
     hole_value_runs: Sequence[Path] = (),
+    deposit_hypotheses_run: Path | None = None,
+    deposit_maps_run: Path | None = None,
+    run_id: str | None = None,
 ) -> dict[str, Any]:
     """Draw the given sealed runs (their scientific folders) into one view in ``output``.
 
@@ -134,6 +137,10 @@ def execute(
     calculations whose designed holes are drawn as proposed holes, and ``hole_value_runs`` the
     hole-value runs that class and rank them (``products.proposed_holes``); their programme
     trenches and best surveys lie on the ground (``proposed_trenches``, ``proposed_surveys``).
+    ``deposit_hypotheses_run`` draws the bodies a deposit-hypotheses run ranked and
+    ``deposit_maps_run`` lays a deposit-maps run's rasters on the ground
+    (``products.scene_deposits``). ``run_id`` is the view's own run, which the page names; a
+    view drawn outside a run names its output folder.
     """
 
     from mining_pipeline.core.drilling.hole_support import read_specification_holes
@@ -147,7 +154,6 @@ def execute(
         licence_scene,
         map_sheets,
         scene_compose,
-        scene_imagery,
         scene_omf,
     )
     from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
@@ -183,40 +189,21 @@ def execute(
         north + spec.margin_m,
     )
 
-    drapes = []
-    hillshade = licence_scene.hillshade_drape(terrain_path, extent, spec.epsg)
-    if hillshade is not None:
-        drapes += _tagged([hillshade], "base")
-    drapes += _tagged(scene_imagery.geology_drapes(spec.geology, base, spec.epsg, extent), "base")
-    remote: dict[str, str | None] = {"satellite": None, "mineral_systems": None}
-    mineral_overlays: list[dict] = []
-    natural = None
-    if satellite_run is not None:
-        remote["satellite"] = _run_id(satellite_run)
-        satellite, natural = _satellite(
-            Path(satellite_run), remote["satellite"], spec, boundary, terrain_path
-        )
-        drapes += _tagged(satellite, "remote_sensing")
-    if mineral_systems_run is not None:
-        remote["mineral_systems"] = _run_id(mineral_systems_run)
-        drapes += _tagged(
-            scene_imagery.mineral_system_drapes(
-                Path(mineral_systems_run), remote["mineral_systems"]
-            ),
-            "remote_sensing",
-        )
-        mineral_overlays = _tagged(
-            scene_imagery.mineral_system_overlays(
-                Path(mineral_systems_run), remote["mineral_systems"]
-            ),
-            "remote_sensing",
-        )
-    zonation = None if zonation_run is None else _run_id(zonation_run)
-    if zonation_run is not None:
-        drapes += _tagged(
-            scene_imagery.zonation_drapes(Path(zonation_run), str(zonation)), "geochemistry"
-        )
-    models = _models(magnetics_runs, ip_volume_runs, output, terrain, spec, areas)
+    images = _images(
+        spec,
+        base,
+        terrain_path,
+        extent,
+        boundary,
+        satellite_run=satellite_run,
+        mineral_systems_run=mineral_systems_run,
+        zonation_run=zonation_run,
+        deposit_maps_run=deposit_maps_run,
+    )
+    drapes, hillshade, natural = images["drapes"], images["hillshade"], images["natural"]
+    models = _models(
+        magnetics_runs, ip_volume_runs, output, terrain, spec, areas, deposit_hypotheses_run
+    )
     runs: dict[str, list[str]] = {"ip_lines": [], **models["runs"]}
     drapes += _tagged(models["grids"], "geophysics")
     licence_scene.open_drape(drapes)
@@ -267,7 +254,7 @@ def execute(
             *_trench_layers(drawn_trenches, trench_tables, areas),
             *trench_layers(planned, areas),
             *survey_overlays,
-            *mineral_overlays,
+            *images["overlays"],
         )
         if layer is not None
     ]
@@ -283,12 +270,13 @@ def execute(
         trenches=bool(drawn_trenches),
         remote=satellite_run is not None or mineral_systems_run is not None,
         zonation=zonation_run is not None,
+        deposit_maps=deposit_maps_run is not None,
         hillshade=hillshade,
     )
     notes += _proposal_notes(proposed, proposals, planned_runs, survey_runs) + models["notes"]
     layers: dict[str, Any] = {
         "project_name": spec.project,
-        "run_id": _run_id(output),
+        "run_id": run_id or _run_id(output),
         "epsg": spec.epsg,
         "bodies": models["bodies"],
         "surface_rgb": None,
@@ -360,8 +348,7 @@ def execute(
             "assays": _run_id(assay_run) if assay_run is not None else None,
             "pxrf": _run_id(pxrf_run) if pxrf_run is not None else None,
             "model_check": _run_id(model_check_run) if model_check_run is not None else None,
-            "zonation": zonation,
-            **remote,
+            **images["runs"],
             "drill": [item["run"] for item in proposals],
             "hole_value": [_run_id(run) for run in hole_value_runs],
         },
@@ -440,6 +427,7 @@ def _notes(
     trenches: bool,
     remote: bool,
     zonation: bool,
+    deposit_maps: bool = False,
     hillshade: dict | None = None,
 ) -> list[str]:
     """The notes the page shows behind About, for what the view draws; ``hillshade`` is the
@@ -517,9 +505,78 @@ def _notes(
             "surfaces lie on the ground in the colours of the geochemistry package's zonation "
             "section."
         )
+    if deposit_maps:
+        from mining_pipeline.products.scene_deposits import DEPOSIT_MAPS_NOTE
+
+        notes.append(DEPOSIT_MAPS_NOTE)
     if hillshade is not None and int(hillshade.get("block_cells") or 1) > 1:
         notes.append(hillshade["legend"]["note"])
     return notes
+
+
+def _images(
+    spec: SceneSpec,
+    base: Path,
+    terrain: Path,
+    extent,
+    boundary,
+    *,
+    satellite_run: Path | None,
+    mineral_systems_run: Path | None,
+    zonation_run: Path | None,
+    deposit_maps_run: Path | None,
+) -> dict[str, Any]:
+    """The view's ground images but the magnetic grids, each tagged with its part of the layer
+    list: the hillshade and the declared geological maps, then the images of the satellite,
+    mineral-systems, zonation and deposit-maps runs given (``drapes``); with the hillshade, the
+    mineral-systems run's outlines (``overlays``), the natural-colour scene chosen and each of
+    these runs' ids (``runs``)."""
+
+    from mining_pipeline.products import licence_scene, scene_imagery
+    from mining_pipeline.products.scene_deposits import deposit_map_drapes
+
+    drapes = []
+    hillshade = licence_scene.hillshade_drape(terrain, extent, spec.epsg)
+    if hillshade is not None:
+        drapes += _tagged([hillshade], "base")
+    drapes += _tagged(scene_imagery.geology_drapes(spec.geology, base, spec.epsg, extent), "base")
+    runs: dict[str, str | None] = {
+        "satellite": None,
+        "mineral_systems": None,
+        "zonation": None,
+        "deposit_maps": None,
+    }
+    overlays: list[dict] = []
+    natural = None
+    if satellite_run is not None:
+        runs["satellite"] = _run_id(satellite_run)
+        satellite, natural = _satellite(
+            Path(satellite_run), runs["satellite"], spec, boundary, terrain
+        )
+        drapes += _tagged(satellite, "remote_sensing")
+    if mineral_systems_run is not None:
+        label = runs["mineral_systems"] = _run_id(mineral_systems_run)
+        drapes += _tagged(
+            scene_imagery.mineral_system_drapes(Path(mineral_systems_run), label),
+            "remote_sensing",
+        )
+        overlays = _tagged(
+            scene_imagery.mineral_system_overlays(Path(mineral_systems_run), label),
+            "remote_sensing",
+        )
+    if zonation_run is not None:
+        label = runs["zonation"] = _run_id(zonation_run)
+        drapes += _tagged(scene_imagery.zonation_drapes(Path(zonation_run), label), "geochemistry")
+    if deposit_maps_run is not None:
+        maps, runs["deposit_maps"] = deposit_map_drapes(Path(deposit_maps_run), spec.epsg)
+        drapes += _tagged(maps, "targeting")
+    return {
+        "drapes": drapes,
+        "hillshade": hillshade,
+        "overlays": overlays,
+        "natural": natural,
+        "runs": runs,
+    }
 
 
 def _satellite(
@@ -644,17 +701,20 @@ def _models(
     terrain,
     spec,
     areas,
+    deposit_hypotheses_run: Path | None = None,
 ) -> dict[str, Any]:
     """The view's 3-D models: their runs' ids (``runs``), the magnetic runs' grids (``grids``)
     and every body the view draws (``bodies``): the runs' shells (``shells``, with ``absent``,
     the declared magnetic levels a model has no shell at), each shell's certain core and widest
-    extent where its model holds its sensitivity ensemble, and the coincidence volumes of the
-    magnetic and joint 3-D IP models (``products.scene_coincidence``); with the notes behind
-    About and what ``Scene_Facts.json`` records of the certainty and the coincidences
-    (``facts``, and the counts among its ``layers``)."""
+    extent where its model holds its sensitivity ensemble, the coincidence volumes of the
+    magnetic and joint 3-D IP models (``products.scene_coincidence``) and the bodies a
+    deposit-hypotheses run ranked, found in those models (``products.scene_deposits``); with the
+    notes behind About and what ``Scene_Facts.json`` records of the certainty, the coincidences
+    and the deposit bodies (``facts``, and the counts among its ``layers``)."""
 
     from mining_pipeline.products.scene_certainty import CERTAINTY_NOTE
     from mining_pipeline.products.scene_coincidence import coincidence_layers
+    from mining_pipeline.products.scene_deposits import deposit_bodies
 
     shells, grids, modelled = _magnetics(magnetics_runs, output, terrain, spec, areas)
     shells += _ip_volumes(ip_volume_runs)
@@ -663,11 +723,15 @@ def _models(
     headings: dict[str, dict] = {}
     for scope, heading in [*((shell.get("scope"), shell) for shell in shells), *modelled.items()]:
         headings.setdefault(str(scope or ""), {key: heading[key] for key in keys if key in heading})
-    coincident, coincidence = coincidence_layers(
-        [(_run_id(run), Path(run)) for run in magnetics_runs],
-        [(_run_id(run), Path(run)) for run in ip_volume_runs],
-        terrain,
-        headings,
+    magnetic = [(_run_id(run), Path(run)) for run in magnetics_runs]
+    electrical = [(_run_id(run), Path(run)) for run in ip_volume_runs]
+    coincident, coincidence = coincidence_layers(magnetic, electrical, terrain, headings)
+    deposits, deposit_facts, deposit_notes = (
+        deposit_bodies(
+            Path(deposit_hypotheses_run), magnetic, electrical, [name for name, _ in areas]
+        )
+        if deposit_hypotheses_run is not None
+        else ([], None, [])
     )
     notes = [CERTAINTY_NOTE] if certain else []
     if without:
@@ -677,6 +741,7 @@ def _models(
         )
     if magnetics_runs and ip_volume_runs:
         notes += _coincidence_notes(coincidence)
+    notes += deposit_notes
     coincidence["drawn"] = [record["label"] for record in coincident]
     certainty = {
         "drawn": [record["node_id"] for record in certain],
@@ -689,16 +754,26 @@ def _models(
     }
     return {
         "runs": {
-            "magnetics": [_run_id(run) for run in magnetics_runs],
-            "ip_volume": [_run_id(run) for run in ip_volume_runs],
+            "magnetics": [run_id for run_id, _ in magnetic],
+            "ip_volume": [run_id for run_id, _ in electrical],
+            "deposit_hypotheses": deposit_facts["run"] if deposit_facts else None,
         },
         "shells": shells,
         "absent": absent,
         "grids": grids,
-        "bodies": [*shells, *certain, *coincident],
+        "bodies": [*shells, *certain, *coincident, *deposits],
         "notes": notes,
-        "facts": {"coincidence": coincidence, "certainty": certainty},
-        "layers": {"coincidence_volumes": len(coincident), "certainty_shells": len(certain)},
+        "facts": {
+            "coincidence": coincidence,
+            "certainty": certainty,
+            "deposit_hypotheses": deposit_facts,
+        },
+        "layers": {
+            "coincidence_volumes": len(coincident),
+            "certainty_shells": len(certain),
+            "deposit_bodies": len(deposits),
+            "deposit_bodies_shown": sum(bool(item["visible_default"]) for item in deposits),
+        },
     }
 
 

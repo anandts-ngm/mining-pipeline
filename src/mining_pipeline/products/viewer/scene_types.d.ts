@@ -153,6 +153,47 @@ type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
     certainty_of?: string;
     /** The ground a magnetic and a chargeable body both hold (``scene_coincidence``). */
     coincidence?: SceneCoincidence;
+    /** A body a deposit-hypotheses run ranked (``scene_deposits``). */
+    deposit?: SceneDeposit;
+};
+
+/** A model as a deposit-hypotheses run ranked it for one body. */
+type SceneDepositModel = {
+    rank: number;
+    model: string;
+    label: string;
+    barren: boolean;
+    bayes_factor_vs_barren: number;
+    /** The Bayes factor as the run's package prints it (``deposit_hypotheses.factor_text``). */
+    factor_text: string;
+    relative_weight: number;
+};
+
+type SceneDeposit = {
+    run: string;
+    target: string;
+    body: string;
+    /** The area the run assigned the body to, none outside every area. */
+    area: string | null;
+    /** Its rank among the bodies of its area, by its leading deposit model's Bayes factor. */
+    rank: number;
+    ranked: number;
+    shown: boolean;
+    /** The kind of body the inventory drew: ``magnetic``, or ``electrical`` (chargeable). */
+    method: string;
+    model: string;
+    level: number;
+    unit: string;
+    level_basis: string;
+    cells: number;
+    cell_m: number;
+    volume_m3: number;
+    depth_from_m: number;
+    depth_to_m: number;
+    leading: SceneDepositModel | null;
+    top: SceneDepositModel | null;
+    barren_weight: number | null;
+    models: SceneDepositModel[];
 };
 
 type SceneMemberAgreement = {

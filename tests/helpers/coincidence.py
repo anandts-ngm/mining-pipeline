@@ -81,18 +81,25 @@ def magnetic_run(
 
 
 def joint_ip_run(
-    root: Path, origin: tuple[float, float, float], block: Block, *, epsg: int
+    root: Path,
+    origin: tuple[float, float, float],
+    block: Block,
+    *,
+    epsg: int,
+    graded: bool = False,
 ) -> Path:
-    """A joint 3-D IP run: 20 mV/V in ``block``, 2 mV/V around it, resolved everywhere, its
-    recorded chargeable threshold 10 mV/V and its chargeability shell at it, as its run draws
-    one."""
+    """A joint 3-D IP run: 20 mV/V in ``block`` (with ``graded``, 20 mV/V more for each cell east
+    of the model's corner, so the block's values rise eastwards), 2 mV/V around it, resolved
+    everywhere, its recorded chargeable threshold 10 mV/V and its chargeability shell at it, as
+    its run draws one."""
 
     from mining_pipeline.core.magnetics import bodies
 
     scope = root / "inversion" / "IP_3D"
     scope.mkdir(parents=True)
     grid, centres, index = _grid(origin)
-    values = np.where(inside(index, block), 20.0, 2.0)
+    peak = 20.0 + (20.0 * index[:, 0] if graded else 0.0)
+    values = np.where(inside(index, block), peak, 2.0)
     top = origin[2] + SHAPE[2] * CELL
     grid.cell_data["chargeability_mv_v"] = values
     grid.cell_data["resistivity_ohm_m"] = np.full(len(centres), 300.0)

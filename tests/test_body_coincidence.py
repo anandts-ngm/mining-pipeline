@@ -26,7 +26,7 @@ def _bodies(tmp_path: Path, chargeable_block):
     from mining_pipeline.core.interpretation.body_coincidence import (
         PaintedModel,
         chargeable_bodies,
-        magnetic_bodies,
+        inventory_bodies,
     )
     from mining_pipeline.core.interpretation.target_table import block_models
     from mining_pipeline.core.ip.contracts import chargeability_views
@@ -43,7 +43,7 @@ def _bodies(tmp_path: Path, chargeable_block):
     (fit,) = inventory.ip_volume_models(folder / "IP_3D_Chargeability_Model_v01.vtu", record)
     (view,) = chargeability_views(record)
     charged = PaintedModel("ip: IP_3D", fit, inventory.volume_inventory(fit, variants=False))
-    return magnetic_bodies(painted), chargeable_bodies(charged, view["chargeable_threshold_mv_v"])
+    return inventory_bodies(painted), chargeable_bodies(charged, view["chargeable_threshold_mv_v"])
 
 
 def test_a_magnetic_and_a_chargeable_body_coincide_in_the_cells_both_hold(tmp_path):
