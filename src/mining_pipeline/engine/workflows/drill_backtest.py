@@ -6,6 +6,11 @@ re-weighting it after each hole's log, and set against the order they were drill
 against random orders (``core.drilling.backtest``). It runs within the blind tests
 (``drill_holdout.blind_tests``), on their model and their frozen paths, and writes
 ``Backtest_Order.csv``, ``Backtest_Curves.csv`` and ``Backtest_Summary.json`` beside them.
+With ``holdout.backtest.plan`` the same model also designs the calculation's own plan, hidden
+from the holes (``06_designs_blind``), and the back-test counts how many of its holes, in its
+order, would have found the mineralised intersections the drilling found
+(``core.drilling.backtest_plan``; ``Backtest_Plan.csv``, ``Backtest_Plan_Intersections.csv`` and
+``plan`` in the summary).
 """
 
 from __future__ import annotations
@@ -30,11 +35,16 @@ from mining_pipeline.core.drilling.backtest import (
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
 from mining_pipeline.engine.workflows.drill_targeting import _json
 
-__all__ = ["backtest", "check_backtest", "drilling_dates"]
+__all__ = ["backtest", "check_backtest", "drilling_dates", "plans_from_blind_model"]
 
 ORDER_FILE = "Backtest_Order.csv"
 CURVES_FILE = "Backtest_Curves.csv"
 SUMMARY_FILE = "Backtest_Summary.json"
+PLAN_FILE = "Backtest_Plan.csv"
+PLAN_INTERSECTIONS_FILE = "Backtest_Plan_Intersections.csv"
+#: The back-test's streams of the run's seed (``backtest.run_backtest`` takes 0 to 2): the plan's
+#: design draws, its holes' deviated paths and the drilled intersections' positions.
+STREAM = 24
 
 
 def check_backtest(spec: dict[str, Any]) -> None:
@@ -57,6 +67,18 @@ def check_backtest(spec: dict[str, Any]) -> None:
             "holdout.backtest orders the blind holes as one model predicted them, as if none "
             "had been drilled; declare holdout.blind_together"
         )
+
+
+def plans_from_blind_model(spec: dict[str, Any]) -> bool:
+    """Whether the back-test designs a plan from the blind model, which is then built with the
+    run's own count of realisations so that its target volumes are decided as the run's are."""
+
+    block = (spec.get("holdout") or {}).get("backtest")
+    return (
+        block is not None
+        and BacktestSettings.model_validate(block).plan
+        and spec.get("designs") is not None
+    )
 
 
 def drilling_dates(
@@ -96,14 +118,15 @@ def drilling_dates(
 def backtest(
     ctx,
     holes: HoleEvidence,
-    model,
+    blind: dict[str, Any] | None,
     paths: Sequence[HolePath],
     bins: pd.DataFrame | None,
     *,
     out: Path,
 ) -> dict[str, Any] | None:
-    """The back-test of the blind holes in ``paths``, predicted by ``model``; ``None`` and a run
-    note where there is nothing to back-test.
+    """The back-test of the blind holes in ``paths``, predicted by the model built without all
+    of them (``blind``, ``target_model``'s result; ``None`` where each was predicted on its
+    own); ``None`` and a run note where there is nothing to back-test.
 
     ``bins`` are the blind tests' bins (``Blind_Test_Bins.csv``), whose ``observed_target`` is
     what each bin's analyses read at the outcome level, the mineralised flag of the hole's log.
@@ -126,7 +149,7 @@ def backtest(
             "no back-test table is written."
         )
         return None
-    if model is None:
+    if blind is None:
         ctx.notes.append(
             "Back-test: the blind holes were each predicted from a model of their own, not "
             "together, so they are not back-tested (holdout.blind_together)."
@@ -154,6 +177,7 @@ def backtest(
         )
         return None
 
+    model = blind["model"]
     classes = len(model.class_names) + 1
     observed = bins if bins is not None else pd.DataFrame(columns=["hole_id", "observed_target"])
     readings = []
@@ -229,12 +253,229 @@ def backtest(
         },
         "basis": _basis(search.minimum_target_m),
     }
+    if settings.plan and not plans_from_blind_model(ctx.spec):
+        summary["plan"] = {
+            "why": "the specification declares no designs block, so no plan is designed"
+        }
+    elif settings.plan:
+        summary["plan"] = plan_backtest(
+            ctx, holes, blind, [ids[i] for i in order], outcomes, settings, out=out
+        )
+        summary["sentences"] = [*summary["sentences"], *summary["plan"]["sentences"]]
     _json(out / SUMMARY_FILE, summary)
-    note = "Back-test: " + " ".join(result.summary["sentences"])
+    note = "Back-test: " + " ".join(summary["sentences"])
     if left_out:
         note += f" Left out for want of a decided analysis: {', '.join(left_out)}."
     ctx.notes.append(note)
-    return {"file": SUMMARY_FILE, "sentences": result.summary["sentences"]}
+    return {"file": SUMMARY_FILE, "sentences": summary["sentences"]}
+
+
+def plan_backtest(
+    ctx,
+    holes: HoleEvidence,
+    blind: dict[str, Any],
+    drilled: Sequence[str],
+    outcomes: pd.DataFrame,
+    settings: BacktestSettings,
+    *,
+    out: Path,
+) -> dict[str, Any]:
+    """The calculation's own plan, designed from the blind model as if none of the blind holes
+    had been drilled, against the holes ``drilled`` (in the order drilled, each with a known
+    result in ``outcomes``): how many of its holes, in its order, find what they found.
+
+    The plan is the designs stage run on the blind model (``06_designs_blind``), its programme
+    chosen greedily to as many holes as were drilled, so both orders have as many holes to find
+    it with. The blind holes leave the holes it keeps clear of, and the context holes of the
+    same names leave the specification's; declared holes are not designed. Its log reading is
+    the declared one, as the back-test's orders read logs, and its draws come from streams of
+    their own, so the plan changes no other result of the run.
+    """
+
+    import copy
+    import dataclasses
+
+    from mining_pipeline.core.drilling.backtest import mineralised_intersections
+    from mining_pipeline.core.drilling.backtest_plan import (
+        drilled_needs,
+        found_by_plan,
+        plan_measures,
+    )
+    from mining_pipeline.core.drilling.contracts import TrajectorySearch
+    from mining_pipeline.core.drilling.planning import deviated_paths
+    from mining_pipeline.core.interpretation.evidence_sources import outcome_level
+    from mining_pipeline.core.interpretation.target_model import grid_cell_index
+    from mining_pipeline.engine.workflows.drill_targeting import design_programme
+
+    hidden = {str(hole) for hole in ctx.spec["holdout"].get("blind_holes", ())}
+    spec = copy.deepcopy(ctx.spec)
+    designs = spec["designs"]
+    designs.pop("declared", None)
+    designs["context_holes"] = [
+        hole for hole in designs.get("context_holes", []) if str(hole["hole_id"]) not in hidden
+    ]
+    designs["search"] = {
+        **designs.get("search", {}),
+        "initial_holes": len(drilled),
+        "reserve_holes": 0,
+    }
+    own = dataclasses.replace(
+        ctx, spec=spec, rng=np.random.default_rng((ctx.seed, STREAM, 3)), notes=[], target_test=None
+    )
+    kept = dataclasses.replace(
+        holes, records=[r for r in holes.records if r["position"].hole_id not in hidden]
+    )
+    plan = design_programme(own, kept, blind, label="_blind")["programme"]
+    search = TrajectorySearch(**{k: v for k, v in designs["search"].items() if k != "basis"})
+    draws = int(search.deviation_draws)
+    grid = ctx.grid
+    rng = np.random.default_rng((ctx.seed, STREAM, 4))
+    plan_cells = []
+    for row in plan.to_dict("records"):
+        depths, paths = deviated_paths(row, search, rng=rng)
+        plan_cells.append(grid_cell_index(grid, paths.reshape(-1, 3)).reshape(draws, len(depths)))
+    composites = holes.composites[holes.composites.hole_id.isin(list(drilled))]
+    intersections = mineralised_intersections(
+        composites,
+        ctx.spec["targets"]["sources"]["downhole"]["elements"],
+        outcome_level(ctx.spec["targets"]),
+        minimum_intersection_m=settings.minimum_intersection_m,
+    )
+    intersection_cells = _intersection_cells(ctx, holes, intersections, draws)
+    found = found_by_plan(plan_cells, intersection_cells, grid.shape, settings.plan_reach_cells)
+    lengths = {
+        record["position"].hole_id: float(record["position"].length_m) for record in holes.records
+    }
+    result = plan_measures(
+        found,
+        intersections,
+        plan,
+        drilled_needs(
+            np.array([outcomes.mineralised_m[hole] for hole in drilled], dtype=float),
+            np.array([lengths[hole] for hole in drilled], dtype=float),
+        ),
+        drilled_holes=len(drilled),
+    )
+    result.holes.to_csv(out / PLAN_FILE, index=False)
+    result.intersections.to_csv(out / PLAN_INTERSECTIONS_FILE, index=False)
+    summary = {
+        **result.summary,
+        "hidden": sorted(hidden),
+        "reach_cells": settings.plan_reach_cells,
+        "designs": "06_designs_blind",
+        "files": [PLAN_FILE, PLAN_INTERSECTIONS_FILE],
+        "basis": PLAN_BASIS,
+    }
+    summary["sentences"] = plan_sentences(summary)
+    return summary
+
+
+def _intersection_cells(ctx, holes: HoleEvidence, intersections: pd.DataFrame, draws: int):
+    """Each intersection's (draws, samples) grid cells, sampled at least every half cell along
+    it and placed by its hole's position draws; a hole's intersections move together, and every
+    hole is drawn in one call so that holes placed from one map keep their layout."""
+
+    from mining_pipeline.core.drilling.positions import position_draws
+    from mining_pipeline.core.interpretation.target_model import grid_cell_index
+
+    positions = holes.positions()
+    step = float(ctx.grid.cell) / 2.0
+    samples = [
+        np.linspace(start, stop, max(2, int(np.ceil((stop - start) / step)) + 1))
+        for start, stop in intersections[["from_m", "to_m"]].to_numpy(float)
+    ]
+    by_hole: dict[str, list[int]] = {}
+    for index, hole in enumerate(intersections.hole_id):
+        by_hole.setdefault(str(hole), []).append(index)
+    placed = position_draws(
+        [
+            (positions[hole], np.concatenate([samples[i] for i in members]))
+            for hole, members in by_hole.items()
+        ],
+        terrain=ctx.terrain,
+        draws=draws,
+        rng=np.random.default_rng((ctx.seed, STREAM, 5)),
+    )
+    cells: list[np.ndarray] = [np.empty((draws, 0), dtype=np.int64)] * len(intersections)
+    for members, points in zip(by_hole.values(), placed, strict=True):
+        flat = grid_cell_index(ctx.grid, points.reshape(-1, 3)).reshape(draws, -1)
+        start = 0
+        for i in members:
+            cells[i] = flat[:, start : start + len(samples[i])]
+            start += len(samples[i])
+    return cells
+
+
+#: How the plan is measured, as its record states it.
+PLAN_BASIS = (
+    "Hidden from the blind holes, the blind model designs the calculation's own plan as the "
+    "designs stage would (06_designs_blind), its programme chosen greedily to as many holes as "
+    "were drilled, its log reading the declared one. A plan hole finds a drilled intersection "
+    "(a run of intervals at the outcome level, at least the back-test's minimum intersection "
+    "long) where, in one draw, its deviated and set-out path passes through a grid cell the "
+    "intersection passes through, or one within the reach in cells of it, the intersection lying "
+    "where its hole's position draw puts it. Found metres are each found intersection's length. "
+    "The holes needed to reach the first intersection and half, four fifths and all of the "
+    "mineralised metres are given over the draws (median and 5-95 %), against the holes drilled "
+    "to the same marks in the order drilled; a draw in which the plan does not reach a mark "
+    "within its holes needs more than it has."
+)
+
+
+def _holes(count: float) -> str:
+    return f"{count:g} hole" + ("" if count == 1 else "s")
+
+
+def _holes_words(band: dict[str, Any], plan_holes: int) -> str:
+    """The holes a plan needs to a mark, its median and 5-95 % over the draws, a draw that does
+    not reach the mark within the plan counting as more than its holes."""
+
+    median, low, high = band["median"], band["p05"], band["p95"]
+    if median is None:
+        return f"more than its {_holes(plan_holes)}"
+    spread = "-" if low is None else f"{low:g}"
+    spread += f" to more than {plan_holes}" if high is None else f"-{high:g}"
+    return f"{_holes(median)} (5-95 % {spread})"
+
+
+def plan_sentences(summary: dict[str, Any]) -> list[str]:
+    """The plan's measure in plain sentences, for the run note and the package page."""
+
+    if not summary["intersections"]:
+        return [
+            "No back-tested hole holds a mineralised intersection by the declared cut, so the "
+            "calculation's own plan has nothing to find."
+        ]
+    count, holes = summary["intersections"], summary["plan_holes"]
+    if not holes:
+        return [
+            "Hidden from the drilled holes, the calculation designs no hole (06_designs_blind), "
+            f"so its plan finds none of the {count} mineralised intersections the drilling found."
+        ]
+    first, every = summary["marks"]["first"], summary["marks"]["all"]
+    share = summary["share_found_by_whole_plan"]
+    sentences = [
+        f"Hidden from the drilled holes, the calculation's own plan of {_holes(holes)}, drilled "
+        f"in its order, would have found the first of the {count} mineralised intersections the "
+        f"drilling found after {_holes_words(first['plan_holes'], holes)} against "
+        f"{_count(first['drilled_holes'])} as drilled, and everything the drilling found after "
+        f"{_holes_words(every['plan_holes'], holes)} against {_count(every['drilled_holes'])} "
+        f"(within its holes in {every['share_of_draws_reached']:.0%} of the "
+        f"{summary['draws']} draws of where its holes and the intersections lie).",
+        f"The whole plan finds a median {share['median']:.0%} of the mineralised metres "
+        f"(5-95 % {share['p05']:.0%}-{share['p95']:.0%}).",
+    ]
+    if holes < summary["drilled_holes"]:
+        sentences.append(
+            f"Its search offers no more than {_holes(holes)} kept apart from each other against "
+            f"the {summary['drilled_holes']} drilled, so a mark it does not reach is one the "
+            "calculation would not have drilled to."
+        )
+    return sentences
+
+
+def _count(value) -> str:
+    return "-" if value is None else f"{value:g}"
 
 
 def _mineralised_words(level: float, minimum_m: float) -> str:

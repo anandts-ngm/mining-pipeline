@@ -34,6 +34,10 @@ class Context:
     links: dict[str, Any] = field(default_factory=dict)
     #: The calculation's grade-model fits, which its folds and sensitivity variants share.
     grade_fits: GradeFitCache = field(default_factory=GradeFitCache)
+    #: What the drilled holes say of the target model against the null
+    #: (``drill_falsification``), which every decision output of the designs repeats; ``None``
+    #: until the hold-out has tested it.
+    target_test: dict[str, Any] | None = None
 
     def path(self, value) -> Path:
         return beside(value, self.spec_dir)

@@ -21,11 +21,13 @@ import pandas as pd
 from mining_pipeline.core.drilling.backtest import HolePath
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
 from mining_pipeline.core.drilling.positions import HolePosition, position_draws
-from mining_pipeline.engine.workflows.drill_backtest import backtest
+from mining_pipeline.core.drilling.target_test import HeldOutHole
+from mining_pipeline.engine.workflows.drill_backtest import backtest, plans_from_blind_model
 from mining_pipeline.engine.workflows.drill_deposit_link import (
     check_link_overrides,
     deposit_type_link,
 )
+from mining_pipeline.engine.workflows.drill_falsification import variant_test
 from mining_pipeline.engine.workflows.drill_targeting import (
     Context,
     SharedEvidence,
@@ -85,8 +87,16 @@ def blind_tests(ctx, holes: HoleEvidence, shared: SharedEvidence) -> dict[str, A
     scored = []
     together_model = None
     if together and names:
+        # A back-test that designs the plan reads the blind model's target volumes, so they are
+        # decided over the run's own count of realisations, as the run's are.
         together_model = _blind_model(
-            ctx, holes, shared, exclude=tuple(names), rng=_fold_rng(ctx, 21, 0), label="_blind"
+            ctx,
+            holes,
+            shared,
+            exclude=tuple(names),
+            rng=_fold_rng(ctx, 21, 0),
+            label="_blind",
+            realisations=None if plans_from_blind_model(ctx.spec) else int(spec["realisations"]),
         )
         for index, hole in enumerate(names):
             scored.append(
@@ -99,10 +109,16 @@ def blind_tests(ctx, holes: HoleEvidence, shared: SharedEvidence) -> dict[str, A
             # One generator builds the hole's model and then draws its paths, as it always has.
             rng = _fold_rng(ctx, 21, index)
             model = _blind_model(
-                ctx, holes, shared, exclude=(hole,), rng=rng, label=f"_blind_{hole}"
+                ctx,
+                holes,
+                shared,
+                exclude=(hole,),
+                rng=rng,
+                label=f"_blind_{hole}",
+                realisations=int(spec["realisations"]),
             )
             scored.append(_score_blind_hole(ctx, holes, model, hole, rng=rng, out=out))
-    bins = pd.concat([table for _, table, _ in scored], ignore_index=True) if scored else None
+    bins = pd.concat([table for _, table, _, _ in scored], ignore_index=True) if scored else None
     summary: dict[str, Any] = {
         "blind_holes": names,
         "together": together,
@@ -133,8 +149,8 @@ def blind_tests(ctx, holes: HoleEvidence, shared: SharedEvidence) -> dict[str, A
         found = backtest(
             ctx,
             holes,
-            None if together_model is None else together_model["model"],
-            [path for _, _, path in scored],
+            together_model,
+            [path for _, _, path, _ in scored],
             bins,
             out=out,
         )
@@ -143,11 +159,26 @@ def blind_tests(ctx, holes: HoleEvidence, shared: SharedEvidence) -> dict[str, A
         if found is not None:
             summary["backtest"] = found
     _json(out / "Blind_Test_Summary.json", summary)
-    return {"holes": [scores for scores, _, _ in scored], "summary": summary, "bins": bins}
+    return {
+        "holes": [scores for scores, _, _, _ in scored],
+        "summary": summary,
+        "bins": bins,
+        "held_out": [held for _, _, _, held in scored if held is not None],
+    }
 
 
-def _blind_model(ctx, holes: HoleEvidence, shared: SharedEvidence, *, exclude, rng, label: str):
-    """The target model built from everything except the holes in ``exclude``.
+def _blind_model(
+    ctx,
+    holes: HoleEvidence,
+    shared: SharedEvidence,
+    *,
+    exclude,
+    rng,
+    label: str,
+    realisations: int | None,
+):
+    """The target model built from everything except the holes in ``exclude``, from
+    ``realisations`` realisations (the run's own count where ``None``).
 
     Their logs leave the geology weights, their analyses leave the downhole evidence, the grade
     model and the reliability fits, and their logged structure leaves the structural source.
@@ -175,7 +206,7 @@ def _blind_model(ctx, holes: HoleEvidence, shared: SharedEvidence, *, exclude, r
         rng=rng,
         exclude_holes=tuple(exclude),
         label=label,
-        realisations=int(ctx.spec["holdout"]["realisations"]),
+        realisations=realisations,
         geology_weights=weights,
     )
 
@@ -185,8 +216,9 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
 
     The forecast along the hole's recorded collar and nominal path - class and target in each
     bin - is written before the comparison is made, so the comparison cannot shape it. Returns
-    the scores, the hole's bins with their forecast and observed target, and the path the
-    forecast was read along with the class the log gives each bin (``backtest.HolePath``). A
+    the scores, the hole's bins with their forecast and observed target, the path the
+    forecast was read along with the class the log gives each bin (``backtest.HolePath``) and
+    the realisations' prediction of its measured bins (``target_test.HeldOutHole``). A
     bin's observed target is whether its analyses reach the specification's outcome level
     (``evidence_sources.outcome_level``), as the calibration counts a mineralised interval.
     """
@@ -306,10 +338,16 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
     bins = forecast[["hole_id", "from_m", "to_m", "target_fraction"]].assign(
         observed_target=observed_target
     )
-    return scores, bins, HolePath(hole_id, position.length_m, cells, edges, observed_class)
+    held = HeldOutHole.predicted(
+        model, cells, observed_target, hole_id=hole_id, test="blind", outside_is_barren=True
+    )
+    path = HolePath(hole_id, position.length_m, cells, edges, observed_class)
+    return scores, bins, path, held
 
 
-def holdout_predictions(ctx, holes: HoleEvidence, shared: SharedEvidence) -> pd.DataFrame:
+def holdout_predictions(
+    ctx, holes: HoleEvidence, shared: SharedEvidence, held: list[HeldOutHole] | None = None
+) -> pd.DataFrame:
     """Each historical hole's withheld intervals, scored by a model built without that hole.
 
     For every withheld interval the mean combined belief at its cells is the score and whether
@@ -322,7 +360,9 @@ def holdout_predictions(ctx, holes: HoleEvidence, shared: SharedEvidence) -> pd.
     interval with none inside has no score. Every fold refits the declared
     reliabilities from the holes it keeps. Folds run in ``holdout.workers`` threads; the
     stored layers of fixed sources are shared and each fold has its own generator, so the
-    result does not depend on the number of workers.
+    result does not depend on the number of workers. Given ``held``, each fold's realisations'
+    prediction of its hole is added to it in hole order (``target_test.HeldOutHole``), for the
+    test of the target model against the null.
     """
 
     from concurrent.futures import ThreadPoolExecutor
@@ -354,7 +394,15 @@ def holdout_predictions(ctx, holes: HoleEvidence, shared: SharedEvidence) -> pd.
         total = np.where(inside, model["model"].belief_mean[safe], 0.0).sum(axis=0)
         covered = np.where(inside, model["model"].persistence[safe], 0.0).sum(axis=0)
         fits = {fit.source: fit.fitted for fit in model["fits"]}
-        return pd.DataFrame(
+        prediction = HeldOutHole.predicted(
+            model["model"],
+            cells,
+            withheld.mineralised.to_numpy(float),
+            hole_id=hole_id,
+            test="left out",
+            outside_is_barren=False,
+        )
+        return prediction, pd.DataFrame(
             {
                 "hole_id": hole_id,
                 "from_m": withheld.from_m.to_numpy(float),
@@ -373,10 +421,13 @@ def holdout_predictions(ctx, holes: HoleEvidence, shared: SharedEvidence) -> pd.
     workers = max(1, int(spec.get("workers", 1)))
     jobs = list(enumerate(historical))
     if workers == 1:
-        tables = [fold(job) for job in jobs]
+        found = [fold(job) for job in jobs]
     else:
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            tables = list(pool.map(fold, jobs))
+            found = list(pool.map(fold, jobs))
+    if held is not None:
+        held.extend(prediction for prediction, _ in found if prediction is not None)
+    tables = [table for _, table in found]
     return pd.concat(tables, ignore_index=True) if tables else pd.DataFrame()
 
 
@@ -391,7 +442,8 @@ def historical_holdout(ctx, holes: HoleEvidence, shared: SharedEvidence, *, out:
 
     from mining_pipeline.core.drilling.validation import holdout_metrics
 
-    table = holdout_predictions(ctx, holes, shared)
+    held: list[HeldOutHole] = []
+    table = holdout_predictions(ctx, holes, shared, held)
     table.to_csv(out / "Historical_Holdout.csv", index=False)
     spec = ctx.spec["holdout"]
     inside = table.draws_inside_grid if len(table) else pd.Series(dtype=float)
@@ -422,7 +474,7 @@ def historical_holdout(ctx, holes: HoleEvidence, shared: SharedEvidence, *, out:
         summary["roc_auc"] = metrics["roc_auc_pooled"]
         summary["fold_reliabilities"] = fold_reliabilities(table, ctx.spec["targets"]["sources"])
     _json(out / "Historical_Holdout_Summary.json", summary)
-    return {"summary": summary, "table": table}
+    return {"summary": summary, "table": table, "held_out": held}
 
 
 def fold_reliabilities(table: pd.DataFrame, sources_spec: dict[str, Any]) -> list[dict[str, Any]]:
@@ -549,9 +601,10 @@ def sensitivity_runs(
     """Declared variants of the evidence settings, each recalculated and compared with the base.
 
     Every variant in ``sensitivity.variants`` overrides named settings, rebuilds the target
-    model, repeats the historical hold-out and the blind tests on the same withheld intervals
-    and, where the run designs (``designs``), designs from its own hold-out as the base run
-    does (``drill_calculation.execute``). The summary pairs each
+    model, repeats the historical hold-out and the blind tests on the same withheld intervals,
+    tests its target model against the null (``drill_falsification``; its deposit types are not
+    renewed) and, where the run designs (``designs``), designs from its own hold-out as the base
+    run does (``drill_calculation.execute``). The summary pairs each
     variant's hold-out and blind bins with the base run's and says which target volumes the
     programme drills, so a ranking that depends on one declared choice shows itself.
     """
@@ -581,6 +634,8 @@ def sensitivity_runs(
         holdout = historical_holdout(
             variant_ctx, holes, shared, out=variant_ctx.stage("07_holdout")
         )
+        variant_blind = blind_tests(variant_ctx, holes, shared)
+        tested = variant_test(variant_ctx, holes, variant_blind, holdout)
         programme = (
             design_programme(variant_ctx, holes, targets, holdout=holdout["table"])["programme"]
             if designs
@@ -599,7 +654,7 @@ def sensitivity_runs(
                 draws=int(ctx.spec["holdout"].get("bootstrap_draws", 2000)),
                 seed=ctx.seed,
             )
-        blind = _paired_blind(ctx, base.get("blind"), blind_tests(variant_ctx, holes, shared))
+        blind = _paired_blind(ctx, base.get("blind"), variant_blind)
         rows.append(
             {
                 "variant": name,
@@ -625,6 +680,7 @@ def sensitivity_runs(
                 "gain_over_base": paired.get("gain"),
                 "gain_interval": paired.get("gain_interval"),
                 "share_of_draws_with_gain": paired.get("share_of_draws_with_gain"),
+                **tested,
                 **blind,
             }
         )

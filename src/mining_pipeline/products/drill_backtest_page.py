@@ -27,6 +27,9 @@ __all__ = ["Backtest", "backtest_figure", "read_backtest"]
 SUMMARY_FILE = "Backtest_Summary.json"
 CURVES_FILE = "Backtest_Curves.csv"
 ORDER_FILE = "Backtest_Order.csv"
+#: The calculation's own plan against the drilling, where the back-test designed one.
+PLAN_FILE = "Backtest_Plan.csv"
+PLAN_INTERSECTIONS_FILE = "Backtest_Plan_Intersections.csv"
 
 #: Each order's label, colour and line width: the two orders of the calculation in the first
 #: two categorical hues, the order drilled in ink, the random orders a grey dashed median in a
@@ -58,14 +61,20 @@ class Backtest:
     summary: dict[str, Any]
     curves: pd.DataFrame
     order: pd.DataFrame
+    plan: pd.DataFrame | None = None
+    plan_intersections: pd.DataFrame | None = None
 
     def tables(self, stem: str) -> dict[str, tuple[pd.DataFrame, str]]:
         """The back-test's tables as package outputs, by the names the package gives them."""
 
-        return {
+        found = {
             f"{stem}_Backtest_Order": (self.order, "utf-8-sig"),
             f"{stem}_Backtest_Curves": (self.curves, "utf-8-sig"),
         }
+        if self.plan is not None and self.plan_intersections is not None:
+            found[f"{stem}_Backtest_Plan"] = (self.plan, "utf-8-sig")
+            found[f"{stem}_Backtest_Plan_Intersections"] = (self.plan_intersections, "utf-8-sig")
+        return found
 
 
 def read_backtest(folder: Path) -> Backtest | None:
@@ -76,7 +85,13 @@ def read_backtest(folder: Path) -> Backtest | None:
         return None
     summary = json.loads((folder / SUMMARY_FILE).read_text(encoding="utf-8"))
     order = pd.read_csv(folder / ORDER_FILE, keep_default_na=False, na_values=[""])
-    return Backtest(summary, pd.read_csv(folder / CURVES_FILE), order)
+    plans = [folder / PLAN_FILE, folder / PLAN_INTERSECTIONS_FILE]
+    plan, crossed = (
+        (pd.read_csv(path, keep_default_na=False, na_values=[""]) for path in plans)
+        if all(path.is_file() for path in plans)
+        else (None, None)
+    )
+    return Backtest(summary, pd.read_csv(folder / CURVES_FILE), order, plan, crossed)
 
 
 def _cell(value, form: str) -> str:

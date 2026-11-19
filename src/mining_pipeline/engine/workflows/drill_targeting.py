@@ -569,13 +569,15 @@ def target_model(
     realisations: int | None = None,
     write: bool = True,
     geology_weights=None,
+    link=None,
 ):
     """Realisations of combined belief and the persistent target volumes they define.
 
     Sources that declare ``fit_prior_count`` are discounted to the reliability measured on the
     drilled intervals of holes outside ``exclude_holes``. A declared grade model is refitted
     from the holes outside ``exclude_holes``, so a withheld hole never shapes the grades it is
-    tested against.
+    tested against. ``link`` draws the deposit types from a link other than the specification's
+    own (``drill_falsification.rejuvenate``'s renewed types).
     """
 
     from mining_pipeline.core.interpretation.evidence_sources import (
@@ -653,7 +655,8 @@ def target_model(
             table.to_csv(out / f"{name}.csv", index=False)
         if grade is not None:
             _write_grade(out, grade, sources_spec["grade_model"])
-    link = deposit_type_link(ctx)
+    if link is None:
+        link = deposit_type_link(ctx)
     model = build_realisations(
         grid,
         below_ground=shared.below,
@@ -776,36 +779,6 @@ def target_model(
 
 
 # --------------------------------------------------------------------------- stage 6: designs
-
-
-def _reading_note(reading: dict[str, Any]) -> str:
-    """How the information gains read a logged bin, and where that came from, in words."""
-
-    rates = (
-        f"a bin inside a realisation's target logged mineralised with probability "
-        f"{reading['on_target']:.3f} and any other bin with {reading['off_target']:.3f}"
-    )
-    if reading["target_reading"] != "fitted":
-        return f"Information gains read {rates}. {reading['basis']}"
-    estimated = (
-        f"Information gains read {rates}, estimated on {reading['intervals']} withheld drilled "
-        f"intervals ({reading['mineralised_intervals']} mineralised): "
-        f"{reading['target_support_mineralised']:.1f} of {reading['target_support']:.1f} "
-        f"intervals' worth inside the target and {reading['outside_support_mineralised']:.1f} "
-        f"of {reading['outside_support']:.1f} outside it, each shrunk towards the declared "
-        f"{reading['declared_on_target']:.3f} and {reading['declared_base_rate']:.3f} by "
-        f"{reading['prior_count']:g} intervals."
-    )
-    if reading["worse_than_chance"]:
-        return (
-            f"{estimated} The target reads worse than chance, mineralised less often inside it "
-            "than outside; the gains still measure how far the logs set the interpretations "
-            "apart."
-        )
-    return (
-        f"{estimated} The implied reliability is {reading['implied_reliability']:.3f} against "
-        f"the declared {reading['declared_reliability']:g}."
-    )
 
 
 def _straight_bins(row: dict, bin_m: float) -> tuple[np.ndarray, np.ndarray]:
@@ -1032,13 +1005,15 @@ def design_programme(
     records which, with the counts behind an estimate. The searched regions, the search and the
     channel are returned with the designs for the contingent plan (``drill_adaptive``), and the
     declared holes with their predicted logs, which the economic layer values beside them
-    (``drill_economics``).
+    (``drill_economics``). Where the hold-out tested the target model against the null
+    (``ctx.target_test``), the summary and every programme hole say whether the drilling
+    supports the targets.
     """
 
     import geopandas as gpd
 
     from mining_pipeline.core.drilling.contracts import Rig, TrajectorySearch
-    from mining_pipeline.core.drilling.information import logging_channel
+    from mining_pipeline.core.drilling.information import logging_channel, reading_note
     from mining_pipeline.core.drilling.measured_plane import specified_plane
     from mining_pipeline.core.drilling.planning import (
         REGION_GEOMETRY_COLUMNS,
@@ -1063,7 +1038,7 @@ def design_programme(
         fraction = holdout["target_fraction_without_hole"].to_numpy(float)
         mineralised = holdout["mineralised"].to_numpy(bool)
     channel, reading = logging_channel(search, fraction, mineralised)
-    ctx.notes.append(_reading_note(reading))
+    ctx.notes.append(reading_note(reading))
     equipment = json.loads(ctx.path(ctx.spec["equipment"]).read_text(encoding="utf-8"))
     rigs = [Rig(**item) for item in equipment["rigs"]]
     licence = gpd.read_file(ctx.path(ctx.spec["boundary"])).to_crs(epsg).geometry.union_all()
@@ -1199,6 +1174,7 @@ def design_programme(
                 "trenches": trenches["summary"],
                 "information": {"logging_channel": reading},
                 "geophysical_posterior": targets.get("summary", {}).get("geophysical_posterior"),
+                "target_model_test": ctx.target_test,
                 "notes": ctx.notes,
             },
         )
@@ -1249,6 +1225,11 @@ def design_programme(
                 entry[f"class_{name}"] = float(model.weights @ (classes[:, b] == c))
             logs.append(entry)
     programme = pd.DataFrame(rows)
+    if ctx.target_test is not None:
+        programme = programme.assign(
+            target_model_verdict=ctx.target_test["verdict"],
+            targets_supported=ctx.target_test["targets_supported"],
+        )
     programme.to_csv(out / "Drill_Programme.csv", index=False)
     pd.DataFrame(logs).to_csv(out / "Predicted_Logs.csv", index=False)
     if grade_bins:
@@ -1276,6 +1257,7 @@ def design_programme(
             },
             "basis": "Hit fraction and interval quantiles are over the weighted plausible realisations and the declared drilling deviation; information gain is the mutual information between the competing interpretations and what the hole would log, its classes and which of its bins are mineralised. None is a probability of discovery.",
             "geophysical_posterior": targets.get("summary", {}).get("geophysical_posterior"),
+            "target_model_test": ctx.target_test,
             "notes": ctx.notes,
         },
     )

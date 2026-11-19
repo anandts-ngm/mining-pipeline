@@ -147,11 +147,22 @@ def qualification(facts: Mapping[str, Any]) -> str:
 def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFrame) -> str:
     drilling = facts["drilling"]
     realised = facts.get("basis") == "realisations"
+    tested = facts.get("target_model_test")
     lines = [
         f"# {facts['project']}: drill holes by value of information",
         "",
+        *(
+            [f"**{tested['decision']['sentence']}**", ""]
+            if tested and tested["targets_supported"] is False
+            else []
+        ),
         facts["status"],
         "",
+        *(
+            [tested["decision"]["sentence"], ""]
+            if tested and tested["targets_supported"] is not False
+            else []
+        ),
         qualification(facts),
         "",
         *(_economics_lines(facts["economics"]) if realised else []),

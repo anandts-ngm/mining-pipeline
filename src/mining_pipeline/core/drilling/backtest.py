@@ -55,6 +55,7 @@ __all__ = [
     "drilled_order",
     "hole_outcomes",
     "masked_log_likelihood",
+    "mineralised_intersections",
     "ordered_measures",
     "path_reading",
     "plain_sentences",
@@ -92,6 +93,14 @@ FEWER_IS_BETTER = MEASURES[:6]
 ORDERS = ("model", "sequential", "drilled")
 
 
+def _standard_backtest(key: str):
+    """A back-test setting the processing standard declares wherever a back-test is."""
+
+    from mining_pipeline.core.processing_standard import operation_standard
+
+    return operation_standard("drilling.calculate")["holdout?"]["backtest?"][key]
+
+
 class BacktestSettings(BaseModel):
     """The ``holdout.backtest`` block of a drill specification; declaring it runs the back-test.
 
@@ -106,6 +115,14 @@ class BacktestSettings(BaseModel):
     # near 0.05 is known to about 0.002 (its binomial standard error), and shuffling 40 holes
     # that often takes well under a second.
     shuffles: int = Field(default=10_000, ge=100)
+    # Whether the back-test also designs the calculation's own plan hidden from the holes and
+    # counts the holes it needs to find what they found (``backtest_plan``), and how many grid
+    # cells from an intersection a plan hole may pass and still find it; the processing
+    # standard gives both with their reasons.
+    plan: bool = Field(default_factory=lambda: bool(_standard_backtest("plan")))
+    plan_reach_cells: int = Field(
+        default_factory=lambda: int(_standard_backtest("plan_reach_cells")), ge=0
+    )
     # Judgement: a hole counts as mineralised where any of its intervals reaches the
     # specification's follow-up level, the level at which its basis says a drilled interval
     # would be followed up, so the back-test asks when the first hole worth following up would
@@ -206,32 +223,62 @@ def hole_outcomes(
     several analysis sources that overlap count once.
     """
 
-    from mining_pipeline.core.interpretation.evidence_sources import downhole_favour, outcome_known
-
     columns = ["hole_id", "mineralised_m", "longest_intersection_m", "measured_m"]
-    intervals = downhole_favour(composites, elements)
-    if not len(intervals):
-        return pd.DataFrame(columns=columns).set_index("hole_id")
-    intervals = intervals.assign(known=outcome_known(intervals, level))
     rows = []
-    for hole, block in intervals.groupby("hole_id"):
-        spans = block[["from_m", "to_m"]].to_numpy(float)
-        known = block.known.to_numpy(float)
-        lengths = [stop - start for start, stop in _merged(spans[known == 1.0])]
+    for hole, mineralised, measured in _outcome_spans(composites, elements, level):
+        lengths = [stop - start for start, stop in mineralised]
         rows.append(
             {
-                "hole_id": str(hole),
-                # Rounding of composite depths must not drop an intersection at the minimum.
+                "hole_id": hole,
                 "mineralised_m": sum(
-                    length for length in lengths if length >= minimum_intersection_m - 1e-9
+                    length for length in lengths if _long_enough(length, minimum_intersection_m)
                 ),
                 "longest_intersection_m": max(lengths, default=0.0),
-                "measured_m": sum(
-                    stop - start for start, stop in _merged(spans[np.isfinite(known)])
-                ),
+                "measured_m": sum(stop - start for start, stop in measured),
             }
         )
     return pd.DataFrame(rows, columns=columns).set_index("hole_id")
+
+
+def _long_enough(length: float, minimum_m: float) -> bool:
+    # Rounding of composite depths must not drop an intersection at the minimum.
+    return length >= minimum_m - 1e-9
+
+
+def _outcome_spans(composites: pd.DataFrame, elements: dict[str, Any], level: float):
+    """Per hole: its mineralised intersections and the stretches whose outcome is known, each a
+    list of merged (from, to) spans, as :func:`hole_outcomes` counts them."""
+
+    from mining_pipeline.core.interpretation.evidence_sources import downhole_favour, outcome_known
+
+    intervals = downhole_favour(composites, elements)
+    if not len(intervals):
+        return
+    intervals = intervals.assign(known=outcome_known(intervals, level))
+    for hole, block in intervals.groupby("hole_id"):
+        spans = block[["from_m", "to_m"]].to_numpy(float)
+        known = block.known.to_numpy(float)
+        yield str(hole), _merged(spans[known == 1.0]), _merged(spans[np.isfinite(known)])
+
+
+def mineralised_intersections(
+    composites: pd.DataFrame,
+    elements: dict[str, Any],
+    level: float,
+    *,
+    minimum_intersection_m: float = 0.0,
+) -> pd.DataFrame:
+    """Every mineralised intersection of the holes, as :func:`hole_outcomes` counts their metres:
+    each run of intervals at the outcome ``level`` at least ``minimum_intersection_m`` long, with
+    its ``hole_id``, ``from_m``, ``to_m`` and ``length_m``."""
+
+    rows = [
+        {"hole_id": hole, "from_m": start, "to_m": stop, "length_m": stop - start}
+        for hole, mineralised, _ in _outcome_spans(composites, elements, level)
+        for start, stop in mineralised
+        if _long_enough(stop - start, minimum_intersection_m)
+    ]
+    return pd.DataFrame(rows, columns=["hole_id", "from_m", "to_m", "length_m"])
 
 
 def realisation_paths(model, path: HolePath) -> tuple[np.ndarray, np.ndarray, float]:

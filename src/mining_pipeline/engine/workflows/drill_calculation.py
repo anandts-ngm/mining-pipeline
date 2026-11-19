@@ -1,7 +1,9 @@
 """A drill calculation (``drilling.calculate``) from its specification to its results.
 
 The stages run in order: holes, geology, surface, then the targets (``drill_targeting``), the
-hold-out tests (``drill_holdout``), the designs, which read the hold-out, with the trenches
+hold-out tests (``drill_holdout``) with the target model's test against the null and the renewal
+of its deposit types where the holes falsify the leading ones (``drill_falsification``), the
+designs, which read the hold-out and repeat the test's verdict, with the trenches
 beside them (``drill_trenches``), the contingent plans over them and the economic layer
 (``drill_adaptive``, ``drill_economics``) and the surveys that would settle the ground that came
 close (``drill_surveys``), and the sensitivity variants (``drill_holdout``). A run asks for some
@@ -18,6 +20,7 @@ import numpy as np
 from mining_pipeline.engine.workflows.drill_adaptive import adaptive_programme
 from mining_pipeline.engine.workflows.drill_backtest import check_backtest
 from mining_pipeline.engine.workflows.drill_deposit_link import deposit_type_link
+from mining_pipeline.engine.workflows.drill_falsification import rejuvenate, target_model_test
 from mining_pipeline.engine.workflows.drill_holdout import (
     blind_tests,
     check_variants,
@@ -106,10 +109,18 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
         if "holdout" in wanted:
             blind = blind_tests(ctx, holes, shared)
             historical = historical_holdout(ctx, holes, shared, out=ctx.stage("07_holdout"))
+            tested = target_model_test(ctx, holes, blind, historical)
+            # Where the holes falsify every leading deposit type the realisations are drawn
+            # again from the next types, and the designs are searched in those.
+            renewed = rejuvenate(ctx, holes, shared, targets, tested)
+            if renewed is not targets:
+                targets = renewed
+                result["targets"] = targets["summary"]
             result["holdout"] = {
                 "blind": blind["holes"],
                 "blind_summary": blind["summary"],
                 "historical": historical["summary"],
+                "target_model_test": tested["summary"],
             }
         if "designs" in wanted:
             designs = design_programme(
@@ -145,6 +156,12 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
             "targets": result.get("targets", {}).get("regions"),
             "holdout": result.get("holdout", {}).get("historical"),
             "blind": result.get("holdout", {}).get("blind_summary"),
+            # What the drilled holes say of the target model, which the designs repeat; null
+            # where the run held nothing out.
+            "target_model_test": ctx.target_test,
+            "rejuvenation": result.get("holdout", {})
+            .get("target_model_test", {})
+            .get("rejuvenation"),
             "sensitivity": result.get("sensitivity"),
             "adaptive_programme": result.get("adaptive_programme"),
             # Only a run with a deposit-type link records these, so a run without one writes

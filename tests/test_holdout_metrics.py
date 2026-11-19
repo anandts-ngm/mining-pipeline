@@ -109,12 +109,19 @@ def test_a_held_out_interval_is_scored_on_its_position_draws_inside_the_grid(mon
     )
     belief = np.array([0.1, 0.5, 0.9])
     persistence = np.array([0.0, 1.0, 0.5])
+    # Two realisations of equal weight whose targets give that persistence.
+    target = np.array([[False, True, True], [False, True, False]])
     cells = np.array([[0, 1, -1, -1], [0, -1, -1, -1], [0, 2, 2, -1], [0, 2, -1, -1]])
     monkeypatch.setattr(
         drill_holdout,
         "target_model",
         lambda *_, **__: {
-            "model": SimpleNamespace(belief_mean=belief, persistence=persistence),
+            "model": SimpleNamespace(
+                belief_mean=belief,
+                persistence=persistence,
+                target=target,
+                weights=np.array([0.5, 0.5]),
+            ),
             "fits": [],
         },
     )
@@ -143,7 +150,15 @@ def test_a_held_out_interval_is_scored_on_its_position_draws_inside_the_grid(mon
     )
     assert table.draws_inside_grid.tolist() == [1.0, 0.75, 0.25, 0.0]
 
-    summary = drill_holdout.historical_holdout(ctx, holes, shared, out=tmp_path)["summary"]
+    found = drill_holdout.historical_holdout(ctx, holes, shared, out=tmp_path)
+    summary = found["summary"]
+    # Each realisation's share of the interval's draws inside the grid covered by its target,
+    # the interval with no draw inside left out: what the test against the null reads.
+    (held,) = found["held_out"]
+    assert held.hole_id == "H1" and held.test == "left out"
+    assert np.allclose(held.cover, [[0.0, 1.0, 1.0], [0.0, 1 / 3, 0.0]])
+    assert held.mineralised.tolist() == [True, False, True]
+    assert held.target_fraction.tolist() == pytest.approx([0.0, (1.0 + 0.5 + 0.5) / 3, 0.5])
     written = json.loads((tmp_path / "Historical_Holdout_Summary.json").read_text("utf-8"))
     assert written == json.loads(json.dumps(summary))
     # Every withheld interval is counted, with how many were scored, how many had a draw

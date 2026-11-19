@@ -64,6 +64,7 @@ OPERATION = ScientificOperation(
         "06_designs/Trench_Designs.csv",
         "06_designs/Survey_Options.csv",
         "07_holdout/Historical_Holdout_Summary.json",
+        "07_holdout/Target_Model_Test.json",
         "07_holdout/Backtest_Summary.json",
     ),
 )

@@ -1000,6 +1000,24 @@ def select_programme(
     return pd.DataFrame(chosen)
 
 
+def deviated_paths(row, search, *, rng) -> tuple[np.ndarray, np.ndarray]:
+    """A design's plausible drilled paths: ``search.deviation_draws`` paths, each set out with
+    ``setout_sd_m`` horizontal error and drilled with the declared random-walk deviation, sampled
+    every ``step_m`` along the hole; returns the depths and the (draws, depths, 3) points."""
+
+    from mining_pipeline.core.drilling.trajectories import DeviationModel, desurvey, deviation_draws
+
+    draws = search.deviation_draws
+    deviation = DeviationModel(search.sd_azimuth_deg_per_100m, search.sd_dip_deg_per_100m)
+    md, azimuth, dip = deviation_draws(
+        row["azimuth_deg"], -row["dip_deg"], row["planned_depth_m"], deviation, draws=draws, rng=rng
+    )
+    collars = np.tile([row["easting"], row["northing"], row["rl_m"]], (draws, 1)).astype(float)
+    collars[:, :2] += rng.normal(0.0, search.setout_sd_m, (draws, 2))
+    depths = np.arange(search.step_m / 2, row["planned_depth_m"], search.step_m)
+    return depths, desurvey(collars, md, azimuth, dip, depths)
+
+
 def deviation_intervals(model, row, region, search, *, rng):
     """Target intervals of one design across realisations and plausible deviated paths.
 
@@ -1017,19 +1035,10 @@ def deviation_intervals(model, row, region, search, *, rng):
     noticeably; along a straight path the sum is the planned ``metres * |d . n|``.
     """
 
-    from mining_pipeline.core.drilling.trajectories import DeviationModel, desurvey, deviation_draws
-
     region_mask = region["scoring_mask"]
     normals = region["normals"]
     draws = search.deviation_draws
-    deviation = DeviationModel(search.sd_azimuth_deg_per_100m, search.sd_dip_deg_per_100m)
-    md, azimuth, dip = deviation_draws(
-        row["azimuth_deg"], -row["dip_deg"], row["planned_depth_m"], deviation, draws=draws, rng=rng
-    )
-    collars = np.tile([row["easting"], row["northing"], row["rl_m"]], (draws, 1)).astype(float)
-    collars[:, :2] += rng.normal(0.0, search.setout_sd_m, (draws, 2))
-    depths = np.arange(search.step_m / 2, row["planned_depth_m"], search.step_m)
-    paths = desurvey(collars, md, azimuth, dip, depths)
+    depths, paths = deviated_paths(row, search, rng=rng)
     pick = rng.integers(0, draws, model.count)
     index = model.cell_index(paths[pick].reshape(-1, 3)).reshape(model.count, len(depths))
     inside = index >= 0
