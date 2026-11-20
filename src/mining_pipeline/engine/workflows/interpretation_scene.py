@@ -72,6 +72,9 @@ class SceneSpec(BaseModel):
     the terrain raster's own cell (``scene_grid.terrain_grid``).
     ``magnetic_shells`` are the only shells of a magnetic model the view lists, each at a fixed
     level in SI, shown or hidden when the page opens (``licence_scene.magnetic_levels``).
+    ``hidden_runs`` maps a pattern of run ids to the reason every shell of a run it matches opens
+    hidden, whatever its level or quantity: a licence-wide model drawn over the area models of the
+    same ground, for one, stays one click away rather than doubling them at opening.
     ``focus_area`` is the area the page opens on, the licence when none is named. A shell is drawn
     solid where its model's DOI index is at most the level its own inversion judged its depth of
     investigation at (``scene_models.recorded_doi_level``). ``translations`` maps a language
@@ -103,6 +106,7 @@ class SceneSpec(BaseModel):
     translations: dict[str, dict[str, str]] = Field(default_factory=dict)
     trench_logs: tuple[TrenchLogSource, ...] = ()
     trench_dimensions: TrenchDimensions = TrenchDimensions()
+    hidden_runs: dict[str, str] = Field(default_factory=dict)
     standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -372,6 +376,19 @@ def execute(
         "proposed_trenches": planned_runs,
         "proposed_surveys": survey_runs,
         "dug_trenches": dug["facts"],
+        "hidden_runs": {
+            pattern: {
+                "basis": basis,
+                "runs": sorted(
+                    {
+                        str(shell["run_id"])
+                        for shell in shells
+                        if shell.get("hidden_at_opening") == basis
+                    }
+                ),
+            }
+            for pattern, basis in spec.hidden_runs.items()
+        },
         "natural_colour": natural["selection"] if natural is not None else None,
         **models["facts"],
         "historical": _historical_facts(
@@ -708,7 +725,7 @@ def _opening_shells(
     shells, absent = licence_scene.magnetic_levels(shells, spec.magnetic_shells, modelled)
     candidates, without = scene_certainty.certainty_shells(shells)
     licence_scene.doi_solids([*shells, *candidates], terrain)
-    licence_scene.open_shells(shells, spec.magnetic_shells)
+    licence_scene.open_shells(shells, spec.magnetic_shells, spec.hidden_runs)
     return shells, absent, scene_certainty.finish_certainty(candidates), without
 
 

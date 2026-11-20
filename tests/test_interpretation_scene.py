@@ -1991,3 +1991,48 @@ def test_the_view_cuts_an_ip_solid_at_its_judged_doi_and_contours_it_finely_howe
     np.testing.assert_allclose(
         np.unique(np.round(padded_points, 6), axis=0), np.unique(np.round(points, 6), axis=0)
     )
+
+
+def test_a_run_the_view_declares_hidden_opens_hidden_whatever_its_levels():
+    from mining_pipeline.engine.workflows.interpretation_scene import SceneSpec
+    from mining_pipeline.products.licence_scene import open_shells
+
+    def shell(scope, run_id):
+        return {
+            "name": f"{scope} susceptibility",
+            "scope": scope,
+            "run_id": run_id,
+            "quantity": "susceptibility",
+            "level_kind": "absolute",
+            "percentile": None,
+            "rank": 0,
+            "level": 0.01,
+            "scope_area": "North",
+        }
+
+    area = shell("nkh-mag-3d-altan-jim-r1: block_GROUND_A", "nkh-mag-3d-altan-jim-r1")
+    licence = shell("nkh-mag-3d-licence-r4: block_GROUND_B01", "nkh-mag-3d-licence-r4")
+    levels = SceneSpec.model_fields["magnetic_shells"].default
+    basis = "licence-wide model over the area models; one click away"
+
+    open_shells([area, licence], levels, {"nkh-mag-3d-licence-*": basis})
+
+    assert area["visible_default"] and "hidden_at_opening" not in area
+    assert not licence["visible_default"] and licence["hidden_at_opening"] == basis
+    assert licence["leading"]
+
+
+def test_the_view_takes_its_hidden_runs_with_their_reasons():
+    from mining_pipeline.engine.workflows.interpretation_scene import SceneSpec
+
+    spec = SceneSpec(
+        project="Test",
+        epsg=32647,
+        terrain="terrain.tif",
+        boundary="boundary.gpkg",
+        hidden_runs={"nkh-mag-3d-licence-*": "licence-wide model over the area models"},
+    )
+    assert spec.hidden_runs == {"nkh-mag-3d-licence-*": "licence-wide model over the area models"}
+    assert (
+        SceneSpec(project="Test", epsg=32647, terrain="t.tif", boundary="b.gpkg").hidden_runs == {}
+    )
