@@ -84,6 +84,7 @@ def execute(
     wanted = {comparison.quantity for comparison in spec.comparisons}
     series: list[model_check.ModelSeries] = []
     inputs: dict[str, list[str]] = {"magnetics": [], "ip_sections": [], "ip_volume": []}
+    volume_reading: dict[str, Any] | None = None
     ip_run_ids: set[str] = set()
 
     runs = [
@@ -140,7 +141,10 @@ def execute(
         metadata = (
             json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.is_file() else {}
         )
-        series += model_check.ip_volume_series(path, points, spec.ip_doi_threshold, metadata)
+        found, volume_reading = model_check.ip_volume_series(
+            path, points, spec.ip_doi_threshold, metadata
+        )
+        series += found
         inputs["ip_volume"].append(str(path))
 
     composites = database.table("pXRF_Composites")
@@ -169,6 +173,7 @@ def execute(
         "runs": run_ids,
         "database_run": database.run_id,
         "models": inputs,
+        "ip_volume_reading": volume_reading,
         "settings": spec.model_dump(
             mode="json", exclude={"project", "epsg", "terrain", "archive_root", "provenance"}
         ),

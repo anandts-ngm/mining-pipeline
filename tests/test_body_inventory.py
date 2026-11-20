@@ -1154,6 +1154,51 @@ def test_a_3d_chargeability_body_is_drawn_and_related_like_a_magnetic_one(tmp_pa
     assert pairs[0]["shared_ip_cells"] > 0
 
 
+def test_a_joint_model_s_cells_held_at_a_bound_are_left_out_of_its_bodies_and_counted(tmp_path):
+    import pyvista as pv
+
+    from mining_pipeline.core.interpretation.section_cells import (
+        CHARGEABILITY_AT_BOUND,
+        RESISTIVITY_AT_BOUND,
+    )
+    from tests.helpers.ip import _write_ip3d_scope
+
+    metadata = {
+        "dc": {"status": "FIT_TARGET_REACHED"},
+        "ip": {"status": "FIT_TARGET_REACHED"},
+        "depth_of_investigation": {"threshold": 0.4, "basis": {"ip": "sensitivity"}},
+    }
+    _write_ip3d_scope(tmp_path, metadata, doi_value=0.1)
+    path = tmp_path / "inversion" / "IP_3D" / "IP_3D_Chargeability_Model_v01.vtu"
+    (plain,) = inventory.ip_volume_models(path, metadata)
+    # A model written before the runs marked their held cells sets none aside.
+    assert inventory.volume_inventory(plain).facts["cells_set_aside"] is None
+    model = pv.read(path)
+    centres = np.asarray(model.cell_centers().points, dtype=float)
+    i, j, k = (np.floor((centres[:, a] - model.bounds[2 * a]) / 25.0).astype(int) for a in range(3))
+    hot = (i >= 2) & (i < 6) & (j >= 2) & (j < 6) & (k >= 1) & (k < 3)
+    # The chargeable block's east column sits at the chargeability ceiling and its west column at
+    # a resistivity bound, as the run marked them.
+    ceiling, limit = hot & (i == 5), hot & (i == 2)
+    model.cell_data[CHARGEABILITY_AT_BOUND] = ceiling.astype(float)
+    model.cell_data[RESISTIVITY_AT_BOUND] = limit.astype(float)
+    model.save(path)
+    (volume,) = inventory.ip_volume_models(path, metadata)
+    result = inventory.volume_inventory(volume)
+    assert result.facts["cells_set_aside"] == {
+        "at_resistivity_bound": 8,
+        "at_chargeability_bound": 8,
+    }
+    assert result.facts["cells_held_at_bound"] == 16
+    assert not (result.keep & (ceiling | limit)).any()
+    assert (result.keep & hot).sum() == 16
+    # No body is drawn over a held cell.
+    assert result.owner is not None and result.lattice is not None
+    owner = result.owner.reshape(-1)
+    for body in result.bodies:
+        assert not (ceiling | limit)[owner[result.lattice.locate(body.points)]].any()
+
+
 def test_a_body_cut_off_by_its_depth_of_investigation_gets_no_plane(tmp_path):
     from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
 

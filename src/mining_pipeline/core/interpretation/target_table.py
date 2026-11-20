@@ -267,16 +267,17 @@ def _targets_for_model(
     depth_caveat: str,
     core_mask: np.ndarray | None = None,
     spatial: SpatialDeclaration | None = None,
-    held: np.ndarray | None = None,
+    held: Mapping[str, np.ndarray] | None = None,
     level_floor: LevelFloor = NO_FLOOR,
 ) -> tuple[list, dict, tuple | None, dict | None]:
     """Mask one voxel model to its interpretable core, grid it, and contour its bodies.
 
-    ``held`` marks the cells the fit held at a bound, which the mask leaves out as the body
-    inventory's does (``body_inventory._keep``), and no level, the bracket's included, is drawn
-    below ``level_floor``, as in the inventory. Returns ``(targets, masks, lattice, facts)``;
-    the lattice is ``None`` when nothing survives the mask, so the caller records the fact
-    instead of contouring padding.
+    ``held`` marks, by rule, the cells the fit held at a bound, which the mask leaves out as the
+    body inventory's does (``body_inventory._keep``); the facts count, by rule, the cells each
+    set aside that the mask would otherwise keep (``cells_set_aside``). No level, the bracket's
+    included, is drawn below ``level_floor``, as in the inventory. Returns ``(targets, masks,
+    lattice, facts)``; the lattice is ``None`` when nothing survives the mask, so the caller
+    records the fact instead of contouring padding.
     """
 
     finite = np.isfinite(values)
@@ -295,8 +296,10 @@ def _targets_for_model(
     if doi is not None:
         keep = keep & np.isfinite(doi) & (doi >= 0) & (doi <= doi_threshold)
     keep = keep & np.isfinite(depth) & (depth >= 0.0) & (depth <= core_depth)
-    if held is not None:
-        keep = keep & ~held
+    set_aside = None
+    if held:
+        set_aside = {rule: int((keep & mask).sum()) for rule, mask in held.items()}
+        keep = keep & ~np.logical_or.reduce(list(held.values()))
     if not keep.any():
         log.info("%s %s: nothing survives the interpretable-model mask", scope, tag)
         return (
@@ -306,6 +309,7 @@ def _targets_for_model(
             {
                 "octree_cells_finite": int(finite.sum()),
                 "octree_cells_interpretable": 0,
+                "cells_set_aside": set_aside,
                 "sensitivity_floor": floor if np.isfinite(floor) else None,
                 "doi_applied": doi is not None,
                 "doi_threshold": doi_threshold,
@@ -387,6 +391,7 @@ def _targets_for_model(
     facts = {
         "octree_cells_finite": int(finite.sum()),
         "octree_cells_interpretable": int(keep.sum()),
+        "cells_set_aside": set_aside,
         "sensitivity_floor": floor if np.isfinite(floor) else None,
         "doi_applied": doi is not None,
         "doi_threshold": doi_threshold,
@@ -469,8 +474,9 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
         doi_record = meta.get(
             "depth_of_investigation" if kind == "scalar" else "mvi_depth_of_investigation"
         )
+        held = held_cells(arrays, array_name)
         found, found_masks, lattice, found_facts = _targets_for_model(
-            held=held_cells(arrays, array_name),
+            held=None if held is None else {"at_bound": held},
             level_floor=magnetic_level_floor(meta, unit),
             centres=centres,
             widths=widths,
@@ -524,22 +530,43 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
 #: The tag of the joint 3-D DC/IP scope (``IP3D_SCOPE``), when the campaign folder holds one. Its
 #: chargeability bodies are targets in their own right - electrical, so they carry the electrical
 #: depth caveat and never the magnetic one - and its overlaps with the 2.5-D zones say where the
-#: two inversions agree.
+#: two inversions agree. A model of several chargeability fits tags each further fit's bodies
+#: with the fit's number (``IP3D2``), as the body inventory does.
 IP3D_TAG = "IP3D"
 
 
-def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
-    """Chargeability bodies from the joint 3-D inversion, or nothing when it was not run.
+def ip3d_tag(number: int) -> str:
+    """The tag of the bodies of a joint model's chargeability fit ``number``."""
 
-    A model that missed its fit or lost its DOI still yields bodies, because they are how the
-    failure is inspected, but each one carries the model's decision state with it.
+    return IP3D_TAG if number == 1 else f"{IP3D_TAG}{number}"
+
+
+def is_ip3d_target(target_id: str) -> bool:
+    """Whether ``target_id`` names a body of a joint 3-D model's chargeability (``IP3D-01``,
+    ``IP3D2-01``)."""
+
+    head = str(target_id).split("-", 1)[0]
+    number = head.removeprefix(IP3D_TAG)
+    return head.startswith(IP3D_TAG) and (number == "" or number.isdigit())
+
+
+def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
+    """Chargeability bodies from the joint 3-D inversion, one set per chargeability fit, or
+    nothing when it was not run.
+
+    Each fit is read as a model of its own (``ip.contracts.chargeability_views``): its own
+    ground (``CHARGEABILITY_GROUP_FIELD``), DOI threshold, chargeable threshold and decision
+    state, so a model of several decay windows is read whole and no fit's percentiles are taken
+    over another's values. A cell a fit held at a resistivity bound or the chargeability ceiling
+    carries the limit's value, not the readings', so it is left out by the marks the run wrote,
+    as the drill calculation leaves it out (``section_cells.volume_set_aside``), and each fit's
+    facts count the cells each rule set aside. A model that missed its fit or lost its DOI still
+    yields bodies, because they are how the failure is inspected, but each one carries the
+    model's decision state with it.
     """
 
-    from mining_pipeline.core.ip.model_support import (
-        electrical_model_support,
-        ip_doi_basis,
-        recorded_doi_threshold,
-    )
+    from mining_pipeline.core.interpretation.section_cells import volume_set_aside
+    from mining_pipeline.core.ip.contracts import CHARGEABILITY_GROUP_FIELD, chargeability_views
 
     directory = deliverables / "inversion" / IP3D_SCOPE
     model = directory / f"{IP3D_SCOPE}_Chargeability_Model_v01.vtu"
@@ -547,18 +574,53 @@ def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
     if not model.is_file() or not meta_path.is_file():
         return [], {}, {}, {}
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    support = electrical_model_support(meta)
-    held_threshold = recorded_doi_threshold(meta)
+    centres, widths, arrays = mesh_cells(model)
+    if arrays.get("depth_below_surface_m") is None or "chargeability_mv_v" not in arrays:
+        return [], {}, {}, {}
+    aside = volume_set_aside(arrays, len(centres))
+    fits = arrays.get(CHARGEABILITY_GROUP_FIELD)
+    targets: list = []
+    masks: dict[str, np.ndarray] = {}
+    lattices: dict[str, tuple] = {}
+    facts: dict[str, dict] = {}
+    for view in chargeability_views(meta):
+        number = int(view["chargeability_group"])
+        values = arrays["chargeability_mv_v"]
+        if fits is not None:
+            values = np.where(fits == number, values, np.nan)
+        found = _fit_targets(
+            view, centres, widths, arrays, values, aside.by_rule if aside.bounded else None, number
+        )
+        if found is not None:
+            targets.extend(found[0])
+            masks.update(found[1])
+            lattices.update(found[2])
+            facts.update(found[3])
+    return targets, masks, lattices, facts
+
+
+def _fit_targets(view, centres, widths, arrays, values, held, number: int):
+    """The chargeability bodies of a joint 3-D model's chargeability fit ``number``, read from
+    the view of its own record (``chargeability_views``), or ``None`` where nothing is drawn."""
+
+    from mining_pipeline.core.ip.model_support import (
+        electrical_model_support,
+        ip_doi_basis,
+        recorded_doi_threshold,
+    )
+
+    tag = ip3d_tag(number)
+    support = electrical_model_support(view)
+    held_threshold = recorded_doi_threshold(view)
     doi_threshold = held_threshold if held_threshold is not None else float("nan")
     core_depth = float(
-        meta.get("depth_core_m") or (meta.get("mesh") or {}).get("depth_core_m", 300.0)
+        view.get("depth_core_m") or (view.get("mesh") or {}).get("depth_core_m", 300.0)
     )
-    centres, widths, arrays = mesh_cells(model)
     core_mask = arrays.get("in_core")
-    if core_mask is None and meta.get("footprint_wkt"):
+    if core_mask is None and view.get("footprint_wkt"):
         from shapely import contains_xy, from_wkt
 
-        footprint = from_wkt(meta["footprint_wkt"])
+        footprint = from_wkt(view["footprint_wkt"])
         core_mask = contains_xy(footprint, centres[:, 0], centres[:, 1]).astype(float)
     if core_mask is None and support.eligible:
         support = replace(
@@ -567,9 +629,6 @@ def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
             decision_basis=support.decision_basis
             + " The model records no horizontal core footprint.",
         )
-    depth = arrays.get("depth_below_surface_m")
-    if depth is None or "chargeability_mv_v" not in arrays:
-        return [], {}, {}, {}
     doi = arrays.get("doi_ip_index", arrays.get("doi_index"))
     if support.doi_state != "computed" or held_threshold is None:
         doi = None
@@ -584,34 +643,36 @@ def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
     found, masks, lattice, facts = _targets_for_model(
         centres=centres,
         widths=widths,
-        values=arrays["chargeability_mv_v"],
-        depth=depth,
+        values=values,
+        depth=arrays["depth_below_surface_m"],
         sensitivity=arrays.get("sensitivity"),
         doi=doi,
         doi_threshold=doi_threshold,
         core_depth=core_depth,
         scope=IP3D_SCOPE,
-        tag=IP3D_TAG,
+        tag=tag,
         quantity="chargeability",
         unit="mV/V",
         source="joint 3-D DC/IP inversion",
-        prefix=f"{IP3D_TAG}-",
+        prefix=f"{tag}-",
         depth_caveat=tg.ELECTRICAL_DEPTH_CAVEAT,
         core_mask=core_mask,
+        held=held,
     )
     if facts is None:
-        return [], {}, {}, {}
-    facts["chargeable_threshold_mv_v"] = meta.get("chargeable_threshold_mv_v")
-    # The chargeability bodies come from the lines whose chargeability was inverted.
+        return None
+    facts["chargeability_scope"] = view.get("chargeability_scope", IP3D_SCOPE)
+    facts["chargeable_threshold_mv_v"] = view.get("chargeable_threshold_mv_v")
+    # The chargeability bodies come from the lines whose chargeability this fit inverted.
     facts["lines"] = [
         line.get("line_id")
-        for line in meta.get("lines", [])
+        for line in view.get("lines", [])
         if line.get("chargeability_inverted") is not False
     ]
     facts["model_support"] = support.fields()
-    facts["doi_basis"] = ip_doi_basis(meta) if facts["doi_applied"] else None
+    facts["doi_basis"] = ip_doi_basis(view) if facts["doi_applied"] else None
     facts["horizontal_core_applied"] = core_mask is not None
-    key = f"{IP3D_SCOPE}:{IP3D_TAG}"
+    key = f"{IP3D_SCOPE}:{tag}"
     return (
         [
             replace(
@@ -687,7 +748,7 @@ def with_ip_line_relations(volume, overlaps, *, lines: dict, reach_m: float, rea
             agreeing.setdefault(item.volume_target_id, set()).add(item.line_id)
     placed = []
     for target in volume:
-        if not target.target_id.startswith(f"{IP3D_TAG}-"):
+        if not is_ip3d_target(target.target_id):
             placed.append(target)
             continue
         relation, distance, note = tg.ip_line_relation(
@@ -1020,7 +1081,7 @@ class CampaignTargets:
         cells: dict[str, BodyCells] = {}
         for key, (origin, cell, _shape) in self.lattices.items():
             scope, tag = key.split(":")
-            prefix = f"{IP3D_TAG}-" if scope == IP3D_SCOPE else f"{block_prefix(scope)}-{tag}-"
+            prefix = f"{tag}-" if scope == IP3D_SCOPE else f"{block_prefix(scope)}-{tag}-"
             for target in self.volume:
                 mask = self.masks.get(target.target_id)
                 if not target.target_id.startswith(prefix) or mask is None:
@@ -1079,7 +1140,7 @@ def interpret_campaign(
     body_coverage: list[dict] = []
     for key, (origin, cell, shape) in lattices.items():
         scope, tag = key.split(":")
-        prefix = f"{IP3D_TAG}-" if scope == IP3D_SCOPE else f"{block_prefix(scope)}-{tag}-"
+        prefix = f"{tag}-" if scope == IP3D_SCOPE else f"{block_prefix(scope)}-{tag}-"
         subset = [target for target in volume if target.target_id.startswith(prefix)]
         found_overlaps.extend(
             tg.overlaps_with_sections(

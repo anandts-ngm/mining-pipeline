@@ -230,7 +230,13 @@ def test_a_cell_two_lines_reach_is_read_and_bounded_by_the_nearer_whichever_is_l
         np.ones(4),
         [np.array([0.25, 0.5, nan, nan])],
         [seen],
-        [_BoundPiece(np.array([2, 3]), 5.0, np.array([0.2, 0.3]), np.ones(2), distance=np.ones(2))],
+        [
+            (
+                _BoundPiece(
+                    np.array([2, 3]), 5.0, np.array([0.2, 0.3]), np.ones(2), distance=np.ones(2)
+                ),
+            )
+        ],
     )
     second = _LineCells(
         ("B", "b"),
@@ -240,8 +246,14 @@ def test_a_cell_two_lines_reach_is_read_and_bounded_by_the_nearer_whichever_is_l
         [np.array([1.0, nan, nan, 0.75])],
         [seen[[0, 2, 3, 1]]],
         [
-            _BoundPiece(
-                np.array([2, 3]), 7.0, np.array([0.7, 0.8]), np.ones(2), distance=np.array([3, 0.5])
+            (
+                _BoundPiece(
+                    np.array([2, 3]),
+                    7.0,
+                    np.array([0.7, 0.8]),
+                    np.ones(2),
+                    distance=np.array([3, 0.5]),
+                ),
             )
         ],
     )

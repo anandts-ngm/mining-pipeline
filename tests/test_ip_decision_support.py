@@ -619,3 +619,102 @@ def test_a_member_is_held_at_the_bounds_its_own_fits_record():
         False,
         True,
     ]
+
+
+def _ijk(model) -> list[np.ndarray]:
+    """Each cell's column, row and layer index in a model written by ``_write_ip3d_scope``."""
+
+    centres = np.asarray(model.cell_centers().points, dtype=float)
+    return [
+        np.floor((centres[:, axis] - model.bounds[2 * axis]) / 25.0).astype(int)
+        for axis in range(3)
+    ]
+
+
+def _masked_cells(masks, lattice, model) -> np.ndarray:
+    """The model cells under any target's mask, on the lattice ``(origin, cell, shape)``."""
+
+    origin, cell, shape = lattice
+    centres = np.asarray(model.cell_centers().points, dtype=float)
+    index = np.floor((centres - np.asarray(origin)) / cell).astype(int)
+    inside = ((index >= 0) & (index < np.asarray(shape)[::-1])).all(axis=1)
+    covered = np.zeros(model.n_cells, dtype=bool)
+    for mask in masks.values():
+        covered[inside] |= mask[index[inside, 2], index[inside, 1], index[inside, 0]]
+    return covered
+
+
+def test_3d_ip_targets_leave_out_the_cells_the_run_marked_held_and_count_them(tmp_path):
+    import pyvista as pv
+
+    from mining_pipeline.core.interpretation import target_table
+    from mining_pipeline.core.interpretation.section_cells import (
+        CHARGEABILITY_AT_BOUND,
+        RESISTIVITY_AT_BOUND,
+    )
+
+    root = _write_ip3d_scope(tmp_path / "scope", _metadata(), doi_value=0.1)
+    _targets, _masks, _lattices, facts = target_table.ip3d_targets(root)
+    # A model written before the runs marked their held cells sets none aside.
+    assert facts["IP_3D:IP3D"]["cells_set_aside"] is None
+    model_path = root / "inversion/IP_3D/IP_3D_Chargeability_Model_v01.vtu"
+    model = pv.read(model_path)
+    i, j, k = _ijk(model)
+    hot = (i >= 2) & (i < 6) & (j >= 2) & (j < 6) & (k >= 1) & (k < 3)
+    # The chargeable block's east column sits at the chargeability ceiling and its west column at
+    # a resistivity bound: values the bounds set, which say nothing of the ground.
+    ceiling, limit = hot & (i == 5), hot & (i == 2)
+    model.cell_data[CHARGEABILITY_AT_BOUND] = ceiling.astype(float)
+    model.cell_data[RESISTIVITY_AT_BOUND] = limit.astype(float)
+    model.save(model_path)
+    targets, masks, lattices, facts = target_table.ip3d_targets(root)
+    assert facts["IP_3D:IP3D"]["cells_set_aside"] == {
+        "at_resistivity_bound": 8,
+        "at_chargeability_bound": 8,
+    }
+    assert facts["IP_3D:IP3D"]["octree_cells_interpretable"] == model.n_cells - 16
+    assert targets
+    covered = _masked_cells(masks, lattices["IP_3D:IP3D"], model)
+    assert covered[hot & ~ceiling & ~limit].all() and not covered[ceiling | limit].any()
+
+
+def test_3d_ip_targets_read_a_model_of_two_chargeability_fits_fit_by_fit(tmp_path):
+    import pyvista as pv
+
+    from mining_pipeline.core.interpretation import target_table
+    from mining_pipeline.core.ip.contracts import CHARGEABILITY_GROUP_FIELD
+
+    metadata = {
+        **_metadata(),
+        "chargeability_groups": [
+            {"group": 1, "scope": "IP_3D", "lines": ["T1"], "chargeable_threshold_mv_v": 5.0},
+            {"group": 2, "scope": "IP_3D_2", "lines": ["T2"], "chargeable_threshold_mv_v": 50.0},
+        ],
+    }
+    root = _write_ip3d_scope(tmp_path / "scope", metadata, doi_value=0.1)
+    meta_path = root / "inversion/IP_3D/IP_3D_Inversion_Metadata_v01.json"
+    document = json.loads(meta_path.read_text(encoding="utf-8"))
+    document["lines"] = [{"line_id": "T1"}, {"line_id": "T2"}]
+    meta_path.write_text(json.dumps(document), encoding="utf-8")
+    model_path = root / "inversion/IP_3D/IP_3D_Chargeability_Model_v01.vtu"
+    model = pv.read(model_path)
+    i, j, k = _ijk(model)
+    # The west half is the first fit's ground and the east half the second's, each with a
+    # chargeable block of its own; the second fit's window reads ten times the first's values.
+    fit = np.where(i < 4, 1.0, 2.0)
+    block = (j >= 2) & (j < 6) & (k >= 1) & (k < 3) & np.isin(i, (1, 2, 5, 6))
+    values = np.where(block, 10.0, 1.0) * np.where(fit == 2, 10.0, 1.0)
+    model.cell_data[CHARGEABILITY_GROUP_FIELD] = fit
+    model.cell_data["chargeability_mv_v"] = values + 0.001 * np.arange(model.n_cells)
+    model.save(model_path)
+    targets, _masks, lattices, facts = target_table.ip3d_targets(root)
+    assert set(lattices) == {"IP_3D:IP3D", "IP_3D:IP3D2"}
+    first, second = facts["IP_3D:IP3D"], facts["IP_3D:IP3D2"]
+    # Each fit is read as a model of its own: its own cells, threshold, lines and scope.
+    assert first["octree_cells_finite"] == second["octree_cells_finite"] == model.n_cells // 2
+    assert (first["chargeable_threshold_mv_v"], second["chargeable_threshold_mv_v"]) == (5.0, 50.0)
+    assert (first["lines"], second["lines"]) == (["T1"], ["T2"])
+    assert second["chargeability_scope"] == "IP_3D_2"
+    assert {target.target_id.split("-")[0] for target in targets} == {"IP3D", "IP3D2"}
+    assert all(target_table.is_ip3d_target(target.target_id) for target in targets)
+    assert {target.acquisition_ids for target in targets} == {("IP:T1",), ("IP:T2",)}

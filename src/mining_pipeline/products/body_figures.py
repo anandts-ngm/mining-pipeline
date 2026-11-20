@@ -26,7 +26,7 @@ from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 
 from mining_pipeline.core.interpretation import target_geometry as tg
-from mining_pipeline.core.interpretation.target_table import BodyCells
+from mining_pipeline.core.interpretation.target_table import BodyCells, is_ip3d_target
 from mining_pipeline.products import color_ramps, map_sheets, pdf_map
 
 __all__ = [
@@ -657,10 +657,10 @@ def ip_data_graphs(readings, metadata: Mapping[str, Any], *, heading: str) -> pd
 
 def scope_of(target_id: str) -> tuple[str, str] | None:
     """``(inversion scope, tag)`` a body's id points at: ``B02-MVI-01`` -> ``block_MAG_B02``,
-    ``G01-SCALAR-02`` -> ``block_GROUND_B01``, ``IP3D-01`` -> ``IP_3D``."""
+    ``G01-SCALAR-02`` -> ``block_GROUND_B01``, ``IP3D-01`` and ``IP3D2-01`` -> ``IP_3D``."""
 
     parts = str(target_id).split("-")
-    if parts[0] == "IP3D":
+    if is_ip3d_target(target_id):
         return "IP_3D", "IP3D"
     if len(parts) < 3 or parts[1] not in {"MVI", "SCALAR"}:
         return None
