@@ -676,6 +676,47 @@ def test_every_candidate_is_classed_and_ranked_by_what_it_would_learn_less_its_c
     assert "after-tax net present value" in facts["qualification"]
     assert "undiscounted" not in facts["qualification"]
     assert "no capital cost" not in facts["qualification"]
+    # The test run's body records no cells, so it is read as its prism, and the run says so.
+    crossings = facts["body_crossings"]
+    assert crossings["bodies_without_cells"] == ["open body"]
+    assert (crossings["read_by_cells"], crossings["read_by_prism"]) == (0, 2)
+    assert "except those that record none (open body)" in summary
+
+
+def test_a_planned_hole_tests_a_body_only_where_its_interval_passes_through_its_cells():
+    """BESIDE's predicted interval runs inside the L body's prism, under its flat leg and short
+    of its upright one, and tests nothing; DOWN's runs down the upright leg and tests it there.
+    Read as its prism, as a body that records no cells is, the L is tested by both."""
+
+    import geopandas as gpd
+
+    from tests.test_deposit_check import L_FOOTPRINT, _l_cells
+
+    bodies = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"target": ["L body"], "depth_from_m": [20.0], "depth_to_m": [120.0]},
+        geometry=[L_FOOTPRINT],
+        crs=32649,
+    )
+    areas = gpd.GeoDataFrame({"target": []}, geometry=[], crs=32649)  # ty: ignore[no-matching-overload]
+    cells = pd.DataFrame(_l_cells(), columns=["easting", "northing", "elevation_m"]).assign(
+        target="L body", cell_m=10.0
+    )
+    holes = pd.DataFrame(
+        [
+            {"hole_id": "BESIDE", "easting": 684_850.0, "azimuth_deg": 90.0, "dip_deg": -45.0,
+             "entry_m": 60.0, "exit_m": 140.0},
+            {"hole_id": "DOWN", "easting": 684_995.0, "azimuth_deg": 0.0, "dip_deg": -90.0,
+             "entry_m": 40.0, "exit_m": 110.0},
+        ]
+    ).assign(northing=5_452_000.0, rl_m=900.0)  # fmt: skip
+    tested, crossings = iv.tested_targets(holes, areas, bodies, cells)
+    assert tested == {"BESIDE": [], "DOWN": [("body", "L body")]}
+    assert crossings.to_dict("records") == [
+        {"hole_id": "DOWN", "target": "L body", "from_m": 40.0, "to_m": 110.0, "read_by": "cells"}
+    ]
+    tested, crossings = iv.tested_targets(holes, areas, bodies)
+    assert tested == {"BESIDE": [("body", "L body")], "DOWN": [("body", "L body")]}
+    assert set(crossings.read_by) == {"footprint, top and base"}
 
 
 def test_holes_valued_on_one_target_are_alternatives_with_one_value_for_it(tmp_path):
