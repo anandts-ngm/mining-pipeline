@@ -63,6 +63,7 @@
         "inversion_scalar_cg_max_iterations": 30,
         "inversion_vector_cg_max_iterations": 30,
         "inversion_cg_relative_tolerance": 0.001,
+        "inversion_blas_threads": 2,
         "inversion_regularization_scale": 1.0,
         "inversion_susceptibility_bounds_si": [
           0.0,
@@ -146,6 +147,7 @@
     "magnetic_survey.inversion_settings.inversion_scalar_cg_max_iterations": "Measured on the Zuun walking block: with 12 conjugate-gradient iterations a fit reached its target only at the 31st Gauss-Newton iteration, with 30 at the 19th.",
     "magnetic_survey.inversion_settings.inversion_vector_cg_max_iterations": "The scalar steps' value, for the same reason.",
     "magnetic_survey.inversion_settings.inversion_cg_relative_tolerance": "Judgement: each conjugate-gradient solve stops at a residual of one thousandth of its start.",
+    "magnetic_survey.inversion_settings.inversion_blas_threads": "Measured on a synthetic block of 10,528 cells and 441 readings (20 November 2026). A fit's numbers follow the size of the BLAS pool its products run on: a scalar fit of the same readings took 6, 3, 3, 6 and 7 iterations on 1, 2, 4, 8 and 24 threads and ended at normalised misfits of 1.02, 1.04, 0.89, 1.07 and 1.01, each repeatable bit for bit, while Numba's thread count changed nothing. So every fit holds the pool to one size, wherever and beside whatever it runs. Two threads is the fewest within 15 % of the fastest for both kinds of fit: with an IP inversion on 24 of the laptop's 32 threads, MVI fits took 36.2 s on one thread and 31.8 s on two (means of five), 28.7 s on four and 28.4 s on eight (means of two); scalar fits 13.2, 14.0, 12.6 and 14.0 s (means of four, four, two and two). With the laptop less busy one and two threads took the same time. Each thread of a pool commits about 64 MB when the pool starts.",
     "magnetic_survey.inversion_settings.inversion_regularization_scale": "The smoothness length is one cell width, the solver's own default.",
     "magnetic_survey.inversion_settings.inversion_susceptibility_bounds_si": "Susceptibility is not negative (Li & Oldenburg 1996 impose positivity to reduce non-uniqueness and keep the model physically realisable); the ceiling of 1 SI is a judgement, above any rock short of massive magnetite, where the linear forward model would no longer hold.",
     "magnetic_survey.inversion_settings.inversion_mvi_amplitude_upper_si": "Judgement: 10 SI on each component of the magnetisation, far above any expected value, so that a cell reaching it marks a fit the data do not hold.",

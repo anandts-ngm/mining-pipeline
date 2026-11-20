@@ -1,4 +1,4 @@
-"""Owned sensitivity files and temporary Numba thread settings for one magnetic fit."""
+"""Owned sensitivity files and temporary thread settings for one magnetic fit."""
 
 from __future__ import annotations
 
@@ -40,6 +40,30 @@ def admit_sensitivity_memory(storage, *, available=None):
     )
 
 
+def pinned_blas(threads: int):
+    """Hold every BLAS pool loaded in this process to ``threads`` threads until the returned
+    limit is restored (``threadpoolctl``).
+
+    A magnetic fit's numbers follow the size of the BLAS pool its products run on, which
+    splits their sums between its threads. On a synthetic block of 10,528 cells a scalar fit of
+    the same readings took 6, 3, 3, 6 and 7 iterations on pools of 1, 2, 4, 8 and 24 threads
+    and ended at normalised misfits of 1.02, 1.04, 0.89, 1.07 and 1.01, each repeatable bit for
+    bit, while Numba's thread count changed nothing. Held to one size, a fit is the same in this
+    process or in a worker beside others, on any machine. Only the pools already loaded are
+    held, so PyPardiso, whose import loads the MKL that solves a fit's posterior, is loaded
+    first where it is installed.
+    """
+
+    import importlib.util
+
+    from threadpoolctl import threadpool_limits
+
+    if importlib.util.find_spec("pypardiso") is not None:
+        import pypardiso  # noqa: F401
+
+    return threadpool_limits(limits=int(threads), user_api="blas")
+
+
 class SolverResources:
     def __init__(self, storage, settings):
         self.storage = storage
@@ -47,6 +71,7 @@ class SolverResources:
         self.simulations = []
         self.directory = None
         self.previous_threads = None
+        self.blas = None
         self.parameters = {"store_sensitivities": storage["sensitivity_storage"]}
 
     def open(self):
@@ -66,6 +91,10 @@ class SolverResources:
         self.storage["numba_thread_basis"] = (
             "explicit inversion setting" if requested is not None else "existing Numba thread mask"
         )
+        blas = getattr(self.settings, "inversion_blas_threads", None)
+        if blas is not None:
+            self.blas = pinned_blas(blas)
+        self.storage["blas_threads"] = blas
         if self.storage["sensitivity_storage"] == "disk":
             root = getattr(self.settings, "inversion_sensitivity_directory", None)
             if root is None:
@@ -130,6 +159,8 @@ class SolverResources:
             import numba
 
             numba.set_num_threads(self.previous_threads)
+        if self.blas is not None:
+            self.blas.restore_original_limits()
         if errors:
             raise BaseExceptionGroup("magnetic solver resource cleanup failed", errors)
 

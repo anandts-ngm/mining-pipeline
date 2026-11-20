@@ -7,17 +7,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from importlib.metadata import version as package_version
 from pathlib import Path
-from time import perf_counter
 from typing import Any
 
 import numpy as np
 
-from mining_pipeline.core.magnetics import cache, units
+from mining_pipeline.core.magnetics import base_fits, cache, units
 from mining_pipeline.core.magnetics import constraints as constraint_models
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 from mining_pipeline.core.magnetics.depth_of_investigation import (
     assessment_region,
-    estimate_scalar_doi,
     judged_doi,
     sensitivity_doi,
 )
@@ -44,7 +42,6 @@ from mining_pipeline.core.magnetics.model_quality import (
     mvi_model_stage,
     settings_fit_quality,
 )
-from mining_pipeline.core.magnetics.posterior import PosteriorHook, scalar_fields, vector_fields
 from mining_pipeline.core.magnetics.receiver_heights import stand_above_ground
 from mining_pipeline.core.magnetics.repeat_pairs import bin_planes
 from mining_pipeline.core.magnetics.response_validation import (
@@ -54,12 +51,7 @@ from mining_pipeline.core.magnetics.response_validation import (
     write_response_validation,
 )
 from mining_pipeline.core.magnetics.smoothing import smoothing_record
-from mining_pipeline.core.magnetics.solvers import (
-    _irls_iterations,
-    _iterations,
-    _scalar_inversion,
-    _vector_inversion,
-)
+from mining_pipeline.core.magnetics.solvers import _irls_iterations, _iterations
 
 
 @dataclass(frozen=True)
@@ -292,14 +284,27 @@ def _invert_scope(
     )
     response_validation: dict[str, object] = {}
     region = (depths, core, volumes)
-    scalar = _scalar_models(fit, scalar_options, region, outputs, response_validation, metrics)
+    fitted, schedule, fit_memory = base_fits.fit(
+        mesh,
+        active,
+        prepared,
+        fit.settings,
+        options=scalar_options,
+        core=core,
+        footprint=scope.geometry,
+        depth=depth,
+        vector=mode in {"auto", "both"},
+    )
+    scalar = _scalar_models(
+        fit, fitted, scalar_options, region, outputs, response_validation, metrics
+    )
     metrics[f"{name}_active_cells"] = int(active.sum())
     metrics[f"{name}_base_cell_m"] = cell
     metrics[f"{name}_representative_line_spacing_m"] = spacing
     metrics[f"{name}_representative_agl_m"] = agl
     vector = (
-        _vector_models(fit, region, outputs, response_validation, metrics)
-        if mode in {"auto", "both"}
+        _vector_models(fit, fitted["mvi"], region, outputs, response_validation, metrics)
+        if "mvi" in fitted
         else None
     )
     quality = {"scalar": scalar["quality"]}
@@ -308,7 +313,7 @@ def _invert_scope(
     for kind, assessment in quality.items():
         metrics[f"{name}_{kind}_fit_status"] = assessment["status"]
     ensemble = (
-        _ensemble(fit, scalar, vector, quality, scalar_options)
+        _ensemble(fit, scalar, vector, quality, scalar_options, fit_memory)
         if settings.inversion_sensitivity_ensemble
         else None
     )
@@ -364,6 +369,7 @@ def _invert_scope(
         constraint_model=constraint_model,
         response_validation=response_validation,
         ensemble=ensemble,
+        base_schedule=schedule,
         resolution=(spacing, agl),
         perpendicular_fraction=metrics.get(f"{name}_mvi_perpendicular_fraction_p90"),
     )
@@ -376,52 +382,17 @@ def _invert_scope(
         )
 
 
-def _scalar_models(fit, options, region, outputs, response_validation, metrics) -> dict:
-    """The scalar susceptibility fit, its DOI, held cells and residuals, written to its model."""
+def _scalar_models(fit, fitted, options, region, outputs, response_validation, metrics) -> dict:
+    """The scalar susceptibility model of ``fitted`` (``base_fits.fit``), its DOI from the pair
+    beside it, held cells and residuals, written to its model."""
 
     depths, core, volumes = region
     mesh, active, prepared, settings = fit.mesh, fit.active, fit.prepared, fit.settings
-    diagnostics: dict[str, object] = {}
-    hook = (
-        PosteriorHook(
-            mesh,
-            active,
-            settings,
-            held_of=lambda values: held_at_bounds(values, options["lower"], options["upper"]),
-            population=core,
-        )
-        if settings.inversion_posterior_sd != "off"
-        else None
-    )
-    model, predicted, sensitivity = _scalar_inversion(
-        mesh,
-        active,
-        prepared,
-        diagnostics=diagnostics,
-        settings=settings,
-        on_fitted=hook,
-        **options,
-    )
-    posterior_fields, posterior = (
-        scalar_fields(hook, core, float(np.max(options["upper"]) - np.min(options["lower"])))
-        if hook is not None and hook.estimate is not None
-        else ({}, None)
-    )
-    started = perf_counter()
-    pair_fields, pair_metadata = estimate_scalar_doi(
-        mesh,
-        active,
-        prepared,
-        settings=settings,
-        lower=options["lower"],
-        upper=options["upper"],
-        footprint=fit.geometry,
-        core_depth_m=fit.depth,
-    )
-    if settings.reference_pair_requested:
-        pair_metadata["elapsed_seconds"] = perf_counter() - started
+    scalar = fitted["scalar"]
+    model, predicted, sensitivity = scalar["model"], scalar["predicted"], scalar["sensitivity"]
+    diagnostics, posterior_fields = scalar["diagnostics"], scalar["posterior_fields"]
     doi_fields, doi = judged_doi(
-        (pair_fields, pair_metadata),
+        fitted["pair"],
         sensitivity_doi(
             mesh,
             active,
@@ -461,7 +432,7 @@ def _scalar_models(fit, options, region, outputs, response_validation, metrics) 
         "model": model,
         "predicted": predicted,
         "sensitivity": sensitivity,
-        "posterior": posterior,
+        "posterior": scalar["posterior"],
         "diagnostics": diagnostics,
         "quality": settings_fit_quality(
             settings, prepared["observed"], predicted, prepared["uncertainty"], diagnostics
@@ -477,39 +448,15 @@ def _scalar_models(fit, options, region, outputs, response_validation, metrics) 
     }
 
 
-def _vector_models(fit, region, outputs, response_validation, metrics) -> dict:
-    """The MVI fit, its sensitivity DOI, held cells and residuals, written to its model."""
+def _vector_models(fit, fitted, region, outputs, response_validation, metrics) -> dict:
+    """The MVI model ``fitted`` (``base_fits.fit``), its sensitivity DOI, held cells and
+    residuals, written to its model."""
 
     depths, core, volumes = region
     mesh, active, prepared, settings = fit.mesh, fit.active, fit.prepared, fit.settings
-    diagnostics: dict[str, object] = {}
+    vector, predicted, sensitivity = fitted["model"], fitted["predicted"], fitted["sensitivity"]
+    diagnostics, posterior_fields = fitted["diagnostics"], fitted["posterior_fields"]
     ceiling = float(settings.inversion_mvi_amplitude_upper_si)
-    # Only a smooth Cartesian model is fitted in the components the posterior is estimated in;
-    # bounded in each, a cell is held where its largest component is.
-    hook = (
-        PosteriorHook(
-            mesh,
-            active,
-            settings,
-            held_of=lambda values: held_at_bounds(np.abs(values).max(axis=1), 0.0, ceiling),
-            population=core,
-            components=3,
-        )
-        if settings.inversion_posterior_sd == "both"
-        else None
-    )
-    vector, predicted, sensitivity = _vector_inversion(
-        mesh, active, prepared, diagnostics=diagnostics, settings=settings, on_fitted=hook
-    )
-    posterior_fields, posterior = {}, None
-    if hook is not None and hook.estimate is not None:
-        posterior_fields, posterior = vector_fields(hook, vector, core, ceiling)
-    elif hook is not None:
-        posterior = {
-            "status": "NOT_ESTIMATED",
-            "reason": "the model is the sparse spherical stage's, whose lp-norm objective in "
-            "amplitude and angles has no Gaussian posterior here",
-        }
     amplitude = np.linalg.norm(vector, axis=1)
     products = units.vector_products(
         vector, prepared["amplitude"], prepared["inclination"], prepared["declination"]
@@ -546,7 +493,7 @@ def _vector_models(fit, region, outputs, response_validation, metrics) -> dict:
         basis="sensitivity",
     )
     _doi_metrics(metrics, f"{fit.scope}_mvi_doi", doi)
-    spherical = bool((diagnostics.get("spherical") or {}).get("ran", True))  # ty: ignore[unresolved-attribute]
+    spherical = bool((diagnostics.get("spherical") or {}).get("ran", True))
     # The spherical stage bounds the amplitude; without it the smooth Cartesian fit is the
     # model, bounded in each component, so a cell is held where its largest component is.
     limited = amplitude if spherical else np.abs(vector).max(axis=1)
@@ -583,7 +530,7 @@ def _vector_models(fit, region, outputs, response_validation, metrics) -> dict:
         "model": vector,
         "predicted": predicted,
         "sensitivity": sensitivity,
-        "posterior": posterior,
+        "posterior": fitted["posterior"],
         "products": products,
         "diagnostics": diagnostics,
         "quality": settings_fit_quality(
@@ -606,7 +553,7 @@ def _vector_models(fit, region, outputs, response_validation, metrics) -> dict:
     }
 
 
-def _ensemble(fit, scalar, vector, quality, scalar_options):
+def _ensemble(fit, scalar, vector, quality, scalar_options, fit_memory):
     """The sensitivity ensemble's members, written into the scope's models beside the base."""
 
     import pyvista as pv
@@ -622,6 +569,7 @@ def _ensemble(fit, scalar, vector, quality, scalar_options):
         vector=None if vector is None else vector["model"],
         baseline_quality=quality,
         scalar_options=scalar_options,
+        worker_bytes=fit_memory,
     )
     for kind, values in fields.items():
         path = scalar["path"] if kind == "scalar" else vector["path"]
@@ -697,6 +645,7 @@ def _scope_record(
     constraint_model,
     response_validation,
     ensemble,
+    base_schedule,
     resolution,
     perpendicular_fraction,
 ) -> dict:
@@ -824,6 +773,9 @@ def _scope_record(
         },
         "model_quality": quality,
         "sensitivity_ensemble": ensemble,
+        # How the base fits and the reference pair were scheduled; like the ensemble's own
+        # schedule it changes no fit.
+        "base_fit_schedule": base_schedule,
         "regularization_length_scale": settings.inversion_regularization_scale,
         "smoothing_lengths": smoothing_record(settings, fit.mesh, prepared),
         "observation_continuation": prepared.get("continuation")

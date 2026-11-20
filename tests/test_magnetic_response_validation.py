@@ -4,7 +4,7 @@ import geopandas as gpd
 import numpy as np
 import pytest
 
-from mining_pipeline.core.magnetics import numerical_inversion
+from mining_pipeline.core.magnetics import base_fits, numerical_inversion
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 
 
@@ -261,7 +261,7 @@ def test_public_scalar_workflow_emits_model_bound_original_validation(monkeypatc
         prediction = prism.magnetic_flux_density(prepared["locations"]) @ direction * 1e9
         return np.array([0.2]), prediction, np.ones(1)
 
-    monkeypatch.setattr(numerical_inversion, "_scalar_inversion", analytic_fit)
+    monkeypatch.setattr(base_fits, "_scalar_inversion", analytic_fit)
     outputs, _ = numerical_inversion.run_inversions(
         frame,
         None,

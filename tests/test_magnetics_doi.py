@@ -152,6 +152,7 @@ def test_auto_and_both_ask_the_inverter_for_the_same_two_models(tmp_path, monkey
     import pandas as pd
     from discretize import TensorMesh
 
+    from mining_pipeline.core.magnetics import base_fits
     from mining_pipeline.core.magnetics import numerical_inversion as driver
     from mining_pipeline.core.magnetics.contracts import CampaignSettings
     from mining_pipeline.engine.workflows import magnetic_inversions as inversion
@@ -189,10 +190,12 @@ def test_auto_and_both_ask_the_inverter_for_the_same_two_models(tmp_path, monkey
     monkeypatch.setattr(driver.cache, "solver_identity", lambda *a, **k: {})
     monkeypatch.setattr(driver.cache, "prepared_digest", lambda *a: "digest")
     monkeypatch.setattr(driver.constraint_models, "build_for_scope", lambda *a, **k: None)
-    monkeypatch.setattr(driver, "estimate_scalar_doi", lambda *a, **k: ({}, {"status": "DISABLED"}))
+    monkeypatch.setattr(
+        base_fits, "estimate_scalar_doi", lambda *a, **k: ({}, {"status": "DISABLED"})
+    )
     monkeypatch.setattr(driver, "_write_residuals", lambda *a, **k: tmp_path / "residuals.parquet")
-    monkeypatch.setattr(driver, "_scalar_inversion", scalar)
-    monkeypatch.setattr(driver, "_vector_inversion", vector)
+    monkeypatch.setattr(base_fits, "_scalar_inversion", scalar)
+    monkeypatch.setattr(base_fits, "_vector_inversion", vector)
     with pytest.raises(VectorReached):
         inversion.run_inversions(
             frame, None, tmp_path, CampaignSettings(target_epsg=32649), mode=mode

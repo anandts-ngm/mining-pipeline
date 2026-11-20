@@ -8,8 +8,9 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 #: The thread pools the numerical libraries start, each sized from the environment when a
-#: process starts.
-THREAD_LIMITS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS")
+#: process starts: the BLAS pools, and the OpenMP and Numba pools beside them.
+BLAS_LIMITS = ("MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")
+THREAD_LIMITS = ("OMP_NUM_THREADS", *BLAS_LIMITS, "NUMBA_NUM_THREADS")
 
 _UNSHARED = object()
 _shared: Any = _UNSHARED
@@ -21,15 +22,20 @@ def solve_side_by_side(
     workers: int,
     *,
     threads: int = 1,
+    blas_threads: int | None = None,
     shared: Any = _UNSHARED,
 ) -> list:
     """``solve(payload)`` for every payload, in payload order, up to ``workers`` at once.
 
     The fits handed here are independent, so solving them side by side changes nothing but the
-    wall time. Each worker process is held to ``threads`` threads: several workers each starting
-    a full thread pool would oversubscribe the cores they share. The limits are set in this
-    process's environment while the workers start, which is where they read them, and taken back
-    after.
+    wall time, provided a fit's numbers do not follow its thread pools. Each worker process is
+    held to ``threads`` threads: several workers each starting a full thread pool would
+    oversubscribe the cores they share. The limits are set in this process's environment while
+    the workers start, which is where they read them, and taken back after. A fit whose numbers
+    follow the size of its BLAS pool holds the pool itself, as the magnetic fits do
+    (``core/magnetics/solver_resources.pinned_blas``), and passes that size as
+    ``blas_threads``: a pool commits its threads' buffers when it starts, about 64 MB a thread
+    for OpenBLAS, however few of them a fit then uses.
 
     With ``shared``, every call is ``solve(shared, payload)`` and ``shared`` reaches each worker
     once, when it starts, instead of with every payload: the pool pickles every queued payload
@@ -48,6 +54,8 @@ def solve_side_by_side(
 
     saved = {name: os.environ.get(name) for name in THREAD_LIMITS}
     os.environ.update(dict.fromkeys(THREAD_LIMITS, str(threads)))
+    if blas_threads is not None:
+        os.environ.update(dict.fromkeys(BLAS_LIMITS, str(blas_threads)))
     try:
         if not sharing:
             with ProcessPoolExecutor(max_workers=min(workers, len(payloads))) as pool:

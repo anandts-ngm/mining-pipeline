@@ -185,6 +185,9 @@ def test_the_shipped_area_values_each_state_a_basis_and_label_their_judgements()
         "Li & Oldenburg 1996"
         in basis["magnetic_survey.inversion_settings.inversion_data_reference"]
     )
+    assert basis["magnetic_survey.inversion_settings.inversion_blas_threads"].startswith(
+        "Measured "
+    )
 
 
 def test_the_shipped_operation_sections_load():

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from pyproj import Geod, Transformer
 
-from mining_pipeline.core.magnetics import cache, numerical_inversion, solvers
+from mining_pipeline.core.magnetics import base_fits, cache, numerical_inversion, solvers
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 
 
@@ -332,10 +332,10 @@ def test_public_inversion_output_retains_inducing_field_basis(tmp_path, monkeypa
     monkeypatch.setattr(driver, "_mesh", lambda *_a: (mesh, active))
     monkeypatch.setattr(driver.constraint_models, "build_for_scope", lambda *_a, **_kw: None)
     monkeypatch.setattr(
-        driver, "estimate_scalar_doi", lambda *_a, **_kw: ({}, {"status": "DISABLED"})
+        base_fits, "estimate_scalar_doi", lambda *_a, **_kw: ({}, {"status": "DISABLED"})
     )
     monkeypatch.setattr(
-        driver,
+        base_fits,
         "_scalar_inversion",
         lambda _m, _a, prepared, **_kw: (np.array([0.03]), prepared["observed"].copy(), np.ones(1)),
     )
