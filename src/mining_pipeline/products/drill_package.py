@@ -214,7 +214,7 @@ def write_package(
         ls.sec.take_magnetics(magnetics[f"long:{ls.name}"])
     del magnetics, requests
     take_joint_models(D, list(sections.values()), longs)
-    quote_joint_models(D, sections)
+    quote_joint_models(D)
     build_norms(D, [*sections.values(), *(ls.sec for ls in longs)])
 
     stem = S.stem

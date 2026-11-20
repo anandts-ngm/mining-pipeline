@@ -65,7 +65,7 @@ from .results import (
     posterior_fields,
     remote_electrodes_record,
 )
-from .section_products import chargeable_level
+from .section_products import chargeable_level, weakly_chargeable
 from .storage import MANIFEST, publish_collection
 from .survey import ambiguous_station_positions, station_geometry
 from .volume_bodies import (
@@ -1111,6 +1111,7 @@ def _invert_lines_3d(
         "qc": qc_summary(qc),
         "body_doi_support": "reported_per_body" if np.isfinite(first.doi).any() else "unknown",
         "chargeable_threshold_mv_v": first.threshold,
+        **weakly_chargeable(first.threshold, settings),
         "body_levels_percentile": list(settings.body_levels),
         "chargeability_held_at_bound": first.held.record(first.core),
         **resistivity_records,
@@ -1130,7 +1131,7 @@ def _invert_lines_3d(
         **(
             {
                 "chargeability_groups": [
-                    _group_record(c, record, support, len(survey.readings))
+                    _group_record(c, record, support, len(survey.readings), settings)
                     for c, record, support, survey in zip(
                         charged, records, supports, surveys, strict=True
                     )
@@ -1297,7 +1298,9 @@ def _model_fields(
     return models
 
 
-def _group_record(c: Charged, record: dict, support, readings: int) -> dict[str, Any]:
+def _group_record(
+    c: Charged, record: dict, support, readings: int, settings: Settings3D
+) -> dict[str, Any]:
     """What the run records of one chargeability fit of a model with several
     (``contracts.chargeability_views`` reads it back)."""
 
@@ -1316,6 +1319,7 @@ def _group_record(c: Charged, record: dict, support, readings: int) -> dict[str,
             else {}
         ),
         "chargeable_threshold_mv_v": c.threshold,
+        **weakly_chargeable(c.threshold, settings),
         "chargeability_held_at_bound": c.held.record(c.core),
         "footprint_wkt": c.ground[0].wkt,
         "footprint_basis": c.ground[1],

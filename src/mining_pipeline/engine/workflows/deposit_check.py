@@ -81,7 +81,7 @@ def _predictions(
 
     import shapely
 
-    from mining_pipeline.core.drilling.deposit_check import body_crossings
+    from mining_pipeline.core.drilling.deposit_check import bodies_crossed, body_crossings
     from mining_pipeline.core.drilling.model_check import hole_samples
 
     for name, layer in (("areas", run.areas), ("bodies", run.bodies)):
@@ -101,8 +101,8 @@ def _predictions(
     samples = hole_samples(collars, TRACE_STEP_M)
     ground = dict(zip(collars.hole_id.astype(str), collars.elevation_m.astype(float), strict=True))
     crossings = body_crossings(samples, ground, run.bodies, run.body_cells)
-    for hole, name in crossings[["hole_id", "target"]].drop_duplicates().itertuples(index=False):
-        found[str(hole)].append(("body", str(name), str(name)))
+    for hole, names in bodies_crossed(crossings).items():
+        found[hole] += [("body", name, name) for name in names]
     return found, crossings
 
 
@@ -110,18 +110,14 @@ def _crossing_record(run, crossings: pd.DataFrame) -> dict[str, Any]:
     """How the run's bodies were read against the holes: the stretches crossed through cells and
     through prisms, and the bodies that record no cells, read as prisms."""
 
-    from mining_pipeline.core.drilling.deposit_check import READ_BY_CELLS, READ_BY_PRISM
+    from mining_pipeline.core.drilling.deposit_check import crossing_counts
 
-    held = set(run.body_cells["target"].astype(str)) if run.body_cells is not None else set()
-    bodies = run.bodies["target"].astype(str)
     return {
         "basis": "a hole crosses a body where its straight trace passes through the body's own "
         "cells (the deposit-hypotheses run's body cells), each stretch from the top of its first "
         f"{TRACE_STEP_M:g} m sample inside to the base of its last; a body that records no cells "
         "is read as the prism of its plan footprint between its top and base below the collar",
-        "read_by_cells": int((crossings["read_by"] == READ_BY_CELLS).sum()),
-        "read_by_prism": int((crossings["read_by"] == READ_BY_PRISM).sum()),
-        "bodies_without_cells": sorted(set(bodies) - held),
+        **crossing_counts(run.bodies, run.body_cells, crossings),
     }
 
 

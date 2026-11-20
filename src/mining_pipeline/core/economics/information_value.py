@@ -419,11 +419,15 @@ def _weighted_quantile(values: np.ndarray, masses: np.ndarray, q: float) -> floa
 
 
 def tested_targets(
-    holes, areas, bodies, *, step_m: float = 2.0
-) -> dict[str, list[tuple[str, str]]]:
+    holes, areas, bodies, cells=None, *, step_m: float = 2.0
+) -> tuple[dict[str, list[tuple[str, str]]], Any]:
     """The targets each hole tests, as ``(kind, name)``: the area holding the middle of its
-    predicted target interval, and every body that interval passes through between its top and
-    base below the collar, as ``drilling.deposit-check`` reads a drilled hole against bodies.
+    predicted target interval, and every body that interval passes through, read as
+    ``drilling.deposit-check`` reads a drilled hole against bodies
+    (``deposit_check.body_crossings``): through the body's own ``cells`` (the deposit-hypotheses
+    run's body cells), and only for a body that records none through the prism of its plan
+    footprint between its top and base below the collar. Returns the targets and the stretches
+    of each interval inside a body, with how each was read.
 
     ``holes`` gives each hole's ``hole_id``, collar ``easting``, ``northing`` and ``rl_m``,
     ``azimuth_deg``, ``dip_deg`` (negative down) and the interval's ``entry_m`` and ``exit_m``
@@ -433,7 +437,11 @@ def tested_targets(
     import pandas as pd
     import shapely
 
-    from mining_pipeline.core.drilling.deposit_check import bodies_crossed
+    from mining_pipeline.core.drilling.deposit_check import (
+        CROSSING_COLUMNS,
+        bodies_crossed,
+        body_crossings,
+    )
     from mining_pipeline.core.drilling.hole_database import trace_points
     from mining_pipeline.core.drilling.model_check import hole_samples
 
@@ -442,7 +450,7 @@ def tested_targets(
     exit_ = pd.to_numeric(holes["exit_m"], errors="coerce").to_numpy(float)
     known = np.isfinite(entry) & np.isfinite(exit_) & (exit_ > entry)
     if not known.any():
-        return found
+        return found, pd.DataFrame(columns=list(CROSSING_COLUMNS))
     collars = pd.DataFrame(
         {
             "hole_id": holes["hole_id"].astype(str).to_numpy()[known],
@@ -471,9 +479,10 @@ def tested_targets(
     samples = hole_samples(collars, step_m)
     samples = samples[samples["to_m"] > samples["hole_id"].map(start)]
     ground = dict(zip(ids, collars["elevation_m"].to_numpy(float), strict=True))
-    for hole, names in bodies_crossed(samples, ground, bodies).items():
+    crossings = body_crossings(samples, ground, bodies, cells)
+    for hole, names in bodies_crossed(crossings).items():
         found[hole] += [("body", name) for name in names]
-    return found
+    return found, crossings
 
 
 def classify(

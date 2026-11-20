@@ -150,6 +150,57 @@ def class_runs(md, values, edges, half, length):
     return out
 
 
+def source_class_runs(md, values, pick, sources, half, length) -> list[tuple]:
+    """Runs of consecutive samples read from one IP model (``pick`` indexes ``sources``) in the
+    same class by that model's own thresholds (``weak``, ``chargeable``), as (from, to, min,
+    max, class, model), in order along the hole."""
+
+    values, pick = np.asarray(values, float), np.asarray(pick)
+    runs = []
+    for k, source in enumerate(sources):
+        own = np.where(pick == k, values, np.nan)
+        if np.isfinite(own).any():
+            edges = [source.weak, source.chargeable]
+            runs += [(*run, source) for run in class_runs(md, own, edges, half, length)]
+    return sorted(runs, key=lambda run: run[0])
+
+
+def source_ranges(values, where, pick, sources) -> list[tuple[Any, float, float]]:
+    """The least and greatest finite ``values`` at the samples ``where`` holds, per IP model
+    they are read from (``pick`` indexes ``sources``), as (model, min, max), in the models'
+    order."""
+
+    values, pick = np.asarray(values, float), np.asarray(pick)
+    out = []
+    for k, source in enumerate(sources):
+        own = values[np.asarray(where, bool) & (pick == k)]
+        own = own[np.isfinite(own)]
+        if len(own):
+            out.append((source, float(own.min()), float(own.max())))
+    return out
+
+
+def source_words(values, where, pick, sources, fmt: Callable[[float, float], str]) -> str:
+    """``fmt``'s words for the range of ``values`` where ``where`` holds, each IP model's range
+    named after it where they are read from several (:func:`source_ranges`)."""
+
+    found = source_ranges(values, where, pick, sources)
+    if len(found) == 1:
+        return fmt(*found[0][1:])
+    return ", ".join(f"{fmt(lo, hi)} ({source.model_name})" for source, lo, hi in found)
+
+
+def threshold_words(sources) -> str:
+    """Each IP model's chargeable and weakly chargeable thresholds, as a hole's statements name
+    them."""
+
+    return "; ".join(
+        f"{source.line_id}; chargeable from {source.chargeable:.1f} mV/V, weakly chargeable "
+        f"from {source.weak:.1f} mV/V"
+        for source in sources
+    )
+
+
 def merged_spans(pairs) -> list[tuple[float, float]]:
     out: list[tuple[float, float]] = []
     for f, t in sorted(pairs):
@@ -379,23 +430,6 @@ def read_ip_line(path: Path, ground, lateral_m: float, doi_level: float, read_st
     )
 
 
-def ip_pinned(lines: list[IPLine], pick, charge, rho) -> np.ndarray:
-    """Points whose IP cell the drill calculation treats as unknown: resistivity held at either
-    bound, or chargeability at the ceiling (``model_support.at_bound``). Such a value was set by a
-    chosen limit, not by the readings, so it is never quoted."""
-
-    from mining_pipeline.core.ip.model_support import at_bound
-
-    out = np.zeros(len(pick), bool)
-    for k, line in enumerate(lines):
-        sel = pick == k
-        if sel.any() and line.bounds is not None:
-            out[sel] = at_bound(rho[sel], line.bounds.resistivity_ohm_m) | at_bound(
-                charge[sel], line.bounds.chargeability_mv_v
-            )
-    return out
-
-
 def admitted_cells(member_doi: str, cells: pd.DataFrame, level: float) -> np.ndarray:
     """The base model's cells the drill calculation's DOI rule (``geophysics.ip.member_doi``)
     admits at ``level``.
@@ -430,6 +464,18 @@ def ip_columns(lines: list[IPLine], lateral_m: float, e, n):
         better = (np.abs(o) <= lateral_m) & (np.abs(o) < np.abs(offset))
         pick[better], station[better], offset[better] = k, s[better], o[better]
     return pick, station, offset
+
+
+def within_spread(lines: list[IPLine], pick, station) -> np.ndarray:
+    """Which columns their picked line (:func:`ip_columns`) reads inside its electrode spread,
+    the only stretch of a section the drill calculation reads."""
+
+    pick, station = np.asarray(pick), np.asarray(station, float)
+    inside = np.zeros(pick.shape, bool)
+    for k, line in enumerate(lines):
+        own = pick == k
+        inside[own] = (station[own] >= line.electrode_from) & (station[own] <= line.electrode_to)
+    return inside
 
 
 def ip_sample(lines: list[IPLine], pick, station, offset, z) -> dict[str, np.ndarray]:

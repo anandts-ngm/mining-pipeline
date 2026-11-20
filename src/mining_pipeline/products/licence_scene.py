@@ -13,11 +13,12 @@ and historical trenches lie on the ground with their logged zones along them.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import math
 import re
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -614,13 +615,18 @@ OPEN_QUANTITIES = frozenset({"chargeability", "chargeable_conductive", "chargeab
 MAGNETIC_QUANTITIES = ("susceptibility", "mvi_amplitude")
 
 
-def open_shells(shells: Sequence[dict], magnetic: Sequence[Any] = ()) -> None:
+def open_shells(
+    shells: Sequence[dict],
+    magnetic: Sequence[Any] = (),
+    hidden_runs: Mapping[str, str] | None = None,
+) -> None:
     """The shells the view opens with: every chargeability shell of each 3-D IP model and both
     classes of its chargeable ground by resistivity (``OPEN_QUANTITIES``), and each magnetic
     model's shells at the levels ``magnetic`` (the view's ``magnetic_shells``) declares shown.
     These open even where their campaign or fit keeps them from planning, as a diagnostic
     magnetic model's does; every other shell opens hidden, so the conductors, the resistors and
-    the magnetic levels declared hidden are one click away.
+    the magnetic levels declared hidden are one click away. A shell of a run whose id matches a
+    pattern of ``hidden_runs`` (the view's) opens hidden whatever it is, and records why.
 
     Each quantity of an inversion also has a leading shell (``leading``), which the layer list
     shows at the inversion's head, shown or not, while its other levels wait under its further
@@ -637,6 +643,17 @@ def open_shells(shells: Sequence[dict], magnetic: Sequence[Any] = ()) -> None:
             shown = _shell_kind(shell)[0] in OPEN_QUANTITIES or bool(
                 declared is not None and declared.shown
             )
+            held = next(
+                (
+                    basis
+                    for pattern, basis in (hidden_runs or {}).items()
+                    if fnmatch.fnmatchcase(str(shell.get("run_id") or ""), pattern)
+                ),
+                None,
+            )
+            if held is not None:
+                shown = False
+                shell["hidden_at_opening"] = held
             shell["visible_default"] = shown
             if shown:
                 shell["shown_despite_exclusion"] = True

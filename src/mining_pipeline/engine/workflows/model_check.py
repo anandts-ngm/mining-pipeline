@@ -56,7 +56,7 @@ def execute(
     import pyogrio
 
     from mining_pipeline.core.drilling import model_check
-    from mining_pipeline.core.drilling.package_models import read_ip_line
+    from mining_pipeline.core.interpretation.geophysical_members import ip_evidence
     from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
     from mining_pipeline.engine.workflows.package_layers import package_lineage, source_paths
     from mining_pipeline.products.drill_database_package import read_run
@@ -84,7 +84,9 @@ def execute(
     wanted = {comparison.quantity for comparison in spec.comparisons}
     series: list[model_check.ModelSeries] = []
     inputs: dict[str, list[str]] = {"magnetics": [], "ip_sections": [], "ip_volume": []}
+    section_reading: dict[str, Any] | None = None
     volume_reading: dict[str, Any] | None = None
+    left_out: list[dict[str, Any]] = []
     ip_run_ids: set[str] = set()
 
     runs = [
@@ -115,21 +117,18 @@ def execute(
         def stations(path, layer):
             return pyogrio.read_dataframe(path, layer=layer)
 
-        lines = []
+        paths = []
         for folder in ip_runs:
             folder, run_id = run_folder(Path(folder), "ip.process", "Operation_Facts.json")
             ip_run_ids.add(run_id)
-            for path in sorted(folder.glob(SECTION_MODELS)):
-                lines.append(
-                    read_ip_line(
-                        path, ground, spec.ip_lateral_support_m, spec.ip_doi_threshold, stations
-                    )
-                )
-                inputs["ip_sections"].append(str(path))
+            paths += sorted(folder.glob(SECTION_MODELS))
+        lines, left_out = model_check.read_ip_sections(paths, ground, spec, stations)
+        inputs["ip_sections"] = [str(line.path) for line in lines]
         if lines:
-            series += model_check.ip_line_series(
+            found, section_reading = model_check.ip_line_series(
                 lines, points, spec.ip_lateral_support_m, spec.ip_doi_threshold
             )
+            series += found
 
     if ip_volume_run is not None:
         folder, run_id = run_folder(Path(ip_volume_run), "ip.process", "Operation_Facts.json")
@@ -141,11 +140,25 @@ def execute(
         metadata = (
             json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.is_file() else {}
         )
-        found, volume_reading = model_check.ip_volume_series(
-            path, points, spec.ip_doi_threshold, metadata
+        evidence = ip_evidence(metadata, path, spec.ip_admit_diagnostic)
+        if evidence.reason is not None:
+            left_out.append(evidence.left_out)
+        else:
+            found, volume_reading = model_check.ip_volume_series(
+                path, points, spec.ip_doi_threshold, metadata
+            )
+            series += found
+            inputs["ip_volume"].append(str(path))
+    if left_out and not series:
+        named = ", ".join(
+            f"{item.get('line_id') or item.get('volume_id')} ({item['reason']})"
+            for item in left_out
         )
-        series += found
-        inputs["ip_volume"].append(str(path))
+        raise ValueError(
+            "drilling.model-check: no model given is left to check, the IP models being left out "
+            f"as the drill calculation leaves them out ({named}); ip_admit_diagnostic admits a "
+            "diagnostic model with a basis"
+        )
 
     composites = database.table("pXRF_Composites")
     if len(composites) and database.reference:
@@ -173,6 +186,8 @@ def execute(
         "runs": run_ids,
         "database_run": database.run_id,
         "models": inputs,
+        "ip_left_out": left_out,
+        "ip_section_reading": section_reading,
         "ip_volume_reading": volume_reading,
         "settings": spec.model_dump(
             mode="json", exclude={"project", "epsg", "terrain", "archive_root", "provenance"}

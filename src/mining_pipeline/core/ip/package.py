@@ -296,8 +296,9 @@ class PackageVolume:
 
     ``model`` is its cell model, ``slices`` its depth slices (depth below ground in metres to the
     raster of each quantity: the fit's chargeability and IP DOI, the model's resistivity and DC
-    DOI), ``chargeable_mv_v`` the fit's threshold and ``doi_threshold`` the DOI index level it
-    judges by; ``metadata`` is the fit's record (``contracts.chargeability_views``).
+    DOI), ``chargeable_mv_v`` the fit's threshold, ``weak_mv_v`` its weakly chargeable threshold
+    (NaN for a run written before 20 November 2026, which recorded none) and ``doi_threshold``
+    the DOI index level it judges by; ``metadata`` is the fit's record (``contracts.chargeability_views``).
     ``footprints`` holds the GeoPackage of each body set's shell outlines in plan by the set's
     scope (``FOOTPRINTS``), where the run wrote one: the fit's own chargeability shells, and,
     with the first fit only, the resistivity's sets and the class shells, so each is drawn once.
@@ -321,6 +322,7 @@ class PackageVolume:
     fit: int = 1
     fits: int = 1
     scope: str = IP3D_SCOPE
+    weak_mv_v: float = float("nan")
 
     @property
     def chargeability_lines(self) -> tuple[str, ...]:
@@ -419,6 +421,7 @@ def read_volumes(run: Path) -> list[PackageVolume]:
             else set(lines) - set(unfitted)
         )
         threshold = view.get("chargeable_threshold_mv_v")
+        weak = view.get("weakly_chargeable_threshold_mv_v")
         volumes.append(
             PackageVolume(
                 run_id=run_id,
@@ -441,6 +444,7 @@ def read_volumes(run: Path) -> list[PackageVolume]:
                 fit=number,
                 fits=len(views),
                 scope=own_scope,
+                weak_mv_v=float(weak) if weak is not None else float("nan"),
             )
         )
     return volumes

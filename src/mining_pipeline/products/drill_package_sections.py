@@ -33,6 +33,7 @@ from mining_pipeline.core.drilling.package_models import (
     num,
     sample_magnetics,
     vertical,
+    within_spread,
 )
 from mining_pipeline.core.drilling.package_scene import (
     PackageScene,
@@ -111,6 +112,9 @@ class PackageDrawing:
     chi_display_share: float = 0.0
     #: The satellite background under the plans (``satellite_background.Background``), if any.
     background: Any = None
+    #: Each joint 3-D model's chargeability fit drawn or quoted in place of the 2.5-D lines, by
+    #: the model's index and the fit's scope (``drill_package_joint.joint_source``).
+    joint_sources: dict[tuple[int, str], Any] = field(default_factory=dict)
 
 
 def _drilled_key(S: PackageScene, detail: str) -> list[Any]:
@@ -299,6 +303,7 @@ def ip_section_cells(D: PackageDrawing, e, n, z):
 
     S = D.scene
     pick, station, _ = ip_columns(S.ip_lines, S.lateral, e, n)
+    inside = within_spread(S.ip_lines, pick, station)
     names = (
         *IP_SECTION_FIELDS,
         *(f"{name}_display" for name in IP_DRAWN_FIELDS),
@@ -311,7 +316,7 @@ def ip_section_cells(D: PackageDrawing, e, n, z):
     )
     drawn = np.full(pick.shape, -1)
     for k, L in enumerate(S.ip_lines):
-        cols = (pick == k) & (station >= L.electrode_from) & (station <= L.electrode_to)
+        cols = (pick == k) & inside
         if not cols.any():
             continue
         drawn[cols] = k
@@ -1056,16 +1061,27 @@ def draw_panel(
             L = sec.ip_sources[int(np.bincount(drawn_picks).argmax())]
             norm = L.display["charge_norm"] if kind == "charge" else L.display["rho_norm"]
             if kind == "charge":
+                # Each model's columns are contoured at its own chargeable threshold.
+                contoured = {k: sec.ip_sources[k] for k in sorted(set(drawn_picks.tolist()))}
+                levels = (
+                    f"dashed contour = {L.chargeable:.1f}, chargeable"
+                    if len(contoured) == 1
+                    else "dashed contours = chargeable, "
+                    + ", ".join(f"{s.chargeable:.1f} {s.line_id}" for s in contoured.values())
+                )
                 unit = (
                     f"mV/V ({L.line_id}), linear {norm.vmin:.1f}-{norm.vmax:.1f} (2-98 %)\n"
-                    f"lower and higher values saturate\ndashed contour = {L.chargeable:.1f}, chargeable"
+                    f"lower and higher values saturate\n{levels}"
                 )
-                if np.isfinite(model).sum() > 10 and np.isfinite(L.chargeable):
+                for k, source in contoured.items():
+                    its = np.where((sec.fine_pick == k)[None, :], model, np.nan)
+                    if np.isfinite(its).sum() <= 10 or not np.isfinite(source.chargeable):
+                        continue
                     contour = ax.contour(
                         sec.fxs,
                         sec.fzs,
-                        np.ma.masked_invalid(model),
-                        levels=[L.chargeable],
+                        np.ma.masked_invalid(its),
+                        levels=[source.chargeable],
                         colors="black",
                         linewidths=0.6,
                         linestyles=[CONTOUR_DASHES],

@@ -7,9 +7,9 @@ grounded electrodes and between the perpendiculars at each line's first and last
 The package draws a joint model on that ground alone, by the calculation's own rule, so what it
 draws is what the calculation read. Each model is read from its run's verified 3-D collection
 (``core.ip.package.read_volumes``), one volume per chargeability fit, with the fitted readings
-that place its lines; a model the calculation leaves out is not read (``package_ip``). Where a
-hole's IP panels draw a joint model, the hole quotes its IP from that model's cells along the
-planned path (:func:`joint_trace`).
+that place its lines; a model the calculation leaves out is not read (``package_ip``). Where no
+2.5-D line's electrode spread reaches a point of a planned path and a joint model does, the hole
+quotes its IP there from that model's cells (:func:`joint_trace`).
 """
 
 from __future__ import annotations
@@ -139,13 +139,16 @@ def joint_trace(
     the drill calculation reads them (:func:`joint_columns`), each point the value of the cell
     holding it as inverted: per point the index into the second list of the (model index, line,
     fit) it is read beside (``pick``, -1 where none), its distance across from that line's
-    electrodes (``offset``), each of :data:`QUOTED_FIELDS` and whether the run marked its cell
-    held at a resistivity bound or the chargeability ceiling (``held``)."""
+    electrodes (``offset``), each of :data:`QUOTED_FIELDS` and whether its cell is held at a
+    resistivity bound or the chargeability ceiling by the rule the drill calculation applies to
+    a joint model's base cells (``section_cells.volume_set_aside``: the cells its run marked)
+    (``held``)."""
 
     from mining_pipeline.core.drilling.package_models import sample_cells
-    from mining_pipeline.core.interpretation.geophysical_members import (
+    from mining_pipeline.core.interpretation.section_cells import (
         CHARGEABILITY_AT_BOUND,
         RESISTIVITY_AT_BOUND,
+        volume_set_aside,
     )
     from mining_pipeline.core.ip.package import VOLUME_FIELDS
 
@@ -158,11 +161,8 @@ def joint_trace(
         **{name: np.full(len(points), np.nan) for name in QUOTED_FIELDS},
         "held": np.zeros(len(points), bool),
     }
-    fields = {
-        **VOLUME_FIELDS,
-        "held": (RESISTIVITY_AT_BOUND,),
-        "ceiling": (CHARGEABILITY_AT_BOUND,),
-    }
+    marks = (RESISTIVITY_AT_BOUND, CHARGEABILITY_AT_BOUND)
+    fields = {**VOLUME_FIELDS, **{name: (name,) for name in marks}}
     for k, model in enumerate(models):
         mine = np.isin(pick, [i for i, item in enumerate(found) if item[0] == k])
         if not mine.any():
@@ -170,7 +170,7 @@ def joint_trace(
         read = sample_cells([model.path], {"trace": points[mine]}, fields)["trace"]
         for name, source in QUOTED_FIELDS.items():
             out[name][mine] = read[source]
-        out["held"][mine] = (np.nan_to_num(read["held"]) > 0.5) | (
-            np.nan_to_num(read["ceiling"]) > 0.5
-        )
+        # A model that marks no held cell reads NaN in both fields, which holds none.
+        marked = {name: np.nan_to_num(read[name]) for name in marks}
+        out["held"][mine] = volume_set_aside(marked, int(mine.sum())).cells
     return out, found

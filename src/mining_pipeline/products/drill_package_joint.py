@@ -3,13 +3,15 @@ them (``core.drilling.package_volumes``).
 
 A long section along an IP line that a joint model holds gets the joint model's chargeability
 and resistivity on pages of their own, each after the line's own 2.5-D page of it, on the line's
-own colour stretch, so one colour is one value in both. A hole section, or a long section
-through a target volume, that no 2.5-D line reaches draws a joint model in its IP panels where
-the model's lines reach it, on the model's own stretch over the cells the package draws inside
-its depth of investigation. The model is drawn as the IP 3-D package draws it
-(``ip_section_display.volume_fields``): interpolated linearly between the centres of the cells the
-section cuts, resistivity in log10, each column's uppermost cell drawn up to the ground, and run
-flush to the panel past its last cells as every panel is (``drill_package_sections.draw_panel``).
+own colour stretch, so one colour is one value in both. A hole section draws a joint model in
+its IP panels where the model's lines reach it and no 2.5-D line's electrode spread does, beside
+the 2.5-D lines elsewhere, as the hole quotes them (``drill_package_ip``); a long section through
+a target volume draws one only where no 2.5-D line reaches it at all. Each fit is drawn on its
+own stretch over the cells the package draws inside its depth of investigation. The model is
+drawn as the IP 3-D package draws it (``ip_section_display.volume_fields``): interpolated
+linearly between the centres of the cells the section cuts, resistivity in log10, each column's
+uppermost cell drawn up to the ground, and run flush to the panel past its last cells as every
+panel is (``drill_package_sections.draw_panel``).
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from mining_pipeline.products.drill_package_sections import (
     Section,
     doi_ramp,
     ip_norms,
+    ip_note,
 )
 from mining_pipeline.products.ip_section_display import (
     resolved_base,
@@ -35,7 +38,7 @@ from mining_pipeline.products.ip_section_display import (
     volume_fields,
 )
 
-__all__ = ["JointSource", "joint_facts", "joint_methods", "take_joint_models"]
+__all__ = ["JointSource", "joint_facts", "joint_methods", "joint_source", "take_joint_models"]
 
 #: The joint model's quantities, by the names the IP panels give the 2.5-D lines' fields.
 PANEL_NAMES = {
@@ -73,12 +76,19 @@ class JointSource:
         return f"{self.line_id} IP model"
 
     @property
+    def weak_recorded(self) -> bool:
+        """Whether the fit's run recorded its weakly chargeable threshold; a run written before
+        20 November 2026 did not."""
+
+        return bool(np.isfinite(self.volume.weak_mv_v))
+
+    @property
     def weak(self) -> float:
-        """The fit's weakly chargeable threshold. A joint fit records none, so half its
-        chargeable threshold stands for it, as for a section that records none
+        """The fit's weakly chargeable threshold as its run recorded it, or, for a run that
+        recorded none, half its chargeable threshold, as for a section that records none
         (``package_models.read_ip_line``)."""
 
-        return self.chargeable / 2
+        return float(self.volume.weak_mv_v) if self.weak_recorded else self.chargeable / 2
 
 
 @dataclass
@@ -98,27 +108,41 @@ def _name(model: JointModel, volume) -> str:
     return f"joint 3-D {model.run_id}" + (f" {volume.scope}" if volume.fits > 1 else "")
 
 
+def joint_source(D: PackageDrawing, k: int, volume) -> JointSource:
+    """The package's one ``JointSource`` of the ``k``-th joint model's fit ``volume``, which
+    every section drawing it and every hole quoting it share, so it has one name and one
+    stretch."""
+
+    key = (k, volume.scope)
+    if key not in D.joint_sources:
+        model = D.scene.joint_models[k]
+        D.joint_sources[key] = JointSource(
+            model, volume, _name(model, volume), volume.chargeable_mv_v
+        )
+    return D.joint_sources[key]
+
+
 def take_joint_models(D: PackageDrawing, sections: list[Section], longs: list[LongSection]) -> None:
     """Draw the specification's joint 3-D models into the package's sections: a joint page per
-    model holding each long section's IP line (``LongSection.joints``), and the IP panels of
-    every other section no 2.5-D line reaches, where a joint model's lines do. Each model's
-    cells are read once for every section, as the drill calculation reads them."""
+    model holding each long section's IP line (``LongSection.joints``), the IP panels of each
+    hole's section where a joint model's lines reach it and no 2.5-D line's electrode spread
+    does, and those of a long section through a target volume that no 2.5-D line reaches. Each
+    model's cells are read once for every section, as the drill calculation reads them."""
 
     S = D.scene
     if not S.joint_models:
         return
     jobs: list[_Job] = []
-    shared: dict[tuple[int, str], JointSource] = {}
     for ls in longs:
         line = next((L for L in S.ip_lines if L.line is ls.sec.plane), None)
         if line is None:
-            jobs += _section_jobs(D, ls.sec, shared)
+            jobs += _section_jobs(D, ls.sec, beside_lines=False)
         else:
             jobs += _line_jobs(D, ls, line)
     for sec in sections:
-        jobs += _section_jobs(D, sec, shared)
+        jobs += _section_jobs(D, sec, beside_lines=True)
     _sample(D, jobs)
-    _shared_norms(D, sections + [ls.sec for ls in longs], list(shared.values()))
+    _shared_norms(D, sections + [ls.sec for ls in longs], list(D.joint_sources.values()))
 
 
 def _plane_xy(sec: Section) -> tuple[np.ndarray, np.ndarray]:
@@ -126,37 +150,37 @@ def _plane_xy(sec: Section) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(e, float), np.asarray(n, float)
 
 
-def _section_jobs(
-    D: PackageDrawing, sec: Section, shared: dict[tuple[int, str], JointSource]
-) -> list[_Job]:
-    """A section no 2.5-D line reaches takes its IP from the joint models where their lines
-    reach it, each fit on one stretch for the whole package (``shared``)."""
+def _section_jobs(D: PackageDrawing, sec: Section, *, beside_lines: bool) -> list[_Job]:
+    """A section takes its IP from the joint models in the columns their lines reach and no
+    2.5-D line's electrode spread does, each fit on one stretch for the whole package
+    (:func:`joint_source`); ``beside_lines`` draws them beside the 2.5-D lines a section reaches
+    elsewhere, as a hole's section does, else only in a section no 2.5-D line reaches. The
+    section's sources are then the package's 2.5-D lines followed by the fits it draws."""
 
     S = D.scene
-    if (np.asarray(sec.fine_pick) >= 0).any():
+    lines = np.asarray(sec.fine_pick) >= 0
+    if lines.any() and not beside_lines:
         return []
     pick, found = joint_columns(S.joint_models, S.lateral, *_plane_xy(sec))
-    if not found:
+    pick = np.where(lines, -1, pick)
+    used = sorted(set(pick[pick >= 0].tolist()))
+    if not used:
         return []
     sources, owner = [], np.full(len(found), -1)
-    for index, (k, line_id, volume) in enumerate(found):
-        model = S.joint_models[k]
-        key = (k, volume.scope)
-        if key not in shared:
-            shared[key] = JointSource(model, volume, _name(model, volume), volume.chargeable_mv_v)
-        source = shared[key]
+    for index in used:
+        k, line_id, volume = found[index]
+        source = joint_source(D, k, volume)
         if line_id not in source.lines:
             source.lines.append(line_id)
         if source not in sources:
             sources.append(source)
-        owner[index] = sources.index(source)
+        owner[index] = len(S.ip_lines) + sources.index(source)
     picks = np.where(pick >= 0, owner[np.maximum(pick, 0)], -1)
-    sec.ip_sources = sources
-    sec.fine_pick = np.full(len(sec.fxs), -1)
-    sec.ip_words = _panel_words(D, sources, [line_id for _, line_id, _ in found])
+    sec.ip_words = _panel_words(D, sec, sources, [found[index][1] for index in used])
+    sec.ip_sources = [*S.ip_lines, *sources]
     jobs = []
-    for k in sorted({k for k, _, _ in found}):
-        columns = np.flatnonzero(np.isin(pick, [i for i, item in enumerate(found) if item[0] == k]))
+    for k in sorted({found[index][0] for index in used}):
+        columns = np.flatnonzero(np.isin(pick, [i for i in used if found[i][0] == k]))
         jobs.append(_Job(sec, k, columns, picks, sec.xs))
     return jobs
 
@@ -288,6 +312,8 @@ def _shared_norms(D: PackageDrawing, sections: list[Section], sources: list[Join
             found["held"].append(sec.fine["joint_held"][drawn])
             doi = np.nan_to_num(sec.fine["doi_ip_index"][drawn], nan=np.inf)
             found["inside"].append(doi <= S.ip_doi_level)
+        if not found["charge"]:
+            continue
         charge, rho, held, inside = (np.concatenate(found[key]) for key in found)
         if not len(charge):
             continue
@@ -298,16 +324,26 @@ def _shared_norms(D: PackageDrawing, sections: list[Section], sources: list[Join
         )
 
 
-def _panel_words(D: PackageDrawing, sources, lines: list[str]) -> dict[str, str]:
-    """What a hole section's IP panels say they draw when a joint model fills them."""
+def _panel_words(D: PackageDrawing, sec: Section, sources, lines: list[str]) -> dict[str, str]:
+    """What a section's IP panels say they draw where joint models fill them, beside the 2.5-D
+    lines the section already draws, if any."""
 
     S = D.scene
     names = ", ".join(source.line_id for source in sources)
+    drawn = np.asarray(sec.fine_pick)
+    beside = ", ".join(S.ip_lines[k].line_id for k in sorted(set(drawn[drawn >= 0].tolist())))
+    where = f"read within {S.lateral:.0f} m of {', '.join(lines)}"
+    if not beside:
+        return {
+            "charge": f"a. Chargeability (mV/V), {names}; DOI: the 3-D model's IP index",
+            "rho": f"b. Resistivity (ohm m, log10), {names}; DOI: the 3-D model's DC index",
+            "note": f"no 2.5-D line within {S.lateral:.0f} m; {where}",
+        }
     return {
-        "charge": f"a. Chargeability (mV/V), {names}; DOI: the 3-D model's IP index",
-        "rho": f"b. Resistivity (ohm m, log10), {names}; DOI: the 3-D model's DC index",
-        "note": f"no 2.5-D line within {S.lateral:.0f} m; read within {S.lateral:.0f} m of "
-        f"{', '.join(lines)}",
+        "charge": f"a. Chargeability (mV/V), {beside} 2.5-D model and {names}; DOI: "
+        f"{S.ip_doi_label} on the 2.5-D model, the IP index on the 3-D",
+        "rho": f"b. Resistivity (ohm m, log10), {beside} 2.5-D model and {names}; DOI: DC index",
+        "note": "; ".join([*ip_note(D, sec), f"{names} past the 2.5-D electrode spread, {where}"]),
     }
 
 
@@ -358,12 +394,13 @@ def joint_methods(D: PackageDrawing) -> list[str]:
         "flush past their last cells as every panel is. A long section along a line the model "
         "holds has a page of the model's chargeability after the line's 2.5-D chargeability and "
         "one of its resistivity after the line's resistivity, on the line's own stretch; a "
-        "section no 2.5-D line reaches draws the model in its IP panels where the model's lines "
-        "reach it, each fit on one stretch over the 2nd to 98th percentiles of the cells the "
-        "package draws inside its DOI, the cells the run marked held at a bound left out. The "
-        "DOI line is the 3-D model's own index (sensitivity where written) at "
-        f"{S.ip_doi_level:g}, by the sections' rule; the dashed contour is the fit's chargeable "
-        "threshold."
+        "hole's section draws the model in its IP panels where the model's lines reach it and "
+        "no 2.5-D line's electrode spread does, beside the 2.5-D lines elsewhere, and a long "
+        "section through a target volume where no 2.5-D line reaches it, each fit on one "
+        "stretch over the 2nd to 98th percentiles of the cells the package draws inside its "
+        "DOI, the cells the run marked held at a bound left out. The DOI line is the 3-D "
+        f"model's own index (sensitivity where written) at {S.ip_doi_level:g}, by the sections' "
+        "rule; each model's columns are contoured at its own chargeable threshold."
     ]
 
 
@@ -393,6 +430,9 @@ def joint_facts(D: PackageDrawing, longs: list[LongSection], sections: list[Sect
                 {
                     "scope": volume.scope,
                     "chargeable_mv_v": volume.chargeable_mv_v,
+                    "weakly_chargeable_mv_v": (
+                        float(volume.weak_mv_v) if np.isfinite(volume.weak_mv_v) else None
+                    ),
                     "chargeability_lines": list(volume.chargeability_lines),
                 }
                 for volume in model.volumes
