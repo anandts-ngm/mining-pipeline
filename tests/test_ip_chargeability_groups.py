@@ -87,6 +87,19 @@ def test_each_decay_window_is_fitted_on_its_own_on_one_conductivity(two_windows)
     assert [v["chargeability_scope"] for v in views] == [IP3D_SCOPE, "IP_3D_2"]
     assert views[1]["chargeable_threshold_mv_v"] == groups[1]["chargeable_threshold_mv_v"]
     assert views[1]["ip"] == groups[1]["ip"]
+    # Each fit records its weakly chargeable threshold beside its chargeable one, by the
+    # sections' rule, and each view reads its own fit's.
+    for group in groups:
+        assert group["weakly_chargeable_threshold_mv_v"] == pytest.approx(
+            0.5 * group["chargeable_threshold_mv_v"]
+        )
+        assert group["weakly_chargeable_basis"] == "0.5 of the chargeable threshold"
+    assert metadata["weakly_chargeable_threshold_mv_v"] == pytest.approx(
+        0.5 * metadata["chargeable_threshold_mv_v"]
+    )
+    assert [v["weakly_chargeable_threshold_mv_v"] for v in views] == [
+        g["weakly_chargeable_threshold_mv_v"] for g in groups
+    ]
     assert {line["line_id"] for line in views[1]["lines"] if line["chargeability_inverted"]} == {
         "T3"
     }
