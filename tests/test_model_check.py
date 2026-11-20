@@ -15,9 +15,11 @@ from mining_pipeline.core.drilling.model_check import (
     collars_on_terrain,
     ensemble_agreement,
     hole_samples,
+    ip_line_series,
     ip_volume_series,
     magnetic_series,
 )
+from tests.helpers.ip import ELIGIBLE_SUPPORT
 
 BASIS = "synthetic"
 
@@ -354,38 +356,52 @@ def _database(folder: Path) -> Path:
     return folder
 
 
+def _magnetics_run(run: Path) -> Path:
+    """A magnetics run of one block, magnetic in its upper cells, near the collars."""
+
+    chi = np.full(8, 0.001)
+    chi[4:] = 0.05
+    _model(run / "inversion" / "block_B01" / "block_B01_Scalar_Susceptibility_Model_v01.vtu",
+           (0.0, 0.0, 0.0), 10.0, chi, np.full(8, 0.1))  # fmt: skip
+    (run / "Operation_Facts.json").write_text(json.dumps({"operation": "magnetics.process"}))
+    return run
+
+
+def _spec(folder: Path, comparisons=(), **changes) -> Path:
+    """The check's specification in ``folder``, beside its terrain, flat at 20 m; it compares
+    susceptibility with logged magnetite and core Fe, then ``comparisons``."""
+
+    from rasterio.transform import from_origin
+
+    from tests.helpers.rasters import write_raster
+
+    write_raster(
+        folder / "ground.tif",
+        np.full((20, 20), 20.0, dtype="float32"),
+        crs="EPSG:32649",
+        transform=from_origin(-50.0, 150.0, 10.0, 10.0),
+    )
+    spec = folder / "spec.json"
+    spec.write_text(
+        json.dumps(
+            {"project": "Test", "epsg": 32649, "terrain": "ground.tif", "minimum_pairs": 3,
+             "comparisons": [{"name": "magnetite", "quantity": "susceptibility_si",
+                              "features": ["magnetite"], "elements": ["Fe"]}, *comparisons],
+             "basis": BASIS, **changes}
+        ),
+        encoding="utf-8",
+    )  # fmt: skip
+    return spec
+
+
 def test_the_operation_writes_its_tables_and_sheets(tmp_path):
     from mining_pipeline.engine.phase_registry import operation_spec
     from mining_pipeline.engine.workflows.model_check import CheckSpec, execute
 
     assert operation_spec("drilling.model-check").native_keys == set(CheckSpec.model_fields)
     database = _database(tmp_path / "database")
-    run = tmp_path / "magnetics"
-    chi = np.full(8, 0.001)
-    chi[4:] = 0.05  # the upper cells: magnetic near the collar
-    _model(run / "inversion" / "block_B01" / "block_B01_Scalar_Susceptibility_Model_v01.vtu",
-           (0.0, 0.0, 0.0), 10.0, chi, np.full(8, 0.1))  # fmt: skip
-    (run / "Operation_Facts.json").write_text(json.dumps({"operation": "magnetics.process"}))
-    from rasterio.transform import from_origin
-
-    from tests.helpers.rasters import write_raster
-
-    write_raster(
-        tmp_path / "ground.tif",
-        np.full((20, 20), 20.0, dtype="float32"),
-        crs="EPSG:32649",
-        transform=from_origin(-50.0, 150.0, 10.0, 10.0),
-    )
-    spec = tmp_path / "spec.json"
-    spec.write_text(
-        json.dumps(
-            {"project": "Test", "epsg": 32649, "terrain": "ground.tif", "minimum_pairs": 3,
-             "comparisons": [{"name": "magnetite", "quantity": "susceptibility_si",
-                              "features": ["magnetite"], "elements": ["Fe"]}],
-             "basis": BASIS}
-        ),
-        encoding="utf-8",
-    )  # fmt: skip
+    run = _magnetics_run(tmp_path / "magnetics")
+    spec = _spec(tmp_path)
     result = execute(spec, tmp_path / "out", database_run=database, magnetics_runs=[run])
     out = tmp_path / "out"
     crossings = pd.read_csv(out / "Model_Check_Intersections.csv")
@@ -520,6 +536,9 @@ def test_the_methods_state_the_sampling_the_doi_levels_the_verdicts_and_the_auc(
     assert "by depth below the terrain" in text and "Model_Check_Collars.csv" in text
     assert "at most 0.2 for a magnetic model" in text and "0.4 for an IP model" in text
     assert "within 50 m of its line, hung from the same terrain" in text
+    # IP models are read as the drill calculation reads them.
+    assert "outside the electrode span of the readings its chargeability fit used" in text
+    assert "diagnostic only is left out unless" in text and "No IP model given was left out" in text
     assert (
         "magnetite, susceptibility (SI) against logged magnetite at level 2 or above, with core "
         "pXRF Fe" in text
@@ -612,6 +631,149 @@ def test_a_3d_ip_model_is_read_fit_by_fit_and_by_the_cells_its_run_marked_held(t
     assert charge_series.value[[0, 3]].tolist() == [5.0, 6.0]
     assert record["held_at_bound_read_from"] == "cells the run marked held at a bound"
     assert record["set_aside_samples"] == {"at_resistivity_bound": 1, "at_chargeability_bound": 1}
+
+
+DIAGNOSTIC = {
+    **ELIGIBLE_SUPPORT,
+    "decision_use": "diagnostic_only",
+    "decision_basis": "L1: ambiguous station geometry at chainage 60 m. Drawn for diagnosis, not "
+    "for decisions.",
+}
+
+
+def _section(folder: Path, support=ELIGIBLE_SUPPORT) -> Path:
+    """L1's 2.5-D model, the line running east along northing 5 with its electrodes from 0 to
+    100 m east: 10 m cells from 40 m west of its first electrode to 40 m east of its last, to
+    30 m below a ground at 20 m, chargeability rising east and held at its 100 mV/V ceiling in
+    the cells 45 m along. Its run records the decision state ``support``."""
+
+    folder.mkdir(parents=True)
+    along, depth = (
+        values.ravel() for values in np.meshgrid(np.arange(-35.0, 140.0, 10.0), [5.0, 15.0, 25.0])
+    )
+    pd.DataFrame(
+        {"line_id": "L1", "along_m": along, "easting": along, "northing": 5.0, "in_core": True,
+         "depth_m": depth, "elevation_m": 20.0 - depth, "cell_m": 10.0,
+         "chargeability_mv_v": np.where(along == 45.0, 100.0, 10.0 + 0.1 * along),
+         "resistivity_ohm_m": 300.0, "metal_factor": 0.0, "doi_ip_index": 0.1,
+         "doi_dc_index": 0.1}
+    ).to_parquet(folder / "L1_Model_v01.parquet")  # fmt: skip
+    electrodes = np.arange(0.0, 101.0, 20.0)
+    pd.DataFrame(
+        {"x_a": electrodes[:-2], "x_m": electrodes[1:-1], "x_n": electrodes[2:], "x_b": 99999.99,
+         "remote_b": True, "remote_n": False, "use_ip": True}
+    ).to_parquet(folder / "L1_Data_v01.parquet")  # fmt: skip
+    (folder / "L1_Metadata_v01.json").write_text(
+        json.dumps(
+            {"class_section": {"chargeable_threshold_mv_v": 15.0}, "model_support": support,
+             "dc": {"status": "FIT_TARGET_REACHED", "bounds": [-12.0, 2.0]},
+             "ip": {"status": "FIT_TARGET_REACHED", "bounds": [0.0, 0.1]}}
+        ),
+        encoding="utf-8",
+    )  # fmt: skip
+    return folder / "L1_Model_v01.parquet"
+
+
+def test_a_section_cell_past_the_electrode_span_or_held_at_a_bound_is_unknown(tmp_path):
+    from mining_pipeline.core.drilling.package_models import read_ip_line
+
+    path = _section(tmp_path / "ip" / "inversion" / "IP_2D")
+    line = read_ip_line(path, lambda e, n: np.full(np.shape(e), 20.0), 50.0, 0.4, None)
+    # On the line 8 m below the ground: inside the electrode span, in a cell held at the
+    # chargeability ceiling, and 21 m past the last electrode, where the section's core runs on
+    # but no electrode stood.
+    points = np.array([[6.0, 5.0, 12.0], [46.0, 5.0, 12.0], [121.0, 5.0, 12.0]])
+    (charge, rho), record = ip_line_series([line], points, 50.0, 0.4)
+    assert charge.value[0] == pytest.approx(10.5) and rho.value[0] == 300.0
+    assert np.isnan(charge.value[1:]).all() and np.isnan(rho.value[1:]).all()
+    assert charge.threshold.tolist() == [15.0] * 3 and charge.inside.all()
+    assert record == {
+        "samples_reached": 3,
+        "set_aside_samples": {"outside_electrode_span": 1, "held_at_bound": 1},
+        "electrode_span_m": {"L1": [0.0, 100.0]},
+    }
+
+
+def _joint(folder: Path, support) -> Path:
+    """A finished joint 3-D IP run's folder: 10 m cells from the ground at 20 m to the surface at
+    0 m under the collar of H1, its run recording the decision state ``support``."""
+
+    import pyvista as pv
+
+    scope = folder / "runs" / "ip-3d" / "phases" / "11" / "scientific"
+    (scope / "inversion" / "IP_3D").mkdir(parents=True)
+    grid = pv.ImageData(dimensions=(3, 3, 3), spacing=(10.0,) * 3, origin=(0.0, 0.0, 0.0))
+    grid.cell_data["chargeability_mv_v"] = np.arange(8.0) * 5.0
+    grid.cell_data["resistivity_ohm_m"] = np.full(8, 300.0)
+    grid.cell_data["sensitivity_doi_ip_index"] = np.full(8, 0.1)
+    grid.cell_data["sensitivity_doi_dc_index"] = np.full(8, 0.1)
+    model = scope / "inversion" / "IP_3D" / "IP_3D_Chargeability_Model_v01.vtu"
+    grid.cast_to_unstructured_grid().save(str(model))
+    (scope / "inversion" / "IP_3D" / "IP_3D_Inversion_Metadata_v01.json").write_text(
+        json.dumps(
+            {"chargeable_threshold_mv_v": 25.0, "dc": {"status": "FIT_TARGET_REACHED"},
+             "ip": {"status": "FIT_TARGET_REACHED"}, "model_support": support}
+        ),
+        encoding="utf-8",
+    )  # fmt: skip
+    (scope / "Operation_Facts.json").write_text(json.dumps({"operation": "ip.process"}))
+    return scope
+
+
+def test_an_ip_model_its_run_records_as_diagnostic_only_is_left_out_unless_admitted(tmp_path):
+    from pydantic import ValidationError
+
+    from mining_pipeline.engine.workflows.model_check import execute
+    from mining_pipeline.products.model_check_sheets import methods
+
+    database = _database(tmp_path / "database")
+    magnetics = _magnetics_run(tmp_path / "magnetics")
+    ip = tmp_path / "ip"
+    _section(ip / "inversion" / "IP_2D", DIAGNOSTIC)
+    (ip / "Operation_Facts.json").write_text(json.dumps({"operation": "ip.process"}))
+    joint = _joint(tmp_path / "ip3d", DIAGNOSTIC)
+    runs = {"database_run": database, "ip_runs": [ip], "ip_volume_run": joint}
+    pyrite = {"name": "pyrite", "quantity": "chargeability_mv_v", "features": ["pyrite"]}
+    spec = _spec(tmp_path, [pyrite])
+
+    left = execute(spec, tmp_path / "left", magnetics_runs=[magnetics], **runs)
+    summary = json.loads((tmp_path / "left" / "Model_Check_Summary.json").read_text("utf-8"))
+    assert [
+        (item.get("line_id") or item.get("volume_id"), item["reason"], item["decision_use"])
+        for item in summary["ip_left_out"]
+    ] == [
+        ("L1", "diagnostic only", "diagnostic_only"),
+        ("ip-3d", "diagnostic only", "diagnostic_only"),
+    ]
+    assert summary["ip_left_out"][0]["decision_basis"] == DIAGNOSTIC["decision_basis"]
+    assert left["models"] == {"magnetics": 1, "ip_sections": 0, "ip_volume": 0}
+    assert summary["ip_section_reading"] is None and summary["ip_volume_reading"] is None
+    samples = pd.read_csv(tmp_path / "left" / "Model_Check_Samples.csv")
+    assert set(samples.source) == {"magnetics 3-D"}
+    text = " ".join(methods(_settings(), Path("ground.tif"), left_out=summary["ip_left_out"]))
+    assert "Left out: L1 (diagnostic only: L1: ambiguous station geometry" in text
+
+    basis = "its unplaced stations lie 60 m from the holes"
+    admitted = tmp_path / "admitted"
+    admitted.mkdir()
+    spec = _spec(admitted, [pyrite], ip_admit_diagnostic={"L1": basis, "ip-3d": basis})
+    read = execute(spec, tmp_path / "read", magnetics_runs=[magnetics], **runs)
+    summary = json.loads((tmp_path / "read" / "Model_Check_Summary.json").read_text("utf-8"))
+    assert summary["ip_left_out"] == []
+    assert read["models"] == {"magnetics": 1, "ip_sections": 1, "ip_volume": 1}
+    assert summary["settings"]["ip_admit_diagnostic"] == {"L1": basis, "ip-3d": basis}
+    assert summary["ip_section_reading"]["electrode_span_m"] == {"L1": [0.0, 100.0]}
+    samples = pd.read_csv(tmp_path / "read" / "Model_Check_Samples.csv")
+    assert {"IP 2.5-D", "IP 3-D"} <= set(samples.source)
+
+    # With every model it is given left out, nothing is left to check; and an admission needs
+    # its basis.
+    with pytest.raises(ValueError, match="no model given is left to check"):
+        execute(tmp_path / "spec.json", tmp_path / "none", **runs)
+    with pytest.raises(ValidationError, match="ip_admit_diagnostic"):
+        CheckSettings.model_validate(
+            {"comparisons": [pyrite], "basis": BASIS, "ip_admit_diagnostic": {"L1": " "}}
+        )
 
 
 def test_a_database_without_mineral_logs_or_core_pxrf_is_still_checked():
