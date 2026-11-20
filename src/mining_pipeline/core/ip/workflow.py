@@ -10,9 +10,9 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from mining_pipeline.core.datasets.json_values import numpy_values
+from mining_pipeline.core.parallel_fits import solve_side_by_side
 
 from .contracts import InversionSettings, IpInversionSupport, LineInversion
-from .ensemble import solve_side_by_side
 from .geometry import chainage_mapper, place_remote_electrodes
 from .inversion_2d import (
     CELL_LAYER,

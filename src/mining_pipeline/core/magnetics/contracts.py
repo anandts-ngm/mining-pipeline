@@ -241,6 +241,9 @@ class CampaignSettings:
     inversion_function_tolerance: float | None = None
     inversion_step_tolerance: float | None = None
     inversion_numba_threads: int | None = None
+    #: How many sensitivity-ensemble members are fitted at once, each in a worker process of its
+    #: own; a scheduling setting, so the members are the same fits at any count.
+    inversion_ensemble_workers: int = 1
     inversion_validate_original_response: bool = False
     inversion_validation_batch_size: int = 256
     inversion_regularization_scale: float = 1.0
@@ -458,6 +461,7 @@ class CampaignSettings:
         ):
             raise MagneticCampaignError("the sensitivity memory budget must be positive and finite")
         for name in (
+            "inversion_ensemble_workers",
             "inversion_scalar_cg_max_iterations",
             "inversion_vector_cg_max_iterations",
             "inversion_line_search_max_iterations",

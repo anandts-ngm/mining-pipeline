@@ -6,6 +6,8 @@ from time import perf_counter
 
 import numpy as np
 
+from mining_pipeline.core.parallel_fits import solve_side_by_side
+
 
 def summarize(models, records):
     accepted = [r["accepted"] for r in records]
@@ -33,9 +35,6 @@ def summarize(models, records):
                 if values is not None:
                     fields[f"{name}_member_{number:02d}"] = values
     return fields, metadata
-
-
-_SINGLE_THREAD = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS")
 
 
 def _solve_member(arguments):
@@ -76,39 +75,6 @@ def _solve_member(arguments):
         forward=forward,
     )
     return fit, perf_counter() - start
-
-
-def solve_side_by_side(solve, payloads, workers: int) -> list:
-    """``solve(payload)`` for every payload, in payload order, up to ``workers`` at once.
-
-    The fits handed here are independent, so solving them side by side changes nothing but the
-    wall time. Each worker process is held to one thread: several workers each starting a full
-    thread pool would oversubscribe the cores they share. The limit is set in this process's
-    environment while the workers start, which is where they read it, and taken back after.
-
-    A process that is itself such a worker solves one after another: the cores are already
-    shared out among its siblings (a line inverted beside other lines runs its ensemble's
-    members this way).
-    """
-
-    import multiprocessing
-
-    if workers <= 1 or len(payloads) <= 1 or multiprocessing.parent_process() is not None:
-        return [solve(payload) for payload in payloads]
-    import os
-    from concurrent.futures import ProcessPoolExecutor
-
-    saved = {name: os.environ.get(name) for name in _SINGLE_THREAD}
-    os.environ.update(dict.fromkeys(_SINGLE_THREAD, "1"))
-    try:
-        with ProcessPoolExecutor(max_workers=min(workers, len(payloads))) as pool:
-            return list(pool.map(solve, payloads))
-    finally:
-        for name, value in saved.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
 
 
 def _solve_members(payloads, workers: int):

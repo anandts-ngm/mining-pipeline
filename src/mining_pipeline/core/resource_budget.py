@@ -51,6 +51,48 @@ def _physical_memory() -> tuple[int, int]:
     return total, available
 
 
+def process_memory_bytes() -> int:
+    """This process's resident memory (its working set on Windows)."""
+
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class Counters(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("page_faults", wintypes.DWORD),
+                *[
+                    (name, ctypes.c_size_t)
+                    for name in (
+                        "peak_working_set",
+                        "working_set",
+                        "quota_peak_paged_pool",
+                        "quota_paged_pool",
+                        "quota_peak_non_paged_pool",
+                        "quota_non_paged_pool",
+                        "pagefile",
+                        "peak_pagefile",
+                    )
+                ],
+            ]
+
+        counters = Counters()
+        counters.cb = ctypes.sizeof(counters)
+        current = ctypes.windll.kernel32.GetCurrentProcess
+        current.restype = wintypes.HANDLE
+        query = ctypes.windll.psapi.GetProcessMemoryInfo
+        query.argtypes = (wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD)
+        query.restype = wintypes.BOOL
+        if not query(current(), ctypes.byref(counters), counters.cb):
+            raise OSError("cannot inspect this process's memory")
+        return int(counters.working_set)
+    for line in Path("/proc/self/status").read_text().splitlines():
+        if line.startswith("VmRSS:"):
+            return int(line.split()[1]) * 1024
+    raise OSError("cannot inspect this process's memory")
+
+
 def memory_limited_workers(requested, bytes_per_worker, *, available=None):
     if requested < 1 or bytes_per_worker <= 0:
         raise ValueError("positive worker count and memory estimate required")

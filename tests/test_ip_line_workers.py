@@ -83,7 +83,7 @@ def test_a_worker_solves_its_own_side_work_one_after_another(monkeypatch):
 
     import multiprocessing
 
-    from mining_pipeline.core.ip import ensemble
+    from mining_pipeline.core.parallel_fits import solve_side_by_side
 
     monkeypatch.setattr(multiprocessing, "parent_process", lambda: object())
-    assert ensemble.solve_side_by_side(abs, [-1, -2, -3], workers=3) == [1, 2, 3]
+    assert solve_side_by_side(abs, [-1, -2, -3], workers=3) == [1, 2, 3]
