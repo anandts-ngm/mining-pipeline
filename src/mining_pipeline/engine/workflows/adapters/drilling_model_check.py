@@ -53,6 +53,7 @@ OPERATION = ScientificOperation(
             "step_m",
             "ip_lateral_support_m",
             "ip_doi_threshold",
+            "ip_admit_diagnostic",
             "magnetic_doi_threshold",
             "minimum_pairs",
             "comparisons",

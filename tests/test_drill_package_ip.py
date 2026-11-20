@@ -87,12 +87,15 @@ def test_the_package_s_facts_and_methods_name_what_was_left_out_and_why(tmp_path
     assert not [page for page in facts["pages"] if page.startswith("Test_Long_Section_L1")]
 
 
-def test_the_package_leaves_out_what_the_calculation_leaves_out(tmp_path):
-    """The package's reading of each model's record gives the calculation's own left-out list:
+def test_the_package_leaves_out_what_the_calculation_leaves_out(tmp_path, monkeypatch):
+    """The package's reader leaves out the calculation's own left-out list, record for record:
     a section and a joint model recorded diagnostic only, a section whose ensemble kept no
     member and a joint model without an ensemble whose base fit missed."""
 
-    from mining_pipeline.core.drilling.package_ip import decision
+    from types import SimpleNamespace
+
+    from mining_pipeline.core.drilling import package_ip
+    from mining_pipeline.core.drilling.package_scene import PackageScene
     from mining_pipeline.core.interpretation.geophysical_members import ip_members
     from tests.test_ip_volume_members import (
         DIAGNOSTIC_SUPPORT,
@@ -123,25 +126,32 @@ def test_the_package_leaves_out_what_the_calculation_leaves_out(tmp_path):
         "lateral_support_m": 10.0,
         "doi_threshold": 0.4,
     }
-    found = ip_members(spec, GRID, GROUND, resolve=Path, notes=[], active=None)
-    calculation = {
+    calculation_notes: list[str] = []
+    found = ip_members(spec, GRID, GROUND, resolve=Path, notes=calculation_notes, active=None)
+    assert {
         (item.get("line_id") or item.get("volume_id"), item["reason"]) for item in found["left_out"]
-    }
-    package = set()
-    for path in sections:
-        line_id = str(pd.read_parquet(path, columns=["line_id"]).line_id.iloc[0])
-        meta = json.loads(path.with_name(f"{line_id}_Metadata_v01.json").read_text("utf-8"))
-        package.add((line_id, decision(meta, line_id, {}, [], line_id)[1]))
-    for path in (*volumes, missed):
-        meta = json.loads(path.with_name("IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
-        package.add(("ip-3d", decision(meta, "ip-3d", {}, [], "joint", joint=True)[1]))
-    assert calculation == {
+    } == {
         ("L2", "diagnostic only"),
         ("L3", "no accepted member"),
         ("ip-3d", "diagnostic only"),
         ("ip-3d", "base fit missed and no ensemble"),
     }
-    assert package - {("L1", None)} == calculation
+    # The package's reader, with what it draws of the models it keeps stood in for.
+    monkeypatch.setattr(
+        package_ip, "read_ip_line", lambda path, *rest: SimpleNamespace(line_id=path.stem[:2])
+    )
+    monkeypatch.setattr(package_ip, "read_joint_model", lambda path, inputs: SimpleNamespace())
+    scene = PackageScene()
+    scene.spec, scene.spec_path = {"geophysics": {"ip": spec}}, tmp_path / "spec.json"
+    scene.notes, scene.inputs, scene.ground = [], [], None
+    package_ip.read_ip_models(scene)
+    assert scene.ip_left_out == found["left_out"]
+    assert [line.line_id for line in scene.ip_lines] == ["L1"] and scene.joint_models == []
+    # It notes each model left out in the calculation's words.
+    left_out_notes = [
+        note for note in calculation_notes if "not used" in note or "left out" in note
+    ]
+    assert left_out_notes and set(left_out_notes) <= set(scene.notes)
 
 
 def _drawn(tmp_path, **changes):

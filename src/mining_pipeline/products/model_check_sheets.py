@@ -117,8 +117,9 @@ def write_package(
         )
     lineage_runs, lineage_files = provenance
     sections = bool((facts.get("models") or {}).get("ip_sections"))
+    statements = methods(settings, terrain, sections=sections, left_out=facts.get("ip_left_out"))
     sheets += package_outputs.provenance_sheets(
-        project, statements=methods(settings, terrain, sections=sections), runs=lineage_runs,
+        project, statements=statements, runs=lineage_runs,
         files=lineage_files, epsg=epsg, terrain=None, sources_name=f"{package_stem}_Sources.csv",
     )  # fmt: skip
     pdf = folder / f"{package_stem}.pdf"
@@ -158,14 +159,23 @@ def write_package(
 TABLES = ("skill", "comparisons", "intersections", "logged_zones", "samples", "collars")
 
 
-def methods(settings, terrain: Path, *, sections: bool = True) -> tuple[str, ...]:
+def methods(
+    settings, terrain: Path, *, sections: bool = True, left_out: Sequence[Mapping] | None = None
+) -> tuple[str, ...]:
     """What the check does, for its Methods sheet: what is sampled, how each model is read and
     judged, the verdicts, the rank agreements and the AUC. ``terrain`` is the raster the holes
-    are read below; ``sections`` says whether 2.5-D IP sections, hung from it too, were read."""
+    are read below; ``sections`` says whether 2.5-D IP sections, hung from it too, were read;
+    ``left_out`` lists the IP models left out as the drill calculation leaves them out, each
+    with why."""
 
     from mining_pipeline.core.drilling.model_check import AUC_BOOTSTRAP, MINIMUM_HOLES_WITH_BOTH
 
     hung = ", hung from the same terrain" if sections else ""
+    named = "; ".join(
+        f"{item.get('line_id') or item.get('volume_id')} ({item['reason']}: "
+        f"{item['decision_basis']})"
+        for item in left_out or ()
+    )
     compared = []
     for comparison in settings.comparisons:
         label, unit = QUANTITY_LABELS[comparison.quantity]
@@ -193,7 +203,18 @@ def methods(settings, terrain: Path, *, sections: bool = True) -> tuple[str, ...
         "Models: each magnetic model is read cell by cell, and where several reach a sample the "
         "one with the smallest cell gives it. A 2.5-D IP section gives the samples within "
         f"{settings.ip_lateral_support_m:g} m of its line{hung}; a 3-D IP model is read cell by "
-        "cell. An IP cell its inversion held at a bound carries no value.",
+        "cell. As in the drill calculation, a section's cell outside the electrode span of the "
+        "readings its chargeability fit used carries no value, nor does an IP cell its inversion "
+        "held at a bound.",
+        "Decision use: as in the drill calculation, an IP section or 3-D model its run records as "
+        "diagnostic only is left out unless the specification admits it with a basis "
+        "(ip_admit_diagnostic), and so is one whose sensitivity ensemble kept no member, or a 3-D "
+        "model without an ensemble whose base fit missed. "
+        + (f"Left out: {named}." if named else "No IP model given was left out.")
+        + "".join(
+            f" The specification admits {name}: {basis}."
+            for name, basis in settings.ip_admit_diagnostic.items()
+        ),
         "Depth of investigation (DOI): a value is inside it where its index is at most "
         f"{settings.magnetic_doi_threshold:g} for a magnetic model (its sensitivity index) and "
         f"{settings.ip_doi_threshold:g} for an IP model (its chargeability or DC index). The "

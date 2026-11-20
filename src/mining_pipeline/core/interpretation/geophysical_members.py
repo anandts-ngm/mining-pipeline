@@ -10,7 +10,8 @@ ran a reference-model pair of their own, so where a run wrote sensitivity DOIs a
 judged against its sensitivity DOI, unless the specification declares that IP members take
 the base model's judged DOI instead (``geophysics.ip.member_doi``). A section or joint model its
 run records as diagnostic only is no decision evidence and is left out, unless the specification
-admits it with a basis (``geophysics.ip.admit_diagnostic``).
+admits it with a basis (``geophysics.ip.admit_diagnostic``); :func:`ip_evidence` holds that rule
+for every reader of IP models.
 
 Where the specification declares a ``body_test`` for a method, ground a member cannot see still
 carries what the readings say against a target body there: each member gets a
@@ -67,15 +68,17 @@ from mining_pipeline.core.ip.model_support import (
     member_bounds,
 )
 from mining_pipeline.core.ip.results import POSTERIOR_RATIO_CHARGEABILITY
-from mining_pipeline.core.model_support import DECISION_ELIGIBLE, ModelSupport
+from mining_pipeline.core.model_support import ModelSupport
 
 __all__ = [
     "CHARGEABILITY_AT_BOUND",
     "MEMBER_DOI_CHOICES",
     "RESISTIVITY_AT_BOUND",
     "VOLUME_MODEL",
+    "IPEvidence",
     "cell_centres",
     "ground_of_cells",
+    "ip_evidence",
     "ip_members",
     "ip_section_members",
     "ip_volume_members",
@@ -157,12 +160,12 @@ def _listed(counts: list[int]) -> str:
     return "/".join(str(count) for count in counts)
 
 
-def _admissions(spec: dict[str, Any] | None) -> dict[str, str]:
+def _admissions(declared: Any) -> dict[str, str]:
     """The diagnostic sections and joint models a specification reads as decision evidence all
     the same (``geophysics.ip.admit_diagnostic``: each section's line id or joint model's run id,
     with the basis for admitting it), none by default."""
 
-    declared = (spec or {}).get("admit_diagnostic", {})
+    declared = {} if declared is None else declared
     if not isinstance(declared, dict) or not all(
         isinstance(name, str) and isinstance(basis, str) and basis.strip()
         for name, basis in declared.items()
@@ -174,38 +177,102 @@ def _admissions(spec: dict[str, Any] | None) -> dict[str, str]:
     return declared
 
 
-def _decision_state(meta: dict[str, Any], name: str, admissions: dict[str, str]) -> dict[str, Any]:
-    """A model's decision state as its run recorded it (``model_support``), with the
-    specification's basis for admitting it where it is diagnostic only and admitted. A record
-    without a complete state is diagnostic only, as every reader of a recorded state takes it
-    (``ModelSupport.from_fields``)."""
+@dataclass(frozen=True)
+class IPEvidence:
+    """Whether a 2.5-D section or joint 3-D model is decision evidence (:func:`ip_evidence`).
 
+    ``name`` is the section's line id or the joint model's run id, by which ``admit_diagnostic``
+    admits it; ``state`` its decision state as its run recorded it, with ``admitted_diagnostic``
+    where the specification admits it while diagnostic only; ``fit`` each base fit's status;
+    ``reason`` why it is left out, ``None`` where it is read; ``members`` its ensemble's
+    accepted members; ``notes`` what the drill calculation's run notes say of it.
+    """
+
+    name: str
+    path: str
+    joint: bool
+    state: dict[str, Any]
+    fit: dict[str, Any]
+    reason: str | None
+    members: tuple[dict[str, Any], ...]
+    notes: tuple[str, ...]
+
+    @property
+    def left_out(self) -> dict[str, Any]:
+        """The record every reader lists a model it leaves out by."""
+
+        key = "volume_id" if self.joint else "line_id"
+        return {key: self.name, "path": self.path, **self.state, "reason": self.reason}
+
+
+def ip_evidence(
+    meta: dict[str, Any], path, admit_diagnostic: Any = None, *, line_id: str | None = None
+) -> IPEvidence:
+    """Whether the 2.5-D section or joint 3-D model at ``path`` is read as decision evidence,
+    from its run's record ``meta``: the one rule by which the drill calculation, the drill design
+    package and the model check decide which IP models they read.
+
+    A section is named by its ``line_id``; a model given none is a joint model, named by its run
+    id. ``admit_diagnostic`` is the specification's admissions (``geophysics.ip.admit_diagnostic``:
+    each admitted section's line id or joint model's run id, with the basis for admitting it).
+    The model is left out, with ``reason``:
+
+    - ``diagnostic only`` where its run records it so (``model_support.decision_use``; a record
+      without a complete decision state is diagnostic only, as ``ModelSupport.from_fields`` reads
+      every recorded state) and the specification does not admit it;
+    - ``no accepted member`` where its sensitivity ensemble kept no member;
+    - ``base fit missed and no ensemble`` where a joint model without an ensemble missed a fit's
+      target. A section's run records a missed base fit as diagnostic only itself, while a joint
+      model of several chargeability fits can carry no ensemble and is otherwise read as its
+      base model.
+
+    A section whose run made no ensemble at all is read here; the drill calculation refuses a
+    specification that lists one before it asks.
+    """
+
+    admissions = _admissions(admit_diagnostic)
+    joint = line_id is None
+    name = _volume_id(Path(path)) if joint else str(line_id)
+    label = f"IP joint model {name}" if joint else f"IP {name}"
     support = ModelSupport.from_fields(meta.get("model_support") or {})
     state = {"decision_use": support.decision_use, "decision_basis": support.decision_basis}
     if not support.eligible and name in admissions:
         state["admitted_diagnostic"] = admissions[name]
-    return state
-
-
-def _read_as_evidence(state: dict[str, Any], label: str, notes: list[str]) -> bool:
-    """Whether a model in decision ``state`` (:func:`_decision_state`) is read as evidence,
-    noting why where it is diagnostic only: it is left out unless the specification admits it."""
-
-    if state["decision_use"] == DECISION_ELIGIBLE:
-        return True
-    admission = state.get("admitted_diagnostic")
-    if admission is None:
-        notes.append(
-            f"{label}: its run records it as {state['decision_use']} ({state['decision_basis']}), "
-            "so it is not decision evidence and is left out; geophysics.ip.admit_diagnostic "
-            "admits it with a basis"
-        )
-        return False
-    notes.append(
-        f"{label}: its run records it as {state['decision_use']} ({state['decision_basis']}); "
-        f"read as decision evidence because the specification admits it: {admission}"
+    fit = {"dc": (meta.get("dc") or {}).get("status")}
+    if joint:
+        for view in chargeability_views(meta):
+            fit[str(view["chargeability_scope"])] = (view.get("ip") or {}).get("status")
+    else:
+        fit["ip"] = (meta.get("ip") or {}).get("status")
+    ensemble = meta.get("sensitivity_ensemble") or {}
+    members = tuple(
+        item
+        for item in ensemble.get("members", [])
+        if item.get("accepted") and item.get("member_field_suffix")
     )
-    return True
+    recorded = f"{label}: its run records it as {support.decision_use} ({support.decision_basis})"
+    notes, reason = [], None
+    if "admitted_diagnostic" in state:
+        notes.append(
+            f"{recorded}; read as decision evidence because the specification admits it: "
+            f"{state['admitted_diagnostic']}"
+        )
+    elif not support.eligible:
+        notes.append(
+            f"{recorded}, so it is not decision evidence and is left out; "
+            "geophysics.ip.admit_diagnostic admits it with a basis"
+        )
+        reason = "diagnostic only"
+    missed = any(status != FIT_TARGET_REACHED for status in fit.values())
+    if reason is None and ensemble and not members:
+        notes.append(f"{label}: no ensemble member reached its fit; not used")
+        reason = "no accepted member"
+    elif reason is None and joint and not ensemble and missed:
+        notes.append(
+            f"{label}: base fit {fit} and no ensemble, so no model of it reached its fit; not used"
+        )
+        reason = "base fit missed and no ensemble"
+    return IPEvidence(name, str(path), joint, state, fit, reason, members, tuple(notes))
 
 
 def _member_doi(spec: dict[str, Any]) -> str:
@@ -621,7 +688,7 @@ def ip_section_members(
     lateral_limit = float(spec["lateral_support_m"])
     doi_limit = float(spec["doi_threshold"])
     member_doi = _member_doi(spec)
-    admissions = _admissions(spec)
+    admissions = _admissions(spec.get("admit_diagnostic"))
     body_test = spec.get("body_test")
     # Cubes are tested at every half body size across the line, out to the lateral limit.
     step = float(body_test["body_size_m"]) / 2.0 if body_test else 0.0
@@ -637,36 +704,23 @@ def ip_section_members(
             meta = json.loads(
                 Path(path.replace("_Model_v01.parquet", "_Metadata_v01.json")).read_text("utf-8")
             )
-            fit = {quantity: meta[quantity]["status"] for quantity in ("dc", "ip")}
-            ensemble = meta.get("sensitivity_ensemble")
-            if not ensemble:
+            if not meta.get("sensitivity_ensemble"):
                 raise ValueError(
                     f"IP {line_id} ({Path(path).name}): its run made no sensitivity ensemble, and "
                     "a drill calculation reads only a section's accepted ensemble members; "
                     "invert the line again with sensitivity_ensemble on"
                 )
-            state = _decision_state(meta, line_id, admissions)
-            if not _read_as_evidence(state, f"IP {line_id}", notes):
-                left_out.append(
-                    {"line_id": line_id, "path": path, **state, "reason": "diagnostic only"}
-                )
+            evidence = ip_evidence(meta, path, admissions, line_id=line_id)
+            notes.extend(evidence.notes)
+            if evidence.reason is not None:
+                left_out.append(evidence.left_out)
                 continue
-            accepted_members = [
-                item
-                for item in ensemble.get("members", [])
-                if item.get("accepted") and item.get("member_field_suffix")
-            ]
+            state, fit, accepted_members = evidence.state, evidence.fit, evidence.members
             # A line whose base model missed its target is diagnostic only, so it is read only
             # where the specification admits it: its members, fitted under a larger error scale,
             # say the assumed error was too small, not that the line carries no information.
             # Only accepted members are used.
-            if not accepted_members:
-                notes.append(f"IP {line_id}: no ensemble member reached its fit; not used")
-                left_out.append(
-                    {"line_id": line_id, "path": path, **state, "reason": "no accepted member"}
-                )
-                continue
-            if any(status != "FIT_TARGET_REACHED" for status in fit.values()):
+            if any(status != FIT_TARGET_REACHED for status in fit.values()):
                 notes.append(
                     f"IP {line_id}: base fit {fit}; {len(accepted_members)} accepted members used"
                 )
@@ -915,44 +969,21 @@ def _read_volume(
     """One joint 3-D model on the grid, as its members read beside its lines, and its record;
     where no member of it is used, no corridor and the record of why it is left out.
 
-    A model its run records as diagnostic only (``model_support.decision_use``, eligible only
-    where every chargeability fit is) is left out unless ``admissions`` admits it by its run id,
-    as a section is. With ``body_test`` every member also bounds the grid cells beside its lines
-    it cannot see (within ``active``, where given) by a cube at each (:func:`_volume_pieces`)."""
+    A model is left out by :func:`ip_evidence`, as a section is: diagnostic only (its run records
+    it eligible only where every chargeability fit is) unless ``admissions`` admits it by its run
+    id. With ``body_test`` every member also bounds the grid cells beside its lines it cannot see
+    (within ``active``, where given) by a cube at each (:func:`_volume_pieces`)."""
 
     import pyvista as pv
 
     metadata_path, data_path = volume_model_files(path)
     meta = json.loads(metadata_path.read_text(encoding="utf-8"))
-    volume_id = _volume_id(Path(path))
-    state = _decision_state(meta, volume_id, admissions)
-    left_out = {"volume_id": volume_id, "path": str(path), **state}
-    if not _read_as_evidence(state, f"IP joint model {volume_id}", notes):
-        return None, {**left_out, "reason": "diagnostic only"}
-    fit = {
-        "dc": meta["dc"]["status"],
-        **{
-            str(view["chargeability_scope"]): view["ip"]["status"]
-            for view in chargeability_views(meta)
-        },
-    }
-    ensemble = meta.get("sensitivity_ensemble") or {}
-    accepted = [
-        item
-        for item in ensemble.get("members", [])
-        if item.get("accepted") and item.get("member_field_suffix")
-    ]
-    reached = all(status == FIT_TARGET_REACHED for status in fit.values())
-    if ensemble and not accepted:
-        notes.append(f"IP joint model {volume_id}: no ensemble member reached its fit; not used")
-        return None, {**left_out, "reason": "no accepted member"}
-    if not ensemble and not reached:
-        notes.append(
-            f"IP joint model {volume_id}: base fit {fit} and no ensemble, so no model of it "
-            "reached its fit; not used"
-        )
-        return None, {**left_out, "reason": "base fit missed and no ensemble"}
-    if accepted and not reached:
+    evidence = ip_evidence(meta, path, admissions)
+    notes.extend(evidence.notes)
+    if evidence.reason is not None:
+        return None, evidence.left_out
+    volume_id, state, fit, accepted = evidence.name, evidence.state, evidence.fit, evidence.members
+    if accepted and any(status != FIT_TARGET_REACHED for status in fit.values()):
         notes.append(
             f"IP joint model {volume_id}: base fit {fit}; {len(accepted)} accepted members used"
         )
@@ -1160,7 +1191,7 @@ def ip_volume_members(
                 lateral_limit=float(spec["lateral_support_m"]),
                 doi_limit=float(spec["doi_threshold"]),
                 member_doi=_member_doi(spec),
-                admissions=_admissions(spec),
+                admissions=_admissions(spec.get("admit_diagnostic")),
                 posterior=posterior,
                 notes=notes,
                 body_test=spec.get("body_test"),
@@ -1209,7 +1240,7 @@ def _note_unused_admissions(
         for record in read
         if "admitted_diagnostic" in record
     }
-    unused = sorted(set(_admissions(spec)) - used)
+    unused = sorted(set(_admissions((spec or {}).get("admit_diagnostic"))) - used)
     if unused:
         notes.append(
             f"IP: geophysics.ip.admit_diagnostic names {', '.join(unused)}, which no section or "

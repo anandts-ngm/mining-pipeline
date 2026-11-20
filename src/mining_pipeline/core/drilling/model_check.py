@@ -9,8 +9,10 @@ reaches it gives its value: the 3-D magnetic models susceptibility or magnetisat
 (where several reach a sample, the one with the smallest cell), the 2.5-D IP section whose lateral
 support reaches the sample and a 3-D IP model chargeability and resistivity. Each value carries
 its depth-of-investigation index and is marked inside the depth of investigation where that index
-is at most the declared level. An IP cell its inversion held at a bound is unknown, as in the
-drill calculation.
+is at most the declared level. IP models are read as the drill calculation reads them: a section
+or 3-D model it leaves out (diagnostic only and not admitted, or without a model that reached its
+fit) is not read, and a section's cell outside the electrode span of its chargeability readings,
+or an IP cell its inversion held at a bound, is unknown.
 
 A comparison pairs a model quantity with the logged features that would cause it and the core
 pXRF elements that measure them (magnetite and Fe for susceptibility, pyrite and S for
@@ -37,20 +39,23 @@ is given only where enough holes hold both a cell the log explains and one it ru
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
-from typing import Literal
+from pathlib import Path
+from typing import Annotated, Any, Literal
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from mining_pipeline.core.drilling.hole_database import trace_points
 from mining_pipeline.core.drilling.package_models import (
     MAGNETIC_DOI_FIELDS,
     IPLine,
+    IPModel,
     ip_columns,
-    ip_pinned,
     ip_sample,
+    read_ip_line,
     runs_of,
     sample_cells,
 )
@@ -72,6 +77,7 @@ __all__ = [
     "magnetic_series",
     "ip_line_series",
     "ip_volume_series",
+    "read_ip_sections",
 ]
 
 #: The sensitivity ensemble a magnetic model may carry (``core/magnetics/ensemble.py``).
@@ -123,11 +129,16 @@ class Comparison(_Contract):
 class CheckSettings(_Contract):
     """How the holes are sampled and read: ``step_m`` along each hole, the IP sections' lateral
     support, the DOI levels, the pairs a rank correlation needs, and the ``comparisons`` with the
-    ``basis`` for them."""
+    ``basis`` for them. ``ip_admit_diagnostic`` maps each IP section's line id or 3-D model's run
+    id that is read although its run records it diagnostic only to the basis for reading it, as
+    the drill calculation's ``geophysics.ip.admit_diagnostic`` does; none by default."""
 
     step_m: float = Field(2.0, gt=0)
     ip_lateral_support_m: float = Field(50.0, gt=0)
     ip_doi_threshold: float = Field(0.4, gt=0)
+    ip_admit_diagnostic: dict[str, Annotated[str, StringConstraints(pattern=r"\S")]] = Field(
+        default_factory=dict
+    )
     magnetic_doi_threshold: float = Field(0.2, gt=0)
     minimum_pairs: int = Field(10, ge=3)
     comparisons: tuple[Comparison, ...] = Field(min_length=1)
@@ -278,18 +289,58 @@ def magnetic_series(
     )
 
 
+def read_ip_sections(
+    paths, ground, settings: CheckSettings, read_stations
+) -> tuple[list[IPLine], list[dict[str, Any]]]:
+    """The 2.5-D sections at ``paths`` the drill calculation reads as evidence, each read as it
+    reads them (``package_models.read_ip_line``, hung from ``ground``), and the record of each
+    one it leaves out, with why (``geophysical_members.ip_evidence``): its run records it
+    diagnostic only and ``settings.ip_admit_diagnostic`` does not admit it by its line id, or its
+    sensitivity ensemble kept no member."""
+
+    from mining_pipeline.core.interpretation.geophysical_members import ip_evidence
+
+    lines, left_out = [], []
+    for path in map(Path, paths):
+        record = path.with_name(path.name.replace("_Model_v01.parquet", "_Metadata_v01.json"))
+        meta = json.loads(record.read_text(encoding="utf-8")) if record.is_file() else {}
+        line_id = str(pd.read_parquet(path, columns=["line_id"]).line_id.iloc[0])
+        evidence = ip_evidence(meta, path, settings.ip_admit_diagnostic, line_id=line_id)
+        if evidence.reason is not None:
+            left_out.append(evidence.left_out)
+            continue
+        lines.append(
+            read_ip_line(
+                path,
+                ground,
+                settings.ip_lateral_support_m,
+                settings.ip_doi_threshold,
+                read_stations,
+            )
+        )
+    return lines, left_out
+
+
 def ip_line_series(
     lines: list[IPLine], points: np.ndarray, lateral_m: float, doi_level: float
-) -> list[ModelSeries]:
-    """Chargeability and resistivity of the 2.5-D sections at ``points``: each point reads the
-    nearest section whose lateral support reaches it, chargeability on that section's own
-    chargeable threshold."""
+) -> tuple[list[ModelSeries], dict[str, Any]]:
+    """Chargeability and resistivity of the 2.5-D sections at ``points``, and what the reading
+    set aside: each point reads the nearest section whose lateral support reaches it,
+    chargeability on that section's own chargeable threshold.
+
+    A cell the drill calculation sets aside is unknown: outside the electrode span of the
+    readings its chargeability fit used, or held at a resistivity bound or the chargeability
+    ceiling, by the rules every reader of section cells applies (``section_cells``, which
+    ``read_ip_line`` paints into each section as ``IPModel.SET_ASIDE``). The record counts, of
+    the samples a section gives a value, those each rule set aside, and gives each section's
+    electrode span."""
 
     pick, station, offset = ip_columns(lines, lateral_m, points[:, 0], points[:, 1])
     fields = ip_sample(lines, pick, station, offset, points[:, 2])
     charge = fields["chargeability_mv_v"]
     rho = fields["resistivity_ohm_m"]
-    unknown = ip_pinned(lines, pick, charge, rho)
+    aside = {name: np.nan_to_num(fields[name]) > 0.5 for name in IPModel.SET_ASIDE}
+    unknown = np.logical_or.reduce(list(aside.values()))
     part = np.array([lines[k].line_id if k >= 0 else "" for k in pick], dtype=object)
     own = np.array([lines[k].chargeable if k >= 0 else np.nan for k in pick], float)
     out = []
@@ -308,7 +359,14 @@ def ip_line_series(
                 part=part,
             )
         )
-    return out
+    record = {
+        "samples_reached": int(np.isfinite(charge).sum()),
+        "set_aside_samples": {name: int(mask.sum()) for name, mask in aside.items()},
+        "electrode_span_m": {
+            line.line_id: [line.electrode_from, line.electrode_to] for line in lines
+        },
+    }
+    return out, record
 
 
 def ip_volume_series(

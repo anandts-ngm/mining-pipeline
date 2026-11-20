@@ -7,7 +7,9 @@ one the readings asked for. A cell held at zero chargeability is kept: zero is t
 so the readings asked for as little chargeability as there can be. Every reader that takes
 section cells as evidence sets the others aside (:func:`set_aside`): the drill calculation's
 members (``geophysical_members.ip_section_members``), the IP target table's decision support
-(``target_table``) and the body inventory's zones (``inventory_sections.section_model``). The
+(``target_table``), the body inventory's zones (``inventory_sections.section_model``), and the
+drill design package's sections and the model check's (``drilling.package_models.read_ip_line``).
+The
 rules are the inversion's own (``ip.model_support.chargeability_electrode_span``,
 ``member_bounds``, ``at_bound``), read from the run's record of its readings and fits.
 

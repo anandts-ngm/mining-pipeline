@@ -430,23 +430,6 @@ def read_ip_line(path: Path, ground, lateral_m: float, doi_level: float, read_st
     )
 
 
-def ip_pinned(lines: list[IPLine], pick, charge, rho) -> np.ndarray:
-    """Points whose IP cell the drill calculation treats as unknown: resistivity held at either
-    bound, or chargeability at the ceiling (``model_support.at_bound``). Such a value was set by a
-    chosen limit, not by the readings, so it is never quoted."""
-
-    from mining_pipeline.core.ip.model_support import at_bound
-
-    out = np.zeros(len(pick), bool)
-    for k, line in enumerate(lines):
-        sel = pick == k
-        if sel.any() and line.bounds is not None:
-            out[sel] = at_bound(rho[sel], line.bounds.resistivity_ohm_m) | at_bound(
-                charge[sel], line.bounds.chargeability_mv_v
-            )
-    return out
-
-
 def admitted_cells(member_doi: str, cells: pd.DataFrame, level: float) -> np.ndarray:
     """The base model's cells the drill calculation's DOI rule (``geophysics.ip.member_doi``)
     admits at ``level``.
