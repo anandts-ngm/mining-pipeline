@@ -181,6 +181,19 @@ def resistivity_split(sections: Iterable[tuple[str, Any]], settings) -> dict[str
     }
 
 
+def weakly_chargeable(threshold_mv_v: float, settings) -> dict[str, Any]:
+    """The weakly chargeable threshold that goes with a chargeable threshold, the settings'
+    ``weakly_chargeable_fraction`` of it, with its basis, as a section's class rule and a joint
+    3-D fit's record both state it."""
+
+    return {
+        "weakly_chargeable_threshold_mv_v": settings.weakly_chargeable_fraction * threshold_mv_v,
+        "weakly_chargeable_basis": (
+            f"{settings.weakly_chargeable_fraction:g} of the chargeable threshold"
+        ),
+    }
+
+
 def classify(cells, *, threshold_mv_v: float, split_ohm_m: float | None, settings) -> dict:
     """Write the class of every cell into ``ip_class`` and return the rule that set it.
 
@@ -188,7 +201,8 @@ def classify(cells, *, threshold_mv_v: float, split_ohm_m: float | None, setting
     its values: its class would describe the reference model rather than the data.
     """
 
-    weak = settings.weakly_chargeable_fraction * threshold_mv_v
+    weakly = weakly_chargeable(threshold_mv_v, settings)
+    weak = weakly["weakly_chargeable_threshold_mv_v"]
     chargeability = cells["chargeability_mv_v"].to_numpy(float)
     resistivity = cells["resistivity_ohm_m"].to_numpy(float)
     constrained = doi_constrained(cells, settings.doi_threshold)
@@ -218,10 +232,7 @@ def classify(cells, *, threshold_mv_v: float, split_ohm_m: float | None, setting
             "chargeable_min_mv_v or the P90 by area of the line's cells inside its IP DOI, "
             "whichever is higher (the chargeable-zone rule)"
         ),
-        "weakly_chargeable_threshold_mv_v": weak,
-        "weakly_chargeable_basis": (
-            f"{settings.weakly_chargeable_fraction:g} of the chargeable threshold"
-        ),
+        **weakly,
         "resistivity_split_ohm_m": split_ohm_m,
         "constrained": (
             f"IP and resistivity DOI indices both at or below {settings.doi_threshold:g}; "

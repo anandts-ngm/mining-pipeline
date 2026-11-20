@@ -289,7 +289,7 @@ def test_a_hole_crosses_a_body_only_through_its_own_cells():
     read = body_crossings(samples, ground, bodies, cells)
     assert set(read.read_by) == {"cells"}
     assert stretches(read) == {"DOWN": [(20.0, 120.0)], "FLAT": [(20.0, 30.0)]}
-    crossed = bodies_crossed(samples, ground, bodies, cells)
+    crossed = bodies_crossed(read)
     assert crossed == {"DOWN": ["L body"], "FLAT": ["L body"]}
     # Without cells the body is its prism: BESIDE crosses it and FLAT reaches its base.
     prism = body_crossings(samples, ground, bodies)
@@ -320,7 +320,6 @@ def test_a_hypotheses_run_s_body_cells_decide_which_bodies_a_hole_tests(tmp_path
         + [(684_935.0, north, 900.0 - depth) for north in (5_451_995.0, 5_452_005.0)
            for depth in np.arange(25.0, 115.0, 10.0)]
     )  # fmt: skip
-    # The package writes no empty layer, and its reader opens the areas, so the run has one.
     targets = [
         ("area", "Skarn belt", "Skarn belt", box(684_500, 5_451_500, 685_500, 5_452_500), 0.0,
          200.0, {"magnetic": ["direct"]}),
@@ -348,6 +347,33 @@ def test_a_hypotheses_run_s_body_cells_decide_which_bodies_a_hole_tests(tmp_path
          "read_by": "cells"}
     ]  # fmt: skip
     assert result["body_crossings"]["read_by_cells"] == 1
+    assert result["body_crossings"]["bodies_without_cells"] == []
+
+
+def test_a_hypotheses_run_that_drew_no_body_or_no_area_is_read_with_that_layer_empty(tmp_path):
+    """The package leaves an empty layer out of its GeoPackage, so a run that drew no body, or
+    no area, is read with that layer empty, its fields and CRS kept, and checked as any other."""
+
+    from mining_pipeline.engine.workflows.deposit_check import execute
+    from mining_pipeline.products.deposit_hypotheses import LAYER_FIELDS, read_results
+
+    spec = _specification(tmp_path)
+    licence = tmp_path / "test_deposit_priors.json"
+    area = ("area", "Skarn belt", "Skarn belt", box(684_500, 5_451_500, 685_500, 5_452_500), 0.0,
+            200.0, {"magnetic": ["direct"]})  # fmt: skip
+    body = ("body", "lone body", None, box(684_900, 5_451_990, 685_010, 5_452_010), 20.0, 120.0,
+            {"magnetic": ["direct"]})  # fmt: skip
+    areas_only = deposit_runs.hypotheses_run(tmp_path / "areas", licence, [area])
+    read = read_results(areas_only)
+    assert list(read.areas.target) == ["Skarn belt"] and read.bodies.empty
+    assert list(read.bodies.columns) == [*LAYER_FIELDS["body"], "geometry"]
+    assert read.bodies.crs.to_epsg() == deposit_runs.EPSG
+    read = read_results(deposit_runs.hypotheses_run(tmp_path / "bodies", licence, [body]))
+    assert read.areas.empty and list(read.bodies.target) == ["lone body"]
+    assert list(read.areas.columns) == [*LAYER_FIELDS["area"], "geometry"]
+    database = deposit_runs.database_run(tmp_path / "database")
+    result = execute(spec, tmp_path / "out", database_run=database, hypotheses_run=areas_only)
+    assert result["body_crossings"]["read_by_cells"] == 0
     assert result["body_crossings"]["bodies_without_cells"] == []
 
 

@@ -2,11 +2,13 @@
 
 ``core.drilling.package_ip`` reads the specification's 2.5-D sections and joint 3-D models as
 the drill calculation reads them, leaving out those the calculation leaves out. This module
-states that in the package's Methods and Facts, and makes a hole whose IP panels draw a joint
-3-D model (``drill_package_joint``) quote its IP from that model: its values along the planned
-path, the "what it should cut" statements, the value boxes and its hole data are read from the
-model's cells where the calculation reads it (``package_volumes.joint_trace``), not from the
-2.5-D sections, which do not reach it.
+states that in the package's Methods and Facts, and makes a hole quote its IP point by point:
+from a 2.5-D section where a line's lateral support reaches the point inside its electrode
+spread, else from a joint 3-D model where the calculation reads it
+(``package_volumes.joint_trace``). The values along the planned path, the expected intervals,
+the "what it should cut" statements, the value boxes and the hole data each name the model a
+stretch is read from; the hole's section draws the joint model in the same columns
+(``drill_package_joint``).
 """
 
 from __future__ import annotations
@@ -18,8 +20,8 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.drilling.package_scene import PackageScene
-from mining_pipeline.products.drill_package_joint import JointSource
-from mining_pipeline.products.drill_package_sections import PackageDrawing, Section
+from mining_pipeline.products.drill_package_joint import JointSource, joint_source
+from mining_pipeline.products.drill_package_sections import PackageDrawing
 
 __all__ = ["ip_reading_facts", "ip_reading_methods", "quote_joint_models", "write_joint_cells"]
 
@@ -28,45 +30,56 @@ def _joint_sources(d: dict) -> list[JointSource]:
     return [source for source in d.get("ip_sources") or () if isinstance(source, JointSource)]
 
 
-def quote_joint_models(D: PackageDrawing, sections: dict[str, Section]) -> None:
-    """Make every drawn hole whose section's IP panels draw a joint model quote that model.
+def quote_joint_models(D: PackageDrawing) -> None:
+    """Make every drawn hole quote its IP point by point by the drill calculation's own rule:
+    from the 2.5-D section of a line whose lateral support reaches the point inside the line's
+    electrode spread; else from the joint model beside a line whose chargeability it fitted,
+    within that line's lateral support and between its end perpendiculars
+    (``package_volumes.joint_trace``); else from nothing.
 
-    Its section drew the joint models because no 2.5-D line reaches it, so the hole read no
-    2.5-D value; its IP values along the path are read again, each point from the model and fit
-    its section draws there, a cell the run held at a bound not resolved, and what it should cut
-    is stated again from them (``package_scene.design_expectations``)."""
+    The 2.5-D values the hole read stand where a line reaches; past every line's spread, where
+    a joint model reaches, the hole reads the model's cells, a cell its run held at a bound not
+    resolved, and what it should cut is stated again (``package_scene.design_expectations``),
+    each stretch named after the model it is read from. Its sources are then the package's 2.5-D
+    lines followed by the joint fits it reads (``joint_source``, shared with the sections), and
+    a hole no joint model reaches is left as it was."""
 
+    from mining_pipeline.core.drilling.package_models import ip_columns, within_spread
     from mining_pipeline.core.drilling.package_scene import design_expectations
     from mining_pipeline.core.drilling.package_volumes import QUOTED_FIELDS, joint_trace
 
     S = D.scene
+    if not S.joint_models:
+        return
     for d in S.designs:
-        sec = sections.get(d["name"])
-        if sec is None or not any(isinstance(s, JointSource) for s in sec.ip_sources):
-            continue
         read, found = joint_trace(S.joint_models, S.lateral, d["e"], d["n"], d["z"])
-        drawn = [
-            next(
-                (
-                    index
-                    for index, source in enumerate(sec.ip_sources)
-                    if source.model is S.joint_models[k] and source.volume is volume
-                ),
-                -1,
-            )
-            for k, _line, volume in found
-        ]
-        pick = np.array([drawn[i] if i >= 0 else -1 for i in read["pick"]], int)
-        held = (pick >= 0) & read["held"]
+        line, station, _ = ip_columns(S.ip_lines, S.lateral, d["e"], d["n"])
+        joint = (read["pick"] >= 0) & ~within_spread(S.ip_lines, line, station)
+        if not joint.any():
+            continue
+        fits = {
+            i: joint_source(D, found[i][0], found[i][2])
+            for i in sorted(set(read["pick"][joint].tolist()))
+        }
+        quoted = list({id(source): source for source in fits.values()}.values())
+        sources: list[Any] = [*S.ip_lines, *quoted]
+        index = np.full(len(found), -1)
+        for i, source in fits.items():
+            index[i] = len(S.ip_lines) + next(j for j, s in enumerate(quoted) if s is source)
+        held = joint & read["held"]
         v = d["values"]
         for name in QUOTED_FIELDS:
-            v[name] = np.where(pick >= 0, read[name], np.nan)
-        v["metal_factor"] = np.full(len(pick), np.nan)
-        v["ip_pick"], v["ip_offset"] = pick, np.where(pick >= 0, read["offset"], np.nan)
-        v["ip_at_bound"] = v["ip_unknown"] = held
-        v["charge_q"] = np.where(held, np.nan, v["chargeability_mv_v"])
-        v["rho_q"] = np.where(held, np.nan, v["resistivity_ohm_m"])
-        d["ip_sources"] = sec.ip_sources
+            v[name] = np.where(joint, read[name], v[name])
+        v["metal_factor"] = np.where(joint, np.nan, v["metal_factor"])
+        v["ip_pick"] = np.where(joint, index[np.maximum(read["pick"], 0)], v["ip_pick"])
+        v["ip_offset"] = np.where(joint, read["offset"], v["ip_offset"])
+        v["ip_at_bound"] = np.where(joint, held, v["ip_at_bound"])
+        v["ip_unknown"] = np.where(joint, held, v["ip_unknown"])
+        v["charge_q"] = np.where(
+            joint, np.where(held, np.nan, read["chargeability_mv_v"]), v["charge_q"]
+        )
+        v["rho_q"] = np.where(joint, np.where(held, np.nan, read["resistivity_ohm_m"]), v["rho_q"])
+        d["ip_sources"] = sources
         design_expectations(S, d)
 
 
@@ -151,26 +164,57 @@ def ip_reading_methods(S: PackageScene) -> list[str]:
     quoting = [d["name"] for d in S.designs if _joint_sources(d)]
     if quoting:
         out.append(
-            f"Holes whose IP panels draw a joint 3-D model ({', '.join(quoting)}) quote their IP "
-            "from it: the values along the hole, the expected intervals, what each should cut "
-            "and the hole data are the model's cells along the planned path where the drill "
-            "calculation reads it, a cell its run held at an inversion bound not resolved. A "
-            "joint fit records no weakly chargeable threshold, so half its chargeable threshold "
-            "stands for it."
+            f"Holes reading a joint 3-D model along part or all of their path ({', '.join(quoting)}) "
+            "quote their IP point by point, as the drill calculation reads it: from the 2.5-D "
+            f"section of a line within {S.lateral:.0f} m whose electrode spread reaches the "
+            "point, else from the joint model's cells where one of its fitted lines' lateral "
+            "support reaches it, a cell its run held at an inversion bound not resolved, else "
+            "from no IP model. The values along the hole, the expected intervals, what each "
+            "should cut, the value boxes and the hole data name the model each stretch is read "
+            "from, and the hole's section draws the joint model in the same columns."
+        )
+    halved = sorted(
+        {
+            source.line_id
+            for d in S.designs
+            for source in _joint_sources(d)
+            if not source.weak_recorded
+        }
+    )
+    if halved:
+        out.append(
+            f"The runs of {', '.join(halved)} were written before 20 November 2026 and record no "
+            "weakly chargeable threshold, so half their chargeable threshold stands for it."
         )
     return out
+
+
+def ip_stretches(d: dict) -> list[dict[str, Any]]:
+    """The stretches of a hole's planned path read from each IP model, in order along it, each
+    from its first sample to its last."""
+
+    from mining_pipeline.core.drilling.package_models import runs_of
+
+    sources = d.get("ip_sources") or ()
+    pick, md = d["values"]["ip_pick"], d["md"]
+    found = [
+        {"model": source.model_name, "from_m": round(a, 1), "to_m": round(b, 1)}
+        for k, source in enumerate(sources)
+        for a, b in runs_of(pick == k, md)
+    ]
+    return sorted(found, key=lambda item: item["from_m"])
 
 
 def ip_reading_facts(S: PackageScene) -> dict[str, Any]:
     """What the facts record of the IP models read: those left out with why, as the drill
     calculation records them, and each hole that quotes a joint model with the models it
-    quotes."""
+    quotes and the stretches it reads from each model."""
 
+    quoting = [d for d in S.designs if _joint_sources(d)]
     return {
         "ip_left_out": S.ip_left_out,
         "joint_ip_quoted": {
-            d["name"]: [source.line_id for source in _joint_sources(d)]
-            for d in S.designs
-            if _joint_sources(d)
+            d["name"]: [source.line_id for source in _joint_sources(d)] for d in quoting
         },
+        "ip_stretches": {d["name"]: ip_stretches(d) for d in quoting},
     }

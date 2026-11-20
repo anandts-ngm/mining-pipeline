@@ -72,6 +72,33 @@ BAYES_FACTOR = "bayes_factor_vs_barren"
 #: The file beside the package's GeoPackage holding each body's own cells, after its stem.
 BODY_CELLS = "_Body_Cells.parquet"
 BODY_CELL_COLUMNS = ("target", "easting", "northing", "elevation_m", "cell_m")
+#: The fields of the GeoPackage's ``areas`` and ``bodies`` layers, beside their geometry.
+LAYER_FIELDS = {
+    "area": (
+        "target",
+        "area",
+        "top_model",
+        "top_label",
+        "top_bayes_factor",
+        "top_weight",
+        "second_model",
+        "second_bayes_factor",
+        "second_weight",
+        "leading_deposit_model",
+        "leading_bayes_factor",
+        "summary",
+        "observed",
+        "not_observed",
+    ),
+}
+LAYER_FIELDS["body"] = (
+    *LAYER_FIELDS["area"],
+    "method",
+    "model",
+    "depth_from_m",
+    "depth_to_m",
+    "shape",
+)
 
 
 def _levels(levels) -> str:
@@ -208,7 +235,11 @@ def _features(compiled, results, kind: str, epsg: int):
             )
         rows.append(row)
         geometries.append(target.footprint)
-    return gpd.GeoDataFrame(rows, geometry=geometries, crs=f"EPSG:{epsg}")  # ty: ignore[no-matching-overload]
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        pd.DataFrame(rows, columns=list(LAYER_FIELDS[kind])),
+        geometry=geometries,
+        crs=f"EPSG:{epsg}",
+    )
 
 
 def _style(keys: Sequence[str], labels: Mapping[str, str]) -> str:
@@ -350,7 +381,8 @@ def _summary(project: str, compiled, results) -> str:
 class HypothesesRun:
     """A finished ``interpretation.deposit-hypotheses`` run as its package wrote it: every
     model's relative weight per target (``rankings``, areas and bodies alike, with ``kind``), the
-    ``areas`` and ``bodies`` layers, and its facts. ``body_cells`` holds each body's own cells
+    ``areas`` and ``bodies`` layers (empty, with their fields, where the run drew none), and its
+    facts. ``body_cells`` holds each body's own cells
     (:data:`BODY_CELL_COLUMNS`); a run written before 20 November 2026 wrote none, and is read
     with ``None``."""
 
@@ -410,6 +442,8 @@ def read_results(folder: Path) -> HypothesesRun:
 
     import geopandas as gpd
 
+    from mining_pipeline.core.spatial import vector_io
+
     folder, run_id = sheet_package.run_folder(
         Path(folder), "interpretation.deposit-hypotheses", "Operation_Facts.json"
     )
@@ -424,14 +458,28 @@ def read_results(folder: Path) -> HypothesesRun:
     for kind, name in (("area", "area_rankings"), ("body", "body_rankings")):
         table = pd.read_csv(package / "tables" / f"{name}.csv")
         frames.append(table.assign(kind=kind))
+    facts = json.loads(facts_files[0].read_text(encoding="utf-8"))
+    gpkg = package / f"{stem}.gpkg"
+    held = set(vector_io.layer_names(gpkg)) if gpkg.is_file() else set()
+    # The package leaves an empty layer out of its GeoPackage, and the whole GeoPackage where
+    # every layer is empty, so a run that drew no area or no body is read with an empty layer.
     layers = {
-        name: gpd.read_file(package / f"{stem}.gpkg", layer=name) for name in ("areas", "bodies")
+        name: (
+            gpd.read_file(gpkg, layer=name)
+            if name in held
+            else gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+                pd.DataFrame(columns=list(LAYER_FIELDS[kind])),
+                geometry=[],
+                crs=f"EPSG:{facts['epsg']}",
+            )
+        )
+        for name, kind in (("areas", "area"), ("bodies", "body"))
     }
     cells = package / f"{stem}{BODY_CELLS}"
     return HypothesesRun(
         folder=folder,
         run_id=run_id,
-        facts=json.loads(facts_files[0].read_text(encoding="utf-8")),
+        facts=facts,
         rankings=pd.concat(frames, ignore_index=True),
         areas=layers["areas"],
         bodies=layers["bodies"],

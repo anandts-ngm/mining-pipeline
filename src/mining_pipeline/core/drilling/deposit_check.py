@@ -87,6 +87,7 @@ __all__ = [
     "body_crossings",
     "classify_rocks",
     "compare",
+    "crossing_counts",
     "drilling_order",
     "fences",
     "hole_evidence",
@@ -560,20 +561,27 @@ def body_crossings(
     return pd.DataFrame(rows, columns=list(CROSSING_COLUMNS))
 
 
-def bodies_crossed(
-    samples: pd.DataFrame,
-    collar_elevation: Mapping[str, float],
-    bodies,
-    cells: pd.DataFrame | None = None,
-) -> dict:
-    """The bodies each hole's ``samples`` pass through (:func:`body_crossings`), in the order of
-    ``bodies``."""
+def bodies_crossed(crossings: pd.DataFrame) -> dict[str, list[str]]:
+    """The bodies each hole passes through, from its stretches inside them
+    (:func:`body_crossings`), in the order of the bodies the crossings were read from."""
 
     found: dict[str, list[str]] = {}
-    crossed = body_crossings(samples, collar_elevation, bodies, cells)
-    for hole, name in crossed[["hole_id", "target"]].drop_duplicates().itertuples(index=False):
+    for hole, name in crossings[["hole_id", "target"]].drop_duplicates().itertuples(index=False):
         found.setdefault(str(hole), []).append(str(name))
     return found
+
+
+def crossing_counts(bodies, cells: pd.DataFrame | None, crossings: pd.DataFrame) -> dict[str, Any]:
+    """How ``bodies`` were read against the holes (``crossings``, :func:`body_crossings`): the
+    stretches crossed through cells and through prisms, and the bodies that record no cells,
+    which are read as their prisms."""
+
+    held = set(cells["target"].astype(str)) if cells is not None else set()
+    return {
+        "read_by_cells": int((crossings["read_by"] == READ_BY_CELLS).sum()),
+        "read_by_prism": int((crossings["read_by"] == READ_BY_PRISM).sum()),
+        "bodies_without_cells": sorted(set(bodies["target"].astype(str)) - held),
+    }
 
 
 def _likelihood(compiled, name: str, levels: Sequence[str]) -> dict[str, float]:

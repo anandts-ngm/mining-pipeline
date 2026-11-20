@@ -4,8 +4,9 @@ by the value of what it would learn about the targets it tests, less what it cos
 The workflow only orchestrates. The candidates and their forecasts are the drill calculation's
 (``06_designs``); the targets, their relative weights and values the deposit-value run's, read
 back from its package (``products.deposit_value.read_results``), with the deposit-hypotheses run
-it valued for the bodies' depths and for the evidence each target has already shown, which a
-hole is not credited with again; the licence's compiled hypotheses give the likelihood rows a
+it valued for the bodies' own cells (each body's prism of footprint, top and base where the run
+records none) and for the evidence each target has already shown, which a hole is not credited
+with again; the licence's compiled hypotheses give the likelihood rows a
 hole's results are drawn from. The value of information is ``core.economics.information_value``'s
 and the outputs ``products.hole_value``'s.
 
@@ -539,7 +540,10 @@ def execute(
     realised = realised_values(drill, drill_id)
     rule = Decision(**values.decision_rule())
     targets = _targets(values, rule, _evidence_held(hypotheses))
-    tested = tested_targets(found, hypotheses.areas, hypotheses.bodies)
+    tested, crossings = tested_targets(
+        found, hypotheses.areas, hypotheses.bodies, hypotheses.body_cells
+    )
+    reading = _body_reading(hypotheses, crossings)
     if realised is None:
         holes, target_rows, basis = _by_targets(
             compiled, spec, found, tested, targets, rule, drilling, decided
@@ -554,8 +558,41 @@ def execute(
         **common,
         "not_worth_drilling": holes.loc[holes["hole_class"] == CLASSES[2], "hole_id"].tolist(),
         **basis,
+        "method": [*basis["method"], reading["statement"]],
+        "body_crossings": reading,
     }
     return product.write_hole_values(Path(output), holes=holes, targets=target_rows, facts=facts)
+
+
+def _body_reading(hypotheses, crossings: pd.DataFrame) -> dict[str, Any]:
+    """How the deposit-hypotheses run's bodies were read against the candidates' predicted
+    intervals (``deposit_check.body_crossings``): the stretches crossed through cells and through
+    prisms, the bodies read as prisms, and a statement of it for the method."""
+
+    from mining_pipeline.core.drilling.deposit_check import crossing_counts
+
+    counts = crossing_counts(hypotheses.bodies, hypotheses.body_cells, crossings)
+    if not len(hypotheses.bodies):
+        statement = f"{hypotheses.run_id} drew no body, so no hole tests one."
+    elif hypotheses.body_cells is None:
+        statement = (
+            f"{hypotheses.run_id} records no body cells (a run written before 20 November 2026), "
+            "so every body is read as the prism of its plan footprint between its top and base "
+            "below the collar, which holds far more ground than a dipping or bent body: a hole "
+            "passing beside such a body inside the prism is taken to test it."
+        )
+    elif counts["bodies_without_cells"]:
+        statement = (
+            "Bodies are read through their own cells, except those that record none ("
+            f"{', '.join(counts['bodies_without_cells'])}), read as the prism of their plan "
+            "footprint between their top and base below the collar."
+        )
+    else:
+        statement = (
+            "Every body is read through its own cells: a hole tests a body only where its "
+            "predicted interval passes through one of them."
+        )
+    return {"basis": BODY_READING, **counts, "statement": statement}
 
 
 def _common_facts(
@@ -895,6 +932,13 @@ METHOD_CROSSING = (
     "(types_at_overall_crossing_share) takes the hole's overall share, which says nothing about "
     "it. Where every type shares one share this is that share times the value given crossing."
 )
+#: How a predicted interval is read against the deposit-hypotheses run's bodies.
+BODY_READING = (
+    "a hole's predicted interval, sampled every 2 m along its planned path, crosses a body where "
+    "a sample lies in one of the body's own cells (the deposit-hypotheses run's body cells); a "
+    "body that records no cells is read as the prism of its plan footprint between its top and "
+    "base below the collar"
+)
 #: The method as the facts and the summary state it.
 METHOD = (
     "Value of information (Eidsvik, Mukerji and Bhattacharjya 2015): how much better the go/no-go "
@@ -902,7 +946,8 @@ METHOD = (
     "hole could have.",
     "A hole tests the area holding the middle of its predicted target interval (the drill "
     "calculation's median entry to median exit along the planned path) and every body of the "
-    "deposit-hypotheses run that interval passes through.",
+    "deposit-hypotheses run that interval passes through, read as drilling.deposit-check reads "
+    "a drilled hole (body_crossings).",
     "A crossing hole's results are drawn from the catalogue's likelihood rows for the kinds of "
     "evidence a drilled hole shows (host rock, inside an intrusion or not, logged magnetite and "
     "sulphides, the alteration of each mineral system, each model's suite in the core), under a "

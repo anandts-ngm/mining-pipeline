@@ -100,10 +100,12 @@ def _readings(line_id: str, chainage: np.ndarray, east, north) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def _joint(root: Path) -> Path:
+def _joint(root: Path, weak: float | None = None) -> Path:
     """A finished joint 3-D run of L1 and L2: 25 m cells holding 30 mV/V and 1,000 ohm m above
     900 m, 5 mV/V and 100 ohm m below, resolved (both DOI indices 0.1) above 800 m and not below
-    (0.9), its chargeable threshold 17.5 mV/V, all in its verified 3-D collection."""
+    (0.9), its chargeable threshold 17.5 mV/V, all in its verified 3-D collection. ``weak`` is
+    the weakly chargeable threshold it records; a run written before 20 November 2026, as by
+    default, records none."""
 
     import pyvista as pv
 
@@ -138,6 +140,7 @@ def _joint(root: Path) -> Path:
         json.dumps(
             {
                 "chargeable_threshold_mv_v": 17.5,
+                **({"weakly_chargeable_threshold_mv_v": weak} if weak is not None else {}),
                 "depth_of_investigation": {"threshold": 0.4},
                 "dc": {"status": "FIT_TARGET_REACHED"},
                 "ip": {"status": "FIT_TARGET_REACHED"},
@@ -166,11 +169,12 @@ def _joint(root: Path) -> Path:
 
 
 def _run(
-    tmp_path: Path, *, joint: bool, support=ELIGIBLE_SUPPORT, **ip_changes
+    tmp_path: Path, *, joint: bool, support=ELIGIBLE_SUPPORT, joint_weak=None, **ip_changes
 ) -> tuple[Path, Path]:
     """The synthetic drill run, its specification reading L1's 2.5-D section, whose run
-    recorded the decision state ``support``, and, with ``joint``, the joint model of L1 and L2;
-    ``ip_changes`` are set in its ``geophysics.ip``."""
+    recorded the decision state ``support``, and, with ``joint``, the joint model of L1 and L2,
+    recording the weakly chargeable threshold ``joint_weak``; ``ip_changes`` are set in its
+    ``geophysics.ip``."""
 
     tmp_path.mkdir(parents=True, exist_ok=True)
     spec_path, run = _synthetic_run(tmp_path)
@@ -182,7 +186,7 @@ def _run(
         **ip_changes,
     }
     if joint:
-        ip["volume_models"] = [str(_joint(tmp_path / "ip3d"))]
+        ip["volume_models"] = [str(_joint(tmp_path / "ip3d", joint_weak))]
     spec["geophysics"] = {"ip": ip}
     for path in (spec_path, run / "Operation_Native_Spec.json"):
         path.write_text(json.dumps(spec), encoding="utf-8")
@@ -192,8 +196,9 @@ def _run(
 def test_the_joint_model_is_drawn_where_the_calculation_reads_it(tmp_path):
     """Along L1 the joint model's own pages hold its cells, interpolated between their centres,
     on L1's own stretch, its DOI where its resolved cells end; AR-02's section, which no 2.5-D
-    line reaches, draws it in its IP panels beside L2 on the fit's own stretch, and AR-01's,
-    beside L1's 2.5-D section, keeps the section."""
+    line reaches, draws it in its IP panels beside L2 on the fit's own stretch, and AR-01's
+    keeps L1's 2.5-D section where L1's electrode spread reaches it and draws the joint model
+    only past it, beside L2."""
 
     from mining_pipeline.core.drilling.package_scene import PackageSettings, load_scene
     from mining_pipeline.products.drill_package_joint import JointSource, take_joint_models
@@ -235,20 +240,24 @@ def test_the_joint_model_is_drawn_where_the_calculation_reads_it(tmp_path):
 
     # AR-02's section runs along L2, 80 m past L1's end: the joint model fills its IP panels.
     near = sections["AR-02"]
-    (filled,) = near.ip_sources
+    (filled,) = [source for source in near.ip_sources if isinstance(source, JointSource)]
     assert isinstance(filled, JointSource) and filled.lines == ["L2"]
     assert (near.fine_pick >= 0).any()
     lo, hi = filled.display["charge_norm"].vmin, filled.display["charge_norm"].vmax
     assert 5.0 <= lo < hi <= 30.0
     assert "L2" in near.ip_words["note"] and "joint 3-D ip-3d" in near.ip_words["charge"]
-    # AR-01's section lies along L1's 2.5-D section, which it keeps.
-    assert sections["AR-01"].ip_sources is S.ip_lines
+    # AR-01's section lies along L1's 2.5-D section, which it keeps inside L1's spread.
+    along_l1 = sections["AR-01"]
+    assert along_l1.ip_sources == [*S.ip_lines, filled]
+    east = np.asarray(along_l1.plane.xy(along_l1.fxs)[0], float)
+    drawn = {k: east[along_l1.fine_pick == k] for k in (0, 1)}
+    assert drawn[0].max() < drawn[1].min() and drawn[1].min() >= L2_EAST - 50.0 - 2.5
 
 
 def test_a_package_with_a_joint_model_adds_its_pages_and_one_without_is_unchanged(tmp_path):
     """The joint pages follow L1's own pages of each quantity, in the PDF, the index, the facts
     and the Methods; the package of the same run without the joint model draws its 2.5-D pages
-    and AR-01's section as they were, and says nothing of a joint model."""
+    as they were, and says nothing of a joint model."""
 
     out_joint, out_plain = tmp_path / "joint", tmp_path / "plain"
     execute(
@@ -288,7 +297,7 @@ def test_a_package_with_a_joint_model_adds_its_pages_and_one_without_is_unchange
     (page,) = record["long_sections"]
     assert page["name"] == "L1" and page["lines"] == ["L1"]
     assert page["charge_stretch_mv_v"] == joint["ip_lines"][0]["charge_stretch_mv_v"]
-    assert [item["name"] for item in record["sections"]] == ["AR-02"]
+    assert [item["name"] for item in record["sections"]] == ["AR-01", "AR-02", "D-0003"]
     assert any(
         item["path"].endswith("IP_3D_Chargeability_Model_v01.vtu") and item.get("sha256")
         for item in joint["inputs"]
@@ -303,14 +312,15 @@ def test_a_package_with_a_joint_model_adds_its_pages_and_one_without_is_unchange
         f"{stem}_{quantity}.png" for quantity in ("Chargeability", "Resistivity", "Susceptibility")
     ]
     assert not any("Joint 3-D" in statement for statement in plain["methods"])
-    for name in (f"{stem}_Chargeability.png", f"{stem}_Resistivity.png", "Test_Section_AR-01.png"):
+    for name in (f"{stem}_Chargeability.png", f"{stem}_Resistivity.png"):
         assert (out_joint / "package" / name).read_bytes() == (
             out_plain / "package" / name
         ).read_bytes(), name
-    # AR-02's IP panels are the joint model's only where it is listed.
-    assert (out_joint / "package" / "Test_Section_AR-02.png").read_bytes() != (
-        out_plain / "package" / "Test_Section_AR-02.png"
-    ).read_bytes()
+    # The holes' IP panels draw the joint model only where it is listed.
+    for name in ("Test_Section_AR-01.png", "Test_Section_AR-02.png"):
+        assert (out_joint / "package" / name).read_bytes() != (
+            out_plain / "package" / name
+        ).read_bytes(), name
 
 
 def test_the_package_binds_the_joint_model_s_files(tmp_path):
