@@ -150,6 +150,36 @@ def class_runs(md, values, edges, half, length):
     return out
 
 
+def source_class_runs(md, values, pick, sources, half, length) -> list[tuple]:
+    """Runs of consecutive samples read from one IP model (``pick`` indexes ``sources``) in the
+    same class by that model's own thresholds (``weak``, ``chargeable``), as (from, to, min,
+    max, class, model), in order along the hole."""
+
+    values, pick = np.asarray(values, float), np.asarray(pick)
+    runs = []
+    for k, source in enumerate(sources):
+        own = np.where(pick == k, values, np.nan)
+        if np.isfinite(own).any():
+            edges = [source.weak, source.chargeable]
+            runs += [(*run, source) for run in class_runs(md, own, edges, half, length)]
+    return sorted(runs, key=lambda run: run[0])
+
+
+def source_ranges(values, where, pick, sources) -> list[tuple[Any, float, float]]:
+    """The least and greatest finite ``values`` at the samples ``where`` holds, per IP model
+    they are read from (``pick`` indexes ``sources``), as (model, min, max), in the models'
+    order."""
+
+    values, pick = np.asarray(values, float), np.asarray(pick)
+    out = []
+    for k, source in enumerate(sources):
+        own = values[np.asarray(where, bool) & (pick == k)]
+        own = own[np.isfinite(own)]
+        if len(own):
+            out.append((source, float(own.min()), float(own.max())))
+    return out
+
+
 def merged_spans(pairs) -> list[tuple[float, float]]:
     out: list[tuple[float, float]] = []
     for f, t in sorted(pairs):
@@ -430,6 +460,18 @@ def ip_columns(lines: list[IPLine], lateral_m: float, e, n):
         better = (np.abs(o) <= lateral_m) & (np.abs(o) < np.abs(offset))
         pick[better], station[better], offset[better] = k, s[better], o[better]
     return pick, station, offset
+
+
+def within_spread(lines: list[IPLine], pick, station) -> np.ndarray:
+    """Which columns their picked line (:func:`ip_columns`) reads inside its electrode spread,
+    the only stretch of a section the drill calculation reads."""
+
+    pick, station = np.asarray(pick), np.asarray(station, float)
+    inside = np.zeros(pick.shape, bool)
+    for k, line in enumerate(lines):
+        own = pick == k
+        inside[own] = (station[own] >= line.electrode_from) & (station[own] <= line.electrode_to)
+    return inside
 
 
 def ip_sample(lines: list[IPLine], pick, station, offset, z) -> dict[str, np.ndarray]:

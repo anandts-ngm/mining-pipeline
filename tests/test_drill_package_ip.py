@@ -144,25 +144,31 @@ def test_the_package_leaves_out_what_the_calculation_leaves_out(tmp_path):
     assert package - {("L1", None)} == calculation
 
 
-def test_a_hole_whose_panels_draw_a_joint_model_quotes_its_ip_from_it(tmp_path):
-    """AR-02's section, which no 2.5-D line reaches, draws the joint model beside L2; the hole
-    then quotes the joint model's own cells (30 mV/V above 900 m, 5 below), and its statements
-    name it. AR-01, beside L1's 2.5-D section, still quotes the section."""
+def _drawn(tmp_path, **changes):
+    """The synthetic run with the joint model of L1 and L2, its sections drawn and the joint
+    model taken into them, before any hole quotes it."""
 
-    from mining_pipeline.products.drill_package_ip import quote_joint_models
     from mining_pipeline.products.drill_package_joint import take_joint_models
     from mining_pipeline.products.drill_package_long import long_sections
     from mining_pipeline.products.drill_package_sections import prepare_drawing, section_for
 
-    S = _scene(*_run(tmp_path, joint=True), tmp_path / "cache")
+    S = _scene(*_run(tmp_path, joint=True, **changes), tmp_path / "cache")
     D = prepare_drawing(S)
     sections = {d["name"]: section_for(D, d) for d in S.designs}
     take_joint_models(D, list(sections.values()), long_sections(D))
-    designs = {d["name"]: d for d in S.designs}
-    near, beside_l1 = designs["AR-02"], designs["AR-01"]
+    return S, D, sections, {d["name"]: d for d in S.designs}
+
+
+def test_a_hole_no_2_5_d_line_reaches_quotes_the_joint_model(tmp_path):
+    """AR-02, which no 2.5-D line's electrode spread reaches, quotes the joint model's own cells
+    beside L2 (30 mV/V above 900 m, 5 below), and its statements name it."""
+
+    from mining_pipeline.products.drill_package_ip import quote_joint_models
+
+    S, D, sections, designs = _drawn(tmp_path)
+    near = designs["AR-02"]
     assert not np.isfinite(near["values"]["charge_q"]).any()
-    kept = list(beside_l1["expect"])
-    quote_joint_models(D, sections)
+    quote_joint_models(D)
     v = near["values"]
     # The model's top cells end at 1,000 m, below AR-02's collar, so the hole's first metres
     # lie above every cell and quote nothing.
@@ -178,8 +184,87 @@ def test_a_hole_whose_panels_draw_a_joint_model_quotes_its_ip_from_it(tmp_path):
         item["statement"].startswith("joint 3-D ip-3d IP model") for item in charge
     )
     assert any("joint 3-D ip-3d; chargeable from 17.5 mV/V" in line for line in near["expect"])
-    assert near["ip_sources"] is sections["AR-02"].ip_sources
-    assert beside_l1["expect"] == kept and "ip_sources" not in beside_l1
+    # The hole and its section share the fit's one source, after the package's 2.5-D lines.
+    assert near["ip_sources"][0] is S.ip_lines[0] and len(near["ip_sources"]) == 2
+    assert near["ip_sources"][-1] is sections["AR-02"].ip_sources[-1]
+
+
+def test_a_hole_past_a_line_s_spread_quotes_the_joint_model_beside_another_line(tmp_path):
+    """AR-01 runs east along L1 from station 150, past its last electrode at 180 and down
+    beneath L2. It reads L1's 2.5-D section where L1's electrode spread reaches it and, by the
+    calculation's rule, the joint model where it comes within 50 m of L2's electrodes, though
+    its section's other columns hold L1: each stretch is classed and named by its own model,
+    and the section draws the joint model in the same columns."""
+
+    from mining_pipeline.products.drill_package_ip import ip_stretches, quote_joint_models
+    from mining_pipeline.products.drill_package_joint import JointSource
+
+    S, D, sections, designs = _drawn(tmp_path)
+    d = designs["AR-01"]
+    before = {key: np.copy(d["values"][key]) for key in ("charge_q", "rho_q", "ip_pick")}
+    assert "ip_sources" not in d
+    quote_joint_models(D)
+    v = d["values"]
+    (line,) = S.ip_lines
+    assert d["ip_sources"][0] is line and isinstance(d["ip_sources"][1], JointSource)
+    on_line, beside = (np.asarray(v["ip_pick"]) == k for k in (0, 1))
+    assert on_line.any() and beside.any()
+    assert d["md"][on_line].max() < d["md"][beside].min()
+    # Where L1 reads the hole, its 2.5-D values stand as they were; beside L2 the hole quoted no
+    # IP before, though its section's IP panels drew L1.
+    for key in ("charge_q", "rho_q"):
+        np.testing.assert_array_equal(v[key][on_line], before[key][on_line])
+    assert (before["ip_pick"][beside] == -1).all()
+    assert not np.isfinite(before["charge_q"][beside]).any()
+    # Beside L2 the joint model's cells, all below 900 m here: 5 mV/V and 100 ohm m.
+    read = beside & np.isfinite(v["charge_q"])
+    assert read.any() and (d["z"][read] < 899.0).all()
+    assert v["charge_q"][read] == pytest.approx(5.0)
+    assert v["rho_q"][read] == pytest.approx(100.0)
+    assert (np.abs(v["ip_offset"][beside]) <= 50.0).all()
+    stretches = ip_stretches(d)
+    assert [item["model"] for item in stretches] == [
+        "L1 2.5-D IP model",
+        "joint 3-D ip-3d IP model",
+    ]
+    assert stretches[0]["to_m"] < stretches[1]["from_m"]
+    charge = [item for item in d["intervals"] if item["kind"] == "chargeability"]
+    assert {item["statement"] for item in charge} == {
+        "L1 2.5-D IP model, chargeable",
+        "joint 3-D ip-3d IP model, low",
+    }
+    # The section draws L1 in its first columns along the hole and the joint model past them.
+    sec = sections["AR-01"]
+    assert sec.ip_sources[0] is line and sec.ip_sources[1] is d["ip_sources"][1]
+    columns = {k: sec.fxs[np.asarray(sec.fine_pick) == k] for k in (0, 1)}
+    assert len(columns[0]) and len(columns[1]) and columns[0].max() < columns[1].min()
+    assert "L1 2.5-D model and joint 3-D ip-3d" in sec.ip_words["charge"]
+
+
+def test_a_joint_fit_s_recorded_weak_threshold_classes_the_hole(tmp_path):
+    """A joint run that records its weakly chargeable threshold classes the hole's stretches by
+    it; one written before records none, and half its chargeable threshold stands for it, as
+    the package says."""
+
+    from mining_pipeline.products.drill_package_ip import ip_reading_methods, quote_joint_models
+
+    S, D, _sections, designs = _drawn(tmp_path / "recorded", joint_weak=4.0)
+    quote_joint_models(D)
+    near = designs["AR-02"]
+    source = near["ip_sources"][-1]
+    assert source.weak_recorded and source.weak == 4.0
+    assert any("weakly chargeable from 4.0 mV/V" in line for line in near["expect"])
+    # 5 mV/V is weakly chargeable from 4.0 mV/V, where half of 17.5 would call it low.
+    charge = {item["statement"] for item in near["intervals"] if item["kind"] == "chargeability"}
+    assert "joint 3-D ip-3d IP model, weakly chargeable" in charge
+    assert not any("record no weakly chargeable" in item for item in ip_reading_methods(S))
+
+    S, D, _sections, designs = _drawn(tmp_path / "before")
+    quote_joint_models(D)
+    source = designs["AR-02"]["ip_sources"][-1]
+    assert not source.weak_recorded and source.weak == 8.75
+    (said,) = [item for item in ip_reading_methods(S) if "record no weakly chargeable" in item]
+    assert said.startswith("The runs of joint 3-D ip-3d were written before 20 November 2026")
 
 
 def test_the_hole_data_and_facts_of_a_joint_hole_quote_the_joint_model(tmp_path):
@@ -189,14 +274,26 @@ def test_the_hole_data_and_facts_of_a_joint_hole_quote_the_joint_model(tmp_path)
     spec, run = _run(tmp_path, joint=True)
     execute(spec, run, out, area="Test", declination_date="2026-10-28", dpi=30, hole_data=True)
     facts = json.loads((out / FACTS).read_text("utf-8"))
-    assert facts["joint_ip_quoted"] == {"AR-02": ["joint 3-D ip-3d"]}
+    assert facts["joint_ip_quoted"] == {
+        name: ["joint 3-D ip-3d"] for name in ("AR-01", "AR-02", "D-0003")
+    }
+    assert [item["model"] for item in facts["ip_stretches"]["AR-01"]] == [
+        "L1 2.5-D IP model",
+        "joint 3-D ip-3d IP model",
+    ]
     assert facts["ip_left_out"] == []
     assert facts["ip_lines"][0]["decision_use"] == "eligible"
     assert facts["joint_ip_models"][0]["decision_use"] == "eligible"
-    assert any(item.startswith("Holes whose IP panels draw a joint") for item in facts["methods"])
+    assert facts["joint_ip_models"][0]["fits"][0]["weakly_chargeable_mv_v"] is None
+    assert any(item.startswith("Holes reading a joint") for item in facts["methods"])
     folder = out / "package" / "Hole_Data" / "AR-02"
     along = pd.read_csv(folder / "AR-02_Values_Along_Hole_2.5m.csv", encoding="utf-8-sig")
     assert set(along["IP line read"].dropna()) == {"joint 3-D ip-3d"}
     assert (folder / "IP_ip-3d_Joint_3D_Model_Cells_within_200m.csv").is_file()
     assert (folder / "IP_ip-3d_Joint_3D_Inversion_Record.json").is_file()
     assert not list(folder.glob("IP_L1_*"))
+    # AR-01 reads both models, and its hole data holds both.
+    folder = out / "package" / "Hole_Data" / "AR-01"
+    along = pd.read_csv(folder / "AR-01_Values_Along_Hole_2.5m.csv", encoding="utf-8-sig")
+    assert set(along["IP line read"].dropna()) == {"L1", "joint 3-D ip-3d"}
+    assert list(folder.glob("IP_L1_*")) and list(folder.glob("IP_ip-3d_Joint_3D_*"))

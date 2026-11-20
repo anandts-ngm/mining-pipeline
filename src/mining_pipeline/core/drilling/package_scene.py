@@ -50,6 +50,8 @@ from mining_pipeline.core.drilling.package_models import (
     num,
     runs_of,
     sample_magnetics,
+    source_class_runs,
+    source_ranges,
     straight_trace,
     vertical,
 )
@@ -1361,9 +1363,19 @@ def design_expectations(S: PackageScene, d: dict) -> None:
         else np.zeros(len(md), bool)
     )
     # Quoted IP values are the model's cells the run counts (charge_q, rho_q); a stretch the
-    # section reaches whose every cell the run treats as unknown is quoted as not resolved.
+    # section reaches whose every cell the run treats as unknown is quoted as not resolved. Each
+    # point is read from its own model (``ip_pick`` into the hole's sources): a 2.5-D line's, or
+    # a joint 3-D model's where no line's electrode spread reaches it (``drill_package_ip``).
     charge, rho, ip_doi = v["charge_q"], v["rho_q"], v["doi_ip_index"]
     reached = np.isfinite(v["chargeability_mv_v"])
+    sources, pick = d.get("ip_sources") or S.ip_lines, v["ip_pick"]
+
+    def by_model(values, fmt) -> str:
+        found = source_ranges(values, zone, pick, sources)
+        if len(found) == 1:
+            return fmt(*found[0][1:])
+        return ", ".join(f"{fmt(lo, hi)} ({source.model_name})" for source, lo, hi in found)
+
     mag_doi = np.nan_to_num(v.get("mag_doi", np.full(len(md), np.nan)), nan=9.0)
     chi = np.where(mag_doi <= S.mag_doi_level, v.get("chi", np.nan), np.nan)
     d["chi_in_doi"] = chi
@@ -1372,18 +1384,14 @@ def design_expectations(S: PackageScene, d: dict) -> None:
 
     zone_values = []
     if zone.any():
-        if np.isfinite(charge[zone]).any():
-            zone_values.append(
-                f"chargeability {rng(np.nanmin(charge[zone]), np.nanmax(charge[zone]), '.1f', 'mV/V')}"
-            )
-        elif reached[zone].any():
-            zone_values.append("chargeability not resolved")
-        if np.isfinite(rho[zone]).any():
-            zone_values.append(
-                f"resistivity {rngv(np.nanmin(rho[zone]), np.nanmax(rho[zone]), 'rho', 'ohm m')}"
-            )
-        elif reached[zone].any():
-            zone_values.append("resistivity not resolved")
+        for quantity, values, fmt in (
+            ("chargeability", charge, lambda a, b: rng(a, b, ".1f", "mV/V")),
+            ("resistivity", rho, lambda a, b: rngv(a, b, "rho", "ohm m")),
+        ):
+            if np.isfinite(values[zone]).any():
+                zone_values.append(f"{quantity} {by_model(values, fmt)}")
+            elif reached[zone].any():
+                zone_values.append(f"{quantity} not resolved")
         if np.isfinite(chi[zone]).any():
             zone_values.append(
                 f"susceptibility {rngv(np.nanmin(chi[zone]), np.nanmax(chi[zone]), 'chi', 'SI')}"
@@ -1443,14 +1451,10 @@ def design_expectations(S: PackageScene, d: dict) -> None:
         )
     d["rocks"] = rocks
 
-    # Chargeability along the hole in the line's classes; susceptibility in its classes. The IP
-    # is the 2.5-D sections', or the joint models' where the hole's IP panels draw them.
-    picks = v["ip_pick"][np.isfinite(charge)]
-    sources = d.get("ip_sources") or S.ip_lines
-    line = sources[int(np.bincount(picks).argmax())] if len(picks) else None
-    charge_runs = class_runs(md, charge, [line.weak, line.chargeable], half, length) if line else []
-    for a, b, lo, hi, cls in charge_runs:
-        assert line is not None
+    # Chargeability along the hole in the classes of the model each stretch is read from;
+    # susceptibility in its classes.
+    charge_runs = source_class_runs(md, charge, pick, sources, half, length)
+    for a, b, lo, hi, cls, source in charge_runs:
         sel = (md >= a) & (md <= b)
         inside = (
             "; inside the IP depth of investigation"
@@ -1468,16 +1472,16 @@ def design_expectations(S: PackageScene, d: dict) -> None:
             b,
             "chargeability",
             f"{rng(lo, hi, '.1f', 'mV/V')}, {rho_words}{inside}",
-            f"{line.model_name}, {words}",
+            f"{source.model_name}, {words}",
         )
-    if line is not None:
-        for a, b in runs_of(reached & ~np.isfinite(charge), md):
+    for k, source in enumerate(sources):
+        for a, b in runs_of(reached & (pick == k) & ~np.isfinite(charge), md):
             add(
                 max(0.0, a - half),
                 min(length, b + half),
                 "chargeability",
                 "not resolved",
-                f"{line.model_name}, {line.unresolved}",
+                f"{source.model_name}, {source.unresolved}",
             )
     chi_runs = class_runs(md, chi, CHI_EDGES, half, length)
     for a, b, lo, hi, cls in chi_runs:
@@ -1570,7 +1574,8 @@ def design_expectations(S: PackageScene, d: dict) -> None:
                     f"{el} {rngv(s['min'], s['max'], 'rho', 'ppm')}" for el, s in d["soil"].items()
                 )
             )
-    chargeable = [(a, b, lo, hi) for a, b, lo, hi, cls in charge_runs if cls >= 1]
+    chargeable = [run for run in charge_runs if run[4] >= 1]
+    named = list({id(run[5]): run[5] for run in chargeable}.values())
     # Log statements quote the drilled holes nearest the target zone, as the section text lists them.
     nearby = [item["hole"] for item in d["nearest"]]
     pyrite_holes = []
@@ -1579,14 +1584,21 @@ def design_expectations(S: PackageScene, d: dict) -> None:
         if "pyrite (Fe)" in spans:
             a, b = spans["pyrite (Fe)"]
             pyrite_holes.append(f"{h['hole_id']} ({a:.0f}-{b:.0f} m)")
-    if chargeable and line is not None:
+    if chargeable:
         text = (
             "Pyrite (Fe) with the base-metal sulphides where the hole is chargeable: "
             + "; ".join(
-                f"{rng(lo, hi, '.1f', 'mV/V')} at {span(a, b)}" for a, b, lo, hi in chargeable
+                f"{rng(lo, hi, '.1f', 'mV/V')} at {span(a, b)}"
+                + (f" ({source.line_id})" if len(named) > 1 else "")
+                for a, b, lo, hi, _cls, source in chargeable
             )
-            + f" ({line.line_id}; chargeable from {line.chargeable:.1f} mV/V, weakly chargeable from "
-            f"{line.weak:.1f} mV/V)."
+            + " ("
+            + "; ".join(
+                f"{source.line_id}; chargeable from {source.chargeable:.1f} mV/V, weakly "
+                f"chargeable from {source.weak:.1f} mV/V"
+                for source in named
+            )
+            + ")."
         )
         if pyrite_holes:
             text += f" Pyrite is logged in {', '.join(pyrite_holes)}."
@@ -1643,7 +1655,6 @@ def design_expectations(S: PackageScene, d: dict) -> None:
     d["expect"] = lines
     d["minerals_short"] = "; ".join(minerals)
     d["values_short"] = "; ".join(x for x in values_short if x)
-    d["line"] = line
     if volume:
         r = volume["row"]
         sources = ", ".join(volume["sources"]) or "-"
