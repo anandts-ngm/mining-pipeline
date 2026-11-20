@@ -129,6 +129,16 @@ def _base(settings, mesh, active, prepared, *, depth=100.0):
     )
 
 
+@pytest.fixture
+def ample_memory(monkeypatch):
+    """Memory for every worker a test asks for, so the workers it compares do start, whatever
+    else the machine is running; a worker on these blocks holds under 1 GB."""
+
+    from mining_pipeline.core import resource_budget
+
+    monkeypatch.setattr(resource_budget, "available_memory_bytes", lambda: 64 * GIB)
+
+
 def _assert_same_fits(one, two):
     """Two schedules' base fits and pair, bit for bit."""
 
@@ -146,7 +156,7 @@ def _assert_same_fits(one, two):
         np.testing.assert_array_equal(two_fields[name], values)
 
 
-def test_members_fitted_side_by_side_are_the_members_fitted_one_after_another():
+def test_members_fitted_side_by_side_are_the_members_fitted_one_after_another(ample_memory):
     mesh, active, prepared = _block()
     serial = CampaignSettings(target_epsg=32649, inversion_max_iterations=5)
     side_by_side = CampaignSettings(
@@ -170,7 +180,7 @@ def test_members_fitted_side_by_side_are_the_members_fitted_one_after_another():
             np.testing.assert_array_equal(two_fields[kind][name], values)
 
 
-def test_base_fits_side_by_side_are_the_base_fits_one_after_another():
+def test_base_fits_side_by_side_are_the_base_fits_one_after_another(ample_memory):
     mesh, active, prepared = _block()
     common: dict[str, Any] = {
         "target_epsg": 32649,
@@ -196,7 +206,7 @@ def test_base_fits_side_by_side_are_the_base_fits_one_after_another():
     _assert_same_fits(one, two)
 
 
-def test_a_fit_is_the_same_bit_for_bit_however_many_fits_run_beside_it():
+def test_a_fit_is_the_same_bit_for_bit_however_many_fits_run_beside_it(ample_memory):
     """At this size the BLAS pool splits the products between its threads, and a fit's
     numbers follow the pool's size. Each fit holds it to ``inversion_blas_threads`` wherever it
     runs, so one after another in this process, whose pool starts at whatever size its
