@@ -94,6 +94,7 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
             **(
                 {"ip_volumes": geophysics["ip"]["volumes"]} if "volumes" in geophysics["ip"] else {}
             ),
+            "ip_left_out": geophysics["ip"]["left_out"],
             "ip_members": len(geophysics["ip"]["members"]),
             "magnetic_scopes": geophysics["magnetics"]["scopes"],
             "posterior": geophysics["posterior"],

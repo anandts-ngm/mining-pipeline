@@ -31,7 +31,6 @@ from mining_pipeline.core.drilling.package_models import (
     ip_columns,
     nice,
     num,
-    rho_at_bound,
     sample_magnetics,
     vertical,
 )
@@ -184,7 +183,7 @@ def prepare_ip_lines(D: PackageDrawing) -> None:
     for L in D.scene.ip_lines:
         cells = L.model.cells
         L.display["cells"] = section_cells(cells)
-        L.display["pinned_cells"] = int(rho_at_bound(L, cells.resistivity_ohm_m).sum())
+        L.display["pinned_cells"] = int(L.set_aside.by_rule["at_resistivity_bound"].sum())
         ip_doi_surfaces(D, L)
         line_norms(D, L)
 

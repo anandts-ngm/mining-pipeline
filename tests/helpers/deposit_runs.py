@@ -122,15 +122,17 @@ def catalogue_with_library(folder: Path, document: dict[str, Any] | None = None)
     return path
 
 
-def hypotheses_run(folder: Path, licence_path: Path, targets, selected=None) -> Path:
+def hypotheses_run(folder: Path, licence_path: Path, targets, selected=None, cells=None) -> Path:
     """A deposit-hypotheses run of ``targets`` (``(kind, name, area, polygon, top, base,
     {evidence: levels})``), written by the operation's own product writer, with the operation
     facts a sealed run carries. ``selected`` names, for a body, the kind of evidence it was
     drawn for and the levels that implies; what it shows of that kind is scored given them, as
-    the operation scores it."""
+    the operation scores it. ``cells`` gives a body its own cells, by name: the cell centres
+    (easting, northing, elevation) and their size; a body it does not name has none."""
 
     from mining_pipeline.core.interpretation.deposit_evidence import Target
 
+    held = cells or {}
     return _scored_run(
         folder,
         licence_path,
@@ -145,6 +147,8 @@ def hypotheses_run(folder: Path, licence_path: Path, targets, selected=None) -> 
                     top,
                     base,
                     {"method": "test"},
+                    points=held[name][0] if name in held else None,
+                    cell_m=held[name][1] if name in held else 0.0,
                     selected=(selected or {}).get(name, {}),
                 ),
                 levels,

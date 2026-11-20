@@ -15,6 +15,9 @@ Written to ``package/`` beside the operation's records, the way every package wr
   weight (one over the observed members of its family, one elsewhere), its ratio to the mean
   over the models and to barren ground's, with the basis of the row it came from;
 - ``<stem>.xlsx``: the same tables in one workbook;
+- ``<stem>_Body_Cells.parquet``: each body's own cells (``target``, cell centre ``easting``,
+  ``northing``, ``elevation_m`` and ``cell_m``), the body inventory's cells the run scored, which
+  ``drilling.deposit-check`` reads a hole against;
 - ``<stem>_Summary.md``: a short reading of each area;
 - ``<stem>_Facts.json``, ``<stem>_Sources.csv``, ``<stem>.qgz`` and ``<stem>_Index.json``.
 
@@ -33,6 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
@@ -65,6 +69,9 @@ SUMMARY_CONTRIBUTIONS = 3
 #: its Bayes factor against barren ground.
 WEIGHT = "relative_weight"
 BAYES_FACTOR = "bayes_factor_vs_barren"
+#: The file beside the package's GeoPackage holding each body's own cells, after its stem.
+BODY_CELLS = "_Body_Cells.parquet"
+BODY_CELL_COLUMNS = ("target", "easting", "northing", "elevation_m", "cell_m")
 
 
 def _levels(levels) -> str:
@@ -343,7 +350,9 @@ def _summary(project: str, compiled, results) -> str:
 class HypothesesRun:
     """A finished ``interpretation.deposit-hypotheses`` run as its package wrote it: every
     model's relative weight per target (``rankings``, areas and bodies alike, with ``kind``), the
-    ``areas`` and ``bodies`` layers, and its facts."""
+    ``areas`` and ``bodies`` layers, and its facts. ``body_cells`` holds each body's own cells
+    (:data:`BODY_CELL_COLUMNS`); a run written before 20 November 2026 wrote none, and is read
+    with ``None``."""
 
     folder: Path
     run_id: str
@@ -351,6 +360,7 @@ class HypothesesRun:
     rankings: pd.DataFrame
     areas: Any
     bodies: Any
+    body_cells: pd.DataFrame | None = None
 
     def posteriors(self, target: str, kind: str | None = None) -> dict[str, float]:
         """Each model's posterior at ``target`` (of ``kind``, ``area`` or ``body``, where one is
@@ -417,6 +427,7 @@ def read_results(folder: Path) -> HypothesesRun:
     layers = {
         name: gpd.read_file(package / f"{stem}.gpkg", layer=name) for name in ("areas", "bodies")
     }
+    cells = package / f"{stem}{BODY_CELLS}"
     return HypothesesRun(
         folder=folder,
         run_id=run_id,
@@ -424,6 +435,34 @@ def read_results(folder: Path) -> HypothesesRun:
         rankings=pd.concat(frames, ignore_index=True),
         areas=layers["areas"],
         bodies=layers["bodies"],
+        body_cells=pd.read_parquet(cells) if cells.is_file() else None,
+    )
+
+
+def _body_cells(results) -> pd.DataFrame:
+    """Every body target's own cells, as the body inventory painted them; a body that carries
+    none (``Target.points``) has no row."""
+
+    frames = []
+    for target, _observations, _scored in results:
+        if target.kind != "body" or target.points is None:
+            continue
+        points = np.asarray(target.points, float).reshape(-1, 3)
+        frames.append(
+            pd.DataFrame(
+                {
+                    "target": target.name,
+                    "easting": points[:, 0],
+                    "northing": points[:, 1],
+                    "elevation_m": points[:, 2],
+                    "cell_m": float(target.cell_m),
+                }
+            )
+        )
+    return (
+        pd.concat(frames, ignore_index=True)
+        if frames
+        else pd.DataFrame(columns=list(BODY_CELL_COLUMNS))
     )
 
 
@@ -483,6 +522,7 @@ def write_results(
         files=files,
     )
     write_workbook(folder / f"{stem}.xlsx", tables)
+    _body_cells(results).to_parquet(folder / f"{stem}{BODY_CELLS}", index=False)
     atomic_bytes(
         folder / f"{stem}_Summary.md", _summary(project, compiled, results).encode("utf-8")
     )

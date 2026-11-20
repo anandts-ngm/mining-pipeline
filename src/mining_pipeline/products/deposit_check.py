@@ -19,6 +19,9 @@ Written to ``package/`` beside the operation's records, the way every package wr
   the log Bayes factors against both and their sums over the holes so far
   (``deposit_check.reference_check``); ``tables/fences.csv`` and
   ``tables/readings_by_hole.csv``: the core pXRF fences and the readings judged against them;
+  with a deposit-hypotheses run, ``tables/body_crossings.csv``: every stretch of a hole inside a
+  body, from and to along the hole, read through the body's own cells or, for a body that
+  records none, through the prism of its footprint between its top and base;
 - ``<stem>.xlsx``, ``<stem>_Summary.md``, ``<stem>_Facts.json``, ``<stem>_Sources.csv``,
   ``<stem>.qgz`` and ``<stem>_Index.json``.
 
@@ -393,11 +396,15 @@ def write_check(
     judged: pd.DataFrame,
     runs: Mapping[str, str | None],
     provenance: tuple[Sequence[Any], Sequence[Any]],
+    crossings: pd.DataFrame | None = None,
+    crossing: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write every output of the check to ``output/package`` and return the facts.
 
     ``references`` is ``deposit_check.reference_check``'s table over the holes in the order
-    ``order_basis`` states."""
+    ``order_basis`` states. With a deposit-hypotheses run, ``crossings`` is every stretch of a
+    hole inside one of its bodies (``deposit_check.body_crossings``), tabled as
+    ``body_crossings``, and ``crossing`` how the bodies were read, in the facts."""
 
     from mining_pipeline.products.workbooks import write_workbook
     from mining_pipeline.strict_json import dump_json, finite_or_none
@@ -408,6 +415,8 @@ def write_check(
     labels = {key: item["label"] for key, item in compiled.model.hypotheses.items()}
     tables = _tables(evidence, comparisons, compiled, judged, fences)
     tables["models_vs_references"] = references
+    if crossings is not None:
+        tables["body_crossings"] = crossings
     against = _against_references(references)
     falsified = _falsified(against)
     found, files = provenance
@@ -464,6 +473,7 @@ def write_check(
         },
         "predictions": len(comparisons),
         "verdicts": verdicts,
+        **({"body_crossings": dict(crossing)} if crossing is not None else {}),
         "references": {
             "basis": REFERENCE_BASIS,
             "order": list(dict.fromkeys(references["hole_id"].astype(str))),
