@@ -180,6 +180,27 @@ def source_ranges(values, where, pick, sources) -> list[tuple[Any, float, float]
     return out
 
 
+def source_words(values, where, pick, sources, fmt: Callable[[float, float], str]) -> str:
+    """``fmt``'s words for the range of ``values`` where ``where`` holds, each IP model's range
+    named after it where they are read from several (:func:`source_ranges`)."""
+
+    found = source_ranges(values, where, pick, sources)
+    if len(found) == 1:
+        return fmt(*found[0][1:])
+    return ", ".join(f"{fmt(lo, hi)} ({source.model_name})" for source, lo, hi in found)
+
+
+def threshold_words(sources) -> str:
+    """Each IP model's chargeable and weakly chargeable thresholds, as a hole's statements name
+    them."""
+
+    return "; ".join(
+        f"{source.line_id}; chargeable from {source.chargeable:.1f} mV/V, weakly chargeable "
+        f"from {source.weak:.1f} mV/V"
+        for source in sources
+    )
+
+
 def merged_spans(pairs) -> list[tuple[float, float]]:
     out: list[tuple[float, float]] = []
     for f, t in sorted(pairs):

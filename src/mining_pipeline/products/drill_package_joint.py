@@ -7,10 +7,11 @@ own colour stretch, so one colour is one value in both. A hole section draws a j
 its IP panels where the model's lines reach it and no 2.5-D line's electrode spread does, beside
 the 2.5-D lines elsewhere, as the hole quotes them (``drill_package_ip``); a long section through
 a target volume draws one only where no 2.5-D line reaches it at all. Each fit is drawn on its
-own stretch over the cells the package draws inside its depth of investigation. The model is drawn as the IP 3-D package draws it
-(``ip_section_display.volume_fields``): interpolated linearly between the centres of the cells the
-section cuts, resistivity in log10, each column's uppermost cell drawn up to the ground, and run
-flush to the panel past its last cells as every panel is (``drill_package_sections.draw_panel``).
+own stretch over the cells the package draws inside its depth of investigation. The model is
+drawn as the IP 3-D package draws it (``ip_section_display.volume_fields``): interpolated
+linearly between the centres of the cells the section cuts, resistivity in log10, each column's
+uppermost cell drawn up to the ground, and run flush to the panel past its last cells as every
+panel is (``drill_package_sections.draw_panel``).
 """
 
 from __future__ import annotations
@@ -123,9 +124,10 @@ def joint_source(D: PackageDrawing, k: int, volume) -> JointSource:
 
 def take_joint_models(D: PackageDrawing, sections: list[Section], longs: list[LongSection]) -> None:
     """Draw the specification's joint 3-D models into the package's sections: a joint page per
-    model holding each long section's IP line (``LongSection.joints``), and the IP panels of
-    every other section no 2.5-D line reaches, where a joint model's lines do. Each model's
-    cells are read once for every section, as the drill calculation reads them."""
+    model holding each long section's IP line (``LongSection.joints``), the IP panels of each
+    hole's section where a joint model's lines reach it and no 2.5-D line's electrode spread
+    does, and those of a long section through a target volume that no 2.5-D line reaches. Each
+    model's cells are read once for every section, as the drill calculation reads them."""
 
     S = D.scene
     if not S.joint_models:
@@ -392,12 +394,13 @@ def joint_methods(D: PackageDrawing) -> list[str]:
         "flush past their last cells as every panel is. A long section along a line the model "
         "holds has a page of the model's chargeability after the line's 2.5-D chargeability and "
         "one of its resistivity after the line's resistivity, on the line's own stretch; a "
-        "section no 2.5-D line reaches draws the model in its IP panels where the model's lines "
-        "reach it, each fit on one stretch over the 2nd to 98th percentiles of the cells the "
-        "package draws inside its DOI, the cells the run marked held at a bound left out. The "
-        "DOI line is the 3-D model's own index (sensitivity where written) at "
-        f"{S.ip_doi_level:g}, by the sections' rule; the dashed contour is the fit's chargeable "
-        "threshold."
+        "hole's section draws the model in its IP panels where the model's lines reach it and "
+        "no 2.5-D line's electrode spread does, beside the 2.5-D lines elsewhere, and a long "
+        "section through a target volume where no 2.5-D line reaches it, each fit on one "
+        "stretch over the 2nd to 98th percentiles of the cells the package draws inside its "
+        "DOI, the cells the run marked held at a bound left out. The DOI line is the 3-D "
+        f"model's own index (sensitivity where written) at {S.ip_doi_level:g}, by the sections' "
+        "rule; each model's columns are contoured at its own chargeable threshold."
     ]
 
 

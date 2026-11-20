@@ -51,8 +51,9 @@ from mining_pipeline.core.drilling.package_models import (
     runs_of,
     sample_magnetics,
     source_class_runs,
-    source_ranges,
+    source_words,
     straight_trace,
+    threshold_words,
     vertical,
 )
 from mining_pipeline.core.drilling.package_plans import RunPlans, drawn_designs, read_plans
@@ -1370,12 +1371,6 @@ def design_expectations(S: PackageScene, d: dict) -> None:
     reached = np.isfinite(v["chargeability_mv_v"])
     sources, pick = d.get("ip_sources") or S.ip_lines, v["ip_pick"]
 
-    def by_model(values, fmt) -> str:
-        found = source_ranges(values, zone, pick, sources)
-        if len(found) == 1:
-            return fmt(*found[0][1:])
-        return ", ".join(f"{fmt(lo, hi)} ({source.model_name})" for source, lo, hi in found)
-
     mag_doi = np.nan_to_num(v.get("mag_doi", np.full(len(md), np.nan)), nan=9.0)
     chi = np.where(mag_doi <= S.mag_doi_level, v.get("chi", np.nan), np.nan)
     d["chi_in_doi"] = chi
@@ -1389,7 +1384,7 @@ def design_expectations(S: PackageScene, d: dict) -> None:
             ("resistivity", rho, lambda a, b: rngv(a, b, "rho", "ohm m")),
         ):
             if np.isfinite(values[zone]).any():
-                zone_values.append(f"{quantity} {by_model(values, fmt)}")
+                zone_values.append(f"{quantity} {source_words(values, zone, pick, sources, fmt)}")
             elif reached[zone].any():
                 zone_values.append(f"{quantity} not resolved")
         if np.isfinite(chi[zone]).any():
@@ -1592,13 +1587,7 @@ def design_expectations(S: PackageScene, d: dict) -> None:
                 + (f" ({source.line_id})" if len(named) > 1 else "")
                 for a, b, lo, hi, _cls, source in chargeable
             )
-            + " ("
-            + "; ".join(
-                f"{source.line_id}; chargeable from {source.chargeable:.1f} mV/V, weakly "
-                f"chargeable from {source.weak:.1f} mV/V"
-                for source in named
-            )
-            + ")."
+            + f" ({threshold_words(named)})."
         )
         if pyrite_holes:
             text += f" Pyrite is logged in {', '.join(pyrite_holes)}."
