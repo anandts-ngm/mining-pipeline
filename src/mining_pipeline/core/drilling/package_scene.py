@@ -36,18 +36,18 @@ from mining_pipeline.core.drilling.design_records import (
     run_elements,
     sulphides,
 )
+from mining_pipeline.core.drilling.package_ip import read_ip_models
 from mining_pipeline.core.drilling.package_models import (
     CHI_EDGES,
     Grid3D,
     IPLine,
+    IPModel,
     admitted_cells,
     class_runs,
     ip_columns,
-    ip_pinned,
     ip_sample,
     nice,
     num,
-    read_ip_line,
     runs_of,
     sample_magnetics,
     straight_trace,
@@ -56,7 +56,7 @@ from mining_pipeline.core.drilling.package_models import (
 from mining_pipeline.core.drilling.package_plans import RunPlans, drawn_designs, read_plans
 from mining_pipeline.core.drilling.package_surveys import read_survey_designs
 from mining_pipeline.core.drilling.package_trenches import read_trench_designs
-from mining_pipeline.core.drilling.package_volumes import JointModel, read_joint_models
+from mining_pipeline.core.drilling.package_volumes import JointModel
 from mining_pipeline.core.drilling.trench_tables import endpoint_trenches, trench_id, trench_zones
 
 __all__ = ["PackageScene", "PackageSettings", "load_scene"]
@@ -198,6 +198,9 @@ class PackageScene:
     ip_doi_words: str
     ip_lines: list[IPLine]
     joint_models: list[JointModel]
+    #: The listed sections and joint models the drill calculation leaves out, with why
+    #: (``package_ip.read_ip_models``).
+    ip_left_out: list[dict[str, Any]]
     mag_doi_level: float
     mag_paths: list[Path]
     mag_names: list[str]
@@ -402,8 +405,7 @@ def load_scene(
     ]
     _read_targets(S)
     _read_geology(S)
-    _read_ip_lines(S)
-    S.joint_models = read_joint_models(S.spec, S.resolve, S.inputs)
+    read_ip_models(S)
     _read_magnetics(S)
     _build_volumes(S)
     _read_extent_layers(S)
@@ -555,44 +557,6 @@ def _read_geology(S: PackageScene) -> None:
     for code, cls in S.unit_classes.items():
         S.unit_of_class.setdefault(cls, code)
     S.inputs.append(("geological model classes", S.run / "02_geology/Geology_Classes.npz", True))
-
-
-def _read_ip_lines(S: PackageScene) -> None:
-    import pyogrio
-
-    ip = S.spec.get("geophysics", {}).get("ip", {})
-    S.lateral = float(ip.get("lateral_support_m", 50.0))
-    S.ip_doi_level = float(ip.get("doi_threshold", 0.4))
-    S.ip_lines = []
-
-    def read_stations(path, layer):
-        S.inputs.append(("IP line support", Path(path), False))
-        return pyogrio.read_dataframe(S.private_copy(Path(path)), layer=layer)
-
-    for pattern in ip.get("section_models", []):
-        for name in sorted(glob.glob(str(S.resolve(pattern)))):
-            path = Path(name)
-            line = read_ip_line(path, S.ground, S.lateral, S.ip_doi_level, read_stations)
-            S.ip_lines.append(line)
-            S.inputs += [
-                (f"IP model ({line.line_id}, 2.5-D)", path, True),
-                (
-                    f"IP metadata ({line.line_id})",
-                    path.with_name(path.name.replace("_Model_v01.parquet", "_Metadata_v01.json")),
-                    False,
-                ),
-            ]
-    S.ip_member_doi = str(ip.get("member_doi", "member_sensitivity"))
-    S.ip_doi_label = {
-        "base_judged_ip": "chargeability index",
-        "base_judged": "both indices",
-        "member_sensitivity": "sensitivity DOI",
-    }.get(S.ip_member_doi, S.ip_member_doi)
-    S.ip_doi_words = {
-        "base_judged_ip": "chargeability-pair index is",
-        "base_judged": "chargeability and DC indices are",
-        "member_sensitivity": "sensitivity indices are",
-    }.get(S.ip_member_doi, f"{S.ip_member_doi} index is")
 
 
 def _read_magnetics(S: PackageScene) -> None:
@@ -855,16 +819,12 @@ def trace_values(S: PackageScene, e, n, z) -> dict[str, np.ndarray]:
     pick, station, offset = ip_columns(S.ip_lines, S.lateral, e, n)
     values.update(ip_sample(S.ip_lines, pick, station, offset, z))
     values["ip_pick"], values["ip_offset"] = pick, offset
-    # The values quoted along a hole leave out the IP cells the drill calculation treats as
-    # unknown: outside the line's electrode span, or held at an inversion bound. The model's own
-    # value stays in the table beside them.
-    in_span = np.zeros(len(pick), bool)
-    for k, line in enumerate(S.ip_lines):
-        sel = pick == k
-        in_span[sel] = (station[sel] >= line.electrode_from) & (station[sel] <= line.electrode_to)
-    pinned = ip_pinned(S.ip_lines, pick, values["chargeability_mv_v"], values["resistivity_ohm_m"])
-    values["ip_at_bound"] = (pick >= 0) & pinned
-    values["ip_unknown"] = (pick >= 0) & (pinned | ~in_span)
+    # The values quoted along a hole leave out the IP cells the drill calculation sets aside
+    # (``section_cells``): outside the line's electrode span, or held at an inversion bound. The
+    # model's own value stays in the table beside them.
+    outside, held = (np.nan_to_num(values.pop(name)) > 0.5 for name in IPModel.SET_ASIDE)
+    values["ip_at_bound"] = (pick >= 0) & held
+    values["ip_unknown"] = (pick >= 0) & (held | outside)
     for name, key in (("chargeability_mv_v", "charge_q"), ("resistivity_ohm_m", "rho_q")):
         values[key] = np.where(values["ip_unknown"], np.nan, values[name])
     return values
@@ -1483,9 +1443,11 @@ def design_expectations(S: PackageScene, d: dict) -> None:
         )
     d["rocks"] = rocks
 
-    # Chargeability along the hole in the line's classes; susceptibility in its classes.
+    # Chargeability along the hole in the line's classes; susceptibility in its classes. The IP
+    # is the 2.5-D sections', or the joint models' where the hole's IP panels draw them.
     picks = v["ip_pick"][np.isfinite(charge)]
-    line = S.ip_lines[int(np.bincount(picks).argmax())] if len(picks) else None
+    sources = d.get("ip_sources") or S.ip_lines
+    line = sources[int(np.bincount(picks).argmax())] if len(picks) else None
     charge_runs = class_runs(md, charge, [line.weak, line.chargeable], half, length) if line else []
     for a, b, lo, hi, cls in charge_runs:
         assert line is not None
@@ -1506,7 +1468,7 @@ def design_expectations(S: PackageScene, d: dict) -> None:
             b,
             "chargeability",
             f"{rng(lo, hi, '.1f', 'mV/V')}, {rho_words}{inside}",
-            f"{line.line_id} 2.5-D IP model, {words}",
+            f"{line.model_name}, {words}",
         )
     if line is not None:
         for a, b in runs_of(reached & ~np.isfinite(charge), md):
@@ -1515,8 +1477,7 @@ def design_expectations(S: PackageScene, d: dict) -> None:
                 min(length, b + half),
                 "chargeability",
                 "not resolved",
-                f"{line.line_id} 2.5-D IP model, cells held at an inversion bound or outside the "
-                "electrode spread",
+                f"{line.model_name}, {line.unresolved}",
             )
     chi_runs = class_runs(md, chi, CHI_EDGES, half, length)
     for a, b, lo, hi, cls in chi_runs:

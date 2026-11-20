@@ -63,6 +63,23 @@ class JointSource:
     caption: dict[str, str] = field(default_factory=dict)
     note: str = ""
 
+    #: Why a stretch of a hole quotes no value of it.
+    unresolved = "cells its run held at an inversion bound"
+
+    @property
+    def model_name(self) -> str:
+        """The model as the package's statements name it."""
+
+        return f"{self.line_id} IP model"
+
+    @property
+    def weak(self) -> float:
+        """The fit's weakly chargeable threshold. A joint fit records none, so half its
+        chargeable threshold stands for it, as for a section that records none
+        (``package_models.read_ip_line``)."""
+
+        return self.chargeable / 2
+
 
 @dataclass
 class _Job:
@@ -371,6 +388,7 @@ def joint_facts(D: PackageDrawing, longs: list[LongSection], sections: list[Sect
         {
             "run": model.run_id,
             "path": str(model.path),
+            **model.decision,
             "fits": [
                 {
                     "scope": volume.scope,
