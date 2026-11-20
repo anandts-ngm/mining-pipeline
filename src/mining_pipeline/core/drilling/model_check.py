@@ -313,14 +313,28 @@ def ip_line_series(
 
 def ip_volume_series(
     path, points: np.ndarray, doi_level: float, metadata: dict
-) -> list[ModelSeries]:
+) -> tuple[list[ModelSeries], dict]:
     """Chargeability and resistivity of a 3-D IP model at ``points``, read as the 2.5-D sections
-    are: a cell its inversion held at a bound (``metadata``'s fit bounds) is unknown, and a value
-    without a DOI index is not inside the depth of investigation. Chargeability is judged at the
-    threshold the run recorded (``chargeable_threshold_mv_v``); a run that recorded none is
-    judged, as a section is, at the 90th percentile of its in-core cells inside the DOI (of all of
-    them where the model holds no DOI index)."""
+    are, fit by fit, and what the reading set aside.
 
+    A cell its inversion held at a resistivity bound or the chargeability ceiling is unknown. It
+    is read from the cells the run marked, each chargeability fit by its own bounds, by the rule
+    the drill calculation reads them by (``section_cells.volume_set_aside``); a model written
+    before the runs marked them (9 November 2026) is read by its record's bounds. A value without
+    a DOI index is not inside the depth of investigation. Each sample's chargeability is judged at
+    the threshold the run recorded for the chargeability fit whose ground holds it
+    (``ip.contracts.chargeability_views``: ``chargeable_threshold_mv_v``), so a model of several
+    decay windows is read whole; a run that recorded none is judged, as a section is, at the 90th
+    percentile of its in-core cells inside the DOI (of all of them where the model holds no DOI
+    index). The record counts, of the samples the model reaches, those each rule set aside, and
+    gives each fit's threshold."""
+
+    from mining_pipeline.core.interpretation.section_cells import (
+        CHARGEABILITY_AT_BOUND,
+        RESISTIVITY_AT_BOUND,
+        volume_set_aside,
+    )
+    from mining_pipeline.core.ip.contracts import CHARGEABILITY_GROUP_FIELD, chargeability_views
     from mining_pipeline.core.ip.model_support import at_bound, member_bounds
 
     def own_threshold(fields: dict[str, np.ndarray]) -> float:
@@ -339,23 +353,50 @@ def ip_volume_series(
             "doi_ip": ("sensitivity_doi_ip_index", "doi_ip_index"),
             "doi_dc": ("sensitivity_doi_dc_index", "doi_dc_index"),
             "core": ("in_core",),
+            "fit": (CHARGEABILITY_GROUP_FIELD,),
+            RESISTIVITY_AT_BOUND: (RESISTIVITY_AT_BOUND,),
+            CHARGEABILITY_AT_BOUND: (CHARGEABILITY_AT_BOUND,),
         },
         per_model=own_threshold,
     )["all"]
-    recorded = metadata.get("chargeable_threshold_mv_v")
-    chargeable = float(recorded) if recorded is not None else float(sampled["per_model"][0])
     charge, rho = sampled["charge"], sampled["rho"]
-    bounds = member_bounds({"dc_fit": metadata.get("dc", {}), "ip_fit": metadata.get("ip", {})})
-    unknown = np.zeros(len(points), bool)
-    if bounds is not None:
-        unknown = np.asarray(at_bound(rho, bounds.resistivity_ohm_m), bool) | np.asarray(
-            at_bound(charge, bounds.chargeability_mv_v), bool
-        )
-    part = np.where(sampled["model"] >= 0, "IP_3D", "").astype(object)
+    reached = sampled["model"] >= 0
+    fit = np.where(np.isfinite(sampled["fit"]), sampled["fit"], 1.0)
+    chargeable = np.full(len(points), np.nan)
+    part = np.full(len(points), "", dtype=object)
+    thresholds = {}
+    for view in chargeability_views(metadata):
+        own = reached & (fit == int(view["chargeability_group"]))
+        recorded = view.get("chargeable_threshold_mv_v")
+        level = float(recorded) if recorded is not None else float(sampled["per_model"][0])
+        thresholds[str(view["chargeability_scope"])] = level
+        chargeable[own] = level
+        part[own] = str(view["chargeability_scope"])
+    # The runs mark the held cells beside their record of the cells held at the ceiling.
+    if "chargeability_held_at_bound" in metadata:
+        aside = volume_set_aside(sampled, len(points))
+        unknown, basis = aside.cells, "cells the run marked held at a bound"
+        counts = aside.counts(reached)
+    else:
+        bounds = member_bounds({"dc_fit": metadata.get("dc", {}), "ip_fit": metadata.get("ip", {})})
+        held = {
+            "at_resistivity_bound": np.zeros(len(points), bool),
+            "at_chargeability_bound": np.zeros(len(points), bool),
+        }
+        if bounds is not None:
+            held = {
+                "at_resistivity_bound": np.asarray(at_bound(rho, bounds.resistivity_ohm_m), bool),
+                "at_chargeability_bound": np.asarray(
+                    at_bound(charge, bounds.chargeability_mv_v), bool
+                ),
+            }
+        unknown = np.logical_or.reduce(list(held.values()))
+        basis = "the record's bounds" if bounds is not None else "no bounds recorded"
+        counts = {rule: int((reached & mask).sum()) for rule, mask in held.items()}
     out = []
     for quantity, value, doi, limit in (
         ("chargeability_mv_v", charge, sampled["doi_ip"], chargeable),
-        ("resistivity_ohm_m", rho, sampled["doi_dc"], np.nan),
+        ("resistivity_ohm_m", rho, sampled["doi_dc"], np.full(len(points), np.nan)),
     ):
         out.append(
             ModelSeries(
@@ -364,11 +405,17 @@ def ip_volume_series(
                 value=np.where(unknown, np.nan, value),
                 doi=doi,
                 inside=np.isfinite(doi) & (doi <= doi_level),
-                threshold=np.full(len(points), limit, float),
+                threshold=limit,
                 part=part,
             )
         )
-    return out
+    record = {
+        "samples_reached": int(reached.sum()),
+        "held_at_bound_read_from": basis,
+        "set_aside_samples": counts,
+        "chargeable_threshold_mv_v": thresholds,
+    }
+    return out, record
 
 
 def _logged(features: pd.DataFrame, samples: pd.DataFrame, names) -> tuple[np.ndarray, np.ndarray]:

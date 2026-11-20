@@ -20,6 +20,7 @@ import numpy as np
 
 from mining_pipeline.core.geology.geological_model import CAVEAT as CAVEAT_GEO
 from mining_pipeline.core.interpretation.target_geometry import DEPTH_TO_TOP_MEANING
+from mining_pipeline.core.interpretation.target_table import is_ip3d_target
 from mining_pipeline.core.ip.contracts import DOI_DISPLAY_THRESHOLD
 from mining_pipeline.core.ip.geometry import POLE_POLE_DEPTH_FRACTION
 from mining_pipeline.core.ip.inversion_2d import CAVEAT as CAVEAT_IP
@@ -198,10 +199,11 @@ _CAPTION_TOP, _CAPTION_BOTTOM = 280.0, 192.0
 
 
 def body_method(target_id: str) -> str | None:
-    """``MVI``, ``SCALAR`` or ``IP3D`` from a target id such as ``B02-MVI-03`` or ``IP3D-01``."""
+    """``MVI``, ``SCALAR`` or ``IP3D`` from a target id such as ``B02-MVI-03``, ``IP3D-01`` or
+    ``IP3D2-01`` (a joint model's second chargeability fit)."""
 
     parts = str(target_id).split("-")
-    if parts[0] == "IP3D":
+    if is_ip3d_target(target_id):
         return "IP3D"
     return parts[1] if len(parts) > 1 and parts[1] in {"MVI", "SCALAR"} else None
 

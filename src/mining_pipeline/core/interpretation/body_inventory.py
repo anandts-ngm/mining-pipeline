@@ -202,7 +202,9 @@ class VolumeModel:
     ``dois`` maps each available depth-of-investigation measure (``reference_pair``,
     ``sensitivity``) to its cell array; ``judged`` names the one its run judged the model by.
     ``members`` are the cell arrays of the accepted ensemble members. No body of the model is
-    drawn below ``level_floor``.
+    drawn below ``level_floor``. ``held_at_bound`` gives, per model field, the cells its fit held
+    at a bound by rule, as a joint DC/IP model's are read (``section_cells.volume_set_aside``);
+    ``None`` where they are read from a magnetic model's marks (``model_quality.held_cells``).
     """
 
     scope: str
@@ -230,6 +232,7 @@ class VolumeModel:
     qualification: tuple[str, ...] = ()
     doi_notes: tuple[str, ...] = ()
     level_floor: LevelFloor = NO_FLOOR
+    held_at_bound: Mapping[str, Mapping[str, np.ndarray]] | None = None
 
     @property
     def key(self) -> str:
@@ -452,6 +455,7 @@ def ip_volume_models(path: Path, metadata: Mapping) -> list[VolumeModel]:
 def _ip_volume_model(path: Path, metadata: Mapping, centres, widths, arrays, number: int):
     """One chargeability fit of a joint 3-D model, read from the view of its own record."""
 
+    from mining_pipeline.core.interpretation.section_cells import volume_set_aside
     from mining_pipeline.core.ip.model_support import (
         electrical_model_support,
         ip_doi_basis,
@@ -460,6 +464,19 @@ def _ip_volume_model(path: Path, metadata: Mapping, centres, widths, arrays, num
 
     dois, judged = ip_doi_fields(ip_doi_basis(metadata), arrays)
     threshold = recorded_doi_threshold(metadata)
+    members = tuple(
+        sorted(name for name in arrays if name.startswith("chargeability_mv_v_member_"))
+    )
+    records = {
+        f"chargeability_mv_v_{item.get('member_field_suffix')}": item
+        for item in (metadata.get("sensitivity_ensemble") or {}).get("members", [])
+    }
+    count = len(centres)
+    # A member its run kept no record of has no bounds to judge it by, and nothing is set aside.
+    held = {
+        "chargeability_mv_v": volume_set_aside(arrays, count),
+        **{name: volume_set_aside(arrays, count, records.get(name, {})) for name in members},
+    }
     # The chargeability comes from the lines whose chargeability was inverted.
     lines = [
         str(line.get("line_id"))
@@ -487,13 +504,12 @@ def _ip_volume_model(path: Path, metadata: Mapping, centres, widths, arrays, num
         dois=dois,
         judged=judged,
         doi_threshold=threshold if threshold is not None else 0.4,
-        members=tuple(
-            sorted(name for name in arrays if name.startswith("chargeability_mv_v_member_"))
-        ),
+        members=members,
         support=electrical_model_support(metadata),
         depth_caveat=tg.ELECTRICAL_DEPTH_CAVEAT,
         in_core=arrays.get("in_core"),
         acquisition_ids=tuple(f"IP:{line}" for line in lines),
+        held_at_bound={name: aside.by_rule for name, aside in held.items() if aside.bounded},
     )
 
 
@@ -575,11 +591,31 @@ def _lookup(owner: np.ndarray, per_cell: np.ndarray, keep: np.ndarray | None = N
     return cube
 
 
+def _held(model: VolumeModel, field: str) -> dict[str, np.ndarray] | None:
+    """The cells of the model field ``field`` its fit held at a bound, by rule, or ``None``
+    where the model marks none."""
+
+    if model.held_at_bound is not None:
+        rules = model.held_at_bound.get(field)
+        return dict(rules) if rules else None
+    held = held_cells(model.arrays, field)
+    return None if held is None else {"at_bound": held}
+
+
 def _keep(model: VolumeModel, field: str, doi: str | None) -> np.ndarray:
     """The interpretable cells of one variant, drawn on the model field ``field``: the mask the
     interpreted-body table applies. A cell its fit held at a bound carries the limit's value, not
-    the readings', so it is left out where the model marks it (``model_quality.held_cells``), as
-    the model's own shells and their percentiles leave it out."""
+    the readings', so it is left out where the model marks it (:func:`_held`), as the model's own
+    shells and their percentiles leave it out."""
+
+    keep = _interpretable(model, field, doi)
+    held = _held(model, field)
+    return keep & ~np.logical_or.reduce(list(held.values())) if held else keep
+
+
+def _interpretable(model: VolumeModel, field: str, doi: str | None) -> np.ndarray:
+    """The cells of one variant :func:`_keep` reads before the cells held at a bound are left
+    out."""
 
     values = np.asarray(model.arrays[field], dtype=float)
     finite = np.isfinite(model.arrays[model.field])
@@ -594,8 +630,7 @@ def _keep(model: VolumeModel, field: str, doi: str | None) -> np.ndarray:
     keep &= np.isfinite(model.depth) & (model.depth >= 0.0) & (model.depth <= model.core_depth_m)
     if model.in_core is not None:
         keep &= np.isfinite(model.in_core) & (model.in_core == 1)
-    held = held_cells(model.arrays, field)
-    return keep & ~held if held is not None else keep
+    return keep
 
 
 def _matched(labels: np.ndarray, peak: tuple[int, ...], base_mask: np.ndarray) -> int:
@@ -793,7 +828,8 @@ def volume_inventory(
     base_keep = _keep(model, model.field, model.judged)
     base_grid = _lookup(owner, base_values, base_keep)
     population = base_grid[np.isfinite(base_grid)]
-    held = held_cells(model.arrays, model.field)
+    held = _held(model, model.field)
+    interpretable = _interpretable(model, model.field, model.judged)
     facts: dict[str, Any] = {
         "model": model.key,
         "path": str(model.path),
@@ -812,7 +848,13 @@ def volume_inventory(
             "shape_zyx": list(lattice.shape),
         },
         "population_cells": int(population.size),
-        "cells_held_at_bound": int(held.sum()) if held is not None else None,
+        "cells_held_at_bound": int(np.logical_or.reduce(list(held.values())).sum())
+        if held
+        else None,
+        # Of the cells the base variant would otherwise read, how many each rule set aside.
+        "cells_set_aside": {rule: int((interpretable & mask).sum()) for rule, mask in held.items()}
+        if held
+        else None,
         "variants": [],
         "variant_presence": PRESENCE_BASIS,
         **model.support.fields(),

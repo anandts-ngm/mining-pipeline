@@ -1,5 +1,4 @@
-"""Which cells of a 2.5-D DC/IP section its readings determine, as every reader of the cells
-applies it.
+"""Which cells of a DC/IP model its readings determine, as every reader of the cells applies it.
 
 The inversion writes a section's core two electrode spacings past either end electrode, where no
 electrode stood, so no reading speaks for a cell there. A cell the inversion held at a resistivity
@@ -11,6 +10,12 @@ members (``geophysical_members.ip_section_members``), the IP target table's deci
 (``target_table``) and the body inventory's zones (``inventory_sections.section_model``). The
 rules are the inversion's own (``ip.model_support.chargeability_electrode_span``,
 ``member_bounds``, ``at_bound``), read from the run's record of its readings and fits.
+
+A joint 3-D model marks the cells each of its fits held at a bound itself, each fit by its own
+bounds, and every reader of its cells sets them aside by those marks (:func:`volume_set_aside`):
+the drill calculation's members (``geophysical_members.ip_volume_members``), the target table's
+joint-model bodies (``target_table.ip3d_targets``), the body inventory's (``body_inventory``)
+and the model check's reading (``drilling.model_check.ip_volume_series``).
 """
 
 from __future__ import annotations
@@ -32,7 +37,9 @@ from mining_pipeline.core.ip.model_support import (
 
 __all__ = [
     "BOUND_RULES",
+    "CHARGEABILITY_AT_BOUND",
     "OUTSIDE_SPAN",
+    "RESISTIVITY_AT_BOUND",
     "RULES",
     "SectionSetAside",
     "SetAside",
@@ -40,6 +47,7 @@ __all__ = [
     "read_electrode_span",
     "section_set_aside",
     "set_aside",
+    "volume_set_aside",
 ]
 
 #: The rule that sets aside the cells outside the electrode span.
@@ -52,6 +60,14 @@ BOUND_RULES = (
 )
 #: Every rule, each a key of the counts a reader records.
 RULES = (OUTSIDE_SPAN, *(rule for rule, _ in BOUND_RULES))
+#: The joint 3-D model's fields marking the cells its fits held at a resistivity bound and at the
+#: chargeability ceiling, 1 where held (``core/ip/volume_bodies.py``). They are spelled here
+#: rather than imported: the module that defines them loads the inversion as it is imported, and
+#: ``core/ip/contracts.py``, where shared names otherwise live, is inside the code digest every
+#: IP fit's checkpoint is keyed on, so moving them there would make every IP inversion refit from
+#: the start. A test holds them equal.
+RESISTIVITY_AT_BOUND = "resistivity_at_bound"
+CHARGEABILITY_AT_BOUND = "chargeability_at_bound"
 
 
 def read_electrode_span(model_path) -> tuple[float, float]:
@@ -114,6 +130,42 @@ def set_aside(cells, span, bounds: MemberBounds | None, suffix: str | None = Non
             )
         )
     return SetAside(by_rule, bounds is not None)
+
+
+def volume_set_aside(fields, count: int, item: Mapping[str, Any] | None = None) -> SetAside:
+    """The cells of one model of a joint 3-D DC/IP model of ``count`` cells (``fields`` its cell
+    fields by name) held at a bound, by bound rule (:data:`BOUND_RULES`). The base model
+    (``item`` ``None``) reads the cells its run marked (:data:`RESISTIVITY_AT_BOUND`,
+    :data:`CHARGEABILITY_AT_BOUND`), each chargeability fit by its own bounds; an ensemble member
+    (``item`` its record) is judged on its own fits' recorded bounds, as a section's is. A model
+    that marks or records none has no cell set aside."""
+
+    none = {rule: np.zeros(count, dtype=bool) for rule, _ in BOUND_RULES}
+    if item is None:
+        marked = dict(
+            zip(
+                (rule for rule, _ in BOUND_RULES),
+                (RESISTIVITY_AT_BOUND, CHARGEABILITY_AT_BOUND),
+                strict=True,
+            )
+        )
+        if not all(name in fields for name in marked.values()):
+            return SetAside(none, False)
+        return SetAside(
+            {rule: np.asarray(fields[name], dtype=float) > 0.5 for rule, name in marked.items()},
+            True,
+        )
+    bounds = member_bounds(item)
+    if bounds is None:
+        return SetAside(none, False)
+    suffix = item["member_field_suffix"]
+    return SetAside(
+        {
+            rule: np.asarray(at_bound(fields[f"{name}_{suffix}"], getattr(bounds, name)), bool)
+            for rule, name in BOUND_RULES
+        },
+        True,
+    )
 
 
 @dataclass(frozen=True)

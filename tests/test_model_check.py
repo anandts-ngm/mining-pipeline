@@ -555,14 +555,63 @@ def test_a_3d_ip_model_is_judged_at_its_recorded_threshold_and_a_cell_at_a_bound
         "ip": {"bounds": [0.0, 0.1]},
     }
     points = np.array([[15.0, 15.0, 5.0], [15.0, 15.0, 15.0]])
-    charge_series, _ = ip_volume_series(path, points, 0.4, metadata)
+    (charge_series, _), record = ip_volume_series(path, points, 0.4, metadata)
     assert charge_series.threshold.tolist() == [25.0, 25.0]
     # The upper cell sits at the chargeability ceiling, a value the bound set, so it is unknown.
+    # A model written before the runs marked their held cells is read by its record's bounds.
     assert charge_series.value[0] == 20.0 and np.isnan(charge_series.value[1])
+    assert record["held_at_bound_read_from"] == "the record's bounds"
+    assert record["set_aside_samples"] == {"at_resistivity_bound": 0, "at_chargeability_bound": 1}
     # Without a recorded threshold the model's in-core cells inside the DOI give their 90th
     # percentile, as a 2.5-D section's do.
-    fallback, _ = ip_volume_series(path, points, 0.4, {})
+    (fallback, _), _ = ip_volume_series(path, points, 0.4, {})
     assert fallback.threshold[0] == pytest.approx(np.percentile(charge, 90))
+
+
+def test_a_3d_ip_model_is_read_fit_by_fit_and_by_the_cells_its_run_marked_held(tmp_path):
+    import pyvista as pv
+
+    from mining_pipeline.core.interpretation.section_cells import (
+        CHARGEABILITY_AT_BOUND,
+        RESISTIVITY_AT_BOUND,
+    )
+    from mining_pipeline.core.ip.contracts import CHARGEABILITY_GROUP_FIELD
+
+    grid = pv.ImageData(dimensions=(3, 2, 3), spacing=(10.0,) * 3, origin=(0.0, 0.0, 0.0))
+    # Four cells, west and east, lower and upper: the west ones belong to the first fit, the east
+    # ones to the second. The run marked the upper west cell held at the chargeability ceiling and
+    # the lower east cell at a resistivity bound; its record's bounds would hold neither.
+    grid.cell_data["chargeability_mv_v"] = np.array([5.0, 40.0, 30.0, 6.0])
+    grid.cell_data["resistivity_ohm_m"] = np.full(4, 300.0)
+    grid.cell_data["sensitivity_doi_ip_index"] = np.full(4, 0.1)
+    grid.cell_data["sensitivity_doi_dc_index"] = np.full(4, 0.1)
+    grid.cell_data["in_core"] = np.ones(4)
+    grid.cell_data[CHARGEABILITY_GROUP_FIELD] = np.array([1.0, 2.0, 1.0, 2.0])
+    grid.cell_data[CHARGEABILITY_AT_BOUND] = np.array([0.0, 0.0, 1.0, 0.0])
+    grid.cell_data[RESISTIVITY_AT_BOUND] = np.array([0.0, 1.0, 0.0, 0.0])
+    path = tmp_path / "IP_3D_Chargeability_Model_v01.vtu"
+    grid.cast_to_unstructured_grid().save(str(path))
+    metadata = {
+        "chargeable_threshold_mv_v": 25.0,
+        "chargeability_held_at_bound": {"field": CHARGEABILITY_AT_BOUND},
+        "dc": {"bounds": [-12.0, 2.0]},
+        "ip": {"bounds": [0.0, 0.5]},
+        "chargeability_groups": [
+            {"group": 1, "scope": "IP_3D", "lines": ["L1"], "chargeable_threshold_mv_v": 25.0},
+            {"group": 2, "scope": "IP_3D_2", "lines": ["L2"], "chargeable_threshold_mv_v": 4.0},
+        ],
+    }
+    points = np.array([[5.0, 5.0, 5.0], [15.0, 5.0, 5.0], [5.0, 5.0, 15.0], [15.0, 5.0, 15.0]])
+    (charge_series, rho_series), record = ip_volume_series(path, points, 0.4, metadata)
+    # Each sample is judged at the threshold of the fit whose ground holds it.
+    assert charge_series.threshold.tolist() == [25.0, 4.0, 25.0, 4.0]
+    assert charge_series.part.tolist() == ["IP_3D", "IP_3D_2", "IP_3D", "IP_3D_2"]
+    assert record["chargeable_threshold_mv_v"] == {"IP_3D": 25.0, "IP_3D_2": 4.0}
+    # The marked cells are unknown in both quantities, and each rule's samples are counted.
+    assert np.isnan(charge_series.value[[1, 2]]).all() and np.isnan(rho_series.value[[1, 2]]).all()
+    assert charge_series.value[[0, 3]].tolist() == [5.0, 6.0]
+    assert record["held_at_bound_read_from"] == "cells the run marked held at a bound"
+    assert record["set_aside_samples"] == {"at_resistivity_bound": 1, "at_chargeability_bound": 1}
 
 
 def test_a_database_without_mineral_logs_or_core_pxrf_is_still_checked():

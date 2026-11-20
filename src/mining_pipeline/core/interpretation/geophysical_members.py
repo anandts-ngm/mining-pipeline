@@ -45,11 +45,15 @@ from mining_pipeline.core.interpretation.posterior_weight import (
 )
 from mining_pipeline.core.interpretation.section_cells import (
     BOUND_RULES,
+    CHARGEABILITY_AT_BOUND,
+    RESISTIVITY_AT_BOUND,
     RULES,
     read_electrode_span,
     set_aside,
+    volume_set_aside,
 )
 from mining_pipeline.core.interpretation.target_sources import GridMember
+from mining_pipeline.core.interpretation.volume_body_test import VolumeTest, volume_test
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 from mining_pipeline.core.ip.contracts import (
     CHARGEABILITY_GROUP_FIELD,
@@ -60,14 +64,15 @@ from mining_pipeline.core.ip.iris_binary import REMOTE_M
 from mining_pipeline.core.ip.model_support import (
     BOUND_RELATIVE_TOLERANCE,
     FIT_TARGET_REACHED,
-    at_bound,
     member_bounds,
 )
 from mining_pipeline.core.ip.results import POSTERIOR_RATIO_CHARGEABILITY
 from mining_pipeline.core.model_support import DECISION_ELIGIBLE, ModelSupport
 
 __all__ = [
+    "CHARGEABILITY_AT_BOUND",
     "MEMBER_DOI_CHOICES",
+    "RESISTIVITY_AT_BOUND",
     "VOLUME_MODEL",
     "cell_centres",
     "ground_of_cells",
@@ -83,17 +88,15 @@ __all__ = [
 
 #: A joint 3-D DC/IP model's cell model, the record beside it and the readings it fitted
 #: (``core/ip/inversion_3d.py``), which a drill specification's ``geophysics.ip.volume_models``
-#: names by the first, and the model's fields marking the cells each fit held at a bound
-#: (``core/ip/volume_bodies.py``). The last three are spelled here rather than imported: the
-#: modules that define them import the inversion, which would bring it into the drill
-#: calculation's code identity, and ``core/ip/contracts.py``, where shared names otherwise live,
-#: is inside the code digest every IP fit's checkpoint is keyed on, so moving them there would
-#: make every IP inversion refit from the start. A test holds them equal.
+#: names by the first. The readings' pattern is spelled here rather than imported: the module
+#: that defines its suffix loads the inversion as it is imported, which this reader does only
+#: inside the functions that need it, and ``core/ip/contracts.py``, where shared names otherwise
+#: live, is inside the code digest every IP fit's checkpoint is keyed on, so moving it there
+#: would make every IP inversion refit from the start. A test holds it equal. The fields marking
+#: the cells each fit held at a bound are ``section_cells``'.
 VOLUME_MODEL = f"{IP3D_SCOPE}_Chargeability_Model_v01.vtu"
 VOLUME_METADATA = f"{IP3D_SCOPE}_Inversion_Metadata_v01.json"
 VOLUME_DATA = "*_Phase11_IP_Inversion_3D_Data_v01.parquet"
-RESISTIVITY_AT_BOUND = "resistivity_at_bound"
-CHARGEABILITY_AT_BOUND = "chargeability_at_bound"
 #: The columns of a joint model's fitted readings that place its lines: each electrode's
 #: chainage and position, the remote flags and whether the chargeability fit used the reading.
 VOLUME_TRACE_COLUMNS = (
@@ -319,8 +322,10 @@ class _LineCells:
     #: Per accepted member, over the section's cells: chargeability ranks and support.
     ranks: list[np.ndarray]
     supports: list[np.ndarray]
-    #: Per accepted member, its part of the body bound; empty without a body test.
-    pieces: list[_BoundPiece]
+    #: Per accepted member, its parts of the body bound: a section's one, a joint model's one
+    #: per chargeability fit, since each fit's ranks map to its own chargeabilities; empty
+    #: without a body test.
+    pieces: list[tuple[_BoundPiece, ...]]
     #: The readings' information in each section cell, from the base fit's posterior, which
     #: every member shares; ``None`` where the line's posterior is not read.
     information: np.ndarray | None = None
@@ -363,7 +368,12 @@ def _line_options(
                 weight[chosen] = (
                     1.0 if line.information is None else line.information[line.picked][take]
                 )
-        pieces = [line.pieces[number % len(line.pieces)] for line in ordered if line.pieces]
+        pieces = [
+            piece
+            for line in ordered
+            if line.pieces
+            for piece in line.pieces[number % len(line.pieces)]
+        ]
         bound = _pooled_bound(pieces, support)
         members.append(
             GridMember(f"{label}-{number + 1:02d}", value, support, bound, weight=weight)
@@ -389,9 +399,11 @@ def _line_posterior(
     return cell_information(ratio), information_record(field, ratio, seen)
 
 
-#: Fitted line and block tests, keyed by their inputs, so sensitivity variants that rebuild the
-#: geophysics do not refit what they did not change. It lives as long as the process: one run.
+#: Fitted line, block and joint-model tests, keyed by their inputs, so sensitivity variants that
+#: rebuild the geophysics do not refit what they did not change. They live as long as the
+#: process: one run.
 _TESTS: dict[tuple, dict[str, Any]] = {}
+_VOLUME_TESTS: dict[tuple, VolumeTest] = {}
 
 
 def _ip_line_test(path: str, body_test: dict[str, Any], offsets: np.ndarray) -> dict[str, Any]:
@@ -428,6 +440,56 @@ def _ip_line_test(path: str, body_test: dict[str, Any], offsets: np.ndarray) -> 
             },
         }
     return _TESTS[key]
+
+
+def _bounded_counts(pieces: list[tuple[_BoundPiece, ...]]) -> list[int]:
+    return [sum(len(piece.cells) for piece in parts) for parts in pieces]
+
+
+def _volume_test(path: str, body_test: dict[str, Any], centres: np.ndarray) -> VolumeTest:
+    """A joint model's cube at each grid cell centre in ``centres``, tested against the readings
+    of the fit whose ground holds it (``volume_body_test.volume_test``)."""
+
+    size = float(body_test["body_size_m"])
+    key = (path, size, hashlib.sha256(np.ascontiguousarray(centres)).hexdigest())
+    if key not in _VOLUME_TESTS:
+        _VOLUME_TESTS[key] = volume_test(path, volume_model_files(path), size, centres)
+    return _VOLUME_TESTS[key]
+
+
+def _volume_pieces(
+    test: VolumeTest, values: list[np.ndarray], supports, ranks, fits, picked, cells, across, active
+) -> list[tuple[_BoundPiece, ...]]:
+    """Each member's body bound on a joint model's grid ``cells`` it cannot see, one piece per
+    chargeability fit: a cube there is tested against the fit whose ground holds it, its
+    contrast measured from the member's median where it sees that fit's ground and its
+    threshold turned into that fit's chargeability at the threshold's rank. ``picked`` gives each
+    grid cell's model cell, ``fits`` each model cell's fit and ``test`` each grid cell's cube."""
+
+    out = []
+    for value, ok, rank in zip(values, supports, ranks, strict=True):
+        parts = []
+        for fit in np.unique(test.fit[test.fit > 0]):
+            seen = ok & (fits == fit) & np.isfinite(value)
+            open_ = ~ok[picked] & (test.fit == fit)
+            if active is not None:
+                open_ &= np.asarray(active, dtype=bool)[cells]
+            if not seen.any() or not open_.any():
+                continue
+            order = np.argsort(rank[seen], kind="stable")
+            parts.append(
+                _BoundPiece(
+                    cells[open_],
+                    float(np.median(value[seen])),
+                    test.estimate[open_],
+                    test.information[open_],
+                    rank[seen][order],
+                    value[seen][order],
+                    across[open_],
+                )
+            )
+        out.append(tuple(parts))
+    return out
 
 
 def _magnetic_block_test(
@@ -671,7 +733,7 @@ def ip_section_members(
             ]
             cells = np.flatnonzero(near)[inside]
             picked = nearest[inside]
-            pieces: list[_BoundPiece] = []
+            pieces: list[tuple[_BoundPiece, ...]] = []
             line_test = None
             if body_test:
                 line_test = _ip_line_test(path, body_test, offsets)
@@ -684,18 +746,20 @@ def ip_section_members(
                     if active is not None:
                         open_ &= np.asarray(active, dtype=bool)[cells]
                     if not seen.any() or not open_.any():
-                        pieces.append(_BoundPiece(np.zeros(0, int), 0.0, np.zeros(0), np.zeros(0)))
+                        pieces.append(())
                         continue
                     order = np.argsort(rank[seen], kind="stable")
                     pieces.append(
-                        _BoundPiece(
-                            cells[open_],
-                            float(np.median(value[seen])),
-                            line_test["estimate"][offset_index[open_], picked[open_]],
-                            line_test["information"][offset_index[open_], picked[open_]],
-                            rank[seen][order],
-                            value[seen][order],
-                            across[cells][open_],
+                        (
+                            _BoundPiece(
+                                cells[open_],
+                                float(np.median(value[seen])),
+                                line_test["estimate"][offset_index[open_], picked[open_]],
+                                line_test["information"][offset_index[open_], picked[open_]],
+                                rank[seen][order],
+                                value[seen][order],
+                                across[cells][open_],
+                            ),
                         )
                     )
             information, posterior_record = _line_posterior(model, supports, posterior)
@@ -731,7 +795,7 @@ def ip_section_members(
                         {
                             "body_test": {
                                 **line_test["record"],
-                                "bounded_grid_cells_per_member": [len(p.cells) for p in pieces],
+                                "bounded_grid_cells_per_member": _bounded_counts(pieces),
                             }
                         }
                         if line_test is not None
@@ -817,33 +881,6 @@ def _nearest_trace(points: np.ndarray, traces: dict[str, np.ndarray], reach: flo
     return np.min([_beside_trace(points, trace, reach) for trace in traces.values()], axis=0)
 
 
-def _volume_held(fields, item: dict[str, Any] | None) -> dict[str, np.ndarray] | None:
-    """The cells a joint model's member was held at a bound in, by rule (:data:`BOUND_RULES`),
-    or ``None`` where it records no bounds. An ensemble member is judged on its own fits'
-    recorded bounds, as a section's is. The base model (``item`` ``None``) reads the cells its
-    run marked, each chargeability fit by its own bounds, by the same rule."""
-
-    if item is None:
-        marked = dict(
-            zip(
-                (rule for rule, _ in BOUND_RULES),
-                (RESISTIVITY_AT_BOUND, CHARGEABILITY_AT_BOUND),
-                strict=True,
-            )
-        )
-        if not all(name in fields for name in marked.values()):
-            return None
-        return {rule: np.asarray(fields[name], dtype=float) > 0.5 for rule, name in marked.items()}
-    bounds = member_bounds(item)
-    if bounds is None:
-        return None
-    suffix = item["member_field_suffix"]
-    return {
-        rule: at_bound(fields[f"{field}_{suffix}"], getattr(bounds, field))
-        for rule, field in BOUND_RULES
-    }
-
-
 def _ranks_within_fits(values, supported, volumes, fits) -> np.ndarray:
     """Each value's rank among the supported values of its own chargeability fit, by volume
     (:func:`within_line_ranks`): a model whose lines measured chargeability over more than one
@@ -872,13 +909,16 @@ def _read_volume(
     admissions: dict[str, str],
     posterior: str,
     notes: list[str],
+    body_test: dict[str, Any] | None = None,
+    active: np.ndarray | None = None,
 ) -> tuple[_LineCells | None, dict[str, Any]]:
     """One joint 3-D model on the grid, as its members read beside its lines, and its record;
     where no member of it is used, no corridor and the record of why it is left out.
 
     A model its run records as diagnostic only (``model_support.decision_use``, eligible only
     where every chargeability fit is) is left out unless ``admissions`` admits it by its run id,
-    as a section is."""
+    as a section is. With ``body_test`` every member also bounds the grid cells beside its lines
+    it cannot see (within ``active``, where given) by a cube at each (:func:`_volume_pieces`)."""
 
     import pyvista as pv
 
@@ -953,7 +993,7 @@ def _read_volume(
     def values(name: str) -> np.ndarray:
         return np.asarray(fields[name], dtype=float)
 
-    ranks, supports, judged_by, unbounded, admitted = [], [], set(), [], []
+    ranks, supports, charges, judged_by, unbounded, admitted = [], [], [], set(), [], []
     unknown: dict[str, list[int]] = {
         "outside_line_footprint": [],
         **{rule: [] for rule, _ in BOUND_RULES},
@@ -965,10 +1005,9 @@ def _read_volume(
         judged = in_core & (values(ip_column) <= doi_limit)
         if dc_column is not None:
             judged &= values(dc_column) <= doi_limit
-        held = _volume_held(fields, item)
-        if held is None:
+        aside = volume_set_aside(fields, mesh.n_cells, item)
+        if not aside.bounded:
             unbounded.append(suffix or "base model")
-            held = {rule: np.zeros(mesh.n_cells, dtype=bool) for rule, _ in BOUND_RULES}
         chargeability = values(
             "chargeability_mv_v" if suffix is None else f"chargeability_mv_v_{suffix}"
         )
@@ -976,12 +1015,27 @@ def _read_volume(
         # counted under both.
         admitted.append(int(judged.sum()))
         unknown["outside_line_footprint"].append(int((judged & ~beside).sum()))
-        for rule, mask in held.items():
-            unknown[rule].append(int((judged & mask).sum()))
-        ok = judged & beside & ~np.logical_or.reduce(list(held.values()))
-        ok &= np.isfinite(chargeability)
+        for rule, count in aside.counts(judged).items():
+            unknown[rule].append(count)
+        ok = judged & beside & ~aside.cells & np.isfinite(chargeability)
         supports.append(ok)
+        charges.append(chargeability)
         ranks.append(_ranks_within_fits(chargeability, ok, volumes, fits))
+    pieces: list[tuple[_BoundPiece, ...]] = []
+    tested = None
+    if body_test:
+        tested = _volume_test(str(path), body_test, centres[near[held_by]])
+        pieces = _volume_pieces(
+            tested,
+            charges,
+            supports,
+            ranks,
+            fits,
+            index[held_by],
+            near[held_by],
+            across[held_by],
+            active,
+        )
     unfitted = sorted(str(line) for line in meta.get("resistivity_only_lines") or ())
     notes.append(
         f"IP joint model {volume_id}: "
@@ -999,7 +1053,13 @@ def _read_volume(
             if unfitted
             else ""
         )
-        + ". No body test is made for it: ground its members cannot see stays uncommitted."
+        + (
+            f". Ground its members cannot see is tested for a {tested.record['body_size_m']:g} m "
+            "cube against the readings of the chargeability fit whose ground holds it; bounded "
+            f"grid cells per member {_listed(_bounded_counts(pieces))}"
+            if tested is not None
+            else ". No body test is declared: ground its members cannot see stays uncommitted."
+        )
     )
     if unbounded:
         notes.append(
@@ -1014,7 +1074,7 @@ def _read_volume(
         across[held_by],
         ranks,
         supports,
-        [],
+        pieces,
         information,
     )
     record = {
@@ -1036,7 +1096,17 @@ def _read_volume(
         "supported_model_cells_per_member": [int(ok.sum()) for ok in supports],
         "grid_cells_beside_lines": int(held_by.sum()),
         "posterior": posterior_record,
-        "body_test_applied": False,
+        "body_test_applied": tested is not None,
+        **(
+            {
+                "body_test": {
+                    **tested.record,
+                    "bounded_grid_cells_per_member": _bounded_counts(pieces),
+                }
+            }
+            if tested is not None
+            else {}
+        ),
     }
     return corridor, record
 
@@ -1048,6 +1118,7 @@ def ip_volume_members(
     *,
     resolve: Callable[[Any], Path],
     notes: list[str],
+    active: np.ndarray | None = None,
     posterior: str = "information",
 ) -> dict[str, Any]:
     """Every member of the joint 3-D DC/IP models ``spec`` lists (``volume_models``), lifted
@@ -1066,9 +1137,12 @@ def ip_volume_members(
     chargeability fits (:func:`_ranks_within_fits`). Where two models' ground overlaps, a cell
     is read from the model with the line nearest it that sees it (:func:`_line_options`). The
     base fit's chargeability posterior weighs every member where ``posterior`` reads it, as for
-    the sections. No body test is made, so ground no member sees stays uncommitted. A model its
-    run records as diagnostic only is left out, as a section is, unless ``admit_diagnostic``
-    admits it by its run id; every model left out is listed under ``left_out`` with why.
+    the sections. With a ``body_test`` block every member also bounds the grid cells beside its
+    lines it cannot see (within ``active``, where given): a cube ``body_test.body_size_m`` on a
+    side centred on each, tested against the readings of the chargeability fit whose ground
+    holds it (:mod:`~mining_pipeline.core.interpretation.volume_body_test`). A model its run
+    records as diagnostic only is left out, as a section is, unless ``admit_diagnostic`` admits
+    it by its run id; every model left out is listed under ``left_out`` with why.
     """
 
     import glob
@@ -1089,6 +1163,8 @@ def ip_volume_members(
                 admissions=_admissions(spec),
                 posterior=posterior,
                 notes=notes,
+                body_test=spec.get("body_test"),
+                active=active,
             )
             if corridor is None:
                 left_out.append(record)
@@ -1172,7 +1248,7 @@ def ip_members(
         _note_unused_admissions(spec, [*sections["lines"], *sections["left_out"]], notes)
         return sections
     volumes = ip_volume_members(
-        spec, grid, ground, resolve=resolve, notes=notes, posterior=posterior
+        spec, grid, ground, resolve=resolve, notes=notes, active=active, posterior=posterior
     )
     found = {
         **sections,
