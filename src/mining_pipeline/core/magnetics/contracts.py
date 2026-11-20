@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from enum import StrEnum
 from numbers import Integral, Real
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from mining_pipeline.core.magnetics.decision_acceptance import checked_provisional_decision_use
 from mining_pipeline.core.magnetics.delivered_columns import checked_table_columns
@@ -241,9 +241,16 @@ class CampaignSettings:
     inversion_function_tolerance: float | None = None
     inversion_step_tolerance: float | None = None
     inversion_numba_threads: int | None = None
-    #: How many sensitivity-ensemble members are fitted at once, each in a worker process of its
-    #: own; a scheduling setting, so the members are the same fits at any count.
-    inversion_ensemble_workers: int = 1
+    #: The BLAS threads every magnetic fit's products run on, wherever it runs: part of the fit,
+    #: since its numbers follow them (``solver_resources.pinned_blas``), unlike Numba's threads.
+    inversion_blas_threads: int = 2
+    #: How many of a scope's independent fits run at once, each in a worker process of its own:
+    #: its base scalar and MVI fits beside its depth-of-investigation pair, then its
+    #: sensitivity-ensemble members. ``auto`` lets the memory and the threads decide
+    #: (``fit_workers.schedule``). A scheduling setting, like ``inversion_numba_threads``: every
+    #: fit holds its BLAS pool to ``inversion_blas_threads``, so a fit run beside others is the
+    #: fit run alone.
+    inversion_ensemble_workers: int | Literal["auto"] = 1
     inversion_validate_original_response: bool = False
     inversion_validation_batch_size: int = 256
     inversion_regularization_scale: float = 1.0
@@ -460,8 +467,16 @@ class CampaignSettings:
             and self.inversion_sensitivity_memory_gib > 0
         ):
             raise MagneticCampaignError("the sensitivity memory budget must be positive and finite")
+        if self.inversion_ensemble_workers != "auto" and (
+            isinstance(self.inversion_ensemble_workers, bool)
+            or not isinstance(self.inversion_ensemble_workers, Integral)
+            or self.inversion_ensemble_workers <= 0
+        ):
+            raise MagneticCampaignError(
+                "inversion_ensemble_workers must be a positive integer or auto"
+            )
         for name in (
-            "inversion_ensemble_workers",
+            "inversion_blas_threads",
             "inversion_scalar_cg_max_iterations",
             "inversion_vector_cg_max_iterations",
             "inversion_line_search_max_iterations",

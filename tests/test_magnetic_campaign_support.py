@@ -206,6 +206,7 @@ def test_only_a_walked_block_s_record_carries_the_acceptance(tmp_path, monkeypat
 
     from discretize import TensorMesh
 
+    from mining_pipeline.core.magnetics import base_fits
     from mining_pipeline.core.magnetics import numerical_inversion as driver
     from mining_pipeline.core.magnetics.inversion_scopes import GROUND_SCOPE_PREFIX
     from tests.test_magnetic_field_basis import _frame
@@ -220,10 +221,10 @@ def test_only_a_walked_block_s_record_carries_the_acceptance(tmp_path, monkeypat
     monkeypatch.setattr(driver, "_mesh", lambda *_a: (mesh, np.ones(1, dtype=bool)))
     monkeypatch.setattr(driver.constraint_models, "build_for_scope", lambda *_a, **_kw: None)
     monkeypatch.setattr(
-        driver, "estimate_scalar_doi", lambda *_a, **_kw: ({}, {"status": "DISABLED"})
+        base_fits, "estimate_scalar_doi", lambda *_a, **_kw: ({}, {"status": "DISABLED"})
     )
     monkeypatch.setattr(
-        driver,
+        base_fits,
         "_scalar_inversion",
         lambda _m, _a, prepared, **_kw: (np.array([0.03]), prepared["observed"].copy(), np.ones(1)),
     )

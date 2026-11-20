@@ -6,6 +6,7 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.magnetics import fit_workers
 from mining_pipeline.core.parallel_fits import solve_side_by_side
 
 from .model_quality import mvi_model_stage, settings_fit_quality
@@ -17,7 +18,22 @@ SCENARIOS = tuple((noise, length) for noise in (0.75, 1.0, 1.5) for length in (0
 BASE = (1.0, 1.0)
 
 
-def run(mesh, active, prepared, settings, *, scalar, vector, baseline_quality, scalar_options):
+def run(
+    mesh,
+    active,
+    prepared,
+    settings,
+    *,
+    scalar,
+    vector,
+    baseline_quality,
+    scalar_options,
+    worker_bytes: int | None = None,
+):
+    """The members beside the base fits ``scalar`` and ``vector``. ``worker_bytes`` is the
+    memory the base fits were measured to need (``base_fits.fit``), which each member's worker
+    is taken to need; without it the need is estimated as for the base fits."""
+
     kinds = ("scalar",) if vector is None else ("scalar", "mvi")
     fits = [
         (noise, length, kind)
@@ -25,7 +41,22 @@ def run(mesh, active, prepared, settings, *, scalar, vector, baseline_quality, s
         if (noise, length) != BASE
         for kind in kinds
     ]
-    schedule = _schedule(settings, len(fits))
+    if worker_bytes is None:
+        schedule = fit_workers.schedule(
+            settings,
+            len(fits),
+            worker_bytes=lambda: fit_workers.estimated_bytes(
+                mesh, active, prepared, settings, kinds
+            ),
+            memory_basis=fit_workers.ESTIMATED,
+        )
+    else:
+        schedule = fit_workers.schedule(
+            settings,
+            len(fits),
+            worker_bytes=lambda: worker_bytes,
+            memory_basis=fit_workers.MEASURED,
+        )
     # The vector fits take longest, so they start first and the scalar fits fill in beside them.
     order = sorted(fits, key=lambda fit: fit[2] != "mvi")
     solved = solve_side_by_side(
@@ -33,6 +64,7 @@ def run(mesh, active, prepared, settings, *, scalar, vector, baseline_quality, s
         [(kind, noise, _member(settings, length, schedule)) for noise, length, kind in order],
         schedule["workers"],
         threads=schedule["threads_per_worker"],
+        blas_threads=settings.inversion_blas_threads,
         shared=(mesh, active, prepared, scalar_options),
     )
     fitted = dict(zip(order, solved, strict=True))
@@ -102,9 +134,7 @@ def run(mesh, active, prepared, settings, *, scalar, vector, baseline_quality, s
 
 def _member(settings, length, schedule):
     member = replace(scaled(settings, length), inversion_sensitivity_ensemble=False)
-    if schedule["workers"] > 1:
-        member = replace(member, inversion_numba_threads=schedule["threads_per_worker"])
-    return member
+    return fit_workers.worker_settings(member, schedule)
 
 
 def _solve(shared, payload):
@@ -129,47 +159,3 @@ def _solve(shared, payload):
         member, observations["observed"], predicted, observations["uncertainty"], stage
     )
     return model, quality, perf_counter() - start
-
-
-def _schedule(settings, fits: int) -> dict[str, Any]:
-    """How many members are fitted at once (``inversion_ensemble_workers``), with how many
-    threads each.
-
-    A worker holds the mesh, the readings and one fit; this process holds those and the base
-    models besides, so its own memory is taken as each worker's, and workers are started only
-    within 60 % of the memory available (``resource_budget.memory_limited_workers``). The threads
-    one fit would take alone (``inversion_numba_threads``, else Numba's current count) are shared
-    out among the workers, so the cores are not oversubscribed.
-    """
-
-    import numba
-
-    from mining_pipeline.core.resource_budget import (
-        available_memory_bytes,
-        memory_limited_workers,
-        process_memory_bytes,
-    )
-
-    requested = settings.inversion_ensemble_workers
-    threads = settings.inversion_numba_threads or numba.get_num_threads()
-    record: dict[str, Any] = {
-        "workers_requested": requested,
-        "workers": 1,
-        "threads_per_worker": threads,
-    }
-    if requested <= 1 or fits <= 1:
-        return record
-    per_worker, available = process_memory_bytes(), available_memory_bytes()
-    try:
-        workers = memory_limited_workers(min(requested, fits), per_worker, available=available)
-    except MemoryError:
-        workers = 1
-    record.update(
-        workers=workers,
-        threads_per_worker=max(1, threads // workers) if workers > 1 else threads,
-        memory_per_worker_gib=per_worker / 2**30,
-        available_memory_gib=available / 2**30,
-        basis="each worker taken to need this process's memory; workers within 60 % of the "
-        "memory available, each with its share of the threads one fit would take",
-    )
-    return record

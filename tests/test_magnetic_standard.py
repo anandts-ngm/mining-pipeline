@@ -33,6 +33,12 @@ def test_the_standard_sets_the_inversions_and_differs_by_kind_of_survey_only_whe
     assert settings.inversion_data_loss == "huber" and settings.inversion_minimum_nrms == 0.9
     assert settings.doi_basis == "sensitivity"
     assert settings.inversion_data_reference == "scope_median"
+    # A fit's numbers follow its BLAS pool, so the standard holds every fit's pool to one
+    # thread; how many fits run at once and on how many Numba threads it leaves to each run.
+    assert settings.inversion_blas_threads == 2
+    assert {"inversion_ensemble_workers", "inversion_numba_threads"}.isdisjoint(
+        survey.inversion_settings
+    )
     assert settings.inversion_area_margin_m >= 500.0
     # A walker's handheld GPS and a drone's receiver place their readings differently.
     assert walked.inversion_position_error_m != flown.inversion_position_error_m

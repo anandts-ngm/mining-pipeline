@@ -51,8 +51,14 @@ def _physical_memory() -> tuple[int, int]:
     return total, available
 
 
-def process_memory_bytes() -> int:
-    """This process's resident memory (its working set on Windows)."""
+def private_memory_bytes(*, peak: bool = False) -> int:
+    """This process's private memory, or with ``peak`` the most it has held: its commit charge
+    on Windows, its anonymous resident memory (peak: its peak resident memory) elsewhere.
+
+    Not its working set, which Windows trims from an idle process: as the Nudengiin Khar
+    licence-wide ensemble started (18 November 2026) the running process's working set read
+    1.09 GB, while each worker then held about 9.2 GB private.
+    """
 
     if os.name == "nt":
         import ctypes
@@ -86,9 +92,10 @@ def process_memory_bytes() -> int:
         query.restype = wintypes.BOOL
         if not query(current(), ctypes.byref(counters), counters.cb):
             raise OSError("cannot inspect this process's memory")
-        return int(counters.working_set)
+        return int(counters.peak_pagefile if peak else counters.pagefile)
+    field = "VmHWM:" if peak else "RssAnon:"
     for line in Path("/proc/self/status").read_text().splitlines():
-        if line.startswith("VmRSS:"):
+        if line.startswith(field):
             return int(line.split()[1]) * 1024
     raise OSError("cannot inspect this process's memory")
 
