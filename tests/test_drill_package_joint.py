@@ -12,6 +12,7 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.engine.workflows.drill_package import execute
+from tests.helpers.ip import ELIGIBLE_SUPPORT
 from tests.test_drill_package import _synthetic_run
 
 pytest.importorskip("pyvista")
@@ -28,9 +29,10 @@ def _terrain(east) -> np.ndarray:
     return 1000.0 + 0.01 * (np.asarray(east, float) - 600000.0)
 
 
-def _section(folder: Path) -> Path:
+def _section(folder: Path, support=ELIGIBLE_SUPPORT) -> Path:
     """L1's 2.5-D model: 20 m cells to 200 m deep under its electrodes, chargeability rising
-    along the line, resolved above 150 m deep."""
+    along the line, resolved above 150 m deep, its run recording the decision state
+    ``support``."""
 
     folder.mkdir(parents=True)
     along, depth = (
@@ -67,7 +69,13 @@ def _section(folder: Path) -> Path:
         }
     ).to_parquet(folder / "L1_Data_v01.parquet")
     (folder / "L1_Metadata_v01.json").write_text(
-        json.dumps({"class_section": {"chargeable_threshold_mv_v": 15.0}}), encoding="utf-8"
+        json.dumps(
+            {
+                "class_section": {"chargeable_threshold_mv_v": 15.0},
+                "model_support": support,
+            }
+        ),
+        encoding="utf-8",
     )
     return folder / "L1_Model_v01.parquet"
 
@@ -133,6 +141,7 @@ def _joint(root: Path) -> Path:
                 "depth_of_investigation": {"threshold": 0.4},
                 "dc": {"status": "FIT_TARGET_REACHED"},
                 "ip": {"status": "FIT_TARGET_REACHED"},
+                "model_support": ELIGIBLE_SUPPORT,
             }
         ),
         encoding="utf-8",
@@ -156,17 +165,21 @@ def _joint(root: Path) -> Path:
     return scope / "IP_3D_Chargeability_Model_v01.vtu"
 
 
-def _run(tmp_path: Path, *, joint: bool) -> tuple[Path, Path]:
-    """The synthetic drill run, its specification reading L1's 2.5-D section and, with
-    ``joint``, the joint model of L1 and L2."""
+def _run(
+    tmp_path: Path, *, joint: bool, support=ELIGIBLE_SUPPORT, **ip_changes
+) -> tuple[Path, Path]:
+    """The synthetic drill run, its specification reading L1's 2.5-D section, whose run
+    recorded the decision state ``support``, and, with ``joint``, the joint model of L1 and L2;
+    ``ip_changes`` are set in its ``geophysics.ip``."""
 
     tmp_path.mkdir(parents=True, exist_ok=True)
     spec_path, run = _synthetic_run(tmp_path)
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     ip = {
-        "section_models": [str(_section(tmp_path / "ip2d" / "runs" / "ip-2d" / "L1"))],
+        "section_models": [str(_section(tmp_path / "ip2d" / "runs" / "ip-2d" / "L1", support))],
         "lateral_support_m": 50.0,
         "doi_threshold": 0.4,
+        **ip_changes,
     }
     if joint:
         ip["volume_models"] = [str(_joint(tmp_path / "ip3d"))]

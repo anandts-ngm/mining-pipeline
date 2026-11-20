@@ -203,6 +203,152 @@ def test_a_hypotheses_run_adds_the_area_and_the_bodies_each_hole_tests(tmp_path)
     assert set(verdicts[verdicts.hole_id == "GRANITE"].prediction) == {"licence priors"}
     rows = _table(tmp_path / "out" / "package", "evidence_verdicts")
     assert {"agrees", "partly", "miss"} >= set(rows.verdict)
+    # These bodies record no cells, so each is read as the prism around it, and the run says so.
+    crossed = _table(tmp_path / "out" / "package", "body_crossings")
+    assert crossed.to_dict("records") == [
+        {
+            "hole_id": "SKARN",
+            "target": "shallow lens",
+            "from_m": 10.0,
+            "to_m": 40.0,
+            "read_by": "footprint, top and base",
+        }
+    ]
+    facts = json.loads((tmp_path / "out" / "package" / f"{STEM}_Facts.json").read_text("utf-8"))
+    assert facts["body_crossings"]["bodies_without_cells"] == ["deep lens", "shallow lens"]
+    assert facts["body_crossings"]["read_by_prism"] == 1
+    assert facts["body_crossings"]["read_by_cells"] == 0
+
+
+#: An L-shaped body in the vertical plane through northing 5,452,000, 10 m cells two deep across
+#: it: a flat leg 20-30 m below a 900 m collar from easting 684,900 to 685,000 and an upright leg
+#: at easting 684,990-685,000 down to 120 m. Its prism, the footprint of its columns between its
+#: top (20 m) and base (120 m), also holds the ground under the flat leg, where it has no cell.
+L_FOOTPRINT = box(684_900, 5_451_990, 685_000, 5_452_010)
+
+
+def _l_cells():
+    import numpy as np
+
+    flat = [(east, 875.0) for east in np.arange(684_905.0, 685_000.0, 10.0)]
+    upright = [(684_995.0, 900.0 - depth) for depth in np.arange(35.0, 120.0, 10.0)]
+    return np.array(
+        [(east, north, z) for east, z in flat + upright for north in (5_451_995.0, 5_452_005.0)]
+    )
+
+
+def _traces(holes: dict[str, tuple[float, float, float, float]]) -> pd.DataFrame:
+    from mining_pipeline.core.drilling.model_check import hole_samples
+
+    collars = pd.DataFrame(
+        [
+            {"hole_id": hole, "easting": east, "northing": 5_452_000.0, "elevation_m": 900.0,
+             "azimuth_deg": azimuth, "dip_deg": dip, "length_m": length}
+            for hole, (east, azimuth, dip, length) in holes.items()
+        ]
+    )  # fmt: skip
+    return hole_samples(collars, 2.0)
+
+
+def test_a_hole_crosses_a_body_only_through_its_own_cells():
+    """A hole inside the L's prism that runs under its flat leg and stops short of its upright
+    one does not cross it; one down the upright leg crosses it where the leg is; one through the
+    flat leg crosses it there alone, where the prism had it reach the body's base."""
+
+    import geopandas as gpd
+
+    from mining_pipeline.core.drilling.deposit_check import bodies_crossed, body_crossings
+
+    bodies = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"target": ["L body"], "depth_from_m": [20.0], "depth_to_m": [120.0]},
+        geometry=[L_FOOTPRINT],
+        crs=32649,
+    )
+    cells = pd.DataFrame(_l_cells(), columns=["easting", "northing", "elevation_m"]).assign(
+        target="L body", cell_m=10.0
+    )
+    # BESIDE is collared 50 m west of the body and dips 45 degrees east, entering the prism
+    # 50 m down, under the flat leg, and ending 100 m down at easting 684,950, 40 m short of
+    # the upright leg; DOWN runs down the upright leg; FLAT goes through the flat leg 50 m west
+    # of the upright one.
+    samples = _traces(
+        {
+            "BESIDE": (684_850.0, 90.0, 45.0, 100.0 * 2**0.5),
+            "DOWN": (684_995.0, 0.0, 90.0, 150.0),
+            "FLAT": (684_945.0, 0.0, 90.0, 150.0),
+        }
+    )
+    ground = dict.fromkeys(("BESIDE", "DOWN", "FLAT"), 900.0)
+
+    def stretches(read):
+        return {
+            hole: list(zip(part.from_m, part.to_m, strict=True))
+            for hole, part in read.groupby("hole_id")
+        }
+
+    read = body_crossings(samples, ground, bodies, cells)
+    assert set(read.read_by) == {"cells"}
+    assert stretches(read) == {"DOWN": [(20.0, 120.0)], "FLAT": [(20.0, 30.0)]}
+    crossed = bodies_crossed(samples, ground, bodies, cells)
+    assert crossed == {"DOWN": ["L body"], "FLAT": ["L body"]}
+    # Without cells the body is its prism: BESIDE crosses it and FLAT reaches its base.
+    prism = body_crossings(samples, ground, bodies)
+    assert set(prism.read_by) == {"footprint, top and base"}
+    assert stretches(prism)["FLAT"] == [(20.0, 120.0)] and "BESIDE" in stretches(prism)
+
+
+def test_a_hypotheses_run_s_body_cells_decide_which_bodies_a_hole_tests(tmp_path):
+    """The run writes each body's own cells and the check reads the hole against them: SKARN,
+    vertical at easting 685,000, runs inside the prisms of both L bodies but through the cells
+    of the one whose upright leg it follows, 20-100 m down, and beside the other."""
+
+    import numpy as np
+
+    from mining_pipeline.engine.workflows.deposit_check import execute
+    from mining_pipeline.products.deposit_hypotheses import read_results
+
+    spec = _specification(tmp_path)
+    licence = tmp_path / "test_deposit_priors.json"
+    footprint = box(684_900, 5_451_990, 685_010, 5_452_010)
+    # Moved 5 m east, the upright leg's cells are centred on SKARN.
+    through = _l_cells() + [5.0, 0.0, 0.0]
+    # The other L's upright leg stands 60 m west of SKARN; its flat leg lies below the hole's
+    # 100 m, so SKARN passes inside its prism without meeting a cell of it.
+    beside = np.array(
+        [(east, north, 900.0 - depth) for east in np.arange(684_905.0, 685_010.0, 10.0)
+         for north in (5_451_995.0, 5_452_005.0) for depth in (115.0,)]
+        + [(684_935.0, north, 900.0 - depth) for north in (5_451_995.0, 5_452_005.0)
+           for depth in np.arange(25.0, 115.0, 10.0)]
+    )  # fmt: skip
+    # The package writes no empty layer, and its reader opens the areas, so the run has one.
+    targets = [
+        ("area", "Skarn belt", "Skarn belt", box(684_500, 5_451_500, 685_500, 5_452_500), 0.0,
+         200.0, {"magnetic": ["direct"]}),
+        ("body", "through L", None, footprint, 20.0, 120.0, {"magnetic": ["direct"]}),
+        ("body", "beside L", None, footprint, 20.0, 120.0, {"magnetic": ["direct"]}),
+    ]  # fmt: skip
+    run = deposit_runs.hypotheses_run(
+        tmp_path / "hypotheses",
+        licence,
+        targets,
+        cells={"through L": (through, 10.0), "beside L": (beside, 10.0)},
+    )
+    written = read_results(run).body_cells
+    assert written is not None
+    assert sorted(set(written.target)) == ["beside L", "through L"]
+    assert len(written) == len(through) + len(beside) and set(written.cell_m) == {10.0}
+    database = deposit_runs.database_run(tmp_path / "database")
+    result = execute(spec, tmp_path / "out", database_run=database, hypotheses_run=run)
+    verdicts = _table(tmp_path / "out" / "package", "hole_verdicts")
+    skarn = verdicts[verdicts.hole_id == "SKARN"]
+    assert list(skarn.prediction) == ["licence priors", "Skarn belt", "through L"]
+    crossed = _table(tmp_path / "out" / "package", "body_crossings")
+    assert crossed.to_dict("records") == [
+        {"hole_id": "SKARN", "target": "through L", "from_m": 20.0, "to_m": 100.0,
+         "read_by": "cells"}
+    ]  # fmt: skip
+    assert result["body_crossings"]["read_by_cells"] == 1
+    assert result["body_crossings"]["bodies_without_cells"] == []
 
 
 def test_the_outputs_are_a_package_the_licence_project_files_under_drilling(checked):

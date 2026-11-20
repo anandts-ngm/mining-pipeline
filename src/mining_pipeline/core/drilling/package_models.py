@@ -205,6 +205,9 @@ class IPModel:
         "doi_ip_index",
         "doi_dc_index",
     )
+    #: Where the cells the drill calculation sets aside lie (``section_cells``), 1 in a cell set
+    #: aside and 0 elsewhere: outside the electrode span, or held at an inversion bound.
+    SET_ASIDE = ("outside_electrode_span", "held_at_bound")
 
     def __init__(self, path: Path, line: StationLine, ground, lateral_m: float):
         cells = pd.read_parquet(path)
@@ -216,19 +219,24 @@ class IPModel:
         self.z = np.arange(
             (elevation - half).min() + self.dz / 2, (elevation + half).max(), self.dz
         )
-        self.fields = {
-            name: np.full((len(self.z), len(self.x)), np.nan, np.float32) for name in self.FIELDS
-        }
-        values = {name: cells[name].to_numpy(float) for name in self.FIELDS}
-        for i in range(len(cells)):
-            i0, i1 = np.searchsorted(self.x, [along[i] - half[i], along[i] + half[i]])
-            j0, j1 = np.searchsorted(self.z, [elevation[i] - half[i], elevation[i] + half[i]])
-            for name in self.FIELDS:
-                self.fields[name][j0:j1, i0:i1] = values[name][i]
+        self._columns = np.searchsorted(self.x, np.c_[along - half, along + half])
+        self._rows = np.searchsorted(self.z, np.c_[elevation - half, elevation + half])
+        self.fields = {}
+        for name in self.FIELDS:
+            self.paint(name, cells[name].to_numpy(float))
         surface = (cells.elevation_m + cells.depth_m).groupby(cells.along_m).mean()
         self.surface_s, self.surface_z = surface.index.to_numpy(float), surface.to_numpy(float)
         self.line, self.ground, self.lateral = line, ground, lateral_m
         self.cells = cells
+
+    def paint(self, name: str, values) -> None:
+        """Rasterise one value per in-core cell (``values``, in the order of :attr:`cells`) as
+        the field ``name``, each cell's value over every pixel it covers."""
+
+        field = np.full((len(self.z), len(self.x)), np.nan, np.float32)
+        for value, (i0, i1), (j0, j1) in zip(values, self._columns, self._rows, strict=True):
+            field[j0:j1, i0:i1] = value
+        self.fields[name] = field
 
     def shift(self, s):
         e, n = self.line.xy(s)
@@ -259,10 +267,12 @@ class IPModel:
 class IPLine:
     """One IP section the specification reads, with the thresholds and limits the run applies.
 
-    ``bounds`` are the base model's recorded inversion bounds (``model_support.member_bounds``),
+    ``bounds`` are the base model's recorded inversion bounds (``section_cells.base_bounds``),
     or ``None`` where the section records none, in which case, as in the drill calculation, no
-    cell counts as held at a bound. The display fields below are filled by the products that draw
-    the line.
+    cell counts as held at a bound; ``set_aside`` is what the calculation's rules set aside of
+    its base model's cells (``section_cells.set_aside``). ``decision`` is its decision state as
+    its run recorded it, with the specification's basis where it admits a diagnostic section
+    (``package_ip``). The display fields below are filled by the products that draw the line.
     """
 
     line_id: str
@@ -276,7 +286,18 @@ class IPLine:
     electrode_from: float
     electrode_to: float
     bounds: Any
+    set_aside: Any = None
+    decision: dict[str, Any] = field(default_factory=dict)
     display: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def model_name(self) -> str:
+        """The model as the package's statements name it."""
+
+        return f"{self.line_id} 2.5-D IP model"
+
+    #: Why a stretch of a hole quotes no value of it.
+    unresolved = "cells held at an inversion bound or outside the electrode spread"
 
 
 def read_ip_line(path: Path, ground, lateral_m: float, doi_level: float, read_stations) -> IPLine:
@@ -286,15 +307,21 @@ def read_ip_line(path: Path, ground, lateral_m: float, doi_level: float, read_st
     electrodes, so the line is built from them: along_m is the station inside the electrode spread
     and continues beyond it. Where the section records no chargeable threshold, the 90th
     percentile of its cells inside the DOI at ``doi_level`` stands for it. ``read_stations`` reads a
-    GeoPackage layer (the located stations, when the section's IP run wrote them).
+    GeoPackage layer (the located stations, when the section's IP run wrote them). The cells the
+    calculation sets aside, outside the electrode span of the readings its chargeability fit used
+    or held at a bound its fits record, are set aside by the calculation's own rules
+    (``section_cells``) and painted into the model (``IPModel.SET_ASIDE``); a section written
+    without its fitted readings takes its located stations' span, else its cells'.
     """
 
     import json
 
-    from mining_pipeline.core.ip.model_support import (
-        ELECTRODE_SPAN_COLUMNS,
-        chargeability_electrode_span,
-        member_bounds,
+    from mining_pipeline.core.interpretation.section_cells import (
+        BOUND_RULES,
+        OUTSIDE_SPAN,
+        base_bounds,
+        read_electrode_span,
+        set_aside,
     )
 
     cells = pd.read_parquet(path, columns=["line_id", "along_m", "easting", "northing", "in_core"])
@@ -324,18 +351,17 @@ def read_ip_line(path: Path, ground, lateral_m: float, doi_level: float, read_st
         stations = stations[stations.line_id.astype(str) == line_id].sort_values("station_m")
     data = path.with_name(path.name.replace("_Model_v01.parquet", "_Data_v01.parquet"))
     if data.is_file():
-        span = chargeability_electrode_span(
-            pd.read_parquet(data, columns=list(ELECTRODE_SPAN_COLUMNS))
-        )
+        span = read_electrode_span(path)
     elif stations is not None and len(stations):
         span = (float(stations.station_m.min()), float(stations.station_m.max()))
     else:
         span = (float(line.s.min()), float(line.s.max()))
     parts = path.parts
-    bounds = (
-        member_bounds({"dc_fit": meta.get("dc", {}), "ip_fit": meta.get("ip", {})})
-        if meta
-        else None
+    bounds = base_bounds(meta)
+    aside = set_aside(model.cells, span, bounds)
+    model.paint(IPModel.SET_ASIDE[0], aside.by_rule[OUTSIDE_SPAN])
+    model.paint(
+        IPModel.SET_ASIDE[1], np.logical_or.reduce([aside.by_rule[rule] for rule, _ in BOUND_RULES])
     )
     return IPLine(
         line_id=line_id,
@@ -349,19 +375,8 @@ def read_ip_line(path: Path, ground, lateral_m: float, doi_level: float, read_st
         electrode_from=float(span[0]),
         electrode_to=float(span[1]),
         bounds=bounds,
+        set_aside=aside,
     )
-
-
-def rho_at_bound(line: IPLine, rho) -> np.ndarray:
-    """Cells whose resistivity the line's inversion held within the tolerance of a bound; the drill
-    calculation treats the whole cell as unknown."""
-
-    from mining_pipeline.core.ip.model_support import at_bound
-
-    rho = np.asarray(rho, float)
-    if line.bounds is None:
-        return np.zeros(rho.shape, bool)
-    return np.asarray(at_bound(rho, line.bounds.resistivity_ohm_m), bool)
 
 
 def ip_pinned(lines: list[IPLine], pick, charge, rho) -> np.ndarray:
@@ -419,7 +434,7 @@ def ip_columns(lines: list[IPLine], lateral_m: float, e, n):
 
 def ip_sample(lines: list[IPLine], pick, station, offset, z) -> dict[str, np.ndarray]:
     z = np.asarray(z, float)
-    out = {name: np.full(z.shape, np.nan) for name in IPModel.FIELDS}
+    out = {name: np.full(z.shape, np.nan) for name in (*IPModel.FIELDS, *IPModel.SET_ASIDE)}
     for k, line in enumerate(lines):
         cols = pick == k
         if not cols.any():

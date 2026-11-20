@@ -52,6 +52,11 @@ from mining_pipeline.products import (
     sheet_package,
 )
 from mining_pipeline.products.drill_backtest_page import backtest_figure, read_backtest
+from mining_pipeline.products.drill_package_ip import (
+    ip_reading_facts,
+    quote_joint_models,
+    write_joint_cells,
+)
 from mining_pipeline.products.drill_package_joint import joint_facts, take_joint_models
 from mining_pipeline.products.drill_package_long import long_section_sheets, long_sections
 from mining_pipeline.products.drill_package_outputs import design_stage
@@ -209,6 +214,7 @@ def write_package(
         ls.sec.take_magnetics(magnetics[f"long:{ls.name}"])
     del magnetics, requests
     take_joint_models(D, list(sections.values()), longs)
+    quote_joint_models(D, sections)
     build_norms(D, [*sections.values(), *(ls.sec for ls in longs)])
 
     stem = S.stem
@@ -439,6 +445,7 @@ def design_rows(S: PackageScene):
                 }
             )
         v = d["values"]
+        names = [source.line_id for source in d.get("ip_sources") or S.ip_lines]
         status = np.where(
             v["ip_at_bound"],
             "held at an inversion bound (not resolved)",
@@ -454,7 +461,7 @@ def design_rows(S: PackageScene):
                     "easting": d["e"],
                     "northing": d["n"],
                     "rl_m": d["z"],
-                    "ip_line": [S.ip_lines[k].line_id if k >= 0 else "" for k in v["ip_pick"]],
+                    "ip_line": [names[k] if k >= 0 else "" for k in v["ip_pick"]],
                     "ip_offset_m": np.where(np.isfinite(v["ip_offset"]), v["ip_offset"], np.nan),
                     "chargeability_mv_v": v["charge_q"],
                     "resistivity_ohm_m": v["rho_q"],
@@ -1015,6 +1022,7 @@ def write_hole_data(
                     ),
                     encoding="utf-8",
                 )
+        write_joint_cells(S, d, target, MAGNETIC_CELL_REACH_M)
         path_points = mine[["easting", "northing", "rl_m"]].to_numpy(float)
         models = []
         for model_path in S.mag_paths:
@@ -1355,9 +1363,11 @@ def package_facts(
                     L.display["rho_norm"].vmin,
                     L.display["rho_norm"].vmax,
                 ],
+                **L.decision,
             }
             for L in S.ip_lines
         ],
+        **ip_reading_facts(S),
         "norms": {k: [float(v.vmin), float(v.vmax)] for k, v in D.norms.items()},
         "chi_display_top_si": D.chi_top,
         "chi_p98_si": D.chi_p98,

@@ -6,7 +6,9 @@ The workflow only orchestrates. The licence's hypotheses are compiled from the c
 ``core.drilling.deposit_check``'s; the outputs ``products.deposit_check``'s. It reads whatever
 database run it is given, so a new run with new holes is checked without a change here. With a
 finished ``interpretation.deposit-hypotheses`` run it also checks each hole against the area
-holding its collar and every body its trace crosses; without one, against the licence's priors.
+holding its collar and every body its trace crosses, through the body's own cells where the run
+wrote them and through the prism around a body that records none (``deposit_check.body_crossings``,
+the stretches in ``tables/body_crossings.csv``); without one, against the licence's priors.
 Every model is also set against a uniform reference and the null (the other holes' level
 histograms) over the holes in the order they were finished (``deposit_check.reference_check``).
 """
@@ -70,12 +72,16 @@ def reference_readings(database, unusable) -> tuple[pd.DataFrame, str | None]:
     return frame[columns].reset_index(drop=True), reference
 
 
-def _predictions(collars: pd.DataFrame, run, epsg: int) -> dict[str, list[tuple[str, str, Any]]]:
-    """Each hole's area and the bodies its trace crosses, with their posteriors."""
+def _predictions(
+    collars: pd.DataFrame, run, epsg: int
+) -> tuple[dict[str, list[tuple[str, str, Any]]], pd.DataFrame]:
+    """Each hole's area and the bodies its trace crosses, and every stretch of a hole inside a
+    body with how it was read (``deposit_check.body_crossings``): through the body's own cells
+    where the run wrote them, else through the prism around it."""
 
     import shapely
 
-    from mining_pipeline.core.drilling.deposit_check import bodies_crossed
+    from mining_pipeline.core.drilling.deposit_check import body_crossings
     from mining_pipeline.core.drilling.model_check import hole_samples
 
     for name, layer in (("areas", run.areas), ("bodies", run.bodies)):
@@ -94,9 +100,29 @@ def _predictions(collars: pd.DataFrame, run, epsg: int) -> dict[str, list[tuple[
                 found[hole].append(("area", name, name))
     samples = hole_samples(collars, TRACE_STEP_M)
     ground = dict(zip(collars.hole_id.astype(str), collars.elevation_m.astype(float), strict=True))
-    for hole, names in bodies_crossed(samples, ground, run.bodies).items():
-        found[hole] += [("body", name, name) for name in names]
-    return found
+    crossings = body_crossings(samples, ground, run.bodies, run.body_cells)
+    for hole, name in crossings[["hole_id", "target"]].drop_duplicates().itertuples(index=False):
+        found[str(hole)].append(("body", str(name), str(name)))
+    return found, crossings
+
+
+def _crossing_record(run, crossings: pd.DataFrame) -> dict[str, Any]:
+    """How the run's bodies were read against the holes: the stretches crossed through cells and
+    through prisms, and the bodies that record no cells, read as prisms."""
+
+    from mining_pipeline.core.drilling.deposit_check import READ_BY_CELLS, READ_BY_PRISM
+
+    held = set(run.body_cells["target"].astype(str)) if run.body_cells is not None else set()
+    bodies = run.bodies["target"].astype(str)
+    return {
+        "basis": "a hole crosses a body where its straight trace passes through the body's own "
+        "cells (the deposit-hypotheses run's body cells), each stretch from the top of its first "
+        f"{TRACE_STEP_M:g} m sample inside to the base of its last; a body that records no cells "
+        "is read as the prism of its plan footprint between its top and base below the collar",
+        "read_by_cells": int((crossings["read_by"] == READ_BY_CELLS).sum()),
+        "read_by_prism": int((crossings["read_by"] == READ_BY_PRISM).sum()),
+        "bodies_without_cells": sorted(set(bodies) - held),
+    }
 
 
 def execute(
@@ -172,9 +198,12 @@ def execute(
         hole: [("licence priors", "licence priors", dict(compiled.model.priors))] for hole in holes
     }
     run = read_results(Path(hypotheses_run)) if hypotheses_run is not None else None
+    crossings = crossing = None
     if run is not None:
         run.check_licence(compiled)
-        for hole, tested in _predictions(collars, run, spec.epsg).items():
+        predictions, crossings = _predictions(collars, run, spec.epsg)
+        crossing = _crossing_record(run, crossings)
+        for hole, tested in predictions.items():
             sources[hole] += [(kind, name, run.posteriors(target)) for kind, name, target in tested]
     comparisons = []
     for hole in holes:
@@ -200,12 +229,15 @@ def execute(
         judged=judged,
         runs={"database_run": database.run_id, "hypotheses_run": run.run_id if run else None},
         provenance=package_lineage(spec, base, read, own),
+        crossings=crossings,
+        crossing=crossing,
     )
     return {
         "holes": len(holes),
         "predictions": facts["predictions"],
         "verdicts": facts["verdicts"],
         "falsified": facts["falsified"],
+        **({"body_crossings": crossing} if crossing is not None else {}),
         "outputs": facts["outputs"],
         "qualification": product.QUALIFICATION,
     }

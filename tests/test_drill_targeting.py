@@ -879,7 +879,7 @@ def test_the_designs_run_after_the_hold_out_and_read_its_table_in_the_run_and_ev
         return {"programme": pd.DataFrame({"region_id": []}), "trenches": pd.DataFrame()}
 
     geophysics = {
-        "ip": {"lines": [], "members": []},
+        "ip": {"lines": [], "members": [], "left_out": []},
         "magnetics": {"scopes": []},
         "posterior": {},
     }
@@ -927,3 +927,44 @@ def test_the_designs_run_after_the_hold_out_and_read_its_table_in_the_run_and_ev
     calls.clear()
     drill_calculation.execute(spec, tmp_path / "designs_only", stages=("targets", "designs"))
     assert calls == [("designs", None)]
+
+
+def test_the_operation_result_records_the_ip_models_the_reader_left_out(tmp_path, monkeypatch):
+    """Beside the lines and joint models read, the result lists those the IP reader left out,
+    each with why, as the run's notes name them."""
+
+    from types import SimpleNamespace
+
+    from mining_pipeline.engine.workflows import drill_calculation
+
+    left_out = [
+        {
+            "line_id": "L2",
+            "path": str(tmp_path / "L2_Model_v01.parquet"),
+            "decision_use": "diagnostic_only",
+            "decision_basis": "ambiguous station geometry",
+            "reason": "diagnostic only",
+        }
+    ]
+    geophysics = {
+        "ip": {"lines": [{"line_id": "L1"}], "members": [], "left_out": left_out},
+        "magnetics": {"scopes": []},
+        "posterior": {},
+    }
+    stand_ins = {
+        "build_grid": lambda ctx: None,
+        "prepare_holes": lambda ctx: SimpleNamespace(summary={}),
+        "satellite_evidence": lambda ctx: None,
+        "surface_geochemistry": lambda ctx: {"summary": {}},
+        "load_geology": lambda ctx: {},
+        "geophysical_members": lambda ctx: geophysics,
+        "shared_evidence": lambda *_: None,
+        "target_model": lambda *_, **__: {"summary": {"regions": 0}},
+    }
+    for name, stand_in in stand_ins.items():
+        monkeypatch.setattr(drill_calculation, name, stand_in)
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"seed": 1, "targets": {}}), encoding="utf-8")
+    result = drill_calculation.execute(spec, tmp_path / "run", stages=("targets",))
+    assert result["geophysics"]["ip_lines"] == [{"line_id": "L1"}]
+    assert result["geophysics"]["ip_left_out"] == left_out

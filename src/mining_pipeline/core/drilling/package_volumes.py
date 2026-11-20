@@ -7,20 +7,21 @@ grounded electrodes and between the perpendiculars at each line's first and last
 The package draws a joint model on that ground alone, by the calculation's own rule, so what it
 draws is what the calculation read. Each model is read from its run's verified 3-D collection
 (``core.ip.package.read_volumes``), one volume per chargeability fit, with the fitted readings
-that place its lines.
+that place its lines; a model the calculation leaves out is not read (``package_ip``). Where a
+hole's IP panels draw a joint model, the hole quotes its IP from that model's cells along the
+planned path (:func:`joint_trace`).
 """
 
 from __future__ import annotations
 
-import glob
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
-__all__ = ["JointModel", "joint_columns", "read_joint_models"]
+__all__ = ["QUOTED_FIELDS", "JointModel", "joint_columns", "joint_trace", "read_joint_model"]
 
 
 @dataclass(eq=False)
@@ -28,12 +29,15 @@ class JointModel:
     """One joint 3-D DC/IP model a specification lists: its cell model (``path``), each of its
     chargeability fits (``volumes``, ``core.ip.package.PackageVolume``) and, for each line whose
     chargeability a fit holds, the grounded electrodes of the readings that fit used, east and
-    north in chainage order (``traces``), which bound the ground the calculation reads it in."""
+    north in chainage order (``traces``), which bound the ground the calculation reads it in.
+    ``decision`` is its decision state as its run recorded it, with the specification's basis
+    where it admits a diagnostic model (``package_ip``)."""
 
     path: Path
     run_id: str
     volumes: list[Any]
     traces: dict[str, np.ndarray]
+    decision: dict[str, Any] = field(default_factory=dict)
 
     def fit_of(self, line_id: str) -> Any | None:
         """The chargeability fit holding the line's chargeability, none for a line the model
@@ -42,53 +46,52 @@ class JointModel:
         return next((v for v in self.volumes if line_id in v.chargeability_lines), None)
 
 
-def read_joint_models(spec: dict[str, Any], resolve, inputs: list) -> list[JointModel]:
-    """Every joint 3-D model ``spec``'s ``geophysics.ip.volume_models`` lists, resolved by
-    ``resolve``, each file read added to ``inputs`` as the package's other inputs are
-    (``PackageScene.inputs``). A model is read in its run's ``inversion/IP_3D`` collection,
-    which must verify; none where the specification lists none."""
+def read_joint_model(path: Path, inputs: list) -> JointModel:
+    """The joint 3-D model at ``path`` (a ``geophysics.ip.volume_models`` file), read in its
+    run's ``inversion/IP_3D`` collection, which must verify, each file read added to ``inputs``
+    as the package's other inputs are (``PackageScene.inputs``)."""
 
     from mining_pipeline.core.interpretation.geophysical_members import (
         VOLUME_TRACE_COLUMNS,
         _chargeability_traces,
         volume_model_files,
-        volume_model_patterns,
     )
     from mining_pipeline.core.ip.contracts import IP3D_SCOPE
     from mining_pipeline.core.ip.package import read_volumes
     from mining_pipeline.core.ip.storage import MANIFEST
 
-    models = []
-    ip = spec.get("geophysics", {}).get("ip", {})
-    for pattern in volume_model_patterns(ip):
-        for name in sorted(glob.glob(str(resolve(pattern)))):
-            path = Path(name).resolve()
-            if (path.parent.name, path.parents[1].name) != (IP3D_SCOPE, "inversion"):
-                raise ValueError(f"{path} is not a joint 3-D model in a run's inversion/IP_3D")
-            volumes = read_volumes(path.parents[2])
-            metadata, data = volume_model_files(path)
-            traces = _chargeability_traces(
-                pd.read_parquet(data, columns=list(VOLUME_TRACE_COLUMNS))
-            )
-            model = JointModel(path, volumes[0].run_id, volumes, traces)
-            models.append(model)
-            inputs += [
-                (f"IP joint 3-D model ({model.run_id})", path, True),
-                (f"IP joint 3-D record ({model.run_id})", metadata, True),
-                (f"IP joint 3-D fitted readings ({model.run_id})", data, True),
-                (f"IP joint 3-D collection ({model.run_id})", path.parent / MANIFEST, True),
-            ]
-    return models
+    path = Path(path).resolve()
+    if (path.parent.name, path.parents[1].name) != (IP3D_SCOPE, "inversion"):
+        raise ValueError(f"{path} is not a joint 3-D model in a run's inversion/IP_3D")
+    volumes = read_volumes(path.parents[2])
+    metadata, data = volume_model_files(path)
+    traces = _chargeability_traces(pd.read_parquet(data, columns=list(VOLUME_TRACE_COLUMNS)))
+    model = JointModel(path, volumes[0].run_id, volumes, traces)
+    inputs += [
+        (f"IP joint 3-D model ({model.run_id})", path, True),
+        (f"IP joint 3-D record ({model.run_id})", metadata, True),
+        (f"IP joint 3-D fitted readings ({model.run_id})", data, True),
+        (f"IP joint 3-D collection ({model.run_id})", path.parent / MANIFEST, True),
+    ]
+    return model
 
 
-def joint_columns(
+#: The quantities a joint model is quoted in along a hole, each by the name of the 2.5-D
+#: sections' field it stands in for, and the fields marking the cells its run held at a bound.
+QUOTED_FIELDS = {
+    "chargeability_mv_v": "chargeability",
+    "resistivity_ohm_m": "resistivity",
+    "doi_ip_index": "doi_ip",
+    "doi_dc_index": "doi_dc",
+}
+
+
+def _beside(
     models: list[JointModel], lateral_m: float, e, n
-) -> tuple[np.ndarray, list[tuple[int, str, Any]]]:
-    """Per column at (``e``, ``n``), the joint model and line the drill calculation reads it
-    beside: the nearest line whose chargeability a fit holds, within ``lateral_m`` of its
-    electrodes and between the perpendiculars at its first and last
-    (``geophysical_members``' own rule). Returns each column's index into the second list, -1
-    where no model is read, and each (model index, line, fit) drawn, in the models' order."""
+) -> tuple[np.ndarray, np.ndarray, list[tuple[int, str, Any]]]:
+    """Per point at (``e``, ``n``), the index of the (model index, line, fit) it is read beside
+    and its distance across from that line's electrodes, by :func:`joint_columns`' rule, with
+    every such candidate, used or not."""
 
     from mining_pipeline.core.interpretation.geophysical_members import _beside_trace
 
@@ -105,8 +108,69 @@ def joint_columns(
             better = across < nearest
             nearest[better], owner[better] = across[better], len(candidates)
             candidates.append((k, line_id, volume))
+    return owner, nearest, candidates
+
+
+def joint_columns(
+    models: list[JointModel], lateral_m: float, e, n
+) -> tuple[np.ndarray, list[tuple[int, str, Any]]]:
+    """Per column at (``e``, ``n``), the joint model and line the drill calculation reads it
+    beside: the nearest line whose chargeability a fit holds, within ``lateral_m`` of its
+    electrodes and between the perpendiculars at its first and last
+    (``geophysical_members``' own rule). Returns each column's index into the second list, -1
+    where no model is read, and each (model index, line, fit) drawn, in the models' order."""
+
+    owner, _nearest, candidates = _beside(models, lateral_m, e, n)
+    return _picked(owner, candidates)
+
+
+def _picked(owner: np.ndarray, candidates: list) -> tuple[np.ndarray, list]:
     used = sorted(set(owner[owner >= 0].tolist()))
-    pick = np.full(len(points), -1)
+    pick = np.full(len(owner), -1)
     for index, candidate in enumerate(used):
         pick[owner == candidate] = index
     return pick, [candidates[i] for i in used]
+
+
+def joint_trace(
+    models: list[JointModel], lateral_m: float, e, n, z
+) -> tuple[dict[str, np.ndarray], list[tuple[int, str, Any]]]:
+    """The joint models' cells along a planned path (points ``e``, ``n``, ``z``), read where
+    the drill calculation reads them (:func:`joint_columns`), each point the value of the cell
+    holding it as inverted: per point the index into the second list of the (model index, line,
+    fit) it is read beside (``pick``, -1 where none), its distance across from that line's
+    electrodes (``offset``), each of :data:`QUOTED_FIELDS` and whether the run marked its cell
+    held at a resistivity bound or the chargeability ceiling (``held``)."""
+
+    from mining_pipeline.core.drilling.package_models import sample_cells
+    from mining_pipeline.core.interpretation.geophysical_members import (
+        CHARGEABILITY_AT_BOUND,
+        RESISTIVITY_AT_BOUND,
+    )
+    from mining_pipeline.core.ip.package import VOLUME_FIELDS
+
+    points = np.c_[np.asarray(e, float), np.asarray(n, float), np.asarray(z, float)]
+    owner, across, candidates = _beside(models, lateral_m, e, n)
+    pick, found = _picked(owner, candidates)
+    out = {
+        "pick": pick,
+        "offset": np.where(pick >= 0, across, np.nan),
+        **{name: np.full(len(points), np.nan) for name in QUOTED_FIELDS},
+        "held": np.zeros(len(points), bool),
+    }
+    fields = {
+        **VOLUME_FIELDS,
+        "held": (RESISTIVITY_AT_BOUND,),
+        "ceiling": (CHARGEABILITY_AT_BOUND,),
+    }
+    for k, model in enumerate(models):
+        mine = np.isin(pick, [i for i, item in enumerate(found) if item[0] == k])
+        if not mine.any():
+            continue
+        read = sample_cells([model.path], {"trace": points[mine]}, fields)["trace"]
+        for name, source in QUOTED_FIELDS.items():
+            out[name][mine] = read[source]
+        out["held"][mine] = (np.nan_to_num(read["held"]) > 0.5) | (
+            np.nan_to_num(read["ceiling"]) > 0.5
+        )
+    return out, found

@@ -29,6 +29,7 @@ from mining_pipeline.core.drilling.package_scene import (
     region_footprint,
 )
 from mining_pipeline.products import color_ramps, package_outputs, sheet_package
+from mining_pipeline.products.drill_package_ip import ip_reading_methods
 from mining_pipeline.products.drill_package_joint import joint_methods
 from mining_pipeline.products.drill_package_plan import SOIL_CLASSES, SOIL_SIZES, soil_ratios
 from mining_pipeline.products.drill_package_sections import (
@@ -1382,7 +1383,8 @@ def methods(D: PackageDrawing) -> list[str]:
             "volume's footprint"
         ),
     ]
-    statements += joint_methods(D) + logged_trench_methods(S) + no_hole_methods(S)
+    statements += joint_methods(D) + ip_reading_methods(S)
+    statements += logged_trench_methods(S) + no_hole_methods(S)
     held = [
         *(["collars with WGS 84 longitude and latitude, planned traces, the 10 m survey, the "
            "target along each hole"] if S.designs else []),
