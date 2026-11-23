@@ -312,11 +312,12 @@ type TrenchDimension = {
     defaulted_share: number;
 };
 
-/** A check of a trench's georeference: a recorded position of its start or end and how far it
-    lies from where the log places it, or the difference the file itself records. */
+/** A check of a trench's georeference: a recorded position of its start, its end or a point at
+    the chainage it records (a sample's GPS fix), and how far it lies from where the log places
+    it, or the difference the file itself records. */
 type TrenchCheck = {
     code: string;
-    stands_for: 'start' | 'end';
+    stands_for: 'start' | 'end' | null;
     chainage_m: number;
     difference_m: number;
     recorded_difference_m: number | null;

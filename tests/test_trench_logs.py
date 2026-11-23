@@ -132,6 +132,63 @@ def test_a_file_no_layout_holds_is_refused_with_the_reason_and_the_rest_are_read
     assert read.sources[0]["refused"] == 1
 
 
+def test_a_georeferenced_wall_log_is_placed_on_its_trace_and_named_by_its_file(tmp_path):
+    """A wall log names its trench only in its file's name. Its line is its own trace, through
+    the sample intervals by chainage; its units, vein and fault are read from the first scale
+    case the layout lists that the file holds (1:25 here, 1:100 where there is no 1:25); and
+    its position uncertainty is the root mean square of its check points' differences, each
+    compared at the chainage it records, the start anchor not being a check."""
+
+    frame = logs.Frame(START, 220.0, 0.4)
+    logs.wall_georef_log(
+        tmp_path / "NK26-CH905_WALL_GEOREF_UTM47N_PROVISIONAL_R3.gpkg", frame, EPSG
+    )
+    logs.wall_georef_log(
+        tmp_path / "NK26-CH906_WALL_GEOREF_UTM47N_PROVISIONAL_R1.gpkg",
+        logs.Frame((274_100.0, 5_013_900.0), 250.0, 0.4),
+        EPSG,
+        scales=("50", "100"),
+    )
+    read = _read(tmp_path)
+    assert read.refused == []
+    trenches = {trench.trench_id: trench for trench in read.trenches}
+    assert set(trenches) == {"NK26-CH905", "NK26-CH906"}
+    trench = trenches["NK26-CH905"]
+    assert trench.layout == "wall_log_georeferenced"
+    assert trench.length_m == pytest.approx(4.0)
+    assert trench.azimuth_deg == pytest.approx(220.0, abs=1e-6)
+    assert trench.line.coords[0] == pytest.approx(START, abs=1e-6)
+    assert len(trench.stretches) == 4
+    assert _counts(trench) == {"lithology": 2, "vein": 1, "structure": 1}
+    rows = trench.intervals.set_index("code")
+    assert rows.loc["GRN", "name"] == "Granite"
+    assert rows.loc["GRN", "description"] == "Granite 0.0-2.5"
+    assert rows.loc["FLT", "structure_type"] == "fault" and rows.loc["FLT", "dip_deg"] == 40.0
+    assert rows.loc["Qz", "dip_direction_deg"] == 60.0
+    checks = trench.georeference["checks"]
+    assert [(item["code"], item["chainage_m"], item["stands_for"]) for item in checks] == [
+        ("END_WRITTEN", 4.0, "end"),
+        ("NK26-CH905-02", 1.0, None),
+    ]
+    assert [item["difference_m"] for item in checks] == pytest.approx([0.6, 0.8])
+    assert trench.georeference["position_sd_m"] == pytest.approx(math.sqrt(0.5), abs=0.01)
+    other = trenches["NK26-CH906"]
+    assert set(other.intervals.loc[other.intervals["kind"].eq("lithology"), "name"]) == {
+        "Granite",
+        "Tuff",
+    }
+
+
+def test_a_wall_log_whose_name_holds_no_trench_id_is_refused(tmp_path):
+    logs.wall_georef_log(tmp_path / "NK26-CH905.gpkg", logs.Frame(START, 40.0, 0.4), EPSG)
+    read = _read(tmp_path)
+    assert read.trenches == []
+    (refused,) = read.refused
+    assert refused["reason"] == (
+        "its name holds no trench id by the layout's pattern '^(.+?)_WALL_GEOREF'"
+    )
+
+
 def test_wall_panel_returns_are_merged_and_a_lettered_chainage_is_a_leg_of_its_own(tmp_path):
     """Two QField returns of one trench: a panel saved again unchanged is one panel, one edited
     later keeps its later version, a spot's rock code paints its panel, and the panels chained
@@ -248,7 +305,7 @@ def test_the_structure_declaration_reads_the_trench_planes_flagged_by_georeferen
 def test_every_declared_layout_is_a_valid_mapping_and_a_broken_one_is_refused():
     from pydantic import ValidationError
 
-    from mining_pipeline.core.geology.trench_logs import TableMapping, load_layouts
+    from mining_pipeline.core.geology.trench_logs import Layout, TableMapping, load_layouts
 
     names = [layout.name for layout in load_layouts().layouts]
     assert names == [
@@ -257,6 +314,7 @@ def test_every_declared_layout_is_a_valid_mapping_and_a_broken_one_is_refused():
         "channel_log_english_fields",
         "channel_log_floor_plan",
         "channel_log_local_frame",
+        "wall_log_georeferenced",
     ]
     with pytest.raises(ValidationError, match="needs its code"):
         TableMapping.model_validate(
@@ -270,6 +328,22 @@ def test_every_declared_layout_is_a_valid_mapping_and_a_broken_one_is_refused():
                 "columns": {"code": "c", "easting": "e", "northing": "n"},
             }
         )
+    with pytest.raises(ValidationError, match="belongs to a check table"):
+        TableMapping.model_validate(
+            {
+                "kind": "structure",
+                "layer": "x",
+                "stands_for": {"END": "end"},
+                "columns": {"at_m": "a", "code": "c"},
+            }
+        )
+    with pytest.raises(ValidationError, match="empty layer pattern"):
+        TableMapping.model_validate(
+            {"kind": "lithology", "layer": [], "columns": {"at_m": "a", "code": "c"}}
+        )
+    layout = load_layouts().layouts[-1].model_dump()
+    with pytest.raises(ValidationError, match="needs a group"):
+        Layout.model_validate({**layout, "file_trench_id": "_WALL_GEOREF"})
     with pytest.raises(ValidationError, match="unknown columns"):
         TableMapping.model_validate(
             {"kind": "vein", "layer": "x", "columns": {"at_m": "a", "code": "c", "colour": "x"}}

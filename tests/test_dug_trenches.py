@@ -356,3 +356,39 @@ def test_a_dug_trench_in_mongolian_keeps_only_its_data_names(tmp_path):
     result = _mongolian(tmp_path, page, data)
     assert "error" not in result, result
     assert result["leftovers"] == [], json.dumps(result["leftovers"], ensure_ascii=False, indent=1)
+
+
+def test_a_wall_log_trench_says_in_mongolian_where_each_check_lies(tmp_path):
+    """A georeferenced wall log's checks lie at its end and at a sample's chainage; the details
+    say which, in Mongolian too, keeping only the log's own data names."""
+
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+    from tests.test_scene_language import _mongolian
+
+    (tmp_path / "logs").mkdir()
+    name = "NK26-CH905_WALL_GEOREF_UTM47N_PROVISIONAL_R3.gpkg"
+    logs.wall_georef_log(tmp_path / "logs" / name, logs.Frame(START, 90.0, 0.4), EPSG)
+    spec = _scene_spec(
+        tmp_path,
+        trench_logs=[
+            {"title": "Wall logs", "path": "logs", "glob": "*.gpkg", "azimuth_reference": "grid"}
+        ],
+        translations={
+            "mn": {"Wall logs": "Хананы бүртгэл", "Test licence": "Туршилт", "Block": "Блок"}
+        },
+    )
+    facts = execute(spec, tmp_path / "out")
+    page = tmp_path / "out" / facts["html"]
+    scene = _payload(page)
+    (trench,) = [item["trench"] for item in scene["textured"] if "trench" in item]
+    checks = trench["georeference"]["checks"]
+    assert [(check["stands_for"], check["chainage_m"]) for check in checks] == [
+        ("end", 4.0),
+        (None, 1.0),
+    ]
+    data = {scene["run_id"], trench["id"], "GRN", "TUF", "Qz", "FLT", "Granite", "Tuff"}
+    data |= {"Quartz vein", "Fault", "Granite 0.0-2.5", "Tuff 2.5-4.0", "Quartz vein 1.0-1.0"}
+    data |= {"END_WRITTEN", "NK26-CH905-02"}
+    result = _mongolian(tmp_path, page, data)
+    assert "error" not in result, result
+    assert result["leftovers"] == [], json.dumps(result["leftovers"], ensure_ascii=False, indent=1)
