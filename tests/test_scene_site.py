@@ -183,7 +183,7 @@ SWITCHER_CHECKS = r"""
    const button=document.getElementById('licence-switch'),menu=document.getElementById('licence-menu'),title=document.getElementById('toolbar-title');
    const items=()=>[...menu.querySelectorAll('a')].map(a=>({text:a.textContent,href:a.getAttribute('href'),current:a.getAttribute('aria-current'),lang:a.lang,role:a.getAttribute('role')}));
    result.found=found.length;
-   result.button={hidden:button.hidden,shown:button.checkVisibility(),title:button.title,label:button.getAttribute('aria-label'),expanded:button.getAttribute('aria-expanded')};
+   result.button={hidden:button.hidden,shown:button.checkVisibility(),tip:SceneToolbar.tip(button),label:button.getAttribute('aria-label'),expanded:button.getAttribute('aria-expanded')};
    result.menuShown=menu.checkVisibility();
    if(!found.length){finish();return;}
    result.title=title.textContent;
@@ -205,7 +205,7 @@ SWITCHER_CHECKS = r"""
    menu.querySelector('[aria-current=page]').click();
    result.ownCloses={shown:menu.checkVisibility(),stayed:location.href===before};
    document.querySelector('[data-language="mn"]').click();
-   result.mongolian={items:items().map(item=>[item.text,item.lang]),title:button.title,label:button.getAttribute('aria-label'),licence:title.textContent};
+   result.mongolian={items:items().map(item=>[item.text,item.lang]),tip:SceneToolbar.tip(button),label:button.getAttribute('aria-label'),licence:title.textContent};
   }catch(error){result.error=String(error&&error.stack||error);}
   finish();
  });
@@ -237,7 +237,7 @@ def test_a_served_view_offers_its_sites_licences_from_its_name(tmp_path):
     assert result["button"] == {
         "hidden": False,
         "shown": True,
-        "title": "Change licence",
+        "tip": "Change licence",
         "label": "Change licence",
         "expanded": "false",
     }
@@ -265,7 +265,7 @@ def test_a_served_view_offers_its_sites_licences_from_its_name(tmp_path):
     assert result["ownCloses"] == {"shown": False, "stayed": True}
     assert result["mongolian"] == {
         "items": [[NU_MN, "mn"], [NKH_MN, "mn"]],
-        "title": "Тусгай зөвшөөрөл солих",
+        "tip": "Тусгай зөвшөөрөл солих",
         "label": "Тусгай зөвшөөрөл солих",
         "licence": NKH_MN,
     }
@@ -277,8 +277,9 @@ def test_a_view_from_disk_or_a_site_without_a_manifest_shows_no_arrow(tmp_path):
         "button": {
             "hidden": True,
             "shown": False,
-            "title": "Change licence",
-            "label": None,
+            "tip": "Change licence",
+            # The toolbar names its icon buttons whether or not they are shown.
+            "label": "Change licence",
             "expanded": "false",
         },
         "menuShown": False,
@@ -308,7 +309,7 @@ DOCUMENTS_CHECKS = r"""
    const chosen=()=>tabs().filter(tab=>tab.getAttribute('aria-selected')==='true').map(tab=>tab.textContent);
    const focused=()=>{const at=document.activeElement;
     return at===button?'button':at.getAttribute('role')==='tab'?'tab '+at.textContent:at.matches('a.document')?at.querySelector('span').textContent:at.className;};
-   result.button={hidden:button.hidden,shown:button.checkVisibility(),text:button.textContent,title:button.title,expanded:button.getAttribute('aria-expanded')};
+   result.button={hidden:button.hidden,shown:button.checkVisibility(),text:button.textContent,tip:SceneToolbar.tip(button),expanded:button.getAttribute('aria-expanded')};
    result.panelShown=panel.checkVisibility();
    if(button.hidden){finish();return;}
    button.click();
@@ -345,7 +346,7 @@ DOCUMENTS_CHECKS = r"""
    key(button,'ArrowDown');result.reopened={shown:panel.checkVisibility(),chosen:chosen(),focus:focused()};
    document.getElementById('coords').click();result.outsideCloses=!panel.checkVisibility();
    document.querySelector('[data-language="mn"]').click();button.click();
-   result.mongolian={text:button.textContent,title:button.title,heading:panel.querySelector('h2').textContent,tabs:tabs().map(tab=>tab.textContent),
+   result.mongolian={text:button.textContent,tip:SceneToolbar.tip(button),heading:panel.querySelector('h2').textContent,tabs:tabs().map(tab=>tab.textContent),
     chosen:chosen(),items:titles(),all:panel.querySelector('a.all').textContent};
    if(bar){tabs()[0].click();result.mongolian.first=titles();}
   }catch(error){result.error=String(error&&error.stack||error);}
@@ -379,7 +380,7 @@ BUTTON = {
     "hidden": False,
     "shown": True,
     "text": "Documents",
-    "title": "The licence's QGIS project to download and its reports to read",
+    "tip": "The licence's QGIS project to download and its reports to read",
     "expanded": "false",
 }
 BASE = "http://mining.example/documents/nudengiin-khar/"
@@ -459,7 +460,7 @@ def test_a_served_view_offers_its_documents_in_a_tab_for_each_group(tmp_path):
     assert result["outsideCloses"]
     assert result["mongolian"] == {
         "text": "Баримт бичиг",
-        "title": "Тусгай зөвшөөрлийн QGIS төслийг татаж авах, тайлангуудыг нээж унших",
+        "tip": "Тусгай зөвшөөрлийн QGIS төслийг татаж авах, тайлангуудыг нээж унших",
         "heading": "Баримт бичиг",
         "tabs": ["QGIS төсөл 1", "Соронзон хайгуул 1", "Өдөөгдсөн туйлшрал (ӨТ) 2"],
         "chosen": ["Өдөөгдсөн туйлшрал (ӨТ) 2"],
@@ -536,7 +537,7 @@ def test_no_documents_button_from_disk_or_for_a_licence_without_documents(tmp_pa
             "hidden": True,
             "shown": False,
             "text": "Documents",
-            "title": "The licence's QGIS project to download and its reports to read",
+            "tip": "The licence's QGIS project to download and its reports to read",
             "expanded": "false",
         },
         "panelShown": False,

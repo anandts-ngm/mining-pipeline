@@ -464,7 +464,7 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
                 link.href = url;
                 link.target = '_blank';
                 link.rel = 'noopener';
-                link.style.cssText = 'color:#78c7ed;display:block;margin:8px 0';
+                link.className = 'link';
                 link.textContent = say(item.label);
                 parent.append(link);
             }
@@ -516,7 +516,6 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
             label.textContent = say('Drillhole log channel');
             const selector = document.createElement('select');
             selector.id = 'drill-log-channel';
-            selector.style.cssText = 'width:100%;background:#1c2630;color:inherit;padding:5px';
             for (const c of [{ key: '', label: say('Hole status') }, ...data.channels]) {
                 const option = document.createElement('option');
                 option.value = c.key;
@@ -528,7 +527,6 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
             parent.append(label);
             const legend = document.createElement('div');
             legend.id = 'drill-log-legend';
-            legend.style.cssText = 'font-size:11px;margin:6px 0;line-height:1.4';
             parent.append(legend);
             const swatch = (c, text, container = legend) => { const row = document.createElement('div'), sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = css(c); row.append(sw, document.createTextNode(SceneInspection.value(text))); container.append(row); };
             function update() {
