@@ -1,6 +1,6 @@
 """Which model a shell of a licence's 3-D view was contoured from, and the fields it is read
 and judged by: shared by the view's solids inside the depth of investigation
-(``licence_scene.doi_solids``) and the certainty of its bodies (``scene_certainty``)."""
+(``scene_solids.doi_solids``) and the certainty of its bodies (``scene_certainty``)."""
 
 from __future__ import annotations
 

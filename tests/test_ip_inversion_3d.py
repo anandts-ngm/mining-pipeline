@@ -791,7 +791,7 @@ def test_the_view_contours_a_conductor_as_its_run_did(held):
     records, so its solid is the run's shell inside the depth of investigation."""
 
     from mining_pipeline.core.magnetics import bodies
-    from mining_pipeline.products.licence_scene import doi_solids
+    from mining_pipeline.products.scene_solids import doi_solids
 
     _result, out, (_oe, _on, z0), _block, _cc = held
     shells = [
@@ -894,7 +894,7 @@ def test_the_view_contours_a_resistor_as_its_run_did(ceiling):
     the resistivity's own depth of investigation, which it is judged against."""
 
     from mining_pipeline.core.magnetics import bodies
-    from mining_pipeline.products.licence_scene import doi_solids
+    from mining_pipeline.products.scene_solids import doi_solids
 
     _result, out, (_oe, _on, z0), _block, _cc = ceiling
     shells = [
@@ -917,7 +917,8 @@ def test_a_run_written_before_the_resistor_shells_still_loads(inverted, tmp_path
     import shutil
 
     from mining_pipeline.core.magnetics import bodies
-    from mining_pipeline.products.licence_scene import doi_solids, name_scopes, open_shells
+    from mining_pipeline.products.licence_scene import name_scopes, open_shells
+    from mining_pipeline.products.scene_solids import doi_solids
 
     _result, out, (_oe, _on, z0), _block, _cc = inverted
     shutil.copytree(

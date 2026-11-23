@@ -112,7 +112,7 @@ def _members(index: np.ndarray, values: np.ndarray) -> list[np.ndarray]:
 
 
 def _certainty(tmp_path: Path):
-    from mining_pipeline.products import licence_scene, scene_certainty
+    from mining_pipeline.products import licence_scene, scene_certainty, scene_solids
 
     run = magnetic_run(tmp_path / "mag", ORIGIN, MAGNETIC, members=_members)
     shells = licence_scene.model_shells(
@@ -124,7 +124,7 @@ def _certainty(tmp_path: Path):
     )
     (shell,) = [item for item in shells if item["level"] == pytest.approx(0.01)]
     candidates, without = scene_certainty.certainty_shells([shell])
-    licence_scene.doi_solids([shell, *candidates], lambda e, n: np.full(np.shape(e), TOP))
+    scene_solids.doi_solids([shell, *candidates], lambda e, n: np.full(np.shape(e), TOP))
     return (
         shell,
         {item["certainty"]: item for item in scene_certainty.finish_certainty(candidates)},

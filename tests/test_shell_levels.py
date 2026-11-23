@@ -143,7 +143,8 @@ def test_the_view_draws_a_fixed_level_as_its_run_contoured_it(tmp_path, width):
     model as inverted, so its solid wraps the same block of cells, however narrow, and reaches
     as far as the run's shell does."""
 
-    from mining_pipeline.products.licence_scene import doi_solids, model_shells
+    from mining_pipeline.products.licence_scene import model_shells
+    from mining_pipeline.products.scene_solids import doi_solids
 
     folder, centres = _scope(
         tmp_path, lambda centres: np.where(_block(centres, width), 2 * LEVEL, LEVEL / 10)
@@ -168,7 +169,8 @@ def test_a_shell_recorded_before_its_level_model_is_contoured_on_the_smoothed_mo
     smoothed model, whatever its level, and the view contours it that way again: a block two
     cells wide, which the smoothing takes below the level, leaves such a shell no solid."""
 
-    from mining_pipeline.products.licence_scene import doi_solids, model_shells
+    from mining_pipeline.products.licence_scene import model_shells
+    from mining_pipeline.products.scene_solids import doi_solids
 
     folder, _centres = _scope(
         tmp_path, lambda centres: np.where(_block(centres, 2), 2 * LEVEL, LEVEL / 10)
@@ -183,8 +185,9 @@ def test_the_view_says_how_each_drawn_surface_was_contoured_and_smoothed(tmp_pat
     """The page states beside each shell how the surface it draws was made: the run's own shell
     as the run contoured it, a solid as the view contoured it again inside the DOI."""
 
-    from mining_pipeline.products.licence_scene import SOLID_REFINE, doi_solids, model_shells
+    from mining_pipeline.products.licence_scene import model_shells
     from mining_pipeline.products.scene_compose import drawn_surface
+    from mining_pipeline.products.scene_solids import SOLID_REFINE, doi_solids
 
     folder, _centres = _scope(
         tmp_path, lambda centres: np.where(_block(centres, 3), 2 * LEVEL, LEVEL / 10)
@@ -209,7 +212,8 @@ def test_the_view_says_how_each_drawn_surface_was_contoured_and_smoothed(tmp_pat
 
 
 def test_a_shell_that_records_no_display_cell_is_contoured_on_its_models_cells(tmp_path):
-    from mining_pipeline.products.licence_scene import doi_solids, model_shells
+    from mining_pipeline.products.licence_scene import model_shells
+    from mining_pipeline.products.scene_solids import doi_solids
 
     folder, _centres = _scope(
         tmp_path, lambda centres: np.where(_block(centres, 3), 2 * LEVEL, LEVEL / 10)
