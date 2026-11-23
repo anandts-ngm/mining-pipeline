@@ -124,6 +124,27 @@
         {"kind": "structure", "layer": "an_tsav_bus_poly", "required": false, "types": {"joint": ["JNT-Z"]}, "columns": {"trench_id": "suvag_id", "from_m": "ekh_m", "to_m": "tgsg_m", "code": "kod", "name": "torol", "description": ["bichiglel", null]}},
         {"kind": "check", "layer": "ekh_tsegs_point", "stands_for": {"END-CALC": "end"}, "columns": {"code": "kod", "easting": "x", "northing": "y"}}
       ]
+    },
+    {
+      "name": "wall_log_georeferenced",
+      "description": "The Altan Jim trench wall logs georeferenced in November 2026 (NK26-CH001_WALL_GEOREF_UTM47N_PROVISIONAL_R3.gpkg and its kind): one trench per file, named only in the file's name, its layers named '<CH>_<kind>'. The trench's sample intervals lie on its plan trace by their journal chainage (_trace_intervals_PLAN, feature_role sample_interval_plan). The units, veins and structures drawn on the wall, with their chainage, legend code, names and dip direction and dip, are kept once per vertical-scale case the file holds (_wall_poly_3D_V1-<n>, _wall_line_3D_V1-<n>, _wall_point_3D_V1-<n>); their attributes are the same in every case and only the drawn heights differ, so the case each file's README holds most likely is read, 1:25, or 1:100 where the file has no 1:25 case (CH004). The check points are the recorded end, a second reading of the start (CH007) and the journal's handheld GPS fix of each sample at its chainage; the start anchor is the georeference itself and is not a check.",
+      "file_trench_id": "^(.+?)_WALL_GEOREF",
+      "placement": {
+        "fit": "stretches",
+        "maximum_residual_m": 0.5,
+        "position_sd_m": null,
+        "basis": "Each file places its trench from the start point written on the sketch (a handheld GPS reading) along the sketch's compass bearing at scale 1 (START_ANCHOR + COMPASS_AZ + k=1), and its sample intervals lie on that trace by their journal chainage, so the line fitted to them is the file's own trace. The position uncertainty is the root mean square of the file's check points' differences from where the trace puts them: the recorded end and the journal's GPS fix of each sample."
+      },
+      "tables": [
+        {"kind": "stretch", "layer": "*_trace_intervals_PLAN", "where": {"feature_role": ["sample_interval_plan"]}, "columns": {"from_m": "from_m", "to_m": "to_m"}},
+        {"kind": "lithology", "layer": ["*_wall_poly_3D_V1-25", "*_wall_poly_3D_V1-100"], "where": {"legend_group": ["LITHOLOGY"]}, "columns": {"from_m": "from_m", "to_m": "to_m", "code": "legend_code", "name": ["unit_name_en", "unit_name_mn", null], "description": ["Утга", null]}},
+        {"kind": "vein", "layer": ["*_wall_poly_3D_V1-25", "*_wall_poly_3D_V1-100"], "where": {"legend_group": ["VEIN"]}, "types": {"vein": ["Qz"]}, "columns": {"from_m": "from_m", "to_m": "to_m", "code": "legend_code", "name": ["unit_name_en", "unit_name_mn", null], "dip_direction_deg": "dip_direction", "dip_deg": "dip_angle", "description": ["Утга", null]}},
+        {"kind": "vein", "layer": ["*_wall_line_3D_V1-25", "*_wall_line_3D_V1-100"], "where": {"legend_group": ["VEIN"]}, "types": {"vein": ["Qz"]}, "columns": {"from_m": "from_m", "to_m": "to_m", "code": "legend_code", "name": ["unit_name_en", "unit_name_mn", null], "dip_direction_deg": "dip_direction", "dip_deg": "dip_angle", "description": ["Утга", null]}},
+        {"kind": "structure", "layer": ["*_wall_line_3D_V1-25", "*_wall_line_3D_V1-100"], "where": {"legend_group": ["STRUCTURE"]}, "types": {"fault": ["FLT", "SZ"], "joint": ["FR"], "contact": ["CT"], "vein": ["HLV"]}, "columns": {"from_m": "from_m", "to_m": "to_m", "code": "legend_code", "name": ["unit_name_en", "unit_name_mn", null], "dip_direction_deg": "dip_direction", "dip_deg": "dip_angle", "description": ["Утга", null]}},
+        {"kind": "structure", "layer": ["*_wall_poly_3D_V1-25", "*_wall_poly_3D_V1-100"], "where": {"legend_group": ["STRUCTURE"]}, "types": {"joint": ["FRZ"]}, "columns": {"from_m": "from_m", "to_m": "to_m", "code": "legend_code", "name": ["unit_name_en", "unit_name_mn", null], "dip_direction_deg": "dip_direction", "dip_deg": "dip_angle", "description": ["Утга", null]}},
+        {"kind": "structure", "layer": ["*_wall_point_3D_V1-25", "*_wall_point_3D_V1-100"], "required": false, "where": {"legend_group": ["STRUCTURE"]}, "types": {"joint": ["STR"]}, "columns": {"from_m": "from_m", "to_m": "to_m", "code": "legend_code", "name": ["unit_name_en", "unit_name_mn", null], "dip_direction_deg": "dip_direction", "dip_deg": "dip_angle", "description": ["Утга", null]}},
+        {"kind": "check", "layer": "*_check_points", "exclude": {"role": ["ANCHOR"]}, "stands_for": {"END_WRITTEN": "end", "COORD_LABEL_2": "start"}, "columns": {"code": "point_id", "easting": "easting", "northing": "northing", "at_m": "chainage_m"}}
+      ]
     }
   ]
 }

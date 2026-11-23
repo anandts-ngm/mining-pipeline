@@ -11,7 +11,7 @@ from pathlib import Path
 import geopandas as gpd
 import pandas as pd
 import pyogrio
-from shapely.geometry import Point, Polygon
+from shapely.geometry import LineString, Point, Polygon
 
 
 class Frame:
@@ -225,4 +225,55 @@ def wall_panel_return(
     _write(path, "lu_alteration", [{"code": "SIL", "label_en": "Silicification"}, {"code": "SER", "label_en": "Sericitization"}, {"code": "CHL", "label_en": "Chloritization"}], epsg)  # fmt: skip
     _write(path, "lu_mineral", [{"code": "PY", "label_en": "Pyrite"}], epsg)
     _write(path, "lu_struct_type", [{"code": "FAULT", "label_mn": "Fault — хагарал"}], epsg)
+    return path
+
+
+def wall_georef_log(
+    path: Path, frame: Frame, epsg: int, *, scales: tuple[str, ...] = ("5", "25")
+) -> Path:
+    """A georeferenced wall log (the layout of NK26-CH001_WALL_GEOREF_UTM47N_PROVISIONAL_R3):
+    the trench named only in the file's name, four 1 m sample intervals on the plan trace, the
+    wall's granite and tuff, a quartz vein with its attitude and a fault drawn once per vertical
+    scale in ``scales`` (only the last case names its units as logged), and check points: the
+    start anchor, the recorded end 0.6 m off and a sample's GPS fix 0.8 m off at chainage 1.0."""
+
+    tag = path.name.split("_")[0][5:]
+    roles = [("SMP", "sample_interval_plan", float(c), float(c + 1)) for c in range(4)]
+    roles += [("GRN", "unit_interval_surface", 0.0, 2.7)]
+    _write(path, f"{tag}_trace_intervals_PLAN", [
+        {"feature_id": f"{tag}-{n}", "legend_code": code, "feature_role": role, "from_m": a, "to_m": b}
+        for n, (code, role, a, b) in enumerate(roles)
+    ], epsg, [LineString([frame.at(a), frame.at(b)]) for *_, a, b in roles])  # fmt: skip
+    units = [
+        ("GRN", "LITHOLOGY", "Granite", 0.0, 2.5, None, None),
+        ("TUF", "LITHOLOGY", "Tuff", 2.5, 4.0, None, None),
+        ("Qz", "VEIN", "Quartz vein", 1.0, 1.0, 60.0, 35.0),
+    ]
+    lines = [
+        ("FLT", "STRUCTURE", "Fault", 2.0, 2.2, 55.0, 40.0),
+        ("SURF", "SECTION_FRAME", "SURF", 0.0, 4.0, None, None),
+    ]
+    for scale in scales:
+        named = scale == scales[-1]
+        _write(path, f"{tag}_wall_poly_3D_V1-{scale}", [
+            {"feature_id": f"{tag}-U{n}", "legend_code": code, "legend_group": group,
+             "unit_name_en": name if named else f"{name} (other scale)", "from_m": a, "to_m": b,
+             "dip_direction": dd, "dip_angle": dip, "Утга": f"{name} {a}-{b}"}
+            for n, (code, group, name, a, b, dd, dip) in enumerate(units)
+        ], epsg, [frame.strip(a, max(b, a + 0.05)) for *_, a, b, _, _ in units])  # fmt: skip
+        _write(path, f"{tag}_wall_line_3D_V1-{scale}", [
+            {"feature_id": f"{tag}-L{n}", "legend_code": code, "legend_group": group,
+             "unit_name_en": name, "from_m": a, "to_m": b, "dip_direction": dd, "dip_angle": dip}
+            for n, (code, group, name, a, b, dd, dip) in enumerate(lines)
+        ], epsg, [LineString([frame.at(a), frame.at(b)]) for *_, a, b, _, _ in lines])  # fmt: skip
+    end, sample = frame.at(4.0), frame.at(1.0)
+    checks = [
+        ("START", "ANCHOR", 0.0, frame.start),
+        ("END_WRITTEN", "CHECK", 4.0, (end[0] + 0.6, end[1])),
+        (f"NK26-{tag}-02", "CHECK (GPS)", 1.0, (sample[0], sample[1] + 0.8)),
+    ]
+    _write(path, f"{tag}_check_points", [
+        {"point_id": code, "role": role, "chainage_m": at, "easting": xy[0], "northing": xy[1]}
+        for code, role, at, xy in checks
+    ], epsg, [Point(xy) for *_, xy in checks])  # fmt: skip
     return path

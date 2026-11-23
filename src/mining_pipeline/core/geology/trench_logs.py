@@ -135,19 +135,22 @@ class TableMapping(BaseModel):
     """One kind of record a layout reads from one layer.
 
     ``layer`` is a pattern on the layer's name (case and surrounding spaces ignored); the layer
-    must also hold every field ``columns`` needs. Each column names a field, or a list of fields
+    must also hold every field ``columns`` needs. A list of patterns is tried in order and the
+    first that names a layer holding those fields is read, for a file that keeps the same records
+    in several layers (one per drawing scale, say). Each column names a field, or a list of fields
     of which a row's value is the first holding one, optional where the list ends in null.
     ``where`` keeps and ``exclude`` drops the rows whose field holds one of the values. A
     ``multiple`` code holds a set of codes (``{"SIL","SER"}``), one interval each. ``types``
-    names the structure type of each code; ``stands_for`` names the end of the trench each check
-    point's code records."""
+    names the structure type of each code. A check point is compared with where the log places
+    the chainage it records (``at_m``), or, where it records none, the end of the trench its code
+    stands for (``stands_for``)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     kind: Literal[
         "lithology", "alteration", "mineralisation", "vein", "structure", "stretch", "check"
     ]
-    layer: str = Field(min_length=1)
+    layer: str | tuple[str, ...]
     columns: dict[str, str | tuple[str | None, ...]]
     required: bool = True
     where: dict[str, tuple[str, ...]] = Field(default_factory=dict)
@@ -158,8 +161,14 @@ class TableMapping(BaseModel):
     types: dict[str, tuple[str, ...]] = Field(default_factory=dict)
     stands_for: dict[str, Literal["start", "end"]] = Field(default_factory=dict)
 
+    @property
+    def patterns(self) -> tuple[str, ...]:
+        return (self.layer,) if isinstance(self.layer, str) else self.layer
+
     @model_validator(mode="after")
     def _declared_columns(self) -> Self:
+        if not self.patterns or not all(self.patterns):
+            raise ValueError(f"{self.kind} table: an empty layer pattern {self.layer!r}")
         unknown = sorted(set(self.columns) - _NUMBERS - _TEXTS)
         if unknown:
             raise ValueError(f"{self.kind} table {self.layer!r}: unknown columns {unknown}")
@@ -176,9 +185,12 @@ class TableMapping(BaseModel):
             raise ValueError(f"{self.layer!r}: a {self.kind} table needs its code")
         if self.kind == "check" and not ({"easting", "northing", "code"} <= set(self.columns)):
             raise ValueError(f"{self.layer!r}: a check table needs code, easting and northing")
-        if (self.kind == "check") != bool(self.stands_for):
+        if self.kind != "check" and self.stands_for:
+            raise ValueError(f"{self.layer!r}: stands_for belongs to a check table")
+        if self.kind == "check" and not (self.stands_for or "at_m" in self.columns):
             raise ValueError(
-                f"{self.layer!r}: stands_for belongs to a check table, and it needs one"
+                f"{self.layer!r}: a check table needs the chainage its points record (at_m) or "
+                "the end of the trench each code stands for (stands_for)"
             )
         undeclared = sorted(set(self.types) - set(TYPES))
         if undeclared:
@@ -206,7 +218,9 @@ class Layout(BaseModel):
     ``field_mapping._deduplicate``); ``walls`` names each recorded wall's side, left or right
     looking along the chainage; with ``chainage_legs`` a chainage written with letters after its
     number (``26W``) belongs to a leg of the trench of its own; ``missing_values`` are the
-    numbers a layout writes where it has none."""
+    numbers a layout writes where it has none. A layout whose files log one trench each and name
+    it only in the file's name declares ``file_trench_id``, a regular expression whose first
+    group, found in the file's name, is the id of every row the file's tables give none."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -216,8 +230,15 @@ class Layout(BaseModel):
     walls: dict[str, Literal["left", "right", "both"]] = Field(default_factory=dict)
     chainage_legs: bool = False
     missing_values: tuple[float, ...] = ()
+    file_trench_id: str | None = None
     placement: Placement
     tables: tuple[TableMapping, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _file_trench_id(self) -> Self:
+        if self.file_trench_id is not None and re.compile(self.file_trench_id).groups < 1:
+            raise ValueError(f"{self.name}: file_trench_id needs a group that captures the id")
+        return self
 
 
 class LayoutContract(BaseModel):
@@ -458,7 +479,7 @@ def _read_file(path: Path, scratch: Path, name: str, epsg: int, contract: Layout
                 if _text(code) and _text(value)
             }
         tables[index] = frame
-    _inherit_trench_ids(layout, tables)
+    _inherit_trench_ids(layout, tables, path.name)
     return layout, tables, names
 
 
@@ -480,13 +501,16 @@ def _match(layout: Layout, layers: dict[str, tuple[str, set[str]]]):
         joins = named(table.join.layer) if table.join is not None else [None]
         names = named(table.names.layer) if table.names is not None else [None]
         candidates = []
-        for layer in named(table.layer):
-            fields = set(layers[layer][1])
-            for join in joins:
-                if join is not None:
-                    fields |= {f"join.{item}" for item in layers[join][1]}
-                if _resolvable(table, fields):
-                    candidates.append((layer, join))
+        for pattern in table.patterns:
+            for layer in named(pattern):
+                fields = set(layers[layer][1])
+                for join in joins:
+                    if join is not None:
+                        fields |= {f"join.{item}" for item in layers[join][1]}
+                    if _resolvable(table, fields):
+                        candidates.append((layer, join))
+            if candidates:
+                break
         wanted = sorted(table.columns)
         if len(candidates) > 1:
             return (
@@ -554,10 +578,22 @@ def _filtered(frame: pd.DataFrame, table: TableMapping) -> pd.DataFrame:
     return frame[keep].copy()
 
 
-def _inherit_trench_ids(layout: Layout, tables: dict[int, pd.DataFrame]) -> None:
+def _inherit_trench_ids(layout: Layout, tables: dict[int, pd.DataFrame], file_name: str) -> None:
     """A table that records no trench id (a drawing's check points) belongs to the file's one
-    trench: it is given the id the file's other tables record, where they record exactly one."""
+    trench: it is given the id the file's other tables record, where they record exactly one, or
+    the id the layout finds in the file's name (``file_trench_id``); a file whose name holds none
+    by that pattern is refused."""
 
+    if layout.file_trench_id is not None:
+        found = re.search(layout.file_trench_id, file_name)
+        if found is None or not found.group(1):
+            raise _Refused(
+                f"its name holds no trench id by the layout's pattern {layout.file_trench_id!r}"
+            )
+        for index, frame in tables.items():
+            if "trench_id" not in layout.tables[index].columns:
+                frame["__trench_id"] = found.group(1)
+        return
     ids = set()
     for index, frame in tables.items():
         fields = layout.tables[index].columns.get("trench_id")
@@ -751,7 +787,9 @@ def _placed(source: TrenchLogSource, layout: Layout, trench_id: str, rows: pd.Da
 
     intervals = rows[rows["kind"].isin(KINDS)]
     stretches = rows[rows["kind"].eq("stretch")]
-    checks = rows[rows["kind"].eq("check") & rows["stands_for"].ne("")]
+    checks = rows[rows["kind"].eq("check")]
+    recorded_at = np.isfinite(pd.to_numeric(checks["from_m"], errors="coerce").to_numpy(float))
+    checks = checks[checks["stands_for"].ne("").to_numpy() | recorded_at]
     fitted = intervals if layout.placement.fit == "intervals" else stretches
     fitted = fitted.loc[fitted["geometry"].map(_drawn).astype(bool)]
     fitted = fitted.loc[np.isfinite(fitted[["from_m", "to_m"]].to_numpy(float)).all(axis=1)]
@@ -777,7 +815,11 @@ def _placed(source: TrenchLogSource, layout: Layout, trench_id: str, rows: pd.Da
     tested: list[dict[str, Any]] = []
     differences: list[float] = []
     for row in checks.to_dict("records"):
-        chainage = 0.0 if row["stands_for"] == "start" else length
+        recorded_chainage = _number(row["from_m"])
+        if math.isfinite(recorded_chainage):
+            chainage = recorded_chainage
+        else:
+            chainage = 0.0 if row["stands_for"] == "start" else length
         placed = fit.at(chainage)
         computed = math.hypot(row["easting"] - placed[0], row["northing"] - placed[1])
         recorded = _number(row.get("difference_m", math.nan))
@@ -787,7 +829,7 @@ def _placed(source: TrenchLogSource, layout: Layout, trench_id: str, rows: pd.Da
         tested.append(
             {
                 "code": row["code"],
-                "stands_for": row["stands_for"],
+                "stands_for": row["stands_for"] or None,
                 "chainage_m": chainage,
                 "recorded": [row["easting"], row["northing"]],
                 "placed": [round(float(placed[0]), 2), round(float(placed[1]), 2)],
