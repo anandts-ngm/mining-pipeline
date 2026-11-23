@@ -197,12 +197,18 @@ def prepare_holes(ctx: Context) -> HoleEvidence:
 
 
 def geology_ensemble(ctx: Context, holes: HoleEvidence, *, reuse: bool = False) -> dict[str, Any]:
-    """Jointly sampled geological models, their loggable classes and their drill-log weights."""
+    """Jointly sampled geological models, their loggable classes and their weights by the drill
+    logs and, where the specification declares ``geology.magnetic_likelihood``, by the magnetic
+    readings."""
+
+    from functools import partial
 
     from mining_pipeline.core.geology.drill_ensemble import geology_ensemble as ensemble
+    from mining_pipeline.core.geology.magnetic_likelihood import magnetic_likelihood
 
     assert ctx.grid is not None
     out = ctx.stage("02_geology")
+    block = ctx.spec["geology"].get("magnetic_likelihood")
     geology = ensemble(
         ctx.spec["geology"],
         holes,
@@ -216,6 +222,7 @@ def geology_ensemble(ctx: Context, holes: HoleEvidence, *, reuse: bool = False) 
         blind_holes=ctx.spec.get("holdout", {}).get("blind_holes", ()),
         vertical_datum=str(ctx.spec.get("vertical_datum", "unrecorded")),
         reuse=reuse,
+        magnetic=None if block is None else partial(magnetic_likelihood, block, resolve=ctx.path),
     )
     _json(out / "Geology_Summary.json", geology["summary"])
     return geology

@@ -41,15 +41,17 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from mining_pipeline.core.geology.drill_ensemble import VoxelUnits
 
 __all__ = [
     "METHOD_BASIS",
     "UNMODELLED",
     "Marginal",
-    "VoxelUnits",
     "class_prior",
     "magnetic_likelihood",
     "marginal_log_likelihood",
@@ -238,24 +240,6 @@ def marginal_log_likelihood(design, observed, sd, mean, variance, regional=None)
         regional=theta[k:],
         normalised_rms=float(np.sqrt(np.mean((residual / s) ** 2))),
     )
-
-
-@dataclass(frozen=True)
-class VoxelUnits:
-    """The geological models' units on their voxel block, as the magnetic cells read them.
-
-    ``locate`` gives each point's voxel (flat index) or -1 where no model describes its rock:
-    outside the block, below its base or beyond the map's reach. A point above the block's
-    ground, where a magnetic cell's coarser ground still holds rock, takes the rock at the top of
-    its voxel column. ``units(s, located)`` is the unit index scenario ``s`` puts in each located
-    voxel, -1 where it puts none.
-    """
-
-    locate: Callable[[np.ndarray], np.ndarray]
-    units: Callable[[int, np.ndarray], np.ndarray]
-    scenarios: int
-    cell_m: float
-    bounds: tuple[float, float, float, float, float, float]
 
 
 def _cell_points(centres: np.ndarray, sizes: np.ndarray, spacing: float):
@@ -458,6 +442,7 @@ def magnetic_likelihood(
         "prior_mean_si": mean.tolist(),
         "prior_sd_si": np.sqrt(variance).tolist(),
         "regional": str(block["regional"]),
+        "method": METHOD_BASIS,
         "log_likelihood": None,
     }
     if not read:

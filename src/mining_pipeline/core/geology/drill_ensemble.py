@@ -11,6 +11,8 @@ and a set of models that beats it under neither weighting is reported as such.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +25,7 @@ from mining_pipeline.core.drilling.positions import position_draws
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
 __all__ = [
+    "VoxelUnits",
     "geology_ensemble",
     "logged_unit_contacts",
     "map_frame",
@@ -385,16 +388,30 @@ def _saved_model_current(
     )
 
 
-def _voxel_units(voxels, fields, dims, bounds, spacing, *, geology, reach):
-    """The models' units as a magnetic mesh reads them (``magnetic_likelihood.VoxelUnits``).
+@dataclass(frozen=True)
+class VoxelUnits:
+    """The geological models' units on their voxel block, as a magnetic mesh reads them.
+
+    ``locate`` gives each point's voxel (flat index) or -1 where no model describes its rock:
+    outside the block, below its base or beyond the map's reach. ``units(s, located)`` is the
+    unit index scenario ``s`` puts in each located voxel, -1 where it puts none.
+    """
+
+    locate: Callable[[np.ndarray], np.ndarray]
+    units: Callable[[int, np.ndarray], np.ndarray]
+    scenarios: int
+    cell_m: float
+    bounds: tuple[float, float, float, float, float, float]
+
+
+def _voxel_units(voxels, fields, dims, bounds, spacing, *, geology, reach) -> VoxelUnits:
+    """The models' units as a magnetic mesh reads them (:class:`VoxelUnits`).
 
     The voxel block is stored in image order (x fastest). A magnetic cell's ground follows the
     terrain more coarsely than the block's, so a point of it above the block's ground takes the
     rock at the top of that voxel column; ground beyond the map's reach is unknown rock, as the
     ensemble's own classes call it (:func:`beyond_map`).
     """
-
-    from mining_pipeline.core.geology.magnetic_likelihood import VoxelUnits
 
     nx, ny, nz = (int(n) for n in dims)
     above = np.asarray(voxels.cell_data["above_ground"]).astype(bool)
@@ -424,39 +441,142 @@ def _voxel_units(voxels, fields, dims, bounds, spacing, *, geology, reach):
     )
 
 
-def _susceptibility_table(manifest, magnetic) -> pd.DataFrame:
-    """Each scenario's fitted susceptibility of each unit, beside its prior."""
+def _weigh_scenarios(spec, weights, magnetic, notes: list[str], names, voxels):
+    """The weights after the magnetic likelihood, where the caller gives one, and the record of
+    how far the evidence moved them.
 
+    ``weights`` holds the drill logs' log-likelihood, their posterior weights, its temperature
+    and whether the run applies them (``logs_applied``); the weights the run applies, the
+    posterior's or even ones, are added to it as ``applied``. ``magnetic`` is called with the
+    voxel units ``voxels()`` gives and the units' codes and classes from ``names`` (the models'
+    units, each unit's class index and the class rules); its log-likelihood weighs the scenarios
+    beside the logs', raised to the power the logs' rule allows
+    (``scenario_weighting.tempered_update``), and the power is recorded in what it returned.
+    Returns the weights, what ``magnetic`` returned (``None`` without one) and the record of
+    ``scenario_weighting.effective_size_record``; the record's sentences join the notes.
+    """
+
+    from mining_pipeline.core.geology.scenario_weighting import (
+        effective_size,
+        effective_size_record,
+        posterior_weights,
+        tempered_update,
+    )
+
+    lik = spec["likelihood"]
+    posterior = weights["posterior"]
+    even = np.full(len(posterior), 1.0 / len(posterior))
+    weights["applied"] = posterior if weights["logs_applied"] else even
+    stages, untempered = {"drill_logs": weights["applied"]}, {}
+    if weights["logs_applied"]:
+        untempered["drill_logs"] = (
+            effective_size(posterior_weights(weights["log_likelihood"])[0]),
+            weights["temperature"],
+        )
+    record = None
+    if magnetic is not None:
+        model_units, unit_class, rules = names
+        record = magnetic(
+            voxels=voxels(),
+            notes=notes,
+            units=[unit.code for unit in model_units],
+            unit_classes=[rules[c].name if c >= 0 else None for c in unit_class],
+            class_names=[rule.name for rule in rules],
+        )
+    final = weights["applied"]
+    if record is not None and record["log_likelihood"] is not None:
+        final, _, record["temperature"], unweighed = tempered_update(
+            final, record["log_likelihood"], minimum_ess_fraction=float(lik["minimum_ess_fraction"])
+        )
+        stages["with_magnetics"] = final
+        untempered["with_magnetics"] = (unweighed, record["temperature"])
+        negative = int((np.asarray(record["fitted_si"]) < 0).any(axis=1).sum())
+        if negative:
+            notes.append(
+                f"Magnetic likelihood: {negative} of {len(final)} scenarios fit the readings "
+                "best with a negative susceptibility for some unit, which no rock has "
+                "(Geology_Magnetic_Susceptibilities.csv); the Gaussian prior allows it, and "
+                "those scenarios' weights lean on it"
+            )
+    effective = effective_size_record(
+        stages, untempered, flag_fraction=float(spec["effective_sample_size_flag_fraction"])
+    )
+    notes.extend(effective[key] for key in ("reading", "finding") if effective[key])
+    return final, record, effective
+
+
+def _write_weights(out: Path, manifest, weights: dict[str, Any], final, magnetic):
+    """``Geology_Scenario_Weights.csv`` and, where the readings weighed the models,
+    ``Geology_Magnetic_Susceptibilities.csv``; returns the first as a table and the arrays the
+    classes file keeps beside the weights for the magnetic likelihood.
+
+    Only a run whose readings weighed the models has the magnetic columns and arrays, so every
+    other run writes the tables it always wrote.
+    """
+
+    weighed = magnetic is not None and magnetic["log_likelihood"] is not None
     rows = []
     for i, item in enumerate(manifest["scenarios"]):
-        for u, unit in enumerate(magnetic["units"]):
-            rows.append(
-                {
-                    "field": item["field"],
-                    "scenario": item["id"],
-                    "unit": unit,
-                    "rock_class": magnetic["unit_classes"][u],
-                    "prior_mean_si": magnetic["prior_mean_si"][u],
-                    "prior_sd_si": magnetic["prior_sd_si"][u],
-                    "fitted_si": float(magnetic["fitted_si"][i, u]),
-                    "fitted_sd_si": float(magnetic["fitted_sd_si"][i, u]),
-                }
+        row = {
+            "field": item["field"],
+            "scenario": item["id"],
+            **item.get("parameters", {}),
+            "log_likelihood": float(weights["log_likelihood"][i].sum()),
+            "posterior_weight": float(weights["posterior"][i]),
+            "weight": float(final[i]),
+        }
+        if weighed:
+            row.update(
+                weight_drill_logs=float(weights["applied"][i]),
+                magnetic_log_likelihood=float(magnetic["log_likelihood"][i]),
+                magnetic_normalised_rms=float(magnetic["normalised_rms"][i]),
             )
-    return pd.DataFrame(rows)
+        rows.append(row)
+    table = pd.DataFrame(rows)
+    table.to_csv(out / "Geology_Scenario_Weights.csv", index=False)
+    if not weighed:
+        return table, {}
+    pd.DataFrame(
+        [
+            {
+                "field": item["field"],
+                "scenario": item["id"],
+                "unit": unit,
+                "rock_class": magnetic["unit_classes"][u],
+                "prior_mean_si": magnetic["prior_mean_si"][u],
+                "prior_sd_si": magnetic["prior_sd_si"][u],
+                "fitted_si": float(magnetic["fitted_si"][i, u]),
+                "fitted_sd_si": float(magnetic["fitted_sd_si"][i, u]),
+            }
+            for i, item in enumerate(manifest["scenarios"])
+            for u, unit in enumerate(magnetic["units"])
+        ]
+    ).to_csv(out / "Geology_Magnetic_Susceptibilities.csv", index=False)
+    return table, {
+        "magnetic_log_likelihood": magnetic["log_likelihood"],
+        "weights_drill_logs": weights["applied"],
+    }
 
 
 def _magnetic_summary(magnetic: dict[str, Any]) -> dict[str, Any]:
     """What ``Geology_Summary.json`` records of the magnetic likelihood."""
 
-    from mining_pipeline.core.geology.magnetic_likelihood import METHOD_BASIS
     from mining_pipeline.core.geology.scenario_weighting import TEMPERING_BASIS
 
     record = {
         key: magnetic[key]
-        for key in ("scopes", "units", "unit_classes", "prior_mean_si", "prior_sd_si", "regional")
+        for key in (
+            "scopes",
+            "units",
+            "unit_classes",
+            "prior_mean_si",
+            "prior_sd_si",
+            "regional",
+            "method",
+        )
     }
     contributes = magnetic["log_likelihood"] is not None
-    record.update(contributes=contributes, method=METHOD_BASIS)
+    record["contributes"] = contributes
     if not contributes:
         return record
     fitted = np.asarray(magnetic["fitted_si"])
@@ -491,28 +611,27 @@ def geology_ensemble(
     blind_holes: Iterable[str] = (),
     vertical_datum: str = "unrecorded",
     reuse: bool = False,
+    magnetic: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Jointly sampled geological models, their loggable classes and their drill-log weights.
+    """Jointly sampled geological models, their loggable classes and their weights.
 
     ``spec`` is the ``geology`` block; the models and their tables are written to ``out``. A
     saved ensemble there is reused only when it was conditioned on exactly the contacts its own
-    units can take from today's logs and sampled with today's scenario count.
+    units can take from today's logs and sampled with today's scenario count. ``magnetic`` is
+    ``magnetic_likelihood.magnetic_likelihood`` with the specification's block bound, given by
+    the caller: the magnetic operators' configuration reads this module's map sources.
     """
 
     import pyvista as pv
 
     from mining_pipeline.core.geology import geological_model as gm
-    from mining_pipeline.core.geology.magnetic_likelihood import magnetic_likelihood
     from mining_pipeline.core.geology.scenario_weighting import (
         OUTSIDE,
         LoggedClasses,
         drill_log_likelihood,
-        effective_size,
-        effective_size_record,
         held_out_scores,
         leave_one_hole_out,
         posterior_weights,
-        tempered_update,
     )
     from mining_pipeline.core.geology.structural_model import (
         fault_draws,
@@ -693,84 +812,17 @@ def geology_ensemble(
         and held_out_prior is not None
         and held_out_posterior < held_out_prior
     )
-    posterior = weights
-    if not weighting_applied:
-        weights = np.full(len(posterior), 1.0 / len(posterior))
-    stages = {"drill_logs": weights}
-    untempered = (
-        {"drill_logs": (effective_size(posterior_weights(log_likelihood)[0]), temperature)}
-        if weighting_applied
-        else {}
+    drill_logs = {"log_likelihood": log_likelihood, "posterior": weights}
+    drill_logs.update(logs_applied=weighting_applied, temperature=temperature)
+    weights, magnetic, effective = _weigh_scenarios(
+        spec,
+        drill_logs,
+        magnetic,
+        notes,
+        (model.units, unit_class, rules),
+        partial(_voxel_units, voxels, fields, dims, bounds, spacing, geology=geology, reach=reach),
     )
-    magnetic = None
-    if spec.get("magnetic_likelihood") is not None:
-        magnetic = magnetic_likelihood(
-            spec["magnetic_likelihood"],
-            resolve=resolve,
-            voxels=_voxel_units(
-                voxels, fields, dims, bounds, spacing, geology=geology, reach=reach
-            ),
-            units=[unit.code for unit in model.units],
-            unit_classes=[rules[c].name if c >= 0 else None for c in unit_class],
-            class_names=[rule.name for rule in rules],
-            notes=notes,
-        )
-    magnetic_ll = None if magnetic is None else magnetic["log_likelihood"]
-    drill_log_weights = weights
-    if magnetic_ll is not None:
-        assert magnetic is not None
-        weights, _, magnetic["temperature"], unweighed = tempered_update(
-            drill_log_weights, magnetic_ll, minimum_ess_fraction=fraction
-        )
-        stages["with_magnetics"] = weights
-        untempered["with_magnetics"] = (unweighed, magnetic["temperature"])
-        negative = int((np.asarray(magnetic["fitted_si"]) < 0).any(axis=1).sum())
-        if negative:
-            notes.append(
-                f"Magnetic likelihood: {negative} of {len(fields)} scenarios fit the readings "
-                "best with a negative susceptibility for some unit, which no rock has "
-                "(Geology_Magnetic_Susceptibilities.csv); the Gaussian prior allows it, and "
-                "those scenarios' weights lean on it"
-            )
-    effective = effective_size_record(
-        stages, untempered, flag_fraction=float(spec["effective_sample_size_flag_fraction"])
-    )
-    notes.extend(effective[key] for key in ("reading", "finding") if effective[key])
-    # Only a run whose readings weighed the models has the magnetic columns and arrays, so every
-    # other run writes the tables it always wrote.
-    magnetic_columns: list[dict[str, float]] = [{} for _ in fields]
-    magnetic_arrays: dict[str, Any] = {}
-    if magnetic is not None and magnetic_ll is not None:
-        magnetic_columns = [
-            {
-                "weight_drill_logs": float(drill_log_weights[i]),
-                "magnetic_log_likelihood": float(magnetic_ll[i]),
-                "magnetic_normalised_rms": float(magnetic["normalised_rms"][i]),
-            }
-            for i in range(len(fields))
-        ]
-        magnetic_arrays = {
-            "magnetic_log_likelihood": magnetic_ll,
-            "weights_drill_logs": drill_log_weights,
-        }
-        _susceptibility_table(manifest, magnetic).to_csv(
-            out / "Geology_Magnetic_Susceptibilities.csv", index=False
-        )
-    table = pd.DataFrame(
-        [
-            {
-                "field": item["field"],
-                "scenario": item["id"],
-                **item.get("parameters", {}),
-                "log_likelihood": float(log_likelihood[i].sum()),
-                "posterior_weight": float(posterior[i]),
-                "weight": float(weights[i]),
-                **magnetic_columns[i],
-            }
-            for i, item in enumerate(manifest["scenarios"])
-        ]
-    )
-    table.to_csv(out / "Geology_Scenario_Weights.csv", index=False)
+    table, magnetic_arrays = _write_weights(out, manifest, drill_logs, weights, magnetic)
 
     centres = np.column_stack(
         [axis.ravel() for axis in np.meshgrid(*grid.centres(), indexing="ij")]
@@ -837,7 +889,7 @@ def geology_ensemble(
         "classes": target_classes,
         "weights": weights,
         "log_likelihood": log_likelihood,
-        "magnetic_log_likelihood": magnetic_ll,
+        "magnetic_log_likelihood": None if magnetic is None else magnetic["log_likelihood"],
         "weighting_applied": weighting_applied,
         "holes": list(logged.holes),
         "fields": fields,

@@ -2,6 +2,7 @@
 
 import json
 import math
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -12,9 +13,10 @@ import pandas as pd
 import pytest
 from shapely.geometry import box
 
+from mining_pipeline.core.geology.drill_ensemble import VoxelUnits
 from mining_pipeline.core.geology.magnetic_likelihood import (
-    VoxelUnits,
     class_prior,
+    magnetic_likelihood,
     marginal_log_likelihood,
     regional_columns,
     unit_fractions,
@@ -428,10 +430,11 @@ def _magnetic_ensemble(tmp_path, monkeypatch, *, block, notes):
             "minimum_ess_fraction": 0.25,
         },
         "effective_sample_size_flag_fraction": 0.5,
-        **({} if block is None else {"magnetic_likelihood": block}),
     }
     out = tmp_path / "geology"
     out.mkdir()
+    # The block is bound to the likelihood and handed to the ensemble, as the workflow does it
+    # (drill_targeting.geology_ensemble).
     geology = geology_ensemble(
         spec,
         no_hole_evidence(class_rules(RULES)),
@@ -442,6 +445,9 @@ def _magnetic_ensemble(tmp_path, monkeypatch, *, block, notes):
         resolve=lambda value: value,
         notes=notes,
         rng=np.random.default_rng(0),
+        magnetic=None
+        if block is None
+        else partial(magnetic_likelihood, block, resolve=lambda value: value),
     )
     return geology, out
 
