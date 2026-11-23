@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -105,6 +106,10 @@ def test_a_new_session_removes_only_the_roots_of_ended_sessions(tmp_path: Path) 
         }
         for root in roots.values():
             (root / "popen-gw0").mkdir(parents=True)
+            # The tests seal runs, whose files are read-only; an ended session's go with it.
+            sealed = root / "popen-gw0" / "sealed.json"
+            sealed.write_text("{}", encoding="utf-8")
+            sealed.chmod(stat.S_IREAD)
         removed = conftest._prune_finished_sessions(tmp_path)
     finally:
         running.kill()
