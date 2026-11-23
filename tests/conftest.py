@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import tempfile
 import urllib.request
 import zipfile
@@ -158,6 +159,24 @@ def _process_running(pid: int) -> bool:
     return True
 
 
+def _remove_tree(path: Path) -> None:
+    """Remove a temporary tree as far as it can be removed.
+
+    The tests seal runs, and a sealed run's files are read-only. On Windows ``shutil.rmtree``
+    cannot delete a read-only file, so each one is made writable and deleted again; otherwise
+    every sealed tree would stay behind, and each new session would spend its start retrying
+    them all. A file another process still holds open (GDAL keeps a raster locked until its
+    process ends) is left for a later session to remove.
+    """
+
+    def writable_again(function: Any, name: str, _error: BaseException) -> None:
+        with suppress(OSError):
+            os.chmod(name, stat.S_IWRITE)
+            function(name)
+
+    shutil.rmtree(path, onexc=writable_again)
+
+
 def _prune_finished_sessions(root: Path) -> list[Path]:
     """Remove the temporary roots of pytest sessions whose process has ended.
 
@@ -178,7 +197,7 @@ def _prune_finished_sessions(root: Path) -> list[Path]:
         pid = int(match.group(1), 16)
         if pid == os.getpid() or _process_running(pid):
             continue
-        shutil.rmtree(path, ignore_errors=True)
+        _remove_tree(path)
         removed.append(path)
     return removed
 
@@ -299,7 +318,7 @@ def _cleanup_test_base() -> Iterator[None]:
     import gc
 
     gc.collect()
-    shutil.rmtree(_SESSION_BASE, ignore_errors=True)
+    _remove_tree(_SESSION_BASE)
     with suppress(OSError):
         _TEST_BASE_ROOT.rmdir()
 

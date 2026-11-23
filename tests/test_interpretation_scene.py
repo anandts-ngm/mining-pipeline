@@ -1067,12 +1067,8 @@ def test_a_shell_is_drawn_as_the_closed_solid_its_model_resolves(tmp_path):
     from shapely.geometry import box
 
     from mining_pipeline.core.spatial.model_surfaces import read_surface
-    from mining_pipeline.products.licence_scene import (
-        doi_solids,
-        model_shells,
-        name_scopes,
-        open_shells,
-    )
+    from mining_pipeline.products.licence_scene import model_shells, name_scopes, open_shells
+    from mining_pipeline.products.scene_solids import doi_solids
 
     scope = tmp_path / "block_GROUND_B01"
     scope.mkdir()
@@ -1155,8 +1151,9 @@ def test_a_joint_models_conductor_is_solid_where_the_resistivity_is_resolved(tmp
     from shapely.geometry import box
 
     from mining_pipeline.products import color_ramps
-    from mining_pipeline.products.licence_scene import doi_solids, name_scopes, open_shells
+    from mining_pipeline.products.licence_scene import name_scopes, open_shells
     from mining_pipeline.products.scene_compose import shell_colour
+    from mining_pipeline.products.scene_solids import doi_solids
 
     grid = pv.ImageData(
         dimensions=(21, 21, 11), spacing=(20.0, 20.0, 20.0), origin=(WEST, SOUTH, 600.0)
@@ -1219,8 +1216,9 @@ def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
 
     from mining_pipeline.engine.workflows.interpretation_scene import _notes
     from mining_pipeline.products import color_ramps
-    from mining_pipeline.products.licence_scene import doi_solids, name_scopes, open_shells
+    from mining_pipeline.products.licence_scene import name_scopes, open_shells
     from mining_pipeline.products.scene_compose import shell_colour
+    from mining_pipeline.products.scene_solids import doi_solids
 
     grid = pv.ImageData(
         dimensions=(21, 21, 11), spacing=(20.0, 20.0, 20.0), origin=(WEST, SOUTH, 600.0)
@@ -1479,7 +1477,7 @@ def test_the_view_contours_a_resistivity_shell_on_the_scale_and_cells_its_run_re
 
     from mining_pipeline.core.magnetics import bodies
     from mining_pipeline.core.spatial.model_surfaces import read_surface
-    from mining_pipeline.products.licence_scene import doi_solids
+    from mining_pipeline.products.scene_solids import doi_solids
 
     scope = tmp_path / "IP_3D"
     scope.mkdir()
@@ -1917,7 +1915,7 @@ def test_a_view_without_areas_lists_its_layers_as_before(tmp_path):
 
 
 def test_a_solid_is_judged_at_the_level_its_model_s_inversion_recorded(tmp_path):
-    from mining_pipeline.products.licence_scene import recorded_doi_level
+    from mining_pipeline.products.scene_models import recorded_doi_level
 
     scope = tmp_path / "block_B01"
     scope.mkdir()
@@ -2003,14 +2001,14 @@ def test_the_view_cuts_an_ip_solid_at_its_judged_doi_and_contours_it_finely_howe
 
     import pyvista as pv
 
-    from mining_pipeline.products import licence_scene
+    from mining_pipeline.products import scene_solids
 
     ground = lambda e, n: np.full(np.shape(e), 800.0)  # noqa: E731
     # The unpadded model's grid fits under the cap; the padded one's whole grid does not.
-    monkeypatch.setattr(licence_scene, "REFINED_SAMPLES", 100_000)
+    monkeypatch.setattr(scene_solids, "REFINED_SAMPLES", 100_000)
     (plain,) = _chargeability_model(tmp_path / "plain", 0.0)
     (padded,) = _chargeability_model(tmp_path / "padded", 1000.0)
-    licence_scene.doi_solids([plain, padded], ground, ip=0.4)
+    scene_solids.doi_solids([plain, padded], ground, ip=0.4)
 
     points, faces = plain["doi_solid"]
     assert len(faces) and plain["inside_doi_fraction"] == 1.0
@@ -2082,7 +2080,8 @@ def test_a_solid_cut_between_the_samples_follows_the_ground_where_the_default_st
 
     import pyvista as pv
 
-    from mining_pipeline.products.licence_scene import doi_solids, model_shells
+    from mining_pipeline.products.licence_scene import model_shells
+    from mining_pipeline.products.scene_solids import doi_solids
 
     scope = tmp_path / "block_GROUND_B01"
     scope.mkdir()

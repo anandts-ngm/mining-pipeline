@@ -82,7 +82,7 @@ class SceneSpec(BaseModel):
     solid where its model's DOI index is at most the level its own inversion judged its depth of
     investigation at (``scene_models.recorded_doi_level``), cut there at the contouring grid's
     last sample inside (``solid_cut`` ``cells``, the default) or between the samples, as the model's
-    values are read (``interpolated``, ``licence_scene.SOLID_CUTS``): the owner's choice of 23
+    values are read (``interpolated``, ``scene_solids.SOLID_CUTS``): the owner's choice of 23
     November 2026, the cut faces stepping with the grid in the first and sloping as the depth of
     investigation and the ground do in the second. ``translations`` maps a language
     the page offers (``mn``) to the project's own names in it. ``trench_logs`` are the dug
@@ -480,7 +480,7 @@ def _notes(
 
     from mining_pipeline.core.magnetics.bodies import TAUBIN_ITERATIONS, TAUBIN_PASS_BAND
     from mining_pipeline.products import color_ramps
-    from mining_pipeline.products.licence_scene import SOLID_REFINE
+    from mining_pipeline.products.scene_solids import SOLID_REFINE
 
     notes = [
         f"Ground and hillshade: {terrain.name}, the raster the 2-D packages draw on.",
@@ -729,12 +729,12 @@ def _opening_shells(
     area in the note saying so. Also each shell's certain core and widest extent, solidified
     with the shells (``scene_certainty``), and the inversions without a complete ensemble."""
 
-    from mining_pipeline.products import licence_scene, scene_certainty
+    from mining_pipeline.products import licence_scene, scene_certainty, scene_solids
 
     licence_scene.name_scopes(shells, areas)
     shells, absent = licence_scene.magnetic_levels(shells, spec.magnetic_shells, modelled)
     candidates, without = scene_certainty.certainty_shells(shells)
-    licence_scene.doi_solids([*shells, *candidates], terrain, cut=spec.solid_cut)
+    scene_solids.doi_solids([*shells, *candidates], terrain, cut=spec.solid_cut)
     licence_scene.open_shells(shells, spec.magnetic_shells, spec.hidden_runs)
     return shells, absent, scene_certainty.finish_certainty(candidates), without
 

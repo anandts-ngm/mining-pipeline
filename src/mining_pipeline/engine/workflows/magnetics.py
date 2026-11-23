@@ -19,8 +19,8 @@ from mining_pipeline.core.magnetics import (
     bodies,
     corrections,
     delivered_diurnal,
+    flown_checks,
     ground,
-    heading_compensation,
     interpretation,
     levelling,
     qaqc,
@@ -394,82 +394,9 @@ def _qualified_flights(
             + ", ".join(re_exports)
             + ". They add no observations."
         )
-    short_lines = (
-        lines.loc[lines["line_acceptance"].eq("PROVISIONAL_SHORT_LINE")]
-        if "line_acceptance" in lines
-        else lines.iloc[:0]
-    )
-    short_lines_accepted = bool(len(short_lines)) and settings.short_line_acceptance is not None
-    if len(short_lines):
-        state.metrics["provisional_short_line_km"] = float(short_lines["length_m"].sum()) / 1000.0
-    if short_lines_accepted:
-        state.metrics["provisional_short_lines_accepted"] = True
-    production_geometry_valid = settings.survey_selection == "production_lines" and (
-        not len(short_lines) or short_lines_accepted
-    )
-    state.checks["geometry_valid"] = production_geometry_valid
-    if settings.survey_selection == "all_valid":
-        grounded = state.metrics.get("below_minimum_terrain_clearance_removed")
-        if settings.minimum_terrain_clearance_m == 0:
-            clearance_note = " No terrain-clearance cutoff was requested."
-        elif dem_path is None or not Path(dem_path).is_file():
-            clearance_note = (
-                " On-ground, take-off and landing readings were not separated from the survey "
-                "because no terrain model was supplied."
-            )
-        elif grounded is not None:
-            clearance_note = (
-                f" {grounded:,} readings below {settings.minimum_terrain_clearance_m:g} m "
-                "terrain clearance were excluded by the configured quality threshold. "
-                "Clearance alone does not identify ground activity. "
-                + (settings.terrain_clearance_basis or "The vertical reference is validated.")
-            )
-        else:
-            clearance_note = ""
-        state.gaps.append(
-            "Full measurement mapping includes short, slow and curved acquisition paths; "
-            "production flight-geometry filters are not applied." + clearance_note
-        )
-    elif short_lines_accepted:
-        acceptance = settings.short_line_acceptance or {}
-        state.gaps.append(
-            f"{len(short_lines):,} retained traverses "
-            f"({state.metrics['provisional_short_line_km']:,.1f} line-km) are shorter than the "
-            f"production rule ({settings.line_min_duration_s:g} s and "
-            f"{settings.line_min_length_m:g} m), kept under the relaxed rule of 120 s and 500 m; "
-            f"the owner accepted them for production on {acceptance['accepted_on']}: "
-            f"{acceptance['basis']}"
-        )
-    elif not production_geometry_valid:
-        state.gaps.append(
-            "One or more retained traverses use provisional short-line geometry and are barred "
-            "from production acceptance."
-        )
+    production_geometry_valid = flown_checks.line_geometry(state, lines, settings, dem_path)
     state.advance(CampaignStage.GEOMETRY_VALID)
-    noise_basis = "noise_100hz_nt"
-    line_noise = lines[noise_basis].to_numpy(float)
-    if not np.isfinite(line_noise).all():
-        noise_basis = "noise_10hz_nt"
-        line_noise = lines[noise_basis].to_numpy(float)
-    finite_line_noise = line_noise[np.isfinite(line_noise)]
-    sensor_noise_valid = bool(
-        finite_line_noise.size == len(lines)
-        and np.percentile(finite_line_noise, 95) <= settings.sensor_noise_max_nt
-    )
-    state.metrics["sensor_noise_basis"] = noise_basis
-    state.metrics["sensor_noise_p95_nt"] = (
-        float(np.percentile(finite_line_noise, 95)) if finite_line_noise.size else float("nan")
-    )
-    state.metrics["sensor_noise_limit_nt"] = settings.sensor_noise_max_nt
-    state.checks["sensor_noise_within_limit"] = sensor_noise_valid
-    state.checks["sensor_qaqc_valid"] = bool(sensor_noise_valid and settings.sensor_qaqc_validated)
-    if settings.sensor_qaqc_acceptance is not None:
-        state.metrics["sensor_qaqc_basis"] = _declared(settings.sensor_qaqc_acceptance)
-    if not settings.sensor_qaqc_validated:
-        state.gaps.append(
-            "Campaign-wide sensor QA/QC has not been explicitly validated; available line-noise "
-            "metrics remain diagnostic."
-        )
+    flown_checks.sensor_noise(state, lines, settings)
     state.advance(CampaignStage.QA_VALID)
     return _Flights(
         exports=exports,
@@ -485,12 +412,6 @@ def _qualified_flights(
         dem_path=dem_path,
         production_geometry_valid=production_geometry_valid,
     )
-
-
-def _declared(acceptance: dict[str, str]) -> str:
-    """An owner's dated declaration as the run records it."""
-
-    return f"declared by the owner on {acceptance['accepted_on']}: {acceptance['basis']}"
 
 
 def _airborne_survey(
@@ -549,29 +470,9 @@ def _airborne_survey(
                 "does not explicitly provide a fully matched, sensor-offset-corrected trajectory."
             )
 
-    measured = settings.measured_heading_compensation
-    if measured is not None and inputs.vendor_compensation:
-        # The measured correction was taken from readings the vendor's compensation had not
-        # touched, so applied after it, it would correct the same heading error twice.
-        raise MagneticCampaignError(
-            "measured_heading_compensation is declared for a campaign that delivers vendor "
-            "compensation; a correction measured on uncompensated readings cannot be applied "
-            "after the vendor's"
-        )
-    observations, compensated, compensation_metrics = corrections.apply_vendor_compensation(
-        observations, inputs.vendor_compensation
+    observations, compensated, heading_applied = flown_checks.compensate(
+        observations, inputs.vendor_compensation, settings, state
     )
-    state.metrics.update(compensation_metrics)
-    state.checks["vendor_platform_compensation"] = compensated
-    observations, heading_applied = heading_compensation.apply(observations, measured)
-    if compensated:
-        state.advance(CampaignStage.COMPENSATED)
-    elif measured is None:
-        state.gaps.append(
-            "No vendor-validated heading/platform compensation was supplied; the internal "
-            "harmonic fit was not applied and is no evidence either way, because it cannot see "
-            "a heading error that is constant along a line."
-        )
 
     igrf = corrections.igrf14(observations)
     for column in igrf:
@@ -594,18 +495,11 @@ def _airborne_survey(
     observations["tmi_anomaly_nt"] = (
         observations["interpretation_field_nt"] - observations["igrf_total_nt"]
     )
-    heading_check = None
-    if measured is not None:
-        heading_check = heading_compensation.check(
-            observations, lines, crossovers, measured, heading_applied
-        )
-        state.comparisons[heading_compensation.NAME] = heading_check
-        state.checks.update(heading_check.checks)
-        state.metrics.update(heading_check.metrics)
-        state.gaps.append(heading_check.note())
-        if heading_check.passed:
-            compensated = True
-            state.advance(CampaignStage.COMPENSATED)
+    heading_check = flown_checks.measured_heading(
+        state, observations, lines, crossovers, settings, heading_applied
+    )
+    if heading_check is not None and heading_check.passed:
+        compensated = True
     if base is not None:
         if base_complete and compensated:
             state.advance(CampaignStage.BASE_CORRECTED)
@@ -619,6 +513,7 @@ def _airborne_survey(
             "No same-time base magnetometer record was supplied; diurnal correction is unavailable."
         )
 
+    measured = settings.measured_heading_compensation
     if (base is not None or measured is not None) and not crossovers.empty:
         crossovers = corrections.correct_crossover_residuals(
             crossovers, base, inputs.vendor_compensation, settings
@@ -638,28 +533,9 @@ def _airborne_survey(
     state.metrics["measurement_uncertainty_recorded_observations"] = int(
         np.isfinite(corrections.recorded_measurement_uncertainty(observations)).sum()
     )
-    terrain_samples_complete = (
-        dem_path is not None and Path(dem_path).is_file() and observations["agl_m"].notna().all()
+    terrain_samples_complete, terrain_complete = flown_checks.vertical_reference(
+        state, observations, dem_path, settings
     )
-    vertical_reference_valid = bool(settings.vertical_reference_validated)
-    terrain_complete = bool(terrain_samples_complete and vertical_reference_valid)
-    state.checks["terrain_samples_complete"] = bool(terrain_samples_complete)
-    state.checks["vertical_reference_validated"] = vertical_reference_valid
-    state.checks["terrain_clearance_resolved"] = bool(terrain_complete)
-    if settings.vertical_reference_acceptance is not None:
-        state.metrics["vertical_reference_basis"] = _declared(
-            settings.vertical_reference_acceptance
-        )
-    if not terrain_samples_complete:
-        state.gaps.append(
-            "Terrain clearance is incomplete; quantitative continuation is not enabled."
-        )
-    elif not vertical_reference_valid:
-        state.gaps.append(
-            "Terrain elevations are complete and an empirical DEM offset was applied where "
-            "available, but the observation/DEM vertical datum and sensor height remain "
-            "unvalidated."
-        )
 
     grid_terrain = _grid_terrain(dem_path, target_epsg, settings)
 

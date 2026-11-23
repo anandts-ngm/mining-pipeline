@@ -8,7 +8,7 @@ posterior) and, where every member was accepted, their least and greatest value 
 is at or above the body's level, and in some member's where the greatest is. So a shell's
 certain core is its model's least member value contoured at the shell's level, and its widest
 extent the greatest, each made by the steps that make the shell's own solid
-(``licence_scene.doi_solids``): the same cells, masks, depth of investigation, smoothing and
+(``scene_solids.doi_solids``): the same cells, masks, depth of investigation, smoothing and
 surface pass. The members are judged against the base model's depth of investigation, as the
 body inventory judges them, since a magnetic member's sensitivity index is the base model's.
 """
@@ -128,7 +128,7 @@ def _agreement(
 def certainty_shells(shells: Sequence[dict]) -> tuple[list[dict], list[str]]:
     """For each shell whose model holds its ensemble's least and greatest values and its members,
     the record of its body's agreement (``member_agreement``) and two shells for
-    ``licence_scene.doi_solids`` to contour: its certain core from the least member value and
+    ``scene_solids.doi_solids`` to contour: its certain core from the least member value and
     its widest extent from the greatest (``certainty``, ``certainty_of`` its shell's
     ``node_id``, which this names where the shell has none). Also the inversions (``scope``)
     whose models hold no complete ensemble, so the view can say no certainty is drawn for them.
@@ -183,7 +183,7 @@ def _candidates(shell: dict, mesh, model: Path, field: str, members, reduced) ->
 
 
 def finish_certainty(candidates: Sequence[dict]) -> list[dict]:
-    """The certainty shells ``licence_scene.doi_solids`` gave a solid that is not empty, each
+    """The certainty shells ``scene_solids.doi_solids`` gave a solid that is not empty, each
     drawn as that solid (``surface``, made as ``drawn_surface`` says) and hidden when the page
     opens. The model field it was contoured from is dropped, since the scene checks a shell's
     field against its model's quantities."""
