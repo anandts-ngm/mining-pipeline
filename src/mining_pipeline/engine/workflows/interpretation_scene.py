@@ -80,7 +80,11 @@ class SceneSpec(BaseModel):
     same ground, for one, stays one click away rather than doubling them at opening.
     ``focus_area`` is the area the page opens on, the licence when none is named. A shell is drawn
     solid where its model's DOI index is at most the level its own inversion judged its depth of
-    investigation at (``scene_models.recorded_doi_level``). ``translations`` maps a language
+    investigation at (``scene_models.recorded_doi_level``), cut there at the contouring grid's
+    last sample inside (``solid_cut`` ``cells``, the default) or between the samples, as the model's
+    values are read (``interpolated``, ``licence_scene.SOLID_CUTS``): the owner's choice of 23
+    November 2026, the cut faces stepping with the grid in the first and sloping as the depth of
+    investigation and the ground do in the second. ``translations`` maps a language
     the page offers (``mn``) to the project's own names in it. ``trench_logs`` are the dug
     trenches drawn as channels in the ground (``products.dug_trenches``), each at its log's depth
     and width, else at ``trench_dimensions``. The processing standard (``interpretation.scene``)
@@ -112,6 +116,7 @@ class SceneSpec(BaseModel):
     trench_dimensions: TrenchDimensions = TrenchDimensions()
     deposit_body_opening_bayes_factor: float = Field(default=20.0, gt=0)
     hidden_runs: dict[str, str] = Field(default_factory=dict)
+    solid_cut: Literal["cells", "interpolated"] = "cells"
     standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -729,7 +734,7 @@ def _opening_shells(
     licence_scene.name_scopes(shells, areas)
     shells, absent = licence_scene.magnetic_levels(shells, spec.magnetic_shells, modelled)
     candidates, without = scene_certainty.certainty_shells(shells)
-    licence_scene.doi_solids([*shells, *candidates], terrain)
+    licence_scene.doi_solids([*shells, *candidates], terrain, cut=spec.solid_cut)
     licence_scene.open_shells(shells, spec.magnetic_shells, spec.hidden_runs)
     return shells, absent, scene_certainty.finish_certainty(candidates), without
 

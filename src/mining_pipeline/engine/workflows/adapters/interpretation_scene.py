@@ -135,6 +135,7 @@ OPERATION = ScientificOperation(
             "trench_dimensions",
             "deposit_body_opening_bayes_factor",
             "hidden_runs",
+            "solid_cut",
         }
     ),  # fmt: skip
     native_sources=_sources,

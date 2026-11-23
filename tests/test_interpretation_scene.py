@@ -2072,3 +2072,67 @@ def test_the_view_takes_its_hidden_runs_with_their_reasons():
     assert (
         SceneSpec(project="Test", epsg=32647, terrain="t.tif", boundary="b.gpkg").hidden_runs == {}
     )
+
+
+def test_a_solid_cut_between_the_samples_follows_the_ground_where_the_default_steps(tmp_path):
+    """A model above its level through and through, under ground sloping 1 in 4 and resolved above
+    700 m: cut at the last sample inside (the default) the solid's top steps with the grid, up to
+    a cell off the ground; cut between the samples it lies on the ground, its top faces sloping
+    with it, and it ends at the same depth of investigation with the same resolved share."""
+
+    import pyvista as pv
+
+    from mining_pipeline.products.licence_scene import doi_solids, model_shells
+
+    scope = tmp_path / "block_GROUND_B01"
+    scope.mkdir()
+    grid = pv.ImageData(
+        dimensions=(21, 21, 13), spacing=(20.0, 20.0, 20.0), origin=(WEST, SOUTH, 600.0)
+    )
+    mesh = grid.cast_to_unstructured_grid()
+    centres = np.asarray(mesh.cell_centers().points)
+    blob = np.exp(
+        -(((centres - [WEST + 200, SOUTH + 200, 760.0]) / [110.0, 110.0, 100.0]) ** 2).sum(axis=1)
+    )
+    mesh.cell_data["susceptibility_si"] = 0.001 + 0.05 * blob
+    mesh.cell_data["sensitivity_doi_index"] = np.where(centres[:, 2] > 700.0, 0.1, 0.6)
+    mesh.save(scope / "block_GROUND_B01_Scalar_Susceptibility_Model_v01.vtu")
+    ground = lambda e, n: 760.0 + 0.25 * (np.asarray(e) - WEST)  # noqa: E731
+    shells = model_shells(scope, tmp_path / "shells", ground, EPSG, levels_si=(0.01,))
+    stepped = [dict(shell) for shell in shells]
+    sloped = [dict(shell) for shell in shells]
+    doi_solids(stepped, ground, magnetic=0.2)
+    doi_solids(sloped, ground, magnetic=0.2, cut="interpolated")
+    with pytest.raises(ValueError, match="cells or interpolated"):
+        doi_solids([dict(shells[0])], ground, magnetic=0.2, cut="smooth")
+
+    def top(shell):
+        points, faces = shell["doi_solid"]
+        # The faces turned up within 60 m of the body's middle, where it reaches the ground: how
+        # far each corner is from the ground, and the share of those faces that lie level.
+        normals = np.cross(
+            points[faces[:, 1]] - points[faces[:, 0]], points[faces[:, 2]] - points[faces[:, 0]]
+        )
+        up = normals[:, 2] / np.linalg.norm(normals, axis=1)
+        middle = points[faces].mean(axis=1)
+        near = np.hypot(middle[:, 0] - WEST - 200, middle[:, 1] - SOUTH - 200) < 60
+        chosen = (np.abs(up) > 0.5) & near & (middle[:, 2] > 730)
+        corners = points[faces[chosen]].reshape(-1, 3)
+        off = np.abs(corners[:, 2] - ground(corners[:, 0], 0))
+        level = np.abs(up[chosen]) > 0.999
+        return off, level.mean(), points[:, 2].min()
+
+    (stepped_off, stepped_level, stepped_floor), (sloped_off, sloped_level, sloped_floor) = (
+        top(stepped[0]),
+        top(sloped[0]),
+    )
+    assert stepped_off.max() > 5.0 and stepped_level > 0.5
+    # Between the samples every corner of the top lies on the ground, its faces sloping with it.
+    assert sloped_off.max() < 0.1 and sloped_level < 0.05
+    # The depth of investigation: the index falls through 0.2 at 706 m, between the cell centres
+    # at 690 and 710 m; the default ends at the last sample inside, half way between them.
+    assert sloped_floor == pytest.approx(706.0, abs=0.5)
+    assert stepped_floor == pytest.approx(700.0, abs=0.5)
+    assert sloped[0]["inside_doi_fraction"] == stepped[0]["inside_doi_fraction"]
+    assert sloped[0]["doi_solid_surface"]["cut"] == "interpolated"
+    assert "cut" not in stepped[0]["doi_solid_surface"]
