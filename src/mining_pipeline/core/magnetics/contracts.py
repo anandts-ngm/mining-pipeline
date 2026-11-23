@@ -428,8 +428,9 @@ class CampaignSettings:
         for name, value in declared.items():
             object.__setattr__(self, name, value)
         object.__setattr__(self, "measured_heading_compensation", heading)
-        # A dated declaration is what validates either; the flag alone stays for callers that
-        # validate in code.
+        # A declaration sets the flag the checks read. The flag can still be set without one in
+        # code, but not by an invocation or the processing standard (``NOT_PER_KIND``), so a run's
+        # validation rests on the licence's dated declaration.
         if self.sensor_qaqc_acceptance is not None:
             object.__setattr__(self, "sensor_qaqc_validated", True)
         if self.vertical_reference_acceptance is not None:
