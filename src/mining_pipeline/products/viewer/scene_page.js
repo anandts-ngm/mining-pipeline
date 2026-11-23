@@ -72,9 +72,6 @@
         else
             cameraActions.push([method, args]); return operation(...args); };
     }
-    for (const [method, args] of restoredState?.cameraActions || [])
-        if (['rotate', 'pan', 'zoom'].includes(method) && Array.isArray(args) && args.every(Number.isFinite))
-            camera[method](...args);
     // The ground image opens light enough to see the solids beneath it, at the opacity the view
     // records where it records one.
     let vexag = 1.0, surfaceAlpha = S.surface_opacity ?? 0.4, bodyAlpha = 1.0;
@@ -100,6 +97,13 @@
     // the fragment shader leaves out what lies beyond the extent and scales the rest by the share of
     // its texture the image fills (pad). Every other mesh has box and pad zero and keeps its own.
     // Textures hold colours multiplied by their opacity, which the fragment shader divides out.
+    // The ground is the terrain wherever the terrain is drawn: where its image has no pixel, beyond
+    // the image's extent or where it is clear (a satellite scene masked to the licence, a map's
+    // blank cells), the terrain shows in GROUND_RELIEF, a neutral earth grey, lit from the north-west
+    // at 45 degrees as a hillshade is (GROUND_SUN), down to GROUND_SHADOW of it on a slope turned
+    // away. Without it the ground had holes wherever its image had, and the view's background
+    // showed through them as black bands across the licence.
+    const GROUND_RELIEF = [0.56, 0.54, 0.5], GROUND_SHADOW = 0.3, GROUND_SUN = [-0.5, 0.5, Math.SQRT1_2];
     const vsrc = `attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat4 mv;uniform mat3 nm;uniform float vex;uniform vec3 org;uniform vec4 box;varying vec3 vn;varying vec2 vuv;varying float vz;varying vec3 wp;varying float vd;${SceneDrillLogs.GLSL}
 void main(){vec3 q=drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex);wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);vd=length((mv*vec4(q,1.0)).xyz);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=box.z>box.x?vec2((q.x-box.x)/(box.z-box.x),1.0-(q.y-box.y)/(box.w-box.y)):uv;vz=p.z;}`;
     const fsrc = `#ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -107,8 +111,9 @@ precision highp float;
 #else
 precision mediump float;
 #endif
-uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform float gloss;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}
-void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(outside)discard;if(c.a>0.)c.rgb/=c.a;}float a=clamp(alpha*c.a,0.,1.);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up,gloss);}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));rgb=fogged(rgb);if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
+uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int ground;uniform vec3 sun;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform float gloss;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}
+void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(c.a>0.)c.rgb/=c.a;if(outside){if(ground==1)c=vec4(0.);else discard;}}
+ if(ground==1){vec3 relief=vec3(${GROUND_RELIEF.join(',')});if(unlit==1)relief*=${GROUND_SHADOW}+${1 - GROUND_SHADOW}*max(dot(normalize(vn),sun),0.);c=vec4(mix(relief,c.rgb,c.a),1.);}float a=clamp(alpha*c.a,0.,1.);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up,gloss);}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));rgb=fogged(rgb);if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
     function shader(t, s) { const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh); return sh; }
     const prog = gl.createProgram();
     gl.attachShader(prog, shader(gl.VERTEX_SHADER, vsrc));
@@ -119,9 +124,9 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     const CLIP = SceneTools.clipLocations(gl, prog);
     let clip = { mode: 0 };
     const A = { p: gl.getAttribLocation(prog, 'p'), n: gl.getAttribLocation(prog, 'nrm'), uv: gl.getAttribLocation(prog, 'uv') };
-    const FOG = SceneShading.fogLocations(gl, prog), OUTLINES = SceneShading.outlines(gl);
+    const FOG = SceneShading.fogLocations(gl, prog), OUTLINES = SceneShading.outlines(gl), backdrop = SceneShading.backdrop(gl);
     gl.useProgram(prog);
-    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), mv: gl.getUniformLocation(prog, 'mv'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), lit: gl.getUniformLocation(prog, 'lit'), up: gl.getUniformLocation(prog, 'up'), alpha: gl.getUniformLocation(prog, 'alpha'), rim: gl.getUniformLocation(prog, 'rim'), hatch: gl.getUniformLocation(prog, 'hatch'), halo: gl.getUniformLocation(prog, 'halo'), hatchCol: gl.getUniformLocation(prog, 'hatchCol'), stripes: gl.getUniformLocation(prog, 'stripes'), gloss: gl.getUniformLocation(prog, 'gloss'), box: gl.getUniformLocation(prog, 'box'), pad: gl.getUniformLocation(prog, 'pad') };
+    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), mv: gl.getUniformLocation(prog, 'mv'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), lit: gl.getUniformLocation(prog, 'lit'), up: gl.getUniformLocation(prog, 'up'), alpha: gl.getUniformLocation(prog, 'alpha'), rim: gl.getUniformLocation(prog, 'rim'), hatch: gl.getUniformLocation(prog, 'hatch'), halo: gl.getUniformLocation(prog, 'halo'), hatchCol: gl.getUniformLocation(prog, 'hatchCol'), stripes: gl.getUniformLocation(prog, 'stripes'), gloss: gl.getUniformLocation(prog, 'gloss'), box: gl.getUniformLocation(prog, 'box'), pad: gl.getUniformLocation(prog, 'pad'), ground: gl.getUniformLocation(prog, 'ground'), sun: gl.getUniformLocation(prog, 'sun') };
     const DRILL = SceneDrillLogs.drillLocations(gl, prog);
     function localPositions(arr) { const out = new Float32Array(arr.length); for (let i = 0; i < arr.length; i++)
         out[i] = arr[i] - O[i % 3]; return out; }
@@ -191,7 +196,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     // A shell that opens hidden may keep its geometry in a file beside the page (its record's
     // geometry) until it is first shown (ensureBody); until then it has no buffers and draws nothing.
     S.bodies.forEach((bd, i) => {
-        const m = { name: bd.name, colour: bd.colour, bounds: null, vb: null, nb: null, ib: null, count: 0, type: gl.UNSIGNED_SHORT, visible: true, uint: false, full: { vb: null, count: 0 }, geometry: 'idle', stripes: bd.pattern === 'stripes' };
+        const m = { name: bd.name, colour: bd.colour, bounds: null, vb: null, nb: null, ib: null, count: 0, type: gl.UNSIGNED_SHORT, visible: true, uint: false, full: { vb: null, count: 0 }, geometry: 'idle', stripes: bd.pattern === 'stripes', ...(bd.display_cell_m != null && bd.display_cell_m > 0 ? { cell: bd.display_cell_m } : {}) };
         if (!bd.geometry)
             installBody(m, bd);
         meshes.push(m);
@@ -350,11 +355,14 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             }
         return { vb: positionBuffer(v), nb: buf(normal), x: cols.map(X), y: rows.map(Y), nx, ny, supported, wide: nx * ny > 65536 };
     }
-    // The ground cells an image's extent touches, shared by the images of one extent. Their indices
-    // reach the graphics card the first time one of those images is shown (drapeBuffers), and the
-    // fragment shader trims the image to its extent exactly. Without terrain an image lies flat at the
-    // median ground elevation.
+    // Every ground image is drawn over the whole ground mesh, its own pixels within its extent and
+    // the terrain's relief beyond them (the fragment shader's ``ground``), so all images share one
+    // set of triangles, which reach the graphics card the first time an image is shown
+    // (drapeBuffers). An image whose extent the terrain does not reach is not drawn. Without terrain
+    // an image lies flat at the median ground elevation.
     const drapeShapes = {};
+    let groundIndices = null;
+    const GROUND_TRIANGLES = GROUND ? 6 * GROUND.supported.reduce((sum, ok) => sum + ok, 0) : 0;
     function drapeShape(ex) {
         const key = ex.join(',');
         if (drapeShapes[key])
@@ -362,19 +370,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         const flat = ex[2] > ex[0] && ex[3] > ex[1] ? 6 : 0;
         if (!GROUND)
             return drapeShapes[key] = { vb: null, nb: null, ib: null, count: flat, type: gl.UNSIGNED_SHORT, cells: null, extent: ex };
-        const g = GROUND, lastX = g.nx - 1, lastY = g.ny - 1;
-        // The last node at or before an edge and the first at or after the opposite one.
-        const low = (a, value) => { let i = 0; while (i < a.length - 2 && a[i + 1] <= value)
-            i++; return i; };
-        const high = (a, value) => { let i = a.length - 1; while (i > 1 && a[i - 1] >= value)
-            i--; return i; };
-        const cells = [low(g.x, ex[0]), low(g.y, ex[1]), high(g.x, ex[2]), high(g.y, ex[3])];
-        let count = 0;
-        if (flat && ex[2] > g.x[0] && ex[0] < g.x[lastX] && ex[3] > g.y[0] && ex[1] < g.y[lastY])
-            for (let j = cells[1]; j < cells[3]; j++)
-                for (let i = cells[0]; i < cells[2]; i++)
-                    count += 6 * g.supported[j * lastX + i];
-        return drapeShapes[key] = { vb: g.vb, nb: g.nb, ib: null, count, type: g.wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, cells, extent: ex };
+        const g = GROUND, lastX = g.nx - 1, lastY = g.ny - 1, reached = flat && ex[2] > g.x[0] && ex[0] < g.x[lastX] && ex[3] > g.y[0] && ex[1] < g.y[lastY];
+        return drapeShapes[key] = { vb: g.vb, nb: g.nb, ib: null, count: reached ? GROUND_TRIANGLES : 0, type: g.wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, cells: [0, 0, lastX, lastY], extent: ex };
     }
     function drapeBuffers(shape) {
         if (shape.ib || !shape.count)
@@ -386,17 +383,20 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             shape.ib = buf(new Uint16Array([0, 1, 3, 0, 3, 2]), gl.ELEMENT_ARRAY_BUFFER);
             return;
         }
-        const g = GROUND, [c0, r0, c1, r1] = shape.cells, ids = g.wide ? new Uint32Array(shape.count) : new Uint16Array(shape.count);
-        let k = 0;
-        for (let j = r0; j < r1; j++)
-            for (let i = c0; i < c1; i++) {
-                if (!g.supported[j * (g.nx - 1) + i])
-                    continue;
-                const a = j * g.nx + i, b = a + 1, c = a + g.nx, d = c + 1;
-                ids.set([a, b, d, a, d, c], k);
-                k += 6;
-            }
-        shape.ib = buf(ids, gl.ELEMENT_ARRAY_BUFFER);
+        if (!groundIndices) {
+            const g = GROUND, ids = g.wide ? new Uint32Array(GROUND_TRIANGLES) : new Uint16Array(GROUND_TRIANGLES);
+            let k = 0;
+            for (let j = 0; j < g.ny - 1; j++)
+                for (let i = 0; i < g.nx - 1; i++) {
+                    if (!g.supported[j * (g.nx - 1) + i])
+                        continue;
+                    const a = j * g.nx + i, b = a + 1, c = a + g.nx, d = c + 1;
+                    ids.set([a, b, d, a, d, c], k);
+                    k += 6;
+                }
+            groundIndices = buf(ids, gl.ELEMENT_ARRAY_BUFFER);
+        }
+        shape.ib = groundIndices;
     }
     // The device's texture limits, read once: the longest side it takes, and how many samples it may
     // average along a texture seen at a slant, at most 16, the most any graphics hardware offers.
@@ -593,7 +593,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     }
     const textured = (S.textured || []).map((td, i) => {
         const group = td.group || td.name, area = layerArea(td);
-        const m = { name: td.name, group, area, toggle: area ? `${area} / ${group}` : group, vb: null, nb: null, uvb: null, ib: null, count: 0, type: gl.UNSIGNED_SHORT, tex: null, image: null, status: 'idle', index: i, alpha: td.alpha == null ? 1 : td.alpha, geometry: 'idle' };
+        const m = { name: td.name, group, area, toggle: area ? `${area} / ${group}` : group, vb: null, nb: null, uvb: null, ib: null, count: 0, type: gl.UNSIGNED_SHORT, tex: null, image: null, status: 'idle', index: i, alpha: td.alpha == null ? 1 : td.alpha, geometry: 'idle', pad: [0, 0] };
         if (!td.geometry)
             installTextured(m, td);
         (texturedGroups[m.group] = texturedGroups[m.group] || []).push(i);
@@ -640,18 +640,32 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
                 if (contextLost || gl.isContextLost() || generation !== textureGeneration || m.image !== image)
                     return;
                 let texture = null;
+                // A section's or a trench's picture is filtered far off as a ground image is (uploadDrape):
+                // close up each screen pixel takes the picture's pixel it falls in, and far off the mipmap
+                // levels, averaged for a continuous picture and by majority for a class picture, so a
+                // licence-wide view no longer picks one cell in many for each screen pixel, which drew the
+                // sections as flickering stripes. A colour strip the sample markers index (one pixel high)
+                // is drawn from its pixels alone, since each marker takes one swatch of it.
                 try {
                     texture = gl.createTexture();
-                    gl.bindTexture(gl.TEXTURE_2D, texture);
-                    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
-                    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
-                    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
-                    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
-                    const filter = record.interpolation === 'nearest' ? gl.NEAREST : gl.LINEAR;
-                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
-                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
-                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+                    if (!texture)
+                        throw Error('Texture unavailable');
+                    if (image.naturalHeight > 1) {
+                        m.pad = uploadDrape(texture, image, !!record.legend?.classes, record.interpolation === 'nearest');
+                    }
+                    else {
+                        gl.bindTexture(gl.TEXTURE_2D, texture);
+                        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+                        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
+                        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+                        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+                        const filter = record.interpolation === 'nearest' ? gl.NEAREST : gl.LINEAR;
+                        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+                        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+                        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+                        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+                        m.pad = [0, 0];
+                    }
                     m.tex = texture;
                     m.status = 'ready';
                 }
@@ -690,7 +704,63 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             }
         });
     }
-    function syncBodies() { meshes.forEach((_, i) => ensureBody(i)); layerLoadStatus(); }
+    function syncBodies() { meshes.forEach((_, i) => ensureBody(i)); syncPieces(); layerLoadStatus(); }
+    // A shell's solid is often many separate pieces, and on a licence-wide view its smallest, a cell
+    // or two of the model each, read as flecks scattered over the ground. Display's "Hide pieces
+    // smaller than 8 model cells", off when the page opens (the owner's choice whether it opens
+    // on), leaves out every piece whose volume is less than MIN_PIECE_CELLS of the model's display
+    // cells; the shell's records, details and volumes stay whole. A piece is a set of triangles
+    // joined through their corners, its volume that of the closed surface it bounds.
+    const MIN_PIECE_CELLS = 8;
+    let hideSmallPieces = false;
+    function largePieceFaces(v, f, least) {
+        const n = v.length / 3, parent = new Int32Array(n);
+        for (let i = 0; i < n; i++)
+            parent[i] = i;
+        const root = (i) => { while (parent[i] !== i) {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        } return i; };
+        for (let k = 0; k < f.length; k += 3) {
+            const a = root(f[k]), b = root(f[k + 1]), c = root(f[k + 2]);
+            parent[b] = a;
+            parent[root(c)] = a;
+        }
+        // The volume each piece bounds, from the tetrahedra its triangles make with one fixed point.
+        const volume = new Map(), x0 = v[0], y0 = v[1], z0 = v[2];
+        for (let k = 0; k < f.length; k += 3) {
+            const a = f[k] * 3, b = f[k + 1] * 3, c = f[k + 2] * 3;
+            const ax = v[a] - x0, ay = v[a + 1] - y0, az = v[a + 2] - z0, bx = v[b] - x0, by = v[b + 1] - y0, bz = v[b + 2] - z0, cx = v[c] - x0, cy = v[c + 1] - y0, cz = v[c + 2] - z0;
+            const piece = root(f[k]);
+            volume.set(piece, (volume.get(piece) ?? 0) + (ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx)) / 6);
+        }
+        const kept = [];
+        for (let k = 0; k < f.length; k += 3)
+            if (Math.abs(volume.get(root(f[k]))) >= least)
+                kept.push(f[k], f[k + 1], f[k + 2]);
+        return new Uint32Array(kept);
+    }
+    // The geometry a shell draws and is picked by: its solid (or whole shell), less its small pieces
+    // while the switch is on.
+    function drawnBody(m) { const own = m.judged ? m.solid : m.full; return hideSmallPieces && m.large ? m.large : own; }
+    function syncPieces() {
+        meshes.forEach((m, i) => {
+            if (m.geometry !== 'ready')
+                return;
+            if (hideSmallPieces && m.large === undefined && visible[i]) {
+                const source = m.outlineSource;
+                m.large = null;
+                if (source && m.cell) {
+                    const own = m.judged ? m.solid : m.full, faces = largePieceFaces(surfaceVertices(source), meshFaces(source), MIN_PIECE_CELLS * m.cell ** 3);
+                    m.largeFaces = faces;
+                    m.large = { vb: own.vb, nb: own.nb, ib: buf(own.type === gl.UNSIGNED_INT ? faces : new Uint16Array(faces), gl.ELEMENT_ARRAY_BUFFER), count: faces.length, type: own.type };
+                }
+            }
+            const drawn = drawnBody(m);
+            if (m.ib !== drawn.ib)
+                Object.assign(m, { vb: drawn.vb, nb: drawn.nb, ib: drawn.ib, count: drawn.count, type: drawn.type });
+        });
+    }
     // Ground elevation for anything drawn on the surface; without terrain or a drape, the model top.
     const GZ = (TER || surfaces.length) ? terrainZ : function () { return B.zmax; };
     // A trace on the ground is densified to about one terrain cell, so it follows the relief
@@ -818,7 +888,10 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         seg(GEXT[0], GEXT[3], GEXT[0], GEXT[1]);
         return { vb: positionBuffer(arr), count: arr.length / 3 };
     }
-    const groundGrid = gridOn(0);
+    // The grid lines are lifted a little off the ground, which is drawn opaque where nothing lies
+    // beneath it: the ground's triangles and the lines' interpolated heights part by a fraction of
+    // a terrain cell's relief, and lines laid exactly on it would break up behind it.
+    const groundGrid = gridOn(-Math.max(1, LIFT * 0.25));
     const RL_TOP = TER ? Math.max(TER.max, B.zmax) : B.zmax, RL_STEP = niceStep(Math.max(1, RL_TOP - B.zmin)), rlTicks = [];
     // The floor is level at one elevation under everything drawn: the bottom of a true-scale box
     // whose top is the ground grid, to read positions and depths against wherever the camera
@@ -873,10 +946,6 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     });
     const droppers = dropVerts.length ? { vb: positionBuffer(dropVerts), count: dropVerts.length / 3 } : null;
     const holes = (S.drillholes || []).map((h, i) => ({ h, z: h.z, d: h.depth_m, e1: h.e1, n1: h.n1, z1: h.z1, kind: h.kind || 'historical', path: drillLogData.paths[String(i)] || null, path_basis: drillLogData.path_basis[String(i)] || null }));
-    // The order the holes' labels are written in: a best-ranked proposed hole's label is written
-    // after those of the other designs collared beside it, so it stands over them. Ranks do not
-    // change once the page has loaded, so the order is worked out here and not on every frame.
-    const holeLabelOrder = holes.map((_, i) => i).sort((a, b) => (holes[b].h.proposal?.rank ?? 0) - (holes[a].h.proposal?.rank ?? 0));
     function drillMesh(geometry, colour) {
         let { positions: P, normals: N, indices: I } = geometry, UV = geometry.uvs || null;
         if (!I.length)
@@ -1036,7 +1105,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         return out;
     }
     function mat4() { return new Float32Array(16); }
-    function persp(fov, asp, near, far) { const f = 1 / Math.tan(fov / 2), m = mat4(); m[0] = f / asp; m[5] = f; m[10] = (far + near) / (near - far); m[11] = -1; m[14] = 2 * far * near / (near - far); return m; }
+    // A perspective whose middle is drawn ``shift`` (normalised device coordinates) off the screen's.
+    function persp(fov, asp, near, far, shift = [0, 0]) { const f = 1 / Math.tan(fov / 2), m = mat4(); m[0] = f / asp; m[5] = f; m[8] = -shift[0]; m[9] = -shift[1]; m[10] = (far + near) / (near - far); m[11] = -1; m[14] = 2 * far * near / (near - far); return m; }
     function mul(a, b) { const o = mat4(); for (let i = 0; i < 4; i++)
         for (let j = 0; j < 4; j++) {
             let s = 0;
@@ -1063,11 +1133,13 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             canvas.height = h;
         }
         transparency.begin(w, h);
+        backdrop.draw();
+        gl.useProgram(prog);
         // The eye is the view's translation turned back by its rotation (the view is a rigid motion).
         const view = camera.view(), t = [view[12], view[13], view[14]], eye = [0, 1, 2].map(j => -(view[j * 4] * t[0] + view[j * 4 + 1] * t[1] + view[j * 4 + 2] * t[2]));
         // Near and far span the drawn scene as seen from the eye (``SceneCamera.depthRange``).
         const { near, far } = SceneCamera.depthRange(eye, sceneCorners(), camera.distance);
-        const proj = persp(camera.fov, w / h, near, far), mvp = mul(proj, view);
+        const proj = persp(camera.fov, w / h, near, far, camera.shift), mvp = mul(proj, view);
         currentMvp = mvp;
         viewW = w;
         viewH = h;
@@ -1086,10 +1158,98 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         gl.uniform3f(U.up, view[8], view[9], view[10]);
         // Fog, where it is on, starts at the point the camera turns about and deepens over the view's span.
         gl.uniformMatrix4fv(U.mv, false, new Float32Array(view));
-        SceneShading.applyFog(gl, FOG, showFog, camera.distance, span);
+        SceneShading.applyFog(gl, FOG, showFog, camera.distance, span, h);
+        // The relief's sun turned into view space, as the normals are.
+        gl.uniform3f(U.sun, ...[0, 1, 2].map(i => view[i] * GROUND_SUN[0] + view[4 + i] * GROUND_SUN[1] + view[8 + i] * GROUND_SUN[2]));
+        // The ground image is drawn opaque where nothing else is drawn on the same pixel, and at the
+        // image opacity (30 % when the page opens) only over the shells, sections, surfaces and holes
+        // beneath it, so the solids still show through it while the rest of the ground reads in its
+        // own colours rather than faded into the background. The stencil marks every pixel something
+        // other than the ground is drawn at, as it is drawn; the translucent ground is drawn over the
+        // marked pixels, the opaque ground over the rest. A device without blended transparency draws
+        // everything opaque, the ground too.
+        const surf = surfaceIndex >= 0 ? surfaces[surfaceIndex] : null, groundOn = !!(surf && surf.tex && surf.shape.ib && surfaceAlpha > 0), xray = transparency.supported && groundOn;
+        const mark = () => { if (!xray)
+            return; gl.enable(gl.STENCIL_TEST); gl.stencilFunc(gl.ALWAYS, 1, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE); };
+        function drawGround(alpha) {
+            if (!groundOn)
+                return;
+            const shape = surf.shape, ex = shape.extent;
+            gl.uniform1i(U.useTex, 1);
+            gl.uniform1i(U.unlit, shadeDrapes ? 0 : 1);
+            gl.uniform1i(U.ground, shape.cells ? 1 : 0);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, surf.tex);
+            gl.uniform1i(U.tex, 0);
+            gl.uniform1f(U.alpha, alpha);
+            gl.uniform4f(U.box, ex[0] - O[0], ex[1] - O[1], ex[2] - O[0], ex[3] - O[1]);
+            gl.uniform2f(U.pad, surf.pad[0], surf.pad[1]);
+            gl.bindBuffer(gl.ARRAY_BUFFER, shape.vb);
+            gl.enableVertexAttribArray(A.p);
+            gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0);
+            gl.bindBuffer(gl.ARRAY_BUFFER, shape.nb);
+            gl.enableVertexAttribArray(A.n);
+            gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0);
+            gl.disableVertexAttribArray(A.uv);
+            gl.vertexAttrib2f(A.uv, 0, 0);
+            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, shape.ib);
+            gl.drawElements(gl.TRIANGLES, shape.count, shape.type, 0);
+            gl.uniform4f(U.box, 0, 0, 0, 0);
+            gl.uniform2f(U.pad, 0, 0);
+            gl.uniform1i(U.unlit, 0);
+            gl.uniform1i(U.ground, 0);
+        }
+        // Traces and logged sleeves are drawn flat in their colours with a dark rim, the traces neon
+        // whatever log is shown; the pXRF tracks flat beside them, unconverted readings hatched.
+        function drawHoles() {
+            if (!showHoles)
+                return;
+            const drawDrill = (m) => {
+                gl.bindBuffer(gl.ARRAY_BUFFER, m.vb);
+                gl.enableVertexAttribArray(A.p);
+                gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0);
+                gl.bindBuffer(gl.ARRAY_BUFFER, m.nb);
+                gl.enableVertexAttribArray(A.n);
+                gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0);
+                if (m.uvb) {
+                    gl.bindBuffer(gl.ARRAY_BUFFER, m.uvb);
+                    gl.enableVertexAttribArray(A.uv);
+                    gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, 0, 0);
+                }
+                else {
+                    gl.disableVertexAttribArray(A.uv);
+                    gl.vertexAttrib2f(A.uv, 0, 0);
+                }
+                if (m.ib) {
+                    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib);
+                    gl.drawElements(m.mode, m.count, m.type, 0);
+                }
+                else
+                    gl.drawArrays(m.mode, 0, m.count);
+                gl.disableVertexAttribArray(A.uv);
+                gl.vertexAttrib2f(A.uv, 0, 0);
+                gl.disableVertexAttribArray(A.n);
+                gl.vertexAttrib3f(A.n, 0, 0, 1);
+            };
+            gl.uniform1i(U.useTex, 0);
+            gl.uniform1f(U.alpha, 1.0);
+            gl.uniform1i(U.unlit, 1);
+            const halo = drillStyle.trace_halo_color, stripes = drillStyle.hatch_color;
+            gl.uniform3f(U.halo, halo[0], halo[1], halo[2]);
+            gl.uniform3f(U.hatchCol, stripes[0], stripes[1], stripes[2]);
+            [histMesh, ...propMeshes, ...drillLogs.meshes].forEach(m => { if (!m)
+                return; gl.depthFunc(m === histMesh || propMeshes.includes(m) ? gl.LESS : gl.LEQUAL); SceneDrillLogs.applyMesh(gl, DRILL, m, drillStyle); gl.uniform1i(U.rim, m.drill === 1 ? 1 : 0); gl.uniform1i(U.unlit, m.drill ? 1 : 0); gl.uniform4f(U.col, m.colour[0], m.colour[1], m.colour[2], 1); drawDrill(m); });
+            gl.depthFunc(gl.LEQUAL);
+            gl.uniform1i(U.rim, 0);
+            drillLogs.trackMeshes.forEach(m => { if (!m)
+                return; SceneDrillLogs.applyMesh(gl, DRILL, m, drillStyle); gl.uniform1i(U.hatch, m.hatch ? 1 : 0); gl.uniform4f(U.col, m.colour[0], m.colour[1], m.colour[2], 1); drawDrill(m); });
+            gl.uniform1i(U.hatch, 0);
+            gl.uniform1i(U.unlit, 0);
+            SceneDrillLogs.applyView(gl, DRILL, drillView);
+        }
         function drawMesh(m, alpha, g = m) { if (!g.count)
             return; gl.uniform1i(U.useTex, 0); gl.uniform4f(U.col, m.colour[0], m.colour[1], m.colour[2], 1); gl.uniform1f(U.alpha, alpha); gl.bindBuffer(gl.ARRAY_BUFFER, g.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, g.nb); gl.enableVertexAttribArray(A.n); gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0); gl.disableVertexAttribArray(A.uv); gl.vertexAttrib2f(A.uv, 0, 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, g.ib); gl.drawElements(gl.TRIANGLES, g.count, g.type, 0); }
-        const solid = (m) => m.judged ? m.solid : m.full;
+        const solid = drawnBody;
         // Bodies and geological surfaces take the shaded light (SceneShading: key, sky and ground in
         // linear colour), bodies alone a faint highlight, so a shell's dents and bulges read from any
         // side, and their quantity's stripes; outlines and grid lines keep the plain light.
@@ -1097,10 +1257,11 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         gl.uniform1i(transparencyPass, 0);
         gl.disable(gl.BLEND);
         gl.depthMask(true);
+        mark();
         meshes.forEach((m, i) => { if (visible[i] && bodyOpacity(i) >= 1 && !ghostBody(i))
             drawBody(m, 1); });
         const drawTextured = (m) => { if (!texturedVisible[m.toggle] || !m.tex || !m.count)
-            return; gl.uniform1i(U.useTex, 1); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, m.tex); gl.uniform1i(U.tex, 0); gl.uniform1f(U.alpha, m.alpha); gl.bindBuffer(gl.ARRAY_BUFFER, m.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.nb); gl.enableVertexAttribArray(A.n); gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.uvb); gl.enableVertexAttribArray(A.uv); gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib); gl.drawElements(gl.TRIANGLES, m.count, m.type, 0); };
+            return; gl.uniform1i(U.useTex, 1); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, m.tex); gl.uniform1i(U.tex, 0); gl.uniform1f(U.alpha, m.alpha); gl.bindBuffer(gl.ARRAY_BUFFER, m.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.nb); gl.enableVertexAttribArray(A.n); gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.uvb); gl.enableVertexAttribArray(A.uv); gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, 0, 0); gl.uniform2f(U.pad, m.pad[0], m.pad[1]); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib); gl.drawElements(gl.TRIANGLES, m.count, m.type, 0); gl.uniform2f(U.pad, 0, 0); };
         // A dug trench is drawn opaque and only from inside, its faces wound to face into the channel:
         // seen through the translucent ground its near wall would otherwise cover the cut it bounds,
         // and blended with the far wall each pixel would take a colour no logged rock has.
@@ -1117,39 +1278,18 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         }
         if (showOutlines)
             OUTLINES.draw(meshes.filter((m, i) => visible[i] && !ghostBody(i) && m.geometry === 'ready').map(outlineOf), { proj, mv: view, vexag, clip });
+        // The blend composes its passes over the opaque ones untested, so the stencil is on only
+        // while each pass draws.
+        gl.disable(gl.STENCIL_TEST);
         transparency.blend(pass => {
             gl.uniform1i(transparencyPass, pass);
+            mark();
             meshes.forEach((m, i) => { const alpha = ghostBody(i) ? GHOST_ALPHA : bodyOpacity(i); if (visible[i] && alpha < 1)
                 drawBody(m, alpha); });
             gl.uniform1i(U.lit, 1);
             geoMeshes.forEach((m, i) => { if (geoVisible[i])
                 drawMesh(m, ghostGeology(i) ? GHOST_ALPHA : 0.45); });
             gl.uniform1i(U.lit, 0);
-            const surf = surfaceIndex >= 0 ? surfaces[surfaceIndex] : null;
-            if (surf && surf.tex && surf.shape.ib && surfaceAlpha > 0) {
-                const shape = surf.shape, ex = shape.extent;
-                gl.uniform1i(U.useTex, 1);
-                gl.uniform1i(U.unlit, shadeDrapes ? 0 : 1);
-                gl.activeTexture(gl.TEXTURE0);
-                gl.bindTexture(gl.TEXTURE_2D, surf.tex);
-                gl.uniform1i(U.tex, 0);
-                gl.uniform1f(U.alpha, surfaceAlpha);
-                gl.uniform4f(U.box, ex[0] - O[0], ex[1] - O[1], ex[2] - O[0], ex[3] - O[1]);
-                gl.uniform2f(U.pad, surf.pad[0], surf.pad[1]);
-                gl.bindBuffer(gl.ARRAY_BUFFER, shape.vb);
-                gl.enableVertexAttribArray(A.p);
-                gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0);
-                gl.bindBuffer(gl.ARRAY_BUFFER, shape.nb);
-                gl.enableVertexAttribArray(A.n);
-                gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0);
-                gl.disableVertexAttribArray(A.uv);
-                gl.vertexAttrib2f(A.uv, 0, 0);
-                gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, shape.ib);
-                gl.drawElements(gl.TRIANGLES, shape.count, shape.type, 0);
-                gl.uniform4f(U.box, 0, 0, 0, 0);
-                gl.uniform2f(U.pad, 0, 0);
-                gl.uniform1i(U.unlit, 0);
-            }
             // Sections and sample points keep the colours of their images: no shading.
             gl.uniform1i(U.unlit, 1);
             textured.forEach(m => { if (!isTrench(m))
@@ -1157,7 +1297,35 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             gl.uniform1i(U.unlit, 0);
             gl.disableVertexAttribArray(A.uv);
             gl.vertexAttrib2f(A.uv, 0, 0);
+            // The translucent ground last, over the pixels the stencil marks.
+            if (xray) {
+                gl.stencilFunc(gl.EQUAL, 1, 0xff);
+                gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+            }
+            drawGround(surfaceAlpha);
+            gl.disable(gl.STENCIL_TEST);
         });
+        // The holes are drawn over everything later, so their pixels are marked first and left to them;
+        // the opaque ground then covers every pixel nothing marked, a little behind its own depth so
+        // the lines laid on it stay in front.
+        if (xray) {
+            mark();
+            gl.colorMask(false, false, false, false);
+            gl.depthMask(false);
+            drawHoles();
+            gl.depthFunc(gl.LESS);
+            gl.colorMask(true, true, true, true);
+            gl.depthMask(true);
+            gl.stencilFunc(gl.EQUAL, 0, 0xff);
+            gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+            gl.uniform1i(transparencyPass, 3);
+            gl.disable(gl.BLEND);
+            gl.enable(gl.POLYGON_OFFSET_FILL);
+            gl.polygonOffset(1, 1);
+            drawGround(1);
+            gl.disable(gl.POLYGON_OFFSET_FILL);
+            gl.disable(gl.STENCIL_TEST);
+        }
         gl.uniform1i(transparencyPass, 0);
         gl.depthMask(true);
         gl.enable(gl.BLEND);
@@ -1221,52 +1389,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             parts.forEach((p, i) => { if (p.strikeOk && shown(p, i))
                 gl.drawArrays(gl.LINES, i * 2, 2); });
         }
-        // Traces and logged sleeves are drawn flat in their colours with a dark rim, the traces neon
-        // whatever log is shown; the pXRF tracks flat beside them, unconverted readings hatched.
-        if (showHoles) {
-            const drawDrill = (m) => {
-                gl.bindBuffer(gl.ARRAY_BUFFER, m.vb);
-                gl.enableVertexAttribArray(A.p);
-                gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0);
-                gl.bindBuffer(gl.ARRAY_BUFFER, m.nb);
-                gl.enableVertexAttribArray(A.n);
-                gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0);
-                if (m.uvb) {
-                    gl.bindBuffer(gl.ARRAY_BUFFER, m.uvb);
-                    gl.enableVertexAttribArray(A.uv);
-                    gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, 0, 0);
-                }
-                else {
-                    gl.disableVertexAttribArray(A.uv);
-                    gl.vertexAttrib2f(A.uv, 0, 0);
-                }
-                if (m.ib) {
-                    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib);
-                    gl.drawElements(m.mode, m.count, m.type, 0);
-                }
-                else
-                    gl.drawArrays(m.mode, 0, m.count);
-                gl.disableVertexAttribArray(A.uv);
-                gl.vertexAttrib2f(A.uv, 0, 0);
-                gl.disableVertexAttribArray(A.n);
-                gl.vertexAttrib3f(A.n, 0, 0, 1);
-            };
-            gl.uniform1i(U.useTex, 0);
-            gl.uniform1f(U.alpha, 1.0);
-            gl.uniform1i(U.unlit, 1);
-            const halo = drillStyle.trace_halo_color, stripes = drillStyle.hatch_color;
-            gl.uniform3f(U.halo, halo[0], halo[1], halo[2]);
-            gl.uniform3f(U.hatchCol, stripes[0], stripes[1], stripes[2]);
-            [histMesh, ...propMeshes, ...drillLogs.meshes].forEach(m => { if (!m)
-                return; gl.depthFunc(m === histMesh || propMeshes.includes(m) ? gl.LESS : gl.LEQUAL); SceneDrillLogs.applyMesh(gl, DRILL, m, drillStyle); gl.uniform1i(U.rim, m.drill === 1 ? 1 : 0); gl.uniform1i(U.unlit, m.drill ? 1 : 0); gl.uniform4f(U.col, m.colour[0], m.colour[1], m.colour[2], 1); drawDrill(m); });
-            gl.depthFunc(gl.LEQUAL);
-            gl.uniform1i(U.rim, 0);
-            drillLogs.trackMeshes.forEach(m => { if (!m)
-                return; SceneDrillLogs.applyMesh(gl, DRILL, m, drillStyle); gl.uniform1i(U.hatch, m.hatch ? 1 : 0); gl.uniform4f(U.col, m.colour[0], m.colour[1], m.colour[2], 1); drawDrill(m); });
-            gl.uniform1i(U.hatch, 0);
-            gl.uniform1i(U.unlit, 0);
-            SceneDrillLogs.applyView(gl, DRILL, drillView);
-        }
+        drawHoles();
         gl.depthFunc(gl.LESS);
         // The measured line stays visible through whatever lies in front of it.
         if (measureLine) {
@@ -1289,42 +1412,114 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         drawLabels();
     }
     // A shell's outline, its feature edges made the first time it is drawn outlined.
-    function outlineOf(m) { if (!m.outline) {
-        const source = m.outlineSource;
-        m.outline = source ? OUTLINES.build(localPositions(surfaceVertices(source)), meshFaces(source)) : { vb: null, count: 0 };
-    } return m.outline; }
+    function outlineOf(m) {
+        if (hideSmallPieces && m.large && m.largeFaces) {
+            if (!m.largeOutline)
+                m.largeOutline = OUTLINES.build(localPositions(surfaceVertices(m.outlineSource)), m.largeFaces);
+            return m.largeOutline;
+        }
+        if (!m.outline) {
+            const source = m.outlineSource;
+            m.outline = source ? OUTLINES.build(localPositions(surfaceVertices(source)), meshFaces(source)) : { vb: null, count: 0 };
+        }
+        return m.outline;
+    }
+    // Each label's size on the screen by its class and text, measured once in the page's own styles.
+    const labelSizes = new Map();
+    function measureLabels(host, items) {
+        const missing = new Map();
+        for (const item of items) {
+            const id = `${item.cls}\n${item.text}`;
+            if (!labelSizes.has(id))
+                missing.set(id, item);
+        }
+        if (!missing.size)
+            return;
+        const probes = [...missing].map(([id, item]) => { const probe = document.createElement('div'); probe.className = item.cls; probe.textContent = item.text; probe.style.visibility = 'hidden'; host.append(probe); return [id, probe]; });
+        for (const [id, probe] of probes) {
+            const box = probe.getBoundingClientRect();
+            labelSizes.set(id, [box.width, box.height]);
+            probe.remove();
+        }
+    }
+    // The panels over the view, which a label under them would be hidden by.
+    const LABEL_OBSTACLES = ['toolbar', 'hud', 'legend', 'minimap', 'compass', 'coords', 'panel', 'slice-panel', 'measure-panel'];
+    function labelObstacles() {
+        const out = [], host = canvas.getBoundingClientRect();
+        for (const id of LABEL_OBSTACLES) {
+            const element = document.getElementById(id);
+            if (!element || element.hidden || element.style.display === 'none')
+                continue;
+            const box = element.getBoundingClientRect();
+            if (box.width > 0 && box.height > 0)
+                out.push({ x0: box.left - host.left, y0: box.top - host.top, x1: box.right - host.left, y1: box.bottom - host.top });
+        }
+        return out;
+    }
+    // What an outline's label names on the screen: an area at the middle of its outline, a line at
+    // its midpoint, and how far across the screen either is drawn, which its label must fit within.
+    function outlineReach(points) {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const p of points) {
+            const q = project(p[0], p[1], GZ(p[0], p[1]));
+            if (!q)
+                continue;
+            x0 = Math.min(x0, q.x);
+            y0 = Math.min(y0, q.y);
+            x1 = Math.max(x1, q.x);
+            y1 = Math.max(y1, q.y);
+        }
+        return x1 >= x0 ? Math.hypot(x1 - x0, y1 - y0) : 0;
+    }
     function drawLabels() {
         const host = document.getElementById('labels');
-        const out = [];
+        const candidates = [];
         const at = (e, n, z) => SceneTools.kept(clip, e - O[0], n - O[1], z - O[2]) ? project(e, n, z) : null;
-        function put(cls, text, pos, key) {
+        const eye = (e, n, z) => { if (!currentMvp)
+            return 0; const c = mulVec(currentMvp, [e - O[0], n - O[1], (z - O[2]) * vexag, 1]); return c[3]; };
+        // A label of a kind (SceneLabels.RANKS) and class at a point, with its place among its kind.
+        function put(kind, cls, text, point, pos, extra = {}) {
             if (!pos || pos.x < -80 || pos.y < -40 || pos.x > viewW + 80 || pos.y > viewH + 40)
                 return;
-            const safe = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-            out.push(`<div class="${cls}"${key ? ` data-inspect="${safe(key)}"` : ''} style="left:${pos.x.toFixed(1)}px;top:${pos.y.toFixed(1)}px">${safe(SceneInspection.value(text)).replace(/&amp;deg;/g, '&deg;')}</div>`);
+            candidates.push({ text: SceneInspection.value(text), kind, cls, x: pos.x, y: pos.y, width: 0, height: 0, rank: SceneLabels.RANKS[kind] ?? SceneLabels.RANKS.feature, order: 0, depth: point ? eye(...point) : 0, ...extra });
         }
-        // The RL post stands at the grid's south-west corner, so the grid lines through that corner
-        // are left unlabelled there: their labels sat on the post's RL ticks.
-        const atPost = (x, y) => !!rlPost && x === GEXT[0] && y === GEXT[1];
+        // The ticks along each edge of the ground grid and up the RL post, every one a candidate; each
+        // axis then keeps the round values whose labels clear each other at this distance.
+        const ticks = [];
+        function axis(items, index, first = 0) {
+            const own = [];
+            items.forEach((item, k) => { const before = candidates.length; put('tick', item.cls || 'tick', item.text, item.point, project(...item.point), { order: first + k }); if (candidates.length > before) {
+                const tick = candidates.pop();
+                tick.index = index(item.value, k);
+                own.push(tick);
+            } });
+            ticks.push([own, tick => tick.index]);
+        }
+        // The RL post stands at the grid's south-west corner, so the grid lines through that corner,
+        // or within a quarter of a grid step of it, are left unlabelled there: their labels sat on the
+        // post's RL ticks.
+        const atPost = (x, y) => !!rlPost && Math.abs(x - GEXT[0]) < STEP / 4 && Math.abs(y - GEXT[1]) < STEP / 4;
         if (showGround) {
-            gridE.forEach(x => { if (!atPost(x, GEXT[1]))
-                put('tick', (localHole ? 'X' : letter('E')) + ' ' + x.toFixed(0), project(x, GEXT[1], GZ(x, GEXT[1]))); });
-            gridN.forEach(y => { if (!atPost(GEXT[0], y))
-                put('tick', (localHole ? 'Y' : letter('N')) + ' ' + y.toFixed(0), project(GEXT[0], y, GZ(GEXT[0], y))); });
+            axis(gridE.filter(x => !atPost(x, GEXT[1])).map(x => ({ value: x, text: (localHole ? 'X' : letter('E')) + ' ' + x.toFixed(0), point: [x, GEXT[1], GZ(x, GEXT[1])] })), value => Math.round(value / STEP));
+            axis(gridN.filter(y => !atPost(GEXT[0], y)).map(y => ({ value: y, text: (localHole ? 'Y' : letter('N')) + ' ' + y.toFixed(0), point: [GEXT[0], y, GZ(GEXT[0], y)] })), value => Math.round(value / STEP));
+            // The post's foot is the floor's corner, so its lowest tick names the floor; the post keeps
+            // the ticks counted from the floor up.
             if (rlPost)
-                rlTicks.forEach(z => put('tick', `${say('RL')} ${z.toFixed(0)}`, project(GEXT[0], GEXT[1], z)));
-            const mx = (GEXT[0] + GEXT[2]) / 2;
-            put('ground', localHole ? say('Relative origin plane — not observed ground') : TER ? format('ground surface ({0}-{1} m)', TER.min.toFixed(0), TER.max.toFixed(0)) : format('ground {0} m', SZ.toFixed(0)), project(mx, GEXT[3], GZ(mx, GEXT[3])));
+                axis(rlTicks.map((z, k) => ({ value: z, text: k === 0 && floorGrid && showFloor ? `${say('Floor')} ${say('RL')} ${z.toFixed(0)}` : `${say('RL')} ${z.toFixed(0)}`, cls: k === 0 && floorGrid && showFloor ? 'tick floor' : 'tick', point: [GEXT[0], GEXT[1], z] })), (_value, k) => k, -rlTicks.length);
+            if (localHole) {
+                const mx = (GEXT[0] + GEXT[2]) / 2;
+                put('area', 'ground', say('Relative origin plane — not observed ground'), null, project(mx, GEXT[3], GZ(mx, GEXT[3])));
+            }
         }
-        if (floorGrid && showFloor) {
-            put('floor', `${say('Floor')} ${say('RL')} ${FLOOR_RL.toFixed(0)}`, project((GEXT[0] + GEXT[2]) / 2, GEXT[3], FLOOR_RL));
-        }
+        // Without the post the floor is named at its corner under the grid's south-west corner.
+        if (floorGrid && showFloor && !(showGround && rlPost))
+            put('tick', 'tick floor', `${say('Floor')} ${say('RL')} ${FLOOR_RL.toFixed(0)}`, null, project(GEXT[0], GEXT[1], FLOOR_RL));
         if (showDepths)
             parts.forEach((p, i) => {
                 if (!shown(p, i))
                     return;
                 const mid = (p.p.top_elevation_m + p.p.ground_elevation_m) / 2;
-                put('depth', `${fmt(p.p.depth_to_top_m)} m`, at(p.p.top_easting_m, p.p.top_northing_m, mid), `part:${i}`);
+                put('part', 'depth', `${fmt(p.p.depth_to_top_m)} m`, null, at(p.p.top_easting_m, p.p.top_northing_m, mid), { key: `part:${i}`, order: i });
             });
         if (showStrikes)
             parts.forEach((p, i) => {
@@ -1332,34 +1527,97 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
                     return;
                 const q = p.p;
                 const a = q.strike_azimuth_deg * Math.PI / 180, r = q.strike_length_m / 2;
-                put('strike', `${fmt(q.strike_azimuth_deg)}&deg;`, project(q.centroid_easting_m + Math.sin(a) * r, q.centroid_northing_m + Math.cos(a) * r, q.centroid_elevation_m));
+                put('part', 'strike', `${fmt(q.strike_azimuth_deg)}°`, null, project(q.centroid_easting_m + Math.sin(a) * r, q.centroid_northing_m + Math.cos(a) * r, q.centroid_elevation_m), { order: i });
             });
-        // A body a deposit-hypotheses run ranked is named, while shown, above its top by its rank, its
-        // leading deposit model and that model's weight.
+        // A body a deposit-hypotheses run ranked is named, while shown, above its top by its rank and
+        // its leading deposit model's short name; its full name, with the model's weight, is the
+        // label's hover and heads its details.
         meshes.forEach((m, i) => {
-            if (!isDeposit(i) || !visible[i] || ghostBody(i) || !m.bounds)
+            const deposit = S.bodies[i].deposit;
+            if (!deposit || !visible[i] || ghostBody(i) || !m.bounds)
                 return;
-            const b = m.bounds;
-            put('deposit', SceneInspection.shellName(S.bodies[i]), at((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, b[5] + 10), `body:${i}`);
+            const b = m.bounds, top = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, b[5] + 10];
+            put('deposit', 'deposit', SceneInspection.depositLabel(deposit), top, at(...top), { key: `body:${i}`, title: SceneInspection.shellName(S.bodies[i]), order: deposit.rank, beside: true, swatch: `rgb(${m.colour.map(v => Math.round(v * 255)).join(',')})` });
         });
+        // A best-ranked proposed hole is named before the other designs collared beside it, which
+        // stand beside it or give way, and the designs by their rank.
         if (showHoles)
-            holeLabelOrder.forEach(i => { const o = holes[i]; if (o.path && holeAreaShown(i) && (o.kind !== 'historical' || labelHistorical))
-                put(o.kind === 'proposed' ? (o.h.proposal?.best ? 'hole proposed best' : 'hole proposed') : 'hole', o.h.label || o.h.id, at(o.h.e, o.h.n, o.z + 6), `hole:${i}`); });
+            holes.forEach((o, i) => {
+                if (!(o.path && holeAreaShown(i) && (o.kind !== 'historical' || labelHistorical)))
+                    return;
+                const best = !!o.h.proposal?.best, point = [o.h.e, o.h.n, o.z + 6];
+                put(o.kind === 'proposed' ? (best ? 'best' : 'proposed') : 'hole', o.kind === 'proposed' ? (best ? 'hole proposed best' : 'hole proposed') : 'hole', o.h.label || o.h.id, point, at(...point), { key: `hole:${i}`, order: o.h.proposal?.rank ?? i, beside: o.kind === 'proposed' });
+            });
         if (showHoles && drillView)
-            drillLogs.trackLabels(drillView, O).forEach(label => put('track', label.text, at(...label.at)));
-        measurePoints.forEach((q, i) => put('measure', i ? 'B' : 'A', project(q[0] + O[0], q[1] + O[1], q[2] + O[2])));
+            drillLogs.trackLabels(drillView, O).forEach((label, k) => put('track', 'track', label.text, label.at, at(...label.at), { dy: -0.9, order: k }));
+        measurePoints.forEach((q, i) => put('measure', 'measure', i ? 'B' : 'A', null, project(q[0] + O[0], q[1] + O[1], q[2] + O[2])));
         if (measurePoints.length === 2) {
             const a = measurePoints[0], b = measurePoints[1], r = SceneTools.measure(a, b);
-            put('measure', `${fmt(r.slope, 1)} m`, project((a[0] + b[0]) / 2 + O[0], (a[1] + b[1]) / 2 + O[1], (a[2] + b[2]) / 2 + O[2]));
+            put('measure', 'measure', `${fmt(r.slope, 1)} m`, null, project((a[0] + b[0]) / 2 + O[0], (a[1] + b[1]) / 2 + O[1], (a[2] + b[2]) / 2 + O[2]));
         }
         // A dug trench shown is named at its start, where its chainage begins.
-        textured.forEach(m => { const trench = S.textured[m.index].trench; if (trench && texturedVisible[m.toggle])
-            put('line', trench.id, at(trench.start[0], trench.start[1], trench.start[2] + LIFT), `trench:${m.index}`); });
-        // An outline that carries a label (an IP line) is named on the ground at its midpoint.
-        (S.overlays || []).forEach((_ov, oi) => { if (!overlayVisible[oi])
-            return; (overlayRings[oi] || []).forEach((r, ri) => { if (!r.label)
-            return; const m = r.pts[Math.floor(r.pts.length / 2)]; put('line', say(r.label), at(m[0], m[1], GZ(m[0], m[1]) + LIFT), `overlay:${oi}:${ri}`); }); });
-        host.innerHTML = out.join('');
+        textured.forEach(m => { const trench = S.textured[m.index].trench; if (!trench || !texturedVisible[m.toggle])
+            return; const point = [trench.start[0], trench.start[1], trench.start[2] + LIFT]; put('line', 'line', trench.id, point, at(...point), { key: `trench:${m.index}`, beside: true }); });
+        // An outline that carries a label is named on the ground: an area in the middle of its outline,
+        // a line or any other feature at its midpoint, the line or feature only once it is drawn wide
+        // enough on the screen to carry its name (SceneLabels.bySize), so far off the outlines go
+        // unnamed and their names come in as the camera nears them.
+        (S.overlays || []).forEach((ov, oi) => {
+            if (!overlayVisible[oi])
+                return;
+            (overlayRings[oi] || []).forEach((r, ri) => {
+                if (!r.label || !r.pts.length)
+                    return;
+                const role = labelRole(ov, r);
+                let x = 0, y = 0;
+                if (role === 'area') {
+                    const xs = r.pts.map(p => p[0]), ys = r.pts.map(p => p[1]);
+                    x = (Math.min(...xs) + Math.max(...xs)) / 2;
+                    y = (Math.min(...ys) + Math.max(...ys)) / 2;
+                }
+                else {
+                    [x, y] = r.pts[Math.floor(r.pts.length / 2)];
+                }
+                const point = [x, y, GZ(x, y) + LIFT];
+                put(role, role, say(r.label), point, at(...point), { key: `overlay:${oi}:${ri}`, order: oi, ...(role === 'area' ? { beside: true } : { opacity: outlineReach(r.pts) }) });
+            });
+        });
+        const axisTicks = ticks.flatMap(([own]) => own);
+        measureLabels(host, [...candidates, ...axisTicks]);
+        for (const item of [...candidates, ...axisTicks]) {
+            const size = labelSizes.get(`${item.cls}\n${item.text}`);
+            item.width = size[0];
+            item.height = size[1];
+            // The reach measured above becomes the label's opacity, from how wide it is.
+            if (item.opacity !== undefined)
+                item.opacity = SceneLabels.bySize(item.opacity, item.width);
+            // Nearer labels of one kind take their places first.
+            if (!['deposit', 'tick', 'proposed', 'best'].includes(item.kind))
+                item.order = item.depth;
+        }
+        const kept = [];
+        for (const [own, index] of ticks) {
+            const step = SceneLabels.thin(own, index);
+            kept.push(...own.filter(tick => index(tick) % step === 0));
+        }
+        const placed = SceneLabels.place([...candidates.filter(item => item.opacity === undefined || item.opacity > 0), ...kept], viewW, viewH, labelObstacles());
+        const safe = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        host.innerHTML = placed.map(item => {
+            const [x, y] = SceneLabels.at(item), style = [`left:${x.toFixed(1)}px`, `top:${y.toFixed(1)}px`];
+            if (item.opacity !== undefined && item.opacity < 1)
+                style.push(`opacity:${item.opacity.toFixed(2)}`);
+            if (item.swatch)
+                style.push(`--swatch:${item.swatch}`);
+            return `<div class="${item.cls}"${item.key ? ` data-inspect="${safe(item.key)}"` : ''}${item.title ? ` title="${safe(item.title)}"` : ''} style="${style.join(';')}">${safe(item.text)}</div>`;
+        }).join('');
+    }
+    // What an outline's label names, which decides its place among the labels: an area of the view,
+    // an observed line, or any other feature. The view records it on the layer (``label_role``); a
+    // view written before it did names its areas by the areas it declares.
+    function labelRole(ov, ring) {
+        if (ov.label_role === 'area' || ov.label_role === 'line' || ov.label_role === 'feature')
+            return ov.label_role;
+        return (S.focus_areas || []).some(a => a.name === ring.label) ? 'area' : 'feature';
     }
     // The wheel zooms about the drawn point under the cursor; the picker gives true metres, the
     // camera works in displayed ones, so its height takes the vertical exaggeration.
@@ -1586,8 +1844,15 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         if (S.bodies.length || (S.geology || []).length)
             html += note(say("Presentation only: Isolate, in a shell's or a geological surface's details or by right-clicking or long-pressing a shell, draws every other shell and surface as a faint ghost, each surface at 12 % opacity (a closed shell seen through both its sides about 23 %), which cannot be picked; drapes, sections, holes and labels stay as they are. Show all or Esc ends it."));
         html += note(say("Presentation only: with Depth fog on, whatever lies beyond the point the view turns about fades toward the background, by at most 60 %, so its colours leave their legends; nothing nearer is tinted. It is off when the page opens."));
+        if (S.bodies.some(bd => bd.display_cell_m))
+            html += note(format("Presentation only: with Hide pieces smaller than {0} model cells on, every separate piece of a shell whose volume is less than {0} of its model's display cells is left out of the view, so a licence-wide view shows the bodies rather than flecks of single cells. The shell's details, volumes and records keep every piece. It is off when the page opens.", MIN_PIECE_CELLS));
         if (S.bodies.length)
             html += note(format("Presentation only: with Outline the bodies on, each body's silhouette and its edges sharper than {0}° are drawn as thin dark lines. They are off when the page opens, since on the many small shells of a licence-wide view they darken the shells' colours.", SceneShading.CREASE_DEGREES));
+        html += note(say("Presentation only: the labels give way to one another so that none covers another: the areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank and its leading deposit model's short name; the full name and the model's weight are on the label's hover and in the body's details."));
+        if (TER && (S.surfaces || []).length)
+            html += note(say("Presentation only: the ground is the terrain over its whole extent: where the ground image has no pixel, beyond its extent or where it is clear, the terrain is drawn in grey, lit from the north-west as a hillshade is. The ground image is drawn opaque where nothing else is drawn on the same line of sight, and at the image opacity over the shells, sections, surfaces and holes beneath or above it, so they show through it."));
+        if (textured.some(m => !isTrench(m)))
+            html += note(say("Presentation only: far off, a section's picture is drawn from levels each the average of the one above (a class picture's by its commonest class), as the ground images are, so that a licence-wide view does not show one cell in many for each pixel of the screen; close up every cell is drawn whole."));
         if (S.bodies.length || (S.textured || []).length || (S.geology || []).length)
             html += note(say("Presentation only: the corners of the shells, sections and sample markers are stored in steps of at most 5 cm within each one's box, so none is drawn more than 2.5 cm from where it was computed; the models' cells and the runs' records stay the data."));
         return html;
@@ -1698,6 +1963,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         display += `<div class="row"><label>${escapeHTML(say('Shell opacity'))} <input id="body-alpha" type="range" min="0.05" max="1" step="0.05" value="${bodyAlpha}"></label></div>`;
         if (S.surfaces && S.surfaces.length)
             display += `<div class="row"><label><input id="shd" type="checkbox" ${shadeDrapes ? 'checked' : ''}> ${escapeHTML(say('Shade drapes by terrain'))}</label></div>`;
+        if (S.bodies.some(bd => bd.display_cell_m))
+            display += `<div class="row"><label><input id="pieces" type="checkbox" ${hideSmallPieces ? 'checked' : ''}> ${escapeHTML(format('Hide pieces smaller than {0} model cells', MIN_PIECE_CELLS))}</label></div>`;
         if (S.bodies.length)
             display += `<div class="row"><label><input id="outl" type="checkbox" ${showOutlines ? 'checked' : ''}> ${escapeHTML(say('Outline the bodies'))}</label></div>`;
         display += `<div class="row"><label><input id="fog" type="checkbox" ${showFog ? 'checked' : ''}> ${escapeHTML(say('Depth fog'))}</label></div>`;
@@ -1719,6 +1986,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         on('body-alpha', 'input', e => { bodyAlpha = parseFloat(e.target.value); draw(); });
         toggleOf('shd', v => { shadeDrapes = v; });
         toggleOf('outl', v => { showOutlines = v; });
+        toggleOf('pieces', v => { hideSmallPieces = v; syncPieces(); if (inspector)
+            inspector.refresh(); });
         toggleOf('fog', v => { showFog = v; });
         toggleOf('grd', v => { showGround = v; });
         toggleOf('flr', v => { showFloor = v; });
@@ -1772,6 +2041,13 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         if (!panel)
             return;
         panel.replaceChildren();
+        // The heights the ground spans, which a label floating over the scene used to state.
+        if (TER) {
+            const range = document.createElement('div');
+            range.className = 'terrain-range';
+            range.textContent = format('Terrain: {0}–{1} m elevation', TER.min.toFixed(0), TER.max.toFixed(0));
+            panel.append(range);
+        }
         const legend = S.surfaces?.[surfaceIndex]?.legend;
         if (!legend)
             return;
@@ -1909,10 +2185,46 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         go.value = chosen || String(openingArea);
         toggle.textContent = say(panelsOn ? 'Hide panels' : 'Show panels');
     }
-    document.getElementById('goto').addEventListener('change', e => { const a = (S.focus_areas || [])[+e.target.value]; if (!a)
-        return; const [w, s, east, n] = a.bounds; camera.frame([(w + east) / 2 - O[0], (s + n) / 2 - O[1], (a.elevation_m - O[2]) * vexag], Math.max(400, Math.max(east - w, n - s) * 1.4)); draw(); });
+    // The part of the canvas no panel covers: right of the layer tree, between the toolbar and the
+    // status bar, in normalised device coordinates, which the opening view and Go to frame within.
+    function openArea() {
+        const host = canvas.getBoundingClientRect(), w = Math.max(1, host.width), h = Math.max(1, host.height);
+        const edge = (id) => { const element = document.getElementById(id); if (!element || element.hidden || element.style.display === 'none')
+            return null; const box = element.getBoundingClientRect(); return box.width > 0 && box.height > 0 ? box : null; };
+        const tree = edge('hud'), bar = edge('toolbar'), status = edge('coords'), margin = 12;
+        const left = tree ? tree.right - host.left + margin : margin, top = bar ? bar.bottom - host.top + margin : margin, bottom = status ? status.top - host.top - margin : h - margin, right = w - margin;
+        if (right - left < w * 0.3 || bottom - top < h * 0.3)
+            return [-1, -1, 1, 1];
+        return [left / w * 2 - 1, 1 - bottom / h * 2, right / w * 2 - 1, 1 - top / h * 2];
+    }
+    // Points scene-relative in displayed metres, as the camera works.
+    const displayed = (e, n, z) => [e - O[0], n - O[1], (z - O[2]) * vexag];
+    // The licence as the view opens on it: its boundary on the ground, or the ground grid's extent
+    // where it records none, takes OPENING_FILL of the open part of the canvas across or up, at the
+    // oblique angle, and the box everything is drawn in (the ground grid down to the floor) fits
+    // within it, so the reader opens on the licence rather than on the dark around it.
+    const OPENING_FILL = 0.8, BOX_FILL = 0.94;
+    function openingView() {
+        camera.reset();
+        const ring = (S.boundary || []).flat();
+        const licence = (ring.length ? ring : [[GEXT[0], GEXT[1]], [GEXT[2], GEXT[1]], [GEXT[2], GEXT[3]], [GEXT[0], GEXT[3]]]).map(([e, n]) => displayed(e, n, GZ(e, n)));
+        const box = sceneCorners().map(p => [p[0], p[1], p[2]]);
+        camera.fit([{ points: licence, fill: OPENING_FILL }, { points: box, fill: BOX_FILL }], canvas.clientWidth / Math.max(1, canvas.clientHeight), openArea());
+        camera.keepHome();
+    }
+    // Go to frames the area's ground and the ground beneath it down to the core depth the bodies are
+    // contoured to, as the opening view frames the licence.
+    document.getElementById('goto').addEventListener('change', e => {
+        const a = (S.focus_areas || [])[+e.target.value];
+        if (!a)
+            return;
+        const [w, s, east, n] = a.bounds;
+        const corners = [[w, s], [east, s], [east, n], [w, n]], depth = Math.max(FLOOR_M, 0);
+        camera.fit([{ points: corners.flatMap(([x, y]) => [displayed(x, y, GZ(x, y)), displayed(x, y, GZ(x, y) - depth)]), fill: OPENING_FILL }], canvas.clientWidth / Math.max(1, canvas.clientHeight), openArea());
+        draw();
+    });
     document.querySelectorAll('#toolbar [data-view]').forEach(button => button.addEventListener('click', () => { const [yaw, pitch] = VIEWS[button.dataset.view]; camera.orient(yaw, pitch); draw(); }));
-    document.getElementById('view-reset').addEventListener('click', () => { camera.reset(); const go = document.getElementById('goto'); if (openingArea >= 0)
+    document.getElementById('view-reset').addEventListener('click', () => { openingView(); const go = document.getElementById('goto'); if (openingArea >= 0)
         go.value = String(openingArea); draw(); });
     document.querySelectorAll('#toolbar [data-language]').forEach(button => button.addEventListener('click', () => SceneI18n.set(button.dataset.language)));
     function buildAbout() {
@@ -2019,8 +2331,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     function minimapCamera(view, aspect) {
         const t = camera.target, distance = camera.distance, right = [view[0], view[4], view[8]], up = [view[1], view[5], view[9]], back = [view[2], view[6], view[10]];
         const eye = t.map((v, i) => v + back[i] * distance), half = Math.tan(camera.fov / 2);
-        const footprint = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => {
-            const dir = [0, 1, 2].map(i => -back[i] + right[i] * sx * half * aspect + up[i] * sy * half);
+        const [shiftX, shiftY] = camera.shift, footprint = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => {
+            const dir = [0, 1, 2].map(i => -back[i] + right[i] * (sx - shiftX) * half * aspect + up[i] * (sy - shiftY) * half);
             let reach = 3 * span / Math.hypot(dir[0], dir[1], dir[2]);
             if (dir[2] < -1e-9) {
                 const hit = (t[2] - eye[2]) / dir[2];
@@ -2204,7 +2516,30 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             ctx.fillRect(0, 0, out.width, out.height);
             ctx.drawImage(image, 0, band);
             const host = canvas.getBoundingClientRect();
-            document.querySelectorAll('#labels div').forEach(el => { const r = el.getBoundingClientRect(), style = getComputedStyle(el); ctx.font = `${style.fontSize} Consolas, monospace`; ctx.fillStyle = style.color; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(el.textContent, (r.left + r.width / 2 - host.left) * W / host.width, band + (r.top + r.height / 2 - host.top) * H / host.height); });
+            // Each label as the page writes it: its font and colour over a dark halo, at its opacity, a
+            // deposit body's swatch before it.
+            document.querySelectorAll('#labels div').forEach(el => {
+                const r = el.getBoundingClientRect(), style = getComputedStyle(el), sx = W / host.width, sy = H / host.height;
+                const swatch = el.classList.contains('deposit') ? style.getPropertyValue('--swatch').trim() : '', inset = swatch ? 12 : 0, x = (r.left + inset + (r.width - inset) / 2 - host.left) * sx, y = band + (r.top + r.height / 2 - host.top) * sy;
+                ctx.save();
+                ctx.globalAlpha = parseFloat(style.opacity) || 1;
+                ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                if (swatch) {
+                    ctx.fillStyle = swatch;
+                    ctx.beginPath();
+                    ctx.arc((r.left + 4 - host.left) * sx, y, 3.5, 0, 2 * Math.PI);
+                    ctx.fill();
+                }
+                ctx.lineJoin = 'round';
+                ctx.lineWidth = 3;
+                ctx.strokeStyle = 'rgba(9,12,16,0.85)';
+                ctx.strokeText(el.textContent, x, y);
+                ctx.fillStyle = style.color;
+                ctx.fillText(el.textContent, x, y);
+                ctx.restore();
+            });
             ctx.textAlign = 'left';
             ctx.textBaseline = 'alphabetic';
             ctx.fillStyle = '#e6e6e6';
@@ -2310,7 +2645,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         }
         // Unlimited zoom makes it easy to end up nowhere; R comes back to the opening view.
         if (e.key === 'r' || e.key === 'R') {
-            camera.reset();
+            openingView();
             draw();
         }
         if (e.key === 'Escape' && measuring && measurePoints.length) {
@@ -2336,6 +2671,10 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             ghost: key => key.startsWith('body:') ? ghostBody(+key.slice(5)) : key.startsWith('geology:') && ghostGeology(+key.slice(8)) }), sidebar: panel, active: () => !measuring, actions: isolationActions, onOpen: () => { inspecting = true; panelsOn = true; applyPanels(); }, onClose: () => { inspecting = false; applyPanels(); } });
     renderPartsTable();
     applyPanels();
+    openingView();
+    for (const [method, args] of restoredState?.cameraActions || [])
+        if (['rotate', 'pan', 'zoom'].includes(method) && Array.isArray(args) && args.every(Number.isFinite))
+            camera[method](...args);
     if (restoredState) {
         applyingRestoredState = true;
         for (const item of restoredState.controls || []) {

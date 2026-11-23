@@ -122,15 +122,18 @@ console.log('PASS');
 
 def test_a_drape_takes_its_coordinates_from_its_extent_and_its_texture_share():
     """The page's shaders place a ground image by its extent and the share of its texture it
-    fills, leave out what lies beyond its extent and divide out the opacity its colours were
-    stored multiplied by."""
+    fills, divide out the opacity its colours were stored multiplied by, and beyond its extent
+    draw the terrain's own relief on the ground (a textured mesh leaves it out)."""
 
     page = render_scene_html(_scene())
     assert "uniform vec4 box;" in page and "uniform vec2 pad;" in page
     assert (
         "vuv=box.z>box.x?vec2((q.x-box.x)/(box.z-box.x),1.0-(q.y-box.y)/(box.w-box.y)):uv;" in page
     )
-    assert "c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(outside)discard;if(c.a>0.)c.rgb/=c.a;" in page
+    assert (
+        "c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(c.a>0.)c.rgb/=c.a;"
+        "if(outside){if(ground==1)c=vec4(0.);else discard;}" in page
+    )
     assert "UNPACK_PREMULTIPLY_ALPHA_WEBGL" in page
 
 

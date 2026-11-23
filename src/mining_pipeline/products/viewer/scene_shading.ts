@@ -34,8 +34,10 @@ const SceneShading = (() => {
     // The exponent keeps it a small spot near where a face turns halfway between the key and the
     // viewer, adding 0.002 to a face lit head-on, so that face keeps its legend colour.
     const BODY_GLOSS = 0.15, HIGHLIGHT_POWER = 128;
-    // The page's background, the colour SceneTransparency.begin clears to, which fog fades toward.
-    const BACKGROUND = [0.06, 0.08, 0.1];
+    // The page's background, behind everything drawn: a vertical gradient from a slate grey at
+    // the top of the view to a dark one at its foot (``backdrop``), so the scene stands out from
+    // it without sitting in a black void; fog fades toward its colour at the pixel.
+    const BACKDROP_TOP = [0.29, 0.345, 0.408], BACKDROP_BOTTOM = [0.106, 0.133, 0.165];
     const number = (value: number) => value.toFixed(6);
     // ``shaded`` takes an sRGB colour, a unit normal turned toward the viewer and the world's up,
     // both in view space, and returns the sRGB colour drawn.
@@ -55,16 +57,42 @@ ${FOG_GLSL()}`;
     // nothing nearer than that point is tinted and a body a span beyond it is faded by 38 %. It
     // is off when the page opens because it moves far data off its legend colours.
     function FOG_GLSL() {
-        return `uniform float fog;uniform float fogStart;uniform float fogScale;varying float vd;
-vec3 fogged(vec3 rgb){if(fog<=0.)return rgb;float d=max(vd-fogStart,0.)/fogScale;return mix(rgb,vec3(${BACKGROUND.map(number).join(',')}),fog*(1.-exp(-d*d)));}`;
+        return `uniform float fog;uniform float fogStart;uniform float fogScale;uniform float fogHeight;varying float vd;
+vec3 backdrop(){return mix(vec3(${BACKDROP_BOTTOM.map(number).join(',')}),vec3(${BACKDROP_TOP.map(number).join(',')}),clamp(gl_FragCoord.y/fogHeight,0.,1.));}
+vec3 fogged(vec3 rgb){if(fog<=0.)return rgb;float d=max(vd-fogStart,0.)/fogScale;return mix(rgb,backdrop(),fog*(1.-exp(-d*d)));}`;
     }
     const FOG_MAX = 0.6;
-    function applyFog(gl: WebGLRenderingContext, at: FogLocations, on: boolean, start: number, scale: number) {
-        gl.uniform1f(at.fog, on ? FOG_MAX : 0); gl.uniform1f(at.start, start); gl.uniform1f(at.scale, Math.max(scale, 1e-6));
+    function applyFog(gl: WebGLRenderingContext, at: FogLocations, on: boolean, start: number, scale: number, height = 1) {
+        gl.uniform1f(at.fog, on ? FOG_MAX : 0); gl.uniform1f(at.start, start); gl.uniform1f(at.scale, Math.max(scale, 1e-6)); gl.uniform1f(at.height, Math.max(height, 1));
     }
-    type FogLocations = {fog: WebGLUniformLocation | null; start: WebGLUniformLocation | null; scale: WebGLUniformLocation | null};
+    type FogLocations = {fog: WebGLUniformLocation | null; start: WebGLUniformLocation | null; scale: WebGLUniformLocation | null; height: WebGLUniformLocation | null};
     function fogLocations(gl: WebGLRenderingContext, program: WebGLProgram): FogLocations {
-        return {fog: gl.getUniformLocation(program, 'fog'), start: gl.getUniformLocation(program, 'fogStart'), scale: gl.getUniformLocation(program, 'fogScale')};
+        return {fog: gl.getUniformLocation(program, 'fog'), start: gl.getUniformLocation(program, 'fogStart'), scale: gl.getUniformLocation(program, 'fogScale'), height: gl.getUniformLocation(program, 'fogHeight')};
+    }
+    // The backdrop drawn over the whole view before anything else, the gradient's top at the top
+    // of the view; it writes no depth.
+    function backdrop(gl: WebGLRenderingContext) {
+        const shader = (type: number, source: string) => {
+            const item = gl.createShader(type)!; gl.shaderSource(item, source); gl.compileShader(item);
+            if (!gl.getShaderParameter(item, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(item)!);
+            return item;
+        };
+        const program = gl.createProgram()!;
+        gl.attachShader(program, shader(gl.VERTEX_SHADER, 'attribute vec2 p;varying float t;void main(){t=p.y*.5+.5;gl_Position=vec4(p,0.,1.);}'));
+        gl.attachShader(program, shader(gl.FRAGMENT_SHADER, `precision mediump float;varying float t;void main(){gl_FragColor=vec4(mix(vec3(${BACKDROP_BOTTOM.map(number).join(',')}),vec3(${BACKDROP_TOP.map(number).join(',')}),t),1.);}`));
+        gl.linkProgram(program);
+        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program)!);
+        const quad = gl.createBuffer(), attribute = gl.getAttribLocation(program, 'p');
+        gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+        function draw() {
+            const previous = gl.getParameter(gl.CURRENT_PROGRAM);
+            gl.useProgram(program); gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.disable(gl.BLEND);
+            for (let i = 0; i < gl.getParameter(gl.MAX_VERTEX_ATTRIBS); i++) gl.disableVertexAttribArray(i);
+            gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.enableVertexAttribArray(attribute); gl.vertexAttribPointer(attribute, 2, gl.FLOAT, false, 0, 0);
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+            gl.disableVertexAttribArray(attribute); gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.useProgram(previous);
+        }
+        return {draw};
     }
 
     // A body's outline: its feature edges, computed once per surface the first time it is drawn
@@ -157,5 +185,5 @@ void main(){if(keep<0.5||clipped(wp))discard;gl_FragColor=vec4(colour,1.);}`));
         }
         return {build, draw};
     }
-    return {GLSL, BODY_GLOSS, CREASE_DEGREES, fogLocations, applyFog, featureEdges, outlines};
+    return {GLSL, BODY_GLOSS, CREASE_DEGREES, BACKDROP_TOP, BACKDROP_BOTTOM, fogLocations, applyFog, backdrop, featureEdges, outlines};
 })();

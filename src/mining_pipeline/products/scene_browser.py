@@ -20,6 +20,7 @@ VIEWER_SCRIPTS = (
     "scene_camera.js",
     "scene_transparency.js",
     "scene_shading.js",
+    "scene_labels.js",
     "scene_minimap.js",
     "scene_drill_logs.js",
     "scene_asset_loader.js",
@@ -37,6 +38,7 @@ PROVENANCE_ASSETS = (
     "viewer/scene_camera.js",
     "viewer/scene_transparency.js",
     "viewer/scene_shading.js",
+    "viewer/scene_labels.js",
     "viewer/scene_minimap.js",
     "viewer/scene_drill_logs.js",
     "viewer/scene_asset_loader.js",
@@ -192,19 +194,22 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 #hud details .grpnote{margin-top:6px;overflow-wrap:anywhere}
 #coords{position:fixed;left:0;right:0;bottom:0;height:28px;line-height:28px;background:rgba(12,16,20,.94);border-top:1px solid rgba(255,255,255,.12);padding:0 12px;font-family:Consolas,monospace;font-size:12px;z-index:5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #labels{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:1}
-#labels div{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;font-family:Consolas,monospace;font-size:11px;text-shadow:0 0 3px #000,0 0 6px #000}
-#labels .tick{color:#9fb4c7}
-#labels .depth{color:#ffe08a;background:rgba(16,20,24,.7);padding:1px 4px;border-radius:3px}
-#labels .strike{color:#8ef0a4;background:rgba(16,20,24,.7);padding:1px 4px;border-radius:3px}
-#labels .hole{color:#f6b5f0;background:rgba(16,20,24,.72);padding:1px 4px;border-radius:3px;cursor:help}
-#labels .hole.proposed{color:#d8fffb;border:1px dashed #7fa8ff}
-#labels .hole.proposed.best{font-weight:700;font-size:12px;border-style:solid}
-#labels .track{color:#f2f2f2;background:rgba(16,20,24,.72);padding:0 3px;border-radius:3px;font-size:10px;transform:translate(-50%,-140%)}
-#labels .floor{color:#e6b98f;background:rgba(16,20,24,.7);padding:1px 4px;border-radius:3px}
+#labels div{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;font:500 11px/1.25 system-ui,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;font-variant-numeric:tabular-nums;color:#eef2f6;text-shadow:0 0 1px rgba(9,12,16,.95),0 0 3px rgba(9,12,16,.85),0 0 6px rgba(9,12,16,.5)}
+#labels .tick{color:#b9c6d3;font-size:10px;font-weight:400}
+#labels .tick.floor{color:#e8c6a3}
+#labels .area{font-size:13px;font-weight:650;letter-spacing:.02em;color:#fff}
+#labels .deposit{font-size:11.5px;font-weight:600;color:#fff2de}
+#labels .deposit::before{content:'';display:inline-block;width:7px;height:7px;margin-right:5px;border-radius:50%;vertical-align:1px;background:var(--swatch,#e0a0c0);box-shadow:0 0 0 1px rgba(9,12,16,.85)}
+#labels .line{color:#e4d3ff;font-size:10.5px}
+#labels .feature{color:#d4dce5;font-size:10px;font-weight:400}
+#labels .depth{color:#ffe08a}
+#labels .strike{color:#8ef0a4}
+#labels .hole{color:#f6b5f0;cursor:help}
+#labels .hole.proposed{color:#d8fffb}
+#labels .hole.proposed.best{font-weight:700;font-size:12px}
+#labels .track{color:#f2f2f2;font-size:10px;transform:translate(-50%,-140%)}
 #labels .ground{color:#cfe6ff}
-#labels .line{color:#e9c4ff;background:rgba(16,20,24,.72);padding:1px 4px;border-radius:3px;cursor:help}
-#labels .deposit{color:#f0e8f8;background:rgba(16,20,24,.72);padding:1px 4px;border-radius:3px;border:1px solid rgba(240,232,248,.6)}
-#labels .measure{color:#d7ff5a;background:rgba(16,20,24,.8);padding:1px 4px;border-radius:3px}
+#labels .measure{color:#d7ff5a;font-weight:600}
 #labels [data-inspect]{pointer-events:auto;cursor:pointer}
 #feature-inspector{font:12px/1.4 system-ui,Segoe UI,Arial}
 #feature-inspector .inspection-header{position:sticky;top:-8px;background:#141a20;margin:-8px -10px 8px;padding:8px 10px;z-index:2;border-bottom:1px solid rgba(255,255,255,.15)}

@@ -82,9 +82,12 @@ def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
   check(inspector.pick(kept.x,kept.y)?.key==='body:0'&&inspector.pick(inside.x,inside.y)?.key!=='body:0','the slab keeps only what lies inside it');
   document.getElementById('slice-face').click();check(near(camera.pitch,1.5707,0.001)&&near(camera.yaw,Math.PI/2,0.001),'facing the section looks along its normal');
   document.getElementById('tool-slice').click();check(clip.mode===0,'closing the slice restores the whole view');
-  // Going to an area frames it.
-  const go=document.getElementById('goto');go.value='1';go.dispatchEvent(new Event('change'));
-  check(near(camera.target[0],0,0.01)&&near(camera.target[1],0,0.01)&&near(camera.distance,640,0.01),'going to an area frames it');
+  // Going to an area frames it: the view turns about its middle and the area fills four
+  // fifths of the screen beside the panels across or up.
+  const go=document.getElementById('goto');go.value='1';go.dispatchEvent(new Event('change'));draw();
+  const rect=openArea(),corners=[[-50,-50],[50,-50],[50,50],[-50,50]].map(([e,n])=>{const p=mulVec(currentMvp,[e-O[0],n-O[1],(GZ(e,n)-O[2])*vexag,1]);return [p[0]/p[3],p[1]/p[3]];});
+  const across=(Math.max(...corners.map(c=>c[0]))-Math.min(...corners.map(c=>c[0])))/(rect[2]-rect[0]),up=(Math.max(...corners.map(c=>c[1]))-Math.min(...corners.map(c=>c[1])))/(rect[3]-rect[1]);
+  check(near(camera.target[0],0,0.01)&&near(camera.target[1],0,0.01)&&near(Math.max(across,up),0.8,0.01),'going to an area frames it: '+[camera.target,across,up]);
   // The legend follows what is shown.
   check(document.getElementById('legend-layers').textContent.includes('Chargeability'),'a shown shell is in the legend');
   const shell=document.querySelector('input[data-i="0"]');shell.checked=false;shell.dispatchEvent(new Event('change'));

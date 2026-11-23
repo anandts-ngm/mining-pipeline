@@ -307,6 +307,27 @@ const SceneI18n = (() => {
             'Зөвхөн дүрслэл: биет, бүрхүүл, геологийн гадаргууг харагчийн баруун дээд талаас тусах гол гэрэл, дээрээс цайвар тэнгэр, доороос бараан газрын гэрлээр шугаман өнгөөр нэмж гэрэлтүүлэн, тод хэсгийг цагаан руу зөөлөн шилжүүлдэг; гэрэлд шууд харсан гадаргуу тэмдэглэгээний өнгөө CIEDE2000-аар 1.4-өөс ихгүй зөрүүтэй харуулна. Газарт буулгасан зураг, огтлол, дээж, цооногийг гэрэлтүүлэлгүйгээр тэмдэглэгээний өнгөөр нь зурна.',
         "Presentation only: the corners of the shells, sections and sample markers are stored in steps of at most 5 cm within each one's box, so none is drawn more than 2.5 cm from where it was computed; the models' cells and the runs' records stay the data.":
             'Зөвхөн дүрслэл: бүрхүүл, огтлол, дээжийн тэмдэгтийн оройн цэгүүдийг тус бүрийн хүрээн дотор 5 см-ээс ихгүй алхмаар хадгалдаг тул аль нь ч тооцоолсон байрлалаасаа 2.5 см-ээс илүү зөрж зурагдахгүй; загварын нүднүүд болон ажлын бүртгэлүүд өгөгдөл хэвээр байна.',
+        // Labels, the ground and the shells' pieces as the scene draws them.
+        "Porphyry Cu-Mo": "Порфирын Cu-Mo",
+        "Porphyry Mo": "Порфирын Mo",
+        "Buried intrusion": "Далд интрузив",
+        "Cu skarn": "Cu скарн",
+        "Fe-Zn skarn": "Fe-Zn скарн",
+        "Polymetallic vein": "Олон металлын судал",
+        "Epithermal Ag-Au": "Эпитермал Ag-Au",
+        "Intrusion-related Au": "Интрузитэй холбоотой Au",
+        "Cu-Zn VMS": "Cu-Zn массив сульфид",
+        "Pyritic replacement": "Пириттэй орлуулалт",
+        "Barren rock": "Хүдэржилтгүй чулуулаг",
+        "Hide pieces smaller than {0} model cells": "Загварын {0} нүднээс жижиг хэсгийг нуух",
+        "Presentation only: the labels give way to one another so that none covers another: the areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank and its leading deposit model's short name; the full name and the model's weight are on the label's hover and in the body's details.":
+            "Зөвхөн дүрслэл: шошгууд бие биенээ дарахгүйн тулд ээлжилнэ: эхлээд талбайн нэр, дараа нь ордын таамаглалын биетийн, шугамын болон бусад объектын нэр, хамгийн сүүлд координат; өөрийн байр нь эзлэгдсэн бол нэрлэж буй зүйлийнхээ хажууд шилжиж, зай байхгүй бол камер зай гаргах хүртэл харагдахгүй. Шугам эсвэл объектын нэр нь тухайн зүйл дэлгэц дээр нэрээ багтаахуйц өргөн зурагдсан үед гарна. Ордын таамаглалын биетийн шошго нь түүний эрэмбэ, тэргүүлэх ордын загварын товч нэрийг заана; бүтэн нэр болон загварын жин шошгон дээр заагчийг барихад болон биетийн дэлгэрэнгүйд харагдана.",
+        "Presentation only: the ground is the terrain over its whole extent: where the ground image has no pixel, beyond its extent or where it is clear, the terrain is drawn in grey, lit from the north-west as a hillshade is. The ground image is drawn opaque where nothing else is drawn on the same line of sight, and at the image opacity over the shells, sections, surfaces and holes beneath or above it, so they show through it.":
+            "Зөвхөн дүрслэл: газар нь бүх хүрээгээрээ газрын гадарга юм: газрын зургийн пиксел байхгүй газарт, түүний хүрээнээс гадна эсвэл тунгалаг хэсэгт, газрын гадаргыг баруун хойд зүгээс гэрэлтүүлсэн рельефийн сүүдэр мэт саарал өнгөөр зурна. Газрын зургийг харах шугам дээр өөр юу ч зурагдаагүй газарт тунгалаг бусаар, харин доор эсвэл дээр нь байгаа бүрхүүл, огтлол, гадарга, цооног дээр зургийн тод байдлаар зурдаг тул тэдгээр нь нэвт харагдана.",
+        "Presentation only: far off, a section's picture is drawn from levels each the average of the one above (a class picture's by its commonest class), as the ground images are, so that a licence-wide view does not show one cell in many for each pixel of the screen; close up every cell is drawn whole.":
+            "Зөвхөн дүрслэл: алсаас харахад огтлолын зургийг газрын зургийн адил, түвшин бүр нь дээд түвшнийхээ дундаж (ангиллын зурагт хамгийн олон давтагдсан анги) байх түвшнүүдээс зурдаг тул тусгай зөвшөөрлийн хэмжээний харагдацад дэлгэцийн пиксел бүрт олон нүдний зөвхөн нэг нь харагдахгүй; ойроос харахад нүд бүрийг бүтнээр нь зурна.",
+        "Presentation only: with Hide pieces smaller than {0} model cells on, every separate piece of a shell whose volume is less than {0} of its model's display cells is left out of the view, so a licence-wide view shows the bodies rather than flecks of single cells. The shell's details, volumes and records keep every piece. It is off when the page opens.":
+            "Зөвхөн дүрслэл: «Загварын {0} нүднээс жижиг хэсгийг нуух» асаалттай үед бүрхүүлийн эзлэхүүн нь загварын харуулах {0} нүднээс бага тусдаа хэсэг бүрийг харагдацаас хасдаг тул тусгай зөвшөөрлийн хэмжээний харагдацад ганц нүдний жижиг толбо биш биетүүд харагдана. Бүрхүүлийн дэлгэрэнгүй, эзлэхүүн, бүртгэлд бүх хэсэг хадгалагдана. Хуудас нээгдэхэд унтраалттай байна.",
         'How certain the body is': 'Биет хэр тодорхой вэ',
         'certain core, every member': 'тодорхой цөм, бүх гишүүн', 'widest extent, any member': 'хамгийн өргөн хүрээ, аль нэг гишүүн',
         'Ensemble members': 'Ансамблийн гишүүд', 'Held by every member': 'Бүх гишүүнд байгаа', "{0} of the body's volume": 'биетийн эзлэхүүний {0}',

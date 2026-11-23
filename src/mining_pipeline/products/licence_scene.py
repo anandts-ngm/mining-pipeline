@@ -967,7 +967,8 @@ def doi_trace(depths: np.ndarray, doi_depths: np.ndarray) -> np.ndarray:
 
 
 def line_overlay(lines: Sequence[Any]) -> dict | None:
-    """The IP lines as labelled ground ribbons."""
+    """The IP lines as labelled ground ribbons, whose labels the page ranks as lines' names
+    (``label_role``), after the areas' and the deposit bodies'."""
 
     rings = [
         {
@@ -986,6 +987,7 @@ def line_overlay(lines: Sequence[Any]) -> dict | None:
         "name": "IP lines",
         "title": "IP lines",
         "role": "observation",
+        "label_role": "line",
         "classes": [{"key": "line", "label": "DC/IP line", "colour": colour, "count": len(rings)}],
         "rings": rings,
         "visible_default": True,
@@ -993,7 +995,8 @@ def line_overlay(lines: Sequence[Any]) -> dict | None:
 
 
 def outline_overlay(name: str, outlines: Sequence[tuple[str, Any]], colour: str) -> dict | None:
-    """Named outlines (the areas a package draws) as ground ribbons, one class per outline."""
+    """Named outlines (the areas a package draws) as ground ribbons, one class per outline,
+    whose labels the page ranks as areas' names (``label_role``), above every other label."""
 
     from mining_pipeline.products.scene_compose import outline_rings
 
@@ -1020,6 +1023,7 @@ def outline_overlay(name: str, outlines: Sequence[tuple[str, Any]], colour: str)
         "name": name,
         "title": name,
         "role": "interpretation",
+        "label_role": "area",
         "classes": classes,
         "rings": rings,
         "visible_default": True,

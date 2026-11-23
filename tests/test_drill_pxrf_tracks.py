@@ -363,8 +363,10 @@ window.addEventListener('load',()=>setTimeout(()=>{
   check(!document.getElementById('pxrf-track-As').disabled,'a free place can be ticked again');
   document.getElementById('pxrf-track-Cu').click();
   check(same(drillLogs.ticked,['Cu','Zn','Pb','Fe']),'a track ticked again returns to its place');
-  draw();
-  const labels=[...document.querySelectorAll('#labels .track')].map(l=>l.textContent);
+  // Close enough that the tracks are drawn wider than their names, each is named above its
+  // hole; farther off, names that would overlap give way.
+  const collar=holes[0];camera.lookAt([collar.h.e-O[0],collar.h.n-O[1],(collar.z-O[2])*vexag]);
+  let labels=[];for(let step=0;step<20;step++){draw();labels=[...document.querySelectorAll('#labels .track')].map(l=>l.textContent);if(['Cu','Zn','Pb','Fe'].every(e=>labels.includes(e)))break;camera.zoom(-200);}
   check(['Cu','Zn','Pb','Fe'].every(e=>labels.includes(e)),'each track is named above its hole: '+labels);
   // Beside the trace at 3 m down ACTUAL, in Cu's track: picked as that interval.
   const hole=holes[0],axis=[hole.h.e,0,-3],q=[axis[0]-O[0],axis[1]-O[1],(axis[2]-O[2])*vexag];
