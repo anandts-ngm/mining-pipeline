@@ -783,7 +783,7 @@ function buildHud(){
    +own.map(({o,i})=>{const p=o.h.proposal,c=proposedColour(p).map(v=>Math.round(v*255));return `<div class="row proposed-hole"><span class="sw" style="background:rgb(${c.join(',')})"></span><button type="button" data-inspect="hole:${i}">${escapeHTML(o.h.id)}</button> #${p?.rank??''} <small>${escapeHTML(say(PROPOSED_CLASSES[proposedKey(p)]))}</small></div>`;}).join('');};
  if(holes.some(o=>o.kind==='proposed'))html+=group('layers-proposed','Proposed drill holes',areaGroups('layers-proposed',proposedRows));
  // The bodies a deposit-hypotheses run ranked follow, each area's in their rank order, every one
- // a tick of its own: the top-ranked shown when the page opens, the others hidden.
+ // a tick of its own, shown when the page opens where the view opens it (scene_deposits.OPENING_RULE).
  const depositRows=(area: string | null)=>S.bodies.map((bd,i)=>({bd,i})).filter(({bd})=>bd.deposit&&inArea(bd,area))
   .sort((a,b)=>a.bd.deposit!.rank-b.bd.deposit!.rank||a.i-b.i).map(({bd,i})=>{const c=bd.colour.map(v=>Math.round(v*255));
    return `<label class="shell"><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c.join(',')})"></span>${escapeHTML(shellName(bd))} <small>${escapeHTML(SceneInspection.depositSource(bd.deposit!))}</small></label>`;}).join('');

@@ -72,6 +72,9 @@ class SceneSpec(BaseModel):
     the terrain raster's own cell (``scene_grid.terrain_grid``).
     ``magnetic_shells`` are the only shells of a magnetic model the view lists, each at a fixed
     level in SI, shown or hidden when the page opens (``licence_scene.magnetic_levels``).
+    ``deposit_body_opening_bayes_factor`` is the Bayes factor against barren ground a
+    deposit-hypothesis body's leading deposit model must reach for the body to open shown
+    (``scene_deposits.OPENING_RULE``).
     ``hidden_runs`` maps a pattern of run ids to the reason every shell of a run it matches opens
     hidden, whatever its level or quantity: a licence-wide model drawn over the area models of the
     same ground, for one, stays one click away rather than doubling them at opening.
@@ -81,8 +84,9 @@ class SceneSpec(BaseModel):
     the page offers (``mn``) to the project's own names in it. ``trench_logs`` are the dug
     trenches drawn as channels in the ground (``products.dug_trenches``), each at its log's depth
     and width, else at ``trench_dimensions``. The processing standard (``interpretation.scene``)
-    sets the elements, the margin, the terrain cells, the magnetic shells and the trench
-    dimensions; ``standard_exceptions`` names a licence's departures from it.
+    sets the elements, the margin, the terrain cells, the magnetic shells, the trench
+    dimensions and the deposit bodies' opening threshold; ``standard_exceptions`` names a
+    licence's departures from it.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -106,6 +110,7 @@ class SceneSpec(BaseModel):
     translations: dict[str, dict[str, str]] = Field(default_factory=dict)
     trench_logs: tuple[TrenchLogSource, ...] = ()
     trench_dimensions: TrenchDimensions = TrenchDimensions()
+    deposit_body_opening_bayes_factor: float = Field(default=20.0, gt=0)
     hidden_runs: dict[str, str] = Field(default_factory=dict)
     standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
@@ -769,6 +774,7 @@ def _models(
             electrical,
             [name for name, _ in areas],
             shells=shells,
+            opening_bayes_factor=spec.deposit_body_opening_bayes_factor,
         )
         if deposit_hypotheses_run is not None
         else ([], None, [])

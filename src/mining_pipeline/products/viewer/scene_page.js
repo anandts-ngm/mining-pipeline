@@ -1610,7 +1610,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         if (holes.some(o => o.kind === 'proposed'))
             html += group('layers-proposed', 'Proposed drill holes', areaGroups('layers-proposed', proposedRows));
         // The bodies a deposit-hypotheses run ranked follow, each area's in their rank order, every one
-        // a tick of its own: the top-ranked shown when the page opens, the others hidden.
+        // a tick of its own, shown when the page opens where the view opens it (scene_deposits.OPENING_RULE).
         const depositRows = (area) => S.bodies.map((bd, i) => ({ bd, i })).filter(({ bd }) => bd.deposit && inArea(bd, area))
             .sort((a, b) => a.bd.deposit.rank - b.bd.deposit.rank || a.i - b.i).map(({ bd, i }) => {
             const c = bd.colour.map(v => Math.round(v * 255));

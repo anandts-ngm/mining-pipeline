@@ -133,6 +133,7 @@ OPERATION = ScientificOperation(
             "translations",
             "trench_logs",
             "trench_dimensions",
+            "deposit_body_opening_bayes_factor",
             "hidden_runs",
         }
     ),  # fmt: skip

@@ -1,11 +1,12 @@
 """A licence's deposit hypotheses in its 3-D view: the bodies a deposit-hypotheses run ranked,
-drawn from the view's own models and opened on the top-ranked, and a deposit-maps run's rasters
-as hidden ground images."""
+drawn from the view's own models and opened where their evidence is strong, and a deposit-maps
+run's rasters as hidden ground images."""
 
 from __future__ import annotations
 
 import base64
 import io
+import json
 from pathlib import Path
 
 import numpy as np
@@ -54,9 +55,28 @@ def _hypotheses(tmp_path: Path, magnetic: Path, chargeable: Path) -> Path:
     )
 
 
+#: The opening threshold the test view declares: the chargeable body's drafted evidence gives a
+#: Bayes factor of 4.2, short of the standard's 20.
+OPENING = 4.0
+
+
+def _spec(tmp_path: Path) -> Path:
+    """The test licence's view, its deposit bodies opening at ``OPENING``."""
+
+    from tests.test_interpretation_scene import _spec as licence_spec
+
+    spec = licence_spec(tmp_path)
+    declared = json.loads(spec.read_text(encoding="utf-8"))
+    declared["deposit_body_opening_bayes_factor"] = OPENING
+    declared["standard_exceptions"]["deposit_body_opening_bayes_factor"] = (
+        "the synthetic run's drafted evidence gives a factor of 4.2"
+    )
+    spec.write_text(json.dumps(declared), encoding="utf-8")
+    return spec
+
+
 def _view(tmp_path: Path, **runs) -> tuple[dict, Path]:
     from mining_pipeline.engine.workflows.interpretation_scene import execute
-    from tests.test_interpretation_scene import _spec
 
     magnetic = magnetic_run(tmp_path / "mag", ORIGIN, MAGNETIC)
     chargeable = joint_ip_run(tmp_path / "ip", ORIGIN, CHARGEABLE, epsg=EPSG, graded=True)
@@ -71,11 +91,14 @@ def _view(tmp_path: Path, **runs) -> tuple[dict, Path]:
     return facts, tmp_path / "out"
 
 
-def test_the_view_draws_the_ranked_bodies_and_opens_on_the_top_ranked(tmp_path):
+def test_the_view_draws_the_ranked_bodies_and_opens_where_the_evidence_reaches_its_threshold(
+    tmp_path,
+):
     """Each body the run ranked is drawn from the view's own model, near white and solid, with
-    its rank in its area, the run's ranking of the deposit models and its source; the body the
-    run ranks a deposit model first for opens shown, the one it ranks barren ground first for
-    hidden, and the view records the rule, the ranks and what it drew."""
+    its rank in its area, the run's ranking of the deposit models and its source; the body whose
+    leading deposit model reaches the view's Bayes factor and leads it opens shown, the one the
+    run ranks barren ground first for hidden, and the view records the rule with its threshold,
+    the ranks and what it drew."""
 
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from mining_pipeline.core.datasets.scientific_scene import decode_display_surface
@@ -91,7 +114,9 @@ def test_the_view_draws_the_ranked_bodies_and_opens_on_the_top_ranked(tmp_path):
     facts, out = _view(tmp_path)
     record = facts["deposit_hypotheses"]
     assert facts["runs"]["deposit_hypotheses"] == record["run"] == "hypotheses"
-    assert record["rule"] == OPENING_RULE and record["bodies"] == 2
+    assert record["rule"] == OPENING_RULE.format("4") and record["bodies"] == 2
+    assert record["opening_bayes_factor"] == OPENING
+    assert "at least 4 and the run ranks a deposit model" in record["rule"]
     assert sorted(record["drawn"]) == ["ip IP3D-01", "mag G01-SCALAR-01"]
     assert record["shown"] == ["ip IP3D-01"] and record["not_drawn"] == {}
     ranks = {item["target"]: item for item in record["ranks"]}
@@ -130,7 +155,7 @@ def test_the_view_draws_the_ranked_bodies_and_opens_on_the_top_ranked(tmp_path):
     # crossing between their centres and the weak ground around them.
     points, _faces = decode_display_surface(magnetic)
     assert 125.0 < float(np.ptp(points[:, 0])) < 150.0
-    assert DEPOSIT_NOTE in scene["scene_notes"]
+    assert DEPOSIT_NOTE.format("4") in scene["scene_notes"]
     # Each shell of a body's inversion names the body, which draws it translucent while shown;
     # the view opens with the chargeable body shown, so its inversion's shells open translucent.
     assert record["shell_rule"] == SHELL_RULE
@@ -156,7 +181,6 @@ def test_a_body_the_view_cannot_find_as_the_run_scored_it_is_not_drawn_and_said_
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from mining_pipeline.engine.workflows.interpretation_scene import execute
     from mining_pipeline.products.scene_deposits import MOVED, NOT_HELD
-    from tests.test_interpretation_scene import _spec
 
     scored = tmp_path / "scored"
     hypotheses = _hypotheses(
@@ -185,36 +209,68 @@ def test_a_body_the_view_cannot_find_as_the_run_scored_it_is_not_drawn_and_said_
     )
 
 
-def test_each_area_opens_on_its_top_ranked_body_where_a_deposit_model_leads_it():
+def test_a_body_opens_where_its_leading_deposit_model_reaches_strong_evidence():
     """Bodies are ranked within the area the run assigned them to, the bodies of no area among
-    themselves, by their leading deposit model's Bayes factor against barren ground; equal
-    factors share a rank; a first-ranked body opens shown only where the run ranks a deposit
-    model, not barren ground, first for it."""
+    themselves, by their leading deposit model's Bayes factor against barren ground, equal
+    factors sharing a rank. A body opens shown where that factor reaches the threshold (20,
+    where Kass and Raftery's strong evidence begins) and the run ranks a deposit model, not
+    barren ground, first for it, whatever its rank: an area opens with as many bodies as reach
+    it, or none."""
 
     from mining_pipeline.products.scene_deposits import ranked_bodies
 
     frame = pd.DataFrame(
         [
-            ("a1", "A", "skarn", 12.0),
-            ("a2", "A", "vein", 12.0 * (1 + 1e-12)),
-            ("a3", "A", "barren", 30.0),
-            ("a4", "A", "skarn", 2.0),
-            ("b1", "B", "barren", 3.0),
-            ("n1", None, "vein", 5.0),
+            ("a1", "A", "skarn", 151.0),
+            # At the threshold, and the same factor up to rounding: both reach it, sharing a rank.
+            ("a2", "A", "vein", 20.0),
+            ("a3", "A", "skarn", 20.0 * (1 - 1e-12)),
+            ("a4", "A", "vein", 19.9),
+            # Strong evidence for its leading deposit model, but the run ranks barren ground first.
+            ("a5", "A", "barren", 58.0),
+            ("b1", "B", "skarn", 9.5),
+            ("b2", "B", "vein", 9.0),
+            ("n1", None, "vein", 26.0),
             ("n2", np.nan, "barren", np.nan),
         ],
         columns=["target", "area", "top_model", "leading_bayes_factor"],
     )
-    ranked = ranked_bodies(frame, "barren")
-    # In A the barren-first body has the greatest factor, so it alone is ranked first and the
-    # area opens with nothing shown; the two equal factors share second place.
+    ranked = ranked_bodies(frame, "barren", 20.0)
     assert {key: (ranked[key]["rank"], ranked[key]["shown"]) for key in ranked} == {
-        "a1": (2, False), "a2": (2, False), "a3": (1, False), "a4": (4, False),
-        "b1": (1, False), "n1": (1, True), "n2": (2, False),
+        "a1": (1, True), "a5": (2, False), "a2": (3, True), "a3": (3, True), "a4": (5, False),
+        "b1": (1, False), "b2": (2, False), "n1": (1, True), "n2": (2, False),
     }  # fmt: skip
-    assert ranked["n2"]["area"] is None and ranked["a1"]["ranked"] == 4
-    frame.loc[frame.target == "a3", "top_model"] = "porphyry"
-    assert ranked_bodies(frame, "barren")["a3"]["shown"] is True
+    assert ranked["n2"]["area"] is None and ranked["a1"]["ranked"] == 5
+    # The threshold is the view's: below a4's factor, a4 opens too; barren ground first still
+    # keeps a5 hidden however low it is.
+    lowered = ranked_bodies(frame, "barren", 19.0)
+    assert lowered["a4"]["shown"] is True and lowered["a5"]["shown"] is False
+
+
+def test_the_view_opens_deposit_bodies_at_the_standard_s_bayes_factor_unless_it_says_why(
+    tmp_path,
+):
+    """The threshold is the processing standard's, 20; a licence's view takes another only with
+    its reason under ``standard_exceptions``."""
+
+    from mining_pipeline.core.processing_standard import read_specification
+    from mining_pipeline.engine.workflows.interpretation_scene import SceneSpec
+    from tests.test_interpretation_scene import _spec as licence_spec
+
+    path = licence_spec(tmp_path)
+
+    def read() -> SceneSpec:
+        return SceneSpec.model_validate(read_specification(path, "interpretation.scene"))
+
+    assert read().deposit_body_opening_bayes_factor == 20.0
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    declared["deposit_body_opening_bayes_factor"] = 10.0
+    path.write_text(json.dumps(declared), encoding="utf-8")
+    with pytest.raises(ValueError, match="deposit_body_opening_bayes_factor"):
+        read()
+    declared["standard_exceptions"]["deposit_body_opening_bayes_factor"] = "a reason"
+    path.write_text(json.dumps(declared), encoding="utf-8")
+    assert read().deposit_body_opening_bayes_factor == 10.0
 
 
 def test_the_deposit_maps_are_hidden_ground_images_on_their_own_scales(tmp_path):
@@ -415,10 +471,11 @@ window.addEventListener('load',()=>setTimeout(()=>{
 """
 
 
-def test_the_page_lists_the_bodies_by_rank_opens_the_top_and_describes_each(tmp_path):
+def test_the_page_lists_the_bodies_by_rank_opens_the_strong_and_describes_each(tmp_path):
     """In the page the bodies are listed under Deposit hypotheses, not among the inversions, by
-    rank with their leading model and weight; the top-ranked is shown, solid and labelled, inside
-    its inversion's translucent shells, the other a tick away; the legend names them, and a
+    rank with their leading model and weight; the body whose evidence reaches the view's
+    threshold is shown, solid and labelled, inside its inversion's translucent shells, the other
+    a tick away; the legend names them, and a
     body's details give its rank, the run's ranking with Bayes factors and weights, and the model
     it was drawn from."""
 
