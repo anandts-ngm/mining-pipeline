@@ -27,6 +27,7 @@ drafted ones).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -35,12 +36,58 @@ import numpy as np
 from mining_pipeline.core.drilling.validation import brier_score, log_score
 
 __all__ = [
+    "KISH_BASIS",
     "LoggedClasses",
     "drill_log_likelihood",
+    "effective_size",
+    "effective_size_record",
     "held_out_scores",
     "leave_one_hole_out",
     "posterior_weights",
+    "tempered_update",
 ]
+
+#: What the effective sample size of a set of weights measures.
+KISH_BASIS = (
+    "Kish's effective sample size, (sum w)^2 / sum w^2 (Kish 1965, Survey Sampling; Kong, Liu "
+    "and Wong 1994, JASA 89, 278-288): the number of equally weighted scenarios the weights are "
+    "worth"
+)
+#: What the divergence of a set of weights from the prior's measures.
+DIVERGENCE_BASIS = (
+    "KL(posterior || prior) in nats, sum w log(w / p) (Kullback and Leibler 1951, Annals of "
+    "Mathematical Statistics 22, 79-86): how far the evidence moved the weights from the prior's, "
+    "the realised counterpart of the expected information gain the designs are chosen on "
+    "(core.drilling.information, Lindley 1956); zero where nothing moved them and log n where "
+    "one of n scenarios takes all the weight"
+)
+#: The geological scenarios' prior weights.
+PRIOR_BASIS = (
+    "even weights, as the ensemble weighs its scenarios before any evidence: sampled jointly, as "
+    "every drill specification samples them, they are a Latin-hypercube sample of the geological "
+    "model's prior assumptions (geological_model.joint_scenarios), so each is equally likely and "
+    "the weights are importance weights of that sample"
+)
+#: Why a run flags weights worth fewer than its flag fraction of the scenarios.
+FLAG_BASIS = (
+    "A weighted sample worth less than half its size is degenerate: sequential Monte Carlo "
+    "resamples at that point (Del Moral, Doucet and Jasra 2006, JRSS B 68, 411-436; Doucet and "
+    "Johansen 2011, A tutorial on particle filtering and smoothing, Oxford Handbook of Nonlinear "
+    "Filtering, 656-704). Few scenarios carrying the weight say the scenario set is too narrow "
+    "for the data, not that the geology is known"
+)
+#: Why the magnetic likelihood is tempered as the drill logs' is.
+TEMPERING_BASIS = (
+    "The magnetic likelihood is raised to the largest power alpha <= 1 that keeps the weights' "
+    "effective sample size at least likelihood.minimum_ess_fraction of the scenarios, the rule "
+    "the drill logs' likelihood follows: every geological scenario is wrong in detail, and "
+    "thousands of readings would otherwise let one scenario take all the weight on differences "
+    "no scenario is entitled to (a power likelihood for a misspecified model, Grunwald and van "
+    "Ommen 2017, Bayesian Analysis 12, 1069-1103; Holmes and Walker 2017, Biometrika 104, "
+    "497-503). Choosing the power by the effective sample size is the adaptive tempering of "
+    "sequential Monte Carlo (Jasra, Stephens, Doucet and Tsagaris 2011, Scandinavian Journal of "
+    "Statistics 38, 1-22); taking it as the final power is judgement"
+)
 
 #: A prediction outside the model (no unit there in that realisation) carries no information.
 OUTSIDE = -1
@@ -153,6 +200,109 @@ def posterior_weights(log_likelihood, prior=None, *, exclude=None, minimum_ess_f
             alpha = low
             weights, effective = tempered(alpha)
     return weights, effective, alpha
+
+
+def effective_size(weights) -> float:
+    """Kish's effective sample size of ``weights``, (sum w)^2 / sum w^2 (``KISH_BASIS``)."""
+
+    w = np.asarray(weights, dtype=float)
+    return float(w.sum() ** 2 / np.sum(w**2))
+
+
+def tempered_update(prior, log_likelihood, *, minimum_ess_fraction: float):
+    """``prior`` weights times a likelihood raised to the largest power ``alpha <= 1`` that keeps
+    the effective sample size at least ``minimum_ess_fraction`` of the scenarios
+    (:func:`posterior_weights`), as the normalised weights, their effective sample size,
+    ``alpha`` and the effective sample size the untempered likelihood would leave."""
+
+    p = np.asarray(prior, dtype=float)
+    ll = np.asarray(log_likelihood, dtype=float)
+    # A scenario the prior already gives no weight keeps none.
+    with np.errstate(divide="ignore"):
+        log_prior = np.log(p / p.sum())
+        weights, ess, alpha = posterior_weights(
+            ll[:, None], prior=p / p.sum(), minimum_ess_fraction=minimum_ess_fraction
+        )
+    return weights, ess, alpha, effective_size(_normalised(ll + log_prior))
+
+
+def effective_size_record(
+    stages: dict[str, np.ndarray],
+    untempered: dict[str, tuple[float, float]],
+    *,
+    flag_fraction: float,
+) -> dict[str, Any]:
+    """How far the evidence moved the scenario weights at each stage and how many scenarios
+    they are still worth, and the flag.
+
+    ``stages`` maps each stage (``drill_logs``, then ``with_magnetics`` where the magnetic
+    likelihood weighs them) to the weights the run uses after it; ``untempered`` maps a tempered
+    stage to the effective sample size its likelihood would leave untempered and the power it
+    was raised to. Each stage records its effective sample size under its own name and its
+    divergence from the prior's even weights (``<stage>_kl_nats``, ``DIVERGENCE_BASIS``). A stage
+    whose weights are worth fewer than ``flag_fraction`` of the scenarios is flagged, and
+    ``finding`` says so in words; ``reading`` says how the two measures read together wherever
+    the evidence moved the weights at all.
+    """
+
+    from mining_pipeline.core.drilling.information import realised_information
+
+    scenarios = len(next(iter(stages.values())))
+    sizes = {stage: effective_size(weights) for stage, weights in stages.items()}
+    moved = {stage: realised_information(weights) for stage, weights in stages.items()}
+    threshold = float(flag_fraction) * scenarios
+    flagged = [stage for stage, value in sizes.items() if value < threshold]
+    record: dict[str, Any] = {
+        "measure": KISH_BASIS,
+        "divergence": DIVERGENCE_BASIS,
+        "prior": PRIOR_BASIS,
+        "scenarios": scenarios,
+        **sizes,
+        **{f"{stage}_kl_nats": value for stage, value in moved.items()},
+        "kl_ceiling_nats": math.log(scenarios),
+        **{f"{stage}_untempered": float(value) for stage, (value, _) in untempered.items()},
+        **{f"{stage}_temperature": float(alpha) for stage, (_, alpha) in untempered.items()},
+        "flag_fraction": float(flag_fraction),
+        "flag_below": threshold,
+        "flag_basis": FLAG_BASIS,
+        "flagged": flagged,
+        "finding": None,
+        "reading": None,
+    }
+    label = {"drill_logs": "the drill logs", "with_magnetics": "the drill logs and magnetics"}
+    if any(value > 0 for value in moved.values()):
+        record["reading"] = (
+            "The evidence moved the geological scenarios' weights "
+            + "; ".join(
+                f"{moved[stage]:.2f} nats from the prior's even weights after "
+                f"{label.get(stage, stage)}, leaving them worth {sizes[stage]:.1f} of {scenarios}"
+                for stage in stages
+            )
+            + f" (the divergence is {math.log(scenarios):.2f} nats where one scenario takes all "
+            "the weight). Read together: a large divergence with a small effective sample size "
+            "warns that the prior scenario set is too narrow, the evidence having found little in "
+            "it to agree with; a large divergence that leaves many scenarios in play says the "
+            "evidence moved the weights broadly"
+        )
+    if flagged:
+        stage = flagged[-1]
+        text = (
+            f"the geological scenarios' weights after {label.get(stage, stage)} are worth "
+            f"{sizes[stage]:.1f} of {scenarios} equally weighted scenarios (Kish's effective "
+            f"sample size), fewer than {flag_fraction:.0%} of them"
+        )
+        if stage in untempered:
+            value, alpha = untempered[stage]
+            text += (
+                f"; untempered, the likelihood would leave {value:.1f}, and it was raised to the "
+                f"power {alpha:.3g} to keep more in play"
+            )
+        record["finding"] = (
+            text + ". So few scenarios carry the weight because the scenario set is too narrow "
+            "for what the data say, not because the geology is known: more and more varied "
+            "scenarios are needed before the weights can single one out"
+        )
+    return record
 
 
 def _forecast(predicted, weights, categories):

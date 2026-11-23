@@ -197,12 +197,18 @@ def prepare_holes(ctx: Context) -> HoleEvidence:
 
 
 def geology_ensemble(ctx: Context, holes: HoleEvidence, *, reuse: bool = False) -> dict[str, Any]:
-    """Jointly sampled geological models, their loggable classes and their drill-log weights."""
+    """Jointly sampled geological models, their loggable classes and their weights by the drill
+    logs and, where the specification declares ``geology.magnetic_likelihood``, by the magnetic
+    readings."""
+
+    from functools import partial
 
     from mining_pipeline.core.geology.drill_ensemble import geology_ensemble as ensemble
+    from mining_pipeline.core.geology.magnetic_likelihood import magnetic_likelihood
 
     assert ctx.grid is not None
     out = ctx.stage("02_geology")
+    block = ctx.spec["geology"].get("magnetic_likelihood")
     geology = ensemble(
         ctx.spec["geology"],
         holes,
@@ -216,6 +222,7 @@ def geology_ensemble(ctx: Context, holes: HoleEvidence, *, reuse: bool = False) 
         blind_holes=ctx.spec.get("holdout", {}).get("blind_holes", ()),
         vertical_datum=str(ctx.spec.get("vertical_datum", "unrecorded")),
         reuse=reuse,
+        magnetic=None if block is None else partial(magnetic_likelihood, block, resolve=ctx.path),
     )
     _json(out / "Geology_Summary.json", geology["summary"])
     return geology
@@ -234,6 +241,7 @@ def load_geology(ctx: Context) -> dict[str, Any]:
         "classes": saved["classes"],
         "weights": saved["weights"],
         "log_likelihood": saved.get("log_likelihood"),
+        "magnetic_log_likelihood": saved.get("magnetic_log_likelihood"),
         "weighting_applied": bool(saved["weighting_applied"])
         if "weighting_applied" in saved
         else True,
@@ -1431,6 +1439,9 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
         declaration = resolve(spec["geology"]["structures"])
         found.append(declaration)
         found.extend(structures.source_paths(structures.load(declaration), declaration.parent))
+    from mining_pipeline.core.geology.magnetic_likelihood import source_paths as magnetic_paths
+
+    found.extend(magnetic_paths(spec["geology"].get("magnetic_likelihood"), resolve))
     surface = spec.get("surface")
     if surface:
         from mining_pipeline.core.geochemistry.surface_indicators import surface_source_paths

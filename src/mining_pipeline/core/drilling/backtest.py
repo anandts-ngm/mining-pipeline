@@ -42,7 +42,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
-from mining_pipeline.core.drilling.information import LoggingChannel
+from mining_pipeline.core.drilling.information import LoggingChannel, realised_information
 
 __all__ = [
     "BAND",
@@ -400,9 +400,12 @@ def sequential_order(
     The weights after a hole are Bayes' rule with the hole's log-likelihood, ``w'_r ∝ w_r
     p(log | r)`` (``adaptive_model.result_weights``). A log no realisation could have read
     leaves the weights as they were, and the record says so. With ``record`` each step's hole,
-    its hit probability and expected target metres when it was chosen and the effective number
+    its hit probability and expected target metres when it was chosen, the effective number
     of realisations then, ``1 / sum w^2`` (Kish's effective sample size; Kish 1965, Survey
-    Sampling), are returned beside the order.
+    Sampling), and how far the logs before it had moved the weights from the realisations' own,
+    KL(weights || starting weights) in nats (``information.realised_information``), are returned
+    beside the order. Read together, a large divergence with few effective realisations warns
+    that the realisations were too narrow for what the holes logged.
     """
 
     count = len(holes.hole_ids)
@@ -428,6 +431,7 @@ def sequential_order(
                     "hit_probability": float(probability[best]),
                     "expected_target_m": float(metres[best]),
                     "effective_realisations": float(1.0 / np.sum(weights**2)),
+                    "kl_nats": realised_information(weights, holes.weights),
                     "log_possible": possible,
                 }
             )
@@ -684,7 +688,7 @@ def run_backtest(
             "tied": tied,
         }
     )
-    for column in ("hit_probability", "expected_target_m", "effective_realisations"):
+    for column in ("hit_probability", "expected_target_m", "effective_realisations", "kl_nats"):
         table[f"sequential_{column}"] = [step_of[hole][column] for hole in holes.hole_ids]
     table = table.sort_values("drilled_rank", kind="stable").reset_index(drop=True)
 

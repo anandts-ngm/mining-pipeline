@@ -140,6 +140,10 @@ def test_the_sequential_reweighting_moves_the_next_pick_after_a_hit():
     assert steps[0]["effective_realisations"] == pytest.approx(2.0)
     assert steps[1]["hit_probability"] == pytest.approx(1.0 / (1.0 + np.exp(-5.0)))
     assert steps[1]["effective_realisations"] < 1.02
+    # No log had moved the weights at the first pick; DH-1's had by the second.
+    assert steps[0]["kl_nats"] == 0.0
+    moved = np.array([1.0, np.exp(-5.0)]) / (1.0 + np.exp(-5.0))
+    assert steps[1]["kl_nats"] == pytest.approx(float(np.sum(moved * np.log(2 * moved))))
     result = _run(holes)
     assert result.summary["orders"]["sequential"]["holes_to_50pct"] == 2
     assert result.summary["orders"]["model"]["holes_to_50pct"] == 3

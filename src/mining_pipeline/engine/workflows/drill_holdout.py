@@ -182,9 +182,11 @@ def _blind_model(
 
     Their logs leave the geology weights, their analyses leave the downhole evidence, the grade
     model and the reliability fits, and their logged structure leaves the structural source.
+    Where magnetic readings weigh the geology too, they weigh it again after the logs, as they
+    do in the run.
     """
 
-    from mining_pipeline.core.geology.scenario_weighting import posterior_weights
+    from mining_pipeline.core.geology.scenario_weighting import posterior_weights, tempered_update
 
     geology = shared.geology
     weights = None
@@ -194,11 +196,13 @@ def _blind_model(
         and geology.get("log_likelihood") is not None
         and columns
     ):
+        fraction = float(ctx.spec["geology"]["likelihood"]["minimum_ess_fraction"])
         weights, _, _ = posterior_weights(
-            geology["log_likelihood"],
-            exclude=columns,
-            minimum_ess_fraction=float(ctx.spec["geology"]["likelihood"]["minimum_ess_fraction"]),
+            geology["log_likelihood"], exclude=columns, minimum_ess_fraction=fraction
         )
+        magnetic = geology.get("magnetic_log_likelihood")
+        if magnetic is not None:
+            weights, _, _, _ = tempered_update(weights, magnetic, minimum_ess_fraction=fraction)
     return target_model(
         ctx,
         holes,
