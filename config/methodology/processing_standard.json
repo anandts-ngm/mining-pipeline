@@ -199,6 +199,162 @@
         },
         "geophysics": {
           "posterior": "information"
+        },
+        "geology?": {
+          "effective_sample_size_flag_fraction": 0.5,
+          "magnetic_likelihood?": {
+            "regional": "plane",
+            "susceptibility_si": {
+              "cover": [
+                {
+                  "rock": "average of 48 sedimentary rocks",
+                  "range_si": [
+                    0.0,
+                    0.018
+                  ],
+                  "average_si": 0.0009
+                }
+              ],
+              "sedimentary": [
+                {
+                  "rock": "average of 48 sedimentary rocks",
+                  "range_si": [
+                    0.0,
+                    0.018
+                  ],
+                  "average_si": 0.0009
+                }
+              ],
+              "carboniferous_tuffaceous": [
+                {
+                  "rock": "sandstones",
+                  "range_si": [
+                    0.0,
+                    0.02
+                  ],
+                  "average_si": 0.0004
+                },
+                {
+                  "rock": "average acidic igneous rocks",
+                  "range_si": [
+                    0.0,
+                    0.08
+                  ],
+                  "average_si": 0.008
+                }
+              ],
+              "granite": [
+                {
+                  "rock": "granite",
+                  "range_si": [
+                    0.0,
+                    0.05
+                  ],
+                  "average_si": 0.0025
+                }
+              ],
+              "granitoid": [
+                {
+                  "rock": "average acidic igneous rocks",
+                  "range_si": [
+                    0.0,
+                    0.08
+                  ],
+                  "average_si": 0.008
+                }
+              ],
+              "granodiorite": [
+                {
+                  "rock": "average acidic igneous rocks",
+                  "range_si": [
+                    0.0,
+                    0.08
+                  ],
+                  "average_si": 0.008
+                }
+              ],
+              "gabbro_diorite": [
+                {
+                  "rock": "gabbro",
+                  "range_si": [
+                    0.001,
+                    0.09
+                  ],
+                  "average_si": 0.07
+                },
+                {
+                  "rock": "diorite",
+                  "range_si": [
+                    0.0006,
+                    0.12
+                  ],
+                  "average_si": 0.085
+                }
+              ],
+              "minor_intrusive": [
+                {
+                  "rock": "diorite",
+                  "range_si": [
+                    0.0006,
+                    0.12
+                  ],
+                  "average_si": 0.085
+                },
+                {
+                  "rock": "gabbro",
+                  "range_si": [
+                    0.001,
+                    0.09
+                  ],
+                  "average_si": 0.07
+                },
+                {
+                  "rock": "diabase",
+                  "range_si": [
+                    0.001,
+                    0.16
+                  ],
+                  "average_si": 0.055
+                }
+              ],
+              "volcanic": [
+                {
+                  "rock": "average acidic igneous rocks",
+                  "range_si": [
+                    0.0,
+                    0.08
+                  ],
+                  "average_si": 0.008
+                },
+                {
+                  "rock": "average basic igneous rocks",
+                  "range_si": [
+                    0.0005,
+                    0.097
+                  ],
+                  "average_si": 0.025
+                }
+              ],
+              "jurassic_intrusive": [
+                {
+                  "rock": "porphyry",
+                  "range_si": [
+                    0.0003,
+                    0.2
+                  ],
+                  "average_si": 0.06
+                },
+                {
+                  "rock": "average acidic igneous rocks",
+                  "range_si": [
+                    0.0,
+                    0.08
+                  ],
+                  "average_si": 0.008
+                }
+              ]
+            }
+          }
         }
       },
       "basis": {
@@ -212,7 +368,20 @@
         "designs?.search.mineralised_base_rate": "Judgement: the chance a 10 m bin is logged mineralised (its analyses at the outcome level) where a realisation's target is not, for ground no hole has tested, and the centre towards which a run with withheld drilled intervals shrinks the chance it estimates from them (core.drilling.information.logging_channel). No such rate has been measured for undrilled ground. At Nergui Undur 8-9 % of Zuun's historical 4 m composites reach the follow-up level in either intrusive host, in holes drilled into a known prospect, against 1 of the 49 withheld intervals of Sant (run nu-drill-sant-20261028-r7) and none of Urtiin Gol's; one bin in twenty lies between them.",
         "designs?.search.target_reliability": "Judgement: the lift of the chance a bin is logged mineralised where a realisation's target is, over the base rate (source_calibration.fit_reliability's measure, with the target as the source), for ground no hole has tested; with the base rate it sets the chance on target towards which a run with withheld drilled intervals shrinks the chance it estimates from them. Where Nergui Undur's hold-outs measured the evidence it ranked withheld intervals little better than chance or worse (Zuun pooled ROC-AUC 0.42 on 13 October 2026; Sant 0.615 and Khargant 0.433 on 28 October, one mineralised composite each), so the value is the least reliability any drill specification declares for a geophysical, surface or satellite source (0.2, satellite) rather than the 0.3-0.6 of IP, magnetics and soil. With the base rate of 0.05 a target bin is logged mineralised with probability 0.05 + 0.2 x 0.95 = 0.24, about five times the rate outside the target.",
         "designs?.search.target_prior_count": "Judgement: the Beta prior strength every drill specification gives its fitted sources (fit_prior_count, 20 intervals of full support), so the chances on and off the target are shrunk towards their declared values as those sources' reliabilities are: until the withheld intervals hold about 20 intervals' worth on one side of the target, the declared chance on that side carries at least half the weight.",
-        "geophysics.posterior": "Within its depth of investigation each cell an IP or magnetic member supports commits the source's reliability times the readings' information there, 1 - (posterior / prior standard deviation)^2: the share of the cell's prior variance the readings remove, the diagonal of the resolution operator where the prior ties no cell to another (Tarantola 2005) and a measure of model appraisal (Alumbaugh & Newman 2000, Geophysics 65, 1455-1467), as the grade model reads its kriging variance. That is Shafer's discounting (Shafer 1976) cell by cell, so what the readings leave open stays uncommitted. The ratio is read rather than the standard deviation, whose scale where the readings see little is the regularisation's prior, set by the trade-off. Judgements: the depth of investigation still decides which cells count, and the weight is the smaller of the two measures, so a weakness is counted once; the base fit's ratio stands for every ensemble member; an IP member is weighed by its chargeability's ratio. A model without the posterior is read on its depth of investigation alone, and ignore reads every model so: the sensitivity variant that shows what the posterior changed (core/interpretation/posterior_weight.py)."
+        "geophysics.posterior": "Within its depth of investigation each cell an IP or magnetic member supports commits the source's reliability times the readings' information there, 1 - (posterior / prior standard deviation)^2: the share of the cell's prior variance the readings remove, the diagonal of the resolution operator where the prior ties no cell to another (Tarantola 2005) and a measure of model appraisal (Alumbaugh & Newman 2000, Geophysics 65, 1455-1467), as the grade model reads its kriging variance. That is Shafer's discounting (Shafer 1976) cell by cell, so what the readings leave open stays uncommitted. The ratio is read rather than the standard deviation, whose scale where the readings see little is the regularisation's prior, set by the trade-off. Judgements: the depth of investigation still decides which cells count, and the weight is the smaller of the two measures, so a weakness is counted once; the base fit's ratio stands for every ensemble member; an IP member is weighed by its chargeability's ratio. A model without the posterior is read on its depth of investigation alone, and ignore reads every model so: the sensitivity variant that shows what the posterior changed (core/interpretation/posterior_weight.py).",
+        "geology?.effective_sample_size_flag_fraction": "Every drill calculation reports Kish's effective sample size of its geological scenarios' weights, (sum w)^2 / sum w^2 (Kish 1965, Survey Sampling), after the drill logs and after the magnetic likelihood where one is declared, and flags weights worth fewer than half the scenarios: a weighted sample worth less than half its size is the point at which sequential Monte Carlo resamples it as degenerate (Del Moral, Doucet and Jasra 2006, Journal of the Royal Statistical Society B 68, 411-436; Doucet and Johansen 2011, Oxford Handbook of Nonlinear Filtering, 656-704). The run's notes then say that few scenarios carrying the weight means the scenario set is too narrow for the data, not that the geology is known.",
+        "geology?.magnetic_likelihood?.regional": "Judgement: a plane, a level and an east and a north gradient, marginalised with the susceptibilities under a flat prior. The readings keep the level the scope removed (its median) and whatever field the model's ground does not hold (sources beyond the mesh, the deep crust, the main-field model's error over the block), which varies smoothly over a block of a few kilometres; a block's body test fits the same plane as the readings' background. Every scenario shares the regional terms, so a flat prior on them leaves the ratios of the scenarios' likelihoods defined (Berger, Pericchi and Varshavsky 1998, Sankhya A 60, 307-321). A specification may take a level alone.",
+        "geology?.magnetic_likelihood?.susceptibility_si": "No susceptibility is measured at these licences (no field meter, no core), so each rock class takes published values: Telford, Geldart and Sheriff 1990, Applied Geophysics, 2nd edition, Cambridge University Press, Table 3.3 (magnetic susceptibilities of rocks, 10^-3 SI), given here in SI under the table's row names. Judgement: a row describes a distribution whose mean is the table's average and whose standard deviation is a quarter of its range (a range read as about four standard deviations wide, the span of 95 % of a normal distribution); a class named for several rocks is the even mixture of their rows, moment matched (core.geology.magnetic_likelihood.class_prior). The prior used is the Gaussian of that mean and variance, which keeps the likelihood closed-form; it puts weight on negative susceptibilities, which no rock has, and a run reports the scenarios that fit one. Measured susceptibilities, where they come, replace these.",
+        "geology?.magnetic_likelihood?.susceptibility_si.cover": "Telford, Geldart and Sheriff 1990, Applied Geophysics, 2nd edition, Cambridge University Press, Table 3.3 (magnetic susceptibilities of rocks, 10^-3 SI): the average of 48 sedimentary rocks, 0-18, average 0.9. Judgement: the table has no row for unconsolidated cover; the gravel, sand and loam are the local rocks' debris, taken as sedimentary rock.",
+        "geology?.magnetic_likelihood?.susceptibility_si.sedimentary": "Telford, Geldart and Sheriff 1990, Applied Geophysics, 2nd edition, Cambridge University Press, Table 3.3 (magnetic susceptibilities of rocks, 10^-3 SI): the average of 48 sedimentary rocks, 0-18, average 0.9.",
+        "geology?.magnetic_likelihood?.susceptibility_si.carboniferous_tuffaceous": "Telford, Geldart and Sheriff 1990, Applied Geophysics, 2nd edition, Cambridge University Press, Table 3.3 (magnetic susceptibilities of rocks, 10^-3 SI): sandstones, 0-20, average 0.4, and the average of acidic igneous rocks, 0-80, average 8. Judgement: the class is tuffaceous sandstone, sand with volcanic ash, so it takes the two rows in even shares.",
+        "geology?.magnetic_likelihood?.susceptibility_si.granite": "Telford, Geldart and Sheriff 1990, Applied Geophysics, 2nd edition, Cambridge University Press, Table 3.3 (magnetic susceptibilities of rocks, 10^-3 SI): granite, 0-50, average 2.5. The range spans the paramagnetic ilmenite-series and the magnetite-bearing magnetite-series granitoids (Ishihara 1977, Mining Geology 27, 293-305).",
+        "geology?.magnetic_likelihood?.susceptibility_si.granitoid": "Telford, Geldart and Sheriff 1990, Applied Geophysics, 2nd edition, Cambridge University Press, Table 3.3 (magnetic susceptibilities of rocks, 10^-3 SI): the average of acidic igneous rocks, 0-80, average 8. Judgement: the class holds granite and granodiorite, for which the acidic average stands.",
+        "geology?.magnetic_likelihood?.susceptibility_si.granodiorite": "Telford, Geldart and Sheriff 1990, Applied Geophysics, 2nd edition, Cambridge University Press, Table 3.3 (magnetic susceptibilities of rocks, 10^-3 SI): the average of acidic igneous rocks, 0-80, average 8. Judgement: the table has no granodiorite row; granodiorite is an acidic plutonic rock.",
+        "geology?.magnetic_likelihood?.susceptibility_si.gabbro_diorite": "Telford, Geldart and Sheriff 1990, Applied Geophysics, 2nd edition, Cambridge University Press, Table 3.3 (magnetic susceptibilities of rocks, 10^-3 SI): gabbro, 1-90, average 70, and diorite, 0.6-120, average 85, in even shares.",
+        "geology?.magnetic_likelihood?.susceptibility_si.minor_intrusive": "Telford, Geldart and Sheriff 1990, Applied Geophysics, 2nd edition, Cambridge University Press, Table 3.3 (magnetic susceptibilities of rocks, 10^-3 SI): diorite, 0.6-120, average 85, gabbro, 1-90, average 70, and diabase, 1-160, average 55, in even shares: the rocks the class's logs name (diorite, gabbro, diabase).",
+        "geology?.magnetic_likelihood?.susceptibility_si.volcanic": "Telford, Geldart and Sheriff 1990, Applied Geophysics, 2nd edition, Cambridge University Press, Table 3.3 (magnetic susceptibilities of rocks, 10^-3 SI): the averages of acidic igneous rocks, 0-80, average 8, and of basic igneous rocks, 0.5-97, average 25, in even shares. Judgement: the class runs from basalt and andesite to dacite and rhyolite and their tuffs, so neither end alone stands for it.",
+        "geology?.magnetic_likelihood?.susceptibility_si.jurassic_intrusive": "Telford, Geldart and Sheriff 1990, Applied Geophysics, 2nd edition, Cambridge University Press, Table 3.3 (magnetic susceptibilities of rocks, 10^-3 SI): porphyry, 0.3-200, average 60, and the average of acidic igneous rocks, 0-80, average 8, in even shares. Judgement: the class holds porphyries, syenite and granosyenite; the table's augite-syenite row gives no average."
       }
     },
     "pxrf.process": {

@@ -234,6 +234,7 @@ def load_geology(ctx: Context) -> dict[str, Any]:
         "classes": saved["classes"],
         "weights": saved["weights"],
         "log_likelihood": saved.get("log_likelihood"),
+        "magnetic_log_likelihood": saved.get("magnetic_log_likelihood"),
         "weighting_applied": bool(saved["weighting_applied"])
         if "weighting_applied" in saved
         else True,
@@ -1431,6 +1432,9 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
         declaration = resolve(spec["geology"]["structures"])
         found.append(declaration)
         found.extend(structures.source_paths(structures.load(declaration), declaration.parent))
+    from mining_pipeline.core.geology.magnetic_likelihood import source_paths as magnetic_paths
+
+    found.extend(magnetic_paths(spec["geology"].get("magnetic_likelihood"), resolve))
     surface = spec.get("surface")
     if surface:
         from mining_pipeline.core.geochemistry.surface_indicators import surface_source_paths

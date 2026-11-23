@@ -41,6 +41,7 @@ __all__ = [
     "logging_channel",
     "read_logs",
     "reading_note",
+    "realised_information",
     "unique_patterns",
 ]
 
@@ -508,3 +509,25 @@ def joint_predictions(*holes):
     if len(rows) != 1:
         raise ValueError("every hole must be predicted by the same realisations")
     return np.concatenate([np.asarray(h) for h in holes], axis=1)
+
+
+def realised_information(posterior, prior=None) -> float:
+    """How far evidence moved a set of weights: KL(posterior || prior) in nats.
+
+    ``sum_r w_r log(w_r / p_r)`` (Kullback and Leibler 1951, Annals of Mathematical Statistics
+    22, 79-86), with ``prior`` even weights where it is ``None``; both are normalised first. It is
+    the realised counterpart of :func:`expected_information_gain`, which averages it over the
+    outcomes a hole could log (Lindley 1956). It is zero where the weights did not move and at
+    most ``log n`` from even weights, where one of ``n`` takes all the weight.
+    """
+
+    w = np.asarray(posterior, dtype=float)
+    w = w / w.sum()
+    p = np.full(len(w), 1.0 / len(w)) if prior is None else np.asarray(prior, dtype=float)
+    if len(p) != len(w):
+        raise ValueError("one prior weight per posterior weight")
+    p = p / p.sum()
+    moved = w > 0
+    if (p[moved] <= 0).any():
+        return math.inf
+    return float(max(np.sum(w[moved] * np.log(w[moved] / p[moved])), 0.0))

@@ -205,6 +205,7 @@ def _two_scenario_ensemble(tmp_path, monkeypatch, holes, notes):
             "map": _source(tmp_path / "map.gpkg", tokens=(("C₂b", "Middle Carboniferous"),)),
             "model_settings": {"cell_m": 50.0},
             "likelihood": likelihood,
+            "effective_sample_size_flag_fraction": 0.5,
         },
         holes,
         VoxelGrid(origin=(0.0, 0.0, 800.0), cell=50.0, shape=(4, 4, 3)),
