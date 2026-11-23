@@ -19,7 +19,14 @@ def spectral_scene(tmp_path, monkeypatch):
     return synthetic_scene(tmp_path, monkeypatch)
 
 
-def synthetic_scene(tmp_path, monkeypatch, *, origin=(600030, 5100030), crs=32649):
+def synthetic_scene(
+    tmp_path, monkeypatch, *, origin=(600030, 5100030), crs=32649, missing_columns=None
+):
+    """A 360 m square ASTER L1B acquisition of 2003, every band at one value but its first
+    pixel. ``missing_columns`` maps a telescope (``VNIR``, ``SWIR``, ``TIR``) to the columns of
+    its grid that its swath does not cover."""
+
+    missing_columns = missing_columns or {}
     source = tmp_path / "scene.hdf"
     source.write_bytes(b"independent analytical ASTER radiometry fixture")
     metadata = {"CALENDARDATE": "2003-01-04", "SOLARDIRECTION": "100,90"}
@@ -44,6 +51,9 @@ def synthetic_scene(tmp_path, monkeypatch, *, origin=(600030, 5100030), crs=3264
         height = width = 360 // resolution
         values = np.full((height, width), 21, dtype="uint16")
         values[0, 0] = 0
+        telescope = command[-2].split(":")[-2].removesuffix("_Swath")
+        if telescope in missing_columns:
+            values[:, missing_columns[telescope]] = 0
         _write_test_raster(
             command[-1],
             height=height,

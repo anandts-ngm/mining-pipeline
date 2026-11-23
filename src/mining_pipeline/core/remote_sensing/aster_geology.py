@@ -82,7 +82,22 @@ def domain_polygons(classes, profile, aoi, legend, prefix):
             age="Unknown",
             confidence="Spectral hypothesis; field correlation required",
         )
-    return gpd.GeoDataFrame(pd.DataFrame(records), geometry="geometry", crs=profile["crs"])  # ty: ignore[no-matching-overload]
+    # Named columns keep a frame with no domain (a scene with no valid cell for the classes) a
+    # layer of its own kind.
+    columns = [
+        "class_id",
+        "interpretation",
+        "colour",
+        "area_ha",
+        "geometry",
+        "domain_id",
+        "evidence_family",
+        "age",
+        "confidence",
+    ]
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        pd.DataFrame(records, columns=columns), geometry="geometry", crs=profile["crs"]
+    )
 
 
 #: The column of a supplied geological trace that says what it is (``FAULT``, ``ORE_VEIN`` for a
@@ -480,11 +495,22 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
     metadata = {
         "method": "Relative spectral domains with separately attributed geological and analytical evidence",
         "available_optical_responses": names,
-        "data_gaps": []
-        if swir_available
-        else [
-            "SWIR unavailable: hydroxyl and MgOH/carbonate alteration responses were not evaluated"
-        ],
+        "data_gaps": (
+            []
+            if swir_available
+            else [
+                "SWIR unavailable: hydroxyl and MgOH/carbonate alteration responses were not evaluated"
+            ]
+        )
+        + (
+            []
+            if thermal_valid.any()
+            else [
+                "No thermal cell holds valid TIR indices with valid optical indices over all of "
+                "it, so the spectral coincidence and the unified map hold no ground; the TIR "
+                "domains and the alteration groups are mapped each on its own."
+            ]
+        ),
         "epsg": epsg,
         "response_percentile": percentile,
         "lithology_percentile": lith_percentile,

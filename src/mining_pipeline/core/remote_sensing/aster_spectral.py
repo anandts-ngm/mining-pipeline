@@ -71,6 +71,9 @@ INDEX_BANDS = {
     "TIR_Mafic_Index": ("12", "13", "14"),
 }
 ESSENTIAL_PRODUCTS = ("VNIR_Ferric_Proxy", "ASTER_VNIR_QA_Bits", "ASTER_VNIR_RGB")
+#: The count of ferric, hydroxyl and quartz responses on the thermal grid, written only where a
+#: scene holds a thermal cell with every telescope valid (``process_scene``).
+COINCIDENCE = "ASTER_Coincident_Spectral_Groups"
 
 
 def select_products(products=None, *, profile="essentials"):
@@ -82,7 +85,7 @@ def select_products(products=None, *, profile="essentials"):
         *INDEX_BANDS,
         "ASTER_VNIR_QA_Bits",
         "VNIR_NDVI",
-        "ASTER_Coincident_Spectral_Groups",
+        COINCIDENCE,
         *(f"ASTER_{group}_RGB" for group in ("VNIR", "SWIR", "TIR")),
         *(f"ASTER_B{band}_Radiance" for band in BANDS),
         *(f"ASTER_B{band}_TOA_Reflectance" for band in ESUN),
@@ -764,6 +767,66 @@ def _canonical_index_bands(products, expected_bands):
     return result
 
 
+def _coincident_groups(masks, bands, valid, profiles, swir_available):
+    """The count of ferric, hydroxyl and quartz responses on the thermal grid, NaN where a cell
+    lacks a valid group, and ``None``; or, where no cell holds every group valid, ``None`` and
+    why. ``masks`` are each index's anomalous pixels, ``valid`` each telescope's screened
+    cells."""
+
+    # Optical groups remain one evidence family. Thermal contributes at its native 90 m scale.
+    v, t = profiles["VNIR"], profiles["TIR"]
+    ferric = resample(masks["VNIR_Ferric_Proxy"].astype("float32"), v, t) >= 0.25
+    hydroxyl = (
+        (
+            resample(
+                np.any(np.stack([masks[k] for k in masks if k.startswith("SWIR")]), axis=0).astype(
+                    "float32"
+                ),
+                profiles["SWIR"],
+                t,
+            )
+            >= 0.25
+        )
+        if swir_available
+        else np.zeros(ferric.shape, bool)
+    )
+    quartz = masks["TIR_Quartz_Index"]
+    thermal_valid = valid["TIR"] & np.all(
+        np.stack([np.isfinite(bands[b]) for b in BANDS if b not in ESUN]), axis=0
+    )
+    all_valid = thermal_valid.copy()
+    counts = f"{int(thermal_valid.sum())} hold valid TIR bands under screened VNIR"
+    if swir_available:
+        swir_valid = (
+            resample(
+                np.all(
+                    np.stack([np.isfinite(bands[b]) for b in ("4", "5", "6", "7", "8", "9")]),
+                    axis=0,
+                ).astype("float32"),
+                profiles["SWIR"],
+                t,
+            )
+            >= 0.999
+        )
+        all_valid &= swir_valid
+        counts += f" and {int(swir_valid.sum())} are wholly covered by valid SWIR bands, none of them both"
+    if not all_valid.any():
+        # The groups can be valid on different ground. Nergui Undur's 5 August 2005 scene
+        # covers the licence in every telescope, but the VNIR screen passes whole only 20 of
+        # its thermal cells, and each of those holds SWIR pixels of band 4, 5 or 6 that
+        # calibration masked as fill or saturated. Each group's own products stand, so the
+        # scene is processed without the count rather than refused.
+        return None, (
+            f"No {abs(t['transform'].a):g} m thermal cell of the analysis boundary holds every "
+            f"band group valid: {counts}. The ferric, hydroxyl and quartz responses cannot be "
+            f"counted together anywhere, so {COINCIDENCE} is not written; each group's own "
+            "products are."
+        )
+    support = ferric.astype("float32") + hydroxyl + quartz
+    support[~all_valid] = np.nan
+    return support, None
+
+
 def process_scene(
     hdf: Path,
     output: Path,
@@ -805,7 +868,7 @@ def process_scene(
     bounds[:2] = np.floor(bounds[:2] / 90) * 90
     bounds[2:] = np.ceil(bounds[2:] / 90) * 90
     requested = select_products(products, profile="all")
-    coincidence = requested is None or "ASTER_Coincident_Spectral_Groups" in requested
+    coincidence = requested is None or COINCIDENCE in requested
     indices_requested = (
         tuple(
             name
@@ -1314,44 +1377,15 @@ def process_scene(
                 "high_pixels": int(hit.sum()),
             }
         )
-    if coincidence:
-        # Optical groups remain one evidence family. Thermal contributes at its native 90 m scale.
+    support, coincidence_left_out = (
+        _coincident_groups(masks, bands, valid, profiles, swir_available)
+        if coincidence
+        else (None, None)
+    )
+    if support is not None:
         t = profiles["TIR"]
-        ferric = resample(masks["VNIR_Ferric_Proxy"].astype("float32"), v, t) >= 0.25
-        hydroxyl = (
-            (
-                resample(
-                    np.any(
-                        np.stack([masks[k] for k in masks if k.startswith("SWIR")]), axis=0
-                    ).astype("float32"),
-                    profiles["SWIR"],
-                    t,
-                )
-                >= 0.25
-            )
-            if swir_available
-            else np.zeros(ferric.shape, bool)
-        )
-        quartz = masks["TIR_Quartz_Index"]
-        all_valid = valid["TIR"] & np.all(
-            np.stack([np.isfinite(bands[b]) for b in BANDS if b not in ESUN]), axis=0
-        )
-        if swir_available:
-            all_valid &= (
-                resample(
-                    np.all(
-                        np.stack([np.isfinite(bands[b]) for b in ("4", "5", "6", "7", "8", "9")]),
-                        axis=0,
-                    ).astype("float32"),
-                    profiles["SWIR"],
-                    t,
-                )
-                >= 0.999
-            )
-        support = ferric.astype("float32") + hydroxyl + quartz
-        support[~all_valid] = np.nan
         write(
-            "ASTER_Coincident_Spectral_Groups",
+            COINCIDENCE,
             support,
             t,
             group="ASTER spectral indicators",
@@ -1388,7 +1422,12 @@ def process_scene(
     )  # ty: ignore[no-matching-overload]
     scene = {
         "requested_products": list(requested) if requested is not None else None,
-        "coincidence_analysis": "performed" if coincidence else "not_requested",
+        "coincidence_analysis": "not_requested"
+        if not coincidence
+        else "left_out"
+        if coincidence_left_out
+        else "performed",
+        **({"coincidence_left_out": coincidence_left_out} if coincidence_left_out else {}),
         "acquisition_date": metadata["CALENDARDATE"],
         "scene_cloud_percent": metadata.get("SCENECLOUDCOVERAGE"),
         "calibration": calibration,
@@ -1436,6 +1475,8 @@ def process_scene(
     }
     if requested is not None:
         missing = set(requested) - {Path(item["path"]).stem for item in products}
+        if coincidence_left_out:
+            missing.discard(COINCIDENCE)
         if missing:
             raise ValueError(
                 f"Requested ASTER products lack their declared source inputs: {sorted(missing)}"
