@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import asdict
 
 import numpy as np
 
@@ -262,7 +261,7 @@ def inversion_metadata(models, settings, background_rho, core, volumes, *, ip_co
         **({"linearised_posterior": posterior} if posterior is not None else {}),
         "sensitivity_ensemble": models.ensemble_metadata,
         "software_versions": versions,
-        "settings": asdict(settings),
+        "settings": settings.record(),
         "computational_resources": models.resources,
         "dc": {
             **models.dc.metadata,

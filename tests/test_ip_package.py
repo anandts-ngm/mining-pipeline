@@ -514,6 +514,26 @@ def test_a_chargeable_stretch_is_where_the_section_s_cells_reach_its_threshold_i
     )
 
 
+def test_readings_set_aside_at_named_potential_electrodes_are_not_called_whole_injections():
+    from mining_pipeline.products.ip_package_outputs import declared_notes
+
+    whole = {"current_electrodes_m": [400.0], "readings": 16, "reason": "Typed current. More."}
+    single = {
+        "current_electrodes_m": [1550.0],
+        "potential_electrodes_m": [1650.0, 1700.0, 1750.0],
+        "readings": 3,
+        "reason": "Far below their neighbours. More.",
+    }
+    line = SimpleNamespace(
+        line_id="ZN-L3", metadata={"qc": {"declared_exclusions": [whole, single]}}
+    )
+    assert declared_notes(SimpleNamespace(lines=[line])) == [  # ty: ignore[invalid-argument-type]
+        "ZN-L3: injections at A = 400 m set aside by declaration (16 readings): Typed current.",
+        "ZN-L3: readings of the injections at A = 1550 m with M at 1650, 1700, 1750 m set "
+        "aside by declaration (3 readings): Far below their neighbours.",
+    ]
+
+
 def test_each_line_is_stretched_over_its_own_cells_inside_its_doi(tmp_path):
     run = _ip_run(tmp_path, "L1")
     out = tmp_path / "out"

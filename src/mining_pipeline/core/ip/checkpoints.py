@@ -8,7 +8,6 @@ import logging
 import os
 import re
 from contextlib import suppress
-from dataclasses import asdict
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -25,7 +24,7 @@ from .solvers import FitResult
 
 def fingerprint(settings, arrays, frames=()):
     unbound = PRODUCT_ONLY_SETTINGS | SCHEDULING_SETTINGS | POSTERIOR_SETTINGS
-    fitted = {k: v for k, v in asdict(settings).items() if k not in unbound}
+    fitted = {k: v for k, v in settings.record().items() if k not in unbound}
     digest = hashlib.sha256(json.dumps(fitted, sort_keys=True).encode())
     digest.update(scoped_code_digest(("mining_pipeline.core.ip.inversion",)).encode())
     for package in (

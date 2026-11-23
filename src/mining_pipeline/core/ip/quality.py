@@ -443,7 +443,8 @@ def declared_exclusions(frame, settings, line_id=None):
     """Readings whose current injection is excluded by declaration, and each one's reason.
 
     A reading belongs to the line in its ``line_id`` column, or to ``line_id`` when the frame
-    holds one line. Its injection is matched by the chainage of current electrode A.
+    holds one line. Its injection is matched by the chainage of current electrode A, and where
+    the declaration names potential electrodes, the reading by the chainage of M as well.
     """
 
     excluded = np.zeros(len(frame), bool)
@@ -463,9 +464,29 @@ def declared_exclusions(frame, settings, line_id=None):
                     f"{declaration.line}: no reading has its current electrode at "
                     f"{position:g} m, so the declared exclusion does not describe this line"
                 )
+            if declaration.potential_electrodes_m is not None:
+                matched = _at_potential_electrodes(frame, matched, declaration, position)
             excluded |= matched
             reasons[matched] = declaration.reason
     return excluded, reasons
+
+
+def _at_potential_electrodes(frame, injection, declaration, position) -> np.ndarray:
+    """The readings of ``injection`` whose potential electrode M is one ``declaration`` names;
+    each named M must hold one, as each named A must."""
+
+    potential = frame["x_m"].to_numpy(float)
+    chosen = np.zeros(len(frame), bool)
+    for receiver in declaration.potential_electrodes_m:
+        matched = injection & np.isclose(potential, receiver, rtol=0.0, atol=0.01)
+        if not matched.any():
+            raise ValueError(
+                f"{declaration.line}: no reading of the injection at A = {position:g} m has its "
+                f"potential electrode at {receiver:g} m, so the declared exclusion does not "
+                "describe this line"
+            )
+        chosen |= matched
+    return chosen
 
 
 def assess_readings(readings, settings, *, line_id=None):
@@ -589,17 +610,22 @@ def qc_summary(frame):
     declared = []
     if "declared_exclusion_reason" in frame:
         excluded = frame[reasons == "declared_exclusion"]
+        injections = frame.assign(_line=_lines(frame)).groupby(["_line", "x_a"]).size()
         for reason, group in excluded.groupby("declared_exclusion_reason", sort=False):
-            declared.append(
-                {
-                    "lines": (
-                        sorted(group["line_id"].astype(str).unique()) if "line_id" in group else []
-                    ),
-                    "current_electrodes_m": sorted(float(x) for x in group["x_a"].unique()),
-                    "readings": len(group),
-                    "reason": str(reason),
-                }
-            )
+            item = {
+                "lines": (
+                    sorted(group["line_id"].astype(str).unique()) if "line_id" in group else []
+                ),
+                "current_electrodes_m": sorted(float(x) for x in group["x_a"].unique()),
+                "readings": len(group),
+                "reason": str(reason),
+            }
+            # A declaration that names potential electrodes sets aside only some readings of
+            # its injections; naming them keeps the summary from reading as whole injections.
+            aside = group.assign(_line=_lines(group)).groupby(["_line", "x_a"]).size()
+            if (aside != injections.loc[aside.index]).any():
+                item["potential_electrodes_m"] = sorted(float(x) for x in group["x_m"].unique())
+            declared.append(item)
     repeats = {}
     for column, used, unit in (
         (REPEAT_SPREAD_DC, "use_dc", "ohm"),

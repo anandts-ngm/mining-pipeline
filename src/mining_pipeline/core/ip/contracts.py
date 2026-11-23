@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -301,11 +301,14 @@ class ExcludedInjection:
     An injection is named by the chainage of its current electrode A on the line. Every reading
     taken with it loses both its resistance and its chargeability; the readings stay in the QC
     table with `qc_reason` ``declared_exclusion`` and this reason, which states the evidence.
+    With ``potential_electrodes_m`` only the readings of those injections whose potential
+    electrode M stands at one of those chainages are set aside, and the others are kept.
     """
 
     line: str
     current_electrodes_m: tuple[float, ...]
     reason: str
+    potential_electrodes_m: tuple[float, ...] | None = None
 
     def __post_init__(self):
         if not isinstance(self.line, str) or not self.line.strip():
@@ -316,6 +319,27 @@ class ExcludedInjection:
         if not positions or not all(math.isfinite(value) for value in positions):
             raise ValueError(f"{self.line}: excluded injections need finite A chainages")
         object.__setattr__(self, "current_electrodes_m", positions)
+        if self.potential_electrodes_m is not None:
+            receivers = tuple(float(value) for value in self.potential_electrodes_m)
+            if not receivers or not all(math.isfinite(value) for value in receivers):
+                raise ValueError(
+                    f"{self.line}: excluded readings name finite M chainages, or none at all "
+                    "to set aside the whole injection"
+                )
+            object.__setattr__(self, "potential_electrodes_m", receivers)
+
+    def record(self) -> dict[str, Any]:
+        # A declaration of whole injections is recorded without the potential electrodes, as
+        # it was before they could be named, so the settings that runs recorded and the fits
+        # checkpointed under them (``checkpoints.fingerprint``) stay as they were.
+        record: dict[str, Any] = {
+            "line": self.line,
+            "current_electrodes_m": self.current_electrodes_m,
+            "reason": self.reason,
+        }
+        if self.potential_electrodes_m is not None:
+            record["potential_electrodes_m"] = self.potential_electrodes_m
+        return record
 
 
 @dataclass(frozen=True)
@@ -448,6 +472,14 @@ class InversionSettings:
             ),
         )
         _validate(self, self.dimension)
+
+    def record(self) -> dict[str, Any]:
+        """Every setting as a run records it and a checkpointed fit is bound to it."""
+
+        return {
+            **asdict(self),
+            "excluded_injections": tuple(item.record() for item in self.excluded_injections),
+        }
 
     @property
     def reference_pair_requested(self) -> bool:

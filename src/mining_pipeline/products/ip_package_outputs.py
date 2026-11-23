@@ -295,11 +295,16 @@ def declared_notes(c: _Context) -> list[str]:
     notes = []
     for line in c.lines:
         for item in line.metadata.get("qc", {}).get("declared_exclusions", []):
-            electrodes = item.get("current_electrodes_m") or []
+            electrodes = ", ".join(f"{v:g}" for v in item.get("current_electrodes_m") or [])
+            receivers = ", ".join(f"{v:g}" for v in item.get("potential_electrodes_m") or [])
             reason = str(item.get("reason", "")).split(". ")[0].rstrip(".")
+            what = (
+                f"readings of the injections at A = {electrodes} m with M at {receivers} m"
+                if receivers
+                else f"injections at A = {electrodes} m"
+            )
             notes.append(
-                f"{line.line_id}: injections at A = "
-                f"{', '.join(f'{v:g}' for v in electrodes)} m set aside by declaration "
+                f"{line.line_id}: {what} set aside by declaration "
                 f"({item.get('readings', '')} readings): {reason}."
             )
     return notes

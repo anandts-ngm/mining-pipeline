@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
+from dataclasses import fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -267,6 +267,116 @@ def test_a_declared_injection_the_line_does_not_have_is_an_error():
         assess_readings(mixed_readings(), settings, line_id="HRG-1")
     with pytest.raises(ValueError, match="states its reason"):
         ExcludedInjection("HRG-1", (0.0,), "")
+
+
+def _two_injections() -> pd.DataFrame:
+    """A pole-dipole line's injections at A = 1500 and 1550 m, each read at ten potential
+    dipoles from 50 m beyond A on, as Zuun ZN-L3's injection at A = 1550 m was."""
+
+    frames = []
+    for current in (1500.0, 1550.0):
+        receivers = current + 50.0 * np.arange(1, 11)
+        frames.append(
+            pd.DataFrame(
+                {
+                    "x_a": current,
+                    "x_b": 99999.0,
+                    "x_m": receivers,
+                    "x_n": receivers + 50.0,
+                    "remote_b": True,
+                    "remote_n": False,
+                    "r_ohm": 1.0 / np.arange(1, 11),
+                    "m_mv_v": 5.0,
+                }
+            )
+        )
+    return pd.concat(frames, ignore_index=True)
+
+
+def test_a_declaration_naming_potential_electrodes_sets_aside_only_those_readings():
+    """ZN-L3's injection at A = 1550 m reads 97, 61 and 39 ohm m with M at 1650, 1700 and
+    1750 m, between neighbours of about 200 and 400 ohm m, and misfits there alone; its other
+    seven readings fit and are kept."""
+
+    from mining_pipeline.core.ip.contracts import ExcludedInjection, section_settings
+
+    reason = "Three readings far below their neighbours"
+    settings = section_settings(
+        {
+            "excluded_injections": [
+                {
+                    "line": "ZN-L3",
+                    "current_electrodes_m": [1550],
+                    "potential_electrodes_m": [1650, 1700, 1750],
+                    "reason": reason,
+                }
+            ]
+        }
+    )
+    frame = _two_injections()
+
+    result = assess_readings(frame, settings, line_id="ZN-L3")
+
+    aside = (result.qc_reason == "declared_exclusion").to_numpy()
+    assert result.loc[aside, ["x_a", "x_m"]].to_numpy().tolist() == [
+        [1550.0, 1650.0],
+        [1550.0, 1700.0],
+        [1550.0, 1750.0],
+    ]
+    assert not result.use_dc[aside].any() and not result.use_ip[aside].any()
+    assert (result.declared_exclusion_reason[aside] == reason).all()
+    # The injection's seven other readings stay, as does the neighbouring injection's reading at
+    # the same potential electrodes.
+    assert result.use_dc[~aside].all() and result.use_ip[~aside].all()
+    assert not result.declared_exclusion_reason[~aside].any()
+    assert qc_summary(result)["declared_exclusions"] == [
+        {
+            "lines": [],
+            "current_electrodes_m": [1550.0],
+            "readings": 3,
+            "reason": reason,
+            "potential_electrodes_m": [1650.0, 1700.0, 1750.0],
+        }
+    ]
+
+    # M at 1550 m is read by the injection at 1500 m only, so it does not describe A = 1550 m.
+    stray = ExcludedInjection("ZN-L3", (1550.0,), reason, (1650.0, 1550.0))
+    with pytest.raises(
+        ValueError,
+        match="no reading of the injection at A = 1550 m has its potential electrode at 1550 m",
+    ):
+        assess_readings(frame, InversionSettings(excluded_injections=(stray,)), line_id="ZN-L3")
+    with pytest.raises(ValueError, match="finite M chainages"):
+        ExcludedInjection("ZN-L3", (1550.0,), reason, ())
+
+
+def test_a_whole_injection_is_recorded_and_checkpointed_as_before_potential_electrodes():
+    """Runs record their settings and bind their checkpointed fits to them; a declaration of
+    whole injections must give both as it did before a declaration could name M, so existing
+    runs and checkpoints stay valid."""
+
+    from mining_pipeline.core.ip.checkpoints import fingerprint
+    from mining_pipeline.core.ip.contracts import ExcludedInjection
+
+    whole = InversionSettings(
+        excluded_injections=(ExcludedInjection("ZN-L3", (1550.0,), "current mistyped"),)
+    )
+    record = whole.record()
+    assert record["excluded_injections"] == (
+        {"line": "ZN-L3", "current_electrodes_m": (1550.0,), "reason": "current mistyped"},
+    )
+    assert list(record) == [item.name for item in fields(InversionSettings)]
+
+    single = InversionSettings(
+        excluded_injections=(ExcludedInjection("ZN-L3", (1550.0,), "current mistyped", (1650.0,)),)
+    )
+    assert single.record()["excluded_injections"][0]["potential_electrodes_m"] == (1650.0,)
+    assert fingerprint(single, {}) != fingerprint(whole, {})
+    # A recorded run's settings read back as the settings it ran with.
+    for settings in (whole, single):
+        assert InversionSettings(**settings.record()) == settings
+    volume = Settings3D(excluded_injections=single.excluded_injections)
+    assert Settings3D(**volume.record()) == volume
 
 
 def test_unknown_q_units_do_not_change_chargeability_errors():

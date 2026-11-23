@@ -1,7 +1,7 @@
 """Nine deterministic DC/IP sensitivity scenarios on a common physical mesh."""
 
 import logging
-from dataclasses import asdict, replace
+from dataclasses import replace
 from time import perf_counter
 
 import numpy as np
@@ -142,7 +142,7 @@ def run(
                 "error_scale_factor": noise,
                 "regularization_length_factor": length,
                 "accepted": bool(accepted),
-                "settings": asdict(scenario),
+                "settings": scenario.record(),
                 "dc_fit": fit.dc.metadata,
                 "ip_fit": fit.ip.metadata,
                 "computational_resources": fit.resources,
