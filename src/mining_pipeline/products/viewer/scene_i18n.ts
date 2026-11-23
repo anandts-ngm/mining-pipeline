@@ -375,6 +375,7 @@ const SceneI18n = (() => {
         'about {0} m': 'ойролцоогоор {0} m', 'row {0}': 'мөр {0}', 'Logged intervals ({0})': 'Бүртгэсэн интервал ({0})',
         "{0} m from where the log places the trench's end": 'бүртгэлийн байршуулсан сувгийн төгсгөлөөс {0} m',
         "{0} m from where the log places the trench's start": 'бүртгэлийн байршуулсан сувгийн эхлэлээс {0} m',
+        "{0} m from where the log places chainage {1} m": 'бүртгэлийн байршуулсан сувгийн {1} m зайн цэгээс {0} m',
         'Dug trenches': 'Ухсан суваг', 'Dug trench': 'Ухсан суваг', 'Lithology': 'Чулуулаг',
         'Alteration': 'Хувирал', 'Mineralisation': 'Эрдэсжилт', 'Vein': 'Судал', 'Structure': 'Бүтэц',
         'Left wall': 'Зүүн хана', 'Right wall': 'Баруун хана', 'Both walls': 'Хоёр хана',

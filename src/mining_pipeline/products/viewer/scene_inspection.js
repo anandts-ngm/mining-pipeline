@@ -379,7 +379,8 @@ const SceneInspection = (() => {
                     thickness: row.thickness ?? "—", attitude: attitude(row) || "—", wall: say(TRENCH_WALLS[row.wall]), description: row.description ?? "—", source: `${row.source[0]} | ${row.source[1]} | ${format("row {0}", row.source[2])}` }))
             } };
         const checks = { title: "Georeference checks", rows: georeference.checks.length ? georeference.checks.map((check) => [check.code,
-                format(check.stands_for === "end" ? "{0} m from where the log places the trench's end" : "{0} m from where the log places the trench's start", number(check.recorded_difference_m ?? check.difference_m, 2))]) : [["Check points", say("None")]] };
+                format(check.stands_for === "end" ? "{0} m from where the log places the trench's end" : check.stands_for === "start" ? "{0} m from where the log places the trench's start"
+                    : "{0} m from where the log places chainage {1} m", number(check.recorded_difference_m ?? check.difference_m, 2), number(check.chainage_m, 2))]) : [["Check points", say("None")]] };
         const start = [["CRS", `EPSG:${epsg}`], ["Easting", number(trench.start[0], 1, "m")], ["Northing", number(trench.start[1], 1, "m")], ["Elevation", number(trench.start[2], 1, "m")]];
         const end = [["Easting", number(trench.end[0], 1, "m")], ["Northing", number(trench.end[1], 1, "m")]];
         return { title: trench.id, subtitle: "Dug trench", rows, sections: [intervals, checks, { title: "Start", rows: start }, { title: "End", rows: end }, { title: "Files", rows: trench.files.map((file) => ["File", file]) }] };
