@@ -300,6 +300,7 @@ def parse_base_files(paths: tuple[Path, ...], settings: CampaignSettings | None 
         combined = combined.loc[~rejected].copy()
     if combined.empty:
         raise MagneticCampaignError("base magnetometer QA rejected every field value")
+    combined, transients = _exclude_edge_transients(combined)
     spread = combined.groupby("timestamp_utc")["mag_nt"].agg(
         lambda values: values.max() - values.min()
     )
@@ -325,6 +326,8 @@ def parse_base_files(paths: tuple[Path, ...], settings: CampaignSettings | None 
         "base_sources_rejected": len(set_aside),
         "base_sources_without_valid_records": json.dumps(unusable_sources),
         "base_quality_rejected": quality_rejected,
+        "base_edge_transient_rejected": sum(item["readings"] for item in transients),
+        "base_edge_transients": json.dumps(transients),
         "base_spike_rejected": spike_rejected,
         "base_spike_threshold_nt": spike_threshold,
         "base_qc_retained": len(result),
@@ -338,12 +341,121 @@ def parse_base_files(paths: tuple[Path, ...], settings: CampaignSettings | None 
     return result
 
 
+#: The minutes at each end of a base record's run of readings that are judged for a transient,
+#: and the minutes beside them whose trend they are judged against. The transients seen at Nergui
+#: Undur lasted 12-172 s.
+EDGE_WINDOW_S = 300.0
+EDGE_REFERENCE_S = 300.0
+
+
+def _spike_threshold(values: np.ndarray) -> float:
+    """The departure no diurnal change makes over a few readings: 5 nT, or 20 times the series'
+    reading-to-reading noise where that is larger."""
+
+    noise = _robust_noise(values)
+    return max(5.0, 20.0 * noise) if np.isfinite(noise) else 5.0
+
+
+def _record_runs(time: np.ndarray) -> list[tuple[int, int]]:
+    """The runs of a record's readings (start and stop positions) that no gap of more than a
+    minute, or ten readings, breaks: the instrument was stopped across a longer one."""
+
+    elapsed = np.diff(time)
+    positive = elapsed[elapsed > 0]
+    cadence = float(np.median(positive)) if positive.size else 1.0
+    breaks = np.flatnonzero(elapsed > max(60.0, 10.0 * cadence)) + 1
+    return list(zip(np.r_[0, breaks].tolist(), np.r_[breaks, len(time)].tolist(), strict=True))
+
+
+def _exclude_edge_transients(combined):
+    """The base readings without the transients at the ends of each record's runs, and a record
+    of each transient excluded.
+
+    A GSM-19 base station set up, or packed up, reads tens to hundreds of nanotesla off the field
+    for its first or last minute or two: the sensor settling, or the operator and their equipment
+    beside it. At Nergui Undur most records of September and October 2026 began so, and the
+    starts of the 7 October and 25 September records were applied as daily variation to MAG-L474
+    (up to -281 nT) and MAG-L783 (up to -127 nT); the spike filter, which compares a reading with
+    the median of the ten around it, follows a transient that lasts longer than that. A run of
+    readings lasting at least 15 minutes is judged at each end: the trend of the field over the
+    five minutes beside the end window (a Theil-Sen line, so a spike there does not set it) is
+    extended over the end's five minutes, and every reading from the end up to the last one
+    departing from it by more than the spike threshold is excluded. The threshold is the spike
+    filter's (``_spike_threshold``, 5 nT at Nergui Undur); judged against a trend rather than a
+    level, a steady diurnal change is not taken for a transient, and only a change in the trend
+    within the window could be. The readings a transient covered are then outside the record, or bridged to the next valid base
+    reading, as the gap rules of ``apply_base_correction`` say.
+    """
+
+    from scipy.stats import theilslopes
+
+    keep = np.ones(len(combined), dtype=bool)
+    transients: list[dict] = []
+    identities = combined["base_source_ids"].to_numpy()
+    for identity in sorted(set(identities.tolist())):
+        positions = np.flatnonzero(identities == identity)
+        rows = combined.iloc[positions]
+        order = np.argsort(epoch_seconds(rows["timestamp_utc"]), kind="stable")
+        positions = positions[order]
+        time = epoch_seconds(rows["timestamp_utc"])[order]
+        field = rows["mag_nt"].to_numpy(float)[order]
+        threshold = _spike_threshold(field)
+        for start, stop in _record_runs(time):
+            t, x = time[start:stop], field[start:stop]
+            if t[-1] - t[0] < 2 * EDGE_WINDOW_S + EDGE_REFERENCE_S:
+                continue
+            for edge in ("start", "end"):
+                if edge == "start":
+                    window = t < t[0] + EDGE_WINDOW_S
+                    reference = (t >= t[0] + EDGE_WINDOW_S) & (
+                        t < t[0] + EDGE_WINDOW_S + EDGE_REFERENCE_S
+                    )
+                else:
+                    window = t > t[-1] - EDGE_WINDOW_S
+                    reference = (t <= t[-1] - EDGE_WINDOW_S) & (
+                        t > t[-1] - EDGE_WINDOW_S - EDGE_REFERENCE_S
+                    )
+                if reference.sum() < 3:
+                    continue
+                slope, intercept, *_ = theilslopes(x[reference], t[reference] - t[0])
+                departure = x - (intercept + slope * (t - t[0]))
+                beyond = np.flatnonzero(window & (np.abs(departure) > threshold))
+                if not beyond.size:
+                    continue
+                cut = (
+                    np.arange(0, beyond.max() + 1)
+                    if edge == "start"
+                    else np.arange(beyond.min(), len(t))
+                )
+                keep[positions[start + cut]] = False
+                worst = int(cut[np.argmax(np.abs(departure[cut]))])
+                transients.append(
+                    {
+                        "record": str(rows["base_source"].iloc[0]),
+                        "base_source_ids": str(identity),
+                        "edge": edge,
+                        "readings": len(cut),
+                        "from_utc": _utc_text(t[cut[0]]),
+                        "to_utc": _utc_text(t[cut[-1]]),
+                        "largest_departure_nt": round(float(departure[worst]), 2),
+                        "threshold_nt": threshold,
+                        "trend_nt_per_minute": round(float(slope) * 60.0, 3),
+                    }
+                )
+    return combined.loc[keep], transients
+
+
+def _utc_text(seconds: float) -> str:
+    import pandas as pd
+
+    return pd.Timestamp(seconds, unit="s", tz="UTC").isoformat()
+
+
 def _despike_base_series(frame):
     """Remove isolated base excursions while preserving genuine slow diurnal change."""
 
     result = frame.sort_values("timestamp_utc").reset_index(drop=True).copy()
-    noise = _robust_noise(result["mag_nt"].to_numpy(float))
-    threshold = max(5.0, 20.0 * noise) if np.isfinite(noise) else 5.0
+    threshold = _spike_threshold(result["mag_nt"].to_numpy(float))
     elapsed = result["timestamp_utc"].diff().dt.total_seconds()
     positive = elapsed[elapsed > 0]
     cadence = float(positive.median()) if not positive.empty else 1.0
