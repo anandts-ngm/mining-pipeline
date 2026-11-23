@@ -58,8 +58,9 @@ def test_missing_configured_browser_does_not_fall_back(tmp_path, monkeypatch):
 
 def test_the_depth_range_spans_the_scene_and_keeps_its_precision_close_in(tmp_path):
     """The far plane lies just past the scene's farthest corner from the eye, and the near plane
-    within a ten thousandth of it, never more than half the camera's distance: a camera
-    20 m from a point of a 14 km scene keeps depth resolved to centimetres a kilometre away."""
+    within a ten thousandth of it or half the eye's distance from the scene's box, never more
+    than half the camera's distance: a camera 20 m from a point of a 14 km scene keeps depth
+    resolved to centimetres a kilometre away."""
 
     node = require_node("depth range")
     source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_camera.js"
@@ -76,9 +77,10 @@ const step=z=>z*z*(r.far-r.near)/(r.far*r.near*2**24);
 assert.ok(step(1000)<0.05, String(step(1000)));
 // Closer than the near plane's floor, the near plane stays at half the distance.
 r=SceneCamera.depthRange([100,100,50],corners,0.2);assert.ok(Math.abs(r.near-0.1)<1e-12);
-// Far out the far plane follows the eye and nothing is cut off.
+// Far out the far plane follows the eye and nothing is cut off, and the near plane goes out to
+// half the eye's height above the box, the nearest anything drawn can be.
 r=SceneCamera.depthRange([7000,3500,90000],corners,90000);
-assert.ok(r.far>=Math.hypot(7000,3500,90800)*1.0499 && r.near===90);
+assert.ok(r.far>=Math.hypot(7000,3500,90800)*1.0499 && r.near===(90000-500)/2);
 // A box with no finite corner still gives a usable range.
 r=SceneCamera.depthRange([0,0,0],[[NaN,0,0]],5);assert.ok(r.far>=10 && r.near>0 && r.near<=2.5);
 """
