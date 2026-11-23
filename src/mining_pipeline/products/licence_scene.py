@@ -214,17 +214,33 @@ MAGNETIC_SURVEYS = (
 )
 
 
+def _grid_content(product: str, grid: np.ndarray, transform, crs) -> str:
+    """A digest of what a magnetic grid shows: its product, its cells (missing cells as NaN) and
+    where they lie."""
+
+    import hashlib
+
+    digest = hashlib.sha256()
+    digest.update(product.encode())
+    digest.update(str(grid.shape).encode())
+    digest.update(np.ascontiguousarray(grid, dtype="<f8").tobytes())
+    digest.update(repr(tuple(transform)[:6]).encode())
+    digest.update(str(crs.to_wkt() if crs is not None else "").encode())
+    return digest.hexdigest()
+
+
 def magnetic_field_drapes(run: Path, label: str, seen: set[str] | None = None) -> list[dict]:
     """The ground images of the 2-D grids a magnetics run wrote (``MAGNETIC_DRAPE_GRIDS``) from
     its first gridded survey (``MAGNETIC_SURVEYS``), each in its quantity's palette and stretch as
     the magnetics package draws it (``magnetic_grids.scale``) and named by its quantity, unit,
     survey and run. A grid whose content ``seen`` already holds (the same field another run of
-    the view wrote, as each area's 3-D run writes the licence's walking grids again) is drawn
-    once, from the first run given."""
+    the view wrote, as each area's 3-D run and a licence-wide 3-D run write the licence's walking
+    grids again) is drawn once, from the first run given. Content is the grid's cells, their
+    georeferencing and the product, not the file's bytes: runs of different code write the same
+    cells under different metadata tags."""
 
     import rasterio
 
-    from mining_pipeline.core.datasets.fingerprints import sha256_file
     from mining_pipeline.core.magnetics.interpretation import grid_product
     from mining_pipeline.products import magnetic_grids
 
@@ -254,13 +270,13 @@ def magnetic_field_drapes(run: Path, label: str, seen: set[str] | None = None) -
     )
     found = []
     for product, path in grids.items():
-        digest = sha256_file(path)
-        if digest in seen:
-            continue
-        seen.add(digest)
         with rasterio.open(path) as source:
             grid = source.read(1, masked=True).filled(np.nan).astype(float)
             bounds = source.bounds
+            digest = _grid_content(product, grid, source.transform, source.crs)
+        if digest in seen:
+            continue
+        seen.add(digest)
         scale = magnetic_grids.scale(product, grid)
         described = grid_product(product)
         extent = [bounds.left, bounds.bottom, bounds.right, bounds.top]

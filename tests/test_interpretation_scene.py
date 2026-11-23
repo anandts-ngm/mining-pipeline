@@ -488,6 +488,8 @@ def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_
                 crs=f"EPSG:{EPSG}", transform=from_origin(WEST, SOUTH + 60, 10, 10),
             ) as target:  # fmt: skip
                 target.write(grid, 1)
+                # Runs of different code write the same cells under different tags.
+                target.update_tags(PRODUCER=run)
     seen: set[str] = set()
     drapes = magnetic_field_drapes(tmp_path / "licence", "mag-r1", seen)
     assert [drape["name"] for drape in drapes] == [
@@ -504,7 +506,7 @@ def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_
     assert drapes[1]["legend"]["minimum"] == pytest.approx(expected.minimum)
     # Cells without a value are clear.
     assert _image(drapes[0])[0, 0, 3] == 0 and _image(drapes[0])[1, 1, 3] == 255
-    # The area run wrote the same grids again: nothing more is drawn.
+    # The area run wrote the same cells again, in files whose bytes differ: nothing more is drawn.
     assert magnetic_field_drapes(tmp_path / "area", "mag-r2", seen) == []
     # Every grid is drawn at its own cell, each drawn whole close up and averaged far off.
     for drape in drapes:
@@ -1125,11 +1127,11 @@ def test_a_shell_is_drawn_as_the_closed_solid_its_model_resolves(tmp_path):
         points, faces = half["doi_solid"]
         assert len(faces) and points[:, 0].max() < edge + 20.0
         assert half["inside_doi_fraction"] == pytest.approx(whole["inside_doi_fraction"], abs=0.1)
-    # Each inversion opens with its susceptibility shell at 0.01 SI, shown although its
-    # campaign keeps it from planning; its other shells open hidden.
-    from mining_pipeline.engine.workflows.interpretation_scene import SceneSpec
+    # A level a view declares shown opens shown although its campaign keeps it from planning;
+    # the inversion's other shells open hidden.
+    from mining_pipeline.engine.workflows.interpretation_scene import MagneticShell
 
-    open_shells(shells, SceneSpec.model_fields["magnetic_shells"].default)
+    open_shells(shells, (MagneticShell(quantity="susceptibility", level_si=0.01, shown=True),))
     opened = [shell for shell in shells if shell["visible_default"]]
     assert [(shell["level_kind"], shell["level"]) for shell in opened] == [("absolute", 0.01)]
     assert opened[0]["shown_despite_exclusion"] is True
@@ -1375,18 +1377,14 @@ def test_the_view_opens_on_all_chargeability_and_its_declared_magnetic_levels():
         (weak, "susceptibility", "absolute", None, 0.05),
     ]
     assert len(shells) == 4 + len(ip)
-    # Every magnetic level the standard lists opens shown.
-    assert all(level.shown for level in levels)
+    # Every magnetic level the standard lists opens hidden, one click away.
+    assert not any(level.shown for level in levels)
     assert described(s for s in shells if s["visible_default"]) == [
-        (mag, "mvi_amplitude", "absolute", None, 0.01),
-        (mag, "susceptibility", "absolute", None, 0.01),
-        (mag, "susceptibility", "absolute", None, 0.05),
         ("ip-r1: IP_3D", "chargeability", "percentile", 90.0, 12.0),
         ("ip-r1: IP_3D", "chargeability", "percentile", 97.0, 18.0),
         ("ip-r1: IP_3D", "chargeability", "absolute", None, 15.0),
         ("ip-r1: IP_3D_Classes", "chargeable_conductive", "absolute", None, 1.0),
         ("ip-r1: IP_3D_Classes", "chargeable_resistive", "absolute", None, 1.0),
-        (weak, "susceptibility", "absolute", None, 0.05),
     ]
     assert all(s.get("shown_despite_exclusion") for s in shells if s["visible_default"])
     assert described(s for s in shells if s["leading"]) == [
@@ -1683,8 +1681,13 @@ def _area_view(
     declared = {
         "project": "Area licence", "epsg": IP_EPSG, "terrain": "terrain.tif",
         "boundary": "licence.gpkg", "elements": ["Cu"], "margin_m": 50.0, "terrain_cells": 32,
+        "magnetic_shells": [{"quantity": "susceptibility", "level_si": 0.01, "shown": True},
+                            {"quantity": "susceptibility", "level_si": 0.05, "shown": False},
+                            {"quantity": "mvi_amplitude", "level_si": 0.01, "shown": False}],
                 "standard_exceptions": {"margin_m": "a small test licence", "terrain_cells": "a small test terrain",
-                                        "elements": "the test samples hold Cu alone"},
+                                        "elements": "the test samples hold Cu alone",
+                                        "magnetic_shells": "a test view that opens one magnetic level, so the "
+                                        "tree's switches are checked on a shown shell"},
         "geology": [
             {"title": "South map", "path": "south_map.gpkg", "layer": "geology",
              "unit": "unit_code", **({"area": "South"} if areas else {})}
@@ -2026,7 +2029,7 @@ def test_the_view_cuts_an_ip_solid_at_its_judged_doi_and_contours_it_finely_howe
 
 
 def test_a_run_the_view_declares_hidden_opens_hidden_whatever_its_levels():
-    from mining_pipeline.engine.workflows.interpretation_scene import SceneSpec
+    from mining_pipeline.engine.workflows.interpretation_scene import MagneticShell
     from mining_pipeline.products.licence_scene import open_shells
 
     def shell(scope, run_id):
@@ -2044,7 +2047,8 @@ def test_a_run_the_view_declares_hidden_opens_hidden_whatever_its_levels():
 
     area = shell("nkh-mag-3d-altan-jim-r1: block_GROUND_A", "nkh-mag-3d-altan-jim-r1")
     licence = shell("nkh-mag-3d-licence-r4: block_GROUND_B01", "nkh-mag-3d-licence-r4")
-    levels = SceneSpec.model_fields["magnetic_shells"].default
+    # A level declared shown, so the hiding is what keeps the licence-wide shell from opening.
+    levels = (MagneticShell(quantity="susceptibility", level_si=0.01, shown=True),)
     basis = "licence-wide model over the area models; one click away"
 
     open_shells([area, licence], levels, {"nkh-mag-3d-licence-*": basis})

@@ -554,17 +554,17 @@
           {
             "quantity": "susceptibility",
             "level_si": 0.01,
-            "shown": true
+            "shown": false
           },
           {
             "quantity": "susceptibility",
             "level_si": 0.05,
-            "shown": true
+            "shown": false
           },
           {
             "quantity": "mvi_amplitude",
             "level_si": 0.01,
-            "shown": true
+            "shown": false
           }
         ],
         "trench_dimensions": {
@@ -576,7 +576,7 @@
       "basis": {
         "deposit_body_opening_bayes_factor": "Owner's decision of 23 November 2026, replacing the opening on each area's first-ranked body: a deposit-hypothesis body opens shown when its leading deposit model (the model the run ranks highest other than barren ground) has a Bayes factor against barren ground of at least 20 and the run ranks a deposit model, not barren ground, first for it; every body that does opens shown, however many share an area, and every other opens hidden with its rank kept as its label. 20 is where strong evidence begins on the scale of Kass and Raftery (1995, Bayes factors, Journal of the American Statistical Association 90(430): 773-795, section 3.2): a Bayes factor of 1 to 3 is not worth more than a bare mention, 3 to 20 positive, 20 to 150 strong and above 150 very strong. The factor is the run's, from the catalogue's drafted likelihoods alone; it is not the probability that a deposit exists.",
         "trench_dimensions": "Judgement: a trench whose log records no dug depth or floor width is drawn 1.0 m deep and 1.0 m wide, a hand-dug exploration trench's usual size, and its details and legend say the value is the default. No published value applies to an unrecorded trench; the logs read so far record 2.0 m walls and 1.3 m floors on Nergui Undur's 2026 machine-dug trenches and 0.38 to 1.0 m floors but no depth on Altan Jim's hand-dug channels.",
-        "magnetic_shells": "Owner's decision of 12 November 2026: each magnetic model lists only its susceptibility at 0.01 SI, its susceptibility at 0.05 SI and its magnetisation amplitude at 0.01 SI. Owner's decision of 23 November 2026: every listed level is shown when the view opens (\"by default all magnetics bodies are turned on\"), replacing the 12 November opening, which showed only the susceptibility at 0.01 SI; the levels themselves are unchanged. Fixed levels in SI read alike in every model, area and licence, where a percentile shell is relative to its own model: 0.01 SI is magnetite-bearing rock, 0.05 SI a strongly magnetite-rich core. A model with no shell at a level shows nothing there and says so; its other shells stay in its run, its package and their QGIS projects.",
+        "magnetic_shells": "Owner's decision of 12 November 2026: each magnetic model lists only its susceptibility at 0.01 SI, its susceptibility at 0.05 SI and its magnetisation amplitude at 0.01 SI. Owner's decision of 23 November 2026: every listed level opens hidden (\"lets turn off magnetics bodies default on the 3d view\"), each one click away under Geophysics, Magnetics; this replaces the 12 November opening, which showed the susceptibility at 0.01 SI, and an opening of earlier on 23 November that showed every level. The levels themselves are unchanged. Fixed levels in SI read alike in every model, area and licence, where a percentile shell is relative to its own model: 0.01 SI is magnetite-bearing rock, 0.05 SI a strongly magnetite-rich core. A model with no shell at a level shows nothing there and says so; its other shells stay in its run, its package and their QGIS projects.",
         "margin_m": "The view draws 500 m of ground around the licence, the margin the magnetic inversions model around a declared area.",
         "terrain_cells": "No fixed count: the ground mesh takes the terrain raster's own cell, one node per raster column and row over the view (19.6 by 27.8 m on Nudengiin Khar's GEDTM30 of 0.00025 degrees, 142,896 nodes, where 256 nodes a side gave 48 by 25 m facets), so every image draped on it follows all the relief the raster resolves. Judgement: it is coarsened evenly only beyond 262,144 nodes (bodies.MAX_TERRAIN_VERTICES), which keeps the ground within about 6.3 MB of the page. A licence that declares a count names it under standard_exceptions.",
         "elements": "Owner's decision of 11 November 2026: the view's surface and drill-hole elements are the union of the licences' sets, Cu Zn Pb Mo Au As Fe, drawn where a population reports them and the laboratory gate lets a pXRF element through."
