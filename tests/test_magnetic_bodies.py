@@ -631,7 +631,7 @@ def test_scene_carries_part_measurements_a_ground_grid_and_coordinate_labels(tmp
     assert "Ground grid and coordinates" in html and "Depth-to-top droppers" in html
     # The bearing describes surface geometry; geological strike is not established by PCA.
     assert "strikeVerts" in html and "Geometric long-axis bars and bearing" in html
-    assert "strike_azimuth_deg" in payload and "&deg;" in html
+    assert "strike_azimuth_deg" in payload and "°" in html
     # One button clears both panels away, and it stays on screen so they can come back.
     assert 'id="toggle"' in html and "Hide panels" in html and "Show panels" in html
 
