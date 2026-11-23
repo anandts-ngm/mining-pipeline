@@ -424,10 +424,20 @@ SOLID_SMOOTHING_CELLS = 1.0
 #: Cells kept around the masked model when its grid is cut for contouring: the Gaussian of one
 #: cell a percentile level is smoothed with reads four cells (four standard deviations) away.
 CROP_MARGIN_CELLS = 4
+#: How a solid is cut where the resolved ground ends (the depth of investigation, the ground, the
+#: core depth and the footprint): ``cells``, at the last sample inside, so the cut faces step with
+#: the contouring grid; or ``interpolated``, where each limit falls between the samples, read
+#: linearly between them as the model's values are, so the cut faces slope as the limits do.
+SOLID_CUTS = ("cells", "interpolated")
 
 
 def doi_solids(
-    shells: Sequence[dict], terrain, *, magnetic: float | None = None, ip: float | None = None
+    shells: Sequence[dict],
+    terrain,
+    *,
+    magnetic: float | None = None,
+    ip: float | None = None,
+    cut: str = "cells",
 ) -> None:
     """Give each shell the closed solid its model makes inside its depth of investigation.
 
@@ -457,13 +467,25 @@ def doi_solids(
     blanked cell counts as below the level, so the solid closes where the resolved ground ends,
     as the shell closes at the ground, and around a held cell, which is unknown.
 
+    With ``cut`` ``interpolated`` (:data:`SOLID_CUTS`) the solid is instead the surface where the
+    least of five margins, each measured in the contouring grid's samples, is nil: the model's
+    value above the level, the DOI index below the level it is judged at, the height below the
+    ground, the height above the core depth and the distance inside the footprint. Each is read
+    linearly between the samples, so a solid cut by the ground follows it and one cut by the depth
+    of investigation follows the index, where the ``cells`` cut steps at the last sample inside;
+    the values, the levels and what counts as resolved are the same, and the voxel shares are
+    counted on the cells either way.
+
     The shell stays the run's and gains its solid (``doi_solid``, points and triangles, empty
     where nothing above the level is resolved), how the solid was drawn (``doi_solid_surface``:
     how many times finer than the cells it was contoured, the Gaussian the model was smoothed by
-    in cells and the Taubin pass its surface took, none for a model as inverted), the share of
-    its voxels above the level that are resolved and the index and level it was judged by. A
-    shell whose model is not at hand gains nothing.
+    in cells, the Taubin pass its surface took, none for a model as inverted, and the cut where it
+    is ``interpolated``), the share of its voxels above the level that are resolved and the index
+    and level it was judged by. A shell whose model is not at hand gains nothing.
     """
+
+    if cut not in SOLID_CUTS:
+        raise ValueError(f"a solid is cut by {' or '.join(SOLID_CUTS)}, not {cut!r}")
 
     import pyvista as pv
     from shapely import wkt
@@ -483,6 +505,7 @@ def doi_solids(
         sizes = np.cbrt(np.abs(np.asarray(volumes.cell_data["Volume"], float)))
         painted: dict[tuple, tuple] = {}
         contoured: dict[tuple, tuple] = {}
+        limits: dict[tuple, tuple] = {}
         for shell in group:
             quantity = str(shell.get("quantity") or "").casefold()
             values_field = shell.get("quantity_field") or QUANTITY_FIELDS.get(quantity)
@@ -536,16 +559,18 @@ def doi_solids(
                     centres[active], widths, index, cell=spacing, lattice=(origin, grid.shape)
                 )[0]
                 footprint = None if outline is None else wkt.loads(outline)
+                unmasked = grid
                 grid = bodies.mask_above_terrain(grid, origin, spacing, terrain)
                 grid = bodies.mask_outside_core(grid, origin, spacing, terrain, depth, footprint)
                 # Painted whole, a model spans its padding, and the grid was too large to be
                 # contoured on finer samples (REFINED_SAMPLES): the solids were contoured on the
                 # cells and the surface pass shrank thin bodies to a fraction of the cells above
                 # their level. Only the cells inside the masks can be wrapped.
-                grid, origin, (doi,) = bodies.crop_to_finite(
-                    grid, origin, spacing, doi, margin=CROP_MARGIN_CELLS
+                grid, origin, (doi, unmasked) = bodies.crop_to_finite(
+                    grid, origin, spacing, doi, unmasked, margin=CROP_MARGIN_CELLS
                 )
                 painted[key] = (grid, np.isfinite(doi) & (doi <= level), origin, spacing)
+                limits[key] = (unmasked, doi, footprint, depth, level)
             grid, resolved, origin, spacing = painted[key]
             smoothing = 0.0 if as_inverted else SOLID_SMOOTHING_CELLS
             refine = SOLID_REFINE if grid.size * SOLID_REFINE**3 <= REFINED_SAMPLES else 1
@@ -558,9 +583,27 @@ def doi_solids(
                 )
             whole, fine_kept, fine_origin, fine = contoured[key, as_inverted]
             above = np.isfinite(whole) & (whole >= contour)
-            surface = bodies.extract_isosurface(
-                fine_kept, fine_origin, fine, contour, smooth=not as_inverted
-            )
+            if cut == "interpolated":
+                unmasked, index_grid, footprint, depth, judged = limits[key]
+                margin = _cut_margin(
+                    bodies.smooth_grid(unmasked, smoothing),
+                    index_grid,
+                    contour,
+                    judged,
+                    origin,
+                    spacing,
+                    refine,
+                    terrain,
+                    depth,
+                    footprint,
+                )
+                surface = bodies.extract_isosurface(
+                    margin, *margin_frame(origin, spacing, refine), 0.0, smooth=not as_inverted
+                )
+            else:
+                surface = bodies.extract_isosurface(
+                    fine_kept, fine_origin, fine, contour, smooth=not as_inverted
+                )
             shell["doi_solid"] = (
                 (np.asarray(surface.points, float), surface.faces.reshape(-1, 4)[:, 1:])
                 if surface is not None
@@ -568,12 +611,77 @@ def doi_solids(
             )
             shell["doi_solid_surface"] = surface_smoothing(
                 smoothing, smoothed_surface=not as_inverted, refine=refine
-            )
+            ) | ({"cut": cut} if cut != "cells" else {})
             shell["inside_doi_fraction"] = (
                 float((above & resolved).sum()) / float(above.sum()) if above.any() else 0.0
             )
             shell["inside_doi_basis"] = f"{field} at most {level:g}"
         del mesh
+
+
+def margin_frame(origin, cell: float, refine: int) -> tuple[tuple[float, ...], float]:
+    """The origin and spacing of a grid ``refine`` times finer than one of ``cell`` at
+    ``origin`` (``bodies.refine_grid``'s): its first sample at the first cell's centre."""
+
+    shift = (cell - cell / refine) / 2.0 if refine > 1 else 0.0
+    return tuple(float(value) + shift for value in origin), cell / refine
+
+
+def _cut_margin(
+    values, index, level, judged, origin, cell, refine, terrain, depth, footprint
+) -> np.ndarray:
+    """The least of a solid's five margins at every sample of the grid ``refine`` times finer
+    than ``values`` (``doi_solids`` with ``cut`` ``interpolated``), each in samples: positive
+    inside the solid, nil on its surface, blank where the model holds no value.
+
+    The value and the DOI index are interpolated between the cell centres and divided by the
+    steepest change of each from one sample to the next about the sample (itself and its
+    neighbours), so each reads as the distance in samples to where it meets its level, as the
+    heights and the distance inside the footprint do (metres divided by the sample spacing), and
+    both ends of an edge it crosses its level on take one divisor, which keeps the crossing where
+    the values put it. Where two margins meet, the surface takes the lesser, as the intersection
+    of the two solids. A field that hardly changes (a DOI index flat across the resolved ground)
+    is far from its level everywhere and never undercuts another margin; divided by a fixed step
+    instead, it would draw the surface off the ground it crosses.
+    """
+
+    from scipy import ndimage
+    from shapely import contains_xy, distance, points
+
+    from mining_pipeline.core.magnetics import bodies
+
+    fine_values = bodies.refine_grid(values, origin, cell, refine)[0]
+    fine_index = bodies.refine_grid(index, origin, cell, refine)[0]
+    start, fine = margin_frame(origin, cell, refine)
+
+    def in_samples(margin: np.ndarray) -> np.ndarray:
+        slope = np.sqrt(sum(step**2 for step in np.gradient(np.nan_to_num(margin))))
+        steepest = ndimage.maximum_filter(slope, size=3, mode="nearest")
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return margin / np.maximum(steepest, 1e-12)
+
+    margins = [in_samples(fine_values - level), in_samples(judged - fine_index)]
+    nz, ny, nx = fine_values.shape
+    # Each sample stands at the middle of its own cell of the finer grid, as the contouring
+    # places it (`bodies.extract_isosurface`).
+    xs = start[0] + (np.arange(nx) + 0.5) * fine
+    ys = start[1] + (np.arange(ny) + 0.5) * fine
+    zs = start[2] + (np.arange(nz) + 0.5) * fine
+    xx, yy = np.meshgrid(xs, ys)
+    ground = np.asarray(terrain(xx.ravel(), yy.ravel()), dtype=float).reshape(ny, nx)
+    margins.append((ground[None, :, :] - zs[:, None, None]) / fine)
+    if depth is not None:
+        margins.append((zs[:, None, None] - (ground[None, :, :] - float(depth))) / fine)
+    if footprint is not None and not footprint.is_empty:
+        flat = points(xx.ravel(), yy.ravel())
+        inside = contains_xy(footprint, xx.ravel(), yy.ravel())
+        reach = distance(footprint.boundary, flat) * np.where(inside, 1.0, -1.0)
+        margins.append(np.broadcast_to(reach.reshape(ny, nx)[None, :, :] / fine, fine_values.shape))
+    # A blank margin (no model value, no ground height) leaves the sample outside every solid.
+    least = margins[0]
+    for margin in margins[1:]:
+        least = np.minimum(least, margin)
+    return least
 
 
 def name_fits(shells: Sequence[dict], run: Path) -> None:
@@ -967,7 +1075,8 @@ def doi_trace(depths: np.ndarray, doi_depths: np.ndarray) -> np.ndarray:
 
 
 def line_overlay(lines: Sequence[Any]) -> dict | None:
-    """The IP lines as labelled ground ribbons."""
+    """The IP lines as labelled ground ribbons, whose labels the page ranks as lines' names
+    (``label_role``), after the areas' and the deposit bodies'."""
 
     rings = [
         {
@@ -986,6 +1095,7 @@ def line_overlay(lines: Sequence[Any]) -> dict | None:
         "name": "IP lines",
         "title": "IP lines",
         "role": "observation",
+        "label_role": "line",
         "classes": [{"key": "line", "label": "DC/IP line", "colour": colour, "count": len(rings)}],
         "rings": rings,
         "visible_default": True,
@@ -993,7 +1103,8 @@ def line_overlay(lines: Sequence[Any]) -> dict | None:
 
 
 def outline_overlay(name: str, outlines: Sequence[tuple[str, Any]], colour: str) -> dict | None:
-    """Named outlines (the areas a package draws) as ground ribbons, one class per outline."""
+    """Named outlines (the areas a package draws) as ground ribbons, one class per outline,
+    whose labels the page ranks as areas' names (``label_role``), above every other label."""
 
     from mining_pipeline.products.scene_compose import outline_rings
 
@@ -1020,6 +1131,7 @@ def outline_overlay(name: str, outlines: Sequence[tuple[str, Any]], colour: str)
         "name": name,
         "title": name,
         "role": "interpretation",
+        "label_role": "area",
         "classes": classes,
         "rings": rings,
         "visible_default": True,

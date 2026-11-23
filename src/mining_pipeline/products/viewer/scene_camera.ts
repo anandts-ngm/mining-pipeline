@@ -8,8 +8,19 @@ const SceneCamera = (() => {
     function create(span: number) {
         if (!Number.isFinite(span) || span <= 0) throw Error('Camera span must be positive');
         let yaw: number, pitch: number, target: number[], distance: number;
+        // Where on the screen the point the camera turns about is drawn, in normalised device
+        // coordinates from the middle (a lens shifted across the image, as a view camera's is):
+        // the view frames a licence in the part of the screen no panel covers while it still
+        // turns about the licence's own middle.
+        let shift: [number, number];
+        // Where reset returns the camera to: the oblique view of the whole span until the page
+        // keeps the view it opens on (``keepHome``).
+        let home = {yaw: 0.6, pitch: 0.9, target: [0, 0, 0], distance: span*1.6, shift: [0, 0] as [number, number]};
         function reset() {
-            yaw=0.6;pitch=0.9;target=[0,0,0];distance=span*1.6;
+            yaw=home.yaw;pitch=home.pitch;target=home.target.slice();distance=home.distance;shift=[home.shift[0],home.shift[1]];
+        }
+        function keepHome() {
+            home = {yaw, pitch, target: target.slice(), distance, shift: [shift[0], shift[1]]};
         }
         function rotate(dx: number, dy: number) {
             if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
@@ -69,7 +80,7 @@ const SceneCamera = (() => {
         // coordinates (-1..1, y up) of a viewport ``aspect`` wide per unit of height.
         function pointAt(ndcX: number, ndcY: number, aspect: number) {
             if (![ndcX, ndcY, aspect].every(Number.isFinite) || aspect <= 0) return null;
-            const m=view(), half=Math.tan(FOV/2)*distance, x=ndcX*aspect*half, y=ndcY*half;
+            const m=view(), half=Math.tan(FOV/2)*distance, x=(ndcX-shift[0])*aspect*half, y=(ndcY-shift[1])*half;
             return target.map((value,i)=>value+m[i*4]*x+m[i*4+1]*y);
         }
         // A preset turns the camera about the point it looks at: yaw 0 looks north, pi/2 east;
@@ -88,8 +99,51 @@ const SceneCamera = (() => {
             if (point.length !== 3 || !point.every(Number.isFinite)) return;
             target=point.slice();
         }
+        // Frame sets of points (scene-relative, displayed metres) without turning: each set's
+        // width and height on the screen at most its ``fill`` of the screen rectangle ``rect``
+        // (normalised device coordinates west, south, east and north, y up) of a viewport
+        // ``aspect`` wide per unit of height, the tightest at it, and the sets together in the
+        // middle of the rectangle. The camera turns about the middle of their box; perspective
+        // makes a point's place on the screen depend on how far off it is, so the distance is
+        // corrected until the framing holds, and the lens is then shifted to put them in the
+        // rectangle's middle.
+        function fit(sets: {points: number[][]; fill: number}[], aspect: number, rect: [number, number, number, number]) {
+            const used = sets.filter(set => set.points.length && set.fill > 0 && set.points.every(p => p.length === 3 && p.every(Number.isFinite)));
+            if (!used.length || !(aspect > 0) || !rect.every(Number.isFinite) || !(rect[2] > rect[0]) || !(rect[3] > rect[1])) return;
+            const all = used.flatMap(set => set.points), lo = [0, 1, 2].map(i => Math.min(...all.map(p => p[i]))), hi = [0, 1, 2].map(i => Math.max(...all.map(p => p[i])));
+            target = lo.map((value, i) => (value + hi[i]) / 2);
+            distance = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], 1) * 1.6;
+            const lens = 1 / Math.tan(FOV / 2);
+            // Each set's extent on the screen with the lens unshifted, and theirs together.
+            const extents = () => {
+                const m = view(), out: number[][] = [];
+                for (const set of used) {
+                    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+                    for (const p of set.points) {
+                        const vx = m[0]*p[0]+m[4]*p[1]+m[8]*p[2]+m[12], vy = m[1]*p[0]+m[5]*p[1]+m[9]*p[2]+m[13], vz = m[2]*p[0]+m[6]*p[1]+m[10]*p[2]+m[14];
+                        if (vz > -1e-6 * distance) return null;
+                        const nx = lens / aspect * vx / -vz, ny = lens * vy / -vz;
+                        x0 = Math.min(x0, nx); x1 = Math.max(x1, nx); y0 = Math.min(y0, ny); y1 = Math.max(y1, ny);
+                    }
+                    out.push([x0, y0, x1, y1]);
+                }
+                return out;
+            };
+            for (let step = 0; step < 60; step++) {
+                const boxes = extents();
+                if (!boxes) { distance *= 2; continue; }
+                const scale = Math.max(...boxes.map(([x0, y0, x1, y1], k) => Math.max((x1 - x0) / ((rect[2] - rect[0]) * used[k].fill), (y1 - y0) / ((rect[3] - rect[1]) * used[k].fill))));
+                if (!(scale > 0)) break;
+                distance *= scale;
+                if (Math.abs(scale - 1) < 1e-5) break;
+            }
+            const boxes = extents();
+            if (!boxes) { shift = [0, 0]; return; }
+            const x0 = Math.min(...boxes.map(b => b[0])), y0 = Math.min(...boxes.map(b => b[1])), x1 = Math.max(...boxes.map(b => b[2])), y1 = Math.max(...boxes.map(b => b[3]));
+            shift = [(rect[0] + rect[2] - x0 - x1) / 2, (rect[1] + rect[3] - y0 - y1) / 2];
+        }
         reset();
-        return {view, rotate, pan, zoom, pointAt, reset, orient, frame, lookAt, get distance() { return distance; },
+        return {view, rotate, pan, zoom, pointAt, reset, keepHome, orient, frame, lookAt, fit, get distance() { return distance; }, get shift() { return [shift[0], shift[1]] as [number, number]; },
             get yaw() { return yaw; }, get pitch() { return pitch; }, get target() { return target.slice(); }, fov: FOV};
     }
     // The near and far planes for a camera ``distance`` from its pivot with its eye at ``eye``,

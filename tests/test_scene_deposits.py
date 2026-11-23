@@ -456,7 +456,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const around=j=>S.bodies.map((_,i)=>i).filter(i=>(S.bodies[i].deposit_bodies||[]).includes(S.bodies[j].node_id));
   const chargeable=around(top),magnetic=around(other);
   result.opening=[chargeable.map(i=>visible[i]),chargeable.map(bodyOpacity),magnetic.map(bodyOpacity)];
-  result.labels=[...document.querySelectorAll('#labels .deposit')].map(l=>l.textContent);
+  result.labels=[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent,l.title]);
   result.legend=document.getElementById('legend-layers').textContent;
   inspector.inspect('body:'+top);
   result.details=document.getElementById('feature-inspector').textContent;
@@ -474,7 +474,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
 def test_the_page_lists_the_bodies_by_rank_opens_the_strong_and_describes_each(tmp_path):
     """In the page the bodies are listed under Deposit hypotheses, not among the inversions, by
     rank with their leading model and weight; the body whose evidence reaches the view's
-    threshold is shown, solid and labelled, inside its inversion's translucent shells, the other
+    threshold is shown, solid and labelled by its rank and its leading model's short name (the
+    full name and weight its label's hover), inside its inversion's translucent shells, the other
     a tick away; the legend names them, and a
     body's details give its rank, the run's ranking with Bayes factors and weights, and the model
     it was drawn from."""
@@ -503,7 +504,9 @@ def test_the_page_lists_the_bodies_by_rank_opens_the_strong_and_describes_each(t
     assert chargeable == [pytest.approx(0.4)] * len(chargeable) and set(magnetic) == {1}
     assert result["magneticAfter"] == [pytest.approx(0.4)] * len(magnetic)
     assert result["chargeableAfter"] == [False, [1] * len(chargeable)]
-    assert result["labels"] == ["#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.64"]
+    assert result["labels"] == [
+        ["#1 Porphyry Cu-Mo", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.64"]
+    ]
     assert "Deposit-hypothesis bodies (1)" in result["legend"]
     for words in (
         "Deposit-hypothesis body",

@@ -72,7 +72,9 @@ const SceneTransparency = (() => {
                 if (supported && (w !== width || h !== height)) allocate(w, h);
                 gl.bindFramebuffer(gl.FRAMEBUFFER, supported ? targets[0].framebuffer : null);
                 gl.viewport(0, 0, w, h); gl.depthMask(true); gl.enable(gl.DEPTH_TEST);
-                gl.clearColor(.06,.08,.1,1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+                // The stencil marks, frame by frame, where something other than the ground is
+                // drawn (scene_page draw), so it starts clear.
+                gl.clearColor(0,0,0,1); gl.clearStencil(0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
             },
             blend(drawPass: (pass: number) => void) {
                 const previous = gl.getParameter(gl.CURRENT_PROGRAM);

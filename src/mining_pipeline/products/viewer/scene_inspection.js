@@ -23,6 +23,21 @@ const SceneInspection = (() => {
         const lead = deposit.leading;
         return `#${deposit.rank} ${deposit.body} · ${lead ? `${say(lead.label)} · ${format("weight {0}", lead.relative_weight.toFixed(2))}` : say("no deposit model ranked")}`;
     }
+    // The short name of each deposit model of the catalogue (config/methodology/deposit_models.json,
+    // by its key), which a body's label in the scene carries: the catalogue's full name is a
+    // sentence that no label at licence scale has room for, and stays on the label's hover and
+    // in the body's details. A model this table lacks is named in full.
+    const SHORT_MODEL_NAMES = {
+        porphyry_cu_mo: "Porphyry Cu-Mo", porphyry_mo: "Porphyry Mo", buried_intrusion: "Buried intrusion",
+        cu_au_skarn: "Cu skarn", fe_zn_skarn: "Fe-Zn skarn", polymetallic_vein: "Polymetallic vein",
+        epithermal_ag_au: "Epithermal Ag-Au", greisen: "Greisen Sn-W", intrusion_related_gold: "Intrusion-related Au",
+        cu_zn_vms: "Cu-Zn VMS", pyritic_silicified_replacement: "Pyritic replacement", barren_lithology: "Barren rock",
+    };
+    /** A body's label in the scene: its rank in its area and its leading deposit model's short name. */
+    function depositLabel(deposit) {
+        const lead = deposit.leading;
+        return `#${deposit.rank} ${lead ? say(SHORT_MODEL_NAMES[lead.model] ?? lead.label) : say("no deposit model ranked")}`;
+    }
     function shellName(body) {
         const key = String(body.quantity || "").toLowerCase();
         if (body.certainty) {
@@ -787,5 +802,5 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return { drillDetails, historicalDetails, bodyDetails, featureDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, depositSource, install };
+    return { drillDetails, historicalDetails, bodyDetails, featureDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, depositLabel, depositSource, SHORT_MODEL_NAMES, install };
 })();

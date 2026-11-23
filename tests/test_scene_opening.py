@@ -1,0 +1,232 @@
+"""How the 3-D view opens: on the licence filling four fifths of the screen beside the panels at
+the oblique angle, turning about its middle, Reset returning there; on a ground that is the
+terrain wherever it is drawn, opaque where nothing lies beneath it and at the image opacity over
+what does; over a slate backdrop rather than a black one; with sections filtered far off as the
+ground images are; and with a shell's small pieces one switch away from hidden."""
+
+from __future__ import annotations
+
+import base64
+
+import numpy as np
+
+from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
+from mining_pipeline.products.scene_browser import render_scene_html
+from mining_pipeline.products.scene_compose import ground_image, textured_mesh
+from tests.helpers.browser import before_first_draw, browser_result, require_browser
+from tests.helpers.scenes import _scene
+
+
+def _result(tmp_path, scene, script, name, window="1200,800"):
+    """Run ``script`` in the page once it has loaded; it calls ``done()`` when it has written
+    what it found into ``result``, possibly after waiting for a texture."""
+
+    browser = require_browser("the view's opening")
+    checks = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={};
+ const done=()=>{result.glError=gl.getError();const out=document.createElement('pre');out.id='__NAME__';out.textContent=JSON.stringify(result);document.body.append(out);};
+ const guard=step=>()=>{try{step();}catch(e){result.error=String(e&&e.stack||e);done();}};
+ const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);return data;};
+ const rgb=(data,x,y)=>{const i=4*((canvas.height-1-Math.round(y))*canvas.width+Math.round(x));return [data[i],data[i+1],data[i+2]];};
+ const at=(data,[e,n,z])=>{const p=project(e,n,z);return rgb(data,p.x,p.y);};
+ guard(()=>{__SCRIPT__})();
+},400));
+""".replace("__SCRIPT__", script).replace("__NAME__", name)
+    page = before_first_draw(render_scene_html(scene), checks)
+    result = browser_result(browser, tmp_path, page, name, window=window, budget_ms=5000)
+    assert "error" not in result and result["glError"] == 0, result
+    return result
+
+
+def _licence():
+    scene = _scene()
+    scene["drillholes"], scene["geology"] = [], []
+    scene["bounds"].update(emin=-1000, emax=1000, nmin=-500, nmax=500, zmin=-60, zmax=20)
+    scene["view_span_m"] = 2000
+    scene["boundary"] = [[[-1000, -500], [1000, -500], [1000, 500], [-1000, 500], [-1000, -500]]]
+    return scene
+
+
+FRAMING = r"""
+  draw();
+  const share=()=>{const rect=openArea(),points=S.boundary[0].map(([e,n])=>{const p=mulVec(currentMvp,[e-O[0],n-O[1],(GZ(e,n)-O[2])*vexag,1]);return [p[0]/p[3],p[1]/p[3]];});
+   const xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);
+   return {across:(Math.max(...xs)-Math.min(...xs))/(rect[2]-rect[0]),up:(Math.max(...ys)-Math.min(...ys))/(rect[3]-rect[1]),
+    middle:[((Math.max(...xs)+Math.min(...xs))/2-(rect[0]+rect[2])/2),((Math.max(...ys)+Math.min(...ys))/2-(rect[1]+rect[3])/2)],
+    left:(Math.min(...xs)+1)/2*canvas.clientWidth,hud:document.getElementById('hud').getBoundingClientRect().right};};
+  result.opening={...share(),yaw:camera.yaw,pitch:camera.pitch,target:camera.target};
+  camera.rotate(120,-40);camera.pan(30,10);camera.zoom(-500);draw();result.moved=share();
+  document.getElementById('view-reset').click();result.reset={...share(),target:camera.target};
+  done();
+"""
+
+
+def test_the_view_opens_on_the_licence_filling_four_fifths_beside_the_panels(tmp_path):
+    result = _result(tmp_path, _licence(), FRAMING, "framing-result")
+    opening = result["opening"]
+    # The licence's larger extent on the screen is four fifths of the part no panel covers, its
+    # other within it, in the middle of that part with the box drawn beneath it (which shifts
+    # it up a little), wholly right of the layer tree.
+    assert abs(max(opening["across"], opening["up"]) - 0.8) < 0.01, opening
+    assert min(opening["across"], opening["up"]) <= 0.81
+    across, up = opening["middle"]
+    assert abs(across) < 0.01 and 0 <= up < 0.05, opening
+    assert opening["left"] > opening["hud"], opening
+    # At the oblique angle, turning about the licence's middle.
+    assert (opening["yaw"], opening["pitch"]) == (0.6, 0.9)
+    east, north, _ = opening["target"]
+    assert abs(east) < 1e-6 and abs(north) < 1e-6
+    # Reset (and R) comes back to it from wherever the reader went.
+    assert abs(result["moved"]["across"] - opening["across"]) > 0.05
+    for key in ("across", "up"):
+        assert abs(result["reset"][key] - opening[key]) < 1e-6
+    assert result["reset"]["target"] == opening["target"]
+
+
+def _terrain(scene, height=0.0, cells=41):
+    """A flat terrain over the licence and 200 m beyond it."""
+
+    scene["terrain"] = {
+        "nx": cells,
+        "ny": cells,
+        "extent": [-1200, -700, 1200, 700],
+        "z": base64.b64encode(np.full(cells * cells, height, dtype="<f4").tobytes()).decode(),
+        "observed_valid": [True] * (cells * cells),
+        "derived_interpolated": [False] * (cells * cells),
+        "min": height,
+        "max": height,
+    }
+
+
+GROUND = r"""
+  const wait=guard(()=>{const ground=surfaces[surfaceIndex];if(!ground||ground.status!=='ready'){draw();setTimeout(wait,20);return;}
+   showGround=showFloor=false;camera.orient(0,0);draw();
+   const data=pixels();
+   // In the image, clear of the body; in the strip the image leaves clear; beyond the image's
+   // extent on the terrain; over the body beneath the ground; and beyond the terrain.
+   result.image=at(data,[-500,300,0]);result.slit=at(data,[50,300,0]);result.beyond=at(data,[1100,300,0]);
+   result.body=at(data,[-500,-170,0]);result.backdrop=[rgb(data,canvas.width/2,2),rgb(data,canvas.width/2,canvas.height-3)];
+   result.opacity=surfaceAlpha;done();});
+  wait();
+"""
+
+
+def test_the_ground_has_no_holes_and_is_opaque_where_nothing_lies_beneath(tmp_path):
+    """A ground image clear along a strip (a satellite scene masked to a licence's excluded
+    corridor) and short of the terrain's edge: the strip and the terrain beyond show the
+    terrain's grey relief, not the background; the image is drawn in its own colour where
+    nothing lies beneath it, and at its 30 % opening opacity over a body under the ground; the
+    backdrop is a slate gradient, lighter at the top."""
+
+    scene = _licence()
+    _terrain(scene)
+    rgba = np.zeros((10, 20, 4), np.uint8)
+    rgba[...] = (200, 60, 30, 255)
+    rgba[:, 10, 3] = 0
+    scene["surfaces"] = [{"name": "Natural colour", "extent": [-1000, -500, 1000, 500], **ground_image(rgba, (-1000, -500, 1000, 500))}]  # fmt: skip
+    scene["surface_opacity"] = 0.3
+    body = np.array(
+        [[-560, -260, -40], [-440, -260, -40], [-440, -140, -40], [-560, -140, -40]], float
+    )
+    scene["bodies"][0].update(encode_display_surface(body, np.array([[0, 1, 2], [0, 2, 3]])))
+    scene["bodies"][0]["colour"] = [0.1, 0.3, 0.9]
+    result = _result(tmp_path, scene, GROUND, "ground-result")
+    assert result["opacity"] == 0.3
+    assert result["image"] == [200, 60, 30], result
+    # The relief: a neutral grey, lit from the north-west at 45 degrees.
+    for grey in (result["slit"], result["beyond"]):
+        assert max(grey) - min(grey) < 20 and 80 < np.mean(grey) < 140, result
+    # Over the body the ground is 30 % of its colour: the body's blue shows through it.
+    red, green, blue = result["body"]
+    assert blue > 90 and red < 200 and blue - 30 > green / 2, result
+    top, bottom = result["backdrop"]
+    assert np.mean(top) > np.mean(bottom) + 15 and np.mean(bottom) > 20, result
+
+
+SECTIONS = r"""
+  const wait=guard(()=>{if(!textured.every(m=>m.status==='ready')){draw();setTimeout(wait,20);return;}
+   result.filters=textured.map(m=>{gl.bindTexture(gl.TEXTURE_2D,m.tex);return [m.name,gl.getTexParameter(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER)===gl.LINEAR_MIPMAP_LINEAR,gl.getTexParameter(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER)===gl.NEAREST,m.pad];});
+   done();});
+  wait();
+"""
+
+
+def test_a_section_is_filtered_far_off_as_a_ground_image_and_a_colour_strip_is_not(tmp_path):
+    scene = _licence()
+    square = np.array([[-40, 0, -40], [40, 0, -40], [40, 0, 0], [-40, 0, 0]], float)
+    uv = np.array([[0, 1], [1, 1], [1, 0], [0, 0]], float)
+    section = np.zeros((6, 10, 4), np.uint8)
+    section[...] = (240, 200, 30, 255)
+    strip = np.zeros((1, 5, 4), np.uint8)
+    strip[...] = (30, 90, 200, 255)
+    scene["textured"] = [
+        textured_mesh(
+            "Section",
+            "IP sections: chargeability",
+            square,
+            [[0, 1, 2], [0, 2, 3]],
+            uv,
+            section,
+            legend={},
+            visible=True,
+            nearest=True,
+        ),  # fmt: skip
+        textured_mesh(
+            "Samples",
+            "Surface samples: Cu",
+            square + [0, 50, 0],
+            [[0, 1, 2], [0, 2, 3]],
+            np.full((4, 2), 0.5),
+            strip,
+            legend={},
+            visible=True,
+            nearest=True,
+        ),  # fmt: skip
+    ]
+    page_result = _result(tmp_path, scene, SECTIONS, "section-result")
+    filters = {name: rest for name, *rest in page_result["filters"]}
+    # A section: averaged levels far off, each pixel whole close up, in the corner of a texture
+    # whose sides are powers of two.
+    assert filters["Section"][:2] == [True, True] and filters["Section"][2] == [10 / 16, 6 / 8]
+    # The strip a sample marker takes one swatch of keeps its pixels alone.
+    assert filters["Samples"][:2] == [False, True] and filters["Samples"][2] == [0, 0]
+
+
+def _cube(centre, half):
+    corners = np.array([[x, y, z] for z in (-1, 1) for y in (-1, 1) for x in (-1, 1)], float)
+    faces = [[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],
+             [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]]  # fmt: skip
+    return np.asarray(centre) + half * corners, np.array(faces)
+
+
+PIECES = r"""
+  draw();const m=meshes[0];result.opened=[hideSmallPieces,m.count];
+  const tick=document.getElementById('pieces');result.label=tick.parentElement.textContent.trim();
+  const small=project(300,0,-30);
+  result.pickedBefore=inspector.pick(small.x,small.y)?.key||null;
+  tick.click();draw();result.hidden=[hideSmallPieces,m.count];
+  result.pickedAfter=inspector.pick(small.x,small.y)?.key||null;
+  result.notes=document.getElementById('scene-qualifications').textContent.includes('Hide pieces smaller than 8 model cells');
+  tick.click();draw();result.shown=m.count;
+  done();
+"""
+
+
+def test_a_shells_small_pieces_are_one_switch_away_from_hidden(tmp_path):
+    """A shell of two pieces on a 25 m model: a block of 100 m and one of 20 m, under the eight
+    cells (125,000 m3) the switch leaves out. It opens with both; switched on, the small block is
+    neither drawn nor picked, and About says what the switch does."""
+
+    scene = _licence()
+    big, big_faces = _cube((-300, 0, -40), 50.0)
+    small, small_faces = _cube((300, 0, -30), 10.0)
+    points, faces = np.vstack([big, small]), np.vstack([big_faces, small_faces + len(big)])
+    scene["bodies"][0].update(encode_display_surface(points, faces))
+    scene["bodies"][0]["display_cell_m"] = 25.0
+    result = _result(tmp_path, scene, PIECES, "pieces-result")
+    assert result["opened"] == [False, 72], result
+    assert result["label"] == "Hide pieces smaller than 8 model cells"
+    assert result["pickedBefore"] == "body:0"
+    assert result["hidden"] == [True, 36] and result["pickedAfter"] != "body:0", result
+    assert result["notes"] is True and result["shown"] == 72

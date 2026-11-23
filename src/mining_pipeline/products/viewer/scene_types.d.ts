@@ -399,6 +399,9 @@ type SceneOverlay = EvidenceRecord & {
     /** The sub-area the layer tree lists it under; licence-wide without one. */
     area?: string;
     visible_default?: boolean;
+    /** What its outlines' labels name, which ranks them among the scene's labels: the view's
+        areas, observed lines (the IP lines) or any other feature. */
+    label_role?: 'area' | 'line' | 'feature';
     classes: {key: string; colour: Colour; label: string; count: number}[];
     rings: OverlayRing[] | SceneAssetReference;
 };

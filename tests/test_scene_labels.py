@@ -1,0 +1,241 @@
+"""The 3-D view's labels: no two overlap, an area's name goes before a deposit body's, a body's
+before a line's and a line's before any other feature's, a label whose place is taken stands
+beside its point or is left out, the ticks of each axis keep the round values that clear each
+other, and a deposit body is labelled by its rank and its leading model's short name, its full
+name on the label's hover. They are written in one sans-serif face over a halo, without boxes."""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+
+from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
+from mining_pipeline.products.scene_browser import render_scene_html
+from tests.helpers.browser import (
+    before_first_draw,
+    browser_result,
+    require_browser,
+    require_node,
+    run_product_script,
+)
+from tests.helpers.scenes import _scene
+
+
+def _label(text, x, y, rank, *, width=40, height=12, order=0, **extra):
+    return {"text": text, "kind": "k", "x": x, "y": y, "width": width, "height": height, "rank": rank, "order": order, **extra}  # fmt: skip
+
+
+def test_labels_take_their_places_by_rank_and_give_way_or_stand_aside(tmp_path):
+    node = require_node("label placement")
+    labels = {
+        # An area's name and a deposit body's at one point: the area keeps the point, the body's
+        # name stands above it.
+        "area": _label("Area", 200, 200, 1),
+        "body": _label("#1 Body", 200, 200, 2, beside=True),
+        # A line's name at the same point has nowhere it may go: it is left out.
+        "line": _label("Line", 200, 200, 5),
+        # A feature's name clear of every other label is written.
+        "feature": _label("Feature", 400, 300, 7),
+        # A name under a panel over the view, or partly off the screen, is left out.
+        "covered": _label("Covered", 40, 40, 1),
+        "outside": _label("Outside", 595, 300, 1),
+        # A measurement is the reader's own and is written whatever it covers.
+        "measure": _label("A", 500, 300, 0, width=10),
+    }
+    checks = f"""
+const labels={json.dumps(labels)};
+const obstacles=[{{x0:0,y0:0,x1:100,y1:100}}];
+const placed=SceneLabels.place(Object.values(labels),600,400,obstacles);
+const names=Object.fromEntries(Object.entries(labels).map(([name,label])=>[label.text,name]));
+console.log(JSON.stringify(placed.map(label=>[names[label.text],label.shift||null,SceneLabels.at(label)])));
+"""
+    result = run_product_script(node, tmp_path, "viewer/scene_labels.js", checks)
+    placed = json.loads(result.stdout.strip().splitlines()[-1])
+    order = [name for name, _, _ in placed]
+    assert order == ["measure", "area", "body", "feature"], placed
+    _, shift, (x, y) = placed[2]
+    # Above its point by 1.4 of its height, clear of the area's name and the gap kept around it.
+    assert shift == [0, -1.4] and x == 200 and abs(y - (200 - 1.4 * 12)) < 1e-9
+
+
+def test_each_axis_keeps_the_round_ticks_that_clear_each_other(tmp_path):
+    node = require_node("tick thinning")
+    # Eleven ticks 10 pixels apart, each label 30 wide: every fifth clears the next, every second
+    # does not.
+    ticks = [_label(f"E {k}", 100 + 10 * k, 50, 10, width=30, index=k) for k in range(11)]
+    checks = f"""
+const ticks={json.dumps(ticks)};
+console.log(JSON.stringify([SceneLabels.thin(ticks,t=>t.index),SceneLabels.thin(ticks.filter(t=>t.index%5===0),t=>t.index),
+ SceneLabels.bySize(30,20),SceneLabels.bySize(40,20),SceneLabels.bySize(50,20)]));
+"""
+    result = run_product_script(node, tmp_path, "viewer/scene_labels.js", checks)
+    step, spread, short, halfway, whole = json.loads(result.stdout.strip().splitlines()[-1])
+    assert step == 5 and spread == 1
+    # A line drawn 1.5 times its name's width across shows no name, 2 times half of it and 2.5
+    # times its whole name.
+    assert (short, halfway, whole) == (0, 0.5, 1)
+
+
+def _deposit(rank: int, model: str, label: str, weight: float, area: str) -> dict:
+    lead = {"rank": 1, "model": model, "label": label, "barren": False, "bayes_factor_vs_barren": 30.0, "factor_text": "30", "relative_weight": weight}  # fmt: skip
+    return {"run": "hyp", "target": f"t{rank}", "body": f"IP3D-0{rank}", "area": area, "rank": rank, "ranked": 3, "shown": True, "method": "electrical", "model": "ip", "level": 5.0, "unit": "mV/V", "level_basis": "P90", "cells": 10, "cell_m": 25.0, "volume_m3": 1.0, "depth_from_m": 0.0, "depth_to_m": 100.0, "leading": lead, "top": lead, "barren_weight": 0.1, "models": [lead]}  # fmt: skip
+
+
+def _cube(centre, half):
+    corners = np.array([[x, y, z] for z in (-1, 1) for y in (-1, 1) for x in (-1, 1)], float)
+    faces = [[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],
+             [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]]  # fmt: skip
+    return np.asarray(centre) + half * corners, np.array(faces)
+
+
+def _crowded_scene():
+    """An area whose name sits where three deposit bodies and twenty short IP lines are labelled."""
+
+    scene = _scene()
+    scene["drillholes"], scene["geology"] = [], []
+    scene["bounds"].update(emin=-1000, emax=1000, nmin=-1000, nmax=1000, zmin=-200, zmax=20)
+    scene["view_span_m"] = 2000
+    scene["boundary"] = [
+        [[-1000, -1000], [1000, -1000], [1000, 1000], [-1000, 1000], [-1000, -1000]]
+    ]
+    scene["focus_areas"] = [
+        {"name": "Altan Jim", "bounds": [-200, -200, 200, 200], "elevation_m": 0}
+    ]
+    area = {"pts": [[-200, -200], [200, -200], [200, 200], [-200, 200], [-200, -200]], "cls": "Altan Jim", "label": "Altan Jim"}  # fmt: skip
+    lines = [{"pts": [[-40, y], [40, y]], "cls": "line", "label": f"AJ-L{k}"} for k, y in enumerate(range(-190, 210, 20))]  # fmt: skip
+    scene["overlays"] = [
+        {
+            "name": "Areas",
+            "category": "context",
+            "label_role": "area",
+            "classes": [
+                {"key": "Altan Jim", "colour": [0.1, 0.4, 0.2], "label": "Altan Jim", "count": 1}
+            ],
+            "rings": [area],
+        },  # fmt: skip
+        {
+            "name": "IP lines",
+            "category": "context",
+            "label_role": "line",
+            "classes": [
+                {
+                    "key": "line",
+                    "colour": [0.9, 0.5, 0.2],
+                    "label": "DC/IP line",
+                    "count": len(lines),
+                }
+            ],
+            "rings": lines,
+        },  # fmt: skip
+    ]
+    models = [
+        ("polymetallic_vein", "Polymetallic Ag-Pb-Zn(-Cu) vein or replacement", 0.37),
+        ("porphyry_mo", "Porphyry Mo(-W-Cu) stockwork, low fluorine", 0.65),
+        ("porphyry_mo", "Porphyry Mo(-W-Cu) stockwork, low fluorine", 0.64),
+    ]
+    scene["bodies"] = []
+    for rank, ((key, label, weight), centre) in enumerate(zip(models, [(0, 0, -40), (20, 30, -60), (-30, -20, -80)], strict=True), 1):  # fmt: skip
+        scene["bodies"].append(
+            {
+                "name": f"IP3D-0{rank}",
+                "quantity": "deposit_body",
+                "level": 5.0,
+                "unit": "mV/V",
+                "colour": [0.85, 0.3, 0.6],
+                "parts": [],
+                "deposit": _deposit(rank, key, label, weight, "Altan Jim"),
+                "area": "Altan Jim",
+                **encode_display_surface(*_cube(centre, 15.0)),
+            }
+        )
+    return scene
+
+
+LABEL_CHECKS = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={};
+ try{
+  draw();
+  const written=[...document.querySelectorAll('#labels div')];
+  const boxes=written.map(l=>l.getBoundingClientRect());
+  result.overlaps=boxes.flatMap((a,i)=>boxes.map((b,j)=>j>i&&a.left<b.right&&b.left<a.right&&a.top<b.bottom&&b.top<a.bottom?[written[i].textContent,written[j].textContent]:null)).filter(Boolean);
+  result.area=written.filter(l=>l.classList.contains('area')).map(l=>l.textContent);
+  result.deposits=written.filter(l=>l.classList.contains('deposit')).map(l=>[l.textContent,l.title]);
+  result.lines=written.filter(l=>l.classList.contains('line')).length;
+  const style=getComputedStyle(written.find(l=>l.classList.contains('area')));
+  result.font=[style.fontFamily,style.backgroundColor,style.borderTopStyle,style.textShadow!=='none'];
+  // Close in on the area: the lines' names, too short to carry them far off, come in.
+  for(let k=0;k<8;k++)camera.zoom(-200);draw();
+  result.linesNear=document.querySelectorAll('#labels .line').length;
+  const near=[...document.querySelectorAll('#labels div')].map(l=>l.getBoundingClientRect());
+  result.overlapsNear=near.some((a,i)=>near.some((b,j)=>j>i&&a.left<b.right&&b.left<a.right&&a.top<b.bottom&&b.top<a.bottom));
+  document.querySelector('[data-language="mn"]').click();draw();
+  result.mongolian=[...document.querySelectorAll('#labels .deposit')].map(l=>l.textContent);
+ }catch(e){result.error=String(e&&e.stack||e);}
+ const out=document.createElement('pre');out.id='label-result';out.textContent=JSON.stringify(result);document.body.append(out);
+},200));
+"""
+
+
+def test_the_opening_labels_never_overlap_and_name_bodies_briefly(tmp_path):
+    browser = require_browser("the scene's labels")
+    page = before_first_draw(render_scene_html(_crowded_scene()), LABEL_CHECKS)
+    result = browser_result(
+        browser, tmp_path, page, "label-result", window="1200,800", budget_ms=5000
+    )
+    assert "error" not in result, result
+    assert result["overlaps"] == [], result
+    assert result["area"] == ["Altan Jim"]
+    full = "#1 IP3D-01 · Polymetallic Ag-Pb-Zn(-Cu) vein or replacement · weight 0.37"
+    assert ["#1 Polymetallic vein", full] in result["deposits"], result
+    assert all(text.startswith("#") and len(text) < 24 for text, _ in result["deposits"])
+    family, background, border, halo = result["font"]
+    assert "monospace" not in family.casefold() and "consolas" not in family.casefold()
+    assert background == "rgba(0, 0, 0, 0)" and border == "none" and halo
+    # Far off the twenty lines are too short to carry their names; close in some come in, and
+    # still none overlaps another.
+    assert result["lines"] == 0 and result["linesNear"] > 0 and not result["overlapsNear"], result
+    assert "#1 Олон металлын судал" in result["mongolian"], result
+
+
+TICK_CHECKS = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={};
+ try{
+  draw();
+  const ticks=[...document.querySelectorAll('#labels .tick')];
+  const rl=ticks.filter(t=>t.textContent.includes('RL'));
+  const boxes=ticks.map(t=>t.getBoundingClientRect());
+  result.rl=rl.map(t=>t.textContent);result.all=rlTicks.length;
+  result.overlap=boxes.some((a,i)=>boxes.some((b,j)=>j>i&&a.left<b.right&&b.left<a.right&&a.top<b.bottom&&b.top<a.bottom));
+  result.floor=rl.filter(t=>t.classList.contains('floor')).map(t=>t.textContent);
+  result.floating=document.querySelectorAll('#labels .ground,#labels .floor:not(.tick)').length;
+ }catch(e){result.error=String(e&&e.stack||e);}
+ const out=document.createElement('pre');out.id='tick-result';out.textContent=JSON.stringify(result);document.body.append(out);
+},200));
+"""
+
+
+def test_the_rl_post_keeps_round_ticks_that_clear_each_other_and_names_the_floor(tmp_path):
+    """A model 2 km deep under a 6 km licence: the post's ticks every 200 m would pile up at its
+    corner, so it keeps every n-th from the floor up, the lowest naming the floor, and no tick
+    overlaps another; the ground and floor no longer float labels of their own over the scene."""
+
+    browser = require_browser("the axis ticks")
+    scene = _scene()
+    scene["drillholes"], scene["geology"] = [], []
+    scene["bounds"].update(emin=-3000, emax=3000, nmin=-3000, nmax=3000, zmin=-2000, zmax=100)
+    scene["view_span_m"] = 6000
+    scene["boundary"] = [
+        [[-3000, -3000], [3000, -3000], [3000, 3000], [-3000, 3000], [-3000, -3000]]
+    ]
+    page = before_first_draw(render_scene_html(scene), TICK_CHECKS)
+    result = browser_result(
+        browser, tmp_path, page, "tick-result", window="1000,700", budget_ms=4000
+    )
+    assert "error" not in result, result
+    assert result["overlap"] is False, result
+    assert 2 <= len(result["rl"]) < result["all"], result
+    assert result["floor"] == ["Floor RL -2000"], result
+    assert result["floating"] == 0

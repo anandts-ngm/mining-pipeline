@@ -259,11 +259,12 @@ setTimeout(()=>{
   check(first.textContent.includes('Proposed drill holes')&&first.textContent.includes('Resource hole')&&first.textContent.includes('#1'),'the group lists each hole with its rank and class: '+first.textContent);
   const best=holes.findIndex(o=>o.h.proposal&&o.h.proposal.best);
   check(document.querySelector('#labels .hole.proposed.best').textContent.includes('TH-01 · #1'),'the best hole is labelled with its id and rank');
-  // Labels are written by falling rank, in the order worked out when the page loaded, so the
-  // best hole's label stands over those of the designs collared beside it.
-  check(same(holeLabelOrder.map(i=>holes[i].h.proposal?.rank??0),[3,2,1,0]),'the label order is by falling rank');
+  // The best hole is named first; the designs collared beside it stand beside it or give way,
+  // so no two names overlap.
   const proposedLabels=[...document.querySelectorAll('#labels .hole.proposed')];
-  check(proposedLabels.length===3&&proposedLabels[2].classList.contains('best'),'the best hole is labelled last of the proposed holes');
+  check(proposedLabels.length>=1&&proposedLabels[0].classList.contains('best'),'the best hole is named before the other designs');
+  const boxes=proposedLabels.map(l=>l.getBoundingClientRect());
+  check(boxes.every((a,i)=>boxes.every((b,j)=>j<=i||a.right<=b.left||b.right<=a.left||a.bottom<=b.top||b.bottom<=a.top)),'no two hole names overlap');
   const legend=document.getElementById('legend-layers').textContent;
   check(legend.includes('Proposed drill holes')&&legend.includes('Resource hole')&&legend.includes('Exploration hole')&&legend.includes('Dashed: the planned path')&&legend.includes('Wider: the best-ranked hole of each drill calculation.'),'the legend explains the classes and the drawing: '+legend);
   // Picked on its path, half way down.
