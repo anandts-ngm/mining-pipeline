@@ -183,6 +183,16 @@ def _view(tmp_path: Path, chargeable_block, *, members=True) -> tuple[dict, Path
     from tests.test_interpretation_scene import _spec
 
     spec = _spec(tmp_path)
+    # The view opens one magnetic level shown, so the certainty switch and the coincidence are
+    # checked on a shown shell (the standard opens every magnetic level hidden).
+    declared = json.loads(spec.read_text(encoding="utf-8"))
+    declared["magnetic_shells"] = [
+        {"quantity": "susceptibility", "level_si": 0.01, "shown": True},
+        {"quantity": "susceptibility", "level_si": 0.05, "shown": False},
+        {"quantity": "mvi_amplitude", "level_si": 0.01, "shown": False},
+    ]
+    declared["standard_exceptions"]["magnetic_shells"] = "a test view that opens one magnetic level"
+    spec.write_text(json.dumps(declared), encoding="utf-8")
     facts = execute(
         spec,
         tmp_path / "out",
