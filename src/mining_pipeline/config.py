@@ -341,6 +341,52 @@ class ProvisionalDecisionUse(BaseModel):
         return checked_provisional_decision_use(value)
 
 
+class Acceptance(BaseModel):
+    """The owner's dated declaration behind one of a flown campaign's production checks.
+
+    ``accepted_on`` is the day of the decision (``YYYY-MM-DD``) and ``basis`` the evidence it rests
+    on, both required (``core.magnetics.decision_acceptance.checked_acceptance``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    accepted_on: str
+    basis: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _checked(cls, value):
+        from mining_pipeline.core.magnetics.decision_acceptance import checked_acceptance
+
+        return checked_acceptance(value, "an acceptance")
+
+
+class MeasuredHeadingCompensation(BaseModel):
+    """A heading correction a licence measured from its own flown readings, with what it rests on
+    and what it does not establish (``core.magnetics.decision_acceptance``)."""
+
+    model_config = ConfigDict(extra="forbid")
+    accepted_on: str
+    east_west_nt: float
+    east_west_standard_error_nt: float
+    north_south_nt: float | None = None
+    north_south_uncertainty_nt: float
+    tolerance_nt: float
+    tolerance_basis: str
+    valid_from: str
+    valid_until: str
+    basis: str
+    limits: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _checked(cls, value):
+        from mining_pipeline.core.magnetics.decision_acceptance import (
+            checked_measured_heading_compensation,
+        )
+
+        return checked_measured_heading_compensation(value)
+
+
 class BaseStation(BaseModel):
     """Where a licence's base magnetometer stood, which sets the diurnal correction's datum.
 
@@ -385,6 +431,13 @@ class MagneticSurveyConfig(BaseModel):
     (``BaseStation``), which decides the datum the diurnal correction measures each base record
     against.
 
+    ``sensor_qaqc_acceptance``, ``vertical_reference_acceptance`` and ``short_line_acceptance``
+    are the owner's dated declarations (``Acceptance``) that the flown survey's sensor QA/QC and
+    vertical reference were validated, and that its lines shorter than the production rule are
+    accepted. ``measured_heading_compensation`` is a heading correction measured from the
+    survey's own readings (``MeasuredHeadingCompensation``), which the campaign applies and
+    checks against its own lines; it is never taken for vendor-validated compensation.
+
     Each of those fields is a campaign setting of the same name (``base_station`` gives the
     ``base_station_*`` settings). They belong to the licence, so they are declared once here
     (and reach a survey area through ``extends``) instead of in each invocation, and
@@ -404,6 +457,10 @@ class MagneticSurveyConfig(BaseModel):
     base_record_dates_basis: str = ""
     delivered_table_columns: dict[str, str | list[str]] = Field(default_factory=dict)
     provisional_decision_use: ProvisionalDecisionUse | None = None
+    sensor_qaqc_acceptance: Acceptance | None = None
+    vertical_reference_acceptance: Acceptance | None = None
+    short_line_acceptance: Acceptance | None = None
+    measured_heading_compensation: MeasuredHeadingCompensation | None = None
     base_station: BaseStation | None = None
     inversion_settings: dict[str, Any] = Field(default_factory=dict)
     ground_settings: dict[str, Any] = Field(default_factory=dict)
@@ -460,6 +517,15 @@ class MagneticSurveyConfig(BaseModel):
             settings["delivered_table_columns"] = dict(self.delivered_table_columns)
         if self.provisional_decision_use is not None:
             settings["provisional_decision_use"] = self.provisional_decision_use.model_dump()
+        for name in (
+            "sensor_qaqc_acceptance",
+            "vertical_reference_acceptance",
+            "short_line_acceptance",
+            "measured_heading_compensation",
+        ):
+            declared = getattr(self, name)
+            if declared is not None:
+                settings[name] = declared.model_dump()
         if self.base_station is not None:
             settings.update(
                 base_station_fixed=self.base_station.fixed,

@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.magnetics import heading_compensation
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 from mining_pipeline.core.survey_lines import network_parts, rms, solve_offsets
 
@@ -690,14 +691,18 @@ def apply_vendor_compensation(observations, paths: tuple[Path, ...]):
     return result, True, diagnostic
 
 
-def heading_diagnostic(frame) -> dict[str, float | int]:
+def heading_diagnostic(frame) -> dict[str, float | int | str]:
     import pandas as pd
 
     heading = pd.to_numeric(frame.get("track_deg"), errors="coerce").to_numpy(float)
     magnetic = pd.to_numeric(frame.get("mag_nt"), errors="coerce").to_numpy(float)
     valid = np.isfinite(heading) & np.isfinite(magnetic)
     if valid.sum() < 100:
-        return {"heading_diagnostic_rows": int(valid.sum()), "heading_diagnostic_r2": float("nan")}
+        return {
+            "heading_diagnostic_rows": int(valid.sum()),
+            "heading_diagnostic_r2": float("nan"),
+            "heading_diagnostic_use": heading_compensation.HARMONIC_FIT_NOTE,
+        }
     radians = np.radians(heading[valid])
     design = np.column_stack(
         [
@@ -726,6 +731,7 @@ def heading_diagnostic(frame) -> dict[str, float | int]:
         "heading_diagnostic_rows": int(finite.sum()),
         "heading_diagnostic_r2": r2,
         "heading_diagnostic_peak_to_peak_nt": float(np.ptp(fitted)),
+        "heading_diagnostic_use": heading_compensation.HARMONIC_FIT_NOTE,
     }
 
 
@@ -1233,7 +1239,8 @@ def correct_crossover_residuals(crossovers, base, compensation_paths, settings):
     """Apply the same production corrections to both sides of each crossover.
 
     Vendor platform compensation is applied when it was supplied and otherwise left out, as it
-    is from the readings themselves. The base correction is the readings' own
+    is from the readings themselves, and so is a declared measured heading correction
+    (``heading_compensation``), by each side's own track. The base correction is the readings' own
     (:func:`apply_optional_base_correction`): a side whose time the base record covers is
     corrected and one outside it keeps its measured field, as a reading taken then does. The
     residual then compares the two sides exactly as the levelled observations will be compared.
@@ -1269,6 +1276,9 @@ def correct_crossover_residuals(crossovers, base, compensation_paths, settings):
         frame["timestamp_utc"], utc=True, errors="coerce", format="mixed"
     )
     corrected, _supplied, _diagnostic = apply_vendor_compensation(frame, compensation_paths)
+    corrected, _counts = heading_compensation.apply(
+        corrected, settings.measured_heading_compensation
+    )
     field = igrf14(corrected)
     corrected = pd.concat((corrected, field), axis=1)
     corrected, _metrics = apply_optional_base_correction(corrected, base, settings)

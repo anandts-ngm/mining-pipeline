@@ -111,6 +111,12 @@ def invert_campaign(
                     key: state.checks.get(key, False)
                     for key in (
                         "vendor_platform_compensation",
+                        # A measured correction is recorded beside the vendor's, never as it.
+                        *(
+                            ("measured_heading_compensation",)
+                            if "measured_heading_compensation" in state.checks
+                            else ()
+                        ),
                         "base_diurnal_coverage_complete",
                         "tie_line_leveling_passed",
                         "terrain_clearance_resolved",

@@ -9,7 +9,11 @@ from numbers import Integral, Real
 from pathlib import Path
 from typing import Any, Literal
 
-from mining_pipeline.core.magnetics.decision_acceptance import checked_provisional_decision_use
+from mining_pipeline.core.magnetics.decision_acceptance import (
+    checked_acceptance,
+    checked_measured_heading_compensation,
+    checked_provisional_decision_use,
+)
 from mining_pipeline.core.magnetics.delivered_columns import checked_table_columns
 from mining_pipeline.core.magnetics.record_dates import checked_base_record_dates
 from mining_pipeline.core.output_profile import OutputProfile
@@ -63,6 +67,12 @@ NOT_PER_KIND = frozenset(
         "base_record_dates_basis",
         "delivered_table_columns",
         "provisional_decision_use",
+        "sensor_qaqc_validated",
+        "sensor_qaqc_acceptance",
+        "vertical_reference_validated",
+        "vertical_reference_acceptance",
+        "short_line_acceptance",
+        "measured_heading_compensation",
         "base_station_fixed",
         "base_station_datum_nt",
         "base_station_basis",
@@ -188,6 +198,20 @@ class CampaignSettings:
     dem_vertical_offset_basis: str = "unresolved"
     vertical_reference_validated: bool = False
     sensor_qaqc_validated: bool = False
+    #: The licence owner's declarations behind three of a flown campaign's production checks,
+    #: each ``{"accepted_on": YYYY-MM-DD, "basis": text}`` (``decision_acceptance``) or ``None``:
+    #: that the sensor QA/QC and the readings' vertical reference were validated (either sets its
+    #: ``*_validated`` flag), and that lines kept under the relaxed short-line rule are accepted
+    #: for production. ``magnetics.process`` fills them from the area config's
+    #: ``magnetic_survey``.
+    sensor_qaqc_acceptance: dict[str, str] | None = None
+    vertical_reference_acceptance: dict[str, str] | None = None
+    short_line_acceptance: dict[str, str] | None = None
+    #: A heading correction measured from the survey's own readings, applied to every flown
+    #: reading by its track before levelling and checked against the run's own lines
+    #: (``heading_compensation``); its fields are ``decision_acceptance``'s. Never taken for
+    #: vendor-validated compensation.
+    measured_heading_compensation: dict[str, Any] | None = None
     sensor_noise_max_nt: float = 0.5
     voxel_min_sensitivity_percentile: float = 25.0
     #: Estimate depth of investigation by re-running the scalar inversion against a second,
@@ -387,11 +411,29 @@ class CampaignSettings:
             dates = checked_base_record_dates(self.base_record_dates, self.base_record_dates_basis)
             columns = checked_table_columns(self.delivered_table_columns)
             acceptance = checked_provisional_decision_use(self.provisional_decision_use)
+            declared = {
+                name: checked_acceptance(getattr(self, name), name)
+                for name in (
+                    "sensor_qaqc_acceptance",
+                    "vertical_reference_acceptance",
+                    "short_line_acceptance",
+                )
+            }
+            heading = checked_measured_heading_compensation(self.measured_heading_compensation)
         except ValueError as exc:
             raise MagneticCampaignError(str(exc)) from exc
         object.__setattr__(self, "base_record_dates", dates)
         object.__setattr__(self, "delivered_table_columns", columns)
         object.__setattr__(self, "provisional_decision_use", acceptance)
+        for name, value in declared.items():
+            object.__setattr__(self, name, value)
+        object.__setattr__(self, "measured_heading_compensation", heading)
+        # A dated declaration is what validates either; the flag alone stays for callers that
+        # validate in code.
+        if self.sensor_qaqc_acceptance is not None:
+            object.__setattr__(self, "sensor_qaqc_validated", True)
+        if self.vertical_reference_acceptance is not None:
+            object.__setattr__(self, "vertical_reference_validated", True)
         if self.scene_geology_map is not None:
             from mining_pipeline.core.geology.drill_ensemble import map_sources
 
