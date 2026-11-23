@@ -102,6 +102,8 @@ type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
     /** A pattern drawn over the shell (``scene_compose.SHELL_PATTERNS``): ``stripes``. */
     pattern?: string;
     stem?: string;
+    /** The part of the layer tree the shell is listed in: ``magnetics``, ``ip`` or ``coincidence``. */
+    category?: string;
     scope?: string;
     scope_area?: string;
     scope_method?: string;
@@ -489,6 +491,7 @@ type SceneDocument = {
 /** A declared level of a modelled quantity an inversion draws no shell at. */
 type SceneAbsentShell = {
     scope: string;
+    category?: string;
     run_id?: string;
     scope_area?: string;
     scope_method?: string;

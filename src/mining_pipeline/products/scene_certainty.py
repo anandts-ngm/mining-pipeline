@@ -57,6 +57,7 @@ _COPIED = (
     "display_cell_m",
     "core_depth_m",
     "footprint_wkt",
+    "category",
     "scope",
     "scope_area",
     "scope_method",

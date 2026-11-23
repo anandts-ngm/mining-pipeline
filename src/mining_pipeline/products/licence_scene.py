@@ -806,7 +806,7 @@ def open_drape(drapes: Sequence[dict]) -> None:
     hillshade (the owner's choice of 12 November 2026), else the licence's own geological map
     (the first declared for no area). Every other image (the plain hillshade and natural colour,
     the geological maps, the magnetic grids, satellite, mineral-system and zonation maps) opens
-    hidden, one choice away in the ground image list."""
+    hidden, one choice away in its ground image list (the magnetic grids' under Magnetics)."""
 
     from mining_pipeline.products.geology_map import GROUP
 

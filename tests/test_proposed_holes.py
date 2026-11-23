@@ -255,7 +255,7 @@ setTimeout(()=>{
   check(propMeshes.some(m=>m.radius===drillStyle.proposed_target_radius_m),'each predicted target interval is a wider sleeve');
   check(propMeshes.every(m=>!same(m.colour,[1,0,1])),'no proposed hole is drawn in the trace colour');
   const first=document.querySelector('#hud details.layer-group');
-  check(first&&first.id==='layers-proposed'&&first.open,'the proposed holes head the layer tree, open');
+  check(first&&first.id==='layers-proposed'&&!first.open,'the proposed holes head the layer tree, closed as every group opens');
   check(first.textContent.includes('Proposed drill holes')&&first.textContent.includes('Resource hole')&&first.textContent.includes('#1'),'the group lists each hole with its rank and class: '+first.textContent);
   const best=holes.findIndex(o=>o.h.proposal&&o.h.proposal.best);
   check(document.querySelector('#labels .hole.proposed.best').textContent.includes('TH-01 · #1'),'the best hole is labelled with its id and rank');

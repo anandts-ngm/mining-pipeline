@@ -251,6 +251,19 @@ def test_the_decisions_stand_in_the_standard():
     assert operations["interpretation.scene"]["specification"]["elements"] == [
         "Cu", "Zn", "Pb", "Mo", "Au", "As", "Fe",
     ]  # fmt: skip
+    # The owner's decision of 23 November 2026: every magnetic level the view lists opens shown,
+    # the levels themselves those of 12 November; the view's own default is the standard's.
+    from mining_pipeline.engine.workflows.interpretation_scene import SceneSpec
+
+    shells = operations["interpretation.scene"]["specification"]["magnetic_shells"]
+    assert shells == [
+        {"quantity": "susceptibility", "level_si": 0.01, "shown": True},
+        {"quantity": "susceptibility", "level_si": 0.05, "shown": True},
+        {"quantity": "mvi_amplitude", "level_si": 0.01, "shown": True},
+    ]
+    default = SceneSpec.model_fields["magnetic_shells"].default
+    assert [level.model_dump() for level in default] == shells
+    assert "23 November 2026" in operations["interpretation.scene"]["basis"]["magnetic_shells"]
 
 
 def test_the_inversions_a_drill_calculation_reads_carry_their_posterior_and_it_reads_it():

@@ -27,8 +27,11 @@ const SceneMinimap = (() => {
         canvas.height = Math.round(height * ratio);
         canvas.style.width = `${width}px`;
         canvas.style.height = `${height}px`;
+        // The map opens folded, as every panel of the page does (the owner's request of 23 November
+        // 2026); its button unfolds it.
+        let folded = true, last = { lines: [], camera: null };
+        canvas.hidden = folded;
         host.replaceChildren(header, canvas);
-        let folded = false, last = { lines: [], camera: null };
         function relabel() {
             title.textContent = say("Overview map");
             fold.textContent = folded ? "+" : "−";

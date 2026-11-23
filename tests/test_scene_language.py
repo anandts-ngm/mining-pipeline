@@ -71,11 +71,15 @@ CHECKS = r"""
   result.goto=[...document.getElementById('goto').options].map(o=>o.textContent);
   result.areas=[...document.querySelectorAll('details.area-group>summary')].map(s=>s.textContent.trim());
   result.headings=[...document.querySelectorAll('#layers-geophysics .grpnote b')].map(b=>b.textContent);
+  result.methods=[...document.querySelectorAll('#layers-geophysics details.method-group')].map(d=>[d.id,d.querySelector(':scope>summary').textContent]);
+  // Where each shell's tick is: under its method's heading, or with the deposit hypotheses.
+  result.placed=[...new Set([...document.querySelectorAll('#hud input[data-i]')].map(t=>{const bd=S.bodies[+t.dataset.i];return `${bd.deposit?'deposit':bd.category}:${t.closest('details.method-group,#layers-deposits').id}`;}))].sort();
   for(const id of ['toolbar','hud','legend','labels','coords','compass','minimap'])sweep(id,document.getElementById(id));
   check('title',document.title);
-  // Every ground image with its legend, and every drill-log channel with its own.
-  const drape=document.getElementById('drape');
-  for(const option of drape?[...drape.options]:[]){drape.value=option.value;drape.dispatchEvent(new Event('change'));sweep('legend '+option.value,document.getElementById('legend'));}
+  // Every ground image of every list (Magnetics', IP's and the maps') with its legend, and every
+  // drill-log channel with its own.
+  result.groundLists=[...document.querySelectorAll('select[data-drape]')].map(drape=>[drape.id,drape.options.length]);
+  for(const drape of document.querySelectorAll('select[data-drape]'))for(const option of [...drape.options]){drape.value=option.value;drape.dispatchEvent(new Event('change'));sweep('legend '+option.value,document.getElementById('legend'));}
   const channel=document.getElementById('drill-log-channel');
   for(const option of channel?[...channel.options]:[]){channel.value=option.value;channel.dispatchEvent(new Event('change'));
    for(const details of document.querySelectorAll('#drill-log-legend details'))details.open=true;sweep('log '+option.value,document.getElementById('drill-log-controls'));}
@@ -313,6 +317,15 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
         "conductivity",
         "resistivity",
     }
+    # Each shell names the part of the tree it is listed in: its survey's, the coincidence's own,
+    # or its shell's for a certainty shell; a deposit-hypothesis body is listed as one.
+    magnetic = {"susceptibility", "mvi_amplitude"}
+    assert {
+        (body["quantity"] in magnetic, body["quantity"] == "coincidence", body["category"])
+        for body in scene["bodies"]
+        if not body.get("deposit")
+    } == {(True, False, "magnetics"), (False, False, "ip"), (False, True, "coincidence")}
+    assert {item["category"] for item in scene["absent_shells"]} <= {"magnetics"}
     # Data names: the runs' ids, the lines', holes' and trenches' ids, the instruments and the
     # geological map's unit codes.
     runs = facts["runs"]
@@ -354,6 +367,20 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
         "Өмнөд хэсэг — 3D ӨТ: эсэргүүцэл ихтэй биетүүд",
         "Өмнөд хэсэг — явган соронзон хайгуул",
     } <= set(result["headings"])
+    # Geophysics heads each method apart, and lists each shell under its own: the magnetic models
+    # under Magnetics, the joint 3-D IP models under IP, their coincidence under its own heading,
+    # and the deposit-hypothesis bodies in their own group outside Geophysics.
+    assert result["methods"] == [
+        ["layers-magnetics", "Соронзон хайгуул"],
+        ["layers-ip", "Өдөөгдсөн туйлшрал (ӨТ)"],
+        ["layers-coincidence", "Соронзон ба цэнэглэгдэх биетийн давхцал"],
+    ]
+    assert result["placed"] == [
+        "coincidence:layers-coincidence",
+        "deposit:layers-deposits",
+        "ip:layers-ip",
+        "magnetics:layers-magnetics",
+    ]
 
 
 def test_remote_sensing_in_mongolian_leaves_only_the_runs_own_labels(tmp_path):

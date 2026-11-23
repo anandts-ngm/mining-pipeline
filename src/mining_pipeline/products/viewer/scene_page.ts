@@ -291,7 +291,15 @@ function premultiplied(pixels: Uint32Array){const bytes=new Uint8Array(pixels.bu
 const surfaces=(S.surfaces||[]).map((sd): SurfaceMesh=>{const shape=drapeShape(sd.extent);return {name:sd.name,shape,count:shape.count,tex:null,image:null,status:shape.count?'idle':'unsupported',pad:[1,1]};});
 let surfaceIndex=surfaces.findIndex((_,i)=>S.surfaces![i].visible_default!==false);
 let requestedSurfaceIndex=-1;
-function surfaceTextureStatus(){const panel=document.getElementById('surface-status');if(!panel)return;const status=surfaces[surfaceIndex]?.status;panel.textContent=status==='unsupported'?say('No supported local terrain overlaps this raster. Inspect its full native extent in QGIS or the native viewer.'):status==='loading'?say('Loading draped image…'):status==='error'?say('The selected draped image could not be displayed. Select it again to retry.'):'';}
+// The ground images are listed by kind: a magnetic map under Magnetics, an IP map under IP, every
+// other under Maps and remote sensing (the list ''). Each list's controls take its suffix.
+const DRAPE_LISTS=['','magnetics','ip'];
+function drapeList(i: number){const category=S.surfaces![i].category||'';return DRAPE_LISTS.includes(category)?category:'';}
+const listSuffix=(list: string)=>list?`-${list}`:'';
+// The image's state is said under the list holding it; the other lists say nothing.
+function surfaceTextureStatus(){const list=surfaceIndex>=0?drapeList(surfaceIndex):null;
+ for(const each of DRAPE_LISTS){const panel=document.getElementById('surface-status'+listSuffix(each));if(!panel)continue;const own=each===list?surfaceStatusText():'';if(panel.textContent!==own)panel.textContent=own;}}
+function surfaceStatusText(){const status=surfaces[surfaceIndex]?.status;return status==='unsupported'?say('No supported local terrain overlaps this raster. Inspect its full native extent in QGIS or the native viewer.'):status==='loading'?say('Loading draped image…'):status==='error'?say('The selected draped image could not be displayed. Select it again to retry.'):'';}
 function releaseSurfaceTexture(index: number){const surface=surfaces[index];if(!surface)return;surface.loadToken=null;if(surface.image){surface.image.onload=surface.image.onerror=null;surface.image.removeAttribute('src');surface.image=null;}if(surface.tex&&!contextLost)gl.deleteTexture(surface.tex);surface.tex=null;surface.status=surface.count?'idle':'unsupported';}
 function ensureSurfaceTexture(index: number){const surface=surfaces[index];if(!surface||!surface.count||surface.tex||surface.image||surface.status==='loading'||surface.status==='error'||contextLost)return;
  const generation=textureGeneration,token={};surface.loadToken=token;surface.status='loading';surfaceTextureStatus();
@@ -659,8 +667,18 @@ const hud=document.getElementById('hud')!;const panel=document.getElementById('p
 const blockInfo: Record<string, SceneBlock>={};(S.blocks||[]).forEach(b=>{blockInfo[b.scope]=b;});
 const byScope: Record<string, number[]>={};S.bodies.forEach((bd,i)=>{if(certaintyOf[i]>=0||bd.deposit)return;const k=bd.scope||'';(byScope[k]=byScope[k]||[]).push(i);});
 const shellName=SceneInspection.shellName;
-function scopeTitle(scope: string){const bd=S.bodies[byScope[scope][0]];if(bd.scope_area||bd.scope_method)return [bd.scope_area&&say(bd.scope_area),bd.scope_method&&say(bd.scope_method)].filter(Boolean).join(' — ')+(bd.scope_lines?` (${bd.scope_lines})`:'');const info=blockInfo[scope];return info?say(info.title):scope.replace(/_/g,' ');}
-function categoryOf(record: {category?: string; group?: string},kind: string){if(record.category)return record.category;if(kind==='textured')return String(record.group||'').startsWith('Surface samples')?'geochemistry':'geophysics';return 'context';}
+function scopeTitle(scope: string,bd: SceneBody=S.bodies[byScope[scope][0]]){if(bd.scope_area||bd.scope_method)return [bd.scope_area&&say(bd.scope_area),bd.scope_method&&say(bd.scope_method)].filter(Boolean).join(' — ')+(bd.scope_lines?` (${bd.scope_lines})`:'');const info=blockInfo[scope];return info?say(info.title):scope.replace(/_/g,' ');}
+// The view records each layer's category. A layer that records none is placed by what it holds:
+// a hung section is an IP line's, a shell goes with the survey its quantity was inverted from.
+const MAGNETIC_QUANTITIES=new Set(['susceptibility','mvi_amplitude']);
+function categoryOf(record: {category?: string; group?: string; quantity?: string | null},kind: string){if(record.category)return record.category;
+ if(kind==='textured')return String(record.group||'').startsWith('Surface samples')?'geochemistry':'ip';
+ if(kind==='body'){const quantity=String(record.quantity||'').toLowerCase();return MAGNETIC_QUANTITIES.has(quantity)?'magnetics':quantity==='coincidence'?'coincidence':'ip';}
+ return 'context';}
+// Geophysics lists each method under a heading of its own: the magnetic models, maps and sections
+// under Magnetics, the IP lines' sections, the joint 3-D IP models and any IP map under IP. The
+// volumes a magnetic and a chargeable body both hold belong to neither alone, so they have their own.
+const GEOPHYSICS: [string, string][]=[['magnetics','Magnetics'],['ip','IP'],['coincidence','Magnetic and chargeable coincidence']];
 // A group's limits are stated only where its members share one stretch; a line or population on
 // its own stretch says so instead of quoting the first member's numbers for all.
 function legendHTML(members: number[]){const legends=members.map((i): TexturedLegend=>S.textured![i].legend||{}),legend=legends[0];if(!legend)return '';const colours=(legend.colours||[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c));let out='';
@@ -676,14 +694,20 @@ const texturedByCategory: Record<string, string[]>={};Object.keys(texturedToggle
 // to, then any other area a layer names. A view whose layers name no area lists them flat.
 const AREAS=(()=>{const named=new Set([...S.bodies,...(S.textured||[]),...(S.overlays||[]),...(S.surfaces||[]),...(S.drillholes||[])].map(layerArea).filter(Boolean));
  return [...(S.focus_areas||[]).map(a=>a.name).filter(name=>named.delete(name)),...named];})();
-const DRAPE_GROUPS: Record<string, string>={base:'Base map',geophysics:'Magnetic maps',remote_sensing:'Remote sensing'};
-// One ground image shows at a time, so the images stay in one list, ordered and headed by area
-// as the tree is.
-function drapeOptions(){let out='',current: string | null=null,opened=false;
+const DRAPE_GROUPS: Record<string, string>={base:'Base map',remote_sensing:'Remote sensing'};
+// A ground image list's images, ordered and headed by area as the tree is.
+function drapeOptions(list: string){let out='',current: string | null=null,opened=false;
  const rank=(i: number)=>{const area=layerArea(S.surfaces![i]);return area?AREAS.indexOf(area):AREAS.length;};
- S.surfaces!.map((_,i)=>i).sort((a,b)=>rank(a)-rank(b)||a-b).forEach(i=>{const sd=S.surfaces![i],area=layerArea(sd),g=sd.group||DRAPE_GROUPS[sd.category!]||'',key=area+'\n'+g;
+ S.surfaces!.map((_,i)=>i).filter(i=>drapeList(i)===list).sort((a,b)=>rank(a)-rank(b)||a-b).forEach(i=>{const sd=S.surfaces![i],area=layerArea(sd),g=sd.group||DRAPE_GROUPS[sd.category!]||'',key=area+'\n'+g;
   if(key!==current){if(opened)out+='</optgroup>';opened=!!(area||g);if(opened)out+=`<optgroup label="${escapeHTML([area,g].filter(Boolean).map(say).join(' · '))}">`;current=key;}
   out+=`<option value="${i}">${escapeHTML(say(sd.name))}</option>`;});if(opened)out+='</optgroup>';return out;}
+// A list's choice and its image opacity, outside the list's area groups. One ground image shows at
+// a time, so every list shows it where it holds it and None where another list does.
+function groundImages(list: string){if(!(S.surfaces||[]).some((_,i)=>drapeList(i)===list))return '';const suffix=listSuffix(list);
+ return `<div class="row"><label>${escapeHTML(say('Ground image'))} <select id="drape${suffix}" data-drape="${list}">${drapeOptions(list)}<option value="-1">${escapeHTML(say('None'))}</option></select></label></div><div id="surface-status${suffix}" class="grpnote" role="status"></div>`
+  +`<div class="row"><label>${escapeHTML(say('Image opacity'))} <input id="alp${suffix}" data-alpha type="range" min="0" max="1" step="0.05" value="${surfaceAlpha}"></label></div>`;}
+function syncDrapeLists(){const list=surfaceIndex>=0?drapeList(surfaceIndex):null;
+ hud.querySelectorAll<HTMLSelectElement>('select[data-drape]').forEach(select=>{select.value=select.dataset.drape===list?String(surfaceIndex):'-1';});}
 // A category's rows, all of them (area null) or those of one area ('' the licence-wide ones).
 function inArea(record: Parameters<typeof layerArea>[0],area: string | null){return area===null||layerArea(record)===area;}
 function overlayRows(category: string,area: string | null=null){return (S.overlays||[]).map((ov,oi): [SceneOverlay, number]=>[ov,oi]).filter(([ov])=>categoryOf(ov,'overlay')===category&&inArea(ov,area)).map(([ov,oi])=>`<div class="row"><label><input type="checkbox" data-ov="${oi}" ${overlayVisible[oi]?'checked':''}> ${escapeHTML(say(ov.name||ov.title))}</label></div><div id="overlay-status-${oi}" class="grpnote" role="status"></div>`).join('');}
@@ -691,16 +715,16 @@ function overlayRows(category: string,area: string | null=null){return (S.overla
 function trenchRows(area: string | null){const own=textured.filter(m=>isTrench(m)&&(area===null||m.area===area));if(!own.length)return '';
  return `<div class="grp">${escapeHTML(say('Dug trenches'))}</div>`+own.map(m=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(m.toggle)}" ${texturedVisible[m.toggle]?'checked':''}></label> <button type="button" data-inspect="trench:${m.index}">${escapeHTML(m.name)}</button></div>`).join('');}
 function texturedRows(category: string,area: string | null=null){return (texturedByCategory[category]||[]).filter(t=>area===null||textured[texturedToggles[t][0]].area===area).map(t=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(t)}" ${texturedVisible[t]?'checked':''}> ${escapeHTML(say(textured[texturedToggles[t][0]].group))} (${texturedToggles[t].length})</label></div>`).join('');}
+// Every group, sub-group and list of further thresholds opens closed (the owner's request of 23
+// November 2026); one the reader opens or closes stays so while the page is in use, through a
+// change of language that rebuilds the tree.
 const groupOpen: Record<string, boolean>={};
-function group(id: string,title: string,content: string,open: boolean){if(!content)return '';const isOpen=groupOpen[id]??open;return `<details class="layer-group" id="${id}"${isOpen?' open':''}><summary>${escapeHTML(say(title))}</summary>${content}</details>`;}
+function group(id: string,title: string,content: string,kind=''){if(!content)return '';return `<details class="layer-group${kind?' '+kind:''}" id="${id}"${groupOpen[id]?' open':''}><summary>${escapeHTML(say(title))}</summary>${content}</details>`;}
 // Inside a category, one collapsible group per area that has layers there, then the licence-wide
-// group. A group opens where the page opens (the area the toolbar's Go to shows; the licence-wide
-// group when that is the licence) or when it is its category's only group, and its tick switches
-// its layers (areaSwitches).
+// group; its tick switches its layers (areaSwitches).
 function areaGroups(category: string,rows: (area: string | null)=>string){if(!AREAS.length)return rows(null);
- const opening=(S.focus_areas||[])[openingArea]?.name??'',home=AREAS.includes(opening)?opening:'';
  const filled=[...AREAS,''].map((area,k): [string, number, string]=>[area,k,rows(area)]).filter(([,,content])=>content);
- return filled.map(([area,k,content])=>{const id=`${category}-area-${k}`,title=escapeHTML(say(area||'Licence-wide')),open=groupOpen[id]??(filled.length===1||area===home);
+ return filled.map(([area,k,content])=>{const id=`${category}-area-${k}`,title=escapeHTML(say(area||'Licence-wide')),open=!!groupOpen[id];
   return `<details class="layer-group area-group" id="${id}"${open?' open':''}><summary><input type="checkbox" data-area-switch aria-label="${title}"> ${title}</summary>${content}</details>`;}).join('');}
 // The layer ticks a group switches, and the selector that finds a tick again once the tree is
 // rebuilt.
@@ -751,19 +775,19 @@ function displayNotes(note: (text: string)=>string){let html='';
 function buildHud(){
  hud.querySelectorAll<HTMLDetailsElement>('details.layer-group').forEach(d=>{groupOpen[d.id]=d.open;});hud.querySelectorAll<HTMLDetailsElement>('details[data-more]').forEach(d=>{groupOpen[d.dataset.more!]=d.open;});
  let html='<div id="layer-status" class="grpnote" role="status"></div>';
- // The holes the drill calculations designed head the tree, so they are seen at once: each area's
- // with a switch, each hole by its id, rank and class, a click away from its details.
+ // The holes the drill calculations designed head the tree: each area's with a switch, each hole
+ // by its id, rank and class, a click away from its details.
  const proposedRows=(area: string | null)=>{const own=holes.map((o,i)=>({o,i})).filter(({o})=>o.kind==='proposed'&&(area===null||layerArea(o.h)===area));if(!own.length)return '';
   const key=area??layerArea(own[0].o.h);
   return `<div class="row"><label><input type="checkbox" data-proposed="${escapeHTML(key)}" ${proposedAreaOn[key]!==false?'checked':''}> ${escapeHTML(say('Proposed holes'))} (${own.length})</label></div>`
    +own.map(({o,i})=>{const p=o.h.proposal,c=proposedColour(p).map(v=>Math.round(v*255));return `<div class="row proposed-hole"><span class="sw" style="background:rgb(${c.join(',')})"></span><button type="button" data-inspect="hole:${i}">${escapeHTML(o.h.id)}</button> #${p?.rank??''} <small>${escapeHTML(say(PROPOSED_CLASSES[proposedKey(p)]))}</small></div>`;}).join('');};
- if(holes.some(o=>o.kind==='proposed'))html+=group('layers-proposed','Proposed drill holes',areaGroups('layers-proposed',proposedRows),true);
+ if(holes.some(o=>o.kind==='proposed'))html+=group('layers-proposed','Proposed drill holes',areaGroups('layers-proposed',proposedRows));
  // The bodies a deposit-hypotheses run ranked follow, each area's in their rank order, every one
  // a tick of its own: the top-ranked shown when the page opens, the others hidden.
  const depositRows=(area: string | null)=>S.bodies.map((bd,i)=>({bd,i})).filter(({bd})=>bd.deposit&&inArea(bd,area))
   .sort((a,b)=>a.bd.deposit!.rank-b.bd.deposit!.rank||a.i-b.i).map(({bd,i})=>{const c=bd.colour.map(v=>Math.round(v*255));
    return `<label class="shell"><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c.join(',')})"></span>${escapeHTML(shellName(bd))} <small>${escapeHTML(SceneInspection.depositSource(bd.deposit!))}</small></label>`;}).join('');
- if(S.bodies.some(bd=>bd.deposit))html+=group('layers-deposits','Deposit hypotheses',areaGroups('layers-deposits',depositRows),true);
+ if(S.bodies.some(bd=>bd.deposit))html+=group('layers-deposits','Deposit hypotheses',areaGroups('layers-deposits',depositRows));
  const nhist=holes.filter(o=>o.kind==='historical').length;
  let drilling=localHole?`<div class="grpnote"><b>${escapeHTML(say('LOCAL metres · no geospatial alignment'))}</b></div>`:'';
  drilling+='<div id="drill-log-controls"></div>';
@@ -773,7 +797,7 @@ function buildHud(){
  drilling+=areaGroups('layers-drilling',area=>{const own=area===null||!holeBuf?[]:holes.filter(o=>layerArea(o.h)===area&&o.kind!=='proposed');
   return (area!==null&&own.length?`<div class="row"><label><input type="checkbox" data-holes="${escapeHTML(area)}" ${holeAreaOn[area]?'checked':''}> ${holeCount(own)}</label></div>`:'')+overlayRows('drilling',area)+trenchRows(area);});
  if(drillLogData.unlocated_hole_indices.length)drilling+=`<div class="grpnote">${escapeHTML(say('No display trajectory: collar or trajectory coordinates are incomplete. Inspect source records:'))} ${drillLogData.unlocated_hole_indices.map(i=>`<button type="button" data-inspect="hole:${i}">${escapeHTML(S.drillholes![i].id)}</button>`).join(' ')}</div>`;
- html+=group('layers-drilling','Drilling',drilling,true);
+ html+=group('layers-drilling','Drilling',drilling);
  let geo='';
  // Each inversion lists the shells it opens with and each quantity's leading shell; its other thresholds wait one click away.
  const shellRow=(i: number)=>{const bd=S.bodies[i];const c=bd.colour.map(v=>Math.round(v*255));const tested=targetsByBody[bd.stem||''],inside=bd.inside_doi_fraction;
@@ -785,30 +809,32 @@ function buildHud(){
  // A declared magnetic level a model has no shell at is said under the model, in its place.
  const absentByScope: Record<string, SceneAbsentShell[]>={};(S.absent_shells||[]).forEach(a=>{(absentByScope[a.scope]=absentByScope[a.scope]||[]).push(a);});
  const absentTitle=(a: SceneAbsentShell)=>[a.scope_area&&say(a.scope_area),a.scope_method&&say(a.scope_method)].filter(Boolean).join(' — ')||a.scope;
- const absentRows=(scope: string)=>(absentByScope[scope]||[]).map(a=>`<div class="grpnote">${escapeHTML(format('{0}: no shell in this model',shellName({quantity:a.quantity,level_kind:'absolute',level:a.level,unit:a.unit} as SceneBody)))}</div>`).join('');
- const models=(area: string | null)=>{let rows='';[...Object.keys(byScope),...Object.keys(absentByScope).filter(scope=>!byScope[scope])].filter(scope=>inArea(byScope[scope]?S.bodies[byScope[scope][0]]:absentByScope[scope][0],area)).forEach(scope=>{rows+=`<div class="grpnote"><b>${escapeHTML(byScope[scope]?scopeTitle(scope):absentTitle(absentByScope[scope][0]))}</b></div>`;
-   const own=byScope[scope]||[],head=(i: number)=>S.bodies[i].visible_default!==false||!!S.bodies[i].leading,first=own.filter(head),rest=own.filter(i=>!head(i));
+ const absentRows=(absent: SceneAbsentShell[])=>absent.map(a=>`<div class="grpnote">${escapeHTML(format('{0}: no shell in this model',shellName({quantity:a.quantity,level_kind:'absolute',level:a.level,unit:a.unit} as SceneBody)))}</div>`).join('');
+ // A method's inversions in an area, each under its heading: each shell and each declared level
+ // a model has no shell at is listed under the method its own category names.
+ const models=(method: string,area: string | null)=>{let rows='';
+  for(const scope of new Set([...Object.keys(byScope),...Object.keys(absentByScope)])){
+   const own=(byScope[scope]||[]).filter(i=>categoryOf(S.bodies[i],'body')===method&&inArea(S.bodies[i],area)),absent=(absentByScope[scope]||[]).filter(a=>categoryOf(a,'body')===method&&inArea(a,area));
+   if(!own.length&&!absent.length)continue;
+   rows+=`<div class="grpnote"><b>${escapeHTML(own.length?scopeTitle(scope,S.bodies[own[0]]):absentTitle(absent[0]))}</b></div>`;
+   const head=(i: number)=>S.bodies[i].visible_default!==false||!!S.bodies[i].leading,first=own.filter(head),rest=own.filter(i=>!head(i));
    rows+=first.map(shellRow).join('');
-   if(rest.length){const key='more-'+scope,open=groupOpen[key]??rest.some(i=>visible[i]);rows+=`<details class="more" data-more="${escapeHTML(key)}"${open?' open':''}><summary>${escapeHTML(say('More thresholds'))} (${rest.length})</summary>${rest.map(shellRow).join('')}</details>`;}
-   rows+=absentRows(scope);});
+   if(rest.length){const key=`more-${method}-${scope}`;rows+=`<details class="more" data-more="${escapeHTML(key)}"${groupOpen[key]?' open':''}><summary>${escapeHTML(say('More thresholds'))} (${rest.length})</summary>${rest.map(shellRow).join('')}</details>`;}
+   rows+=absentRows(absent);}
   return rows&&`<div class="grp">${escapeHTML(say('3-D models'))}</div>${rows}`;};
  let switches='';
  if(certainShells.size)switches+=`<div class="row"><label><input id="certainty" type="checkbox" ${showCertainty?'checked':''}> ${escapeHTML(say('Show how certain each body is'))}</label></div>`;
  if(parts.length)switches+=`<div class="row"><button type="button" id="parts-table" aria-pressed="${tableOn}">${escapeHTML(say('Table of shell parts'))}</button></div>`;
- const sections=(area: string | null)=>{const rows=texturedRows('geophysics',area);return rows&&`<div class="grp">${escapeHTML(say('Sections'))}</div>${rows}`;};
- if(AREAS.length)geo+=areaGroups('layers-geophysics',area=>models(area)+sections(area))+(S.bodies.length?`<div id="model-layer-controls">${switches}</div>`:'');
- else geo+=(S.bodies.length?`<div id="model-layer-controls">${models(null)}${switches}</div>`:'')+sections(null);
- html+=group('layers-geophysics','Geophysics',geo,true);
- if(geoMeshes.length)html+=group('layers-geology','Geology layers',areaGroups('layers-geology',area=>area?'':geoMeshes.map((m,i)=>{const c=m.colour.map(v=>Math.round(v*255));return `<label class="row"><input type="checkbox" data-g="${i}" ${geoVisible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(m.name)}</label>`;}).join('')),true);
- html+=group('layers-geochemistry','Geochemistry',areaGroups('layers-geochemistry',area=>texturedRows('geochemistry',area)+texturedRows('other',area)),true);
- let maps='';
- if(S.surfaces&&S.surfaces.length){maps+=`<div class="row"><label>${escapeHTML(say('Ground image'))} <select id="drape">${drapeOptions()}<option value="-1">${escapeHTML(say('None'))}</option></select></label></div><div id="surface-status" class="grpnote" role="status"></div>`;
-  maps+=`<div class="row"><label>${escapeHTML(say('Image opacity'))} <input id="alp" type="range" min="0" max="1" step="0.05" value="${surfaceAlpha}"></label></div>`;}
- maps+=areaGroups('layers-maps',area=>overlayRows('remote_sensing',area));
- html+=group('layers-maps','Maps and remote sensing',maps,true);
+ const sections=(method: string,area: string | null)=>{const rows=texturedRows(method,area);return rows&&`<div class="grp">${escapeHTML(say('Sections'))}</div>${rows}`;};
+ for(const [method,title] of GEOPHYSICS)geo+=group(`layers-${method}`,title,groundImages(method)+areaGroups(`layers-${method}`,area=>models(method,area)+sections(method,area)),'method-group');
+ if(switches)geo+=`<div id="model-layer-controls">${switches}</div>`;
+ html+=group('layers-geophysics','Geophysics',geo);
+ if(geoMeshes.length)html+=group('layers-geology','Geology layers',areaGroups('layers-geology',area=>area?'':geoMeshes.map((m,i)=>{const c=m.colour.map(v=>Math.round(v*255));return `<label class="row"><input type="checkbox" data-g="${i}" ${geoVisible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(m.name)}</label>`;}).join('')));
+ html+=group('layers-geochemistry','Geochemistry',areaGroups('layers-geochemistry',area=>texturedRows('geochemistry',area)+texturedRows('other',area)));
+ html+=group('layers-maps','Maps and remote sensing',groundImages('')+areaGroups('layers-maps',area=>overlayRows('remote_sensing',area)));
  const boundary=lines.length&&!localHole?`<div class="row"><label><input id="bnd" type="checkbox" ${showBoundary?'checked':''}> ${escapeHTML(say('Licence boundary'))}</label></div>`:'';
  const context=areaGroups('layers-context',area=>(area?'':boundary)+overlayRows('context',area));
- html+=group('layers-context','Areas and lines',context,false);
+ html+=group('layers-context','Areas and lines',context);
  let display=`<div class="row"><label>${escapeHTML(say('Vertical exaggeration'))} <input id="vex" type="range" min="1" max="4" step="0.1" value="${vexag}"></label></div>`;
  display+=`<div class="row"><label>${escapeHTML(say('Shell opacity'))} <input id="body-alpha" type="range" min="0.05" max="1" step="0.05" value="${bodyAlpha}"></label></div>`;
  if(S.surfaces&&S.surfaces.length)display+=`<div class="row"><label><input id="shd" type="checkbox" ${shadeDrapes?'checked':''}> ${escapeHTML(say('Shade drapes by terrain'))}</label></div>`;
@@ -821,12 +847,11 @@ function buildHud(){
  if(arrows)display+=`<div class="row"><label><input id="arw" type="checkbox" ${showArrows?'checked':''}><span class="sw" style="background:rgb(26,242,255)"></span> ${escapeHTML(say('MVI directions'))}</label></div>`;
  display+=`<div class="row"><label><input id="all" type="checkbox" ${labelAll?'checked':''}> ${escapeHTML(say('Label all parts'))}</label></div>`;
  display+='<div id="transparency-status" class="grpnote" role="status"></div>';
- html+=group('layers-display','Display',display,false);
+ html+=group('layers-display','Display',display);
  hud.innerHTML=html;
  const on=(id: string,type: string,handler: (e: Event)=>void)=>{const element=document.getElementById(id);if(element)element.addEventListener(type,handler);};
  const toggleOf=(id: string,set: (checked: boolean)=>void)=>on(id,'change',e=>{set((e.target as HTMLInputElement).checked);updateLegend();draw();});
  on('vex','input',e=>{vexag=parseFloat((e.target as HTMLInputElement).value);draw();});
- on('alp','input',e=>{surfaceAlpha=parseFloat((e.target as HTMLInputElement).value);draw();});
  on('body-alpha','input',e=>{bodyAlpha=parseFloat((e.target as HTMLInputElement).value);draw();});
  toggleOf('shd',v=>{shadeDrapes=v;});toggleOf('outl',v=>{showOutlines=v;});toggleOf('fog',v=>{showFog=v;});toggleOf('grd',v=>{showGround=v;});toggleOf('flr',v=>{showFloor=v;});toggleOf('dep',v=>{showDepths=v;});toggleOf('stk',v=>{showStrikes=v;});
  toggleOf('certainty',v=>{showCertainty=v;});toggleOf('arw',v=>{showArrows=v;});toggleOf('all',v=>{labelAll=v;});toggleOf('hol',v=>{showHoles=v;});toggleOf('hlab',v=>{labelHistorical=v;});toggleOf('bnd',v=>{showBoundary=v;});
@@ -837,7 +862,14 @@ function buildHud(){
  hud.querySelectorAll<HTMLInputElement>('input[data-proposed]').forEach(cb=>cb.addEventListener('change',e=>{proposedAreaOn[(e.target as HTMLInputElement).dataset.proposed!]=(e.target as HTMLInputElement).checked;rebuildHoles();updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-holes]').forEach(cb=>cb.addEventListener('change',e=>{holeAreaOn[(e.target as HTMLInputElement).dataset.holes!]=(e.target as HTMLInputElement).checked;rebuildHoles();updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-i]').forEach(cb=>cb.addEventListener('change',e=>{visible[+(e.target as HTMLInputElement).dataset.i!]=(e.target as HTMLInputElement).checked;updateLegend();if(tableOn)renderPartsTable();draw();}));
- const drape=document.getElementById('drape') as HTMLSelectElement | null;if(drape){drape.value=String(surfaceIndex);drape.addEventListener('change',e=>{const index=parseInt((e.target as HTMLSelectElement).value,10);if(index===surfaceIndex&&surfaces[index]?.status==='error')releaseSurfaceTexture(index);surfaceIndex=index;updateLegend();draw();});}
+ // None hides the image shown only from the list holding it, so the lists, restored one after
+ // another once the graphics context is back, leave shown an image another list holds.
+ hud.querySelectorAll<HTMLSelectElement>('select[data-drape]').forEach(select=>select.addEventListener('change',()=>{const index=parseInt(select.value,10);
+  if(index<0&&(surfaceIndex<0||drapeList(surfaceIndex)!==select.dataset.drape))return;
+  if(index===surfaceIndex&&surfaces[index]?.status==='error')releaseSurfaceTexture(index);surfaceIndex=index;syncDrapeLists();updateLegend();draw();}));
+ hud.querySelectorAll<HTMLInputElement>('input[data-alpha]').forEach(input=>input.addEventListener('input',()=>{surfaceAlpha=parseFloat(input.value);
+  hud.querySelectorAll<HTMLInputElement>('input[data-alpha]').forEach(other=>{if(other!==input)other.value=input.value;});draw();}));
+ syncDrapeLists();
  (S.overlays||[]).forEach((_,oi)=>overlayLoadStatus(oi));
  drillLogs.controls(document.getElementById('drill-log-controls')!,()=>{if(inspector)inspector.setIntervals(drillLogs.picks);updateLegend();draw();});
  areaSwitches();layerLoadStatus();
@@ -1073,7 +1105,7 @@ canvas.addEventListener('webglcontextrestored',()=>{
  // Shaders, picking targets and mesh buffers are invalid too. A fresh document
  // rebuilds all GPU objects and event handlers from the unchanged shared payload.
  const controls=Array.from(hud.querySelectorAll<HTMLInputElement>('input,select')).map(control=>({selector:tickSelector(control),value:control.value,checked:control.checked})).filter(item=>item.selector);
- controls.sort((a,b)=>+(b.selector==='#drape')-+(a.selector==='#drape'));
+ controls.sort((a,b)=>+b.selector.startsWith('#drape')-+a.selector.startsWith('#drape'));
  try{sessionStorage.setItem(restoreKey,JSON.stringify({run_id:S.run_id,project:S.project,controls,cameraActions,selected,panelsOn}));}catch{}
  window.location.reload();
 });

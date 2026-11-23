@@ -98,8 +98,8 @@ class SceneSpec(BaseModel):
     terrain_cells: int | None = Field(default=None, ge=16, le=1024)
     magnetic_shells: tuple[MagneticShell, ...] = (
         MagneticShell(quantity="susceptibility", level_si=0.01, shown=True),
-        MagneticShell(quantity="susceptibility", level_si=0.05),
-        MagneticShell(quantity="mvi_amplitude", level_si=0.01),
+        MagneticShell(quantity="susceptibility", level_si=0.05, shown=True),
+        MagneticShell(quantity="mvi_amplitude", level_si=0.01, shown=True),
     )
     title: str | None = None
     focus_area: str | None = None
@@ -222,7 +222,7 @@ def execute(
         magnetics_runs, ip_volume_runs, output, terrain, spec, areas, deposit_hypotheses_run
     )
     runs: dict[str, list[str]] = {"ip_lines": [], **models["runs"]}
-    drapes += _tagged(models["grids"], "geophysics")
+    drapes += _tagged(models["grids"], "magnetics")
     licence_scene.open_drape(drapes)
     shells, absent = models["shells"], models["absent"]
 
@@ -688,7 +688,7 @@ def _ip_sections(lines: Sequence[Any], terrain, areas) -> list[dict]:
             licence_scene.section_layers(
                 line, crop(full, *doi_window(full)), terrain, visible=True
             ),
-            "geophysics",
+            "ip",
             licence_scene.layer_area(areas, declared=line.support.get("area"), trace=line.trace),
         )
     return textured
@@ -752,7 +752,7 @@ def _models(
     from mining_pipeline.products.scene_deposits import deposit_bodies
 
     shells, grids, modelled = _magnetics(magnetics_runs, output, terrain, spec, areas)
-    shells += _ip_volumes(ip_volume_runs)
+    shells = _tagged(shells, "magnetics") + _tagged(_ip_volumes(ip_volume_runs), "ip")
     shells, absent, certain, without = _opening_shells(shells, spec, modelled, areas, terrain)
     keys = ("scope_area", "scope_method", "scope_lines")
     headings: dict[str, dict] = {}
@@ -761,6 +761,7 @@ def _models(
     magnetic = [(_run_id(run), Path(run)) for run in magnetics_runs]
     electrical = [(_run_id(run), Path(run)) for run in ip_volume_runs]
     coincident, coincidence = coincidence_layers(magnetic, electrical, terrain, headings)
+    coincident = _tagged(coincident, "coincidence")
     deposits, deposit_facts, deposit_notes = (
         deposit_bodies(
             Path(deposit_hypotheses_run),
@@ -798,7 +799,7 @@ def _models(
             "deposit_hypotheses": deposit_facts["run"] if deposit_facts else None,
         },
         "shells": shells,
-        "absent": absent,
+        "absent": _tagged(absent, "magnetics"),
         "grids": grids,
         "bodies": [*shells, *certain, *coincident, *deposits],
         "notes": notes,

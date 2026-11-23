@@ -217,6 +217,11 @@ def test_the_view_records_and_draws_the_coincidence_and_the_certainty(tmp_path):
     assert volume["depth_to_top_m"] >= 50.0
     scene = read_scene_payload(out / facts["html"])
     (body,) = [item for item in scene["bodies"] if item["quantity"] == "coincidence"]
+    # Listed apart from both the magnetic and the IP models it comes from.
+    assert body["category"] == "coincidence"
+    assert {
+        item["category"] for item in scene["bodies"] if item["quantity"] == "chargeability"
+    } == {"ip"}
     assert body["colour"] == pytest.approx(color_ramps.hex_to_rgb(color_ramps.COINCIDENCE_COLOUR))
     assert body["visible_default"] is False and body["leading"] is True
     assert (
@@ -234,6 +239,7 @@ def test_the_view_records_and_draws_the_coincidence_and_the_certainty(tmp_path):
         base = shells[item["certainty_of"]]
         assert base["quantity"] == "susceptibility" and "member_agreement" in base
         assert item["visible_default"] is False
+        assert base["category"] == item["category"] == "magnetics"
         if item["certainty"] == "core":
             assert item["colour"] == base["colour"]
         else:

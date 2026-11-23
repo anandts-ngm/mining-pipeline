@@ -1307,11 +1307,12 @@ def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
 def test_the_view_opens_on_all_chargeability_and_its_declared_magnetic_levels():
     """The opening view the owner chose on 12 November 2026: every chargeability shell of each
     3-D IP model at every level its run drew and both classes of its chargeable ground by
-    resistivity, and each magnetic model's susceptibility at 0.01 SI, shown although its campaign
-    or fit is diagnostic only. A magnetic model lists only its declared levels (susceptibility at
-    0.01 and 0.05 SI, magnetisation amplitude at 0.01 SI); conductors, resistors and the hidden
-    magnetic levels open hidden, and each quantity's leading shell still heads its inversion's
-    list. A model with no shell at a declared level says so."""
+    resistivity; and, since the owner's decision of 23 November 2026, every magnetic body: each
+    magnetic model's shells at every level it lists, shown although its campaign or fit is
+    diagnostic only. A magnetic model lists only its declared levels (susceptibility at 0.01 and
+    0.05 SI, magnetisation amplitude at 0.01 SI); conductors and resistors open hidden, and each
+    quantity's leading shell still heads its inversion's list. A model with no shell at a
+    declared level says so."""
 
     from mining_pipeline.core.datasets.scientific_scene import ScientificScene
     from mining_pipeline.engine.workflows.interpretation_scene import SceneSpec
@@ -1374,13 +1375,18 @@ def test_the_view_opens_on_all_chargeability_and_its_declared_magnetic_levels():
         (weak, "susceptibility", "absolute", None, 0.05),
     ]
     assert len(shells) == 4 + len(ip)
+    # Every magnetic level the standard lists opens shown.
+    assert all(level.shown for level in levels)
     assert described(s for s in shells if s["visible_default"]) == [
+        (mag, "mvi_amplitude", "absolute", None, 0.01),
         (mag, "susceptibility", "absolute", None, 0.01),
+        (mag, "susceptibility", "absolute", None, 0.05),
         ("ip-r1: IP_3D", "chargeability", "percentile", 90.0, 12.0),
         ("ip-r1: IP_3D", "chargeability", "percentile", 97.0, 18.0),
         ("ip-r1: IP_3D", "chargeability", "absolute", None, 15.0),
         ("ip-r1: IP_3D_Classes", "chargeable_conductive", "absolute", None, 1.0),
         ("ip-r1: IP_3D_Classes", "chargeable_resistive", "absolute", None, 1.0),
+        (weak, "susceptibility", "absolute", None, 0.05),
     ]
     assert all(s.get("shown_despite_exclusion") for s in shells if s["visible_default"])
     assert described(s for s in shells if s["leading"]) == [
@@ -1734,6 +1740,15 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
         if record["group"].startswith("Surface samples")
     } == {"North"}
     assert page["drillholes"] and {hole["area"] for hole in page["drillholes"]} == {"North"}
+    # Each layer names the part of the tree it belongs in: the magnetic model's shells and the
+    # declared levels it has no shell at under Magnetics, the 2.5-D sections under IP.
+    assert {body["category"] for body in page["bodies"]} == {"magnetics"}
+    assert {item.get("category") for item in page["absent_shells"]} <= {"magnetics"}
+    assert {
+        record["category"]
+        for record in page["textured"]
+        if record["group"].startswith("IP sections")
+    } == {"ip"}
     drawn = json.loads((out / "Scene_Drill_Logs.json").read_text(encoding="utf-8"))
     assert {hole["area"] for hole in drawn["holes"]} == {"North"}
     assert [surface.get("area") for surface in page["surfaces"]] == [None, "South"]
@@ -1761,8 +1776,15 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
  const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
  try{
   const groups=c=>[...document.querySelectorAll(`#layers-${c} details.area-group`)].map(d=>[d.querySelector(':scope>summary').textContent.trim(),d.open,d.querySelector(':scope>summary>input').checked]);
-  result.tree={drilling:groups('drilling'),geophysics:groups('geophysics'),geochemistry:groups('geochemistry'),maps:groups('maps'),context:groups('context')};
+  result.tree={drilling:groups('drilling'),magnetics:groups('magnetics'),ip:groups('ip'),geochemistry:groups('geochemistry'),maps:groups('maps'),context:groups('context')};
   result.ground=[...document.getElementById('drape').querySelectorAll('optgroup')].map(g=>[g.label,g.children.length]);
+  // Every group, sub-group and list of further thresholds opens closed, the legend and the
+  // overview map folded.
+  result.closed=[[...document.querySelectorAll('#hud details')].filter(d=>d.open).map(d=>d.id||d.className),document.querySelector('#legend details').open,minimap.folded];
+  // Geophysics holds Magnetics and IP, each headed, and neither lists a layer of the other.
+  result.methods=[...document.querySelectorAll('#layers-geophysics details.method-group')].map(d=>[d.id,d.querySelector(':scope>summary').textContent]);
+  const category=tick=>tick.dataset.i!=null?S.bodies[+tick.dataset.i].category:S.textured[textured.find(m=>m.toggle===tick.dataset.tx).index].category;
+  result.listed=Object.fromEntries(['magnetics','ip'].map(c=>[c,[...new Set([...document.querySelectorAll(`#layers-${c} input[data-i],#layers-${c} input[data-tx]`)].map(category))]]));
   // Every layer opens as it did before the tree was grouped.
   check(S.bodies.every((b,i)=>visible[i]===(b.visible_default!==false&&(!b.planning_excluded||!!b.shown_despite_exclusion))),'a shell opens otherwise');
   check(textured.every(m=>texturedVisible[m.toggle]===(S.textured[m.index].visible_default!==false)),'a textured layer opens otherwise');
@@ -1787,19 +1809,26 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
   tick.click();
   check(tick.checked&&holeAreaShown(north)&&overlayVisible[trenches],'switching the north on does not bring its layers back');
   inspector.inspect('hole:'+north);check(!details.hidden,'a shown hole cannot be inspected again');
-  // The south's geophysics: off hides every shell and section, on brings back only those shown.
-  const geophysics=document.querySelector('#layers-geophysics details.area-group'),geoTick=geophysics.querySelector(':scope>summary>input');
+  // The south's magnetics: off hides every shell and leaves its IP sections shown; the south's
+  // IP: off hides its sections and leaves the shells shown; on, each brings back only those shown.
+  const magnetics=document.querySelector('#layers-magnetics details.area-group'),geoTick=magnetics.querySelector(':scope>summary>input');
+  const ipTick=document.querySelector('#layers-ip details.area-group>summary>input'),sections=textured.filter(m=>m.area==='South');
   // The samples open hidden; shown, they stay shown while another area's geophysics switches.
   const northSamples=[...document.querySelectorAll('input[data-tx]')].find(i=>i.dataset.tx===textured.find(m=>m.area==='North').toggle);
   check(!northSamples.checked,'the samples open shown');northSamples.click();
-  const before=JSON.stringify([S.bodies.map((_,i)=>visible[i]),texturedVisible]);
+  const now=()=>JSON.stringify([S.bodies.map((_,i)=>visible[i]),texturedVisible]),before=now();
   geoTick.click();
-  check(S.bodies.every((_,i)=>!visible[i])&&textured.filter(m=>m.area==='South').every(m=>!texturedVisible[m.toggle]),'switching the south off leaves a layer shown');
+  check(S.bodies.every((_,i)=>!visible[i]),'switching the south magnetics off leaves a shell shown');
+  check(sections.some(m=>texturedVisible[m.toggle]),'switching the south magnetics off hides its IP sections');
   check(texturedVisible[northSamples.dataset.tx],'switching the south geophysics off hides the north samples');
   geoTick.click();
-  check(JSON.stringify([S.bodies.map((_,i)=>visible[i]),texturedVisible])===before,'switching the south on changes what it shows');
+  check(now()===before,'switching the south magnetics on changes what it shows');
+  ipTick.click();
+  check(sections.every(m=>!texturedVisible[m.toggle])&&S.bodies.some((_,i)=>visible[i]),'switching the south IP off leaves a section shown or hides a shell');
+  ipTick.click();
+  check(now()===before,'switching the south IP on changes what it shows');
   // A layer ticked in a group switched off turns the group on, and the group then remembers it.
-  geoTick.click();const one=geophysics.querySelector('input[data-i]');one.click();
+  geoTick.click();const one=magnetics.querySelector('input[data-i]');one.click();
   check(geoTick.checked&&visible[+one.dataset.i],'ticking a layer of a group switched off leaves the group off');
   geoTick.click();geoTick.click();
   check(S.bodies.filter((_,i)=>visible[i]).length===1&&visible[+one.dataset.i],'the group forgets the layer ticked in it');
@@ -1821,20 +1850,23 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
     )
     assert result.pop("passed", False), result
     # Each category's areas in the view's order, then the licence-wide group; groups with no
-    # layers are left out. The page opens on the south, so the south's groups are open, as is a
-    # category's only group.
+    # layers are left out. Every group opens closed, the south's too though the page opens on it.
     assert result["tree"] == {
-        "drilling": [["North", False, True], ["South", True, True], ["Licence-wide", False, True]],
-        "geophysics": [["South", True, True]],
-        "geochemistry": [["North", True, False]],
+        "drilling": [["North", False, True], ["South", False, True], ["Licence-wide", False, True]],
+        "magnetics": [["South", False, True]],
+        "ip": [["South", False, True]],
+        "geochemistry": [["North", False, False]],
         "maps": [],
-        "context": [["Licence-wide", True, True]],
+        "context": [["Licence-wide", False, True]],
     }
+    assert result["closed"] == [[], False, True]
+    assert result["methods"] == [["layers-magnetics", "Magnetics"], ["layers-ip", "IP"]]
+    assert result["listed"] == {"magnetics": ["magnetics"], "ip": ["ip"]}
     # One ground image shows at a time: the images stay in one list, headed by area as the tree.
     assert result["ground"] == [["South · Geology", 1], ["Base map", 1]]
     assert result["mongolian"] == [
         ["Хойд", False, True],
-        ["South", True, True],
+        ["South", False, True],
         ["Тусгай зөвшөөрлийн хэмжээнд", False, True],
     ]
 

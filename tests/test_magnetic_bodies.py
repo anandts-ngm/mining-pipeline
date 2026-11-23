@@ -315,7 +315,7 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
         magnetic_maps.grid_extent(residual.shape, transform)
     }
     assert scene_json["surface_elevation_m"] == GROUND
-    assert 'id="drape"' in html
+    assert '<select id="drape${suffix}" data-drape=' in html
 
     from mining_pipeline.products import magnetics as magnetic_products
 

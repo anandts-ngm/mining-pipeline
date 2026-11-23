@@ -123,6 +123,7 @@ def write_scene_html(
                     for key in (
                         "shown_despite_exclusion",
                         "leading",
+                        "category",
                         "scope_area",
                         "scope_lines",
                         "scope_method",

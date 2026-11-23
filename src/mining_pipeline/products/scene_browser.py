@@ -162,6 +162,7 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 #hud .row small,#legend small{opacity:.75}
 #hud label.shell{display:block;margin:5px 0}#hud label.shell small{display:block;margin-left:42px}
 #hud details.more{margin:2px 0 6px 22px;border:0;padding:0}#hud details.more>summary{font-weight:400;font-size:12px;opacity:.85}
+#hud details.method-group{margin:6px 0 4px 6px}
 #hud details.area-group{margin:4px 0 4px 8px;border-top:1px solid rgba(255,255,255,.1);padding-top:4px}#hud details.area-group>summary{font-size:12px}#hud details.area-group>summary>input{margin:0 4px 0 2px;vertical-align:middle}
 #legend{position:fixed;right:14px;bottom:calc(118px + var(--minimap, 0px));background:rgba(16,20,24,.9);padding:6px 10px;border-radius:6px;max-width:300px;max-height:42vh;overflow:auto;font-size:11px;z-index:2;box-sizing:border-box}
 #legend summary{cursor:pointer;font-weight:600;font-size:12px}
@@ -252,7 +253,7 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 <div id="licence-menu" role="menu" hidden></div><div id="documents-panel" role="dialog" aria-labelledby="documents-heading" hidden></div>
 <div id="hud"></div><div id="panel"></div><div id="labels"></div>
 <div id="minimap"></div>
-<div id="legend"><details open><summary data-say="Legend">Legend</summary><div id="legend-body"></div></details></div>
+<div id="legend"><details><summary data-say="Legend">Legend</summary><div id="legend-body"></div></details></div>
 <div id="compass"><svg viewBox="-22 -22 44 44" aria-label="North arrow"><circle r="20" fill="rgba(16,20,24,.7)" stroke="rgba(255,255,255,.35)"/><g id="north-arrow"><path d="M0,-17 L6,4 L0,0 L-6,4 Z" fill="#e6e6e6"/><text y="15" text-anchor="middle" fill="#e6e6e6" font-size="9" data-letter="N">N</text></g></svg><div id="scale-bar"></div><div id="scale-text"></div></div>
 <div id="coords"></div>
 <div id="slice-panel" hidden></div><div id="measure-panel" hidden></div>

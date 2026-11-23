@@ -182,8 +182,9 @@ def test_scene_html_carries_the_overlays_and_their_toggle(tmp_path):
     assert '"overlays": [{"name": "anomaly"' in html
     # One toggle per outline set, named after the set rather than one switch for all of them.
     assert 'input type="checkbox" data-ov=' in html and 'id="ovl"' not in html
-    # Outlines without a category are listed with the areas and lines, closed when it opens.
-    assert "html += group('layers-context', 'Areas and lines', context, false);" in html
+    # Outlines without a category are listed with the areas and lines, closed when it opens as
+    # every group is.
+    assert "html += group('layers-context', 'Areas and lines', context);" in html
     assert "Delivered interpretation outlines" in html
     canonical = ScientificScene.read(scene).payload
     delivered = canonical["overlays"][0]
