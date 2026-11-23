@@ -221,6 +221,43 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     // coincidence volume, a body a deposit-hypotheses run ranked and a certain core are solid
     // whatever the opacity, so lowering it shows them inside the shells around them.
     const ENCLOSING_SHELL_ALPHA = 0.4, WIDEST_ALPHA = 0.2;
+    // Shells of one inversion share faces: every solid of a model is cut where its resolved ground
+    // ends by the same depth of investigation and ground, its chargeable classes are its
+    // chargeable-threshold solid split in two, and a percentile level and a fixed one can lie a few
+    // centimetres apart; a deposit-hypothesis body lies almost on its inversion's shells. Drawn at one
+    // depth, such faces took their colours pixel by pixel from whichever won the depth test, a speckle
+    // that changed as the camera moved (z-fighting). The shells of an inversion are ranked
+    // (BODY_RANK): a higher level over a lower, a chargeable class over the threshold solid it
+    // splits, a certain core over its shell and the shell over its widest extent, and every shell over
+    // a deposit-hypothesis body (rank 0), which its translucent shells then tint alike everywhere; the
+    // ground drawn over what lies beneath it ranks above them all (GROUND_RANK), so a body whose top
+    // lies on the ground is tinted alike. Each body is drawn a little farther from the camera by how
+    // far it ranks below the ground (glPolygonOffset, so a face moves in depth only, by a few steps of
+    // the depth buffer, never on the screen). Pushed back rather than pulled forward, no body covers
+    // the lines drawn over it: its outline, the holes and the lines on the ground.
+    const CLASS_QUANTITIES = new Set(['chargeable_conductive', 'chargeable_resistive']);
+    const CERTAINTY_ORDER = { widest: 0, core: 2 };
+    const BODY_RANK = (() => {
+        const rank = S.bodies.map(() => 0), scopes = new Map();
+        S.bodies.forEach((bd, i) => { if (bd.deposit)
+            return; const scope = bd.scope || ''; if (!scopes.has(scope))
+            scopes.set(scope, []); scopes.get(scope).push(i); });
+        const key = (i) => {
+            const bd = S.bodies[i], quantity = String(bd.quantity || '');
+            return [CLASS_QUANTITIES.has(quantity) ? 1 : 0, quantity, Number.isFinite(Number(bd.level)) ? Number(bd.level) : 0, CERTAINTY_ORDER[bd.certainty || ''] ?? 1];
+        };
+        scopes.forEach(members => { members.map(i => ({ i, k: key(i) })).sort((a, b) => a.k[0] - b.k[0] || (a.k[1] < b.k[1] ? -1 : a.k[1] > b.k[1] ? 1 : 0) || a.k[2] - b.k[2] || a.k[3] - b.k[3] || a.i - b.i).forEach(({ i }, k) => { rank[i] = k + 1; }); });
+        return rank;
+    })();
+    const GROUND_RANK = Math.max(0, ...BODY_RANK) + 1;
+    // Draws what follows ``steps`` steps farther from the camera (none at 0): the depth slope's
+    // share covers a face seen at a slant, the constant one a face seen square on.
+    function behind(steps) { if (steps > 0) {
+        gl.enable(gl.POLYGON_OFFSET_FILL);
+        gl.polygonOffset(steps, steps);
+    }
+    else
+        gl.disable(gl.POLYGON_OFFSET_FILL); }
     function bodyOpacity(i) { const kind = S.bodies[i].certainty; if (isCoincidence(i) || isDeposit(i) || kind === 'core')
         return 1; if (kind === 'widest')
         return WIDEST_ALPHA * bodyAlpha; return (showCertainty && certainShells.has(i)) || aroundDeposit(i) ? ENCLOSING_SHELL_ALPHA * bodyAlpha : bodyAlpha; }
@@ -1253,13 +1290,13 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         // Bodies and geological surfaces take the shaded light (SceneShading: key, sky and ground in
         // linear colour), bodies alone a faint highlight, so a shell's dents and bulges read from any
         // side, and their quantity's stripes; outlines and grid lines keep the plain light.
-        const drawBody = (m, alpha) => { gl.uniform1i(U.lit, 1); gl.uniform1f(U.gloss, SceneShading.BODY_GLOSS); gl.uniform1i(U.stripes, m.stripes ? 1 : 0); drawMesh(m, alpha, solid(m)); gl.uniform1f(U.gloss, 0); gl.uniform1i(U.stripes, 0); gl.uniform1i(U.lit, 0); };
+        const drawBody = (m, alpha, i) => { behind(GROUND_RANK - BODY_RANK[i]); gl.uniform1i(U.lit, 1); gl.uniform1f(U.gloss, SceneShading.BODY_GLOSS); gl.uniform1i(U.stripes, m.stripes ? 1 : 0); drawMesh(m, alpha, solid(m)); gl.uniform1f(U.gloss, 0); gl.uniform1i(U.stripes, 0); gl.uniform1i(U.lit, 0); behind(0); };
         gl.uniform1i(transparencyPass, 0);
         gl.disable(gl.BLEND);
         gl.depthMask(true);
         mark();
         meshes.forEach((m, i) => { if (visible[i] && bodyOpacity(i) >= 1 && !ghostBody(i))
-            drawBody(m, 1); });
+            drawBody(m, 1, i); });
         const drawTextured = (m) => { if (!texturedVisible[m.toggle] || !m.tex || !m.count)
             return; gl.uniform1i(U.useTex, 1); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, m.tex); gl.uniform1i(U.tex, 0); gl.uniform1f(U.alpha, m.alpha); gl.bindBuffer(gl.ARRAY_BUFFER, m.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.nb); gl.enableVertexAttribArray(A.n); gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.uvb); gl.enableVertexAttribArray(A.uv); gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, 0, 0); gl.uniform2f(U.pad, m.pad[0], m.pad[1]); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib); gl.drawElements(gl.TRIANGLES, m.count, m.type, 0); gl.uniform2f(U.pad, 0, 0); };
         // A dug trench is drawn opaque and only from inside, its faces wound to face into the channel:
@@ -1285,7 +1322,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             gl.uniform1i(transparencyPass, pass);
             mark();
             meshes.forEach((m, i) => { const alpha = ghostBody(i) ? GHOST_ALPHA : bodyOpacity(i); if (visible[i] && alpha < 1)
-                drawBody(m, alpha); });
+                drawBody(m, alpha, i); });
             gl.uniform1i(U.lit, 1);
             geoMeshes.forEach((m, i) => { if (geoVisible[i])
                 drawMesh(m, ghostGeology(i) ? GHOST_ALPHA : 0.45); });

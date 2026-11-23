@@ -180,17 +180,27 @@ const SceneCamera = (() => {
     // near plane is kept within a ten thousandth of the far one: a near plane a thousandth of
     // a close camera's distance under a far plane fixed at forty spans resolved depth to metres a
     // kilometre away, and distant shells, ground and grid lines fought over their pixels as the
-    // camera turned. It is never more than half the camera's distance, so what the camera looks
-    // at is never cut away.
+    // camera turned. Where the eye is outside the box nothing drawn is nearer than the box, so
+    // the near plane goes out to half the eye's distance from it: a licence-wide view stands
+    // kilometres off, and a near plane at a thousandth of its pivot's distance resolved depth there
+    // to most of a metre, under which shells a few decimetres apart fought over their pixels. It
+    // is never more than half the camera's distance, so what the camera looks at is never cut away.
     function depthRange(eye, corners, distance) {
         let farthest = 0;
+        const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
         for (const corner of corners) {
             const reach = Math.hypot(corner[0] - eye[0], corner[1] - eye[1], corner[2] - eye[2]);
-            if (Number.isFinite(reach))
-                farthest = Math.max(farthest, reach);
+            if (!Number.isFinite(reach))
+                continue;
+            farthest = Math.max(farthest, reach);
+            for (let k = 0; k < 3; k++) {
+                low[k] = Math.min(low[k], corner[k]);
+                high[k] = Math.max(high[k], corner[k]);
+            }
         }
+        const outside = farthest > 0 ? Math.hypot(...[0, 1, 2].map(k => Math.max(low[k] - eye[k], 0, eye[k] - high[k]))) : 0;
         const far = Math.max(farthest * 1.05, distance * 2, 1);
-        const near = Math.min(distance * 0.5, Math.max(distance * 1e-3, far * 1e-4));
+        const near = Math.min(distance * 0.5, Math.max(distance * 1e-3, far * 1e-4, outside * 0.5));
         return { near, far };
     }
     // ``anchorAt(clientX, clientY)`` gives the drawn point under a pixel in displayed metres, or
