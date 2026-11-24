@@ -28,6 +28,7 @@ __all__ = [
     "beyond_recorded_depth",
     "composites",
     "point_supports",
+    "whole_share",
     "withheld_intervals",
 ]
 
@@ -44,6 +45,17 @@ OVERLAPPING = "overlapping interval"
 #: A thousandth of a millimetre is far above that rounding and far below any difference a
 #: recorded depth can express, so a real overlap in a register is still found.
 OVERLAP_TOLERANCE_M = 1e-6
+
+
+def whole_share(share: float) -> float:
+    """A share of a composite's length, at most the whole of it.
+
+    Overlapping intervals are withheld (:func:`withheld_intervals`), so the stretches a composite
+    adds up cannot cover more than its length; their sum can still exceed it in the last places
+    (Nergui Undur's 2026 core pXRF gave 1.000000000000007), and only that rounding is removed.
+    """
+
+    return min(float(share), 1.0)
 
 
 def beyond_recorded_depth(
@@ -178,7 +190,7 @@ def composites(
             for column, v in values.items():
                 ok = np.isfinite(v) & (overlap > 0)
                 covered = float(overlap[ok].sum())
-                coverage = covered / length_m
+                coverage = whole_share(covered / length_m)
                 row[column] = (
                     float((v[ok] * overlap[ok]).sum() / covered)
                     if coverage >= minimum_coverage

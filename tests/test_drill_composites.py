@@ -5,6 +5,7 @@ import pytest
 from mining_pipeline.core.drilling.drillholes import (
     composites,
     point_supports,
+    whole_share,
     withheld_intervals,
 )
 
@@ -108,6 +109,21 @@ def test_supports_that_meet_only_by_rounding_are_composited_not_withheld():
         "overlapping interval: overlaps 11.99-14 m",
         "overlapping interval: overlaps 10-12 m",
     ]
+
+
+def test_a_composite_never_covers_more_than_its_length():
+    """Two stretches that only touch, one a ten-billionth of a metre past the other's start
+    (inside the overlap tolerance, so neither is withheld), add up to slightly more than the
+    composite; its coverage is the whole of it, which the drill logs' contract caps at 1
+    (Nergui Undur's 2026 core pXRF wrote 1.000000000000007 and the 3-D view refused it)."""
+
+    intervals = pd.DataFrame(
+        {"hole_id": "A", "from_m": [0.0, 0.5], "to_m": [0.5 + 1e-10, 1.0], "cu_pct": [1.0, 2.0]}
+    )
+    assert withheld_intervals(intervals).eq("").all()
+    table = composites(intervals, columns=["cu_pct"], length_m=1.0, minimum_coverage=0.5)
+    assert table.cu_pct_coverage.tolist() == [1.0]
+    assert whole_share(1.000000000000007) == 1.0 and whole_share(0.25) == 0.25
 
 
 @pytest.mark.parametrize(("start", "end"), [(-2, 0), (0, float("inf")), (4, 3), (2, 2)])

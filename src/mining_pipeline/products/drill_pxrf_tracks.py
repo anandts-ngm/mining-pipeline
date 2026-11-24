@@ -21,6 +21,7 @@ from typing import Any
 import pandas as pd
 
 from mining_pipeline.core.drilling import core_pxrf
+from mining_pipeline.core.drilling.drillholes import whole_share
 from mining_pipeline.core.methodology import ElementScale, ElementScaleContract
 from mining_pipeline.products import color_ramps
 
@@ -115,7 +116,7 @@ def _reading(row: Mapping[Any, Any], *, converted: bool, reason: str = "") -> di
         "value_ppm": float(row["value_ppm"]),
         "censored_share": float(row["censored"]),
         "censored_bound_ppm": _number(row.get("censored_bound_ppm")),
-        "coverage": float(row["value_coverage"]),
+        "coverage": whole_share(row["value_coverage"]),
         "converted": converted,
         "reason": reason,
     }
@@ -240,7 +241,7 @@ def database_tracks(
                     "instrument": reference,
                     "converted_from": sorted(converted_by.get(key, [])) if share > 0 else [],
                     "converted_share": share,
-                    "coverage": float(row["value_coverage"]),
+                    "coverage": whole_share(row["value_coverage"]),
                     "censored_share": censored,
                     "censored_bound_ppm": bound,
                     "readings": others.get(key, []),
