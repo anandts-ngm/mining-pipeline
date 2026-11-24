@@ -72,9 +72,6 @@ class SceneSpec(BaseModel):
     the terrain raster's own cell (``scene_grid.terrain_grid``).
     ``magnetic_shells`` are the only shells of a magnetic model the view lists, each at a fixed
     level in SI, shown or hidden when the page opens (``licence_scene.magnetic_levels``).
-    ``deposit_body_opening_bayes_factor`` is the Bayes factor against barren ground a
-    deposit-hypothesis body's leading deposit model must reach for the body to open shown
-    (``scene_deposits.OPENING_RULE``).
     ``hidden_runs`` maps a pattern of run ids to the reason every shell of a run it matches opens
     hidden, whatever its level or quantity: a licence-wide model drawn over the area models of the
     same ground, for one, stays one click away rather than doubling them at opening.
@@ -88,9 +85,8 @@ class SceneSpec(BaseModel):
     the page offers (``mn``) to the project's own names in it. ``trench_logs`` are the dug
     trenches drawn as channels in the ground (``products.dug_trenches``), each at its log's depth
     and width, else at ``trench_dimensions``. The processing standard (``interpretation.scene``)
-    sets the elements, the margin, the terrain cells, the magnetic shells, the trench
-    dimensions and the deposit bodies' opening threshold; ``standard_exceptions`` names a
-    licence's departures from it.
+    sets the elements, the margin, the terrain cells, the magnetic shells and the trench
+    dimensions; ``standard_exceptions`` names a licence's departures from it.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -114,7 +110,6 @@ class SceneSpec(BaseModel):
     translations: dict[str, dict[str, str]] = Field(default_factory=dict)
     trench_logs: tuple[TrenchLogSource, ...] = ()
     trench_dimensions: TrenchDimensions = TrenchDimensions()
-    deposit_body_opening_bayes_factor: float = Field(default=20.0, gt=0)
     hidden_runs: dict[str, str] = Field(default_factory=dict)
     solid_cut: Literal["cells", "interpolated"] = "cells"
     standard_exceptions: dict[str, str] = Field(default_factory=dict)
@@ -163,7 +158,9 @@ def execute(
     trench interval tables their logged zones are read from. ``drill_runs`` are finished drill
     calculations whose designed holes are drawn as proposed holes, and ``hole_value_runs`` the
     hole-value runs that class and rank them (``products.proposed_holes``); their programme
-    trenches and best surveys lie on the ground (``proposed_trenches``, ``proposed_surveys``).
+    trenches lie on the ground (``proposed_trenches``). The surveys a drill run valued are left
+    to its drill package: the view proposes no survey (the owner's decision of 24 November
+    2026).
     ``deposit_hypotheses_run`` draws the bodies a deposit-hypotheses run ranked and
     ``deposit_maps_run`` lays a deposit-maps run's rasters on the ground
     (``products.scene_deposits``). ``run_id`` is the view's own run, which the page names; a
@@ -179,7 +176,6 @@ def execute(
     from mining_pipeline.products import (
         color_ramps,
         licence_scene,
-        map_sheets,
         scene_compose,
         scene_omf,
     )
@@ -268,21 +264,19 @@ def execute(
         drill_runs, hole_value_runs, epsg=spec.epsg, areas=areas, terrain=terrain
     )
     planned, planned_runs = proposed_trenches(drill_runs)
-    survey_overlays, survey_runs = _proposed_surveys(drill_runs, areas)
     drawn_trenches = _trenches(supports, trenches, extent)
     overlays = [
         layer
         for layer in (
             *_tagged(
                 [
-                    licence_scene.outline_overlay("Areas", areas, map_sheets.AREA_COLOUR),
+                    licence_scene.area_overlay(areas),
                     licence_scene.line_overlay(lines),
                 ],
                 "context",
             ),
             *_trench_layers(drawn_trenches, trench_tables, areas),
             *trench_layers(planned, areas),
-            *survey_overlays,
             *images["overlays"],
         )
         if layer is not None
@@ -302,7 +296,7 @@ def execute(
         deposit_maps=deposit_maps_run is not None,
         hillshade=hillshade,
     )
-    notes += _proposal_notes(proposed, proposals, planned_runs, survey_runs) + models["notes"]
+    notes += _proposal_notes(proposed, proposals, planned_runs) + models["notes"]
     notes += dug["notes"]
     layers: dict[str, Any] = {
         "project_name": spec.project,
@@ -310,7 +304,7 @@ def execute(
         "epsg": spec.epsg,
         "bodies": models["bodies"],
         "surface_rgb": None,
-        "surface_opacity": licence_scene.OPENING_GROUND_OPACITY,
+        "ground_opacity_over_solids": licence_scene.GROUND_OPACITY_OVER_SOLIDS,
         "drillholes": proposed,
         "absent_shells": absent,
         "surface_extent": None,
@@ -384,7 +378,6 @@ def execute(
         },
         "proposed_holes": proposals,
         "proposed_trenches": planned_runs,
-        "proposed_surveys": survey_runs,
         "dug_trenches": dug["facts"],
         "hidden_runs": {
             pattern: {
@@ -421,7 +414,6 @@ def execute(
             "historical_holes": len(historical),
             "proposed_holes": len(proposed),
             "proposed_trenches": len(planned),
-            "proposed_surveys": sum(len(item["drawn"]) for item in survey_runs),
             "trenches": len(drawn_trenches),
             "dug_trenches": len(dug["layers"]),
             "remote_sensing_drapes": sum(
@@ -779,7 +771,6 @@ def _models(
             electrical,
             [name for name, _ in areas],
             shells=shells,
-            opening_bayes_factor=spec.deposit_body_opening_bayes_factor,
         )
         if deposit_hypotheses_run is not None
         else ([], None, [])
@@ -894,35 +885,21 @@ def modelled_faults(drill_runs) -> list[dict]:
     return records
 
 
-def _proposed_surveys(drill_runs, areas) -> tuple[list[dict], list[dict]]:
-    """The drill runs' best surveys as ground layers (``products.proposed_surveys``), and what
-    each run drew."""
-
-    from mining_pipeline.products.proposed_surveys import proposed_surveys, survey_layers
-
-    surveys, runs = proposed_surveys(drill_runs)
-    return survey_layers(surveys, areas), runs
-
-
 def _proposal_notes(
     proposed: Sequence[dict],
     proposals: Sequence[dict],
     trenches: Sequence[dict] = (),
-    surveys: Sequence[dict] = (),
 ) -> list[str]:
-    """The notes behind About on the proposed holes, trenches and surveys: how they are drawn,
-    and each drill run that draws no hole, with why and whether its trenches are drawn."""
+    """The notes behind About on the proposed holes and trenches: how they are drawn, and each
+    drill run that draws no hole, with why and whether its trenches are drawn."""
 
     from mining_pipeline.products.proposed_holes import PROPOSED_NOTE
-    from mining_pipeline.products.proposed_surveys import PROPOSED_SURVEY_NOTE
     from mining_pipeline.products.proposed_trenches import PROPOSED_TRENCH_NOTE
 
     drawn = {item["run"]: item["drawn"] for item in trenches}
     notes = [PROPOSED_NOTE] if proposed else []
     if any(drawn.values()):
         notes.append(PROPOSED_TRENCH_NOTE)
-    if any(item["drawn"] for item in surveys):
-        notes.append(PROPOSED_SURVEY_NOTE)
     for item in proposals:
         if item["note"] == "designed no hole" and drawn.get(item["run"]):
             notes.append(

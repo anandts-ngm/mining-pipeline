@@ -154,7 +154,7 @@ GEOPHYSICS_CHECKS = r"""
   choose(maps,0);result.back=[surfaceIndex,maps.value,magnetic.value];
   // The lists' opacities move together.
   const opacity=document.getElementById('alp-magnetics');opacity.value='0.75';opacity.dispatchEvent(new Event('input'));
-  result.opacity=[surfaceAlpha,document.getElementById('alp').value];
+  result.opacity=[imageOpacity,document.getElementById('alp').value];
   result.passed=true;
  }catch(error){result.error=String(error);}
  const output=document.createElement('pre');output.id='geophysics-result';output.textContent=JSON.stringify(result);document.body.append(output);

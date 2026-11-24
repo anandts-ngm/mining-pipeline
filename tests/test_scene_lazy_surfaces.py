@@ -34,7 +34,7 @@ def test_remote_tile_mesh_clips_to_local_terrain_without_stretching_image_uv(tmp
 const assert=require('node:assert/strict');
 const TER={extent:[1000,2000,1010,2010],nx:3,ny:3,display_fallback:null};
 const TZ=Float64Array.from({length:9},(_,k)=>500+.01*(1000+5*(k%3))+.02*(2000+5*Math.floor(k/3)));
-let images=0,allocations=0,contextLost=false,textureGeneration=0,surfaceAlpha=.6;const SZ=0;
+let images=0,allocations=0,contextLost=false,textureGeneration=0,imageOpacity=.6;const SZ=0;
 const gl={ELEMENT_ARRAY_BUFFER:1,UNSIGNED_SHORT:2,UNSIGNED_INT:3,MAX_TEXTURE_SIZE:4,getParameter:()=>4096,getExtension:()=>null,
  createTexture:()=>{allocations++;return {};},deleteTexture:()=>{}};
 const document={getElementById:()=>null};class Image{constructor(){images++;}}
@@ -100,7 +100,7 @@ const gl={ELEMENT_ARRAY_BUFFER:1,TEXTURE_2D:2,UNSIGNED_SHORT:3,getParameter:()=>
 class Image{constructor(){images.push(this);this.naturalWidth=this.naturalHeight=2;}removeAttribute(name){assert.equal(name,'src');this.src='';}}
 const document={getElementById:()=>null};
 const buf=x=>x,positionBuffer=x=>x,SZ=100,TER=null;
-let contextLost=false,textureGeneration=0,surfaceAlpha=.6;function draw(){}
+let contextLost=false,textureGeneration=0,imageOpacity=.6;function draw(){}
 """
     checks = r"""
 const original=JSON.stringify(S.surfaces);
@@ -114,8 +114,8 @@ assert.equal(images.length,2);images[1].onload();
 assert.equal(allocated,1);assert.equal(live.size,1);assert.equal(uploads[0],S.surfaces[42].image);
 assert.equal(surfaces[42].image,null,'Decoded image is retained after upload');
 for(let i=0;i<20;i++)syncSurfaceTexture();assert.equal(allocated,1);
-surfaceAlpha=0;syncSurfaceTexture();assert.equal(live.size,0);assert.equal(deleted,1);
-surfaceAlpha=.6;syncSurfaceTexture();images.at(-1).onload();assert.equal(live.size,1);
+imageOpacity=0;syncSurfaceTexture();assert.equal(live.size,0);assert.equal(deleted,1);
+imageOpacity=.6;syncSurfaceTexture();images.at(-1).onload();assert.equal(live.size,1);
 for(const index of [499,1,42,0,499]){surfaceIndex=index;syncSurfaceTexture();images.at(-1).onload();assert.equal(live.size,1);}
 surfaceIndex=-1;syncSurfaceTexture();assert.equal(live.size,0);
 surfaceIndex=50;syncSurfaceTexture();failUpload=true;images.at(-1).onload();
@@ -199,7 +199,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
    expect(JSON.stringify(S.surfaces)===phase.sources,'Source records changed during recovery');
    if(!storageUnavailable){
     expect(!visible[0]&&!geoVisible[0],'Layer toggles were not recovered');
-    expect(vexag===1.7&&bodyAlpha===.65&&surfaceAlpha===phase.surfaceOpacity,'Display settings were not recovered');
+    expect(vexag===1.7&&bodyAlpha===.65&&imageOpacity===phase.surfaceOpacity,'Display settings were not recovered');
     expect(JSON.stringify(camera.view())===JSON.stringify(phase.camera),'Camera was not recovered');
     expect(!panelsOn,'Panel state was not recovered');
    }
@@ -220,14 +220,14 @@ window.addEventListener('load',()=>setTimeout(async()=>{
    document.querySelector('input[data-i="0"]').click();
    document.getElementById('vex').value='1.7';document.getElementById('vex').dispatchEvent(new Event('input'));
    document.getElementById('body-alpha').value='.65';document.getElementById('body-alpha').dispatchEvent(new Event('input'));
-   camera.rotate(7,-3);camera.pan(4,-6);camera.zoom(123);camera.rotate(-2,1);
+   camera.rotate(7,-3);camera.pan(4,-6,canvas.clientHeight);camera.zoom(123);camera.rotate(-2,1);
    document.getElementById('toggle').click();draw();
    const pixels=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
    expect(pixels.some((value,index)=>index%4!==3&&value>70),'Raster scene rendered blank');
    expect(gl.getError()===gl.NO_ERROR,'Selected raster renderer has a WebGL error');
    document.getElementById('alp').value=String(restoreOpacity);document.getElementById('alp').dispatchEvent(new Event('input'));
    const extension=gl.getExtension('WEBGL_lose_context');expect(extension,'Browser cannot exercise context loss');
-   window.name=JSON.stringify({recovering:true,camera:camera.view(),sources:JSON.stringify(S.surfaces),surfaceOpacity:surfaceAlpha});
+   window.name=JSON.stringify({recovering:true,camera:camera.view(),sources:JSON.stringify(S.surfaces),surfaceOpacity:imageOpacity});
    canvas.addEventListener('webglcontextlost',()=>setTimeout(()=>extension.restoreContext(),60),{once:true});
    extension.loseContext();return;
   }

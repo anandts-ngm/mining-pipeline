@@ -32,10 +32,13 @@ from mining_pipeline.products.scene_compose import ground_image, textured_mesh
 from mining_pipeline.products.scene_models import CLASS_QUANTITIES, MODEL_VOLUMES
 
 __all__ = [
+    "AREA_OUTLINE_COLOUR",
+    "AREA_OUTLINE_STYLE",
+    "GROUND_OPACITY_OVER_SOLIDS",
     "MAGNETIC_DRAPE_GRIDS",
     "MODEL_CHECK_TABLE",
-    "OPENING_GROUND_OPACITY",
     "OPEN_QUANTITIES",
+    "area_overlay",
     "assemblage_channels",
     "geochemistry_layers",
     "hillshade_drape",
@@ -637,14 +640,21 @@ def scope_heading(scope: str, quantity: str, centres, areas: Sequence[tuple[str,
     return heading
 
 
-#: The opacity the page opens its ground image at, so the shells and sections beneath the
-#: ground show through it; the page's image opacity control changes it.
-OPENING_GROUND_OPACITY = 0.3
+#: The ground's opacity over the shells, sections, surfaces and holes beneath it when the page
+#: opens, so they show through it; elsewhere the ground is opaque. The page's image opacity
+#: control, which opens at 1, scales it and lays the image over the grey relief alike.
+GROUND_OPACITY_OVER_SOLIDS = 0.3
+#: The areas' outlines in the view: a dotted black line, in every licence's view (the owner's
+#: choice of 24 November 2026), its dots keeping their size on the screen; the packages' maps
+#: keep their own dark green (``map_sheets.AREA_COLOUR``).
+AREA_OUTLINE_COLOUR = "#000000"
+AREA_OUTLINE_STYLE = "dotted"
 
 
 def open_drape(drapes: Sequence[dict]) -> None:
     """The one ground image the view opens with, since the page shows one at a time, drawn at
-    ``OPENING_GROUND_OPACITY``: the Sentinel-2 natural-colour image shaded by the terrain
+    the image opacity's full 1 and at ``GROUND_OPACITY_OVER_SOLIDS`` over what lies beneath the
+    ground: the Sentinel-2 natural-colour image shaded by the terrain
     (``scene_imagery.relief_shaded``; the owner's request of 16 November 2026), else the terrain
     hillshade (the owner's choice of 12 November 2026), else the licence's own geological map
     (the first declared for no area). Every other image (the plain hillshade and natural colour,
@@ -821,9 +831,16 @@ def line_overlay(lines: Sequence[Any]) -> dict | None:
     }
 
 
-def outline_overlay(name: str, outlines: Sequence[tuple[str, Any]], colour: str) -> dict | None:
+def outline_overlay(
+    name: str,
+    outlines: Sequence[tuple[str, Any]],
+    colour: str,
+    *,
+    line_style: str | None = None,
+) -> dict | None:
     """Named outlines (the areas a package draws) as ground ribbons, one class per outline,
-    whose labels the page ranks as areas' names (``label_role``), above every other label."""
+    whose labels the page ranks as areas' names (``label_role``), above every other label;
+    ``line_style`` ``dotted`` draws them as a dotted line (``AREA_OUTLINE_STYLE``)."""
 
     from mining_pipeline.products.scene_compose import outline_rings
 
@@ -851,10 +868,18 @@ def outline_overlay(name: str, outlines: Sequence[tuple[str, Any]], colour: str)
         "title": name,
         "role": "interpretation",
         "label_role": "area",
+        **({"line_style": line_style} if line_style else {}),
         "classes": classes,
         "rings": rings,
         "visible_default": True,
     }
+
+
+def area_overlay(areas: Sequence[tuple[str, Any]]) -> dict | None:
+    """The view's Areas layer: the named areas' outlines as a dotted black line
+    (``AREA_OUTLINE_COLOUR``, ``AREA_OUTLINE_STYLE``)."""
+
+    return outline_overlay("Areas", areas, AREA_OUTLINE_COLOUR, line_style=AREA_OUTLINE_STYLE)
 
 
 def geochemistry_layers(population, elements: Sequence[str], terrain, *, visible) -> list[dict]:

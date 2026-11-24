@@ -183,7 +183,10 @@ type SceneDeposit = {
     /** Its rank among the bodies of its area, by its leading deposit model's Bayes factor. */
     rank: number;
     ranked: number;
-    shown: boolean;
+    /** The band of evidence its leading deposit model's Bayes factor against barren ground falls
+        in (scene_deposits.evidence_band), which sets its glow: ``barren`` where the run ranks
+        barren ground first, ``weak`` below 3. */
+    evidence?: 'barren' | 'weak' | 'positive' | 'strong' | 'very strong';
     /** The kind of body the inventory drew: ``magnetic``, or ``electrical`` (chargeable). */
     method: string;
     model: string;
@@ -403,6 +406,8 @@ type SceneOverlay = EvidenceRecord & {
     /** What its outlines' labels name, which ranks them among the scene's labels: the view's
         areas, observed lines (the IP lines) or any other feature. */
     label_role?: 'area' | 'line' | 'feature';
+    /** How its outlines are drawn: a dotted line (the areas'), else a solid ribbon. */
+    line_style?: 'dotted';
     classes: {key: string; colour: Colour; label: string; count: number}[];
     rings: OverlayRing[] | SceneAssetReference;
 };
@@ -486,8 +491,9 @@ type SceneDocument = {
     focus_areas?: {name: string; bounds: Extent; elevation_m: number}[];
     scene_notes?: string[];
     translations?: Record<string, Record<string, string>>;
-    /** The ground image's opacity when the page opens. */
-    surface_opacity?: number;
+    /** The ground's opacity over the shells, sections, surfaces and holes beneath it, at the image
+        opacity the page opens with (1); the image opacity control scales it. */
+    ground_opacity_over_solids?: number;
     /** The declared magnetic levels an inversion has no shell at. */
     absent_shells?: SceneAbsentShell[];
 };
@@ -702,7 +708,8 @@ type DrawableMesh = {
     type?: number;
     mode?: number;
     tri?: boolean;
-    /** A drill symbol's placement (SceneDrillLogs.GLSL): 1 a tube, 2 a core pXRF track. */
+    /** A drill symbol's placement (SceneDrillLogs.GLSL): 1 a tube, or a dotted outline's ribbon
+        widened alike, 2 a core pXRF track. */
     drill?: number;
     uvb?: WebGLBuffer | null;
     /** A tube's radius and the fewest pixels it is drawn across. */
@@ -771,8 +778,9 @@ type ClipSlab = {mode: 1; n: Vec2; c: Vec2; w: number};
 type ClipAbove = {mode: 2; z: number};
 type Clip = {mode: 0} | ClipSlab | ClipAbove;
 
-/** A line on the overview map, in world eastings and northings, with its CSS colour and width. */
-type MinimapLine = {points: number[][]; colour: string; width: number};
+/** A line on the overview map, in world eastings and northings, with its CSS colour and width,
+    and whether it is dotted. */
+type MinimapLine = {points: number[][]; colour: string; width: number; dotted?: boolean};
 /** The camera on the overview map, in world eastings and northings: where it stands, the point
     it looks at and the ground its view takes in. */
 type MinimapCamera = {eye: number[]; target: number[]; footprint: number[][]};

@@ -159,11 +159,11 @@ PROPOSED_HOLE_COLOURS = {"resource": "#00ffea", "exploration": "#8087ff", "uncla
 #: its id wherever it is drawn, so it is never read as a value.
 PROPOSED_TRENCH_COLOURS = ("#ff003c", "#000fe1", "#00ffa5")
 #: The surveys a drill calculation values over the ground that came close to a target
-#: (``06_designs/Survey_Options.csv``), in its drill package and every 3-D view, by kind: an IP
-#: line maroon, magnetic infill jade and soil infill salmon. They are drawn over the near-miss
-#: shading in the persistence palette and the hillshade greys, beside the packages' programme
-#: holes, area outline and historical trenches, so they are kept far (CIEDE2000) from all of
-#: these. Maroon: 49 from the drilled traces' magenta, 94, 52 and 44 from the resource,
+#: (``06_designs/Survey_Options.csv``), in its drill package (the 3-D view proposes no survey),
+#: by kind: an IP line maroon, magnetic infill jade and soil infill salmon. They are drawn over
+#: the near-miss shading in the persistence palette and the hillshade greys, beside the
+#: packages' programme holes, area outline and historical trenches, so they are kept far
+#: (CIEDE2000) from all of these. Maroon: 49 from the drilled traces' magenta, 94, 52 and 44 from the resource,
 #: exploration and unclassed holes, 34, 38 and 99 from the three trench colours, 42 and 24 from
 #: the historical trenches' browns (view and package), 78 from the coincidence blue, at least 27
 #: from every package hole, option, volume and outline colour, 31 from the persistence palette
@@ -183,20 +183,35 @@ PROPOSED_SURVEY_COLOURS = {"ip": "#550011", "magnetics": "#119966", "soil": "#ff
 #: the ground images' palettes (8 from RdBu_r's blues, 14 from the geophysics rainbow), which are
 #: drawn on the ground and not as solids.
 COINCIDENCE_COLOUR = "#40c8ff"
-#: The bodies a deposit-hypotheses run ranks, in every 3-D view: a lavender white, among the
-#: colours left farthest (CIEDE2000) from every solid and hole a view draws, since every hue is
-#: already a shell's, a hole's, a trench's or a survey's: 45 from the susceptibility and
-#: magnetisation amplitude shells, 35 from the chargeability shells' yellow, 47 from the
-#: conductors, 37 from the resistors, 62 and 37 from the chargeable ground's violet and rose, 34
-#: from the coincidence blue; 37 from the drilled traces' magenta, 34, 33 and 44 from the
-#: resource, exploration and unclassed holes; 43, 63 and 35 from the programme trenches, 42 from
-#: the historical trenches' brown, 78, 42 and 24 from the IP, magnetic and soil surveys, 42 from
-#: the licence boundary's red. It lies 21 from the nearest shell's widest extent, which is drawn
-#: faint and only with the certainty switched on, and near the hillshade's bright greys and the
-#: white middle of RdBu_r, which are drawn on the ground and not as solids. Whiter colours
-#: (#fff8ff, a channel at full strength) lie as far but are lit up to 1.44 from their swatch on
-#: the light's roll-off toward white, beyond the 1.4 every shell colour keeps.
-DEPOSIT_BODY_COLOUR = "#f0e8f8"
+#: The bodies a deposit-hypotheses run ranks, in every 3-D view: each in the colour of its
+#: leading deposit model, glowing by its evidence (``scene_deposits.GLOW_RULE``; the owner's
+#: request of 24 November 2026, in place of one lavender white for all). Eleven of Kelly's (1965,
+#: Color Engineering 3(6): 26-27) twenty-two colours of maximum contrast, the light ones (CIELAB L*
+#: 45 and above) so that each glows: the eleven of those twelve that lie farthest apart, at least
+#: 11.8 CIEDE2000 (the porphyry's orange and intrusion-related gold's orange yellow, which a view
+#: rarely shows together; every other pair 15 or more). No hue is left that no shell, hole, trench
+#: or line of the view takes, so several lie close to a shell colour (cu_zn_vms 2.9 and the
+#: replacement 3.2 from the susceptibility shells' reds, the epithermal 4.9 from chargeability's
+#: yellow, the porphyry 5.1 from the IP lines' orange): a deposit body is told from a shell by its
+#: glow, its unlit colour and halo against the shells' matte light, by its label, and by its
+#: inversion's shells drawn translucent around it while it is shown.
+DEPOSIT_MODEL_COLOURS = {
+    "porphyry_cu_mo": "#f38400",
+    "porphyry_mo": "#a1caf1",
+    "buried_intrusion": "#e68fac",
+    "cu_au_skarn": "#008856",
+    "fe_zn_skarn": "#8db600",
+    "polymetallic_vein": "#b3446c",
+    "epithermal_ag_au": "#dcd300",
+    "greisen": "#c2b280",
+    "intrusion_related_gold": "#f6a600",
+    "cu_zn_vms": "#e25822",
+    "pyritic_silicified_replacement": "#f99379",
+}
+#: A deposit-hypothesis body its run ranks barren ground first for: a dim, cool grey drawn matte
+#: and without glow, so it never reads as a target; 25.5 CIEDE2000 from every model colour and
+#: 12.5 from the terrain's relief grey, which lies on the ground and not as a solid.
+DEPOSIT_BARREN_COLOUR = "#6e7276"
 
 #: Matplotlib's categorical palettes for classes without a legend of their own: the first up to
 #: ten classes, the second beyond.

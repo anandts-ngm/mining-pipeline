@@ -114,6 +114,13 @@ def test_the_view_draws_the_package_terrain_and_samples_and_opens(tmp_path):
     assert facts["colour_standard"] == color_ramps.STYLE_VERSION
     assert facts["layers"]["drapes"] == ["Terrain hillshade (sun 315/45)"]
     assert facts["layers"]["sample_layers"] == 1 and facts["layers"]["overlays"] == ["Areas"]
+    # The areas are a dotted black line, however the packages colour them; the ground is drawn
+    # at 30 % over what lies beneath it.
+    payload = json.loads(embedded.group(1))
+    (areas,) = payload["overlays"]
+    assert areas["line_style"] == "dotted"
+    assert {tuple(item["colour"]) for item in areas["classes"]} == {(0.0, 0.0, 0.0)}
+    assert payload["ground_opacity_over_solids"] == 0.3 and "surface_opacity" not in payload
     stored = json.loads((tmp_path / "out" / "Scene_Facts.json").read_text(encoding="utf-8"))
     assert stored["runs"]["pxrf"] == "pxrf"
     browser = require_browser("opening the licence view")
@@ -1417,13 +1424,13 @@ def test_the_view_opens_on_all_chargeability_and_its_declared_magnetic_levels():
     ]
 
 
-def test_the_view_opens_on_the_hillshade_at_30_percent_else_the_licences_geology_map():
-    """One ground image shows at a time, drawn at 30 % opacity so the shells and sections
-    beneath the ground show: the natural colour shaded by the terrain opens; without it the
-    terrain hillshade; without that the licence's own geological map (declared for no area);
+def test_the_view_opens_on_the_hillshade_else_the_licences_geology_map():
+    """One ground image shows at a time, the ground drawn at 30 % opacity over the shells and
+    sections beneath it so they show: the natural colour shaded by the terrain opens; without it
+    the terrain hillshade; without that the licence's own geological map (declared for no area);
     every other image, the plain natural colour and hillshade among them, opens hidden."""
 
-    from mining_pipeline.products.licence_scene import OPENING_GROUND_OPACITY, open_drape
+    from mining_pipeline.products.licence_scene import GROUND_OPACITY_OVER_SOLIDS, open_drape
 
     shaded = {
         "name": "Sentinel-2 natural colour shaded by the terrain, 2026-10-04",
@@ -1442,7 +1449,7 @@ def test_the_view_opens_on_the_hillshade_at_30_percent_else_the_licences_geology
     assert [drape["name"] for drape in drapes if drape["visible_default"]] == [
         "Sentinel-2 natural colour shaded by the terrain, 2026-10-04"
     ]
-    assert OPENING_GROUND_OPACITY == 0.3
+    assert GROUND_OPACITY_OVER_SOLIDS == 0.3
     drapes = [hillshade, area_map, licence_map, second_map, field, satellite, natural]
     open_drape(drapes)
     assert [drape["name"] for drape in drapes if drape["visible_default"]] == [

@@ -9,6 +9,8 @@ const SceneMinimap = (() => {
     const letter = (code) => typeof SceneI18n !== "undefined" ? SceneI18n.letter(code) : code;
     // The largest the map is drawn, in CSS pixels, and the margin kept inside it.
     const WIDTH = 200, MAX_HEIGHT = 160, MIN_HEIGHT = 80, MARGIN = 6;
+    // The light ground a dotted line's dots are drawn on, the colour of its legend swatch's chip.
+    const DOTTED_GROUND = "#d8d2c4";
     /** ``extent`` is the plan's west, south, east and north in world metres; ``onPick`` takes the
         easting and northing of a click, and ``onFold`` is told when the map folds or unfolds. */
     function create(host, extent, onPick, onFold) {
@@ -56,6 +58,8 @@ const SceneMinimap = (() => {
             context.clearRect(0, 0, width, height);
             context.lineJoin = "round";
             context.lineCap = "round";
+            // A dotted line is drawn in its dots over a band of light ground, as its legend swatch
+            // shows it: the map's own dark ground would hide black dots.
             for (const line of lines) {
                 if (line.points.length < 2)
                     continue;
@@ -64,9 +68,18 @@ const SceneMinimap = (() => {
                     context.lineTo(x, y);
                 else
                     context.moveTo(x, y); });
+                if (line.dotted) {
+                    context.strokeStyle = DOTTED_GROUND;
+                    context.lineWidth = line.width + 1.6;
+                    context.stroke();
+                    context.setLineDash([line.width, line.width]);
+                    context.lineCap = "butt";
+                }
                 context.strokeStyle = line.colour;
                 context.lineWidth = line.width;
                 context.stroke();
+                context.setLineDash([]);
+                context.lineCap = "round";
             }
             if (camera) {
                 if (camera.footprint.length > 2) {

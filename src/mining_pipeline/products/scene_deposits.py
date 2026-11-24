@@ -9,8 +9,10 @@ magnetic and joint 3-D IP runs, painted as the inventory paints it, and draws it
 body found there has the footprint and depths the run recorded, so the solid is the ground the run
 scored. A body is contoured as a coincidence volume is (``scene_coincidence.cell_surface``): its
 model's value over the body's level, on a grid twice as fine as its cells interpolated linearly
-between their centres, neither the model nor the surface smoothed. While a body is shown, the
-shells of the inversion it was found in are drawn translucent around it (``SHELL_RULE``).
+between their centres, neither the model nor the surface smoothed. Every body opens shown, in its
+leading deposit model's colour, glowing as strongly as the evidence for that model against barren
+ground is (``GLOW_RULE``). While a body is shown, the shells of the inversion it was found in are
+drawn translucent around it (``SHELL_RULE``).
 
 An ``interpretation.deposit-maps`` run's rasters lie on the ground as its package draws them: each
 deposit model's log10 Bayes factor against the other models and against barren ground and each
@@ -33,30 +35,46 @@ __all__ = [
     "DEPOSIT_MAPS_NOTE",
     "DEPOSIT_METHOD",
     "DEPOSIT_NOTE",
+    "EVIDENCE_BANDS",
+    "GLOW_RULE",
     "OPENING_RULE",
     "SHELL_RULE",
+    "body_colour",
     "deposit_bodies",
     "deposit_map_drapes",
+    "evidence_band",
     "ranked_bodies",
 ]
 
 #: How the layer tree and a body's details head the bodies of a deposit-hypotheses run.
 DEPOSIT_METHOD = "deposit hypotheses"
-#: The bodies the view opens with (the owner's decision of 23 November 2026, replacing the
-#: opening on each area's first-ranked body of 12 November): every body whose evidence, read from
-#: the run's own records, reaches the view's threshold, the processing standard's
-#: ``deposit_body_opening_bayes_factor``, which fills the rule's ``{0}``. The ranks stay as the
-#: bodies' labels; they no longer decide the opening.
+#: The bodies the view opens with: all of them (the owner's decision of 24 November 2026, "show
+#: all deposit hypotheses on by default"), their evidence told by their glow (``GLOW_RULE``). The
+#: ranks are the bodies' labels.
 OPENING_RULE = (
     "Within each area a deposit-hypotheses run assigned bodies to (the bodies it assigned to no "
     "area form one group of their own), the bodies are ranked by the Bayes factor against barren "
     "ground of their leading deposit model, the model the run ranks highest other than barren "
-    "ground, highest first, equal factors sharing a rank. A body is shown when the page opens "
-    "where that Bayes factor is at least {0} and the run ranks a deposit model, not barren "
-    "ground, first for it, however many bodies of its group do; every other body opens hidden, "
-    "and a group none of whose bodies does opens with none shown. Kass and Raftery (1995, "
-    "Journal of the American Statistical Association 90: 773-795) call a Bayes factor of 3 to 20 "
-    "positive evidence, 20 to 150 strong and above 150 very strong."
+    "ground, highest first, equal factors sharing a rank. Every body is shown when the page opens."
+)
+#: The bands of evidence a Bayes factor falls in, by its lower bound, on the scale of Kass and
+#: Raftery (1995, Journal of the American Statistical Association 90: 773-795, section 3.2):
+#: below 3 not worth more than a bare mention, 3 to 20 positive, 20 to 150 strong, above 150 very
+#: strong. A factor at a bound up to rounding (``TIE``) is in the band above it.
+EVIDENCE_BANDS = ((150.0, "very strong"), (20.0, "strong"), (3.0, "positive"))
+#: A body whose run ranks barren ground first, whatever its leading deposit model's factor.
+BARREN_BAND = "barren"
+#: A body whose leading deposit model's factor is below every band, or not recorded.
+WEAK_BAND = "weak"
+#: How a body is drawn (the owner's request of 24 November 2026: "instead of white ... making the
+#: bodies glow"): in its leading deposit model's colour (``color_ramps.DEPOSIT_MODEL_COLOURS``),
+#: glowing by its evidence band, and dim grey where barren ground leads.
+GLOW_RULE = (
+    "Each deposit-hypothesis body is drawn in the colour of its leading deposit model and glows "
+    "as strongly as that model's Bayes factor against barren ground: no glow below 3, faint from "
+    "3 to 20 (positive evidence on the scale of Kass and Raftery, 1995), bright from 20 to 150 "
+    "(strong) and brightest above 150 (very strong). A body the run ranks barren ground first "
+    "for is drawn dim grey without glow, whatever its leading deposit model."
 )
 #: How a shown body and the shells around it are drawn. A body lies at its model's 90th
 #: percentile, almost the surface of that model's own 90th-percentile and chargeable-threshold
@@ -67,28 +85,31 @@ SHELL_RULE = (
     "and class shells) is drawn translucent, as a shell whose certain core is shown is, so the "
     "solid body reads inside them; hiding the body draws them as before."
 )
-#: The note behind About on the bodies; its ``{0}`` is the view's opening Bayes factor.
+#: The note behind About on the bodies.
 DEPOSIT_NOTE = (
-    "Deposit-hypothesis bodies (near white) are the bodies a deposit-hypotheses run ranked: each "
-    "the body inventory's base body of a magnetic model or a joint 3-D IP chargeability fit (its "
+    "Deposit-hypothesis bodies are the bodies a deposit-hypotheses run ranked: each the body "
+    "inventory's base body of a magnetic model or a joint 3-D IP chargeability fit (its "
     "interpretable cells at or above the model's 90th percentile, or the model's floor where that "
     "is higher), found in the same model of this view's runs and drawn only where it holds the "
     "footprint and depths the run recorded, contoured on its cells as a coincidence volume is. "
     "Each is labelled with its rank in its area, its leading deposit model and that model's "
     "relative weight. In each area the bodies are ranked by their leading deposit model's Bayes "
     "factor against barren ground, highest first, equal factors sharing a rank; the bodies the "
-    "run assigned to no area are ranked among themselves. A body opens shown where that Bayes "
-    "factor is at least {0} and the run ranks a deposit model above barren ground for it, "
-    "whatever its rank; the others open hidden. Kass and Raftery (1995) call a Bayes factor of 20 "
-    "to 150 strong evidence. A Bayes "
-    "factor says how many times likelier the body's evidence is under the model than under a "
-    "barren rock unit, by the catalogue's drafted likelihoods alone; a relative weight is "
-    "conditional on those likelihoods and the licence's priors. Neither is the probability that a "
-    "deposit exists. The bodies are drawn solid whatever the shell opacity. A body lies close to "
-    "its model's own shells, so while it is shown every shell of the inversion it was found in "
-    "is drawn translucent and the body reads inside them: the page opens with the bodies shown "
-    "solid and their inversions' shells translucent, and hiding a body draws its inversion's "
-    "shells as before."
+    "run assigned to no area are ranked among themselves. Every body is shown when the page "
+    "opens. Each is drawn in its leading deposit model's colour and glows as strongly as that "
+    "model's Bayes factor against barren ground: no glow below 3, faint from 3 to 20 (positive "
+    "evidence on the scale of Kass and Raftery, 1995), bright from 20 to 150 (strong) and "
+    "brightest above 150 (very strong); a body the run ranks barren ground first for is drawn "
+    "dim grey without glow. The glow is presentation only: its colour lies on the body and in a "
+    "halo a few pixels wide around it on the screen, and is no part of the data. A Bayes factor "
+    "says how many times likelier the body's evidence is under the model than under a barren rock "
+    "unit, by the catalogue's drafted likelihoods alone; a relative weight is conditional on "
+    "those likelihoods and the licence's priors. Neither is the probability that a deposit "
+    "exists. The bodies are drawn solid whatever the shell opacity. A body lies close to its "
+    "model's own shells, so while it is shown every shell of the inversion it was found in is "
+    "drawn translucent and the body reads inside them: the page opens with the bodies shown and "
+    "their inversions' shells translucent, and hiding a body draws its inversion's shells as "
+    "before."
 )
 DEPOSIT_MAPS_NOTE = (
     "Deposit maps lie on the ground as their package draws them, each cell scored as the centre "
@@ -112,7 +133,7 @@ REASON_NOTES = {
 }
 #: Two Bayes factors within a part in a billion are one: bodies whose evidence the run read at
 #: the same levels score the same factor up to rounding, and share a rank; a factor recorded at
-#: the opening threshold up to rounding reaches it.
+#: a band's bound up to rounding reaches it.
 TIE = 1e-9
 #: The most a body's depths may differ from those the run recorded, in metres: they are measured
 #: from the same cells and terrain, so only a changed model moves them.
@@ -138,46 +159,65 @@ FAMILIES_MAP = "Families of evidence observing each cell"
 FAMILIES_NOTE = "How many families of evidence observe each cell's window."
 
 
-def _number(value: float) -> str:
-    """A threshold as the notes state it: 20, not 20.0."""
-
-    return f"{value:g}"
-
-
 def _area(value) -> str | None:
     if value is None or (isinstance(value, float) and math.isnan(value)) or str(value) == "":
         return None
     return str(value)
 
 
-def ranked_bodies(bodies, barren: str, threshold: float) -> dict[str, dict[str, Any]]:
+def evidence_band(factor: float | None, barren_first: bool) -> str:
+    """The band of evidence (``EVIDENCE_BANDS``) a body's leading deposit model's Bayes factor
+    against barren ground falls in; ``barren`` where its run ranks barren ground first, ``weak``
+    below 3 or where no factor is recorded."""
+
+    if barren_first:
+        return BARREN_BAND
+    if factor is None or not math.isfinite(factor):
+        return WEAK_BAND
+    for bound, band in EVIDENCE_BANDS:
+        if factor >= bound or math.isclose(factor, bound, rel_tol=TIE):
+            return band
+    return WEAK_BAND
+
+
+def body_colour(model: str | None, barren_first: bool) -> tuple[float, float, float]:
+    """A body's colour: its leading deposit model's (``color_ramps.DEPOSIT_MODEL_COLOURS``), or
+    the dim grey of a body its run ranks barren ground first for. A model the colour standard
+    names no colour for is refused, so a new model of the catalogue is given one before a view
+    draws it."""
+
+    from mining_pipeline.products import color_ramps
+
+    if barren_first:
+        return color_ramps.hex_to_rgb(color_ramps.DEPOSIT_BARREN_COLOUR)
+    if model not in color_ramps.DEPOSIT_MODEL_COLOURS:
+        raise ValueError(
+            f"deposit model {model!r} has no colour in color_ramps.DEPOSIT_MODEL_COLOURS"
+        )
+    return color_ramps.hex_to_rgb(color_ramps.DEPOSIT_MODEL_COLOURS[str(model)])
+
+
+def ranked_bodies(bodies) -> dict[str, dict[str, Any]]:
     """Each body of a deposit-hypotheses run (its ``bodies`` layer: ``target``, ``area``,
-    ``top_model``, ``leading_bayes_factor``) with the area it is ranked in, its rank there, how
-    many bodies it is ranked among and whether the view opens with it shown (``OPENING_RULE``):
-    where its leading factor reaches ``threshold`` and a deposit model, not ``barren``, is first."""
+    ``leading_bayes_factor``) with the area it is ranked in, its rank there and how many bodies
+    it is ranked among (``OPENING_RULE``)."""
 
     from mining_pipeline.core.datasets.values import optional_finite
 
-    groups: dict[str | None, list[tuple[str, float, bool]]] = {}
+    groups: dict[str | None, list[tuple[str, float]]] = {}
     for row in bodies.itertuples():
         factor = optional_finite(getattr(row, "leading_bayes_factor", None))
         groups.setdefault(_area(row.area), []).append(
-            (str(row.target), -math.inf if factor is None else factor, row.top_model != barren)
+            (str(row.target), -math.inf if factor is None else factor)
         )
     ranked = {}
     for area, members in groups.items():
-        for target, factor, deposit_first in members:
+        for target, factor in members:
             rank = 1 + sum(
                 other > factor and not math.isclose(other, factor, rel_tol=TIE)
-                for _, other, _ in members
+                for _, other in members
             )
-            reaches = factor >= threshold or math.isclose(factor, threshold, rel_tol=TIE)
-            ranked[target] = {
-                "area": area,
-                "rank": rank,
-                "ranked": len(members),
-                "shown": deposit_first and reaches,
-            }
+            ranked[target] = {"area": area, "rank": rank, "ranked": len(members)}
     return ranked
 
 
@@ -284,6 +324,8 @@ def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, area
     target = str(row.target)
     area = rank["area"]
     leading = ranking["leading"]
+    barren_first = bool(ranking["top"] and ranking["top"]["barren"])
+    band = evidence_band(leading["bayes_factor_vs_barren"] if leading else None, barren_first)
     record = {
         "run": hypotheses.run_id,
         "target": target,
@@ -299,6 +341,7 @@ def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, area
         "volume_m3": lattice.cells * model.cell**3,
         "depth_from_m": float(row.depth_from_m),
         "depth_to_m": float(row.depth_to_m),
+        "evidence": band,
         **ranking,
     }
     named = (
@@ -317,7 +360,8 @@ def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, area
         "level": float(lattice.level),
         "level_kind": "absolute",
         "level_tag": DEPOSIT_METHOD,
-        "visible_default": rank["shown"],
+        "visible_default": True,
+        "display_colour": body_colour(leading["model"] if leading else None, barren_first),
         "leading": True,
         "scope": f"Deposit hypotheses: {hypotheses.run_id}",
         **({"scope_area": area} if area in areas else {}),
@@ -371,19 +415,17 @@ def deposit_bodies(
     ip_volume_runs: Sequence[tuple[str, Path]],
     areas: Sequence[str],
     shells: Sequence[dict] = (),
-    *,
-    opening_bayes_factor: float,
 ) -> tuple[list[dict], dict[str, Any], list[str]]:
     """The bodies a deposit-hypotheses run (its scientific folder) ranked, as shells the scene
     writer draws, each found in the model of the view's magnetic or joint 3-D IP runs (each given
     as its run id and its scientific folder) the run drew it from; what the view records of them
-    (the opening rule, every body's rank, those drawn and shown, the inversion each was found
-    in, and those not drawn with why); and the notes behind About. ``areas`` are the view's: a
-    body is listed under the area the run assigned it to where the view has it, else
-    licence-wide. Each of the view's ``shells`` in a drawn body's inversion is told which bodies
-    draw it translucent while they are shown (``SHELL_RULE``). A body opens shown where its
-    leading deposit model's Bayes factor against barren ground reaches ``opening_bayes_factor``
-    and a deposit model leads it (``OPENING_RULE``)."""
+    (the opening and glow rules, every body's rank, those drawn and shown, each one's band of
+    evidence, the inversion each was found in, and those not drawn with why); and the notes
+    behind About. ``areas`` are the view's: a body is listed under the area the run assigned it
+    to where the view has it, else licence-wide. Each of the view's ``shells`` in a drawn body's
+    inversion is told which bodies draw it translucent while they are shown (``SHELL_RULE``).
+    Every body opens shown (``OPENING_RULE``), in its leading deposit model's colour and glowing
+    by its band of evidence (``GLOW_RULE``)."""
 
     from mining_pipeline.core.interpretation.body_coincidence import inventory_bodies
     from mining_pipeline.products.deposit_hypotheses import read_results
@@ -392,7 +434,7 @@ def deposit_bodies(
     hypotheses = read_results(Path(run))
     barren = str(hypotheses.facts["licence"]["barren"])
     frame = hypotheses.bodies
-    ranks = ranked_bodies(frame, barren, opening_bayes_factor)
+    ranks = ranked_bodies(frame)
     held = [run_id for run_id, _ in (*magnetics_runs, *ip_volume_runs)]
     sources: dict[str, tuple[str, str, str]] = {}
     for row in frame.itertuples():
@@ -432,7 +474,7 @@ def deposit_bodies(
         )
         inversions[records[-1]["node_id"]] = _inversion(source[0], model.model.scope)
     _glaze(inversions, shells)
-    notes = [DEPOSIT_NOTE.format(_number(opening_bayes_factor))] if records else []
+    notes = [DEPOSIT_NOTE] if records else []
     for reason, template in REASON_NOTES.items():
         left = [target for target, why in not_drawn.items() if why == reason]
         if left:
@@ -441,12 +483,15 @@ def deposit_bodies(
     shown = [record for record in records if record["visible_default"]]
     facts = {
         "run": hypotheses.run_id,
-        "rule": OPENING_RULE.format(_number(opening_bayes_factor)),
-        "opening_bayes_factor": opening_bayes_factor,
+        "rule": OPENING_RULE,
+        "glow_rule": GLOW_RULE,
         "shell_rule": SHELL_RULE,
         "bodies": len(frame),
         "drawn": drawn,
         "shown": [record["deposit"]["target"] for record in shown],
+        "evidence": {
+            record["deposit"]["target"]: record["deposit"]["evidence"] for record in records
+        },
         "inversions": {
             record["deposit"]["target"]: inversions[record["node_id"]] for record in records
         },

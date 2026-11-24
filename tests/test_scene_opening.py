@@ -1,8 +1,9 @@
 """How the 3-D view opens: on the licence filling four fifths of the screen beside the panels at
 the oblique angle, turning about its middle, Reset returning there; on a ground that is the
-terrain wherever it is drawn, opaque where nothing lies beneath it and at the image opacity over
-what does; over a slate backdrop rather than a black one; with sections filtered far off as the
-ground images are; and with a shell's small pieces one switch away from hidden."""
+terrain wherever it is drawn, opaque where nothing lies beneath it and see-through over what does,
+its image laid over the grey relief at the image opacity; over a slate backdrop rather than a
+black one; with sections filtered far off as the ground images are; and with a shell's small
+pieces one switch away from hidden."""
 
 from __future__ import annotations
 
@@ -56,7 +57,7 @@ FRAMING = r"""
     middle:[((Math.max(...xs)+Math.min(...xs))/2-(rect[0]+rect[2])/2),((Math.max(...ys)+Math.min(...ys))/2-(rect[1]+rect[3])/2)],
     left:(Math.min(...xs)+1)/2*canvas.clientWidth,hud:document.getElementById('hud').getBoundingClientRect().right};};
   result.opening={...share(),yaw:camera.yaw,pitch:camera.pitch,target:camera.target};
-  camera.rotate(120,-40);camera.pan(30,10);camera.zoom(-500);draw();result.moved=share();
+  camera.rotate(120,-40);camera.pan(30,10,canvas.clientHeight);camera.zoom(-500);draw();result.moved=share();
   document.getElementById('view-reset').click();result.reset={...share(),target:camera.target};
   done();
 """
@@ -102,12 +103,15 @@ def _terrain(scene, height=0.0, cells=41):
 GROUND = r"""
   const wait=guard(()=>{const ground=surfaces[surfaceIndex];if(!ground||ground.status!=='ready'){draw();setTimeout(wait,20);return;}
    showGround=showFloor=false;camera.orient(0,0);draw();
-   const data=pixels();
    // In the image, clear of the body; in the strip the image leaves clear; beyond the image's
-   // extent on the terrain; over the body beneath the ground; and beyond the terrain.
-   result.image=at(data,[-500,300,0]);result.slit=at(data,[50,300,0]);result.beyond=at(data,[1100,300,0]);
-   result.body=at(data,[-500,-170,0]);result.backdrop=[rgb(data,canvas.width/2,2),rgb(data,canvas.width/2,canvas.height-3)];
-   result.opacity=surfaceAlpha;done();});
+   // extent on the terrain; and over the body beneath the ground.
+   const read=()=>{const data=pixels();return {image:at(data,[-500,300,0]),slit:at(data,[50,300,0]),beyond:at(data,[1100,300,0]),body:at(data,[-500,-170,0])};};
+   Object.assign(result,read());
+   const data=pixels();result.backdrop=[rgb(data,canvas.width/2,2),rgb(data,canvas.width/2,canvas.height-3)];
+   const slider=document.getElementById('alp');result.opacity=[imageOpacity,groundOverSolids,slider.value];
+   // The image opacity control, as the reader moves it: half way, then to nothing.
+   const slide=value=>{slider.value=String(value);slider.dispatchEvent(new Event('input'));};
+   slide(0.5);result.half=read();slide(0);result.none=read();done();});
   wait();
 """
 
@@ -115,9 +119,12 @@ GROUND = r"""
 def test_the_ground_has_no_holes_and_is_opaque_where_nothing_lies_beneath(tmp_path):
     """A ground image clear along a strip (a satellite scene masked to a licence's excluded
     corridor) and short of the terrain's edge: the strip and the terrain beyond show the
-    terrain's grey relief, not the background; the image is drawn in its own colour where
-    nothing lies beneath it, and at its 30 % opening opacity over a body under the ground; the
-    backdrop is a slate gradient, lighter at the top."""
+    terrain's grey relief, not the background; the page opens at image opacity 1, the image
+    drawn in its own colour where nothing lies beneath it and at the view's 30 % over a body
+    under the ground; the backdrop is a slate gradient, lighter at the top. The image opacity
+    control changes the whole image: at 0.5 the empty ground lies half way between the image's
+    colour and the relief's grey, at 0 it is the relief's grey, and the body shows through more
+    as it is lowered, whole at 0."""
 
     scene = _licence()
     _terrain(scene)
@@ -125,14 +132,14 @@ def test_the_ground_has_no_holes_and_is_opaque_where_nothing_lies_beneath(tmp_pa
     rgba[...] = (200, 60, 30, 255)
     rgba[:, 10, 3] = 0
     scene["surfaces"] = [{"name": "Natural colour", "extent": [-1000, -500, 1000, 500], **ground_image(rgba, (-1000, -500, 1000, 500))}]  # fmt: skip
-    scene["surface_opacity"] = 0.3
+    scene["ground_opacity_over_solids"] = 0.3
     body = np.array(
         [[-560, -260, -40], [-440, -260, -40], [-440, -140, -40], [-560, -140, -40]], float
     )
     scene["bodies"][0].update(encode_display_surface(body, np.array([[0, 1, 2], [0, 2, 3]])))
     scene["bodies"][0]["colour"] = [0.1, 0.3, 0.9]
     result = _result(tmp_path, scene, GROUND, "ground-result")
-    assert result["opacity"] == 0.3
+    assert result["opacity"] == [1, 0.3, "1"]
     assert result["image"] == [200, 60, 30], result
     # The relief: a neutral grey, lit from the north-west at 45 degrees.
     for grey in (result["slit"], result["beyond"]):
@@ -142,6 +149,18 @@ def test_the_ground_has_no_holes_and_is_opaque_where_nothing_lies_beneath(tmp_pa
     assert blue > 90 and red < 200 and blue - 30 > green / 2, result
     top, bottom = result["backdrop"]
     assert np.mean(top) > np.mean(bottom) + 15 and np.mean(bottom) > 20, result
+    # Half way the image is mixed half into the relief (the flat terrain beyond the image is lit
+    # alike), and at nothing the relief alone remains, still drawn, the strip unchanged.
+    image, relief = np.array(result["image"]), np.array(result["beyond"])
+    half, none = result["half"], result["none"]
+    assert np.abs(np.array(half["image"]) - (image + relief) / 2).max() <= 3, result
+    assert np.abs(np.array(none["image"]) - relief).max() <= 2, result
+    for strip in (half["slit"], none["slit"]):
+        assert np.abs(np.array(strip) - result["slit"]).max() <= 3, result
+    # The body shows through more as the image opacity is lowered, and whole at nothing.
+    blueness = [pixel[2] - pixel[0] for pixel in (result["body"], half["body"], none["body"])]
+    assert blueness[0] < blueness[1] < blueness[2], result
+    assert none["body"][2] > 150 and none["body"][0] < 60, result
 
 
 SECTIONS = r"""
