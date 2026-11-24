@@ -2120,6 +2120,19 @@ def test_a_best_exploration_hole_is_drawn_as_no_target_and_no_survey_is_presente
     assert first["purpose"].startswith("Best exploration hole, NOT A TARGET")
     assert "Chance of meeting target 0.00 (no plausible model makes a target" in first["purpose"]
     assert first["intervals"][0]["kind"] == "aimed ground"
+    from mining_pipeline.core.drilling.package_trenches import drill_view
+    from mining_pipeline.products.drill_package_plan import plan_figure
+    from mining_pipeline.products.drill_package_sections import prepare_drawing
+
+    figure = plan_figure(prepare_drawing(drill_view(scene)))
+    try:
+        keys = [text.get_text() for legend in figure.legends for text in legend.get_texts()]
+        assert any(key.startswith("AR-EX01 (best exploration, NOT A TARGET)") for key in keys)
+        assert not any("(programme)" in key for key in keys)
+    finally:
+        import matplotlib.pyplot as plt
+
+        plt.close(figure)
     opening = tier_lines(scene, first, lambda text: [text])
     assert opening[0] == "TIER: BEST EXPLORATION HOLE - NOT A TARGET"
     assert "Chance of meeting target 0.00" in opening[1]

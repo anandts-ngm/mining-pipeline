@@ -704,6 +704,11 @@ def plan_figure(D: PackageDrawing):
             for name, colour in zone_colours.items()
         ]
     kind = "compared" if S.settings.declared else "programme"
+
+    def keyed(d: dict) -> str:
+        # A near-miss or best exploration hole is keyed with its tier, never as a programme hole.
+        return kind if d["tier"] == "target" else f"{d['tier']}, NOT A TARGET"
+
     handles += [
         plt.Line2D(
             [],
@@ -713,14 +718,14 @@ def plan_figure(D: PackageDrawing):
             marker="o",
             mec="black",
             path_effects=[pe.withStroke(linewidth=4.0, foreground="black")],
-            label=f"{d['name']} ({kind}): az {d['azimuth_grid']:.0f}, dip {d['dip']:.0f}, {d['length']:.0f} m",
+            label=f"{d['name']} ({keyed(d)}): az {d['azimuth_grid']:.0f}, dip {d['dip']:.0f}, {d['length']:.0f} m",
         )
         for d in S.designs
         if d["programme"]
     ]
     columns = 1 if narrow else 2
-    # A key of more than twenty entries (trenches and surveys beside the evidence) is set a size
-    # smaller, so it stays clear of the relief note beneath it.
+    # A key of more than twenty entries (trenches beside the evidence) is set a size smaller, so
+    # it stays clear of the relief note beneath it.
     size = 5.8 if len(handles) <= 20 else 5.2
     fig.legend(
         handles=wrapped_handles(handles, fig, legend_at[0], size, columns),
