@@ -901,8 +901,8 @@ def design_programme(
     label: str = "",
     holdout: pd.DataFrame | None = None,
 ):
-    """Complete trajectories searched per target region, ranked, and assembled into a programme,
-    with the trenches across every region that reaches the ground (``drill_trenches``).
+    """Complete trajectories searched per target region, ranked, and assembled into a programme.
+    The trenches are designed after the holes and their tiers (``drill_trenches``).
 
     Every searched region's shape is recorded (``Target_Geometry.csv``): tabular regions carry
     a best-fit plane, from the realisations or declared by ``designs.geometry.plane``, and each
@@ -1049,17 +1049,6 @@ def design_programme(
         ],
         columns=list(REGION_GEOMETRY_COLUMNS),
     ).to_csv(out / "Target_Geometry.csv", index=False)
-    from mining_pipeline.engine.workflows.drill_trenches import trench_designs
-
-    trenches = trench_designs(
-        ctx,
-        model,
-        targets["regions"],
-        depth,
-        boundary=boundary,
-        dilation_cells=search.region_dilation_cells,
-        out=out,
-    )
     inventory = ctx.spec["geophysics"].get("body_inventory")
     if inventory:
         from mining_pipeline.core.interpretation.body_inventory import bodies_in_regions
@@ -1093,7 +1082,6 @@ def design_programme(
                 "designs": 0,
                 "trench_targets": trench_targets,
                 "minimum_target_depth_m": minimum_depth,
-                "trenches": trenches["summary"],
                 "information": {"logging_channel": reading},
                 "geophysical_posterior": targets.get("summary", {}).get("geophysical_posterior"),
                 "target_model_test": ctx.target_test,
@@ -1105,7 +1093,6 @@ def design_programme(
             "programme": pd.DataFrame(),
             "designs": pd.DataFrame(),
             "coverage": coverage,
-            "trenches": trenches["programme"],
         }
     pooled = rank_designs(pd.concat(all_designs, ignore_index=True), search).assign(tier=TARGET)
     grade = targets.get("grade")
@@ -1144,7 +1131,6 @@ def design_programme(
             "regions_beyond_budget": int((coverage.status == "beyond_budget").sum()),
             "trench_targets": trench_targets,
             "minimum_target_depth_m": minimum_depth,
-            "trenches": trenches["summary"],
             "search": spec["search"],
             "information": {
                 "samples": search.information_samples,
@@ -1168,7 +1154,6 @@ def design_programme(
         "regions": searched_regions,
         "declared": declared,
         "declared_outcomes": declared_outcomes,
-        "trenches": trenches["programme"],
     }
 
 

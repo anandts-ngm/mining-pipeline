@@ -1,5 +1,7 @@
-"""Trenches across the near-surface footprint of target volumes (``core.drilling.trench_design``)
-and the designs stage that writes them (``engine.workflows.drill_trenches``)."""
+"""Trenches as a field programme (``core.drilling.trench_design``, ``trench_grounds``): what a
+trench reads of the realisations, the grounds it is aimed at, how each line is dug on the
+terrain, its volume, samples and cost, what it would settle, and the designs stage that writes
+them (``engine.workflows.drill_trenches``)."""
 
 from __future__ import annotations
 
@@ -12,10 +14,24 @@ import pytest
 from shapely.geometry import LineString, box
 
 from mining_pipeline.core.drilling.trench_design import (
+    PIT,
+    STEPPED,
+    TRENCH,
     TRENCH_COLUMNS,
     TrenchSearch,
     design_trenches,
+    dig_plan,
     reach_cells,
+)
+from mining_pipeline.core.drilling.trench_grounds import (
+    NEAR_MISS_GROUND,
+    SHARED_GROUND,
+    TARGET_GROUND,
+    TrenchLayer,
+    cell_grounds,
+    load_trench_inputs,
+    save_trench_inputs,
+    shared_grounds,
 )
 from mining_pipeline.core.interpretation.target_model import (
     PackedTargets,
@@ -35,9 +51,10 @@ def _flat(x, y):
     return np.full(np.shape(x), GROUND, dtype=float)
 
 
-def _model(target: np.ndarray, terrain=_flat) -> tuple[RealisationSet, np.ndarray]:
+def _model(target: np.ndarray, terrain=_flat, *, groups=None, support=None):
     """A realisation set holding ``target`` (realisations x cells), and each cell centre's
-    depth below its column's ground."""
+    depth below its column's ground. ``groups`` splits the realisations into competing
+    interpretations; ``support`` gives sources' mean target and against masses."""
 
     count = len(target)
     packed = PackedTargets.empty(count, GRID.count)
@@ -48,6 +65,8 @@ def _model(target: np.ndarray, terrain=_flat) -> tuple[RealisationSet, np.ndarra
     depth = (ground[:, :, None] - z[None, None, :]).ravel()
     weights = np.full(count, 1.0 / count)
     persistence = np.clip(weights @ target, 0.0, 1.0)
+    groups = np.zeros(count, int) if groups is None else np.asarray(groups)
+    support = support or {}
     model = RealisationSet(
         grid=GRID,
         target=packed,
@@ -55,15 +74,15 @@ def _model(target: np.ndarray, terrain=_flat) -> tuple[RealisationSet, np.ndarra
         classes=np.zeros((1, GRID.count), np.int8),
         class_names=("rock",),
         weights=weights,
-        groups=np.zeros(count, int),
-        group_names=("all",),
+        groups=groups,
+        group_names=tuple(f"g{g}" for g in range(int(groups.max()) + 1)),
         belief_mean=0.6 * persistence,
         plausibility_mean=np.ones(GRID.count),
         conflict_mean=np.zeros(GRID.count),
         persistence=persistence,
         below_ground=depth > 0,
-        source_target_mean={},
-        source_against_mean={},
+        source_target_mean={name: value[0] for name, value in support.items()},
+        source_against_mean={name: value[1] for name, value in support.items()},
         belief_threshold=0.5,
         draws={},
     )
@@ -97,16 +116,25 @@ def _search(**changes) -> TrenchSearch:
     return TrenchSearch(**changes)
 
 
-def _trench(model, depth, *, terrain=_flat, boundary=None, dilation=0, **changes):
+def _grounds(model, depth, layer, kind=TARGET_GROUND):
     regions, _ = target_regions(model, persistence_threshold=0.5, minimum_cells=4)
+    return cell_grounds(model, layer, depth, regions, kind=kind)
+
+
+def _trench(model, depth, *, terrain=_flat, boundary=None, dilation=0, grounds=None,
+            measured=None, traces=None, **changes):  # fmt: skip
+    search = _search(**changes)
+    layer = TrenchLayer.build(model, depth, search.reach_m)
     return design_trenches(
-        model,
-        regions,
-        depth,
+        layer,
+        _grounds(model, depth, layer) if grounds is None else grounds(layer),
         terrain=terrain,
         boundary=boundary if boundary is not None else box(0, 0, 600, 600),
-        search=_search(**changes),
+        search=search,
         dilation_cells=dilation,
+        information_samples=256,
+        measured=measured,
+        traces=traces,
     )
 
 
@@ -120,7 +148,37 @@ def test_a_trench_reads_each_column_s_uppermost_ground_cell_and_what_lies_within
     assert reach_cells(model, depth, 16.0).reshape(GRID.shape)[:, :, 4].all()
 
 
-def test_a_near_surface_region_gets_a_trench_across_it_inside_the_boundary_under_the_slope_limit():
+def test_the_layer_holds_what_a_trench_reads_of_every_column_and_round_trips(tmp_path):
+    from mining_pipeline.core.drilling.information import LoggingChannel
+
+    model, depth = _model(_target(BLOCK))
+    layer = TrenchLayer.build(model, depth, 3.0)
+    assert len(layer.columns) == 24 * 24
+    position = layer.lookup()[10 * 24 + 10]
+    # A column of the block is target in the first 80 realisations, a column off it in none.
+    assert layer.targets([position])[:, 0].tolist() == [True] * 80 + [False] * 20
+    assert layer.persistence[position] == pytest.approx(0.8)
+    assert layer.persistence[layer.lookup()[0]] == 0.0
+    assert layer.top_depth_m[position] == pytest.approx(-10.0)
+    grounds = _grounds(model, depth, layer)
+    channel = LoggingChannel(0.1, 0.7, 0.2)
+    save_trench_inputs(tmp_path / "Trench_Layer.npz", layer, grounds, channel)
+    again, kept, read = load_trench_inputs(tmp_path / "Trench_Layer.npz")
+    assert read == channel
+    assert np.array_equal(again.target, layer.target) and again.shape == layer.shape
+    assert [g.ground_id for g in kept] == ["TV01"]
+    assert np.array_equal(kept[0].columns, grounds[0].columns)
+    # Trenched from the stored layer, a run gives the trenches it gave from its realisations.
+    first, _ = design_trenches(layer, grounds, terrain=_flat, boundary=box(0, 0, 600, 600),
+                               search=_search(), dilation_cells=0, channel=channel,
+                               information_samples=128)  # fmt: skip
+    second, _ = design_trenches(again, kept, terrain=_flat, boundary=box(0, 0, 600, 600),
+                                search=_search(), dilation_cells=0, channel=read,
+                                information_samples=128)  # fmt: skip
+    pd.testing.assert_frame_equal(first, second)
+
+
+def test_a_near_surface_region_gets_a_trench_across_it_inside_the_boundary():
     model, depth = _model(_target(STRIP))
     table, records = _trench(model, depth)
     assert list(table.columns) == list(TRENCH_COLUMNS)
@@ -129,102 +187,203 @@ def test_a_near_surface_region_gets_a_trench_across_it_inside_the_boundary_under
     programme = table[table.programme]
     (best,) = programme.to_dict("records")
     assert best["trench_id"] == "TR-01" and best["region_id"] == "TV01"
+    assert best["ground_kind"] == TARGET_GROUND
     # The longest crossing runs along the strip, east-west through 150 m of it, and on 10 m into
     # background past each end; the region holds the target in 80 of the 100 realisations.
     assert best["azimuth_deg"] == pytest.approx(90.0)
     assert best["orientation"] == "along the region's long axis"
     assert best["footprint_m"] == pytest.approx(150.0)
-    assert best["length_m"] == pytest.approx(170.0)
+    assert best["length_m"] == best["line_length_m"] == pytest.approx(170.0)
     assert (best["start_easting"], best["end_easting"]) == pytest.approx((190.0, 360.0))
     assert best["start_northing"] == best["end_northing"] == pytest.approx(262.5)
     assert best["expected_target_m"] == pytest.approx(120.0)
     assert (best["target_m_p10"], best["target_m_p90"]) == pytest.approx((0.0, 150.0))
-    assert best["expected_target_m_per_m"] == pytest.approx(120.0 / 170.0)
     assert best["crossing_fraction"] == pytest.approx(0.8)
     assert best["regions_crossed"] == "TV01"
     assert json.loads(best["target_m_by_region"]) == {"TV01": pytest.approx(120.0)}
-    assert best["slope_max_deg"] == pytest.approx(0.0)
+    assert best["slope_handling"] == "trench" and best["pits"] == 0
+    assert json.loads(best["pieces"]) == [[0.0, 170.0, "trench"]]
     assert best["start_rl_m"] == best["end_rl_m"] == GROUND
-    # The options are distinct trenches, ranked by expected target metres.
-    assert len(table) == 3 and table.option_rank.tolist() == [1, 2, 3]
-    assert table.expected_target_m.is_monotonic_decreasing
+    # Dug to its 3 m reach, a metre wide, its walls sloped 1:1 below 1.52 m: 12 m2 a metre.
+    assert best["volume_m3"] == pytest.approx(170.0 * 12.0)
+    # 1 m channel samples across the 150 m of the strip, 2 m in the 20 m of background.
+    assert best["samples"] == 150 + 10 and best["pit_samples"] == 0
+    assert best["cost_usd"] is None and "no cost" in best["cost_basis"]
+    assert best["purpose"].startswith("Tests target volume TV01")
     lines = [
         LineString([(r.start_easting, r.start_northing), (r.end_easting, r.end_northing)])
         for r in table.itertuples()
     ]
+    assert len(table) == 3 and table.option_rank.tolist() == [1, 2, 3]
     assert all(
         a.hausdorff_distance(b) >= GRID.cell for k, a in enumerate(lines) for b in lines[k + 1 :]
     )
     assert all(box(0, 0, 600, 600).covers(line) for line in lines)
 
 
-def test_ranking_prefers_the_trench_crossing_more_target():
-    # The western half of the block holds the target in every realisation, the eastern in a
-    # fifth: a trench across the western columns crosses more target than one across the east.
+def test_declared_prices_cost_the_trench_and_say_what_they_leave_out():
+    model, depth = _model(_target(STRIP))
+    costs = {"per_m_usd": 10.0, "per_sample_usd": 30.0, "basis": "contractor quote"}
+    table, _ = _trench(model, depth, costs=costs)
+    best = table.iloc[0]
+    assert best.cost_usd == pytest.approx(170.0 * 10.0 + 160 * 30.0)
+    assert "170 m at USD 10" in best.cost_basis and "160 samples at USD 30" in best.cost_basis
+    with pytest.raises(ValueError, match="basis"):
+        TrenchSearch.declared({"costs": {"per_m3_usd": 4.0}})
+
+
+def test_steep_ground_is_dug_stepped_then_pitted_then_left_never_refused_outright():
+    search = _search()
+    slopes = np.array([5.0] * 12 + [25.0] * 12 + [32.0] * 25 + [40.0] * 5 + [10.0] * 12)
+    in_ground = np.zeros(len(slopes), bool)
+    in_ground[5:60] = True
+    plan = dig_plan(slopes, in_ground, 1.0, search)
+    assert plan is not None
+    kind, dug = plan["kind"], plan["dug"]
+    assert (
+        set(kind[:12]) == {TRENCH} and set(kind[12:24]) == {STEPPED} and set(kind[24:49]) == {PIT}
+    )
+    # Trench and stepped trench where an excavator works, pits every 10 m on the steeper
+    # ground, nothing steeper than the pit limit.
+    assert dug[:24].all() and not dug[24:54].any() and dug[54:].all()
+    assert plan["pits"] == [26, 36, 46]
+    # A background end too steep for a trench is cut short, not refused.
+    ends = np.array([30.0] * 3 + [40.0] * 5 + [5.0] * 20 + [40.0] * 5)
+    inside = np.zeros(len(ends), bool)
+    inside[8:28] = True
+    plan = dig_plan(ends, inside, 1.0, search)
+    assert plan["dug"][8:28].all() and not plan["dug"][:8].any() and not plan["dug"][28:].any()
+    # A few metres of steeper ground between two dug stretches are dug through, stepped.
+    gap = np.array([5.0] * 15 + [40.0] * 3 + [5.0] * 15)
+    plan = dig_plan(gap, np.ones(len(gap), bool), 1.0, search)
+    assert plan["dug"].all() and set(plan["kind"][15:18]) == {STEPPED} and plan["pits"] == []
+    # Ground everywhere steeper than the pit limit cannot be dug at all.
+    assert dig_plan(np.full(20, 45.0), np.ones(20, bool), 1.0, search) is None
+
+
+def test_a_line_over_steep_ground_is_stepped_pitted_or_shortened_and_costed_as_dug():
+    # The ground east of 300 m rises at 35 degrees, too steep even for pits; the block runs to
+    # 350 m, so its eastern end is left undug and every trench stops at 300 m.
+    def ridge(x, y):
+        x = np.asarray(x, float)
+        return GROUND + np.where(x > 300.0, 0.7 * (x - 300.0), 0.0) + 0.0 * np.asarray(y, float)
+
+    model, depth = _model(_target(BLOCK), terrain=ridge)
+    table, (record,) = _trench(model, depth, terrain=ridge)
+    # Only the lines lying wholly on the ridge, with nothing they could dig, are refused.
+    assert len(table) and 0 < record["too_steep"] < record["candidates"]
+    # Nothing is dug on the ridge: every trench stops within half a slope baseline of its foot.
+    assert (table[["start_easting", "end_easting"]].max(axis=1) <= 300.0 + 12.5).all()
+    cut = table[table.undug_m > 0]
+    assert len(cut) and cut.slope_handling.str.contains("too steep to dig").all()
+    # The volume is that of the metres dug, on their ground length.
+    assert (table.volume_m3 >= table.trench_m * 12.0 - 1e-6).all()
+
+
+def test_ranking_follows_what_a_trench_would_settle():
+    # Two competing interpretations. The west half of the block is target in one of them only,
+    # the east half in both: a trench across the east crosses more target, but only one across
+    # the west tells the interpretations apart.
     west = _cells(slice(10, 12), slice(10, 12), slice(4, 6))
     east = _cells(slice(12, 14), slice(10, 12), slice(4, 6))
-    target = _target(west, share=1.0) | _target(east, share=0.2)
-    model, depth = _model(target)
+    target = _target(west, share=0.5) | _target(east, share=1.0)
+    groups = np.repeat([0, 1], REALISATIONS // 2)
+    model, depth = _model(target, groups=groups)
     table, _ = _trench(model, depth, maximum_length_m=70.0)
-    # No trench may run the block's whole length, so each crosses it north to south.
-    assert (table.length_m <= 70.0 + 1e-9).all()
     best = table.iloc[0]
-    assert best["expected_target_m"] > table.iloc[1:].expected_target_m.max() - 1e-9
-    assert (best["start_easting"] + best["end_easting"]) / 2 < 300.0
-    # Across the western columns: about 50 m of target in every realisation.
-    assert best["expected_target_m"] == pytest.approx(50.0, abs=1.0)
-    east = table[(table.start_easting + table.end_easting) / 2 > 300.0]
-    assert (east.expected_target_m < best["expected_target_m"]).all()
+    assert best.information_gain_nats > 0.3
+    assert min(best.start_easting, best.end_easting) < 300.0
+    # A trench through the east half alone, however much target it crosses, settles nothing.
+    layer = TrenchLayer.build(model, depth, 3.0)
+    positions = layer.lookup()[np.array([12 * 24 + 10, 12 * 24 + 11])]
+    from mining_pipeline.core.drilling.information import expected_information_gain
+
+    outcome = layer.units(positions) * 2 + layer.targets(positions)
+    assert expected_information_gain(outcome, layer.weights, layer.groups, classes=2).nats == 0.0
 
 
-def test_a_tabular_region_is_trenched_across_its_strike():
+def test_a_trench_is_laid_across_the_strike_of_the_measured_or_mapped_structure():
+    model, depth = _model(_target(BLOCK))
+    # Two veins near the block dipping steeply south-east, striking 045.
+    measured = pd.DataFrame(
+        {
+            "type": ["vein", "vein", "joint"],
+            "dip_direction_deg": [135.0, 137.0, 10.0],
+            "dip_deg": [80.0, 78.0, 30.0],
+            "easting": [300.0, 320.0, 300.0],
+            "northing": [300.0, 250.0, 300.0],
+            "georeference": ["recorded", "measured", "recorded"],
+        }
+    )
+    table, (record,) = _trench(model, depth, measured=measured)
+    assert record["strike_source"] == "measured attitudes"
+    assert record["strike_deg"] == pytest.approx(46.0, abs=0.5)
+    assert json.loads(record["strike_record"])["logged_in_trenches"] == 1
+    assert (table.angle_to_strike_deg >= 60.0 - 1e-6).all()
+    # Without attitudes, a mapped vein trace gives the strike.
+    import geopandas as gpd
+
+    traces = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"type": ["vein"]}, geometry=[LineString([(250, 150), (250, 400)])], crs="EPSG:32647"
+    )
+    table, (record,) = _trench(model, depth, traces=traces)
+    assert record["strike_source"] == "mapped traces"
+    assert record["strike_deg"] == pytest.approx(0.0, abs=1e-6)
+    assert (table.angle_to_strike_deg >= 60.0 - 1e-6).all()
+
+
+def test_a_tabular_region_is_trenched_across_its_own_strike_where_none_is_measured():
     # A vertical sheet one column wide striking north, six columns long and four layers deep.
     sheet = _cells(12, slice(8, 14), slice(2, 6))
     model, depth = _model(_target(sheet))
     across, records = _trench(model, depth)
     assert records[0]["strike_deg"] == pytest.approx(0.0, abs=1e-6)
-    # Only within 30 degrees of across strike, the straight crossing among them.
+    assert records[0]["strike_source"] == "the ground's tabular shape"
     assert (across.angle_to_strike_deg >= 60.0 - 1e-6).all()
     straight = _trench(model, depth, strike_tolerance_deg=0.0)[0]
     assert set(straight.orientation) == {"across strike"}
-    assert straight.iloc[0].azimuth_deg == pytest.approx(90.0)
-    # Searched in every direction, the trench along strike crosses the most target metres.
-    along, _ = _trench(model, depth, strike_tolerance_deg=None)
-    assert along.iloc[0].azimuth_deg == pytest.approx(0.0)
-    assert along.iloc[0].expected_target_m > across.iloc[0].expected_target_m
 
 
-def test_nothing_is_designed_where_the_boundary_or_the_slope_forbids_it():
-    model, depth = _model(_target(BLOCK))
-    # The footprint lies outside the licence.
-    licence = box(0, 0, 600, 600).difference(box(240, 240, 360, 310))
-    table, (record,) = _trench(model, depth, boundary=licence)
-    assert table.empty and list(table.columns) == list(TRENCH_COLUMNS)
-    assert record["status"] == "no feasible trench"
-    assert record["outside_boundary"] == record["candidates"] > 0
-    assert "leaving the licence or the analysis extent" in record["reason"]
+def test_a_shallow_near_miss_and_a_shared_anomaly_are_trenched_under_their_own_ids():
+    # A near miss in the top cell, target in a quarter of the realisations; and to the north
+    # ground where the IP and the soil both argue for a target though no realisation makes one.
+    near = _cells(slice(4, 6), 4, 5)
+    ip = np.zeros(GRID.count)
+    soil = np.zeros(GRID.count)
+    anomaly = _cells(slice(10, 13), slice(18, 20), 5)
+    ip[anomaly], soil[anomaly] = 0.4, 0.6
+    support = {"ip": (ip, np.full(GRID.count, 0.1)), "surface": (soil, np.full(GRID.count, 0.2))}
+    model, depth = _model(_target(near, share=0.25), support=support)
 
-    def steep(x, y):
-        return GROUND + 0.5 * np.asarray(x, float)
+    def grounds(layer):
+        found = cell_grounds(
+            model, layer, depth,
+            [{"region_id": "NM01", "cells": np.flatnonzero(near), "status": "near miss"}],
+            kind=NEAR_MISS_GROUND,
+        )  # fmt: skip
+        shared, record = shared_grounds(
+            layer, _search().shared_evidence, minimum=2, maximum=6,
+            taken=np.concatenate([g.columns for g in found]),
+        )  # fmt: skip
+        assert record["families"]["mapped veins"]["sources_absent"] == ["structure"]
+        return found + shared
 
-    model, depth = _model(_target(BLOCK), terrain=steep)
-    table, (record,) = _trench(model, depth, terrain=steep)
-    assert table.empty and record["too_steep"] == record["candidates"] > 0
-    assert "steeper than 20 degrees" in record["reason"]
-
-
-def test_a_trench_keeps_off_ground_steeper_than_its_limit():
-    # The ground rises steeply from 345 m east, where an east-west trench would end: none of the
-    # trenches designed reaches it.
-    def ridge(x, y):
-        x = np.asarray(x, float)
-        return GROUND + np.where(x > 345.0, 0.6 * (x - 345.0), 0.0) + 0.0 * np.asarray(y, float)
-
-    model, depth = _model(_target(BLOCK), terrain=ridge)
-    table, (record,) = _trench(model, depth, terrain=ridge)
-    assert len(table) and record["too_steep"] > 0
-    assert (table.slope_max_deg <= 20.0).all()
-    assert (table[["start_easting", "end_easting"]].max(axis=1) < 345.0).all()
+    table, records = _trench(model, depth, grounds=grounds)
+    assert [r["ground_kind"] for r in records] == [NEAR_MISS_GROUND, SHARED_GROUND]
+    assert records[1]["families"] == "IP sections; soil anomalies"
+    programme = table[table.programme.astype(bool)]
+    assert set(programme.trench_id) == {"TR-NM01", "TR-SA01"}
+    near_row = programme[programme.trench_id == "TR-NM01"].iloc[0]
+    assert near_row.crossing_fraction == pytest.approx(0.25)
+    assert near_row.purpose.startswith("Tests near miss NM01, ground whose persistence came near")
+    assert "NOT A TARGET" in near_row.purpose
+    shared_row = programme[programme.trench_id == "TR-SA01"].iloc[0]
+    # No realisation makes a target there: it tests what the surface evidence shares.
+    assert shared_row.expected_target_m == 0.0 and shared_row.belief_m == 0.0
+    assert "IP sections and soil anomalies argue for a target" in shared_row.purpose
+    # The programme is ranked by what each trench would settle.
+    assert programme.programme_rank.tolist() == [1, 2]
+    assert programme.iloc[0].trench_id == "TR-NM01"
 
 
 def test_a_region_whose_cells_lie_below_the_trench_s_reach_is_recorded_as_not_reached():
@@ -235,26 +394,38 @@ def test_a_region_whose_cells_lie_below_the_trench_s_reach_is_recorded_as_not_re
     assert "within the trench's reach" in record["reason"]
 
 
-def test_a_trench_counts_the_target_beside_its_region_as_a_hole_counts_its_grown_region():
+def test_nothing_is_designed_where_the_boundary_forbids_it():
+    model, depth = _model(_target(BLOCK))
+    licence = box(0, 0, 600, 600).difference(box(240, 240, 360, 310))
+    table, (record,) = _trench(model, depth, boundary=licence)
+    assert table.empty and list(table.columns) == list(TRENCH_COLUMNS)
+    assert record["status"] == "no feasible trench"
+    assert record["outside_boundary"] == record["candidates"] > 0
+    assert "leaving the licence or the analysis extent" in record["reason"]
+
+
+def test_a_trench_counts_the_target_beside_its_region():
     # The strip, and the cell east of it, target in 40 of the realisations: too seldom for the
-    # region, but grown by one cell its footprint counts it, as a hole's grown region would.
+    # region, but a trench reads it wherever it digs.
     beside = _cells(14, 10, 5)
     target = _target(STRIP) | _target(beside, share=0.4)
     model, depth = _model(target)
     plain, _ = _trench(model, depth)
-    grown, _ = _trench(model, depth, dilation=1)
     # The best trench ends 10 m into that cell.
-    assert grown.iloc[0].end_easting == plain.iloc[0].end_easting == pytest.approx(360.0)
-    assert grown.iloc[0].expected_target_m == pytest.approx(plain.iloc[0].expected_target_m + 4.0)
+    assert plain.iloc[0].end_easting == pytest.approx(360.0)
+    assert plain.iloc[0].expected_target_m == pytest.approx(120.0 + 4.0)
 
 
 def test_the_settings_are_refused_where_they_make_no_trench():
     for changes in (
         {"reach_m": 0.0},
         {"maximum_slope_deg": 95.0},
+        {"stepped_slope_deg": 15.0},
+        {"pit_slope_deg": 25.0},
         {"strike_tolerance_deg": 120.0},
         {"options_per_region": 0},
         {"trench_id_prefix": "TR 1"},
+        {"shared_evidence": {"IP": {"lines": ["ip"]}}},
     ):
         with pytest.raises(ValueError):
             TrenchSearch.declared(changes)
@@ -317,13 +488,20 @@ def _stage(tmp_path, target):
     return ctx, {"model": model, "regions": regions, "summary": {}}
 
 
+def _designed(tmp_path, target):
+    from mining_pipeline.engine.workflows.drill_targeting import design_programme
+    from mining_pipeline.engine.workflows.drill_trenches import trench_programme
+
+    ctx, targets = _stage(tmp_path, target)
+    designs = design_programme(ctx, SimpleNamespace(records=[]), targets)  # ty: ignore[invalid-argument-type]
+    found = trench_programme(ctx, targets, designs, [])
+    return ctx, designs, found
+
+
 def test_a_run_whose_regions_are_all_trench_targets_designs_no_hole_but_its_trenches(tmp_path):
     import geopandas as gpd
 
-    from mining_pipeline.engine.workflows.drill_targeting import design_programme
-
-    ctx, targets = _stage(tmp_path, _target(BLOCK))
-    designs = design_programme(ctx, SimpleNamespace(records=[]), targets)  # ty: ignore[invalid-argument-type]
+    ctx, designs, found = _designed(tmp_path, _target(BLOCK))
     assert designs["programme"].empty
     out = ctx.output / "06_designs"
     coverage = pd.read_csv(out / "Search_Coverage.csv")
@@ -333,24 +511,56 @@ def test_a_run_whose_regions_are_all_trench_targets_designs_no_hole_but_its_tren
     trenches = summary["trenches"]
     assert [t["trench_id"] for t in trenches["programme"]] == ["NTTR-01"]
     assert trenches["regions"][0]["status"] == "trenched"
-    assert set(trenches["basis"]) >= set(trenches["settings"]) - {"basis"}
-    assert trenches["declared_basis"] == "synthetic"
-    assert trenches["files"] == ["Trench_Designs.csv", "Trench_Designs.gpkg"]
+    assert trenches["regions"][0]["region_id"] == trenches["regions"][0]["ground_id"] == "TV01"
+    assert set(trenches["basis"]) >= set(trenches["settings"]) - {"costs_basis", "section_m2",
+                                                                  "pit_m3"}  # fmt: skip
+    assert trenches["declared_basis"] == "synthetic" and trenches["costs_declared"] is False
+    assert trenches["files"] == [
+        "Trench_Designs.csv", "Trench_Grounds.csv", "Trench_Layer.npz", "Trench_Designs.gpkg",
+    ]  # fmt: skip
     table = pd.read_csv(out / "Trench_Designs.csv")
     assert table.programme.sum() == 1 and len(table) == 3
     lines = gpd.read_file(out / "Trench_Designs.gpkg", layer="trench_designs")
     assert len(lines) == 3 and lines.crs.to_epsg() == 32647
-    assert designs["trenches"].trench_id.tolist() == ["NTTR-01"]
+    grounds = pd.read_csv(out / "Trench_Grounds.csv")
+    assert grounds.ground_id.tolist() == ["TV01"] and grounds.programme_trench[0] == "NTTR-01"
+    assert found["programme"].trench_id.tolist() == ["NTTR-01"]
     assert any(
         note.startswith("Trench designs (Trench_Designs.csv): NTTR-01") for note in ctx.notes
     )
+    assert any("No trench cost is declared" in note for note in ctx.notes)
+
+
+def test_a_finished_run_is_trenched_again_from_its_stored_layer(tmp_path):
+    import shutil
+
+    from mining_pipeline.engine.workflows.drill_context import Context
+    from mining_pipeline.engine.workflows.drill_trenches import retrench
+
+    ctx, _, found = _designed(tmp_path, _target(BLOCK))
+    again = tmp_path / "again"
+    (again / "06_designs").mkdir(parents=True)
+    shutil.copy(ctx.output / "06_designs" / "Trench_Layer.npz", again / "06_designs")
+    spec = json.loads(json.dumps(ctx.spec))
+    spec["designs"]["trenches"]["trench_id_prefix"] = "AJTR"
+    later = Context(
+        spec=spec, spec_dir=ctx.spec_dir, output=again, rng=np.random.default_rng(0),
+        terrain=ctx.terrain, grid=ctx.grid, ground=ctx.ground, extent=ctx.extent,
+    )  # fmt: skip
+    redone = retrench(later)
+    first, second = found["programme"].iloc[0], redone["programme"].iloc[0]
+    assert second.trench_id == "AJTR-01"
+    assert (second.start_easting, second.end_easting) == (first.start_easting, first.end_easting)
+    assert second.information_gain_nats == first.information_gain_nats
+    assert any("stored trench layer" in note for note in later.notes)
+    # A changed reach needs the targets stage again.
+    spec["designs"]["trenches"]["reach_m"] = 2.0
+    with pytest.raises(ValueError, match="targets"):
+        retrench(later)
 
 
 def test_a_run_with_no_region_writes_an_empty_trench_table(tmp_path):
-    from mining_pipeline.engine.workflows.drill_targeting import design_programme
-
-    ctx, targets = _stage(tmp_path, np.zeros((REALISATIONS, GRID.count), bool))
-    design_programme(ctx, SimpleNamespace(records=[]), targets)  # ty: ignore[invalid-argument-type]
+    ctx, _, _ = _designed(tmp_path, np.zeros((REALISATIONS, GRID.count), bool))
     out = ctx.output / "06_designs"
     table = pd.read_csv(out / "Trench_Designs.csv")
     assert table.empty and list(table.columns) == list(TRENCH_COLUMNS)

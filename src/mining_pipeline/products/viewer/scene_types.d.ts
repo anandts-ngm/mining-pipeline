@@ -394,6 +394,44 @@ type OverlayRing = {
     title?: string;
     attributes?: Record<string, unknown>;
     historical_hole?: SceneDrillhole;
+    /** A trench a drill calculation designed, with what its details show. */
+    proposed_trench?: SceneProposedTrench;
+};
+
+/** A programme trench of a drill calculation, as its run records it (products/proposed_trenches). */
+type SceneProposedTrench = {
+    id: string;
+    run: string;
+    /** How many programme trenches its run drew. */
+    drawn: number;
+    design_id: string;
+    region_id: string;
+    /** What it tests: a target volume, or a near miss or shared surface anomaly, neither a target. */
+    ground_kind: "target" | "near miss" | "shared anomaly";
+    programme_rank: number | null;
+    length_m: number | null;
+    azimuth_deg: number | null;
+    strike_deg: number | null;
+    strike_source: string | null;
+    angle_to_strike_deg: number | null;
+    trench_m: number | null;
+    stepped_m: number | null;
+    pits: number | null;
+    undug_m: number | null;
+    shortened_m: number | null;
+    volume_m3: number | null;
+    samples: number | null;
+    cost_usd: number | null;
+    information_gain_nats: number | null;
+    information_gain_se_nats: number | null;
+    expected_target_m: number | null;
+    target_m_p10: number | null;
+    target_m_p90: number | null;
+    crossing_fraction: number | null;
+    slope_max_deg: number | null;
+    /** The kinds of surface evidence that agree over a shared anomaly. */
+    families: string[];
+    persistence_max_in_reach: number | null;
 };
 
 type SceneOverlay = EvidenceRecord & {
@@ -539,6 +577,8 @@ type SceneProposal = {
     design_id: string;
     region_id: string;
     candidate: "programme" | "option";
+    /** How the run chose it: a target hole, or a near-miss or best exploration hole, neither a target. */
+    tier?: "target" | "near miss" | "best exploration";
     rank: number;
     drawn: number;
     rank_basis: "value" | "programme";

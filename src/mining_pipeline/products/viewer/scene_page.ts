@@ -1026,7 +1026,7 @@ function buildHud(){
  const proposedRows=(area: string | null)=>{const own=holes.map((o,i)=>({o,i})).filter(({o})=>o.kind==='proposed'&&(area===null||layerArea(o.h)===area));if(!own.length)return '';
   const key=area??layerArea(own[0].o.h);
   return `<div class="row"><label><input type="checkbox" data-proposed="${escapeHTML(key)}" ${proposedAreaOn[key]!==false?'checked':''}> ${escapeHTML(say('Proposed holes'))} (${own.length})</label></div>`
-   +own.map(({o,i})=>{const p=o.h.proposal,c=proposedColour(p).map(v=>Math.round(v*255));return `<div class="row proposed-hole"><span class="sw" style="background:rgb(${c.join(',')})"></span><button type="button" data-inspect="hole:${i}">${escapeHTML(o.h.id)}</button> #${p?.rank??''} <small>${escapeHTML(say(PROPOSED_CLASSES[proposedKey(p)]))}</small></div>`;}).join('');};
+   +own.map(({o,i})=>{const p=o.h.proposal,c=proposedColour(p).map(v=>Math.round(v*255));return `<div class="row proposed-hole"><span class="sw" style="background:rgb(${c.join(',')})"></span><button type="button" data-inspect="hole:${i}">${escapeHTML(o.h.id)}</button> #${p?.rank??''} <small>${escapeHTML(say(PROPOSED_CLASSES[proposedKey(p)]))}</small>${p?.tier&&p.tier!=='target'?` <small>${escapeHTML(say(SceneInspection.TIER_TAGS[p.tier]))}</small>`:''}</div>`;}).join('');};
  if(holes.some(o=>o.kind==='proposed'))html+=group('layers-proposed','Proposed drill holes',areaGroups('layers-proposed',proposedRows));
  // The bodies a deposit-hypotheses run ranked follow, each area's in their rank order, every one
  // a tick of its own, every one shown when the page opens (scene_deposits.OPENING_RULE).

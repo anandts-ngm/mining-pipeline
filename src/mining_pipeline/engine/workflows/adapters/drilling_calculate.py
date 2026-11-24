@@ -24,7 +24,14 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
 
     params = invocation_parameters(operation)
     previous = operation.path("previous", optional=True)
-    if previous is not None:
+    if previous is not None and set(params.get("stages") or ()) == {"trenches"}:
+        # A run of the trenches stage alone trenches the earlier run again from the layer it
+        # stored: every stage folder of it but its sensitivity variants is taken as it was, an
+        # input, and only the trench designs are made here.
+        for stage in sorted(previous.glob("0[0-7]_*")):
+            if stage.is_dir():
+                clone_input(operation, stage, output / stage.name)
+    elif previous is not None:
         # Only the geological ensemble crosses runs; every later stage is recomputed here
         # from the declared sources, so the earlier run is an input, not a result.
         clone_input(operation, previous / "02_geology", output / "02_geology")
@@ -62,6 +69,7 @@ OPERATION = ScientificOperation(
         "06_designs/Design_Options.csv",
         "06_designs/Adaptive_Programme.json",
         "06_designs/Trench_Designs.csv",
+        "06_designs/Trench_Grounds.csv",
         "06_designs/Hole_Tier_Grounds.csv",
         "06_designs/Survey_Options.csv",
         "07_holdout/Historical_Holdout_Summary.json",

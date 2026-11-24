@@ -137,8 +137,9 @@ def read_drill_run(folder: Path) -> DrillRun:
             "target_volumes": len(regions),
             "target_volume_m3": float(regions["volume_m3"].sum()) if len(regions) else 0.0,
             "undecided_volumes": len(why["undecided"]),
-            # Target holes only: the near-miss or best exploration holes a run proposes where
-            # it found no target (hole_tiers) are not counted as the area's programme.
+            # Target holes only: the near-miss holes a run proposes beside its target holes or
+            # in their place, and its best exploration holes (hole_tiers), are not counted as
+            # the area's programme.
             "programme_holes": len(programme) - len(why["proposed"]),
             "target_model_test": test.get("verdict"),
             "targets_falsified": test.get("verdict") == FALSIFIED,

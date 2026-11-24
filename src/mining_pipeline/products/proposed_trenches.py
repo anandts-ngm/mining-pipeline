@@ -1,12 +1,14 @@
 """The trenches finished drill calculations designed, drawn on the ground of a licence's 3-D view.
 
 ``interpretation.scene`` draws each ``drilling.calculate`` run's programme trenches, the best
-trench of each target volume that reaches the ground (``06_designs/Trench_Designs.csv``, rows
-with ``programme`` true, written by ``engine.workflows.drill_trenches``), as ground ribbons draped
-on the view's terrain: one outline layer per area holding the trenches' first points, each
-trench a class of its own in one colour of ``color_ramps.PROPOSED_TRENCH_COLOURS``, taken in its
-run's programme order. A run that designed no hole still draws its trenches. Nothing is
-recalculated: the ends, length and expected target metres are the run's.
+trench of each ground that reaches the surface (``06_designs/Trench_Designs.csv``, rows with
+``programme`` true, written by ``engine.workflows.drill_trenches``), as ground ribbons draped on
+the view's terrain: one outline layer per area holding the trenches' first points, each trench a
+class of its own in one colour of ``color_ramps.PROPOSED_TRENCH_COLOURS``, taken in its run's
+programme order. Each carries its record (``proposed_trench``): the ground it tests and its kind
+(a target volume, a near miss or a shared surface anomaly, the last two not targets), how it is
+dug, its volume, samples, cost and what it would settle, which its details show. A run that
+designed no hole still draws its trenches. Nothing is recalculated: every value is the run's.
 """
 
 from __future__ import annotations
@@ -25,14 +27,27 @@ TRENCH_LAYER = "Proposed trenches"
 #: The note behind About where the view draws proposed trenches.
 PROPOSED_TRENCH_NOTE = (
     "Proposed trenches are the programme trenches the drill calculations designed, one for each "
-    "target volume that reaches the ground: each a straight planned line on the ground from end "
-    "to end, in one colour of its own and labelled with its id. A trench crosses the volume's "
-    "near-surface ground and runs on into background at both ends; the calculation ranks the "
-    "trenches it searched by expected target metres, the length of the trench through ground "
-    "its plausible models call target, averaged over them, and takes the best of each volume. "
-    "A planned trench is not a dug one, and its target metres are predictions over the "
-    "calculation's plausible models."
+    "ground that reaches the surface: a target volume, a near miss (its id carries NM; ground "
+    "that came near a target without becoming one, a near miss too shallow for a hole among "
+    "them) or a shared surface anomaly (SA; shallow ground where at least two kinds of surface "
+    "evidence argue for a target). Near misses and shared anomalies are not targets. Each is a "
+    "straight planned line on the ground from end to end, in one colour of its own and labelled "
+    "with its id, laid across the strike of the structure near it where one is known, and dug "
+    "as the terrain allows: a trench on gentle ground, a stepped trench on steeper ground, pits "
+    "where it is too steep for a trench, nothing where it is too steep for pits. The calculation "
+    "ranks the trenches by what they would settle, the information their channel samples would "
+    "give about its competing interpretations, and its details give each one's volume to dig, "
+    "channel samples and, where prices are declared, cost. A planned trench is not a dug one, "
+    "and its target metres are predictions over the calculation's plausible models."
 )
+#: What a trench's details show, as its run records it.
+RECORD_COLUMNS = (
+    "design_id", "region_id", "ground_kind", "programme_rank", "length_m", "azimuth_deg",
+    "strike_deg", "strike_source", "angle_to_strike_deg", "trench_m", "stepped_m", "pits",
+    "undug_m", "shortened_m", "volume_m3", "samples", "cost_usd", "information_gain_nats",
+    "information_gain_se_nats", "expected_target_m", "target_m_p10", "target_m_p90",
+    "crossing_fraction", "slope_max_deg",
+)  # fmt: skip
 #: The values of a trench its details show, as its run records them.
 DETAIL_COLUMNS = (
     "trench_id",
@@ -69,6 +84,47 @@ def _value(value: Any) -> Any:
     return value.item() if hasattr(value, "item") else value
 
 
+def _grounds(designs: Path) -> dict[str, dict[str, Any]]:
+    """Each trenched ground's record (``Trench_Grounds.csv``) by its id; none for a run made
+    before it was written."""
+
+    path = designs / "Trench_Grounds.csv"
+    if not path.is_file():
+        return {}
+    try:
+        table = pd.read_csv(path, dtype={"ground_id": str})
+    except pd.errors.EmptyDataError:
+        return {}
+    return {
+        str(row["ground_id"]): {str(key): value for key, value in row.items()}
+        for row in table.to_dict("records")
+    }
+
+
+def _record(row: dict, ground: dict[str, Any], run_id: str, drawn: int) -> dict:
+    """A trench's details as the view shows them: its run's values, NaN as null, the agreeing
+    evidence of a shared anomaly and the persistence of its ground within reach."""
+
+    def plain(value):
+        if value is None or (isinstance(value, float) and value != value):
+            return None
+        return value.item() if hasattr(value, "item") else value
+
+    record = {name: plain(row.get(name)) for name in RECORD_COLUMNS}
+    record["ground_kind"] = record["ground_kind"] or "target"
+    families = ground.get("families")
+    return {
+        "id": str(row["trench_id"]),
+        "run": run_id,
+        "drawn": drawn,
+        **record,
+        "families": [f for f in str(families).split("; ") if f]
+        if isinstance(families, str)
+        else [],
+        "persistence_max_in_reach": plain(ground.get("persistence_max_in_reach")),
+    }
+
+
 def proposed_trenches(
     drill_runs: Sequence[Path],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -87,6 +143,7 @@ def proposed_trenches(
     for path in drill_runs:
         folder, run_id = run_folder(Path(path), "drilling.calculate", "Operation_Native_Spec.json")
         programme = _programme(folder / "06_designs")
+        grounds = _grounds(folder / "06_designs")
         runs.append(
             {"run": run_id, "drawn": programme["trench_id"].tolist() if len(programme) else []}
         )
@@ -106,6 +163,9 @@ def proposed_trenches(
                     ),
                     "colour": list(color_ramps.hex_to_rgb(colour)),
                     "row": row,
+                    "record": _record(
+                        row, grounds.get(str(row["region_id"]), {}), run_id, len(programme)
+                    ),
                 }
             )
     ids = Counter(trench["id"] for trench in trenches)
@@ -154,6 +214,7 @@ def trench_layers(trenches: Sequence[dict[str, Any]], areas) -> list[dict[str, A
                         f"{trench['id']}, {float(row['length_m']):.0f} m at azimuth "
                         f"{float(row['azimuth_deg']):.0f}; run {trench['run']}"
                     ),
+                    "proposed_trench": trench["record"],
                     "attributes": {
                         "drill_run": trench["run"],
                         **{

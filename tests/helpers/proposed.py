@@ -132,16 +132,28 @@ def empty_drill_run(folder: Path, *, epsg: int) -> Path:
     return folder
 
 
-def with_trenches(drill: Path, e: float, n: float, ids: tuple[str, ...] = ("TR-01",)) -> Path:
+def with_trenches(
+    drill: Path,
+    e: float,
+    n: float,
+    ids: tuple[str, ...] = ("TR-01",),
+    kinds: tuple[str, ...] = (),
+) -> Path:
     """``drill`` (a drill run's scientific folder) with programme trenches ``ids``, each 80 m
     east to west from (``e``, ``n``), the next 60 m north, in programme order, and an option
-    beside the first that is not in the programme."""
+    beside the first that is not in the programme. ``kinds`` gives each programme trench's kind
+    of ground (a target volume where not given); a shared anomaly is ``SA<rank>``, where the IP
+    and the soil agree. Each is dug as a trench with a stepped stretch and two pits."""
 
-    from mining_pipeline.core.drilling.trench_design import TRENCH_COLUMNS
+    import json
 
-    rows = []
+    from mining_pipeline.core.drilling.trench_design import GROUND_COLUMNS, TRENCH_COLUMNS
+
+    rows, grounds = [], []
     for rank, trench in enumerate([*ids, ""], start=1):
         programme = bool(trench)
+        kind = kinds[rank - 1] if programme and rank <= len(kinds) else "target"
+        region = {"target": "TV", "near miss": "NM", "shared anomaly": "SA"}[kind] + f"{rank:02d}"
         north = n + 60.0 * (rank - 1) if programme else n + 30.0
         rows.append(
             {
@@ -166,11 +178,39 @@ def with_trenches(drill: Path, e: float, n: float, ids: tuple[str, ...] = ("TR-0
                 "expected_target_m_per_m": 0.39,
                 "regions_crossed": f"TV{rank:02d}",
                 "slope_max_deg": 6.5,
+                "ground_kind": kind,
+                "strike_deg": 0.0,
+                "strike_source": "measured attitudes",
+                "angle_to_strike_deg": 90.0,
+                "slope_handling": "trench; 10 m stepped; 2 pits where too steep for a trench",
+                "trench_m": 70.0,
+                "stepped_m": 10.0,
+                "pits": 2,
+                "undug_m": 0.0,
+                "shortened_m": 0.0,
+                "pieces": json.dumps([[0.0, 40.0, "trench"], [50.0, 80.0, "stepped trench"]]),
+                "pit_chainages_m": json.dumps([42.0, 47.0]),
+                "volume_m3": 843.0,
+                "samples": 62,
+                "cost_usd": None,
+                "information_gain_nats": 0.18,
+                "information_gain_se_nats": 0.01,
             }
         )
+        if programme and kind == "shared anomaly":
+            rows[-1]["region_id"] = region
+            grounds.append(
+                {**dict.fromkeys(GROUND_COLUMNS), "ground_id": region, "ground_kind": kind,
+                 "families": "IP sections; soil anomalies", "persistence_max_in_reach": 0.0,
+                 "status": "trenched", "programme_trench": trench}
+            )  # fmt: skip
     pd.DataFrame(rows, columns=list(TRENCH_COLUMNS)).to_csv(
         Path(drill) / "06_designs" / "Trench_Designs.csv", index=False
     )
+    if grounds:
+        pd.DataFrame(grounds, columns=list(GROUND_COLUMNS)).to_csv(
+            Path(drill) / "06_designs" / "Trench_Grounds.csv", index=False
+        )
     return drill
 
 

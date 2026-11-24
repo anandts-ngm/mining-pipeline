@@ -2107,7 +2107,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
                 return '';
             const key = area ?? layerArea(own[0].o.h);
             return `<div class="row"><label><input type="checkbox" data-proposed="${escapeHTML(key)}" ${proposedAreaOn[key] !== false ? 'checked' : ''}> ${escapeHTML(say('Proposed holes'))} (${own.length})</label></div>`
-                + own.map(({ o, i }) => { const p = o.h.proposal, c = proposedColour(p).map(v => Math.round(v * 255)); return `<div class="row proposed-hole"><span class="sw" style="background:rgb(${c.join(',')})"></span><button type="button" data-inspect="hole:${i}">${escapeHTML(o.h.id)}</button> #${p?.rank ?? ''} <small>${escapeHTML(say(PROPOSED_CLASSES[proposedKey(p)]))}</small></div>`; }).join('');
+                + own.map(({ o, i }) => { const p = o.h.proposal, c = proposedColour(p).map(v => Math.round(v * 255)); return `<div class="row proposed-hole"><span class="sw" style="background:rgb(${c.join(',')})"></span><button type="button" data-inspect="hole:${i}">${escapeHTML(o.h.id)}</button> #${p?.rank ?? ''} <small>${escapeHTML(say(PROPOSED_CLASSES[proposedKey(p)]))}</small>${p?.tier && p.tier !== 'target' ? ` <small>${escapeHTML(say(SceneInspection.TIER_TAGS[p.tier]))}</small>` : ''}</div>`; }).join('');
         };
         if (holes.some(o => o.kind === 'proposed'))
             html += group('layers-proposed', 'Proposed drill holes', areaGroups('layers-proposed', proposedRows));

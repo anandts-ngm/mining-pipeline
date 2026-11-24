@@ -164,6 +164,52 @@ def test_native_specification_paths_resolve_against_the_specification(project):
     }
 
 
+def test_a_trenches_run_takes_the_previous_runs_stages_but_its_variants(project, monkeypatch):
+    """A run of the trenches stage alone trenches an earlier run again from the layer it stored:
+    every stage folder of it but its sensitivity variants is copied in as an input, and no
+    geology is reused, since no stage before the trenches runs."""
+
+    from mining_pipeline.engine.workflows import drill_calculation, drill_targeting
+
+    cfg, register, work = project
+    previous = work / "previous-targeting"
+    for stage, name in (
+        ("02_geology", "Geology_Classes.npz"),
+        ("05_targets", "Target_Model.npz"),
+        ("06_designs", "Trench_Layer.npz"),
+        ("08_sensitivity", "Sensitivity_Summary.csv"),
+    ):
+        (previous / stage).mkdir(parents=True)
+        (previous / stage / name).write_bytes(stage.encode())
+    native = work / "design.json"
+    native.write_text("{}")
+
+    def execute(spec, output, *, stages):
+        assert stages == ["trenches"]
+        assert (output / "06_designs" / "Trench_Layer.npz").read_bytes() == b"06_designs"
+        assert (output / "05_targets" / "Target_Model.npz").is_file()
+        assert (output / "02_geology" / "Geology_Classes.npz").is_file()
+        assert not (output / "08_sensitivity").exists()
+        (output / "Targeting_Run.json").write_text(json.dumps({"stages": stages}))
+        return {}
+
+    monkeypatch.setattr(drill_calculation, "execute", execute)
+    monkeypatch.setattr(drill_targeting, "source_paths", lambda spec, base: [])
+    operation = _invocation(
+        work,
+        "drilling.calculate",
+        {
+            "source_spec": native.name,
+            "inputs": {"previous": str(previous)},
+            "parameters": {"stages": ["trenches"]},
+        },
+        cfg,
+        register,
+    )
+    result = operation.run(_context(cfg, register, operation))
+    assert result.facts["copied_input_files"] == 3
+
+
 def test_geology_reuse_reads_only_a_verified_copy_of_the_previous_run(project, monkeypatch):
     from mining_pipeline.engine.workflows import drill_calculation, drill_targeting
 

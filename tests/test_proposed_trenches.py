@@ -52,6 +52,31 @@ def test_a_runs_programme_trenches_lie_on_the_ground_each_in_its_own_colour(tmp_
     assert ring["attributes"]["expected_target_m"] == pytest.approx(31.2, abs=0.05)
     assert (ring["attributes"]["target_m_p10"], ring["attributes"]["target_m_p90"]) == (0.0, 60.0)
     assert ring["attributes"]["length_m"] == 80.0
+    record = ring["proposed_trench"]
+    assert (record["id"], record["run"], record["drawn"]) == ("TR-01", "drill", 2)
+    assert (record["ground_kind"], record["region_id"], record["programme_rank"]) == (
+        "target", "TV01", 1,
+    )  # fmt: skip
+    assert (record["trench_m"], record["stepped_m"], record["pits"]) == (70.0, 10.0, 2)
+    assert record["volume_m3"] == 843.0 and record["samples"] == 62
+    assert record["cost_usd"] is None and record["information_gain_nats"] == 0.18
+    assert record["strike_source"] == "measured attitudes" and record["families"] == []
+
+
+def test_a_trench_across_a_shared_anomaly_names_its_kind_and_the_evidence_agreeing(tmp_path):
+    from mining_pipeline.products.proposed_trenches import proposed_trenches
+
+    drill = with_trenches(
+        empty_drill_run(tmp_path / "drill", epsg=EPSG), E0, N0, ("TR-01", "TR-SA01"),
+        ("target", "shared anomaly"),
+    )  # fmt: skip
+    trenches, _ = proposed_trenches([drill])
+    shared = trenches[1]["record"]
+    assert (shared["id"], shared["ground_kind"], shared["region_id"]) == (
+        "TR-SA01", "shared anomaly", "SA02",
+    )  # fmt: skip
+    assert shared["families"] == ["IP sections", "soil anomalies"]
+    assert shared["persistence_max_in_reach"] == 0.0
 
 
 def test_a_run_that_designed_no_hole_still_draws_its_trenches_and_says_so(tmp_path):

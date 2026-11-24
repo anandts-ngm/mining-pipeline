@@ -895,7 +895,8 @@ def test_the_designs_run_after_the_hold_out_and_read_its_table_in_the_run_and_ev
         "blind_tests": lambda *_: {"holes": [], "summary": {}},
         "historical_holdout": historical,
         "design_programme": designs,
-        "hole_tiers": lambda *_, **__: {},
+        "hole_tiers": lambda *_, **__: {"hole_tiers": {}, "near_misses": []},
+        "trench_programme": lambda *_, **__: {"trenches": {}, "programme": pd.DataFrame()},
     }
     for module in (drill_calculation, drill_holdout):
         for name, stand_in in stand_ins.items():

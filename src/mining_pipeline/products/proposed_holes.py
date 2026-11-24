@@ -9,7 +9,8 @@ as the package draws them while the economic inputs are provisional; a hole clas
 than resource or exploration is drawn unclassed. A run without plans draws as before: the
 programme, then the Pareto-optimal options (``design_records.design_tables`` and
 ``drawn_rows``), less those a hole-value run classes as not worth drilling. A near-miss or
-best exploration hole, which a run proposes where it found no target (``hole_tiers``), is drawn
+best exploration hole, which a run proposes beside or in place of its target holes
+(``hole_tiers``), is drawn
 whatever its class, unclassed where it is not worth drilling, and carries its ``tier``. A run
 that designed no hole, or none to draw, draws nothing and says so.
 
@@ -43,7 +44,12 @@ PROPOSED_NOTE = (
     "options, less those a hole-value run classes as not worth drilling. A hole's value of "
     "information is about the target its details name as tested; the values of holes about the "
     "same target are alternatives, not a sum. A planned path is not a drilled one, and its "
-    "intervals are predictions over the calculation's plausible models."
+    "intervals are predictions over the calculation's plausible models. Each hole carries its "
+    "tier: a target hole is aimed at a target volume; a near-miss hole (its id carries NM) at "
+    "ground whose persistence came near the bar without clearing it, proposed beside the target "
+    "holes or in their place; a best exploration hole (EX) at the ground closest to being a "
+    "target where neither gave a hole. Near-miss and best exploration holes are not target "
+    "holes, and their details say so."
 )
 CLASSES = ("resource", "exploration")
 

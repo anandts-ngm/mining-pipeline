@@ -4,8 +4,9 @@ holes, as one PDF with a PNG of every page and the standard outputs of every pac
 The drill calculation designs trenches beside its holes (``engine/workflows/drill_trenches``).
 Its drill package (``products.drill_package``) draws the holes and names this package in one
 line; this package draws the trenches. Pages, in order: a summary of the trench programme (each
-programme trench's rank, length and azimuths, the target volume it tests and why), the trench
-table, the plan of the trenches over the evidence (the drill package's plan, with its background,
+programme trench's rank, length and azimuths, how it is dug on the terrain, its volume, channel
+samples and cost where prices are declared, the ground it tests and why, and what it would
+settle; then the programme's totals), the trench table, the plan of the trenches over the evidence (the drill package's plan, with its background,
 colours and key), the structure sheet where the package was given the runs it reads, a profile at
 true scale along every programme trench, and the Methods and Sources sheets. A run that designed
 no trench is drawn as a short package: its summary, a page saying why no trench was designed
@@ -170,16 +171,48 @@ def _regions(S: PackageScene) -> dict[str, dict[str, Any]]:
 
 
 def why_trenched(S: PackageScene, t: dict) -> str:
-    """Why a programme trench is proposed, from what the run recorded of its target volume: it
-    reaches the ground within a trench's reach, whether a hole could test it, and the other
-    volumes whose best trench it is."""
+    """Why a programme trench is proposed, from what the run recorded of the ground it tests: a
+    target volume or near miss reaches the ground within a trench's reach, whether a hole could
+    test it, a shared anomaly's agreeing evidence, the other grounds whose best trench it is and
+    why it was chosen among the lines across its ground."""
 
     region = t["region_id"]
     record = _regions(S).get(region, {})
     searched = {str(r["region_id"]): r for r in S.no_hole["regions"]}.get(region, {})
     parts = []
     reach = _number(t["row"].get("reach_m"))
-    if record.get("cells_in_reach"):
+    if t["kind"] == "near miss":
+        ground = S.tier_grounds.get(region, {})
+        what = (
+            f"undecided volume {record.get('holds')}"
+            if record.get("ground_status") == "undecided"
+            else "a near miss"
+        )
+        parts.append(
+            f"{region} is {what}, ground whose persistence came near the bar without clearing "
+            f"it: NOT A TARGET; {int(_number(record.get('cells_in_reach')))} of its cells lie "
+            f"within the trench's reach, with persistence up to "
+            f"{_number(record.get('persistence_max_in_reach')):.2f} there"
+        )
+        if ground.get("status") == "too shallow":
+            parts.append(f"it is too shallow for a hole ({ground.get('reason')})")
+        elif isinstance(ground.get("holes"), str) and ground.get("holes"):
+            parts.append(f"it is drilled by the near-miss hole {ground['holes']} too")
+    elif t["kind"] == "shared anomaly":
+        top = _number(record.get("persistence_max_in_reach"))
+        columns = int(_number(record.get("cells_in_reach")))
+        families = str(record.get("families") or "").replace("; ", " and ")
+        parts.append(
+            f"{region} is shallow ground where {families} argue for a target, NOT A TARGET: "
+            f"{columns} column{'s' if columns != 1 else ''}, mean belief up to "
+            f"{_number(record.get('belief_max_in_reach')):.2f}"
+            + (
+                ", which no plausible model makes a target"
+                if not top > 0
+                else f", persistence up to {top:.2f}"
+            )
+        )
+    elif record.get("cells_in_reach"):
         top = _number(record.get("persistence_max_in_reach"))
         parts.append(
             f"{region} reaches the ground: {int(record['cells_in_reach'])} of its cells lie within "
@@ -207,8 +240,66 @@ def why_trenched(S: PackageScene, t: dict) -> str:
     )
     if shared:
         parts.append(f"it is also the best trench of {', '.join(shared)}")
-    parts.append("of the trenches across it, it is expected to cross the most target")
+    strike = _number(t["row"].get("strike_deg"))
+    if np.isfinite(strike):
+        parts.append(
+            f"it is laid {_number(t['row'].get('angle_to_strike_deg')):.0f} degrees from the "
+            f"strike {strike:.0f} that the {t['row'].get('strike_source')} give"
+        )
+    nats = _number(t["row"].get("information_gain_nats"))
+    if not np.isfinite(nats):
+        parts.append("of the trenches across it, it is expected to cross the most target")
+    elif round(nats, 4) > 0:
+        parts.append(
+            "of the trenches across it, its channel samples would tell the most about the "
+            f"competing interpretations ({nats:.3f} nats), then cross the most target"
+        )
+    else:
+        parts.append(
+            "no trench across it would tell anything about the competing interpretations, which "
+            "do not differ there, so it is the one crossing the most target and then the most "
+            "mean belief"
+        )
     return "Why: " + "; ".join(parts) + "."
+
+
+#: How the summary names the kind of ground a trench tests.
+KINDS = {
+    "target": "",
+    "near miss": "near miss, NOT A TARGET: ",
+    "shared anomaly": "shared surface anomaly, NOT A TARGET: ",
+}
+
+
+def totals_lines(S: PackageScene) -> list[str]:
+    """The programme's totals: trenches, metres dug, pits, volume, channel samples and cost, or
+    that no cost is declared."""
+
+    rows = [t["row"] for t in S.trench_designs if t["programme"]]
+    if not rows or not all(isinstance(row.get("slope_handling"), str) for row in rows):
+        return []
+
+    def total(key: str) -> float:
+        return float(sum(_number(row.get(key)) for row in rows))
+
+    costs = [_number(row.get("cost_usd")) for row in rows]
+    cost = (
+        f"cost USD {sum(costs):,.0f} at the declared prices"
+        if all(np.isfinite(c) for c in costs)
+        else "no cost: the specification declares no price per metre or per cubic metre "
+        "(designs.trenches.costs), so the programme is not costed"
+    )
+    return [
+        "",
+        "PROGRAMME TOTALS",
+        *_wrap(
+            f"{len(rows)} trenches; {total('trench_m'):,.0f} m dug as trench (of it "
+            f"{total('stepped_m'):,.0f} m stepped), {int(total('pits'))} pits, "
+            f"{total('undug_m'):,.0f} m too steep to dig; {total('volume_m3'):,.0f} m3 to dig "
+            f"(an upper bound: dug to the reach with sloped walls); {int(total('samples'))} "
+            f"channel samples; {cost}."
+        ),
+    ]
 
 
 def programme_lines(S: PackageScene) -> list[str]:
@@ -218,22 +309,30 @@ def programme_lines(S: PackageScene) -> list[str]:
 
     out = [
         "",
-        "TRENCH PROGRAMME (the drill calculation's trench designs: the best trench across each "
-        "target volume that reaches the ground, the volumes in the order of their expected target "
-        "cells within reach)",
+        *_wrap(
+            "TRENCH PROGRAMME (the drill calculation's trench designs: the best trench across each "
+            "ground that reaches the surface - a target volume, a near miss or a shared surface "
+            "anomaly - ranked by what each would settle, the information its channel samples "
+            "would give about the competing interpretations)",
+            "",
+        ),
     ]
     for t in S.trench_designs:
         if not t["programme"]:
             continue
         volume = S.volume_by_id.get(t["region_id"])
         target = f"{volume['name']} ({t['region_id']})" if volume else t["region_id"]
+        target = KINDS.get(t["kind"], "") + target
         out += _wrap(
             f"{t['rank']}. {t['name']}, testing {target}: {drill_package_trenches.trench_words(t)}."
         )
         out += _wrap(why_trenched(S, t), "      ")
+        if isinstance(t["row"].get("purpose"), str):
+            out += _wrap(f"The run's statement: {t['row']['purpose']}", "      ")
+    out += totals_lines(S)
     options = [t for t in S.trench_designs if not t["programme"]]
     if options:
-        out += ["", "OTHER OPTIONS (drawn dashed in their volume's trench colour)"]
+        out += ["", "OTHER OPTIONS (drawn dashed in their ground's trench colour)"]
         out += _wrap(
             "; ".join(
                 f"{t['name']} across {t['region_id']} ({float(t['row']['length_m']):.0f} m at "
@@ -245,7 +344,7 @@ def programme_lines(S: PackageScene) -> list[str]:
         )
     left = [r for r in _regions(S).values() if r.get("status") not in ("", None, "trenched")]
     if left:
-        out += ["", "TARGET VOLUMES WITHOUT A TRENCH"]
+        out += ["", "GROUNDS WITHOUT A TRENCH"]
         for record in left:
             out += _wrap(f"{record['region_id']}: {record['status']}, {record['reason']}.")
     return out
@@ -317,10 +416,33 @@ def methods(D: PackageDrawing, why: dict[str, Any] | None) -> list[str]:
             for key, value in record["settings"].items()
         )
         statements.append(f"Trench search settings, as the run recorded them: {settings}.")
+    settings = record.get("settings") or {}
+    if "stepped_slope_deg" in settings:
+        statements.append(
+            "Digging: a line is dug as a trench where the ground over the 25 m slope baseline is "
+            f"no steeper than {settings['maximum_slope_deg']:g} degrees, as a stepped trench up "
+            f"to {settings['stepped_slope_deg']:g}, by hand-dug pits every "
+            f"{settings['pit_spacing_m']:g} m up to {settings['pit_slope_deg']:g}, and not at all "
+            "where steeper; an end in background that cannot be dug is cut short. Volume: the "
+            f"trench {settings['width_m']:g} m wide at its floor and dug to its reach of "
+            f"{settings['reach_m']:g} m, its walls sloped {settings['wall_slope_h_per_v']:g} "
+            f"horizontal to 1 vertical below 1.52 m ({settings['section_m2']:g} m2 a metre, on "
+            f"its ground length), each pit {settings['pit_width_m']:g} m square and "
+            f"{settings['pit_depth_m']:g} m deep. Channel samples "
+            f"{settings['sample_in_ground_m']:g} m long across the ground tested and "
+            f"{settings['sample_background_m']:g} m in background, one per pit. Costs: "
+            + (
+                "the declared prices (designs.trenches.costs)."
+                if record.get("costs_declared")
+                else "none, as the specification declares no price."
+            )
+        )
     statements += [
-        "Programme: the best trench of each target volume that reaches the ground, the volumes "
-        "taken by their expected target cells within reach; a volume whose best trench is one "
-        "already chosen shares it.",
+        "Programme: the best trench of each ground that reaches the surface (target volumes, "
+        "near misses and undecided volumes, and shared surface anomalies), ranked by the "
+        "information its channel samples would give about the competing interpretations, then "
+        "by its expected target metres; a ground whose best trench is one already chosen shares "
+        "it. Only target volumes are targets.",
         "Trenches drawn: each programme trench in a colour of its own from the shared standard "
         f"({', '.join(color_ramps.PROPOSED_TRENCH_COLOURS)}), its volume's other options dashed in "
         "that colour. A trench's profile draws the run's persistence cell for cell along it, each "
@@ -389,6 +511,9 @@ def package_facts(
                 "programme": t["programme"],
                 "rank": t["rank"],
                 "region_id": t["region_id"],
+                "ground_kind": t["kind"],
+                "pieces": t["pieces"],
+                "pits": t["pits"],
                 "azimuth_grid": t["azimuth_grid"],
                 "azimuth_true": t["azimuth_true"],
                 "azimuth_magnetic": t["azimuth_magnetic"],

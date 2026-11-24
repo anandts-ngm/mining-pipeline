@@ -198,13 +198,15 @@ def persistence_reason(record: dict[str, Any]) -> str | None:
 
 def undecided_reasons(record: dict[str, Any], design: str = "hole") -> list[str]:
     """One sentence per undecided volume of a :func:`why_no_hole` record: none is decided, so no
-    ``design`` (a hole or a trench) is made for it."""
+    target ``design`` (a hole or a trench) is made for it; it is tested as a near miss
+    (``hole_tiers``, ``trench_design``)."""
 
     return [
         f"{row['region_id']}, {int(row['cells'])} cells (persistence up to "
         f"{_number(row.get('persistence_max')):.2f}), could reach the bar of "
-        f"{record['persistence_threshold']:g} but is not decided to by the realisations; no "
-        f"{design} is designed for an undecided volume."
+        f"{record['persistence_threshold']:g} but is not decided to by the realisations; it is "
+        f"no target volume, so no target {design} is designed for it, and it is tested as a "
+        f"near miss where a near-miss {design} can reach it."
         for row in record["undecided"]
     ]
 
