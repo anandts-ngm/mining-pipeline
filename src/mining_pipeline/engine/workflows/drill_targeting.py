@@ -48,6 +48,13 @@ from mining_pipeline.engine.workflows.drill_deposit_link import (
     deposit_link_source_paths,
     deposit_type_link,
 )
+from mining_pipeline.engine.workflows.drill_records import (
+    design_grades,
+    log_rows,
+    programme_grades,
+    programme_records,
+    write_programme,
+)
 
 __all__ = ["hole_source_paths", "source_paths"]
 
@@ -789,100 +796,6 @@ def target_model(
 # --------------------------------------------------------------------------- stage 6: designs
 
 
-def _straight_bins(row: dict, bin_m: float) -> tuple[np.ndarray, np.ndarray]:
-    """Bin edges along a design and its direction (east, north, up)."""
-
-    from mining_pipeline.core.drilling.planning import directions
-
-    length = float(row["planned_depth_m"])
-    edges = np.append(np.arange(0.0, length, bin_m), length)
-    return edges, directions(float(row["azimuth_deg"]), -float(row["dip_deg"]))
-
-
-def design_grades(
-    grade, designs: pd.DataFrame, search, *, probability: float
-) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Predicted grades along every design's planned path: per bin, as metres above each
-    cutoff, and as the intervals where a cutoff is exceeded with at least ``probability``.
-
-    Returns the per-bin table; one row per design with, for every element, the metres the
-    composites inform (``grade_<element>_informed_m``) and for every cutoff the expected
-    metres above it within them (the sum over informed bins of their length times its
-    exceedance); and every design's intervals with their along-hole and vertical depths,
-    crossing angle and true thickness, so each ranked option can be read without the programme.
-    Uninformed metres count towards no cutoff: there the model would only return its prior.
-    """
-
-    from mining_pipeline.core.drilling.grade_model import grade_intervals, path_grades
-
-    tables, totals, runs = [], [], []
-    for row in designs.to_dict("records"):
-        edges, vector = _straight_bins(row, search.bin_m)
-        collar = np.array([row["easting"], row["northing"], row["rl_m"]], dtype=float)
-        centres = (edges[:-1] + edges[1:]) / 2.0
-        table = path_grades(grade.models, (collar + centres[:, None] * vector)[None], edges)
-        lengths = np.diff(edges)
-        total = {"design_id": row["design_id"]}
-        for element, model in grade.models.items():
-            informed = table[f"{element}_informed"].to_numpy(bool)
-            total[f"grade_{element}_informed_m"] = float(lengths[informed].sum())
-            for cutoff in model.cutoffs:
-                chance = table[f"{element}_p_above_{cutoff:g}"].to_numpy(float)
-                total[f"grade_{element}_m_above_{cutoff:g}"] = float(
-                    lengths[informed] @ chance[informed]
-                )
-        totals.append(total)
-        tables.append(table.assign(design_id=row["design_id"]))
-        runs.append(
-            grade_intervals(table, grade.models, probability=probability, direction=vector).assign(
-                design_id=row["design_id"]
-            )
-        )
-    return (
-        pd.concat(tables, ignore_index=True),
-        pd.DataFrame(totals),
-        pd.concat(runs, ignore_index=True),
-    )
-
-
-def programme_grades(ctx: Context, grade, row: dict, search, *, index: int, stream: int = 51):
-    """Predicted grades per bin along a programme hole over its plausible deviated paths, and the
-    runs where each cutoff is exceeded with the declared probability. ``stream`` keeps the
-    deviation draws of declared holes apart from those of programme holes."""
-
-    from mining_pipeline.core.drilling.grade_model import grade_intervals, path_grades
-    from mining_pipeline.core.drilling.trajectories import (
-        DeviationModel,
-        desurvey,
-        deviation_draws,
-    )
-
-    edges, vector = _straight_bins(row, search.bin_m)
-    centres = (edges[:-1] + edges[1:]) / 2.0
-    # A generator of its own, so adding grades leaves every other draw of the run unchanged.
-    rng = np.random.default_rng((ctx.seed, stream, index))
-    draws = search.deviation_draws
-    md, azimuth, dip = deviation_draws(
-        row["azimuth_deg"],
-        -row["dip_deg"],
-        row["planned_depth_m"],
-        DeviationModel(search.sd_azimuth_deg_per_100m, search.sd_dip_deg_per_100m),
-        draws=draws,
-        rng=rng,
-    )
-    collars = np.tile([row["easting"], row["northing"], row["rl_m"]], (draws, 1)).astype(float)
-    collars[:, :2] += rng.normal(0.0, search.setout_sd_m, (draws, 2))
-    table = path_grades(grade.models, desurvey(collars, md, azimuth, dip, centres), edges)
-    runs = grade_intervals(
-        table,
-        grade.models,
-        probability=float(ctx.spec["grade_model"].get("interval_probability", 0.5)),
-        direction=vector,
-    )
-    hole = {"drill_hole_id": row["drill_hole_id"], "design_id": row["design_id"]}
-    return table.assign(**hole), runs.assign(**hole)
-
-
 #: What every declared hole must state (``designs.declared``).
 DECLARED_HOLE_KEYS = ("hole_id", "easting", "northing", "azimuth_deg", "dip_deg", "length_m")
 
@@ -966,17 +879,7 @@ def declared_designs(
             bins, runs = programme_grades(ctx, grade, row, search, index=index, stream=63)
             grade_bins.append(bins)
             grade_runs.append(runs)
-        classes, flags = outcome // 2, outcome % 2
-        for b in range(outcome.shape[1]):
-            entry = {
-                "drill_hole_id": row["drill_hole_id"],
-                "from_m": b * search.bin_m,
-                "to_m": (b + 1) * search.bin_m,
-                "target_fraction": float(model.weights @ flags[:, b]),
-            }
-            for c, name in enumerate([*model.class_names, "outside model"]):
-                entry[f"class_{name}"] = float(model.weights @ (classes[:, b] == c))
-            logs.append(entry)
+        logs += log_rows(model, row["drill_hole_id"], outcome, search)
     table = pd.DataFrame(rows)
     table.to_csv(out / "Declared_Designs.csv", index=False)
     pd.DataFrame(logs).to_csv(out / "Declared_Predicted_Logs.csv", index=False)
@@ -1021,12 +924,12 @@ def design_programme(
     import geopandas as gpd
 
     from mining_pipeline.core.drilling.contracts import Rig, TrajectorySearch
+    from mining_pipeline.core.drilling.hole_tiers import TARGET
     from mining_pipeline.core.drilling.information import logging_channel, reading_note
     from mining_pipeline.core.drilling.measured_plane import specified_plane
     from mining_pipeline.core.drilling.planning import (
         REGION_GEOMETRY_COLUMNS,
         admit_regions,
-        deviation_intervals,
         rank_designs,
         region_geometry,
         search_region,
@@ -1093,6 +996,17 @@ def design_programme(
         budget=spec.get("search_budget_regions"),
     )
     trench_targets = coverage.region_id[coverage.status == "trench_target"].tolist()
+    # What the near-miss and best exploration holes are searched with where no target hole is
+    # designed (drill_tiers), the same as the target holes.
+    common = {
+        "search": search,
+        "channel": channel,
+        "rigs": rigs,
+        "boundary": boundary,
+        "eligible": eligible,
+        "depth": depth,
+        "existing": existing_points,
+    }
     plane = specified_plane(ctx.spec, resolve=ctx.path, grid=model.grid, seed=ctx.seed)
     if plane is not None and "measurements" in plane:
         _json(out / "Declared_Plane.json", plane)
@@ -1187,12 +1101,13 @@ def design_programme(
             },
         )
         return {
+            **common,
             "programme": pd.DataFrame(),
             "designs": pd.DataFrame(),
             "coverage": coverage,
             "trenches": trenches["programme"],
         }
-    pooled = rank_designs(pd.concat(all_designs, ignore_index=True), search)
+    pooled = rank_designs(pd.concat(all_designs, ignore_index=True), search).assign(tier=TARGET)
     grade = targets.get("grade")
     if grade is not None and grade.models:
         option_grades, totals, option_runs = design_grades(
@@ -1209,42 +1124,17 @@ def design_programme(
         pooled, all_outcomes, model, search, seed=ctx.information_seed, channel=channel
     )
     searched_regions = {r["region_id"]: r for r in drill_regions}
-    rows, logs, grade_bins, grade_runs = [], [], [], []
-    for row in programme.to_dict("records"):
-        row.update(
-            deviation_intervals(model, row, searched_regions[row["region_id"]], search, rng=ctx.rng)
-        )
-        rows.append(row)
-        if grade is not None and grade.models:
-            bins, runs = programme_grades(ctx, grade, row, search, index=int(row["programme_rank"]))
-            grade_bins.append(bins)
-            grade_runs.append(runs)
-        outcome = all_outcomes[row["design_id"]]
-        classes = outcome // 2
-        flags = outcome % 2
-        for b in range(outcome.shape[1]):
-            entry = {
-                "drill_hole_id": row["drill_hole_id"],
-                "from_m": b * search.bin_m,
-                "to_m": (b + 1) * search.bin_m,
-                "target_fraction": float(model.weights @ flags[:, b]),
-            }
-            for c, name in enumerate([*model.class_names, "outside model"]):
-                entry[f"class_{name}"] = float(model.weights @ (classes[:, b] == c))
-            logs.append(entry)
-    programme = pd.DataFrame(rows)
+    # Every programme hole's deviated paths are drawn in turn from the run's generator.
+    programme, logs, grade_bins, grade_runs = programme_records(
+        ctx, model, programme, searched_regions, all_outcomes, search, grade,
+        deviation_rng=lambda _k, _row: ctx.rng,
+    )  # fmt: skip
     if ctx.target_test is not None:
         programme = programme.assign(
             target_model_verdict=ctx.target_test["verdict"],
             targets_supported=ctx.target_test["targets_supported"],
         )
-    programme.to_csv(out / "Drill_Programme.csv", index=False)
-    pd.DataFrame(logs).to_csv(out / "Predicted_Logs.csv", index=False)
-    if grade_bins:
-        pd.concat(grade_bins, ignore_index=True).to_csv(out / "Predicted_Grades.csv", index=False)
-        pd.concat(grade_runs, ignore_index=True).to_csv(
-            out / "Predicted_Grade_Intervals.csv", index=False
-        )
+    write_programme(out, programme, logs, grade_bins, grade_runs)
     _json(
         out / "Designs_Summary.json",
         {
@@ -1270,13 +1160,12 @@ def design_programme(
         },
     )
     return {
+        **common,
         "programme": programme,
         "designs": pooled,
         "outcomes": all_outcomes,
         "coverage": coverage,
         "regions": searched_regions,
-        "search": search,
-        "channel": channel,
         "declared": declared,
         "declared_outcomes": declared_outcomes,
         "trenches": trenches["programme"],

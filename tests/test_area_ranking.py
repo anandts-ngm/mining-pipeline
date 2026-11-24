@@ -633,3 +633,19 @@ def test_the_operation_binds_its_runs_and_writes_its_outputs(project, runs):
     # ranking provisional.
     assert Decision.FAIL not in {item.decision for item in report.items}
     assert Decision.PENDING in {item.decision for item in report.items}
+
+
+def test_a_run_s_near_miss_or_exploration_holes_are_not_counted_as_its_programme(tmp_path):
+    from mining_pipeline.engine.workflows.area_ranking import read_drill_run
+
+    drill = _drill_run(tmp_path / "drill", "hypotheses", "value", "Skarn belt")
+    pd.DataFrame(
+        {
+            "drill_hole_id": ["TH-EX01", "TH-EX02"],
+            "design_id": ["EX01-0001", "EX01-0002"],
+            "tier": ["best exploration", "best exploration"],
+        }
+    ).to_csv(drill / "06_designs" / "Drill_Programme.csv", index=False)
+    record = read_drill_run(drill).record
+    assert record["programme_holes"] == 0
+    assert record["drill_statement"].startswith("No target hole was designed")

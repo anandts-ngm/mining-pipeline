@@ -4,7 +4,8 @@ The stages run in order: holes, geology, surface, then the targets (``drill_targ
 hold-out tests (``drill_holdout``) with the target model's test against the null and the renewal
 of its deposit types where the holes falsify the leading ones (``drill_falsification``), the
 designs, which read the hold-out and repeat the test's verdict, with the trenches
-beside them (``drill_trenches``), the contingent plans over them and the economic layer
+beside them (``drill_trenches``), the near-miss or best exploration holes where the target
+volumes give no hole (``drill_tiers``), the contingent plans over them and the economic layer
 (``drill_adaptive``, ``drill_economics``) and the surveys that would settle the ground that came
 close (``drill_surveys``), and the sensitivity variants (``drill_holdout``). A run asks for some
 of them (``stages``); a run without designs designs nothing, in its variants either.
@@ -42,6 +43,7 @@ from mining_pipeline.engine.workflows.drill_targeting import (
     surface_geochemistry,
     target_model,
 )
+from mining_pipeline.engine.workflows.drill_tiers import hole_tiers
 
 __all__ = ["execute"]
 
@@ -131,6 +133,11 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
                 designs["programme"].to_dict("records") if len(designs["programme"]) else []
             )
             result["trenches"] = designs["trenches"].to_dict("records")
+            # A run always proposes holes: where the target volumes give none, the near misses
+            # or the ground closest to being a target are drilled, each hole labelled with its
+            # tier (owner, 24 November 2026). The base run alone, so the hold-out, the
+            # back-test's plan and the variants compare target holes only.
+            result.update(hole_tiers(ctx, targets, designs))
             # The contingent plans re-weight the base run's realisations; a sensitivity
             # variant's designs are compared by their programme alone and get none, nor values.
             result.update(adaptive_programme(ctx, targets, designs))
@@ -165,11 +172,11 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
             .get("rejuvenation"),
             "sensitivity": result.get("sensitivity"),
             "adaptive_programme": result.get("adaptive_programme"),
-            # Only a run with a deposit-type link records these, so a run without one writes
-            # the record it always wrote.
+            # Only a run that designs (the tiers, and the surveys it declares) or has a
+            # deposit-type link (the economics) records these.
             **{
                 key: result[key]
-                for key in ("adaptive_programme_economic", "economics", "surveys")
+                for key in ("adaptive_programme_economic", "economics", "surveys", "hole_tiers")
                 if key in result
             },
         },

@@ -603,7 +603,7 @@ def test_designs_carry_metres_above_each_cutoff_and_programme_holes_their_interv
     from types import SimpleNamespace
 
     from mining_pipeline.core.drilling.contracts import TrajectorySearch
-    from mining_pipeline.engine.workflows import drill_targeting
+    from mining_pipeline.engine.workflows import drill_records, drill_targeting
 
     models, _ = fit_grade_models(_settings(), _evidence(), terrain=_terrain)
     grade = SimpleNamespace(models=models)
@@ -623,7 +623,7 @@ def test_designs_carry_metres_above_each_cutoff_and_programme_holes_their_interv
         "dip_deg": -90.0,
         "planned_depth_m": 255.0,
     }
-    bins, totals, intervals = drill_targeting.design_grades(
+    bins, totals, intervals = drill_records.design_grades(
         grade, pd.DataFrame([design]), search, probability=0.5
     )
     assert bins.to_m.max() == 255.0
@@ -641,8 +641,8 @@ def test_designs_carry_metres_above_each_cutoff_and_programme_holes_their_interv
     assert option.iloc[0].from_m <= 98.0 <= option.iloc[0].to_m
     assert option.iloc[0].vertical_from_m == pytest.approx(option.iloc[0].from_m)
     row = dict(design, drill_hole_id="ZDH-01", programme_rank=1)
-    per_bin, runs = drill_targeting.programme_grades(ctx, grade, row, search, index=1)
-    again, _ = drill_targeting.programme_grades(ctx, grade, row, search, index=1)
+    per_bin, runs = drill_records.programme_grades(ctx, grade, row, search, index=1)
+    again, _ = drill_records.programme_grades(ctx, grade, row, search, index=1)
     assert per_bin.equals(again)
     assert (per_bin.drill_hole_id == "ZDH-01").all()
     above = runs[runs.cutoff == 10.0]

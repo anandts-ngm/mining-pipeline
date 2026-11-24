@@ -18,7 +18,6 @@ from shapely.ops import substring
 from mining_pipeline.core.drilling.package_scene import region_footprint
 from mining_pipeline.products import (
     color_ramps,
-    drill_package_surveys,
     drill_package_trenches,
     map_sheets,
     sheet_package,
@@ -321,7 +320,6 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
             )
     drill_package_trenches.draw_near_miss(ax, D, labels)
     drill_package_trenches.draw_trenches(ax, D, view, detail, labels)
-    drill_package_surveys.draw_surveys(ax, D, view, detail, labels)
     for volume in S.volumes:
         footprint = region_footprint(S, volume["cells"])
         for part in getattr(footprint, "geoms", [footprint]):
@@ -683,7 +681,6 @@ def plan_figure(D: PackageDrawing):
         )
     handles += soil_handles(D)
     handles += drill_package_trenches.plan_handles(D)
-    handles += drill_package_surveys.plan_handles(D)
     if any(not d["programme"] for d in S.designs):
         handles.append(
             plt.Line2D(
@@ -707,6 +704,11 @@ def plan_figure(D: PackageDrawing):
             for name, colour in zone_colours.items()
         ]
     kind = "compared" if S.settings.declared else "programme"
+
+    def keyed(d: dict) -> str:
+        # A near-miss or best exploration hole is keyed with its tier, never as a programme hole.
+        return kind if d["tier"] == "target" else f"{d['tier']}, NOT A TARGET"
+
     handles += [
         plt.Line2D(
             [],
@@ -716,14 +718,14 @@ def plan_figure(D: PackageDrawing):
             marker="o",
             mec="black",
             path_effects=[pe.withStroke(linewidth=4.0, foreground="black")],
-            label=f"{d['name']} ({kind}): az {d['azimuth_grid']:.0f}, dip {d['dip']:.0f}, {d['length']:.0f} m",
+            label=f"{d['name']} ({keyed(d)}): az {d['azimuth_grid']:.0f}, dip {d['dip']:.0f}, {d['length']:.0f} m",
         )
         for d in S.designs
         if d["programme"]
     ]
     columns = 1 if narrow else 2
-    # A key of more than twenty entries (trenches and surveys beside the evidence) is set a size
-    # smaller, so it stays clear of the relief note beneath it.
+    # A key of more than twenty entries (trenches beside the evidence) is set a size smaller, so
+    # it stays clear of the relief note beneath it.
     size = 5.8 if len(handles) <= 20 else 5.2
     fig.legend(
         handles=wrapped_handles(handles, fig, legend_at[0], size, columns),

@@ -1,0 +1,483 @@
+"""The tier of every hole a drill calculation proposes: a target hole, a near-miss hole or a best
+exploration hole.
+
+A calculation always proposes holes (the owner's decision of 24 November 2026), in the first of
+three tiers that gives one:
+
+- **target**: the holes designed into the target volumes, the cells whose persistence is decided
+  at or above the bar. They are the programme the calculation has always chosen.
+- **near miss**: where no target hole was designed, holes designed by the same search into each
+  ground the calculation calls a near miss: a connected group of cells whose persistence reaches
+  the survey design's floor and holds no cell of a target or undecided volume
+  (``survey_design.focus_regions``), and each undecided volume, whose persistence could reach the
+  bar but is not decided to, which is nearer still.
+- **best exploration**: where neither gave a hole, the hole aimed at the ground closest to being
+  a target, with the next options behind it. Closest is the highest persistence among the cells
+  a hole can reach or, where none of them has any, the highest mean combined belief; a ground is
+  the connected cells around a peak that stand at or above half its height over the background.
+
+What a target is changes in no tier: the bar, the target volumes, the hold-out and every chance
+of meeting target are the calculation's own. A hole's chance of meeting target is the share of
+the plausible realisations in which it crosses target, as for every design, and it may be small
+or nothing; the tier says how the hole was chosen, never that it holds a target. Every hole
+carries its tier, and the id of a near-miss or best exploration hole carries its tier's code.
+Nothing here is drawn at random.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+__all__ = [
+    "EXPLORATION",
+    "GROUND_COLUMNS",
+    "NEAR_MISS",
+    "TARGET",
+    "TIERS",
+    "TIER_BASES",
+    "TIER_CODES",
+    "HoleTiers",
+    "aim_values",
+    "exploration_grounds",
+    "near_miss_grounds",
+    "path_aim",
+    "pick_apart",
+    "rank_exploration",
+    "tier_of",
+]
+
+TARGET, NEAR_MISS, EXPLORATION = "target", "near miss", "best exploration"
+#: The tiers in the order they are tried.
+TIERS = (TARGET, NEAR_MISS, EXPLORATION)
+#: The code a tier's grounds and holes are named with (``NM01``, ``<prefix>-NM01``), so a hole's
+#: id says its tier wherever it is quoted.
+TIER_CODES = {NEAR_MISS: "NM", EXPLORATION: "EX"}
+
+
+def tier_of(value) -> str:
+    """A design's tier as its row records it; a row from a run made before the tiers, which
+    designed target holes only, is a target hole."""
+
+    return value if isinstance(value, str) and value in TIERS else TARGET
+
+
+@dataclass(frozen=True)
+class HoleTiers:
+    """How the near-miss and best exploration holes are chosen (``designs.tiers``); every
+    default's basis is in :data:`TIER_BASES`. Where a near miss lies and how many grounds are
+    near misses are the survey design's settings (``designs.surveys.persistence_floor`` and
+    ``maximum_regions``, their defaults where the block is not declared), so the holes are aimed
+    at the grounds the calculation already calls near misses."""
+
+    holes_per_near_miss: int = 1
+    exploration_grounds: int = 3
+    exploration_holes: int = 3
+    half_maximum: float = 0.5
+    basis: str = field(default="", compare=False)
+
+    def __post_init__(self) -> None:
+        for name in ("holes_per_near_miss", "exploration_grounds", "exploration_holes"):
+            if int(getattr(self, name)) < 1:
+                raise ValueError(f"designs.tiers.{name} must be at least one")
+        if not 0.0 < float(self.half_maximum) < 1.0:
+            raise ValueError("designs.tiers.half_maximum must lie strictly between 0 and 1")
+
+    @classmethod
+    def declared(cls, block: dict[str, Any] | None) -> HoleTiers:
+        """The settings ``designs.tiers`` declares, the defaults where it declares none."""
+
+        return cls(**(block or {}))
+
+    def record(self) -> dict[str, Any]:
+        values = asdict(self)
+        values.pop("basis")
+        return values
+
+
+#: Why each setting and rule has its default; a specification states its own values' basis in
+#: ``basis``.
+TIER_BASES = {
+    "tiers": (
+        "The owner's decision of 24 November 2026: where the calculation finds a target, its "
+        "target holes are proposed; where it does not, the near misses are drilled; where there "
+        "is neither, the closest and best exploration hole is proposed with the next two options "
+        "behind it. The persistence bar and what a target is stay as they are."
+    ),
+    "near_miss": (
+        "A near miss is a ground the calculation's survey design names (survey_design."
+        "focus_regions): the 26-connected cells whose persistence reaches designs.surveys."
+        "persistence_floor (0.1 unless declared, a third of the scout bar of 0.3, a judgement) "
+        "and that hold no cell of a target or undecided volume, among the designs.surveys."
+        "maximum_regions (6) grounds with the most expected target cells. An undecided volume, "
+        "whose persistence could reach the bar at the upper end of its interval but is not "
+        "decided to, is nearer than a near miss and is drilled in this tier too (judgement)."
+    ),
+    "near_miss_depth": (
+        "A near miss is drilled at its cells at or below designs.minimum_target_depth_m, as a "
+        "target volume is (planning.admit_regions), and needs targets.minimum_cells such cells or, "
+        "where it has fewer cells than that, all of them; a target volume always holds at least "
+        "minimum_cells cells, so for it the rule is admit_regions' own. A near miss shallower "
+        "than that is ground for a trench, not a hole (judgement)."
+    ),
+    "holes_per_near_miss": (
+        "Judgement: one hole tests whether a near miss holds target, chosen from the near "
+        "miss's searched designs by the programme's own greedy utility; a second hole would be "
+        "planned on its result."
+    ),
+    "exploration_aim": (
+        "Judgement: the cells closest to being a target are those a target is made in most "
+        "often (persistence); where no cell a hole can reach has any persistence, those whose "
+        "evidence comes nearest the belief cutoff that makes a target, the mean combined belief "
+        "over the realisations. A hole can reach the cells below ground in the analysis extent "
+        "and at or below designs.minimum_target_depth_m."
+    ),
+    "half_maximum": (
+        "Judgement, on the half-maximum convention by which an anomaly's extent is read where it "
+        "stands at least half its peak above the background (its half-width; Telford, Geldart "
+        "and Sheriff 1990, Applied Geophysics, 2nd edition): a ground is the 26-connected cells "
+        "around a peak whose aim reaches the background plus half the peak's height above it, "
+        "the background being the median of the aim over the cells a hole can reach, and its "
+        "holes count it grown by designs.search.region_dilation_cells, as every region and focus "
+        "region is grown."
+    ),
+    "exploration_grounds": (
+        "Judgement: the three highest distinct peaks are searched, each ground taken out with "
+        "the cells its growth reaches before the next peak is found, so the options behind the "
+        "best hole may lie on other ground."
+    ),
+    "exploration_holes": (
+        "The owner's decision of 24 November 2026: the best exploration hole and the next two "
+        "options behind it, each at least designs.search.minimum_separation_m from those before "
+        "it, as programme holes keep apart."
+    ),
+    "exploration_ranking": (
+        "Judgement: best exploration designs are ranked by the aim along them (the aim of the "
+        "cells of their ground summed over the planned path's samples, in aim-metres), then by "
+        "information gain, then by shorter length. Where no plausible model makes a target, a "
+        "hole meets none in any, and the target utility the programme is chosen by cannot rank "
+        "them."
+    ),
+    "chance": (
+        "Every hole states its chance of meeting target as every design does: the share of the "
+        "plausible realisations in which it crosses at least designs.search.minimum_target_m of "
+        "target true width in the ground it is aimed at (hit_fraction, and over its deviated "
+        "paths deviated_hit_fraction), with its expected target metres and their P10/P50/P90. "
+        "The ground interval is where the planned path passes through that ground (the cells it "
+        "counts), so a hole that meets target in no model still states the interval it tests."
+    ),
+}
+
+#: The columns of ``Hole_Tier_Grounds.csv``, so a run with no ground still writes them.
+GROUND_COLUMNS = (
+    "region_id",
+    "tier",
+    "ground_status",
+    "focus_id",
+    "holds",
+    "cells",
+    "deep_cells",
+    "expected_target_cells",
+    "persistence_max",
+    "aim_measure",
+    "aim_peak",
+    "aim_floor",
+    "belief_max",
+    "depth_top_m",
+    "depth_bottom_m",
+    "centroid_easting",
+    "centroid_northing",
+    "centroid_elevation_m",
+    "status",
+    "reason",
+    "feasible_designs",
+    "holes",
+)
+
+
+def _centroid(model, cells: np.ndarray, weight: np.ndarray) -> np.ndarray:
+    weight = np.maximum(np.asarray(weight, float), 1e-12)
+    return (model.centres()[cells] * weight[:, None]).sum(axis=0) / weight.sum()
+
+
+def _ground_row(model, depth, cells, **values) -> dict[str, Any]:
+    persistence = np.asarray(model.persistence, float)
+    belief = np.asarray(model.belief_mean, float)
+    cell = model.grid.cell
+    found = dict.fromkeys(GROUND_COLUMNS)
+    found.update(
+        cells=int(len(cells)),
+        persistence_max=float(persistence[cells].max()) if len(cells) else math.nan,
+        belief_max=float(belief[cells].max()) if len(cells) else math.nan,
+        depth_top_m=float(depth[cells].min() - cell / 2.0) if len(cells) else math.nan,
+        depth_bottom_m=float(depth[cells].max() + cell / 2.0) if len(cells) else math.nan,
+        feasible_designs=0,
+        holes="",
+    )
+    found.update(values)
+    return found
+
+
+def near_miss_grounds(
+    model,
+    depth: np.ndarray,
+    *,
+    floor: float,
+    dilation: int,
+    regions,
+    undecided,
+    maximum: int,
+    minimum_depth_m: float,
+    minimum_cells: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The near misses and undecided volumes to drill, most expected target cells first, and a
+    row of ``Hole_Tier_Grounds.csv`` for every one of them, drilled or not.
+
+    The grounds are the survey design's (``survey_design.focus_regions`` with ``floor``,
+    ``dilation`` and ``maximum``); its target volumes are the target tier's and are left out. A
+    ground is drilled at its cells whose centre lies at or below ``minimum_depth_m``
+    (``depth`` is each cell centre's depth below its column's ground) and needs
+    ``minimum_cells`` of them or, where it has fewer cells, all of them. Each drilled ground is
+    a region as ``planning.search_region`` takes one (``region_id`` ``NM01``, ..., its deep
+    cells and their persistence-weighted ``centroid``)."""
+
+    from mining_pipeline.core.drilling.survey_design import focus_regions
+
+    focus, left = focus_regions(
+        model,
+        depth,
+        floor=floor,
+        dilation=dilation,
+        regions=regions,
+        undecided=undecided,
+        maximum=maximum,
+    )
+    persistence = np.asarray(model.persistence, float)
+    grounds, rows = [], []
+    named = [f for f in focus if f.status != "target"]
+    for k, f in enumerate(named, start=1):
+        region_id = f"{TIER_CODES[NEAR_MISS]}{k:02d}"
+        deep = f.cells[depth[f.cells] >= minimum_depth_m]
+        needed = min(int(minimum_cells), len(f.cells))
+        row = _ground_row(
+            model,
+            depth,
+            f.cells,
+            region_id=region_id,
+            tier=NEAR_MISS,
+            ground_status=f.status,
+            focus_id=f.focus_id,
+            holds="; ".join(f.holds),
+            deep_cells=int(len(deep)),
+            expected_target_cells=float(persistence[deep].sum()),
+            aim_measure="persistence",
+            aim_peak=float(persistence[deep].max()) if len(deep) else math.nan,
+            aim_floor=float(floor),
+        )
+        if len(deep) < needed:
+            row.update(
+                status="too shallow",
+                reason=(
+                    f"{len(deep)} of its {len(f.cells)} cell{'s' if len(f.cells) != 1 else ''} "
+                    f"lie at or below the minimum target depth of {minimum_depth_m:g} m and a hole "
+                    f"needs {needed}: ground for a trench, not a hole"
+                ),
+            )
+        else:
+            centroid = _centroid(model, deep, persistence[deep])
+            row.update(
+                status="searched",
+                reason="",
+                centroid_easting=float(centroid[0]),
+                centroid_northing=float(centroid[1]),
+                centroid_elevation_m=float(centroid[2]),
+            )
+            grounds.append({"region_id": region_id, "cells": deep, "centroid": centroid})
+        rows.append(row)
+    for item in left:
+        if item["status"] == "target":
+            continue
+        rows.append(
+            dict.fromkeys(GROUND_COLUMNS)
+            | {
+                "region_id": "",
+                "tier": NEAR_MISS,
+                "ground_status": item["status"],
+                "focus_id": item["focus_id"],
+                "holds": "; ".join(item["holds"]),
+                "cells": item["cells"],
+                "persistence_max": item["persistence_max"],
+                "status": "beyond the maximum",
+                "reason": item["reason"],
+            }
+        )
+    return grounds, rows
+
+
+def aim_values(model, reach: np.ndarray) -> tuple[str | None, np.ndarray]:
+    """What makes a cell closest to being a target, and its value in every cell: persistence
+    where any cell in ``reach`` (flat, the cells a hole can reach) has some, else the mean
+    combined belief; ``None`` where neither is above nothing anywhere in reach."""
+
+    persistence = np.asarray(model.persistence, float)
+    belief = np.asarray(model.belief_mean, float)
+    reach = np.asarray(reach, bool)
+    if (persistence[reach] > 0).any():
+        return "persistence", persistence
+    if (belief[reach] > 0).any():
+        return "mean belief", belief
+    return None, np.zeros(model.grid.count)
+
+
+def exploration_grounds(
+    model,
+    depth: np.ndarray,
+    reach: np.ndarray,
+    *,
+    count: int,
+    half_maximum: float,
+    dilation: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """The grounds closest to being a target, highest peak first, at most ``count``; a row of
+    ``Hole_Tier_Grounds.csv`` for each; and what they were found by (``aim_measure``, the
+    ``background`` and why none was found where none was).
+
+    ``reach`` (flat) holds the cells a hole can reach. Each ground is the 26-connected cells in
+    reach around the highest remaining peak of the aim (:func:`aim_values`) at or above the
+    background plus ``half_maximum`` of the peak's height above it, the background being the
+    median of the aim over the cells in reach. The ground and the cells its growth by
+    ``dilation`` reaches are taken out before the next peak is sought, so the grounds are
+    distinct; a peak no higher than the background ends the search. Each ground is a region as
+    ``planning.search_region`` takes one (``EX01``, ..., with its cells, its aim-weighted
+    ``centroid`` and ``aim`` the values its designs are screened and ranked on)."""
+
+    from mining_pipeline.core.drilling.planning import _dilate
+    from mining_pipeline.core.interpretation.volume_stack import target_components
+
+    shape = model.grid.shape
+    reach = np.asarray(reach, bool) & np.asarray(model.below_ground, bool).reshape(-1)
+    measure, values = aim_values(model, reach)
+    record: dict[str, Any] = {"aim_measure": measure, "background": None, "why": ""}
+    if measure is None:
+        record["why"] = (
+            "no source committed any belief to target in the ground a hole can reach, so no "
+            "ground is closer to being a target than another"
+        )
+        return [], [], record
+    background = float(np.median(values[reach]))
+    record["background"] = background
+    free = reach.copy()
+    grounds, rows = [], []
+    for k in range(1, int(count) + 1):
+        if not free.any():
+            break
+        peak_cell = int(np.argmax(np.where(free, values, -np.inf)))
+        peak = float(values[peak_cell])
+        if peak <= background:
+            if not grounds:
+                record["why"] = (
+                    f"no cell a hole can reach stands above the background {measure} of "
+                    f"{background:.3g}"
+                )
+            break
+        floor = background + float(half_maximum) * (peak - background)
+        labels, _ = target_components((free & (values >= floor)).reshape(shape), minimum_cells=1)
+        cells = np.flatnonzero(labels.ravel() == labels.ravel()[peak_cell])
+        region_id = f"{TIER_CODES[EXPLORATION]}{k:02d}"
+        centroid = _centroid(model, cells, values[cells])
+        persistence = np.asarray(model.persistence, float)
+        rows.append(
+            _ground_row(
+                model,
+                depth,
+                cells,
+                region_id=region_id,
+                tier=EXPLORATION,
+                ground_status="closest to a target",
+                focus_id="",
+                holds="",
+                deep_cells=int(len(cells)),
+                expected_target_cells=float(persistence[cells].sum()),
+                aim_measure=measure,
+                aim_peak=peak,
+                aim_floor=floor,
+                centroid_easting=float(centroid[0]),
+                centroid_northing=float(centroid[1]),
+                centroid_elevation_m=float(centroid[2]),
+                status="searched",
+                reason="",
+            )
+        )
+        grounds.append(
+            {"region_id": region_id, "cells": cells, "centroid": centroid, "aim": values}
+        )
+        taken = np.zeros(model.grid.count, bool)
+        taken[cells] = True
+        free &= ~_dilate(taken.reshape(shape), int(dilation)).ravel()
+    return grounds, rows, record
+
+
+def path_aim(model, row, mask: np.ndarray, values: np.ndarray, search) -> dict[str, float]:
+    """Along a design's planned path (``row``) through the cells ``mask`` counts: the aim summed
+    over its samples (``aim_m``, in aim-metres), the largest aim it passes (``path_aim_peak``,
+    where a ground's ``aim_peak`` is the largest in the ground) and the stretch along the hole
+    from its first such sample to its last (``ground_from_m``, ``ground_to_m``), NaN where it
+    passes none."""
+
+    from mining_pipeline.core.drilling.planning import design_path
+
+    points = design_path(row, search)
+    depths = np.arange(search.step_m / 2, float(row["planned_depth_m"]), search.step_m)
+    index = model.cell_index(points)
+    safe = np.where(index >= 0, index, 0)
+    on = (index >= 0) & np.asarray(mask, bool)[safe]
+    nan = float("nan")
+    if not on.any():
+        return {"aim_m": 0.0, "path_aim_peak": nan, "ground_from_m": nan, "ground_to_m": nan}
+    along = values[safe][on]
+    return {
+        "aim_m": float(along.sum() * search.step_m),
+        "path_aim_peak": float(along.max()),
+        "ground_from_m": float(depths[on][0] - search.step_m / 2),
+        "ground_to_m": float(depths[on][-1] + search.step_m / 2),
+    }
+
+
+def rank_exploration(table: pd.DataFrame) -> pd.DataFrame:
+    """Best exploration designs, best first: by their aim along the path (``aim_m``), then
+    information gain, then shorter length, then id, with ``pareto_optimal`` over the aim,
+    information gain and length as ``planning.rank_designs`` marks the target designs."""
+
+    from mining_pipeline.core.drilling.planning import pareto_front
+
+    if table.empty:
+        return table
+    frame = table.assign(
+        pareto_optimal=pareto_front(table, maximise=("aim_m", "information_gain_nats"))
+    )
+    return frame.sort_values(
+        ["aim_m", "information_gain_nats", "planned_depth_m", "design_id"],
+        ascending=[False, False, True, True],
+        kind="stable",
+    ).reset_index(drop=True)
+
+
+def pick_apart(ranked: pd.DataFrame, count: int, search) -> pd.DataFrame:
+    """The first ``count`` designs of ``ranked`` in its order whose planned paths keep at least
+    ``search.minimum_separation_m`` from every one taken before them."""
+
+    from mining_pipeline.core.drilling.planning import design_path, paths_apart
+
+    chosen, paths = [], []
+    for row in ranked.to_dict("records"):
+        path = design_path(row, search)
+        if all(paths_apart(path, other, search.minimum_separation_m) for other in paths):
+            chosen.append(row)
+            paths.append(path)
+        if len(chosen) >= int(count):
+            break
+    return pd.DataFrame(chosen)

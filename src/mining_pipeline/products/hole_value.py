@@ -53,7 +53,8 @@ SUMMARY = "Hole_Value_Summary.md"
 #: The columns of ``Hole_Values.csv`` and ``Target_Information.csv`` valued by the targets each
 #: hole tests, which a run of no hole writes empty, so every reader finds its columns.
 HOLE_COLUMNS = (
-    "hole_id", "candidate", "design_id", "region_id", "region_decided", "easting", "northing",
+    "hole_id", "candidate", "tier", "design_id", "region_id", "region_decided", "easting",
+    "northing",
     "rl_m", "azimuth_deg", "dip_deg", "planned_depth_m", "hit_fraction", "deviated_hit_fraction",
     "crossing_share", "crossing_basis", "crossing_share_by_type", "entry_m_p50", "exit_m_p50",
     "information_gain_nats", "targets_tested", "go_targets_tested", "target", "target_kind",
@@ -110,6 +111,14 @@ QUALIFICATION_REALISED = (
     "now. Every hole's value is of the one linked target; the values of holes are alternatives "
     "and are never added. Nothing here is a resource or a reserve, and no tonnage comes from "
     "geophysics."
+)
+#: What the summary says above its holes where the drill calculation proposed near-miss or best
+#: exploration holes.
+NOT_TARGETS = (
+    "NOT TARGET HOLES: the drill calculation found no target a hole can reach and proposed "
+    "near-miss or best exploration holes instead (their tier). Their share meeting target is "
+    "their chance of meeting target, and their class is economic only: an exploration-class "
+    "hole here is not a target."
 )
 #: How the values of holes into one target are read, above the summary's tables.
 ALTERNATIVES = (
@@ -186,17 +195,26 @@ def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFram
         "",
         ALTERNATIVES,
         "",
-        "| Rank | Hole | Candidate | Class | Target tested (decision) | Target value, mean "
-        "(P10-P90), USD M | Share meeting target | Value of information, USD M (target it is "
-        "of) | Other holes valued on that target | Cost, USD k |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        *(
+            [f"**{NOT_TARGETS}**", ""]
+            if "tier" in holes and (holes["tier"].fillna("target") != "target").any()
+            else []
+        ),
+        "| Rank | Hole | Candidate | Tier | Class | Target tested (decision) | Target value, "
+        "mean (P10-P90), USD M | Share meeting target | Value of information, USD M (target it "
+        "is of) | Other holes valued on that target | Cost, USD k |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in holes.itertuples():
+        tier = getattr(row, "tier", "target")
+        tier = "target" if not isinstance(tier, str) else tier
+        tier = tier if tier == "target" else f"{tier.upper()} (NOT A TARGET)"
         target = f"{row.target} ({row.target_decision})" if isinstance(row.target, str) else "none"
         of = f" ({row.information_target})" if isinstance(row.information_target, str) else ""
         others = row.holes_sharing_information_target
         lines.append(
-            f"| {row.rank} | {row.hole_id} | {row.candidate} | {row.hole_class} | {target} | "
+            f"| {row.rank} | {row.hole_id} | {row.candidate} | {tier} | {row.hole_class} | "
+            f"{target} | "
             f"{_millions(row.target_value_mean_usd)} ({_millions(row.target_value_p10_usd)}-"
             f"{_millions(row.target_value_p90_usd)}) | {row.crossing_share:.2f} | "
             f"{_millions(row.value_of_information_usd)}{of} | "
@@ -329,6 +347,7 @@ def write_hole_values(
         "holes": [
             {
                 "hole": row["hole_id"],
+                "tier": row.get("tier", "target"),
                 "class": row["hole_class"],
                 "value_of_information_usd_m": round(row["value_of_information_usd"] / 1e6, 3),
                 "information_target": row["information_target"],

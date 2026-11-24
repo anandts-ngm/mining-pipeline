@@ -8,8 +8,10 @@ run of the drill run then gives each its class and values as information and lea
 as the package draws them while the economic inputs are provisional; a hole classed otherwise
 than resource or exploration is drawn unclassed. A run without plans draws as before: the
 programme, then the Pareto-optimal options (``design_records.design_tables`` and
-``drawn_rows``), less those a hole-value run classes as not worth drilling. A run that designed
-no hole, or none to draw, draws nothing and says so.
+``drawn_rows``), less those a hole-value run classes as not worth drilling. A near-miss or
+best exploration hole, which a run proposes where it found no target (``hole_tiers``), is drawn
+whatever its class, unclassed where it is not worth drilling, and carries its ``tier``. A run
+that designed no hole, or none to draw, draws nothing and says so.
 
 Nothing is recalculated. Each hole stands on its straight planned path from the run's collar
 (``package_models.straight_trace``); its entry, exit, hit fractions, predicted log and grade
@@ -70,6 +72,7 @@ def proposed_holes(
         run_elements,
         sulphides,
     )
+    from mining_pipeline.core.drilling.hole_tiers import TARGET, tier_of
     from mining_pipeline.products.hole_value import read_hole_values
     from mining_pipeline.products.licence_scene import layer_area
     from mining_pipeline.products.sheet_package import run_folder
@@ -122,8 +125,9 @@ def proposed_holes(
                 classed = design in table.index and table.loc[design, "hole_class"] in CLASSES
                 if classed:
                     kept.append((row, programme, table.loc[design]))
-                elif planned:
-                    # A plan may drill it: drawn unclassed, its value left to the package.
+                elif planned or (programme and tier_of(row.get("tier")) != TARGET):
+                    # A plan may drill it, and the run proposes its near-miss or best exploration
+                    # holes whatever they are worth: drawn unclassed, the value left to the package.
                     kept.append((row, programme, None))
                 else:
                     record["not_worth_drilling"].append(_name(row, programme))
@@ -226,6 +230,7 @@ def _hole(
 ) -> dict:
     """One drawn design as the view's proposed hole record."""
 
+    from mining_pipeline.core.drilling.hole_tiers import tier_of
     from mining_pipeline.core.drilling.package_models import straight_trace
 
     name = _name(row, programme)
@@ -253,6 +258,8 @@ def _hole(
         "design_id": str(row["design_id"]),
         "region_id": str(row.get("region_id", "")),
         "candidate": "programme" if programme else "option",
+        # target, near miss or best exploration: a hole of the last two tiers is not a target.
+        "tier": tier_of(row.get("tier")),
         "programme_rank": _number(row.get("programme_rank")) if programme else None,
         "rank": rank,
         "drawn": drawn,

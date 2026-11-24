@@ -111,8 +111,9 @@ def _read_near_miss(S: PackageScene, spec: dict[str, Any]) -> None:
     persistence = np.asarray(S.target["persistence"], float).reshape(shape)
     column = persistence.max(axis=2)
     floor = float(S.settings.near_miss_persistence)
-    # Only a package of no hole shows how near the area came; one of holes draws its holes.
-    i, j = np.nonzero((column >= floor) & (not S.designs))
+    # Only a package of no target hole shows how near the area came, with the near-miss or best
+    # exploration holes it proposes instead; one of target holes draws its holes.
+    i, j = np.nonzero((column >= floor) & (not S.no_hole["designed"]))
     S.near_miss = {"floor": floor, "i": i, "j": j, "persistence": column[i, j]}
     S.undecided = []
     if "persistence_upper" not in S.target.files:
@@ -147,7 +148,7 @@ def _read_near_miss(S: PackageScene, spec: dict[str, Any]) -> None:
 
 
 def drill_view(S: PackageScene) -> PackageScene:
-    """The scene as the drill package draws it: its holes, surveys and evidence without the trench
+    """The scene as the drill package draws it: its holes and evidence without the trench
     programme, which the trench package draws."""
 
     view = copy.copy(S)
@@ -157,11 +158,11 @@ def drill_view(S: PackageScene) -> PackageScene:
 
 def trench_view(S: PackageScene) -> PackageScene:
     """The scene as the trench package draws it: the trench designs over the target volumes and
-    the evidence, without the holes, the surveys, the undecided volumes or the ground that came
-    near a target, which belong to the drill package."""
+    the evidence, without the holes, the undecided volumes or the ground that came near a target,
+    which belong to the drill package."""
 
     view = copy.copy(S)
-    view.designs, view.survey_designs, view.undecided = [], [], []
+    view.designs, view.undecided = [], []
     view.near_miss = {
         **S.near_miss,
         "i": np.array([], int),

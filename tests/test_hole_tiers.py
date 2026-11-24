@@ -1,0 +1,312 @@
+"""A drill calculation always proposes holes, each labelled with its tier: target holes where a
+target volume clears the bar, else near-miss holes into the ground that came near it, else the
+best exploration hole with the next two options behind it (``hole_tiers``, ``drill_tiers``)."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import pytest
+from shapely.geometry import box
+
+from mining_pipeline.core.drilling.hole_tiers import (
+    EXPLORATION,
+    NEAR_MISS,
+    TARGET,
+    HoleTiers,
+    aim_values,
+    exploration_grounds,
+    near_miss_grounds,
+    pick_apart,
+    rank_exploration,
+    tier_of,
+)
+from mining_pipeline.core.interpretation.target_model import (
+    SourceModel,
+    build_realisations,
+    target_regions,
+)
+from mining_pipeline.core.interpretation.volume_stack import (
+    BeliefLayer,
+    VoxelGrid,
+    belief_from_values,
+)
+
+GRID = VoxelGrid(origin=(0.0, 0.0, 0.0), cell=25.0, shape=(40, 40, 20))
+GROUND = 500.0
+
+
+def _terrain(x, y):
+    return np.full(np.shape(x), GROUND, dtype=float)
+
+
+def _block(x0, x1, y0, y1, z0, z1):
+    east, north, up = np.meshgrid(*GRID.centres(), indexing="ij")
+    return (east >= x0) & (east < x1) & (north >= y0) & (north < y1) & (up >= z0) & (up < z1)
+
+
+def _model(factors=(0.9, 1.0, 1.1), *, host=0.6, reliability=0.7, count=64):
+    """Two competing intrusions and a chargeable block. Every IP option above its threshold
+    makes a target where it meets the intrusion (``factors`` near one); one strong option in
+    five makes a near miss; a weak host and a weak IP make no target anywhere."""
+
+    _, _, z = GRID.centres()
+    below = np.broadcast_to(z[None, None, :] < GROUND, GRID.shape)
+    intrusions = [_block(400, 600, 400, 600, 150, 350), _block(550, 750, 400, 600, 150, 350)]
+    classes = np.stack([np.where(body, 1, 0).ravel() for body in intrusions]).astype(np.int8)
+    geology = SourceModel(
+        "geology",
+        [
+            BeliefLayer(
+                f"host-{i}",
+                "geology",
+                "volume",
+                np.where(body & below, host, 0.0),
+                np.where(below & ~body, 0.1, 0.0),
+            )
+            for i, body in enumerate(intrusions)
+        ],
+        np.array([0.5, 0.5]),
+        ["A", "B"],
+        option_groups=["A", "B"],
+    )
+    charge = np.where(_block(450, 650, 400, 600, 200, 350), 40.0, 5.0)
+    ip = SourceModel(
+        "ip",
+        [
+            belief_from_values(
+                f"ip-{m}", "ip", charge * f, below, threshold=20.0, width=5.0,
+                reliability=reliability,
+            )
+            for m, f in enumerate(factors)
+        ],
+        np.ones(len(factors)),
+        [f"m{m}" for m in range(len(factors))],
+    )  # fmt: skip
+    return build_realisations(
+        GRID,
+        below_ground=below,
+        geology=geology,
+        classes=classes,
+        class_names=("sediment", "intrusive"),
+        sources=[ip],
+        count=count,
+        belief_threshold=0.5,
+        rng=np.random.default_rng(0),
+    )
+
+
+def _depth(model) -> np.ndarray:
+    return GROUND - model.centres()[:, 2]
+
+
+SPEC: dict[str, Any] = {
+    "seed": 7,
+    "epsg": 32649,
+    "equipment": "rigs.json",
+    "boundary": "boundary.gpkg",
+    "geophysics": {},
+    "targets": {
+        "minimum_cells": 4,
+        "persistence_threshold": 0.5,
+        "belief_threshold": 0.5,
+        "persistence_decision": {"maximum_standard_error": 0.05, "confidence": 0.95},
+    },
+    "designs": {
+        "minimum_target_depth_m": 30.0,
+        "designs_per_region": 20,
+        "search": {
+            "collar_spacing_m": 50.0,
+            "azimuth_step_deg": 30.0,
+            "inclinations_deg": [50, 60, 70, 80, 90],
+            "screen_paths": 30,
+            "information_samples": 128,
+            "initial_holes": 2,
+            "reserve_holes": 0,
+            "deviation_draws": 8,
+            "minimum_separation_m": 50.0,
+            "hole_id_prefix": "TT",
+        },
+    },
+}
+
+
+def _run(tmp_path, model, name="run"):
+    """The designs stage and the tiers over ``model``, as the calculation runs them; returns
+    the target designs, the tiers' record and the designs folder."""
+
+    import geopandas as gpd
+
+    from mining_pipeline.engine.workflows.drill_targeting import Context, design_programme
+    from mining_pipeline.engine.workflows.drill_tiers import hole_tiers
+
+    rigs = {"rigs": [{"name": "C1300", "capacities_m": {"HQ": 800}, "wireline_rope_m": 1200}]}
+    (tmp_path / "rigs.json").write_text(json.dumps(rigs), encoding="utf-8")
+    if not (tmp_path / "boundary.gpkg").exists():
+        gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            geometry=[box(0, 0, 1000, 1000)], crs="EPSG:32649"
+        ).to_file(tmp_path / "boundary.gpkg")
+    ctx = Context(
+        spec=json.loads(json.dumps(SPEC)),
+        spec_dir=tmp_path,
+        output=tmp_path / name,
+        rng=np.random.default_rng(0),
+        terrain=_terrain,
+        extent=box(0, 0, 1000, 1000),
+        ground=np.full(GRID.shape[:2], GROUND),
+    )
+    regions, _ = target_regions(model, persistence_threshold=0.5, minimum_cells=4)
+    targets = {"model": model, "regions": [dict(region) for region in regions]}
+    holes: Any = SimpleNamespace(records=[])
+    designs = design_programme(ctx, holes, targets)
+    folder = tmp_path / name / "06_designs"
+    before = {path.name: path.read_bytes() for path in folder.iterdir() if path.suffix == ".csv"}
+    record = hole_tiers(ctx, targets, designs)["hole_tiers"]
+    return designs, record, folder, before, ctx
+
+
+def test_a_target_gives_target_holes_only_and_changes_nothing_the_run_wrote(tmp_path):
+    designs, record, folder, before, _ = _run(tmp_path, _model())
+    programme = pd.read_csv(folder / "Drill_Programme.csv")
+    assert len(programme) and set(programme.tier) == {TARGET}
+    assert set(pd.read_csv(folder / "Design_Options.csv").tier) == {TARGET}
+    assert record["tier"] == TARGET and record["holes"] == list(programme.drill_hole_id)
+    # The tiers wrote no table and changed none: the target holes are the run's as ever.
+    after = {path.name: path.read_bytes() for path in folder.iterdir() if path.suffix == ".csv"}
+    assert after == before and not (folder / "Hole_Tier_Grounds.csv").exists()
+    summary = json.loads((folder / "Designs_Summary.json").read_text(encoding="utf-8"))
+    assert summary["hole_tiers"]["tier"] == TARGET
+    assert summary["programme_holes"] == len(programme) == len(designs["programme"])
+
+
+def test_near_misses_get_near_miss_holes_scored_as_designs_are(tmp_path):
+    model = _model((0.3, 0.3, 0.3, 0.3, 1.0))
+    # One option in five reaches the bar: a near miss, never a target.
+    assert 0.1 <= model.persistence.max() < 0.5
+    designs, record, folder, _, ctx = _run(tmp_path, model)
+    assert designs["programme"].empty
+    programme = pd.read_csv(folder / "Drill_Programme.csv")
+    assert list(programme.drill_hole_id) == ["TT-NM01"]
+    assert set(programme.tier) == {NEAR_MISS} and set(programme.stage) == {"NEAR MISS"}
+    hole = programme.iloc[0]
+    # Its chance of meeting target is the realisations' and lies below the bar: a near miss.
+    assert 0.0 < hole.hit_fraction < 0.5 and 0.0 <= hole.deviated_hit_fraction < 0.5
+    assert hole.region_id == "NM01" and hole.ground_to_m > hole.ground_from_m
+    grounds = pd.read_csv(folder / "Hole_Tier_Grounds.csv")
+    assert grounds.loc[0, "status"] == "searched" and grounds.loc[0, "ground_status"] == "near miss"
+    assert grounds.loc[0, "holes"] == "TT-NM01"
+    assert set(pd.read_csv(folder / "Design_Options.csv").tier) == {NEAR_MISS}
+    logs = pd.read_csv(folder / "Predicted_Logs.csv")
+    assert set(logs.drill_hole_id) == {"TT-NM01"}
+    assert record["tier"] == NEAR_MISS and record["why"].startswith("NOT TARGET HOLES")
+    assert "TT-NM01 " in record["why"] and record["why"] in ctx.notes
+    summary = json.loads((folder / "Designs_Summary.json").read_text(encoding="utf-8"))
+    assert summary["programme_holes"] == 1 and summary["hole_tiers"]["holes"] == ["TT-NM01"]
+
+
+def test_neither_gives_the_best_exploration_hole_and_two_options(tmp_path):
+    model = _model(host=0.3, reliability=0.15)
+    # No realisation makes a target anywhere: the aim is the mean combined belief.
+    assert model.persistence.max() == 0.0 and model.belief_mean.max() > 0.0
+    designs, record, folder, _, _ = _run(tmp_path, model)
+    assert designs["programme"].empty
+    programme = pd.read_csv(folder / "Drill_Programme.csv")
+    assert list(programme.drill_hole_id) == ["TT-EX01", "TT-EX02", "TT-EX03"]
+    assert set(programme.tier) == {EXPLORATION}
+    assert list(programme.stage) == ["BEST", "ALTERNATIVE", "ALTERNATIVE"]
+    # No plausible model makes a target there, and each hole says so; each still states the
+    # ground it tests and its depth.
+    assert (programme.hit_fraction == 0).all() and (programme.deviated_hit_fraction == 0).all()
+    assert (programme.ground_to_m > programme.ground_from_m).all()
+    assert set(programme.aim_measure) == {"mean belief"}
+    # The best hole crosses the most of the ground closest to a target.
+    assert programme.aim_m.iloc[0] == programme.aim_m.max()
+    grounds = pd.read_csv(folder / "Hole_Tier_Grounds.csv")
+    assert grounds.region_id.iloc[0] == "EX01" and grounds.aim_measure.iloc[0] == "mean belief"
+    assert record["tier"] == EXPLORATION and record["aim"]["aim_measure"] == "mean belief"
+    assert "best exploration hole TT-EX01 with 2 option(s)" in record["why"]
+    # The holes keep the programme's separation from one another.
+    from mining_pipeline.core.drilling.contracts import TrajectorySearch
+    from mining_pipeline.core.drilling.planning import design_path, paths_apart
+
+    search = TrajectorySearch(minimum_separation_m=50.0)
+    paths = [design_path(row, search) for row in programme.to_dict("records")]
+    assert all(paths_apart(paths[a], paths[b], 50.0) for a in range(3) for b in range(a + 1, 3))
+
+
+def test_a_near_miss_is_drilled_at_its_deep_cells_and_a_shallow_one_is_left_to_trenching():
+    model = _model((0.3, 0.3, 0.3, 0.3, 1.0))
+    depth = _depth(model)
+    floor_args = {"floor": 0.1, "dilation": 1, "regions": [], "undecided": [], "maximum": 6}
+    grounds, rows = near_miss_grounds(
+        model, depth, **floor_args, minimum_depth_m=30.0, minimum_cells=4
+    )
+    assert [g["region_id"] for g in grounds] == ["NM01"]
+    assert rows[0]["status"] == "searched" and rows[0]["focus_id"] == "F01"
+    assert (depth[grounds[0]["cells"]] >= 30.0).all()
+    # The same ground with a minimum depth below all of it is ground for a trench.
+    grounds, rows = near_miss_grounds(
+        model, depth, **floor_args, minimum_depth_m=400.0, minimum_cells=4
+    )
+    assert grounds == [] and rows[0]["status"] == "too shallow"
+    assert "ground for a trench" in rows[0]["reason"]
+
+
+def test_the_exploration_ground_stands_at_half_its_peak_above_the_background():
+    model = _model(host=0.3, reliability=0.15)
+    reach = _depth(model) >= 30.0
+    measure, values = aim_values(model, reach)
+    assert measure == "mean belief"
+    grounds, rows, record = exploration_grounds(
+        model, _depth(model), reach, count=3, half_maximum=0.5, dilation=1
+    )
+    assert record["aim_measure"] == "mean belief" and len(grounds) >= 1
+    background = record["background"]
+    first = grounds[0]
+    peak = rows[0]["aim_peak"]
+    assert peak == pytest.approx(values[reach].max())
+    assert rows[0]["aim_floor"] == pytest.approx(background + 0.5 * (peak - background))
+    assert (values[first["cells"]] >= rows[0]["aim_floor"]).all()
+    # Each later ground lies outside the earlier ones and their grown ring.
+    for later in grounds[1:]:
+        assert not set(later["cells"]) & set(first["cells"])
+        assert values[later["cells"]].max() <= peak
+    # Where any cell in reach has persistence, persistence ranks the cells.
+    target = _model()
+    assert aim_values(target, _depth(target) >= 30.0)[0] == "persistence"
+
+
+def test_exploration_designs_rank_by_their_aim_and_keep_apart():
+    from mining_pipeline.core.drilling.contracts import TrajectorySearch
+
+    table = pd.DataFrame(
+        {
+            "design_id": ["A", "B", "C", "D"],
+            "easting": [100.0, 110.0, 400.0, 700.0],
+            "northing": [100.0, 100.0, 100.0, 100.0],
+            "rl_m": [500.0] * 4,
+            "azimuth_deg": [0.0] * 4,
+            "dip_deg": [-90.0] * 4,
+            "planned_depth_m": [100.0] * 4,
+            "aim_m": [5.0, 6.0, 4.0, 1.0],
+            "information_gain_nats": [0.1, 0.1, 0.2, 0.3],
+        }
+    )
+    ranked = rank_exploration(table)
+    assert list(ranked.design_id) == ["B", "A", "C", "D"]
+    # A sits 10 m from B, closer than the separation, so the next options are C and D.
+    picked = pick_apart(ranked, 3, TrajectorySearch(minimum_separation_m=50.0))
+    assert list(picked.design_id) == ["B", "C", "D"]
+
+
+def test_the_tier_settings_refuse_what_cannot_be_drawn_and_a_row_without_one_is_a_target():
+    assert HoleTiers.declared(None) == HoleTiers()
+    with pytest.raises(ValueError, match="exploration_holes"):
+        HoleTiers(exploration_holes=0)
+    with pytest.raises(ValueError, match="half_maximum"):
+        HoleTiers(half_maximum=1.0)
+    assert tier_of(float("nan")) == TARGET and tier_of(NEAR_MISS) == NEAR_MISS

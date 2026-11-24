@@ -36,6 +36,7 @@ from mining_pipeline.core.drilling.design_records import (
     run_elements,
     sulphides,
 )
+from mining_pipeline.core.drilling.hole_tiers import TARGET, tier_of
 from mining_pipeline.core.drilling.package_ip import read_ip_models
 from mining_pipeline.core.drilling.package_models import (
     CHI_EDGES,
@@ -57,7 +58,7 @@ from mining_pipeline.core.drilling.package_models import (
     vertical,
 )
 from mining_pipeline.core.drilling.package_plans import RunPlans, drawn_designs, read_plans
-from mining_pipeline.core.drilling.package_surveys import read_survey_designs
+from mining_pipeline.core.drilling.package_tiers import read_tiers, tier_details, tier_label
 from mining_pipeline.core.drilling.package_trenches import read_trench_designs
 from mining_pipeline.core.drilling.package_volumes import JointModel
 from mining_pipeline.core.drilling.trench_tables import endpoint_trenches, trench_id, trench_zones
@@ -231,8 +232,10 @@ class PackageScene:
     trench_designs: list[dict[str, Any]]
     #: What the run's designs stage recorded of its trench search (``Designs_Summary.json``).
     trench_record: dict[str, Any]
-    #: The surveys the run valued over the ground that came close (``package_surveys``).
-    survey_designs: list[dict[str, Any]]
+    #: The run's record of its holes' tier and the grounds of its near-miss or best exploration
+    #: holes by id (``package_tiers``).
+    tier_record: dict[str, Any]
+    tier_grounds: dict[str, dict[str, Any]]
     no_hole: dict[str, Any]
     near_miss: dict[str, Any]
     undecided: list[dict[str, Any]]
@@ -422,9 +425,9 @@ def load_scene(
         geology_run=geology_run,
         trench_tables=trench_tables,
     )
+    read_tiers(S)
     _build_designs(S)
     read_trench_designs(S, collar_azimuths)
-    read_survey_designs(S)
     along = sample_magnetics(S.mag_paths, {d["name"]: d["mag_points"] for d in S.designs})
     for d in S.designs:
         d["values"]["chi"], d["values"]["mag_doi"] = (
@@ -432,6 +435,7 @@ def load_scene(
             along[d["name"]]["doi"],
         )
         design_expectations(S, d)
+        tier_details(S, d)
     return S
 
 
@@ -1101,13 +1105,18 @@ def _build_designs(S: PackageScene) -> None:
             # The first programme hole (the best, once renumbered, or the first declared) is the
             # one every drawing shows on top.
             "best": in_programme and i == 0,
+            # A near-miss or best exploration hole is never drawn as a target hole.
+            "tier": tier_of(row.get("tier")),
         }
         renamed = in_programme and run_id != name
+        rank = int(num(row.get("programme_rank", i + 1)))
         d["label"] = (
-            f"{name} (programme hole {int(num(row.get('programme_rank', i + 1)))}"
+            f"{name} (programme hole {rank}"
             + (f", the run's {run_id}" if renamed else "")
             + f", design {d['design_id']})"
-            if in_programme
+            if in_programme and d["tier"] == TARGET
+            else tier_label(d, rank, programme=in_programme)
+            if d["tier"] != TARGET
             else f"{name} (Pareto-optimal option)"
             if d["pareto"]
             else f"{name} (a design of the contingent plan)"
@@ -1383,6 +1392,8 @@ def design_expectations(S: PackageScene, d: dict) -> None:
     d["chi_in_doi"] = chi
     volume = d["volume"]
     vname = f"{volume['name']} ({d['region_id']})" if volume else d["region_id"]
+    # A near-miss or best exploration hole's ground is never called a target volume.
+    ground = "target volume" if d["tier"] == TARGET else f"{d['tier']} ground"
 
     zone_values = []
     if zone.any():
@@ -1404,7 +1415,7 @@ def design_expectations(S: PackageScene, d: dict) -> None:
             exit_,
             "target zone",
             "; ".join(zone_values),
-            f"target volume {vname}, p50 entry to p50 exit; hit fraction "
+            f"{ground} {vname}, p50 entry to p50 exit; hit fraction "
             f"{num(row.get('hit_fraction')):.2f}, expected {num(row.get('expected_target_m')):.0f} m inside",
         )
     d["zone"] = zone
@@ -1539,7 +1550,7 @@ def design_expectations(S: PackageScene, d: dict) -> None:
     if carried and zone.any():
         named = ", ".join(carried[:-1]) + " and " + carried[-1] if len(carried) > 1 else carried[0]
         text = (
-            f"{named} in target volume {vname}: {span(entry, exit_)} (p50 entry to p50 exit; "
+            f"{named} in {ground} {vname}: {span(entry, exit_)} (p50 entry to p50 exit; "
             f"p10-p90 entry {d['entry'][0]:.0f}-{d['entry'][2]:.0f} m, exit "
             f"{d['exit'][0]:.0f}-{d['exit'][2]:.0f} m)."
         )

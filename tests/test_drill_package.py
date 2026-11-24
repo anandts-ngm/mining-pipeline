@@ -2015,3 +2015,157 @@ def test_a_design_table_counts_more_than_three_alternatives_rather_than_naming_t
     assert "D-0002" not in cell
     row["value_alternatives"] = "D-0002; D-0003"
     assert "alternatives D-0002, D-0003" in class_cell(SimpleNamespace(), row)  # ty: ignore[invalid-argument-type]
+
+
+def _exploration_holes(run) -> None:
+    """The synthetic run as one that found no target a hole can reach and no near miss, so it
+    proposes its best exploration hole and two options behind it, with the surveys it valued
+    (which the package does not present)."""
+
+    from tests.helpers.proposed import with_surveys
+
+    _no_hole(run)
+    designs = run / "06_designs"
+    extra = {"tier": "best exploration", "region_id": "EX01", "hit_fraction": 0.0,
+             "deviated_hit_fraction": 0.0, "expected_target_m": 0.0, "aim_measure": "mean belief",
+             "path_aim_peak": 0.28, "aim_m": 9.0, "ground_from_m": 60.0,
+             "ground_to_m": 150.0}  # fmt: skip
+    for key in ("entry", "exit", "target"):
+        extra.update({f"{key}_m_p{q}": np.nan for q in (10, 50, 90)})
+    rows = [
+        _design("EX01-0004", "AR-EX01", 600150.0, 5400250.0, 90.0, rank=1, **extra, stage="BEST"),
+        _design(
+            "EX01-0009", "AR-EX02", 600250.0, 5400150.0, 0.0, rank=2, **extra, stage="ALTERNATIVE"
+        ),
+        _design(
+            "EX01-0002", "AR-EX03", 600350.0, 5400350.0, 180.0, rank=3, **extra,
+            stage="ALTERNATIVE",
+        ),
+    ]  # fmt: skip
+    pd.DataFrame(rows).to_csv(designs / "Drill_Programme.csv", index=False)
+    pd.DataFrame(rows).assign(pareto_optimal=True, utility_median=np.nan).to_csv(
+        designs / "Design_Options.csv", index=False
+    )
+    pd.concat([_log(f"AR-EX0{k}").assign(target_fraction=0.0) for k in (1, 2, 3)]).to_csv(
+        designs / "Predicted_Logs.csv", index=False
+    )
+    pd.DataFrame(
+        [{"region_id": "EX01", "tier": "best exploration", "ground_status": "closest to a target",
+          "cells": 12, "deep_cells": 12, "aim_measure": "mean belief", "aim_peak": 0.28,
+          "aim_floor": 0.19, "persistence_max": 0.0, "centroid_easting": 600250.0,
+          "centroid_northing": 5400250.0, "centroid_elevation_m": 900.0, "depth_top_m": 60.0,
+          "depth_bottom_m": 140.0, "status": "searched", "holes": "AR-EX01; AR-EX02; AR-EX03"},
+         {"region_id": "NM01", "tier": "near miss", "ground_status": "near miss", "cells": 2,
+          "deep_cells": 0, "persistence_max": 0.23, "status": "too shallow",
+          "reason": "0 of its 2 cells lie at or below the minimum target depth of 30 m"}]
+    ).to_csv(designs / "Hole_Tier_Grounds.csv", index=False)  # fmt: skip
+    summary = json.loads((designs / "Designs_Summary.json").read_text(encoding="utf-8"))
+    summary["hole_tiers"] = {
+        "tier": "best exploration",
+        "holes": ["AR-EX01", "AR-EX02", "AR-EX03"],
+        "aim": {"aim_measure": "mean belief", "background": 0.1},
+        "method": "Where the target volumes give no hole, the run proposes holes in the next tier.",
+    }
+    (designs / "Designs_Summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    with_surveys(run, 600250.0, 5400250.0)
+
+
+def test_a_best_exploration_hole_is_drawn_as_no_target_and_no_survey_is_presented(tmp_path):
+    import geopandas as gpd
+
+    from mining_pipeline.core.drilling.package_tiers import tier_lines
+    from mining_pipeline.products.drill_package import summary_lines
+
+    spec, run = _synthetic_run(tmp_path)
+    _exploration_holes(run)
+    out = tmp_path / "package"
+    result = execute(spec, run, out, area="Test Area", declination_date="2026-10-28", dpi=30)
+    assert result["designs"] == ["AR-EX01", "AR-EX02", "AR-EX03"]
+    package = out / "package"
+    facts = json.loads(
+        (package / "Test_Area_Drill_Design_Package_Facts.json").read_text(encoding="utf-8")
+    )
+    # Every drawn hole carries its tier; the package says why no target hole was designed.
+    assert {d["tier"] for d in facts["designs"]} == {"best exploration"}
+    assert facts["hole_tiers"]["tier"] == "best exploration"
+    assert facts["no_hole"]["statement"].startswith("No target hole was designed because")
+    assert facts["no_hole"]["designed"] is False
+    assert facts["no_hole"]["proposed"] == ["AR-EX01", "AR-EX02", "AR-EX03"]
+    pages = facts["pages"]
+    assert pages[:2] == ["Test_Area_Summary_1.png", "Test_Area_No_Hole.png"]
+    assert "Test_Area_Design_AR-EX01.png" in pages
+    table = pd.read_csv(package / "tables" / "Test_Area_Design_Table.csv")
+    programme = table[table.drill_hole_id.notna()]
+    assert list(programme.status) == [
+        "best exploration hole (NOT A TARGET)",
+        "exploration option 2 (NOT A TARGET)",
+        "exploration option 3 (NOT A TARGET)",
+    ]
+    assert set(table.tier) == {"best exploration"}
+    assert list(programme.ground_from_m) == [60.0] * 3
+    # No survey is presented: no page, table or fact, though the run valued them (the planned
+    # holes' 10 m downhole survey stays).
+    assert not any("Survey" in page for page in pages)
+    assert not list((package / "tables").glob("*Survey_Options*")) and "surveys" not in facts
+    collars = gpd.read_file(package / "Test_Area_Drill_Design_Package.gpkg", layer="collars")
+    assert set(collars.tier) == {"best exploration"}
+    scene = load_scene(
+        spec, run, PackageSettings(area="Test Area", declination_date="2026-10-28"),
+        tmp_path / "cache",
+    )  # fmt: skip
+    lines = [" ".join(line.split()) for line in summary_lines(scene)]
+    assert "BEST EXPLORATION HOLE AND THE OPTIONS BEHIND IT - NOT TARGETS" in lines
+    assert "WHY NO TARGET HOLE WAS DESIGNED" in lines
+    assert any(
+        line.startswith("Near misses that gave no hole: NM01 (near miss, persistence up to 0.23)")
+        for line in lines
+    )
+    assert "PROGRAMME HOLES: BEST EXPLORATION HOLES - NOT TARGETS" in lines
+    assert not any("SURVEY" in line for line in lines)
+    first = scene.designs[0]
+    assert first["label"] == "AR-EX01 (best exploration hole, NOT A TARGET; design EX01-0004)"
+    assert first["purpose"].startswith("Best exploration hole, NOT A TARGET")
+    assert "Chance of meeting target 0.00 (no plausible model makes a target" in first["purpose"]
+    assert first["intervals"][0]["kind"] == "aimed ground"
+    from mining_pipeline.core.drilling.package_trenches import drill_view
+    from mining_pipeline.products.drill_package_plan import plan_figure
+    from mining_pipeline.products.drill_package_sections import prepare_drawing
+
+    figure = plan_figure(prepare_drawing(drill_view(scene)))
+    try:
+        keys = [text.get_text() for legend in figure.legends for text in legend.get_texts()]
+        assert any(key.startswith("AR-EX01 (best exploration, NOT A TARGET)") for key in keys)
+        assert not any("(programme)" in key for key in keys)
+    finally:
+        import matplotlib.pyplot as plt
+
+        plt.close(figure)
+    opening = tier_lines(scene, first, lambda text: [text])
+    assert opening[0] == "TIER: BEST EXPLORATION HOLE - NOT A TARGET"
+    assert "Chance of meeting target 0.00" in opening[1]
+    assert "from 60 to 150 m along the hole" in opening[1]
+
+
+def test_a_near_miss_hole_is_labelled_with_its_tier_and_a_target_hole_with_none(tmp_path):
+    from mining_pipeline.core.drilling.package_tiers import tier_lines
+
+    spec, run = _synthetic_run(tmp_path)
+    settings = PackageSettings(area="Test Area", declination_date="2026-10-28")
+    scene = load_scene(spec, run, settings, tmp_path / "cache")
+    # A run made before the tiers designed target holes only, and says nothing more of them.
+    assert {d["tier"] for d in scene.designs} == {"target"}
+    assert tier_lines(scene, scene.designs[0], lambda text: [text]) == []
+    designs = run / "06_designs"
+    programme = pd.read_csv(designs / "Drill_Programme.csv").head(1)
+    programme.assign(
+        tier="near miss", drill_hole_id="AR-NM01", region_id="NM01", stage="NEAR MISS",
+        hit_fraction=0.18, deviated_hit_fraction=0.15, ground_from_m=80.0, ground_to_m=130.0,
+    ).to_csv(designs / "Drill_Programme.csv", index=False)  # fmt: skip
+    _log("AR-NM01").to_csv(designs / "Predicted_Logs.csv", index=False)
+    scene = load_scene(spec, run, settings, tmp_path / "cache_near")
+    near = scene.designs[0]
+    assert near["tier"] == "near miss"
+    assert near["label"] == "AR-NM01 (near-miss hole 1, NOT A TARGET; design D-0001)"
+    assert near["purpose"].startswith("Near-miss hole, NOT A TARGET: tests near miss NM01")
+    assert "Chance of meeting target 0.15" in near["purpose"]
+    assert tier_lines(scene, near, lambda text: [text])[0] == "TIER: NEAR-MISS HOLE - NOT A TARGET"
