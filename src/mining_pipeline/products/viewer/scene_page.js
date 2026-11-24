@@ -2,8 +2,8 @@
 "use strict";
 /* The page's start-up: the scene drawn with WebGL, the layer panel, the legend, the toolbar and
    its tools. It runs last, after the scripts that define SceneI18n, SceneTools, SceneInspection,
-   SceneCamera, SceneTransparency, SceneShading, SceneMinimap, SceneDrillLogs, SceneAssets and
-   SceneSite. */
+   SceneCamera, SceneTransparency, SceneShading, SceneMinimap, SceneToolbar, SceneDrillLogs,
+   SceneAssets and SceneSite. */
 (function () {
     const S = JSON.parse(document.getElementById('scene').textContent);
     const drillLogData = JSON.parse(document.getElementById('drill-log-data').textContent);
@@ -1718,10 +1718,10 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             return out;
         }
         if (colours.length > 1)
-            out += `<div style="height:10px;margin:4px 0 2px;background:linear-gradient(to right,${colours.join(',')})"></div>`;
+            out += `<div class="ramp" style="background:linear-gradient(to right,${colours.join(',')})"></div>`;
         const shared = legends.every(l => l.minimum === legend.minimum && l.maximum === legend.maximum);
         const limits = shared && legend.minimum != null ? format('{0} to {1} {2}', Number(legend.minimum).toLocaleString('en', { maximumFractionDigits: 3 }), Number(legend.maximum).toLocaleString('en', { maximumFractionDigits: 3 }), say(legend.units || '')) : say('low to high, each on its own stretch');
-        out += `<div>${escapeHTML(limits)} · ${escapeHTML(say(legend.normalization || 'linear'))} · ${escapeHTML(legend.palette || '')}</div>`;
+        out += `<div class="range">${escapeHTML(limits)} · ${escapeHTML(say(legend.normalization || 'linear'))} · ${escapeHTML(legend.palette || '')}</div>`;
         if (legend.note)
             out += `<div><small>${escapeHTML(say(legend.note))}</small></div>`;
         return out;
@@ -1776,7 +1776,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         const own = textured.filter(m => isTrench(m) && (area === null || m.area === area));
         if (!own.length)
             return '';
-        return `<div class="grp">${escapeHTML(say('Dug trenches'))}</div>` + own.map(m => `<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(m.toggle)}" ${texturedVisible[m.toggle] ? 'checked' : ''}></label> <button type="button" data-inspect="trench:${m.index}">${escapeHTML(m.name)}</button></div>`).join('');
+        return `<div class="grp">${escapeHTML(say('Dug trenches'))}</div>` + own.map(m => `<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(m.toggle)}" aria-label="${escapeHTML(m.name)}" ${texturedVisible[m.toggle] ? 'checked' : ''}></label> <button type="button" data-inspect="trench:${m.index}">${escapeHTML(m.name)}</button></div>`).join('');
     }
     function texturedRows(category, area = null) { return (texturedByCategory[category] || []).filter(t => area === null || textured[texturedToggles[t][0]].area === area).map(t => `<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(t)}" ${texturedVisible[t] ? 'checked' : ''}> ${escapeHTML(say(textured[texturedToggles[t][0]].group))} (${texturedToggles[t].length})</label></div>`).join(''); }
     // Every group, sub-group and list of further thresholds opens closed (the owner's request of 23
@@ -1898,7 +1898,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     function buildHud() {
         hud.querySelectorAll('details.layer-group').forEach(d => { groupOpen[d.id] = d.open; });
         hud.querySelectorAll('details[data-more]').forEach(d => { groupOpen[d.dataset.more] = d.open; });
-        let html = '<div id="layer-status" class="grpnote" role="status"></div>';
+        let html = '';
         // The holes the drill calculations designed head the tree: each area's with a switch, each hole
         // by its id, rank and class, a click away from its details.
         const proposedRows = (area) => {
@@ -2015,7 +2015,9 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         display += `<div class="row"><label><input id="all" type="checkbox" ${labelAll ? 'checked' : ''}> ${escapeHTML(say('Label all parts'))}</label></div>`;
         display += '<div id="transparency-status" class="grpnote" role="status"></div>';
         html += group('layers-display', 'Display', display);
-        hud.innerHTML = html;
+        // The loading note stands at the foot of the tree, held at the panel's bottom edge while the
+        // tree scrolls, so its coming and going moves no row of the tree.
+        hud.innerHTML = html + '<div id="layer-status" class="grpnote" role="status"></div>';
         const on = (id, type, handler) => { const element = document.getElementById(id); if (element)
             element.addEventListener(type, handler); };
         const toggleOf = (id, set) => on(id, 'change', e => { set(e.target.checked); updateLegend(); draw(); });
@@ -2106,11 +2108,13 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         const colours = (legend.colours || []).filter(c => /^#[0-9a-f]{6}$/i.test(c));
         if (colours.length > 1) {
             const bar = document.createElement('div');
-            bar.style.cssText = 'height:12px;margin:6px 0 2px;background:linear-gradient(to right,' + colours.join(',') + ')';
+            bar.className = 'ramp';
+            bar.style.background = 'linear-gradient(to right,' + colours.join(',') + ')';
             panel.append(bar);
         }
         const values = document.createElement('div');
-        values.textContent = legend.kind === 'rgb' ? format('RGB source bands {0} | separate display stretches', legend.bands.join(', ')) : `${format('{0} to {1} {2}', Number(legend.minimum).toLocaleString('en', { maximumFractionDigits: 2 }), Number(legend.maximum).toLocaleString('en', { maximumFractionDigits: 2 }), say(legend.units || legend.unit || ''))} | ${format('{0} scale', say(legend.normalization || 'linear'))}${legend.center === 0 ? ` | ${say('centre 0')}` : ''}`;
+        values.textContent = legend.kind === 'rgb' ? format('RGB source bands {0} | separate display stretches', legend.bands.join(', ')) : `${format('{0} to {1} {2}', Number(legend.minimum).toLocaleString('en', { maximumFractionDigits: 2 }), Number(legend.maximum).toLocaleString('en', { maximumFractionDigits: 2 }), say(legend.units || legend.unit || ''))} · ${format('{0} scale', say(legend.normalization || 'linear'))}${legend.center === 0 ? ` · ${say('centre 0')}` : ''}`;
+        values.className = 'range';
         panel.append(values);
         if (legend.palette) {
             const policy = document.createElement('div');
@@ -2207,21 +2211,25 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     } }); return best; })();
     const VIEWS = { plan: [0, 0], n: [0, 1.5707], s: [Math.PI, 1.5707], e: [Math.PI / 2, 1.5707], w: [-Math.PI / 2, 1.5707], oblique: [0.6, 0.9] };
     let panelsOn = true, tableOn = false, inspecting = false;
-    const toggle = document.getElementById('toggle');
+    const toggle = document.getElementById('toggle'), toolbar = document.getElementById('toolbar');
+    SceneToolbar.install(toolbar, document.getElementById('tooltip'));
     function buildToolbar() {
         document.getElementById('toolbar-title').textContent = say(S.project || '');
         nameThePage();
         document.querySelectorAll('[data-say]').forEach(el => { el.textContent = say(el.dataset.say); });
         document.querySelectorAll('[data-letter]').forEach(el => { el.textContent = letter(el.dataset.letter); });
-        document.querySelectorAll('#toolbar [data-tip]').forEach(el => { el.title = say(el.dataset.tip); });
+        document.querySelectorAll('[data-label]').forEach(el => { el.setAttribute('aria-label', say(el.dataset.label)); });
+        SceneToolbar.relabel(toolbar);
         document.querySelectorAll('#toolbar [data-language]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.language === SceneI18n.language)));
         const go = document.getElementById('goto'), areas = S.focus_areas || [];
         go.closest('label').hidden = !areas.length || localHole;
         const chosen = go.value;
         go.innerHTML = (openingArea < 0 ? '<option value="-1">—</option>' : '') + areas.map((a, i) => `<option value="${i}">${escapeHTML(say(a.name))}</option>`).join('');
         go.value = chosen || String(openingArea);
-        toggle.textContent = say(panelsOn ? 'Hide panels' : 'Show panels');
+        panelsButton();
     }
+    // The panels button says what a press does, and its icon shows whether the panels are shown.
+    function panelsButton() { toggle.dataset.tip = panelsOn ? 'Hide panels' : 'Show panels'; toggle.dataset.state = panelsOn ? 'on' : 'off'; SceneToolbar.relabel(toolbar); }
     // The part of the canvas no panel covers: right of the layer tree, between the toolbar and the
     // status bar, in normalised device coordinates, which the opening view and Go to frame within.
     function openArea() {
@@ -2297,17 +2305,21 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     function pickView() { return { mvp: currentMvp, vexag, revision: sceneRevision, clip, meshes: pickMeshes }; }
     let cursor = null, cursorTimer = 0;
     function grouped(v) { return Math.round(v).toLocaleString('en-US'); }
+    // Each fact a span of its own, which the style parts with a thin rule; the point under the
+    // cursor, the one that changes, in the brighter text.
     function updateStatus() {
         const el = document.getElementById('coords');
+        const span = (text, className = '') => { const item = document.createElement('span'); item.textContent = text; if (className)
+            item.className = className; return item; };
         if (localHole) {
-            el.textContent = format('LOCAL metres | X {0}..{1} Y {2}..{3} Z {4}..{5} | Relative origin, not surveyed RL | vertical x{6}', B.emin.toFixed(0), B.emax.toFixed(0), B.nmin.toFixed(0), B.nmax.toFixed(0), B.zmin.toFixed(0), B.zmax.toFixed(0), vexag.toFixed(1));
+            el.replaceChildren(...format('LOCAL metres | X {0}..{1} Y {2}..{3} Z {4}..{5} | Relative origin, not surveyed RL | vertical x{6}', B.emin.toFixed(0), B.emax.toFixed(0), B.nmin.toFixed(0), B.nmax.toFixed(0), B.zmin.toFixed(0), B.zmax.toFixed(0), vexag.toFixed(1)).split(' | ').map(text => span(text)));
             return;
         }
         const here = cursor ? `${letter('E')} ${grouped(cursor[0] + O[0])}  ${letter('N')} ${grouped(cursor[1] + O[1])}  ${say('RL')} ${(cursor[2] + O[2]).toFixed(0)} m` : '—';
-        el.textContent = `${SceneTools.crsName(S)}${heights()}  |  ${say('Cursor')}: ${here}  |  ${say('VE')} ×${vexag.toFixed(1)}`;
+        el.replaceChildren(span(SceneTools.crsName(S)), ...(heights() ? [span(heights())] : []), span(`${say('Cursor')}: ${here}`, cursor ? 'here' : ''), span(`${say('VE')} ×${vexag.toFixed(1)}`));
     }
     // What the heights are measured from, where the terrain declares it.
-    function heights() { const d = S.frame && S.frame.vertical_datum; return d ? `  |  ${say('RL')} ${d}` : ''; }
+    function heights() { const d = S.frame && S.frame.vertical_datum; return d ? `${say('RL')} ${d}` : ''; }
     canvas.addEventListener('pointermove', e => { if (e.buttons)
         return; const x = e.clientX, y = e.clientY; clearTimeout(cursorTimer); cursorTimer = setTimeout(() => { if (!currentMvp || contextLost)
         return; cursor = depthPicker.pick(pickView(), x, y); updateStatus(); }, 90); });
@@ -2580,10 +2592,11 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             ctx.textAlign = 'left';
             ctx.textBaseline = 'alphabetic';
             ctx.fillStyle = '#e6e6e6';
-            ctx.font = 'bold 16px system-ui, Segoe UI, Arial';
+            const family = getComputedStyle(document.body).fontFamily;
+            ctx.font = `bold 16px ${family}`;
             ctx.fillText(say(S.title || S.project || ''), 12, 22);
-            ctx.font = '12px system-ui, Segoe UI, Arial';
-            ctx.fillText(`${SceneTools.crsName(S)}${heights().replace('  |  ', ' · ')} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0, 10)}`, 12, 42);
+            ctx.font = `12px ${family}`;
+            ctx.fillText(`${SceneTools.crsName(S)}${heights() ? ' · ' + heights() : ''} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0, 10)}`, 12, 42);
             const cx = W - 40, cy = band + 40;
             ctx.save();
             ctx.translate(cx, cy);
@@ -2665,7 +2678,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         hud.hidden = !panelsOn;
         panel.hidden = !(panelsOn && (inspecting || tableOn));
         document.getElementById('legend').style.display = panelsOn ? '' : 'none';
-        toggle.textContent = say(panelsOn ? 'Hide panels' : 'Show panels');
+        panelsButton();
         const wasHidden = minimapHost.hidden;
         minimapHost.hidden = !panelsOn || !minimap;
         placeLegend();

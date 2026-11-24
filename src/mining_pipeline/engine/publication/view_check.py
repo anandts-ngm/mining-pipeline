@@ -5,7 +5,8 @@ machine cannot give, a page that draws nothing. ``check_view`` copies the view's
 a temporary folder at the licence's path, serves them over HTTP on this machine only, opens them in
 headless Chrome or Edge with software WebGL (SwiftShader, so the result does not depend on the
 graphics driver) and reads back what the page did: every error it raised, whether WebGL ran,
-the size of the canvas it drew on and the controls of its toolbar. ``site publish`` runs it before
+the size of the canvas it drew on and the controls of its toolbar, each by its words or, for an
+icon button, by the name it gives a screen reader. ``site publish`` runs it before
 anything is copied to the server and refuses a view that fails.
 
 The copy, not the run, is changed: a short script is put at the top of the copied page so the
@@ -82,7 +83,7 @@ frame.addEventListener("load", () => setTimeout(() => {{
   out.webgl = !(d.body && d.body.innerText.includes({json.dumps(_NO_WEBGL)}));
   const canvas = d.querySelector("canvas");
   out.canvas = canvas ? [canvas.width, canvas.height] : null;
-  out.controls = [...d.querySelectorAll("button")].map(b => b.textContent.trim()).filter(Boolean);
+  out.controls = [...d.querySelectorAll("button")].map(b => b.textContent.trim() || (b.getAttribute("aria-label") || "").trim()).filter(Boolean);
   document.getElementById("result").textContent = JSON.stringify(out);
 }}, {int(settle_ms)}));
 </script></body></html>"""

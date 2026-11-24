@@ -2,8 +2,8 @@
 "use strict";
 /* The page's start-up: the scene drawn with WebGL, the layer panel, the legend, the toolbar and
    its tools. It runs last, after the scripts that define SceneI18n, SceneTools, SceneInspection,
-   SceneCamera, SceneTransparency, SceneShading, SceneMinimap, SceneDrillLogs, SceneAssets and
-   SceneSite. */
+   SceneCamera, SceneTransparency, SceneShading, SceneMinimap, SceneToolbar, SceneDrillLogs,
+   SceneAssets and SceneSite. */
 (function(){
 type CameraMethods = Record<string, (...args: unknown[]) => unknown>;
 type RestoredState = {
@@ -831,10 +831,10 @@ const GEOPHYSICS: [string, string][]=[['magnetics','Magnetics'],['ip','IP'],['co
 function legendHTML(members: number[]){const legends=members.map((i): TexturedLegend=>S.textured![i].legend||{}),legend=legends[0];if(!legend)return '';const colours=(legend.colours||[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c));let out='';
  if(legend.classes){const trench=S.textured![members[0]].trench;out+=legend.classes.filter(c=>/^#[0-9a-f]{6}$/i.test(c.colour)).map(c=>`<div><span class="sw" style="background:${c.colour}"></span>${escapeHTML(say(c.label))}</div>`).join('');
   if(trench)out+=`<div><small>${escapeHTML(say('Depth'))}: ${escapeHTML(SceneInspection.trenchDimension(trench.depth))}; ${escapeHTML(say('Width'))}: ${escapeHTML(SceneInspection.trenchDimension(trench.width))}</small></div>`;return out;}
- if(colours.length>1)out+=`<div style="height:10px;margin:4px 0 2px;background:linear-gradient(to right,${colours.join(',')})"></div>`;
+ if(colours.length>1)out+=`<div class="ramp" style="background:linear-gradient(to right,${colours.join(',')})"></div>`;
  const shared=legends.every(l=>l.minimum===legend.minimum&&l.maximum===legend.maximum);
  const limits=shared&&legend.minimum!=null?format('{0} to {1} {2}',Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:3}),Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:3}),say(legend.units||'')):say('low to high, each on its own stretch');
- out+=`<div>${escapeHTML(limits)} · ${escapeHTML(say(legend.normalization||'linear'))} · ${escapeHTML(legend.palette||'')}</div>`;
+ out+=`<div class="range">${escapeHTML(limits)} · ${escapeHTML(say(legend.normalization||'linear'))} · ${escapeHTML(legend.palette||'')}</div>`;
  if(legend.note)out+=`<div><small>${escapeHTML(say(legend.note))}</small></div>`;return out;}
 const texturedByCategory: Record<string, string[]>={};Object.keys(texturedToggles).forEach(t=>{const c=categoryOf(S.textured![texturedToggles[t][0]],'textured');(texturedByCategory[c]=texturedByCategory[c]||[]).push(t);});
 // The sub-areas the layers are listed under, in the order the view declares its places to go
@@ -860,7 +860,7 @@ function inArea(record: Parameters<typeof layerArea>[0],area: string | null){ret
 function overlayRows(category: string,area: string | null=null){return (S.overlays||[]).map((ov,oi): [SceneOverlay, number]=>[ov,oi]).filter(([ov])=>categoryOf(ov,'overlay')===category&&inArea(ov,area)).map(([ov,oi])=>`<div class="row"><label><input type="checkbox" data-ov="${oi}" ${overlayVisible[oi]?'checked':''}> ${escapeHTML(say(ov.name||ov.title))}</label></div><div id="overlay-status-${oi}" class="grpnote" role="status"></div>`).join('');}
 // Each dug trench a row of its own: its tick and a button to its details.
 function trenchRows(area: string | null){const own=textured.filter(m=>isTrench(m)&&(area===null||m.area===area));if(!own.length)return '';
- return `<div class="grp">${escapeHTML(say('Dug trenches'))}</div>`+own.map(m=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(m.toggle)}" ${texturedVisible[m.toggle]?'checked':''}></label> <button type="button" data-inspect="trench:${m.index}">${escapeHTML(m.name)}</button></div>`).join('');}
+ return `<div class="grp">${escapeHTML(say('Dug trenches'))}</div>`+own.map(m=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(m.toggle)}" aria-label="${escapeHTML(m.name)}" ${texturedVisible[m.toggle]?'checked':''}></label> <button type="button" data-inspect="trench:${m.index}">${escapeHTML(m.name)}</button></div>`).join('');}
 function texturedRows(category: string,area: string | null=null){return (texturedByCategory[category]||[]).filter(t=>area===null||textured[texturedToggles[t][0]].area===area).map(t=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(t)}" ${texturedVisible[t]?'checked':''}> ${escapeHTML(say(textured[texturedToggles[t][0]].group))} (${texturedToggles[t].length})</label></div>`).join('');}
 // Every group, sub-group and list of further thresholds opens closed (the owner's request of 23
 // November 2026); one the reader opens or closes stays so while the page is in use, through a
@@ -925,7 +925,7 @@ function displayNotes(note: (text: string)=>string){let html='';
 // The layer tree, rebuilt from the view's state whenever the language changes.
 function buildHud(){
  hud.querySelectorAll<HTMLDetailsElement>('details.layer-group').forEach(d=>{groupOpen[d.id]=d.open;});hud.querySelectorAll<HTMLDetailsElement>('details[data-more]').forEach(d=>{groupOpen[d.dataset.more!]=d.open;});
- let html='<div id="layer-status" class="grpnote" role="status"></div>';
+ let html='';
  // The holes the drill calculations designed head the tree: each area's with a switch, each hole
  // by its id, rank and class, a click away from its details.
  const proposedRows=(area: string | null)=>{const own=holes.map((o,i)=>({o,i})).filter(({o})=>o.kind==='proposed'&&(area===null||layerArea(o.h)===area));if(!own.length)return '';
@@ -1000,7 +1000,9 @@ function buildHud(){
  display+=`<div class="row"><label><input id="all" type="checkbox" ${labelAll?'checked':''}> ${escapeHTML(say('Label all parts'))}</label></div>`;
  display+='<div id="transparency-status" class="grpnote" role="status"></div>';
  html+=group('layers-display','Display',display);
- hud.innerHTML=html;
+ // The loading note stands at the foot of the tree, held at the panel's bottom edge while the
+ // tree scrolls, so its coming and going moves no row of the tree.
+ hud.innerHTML=html+'<div id="layer-status" class="grpnote" role="status"></div>';
  const on=(id: string,type: string,handler: (e: Event)=>void)=>{const element=document.getElementById(id);if(element)element.addEventListener(type,handler);};
  const toggleOf=(id: string,set: (checked: boolean)=>void)=>on(id,'change',e=>{set((e.target as HTMLInputElement).checked);updateLegend();draw();});
  on('vex','input',e=>{vexag=parseFloat((e.target as HTMLInputElement).value);draw();});
@@ -1035,8 +1037,8 @@ function updateSurfaceLegend(){
   if(legend.version){const policy=document.createElement('div');policy.textContent=format('Classes (colour standard {0})',legend.version);panel.append(policy);}
   if(legend.note){const note=document.createElement('div');note.textContent=say(legend.note);panel.append(note);}return;}
  const colours=(legend.colours||[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c));
- if(colours.length>1){const bar=document.createElement('div');bar.style.cssText='height:12px;margin:6px 0 2px;background:linear-gradient(to right,'+colours.join(',')+')';panel.append(bar);}
- const values=document.createElement('div');values.textContent=legend.kind==='rgb'?format('RGB source bands {0} | separate display stretches',legend.bands!.join(', ')):`${format('{0} to {1} {2}',Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:2}),Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:2}),say(legend.units||legend.unit||''))} | ${format('{0} scale',say(legend.normalization||'linear'))}${legend.center===0?` | ${say('centre 0')}`:''}`;panel.append(values);
+ if(colours.length>1){const bar=document.createElement('div');bar.className='ramp';bar.style.background='linear-gradient(to right,'+colours.join(',')+')';panel.append(bar);}
+ const values=document.createElement('div');values.textContent=legend.kind==='rgb'?format('RGB source bands {0} | separate display stretches',legend.bands!.join(', ')):`${format('{0} to {1} {2}',Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:2}),Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:2}),say(legend.units||legend.unit||''))} · ${format('{0} scale',say(legend.normalization||'linear'))}${legend.center===0?` · ${say('centre 0')}`:''}`;values.className='range';panel.append(values);
  if(legend.palette){const policy=document.createElement('div');policy.textContent=legend.version?format('Palette: {0} (colour standard {1})',legend.palette,legend.version):format('Palette: {0}',legend.palette);panel.append(policy);}
  const surface=S.surfaces![surfaceIndex];if(legend.note||surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent=say('Source, bands and qualification');details.append(summary);if(legend.note){const note=document.createElement('div');note.textContent=say(legend.note);details.append(note);}if(surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const record=document.createElement('pre');record.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;font-size:10px';record.textContent=JSON.stringify({role:surface.role||'unrecorded',qualification:surface.qualification,dataset_manifest:surface.dataset_manifest,scientific_metadata:surface.scientific_metadata},null,2);details.append(record);}panel.append(details);}
 }
@@ -1076,16 +1078,20 @@ function updateLegend(){const body=document.getElementById('legend-body');if(!bo
 // The toolbar: where to go, which way to look, the tools and the language.
 const openingArea=(()=>{let best=-1,size=Infinity;(S.focus_areas||[]).forEach((a,i)=>{const [w,s,e,n]=a.bounds;if(O[0]>=w&&O[0]<=e&&O[1]>=s&&O[1]<=n&&(e-w)*(n-s)<size){best=i;size=(e-w)*(n-s);}});return best;})();
 const VIEWS: Record<string, [number, number]>={plan:[0,0],n:[0,1.5707],s:[Math.PI,1.5707],e:[Math.PI/2,1.5707],w:[-Math.PI/2,1.5707],oblique:[0.6,0.9]};
-let panelsOn=true,tableOn=false,inspecting=false;const toggle=document.getElementById('toggle')!;
+let panelsOn=true,tableOn=false,inspecting=false;const toggle=document.getElementById('toggle')!,toolbar=document.getElementById('toolbar')!;
+SceneToolbar.install(toolbar,document.getElementById('tooltip')!);
 function buildToolbar(){document.getElementById('toolbar-title')!.textContent=say(S.project||'');
  nameThePage();
  document.querySelectorAll<HTMLElement>('[data-say]').forEach(el=>{el.textContent=say(el.dataset.say!);});
  document.querySelectorAll<HTMLElement>('[data-letter]').forEach(el=>{el.textContent=letter(el.dataset.letter!);});
- document.querySelectorAll<HTMLElement>('#toolbar [data-tip]').forEach(el=>{el.title=say(el.dataset.tip!);});
+ document.querySelectorAll<HTMLElement>('[data-label]').forEach(el=>{el.setAttribute('aria-label',say(el.dataset.label!));});
+ SceneToolbar.relabel(toolbar);
  document.querySelectorAll<HTMLElement>('#toolbar [data-language]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.language===SceneI18n.language)));
  const go=document.getElementById('goto') as HTMLSelectElement,areas=S.focus_areas||[];go.closest('label')!.hidden=!areas.length||localHole;
  const chosen=go.value;go.innerHTML=(openingArea<0?'<option value="-1">—</option>':'')+areas.map((a,i)=>`<option value="${i}">${escapeHTML(say(a.name))}</option>`).join('');go.value=chosen||String(openingArea);
- toggle.textContent=say(panelsOn?'Hide panels':'Show panels');}
+ panelsButton();}
+// The panels button says what a press does, and its icon shows whether the panels are shown.
+function panelsButton(){toggle.dataset.tip=panelsOn?'Hide panels':'Show panels';toggle.dataset.state=panelsOn?'on':'off';SceneToolbar.relabel(toolbar);}
 // The part of the canvas no panel covers: right of the layer tree, between the toolbar and the
 // status bar, in normalised device coordinates, which the opening view and Go to frame within.
 function openArea(): [number, number, number, number]{const host=canvas.getBoundingClientRect(),w=Math.max(1,host.width),h=Math.max(1,host.height);
@@ -1129,12 +1135,15 @@ function pickMeshes(){const list: DrawableMesh[]=[];meshes.forEach((m,i)=>{if(vi
 function pickView(): PickView{return {mvp:currentMvp!,vexag,revision:sceneRevision,clip,meshes:pickMeshes};}
 let cursor: Vec3 | null=null,cursorTimer=0;
 function grouped(v: number){return Math.round(v).toLocaleString('en-US');}
+// Each fact a span of its own, which the style parts with a thin rule; the point under the
+// cursor, the one that changes, in the brighter text.
 function updateStatus(){const el=document.getElementById('coords')!;
- if(localHole){el.textContent=format('LOCAL metres | X {0}..{1} Y {2}..{3} Z {4}..{5} | Relative origin, not surveyed RL | vertical x{6}',B.emin.toFixed(0),B.emax.toFixed(0),B.nmin.toFixed(0),B.nmax.toFixed(0),B.zmin.toFixed(0),B.zmax.toFixed(0),vexag.toFixed(1));return;}
+ const span=(text: string,className='')=>{const item=document.createElement('span');item.textContent=text;if(className)item.className=className;return item;};
+ if(localHole){el.replaceChildren(...format('LOCAL metres | X {0}..{1} Y {2}..{3} Z {4}..{5} | Relative origin, not surveyed RL | vertical x{6}',B.emin.toFixed(0),B.emax.toFixed(0),B.nmin.toFixed(0),B.nmax.toFixed(0),B.zmin.toFixed(0),B.zmax.toFixed(0),vexag.toFixed(1)).split(' | ').map(text=>span(text)));return;}
  const here=cursor?`${letter('E')} ${grouped(cursor[0]+O[0])}  ${letter('N')} ${grouped(cursor[1]+O[1])}  ${say('RL')} ${(cursor[2]+O[2]).toFixed(0)} m`:'—';
- el.textContent=`${SceneTools.crsName(S)}${heights()}  |  ${say('Cursor')}: ${here}  |  ${say('VE')} ×${vexag.toFixed(1)}`;}
+ el.replaceChildren(span(SceneTools.crsName(S)),...(heights()?[span(heights())]:[]),span(`${say('Cursor')}: ${here}`,cursor?'here':''),span(`${say('VE')} ×${vexag.toFixed(1)}`));}
 // What the heights are measured from, where the terrain declares it.
-function heights(){const d=S.frame&&S.frame.vertical_datum;return d?`  |  ${say('RL')} ${d}`:'';}
+function heights(){const d=S.frame&&S.frame.vertical_datum;return d?`${say('RL')} ${d}`:'';}
 canvas.addEventListener('pointermove',e=>{if(e.buttons)return;const x=e.clientX,y=e.clientY;clearTimeout(cursorTimer);cursorTimer=setTimeout(()=>{if(!currentMvp||contextLost)return;cursor=depthPicker.pick(pickView(),x,y);updateStatus();},90);});
 canvas.addEventListener('pointerleave',()=>{clearTimeout(cursorTimer);cursor=null;updateStatus();});
 // North arrow and scale bar, both read at the point the camera looks at.
@@ -1239,8 +1248,8 @@ document.getElementById('tool-snapshot')!.addEventListener('click',()=>{draw();c
    ctx.save();ctx.globalAlpha=parseFloat(style.opacity)||1;ctx.font=`${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;ctx.textAlign='center';ctx.textBaseline='middle';
    if(swatch){ctx.fillStyle=swatch;ctx.beginPath();ctx.arc((r.left+4-host.left)*sx,y,3.5,0,2*Math.PI);ctx.fill();}
    ctx.lineJoin='round';ctx.lineWidth=3;ctx.strokeStyle='rgba(9,12,16,0.85)';ctx.strokeText(el.textContent!,x,y);ctx.fillStyle=style.color;ctx.fillText(el.textContent!,x,y);ctx.restore();});
-  ctx.textAlign='left';ctx.textBaseline='alphabetic';ctx.fillStyle='#e6e6e6';ctx.font='bold 16px system-ui, Segoe UI, Arial';ctx.fillText(say(S.title||S.project||''),12,22);
-  ctx.font='12px system-ui, Segoe UI, Arial';ctx.fillText(`${SceneTools.crsName(S)}${heights().replace('  |  ',' · ')} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0,10)}`,12,42);
+  ctx.textAlign='left';ctx.textBaseline='alphabetic';ctx.fillStyle='#e6e6e6';const family=getComputedStyle(document.body).fontFamily;ctx.font=`bold 16px ${family}`;ctx.fillText(say(S.title||S.project||''),12,22);
+  ctx.font=`12px ${family}`;ctx.fillText(`${SceneTools.crsName(S)}${heights()?' · '+heights():''} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0,10)}`,12,42);
   const cx=W-40,cy=band+40;ctx.save();ctx.translate(cx,cy);ctx.rotate(compassAngle);ctx.beginPath();ctx.moveTo(0,-17);ctx.lineTo(6,4);ctx.lineTo(0,0);ctx.lineTo(-6,4);ctx.closePath();ctx.fill();ctx.restore();ctx.textAlign='center';ctx.fillText(letter('N'),cx,cy+30);
   if(scaleState){const x0=W-20-scaleState.px,y0=out.height-24;ctx.fillRect(x0,y0,scaleState.px,4);ctx.textAlign='right';ctx.fillText(scaleState.label,W-20,y0-6);}
   let y=band+20;ctx.textAlign='left';meshes.forEach((m,i)=>{if(!visible[i]||certaintyOf[i]>=0)return;const c=m.colour.map(v=>Math.round(v*255));ctx.fillStyle=`rgb(${c[0]},${c[1]},${c[2]})`;ctx.fillRect(12,y-9,10,10);if(m.stripes){ctx.save();ctx.beginPath();ctx.rect(12,y-9,10,10);ctx.clip();ctx.strokeStyle=`rgb(${Math.round(c[0]*0.55)},${Math.round(c[1]*0.55)},${Math.round(c[2]*0.55)})`;for(let k=-8;k<12;k+=4){ctx.beginPath();ctx.moveTo(12+k,y+1);ctx.lineTo(22+k,y-9);ctx.stroke();}ctx.restore();}ctx.fillStyle='#e6e6e6';ctx.fillText(`${shellName(S.bodies[i])}${S.bodies[i].scope_area?' · '+say(S.bodies[i].scope_area):''}`,28,y);y+=16;});
@@ -1261,7 +1270,7 @@ function renderPartsTable(){const overview=document.getElementById('scene-overvi
  if(ipOnly)overview.querySelectorAll('tr').forEach(tr=>{[11,10].forEach(k=>tr.children[k].remove());});
  overview.querySelectorAll<HTMLTableRowElement>('tbody tr').forEach(tr=>tr.addEventListener('click',()=>{const i=parseInt(tr.dataset.i!,10);selected=selected===i?-1:i;
   overview.querySelectorAll('tbody tr').forEach(o=>o.classList.remove('sel'));if(selected>=0)tr.classList.add('sel');draw();if(inspector)inspector.inspect(`part:${i}`);}));}
-function applyPanels(){hud.hidden=!panelsOn;panel.hidden=!(panelsOn&&(inspecting||tableOn));document.getElementById('legend')!.style.display=panelsOn?'':'none';toggle.textContent=say(panelsOn?'Hide panels':'Show panels');
+function applyPanels(){hud.hidden=!panelsOn;panel.hidden=!(panelsOn&&(inspecting||tableOn));document.getElementById('legend')!.style.display=panelsOn?'':'none';panelsButton();
  const wasHidden=minimapHost.hidden;minimapHost.hidden=!panelsOn||!minimap;placeLegend();if(wasHidden&&!minimapHost.hidden&&!contextLost)draw();}
 toggle.addEventListener('click',()=>{panelsOn=!panelsOn;applyPanels();});
 window.addEventListener('keydown',e=>{if((e.target as Element).closest?.('input,select,textarea'))return;if(e.key==='h'||e.key==='H'){panelsOn=!panelsOn;applyPanels();}

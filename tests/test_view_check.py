@@ -10,7 +10,7 @@ from tests.helpers.browser import require_browser
 
 DRAWS = """<!doctype html><html><head><title>view</title>
 <script src="assets/app.js"></script></head><body>
-<button>Plan</button><button>Documents</button><canvas width="320" height="200"></canvas>
+<button aria-label="Plan view, north up"><svg></svg></button><button>Documents</button><canvas width="320" height="200"></canvas>
 <script>
 const gl = document.querySelector("canvas").getContext("webgl");
 if (!gl) document.body.append("WebGL is not available in this viewer.");
@@ -51,7 +51,8 @@ def test_a_view_that_draws_passes_and_reports_its_toolbar(tmp_path):
 
     assert report["checked"] and report["ok"], report
     assert report["errors"] == [] and report["webgl"] and report["canvas"] == [320, 200]
-    assert report["controls"] == ["Plan", "Documents"]
+    # An icon button is named by its label, a button with words by them.
+    assert report["controls"] == ["Plan view, north up", "Documents"]
     assert report["screenshot"] == str(shot.resolve()) and shot.stat().st_size > 0
 
 

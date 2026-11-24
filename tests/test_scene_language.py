@@ -58,6 +58,8 @@ CHECKS = r"""
    if(parent.closest('#feature-inspector dd,#feature-inspector td,#feature-inspector dt,#drill-log-legend details')&&quoted(text))continue;
    check(where,text);}
   for(const element of root.querySelectorAll('[title]'))check(where+' tip',element.title);
+  // What a screen reader says of a control, and the tooltip an icon button shows, are words too.
+  for(const element of [root,...root.querySelectorAll('[aria-label],[aria-description]')])for(const name of ['aria-label','aria-description'])if(element.hasAttribute(name))check(where+' '+name,element.getAttribute(name));
   for(const group of root.querySelectorAll('optgroup'))check(where+' list',group.label);}
  const shot=[];const fill=CanvasRenderingContext2D.prototype.fillText;
  CanvasRenderingContext2D.prototype.fillText=function(text,...rest){shot.push(String(text));return fill.call(this,text,...rest);};
@@ -447,8 +449,9 @@ VIEWER_WORDS = (
 
 def test_every_word_the_viewer_writes_has_its_mongolian(tmp_path):
     """The words the viewer's scripts write themselves, including those only a local hole log,
-    a lost graphics device or an unlocated record shows, which no licence fixture reaches, are
-    each in the Mongolian dictionary."""
+    a lost graphics device or an unlocated record shows, which no licence fixture reaches, and
+    the words, tooltips and names the page's own markup gives its controls, are each in the
+    Mongolian dictionary."""
 
     node = require_node("the viewer's dictionary")
     words = sorted(
@@ -460,7 +463,10 @@ def test_every_word_the_viewer_writes_has_its_mongolian(tmp_path):
             for match in pattern.finditer(source.read_text(encoding="utf-8"))
         }
     )
+    markup = (SRC_PRODUCTS / "scene_browser.py").read_text(encoding="utf-8")
+    words = sorted({*words, *re.findall(r'data-(?:say|tip|label)="([^"]+)"', markup)})
     assert "Conductivity" in words and "Depth along hole" in words
+    assert "Back to the opening view" in words and "North arrow" in words
     checks = f"""
 const words={json.dumps(words, ensure_ascii=False)};
 const english=words.map(word=>SceneI18n.format(word));SceneI18n.set('mn');

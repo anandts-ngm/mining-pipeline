@@ -356,7 +356,7 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         function controls(parent: HTMLElement, changed: () => void) {
             for(const item of scene.drill_documents||[]){
                 const url=SceneInspection.safeLink(item.url);if(!url)continue;
-                const link=document.createElement('a');link.href=url;link.target='_blank';link.rel='noopener';link.style.cssText='color:#78c7ed;display:block;margin:8px 0';link.textContent=say(item.label);parent.append(link);
+                const link=document.createElement('a');link.href=url;link.target='_blank';link.rel='noopener';link.className='link';link.textContent=say(item.label);parent.append(link);
             }
             if(scales&&order.length){
                 const box=document.createElement('div');box.id='pxrf-tracks';box.style.cssText='margin:4px 0 8px';
@@ -379,10 +379,10 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
             }
             if(!data.channels.length)return;
             const label=document.createElement('label');label.textContent=say('Drillhole log channel');
-            const selector=document.createElement('select');selector.id='drill-log-channel';selector.style.cssText='width:100%;background:#1c2630;color:inherit;padding:5px';
+            const selector=document.createElement('select');selector.id='drill-log-channel';
             for(const c of [{key:'',label:say('Hole status')} as {key: string; label: string; unit?: string},...data.channels]){const option=document.createElement('option');option.value=c.key;option.textContent=say(SceneInspection.value(c.label))+(c.unit?' ('+c.unit+')':'');selector.append(option);}
             selector.value=active;label.append(selector);parent.append(label);
-            const legend=document.createElement('div');legend.id='drill-log-legend';legend.style.cssText='font-size:11px;margin:6px 0;line-height:1.4';parent.append(legend);
+            const legend=document.createElement('div');legend.id='drill-log-legend';parent.append(legend);
             const swatch=(c: Colour,text: unknown,container: HTMLElement=legend)=>{const row=document.createElement('div'), sw=document.createElement('span');sw.className='sw';sw.style.background=css(c);row.append(sw,document.createTextNode(SceneInspection.value(text)));container.append(row);};
             function update(){
                 legend.replaceChildren();const c=data.channels.find(c=>c.key===active);

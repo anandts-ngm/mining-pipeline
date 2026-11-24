@@ -479,17 +479,17 @@ const SceneInspection = (() => {
         const sidebar = options.sidebar || document.getElementById("panel")!, overview = document.createElement("section");
         overview.id = "scene-overview"; overview.append(...Array.from(sidebar.childNodes));
         if(!overview.childNodes.length)overview.textContent=say("Click a hole, body or mapped feature to see its details.");
-        const panel = document.createElement("section"); panel.id = "feature-inspector"; panel.hidden = true; panel.setAttribute("aria-label", "Feature details"); sidebar.append(overview,panel);
+        const panel = document.createElement("section"); panel.id = "feature-inspector"; panel.hidden = true; panel.setAttribute("aria-label", say("Feature details")); sidebar.append(overview,panel);
         let pinned: Entry | null = null, displayed: string | null = null, press: {x: number; y: number} | null = null, moved = false;
         function clear() { pinned = null; displayed = null; panel.hidden = true; overview.hidden = false; sidebar.scrollTop = 0; canvas.style.cursor = ""; if (options.onClose) options.onClose(); }
         function show(entry: Entry | null | undefined, reopen = true) {
             if (!entry) { clear(); return; }
             if (displayed === entry.key) return;
             pinned = entry;
-            displayed = entry.key; panel.dataset.feature = entry.key; panel.dataset.pinned = "true"; panel.replaceChildren(); panel.hidden = false; overview.hidden = true;
+            displayed = entry.key; panel.dataset.feature = entry.key; panel.dataset.pinned = "true"; panel.replaceChildren(); panel.setAttribute("aria-label", say("Feature details")); panel.hidden = false; overview.hidden = true;
             const content = entry.details(), header = document.createElement("header"), heading = document.createElement("h2"); header.className = "inspection-header"; heading.textContent = value(content.title); header.append(heading); panel.append(header);
             if(content.subtitle){const subtitle=document.createElement("div");subtitle.className="note";subtitle.textContent=say(value(content.subtitle));header.append(subtitle);}
-            const close = document.createElement("button"); close.type = "button"; close.textContent = say("Back"); close.setAttribute("aria-label", "Back to overview"); close.addEventListener("click", clear); header.append(close);
+            const close = document.createElement("button"); close.type = "button"; close.textContent = say("Back"); close.setAttribute("aria-label", say("Back to overview")); close.addEventListener("click", clear); header.append(close);
             // What the page offers to do with the feature (isolating a shell), under its heading.
             const actions = options.actions?.(entry.key) || [];
             if (actions.length) {
@@ -505,7 +505,7 @@ const SceneInspection = (() => {
             rows(content.rows, panel);
             for(const link of content.links || []){
                 const url=safeLink(link.url);if(!url)continue;
-                const anchor=document.createElement('a');anchor.href=url;anchor.textContent=say(link.label);anchor.target='_blank';anchor.rel='noopener';anchor.style.cssText='color:#78c7ed;display:block;margin:8px 0';panel.append(anchor);
+                const anchor=document.createElement('a');anchor.href=url;anchor.textContent=say(link.label);anchor.target='_blank';anchor.rel='noopener';anchor.className='link';panel.append(anchor);
             }
             for (const section of content.sections || []) {
                 const box = document.createElement("details"), summary = document.createElement("summary"); summary.textContent = say(value(section.title)); box.open=!!section.open; box.append(summary);

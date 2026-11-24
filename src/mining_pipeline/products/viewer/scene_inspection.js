@@ -623,7 +623,7 @@ const SceneInspection = (() => {
         const panel = document.createElement("section");
         panel.id = "feature-inspector";
         panel.hidden = true;
-        panel.setAttribute("aria-label", "Feature details");
+        panel.setAttribute("aria-label", say("Feature details"));
         sidebar.append(overview, panel);
         let pinned = null, displayed = null, press = null, moved = false;
         function clear() { pinned = null; displayed = null; panel.hidden = true; overview.hidden = false; sidebar.scrollTop = 0; canvas.style.cursor = ""; if (options.onClose)
@@ -640,6 +640,7 @@ const SceneInspection = (() => {
             panel.dataset.feature = entry.key;
             panel.dataset.pinned = "true";
             panel.replaceChildren();
+            panel.setAttribute("aria-label", say("Feature details"));
             panel.hidden = false;
             overview.hidden = true;
             const content = entry.details(), header = document.createElement("header"), heading = document.createElement("h2");
@@ -656,7 +657,7 @@ const SceneInspection = (() => {
             const close = document.createElement("button");
             close.type = "button";
             close.textContent = say("Back");
-            close.setAttribute("aria-label", "Back to overview");
+            close.setAttribute("aria-label", say("Back to overview"));
             close.addEventListener("click", clear);
             header.append(close);
             // What the page offers to do with the feature (isolating a shell), under its heading.
@@ -693,7 +694,7 @@ const SceneInspection = (() => {
                 anchor.textContent = say(link.label);
                 anchor.target = '_blank';
                 anchor.rel = 'noopener';
-                anchor.style.cssText = 'color:#78c7ed;display:block;margin:8px 0';
+                anchor.className = 'link';
                 panel.append(anchor);
             }
             for (const section of content.sections || []) {

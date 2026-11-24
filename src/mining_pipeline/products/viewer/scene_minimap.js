@@ -34,7 +34,7 @@ const SceneMinimap = (() => {
         host.replaceChildren(header, canvas);
         function relabel() {
             title.textContent = say("Overview map");
-            fold.textContent = folded ? "+" : "−";
+            // The button shows a chevron the page's style draws, turned down while the map is unfolded.
             fold.title = say(folded ? "Show the overview map" : "Hide the overview map");
             fold.setAttribute("aria-expanded", String(!folded));
             canvas.title = say("Click a place to look at it");
@@ -105,7 +105,7 @@ const SceneMinimap = (() => {
                 context.fill();
             }
             context.fillStyle = "#e6e6e6";
-            context.font = "10px system-ui, Segoe UI, Arial";
+            context.font = `10px ${getComputedStyle(document.body).fontFamily}`;
             context.textAlign = "right";
             context.textBaseline = "top";
             context.fillText(`${letter("N")} ↑`, width - 3, 2);
