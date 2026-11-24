@@ -52,10 +52,19 @@ def tier_summary_lines(S: PackageScene) -> list[str]:
     heading, words = TIER_SUMMARIES[tier]
     chances = "; ".join(f"{d['name']} {chance(d['row']):.2f}" for d in S.designs if d["programme"])
     bar = num(S.spec.get("targets", {}).get("persistence_threshold"))
+    # The near misses that gave no hole, and why (too shallow, no feasible collar), so a reader
+    # sees why the tier passed on to the best exploration hole.
+    passed = [
+        f"{region} ({ground.get('ground_status')}, persistence up to "
+        f"{num(ground.get('persistence_max')):.2f}): {ground.get('reason')}"
+        for region, ground in S.tier_grounds.items()
+        if ground.get("tier") == NEAR_MISS and ground.get("status") != "searched"
+    ]
     return [
         "",
         heading,
         *_wrap(words.format(bar=bar, chances=chances)),
+        *(_wrap("Near misses that gave no hole: " + "; ".join(passed) + ".") if passed else []),
         "",
         "WHY NO TARGET HOLE WAS DESIGNED",
         *_wrap(S.no_hole["statement"]),

@@ -2054,7 +2054,10 @@ def _exploration_holes(run) -> None:
           "cells": 12, "deep_cells": 12, "aim_measure": "mean belief", "aim_peak": 0.28,
           "aim_floor": 0.19, "persistence_max": 0.0, "centroid_easting": 600250.0,
           "centroid_northing": 5400250.0, "centroid_elevation_m": 900.0, "depth_top_m": 60.0,
-          "depth_bottom_m": 140.0, "status": "searched", "holes": "AR-EX01; AR-EX02; AR-EX03"}]
+          "depth_bottom_m": 140.0, "status": "searched", "holes": "AR-EX01; AR-EX02; AR-EX03"},
+         {"region_id": "NM01", "tier": "near miss", "ground_status": "near miss", "cells": 2,
+          "deep_cells": 0, "persistence_max": 0.23, "status": "too shallow",
+          "reason": "0 of its 2 cells lie at or below the minimum target depth of 30 m"}]
     ).to_csv(designs / "Hole_Tier_Grounds.csv", index=False)  # fmt: skip
     summary = json.loads((designs / "Designs_Summary.json").read_text(encoding="utf-8"))
     summary["hole_tiers"] = {
@@ -2113,6 +2116,10 @@ def test_a_best_exploration_hole_is_drawn_as_no_target_and_no_survey_is_presente
     lines = [" ".join(line.split()) for line in summary_lines(scene)]
     assert "BEST EXPLORATION HOLE AND THE OPTIONS BEHIND IT - NOT TARGETS" in lines
     assert "WHY NO TARGET HOLE WAS DESIGNED" in lines
+    assert any(
+        line.startswith("Near misses that gave no hole: NM01 (near miss, persistence up to 0.23)")
+        for line in lines
+    )
     assert "PROGRAMME HOLES: BEST EXPLORATION HOLES - NOT TARGETS" in lines
     assert not any("SURVEY" in line for line in lines)
     first = scene.designs[0]
