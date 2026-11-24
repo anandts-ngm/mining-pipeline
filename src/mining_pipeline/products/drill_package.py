@@ -819,23 +819,27 @@ def programme_lines(S: PackageScene) -> list[str]:
         return out
     options = [d for d in S.designs if not d["programme"]]
     in_programme = sum(d["pareto"] for d in S.designs if d["programme"])
-    out += [
-        "",
-        f"PARETO-OPTIMAL DESIGN OPTIONS ({sum(d['pareto'] for d in S.designs)} in the run, {in_programme} of them in "
-        "the programme)"
-        + (
-            ", WITH THE OTHER DESIGNS OF THE CONTINGENT PLANS"
-            if not all(d["pareto"] for d in options)
-            else ""
-        ),
-    ]
+    out += (
+        []
+        if not options and not in_programme
+        else [
+            "",
+            f"PARETO-OPTIMAL DESIGN OPTIONS ({sum(d['pareto'] for d in S.designs)} in the run, {in_programme} of them in "
+            "the programme)"
+            + (
+                ", WITH THE OTHER DESIGNS OF THE CONTINGENT PLANS"
+                if not all(d["pareto"] for d in options)
+                else ""
+            ),
+        ]
+    )
     for d in options:
         value = drill_package_outputs.value_of(d)
         out.append(
             f"  {d['design_id']}{'' if d['pareto'] else ' (contingent plan)'}: E {d['collar'][0]:.0f} N "
             f"{d['collar'][1]:.0f}, az {d['azimuth_grid']:.0f}, dip "
             f"{d['dip']:.0f}, {d['length']:.0f} m; hit {num(d['row'].get('hit_fraction')):.2f}; entry p50 "
-            f"{d['entry'][1]:.1f} m, exit p50 {d['exit'][1]:.1f} m"
+            f"{fmt_q(d['entry'][1:2], '.1f')} m, exit p50 {fmt_q(d['exit'][1:2], '.1f')} m"
             + (f"; {drill_package_outputs.value_brief(value)}" if value else "")
         )
     out += drill_package_outputs.contingent_plan_lines(S)
