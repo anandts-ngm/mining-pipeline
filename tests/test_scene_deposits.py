@@ -28,7 +28,9 @@ CHARGEABLE = ((9, 15), (2, 13), (3, 9))
 LICENCE = box(WEST + 100, SOUTH + 100, WEST + 900, SOUTH + 900)
 PRIORS = {"porphyry_cu_mo": 0.25, "cu_au_skarn": 0.25, "barren_lithology": 0.5}
 #: The chargeable body's evidence favours the porphyry over barren ground, the magnetic body's
-#: barren ground.
+#: barren ground. Inside the intrusion is the felsic host read again (the catalogue scores the
+#: band given the host), so the porphyry's lead rests on the host, the conductive split and the
+#: magnetite-destructive halo beside it.
 LEVELS = {
     "G01-SCALAR-01": {
         "magnetic": ["direct"],
@@ -37,6 +39,7 @@ LEVELS = {
     },
     "IP3D-01": {
         "ip": ["chargeable_conductive"],
+        "magnetic": ["halo"],
         "host_rock": ["felsic_intrusive"],
         "intrusion_proximity": ["inside"],
     },
@@ -56,7 +59,7 @@ def _hypotheses(tmp_path: Path, magnetic: Path, chargeable: Path) -> Path:
 
 
 #: The opening threshold the test view declares: the chargeable body's drafted evidence gives a
-#: Bayes factor of 4.2, short of the standard's 20.
+#: Bayes factor of 5.4, short of the standard's 20.
 OPENING = 4.0
 
 
@@ -69,7 +72,7 @@ def _spec(tmp_path: Path) -> Path:
     declared = json.loads(spec.read_text(encoding="utf-8"))
     declared["deposit_body_opening_bayes_factor"] = OPENING
     declared["standard_exceptions"]["deposit_body_opening_bayes_factor"] = (
-        "the synthetic run's drafted evidence gives a factor of 4.2"
+        "the synthetic run's drafted evidence gives a factor of 5.4"
     )
     spec.write_text(json.dumps(declared), encoding="utf-8")
     return spec
@@ -142,9 +145,9 @@ def test_the_view_draws_the_ranked_bodies_and_opens_where_the_evidence_reaches_i
     assert deposit["model"] == "ip: IP_3D:IP3D" and deposit["body"] == "IP3D-01"
     assert deposit["cells"] == 4 * 12 * 7 and deposit["volume_m3"] == pytest.approx(336 * CELL**3)
     assert deposit["leading"]["model"] == deposit["top"]["model"] == "porphyry_cu_mo"
-    assert deposit["leading"]["factor_text"] == "4.2"
-    assert deposit["leading"]["relative_weight"] == pytest.approx(0.6377, abs=1e-4)
-    assert deposit["barren_weight"] == pytest.approx(0.3014, abs=1e-4)
+    assert deposit["leading"]["factor_text"] == "5.4"
+    assert deposit["leading"]["relative_weight"] == pytest.approx(0.6796, abs=1e-4)
+    assert deposit["barren_weight"] == pytest.approx(0.2524, abs=1e-4)
     assert [item["model"] for item in deposit["models"]] == [
         "porphyry_cu_mo", "barren_lithology", "cu_au_skarn"
     ]  # fmt: skip
@@ -491,7 +494,7 @@ def test_the_page_lists_the_bodies_by_rank_opens_the_strong_and_describes_each(t
     assert "error" not in result, result
     assert result["glError"] == 0
     assert result["group"] == "Deposit hypotheses"
-    assert result["rows"][0].startswith("#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.64")
+    assert result["rows"][0].startswith("#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68")
     assert result["rows"][1].startswith("#2 G01-SCALAR-01 · Cu(-Au-Mo) skarn · weight 0.03")
     assert [checked for _, checked in result["ticks"]] == [True, False]
     assert result["inGeophysics"] == []
@@ -505,15 +508,15 @@ def test_the_page_lists_the_bodies_by_rank_opens_the_strong_and_describes_each(t
     assert result["magneticAfter"] == [pytest.approx(0.4)] * len(magnetic)
     assert result["chargeableAfter"] == [False, [1] * len(chargeable)]
     assert result["labels"] == [
-        ["#1 Porphyry Cu-Mo", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.64"]
+        ["#1 Porphyry Cu-Mo", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68"]
     ]
     assert "Deposit-hypothesis bodies (1)" in result["legend"]
     for words in (
         "Deposit-hypothesis body",
         "1 of 2 in its area",
         "Bayes factor against barren ground",
-        "4.2",
-        "0.64",
+        "5.4",
+        "0.68",
         "reference (1)",
         "ip: IP_3D:IP3D",
         "hypotheses",
