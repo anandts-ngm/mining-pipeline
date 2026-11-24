@@ -50,9 +50,10 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 from typing import IO, Any, Protocol
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -65,6 +66,7 @@ from mining_pipeline.core.datasets.scene_transport import (
 from mining_pipeline.engine.storage.run_manifest import load_run_manifest
 from mining_pipeline.engine.storage.run_storage import RunLayout
 from mining_pipeline.products.scene_update import scene_links
+from mining_pipeline.products.site_page import RANKING, page_marks
 
 PAGE = "index.html"
 MANIFEST = "site.json"
@@ -105,6 +107,11 @@ class Shelf:
 
 VIEWS = Shelf("releases", "public")
 DOCUMENTS = Shelf("documents", "public/documents")
+#: An area ranking's page (``interpretation.area-ranking``), served at ``/ranking/<name>/``: one
+#: page across licences, beside their views and documents.
+RANKINGS = Shelf("rankings", "public/ranking")
+#: The shelf each mark a static page carries (``site_page.page_head``) puts it on.
+PAGE_SHELVES = {RANKING: RANKINGS}
 
 
 def licence_path(name: str) -> str:
@@ -113,9 +120,11 @@ def licence_path(name: str) -> str:
             f"not a licence name for the site's paths (lower-case words joined by hyphens): "
             f"{name!r}"
         )
-    # The documents' links have a folder of that name beside the licences' links.
+    # The documents' and the rankings' links have folders of these names beside the licences'.
     if name == PurePosixPath(DOCUMENTS.links).name:
         raise ValueError(f"{name!r} is the site's folder of documents, not a licence name")
+    if name == PurePosixPath(RANKINGS.links).name:
+        raise ValueError(f"{name!r} is the site's folder of rankings, not a licence name")
     return name
 
 
@@ -293,15 +302,9 @@ def _licence_names(scene: Mapping[str, Any]) -> dict[str, str]:
     return names
 
 
-def sealed_view(run_folder: Path, artifact: str | None = None) -> SealedView:
-    """The 3-D view of a finished run whose seals verify, with every file the page needs.
-
-    ``artifact`` is the page's path in the run (``phases/<id>/...html``); without it the run
-    must hold exactly one sealed page with an embedded scene. The page is published as
-    ``index.html`` in a folder that mirrors the page's own folder, so its relative links keep
-    working: the asset scripts it loads and the local files it links to are included, and each
-    must be a sealed file of the run inside the page's folder.
-    """
+def _sealed_run(run_folder: Path):
+    """A finished run's layout, manifest and sealed files (by run-relative path, with their phase
+    and seal), its seals verified."""
 
     folder = Path(run_folder).resolve()
     if not (folder / "run_manifest.json").is_file() or not (folder / "phases").is_dir():
@@ -316,46 +319,42 @@ def sealed_view(run_folder: Path, artifact: str | None = None) -> SealedView:
     sealed = {item.path: (phase, item) for phase in completed for item in phase.sealed_files}
     if not sealed:
         raise ValueError(f"run {layout.run_id} has no completed sealed phase")
-    if artifact is None:
-        pages = [
-            path
-            for path in sorted(sealed)
-            if path.lower().endswith(".html") and _holds_scene(layout.run_dir / path)
-        ]
-        if len(pages) != 1:
-            raise ValueError(
-                f"run {layout.run_id} holds {len(pages)} sealed 3-D view pages "
-                f"({', '.join(pages) or 'none'}); name one with --artifact"
-            )
-        artifact = pages[0]
-    elif artifact not in sealed or not artifact.lower().endswith(".html"):
-        raise ValueError(f"{artifact} is not a sealed HTML page of run {layout.run_id}")
+    return layout, manifest, sealed
+
+
+def _release(
+    run, artifact: str, assets, links, names: Mapping[str, str], what: str = "view"
+) -> SealedView:
+    """The release of the page ``artifact`` of ``run`` (:func:`_sealed_run`): the page as
+    ``index.html`` and the ``assets`` (paths) it loads and the local ``links`` (relative to the
+    page) it opens, each a sealed file of the run inside the page's folder."""
+
+    layout, manifest, sealed = run
     phase = sealed[artifact][0]
     page = (layout.run_dir / artifact).resolve()
     base = page.parent
-    scene = read_scene_payload(page, hydrate=False)
     needed: dict[Path, str] = {page: PAGE}
 
     def include(path: Path, link: str) -> None:
         path = path.resolve()
         if not path.is_relative_to(base):
             raise ValueError(
-                f"the view links outside its own folder, which a site cannot serve: {link}"
+                f"the {what} links outside its own folder, which a site cannot serve: {link}"
             )
         name = served_name(path.relative_to(base).as_posix())
         if path != page and name == PAGE:
-            raise ValueError(f"the view's folder holds its own {PAGE}, which the page replaces")
+            raise ValueError(f"the {what}'s folder holds its own {PAGE}, which the page replaces")
         needed.setdefault(path, name)
 
-    for path in scene_asset_dependencies(scene, base):
+    for path in assets:
         include(path, path.name)
-    for link, _kind in scene_links(scene):
+    for link in links:
         target = (base / link).resolve()
         if not target.exists():
-            raise ValueError(f"the view links to a missing file: {link}")
+            raise ValueError(f"the {what} links to a missing file: {link}")
         if target.is_dir():
             if target == base:
-                raise ValueError(f"the view links to its whole folder ({link}); name the files")
+                raise ValueError(f"the {what} links to its whole folder ({link}); name the files")
             for path in sorted(item for item in target.rglob("*") if item.is_file()):
                 include(path, link)
         else:
@@ -364,7 +363,7 @@ def sealed_view(run_folder: Path, artifact: str | None = None) -> SealedView:
     for path, name in sorted(needed.items(), key=lambda item: (item[1] != PAGE, item[1])):
         relative = path.relative_to(layout.run_dir.resolve()).as_posix()
         if relative not in sealed:
-            raise ValueError(f"the view needs {relative}, which run {layout.run_id} did not seal")
+            raise ValueError(f"the {what} needs {relative}, which run {layout.run_id} did not seal")
         record = sealed[relative][1]
         files.append(ViewFile(name, path, record.sha256, record.size_bytes))
     return SealedView(
@@ -376,8 +375,133 @@ def sealed_view(run_folder: Path, artifact: str | None = None) -> SealedView:
         page=artifact,
         qaqc_pending=phase.qaqc_pending,
         files=tuple(files),
-        names=_licence_names(scene),
+        names=names,
     )
+
+
+def _scene_pages(run) -> list[str]:
+    layout, _manifest, sealed = run
+    return [
+        path
+        for path in sorted(sealed)
+        if path.lower().endswith(".html") and _holds_scene(layout.run_dir / path)
+    ]
+
+
+def _view_of(run, artifact: str | None) -> SealedView:
+    layout, _manifest, sealed = run
+    if artifact is None:
+        pages = _scene_pages(run)
+        if len(pages) != 1:
+            raise ValueError(
+                f"run {layout.run_id} holds {len(pages)} sealed 3-D view pages "
+                f"({', '.join(pages) or 'none'}); name one with --artifact"
+            )
+        artifact = pages[0]
+    elif artifact not in sealed or not artifact.lower().endswith(".html"):
+        raise ValueError(f"{artifact} is not a sealed HTML page of run {layout.run_id}")
+    page = (layout.run_dir / artifact).resolve()
+    base = page.parent
+    scene = read_scene_payload(page, hydrate=False)
+    links = [link for link, _kind in scene_links(scene)]
+    return _release(
+        run, artifact, scene_asset_dependencies(scene, base), links, _licence_names(scene)
+    )
+
+
+def sealed_view(run_folder: Path, artifact: str | None = None) -> SealedView:
+    """The 3-D view of a finished run whose seals verify, with every file the page needs.
+
+    ``artifact`` is the page's path in the run (``phases/<id>/...html``); without it the run
+    must hold exactly one sealed page with an embedded scene. The page is published as
+    ``index.html`` in a folder that mirrors the page's own folder, so its relative links keep
+    working: the asset scripts it loads and the local files it links to are included, and each
+    must be a sealed file of the run inside the page's folder.
+    """
+
+    return _view_of(_sealed_run(run_folder), artifact)
+
+
+class _Links(HTMLParser):
+    """The local relative targets of a page's ``href`` and ``src`` attributes, decoded: no
+    address with a scheme or a host, none from the site's root and no anchor alone."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.found: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        for key, value in attrs:
+            if key not in ("href", "src") or not value:
+                continue
+            parts = urlsplit(value)
+            if parts.scheme or parts.netloc or not parts.path or parts.path.startswith("/"):
+                continue
+            self.found.append(unquote(parts.path))
+
+
+def _marked_pages(run) -> list[str]:
+    layout, _manifest, sealed = run
+    return [
+        path
+        for path in sorted(sealed)
+        if path.lower().endswith(".html")
+        and page_marks((layout.run_dir / path).read_text(encoding="utf-8", errors="replace"))[0]
+        in PAGE_SHELVES
+    ]
+
+
+def _page_of(run, artifact: str | None) -> tuple[SealedView, Shelf]:
+    layout, _manifest, sealed = run
+    if artifact is None:
+        pages = _marked_pages(run)
+        if len(pages) != 1:
+            raise ValueError(
+                f"run {layout.run_id} holds {len(pages)} sealed pages marked for a shelf "
+                f"({', '.join(pages) or 'none'}); name one with --artifact"
+            )
+        artifact = pages[0]
+    elif artifact not in sealed or not artifact.lower().endswith(".html"):
+        raise ValueError(f"{artifact} is not a sealed HTML page of run {layout.run_id}")
+    text = (layout.run_dir / artifact).read_text(encoding="utf-8")
+    mark, names = page_marks(text)
+    if mark is None or mark not in PAGE_SHELVES:
+        raise ValueError(f"{artifact} is marked for no shelf of the site")
+    for name in names.values():
+        # The names are written into the site's manifest.
+        if not name.isprintable():
+            raise ValueError(f"the page's name cannot be published as it is: {name!r}")
+    links = _Links()
+    links.feed(text)
+    return _release(run, artifact, (), links.found, names, what="page"), PAGE_SHELVES[mark]
+
+
+def sealed_page(run_folder: Path, artifact: str | None = None) -> tuple[SealedView, Shelf]:
+    """A finished run's static page marked for a shelf of its own (``site_page.page_head``: an
+    area ranking's page), with every local file it links to, and the shelf it goes on.
+
+    Without ``artifact`` the run must hold exactly one sealed page so marked. The page is
+    published as ``index.html``, its links kept as they are: each must be a sealed file of the
+    run inside the page's folder.
+    """
+
+    return _page_of(_sealed_run(run_folder), artifact)
+
+
+def sealed_release(run_folder: Path, artifact: str | None = None) -> tuple[SealedView, Shelf]:
+    """What ``site publish`` copies from a run and the shelf it goes on: the run's 3-D view, or,
+    where the run holds no 3-D view, the one page it marks for a shelf of its own."""
+
+    run = _sealed_run(run_folder)
+    layout = run[0]
+    if artifact is not None:
+        page = layout.run_dir / artifact
+        if page.is_file() and not _holds_scene(page) and page_marks(page.read_text("utf-8"))[0]:
+            return _page_of(run, artifact)
+        return _view_of(run, artifact), VIEWS
+    if not _scene_pages(run) and _marked_pages(run):
+        return _page_of(run, None)
+    return _view_of(run, None), VIEWS
 
 
 @dataclass(frozen=True)
@@ -392,13 +516,17 @@ class LicenceState:
 
 @dataclass(frozen=True)
 class SiteState:
-    """What the site folder holds: each licence's views and documents, and the free space."""
+    """What the site folder holds: each licence's views and documents, each ranking page (by its
+    name on the site), and the free space."""
 
     licences: Mapping[str, LicenceState]
     free_bytes: int
     documents: Mapping[str, LicenceState] = field(default_factory=dict)
+    rankings: Mapping[str, LicenceState] = field(default_factory=dict)
 
     def shelf(self, shelf: Shelf = VIEWS) -> Mapping[str, LicenceState]:
+        if shelf == RANKINGS:
+            return self.rankings
         return self.documents if shelf == DOCUMENTS else self.licences
 
     def licence(self, name: str, shelf: Shelf = VIEWS) -> LicenceState:
@@ -476,13 +604,15 @@ def site_front(
     site: WebSite,
     licences: Mapping[str, LicenceState],
     documents: Mapping[str, LicenceState] | None = None,
+    rankings: Mapping[str, LicenceState] | None = None,
 ) -> SiteFront:
-    """The manifest and front page of a site showing ``licences`` and their ``documents``.
+    """The manifest and front page of a site showing ``licences``, their ``documents`` and its
+    ``rankings``.
 
     Each licence with a release shown is listed, in the order of its path, with the names, run
     and time its release's record holds, and the documents its documents release lists when one
-    is shown. The site opens on the inventory's ``default_licence`` when that licence is shown,
-    else on the first listed.
+    is shown; each ranking page shown is listed under ``rankings`` the same way. The site opens
+    on the inventory's ``default_licence`` when that licence is shown, else on the first listed.
     """
 
     listed: list[dict[str, Any]] = []
@@ -512,6 +642,9 @@ def site_front(
         "default": opening["licence"],
         "licences": listed,
     }
+    pages = _rankings_entries(rankings or {})
+    if pages:
+        manifest["rankings"] = pages
     path, name = opening["path"], html.escape(opening["names"]["en"])
     page = (
         '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">\n'
@@ -520,6 +653,27 @@ def site_front(
         f'<body><p><a href="{path}">{name}</a></p></body></html>\n'
     )
     return SiteFront(manifest, page)
+
+
+def _rankings_entries(rankings: Mapping[str, LicenceState]) -> list[dict[str, Any]]:
+    """Each ranking page shown, in the order of its name: its path, names, release and run."""
+
+    listed = []
+    for name in sorted(item for item, state in rankings.items() if state.current):
+        record = rankings[name].record or {}
+        names = {str(key): str(value) for key, value in (record.get("names") or {}).items()}
+        names.setdefault("en", name)
+        listed.append(
+            {
+                "name": name,
+                "path": RANKINGS.path(name),
+                "names": names,
+                "release": rankings[name].current,
+                "run_id": record.get("run_id"),
+                "published_at": record.get("published_at"),
+            }
+        )
+    return listed
 
 
 def _documents_entry(licence: str, state: LicenceState) -> dict[str, Any]:
@@ -564,9 +718,13 @@ def front_with(
 ) -> SiteFront:
     """The site's front once ``release`` of ``licence`` is shown on ``shelf``."""
 
-    views, documents = dict(state.licences), dict(state.documents)
-    (documents if shelf == DOCUMENTS else views)[licence] = LicenceState(release, record=record)
-    return site_front(target.site, views, documents)
+    shelves = {
+        VIEWS: dict(state.licences),
+        DOCUMENTS: dict(state.documents),
+        RANKINGS: dict(state.rankings),
+    }
+    shelves[shelf][licence] = LicenceState(release, record=record)
+    return site_front(target.site, shelves[VIEWS], shelves[DOCUMENTS], shelves[RANKINGS])
 
 
 def _only_licence(state: SiteState, target: SiteTarget, shelf: Shelf = VIEWS) -> str:
@@ -636,21 +794,25 @@ def publish(
     licence: str | None = None,
     now: datetime | None = None,
     dry_run: bool = False,
+    shelf: Shelf = VIEWS,
 ) -> dict[str, Any]:
-    """Copy ``view`` into a new release of ``licence``, check it against the seal and show it.
+    """Copy ``view`` into a new release of ``licence`` on ``shelf``, check it against the seal
+    and show it.
 
-    The licence's path is given, or else made from the view's own licence name.
+    The licence's path (a ranking page's name on the site, on ``RANKINGS``) is given, or else
+    made from the view's own name in English.
     """
 
     moment = (now or datetime.now(UTC)).astimezone(UTC)
     licence = licence_path(licence) if licence else licence_slug(view.names.get("en", ""))
     release = release_name(f"{moment:%Y%m%dT%H%M%SZ}_{view.run_id}")
     state = server.state()
-    remove = plan_release(target, state, licence, release, view.size_bytes)
+    remove = plan_release(target, state, licence, release, view.size_bytes, shelf)
     report: dict[str, Any] = {
         "site": target.site.name,
+        "shelf": shelf.folder,
         "licence": licence,
-        "url": target.site.licence_url(licence),
+        "url": target.site.licence_url(licence, shelf),
         "server": f"{target.user}@{target.address}:{target.site.root}",
         "release": release,
         "run_id": view.run_id,
@@ -659,13 +821,13 @@ def publish(
         "qaqc_pending": view.qaqc_pending,
         "files": len(view.files),
         "bytes": view.size_bytes,
-        "previous": state.licence(licence).current,
+        "previous": state.licence(licence, shelf).current,
         "removes": remove,
         "dry_run": dry_run,
     }
     if dry_run:
         return report
-    expected = upload_release(target, server, licence, release, view.files)
+    expected = upload_release(target, server, licence, release, view.files, shelf)
     record = {
         "release": release,
         "licence": licence,
@@ -680,8 +842,8 @@ def publish(
         "qaqc_pending": view.qaqc_pending,
         "files": expected,
     }
-    front = front_with(target, state, licence, release, record)
-    server.activate(licence, release, record, remove, front)
+    front = front_with(target, state, licence, release, record, shelf)
+    server.activate(licence, release, record, remove, front, shelf)
     return report
 
 
@@ -734,7 +896,7 @@ def refresh(target: SiteTarget, server: SiteServer) -> dict[str, Any]:
     """
 
     state = server.state()
-    front = site_front(target.site, state.licences, state.documents)
+    front = site_front(target.site, state.licences, state.documents, state.rankings)
     server.refresh(front)
     return {
         "site": target.site.name,
@@ -777,18 +939,28 @@ def status(target: SiteTarget, server: SiteServer, licence: str | None = None) -
         if state.licence(name, DOCUMENTS).entries:
             documents = _documents_status(target, name, state.licence(name, DOCUMENTS))
             licences[name]["documents"] = documents
+    rankings = {
+        name: {
+            "url": target.site.licence_url(name, RANKINGS),
+            "shown": held.current,
+            "shown_record": held.record,
+            "releases": list(held.releases),
+        }
+        for name, held in sorted(state.rankings.items())
+    }
     return {
         "site": target.site.name,
         "url": target.site.url,
         "server": f"{target.user}@{target.address}:{target.site.root}",
         "default": site_front(target.site, shown).manifest["default"] if shown else None,
         "licences": licences,
+        "rankings": rankings,
         "free_bytes": state.free_bytes,
     }
 
 
-# The site's root holds a folder per shelf (releases/<licence>/, documents/<licence>/) and
-# public/; anything else in a shelf's folder (a release left at the top of releases/ by an earlier
+# The site's root holds a folder per shelf (releases/<licence>/, documents/<licence>/,
+# rankings/<name>/) and public/; anything else in a shelf's folder (a release left at the top of releases/ by an earlier
 # layout) is listed but not read as a licence. Each line of a shelf starts with its folder's name.
 _STATE_SCRIPT = """\
 set -eu
@@ -840,7 +1012,7 @@ ln -sfn -- {back}/{folder}/{licence}/{release} {links}/.{licence}.new
 mv -T -- {links}/.{licence}.new {links}/{licence}
 """
 
-SHELVES = (VIEWS, DOCUMENTS)
+SHELVES = (VIEWS, DOCUMENTS, RANKINGS)
 
 
 def _state_script(root: str) -> str:
@@ -1002,6 +1174,7 @@ class SshServer:
             licences=_shelf_state(VIEWS, lines[VIEWS.folder]),
             free_bytes=free_bytes,
             documents=_shelf_state(DOCUMENTS, lines[DOCUMENTS.folder]),
+            rankings=_shelf_state(RANKINGS, lines[RANKINGS.folder]),
         )
 
     def record(self, licence: str, release: str, shelf: Shelf = VIEWS) -> dict[str, Any] | None:

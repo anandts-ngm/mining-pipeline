@@ -43,14 +43,17 @@ from mining_pipeline.core.interpretation.area_ranking import (
     DIVERGENCE_BASIS,
     FAMILY_BASIS,
     NULL_BASIS,
+    PRIOR_FLAG_BASIS,
+    PRIOR_FLAG_WORDS,
     RANK_BASIS,
     TIE_BASIS,
+    TRACE_BASIS,
 )
 from mining_pipeline.core.interpretation.deposit_maps import FAMILIES
-from mining_pipeline.products import color_ramps, map_sheets, package_outputs, sheet_package
+from mining_pipeline.products import map_sheets, package_outputs, sheet_package
 from mining_pipeline.products.deposit_hypotheses import factor_text
-from mining_pipeline.products.deposit_value import decision_colours
-from mining_pipeline.products.site_page import PAGE_STYLE, both
+from mining_pipeline.products.deposit_value import HATCHED, decision_colours, decision_style
+from mining_pipeline.products.site_page import PAGE_STYLE, RANKING, both, page_head
 
 __all__ = [
     "COLUMNS",
@@ -78,25 +81,39 @@ COLUMNS = (
     "value_p50_usd", "value_p90_usd", "p_economic_low", "p_economic_high", "weight_not_valued",
     "decision", "decision_basis", "ranked_first", "leading_model", "leading_label",
     "leading_weight", "leading_bayes_factor", "barren_weight", "kl_posterior_prior_nats",
-    "kl_ceiling_nats", "families_observed", "families", "drill_run", "persistence_bar",
+    "kl_ceiling_nats", "kl_share_of_ceiling", "rests_on_prior", "prior_flag",
+    "families_observed", "families", "drill_run", "persistence_bar",
     "persistence_max", "persistence_lower_max", "target_volumes", "target_volume_m3",
     "undecided_volumes", "programme_holes", "target_model_test", "targets_falsified",
     "deposit_types_renewed", "drill_statement", "hole_value_run", "holes_valued", "best_hole",
     "best_hole_class", "best_value_of_information_usd", "best_hole_cost_usd",
-    "best_information_per_cost", "holes_drilled", "holes", "leading_log_bayes_factor_vs_null",
-    "leading_below_null", "leading_falsified_over_licence", "holes_favour", "lacks",
+    "best_information_per_cost", "holes_drilled", "holes", "holes_also_in",
+    "leading_log_bayes_factor_vs_null", "leading_below_null", "leading_falsified_over_licence",
+    "holes_favour", "lacks",
 )  # fmt: skip
 #: The fields of the GeoPackage's ``areas`` layer, beside its label and geometry.
 LAYER_COLUMNS = (
     "rank", "rank_in_licence", "licence", "area", "decision", "value_mean_usd", "value_p10_usd",
     "value_p90_usd", "p_economic_low", "p_economic_high", "leading_label", "leading_weight",
     "leading_bayes_factor", "barren_weight", "kl_posterior_prior_nats", "kl_ceiling_nats",
-    "families_observed", "target_volumes", "persistence_max", "holes_drilled",
-    "best_information_per_cost", "lacks",
+    "kl_share_of_ceiling", "prior_flag", "families_observed", "target_volumes",
+    "persistence_max", "holes_drilled", "best_information_per_cost", "lacks",
 )  # fmt: skip
 #: The decision of an area its licence's runs do not value.
 NOT_RANKED = "not ranked"
 NOT_RANKED_COLOUR = "#bdbdbd"
+#: The prior flag's words on the page (``PRIOR_FLAG_WORDS``), in Mongolian.
+PRIOR_FLAG_MONGOLIAN = "голчлон априори таамаглалд тулгуурласан; өгөгдөл үүнийг бага хөдөлгөсөн"
+#: The flag under a flagged area's label on the map sheet, short so labels keep clear of their
+#: neighbours; the sheet's note beside the legend gives it in full.
+PRIOR_SHORT = "rests on priors"
+
+
+def _on_prior(row: Mapping[str, Any]) -> bool:
+    flagged = row.get("rests_on_prior")
+    return flagged is True or str(flagged).lower() == "true"
+
+
 #: The go rule's decisions on the page, as their words.
 DECISION_MONGOLIAN = {
     "go": "тийм",
@@ -294,6 +311,10 @@ def _holes_words(row: Mapping[str, Any]) -> Words:
     model, _, count = _text(row.get("holes_favour")).partition(" (")
     english = [f"{int(drilled)} ({holes}); favour {model} ({count}"]
     mongolian = [f"{int(drilled)} ({holes}); {model}-г дэмжинэ ({count.replace(' of ', '/')}"]
+    shared = _text(row.get("holes_also_in"))
+    if shared:
+        english.append(f"also in another area: {shared}")
+        mongolian.append(f"өөр талбайд мөн орсон: {shared}")
     total = _number(row.get("leading_log_bayes_factor_vs_null"))
     if math.isfinite(total):
         english.append(f"leading model {total:+.1f} log against the null")
@@ -302,6 +323,19 @@ def _holes_words(row: Mapping[str, Any]) -> Words:
             english[-1] += ", falsified over the licence"
             mongolian[-1] += ", тусгай зөвшөөрлийн хэмжээнд үгүйсгэгдсэн"
     return "; ".join(english), "; ".join(mongolian)
+
+
+def _prior_words(row: Mapping[str, Any]) -> Words:
+    share = _number(row.get("kl_share_of_ceiling"))
+    if not math.isfinite(share):
+        return map_sheets.MISSING, map_sheets.MISSING
+    moved = f"{share:.0%} of the most it could move"
+    if _on_prior(row):
+        return f"{PRIOR_FLAG_WORDS} ({moved})", f"{PRIOR_FLAG_MONGOLIAN} ({share:.0%})"
+    return (
+        f"the data have moved its weights ({moved})",
+        f"өгөгдөл жинг нь хөдөлгөсөн (боломжит хэмжээний {share:.0%})",
+    )
 
 
 def _next_hole_words(row: Mapping[str, Any]) -> Words:
@@ -326,10 +360,16 @@ def _frame(rows: Sequence[Mapping[str, Any]], columns: Sequence[str]) -> pd.Data
     return pd.DataFrame([dict(row) for row in rows], columns=list(columns))
 
 
-def _methods(epsg: int) -> pd.DataFrame:
+def _methods(epsg: int, prior_flag_share: float) -> pd.DataFrame:
     statements = [
         ("Rule", RANK_BASIS),
         ("Ties", TIE_BASIS),
+        (
+            "Rests mostly on prior assumptions",
+            f"{PRIOR_FLAG_BASIS} The share is {prior_flag_share:g}: an area is flagged "
+            f'"{PRIOR_FLAG_WORDS}" where its divergence is below {prior_flag_share:g} of its '
+            "ceiling (kl_share_of_ceiling, rests_on_prior).",
+        ),
         (
             "Value before drilling",
             "Each area's mean, P10, P50 and P90 conditional value, its P(economic) bounds, the "
@@ -355,6 +395,7 @@ def _methods(epsg: int) -> pd.DataFrame:
             "(07_holdout/Target_Model_Test.json) and whether its deposit types were renewed, as "
             "core.drilling.no_hole reads them for the drill package.",
         ),
+        ("Holes in an area", TRACE_BASIS),
         ("Drilled holes", NULL_BASIS),
         (
             "Next hole",
@@ -381,8 +422,9 @@ def _methods(epsg: int) -> pd.DataFrame:
             "licence in its own coordinate system, at one scale east and north. Areas are filled "
             "in the deposit-value package's decision colours, a no-go area also hatched on the "
             "map sheet, and every area is labelled with its decision on the sheet and in the "
-            "QGIS project, since undecided and no-go are not told apart by colour for a "
-            "protanope.",
+            "QGIS project, so the decision is never read from colour alone; the colours are "
+            "Okabe and Ito's colour-universal-design blue, orange and vermillion, which readers "
+            "with protan or deutan colour vision tell apart.",
         ),
         ("Qualification", QUALIFICATION),
     ]
@@ -411,8 +453,7 @@ def _layer(rows, outlines, epsg: int):
     frames = []
     for licence, area, geometry, own in outlines:
         row = found[licence, area]
-        # The label names the decision as well as the rank, since two of the decision colours
-        # are not told apart by a colour-blind reader.
+        # The label names the decision as well as the rank, so it is never read from colour alone.
         label = f"{_label(row)} ({_decision(row)})"
         frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
             [{"label": label, **{column: row.get(column) for column in LAYER_COLUMNS}}],
@@ -423,7 +464,7 @@ def _layer(rows, outlines, epsg: int):
     if not frames:
         return gpd.GeoDataFrame(geometry=[], crs=f"EPSG:{epsg}")  # ty: ignore[no-matching-overload]
     layer = pd.concat(frames, ignore_index=True)
-    words = ("label", "licence", "area", "decision", "leading_label", "lacks")
+    words = ("label", "licence", "area", "decision", "leading_label", "prior_flag", "lacks")
     for column in LAYER_COLUMNS:
         if column in words:
             layer[column] = layer[column].fillna("").astype(str)
@@ -434,14 +475,7 @@ def _layer(rows, outlines, epsg: int):
 
 
 def _style() -> str:
-    from mining_pipeline.products.qgis_project import categorized_qml, polygon_fill
-
-    categories = []
-    for decision, colour in _colours().items():
-        red, green, blue = (int(round(255 * part)) for part in color_ramps.hex_to_rgb(colour))
-        fill = polygon_fill(f"{red},{green},{blue},110", f"{red},{green},{blue},255", 0.5)
-        categories.append((decision, decision, fill))
-    return categorized_qml("decision", categories, geometry_type=2)
+    return decision_style(_colours(), width_mm=0.5)
 
 
 # ---- the map sheet ----------------------------------------------------------------------------
@@ -498,7 +532,7 @@ def _map_sheet(project: str, rows, outlines) -> bytes:
                     alpha=0.45,
                     edgecolor=colour,
                     linewidth=1.5,
-                    hatch="////" if decision == "no-go" else None,
+                    hatch="////" if decision == HATCHED else None,
                     zorder=3,
                 )
             # Above the area rather than on it, so a small area's fill stays in sight.
@@ -506,7 +540,7 @@ def _map_sheet(project: str, rows, outlines) -> bytes:
             axes.text(
                 (west + east) / 2,
                 north + 0.01 * (frame[3] - frame[2]),
-                f"{_label(row)}\n{decision}",
+                f"{_label(row)}\n{decision}" + (f"\n{PRIOR_SHORT}" if _on_prior(row) else ""),
                 ha="center",
                 va="bottom",
                 fontsize=7.5,
@@ -522,7 +556,7 @@ def _map_sheet(project: str, rows, outlines) -> bytes:
             facecolor=colour,
             edgecolor=colour,
             alpha=0.45,
-            hatch="////" if decision == "no-go" else None,
+            hatch="////" if decision == HATCHED else None,
             label=decision,
         )
         for decision, colour in colours.items()
@@ -536,7 +570,19 @@ def _map_sheet(project: str, rows, outlines) -> bytes:
         title_fontsize=8.5,
         frameon=False,
     )
-    map_sheets.north_arrow(figure, x=0.92, y=0.40)
+    map_sheets.wrapped(
+        figure,
+        [
+            f'"{PRIOR_SHORT}": the area {PRIOR_FLAG_WORDS}. Its deposit-model weights are '
+            "still mostly the licence's priors, so its place is mostly what they give it."
+        ],
+        x=0.86,
+        y=0.62,
+        width=27,
+        bottom=0.42,
+        size=7,
+    )
+    map_sheets.north_arrow(figure, x=0.92, y=0.28)
     map_sheets.footer(
         figure,
         "Rank 1 is the highest mean conditional value before drilling, read from each "
@@ -575,6 +621,7 @@ def _page(project, stem, rows, licences, translations, status, files) -> str:
         both("Leading deposit model (weight, Bayes factor)", "Тэргүүлэх ордын загвар (жин, Байесийн фактор)"),
         both("Barren ground's relative weight", "Хүдэржилтгүй чулуулгийн харьцангуй жин"),
         both("KL(posterior || prior), nats (ceiling)", "KL(апостериори || априори), нат (дээд хязгаар)"),
+        both("Data or prior assumptions?", "Өгөгдөл үү, априори таамаглал уу?"),
         both("Families of evidence", "Нотолгооны бүлгүүд"),
         both("Drill calculation", "Өрөмдлөгийн тооцоо"),
         both("Drilled holes", "Өрөмдсөн цооног"),
@@ -603,6 +650,7 @@ def _page(project, stem, rows, licences, translations, status, files) -> str:
             _fraction(row.get("barren_weight")),
             f"{_fraction(row.get('kl_posterior_prior_nats'), 3)} "
             f"({_fraction(row.get('kl_ceiling_nats'))})",
+            _both_words(_prior_words(row)),
             _both_words(_families_words(row)),
             _both_words(_drill_words(row)),
             _both_words(_holes_words(row)),
@@ -642,7 +690,8 @@ def _page(project, stem, rows, licences, translations, status, files) -> str:
         '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f"<title>{html.escape(project)}</title>\n"
-        f"<style>{PAGE_STYLE}td{{font-size:13px}}img{{max-width:100%;margin-top:12px}}</style>"
+        + page_head(RANKING, {"en": project, "mn": title})
+        + f"<style>{PAGE_STYLE}td{{font-size:13px}}img{{max-width:100%;margin-top:12px}}</style>"
         "</head>\n"
         f"<body><h1>{html.escape(project)}</h1>\n"
         f'<p class="mn" lang="mn">{html.escape(title)}</p>\n'
@@ -682,8 +731,9 @@ def _summary(project, status, rows, licences) -> str:
     lines += [
         "| Rank | Licence | Area | Mean (USD M) | P10-P90 (USD M) | P(economic) | Decision | "
         "Leading deposit model (weight, Bayes factor) | Barren weight | KL nats (ceiling) | "
-        "Families | Drill calculation | Drilled holes | Next hole | Lacks |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "Data or prior assumptions | Families | Drill calculation | Drilled holes | Next hole | "
+        "Lacks |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in rows:
         rank = row.get("rank")
@@ -707,6 +757,7 @@ def _summary(project, status, rows, licences) -> str:
                     _fraction(row.get("barren_weight")),
                     f"{_fraction(row.get('kl_posterior_prior_nats'), 3)} "
                     f"({_fraction(row.get('kl_ceiling_nats'))})",
+                    _prior_words(row)[0],
                     _families_words(row)[0],
                     _drill_words(row)[0],
                     _holes_words(row)[0],
@@ -749,13 +800,16 @@ def write_ranking(
     outlines: Sequence[tuple[str, str, Any, int]],
     translations: Mapping[str, Mapping[str, str]],
     status: str,
+    prior_flag_share: float,
     provenance: tuple[Sequence[Any], Sequence[Any]],
 ) -> dict[str, Any]:
     """Write every output of the ranked ``rows`` to ``output/package`` and return the facts.
 
     ``outlines`` are ``(licence, area, geometry, epsg)``, each in its licence's coordinate
     system; ``licences`` each licence with the runs read and what it lacks; ``weights`` each
-    area's deposit models; ``holes`` each drilled hole placed in an area.
+    area's deposit models; ``holes`` each drilled hole in an area, once for each area its trace
+    crosses; ``prior_flag_share`` the share of its ceiling below which an area's divergence was
+    flagged (``rests_on_prior``), which every output says in words.
     """
 
     from mining_pipeline.products.workbooks import write_workbook
@@ -765,6 +819,7 @@ def write_ranking(
     folder.mkdir(parents=True, exist_ok=True)
     stem = f"{sheet_package.safe_name(project, 'Licences')}_Area_Ranking"
     runs, files = provenance
+    rows = [dict(row, prior_flag=PRIOR_FLAG_WORDS if _on_prior(row) else "") for row in rows]
     tables = {
         "area_ranking": _frame(rows, COLUMNS),
         "licences": _frame(
@@ -800,6 +855,7 @@ def write_ranking(
                 "licence",
                 "area",
                 "hole_id",
+                "areas_crossed",
                 "hole_favours",
                 "hole_bayes_factor_vs_barren",
                 "area_leading_model",
@@ -841,10 +897,12 @@ def write_ranking(
             "Licences": tables["licences"],
             "Weights": tables["area_weights"],
             "Holes": tables["holes"],
-            "Methods": _methods(epsg),
+            "Methods": _methods(epsg, prior_flag_share),
             "Sources": _sources(runs),
         },
-        wrapped=frozenset({"statement", "drill_statement", "decision_basis", "lacks"}),
+        wrapped=frozenset(
+            {"statement", "drill_statement", "decision_basis", "prior_flag", "lacks"}
+        ),
     )
     atomic_bytes(folder / f"{stem}_Map.png", _map_sheet(project, rows, outlines))
     links = [
@@ -878,6 +936,7 @@ def write_ranking(
             if math.isfinite(_number(row.get("value_mean_usd")))
             else None,
             "kl_posterior_prior_nats": row.get("kl_posterior_prior_nats"),
+            "rests_on_prior": row.get("rests_on_prior"),
             "families_observed": row.get("families_observed"),
             "lacks": row.get("lacks") or None,
         }
@@ -896,6 +955,10 @@ def write_ranking(
             "ties": TIE_BASIS,
             "divergence": DIVERGENCE_BASIS,
             "families": FAMILY_BASIS,
+            "prior_flag": PRIOR_FLAG_BASIS,
+            "prior_flag_share": prior_flag_share,
+            "prior_flag_words": PRIOR_FLAG_WORDS,
+            "holes_placed": TRACE_BASIS,
             "holes": NULL_BASIS,
         },
         "families": list(FAMILIES),

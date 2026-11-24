@@ -50,7 +50,16 @@ OPERATION = ScientificOperation(
     run_folder_inputs=INPUTS,
     native_spec=True,
     native_keys=frozenset(
-        {"project", "epsg", "licences", "translations", "archive_root", "provenance"}
+        {
+            "standard_exceptions",
+            "project",
+            "epsg",
+            "licences",
+            "translations",
+            "archive_root",
+            "provenance",
+            "prior_flag_share",
+        }
     ),
     native_sources=_sources,
     required_outputs=(

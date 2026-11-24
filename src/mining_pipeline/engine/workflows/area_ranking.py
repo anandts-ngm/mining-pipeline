@@ -45,11 +45,13 @@ class LicenceAreas(BaseModel):
 
 
 class AreaRankingSpec(BaseModel):
-    """The native specification: the ranking's title (``project``), the coordinate system of its
-    GeoPackage and QGIS project (``epsg``: licences in different UTM zones are drawn together
-    in one), the licences ranked with the areas expected of each, the names its page shows in
-    other languages (``translations``, ``{"mn": {English: Mongolian}}``, as a scene's are), and
-    the ``archive_root`` and ``provenance`` of the Sources."""
+    """The native specification, laid over the processing standard's section: the ranking's
+    title (``project``), the coordinate system of its GeoPackage and QGIS project (``epsg``:
+    licences in different UTM zones are drawn together in one), the licences ranked with the
+    areas expected of each, the names its page shows in other languages (``translations``,
+    ``{"mn": {English: Mongolian}}``, as a scene's are), the ``archive_root`` and ``provenance``
+    of the Sources, and from the standard the share of its ceiling below which an area's
+    divergence flags it as resting mostly on the priors (``prior_flag_share``)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -59,6 +61,8 @@ class AreaRankingSpec(BaseModel):
     translations: dict[str, dict[str, str]] = Field(default_factory=dict)
     archive_root: str | None = None
     provenance: tuple[ProvenanceRegister, ...] = ()
+    prior_flag_share: float = Field(gt=0, lt=1)
+    standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _each_licence_once(self):
@@ -195,10 +199,13 @@ VALUE_COLUMNS = (
 )
 
 
-def _licence_rows(entry: LicenceAreas, *, run, value, check, drills, hole_values) -> _Licence:
+def _licence_rows(
+    entry: LicenceAreas, *, run, value, check, drills, hole_values, prior_flag_share: float
+) -> _Licence:
     """One licence's areas, each read from its runs: ``run`` its deposit-hypotheses run,
     ``value`` its deposit-value run and ``check`` its deposit check (each None where it has
-    none), ``drills`` its drill calculations and ``hole_values`` its best holes, by area."""
+    none), ``drills`` its drill calculations and ``hole_values`` its best holes, by area;
+    ``prior_flag_share`` the share of its ceiling below which an area's divergence flags it."""
 
     from mining_pipeline.core.interpretation import area_ranking as ranking
     from mining_pipeline.products.area_ranking import LACKS, NOT_SCORED
@@ -230,10 +237,17 @@ def _licence_rows(entry: LicenceAreas, *, run, value, check, drills, hole_values
     evidence = run.evidence()
     observed = evidence[(evidence["kind"] == "area") & (evidence["status"] == "observed")]
     leading = {area: ranking.leading_model(run.posteriors(area, "area"), barren) for area in scored}
+    geometry = {str(feature.target): feature.geometry for feature in run.areas.itertuples()}
     placed: dict[str, dict[str, Any]] = {}
     if check is not None:
         placed, hole_rows = ranking.holes_against_null(
-            check.verdicts, check.references, check.falsified(), leading
+            _holes_by_trace(
+                check, run, {area: geometry[area] for area in scored if area in geometry}
+            ),
+            check.verdicts,
+            check.references,
+            check.falsified(),
+            leading,
         )
         found.holes = [{"licence": name, **row} for row in hole_rows]
         inside = {hole for held in placed.values() for hole in held["holes"]}
@@ -247,7 +261,6 @@ def _licence_rows(entry: LicenceAreas, *, run, value, check, drills, hole_values
         for area in entry.areas
         if area not in scored
     ]
-    geometry = {str(feature.target): feature.geometry for feature in run.areas.itertuples()}
     for area in scored:
         own = rankings[rankings["target"].astype(str) == area]
         priors = dict(zip(own["model"].astype(str), own["prior"].astype(float), strict=True))
@@ -261,6 +274,7 @@ def _licence_rows(entry: LicenceAreas, *, run, value, check, drills, hole_values
             barren=barren,
             top=leading[area],
             observed=observed.loc[observed["target"].astype(str) == area, "evidence"],
+            prior_flag_share=prior_flag_share,
         )
         lacks_here = [] if value is not None else [LACKS["value"][0]]
         if value is not None:
@@ -293,7 +307,31 @@ def _licence_rows(entry: LicenceAreas, *, run, value, check, drills, hole_values
     return found
 
 
-def _area_row(name, area, posterior, priors, factors, labels, *, barren, top, observed):
+def _holes_by_trace(check, run, outlines: dict[str, Any]) -> dict[str, list[str]]:
+    """Each area's holes by their traces (``area_ranking.holes_in_areas``), the check's traces
+    moved into the deposit-hypotheses run's coordinate system where they are in another.
+
+    Refused: a check that judged holes but drew no trace, since its holes could not be placed.
+    """
+
+    from mining_pipeline.core.interpretation import area_ranking as ranking
+
+    traces = check.traces
+    if len(check.verdicts) and not len(traces):
+        raise ValueError(
+            f"{check.run_id} records no hole traces, so its holes cannot be placed in the areas "
+            "they pass through; run the deposit check again"
+        )
+    epsg = int(run.facts["epsg"])
+    if len(traces) and traces.crs is not None and traces.crs.to_epsg() != epsg:
+        traces = traces.to_crs(epsg=epsg)
+    lines = dict(zip(traces["hole_id"].astype(str), traces.geometry, strict=True))
+    return ranking.holes_in_areas(lines, outlines)
+
+
+def _area_row(
+    name, area, posterior, priors, factors, labels, *, barren, top, observed, prior_flag_share
+):
     """An area's deposit models as the ranking shows them, and one row per model with its prior,
     relative weight, Bayes factor against barren ground and its term of the divergence."""
 
@@ -313,6 +351,8 @@ def _area_row(name, area, posterior, priors, factors, labels, *, barren, top, ob
         "barren_weight": posterior[barren],
         "kl_posterior_prior_nats": kl,
         "kl_ceiling_nats": ceiling,
+        "kl_share_of_ceiling": kl / ceiling,
+        "rests_on_prior": ranking.rests_on_prior(kl, ceiling, prior_flag_share),
         "families_observed": len(families),
         "families": ", ".join(families),
     }
@@ -358,15 +398,17 @@ def execute(
     ``output``."""
 
     from mining_pipeline.core.interpretation import area_ranking as ranking
+    from mining_pipeline.core.processing_standard import read_specification
     from mining_pipeline.engine.workflows.package_layers import package_lineage
     from mining_pipeline.products import area_ranking as product
     from mining_pipeline.products import deposit_check, deposit_hypotheses, deposit_value
     from mining_pipeline.products.hole_value import read_hole_values
-    from mining_pipeline.strict_json import load_json
 
     spec_path = Path(spec_path).resolve()
     base = spec_path.parent
-    spec = AreaRankingSpec.model_validate(load_json(spec_path))
+    spec = AreaRankingSpec.model_validate(
+        read_specification(spec_path, "interpretation.area-ranking")
+    )
     declared = {item.name: item for item in spec.licences}
 
     hypotheses = _by_licence(
@@ -449,6 +491,7 @@ def execute(
             check=checks.get(entry.name),
             drills={area: d for (lic, area), d in drills.items() if lic == entry.name},
             hole_values={area: h for (lic, area), h in hole_values.items() if lic == entry.name},
+            prior_flag_share=spec.prior_flag_share,
         )
         for entry in spec.licences
     ]
@@ -479,6 +522,7 @@ def execute(
         outlines=[outline for item in found for outline in item.outlines],
         translations=spec.translations,
         status=status,
+        prior_flag_share=spec.prior_flag_share,
         provenance=package_lineage(spec, base, runs, [spec_path]),
     )
     return {

@@ -91,20 +91,30 @@ def test_one_basis_needs_one_catalogue_and_one_set_of_economic_inputs():
     assert "catalogue versions" in found[0] and "y was valued with other" in found[1]
 
 
+def test_a_hole_lies_in_every_area_its_trace_passes_through():
+    from shapely.geometry import LineString
+
+    areas = {"West": box(0, 0, 100, 100), "East": box(100, 0, 200, 100), "Far": box(500, 0, 600, 9)}
+    traces = {
+        # Collared in the west, drilled east into the next area: it counts in both.
+        "H1": LineString([(80, 50), (130, 50)]),
+        # Collared outside every area, drilled into the west one: the trace places it.
+        "H2": LineString([(-40, 20), (10, 20)]),
+        # A vertical hole is a point in plan, its collar's area its only one.
+        "H3": LineString([(150, 50), (150, 50)]),
+        "H4": LineString([(300, 300), (320, 300)]),
+    }
+    assert ranking.holes_in_areas(traces, areas) == {"West": ["H1", "H2"], "East": ["H1", "H3"]}
+
+
 def test_an_areas_holes_are_set_against_the_null_by_its_leading_model():
     verdicts = pd.DataFrame(
         {
-            "hole_id": ["H1", "H1", "H2", "H2", "H3"],
-            "prediction_kind": [
-                "licence priors",
-                "area",
-                "licence priors",
-                "area",
-                "licence priors",
-            ],
-            "prediction": ["licence priors", "North", "licence priors", "North", "licence priors"],
-            "hole_top": ["vein", "vein", "skarn", "skarn", "vein"],
-            "hole_top_bayes_factor": [4.0, 4.0, 9.0, 9.0, 2.0],
+            "hole_id": ["H1", "H1", "H2", "H3"],
+            "prediction_kind": ["licence priors", "area", "licence priors", "licence priors"],
+            "prediction": ["licence priors", "North", "licence priors", "licence priors"],
+            "hole_top": ["vein", "vein", "skarn", "vein"],
+            "hole_top_bayes_factor": [4.0, 4.0, 9.0, 2.0],
         }
     )
     references = pd.DataFrame(
@@ -114,21 +124,109 @@ def test_an_areas_holes_are_set_against_the_null_by_its_leading_model():
             "log_bayes_factor_vs_null": [0.5, -2.0, -1.5, 3.0],
         }
     )
+    placed = {"North": ["H1", "H2"], "South": ["H2"]}
     areas, rows = ranking.holes_against_null(
-        verdicts, references, {"vein": True, "skarn": False}, {"North": "vein"}
+        placed,
+        verdicts,
+        references,
+        {"vein": True, "skarn": False},
+        {"North": "vein", "South": "skarn"},
     )
-    assert set(areas) == {"North"}
     north = areas["North"]
     assert north["holes"] == ["H1", "H2"]
     assert north["leading_log_bayes_factor_vs_null"] == pytest.approx(-1.0)
     assert north["leading_below_null"] is True
     assert north["leading_falsified_over_licence"] is True
     assert north["holes_favour"] in {"vein (1 of 2)", "skarn (1 of 2)"}
-    assert [row["leading_below_null"] for row in rows] == [False, True]
+    # A hole in two areas is set against each area's own leading model and named in both.
+    assert north["holes_also_in"] == "H2 (South)"
+    assert areas["South"]["leading_log_bayes_factor_vs_null"] == pytest.approx(3.0)
+    assert areas["South"]["holes_also_in"] == "H2 (North)"
+    assert [(row["area"], row["hole_id"], row["areas_crossed"]) for row in rows] == [
+        ("North", "H1", "North"),
+        ("North", "H2", "North, South"),
+        ("South", "H2", "North, South"),
+    ]
+    assert [row["leading_below_null"] for row in rows] == [False, True, False]
     # A check written before its references were tabled leaves the sum unknown, not zero.
-    areas, _rows = ranking.holes_against_null(verdicts, pd.DataFrame(), {}, {"North": "vein"})
+    areas, _rows = ranking.holes_against_null(
+        placed, verdicts, pd.DataFrame(), {}, {"North": "vein"}
+    )
     assert areas["North"]["leading_below_null"] is None
     assert math.isnan(areas["North"]["leading_log_bayes_factor_vs_null"])
+
+
+def test_an_area_rests_on_its_priors_below_the_standards_share_of_its_ceiling():
+    from mining_pipeline.core.processing_standard import processing_standard
+
+    section = processing_standard()["operations"]["interpretation.area-ranking"]
+    share = section["specification"]["prior_flag_share"]
+    basis = section["basis"]["prior_flag_share"]
+    assert share == 0.1 and basis.startswith("Judgement")
+    ceiling = math.log(1 / 0.07)
+    assert ranking.rests_on_prior(0.0, ceiling, share)
+    assert ranking.rests_on_prior(0.099 * ceiling, ceiling, share)
+    assert not ranking.rests_on_prior(0.1 * ceiling, ceiling, share)
+
+
+#: Machado, Oliveira and Fernandes (2009, IEEE TVCG 15(6)) at full severity, on linear RGB.
+_COLOUR_BLIND = {
+    "protan": [
+        [0.152286, 1.052583, -0.204868],
+        [0.114503, 0.786281, 0.099216],
+        [-0.003882, -0.048116, 1.051998],
+    ],
+    "deutan": [
+        [0.367322, 0.860646, -0.227968],
+        [0.280085, 0.672501, 0.047413],
+        [-0.011820, 0.042940, 0.968881],
+    ],
+}
+
+
+def _seen(colour: str, kind: str) -> np.ndarray:
+    """``colour`` as a reader of ``kind`` sees it, in OKLab (Ottosson 2020)."""
+
+    rgb = np.array([int(colour[i : i + 2], 16) / 255 for i in (1, 3, 5)])
+    rgb = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+    rgb = np.clip(np.array(_COLOUR_BLIND[kind]) @ rgb, 0, 1)
+    lms = (
+        np.array(
+            [
+                [0.4122214708, 0.5363325363, 0.0514459929],
+                [0.2119034982, 0.6806995451, 0.1073969566],
+                [0.0883024619, 0.2817188376, 0.6299787005],
+            ]
+        )
+        @ rgb
+    )
+    return np.array(
+        [
+            [0.2104542553, 0.7936177850, -0.0040720468],
+            [1.9779984951, -2.4285922050, 0.4505937099],
+            [0.0259040371, 0.7827717662, -0.8086757660],
+        ]
+    ) @ np.cbrt(lms)
+
+
+def test_the_go_rule_decisions_are_told_apart_by_colour_blind_readers():
+    from itertools import combinations
+
+    from mining_pipeline.products.deposit_value import DECISIONS, decision_colours
+
+    def separations(palette):
+        return [
+            100 * float(np.linalg.norm(_seen(a, kind) - _seen(b, kind)))
+            for kind in _COLOUR_BLIND
+            for a, b in combinations(palette, 2)
+        ]
+
+    colours = decision_colours()
+    assert list(colours) == list(DECISIONS)
+    # At least 8 apart in OKLab x 100, a colour-blind reader's working floor, for every pair.
+    assert min(separations(colours.values())) > 8
+    # tab10's orange and green, drawn before, were 0.7 apart for a protanope.
+    assert min(separations(["#1f77b4", "#ff7f0e", "#2ca02c"])) < 1
 
 
 # ---- runs -------------------------------------------------------------------------------------
@@ -249,7 +347,11 @@ def _hole_value_run(folder: Path, drill_run: str, value_run: str) -> Path:
 def runs(tmp_path):
     """Two licences: the first with areas over a three-hole database, a deposit check, a drill
     calculation of one area and its hole values; the second with a valued area of strong
-    evidence and one with none, and no deposit check. A third is declared and has no run."""
+    evidence and one with none, and no deposit check. A third is declared and has no run.
+
+    The first licence's holes: SKARN, vertical, in the skarn belt; GRANITE, drilled 50 m east in
+    plan, in the granite; BLIND, collared in the granite 20 m from the contact zone and drilled
+    50 m east into it, so its trace lies in both."""
 
     catalogue = deposit_runs.catalogue_with_library(tmp_path)
     licence = deposit_runs.licence(tmp_path, PRIORS, catalogue)
@@ -260,8 +362,10 @@ def runs(tmp_path):
             ("area", "Skarn belt", "Skarn belt", box(684_500, 5_451_500, 685_500, 5_452_500),
              0.0, 200.0, {"magnetic": ["direct"], "host_rock": ["carbonate"]}),
             ("area", "Granite ground", "Granite ground",
-             box(685_600, 5_452_000, 687_500, 5_453_500), 0.0, 200.0,
+             box(685_600, 5_452_000, 687_020, 5_453_500), 0.0, 200.0,
              {"intrusion_proximity": ["inside"], "host_rock": ["felsic_intrusive"]}),
+            ("area", "Contact zone", "Contact zone", box(687_020, 5_452_900, 687_600, 5_453_200),
+             0.0, 200.0, {"intrusion_proximity": ["proximal"], "host_rock": ["carbonate"]}),
         ],
         project=FIRST,
     )  # fmt: skip
@@ -323,9 +427,15 @@ def test_every_area_is_ranked_by_its_value_with_what_else_is_known_beside_it(run
     spec, inputs = runs
     table = _rank(spec, tmp_path / "out", inputs)
     ranked = table[table["rank"].notna()]
-    assert list(ranked["rank"]) == [1, 2, 3, 4]
+    assert list(ranked["rank"]) == [1, 2, 3, 4, 5]
     assert ranked["value_mean_usd"].is_monotonic_decreasing
-    assert set(ranked["area"]) == {"Skarn belt", "Granite ground", "Vein ground", "Quiet ground"}
+    assert set(ranked["area"]) == {
+        "Skarn belt",
+        "Granite ground",
+        "Contact zone",
+        "Vein ground",
+        "Quiet ground",
+    }
     # The value, its spread, P(economic) and the decision are the value run's own.
     package = Path(inputs["value_runs"][1]) / "package" / "tables" / "area_values.csv"
     values = pd.read_csv(package).set_index("target")
@@ -337,6 +447,11 @@ def test_every_area_is_ranked_by_its_value_with_what_else_is_known_beside_it(run
     assert quiet["kl_posterior_prior_nats"] == pytest.approx(0.0, abs=1e-12)
     assert quiet["families_observed"] == 0
     assert quiet["kl_ceiling_nats"] == pytest.approx(math.log(1 / 0.15))
+    # Its place rests on its priors alone, which the table says in words; the flag follows the
+    # standard's share of each area's ceiling and moves no rank.
+    assert quiet["rests_on_prior"] and quiet["prior_flag"] == ranking.PRIOR_FLAG_WORDS
+    assert list(ranked["rests_on_prior"]) == list(ranked["kl_share_of_ceiling"] < 0.1)
+    assert ranked["kl_share_of_ceiling"].between(0, 1).all()
     # The divergence is the sum of its terms over the area's models.
     weights = pd.read_csv(tmp_path / "out" / "package" / "tables" / "area_weights.csv")
     terms = weights[weights.area == "Vein ground"]["kl_term_nats"].sum()
@@ -368,6 +483,14 @@ def test_the_drill_calculation_and_the_holes_are_read_where_an_area_has_them(run
     # The deposit check places the skarn hole in the belt and the other two in the granite.
     assert belt["holes"] == "SKARN"
     assert set(str(table.loc["Granite ground", "holes"]).split(", ")) == {"GRANITE", "BLIND"}
+    # BLIND's trace runs from the granite into the contact zone, so it counts in both, named so.
+    assert table.loc["Contact zone", "holes"] == "BLIND"
+    assert table.loc["Granite ground", "holes_also_in"] == "BLIND (Contact zone)"
+    assert table.loc["Contact zone", "holes_also_in"] == "BLIND (Granite ground)"
+    holes = pd.read_csv(tmp_path / "out" / "package" / "tables" / "holes.csv")
+    assert set(holes.loc[holes.hole_id == "BLIND", "areas_crossed"]) == {
+        "Granite ground, Contact zone"
+    }
     references = pd.read_csv(
         Path(inputs["check_runs"][0]) / "package" / "tables" / "models_vs_references.csv"
     )
@@ -428,6 +551,9 @@ def test_the_package_maps_tables_and_pages_the_ranking(runs, tmp_path):
     import geopandas as gpd
     from openpyxl import load_workbook
 
+    from mining_pipeline.products.area_ranking import PRIOR_FLAG_MONGOLIAN
+    from mining_pipeline.products.site_page import page_marks
+
     spec, inputs = runs
     _rank(spec, tmp_path / "out", inputs)
     folder = tmp_path / "out" / "package"
@@ -436,7 +562,8 @@ def test_the_package_maps_tables_and_pages_the_ranking(runs, tmp_path):
     layer = gpd.read_file(folder / f"{STEM}.gpkg", layer="areas")
     # The outlines are drawn in the declared coordinate system, each labelled with its rank.
     assert layer.crs.to_epsg() == 32648
-    assert len(layer) == 4 and set(layer["label"].str.split(". ").str[0]) == {"1", "2", "3", "4"}
+    assert len(layer) == 5
+    assert set(layer["label"].str.split(". ").str[0]) == {"1", "2", "3", "4", "5"}
     # The label names the decision too, which two of the decision colours cannot show to a
     # colour-blind reader.
     assert all(label.endswith(("(go)", "(undecided)", "(no-go)")) for label in layer["label"])
@@ -453,6 +580,13 @@ def test_the_package_maps_tables_and_pages_the_ranking(runs, tmp_path):
     assert 'Rank <span lang="mn">· Эрэмбэ</span>' in page
     assert "Туршилтын тусгай зөвшөөрөл" in page
     assert "өрөмдлөгийн тооцоо" in page
+    # The flag is said in words a manager reads, in both languages.
+    assert "Data or prior assumptions?" in page and PRIOR_FLAG_MONGOLIAN in page
+    # The page tells the site which shelf it belongs on and its names.
+    assert page_marks(page) == (
+        "ranking",
+        {"en": "Licence ranking", "mn": "Тусгай зөвшөөрөл ба талбайн эрэмбэ"},
+    )
     assert f'src="{STEM}_Map.png"' in page and 'href="tables/area_ranking.csv"' in page
 
 

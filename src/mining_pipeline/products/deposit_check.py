@@ -512,13 +512,16 @@ class CheckRun:
     """A finished ``drilling.deposit-check`` run as its package wrote it: each hole's verdicts
     against each prediction (``verdicts``, ``hole_verdicts.csv``), each hole and model against
     the uniform reference and the null (``references``, ``models_vs_references.csv``; empty for
-    a run written before it), and its facts."""
+    a run written before it), each hole's straight trace in plan from its collar to its drilled
+    length (``traces``, the GeoPackage's layer; empty where the run checked no hole), and its
+    facts."""
 
     folder: Path
     run_id: str
     facts: dict[str, Any]
     verdicts: pd.DataFrame
     references: pd.DataFrame
+    traces: Any = None
 
     @property
     def hypotheses_run(self) -> str | None:
@@ -545,11 +548,22 @@ def read_results(folder: Path) -> CheckRun:
     facts_files = sorted(package.glob("*_Deposit_Check_Facts.json"))
     if len(facts_files) != 1:
         raise ValueError(f"{package} holds {len(facts_files)} deposit-check facts files, not 1")
+    import geopandas as gpd
+
+    from mining_pipeline.core.spatial import vector_io
+
     references = package / "tables" / "models_vs_references.csv"
+    gpkg = package / facts_files[0].name.replace("_Facts.json", ".gpkg")
+    traces = (
+        gpd.read_file(gpkg, layer="traces")
+        if gpkg.is_file() and "traces" in vector_io.layer_names(gpkg)
+        else gpd.GeoDataFrame({"hole_id": []}, geometry=[])  # ty: ignore[no-matching-overload]
+    )
     return CheckRun(
         folder=folder,
         run_id=run_id,
         facts=json.loads(facts_files[0].read_text(encoding="utf-8")),
         verdicts=pd.read_csv(package / "tables" / "hole_verdicts.csv"),
         references=pd.read_csv(references) if references.is_file() else pd.DataFrame(),
+        traces=traces,
     )

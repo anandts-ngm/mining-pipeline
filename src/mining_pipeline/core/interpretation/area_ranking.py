@@ -41,14 +41,19 @@ __all__ = [
     "DIVERGENCE_BASIS",
     "FAMILY_BASIS",
     "NULL_BASIS",
+    "PRIOR_FLAG_BASIS",
+    "PRIOR_FLAG_WORDS",
     "RANK_BASIS",
     "TIE_BASIS",
+    "TRACE_BASIS",
     "basis_differences",
     "divergence",
     "families_observed",
     "holes_against_null",
+    "holes_in_areas",
     "leading_model",
     "rank_areas",
+    "rests_on_prior",
 ]
 
 RANK_BASIS = (
@@ -81,13 +86,29 @@ FAMILY_BASIS = (
     "soils, rock chips, geology, satellite; deposit_maps.FAMILIES), counted where the "
     "deposit-hypotheses run observed at least one of the family's kinds at the area."
 )
-NULL_BASIS = (
-    "Each drilled hole whose collar the deposit check places in the area, set against the null "
-    "that knows no deposit (Mern et al. 2024, arXiv:2410.10610): the log Bayes factor of the "
-    "area's leading deposit model against the null, summed over the area's holes, below zero "
-    "where the null explains them better; and whether the check falsifies that model over "
-    "every hole of the licence."
+TRACE_BASIS = (
+    "A drilled hole lies in every area its trace passes through: the straight line, in plan, "
+    "from its collar along its recorded azimuth and dip to its drilled length, as the deposit "
+    "check draws it (its traces layer), crossing or touching the area's outline. A hole whose "
+    "trace crosses two areas counts in both and is named in each (the owner's rule of 24 "
+    "November 2026, in place of the area holding the collar); a hole whose trace reaches no "
+    "area is listed with its licence."
 )
+NULL_BASIS = (
+    "Each drilled hole in the area, set against the null that knows no deposit (Mern et al. "
+    "2024, arXiv:2410.10610): the log Bayes factor of the area's leading deposit model against "
+    "the null, summed over the area's holes, below zero where the null explains them better; "
+    "and whether the check falsifies that model over every hole of the licence."
+)
+PRIOR_FLAG_BASIS = (
+    "An area rests mostly on prior assumptions where its divergence is below the processing "
+    "standard's share of its ceiling (prior_flag_share, a judgement with no published basis, "
+    "the owner's decision of 24 November 2026): the data have moved its deposit-model weights "
+    "little, so its place is mostly what the licence's priors give it. The flag stands beside "
+    "the value and changes no rank."
+)
+#: What the flag says, in the words a reader of the table, map and page is given.
+PRIOR_FLAG_WORDS = "rests mostly on prior assumptions; the data have moved it little"
 
 
 def divergence(weights: Mapping[str, float], priors: Mapping[str, float]) -> tuple[float, float]:
@@ -150,47 +171,85 @@ def rank_areas(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return ranked + rest
 
 
+def rests_on_prior(kl: float, ceiling: float, share: float) -> bool:
+    """Whether an area's ranking rests mostly on the priors: its divergence ``kl`` is below
+    ``share`` of its ``ceiling`` (``PRIOR_FLAG_BASIS``)."""
+
+    return kl < share * ceiling
+
+
+def holes_in_areas(traces: Mapping[str, Any], areas: Mapping[str, Any]) -> dict[str, list[str]]:
+    """Each area's drilled holes: every hole whose trace, in plan, passes through or touches the
+    area's outline, in the order of ``traces`` (hole id -> line); an area no trace reaches has
+    no entry. A hole whose trace crosses several areas lies in each (``TRACE_BASIS``)."""
+
+    found: dict[str, list[str]] = {}
+    for area, outline in areas.items():
+        holes = [
+            str(hole)
+            for hole, line in traces.items()
+            if line is not None and not line.is_empty and line.intersects(outline)
+        ]
+        if holes:
+            found[str(area)] = holes
+    return found
+
+
 def holes_against_null(
+    placed: Mapping[str, Sequence[str]],
     verdicts: pd.DataFrame,
     references: pd.DataFrame,
     falsified: Mapping[str, bool],
     leading: Mapping[str, str | None],
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
-    """Each area's drilled holes set against the null, and one row per hole.
+    """Each area's drilled holes set against the null, and one row per hole and area.
 
-    ``verdicts`` is a deposit check's ``hole_verdicts.csv``, whose ``area`` predictions name the
-    area holding each hole's collar; ``references`` its ``models_vs_references.csv``;
-    ``falsified`` whether the check falsifies each model against the null over every hole;
-    ``leading`` each area's leading deposit model. An area no hole lies in has no entry.
+    ``placed`` gives each area's holes (:func:`holes_in_areas`); ``verdicts`` is a deposit
+    check's ``hole_verdicts.csv``, read for the model each hole's own evidence favours;
+    ``references`` its ``models_vs_references.csv``; ``falsified`` whether the check falsifies
+    each model against the null over every hole; ``leading`` each area's leading deposit
+    model. A hole in several areas is set against each area's leading model in turn, and each of
+    its rows names every area it lies in (``areas_crossed``).
     """
 
-    placed = verdicts[verdicts["prediction_kind"] == "area"]
+    # A hole's own evidence favours one model whatever prediction it is set against.
+    first = verdicts.drop_duplicates("hole_id")
+    favours = first.set_index(first["hole_id"].astype(str))
+    crossed: dict[str, list[str]] = {}
+    for area, holes in placed.items():
+        for hole in holes:
+            crossed.setdefault(hole, []).append(area)
+    readable = {"hole_id", "model", "log_bayes_factor_vs_null"} <= set(references.columns)
     rows: list[dict[str, Any]] = []
     areas: dict[str, dict[str, Any]] = {}
-    for area, holes in placed.groupby("prediction", sort=False):
-        model = leading.get(str(area))
+    for area, holes in placed.items():
+        model = leading.get(area)
         scored: list[float] = []
         favoured: Counter[str] = Counter()
-        for hole in holes.itertuples():
+        for hole in holes:
             against = (
-                references[(references["hole_id"] == hole.hole_id) & (references["model"] == model)]
-                if {"hole_id", "model"} <= set(references.columns)
-                else references
+                references[(references["hole_id"] == hole) & (references["model"] == model)]
+                if readable
+                else references.iloc[0:0]
             )
             log_factor = (
-                float(against["log_bayes_factor_vs_null"].iloc[0])
-                if len(against) and "log_bayes_factor_vs_null" in against
-                else math.nan
+                float(against["log_bayes_factor_vs_null"].iloc[0]) if len(against) else math.nan
             )
             if math.isfinite(log_factor):
                 scored.append(log_factor)
-            favoured[str(hole.hole_top)] += 1
+            top = str(favours.at[hole, "hole_top"]) if hole in favours.index else "unchecked"
+            favoured[top] += 1
             rows.append(
                 {
-                    "area": str(area),
-                    "hole_id": str(hole.hole_id),
-                    "hole_favours": str(hole.hole_top),
-                    "hole_bayes_factor_vs_barren": as_float(hole.hole_top_bayes_factor),
+                    "area": area,
+                    "hole_id": hole,
+                    "areas_crossed": ", ".join(crossed[hole]),
+                    "hole_favours": top,
+                    "hole_bayes_factor_vs_barren": as_float(
+                        favours.at[hole, "hole_top_bayes_factor"]
+                        if hole in favours.index
+                        else math.nan
+                    ),
                     "area_leading_model": model,
                     "leading_log_bayes_factor_vs_null": log_factor,
                     "leading_below_null": bool(log_factor < 0)
@@ -200,8 +259,13 @@ def holes_against_null(
             )
         top, count = favoured.most_common(1)[0]
         total = math.fsum(scored) if scored else math.nan
-        areas[str(area)] = {
-            "holes": [str(hole) for hole in holes["hole_id"]],
+        areas[area] = {
+            "holes": list(holes),
+            "holes_also_in": ", ".join(
+                f"{hole} ({', '.join(other for other in crossed[hole] if other != area)})"
+                for hole in holes
+                if len(crossed[hole]) > 1
+            ),
             "leading_log_bayes_factor_vs_null": total,
             "leading_below_null": bool(total < 0) if scored else None,
             "leading_falsified_over_licence": bool(falsified.get(model, False)) if model else None,

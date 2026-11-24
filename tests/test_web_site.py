@@ -19,6 +19,7 @@ from mining_pipeline.cli import app
 from mining_pipeline.engine.publication import view_check, web_site
 from mining_pipeline.engine.publication.web_site import (
     DOCUMENTS,
+    RANKINGS,
     VIEWS,
     LicenceState,
     SealedView,
@@ -28,11 +29,13 @@ from mining_pipeline.engine.publication.web_site import (
     SiteTarget,
     SshServer,
     ViewFile,
+    licence_path,
     licence_slug,
     load_site,
     publish,
     refresh,
     rollback,
+    sealed_release,
     sealed_view,
     site_front,
 )
@@ -199,16 +202,17 @@ class FakeServer:
     """A site folder in memory with the same contract as SshServer.
 
     ``releases``, ``records``, ``partial`` and ``current`` are the views' shelf; ``documents``
-    is the documents' shelf.
+    is the documents' shelf and ``rankings`` the ranking pages'.
     """
 
     def __init__(self, *, free_bytes: int = 10**12, corrupt: str | None = None) -> None:
         self.free_bytes, self.corrupt = free_bytes, corrupt
-        self.shelves = {VIEWS: FakeShelf(), DOCUMENTS: FakeShelf()}
+        self.shelves = {VIEWS: FakeShelf(), DOCUMENTS: FakeShelf(), RANKINGS: FakeShelf()}
         views = self.shelves[VIEWS]
         self.releases, self.records = views.releases, views.records
         self.partial, self.current = views.partial, views.current
         self.documents = self.shelves[DOCUMENTS]
+        self.rankings = self.shelves[RANKINGS]
         self.front: SiteFront | None = None
         self.calls: list[str] = []
 
@@ -217,6 +221,7 @@ class FakeServer:
             licences=self.shelves[VIEWS].state(),
             free_bytes=self.free_bytes,
             documents=self.shelves[DOCUMENTS].state(),
+            rankings=self.shelves[RANKINGS].state(),
         )
 
     def record(self, licence, release, shelf=VIEWS):
@@ -583,9 +588,12 @@ def test_ssh_sends_each_step_as_a_script_and_the_release_as_a_tar_stream(tmp_pat
             )
         },
     )
-    # Both shelves are listed, each line under its folder's name.
+    # Every shelf is listed, each line under its folder's name.
     listing = started[0].stdin.getvalue().decode()
-    assert listing.endswith("list_shelf releases public\nlist_shelf documents public/documents\n")
+    assert listing.endswith(
+        "list_shelf releases public\nlist_shelf documents public/documents\n"
+        "list_shelf rankings public/ranking\n"
+    )
     release = "20261111T020000Z_scene-r2"
     assert server.receive(NKH, release, view.files) == {
         item.name: item.sha256 for item in view.files
@@ -704,6 +712,9 @@ def test_the_state_script_lists_each_shelf_through_a_posix_shell(tmp_path):
         (root / folder / NKH / release / "index.html").write_text("page", encoding="utf-8")
         (root / folder / NKH / f"{release}.json").write_text("{}", encoding="utf-8")
     (root / "documents" / NKH / "20261111T030000Z_documents.partial").mkdir()
+    page = "20261111T040000Z_ranking-r1"
+    (root / "rankings" / "licence-ranking" / page).mkdir(parents=True)
+    (root / "rankings" / "licence-ranking" / f"{page}.json").write_text("{}", encoding="utf-8")
     (root / "public" / "documents").mkdir(parents=True)
     # The links are left out: making one needs a privilege Windows rarely grants. The root is
     # the test's folder, which the inventory's rule for a server's folder would refuse.
@@ -723,6 +734,9 @@ def test_the_state_script_lists_each_shelf_through_a_posix_shell(tmp_path):
             releases=(papers,),
             entries=(papers, f"{papers}.json", "20261111T030000Z_documents.partial"),
         )
+    }
+    assert observed.rankings == {
+        "licence-ranking": LicenceState(releases=(page,), entries=(page, f"{page}.json"))
     }
     assert observed.free_bytes > 0
 
@@ -813,3 +827,126 @@ def test_a_view_that_fails_in_a_browser_is_not_published(project, monkeypatch, t
     assert skipped.exit_code == 0, skipped.output
     assert server.current["kheseg-uul"]
     assert "check" not in json.loads(skipped.stdout)
+
+
+RANKING_NAMES = {"en": "Licence and area ranking", "mn": "Тусгай зөвшөөрөл ба талбайн эрэмбэ"}
+RANKING_PATH = "licence-and-area-ranking"
+
+
+def _shown_view(server: FakeServer) -> None:
+    """A view of Nudengiin Khar already shown, which a site lists before anything else."""
+
+    release = "20261101T000000Z_scene-r0"
+    server.releases[NKH] = {release: {"index.html": b"view"}}
+    server.records[NKH] = {release: {"names": {"en": "Nudengiin Khar"}, "run_id": "scene-r0"}}
+    server.current[NKH] = release
+
+
+def test_a_ranking_page_has_a_shelf_of_its_own_beside_the_views(tmp_path):
+    server, target = FakeServer(), _target()
+    _shown_view(server)
+    page = _view(tmp_path, "ranking-r1", names=RANKING_NAMES)
+
+    report = publish(page, target, server, now=_at(1), shelf=RANKINGS)
+
+    assert report["licence"] == RANKING_PATH and report["shelf"] == "rankings"
+    assert report["url"] == f"http://mining.example/ranking/{RANKING_PATH}/"
+    assert server.rankings.current == {RANKING_PATH: "20261111T010000Z_ranking-r1"}
+    assert server.current == {NKH: "20261101T000000Z_scene-r0"}
+    manifest = _front(server).manifest
+    assert [item["licence"] for item in manifest["licences"]] == [NKH]
+    assert manifest["rankings"] == [
+        {
+            "name": RANKING_PATH,
+            "path": f"/ranking/{RANKING_PATH}/",
+            "names": RANKING_NAMES,
+            "release": "20261111T010000Z_ranking-r1",
+            "run_id": "ranking-r1",
+            "published_at": _at(1).isoformat(),
+        }
+    ]
+    # A later page replaces it, and a rollback of the rankings' shelf shows the earlier again.
+    publish(
+        _view(tmp_path, "ranking-r2", RANKING_NAMES), target, server, now=_at(2), shelf=RANKINGS
+    )
+    assert server.rankings.current[RANKING_PATH].endswith("_ranking-r2")
+    rollback(target, server, shelf=RANKINGS)
+    assert server.rankings.current[RANKING_PATH] == "20261111T010000Z_ranking-r1"
+    assert _front(server).manifest["rankings"][0]["run_id"] == "ranking-r1"
+    # The rankings' folder beside the licences' links can be no licence's path.
+    with pytest.raises(ValueError, match="folder of rankings"):
+        licence_path("ranking")
+
+
+def _ranking_run(project, monkeypatch, *, link="tables/area_ranking.csv"):
+    """A sealed run of one static page marked for the rankings' shelf, linking its map, a table,
+    an address on another site and an anchor of its own."""
+
+    from mining_pipeline.products.site_page import RANKING, page_head
+
+    config, register, _work = project
+
+    def run(operation, ctx):
+        package = ctx.phase_dir(operation.id) / "package"
+        (package / "tables").mkdir(parents=True)
+        (package / "tables" / "area_ranking.csv").write_text("rank\n1\n", encoding="utf-8")
+        (package / "Ranking_Map.png").write_bytes(b"png")
+        (package.parent / "elsewhere.csv").write_text("a\n", encoding="utf-8")
+        (package / "Ranking.html").write_text(
+            "<!DOCTYPE html><html><head>" + page_head(RANKING, RANKING_NAMES) + "</head><body>"
+            f'<a href="{link}">table</a><img src="Ranking_Map.png">'
+            '<a href="https://example.org/">elsewhere</a><a href="#top">top</a></body></html>',
+            encoding="utf-8",
+        )
+        root = ctx.phase_dir(operation.id)
+        return PhaseResult(operation.id, outputs=sorted(p for p in root.rglob("*") if p.is_file()))
+
+    spec = literal_operation(monkeypatch, config.base_dir, run)
+    manifest = run_pipeline(config, register, workflow=LITERAL_WORKFLOW, spec=spec)
+    assert not manifest.error, manifest.error
+    return config.runs_root / manifest.run_id, manifest
+
+
+def test_a_marked_page_is_released_with_the_local_files_it_links_to(project, monkeypatch):
+    folder, manifest = _ranking_run(project, monkeypatch)
+
+    page, shelf = sealed_release(folder)
+
+    assert shelf == RANKINGS and page.run_id == manifest.run_id
+    assert page.names == RANKING_NAMES
+    assert [item.name for item in page.files] == [
+        "index.html",
+        "Ranking_Map.png",
+        "tables/area_ranking.csv",
+    ]
+    for item in page.files:
+        assert item.sha256 == hashlib.sha256(item.source.read_bytes()).hexdigest()
+
+
+def test_a_marked_page_linking_outside_its_folder_is_refused(project, monkeypatch):
+    folder, _ = _ranking_run(project, monkeypatch, link="../elsewhere.csv")
+    with pytest.raises(ValueError, match="page links outside its own folder"):
+        sealed_release(folder)
+
+
+def test_site_publish_puts_a_ranking_run_on_its_shelf(project, monkeypatch, tmp_path):
+    folder, manifest = _ranking_run(project, monkeypatch)
+    server = FakeServer()
+    _shown_view(server)
+    monkeypatch.setattr(web_site, "SshServer", lambda target: server)
+    checked = []
+
+    def passing(view, licence, **kwargs):
+        checked.append((licence, kwargs.get("scene")))
+        return {"checked": True, "ok": True, "errors": [], "text": 10}
+
+    monkeypatch.setattr(view_check, "check_view", passing)
+    site = ["--servers", str(_inventory(tmp_path))]
+    result = CliRunner().invoke(app, ["site", "publish", str(folder), *site])
+
+    assert result.exit_code == 0, result.output
+    assert server.rankings.current[RANKING_PATH].endswith(f"_{manifest.run_id}")
+    # The page was opened first at its path under /ranking/, as a page and not a 3-D view.
+    assert checked == [(f"ranking/{RANKING_PATH}", False)]
+    back = CliRunner().invoke(app, ["site", "rollback", "--ranking", "--documents", *site])
+    assert back.exit_code == 2 and "different shelves" in back.output

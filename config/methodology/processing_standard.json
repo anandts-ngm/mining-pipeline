@@ -706,6 +706,14 @@
         "validation?.seed": "A fixed seed, so a rerun on the same inputs draws the same references."
       }
     },
+    "interpretation.area-ranking": {
+      "specification": {
+        "prior_flag_share": 0.1
+      },
+      "basis": {
+        "prior_flag_share": "Judgement, with no published basis (the owner's decision of 24 November 2026): an area is flagged as resting mostly on prior assumptions where the divergence of its deposit-model weights from the licence's priors, KL(posterior || prior), is below a tenth of the largest it could reach, log(1 / p_min), where all the weight goes to the model of least prior. The data have then moved its weights little, so its place in the ranking is mostly what the priors give it. The flag is shown beside the value and changes no rank."
+      }
+    },
     "interpretation.scene": {
       "specification": {
         "margin_m": 500.0,
