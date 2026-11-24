@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, fields
 from typing import Any
@@ -235,18 +236,41 @@ def sample_ranges(
     centre = np.log(np.asarray(model.ranges_m, dtype=float))
     spread = settings.range_prior_log_sd
     y = np.asarray(scores, dtype=float)
+    if not np.isfinite(y).all():
+        raise ValueError("grade model range sampling: a composite with a point value has no score")
+    failures: Counter[str] = Counter()
 
     def log_density(log_ranges) -> float:
         prior = -0.5 * float(np.sum(((np.asarray(log_ranges) - centre) / spread) ** 2))
         try:
             shaped = dataclasses.replace(_shaped(model, log_ranges), nugget=0.0)
             system = KrigingSystem.build(points, shaped, error_variance)
-        except np.linalg.LinAlgError, ValueError:
+        except (np.linalg.LinAlgError, ValueError) as error:
+            failures[f"{type(error).__name__}: {error}"] += 1
             return -math.inf
-        return prior + system.log_likelihood(y)
+        value = prior + system.log_likelihood(y)
+        if not math.isfinite(value):
+            failures["the likelihood is not finite"] += 1
+            return -math.inf
+        return value
+
+    def refused(where: str, tried: int, before: Counter[str]) -> ValueError:
+        # A range with no kriging system has no likelihood, and without one the nodes have no
+        # weights: the error says which step met it and what the systems failed with.
+        reasons = failures - before
+        listed = "; ".join(f"{reason} ({count} times)" for reason, count in reasons.most_common(3))
+        errors = np.asarray(error_variance, dtype=float)
+        return ValueError(
+            f"grade model range sampling, {where}: none of the {tried} ranges tried gives the "
+            f"{len(y)} composites with a point value (error variances {errors.min():.3g} to "
+            f"{errors.max():.3g}) a finite likelihood, so no range can be weighted "
+            f"({listed or 'each likelihood was infinite'})"
+        )
 
     x = centre.copy()
     current = log_density(x)
+    if not math.isfinite(current):
+        raise refused(f"at the fitted-or-declared ranges {list(model.ranges_m)} m", 1, Counter())
     sweeps = settings.range_burn_in + settings.range_pilot_sweeps
     chain = np.empty((sweeps, 3))
     evaluations = 1
@@ -258,9 +282,9 @@ def sample_ranges(
     middle = pilot.mean(axis=0)
     covariance = np.atleast_2d(np.cov(pilot.T)) if len(pilot) > 1 else np.zeros((3, 3))
 
-    def weighted_nodes(count, middle, covariance, freedom, widen, floor):
+    def weighted_nodes(where, count, middle, covariance, freedom, widen, floor):
         """Sobol nodes through a Student t of ``covariance`` times ``widen``, and their
-        normalised importance weights."""
+        normalised importance weights; a node with no likelihood weighs nothing."""
 
         nonlocal evaluations
         covariance = widen * covariance + floor**2 * np.eye(3)
@@ -271,15 +295,21 @@ def sample_ranges(
         whitened = t.ppf(unit, freedom)
         nodes = middle + whitened @ factor.T
         log_proposal = t.logpdf(whitened, freedom).sum(axis=1)
-        log_weight = np.array([log_density(node) for node in nodes]) - log_proposal
+        before = failures.copy()
+        density = np.array([log_density(node) for node in nodes])
         evaluations += count
-        weights = np.exp(log_weight - log_weight.max())
+        usable = np.isfinite(density) & np.isfinite(log_proposal)
+        if not usable.any():
+            raise refused(where, count, before)
+        log_weight = np.where(usable, density - log_proposal, -np.inf)
+        weights = np.exp(log_weight - log_weight[usable].max())
         return nodes, weights / weights.sum()
 
     # One adaptive step (Cappe et al. 2004): a wide proposal from the pilot, weighted by the
     # posterior, gives the posterior's mean and covariance far better than the short pilot;
     # the nodes are then drawn from a proposal with those moments, so their weights are even.
     trial, trial_weights = weighted_nodes(
+        "the adaptive step's proposal points",
         settings.range_proposal_points,
         middle,
         covariance,
@@ -290,7 +320,7 @@ def sample_ranges(
     middle = trial_weights @ trial
     covariance = np.cov(trial.T, aweights=trial_weights, bias=True)
     nodes, weights = weighted_nodes(
-        settings.range_draws, middle, covariance, _NODE_FREEDOM, 1.0, _NODE_FLOOR
+        "the range nodes", settings.range_draws, middle, covariance, _NODE_FREEDOM, 1.0, _NODE_FLOOR
     )
     ranges = np.exp(nodes)
     record = {
@@ -302,6 +332,7 @@ def sample_ranges(
         "composites": int(len(y)),
         "pilot_sweeps": int(len(pilot)),
         "density_evaluations": evaluations,
+        "ranges_without_likelihood": int(sum(failures.values())),
         "pilot_effective_sample_size": dict(
             zip(AXES, (float(v) for v in effective_sample_size(pilot[None])), strict=True)
         ),
