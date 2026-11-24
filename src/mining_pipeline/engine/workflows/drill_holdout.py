@@ -23,6 +23,7 @@ from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
 from mining_pipeline.core.drilling.positions import HolePosition, position_draws
 from mining_pipeline.core.drilling.target_test import HeldOutHole
 from mining_pipeline.engine.workflows.drill_backtest import backtest, plans_from_blind_model
+from mining_pipeline.engine.workflows.drill_dependence import check_dependent_sources
 from mining_pipeline.engine.workflows.drill_deposit_link import (
     check_link_overrides,
     deposit_type_link,
@@ -548,7 +549,9 @@ def check_variants(ctx: Context) -> None:
     joint 3-D IP models it lists are named as model files, a satellite block it changes names
     an assemblage its mineral-systems run maps, with no more ``minimum_groups`` than that
     assemblage has groups, and a deposit-type link it declares resolves against the runs it
-    names and leaves the linked sources' reading shares alone.
+    names and leaves the linked sources' reading shares alone; and its dependent sources
+    group a magnetic likelihood with the magnetic source that reads the same run
+    (``drill_dependence.check_dependent_sources``).
     """
 
     from mining_pipeline.core.interpretation.geophysical_members import volume_model_patterns
@@ -567,6 +570,7 @@ def check_variants(ctx: Context) -> None:
                 block = SatelliteSource.model_validate(declared)
                 read_assemblage(block, ctx.path(block.folder))
             check_link_overrides(ctx.spec, overrides)
+            check_dependent_sources(changed, ctx.path)
             deposit_type_link(replace(ctx, spec=changed))
         except (KeyError, ValueError, FileNotFoundError) as error:
             reason = error.args[0] if isinstance(error, KeyError) and error.args else error

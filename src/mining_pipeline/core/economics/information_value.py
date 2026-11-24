@@ -170,13 +170,20 @@ def new_readings(compiled, target: TargetEconomics) -> dict[str, tuple[tuple[str
     together as one kind of evidence (``deposit_evidence.family_weights``), which the weights
     then hold. Of the kind a body was drawn for, a hole can tell apart only the levels inside
     the body's selection; where they fall in one set, as the logged magnetite of a magnetic
-    body does, the hole says nothing the selection did not, and the kind is left out."""
+    body does, the hole says nothing the selection did not, and the kind is left out. A kind
+    scored given another the hole also reads (``model.conditionals``: its logged intrusive rock
+    is its host rock read again, ``inside`` exactly where the host is intrusive) adds nothing to
+    that reading and is left out too."""
 
     families = {name.split(":", 1)[0] for name in target.observed if ":" in name}
+    readings = hole_readings(compiled)
     found: dict[str, tuple[tuple[str, ...], ...]] = {}
-    for name, sets in hole_readings(compiled).items():
+    for name, sets in readings.items():
         kind = name.split(":", 1)[0]
         if name in target.observed or (":" in name and kind in families):
+            continue
+        link = compiled.model.conditionals.get(name)
+        if link is not None and link.given in readings and link.given not in target.observed:
             continue
         selection = target.selected.get(kind)
         if selection is not None:
@@ -199,8 +206,11 @@ def reading_likelihoods(
     selection (``deposit_hypotheses.posterior``); a model that never yields a target drawn
     that way gives every set nothing."""
 
-    rows = compiled.model.likelihoods[name]
+    from mining_pipeline.core.interpretation.deposit_hypotheses import marginal_row
+
     keys = compiled.model.keys
+    # A conditioned kind read without its conditioning kind takes the row the link implies.
+    rows = {key: marginal_row(compiled.model, name, key) for key in keys}
     table = np.array([[sum(rows[key][level] for level in s) for s in sets] for key in keys])
     if given is None:
         return table

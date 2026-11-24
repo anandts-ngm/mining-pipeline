@@ -698,10 +698,9 @@ def _geology(with_area_map: bool = True):
     return sources.rock_units(layers, TABLE)
 
 
-def test_the_host_rock_comes_from_the_areas_own_map_and_proximity_from_every_map():
+def test_both_geology_kinds_come_from_the_most_detailed_map_that_covers_the_ground():
     found = evidence.geology_levels(
         AREA.footprint,
-        "A",
         _geology(),
         CUTS.kind_cuts("intrusion_proximity"),
         CUTS.kind_cuts("host_rock"),
@@ -711,11 +710,10 @@ def test_the_host_rock_comes_from_the_areas_own_map_and_proximity_from_every_map
     # The area map's diorite puts a quarter of the area inside an intrusion; the rest is within
     # 300 m of it.
     assert found["intrusion_proximity"].levels == ("inside", "proximal")
-    # Outside every area the licence map gives the host; the area map's diorite still counts as
-    # an intrusion, 350 m and more from this ground.
+    # Beyond the area map the licence map gives both; the area map's diorite still counts as an
+    # intrusion where it is drawn, 350 m and more from this ground.
     licence_only = evidence.geology_levels(
         box(800, 400, 1000, 600),
-        None,
         _geology(),
         CUTS.kind_cuts("intrusion_proximity"),
         CUTS.kind_cuts("host_rock"),
@@ -724,12 +722,109 @@ def test_the_host_rock_comes_from_the_areas_own_map_and_proximity_from_every_map
     assert licence_only["intrusion_proximity"].levels == ("distal",)
     cover = evidence.geology_levels(
         box(400, 920, 600, 1000),
-        None,
         _geology(),
         CUTS.kind_cuts("intrusion_proximity"),
         CUTS.kind_cuts("host_rock"),
     )
     assert cover["host_rock"].levels is None
+
+
+def test_an_area_map_overrides_the_licence_maps_intrusion_beneath_it():
+    # The licence map draws granite over the whole west strip; an area map, the more detailed,
+    # draws volcanic rock over its southern part. There the target is volcanic and outside the
+    # intrusion, as the area map says, not volcanic and inside the licence map's granite.
+    licence = _map([("γ₂C₂b", box(0, 0, 300, 1000)), ("D₁ul", box(300, 0, 1000, 1000))])
+    area = _map([("D₁ul", box(0, 0, 300, 300))])
+    geology = sources.rock_units([("licence", None, licence), ("area Z", "Z", area)], TABLE)
+    cuts = (CUTS.kind_cuts("intrusion_proximity"), CUTS.kind_cuts("host_rock"))
+    under = evidence.geology_levels(box(0, 0, 300, 250), geology, *cuts)
+    assert under["host_rock"].levels == ("volcanic",)
+    assert under["intrusion_proximity"].levels == ("proximal",)
+    # A footprint across the area map's edge reads each half from its own map, alike for both.
+    across = evidence.geology_levels(box(0, 200, 300, 400), geology, *cuts)
+    assert across["host_rock"].measure["shares"] == pytest.approx(
+        {"volcanic": 0.5, "felsic_intrusive": 0.5}
+    )
+    assert across["intrusion_proximity"].measure["shares"]["inside"] == pytest.approx(0.5)
+
+
+def test_proximity_is_scored_given_the_host_rock_so_the_two_count_once():
+    from mining_pipeline.core.interpretation.deposit_hypotheses import posterior
+
+    compiled = _compiled({"greisen": 0.25, "cu_au_skarn": 0.25, "barren_lithology": 0.5})
+    model = compiled.model
+    rows = model.likelihoods
+    inside = posterior(
+        model, {"host_rock": ("felsic_intrusive",), "intrusion_proximity": ("inside",)}
+    )
+    host = posterior(model, {"host_rock": ("felsic_intrusive",)})
+    # Inside an intrusion is the felsic host read again: it adds nothing to the host's factor.
+    assert inside["log_likelihood"] == pytest.approx(host["log_likelihood"])
+    assert inside["contributions"]["intrusion_proximity"]["likelihood"] == pytest.approx(
+        dict.fromkeys(model.keys, 1.0)
+    )
+    # Outside an intrusion the band takes its row without the inside share.
+    outside = posterior(model, {"host_rock": ("volcanic",), "intrusion_proximity": ("proximal",)})
+    for key in model.keys:
+        band = rows["intrusion_proximity"][key]
+        expected = math.log(rows["host_rock"][key]["volcanic"]) + math.log(
+            band["proximal"] / (1.0 - band["inside"])
+        )
+        assert outside["log_likelihood"][key] == pytest.approx(expected)
+    # Without the host the band is the link's marginal: inside as often as an intrusive host.
+    alone = posterior(model, {"intrusion_proximity": ("inside",)})
+    for key in model.keys:
+        host_row = rows["host_rock"][key]
+        assert math.exp(alone["log_likelihood"][key]) == pytest.approx(
+            host_row["felsic_intrusive"] + host_row["intermediate_mafic_intrusive"]
+        )
+    contribution = outside["contributions"]["intrusion_proximity"]
+    assert (contribution["given_by"], contribution["given_levels"]) == ("host_rock", ["volcanic"])
+
+
+def test_a_proximity_the_host_rules_out_is_left_out_and_the_host_kept():
+    found = evidence.conditioned(
+        {
+            "host_rock": evidence.Observation(("felsic_intrusive",), "test"),
+            "intrusion_proximity": evidence.Observation(("proximal",), "test"),
+        },
+        CUTS.model,
+    )
+    assert found["host_rock"].levels == ("felsic_intrusive",)
+    assert not found["intrusion_proximity"].observed
+    assert "left out" in found["intrusion_proximity"].reason
+    # A host that allows a non-intrusive class leaves the band possible.
+    kept = evidence.conditioned(
+        {
+            "host_rock": evidence.Observation(("felsic_intrusive", "volcanic"), "test"),
+            "intrusion_proximity": evidence.Observation(("proximal",), "test"),
+        },
+        CUTS.model,
+    )
+    assert kept["intrusion_proximity"].levels == ("proximal",)
+
+
+@pytest.mark.parametrize(
+    ("ip", "resistivity", "weight"),
+    [
+        (("chargeable_conductive",), ("conductive",), 0.5),
+        (("chargeable_resistive",), ("resistive", "neutral"), 0.5),
+        (("chargeable_conductive", "chargeable_resistive"), ("conductive",), 1.0),
+        (("not_chargeable",), ("conductive",), 1.0),
+        (("chargeable_conductive",), None, 1.0),
+    ],
+)
+def test_ip_and_resistivity_count_once_where_the_ip_reads_the_resistivity_split(
+    ip, resistivity, weight
+):
+    observations = {
+        "ip": evidence.Observation(ip, "test"),
+        "resistivity": evidence.Observation(resistivity, "test"),
+    }
+    weights = evidence.family_weights(observations)
+    assert weights.get("ip", 1.0) == weight
+    if resistivity is not None:
+        assert weights.get("resistivity", 1.0) == weight
 
 
 def test_a_map_code_no_rock_unit_matches_is_refused():
@@ -746,7 +841,6 @@ def test_a_digitised_polygon_that_crosses_itself_is_measured_on_its_repaired_out
     assert not geology.units.geometry.has_z.any()
     found = evidence.geology_levels(
         box(0, 0, 100, 100),
-        None,
         geology,
         CUTS.kind_cuts("intrusion_proximity"),
         CUTS.kind_cuts("host_rock"),

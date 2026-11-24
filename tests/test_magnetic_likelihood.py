@@ -597,3 +597,59 @@ def test_a_class_without_a_published_range_is_refused(tmp_path, monkeypatch):
     }
     with pytest.raises(ValueError, match="no published range for volcanic"):
         _magnetic_ensemble(tmp_path, monkeypatch, block=block, notes=[])
+
+
+def _magnetic_runs(tmp_path) -> dict[str, str]:
+    """Two sealed magnetic runs' scalar and MVI model files, each in its scope folder, as the
+    patterns a specification names them by."""
+
+    found = {}
+    for run in ("run_a", "run_b"):
+        scope = tmp_path / run / "phases" / "11" / "scientific" / "inversion" / "block_B01"
+        scope.mkdir(parents=True)
+        for kind in ("Scalar_Susceptibility", "MVI_Sparse_Spherical"):
+            (scope / f"block_B01_{kind}_Model_v01.vtu").write_text("", encoding="utf-8")
+        found[run] = str(scope.parent / "*" / "*_Model_v01.vtu")
+    return found
+
+
+def _dependence_spec(likelihood_run: str, source_run: str, groups) -> dict[str, Any]:
+    scalar = likelihood_run.replace("*_Model_v01", "*_Scalar_Susceptibility_Model_v01")
+    return {
+        "geology": {"magnetic_likelihood": {"models": [scalar]}},
+        "geophysics": {"magnetics": {"models": [{"pattern": source_run}]}},
+        "targets": {
+            "sources": {"geology": {}, "magnetics": {}},
+            **({"dependent_sources": groups} if groups is not None else {}),
+        },
+    }
+
+
+def test_a_magnetic_likelihood_over_the_magnetic_sources_run_must_be_declared_dependent(
+    tmp_path,
+):
+    from mining_pipeline.engine.workflows.drill_dependence import check_dependent_sources
+
+    runs = _magnetic_runs(tmp_path)
+    # The same readings weighing the geology and read again as the magnetic source are refused.
+    with pytest.raises(ValueError, match="count again as the magnetic source"):
+        check_dependent_sources(_dependence_spec(runs["run_a"], runs["run_a"], None), Path)
+    with pytest.raises(ValueError, match="dependent_sources"):
+        check_dependent_sources(
+            _dependence_spec(runs["run_a"], runs["run_a"], [["ip", "magnetics"]]), Path
+        )
+    # Grouped, the cautious rule combines them as one piece of evidence.
+    check_dependent_sources(
+        _dependence_spec(runs["run_a"], runs["run_a"], [["geology", "magnetics", "ip"]]), Path
+    )
+    # Another run's readings are other evidence.
+    check_dependent_sources(_dependence_spec(runs["run_a"], runs["run_b"], None), Path)
+
+
+def test_a_source_named_in_two_dependent_groups_is_refused(tmp_path):
+    from mining_pipeline.engine.workflows.drill_dependence import check_dependent_sources
+
+    runs = _magnetic_runs(tmp_path)
+    groups = [["geology", "modelled_structure"], ["geology", "magnetics"]]
+    with pytest.raises(ValueError, match="in two groups"):
+        check_dependent_sources(_dependence_spec(runs["run_a"], runs["run_a"], groups), Path)

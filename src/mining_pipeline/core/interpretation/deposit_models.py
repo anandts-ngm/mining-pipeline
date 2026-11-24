@@ -34,6 +34,12 @@ elements it shares with another model's suite as it enriches its own, and the sa
 groups rather than systems, so a member scored as if it were unrelated would count the same
 signal for one model and against its neighbour. A model without a suite (barren ground) scores
 every suite by its one row.
+
+A kind of evidence may be scored given another (an evidence entry's ``given``): the catalogue
+scores the intrusion proximity given the host rock, because the same map polygons decide both,
+so an intrusive host fixes the band at ``inside`` and any other host rules it out. The two then
+count once, as their joint probability by the chain rule, and the host rows decide how often a
+model is inside an intrusion; a proximity row's own ``inside`` share is not read.
 """
 
 from __future__ import annotations
@@ -48,7 +54,7 @@ from typing import Any, Literal
 from pydantic import Field, field_validator, model_validator
 
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
-from mining_pipeline.core.interpretation.deposit_hypotheses import HypothesisModel
+from mining_pipeline.core.interpretation.deposit_hypotheses import Conditional, HypothesisModel
 
 __all__ = [
     "CATALOGUE_SCHEMA",
@@ -211,12 +217,26 @@ class Cut(Contract):
         return value
 
 
+class Given(Contract):
+    """A kind of evidence scored given another kind (``kind``) that the same observation decides
+    in part: each level of ``kind`` named in ``implies`` fixes this kind's level outright, and
+    under any other level of ``kind`` this kind takes none of the fixed levels, its row read
+    without them and renormalised (the chain rule; ``deposit_hypotheses.conditional_likelihood``).
+    """
+
+    kind: str
+    implies: dict[str, str] = Field(min_length=1)
+    basis: str = Field(min_length=1)
+
+
 class EvidenceKind(Contract):
-    """How one kind of evidence is observed: its levels, its definition and its cut values."""
+    """How one kind of evidence is observed: its levels, its definition and its cut values, and
+    the kind it is scored given (``given``), if any."""
 
     levels: tuple[str, ...]
     definition: str = Field(min_length=1)
     cuts: dict[str, Cut] = Field(default_factory=dict)
+    given: Given | None = None
 
 
 class Suite(Contract):
@@ -367,12 +387,36 @@ class Catalogue(Contract):
                 raise ValueError(f"evidence {kind} takes the levels {LEVELS[kind]}")
             if set(item.cuts) != set(CUTS[kind]):
                 raise ValueError(f"evidence {kind} declares the cuts {CUTS[kind]}, and no other")
+            if item.given is not None:
+                _check_given(kind, item.given, self.evidence)
         self.unlinked.geochemistry.check("geochemistry", "unlinked.geochemistry")
         self.unlinked.mineral_system.check("mineral_system", "unlinked.mineral_system")
         for key in self.models:
             if not _ID.match(key):
                 raise ValueError(f"model id {key!r} is not a lower-case identifier")
         return self
+
+
+def _check_given(kind: str, given: Given, evidence: Mapping[str, EvidenceKind]) -> None:
+    """A kind is scored given another single kind that is itself scored on its own row, and its
+    link names levels both kinds have."""
+
+    if kind not in SINGLE or given.kind not in SINGLE or given.kind == kind:
+        raise ValueError(f"evidence {kind} can be scored only given another single kind")
+    if evidence[given.kind].given is not None:
+        raise ValueError(
+            f"evidence {kind} is scored given {given.kind}, which is itself conditioned"
+        )
+    unknown = sorted(set(given.implies) - set(LEVELS[given.kind]))
+    if unknown:
+        raise ValueError(f"evidence {kind}: {given.kind} has no level {unknown}")
+    unknown = sorted(set(given.implies.values()) - set(LEVELS[kind]))
+    if unknown:
+        raise ValueError(f"evidence {kind} has no level {unknown}")
+    if set(given.implies.values()) == set(LEVELS[kind]):
+        raise ValueError(
+            f"evidence {kind}: the link fixes every level, so nothing is left to score"
+        )
 
 
 class Prior(Contract):
@@ -623,6 +667,11 @@ def compile_hypotheses(
         }
         for key in keys
     }
+    conditionals = {
+        kind: Conditional(item.given.kind, dict(item.given.implies))
+        for kind, item in catalogue.evidence.items()
+        if item.given is not None
+    }
     model = HypothesisModel(
         hypotheses=hypotheses,
         priors={key: float(licence.models[key].prior) for key in keys},
@@ -641,6 +690,7 @@ def compile_hypotheses(
             "licence": licence.model_dump(by_alias=True),
         },
         levels=levels,
+        conditionals=conditionals,
     )
     return CompiledHypotheses(
         model=model,

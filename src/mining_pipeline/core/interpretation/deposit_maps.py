@@ -28,10 +28,13 @@ where its sampling does.
 Evidence a window does not show is left out (``deposit_evidence``), so a family that observes
 nothing there neither raises nor lowers any model; :func:`decompose` records which families
 observed each cell. The members of a family (every model's suite read from the same samples,
-every system read from the same mineral groups) count together as one kind of evidence, each
+every system read from the same mineral groups, and the IP and resistivity of a chargeable
+window whose IP reads the resistivity split) count together as one kind of evidence, each
 weighted one over their number, as the area ranking weights them (``family_weights``); the rock
-chips together weigh the catalogue's ``rock_family_weight`` (0.5) of one. Every other kind counts once, as in
-the area ranking: the catalogue treats the kinds as independent given the model.
+chips together weigh the catalogue's ``rock_family_weight`` (0.5) of one. The intrusion
+proximity is scored given the host rock (the catalogue's ``given``), so the geology family is
+their joint probability. Every other kind counts once, as in the area ranking: the catalogue
+treats the other kinds as independent given the model.
 
 Two inputs the area ranking does not read enter here, each without a new number:
 
@@ -54,7 +57,10 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core.interpretation import deposit_evidence as evidence
-from mining_pipeline.core.interpretation.deposit_hypotheses import observation_likelihood
+from mining_pipeline.core.interpretation.deposit_hypotheses import (
+    context_of,
+    observation_likelihood,
+)
 from mining_pipeline.core.interpretation.deposit_models import CompiledHypotheses
 
 __all__ = [
@@ -606,6 +612,7 @@ def decompose(
     levels: list[dict[str, tuple[str, ...]]] = []
     for index, observations in enumerate(cells):
         weights = evidence.family_weights(observations, totals)
+        seen = {name: item.levels for name, item in observations.items() if item.observed}
         shown: dict[str, tuple[str, ...]] = {}
         for name, item in observations.items():
             family = family_of(name)
@@ -613,9 +620,10 @@ def decompose(
                 continue
             assert item.levels is not None
             shown[name] = item.levels
-            key = (name, item.levels, item.given)
+            context = context_of(model, name, seen)
+            key = (name, item.levels, item.given, context)
             if key not in known:
-                likelihood = observation_likelihood(model, name, item.levels, item.given)
+                likelihood = observation_likelihood(model, name, item.levels, item.given, context)
                 with np.errstate(divide="ignore"):
                     known[key] = np.log(np.array([likelihood[k] for k in keys], dtype=float))
             weight = weights.get(name, 1.0)

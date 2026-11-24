@@ -7,10 +7,14 @@ terrain shows straight breaks in its relief, which may as well be a road. ASTER 
 hypotheses from imagery, the geological maps hold the traces a geologist drew, trench walls
 hold measured attitudes and drill core holds crushed and brecciated intervals.
 
-A line one source draws is corroborated where another, independent source draws a line within
+A piece of one source's line runs beside another source where that source draws a line within
 ``distance_m`` of it running within ``azimuth_tolerance_deg`` of its strike. Lines are compared in
-straight pieces of ``piece_m``, so a long curving magnetic edge is corroborated only where it
-runs beside the other line. Nothing else is computed: each source is kept as it was drawn.
+straight pieces of ``piece_m``, so a long curving magnetic edge runs beside the other line only
+where it does. Being beside another source's line is not corroboration by itself: a dense source
+(a terrain lineament draft has a line every few hundred metres) lies beside half of any other
+line by chance. So each pair of sources is given its chance rate (:func:`chance_rates`): the
+share of the first source's length beside the second when the first is moved by random shifts
+around the frame, and the excess of the real share over it. Each source is kept as it was drawn.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from mining_pipeline.core.drilling.trench_tables import trench_id
 __all__ = [
     "LOGGED_STRUCTURE",
     "StructureMap",
+    "chance_rates",
     "corroborate",
     "logged_structure",
     "magnetic_tilt_grid",
@@ -54,15 +59,17 @@ class StructureMap:
     """The structural evidence drawn on one sheet, each table in the area's projected CRS.
 
     ``lines`` holds every line with its ``source`` and ``kind``; ``pieces`` the straight pieces
-    of those lines with their strike and the other sources that corroborate them
-    (``corroborated_by``, empty where none does). ``euler`` holds the magnetic depth solutions,
-    ``attitudes`` the trench measurements placed along their trench and ``logged`` the drill-logged
+    of those lines with their strike and the other sources whose lines run beside them
+    (``corroborated_by``, empty where none does); ``chance`` the share of each source's length
+    beside each other source with its chance rate and their ratio (:func:`chance_rates`).
+    ``euler`` holds the magnetic depth solutions, ``attitudes`` the trench measurements placed along their trench and ``logged`` the drill-logged
     intervals of crushed or faulted rock placed on their hole. ``tilt`` is the tilt-derivative
     window drawn under them, with its ``(west, east, south, north)`` extent.
     """
 
     lines: pd.DataFrame = field(default_factory=pd.DataFrame)
     pieces: pd.DataFrame = field(default_factory=pd.DataFrame)
+    chance: pd.DataFrame = field(default_factory=pd.DataFrame)
     euler: pd.DataFrame = field(default_factory=pd.DataFrame)
     attitudes: pd.DataFrame = field(default_factory=pd.DataFrame)
     logged: pd.DataFrame = field(default_factory=pd.DataFrame)
@@ -129,6 +136,128 @@ def corroborate(
                 others.add(str(sources[other]))
         found.append(", ".join(sorted(others)))
     return table.assign(corroborated_by=found)
+
+
+#: The columns of :func:`chance_rates`.
+CHANCE_COLUMNS = ("source", "beside", "length_m", "share", "chance", "excess", "p_value", "shifts")
+
+
+def _beside(table: pd.DataFrame, others: pd.DataFrame, distance_m: float, tolerance: float):
+    """Whether each piece of ``table`` has a piece of ``others`` within ``distance_m`` running
+    within ``tolerance`` degrees of its strike."""
+
+    from shapely.strtree import STRtree
+
+    found = np.zeros(len(table), dtype=bool)
+    if table.empty or others.empty:
+        return found
+    tree = STRtree(list(others.geometry))
+    mine, theirs = tree.query(list(table.geometry), predicate="dwithin", distance=distance_m)
+    difference = (
+        np.abs(table.strike_deg.to_numpy(float)[mine] - others.strike_deg.to_numpy(float)[theirs])
+        % 180.0
+    )
+    close = np.minimum(difference, 180.0 - difference) <= tolerance
+    found[mine[close]] = True
+    return found
+
+
+def chance_rates(
+    pieces: pd.DataFrame,
+    frame: tuple[float, float, float, float],
+    *,
+    distance_m: float,
+    azimuth_tolerance_deg: float,
+    shifts: int = 99,
+    seed: int = 0,
+) -> pd.DataFrame:
+    """For each ordered pair of sources, the share of the first's length beside the second's
+    lines (``share``), its chance rate (``chance``: the mean share over ``shifts`` random
+    shifts of the first source's pieces together around ``frame``, (west, east, south, north),
+    read as a torus, each piece wrapped by its midpoint), their ratio (``excess``, none where
+    chance gives nothing) and the share of shifts at least as large as the real one, the real
+    one counted among them (``p_value``).
+
+    A shift keeps each source's orientations, lengths and clustering and loses only their
+    alignment with the other source (a toroidal shift test, Upton and Fingleton 1985), so an
+    excess near one says the two sources lie beside each other no more than their densities
+    make them, whatever the label beside would suggest. The shares, real and shifted, are of the
+    length whose midpoint lies on ground the second source covers (the hull of its lines,
+    widened by ``distance_m``): a magnetic edge exists only over the survey, and a piece moved
+    off it could never lie beside one, which would lower the chance and raise the excess for
+    nothing. Pieces outside the frame are left out.
+    """
+
+    import shapely
+
+    rows = []
+    if pieces.empty:
+        return pd.DataFrame(rows, columns=list(CHANCE_COLUMNS))
+    west, east, south, north = frame
+    width, height = east - west, north - south
+    centres = shapely.get_coordinates(shapely.centroid(np.asarray(list(pieces.geometry))))
+    inside = (
+        (centres[:, 0] >= west) & (centres[:, 0] < east)
+        & (centres[:, 1] >= south) & (centres[:, 1] < north)
+    )  # fmt: skip
+    pieces = pieces[inside].reset_index(drop=True)
+    centres = centres[inside]
+    offsets = np.random.default_rng(seed).random((int(shifts), 2)) * np.array([width, height])
+    sources = sorted(set(pieces.source))
+    for source in sources:
+        chosen = (pieces.source == source).to_numpy()
+        mine = pieces[chosen].reset_index(drop=True)
+        where = centres[chosen]
+        # Every piece is a straight two-point line (``pieces``), moved whole by its midpoint.
+        coordinates = shapely.get_coordinates(np.asarray(list(mine.geometry)))
+        owner = np.repeat(np.arange(len(mine)), 2)
+        length = mine.length_m.to_numpy(float)
+        others = {other: pieces[pieces.source == other] for other in sources if other != source}
+        covers = {
+            other: shapely.buffer(
+                shapely.convex_hull(shapely.union_all(np.asarray(list(theirs.geometry)))),
+                distance_m,
+            )
+            for other, theirs in others.items()
+        }
+        null = {other: [] for other in others}
+        for dx, dy in offsets:
+            moved = np.column_stack(
+                [
+                    (where[:, 0] - west + dx) % width + west - where[:, 0],
+                    (where[:, 1] - south + dy) % height + south - where[:, 1],
+                ]
+            )
+            shifted = mine.assign(
+                geometry=shapely.linestrings(coordinates + moved[owner], indices=owner)
+            )
+            middles = where + moved
+            for other, theirs in others.items():
+                kept = shapely.contains_xy(covers[other], middles[:, 0], middles[:, 1])
+                if kept.any():
+                    beside = _beside(shifted, theirs, distance_m, azimuth_tolerance_deg)
+                    null[other].append(float(length[beside & kept].sum() / length[kept].sum()))
+        for other, theirs in others.items():
+            kept = shapely.contains_xy(covers[other], where[:, 0], where[:, 1])
+            if not kept.any() or not null[other]:
+                continue
+            beside = _beside(mine, theirs, distance_m, azimuth_tolerance_deg)
+            share = float(length[beside & kept].sum() / length[kept].sum())
+            drawn = np.asarray(null[other])
+            chance = float(drawn.mean())
+            rows.append(
+                {
+                    "source": source,
+                    "beside": other,
+                    "length_m": float(length[kept].sum()),
+                    "share": share,
+                    "chance": chance,
+                    "excess": share / chance if chance > 0 else float("nan"),
+                    "p_value": (1 + int((drawn >= share).sum())) / (1 + len(drawn)),
+                    "shifts": len(drawn),
+                }
+            )
+    return pd.DataFrame(rows, columns=list(CHANCE_COLUMNS))
 
 
 def magnetic_tilt_grid(folder: Path) -> Path | None:
