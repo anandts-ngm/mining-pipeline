@@ -63,7 +63,8 @@
     const O = S.origin;
     const B = S.bounds;
     const span = S.view_span_m || Math.max(B.emax - B.emin, B.nmax - B.nmin, 1);
-    const camera = SceneCamera.create(span);
+    // Turning keeps the camera above the terrain (groundUnder), wherever the terrain grid reaches.
+    const camera = SceneCamera.create(span, (x, y) => groundUnder(x, y));
     const cameraActions = [];
     for (const method of ['rotate', 'pan', 'zoom', 'reset']) {
         const operation = camera[method];
@@ -72,10 +73,13 @@
         else
             cameraActions.push([method, args]); return operation(...args); };
     }
-    // The ground image opens light enough to see the solids beneath it, at the opacity the view
-    // records where it records one.
-    let vexag = 1.0, surfaceAlpha = S.surface_opacity ?? 0.4, bodyAlpha = 1.0;
+    // The image opacity control mixes the ground image into the grey relief it lies on, as a map
+    // image is laid over a hillshade: at 1, where the page opens, the image's own colours, at 0 the
+    // relief alone. Over what lies beneath the ground the ground is also see-through: it is drawn
+    // there at the view's ground opacity over solids times the image opacity (groundOverSolids).
+    let vexag = 1.0, imageOpacity = 1.0, bodyAlpha = 1.0;
     const visible = {};
+    const groundOverSolids = S.ground_opacity_over_solids ?? 0.4;
     // A ground image opens unlit, in its legend's own colours; shading it by the terrain's relief
     // darkens a slope turned from the light by up to 55 %, so a cell no longer reads on its legend.
     let shadeDrapes = false;
@@ -102,8 +106,20 @@
     // blank cells), the terrain shows in GROUND_RELIEF, a neutral earth grey, lit from the north-west
     // at 45 degrees as a hillshade is (GROUND_SUN), down to GROUND_SHADOW of it on a slope turned
     // away. Without it the ground had holes wherever its image had, and the view's background
-    // showed through them as black bands across the licence.
+    // showed through them as black bands across the licence. The image is laid over that relief at
+    // the image opacity (imageMix).
     const GROUND_RELIEF = [0.56, 0.54, 0.5], GROUND_SHADOW = 0.3, GROUND_SUN = [-0.5, 0.5, Math.SQRT1_2];
+    // A dotted line (an outline layer's line_style) is a ribbon whose uv.y is the distance along it in
+    // metres. Its dots keep their size on the screen however near or far: each is dots.x pixels long
+    // at the metres a pixel spans there (dots.z, the metres per pixel a metre from the eye, times the
+    // distance). Their centres are fixed on the ground, every period metres along the line, the period
+    // the power of two of metres that spaces them between dots.y and twice dots.y pixels, so the dots
+    // do not crawl along the line as the camera turns or moves. As the camera draws back and the
+    // spacing comes within 23 % of dots.y pixels, every other dot fades out, leaving the dots of
+    // the next period up, which are those of this period with an even count; drawing in, they fade in
+    // again.
+    const DOTTED_GLSL = `float dotted(float s){float px=max(vd*dots.z,1e-6),level=log2(px*dots.y),top=ceil(level),period=exp2(top),k=floor(s/period+.5);
+ if(abs(s-k*period)>.5*dots.x*px)return 0.;return mod(k,2.)>.5?smoothstep(0.,.3,top-level):1.;}`;
     const vsrc = `attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat4 mv;uniform mat3 nm;uniform float vex;uniform vec3 org;uniform vec4 box;varying vec3 vn;varying vec2 vuv;varying float vz;varying vec3 wp;varying float vd;${SceneDrillLogs.GLSL}
 void main(){vec3 q=drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex);wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);vd=length((mv*vec4(q,1.0)).xyz);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=box.z>box.x?vec2((q.x-box.x)/(box.z-box.x),1.0-(q.y-box.y)/(box.w-box.y)):uv;vz=p.z;}`;
     const fsrc = `#ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -111,9 +127,9 @@ precision highp float;
 #else
 precision mediump float;
 #endif
-uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int ground;uniform vec3 sun;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform float gloss;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}
+uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int ground;uniform vec3 sun;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform float gloss;uniform float imageMix;uniform vec3 dots;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}${DOTTED_GLSL}
 void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(c.a>0.)c.rgb/=c.a;if(outside){if(ground==1)c=vec4(0.);else discard;}}
- if(ground==1){vec3 relief=vec3(${GROUND_RELIEF.join(',')});if(unlit==1)relief*=${GROUND_SHADOW}+${1 - GROUND_SHADOW}*max(dot(normalize(vn),sun),0.);c=vec4(mix(relief,c.rgb,c.a),1.);}float a=clamp(alpha*c.a,0.,1.);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up,gloss);}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));rgb=fogged(rgb);if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
+ if(ground==1){vec3 relief=vec3(${GROUND_RELIEF.join(',')});if(unlit==1)relief*=${GROUND_SHADOW}+${1 - GROUND_SHADOW}*max(dot(normalize(vn),sun),0.);c=vec4(mix(relief,c.rgb,c.a*imageMix),1.);}float a=clamp(alpha*c.a,0.,1.);if(dots.z>0.)a*=dotted(vuv.y);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up,gloss);}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));rgb=fogged(rgb);if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
     function shader(t, s) { const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh); return sh; }
     const prog = gl.createProgram();
     gl.attachShader(prog, shader(gl.VERTEX_SHADER, vsrc));
@@ -126,7 +142,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     const A = { p: gl.getAttribLocation(prog, 'p'), n: gl.getAttribLocation(prog, 'nrm'), uv: gl.getAttribLocation(prog, 'uv') };
     const FOG = SceneShading.fogLocations(gl, prog), OUTLINES = SceneShading.outlines(gl), backdrop = SceneShading.backdrop(gl);
     gl.useProgram(prog);
-    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), mv: gl.getUniformLocation(prog, 'mv'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), lit: gl.getUniformLocation(prog, 'lit'), up: gl.getUniformLocation(prog, 'up'), alpha: gl.getUniformLocation(prog, 'alpha'), rim: gl.getUniformLocation(prog, 'rim'), hatch: gl.getUniformLocation(prog, 'hatch'), halo: gl.getUniformLocation(prog, 'halo'), hatchCol: gl.getUniformLocation(prog, 'hatchCol'), stripes: gl.getUniformLocation(prog, 'stripes'), gloss: gl.getUniformLocation(prog, 'gloss'), box: gl.getUniformLocation(prog, 'box'), pad: gl.getUniformLocation(prog, 'pad'), ground: gl.getUniformLocation(prog, 'ground'), sun: gl.getUniformLocation(prog, 'sun') };
+    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), mv: gl.getUniformLocation(prog, 'mv'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), lit: gl.getUniformLocation(prog, 'lit'), up: gl.getUniformLocation(prog, 'up'), alpha: gl.getUniformLocation(prog, 'alpha'), rim: gl.getUniformLocation(prog, 'rim'), hatch: gl.getUniformLocation(prog, 'hatch'), halo: gl.getUniformLocation(prog, 'halo'), hatchCol: gl.getUniformLocation(prog, 'hatchCol'), stripes: gl.getUniformLocation(prog, 'stripes'), gloss: gl.getUniformLocation(prog, 'gloss'), box: gl.getUniformLocation(prog, 'box'), pad: gl.getUniformLocation(prog, 'pad'), ground: gl.getUniformLocation(prog, 'ground'), sun: gl.getUniformLocation(prog, 'sun'), imageMix: gl.getUniformLocation(prog, 'imageMix'), dots: gl.getUniformLocation(prog, 'dots') };
     const DRILL = SceneDrillLogs.drillLocations(gl, prog);
     function localPositions(arr) { const out = new Float32Array(arr.length); for (let i = 0; i < arr.length; i++)
         out[i] = arr[i] - O[i % 3]; return out; }
@@ -348,6 +364,16 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             + (TZ[y1 * TER.nx + x0] * (1 - tx) + TZ[y1 * TER.nx + x1] * tx) * ty;
         return isFinite(z) ? z : SZ;
     }
+    // The terrain's height at a point as the camera works (scene-relative, displayed metres), or null
+    // beyond the terrain grid, where no ground is drawn.
+    function groundUnder(x, y) {
+        if (!TER)
+            return null;
+        const e = TER.extent, east = x + O[0], north = y + O[1];
+        if (east < e[0] || east > e[2] || north < e[1] || north > e[3])
+            return null;
+        return (terrainZ(east, north) - O[2]) * vexag;
+    }
     // One terrain cell: the step anything drawn on the ground is densified to.
     const TSTEP = TER ? Math.max((TER.extent[2] - TER.extent[0]) / (TER.nx - 1), (TER.extent[3] - TER.extent[1]) / (TER.ny - 1)) : 0;
     // Every ground image lies on the terrain grid's own nodes, so it follows all the relief the grid
@@ -565,7 +591,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         surface.loadToken = token;
         surface.status = 'loading';
         surfaceTextureStatus();
-        const selected = () => !contextLost && !gl.isContextLost() && generation === textureGeneration && surface.loadToken === token && surfaceIndex === index && surfaceAlpha > 0;
+        const selected = () => !contextLost && !gl.isContextLost() && generation === textureGeneration && surface.loadToken === token && surfaceIndex === index && imageOpacity > 0;
         function loadImage(source) {
             if (!selected())
                 return;
@@ -574,7 +600,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             image.onload = () => {
                 // A cancelled load may finish after a selection change or context loss. It must
                 // never allocate a hidden texture or bind objects from the previous context.
-                if (contextLost || gl.isContextLost() || generation !== textureGeneration || surface.image !== image || surfaceIndex !== index || surfaceAlpha <= 0)
+                if (contextLost || gl.isContextLost() || generation !== textureGeneration || surface.image !== image || surfaceIndex !== index || imageOpacity <= 0)
                     return;
                 let texture = null;
                 try {
@@ -608,7 +634,9 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         else
             loadImage(source);
     }
-    function syncSurfaceTexture() { const index = surfaceAlpha > 0 ? surfaceIndex : -1; if (requestedSurfaceIndex !== index) {
+    // At image opacity 0 no pixel of the image is drawn, only the relief (draw), so its texture is
+    // released until the opacity is raised again.
+    function syncSurfaceTexture() { const index = imageOpacity > 0 ? surfaceIndex : -1; if (requestedSurfaceIndex !== index) {
         releaseSurfaceTexture(requestedSurfaceIndex);
         requestedSurfaceIndex = index;
     } if (index >= 0)
@@ -842,6 +870,31 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         }
         return v.length ? { vb: positionBuffer(v), count: v.length / 3, tri: true } : null;
     }
+    // A dotted outline (the areas' since 24 November 2026, the owner's choice) is the ribbon drawn
+    // in dots that keep their size on the screen (DOTTED_GLSL): its uv.y is the distance along the
+    // line. Far off a ribbon a few metres wide is under a pixel across, too thin to carry dots, so
+    // the vertex shader widens it as it widens a hole's trace (SceneDrillLogs drill mode 1: each edge
+    // moves out along its normal, the ribbon's across direction, until the ribbon is DOT_PX pixels
+    // across), and picking widens it alike. DOT_PX is also each dot's length, so a dot is square, and
+    // DOT_SPACING_PX the least spacing of the dots' centres.
+    const DOT_PX = 3, DOT_SPACING_PX = 6;
+    function dottedRibbon(pts, lift) {
+        const d = densify(pts), v = [], n = [], uv = [], half = RIBBON_M / 2;
+        let along = 0;
+        for (let i = 1; i < d.length; i++) {
+            const a = d[i - 1], b = d[i];
+            const ux = b[0] - a[0], uy = b[1] - a[1], L = Math.hypot(ux, uy);
+            if (L < 1e-6)
+                continue;
+            const cx = -uy / L, cy = ux / L, nx = cx * half, ny = cy * half, az = GZ(a[0], a[1]) + lift, bz = GZ(b[0], b[1]) + lift, s0 = along, s1 = along + L;
+            along = s1;
+            v.push(a[0] - nx, a[1] - ny, az, a[0] + nx, a[1] + ny, az, b[0] + nx, b[1] + ny, bz, a[0] - nx, a[1] - ny, az, b[0] + nx, b[1] + ny, bz, b[0] - nx, b[1] - ny, bz);
+            for (const side of [-1, 1, 1, -1, 1, -1])
+                n.push(cx * side, cy * side, 0);
+            uv.push(1, s0, 1, s0, 1, s1, 1, s0, 1, s1, 1, s1);
+        }
+        return v.length ? { vb: positionBuffer(v), nb: buf(new Float32Array(n)), uvb: buf(new Float32Array(uv)), count: v.length / 3, tri: true, drill: 1, radius: half, minimum_px: DOT_PX } : null;
+    }
     // One set per source - the IP lines, the walked ground, a delivered interpretation - each with
     // its own toggle, because they answer different questions and a reader wants one of them at a
     // time.
@@ -853,7 +906,9 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         if (mesh.ov !== oi)
             continue;
         if (!contextLost)
-            gl.deleteBuffer(mesh.vb);
+            for (const buffer of [mesh.vb, mesh.nb, mesh.uvb])
+                if (buffer)
+                    gl.deleteBuffer(buffer);
         overlayBufs.splice(i, 1);
     } overlayRings[oi] = null; overlayStatus[oi] = 'idle'; overlayLoadStatus(oi); if (inspector)
         inspector.setOverlays(overlayBufs); }
@@ -871,7 +926,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             const cols = {};
             ov.classes.forEach(c => { cols[c.key] = c.colour; });
             overlayRings[oi] = rings;
-            rings.forEach((r, ri) => { const o = ribbon(r.pts, LIFT * (r.lift || 1)); if (o) {
+            rings.forEach((r, ri) => { const o = (ov.line_style === 'dotted' ? dottedRibbon : ribbon)(r.pts, LIFT * (r.lift || 1)); if (o) {
                 o.col = cols[r.cls] || [0.9, 0.5, 0.1];
                 o.ov = oi;
                 o.ri = ri;
@@ -1198,23 +1253,30 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         SceneShading.applyFog(gl, FOG, showFog, camera.distance, span, h);
         // The relief's sun turned into view space, as the normals are.
         gl.uniform3f(U.sun, ...[0, 1, 2].map(i => view[i] * GROUND_SUN[0] + view[4 + i] * GROUND_SUN[1] + view[8 + i] * GROUND_SUN[2]));
-        // The ground image is drawn opaque where nothing else is drawn on the same pixel, and at the
-        // image opacity (30 % when the page opens) only over the shells, sections, surfaces and holes
-        // beneath it, so the solids still show through it while the rest of the ground reads in its
-        // own colours rather than faded into the background. The stencil marks every pixel something
-        // other than the ground is drawn at, as it is drawn; the translucent ground is drawn over the
-        // marked pixels, the opaque ground over the rest. A device without blended transparency draws
-        // everything opaque, the ground too.
-        const surf = surfaceIndex >= 0 ? surfaces[surfaceIndex] : null, groundOn = !!(surf && surf.tex && surf.shape.ib && surfaceAlpha > 0), xray = transparency.supported && groundOn;
+        // The ground is drawn opaque where nothing else is drawn on the same pixel, and see-through only
+        // over the shells, sections, surfaces and holes beneath it, at the ground opacity over solids
+        // times the image opacity, so the solids show through it (more as the image opacity is lowered)
+        // while the rest of the ground reads in its own colours rather than faded into the background.
+        // Everywhere the image is laid over the grey relief at the image opacity, so at 0 the relief
+        // alone remains, opaque, and the solids beneath it show whole. The stencil marks every pixel
+        // something other than the ground is drawn at, as it is drawn; the see-through ground is drawn
+        // over the marked pixels, the opaque ground over the rest. A device without blended
+        // transparency draws everything opaque, the ground too.
+        const surf = surfaceIndex >= 0 ? surfaces[surfaceIndex] : null, reliefOnly = imageOpacity <= 0;
+        if (surf && reliefOnly)
+            drapeBuffers(surf.shape);
+        const groundOn = !!(surf && surf.shape.ib && (surf.tex || reliefOnly)), xray = transparency.supported && groundOn;
         const mark = () => { if (!xray)
             return; gl.enable(gl.STENCIL_TEST); gl.stencilFunc(gl.ALWAYS, 1, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE); };
         function drawGround(alpha) {
             if (!groundOn)
                 return;
             const shape = surf.shape, ex = shape.extent;
-            gl.uniform1i(U.useTex, 1);
+            gl.uniform1i(U.useTex, reliefOnly ? 0 : 1);
+            gl.uniform4f(U.col, 0, 0, 0, 0);
             gl.uniform1i(U.unlit, shadeDrapes ? 0 : 1);
             gl.uniform1i(U.ground, shape.cells ? 1 : 0);
+            gl.uniform1f(U.imageMix, imageOpacity);
             gl.activeTexture(gl.TEXTURE0);
             gl.bindTexture(gl.TEXTURE_2D, surf.tex);
             gl.uniform1i(U.tex, 0);
@@ -1334,12 +1396,12 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             gl.uniform1i(U.unlit, 0);
             gl.disableVertexAttribArray(A.uv);
             gl.vertexAttrib2f(A.uv, 0, 0);
-            // The translucent ground last, over the pixels the stencil marks.
+            // The see-through ground last, over the pixels the stencil marks.
             if (xray) {
                 gl.stencilFunc(gl.EQUAL, 1, 0xff);
                 gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
             }
-            drawGround(surfaceAlpha);
+            drawGround(xray ? groundOverSolids * imageOpacity : 1);
             gl.disable(gl.STENCIL_TEST);
         });
         // The holes are drawn over everything later, so their pixels are marked first and left to them;
@@ -1374,10 +1436,39 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         gl.vertexAttrib3f(A.n, 0, 0, 1);
         if (showBoundary)
             lines.forEach(l => { gl.bindBuffer(gl.ARRAY_BUFFER, l.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.drawArrays(gl.LINE_STRIP, 0, l.count); });
+        // A dotted outline is widened on the screen and drawn in dots (dottedRibbon), unlit, so its dots
+        // are its legend's colour from every side.
         {
             gl.uniform1f(U.alpha, 0.95);
-            overlayBufs.forEach(l => { if (!overlayVisible[l.ov])
-                return; gl.uniform4f(U.col, l.col[0], l.col[1], l.col[2], 1); gl.bindBuffer(gl.ARRAY_BUFFER, l.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.drawArrays(l.tri ? gl.TRIANGLES : gl.LINE_STRIP, 0, l.count); });
+            overlayBufs.forEach(l => {
+                if (!overlayVisible[l.ov])
+                    return;
+                gl.uniform4f(U.col, l.col[0], l.col[1], l.col[2], 1);
+                gl.bindBuffer(gl.ARRAY_BUFFER, l.vb);
+                gl.enableVertexAttribArray(A.p);
+                gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0);
+                if (l.drill) {
+                    SceneDrillLogs.applyMesh(gl, DRILL, l, drillStyle);
+                    gl.bindBuffer(gl.ARRAY_BUFFER, l.nb);
+                    gl.enableVertexAttribArray(A.n);
+                    gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0);
+                    gl.bindBuffer(gl.ARRAY_BUFFER, l.uvb);
+                    gl.enableVertexAttribArray(A.uv);
+                    gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, 0, 0);
+                    gl.uniform3f(U.dots, DOT_PX, DOT_SPACING_PX, drillView.pxm);
+                    gl.uniform1i(U.unlit, 1);
+                }
+                gl.drawArrays(l.tri ? gl.TRIANGLES : gl.LINE_STRIP, 0, l.count);
+                if (l.drill) {
+                    gl.uniform3f(U.dots, 0, 0, 0);
+                    gl.uniform1i(U.unlit, 0);
+                    gl.disableVertexAttribArray(A.uv);
+                    gl.vertexAttrib2f(A.uv, 0, 0);
+                    gl.disableVertexAttribArray(A.n);
+                    gl.vertexAttrib3f(A.n, 0, 0, 1);
+                    SceneDrillLogs.applyView(gl, DRILL, drillView);
+                }
+            });
         }
         if (showGround) {
             gl.uniform4f(U.col, 0.55, 0.72, 0.88, 1);
@@ -1762,7 +1853,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             return '';
         const suffix = listSuffix(list);
         return `<div class="row"><label>${escapeHTML(say('Ground image'))} <select id="drape${suffix}" data-drape="${list}">${drapeOptions(list)}<option value="-1">${escapeHTML(say('None'))}</option></select></label></div><div id="surface-status${suffix}" class="grpnote" role="status"></div>`
-            + `<div class="row"><label>${escapeHTML(say('Image opacity'))} <input id="alp${suffix}" data-alpha type="range" min="0" max="1" step="0.05" value="${surfaceAlpha}"></label></div>`;
+            + `<div class="row"><label>${escapeHTML(say('Image opacity'))} <input id="alp${suffix}" data-alpha type="range" min="0" max="1" step="0.05" value="${imageOpacity}"></label></div>`;
     }
     function syncDrapeLists() {
         const list = surfaceIndex >= 0 ? drapeList(surfaceIndex) : null;
@@ -1887,7 +1978,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             html += note(format("Presentation only: with Outline the bodies on, each body's silhouette and its edges sharper than {0}° are drawn as thin dark lines. They are off when the page opens, since on the many small shells of a licence-wide view they darken the shells' colours.", SceneShading.CREASE_DEGREES));
         html += note(say("Presentation only: the labels give way to one another so that none covers another: the areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank and its leading deposit model's short name; the full name and the model's weight are on the label's hover and in the body's details."));
         if (TER && (S.surfaces || []).length)
-            html += note(say("Presentation only: the ground is the terrain over its whole extent: where the ground image has no pixel, beyond its extent or where it is clear, the terrain is drawn in grey, lit from the north-west as a hillshade is. The ground image is drawn opaque where nothing else is drawn on the same line of sight, and at the image opacity over the shells, sections, surfaces and holes beneath or above it, so they show through it."));
+            html += note(format("Presentation only: the ground is the terrain over its whole extent: where the ground image has no pixel, beyond its extent or where it is clear, the terrain is drawn in grey, lit from the north-west as a hillshade is. The image opacity lays the ground image over that grey relief, as map software lays an image over a hillshade: at 100 % the image's own colours, lower down the image fades into the relief, and at 0 the relief alone remains. The ground is drawn opaque where nothing else is drawn on the same line of sight, and see-through over the shells, sections, surfaces and holes beneath or above it, at {0} % of the image opacity, so they show through it, the more so as the image opacity is lowered.", Math.round(100 * groundOverSolids)));
         if (textured.some(m => !isTrench(m)))
             html += note(say("Presentation only: far off, a section's picture is drawn from levels each the average of the one above (a class picture's by its commonest class), as the ground images are, so that a licence-wide view does not show one cell in many for each pixel of the screen; close up every cell is drawn whole."));
         if (S.bodies.length || (S.textured || []).length || (S.geology || []).length)
@@ -2063,7 +2154,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             draw();
         }));
         hud.querySelectorAll('input[data-alpha]').forEach(input => input.addEventListener('input', () => {
-            surfaceAlpha = parseFloat(input.value);
+            imageOpacity = parseFloat(input.value);
             hud.querySelectorAll('input[data-alpha]').forEach(other => { if (other !== input)
                 other.value = input.value; });
             draw();
@@ -2185,18 +2276,20 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         // one name, keep one legend entry each, over the members shown.
         Object.keys(texturedGroups).forEach(g => { const shown = texturedGroups[g].filter(i => texturedVisible[textured[i].toggle]); if (shown.length)
             html += `<div class="entry"><b>${escapeHTML(say(g))}</b>${legendHTML(shown)}</div>`; });
+        // A dotted outline's swatch is a row of its dots on a chip of light ground, as it is drawn on the
+        // ground image; the panel's own dark ground would hide black dots.
         const outlines = new Map();
         (S.overlays || []).forEach((ov, oi) => {
             if (!overlayVisible[oi])
                 return;
-            const name = ov.name || ov.title || '', classes = outlines.get(name) || [];
-            outlines.set(name, classes);
-            ov.classes.forEach(c => { const held = classes.find(k => k.key === c.key); if (held)
+            const name = ov.name || ov.title || '', entry = outlines.get(name) || { classes: [], dotted: ov.line_style === 'dotted' };
+            outlines.set(name, entry);
+            ov.classes.forEach(c => { const held = entry.classes.find(k => k.key === c.key); if (held)
                 held.count += c.count;
             else
-                classes.push({ ...c }); });
+                entry.classes.push({ ...c }); });
         });
-        outlines.forEach((classes, name) => { html += `<div class="entry"><b>${escapeHTML(say(name))}</b>${classes.slice(0, 8).map(c => { const k = c.colour.map(v => Math.round(v * 255)); return `<div><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${escapeHTML(say(c.label))} (${escapeHTML(c.count)})</div>`; }).join('')}</div>`; });
+        outlines.forEach(({ classes, dotted }, name) => { html += `<div class="entry"><b>${escapeHTML(say(name))}</b>${classes.slice(0, 8).map(c => { const k = `rgb(${c.colour.map(v => Math.round(v * 255)).join(',')})`; return `<div><span class="sw${dotted ? ' dotted' : ''}" style="${dotted ? `--dot:${k}` : `background:${k}`}"></span>${escapeHTML(say(c.label))} (${escapeHTML(c.count)})</div>`; }).join('')}</div>`; });
         if (isolated)
             html = `<div class="entry"><b>${escapeHTML(format('Isolated: {0}', isolatedName()))}</b><div><small>${escapeHTML(say('The other shells and surfaces are drawn as faint ghosts and cannot be picked.'))}</small></div></div>` + html;
         html = proposedLegend() + drillLogs.legendHTML(showHoles && !!holeBuf) + html;
@@ -2292,7 +2385,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         geoMeshes.forEach((m, i) => { if (geoVisible[i] && !ghostGeology(i))
             list.push(m); });
         const surf = surfaceIndex >= 0 ? surfaces[surfaceIndex] : null;
-        if (surf && surf.shape.ib && surfaceAlpha > 0)
+        if (surf && surf.shape.ib && (surf.tex || imageOpacity <= 0))
             list.push({ vb: surf.shape.vb, ib: surf.shape.ib, count: surf.shape.count, type: surf.shape.type });
         textured.forEach(m => { if (texturedVisible[m.toggle])
             list.push(m); });
@@ -2359,7 +2452,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     function placeLegend() { document.documentElement.style.setProperty('--minimap', minimapHost.hidden ? '0px' : `${minimapHost.offsetHeight + 8}px`); }
     const minimap = localHole ? null : SceneMinimap.create(minimapHost, mapExtent(), (e, n) => { camera.lookAt([e - O[0], n - O[1], (GZ(e, n) - O[2]) * vexag]); draw(); }, placeLegend);
     // The licence boundary over the outlines the Areas and lines group holds (the areas, the IP lines),
-    // each in its own colour, whether or not the 3-D view shows them.
+    // each in its own colour and, the areas', dotted, whether or not the 3-D view shows them.
     function minimapLines() {
         const lines = [], css = (c) => `rgb(${c.map(v => Math.round(v * 255)).join(',')})`;
         (S.overlays || []).forEach((ov, oi) => {
@@ -2370,7 +2463,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
                 return;
             const colours = {};
             ov.classes.forEach(c => { colours[c.key] = c.colour; });
-            rings.forEach(r => lines.push({ points: r.pts, colour: css(colours[r.cls] || [0.9, 0.5, 0.1]), width: 1.2 }));
+            rings.forEach(r => lines.push({ points: r.pts, colour: css(colours[r.cls] || [0.9, 0.5, 0.1]), width: 1.2, dotted: ov.line_style === 'dotted' }));
         });
         (S.boundary || []).forEach(ring => lines.push({ points: ring, colour: css([0.95, 0.2, 0.2]), width: 1.5 }));
         return lines;
@@ -2722,8 +2815,10 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     renderPartsTable();
     applyPanels();
     openingView();
+    // A recorded turn, pan or zoom is replayed with the numbers and points it was made with.
+    const replayable = (args) => Array.isArray(args) && args.every(arg => arg === null || Number.isFinite(arg) || (Array.isArray(arg) && arg.length === 3 && arg.every(Number.isFinite)));
     for (const [method, args] of restoredState?.cameraActions || [])
-        if (['rotate', 'pan', 'zoom'].includes(method) && Array.isArray(args) && args.every(Number.isFinite))
+        if (['rotate', 'pan', 'zoom'].includes(method) && replayable(args))
             camera[method](...args);
     if (restoredState) {
         applyingRestoredState = true;

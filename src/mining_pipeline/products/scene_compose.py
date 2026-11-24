@@ -59,7 +59,7 @@ def write_scene_html(
     focus_areas: Sequence[dict] = (),
     translations: dict[str, dict[str, str]] | None = None,
     vertical_datum: str | None = None,
-    surface_opacity: float | None = None,
+    ground_opacity_over_solids: float | None = None,
     absent_shells: Sequence[dict] = (),
 ) -> Path:
     """An offline WebGL view: bodies at true coordinates beneath the residual-field image.
@@ -72,8 +72,9 @@ def write_scene_html(
     points indexing a colour strip. ``focus_areas`` are the named places the page can go to
     (``name``, ``bounds`` as west, south, east, north, ``elevation_m``); ``translations`` maps a
     language code to the page's own words in it, for the project's names the page cannot know.
-    ``surface_opacity`` is the ground image's opacity when the page opens (the page's own
-    default where none is given). ``absent_shells`` name the declared levels an inversion has no
+    ``ground_opacity_over_solids`` is the ground's opacity over the shells, sections, surfaces
+    and holes beneath it when the page opens, which the page's image opacity control scales (the
+    page's own default where none is given). ``absent_shells`` name the declared levels an inversion has no
     shell at, which the page lists under the inversion in place of a shell.
     """
 
@@ -281,7 +282,11 @@ def write_scene_html(
         "terrain": _scene_terrain(terrain_of, surfaces, bounds, terrain_name, cells=terrain_cells),
         # What the heights are measured from: the terrain's declared datum, or none recorded.
         "vertical_datum": vertical_datum,
-        **({"surface_opacity": float(surface_opacity)} if surface_opacity is not None else {}),
+        **(
+            {"ground_opacity_over_solids": float(ground_opacity_over_solids)}
+            if ground_opacity_over_solids is not None
+            else {}
+        ),
         "absent_shells": [dict(item) for item in absent_shells],
         "boundary": boundary_lines,
         "overlays": list(overlays),

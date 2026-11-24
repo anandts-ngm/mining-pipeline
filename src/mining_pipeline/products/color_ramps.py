@@ -159,11 +159,11 @@ PROPOSED_HOLE_COLOURS = {"resource": "#00ffea", "exploration": "#8087ff", "uncla
 #: its id wherever it is drawn, so it is never read as a value.
 PROPOSED_TRENCH_COLOURS = ("#ff003c", "#000fe1", "#00ffa5")
 #: The surveys a drill calculation values over the ground that came close to a target
-#: (``06_designs/Survey_Options.csv``), in its drill package and every 3-D view, by kind: an IP
-#: line maroon, magnetic infill jade and soil infill salmon. They are drawn over the near-miss
-#: shading in the persistence palette and the hillshade greys, beside the packages' programme
-#: holes, area outline and historical trenches, so they are kept far (CIEDE2000) from all of
-#: these. Maroon: 49 from the drilled traces' magenta, 94, 52 and 44 from the resource,
+#: (``06_designs/Survey_Options.csv``), in its drill package (the 3-D view proposes no survey),
+#: by kind: an IP line maroon, magnetic infill jade and soil infill salmon. They are drawn over
+#: the near-miss shading in the persistence palette and the hillshade greys, beside the
+#: packages' programme holes, area outline and historical trenches, so they are kept far
+#: (CIEDE2000) from all of these. Maroon: 49 from the drilled traces' magenta, 94, 52 and 44 from the resource,
 #: exploration and unclassed holes, 34, 38 and 99 from the three trench colours, 42 and 24 from
 #: the historical trenches' browns (view and package), 78 from the coincidence blue, at least 27
 #: from every package hole, option, volume and outline colour, 31 from the persistence palette

@@ -5,7 +5,18 @@ const SceneCamera = (() => {
     const FOV = 0.7;
     // The least a step of the wheel moves the camera in, as a share of the scene's span per 100 pixels.
     const MIN_STEP = 2e-4;
-    function create(span: number) {
+    // The camera's tilt runs from straight down (0) to level (MAX_PITCH), as a map viewer's does.
+    // Past straight down the camera would look back the way it came with the world's up pointing
+    // down the screen, the far ground at its foot: a drag up past the plan view would turn the
+    // scene over.
+    const MAX_PITCH = 1.5707;
+    // How far above the ground a turn keeps the eye, at least: GROUND_CLEARANCE of its distance
+    // from the point it turns about, and never less than MIN_CLEARANCE displayed metres.
+    const GROUND_CLEARANCE = 0.01, MIN_CLEARANCE = 1;
+    const isPoint = (value: unknown): value is number[] => Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
+    /** ``ground(x, y)`` is the height of the ground drawn at a point (scene-relative, displayed
+        metres), or null where none is drawn; turning keeps the camera above it. */
+    function create(span: number, ground: ((x: number, y: number) => number | null) | null = null) {
         if (!Number.isFinite(span) || span <= 0) throw Error('Camera span must be positive');
         let yaw: number, pitch: number, target: number[], distance: number;
         // Where on the screen the point the camera turns about is drawn, in normalised device
@@ -22,10 +33,51 @@ const SceneCamera = (() => {
         function keepHome() {
             home = {yaw, pitch, target: target.slice(), distance, shift: [shift[0], shift[1]]};
         }
-        function rotate(dx: number, dy: number) {
+        const tilt = (value: number) => Math.max(0, Math.min(MAX_PITCH, value));
+        function eyeAt() {
+            const m = view();
+            return target.map((value, i) => value + m[i*4+2]*distance);
+        }
+        // Puts the pivot on the line of sight at the depth of ``point``, the camera and its view
+        // unchanged, so the camera then turns, pans and zooms about where the reader is looking
+        // rather than about a pivot left wherever the opening view or the last zoom put it (the
+        // opening pivot lies in the middle of the box under the licence, hundreds of metres below
+        // the ground, and the wheel draws it only part of the way to what it closes in on).
+        function rebase(point: number[]) {
+            const m = view(), eye = eyeAt(), depth = -point.reduce((sum, value, i) => sum + (value-eye[i])*m[i*4+2], 0);
+            if (!(depth > 1e-9*span)) return;
+            target = eye.map((value, i) => value - m[i*4+2]*depth); distance = depth;
+        }
+        function clearOfGround(eye: number[]) {
+            const height = ground ? ground(eye[0], eye[1]) : null;
+            return height === null || !Number.isFinite(height) || eye[2] >= height + Math.max(MIN_CLEARANCE, GROUND_CLEARANCE*distance);
+        }
+        // A drag turns the camera about ``about``, the point drawn under the cursor where the drag
+        // began, which therefore stays on its pixel as the view turns around it (as in a 3-D map
+        // viewer); without one, about the pivot. A turn never takes the camera from above the
+        // ground into it: it tilts no lower than the ground allows, and one the ground leaves no
+        // room for is not made. A camera already below the ground (the wheel carries on through
+        // it) turns freely.
+        function rotate(dx: number, dy: number, about: number[] | null = null) {
             if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
-            yaw+=dx*0.01;
-            pitch=Math.max(-1.5707,Math.min(1.5707,pitch+dy*0.01));
+            if (isPoint(about)) rebase(about);
+            const m = view(), eye = eyeAt(), start = {yaw, pitch, target: target.slice()}, clear = clearOfGround(eye);
+            // Where ``about`` lies in the view: across, up and along the line of sight.
+            const local = isPoint(about) ? [0, 1, 2].map(row => [0, 1, 2].reduce((sum, k) => sum + m[k*4+row]*(about[k]-eye[k]), 0)) : null;
+            const turn = (nextPitch: number) => {
+                yaw = start.yaw+dx*0.01; pitch = nextPitch; target = start.target.slice();
+                if (!local) return;
+                const r = view(), seen = [0, 1, 2].map(k => r[k*4]*local[0]+r[k*4+1]*local[1]+r[k*4+2]*local[2]);
+                target = about!.map((value, k) => value-seen[k]-r[k*4+2]*distance);
+            };
+            const wanted = tilt(pitch+dy*0.01);
+            turn(wanted);
+            if (!clear || clearOfGround(eyeAt())) return;
+            turn(0);
+            if (!clearOfGround(eyeAt())) { yaw = start.yaw; pitch = start.pitch; target = start.target; return; }
+            let low = 0, high = wanted;
+            for (let k = 0; k < 24; k++) { const middle = (low+high)/2; turn(middle); if (clearOfGround(eyeAt())) low = middle; else high = middle; }
+            turn(low);
         }
         function view() {
             const c=Math.cos(yaw),s=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
@@ -36,11 +88,14 @@ const SceneCamera = (() => {
                 sp*s*target[0]+sp*c*target[1]-cp*target[2]-distance,1
             ];
         }
-        function pan(dx: number, dy: number) {
-            if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
-            const m=view(), x=dx*distance*0.0015, y=-dy*distance*0.0015;
-            // Panning moves the world-space orbit pivot, so close-up rotation keeps
-            // the inspected location centred instead of swinging about the licence origin.
+        // Panning moves the camera and its pivot square to the line of sight, so that ``grab``, the
+        // point drawn under the cursor where the drag began, follows the cursor across a viewport
+        // ``height`` pixels high (without one, the plane through the pivot does): the reader drags
+        // the ground itself, however near or far it is.
+        function pan(dx: number, dy: number, height: number, grab: number[] | null = null) {
+            if (!Number.isFinite(dx) || !Number.isFinite(dy) || !(height > 0)) return;
+            if (isPoint(grab)) rebase(grab);
+            const m=view(), metres=distance*2*Math.tan(FOV/2)/height, x=dx*metres, y=-dy*metres;
             target=target.map((value,i)=>value-m[i*4]*x-m[i*4+1]*y);
         }
         // ``anchor`` is the point under the cursor. Scaling the camera and its pivot about it
@@ -87,7 +142,7 @@ const SceneCamera = (() => {
         // pitch 0 looks straight down, pi/2 level.
         function orient(nextYaw: number, nextPitch: number) {
             if (!Number.isFinite(nextYaw) || !Number.isFinite(nextPitch)) return;
-            yaw=nextYaw;pitch=Math.max(-1.5707,Math.min(1.5707,nextPitch));
+            yaw=nextYaw;pitch=tilt(nextPitch);
         }
         // Look at a point (scene-relative, displayed metres) from far enough to see ``extent``.
         function frame(point: number[], extent: number) {
@@ -174,9 +229,11 @@ const SceneCamera = (() => {
     }
     type SceneCameraView = ReturnType<typeof create>;
     // ``anchorAt(clientX, clientY)`` gives the drawn point under a pixel in displayed metres, or
-    // null over empty space, where the wheel zooms about the pivot plane under the cursor.
+    // null over empty space, where the wheel zooms about the pivot plane under the cursor. A drag
+    // finds the point under the cursor once, where it began: a turn goes round it and a pan carries
+    // it with the cursor; over empty space a turn goes round the pivot.
     function install(camera: SceneCameraView, canvas: HTMLCanvasElement, labels: HTMLElement, draw: () => void, anchorAt: ((x: number, y: number) => number[] | null) | null = null) {
-        type Drag = {id: number; x: number; y: number; startX: number; startY: number; button: number; moved: boolean};
+        type Drag = {id: number; x: number; y: number; startX: number; startY: number; button: number; moved: boolean; anchor: number[] | null};
         type Wheel = {x: number; y: number; anchor: number[] | null; time: number};
         let drag: Drag | null = null, wheel: Wheel | null = null;
         function anchorUnder(x: number, y: number) {
@@ -203,7 +260,7 @@ const SceneCamera = (() => {
         }
         function start(event: PointerEvent) {
             if (event.button > 2 || drag) return;
-            drag = {id:event.pointerId,x:event.clientX,y:event.clientY,startX:event.clientX,startY:event.clientY,button:event.button,moved:false};
+            drag = {id:event.pointerId,x:event.clientX,y:event.clientY,startX:event.clientX,startY:event.clientY,button:event.button,moved:false,anchor:null};
             if (event.isTrusted && event.target === canvas) canvas.setPointerCapture(event.pointerId);
             event.preventDefault();
         }
@@ -218,10 +275,14 @@ const SceneCamera = (() => {
         window.addEventListener('pointermove',event=>{
             if (!drag || event.pointerId !== drag.id) return;
             if (!drag.moved && Math.hypot(event.clientX-drag.startX,event.clientY-drag.startY)<=4) return;
+            if (!drag.moved && anchorAt) {
+                const drawn = anchorAt(drag.startX, drag.startY);
+                drag.anchor = isPoint(drawn) ? drawn : null;
+            }
             const dx=event.clientX-drag.x,dy=event.clientY-drag.y;
             drag.x=event.clientX;drag.y=event.clientY;drag.moved=true;
-            if (drag.button===1 || drag.button===2 || event.shiftKey) camera.pan(dx,dy);
-            else camera.rotate(dx,dy);
+            if (drag.button===1 || drag.button===2 || event.shiftKey) camera.pan(dx,dy,canvas.clientHeight,drag.anchor);
+            else camera.rotate(dx,dy,drag.anchor);
             draw();
         });
         window.addEventListener('pointerup',stop);

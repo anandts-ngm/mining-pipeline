@@ -224,8 +224,8 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
         epsg=EPSG,
     )
     # Proposed holes in the north: one run classed by a hole-value run, one unclassed, one that
-    # designed no hole, and one that designed no hole but programme trenches and the surveys
-    # that would settle its near miss.
+    # designed no hole, and one that designed no hole but programme trenches and valued the
+    # surveys that would settle its near miss, which the view leaves to the drill package.
     classed = drill_run(tmp_path / "drill-north", E0 + 150.0, N0 + 250.0, epsg=EPSG)
     unclassed = drill_run(tmp_path / "drill-east", E0 + 450.0, N0 + 250.0, epsg=EPSG, prefix="UH")
     valued = hole_value_run(
@@ -340,7 +340,6 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
         *(hole["id"] for hole in scene["drillholes"]),
         *facts["historical"]["trenches"],
         *(trench for item in facts["proposed_trenches"] for trench in item["drawn"]),
-        *(survey for item in facts["proposed_surveys"] for survey in item["drawn"]),
         *(volume["magnetic_body"]["id"] for volume in facts["coincidence"]["volumes"]),
         *(volume["chargeable_body"]["id"] for volume in facts["coincidence"]["volumes"]),
         *facts["coincidence"]["drawn"],

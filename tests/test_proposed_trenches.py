@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from shapely.geometry import box
 
-from tests.helpers.proposed import drill_run, empty_drill_run, with_trenches
+from tests.helpers.proposed import drill_run, empty_drill_run, with_surveys, with_trenches
 
 EPSG = 32649
 E0, N0 = 500_000.0, 4_500_000.0
@@ -90,7 +90,11 @@ def test_two_runs_trenches_of_one_id_are_told_apart_by_their_runs(tmp_path):
     assert trenches[0]["colour"] == trenches[1]["colour"]
 
 
-def test_the_view_draws_the_programme_trenches_and_records_them(tmp_path):
+def test_the_view_draws_the_programme_trenches_and_no_proposed_survey(tmp_path):
+    """A drill run that designed trenches and valued the surveys that would settle its near
+    miss: the view draws and records its trenches, and leaves its surveys to its drill package
+    (the owner's decision of 24 November 2026: no survey is proposed in the view)."""
+
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from mining_pipeline.engine.workflows.interpretation_scene import execute
     from mining_pipeline.products.proposed_trenches import PROPOSED_TRENCH_NOTE, TRENCH_LAYER
@@ -98,11 +102,15 @@ def test_the_view_draws_the_programme_trenches_and_records_them(tmp_path):
     from tests.test_interpretation_scene import SOUTH, WEST, _spec
 
     spec = _spec(tmp_path)
-    trenched = with_trenches(
-        empty_drill_run(tmp_path / "trenched", epsg=VIEW_EPSG),
+    trenched = with_surveys(
+        with_trenches(
+            empty_drill_run(tmp_path / "trenched", epsg=VIEW_EPSG),
+            WEST + 400.0,
+            SOUTH + 400.0,
+            ("TR-01", "TR-02"),
+        ),
         WEST + 400.0,
         SOUTH + 400.0,
-        ("TR-01", "TR-02"),
     )
     facts = execute(spec, tmp_path / "out", drill_runs=[trenched])
     assert facts["proposed_trenches"] == [{"run": "trenched", "drawn": ["TR-01", "TR-02"]}]
@@ -114,6 +122,12 @@ def test_the_view_draws_the_programme_trenches_and_records_them(tmp_path):
     assert [ring["label"] for ring in layer["rings"]] == ["TR-01", "TR-02"]
     assert PROPOSED_TRENCH_NOTE in page["scene_notes"]
     assert any("only its programme trenches (TR-01, TR-02)" in note for note in page["scene_notes"])
+    # No survey: no layer, ring or label of one, no note on them and nothing in the facts.
+    assert facts["layers"]["overlays"] == ["Areas", TRENCH_LAYER]
+    labels = {ring.get("label") for overlay in page["overlays"] for ring in overlay["rings"]}
+    assert not any(str(label).startswith("F01-") for label in labels), labels
+    assert not any("survey" in note.casefold() for note in page["scene_notes"])
+    assert "proposed_surveys" not in facts and "proposed_surveys" not in facts["layers"]
 
 
 def test_the_trench_colours_stand_apart_from_every_hole_colour_and_from_one_another():

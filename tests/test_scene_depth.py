@@ -150,7 +150,7 @@ def _ground_scene():
     rgba = np.zeros((4, 4, 4), np.uint8)
     rgba[...] = (230, 40, 40, 255)
     scene["surfaces"] = [{"name": "Ground", "extent": [-100, -100, 100, 100], **ground_image(rgba, (-100, -100, 100, 100))}]  # fmt: skip
-    scene["surface_opacity"] = 0.3
+    scene["ground_opacity_over_solids"] = 0.3
     top = np.array([[-60, -60, 0], [60, -60, 0], [60, 60, 0], [-60, 60, 0]], float)
     scene["bodies"] = [_shell("top", 5.0, [0.1, 0.1, 0.9], top, np.array([[0, 1, 2], [0, 2, 3]]))]
     return scene
