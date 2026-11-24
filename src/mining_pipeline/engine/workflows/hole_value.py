@@ -109,7 +109,8 @@ def candidates(drill: Path) -> pd.DataFrame:
         frames.append(rest.assign(candidate="option", hole_id=rest.design_id))
     if len(declared):
         evaluated = declared[declared.status.astype(str) == "evaluated"]
-        frames.append(evaluated.assign(candidate="declared", hole_id=evaluated.design_id))
+        if len(evaluated):
+            frames.append(evaluated.assign(candidate="declared", hole_id=evaluated.design_id))
     if not frames:
         return pd.DataFrame()
     found = pd.concat(frames, ignore_index=True)

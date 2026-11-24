@@ -1108,3 +1108,27 @@ def test_a_run_that_designed_no_hole_is_valued_as_empty_and_says_why(tmp_path):
     )
     read = read_hole_values(out)
     assert read.drill_run == "drill" and read.holes.empty and read.drawn(["TV01-0001"]) == []
+
+
+def test_declared_holes_none_of_which_was_evaluated_are_valued_as_no_hole(tmp_path):
+    """Sant's run of 24 November 2026: the specification declares earlier holes, but their
+    target volume is not among the run's drill regions, so none is evaluated; the run is valued
+    as one that designed no hole rather than failing on the unevaluated rows."""
+
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    spec, inputs = _inputs(tmp_path)
+    _no_hole(inputs["drill_run"])
+    pd.DataFrame(
+        [
+            {
+                "design_id": "STDH-01-R4",
+                "region_id": "TV01",
+                "status": "region not among this run's drill regions",
+                "basis": "an earlier delivered hole",
+            }
+        ]
+    ).to_csv(inputs["drill_run"] / "06_designs" / "Declared_Designs.csv", index=False)
+    result = execute(spec, tmp_path / "out", **inputs)
+    assert result["holes"] == [] and set(result["classes"].values()) == {0}
+    assert pd.read_csv(tmp_path / "out" / "Hole_Values.csv").empty
