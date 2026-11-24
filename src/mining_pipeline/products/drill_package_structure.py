@@ -1,6 +1,6 @@
 """The structure sheet of a drill or trench package: faults, contacts, veins and dykes around the
-drawn holes or the proposed trenches, each source as its run drew it, with the lines another
-source corroborates."""
+drawn holes or the proposed trenches, each source as its run drew it, and in the notes how much
+of each source's length lies beside each other source against the share chance alone gives."""
 
 from __future__ import annotations
 
@@ -45,6 +45,7 @@ LINE_STYLES: dict[str, tuple[str, float, str]] = {
     "terrain lineament": ("#6b6b6b", 0.9, "--"),
     "ASTER edge": ("#2c7fb8", 0.9, ":"),
 }
+#: The GeoPackage's layer of pieces another source's line runs beside (``drill_package_outputs``).
 CORROBORATED = "#e31a1c"
 LOGGED_COLOUR = "#c51b8a"
 MODELLED_COLOUR = "#527682"
@@ -92,10 +93,6 @@ def structure_figure(D: PackageDrawing):
         draw_polygons(ax, S.licence, color="black", lw=1.8, zorder=3)
     for _, frame in S.areas:
         draw_polygons(ax, frame, color="darkgreen", lw=1.3, ls="--", zorder=3)
-    corroborated = M.pieces[M.pieces.corroborated_by.astype(str) != ""] if len(M.pieces) else []
-    for row in getattr(corroborated, "itertuples", lambda: [])():
-        xs, ys = row.geometry.xy
-        ax.plot(xs, ys, color=CORROBORATED, lw=5.0, alpha=0.45, solid_capstyle="round", zorder=4)
     for source, (colour, width, dash) in LINE_STYLES.items():
         rows = M.lines[M.lines.source == source] if len(M.lines) else []
         for geometry in getattr(rows, "geometry", []):
@@ -283,8 +280,6 @@ def _handles(D: PackageDrawing) -> list[Any]:
         for name, (colour, width, dash) in LINE_STYLES.items()
         if name in present
     ]
-    handles.append(plt.Line2D([], [], color=CORROBORATED, lw=5, alpha=0.45,
-                              label="line another source also draws nearby, in the same strike"))  # fmt: skip
     if len(modelled_faults(D)):
         handles.append(plt.Line2D([], [], color=MODELLED_COLOUR, lw=0.8, alpha=0.6,
                                   label=f"modelled fault {MODELLED_DEPTH_M:g} m below ground, one "
@@ -340,20 +335,28 @@ def _notes(D: PackageDrawing, bounds) -> list[str]:
     notes = []
     if len(M.pieces):
         inside = M.pieces[[view.intersects(g) for g in M.pieces.geometry]]
+        chance = M.chance
         for source in LINE_STYLES:
             rows = inside[inside.source == source]
             if not len(rows):
                 continue
-            length = float(rows.length_m.sum())
-            shared = float(rows[rows.corroborated_by.astype(str) != ""].length_m.sum())
+            pairs = chance[(chance.source == source) & (chance.share > 0)] if len(chance) else []
+            told = "; ".join(
+                f"{pair.share:.0%} beside a {pair.beside} against {pair.chance:.0%} by chance"
+                + (f" ({pair.excess:.1f} times)" if math.isfinite(pair.excess) else "")
+                for pair in getattr(pairs, "itertuples", lambda: [])()
+            )
             notes.append(
-                f"{source}: {length / 1000:.1f} km on the map, {shared / length:.0%} of it beside "
-                "another source's line in the same strike."
+                f"{source}: {float(rows.length_m.sum()) / 1000:.1f} km on the map"
+                + (f"; over the frame {told}." if told else ".")
             )
     notes.append(
-        f"Corroborated: another source draws a line within {S.settings.structure_distance_m:g} m "
-        f"whose strike differs by at most {S.settings.structure_azimuth_tolerance_deg:g} degrees, "
-        f"compared in {S.settings.structure_piece_m:g} m pieces."
+        f"Beside: another source draws a line within {S.settings.structure_distance_m:g} m whose "
+        f"strike differs by at most {S.settings.structure_azimuth_tolerance_deg:g} degrees, "
+        f"compared in {S.settings.structure_piece_m:g} m pieces, over the ground the other "
+        "source covers. By chance: the share when the source's lines are moved together by "
+        "random shifts around the frame (a torus, 99 shifts), so a share near its chance rate "
+        "says nothing of a shared structure."
     )
     if len(modelled_faults(D)):
         notes.append(

@@ -9,7 +9,8 @@ directly, and this module reads them from a ``drilling.database`` run as the cat
   licence's rock-unit table (``deposit_sources.RockUnits``). A composite of intrusive rock is
   ``inside``; one within the catalogue's proximal distance of intrusive core along the hole is
   ``proximal`` (the distance along the hole can only overstate the distance to the intrusion);
-  anything farther could be proximal, distal or remote.
+  anything farther could be proximal, distal or remote. The proximity is scored given the host
+  rock (the catalogue's ``given``): a composite of intrusive rock is both, so the two count once.
 - ``magnetic`` and ``ip``: the logged magnetite and sulphides, which cause a magnetic and a
   chargeable response. Over the declared share of the logged metres at the declared intensity
   the hole is ``direct`` (magnetite) or chargeable (sulphides); otherwise it rules those out and
@@ -67,10 +68,17 @@ from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
 from mining_pipeline.core.interpretation.deposit_evidence import (
     Observation,
     bayes_factors,
+    conditioned,
     family_weights,
     suite_levels,
 )
-from mining_pipeline.core.interpretation.deposit_hypotheses import posterior
+from mining_pipeline.core.interpretation.deposit_hypotheses import (
+    conditional_likelihood,
+    context_of,
+    marginal_row,
+    observation_likelihood,
+    posterior,
+)
 from mining_pipeline.core.interpretation.deposit_models import LEVELS, CompiledHypotheses, Cut
 from mining_pipeline.core.interpretation.deposit_sources import RockUnits
 
@@ -454,7 +462,7 @@ def hole_evidence(
                 else item
             )
         found[f"rock_geochemistry:{key}"] = Observation(None, "drill core is not a rock chip")
-    return HoleEvidence(hole, found, mine)
+    return HoleEvidence(hole, conditioned(found, compiled.model), mine)
 
 
 #: How a hole's crossing of a body was read: through the body's own cells, or, for a body that
@@ -584,9 +592,36 @@ def crossing_counts(bodies, cells: pd.DataFrame | None, crossings: pd.DataFrame)
     }
 
 
-def _likelihood(compiled, name: str, levels: Sequence[str]) -> dict[str, float]:
-    rows = compiled.model.likelihoods[name]
-    return {key: sum(rows[key][level] for level in levels) for key in rows}
+def _likelihood(
+    compiled, name: str, levels: Sequence[str], others: Mapping[str, Observation]
+) -> dict[str, float]:
+    """Each model's probability of the observed ``levels`` of ``name`` given the hole's other
+    observed kinds, as far as the link between two kinds makes them depend: a conditioned kind
+    (intrusion proximity) is scored given its conditioning kind's levels in ``others``, and a
+    conditioning kind (the host rock) given the levels of the kind conditioned on it, by Bayes'
+    rule over the joint the chain rule defines. Any other kind is its row summed over the
+    levels."""
+
+    model = compiled.model
+    seen = {key: tuple(item.levels or ()) for key, item in others.items() if item.observed}
+    if name in model.conditionals:
+        return observation_likelihood(model, name, levels, None, context_of(model, name, seen))
+    dependent = [
+        (kind, seen[kind])
+        for kind, link in model.conditionals.items()
+        if link.given == name and kind in seen
+    ]
+    rows = model.likelihoods[name]
+    plain = {key: sum(rows[key][level] for level in levels) for key in model.keys}
+    if not dependent:
+        return plain
+    kind, shown = dependent[0]
+    joint = conditional_likelihood(model, kind, shown, tuple(levels))
+    marginal = conditional_likelihood(model, kind, shown)
+    return {
+        key: plain[key] * joint[key] / marginal[key] if marginal[key] > 0 else 0.0
+        for key in model.keys
+    }
 
 
 def _scored(compiled, observations: Mapping[str, Observation], prior: Mapping[str, float]):
@@ -654,15 +689,16 @@ def compare(
         if name not in model.likelihoods:
             continue
         levels = tuple(item.levels or ())
+        rows_of = {k: marginal_row(model, name, k) for k in model.keys}
         predicted = {
-            level: sum(prior[k] * model.likelihoods[name][k][level] for k in model.keys)
+            level: sum(prior[k] * rows_of[k][level] for k in model.keys)
             for level in model.levels[name]
         }
         mode = max(predicted, key=predicted.__getitem__)
         shown = sum(predicted[level] for level in levels)
         others = {key: value for key, value in observed.items() if key != name}
         held = _scored(compiled, others, prior)["probabilities"] if others else prior
-        likelihood = _likelihood(compiled, name, levels)
+        likelihood = _likelihood(compiled, name, levels, others)
         held_out = sum(held[k] * likelihood[k] for k in model.keys)
         rows.append(
             {
@@ -673,9 +709,7 @@ def compare(
                 "p_mode": predicted[mode],
                 "p_observed": shown,
                 "p_observed_held_out": held_out,
-                "expected_by_predicted_top": max(
-                    model.likelihoods[name][top], key=model.likelihoods[name][top].__getitem__
-                ),
+                "expected_by_predicted_top": max(rows_of[top], key=rows_of[top].__getitem__),
                 "p_observed_by_predicted_top": likelihood[top],
                 "verdict": "agrees"
                 if mode in levels
@@ -723,8 +757,7 @@ def _reference_log_likelihood(
 
     With no other hole this is the uniform reference; with them, the null."""
 
-    total = 0.0
-    for name, item in contributions.items():
+    def counts_of(name: str) -> dict[str, float]:
         levels = model.levels[name]
         counts = dict.fromkeys(levels, 1.0 / len(levels))
         for other in others:
@@ -733,8 +766,34 @@ def _reference_log_likelihood(
                 continue
             for level in seen["observed"]:
                 counts[level] += 1.0 / len(seen["observed"])
-        shown = sum(counts[level] for level in item["observed"])
-        total += float(item["weight"]) * math.log(shown / sum(counts.values()))
+        return counts
+
+    total = 0.0
+    for name, item in contributions.items():
+        counts = counts_of(name)
+        link = model.conditionals.get(name)
+        if link is None:
+            shown = sum(counts[level] for level in item["observed"]) / sum(counts.values())
+        else:
+            # The references keep the map's link as the models do: a conditioning level that
+            # fixes this kind's level fixes it for them too, and under any other the levels the
+            # link leaves free share the counts, so no model gains on a reference for the link.
+            fixed = set(link.implies.values())
+            free = sum(value for level, value in counts.items() if level not in fixed)
+            observed = set(item["observed"])
+            within = sum(counts[level] for level in observed - fixed) / free if free > 0 else 0.0
+            condition = counts_of(link.given)
+            allowed = item.get("given_levels") or list(condition)
+            weight = sum(condition[h] for h in allowed)
+            shown = (
+                sum(
+                    condition[h]
+                    * (float(link.implies[h] in observed) if h in link.implies else within)
+                    for h in allowed
+                )
+                / weight
+            )
+        total += float(item["weight"]) * math.log(shown)
     return total
 
 

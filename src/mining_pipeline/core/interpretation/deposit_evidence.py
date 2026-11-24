@@ -38,6 +38,7 @@ __all__ = [
     "assemble",
     "bayes_factors",
     "body_levels",
+    "conditioned",
     "family_weights",
     "geochemistry_levels",
     "geology_levels",
@@ -157,37 +158,57 @@ NOT_OBSERVED = 255
 class Geology:
     """The rock units of the declared maps: ``units`` holds each polygon's ``map``, ``area`` (the
     detail area its map belongs to, ``None`` for a licence map), ``host`` (a catalogue host class,
-    ``None`` for cover) and ``intrusive``."""
+    ``None`` for cover) and ``intrusive``.
+
+    ``governing`` is the map the evidence reads: every detail area's maps where they cover, and
+    the licence maps on the ground no area map covers (each licence polygon cut to that ground).
+    The more detailed map decides wherever it is drawn, and both the host classes and the
+    intrusions come from it, so the two kinds of geological evidence never read two maps that
+    disagree: a target an area map draws as carbonate is not also inside the licence map's
+    granite. ``intrusive`` is the union of the governing map's intrusive polygons."""
 
     units: Any
+    governing: Any
     intrusive: Any
     coverage: Any
-    #: What every target reads alike (each area's host units, the intrusions' buffers), built
-    #: once: a licence-wide map scores thousands of windows against the same maps.
+    #: What every target reads alike (the host units, the intrusions' buffers), built once: a
+    #: licence-wide map scores thousands of windows against the same maps.
     _kept: dict = field(default_factory=dict, compare=False, repr=False)
 
     @classmethod
     def of(cls, units) -> Geology:
-        from shapely import union_all
+        import pandas as pd
+        from shapely import difference, union_all
 
-        intrusive = units[units["intrusive"].astype(bool)]
+        detailed = units[units["area"].notna()]
+        licence = units[units["area"].isna()]
+        governing = units
+        if len(detailed) and len(licence):
+            drawn = union_all(detailed.geometry.to_numpy())
+            # Only the licence polygons that reach an area map need cutting.
+            reach = np.zeros(len(licence), dtype=bool)
+            reach[licence.sindex.query(drawn, predicate="intersects")] = True
+            geometry = licence.geometry.to_numpy().copy()
+            geometry[reach] = difference(geometry[reach], drawn)
+            cut = licence.set_geometry(list(geometry), crs=licence.crs)
+            cut = cut[~cut.geometry.is_empty & (cut.geometry.area > 0)]
+            governing = pd.concat([detailed, cut]).reset_index(drop=True)
+        intrusive = governing[governing["intrusive"].astype(bool)]
         return cls(
             units=units,
+            governing=governing,
             intrusive=union_all(intrusive.geometry.to_numpy()) if len(intrusive) else None,
             coverage=union_all(units.geometry.to_numpy()),
         )
 
-    def host_units(self, area: str | None):
-        """The classed rock (cover left out) a target of ``area`` reads its host from: its own
-        area's maps where it has any, else the maps that belong to no area."""
+    def host_units(self):
+        """The governing map's classed rock (cover left out), which every target reads its host
+        from."""
 
-        key = ("host", area)
-        if key not in self._kept:
-            units = self.units
-            own = units[units["area"] == area] if area is not None else units.iloc[:0]
-            chosen = own if len(own) else units[units["area"].isna()]
-            self._kept[key] = chosen[chosen["host"].notna()]
-        return self._kept[key]
+        if "host" not in self._kept:
+            governing = self.governing
+            self._kept["host"] = governing[governing["host"].notna()]
+        return self._kept["host"]
 
     def intrusions_within(self, distance: float):
         """The ground within ``distance`` of a mapped intrusion."""
@@ -904,20 +925,18 @@ def mineral_system_levels(
 
 def geology_levels(
     footprint,
-    area: str | None,
     geology: Geology,
     proximity: Mapping[str, float],
     host: Mapping[str, float],
 ) -> dict[str, Observation]:
-    """``intrusion_proximity`` and ``host_rock`` of ``footprint`` from the declared maps.
-
-    The host classes are read from the target's own area maps where it has any, else from the
-    maps that belong to no area; the intrusions from every map, since a small intrusion an area
-    map draws is as much an intrusion as one the licence map draws.
+    """``intrusion_proximity`` and ``host_rock`` of ``footprint`` from the governing map
+    (``Geology.governing``: each detail area's maps where they cover, the licence maps
+    elsewhere), the host classes from its classed rock and the intrusions from its intrusive
+    units, so both kinds read the same polygons wherever the footprint lies.
     """
 
     found: dict[str, Observation] = {}
-    rock = geology.host_units(area)
+    rock = geology.host_units()
     # Only the polygons the footprint meets can share ground with it; taking them in their own
     # order keeps every share summed exactly as over the whole map.
     rock = rock.iloc[np.sort(rock.sindex.query(footprint, predicate="intersects"))]
@@ -1085,7 +1104,6 @@ def assemble(
         found.update(
             geology_levels(
                 target.footprint,
-                target.area,
                 inputs.geology,
                 compiled.kind_cuts("intrusion_proximity"),
                 compiled.kind_cuts("host_rock"),
@@ -1096,8 +1114,34 @@ def assemble(
             found[kind] = absent("geology", "no geological map was declared")
     for kind, levels in target.selected.items():
         found[kind] = given_selection(found[kind], kind, levels)
+    found = conditioned(found, compiled.model)
     expected = set(SINGLE) | set(compiled.model.likelihoods)
     return {name: found[name] for name in sorted(expected, key=_order) if name in found}
+
+
+def conditioned(
+    observations: Mapping[str, Observation], model: hypotheses.HypothesisModel
+) -> dict[str, Observation]:
+    """``observations`` with every kind the model scores given another (``model.conditionals``)
+    left out where its levels are impossible given the conditioning kind's: the declared link
+    fixes a level the observation does not allow, or forbids every level it does (an intrusive
+    host read where less than the minimum share of the ground lies inside an intrusion, the two
+    shares being taken over slightly different ground). The conditioning kind, read directly,
+    is kept, and the other is left out with the reason rather than scored as impossible."""
+
+    found = dict(observations)
+    for name, link in model.conditionals.items():
+        item, basis = found.get(name), found.get(link.given)
+        if item is None or not item.observed or basis is None or not basis.observed:
+            continue
+        if hypotheses.contradicts(model, name, item.levels, basis.levels):
+            found[name] = _unobserved(
+                f"{' or '.join(item.levels or ())} ({item.reason}) cannot go with the "
+                f"{link.given} {' or '.join(basis.levels or ())}: the map's link fixes one by "
+                f"the other, so the {name} is left out and the {link.given} kept",
+                **item.measure,
+            )
+    return found
 
 
 def given_selection(item: Observation, kind: str, selection: tuple[str, ...]) -> Observation:
@@ -1139,6 +1183,12 @@ def _order(name: str) -> tuple[int, str]:
     return kinds.index(name.split(":", 1)[0]), name
 
 
+#: The IP levels that split chargeable ground by the resistivity of the same model.
+SPLIT_BY_RESISTIVITY = ("chargeable_conductive", "chargeable_resistive")
+#: The family the IP and the resistivity form where both read one model's resistivity.
+ELECTRICAL = "electrical"
+
+
 def family_weights(
     observations: Mapping[str, Observation], totals: Mapping[str, float] | None = None
 ) -> dict[str, float]:
@@ -1149,17 +1199,35 @@ def family_weights(
     samples, and the systems in their groups from the same pixels: an area with nothing above
     its fences shows every suite absent at once. Scored one by one, n such members would weigh
     as n independent observations and multiply one fact n times over.
+
+    The IP and the resistivity form one family (``electrical``) where the target is chargeable
+    and its IP level reads the split: chargeable ground is conductive or resistive by the
+    median resistivity of the same model's chargeable cells, which the resistivity evidence
+    reads again from that model's shells (and a chargeable body, scored given its selection,
+    shows nothing else of its IP). Where the IP allows both chargeable levels it read no
+    resistivity, and where it is not chargeable it says nothing of the split, so the two count
+    apart.
     """
 
     observed: dict[str, list[str]] = {}
     for name, item in observations.items():
         if item.observed and ":" in name:
             observed.setdefault(name.split(":", 1)[0], []).append(name)
+    if _split_by_resistivity(observations):
+        observed[ELECTRICAL] = ["ip", "resistivity"]
     return {
         name: float((totals or {}).get(family, 1.0)) / len(names)
         for family, names in observed.items()
         for name in names
     }
+
+
+def _split_by_resistivity(observations: Mapping[str, Observation]) -> bool:
+    ip, resistivity = observations.get("ip"), observations.get("resistivity")
+    if ip is None or resistivity is None or not ip.observed or not resistivity.observed:
+        return False
+    levels = set(ip.levels or ())
+    return len(levels) == 1 and levels <= set(SPLIT_BY_RESISTIVITY)
 
 
 def score(compiled: CompiledHypotheses, observations: Mapping[str, Observation]) -> dict[str, Any]:
@@ -1168,10 +1236,13 @@ def score(compiled: CompiledHypotheses, observations: Mapping[str, Observation])
     kind of evidence the level each model expects.
 
     The observed members of a family (every suite, read from the same samples; every system,
-    read from the same groups) count together as one kind of evidence: each takes the weight
+    read from the same groups; the IP and the resistivity of a chargeable target whose IP reads
+    the same model's resistivity) count together as one kind of evidence: each takes the weight
     one over their number, so each model scores their geometric mean (``family_weights``). The
     rock-chip suites count together as the declared ``rock_family_weight`` of one, so that
     selective sampling of mineralised outcrop supports the soils rather than dominating them.
+    The intrusion proximity is scored given the host rock (the catalogue's ``given``), so the
+    two count once as their joint probability.
     An observation of what a body was drawn for is scored given its selection
     (:func:`given_selection`).
 
@@ -1190,7 +1261,11 @@ def score(compiled: CompiledHypotheses, observations: Mapping[str, Observation])
     )
     scored["bayes_factors"] = bayes_factors(scored["log_likelihood"], compiled.barren)
     scored["expected_levels"] = {
-        name: {key: max(row, key=row.__getitem__) for key, row in model.likelihoods[name].items()}
+        name: {
+            key: max(row, key=row.__getitem__)
+            for key in model.keys
+            for row in (hypotheses.marginal_row(model, name, key),)
+        }
         for name in observations
         if name in model.likelihoods
     }

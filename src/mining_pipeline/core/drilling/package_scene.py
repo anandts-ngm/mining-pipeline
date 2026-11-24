@@ -683,7 +683,8 @@ def _read_structure(S: PackageScene, *, magnetics_run, terrain_run, geology_run,
     the terrain run's lineament draft, and the magnetic run's tilt derivative (its zero lines)
     and Euler solutions of structural index 0 (contacts) and 1 (dykes and sill edges). The
     trenches' measured attitudes and the holes' logged crushed or faulted intervals come with
-    them. Lines are corroborated piece by piece (:func:`structure_map.corroborate`).
+    them. Lines are compared piece by piece (:func:`structure_map.corroborate`), and each pair of
+    sources is set against its chance rate over the frame (:func:`structure_map.chance_rates`).
     """
 
     import geopandas as gpd
@@ -752,6 +753,12 @@ def _read_structure(S: PackageScene, *, magnetics_run, terrain_run, geology_run,
         found.lines = pd.concat(lines, ignore_index=True)
         found.pieces = sm.corroborate(
             sm.pieces(found.lines, settings.structure_piece_m),
+            distance_m=settings.structure_distance_m,
+            azimuth_tolerance_deg=settings.structure_azimuth_tolerance_deg,
+        )
+        found.chance = sm.chance_rates(
+            found.pieces,
+            frame,
             distance_m=settings.structure_distance_m,
             azimuth_tolerance_deg=settings.structure_azimuth_tolerance_deg,
         )

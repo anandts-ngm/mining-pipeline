@@ -414,7 +414,13 @@ def test_only_the_floor_turning_a_go_target_away_makes_a_gain_negative(compiled,
 
 def test_a_hole_counts_only_what_its_target_has_not_already_shown(compiled):
     everything = iv.hole_readings(compiled)
-    assert iv.new_readings(compiled, _target()) == everything
+    # A hole's logged intrusive rock is its host rock read again (the catalogue scores the band
+    # given the host): where the hole reads its host, the band adds nothing.
+    assert iv.new_readings(compiled, _target()) == {
+        name: sets for name, sets in everything.items() if name != "intrusion_proximity"
+    }
+    hosted = iv.new_readings(compiled, _target(observed=["host_rock"]))
+    assert "intrusion_proximity" in hosted and "host_rock" not in hosted
     # The map already gave the host rock and the distance to the intrusion: they are in the
     # target's weights, and a hole logging them again would count them twice.
     mapped = _target(observed=["host_rock", "intrusion_proximity"])
@@ -428,13 +434,16 @@ def test_a_hole_counts_only_what_its_target_has_not_already_shown(compiled):
     # A body drawn for its magnetism or its chargeability shows it whatever the deposit model:
     # its logged magnetite or sulphides say nothing more, even where the run left that kind out.
     magnetic = iv.new_readings(compiled, _target(selected={"magnetic": ("direct",)}))
-    assert set(magnetic) == set(everything) - {"magnetic"}
+    assert set(magnetic) == set(everything) - {"magnetic", "intrusion_proximity"}
     chargeable = _target(selected={"ip": ("chargeable_conductive", "chargeable_resistive")})
-    assert set(iv.new_readings(compiled, chargeable)) == set(everything) - {"ip"}
+    assert set(iv.new_readings(compiled, chargeable)) == set(everything) - {
+        "ip",
+        "intrusion_proximity",
+    }
 
     rule = Decision(0.2, 0.05, 0.1, 3.2e9)
     fresh = iv.information_value(compiled, _target("no-go"), rule, draws=4_000, seed=1)
-    assert fresh["kinds_read"] == len(everything) and fresh[VOI] > 0.0
+    assert fresh["kinds_read"] == len(everything) - 1 and fresh[VOI] > 0.0
     fewer = iv.information_value(compiled, mapped, rule, draws=4_000, seed=1)
     assert fewer["kinds_read"] == len(everything) - 2
     assert "host_rock" not in fewer["evidence_read"].split("; ")

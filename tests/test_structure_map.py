@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import zipfile
 
 import numpy as np
@@ -32,6 +33,35 @@ def test_a_line_is_corroborated_only_by_another_source_running_beside_it_in_its_
     assert by_line[1] == {"magnetic edge"}
     assert by_line[3] == {""}
     assert pieces[pieces.line == 0].strike_deg.tolist() == pytest.approx([0.0] * 4)
+
+
+def test_each_pair_of_sources_is_set_against_the_share_chance_alone_gives():
+    north = [(100.0, 100.0), (600.0, 500.0), (300.0, 650.0)]
+    lines = _lines(
+        *(("mapped fault", LineString([(x, y), (x, y + 300)])) for x, y in north),
+        # A draft every 50 m in the same strike lies beside any line, wherever it is moved.
+        *(("terrain lineament", LineString([(x, 0), (x, 1000)])) for x in range(25, 1000, 50)),
+        # Three lines 30 m from the faults: beside them, and seldom beside them by chance.
+        *(("magnetic edge", LineString([(x + 30, y), (x + 30, y + 300)])) for x, y in north),
+        # Lines across the faults' strike are never beside them.
+        *(("ASTER edge", LineString([(0, y), (1000, y)])) for y in (150, 550, 800)),
+    )
+    pieces = sm.corroborate(sm.pieces(lines, 100.0), distance_m=50.0, azimuth_tolerance_deg=20.0)
+    table = sm.chance_rates(
+        pieces, (0.0, 1000.0, 0.0, 1000.0), distance_m=50.0, azimuth_tolerance_deg=20.0
+    )
+    rate = {(row["source"], row["beside"]): row for row in table.to_dict("records")}
+    dense = rate[("mapped fault", "terrain lineament")]
+    edge = rate[("mapped fault", "magnetic edge")]
+    across = rate[("mapped fault", "ASTER edge")]
+    assert dense["share"] == pytest.approx(1.0)
+    assert dense["excess"] == pytest.approx(1.0, abs=0.05)
+    assert edge["share"] == pytest.approx(1.0) and edge["excess"] > 2.5
+    assert edge["p_value"] < 0.5 < dense["p_value"]
+    assert across["share"] == 0.0 and math.isnan(across["excess"])
+    # The label beside says only that a line runs near; it is met on every fault piece here.
+    faults = pieces[pieces.source == "mapped fault"]
+    assert (faults.corroborated_by != "").all()
 
 
 def test_the_tilt_derivative_zero_line_follows_the_edge_of_the_magnetised_ground(tmp_path):

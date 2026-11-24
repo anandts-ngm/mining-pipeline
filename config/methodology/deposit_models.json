@@ -1,11 +1,13 @@
 {
   "schema": "mining-pipeline.deposit-models.v1",
-  "version": "1.2.2",
-  "status": "Drafted judgement of 2026-11-09 for the owner's review. Every likelihood is a stated belief, from the literature cited beside it, about how often a deposit model shows each level of each kind of evidence; none is a frequency measured at a licence. The shape, size, depth and IP rows of the models taken over from Nergui Undur's hypotheses (2026-10-21, extended 2026-11-03) keep its numbers; the magnetic levels were re-cut as direct, halo, adjacent and absent, and the resistivity, geochemistry, mineral-system and geology rows are new. On 2026-11-11 the IP level became relative to each fit's own chargeable share, a body is scored given the property it was drawn for, and the priors may rest only on evidence the scoring does not read, barren ground taking at least half (priors). On 2026-11-13 the magnetic and IP levels came to judge a target against its runs' ground outside it, and a run of which the target holds more than half no longer judges it. On 2026-11-16 the IP rows came to cite sources that state what each says (Hoover et al. 1992; John et al. 2010; Taylor et al. 2012; Morgan 2012; Ford et al. 2007), in place of a history of the IP method; no likelihood changed. Revise them as drilling tests targets.",
+  "version": "1.3.0",
+  "status": "Drafted judgement of 2026-11-09 for the owner's review. Every likelihood is a stated belief, from the literature cited beside it, about how often a deposit model shows each level of each kind of evidence; none is a frequency measured at a licence. The shape, size, depth and IP rows of the models taken over from Nergui Undur's hypotheses (2026-10-21, extended 2026-11-03) keep its numbers; the magnetic levels were re-cut as direct, halo, adjacent and absent, and the resistivity, geochemistry, mineral-system and geology rows are new. On 2026-11-11 the IP level became relative to each fit's own chargeable share, a body is scored given the property it was drawn for, and the priors may rest only on evidence the scoring does not read, barren ground taking at least half (priors). On 2026-11-13 the magnetic and IP levels came to judge a target against its runs' ground outside it, and a run of which the target holds more than half no longer judges it. On 2026-11-16 the IP rows came to cite sources that state what each says (Hoover et al. 1992; John et al. 2010; Taylor et al. 2012; Morgan 2012; Ford et al. 2007), in place of a history of the IP method; no likelihood changed. On 2026-11-24 intrusion proximity came to be scored given the host rock (evidence.intrusion_proximity.given), so the two count once together, and both are read from each detail area's maps where they cover and the licence maps elsewhere; no row changed. Revise them as drilling tests targets.",
   "basis": "One catalogue for every licence. A target (an area or a 3-D body) is scored against each deposit model a licence finds plausible and against a barren rock unit, because most magnetic and chargeable bodies, and most areas, are rock units rather than deposits. The geophysical likelihoods describe the recovered, smoothed inversion, not the deposit itself: a smooth inversion rounds thin bodies and spreads compact ones, so the shape rows are deliberately less sharp than the geological models. The kinds of evidence are treated as independent given the model (naive Bayes); they are not quite, so the posterior is a ranking of explanations under stated assumptions, and every target keeps the contribution of each kind of evidence beside it. Each model is reported by its Bayes factor against the barren rock unit (how many times likelier the target's evidence is under it, by these rows alone) and its rank; the posterior is reported only as a relative weight, conditional on these drafted rows and the licence's priors. The members of a family (the suites of the plausible models, read from the same samples; the mineral systems, read from the same groups) count together as one kind of evidence: each model scores the geometric mean of their likelihoods, so an area with nothing above its fences, which shows every suite absent at once, counts that once.",
   "mineral_systems": "mineral_systems.json",
   "grade_tonnage_models": "grade_tonnage_models.json",
   "references": [
+    "Agterberg, F.P. and Cheng, Q. (2002). Conditional independence test for weights-of-evidence modeling. Natural Resources Research 11(4).",
+    "Bonham-Carter, G.F. (1994). Geographic Information Systems for Geoscientists: Modelling with GIS. Pergamon, Oxford, ch. 9.",
     "Beaudoin, G. and Sangster, D.F. (1992). A descriptive model for silver-lead-zinc veins in clastic metasedimentary terranes. Economic Geology 87, 1005-1021.",
     "Clark, D.A. (2014). Magnetic effects of hydrothermal alteration in porphyry copper and iron-oxide copper-gold systems: a review. Tectonophysics 624-625, 46-65.",
     "Cox, D.P. (1992). Descriptive model of distal disseminated Ag-Au deposits. In Bliss, J.D. (ed.), Developments in mineral deposit modeling. U.S. Geological Survey Bulletin 2004, 19-22.",
@@ -262,7 +264,7 @@
         "distal",
         "remote"
       ],
-      "definition": "The share of the target's footprint on a mapped intrusive unit (inside), within proximal_within_m of one (proximal), within distal_within_m (distal) and beyond (remote), from the declared maps' units the licence's rock-unit table marks intrusive. Every band holding at least minimum_share of the footprint is allowed, so mixed ground scores the sum of its bands. Not observed where no declared map covers the footprint.",
+      "definition": "The share of the target's footprint on a mapped intrusive unit (inside), within proximal_within_m of one (proximal), within distal_within_m (distal) and beyond (remote), from the units the licence's rock-unit table marks intrusive on the maps the host rock is read from: each detail area's maps where they cover, the licence maps elsewhere. Every band holding at least minimum_share of the footprint is allowed, so mixed ground scores the sum of its bands. Not observed where no declared map covers the footprint. Scored given the host rock (given).",
       "cuts": {
         "proximal_within_m": {
           "value": 300.0,
@@ -276,6 +278,14 @@
           "value": 0.2,
           "basis": "A fifth of the footprint: a band smaller than that is the edge of the target, not ground it stands on."
         }
+      },
+      "given": {
+        "kind": "host_rock",
+        "implies": {
+          "felsic_intrusive": "inside",
+          "intermediate_mafic_intrusive": "inside"
+        },
+        "basis": "Both kinds are read from the same map's polygons, and the rock-unit table marks a unit intrusive exactly where its host class is intrusive, so a target on an intrusive unit is inside an intrusion and one on any other unit is not: the two are one observation. Multiplied as independent they counted the intrusive host twice (the dependence audit of 24 November 2026: every target with an intrusive host read inside, 17 of 17 at Nudengiin Khar and 30 of 30 at Nergui Undur, and the weights-of-evidence test of Agterberg and Cheng (2002) gave n/T 0.34 for the two together against 1.00 for each). They are scored as their joint probability by the chain rule, P(host, band | model) = P(host | model) P(band | host, model), as Bonham-Carter (1994) combines two maps that are not conditionally independent into one. The host rows are kept as stated: an intrusive host fixes the band at inside, and under any other host a model's proximity row is read without its inside share, renormalised. So a model's chance of inside is its chance of an intrusive host (barren ground 0.30, where its proximity row says 0.20); the rows' inside shares are not read, and no row changed (owner decision of 24 November 2026)."
       }
     },
     "host_rock": {
@@ -288,7 +298,7 @@
         "chemical",
         "metamorphic"
       ],
-      "definition": "The share of the target's mapped ground, cover left out, on each host class of the licence's rock-unit table, from the target's own area map where one is declared and the licence map elsewhere. Every class holding at least minimum_share is allowed. Not observed where only cover, or no map, lies under the target.",
+      "definition": "The share of the target's mapped ground, cover left out, on each host class of the licence's rock-unit table, from each detail area's maps where they cover and the licence maps elsewhere, the maps the intrusion bands are read from. Every class holding at least minimum_share is allowed. Not observed where only cover, or no map, lies under the target.",
       "cuts": {
         "minimum_share": {
           "value": 0.2,

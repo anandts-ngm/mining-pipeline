@@ -1417,12 +1417,14 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     import glob
 
     from mining_pipeline.core.drilling.survey_design import check_surveys
+    from mining_pipeline.engine.workflows.drill_dependence import check_dependent_sources
 
     def resolve(value) -> Path:
         return beside(value, base)
 
     check_drilled_evidence(spec)
     check_surveys(spec)
+    check_dependent_sources(spec, resolve)
     found: list[Path] = [
         resolve(spec[key]) for key in ("terrain", "boundary", "equipment") if key in spec
     ]

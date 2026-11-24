@@ -254,11 +254,54 @@ def _break(document: dict, change) -> dict:
         (lambda d: d["priors"]["barren"].update(model="rock"), "barren model"),
         (lambda d: d["priors"]["barren"]["minimum"].update(value=1.0), "barren minimum"),
         (lambda d: d.pop("priors"), "priors"),
+        (lambda d: d["evidence"]["intrusion_proximity"]["given"].pop("basis"), "basis"),
+        (
+            lambda d: d["evidence"]["intrusion_proximity"]["given"]["implies"].update(
+                granite="inside"
+            ),
+            "no level",
+        ),
+        (
+            lambda d: d["evidence"]["intrusion_proximity"]["given"]["implies"].update(
+                volcanic="beside"
+            ),
+            "no level",
+        ),
+        (
+            lambda d: d["evidence"]["intrusion_proximity"]["given"].update(kind="geochemistry"),
+            "single kind",
+        ),
+        (
+            lambda d: d["evidence"]["host_rock"].update(
+                given={
+                    "kind": "magnetic",
+                    "implies": {"direct": "felsic_intrusive"},
+                    "basis": "x",
+                }
+            ),
+            "itself conditioned",
+        ),
     ],
 )
 def test_an_improper_or_unexplained_catalogue_is_refused(change, message):
     with pytest.raises(ValueError, match=message):
         Catalogue.model_validate(_break(_document(), change))
+
+
+def test_the_catalogue_scores_proximity_given_the_host_rock():
+    # The same map polygons give both kinds, so the catalogue scores the band given the host:
+    # an intrusive host fixes it at inside, and the host rows are kept as stated.
+    compiled = _compiled({"greisen": 0.25, "porphyry_mo": 0.25, "barren_lithology": 0.5})
+    link = compiled.model.conditionals["intrusion_proximity"]
+    assert link.given == "host_rock"
+    assert link.implies == {"felsic_intrusive": "inside", "intermediate_mafic_intrusive": "inside"}
+    for key in compiled.model.keys:
+        marginal = hypotheses.marginal_row(compiled.model, "intrusion_proximity", key)
+        host = compiled.model.likelihoods["host_rock"][key]
+        assert sum(marginal.values()) == pytest.approx(1.0)
+        assert marginal["inside"] == pytest.approx(
+            host["felsic_intrusive"] + host["intermediate_mafic_intrusive"]
+        )
 
 
 def test_a_model_linking_a_system_the_library_lacks_is_refused(tmp_path):

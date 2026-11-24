@@ -13,11 +13,13 @@ says nothing about its geochemistry. Where an observation narrows the level only
 3-D chargeability body has no resistivity, so it is conductive or resistive), its likelihood is
 the sum over the levels it allows.
 
-The kinds of evidence are treated as independent given the hypothesis (naive Bayes). They are
-not quite: a large body tends to be a volume, and a magnetic body near a chargeable one is
-both. Counting correlated evidence twice sharpens the posterior, so each body also carries the
-contribution of every kind of evidence, and the posterior is a ranking of explanations under
-stated assumptions, not a frequency of deposits.
+The kinds of evidence are treated as independent given the hypothesis (naive Bayes), except
+where a model declares one kind scored given another (``HypothesisModel.conditionals``), which
+is then scored by the chain rule. They are not quite independent elsewhere: a large body tends
+to be a volume, and a magnetic body near a chargeable one is both. Counting correlated evidence
+twice sharpens the posterior, so each body also carries the contribution of every kind of
+evidence, and the posterior is a ranking of explanations under stated assumptions, not a
+frequency of deposits.
 """
 
 from __future__ import annotations
@@ -31,10 +33,15 @@ from typing import Any
 
 __all__ = [
     "EVIDENCE",
+    "Conditional",
     "HypothesisModel",
+    "conditional_likelihood",
+    "context_of",
+    "contradicts",
     "hypotheses_from",
     "level_of",
     "load_hypotheses",
+    "marginal_row",
     "observation_likelihood",
     "posterior",
     "shape_level",
@@ -60,11 +67,24 @@ _TOLERANCE = 1e-6
 
 
 @dataclass(frozen=True)
+class Conditional:
+    """A kind of evidence scored given another (``given``) that the same observation decides in
+    part: each level of ``given`` in ``implies`` fixes this kind's level outright (a target in an
+    intrusive host is inside an intrusion), and under any other level of ``given`` this kind
+    takes none of the fixed levels."""
+
+    given: str
+    implies: Mapping[str, str]
+
+
+@dataclass(frozen=True)
 class HypothesisModel:
     """The declared hypotheses, priors, likelihoods and level cuts, as read and checked.
 
     ``levels`` names the levels of every kind of evidence the likelihoods score; an observation
-    of a level its kind does not have is refused rather than scored as nothing.
+    of a level its kind does not have is refused rather than scored as nothing. ``conditionals``
+    names the kinds scored given another (:class:`Conditional`), none in this module's own
+    form.
     """
 
     hypotheses: dict[str, dict[str, Any]]
@@ -75,10 +95,20 @@ class HypothesisModel:
     document: dict[str, Any]
     path: Path | None = None
     levels: dict[str, tuple[str, ...]] = field(default_factory=lambda: dict(EVIDENCE))
+    conditionals: dict[str, Conditional] = field(default_factory=dict)
 
     @property
     def keys(self) -> tuple[str, ...]:
         return tuple(self.hypotheses)
+
+
+def context_of(model: HypothesisModel, name: str, observations: Mapping[str, Any]) -> Any:
+    """The levels the kind ``name`` is scored given, from ``observations`` (evidence name to its
+    levels, ``None`` where not observed): the conditioning kind's, ``None`` where ``name`` is
+    not conditioned or its conditioning kind was not observed."""
+
+    link = model.conditionals.get(name)
+    return None if link is None else observations.get(link.given)
 
 
 def _probability(value: Any, where: str) -> float:
@@ -207,6 +237,12 @@ def posterior(
     (``P(observed | H) / P(given | H)``), so only what it shows beyond its selection counts; an
     observation that shows no more than its selection scores one under every hypothesis.
 
+    A kind the model scores given another (``model.conditionals``: intrusion proximity given
+    the host rock, which the same map polygons decide) takes the probability of its levels given
+    the conditioning kind's observed levels, so the two count once together, as their joint
+    probability (:func:`conditional_likelihood`); its contribution records those levels
+    (``given_by``, ``given_levels``).
+
     The result also holds each hypothesis's weighted log-likelihood of all the evidence
     (``log_likelihood``, the prior left out), from which a Bayes factor between two hypotheses
     is read without the priors.
@@ -223,7 +259,8 @@ def posterior(
             continue
         levels = _levels(model, name, observed)
         condition = (given or {}).get(name)
-        likelihood = observation_likelihood(model, name, levels, condition)
+        context = context_of(model, name, observations)
+        likelihood = observation_likelihood(model, name, levels, condition, context)
         weight = float((weights or {}).get(name, 1.0))
         if not math.isfinite(weight) or not 0.0 < weight <= 1.0:
             raise ValueError(f"the weight of {name} must lie in (0, 1]")
@@ -234,6 +271,16 @@ def posterior(
             "observed": list(levels),
             "weight": weight,
             **({"given": list(_levels(model, name, condition))} if condition is not None else {}),
+            **(
+                {
+                    "given_by": model.conditionals[name].given,
+                    "given_levels": list(_levels(model, model.conditionals[name].given, context))
+                    if context is not None
+                    else None,
+                }
+                if name in model.conditionals
+                else {}
+            ),
             **_relative(likelihood),
         }
     for element, anomalous in (elements or {}).items():
@@ -273,17 +320,94 @@ def posterior(
 
 
 def observation_likelihood(
-    model: HypothesisModel, name: str, observed: Any, given: Any = None
+    model: HypothesisModel, name: str, observed: Any, given: Any = None, context: Any = None
 ) -> dict[str, float]:
     """Each hypothesis's probability of one observation, unweighted: the row summed over the
     levels it allows, or, with ``given``, the probability of those levels among the levels the
-    target was selected for (see :func:`posterior`)."""
+    target was selected for (see :func:`posterior`).
+
+    A kind the model scores given another (``model.conditionals``) is scored by the chain rule:
+    ``context`` holds the levels the conditioning kind was observed at, ``None`` where it was not
+    observed (:func:`conditional_likelihood`)."""
 
     levels = _levels(model, name, observed)
+    if name in model.conditionals:
+        if given is not None:
+            raise ValueError(
+                f"{name} is scored given {model.conditionals[name].given}, not given a selection"
+            )
+        return conditional_likelihood(model, name, levels, context)
     if given is not None:
         return _conditioned(model, name, levels, _levels(model, name, given))
     rows = model.likelihoods[name]
     return {key: sum(rows[key][level] for level in levels) for key in model.keys}
+
+
+def conditional_likelihood(
+    model: HypothesisModel, name: str, levels: tuple[str, ...], context: Any = None
+) -> dict[str, float]:
+    """P(``levels`` of ``name`` | the conditioning kind's observed ``context``, hypothesis), by
+    the chain rule over the conditioning kind's levels.
+
+    A conditioning level the declared link fixes (``Conditional.implies``) fixes this kind's
+    level outright; under any other, this kind takes its row without the fixed levels,
+    renormalised. So with ``context`` the observed conditioning levels, the probability is
+    sum over h in context of P(h | H) P(levels | h, H), over sum over h of P(h | H); with
+    ``context`` ``None`` (the conditioning kind not observed) the sum runs over all its levels,
+    which is this kind's marginal row as the link reconciles it with the conditioning kind's."""
+
+    link = model.conditionals[name]
+    known = model.levels[link.given]
+    condition = known if context is None else _levels(model, link.given, context)
+    fixed = set(link.implies.values())
+    found = {}
+    for key in model.keys:
+        host = model.likelihoods[link.given][key]
+        row = model.likelihoods[name][key]
+        free = sum(value for level, value in row.items() if level not in fixed)
+        shown = sum(row[level] for level in levels if level not in fixed)
+        weight = sum(host[h] for h in condition)
+        joint = sum(
+            host[h]
+            * (
+                float(link.implies[h] in levels)
+                if h in link.implies
+                else (shown / free if free > 0 else 0.0)
+            )
+            for h in condition
+        )
+        found[key] = joint / weight if weight > 0 else 0.0
+    return found
+
+
+def contradicts(model: HypothesisModel, name: str, levels: Any, context: Any) -> bool:
+    """Whether the observed ``levels`` of a conditioned kind are impossible under the declared
+    link given the conditioning kind's observed ``context``, whatever the hypothesis: every
+    conditioning level allowed either fixes a level the observation does not allow, or forbids
+    every level it does."""
+
+    link = model.conditionals.get(name)
+    if link is None or context is None:
+        return False
+    shown = set(_levels(model, name, levels))
+    fixed = set(link.implies.values())
+    for h in _levels(model, link.given, context):
+        if (h in link.implies and link.implies[h] in shown) or (
+            h not in link.implies and shown - fixed
+        ):
+            return False
+    return True
+
+
+def marginal_row(model: HypothesisModel, name: str, key: str) -> dict[str, float]:
+    """A kind's probability of each of its levels under hypothesis ``key``: its row, or for a
+    conditioned kind the row the link implies with the conditioning kind unobserved."""
+
+    if name not in model.conditionals:
+        return dict(model.likelihoods[name][key])
+    return {
+        level: conditional_likelihood(model, name, (level,))[key] for level in model.levels[name]
+    }
 
 
 def _levels(model: HypothesisModel, name: str, observed: Any) -> tuple[str, ...]:

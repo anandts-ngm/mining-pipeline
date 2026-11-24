@@ -512,39 +512,45 @@ def test_greisen_beats_the_uniform_reference_on_granodiorite_holes_but_not_their
     from mining_pipeline.core.drilling.deposit_check import reference_check
     from mining_pipeline.core.interpretation.deposit_models import load_licence
 
-    # Ten granodiorite holes inside the intrusion and one beside it, nothing else read. The
-    # greisen row (felsic host 0.80, inside 0.70, proximal 0.22) is sharper than a uniform
-    # guess at the levels nearly every hole shows, but not than the holes' own histograms.
+    # Ten granodiorite holes inside the intrusion and one in clastic rock beside it, nothing else
+    # read. The greisen row (felsic host 0.80) is sharper than a uniform guess at the host nearly
+    # every hole shows, but not than the holes' own histogram. Inside an intrusion is the felsic
+    # host read again (the catalogue's given), for the models and the references alike, so it
+    # scores one everywhere and decides nothing.
     priors = {"greisen": 0.2, "porphyry_cu_mo": 0.3, "barren_lithology": 0.5}
     compiled = load_licence(deposit_runs.licence(tmp_path, priors))
     holes = [
         _hole(f"H{i}", host_rock=("felsic_intrusive",), intrusion_proximity=("inside",))
         for i in range(10)
-    ] + [_hole("P", host_rock=("felsic_intrusive",), intrusion_proximity=("proximal",))]
+    ] + [_hole("P", host_rock=("clastic",), intrusion_proximity=("proximal",))]
     table = reference_check(holes, compiled)
     greisen = table[table["model"] == "greisen"].set_index("hole_id")
-    uniform = math.log(1 / 7) + math.log(1 / 4)
-    # A common hole's ten others are all felsic and nine inside: (10 + 1/7) and (9 + 1/4) of 11.
-    common_null = math.log(71 / 77) + math.log(37 / 44)
-    common = math.log(0.8) + math.log(0.7)
+    uniform = math.log(1 / 7)
+    # A common hole's other ten are nine felsic holes and one clastic: (9 + 1/7) of 11.
+    common_null = math.log(64 / 77)
+    common = math.log(0.8)
+    assert greisen.loc["H0", "uniform_log_likelihood"] == pytest.approx(uniform)
     assert greisen.loc["H0", "null_log_likelihood"] == pytest.approx(common_null)
     assert greisen.loc["H0", "log_bayes_factor_vs_uniform"] == pytest.approx(common - uniform)
     assert greisen.loc["H0", "log_bayes_factor_vs_null"] == pytest.approx(common - common_null)
-    # The hole beside the intrusion is proximal where no other hole is: 1/4 of 11.
-    assert greisen.loc["P", "null_log_likelihood"] == pytest.approx(
-        math.log(71 / 77) + math.log(1 / 44)
+    # The clastic hole: no other hole is clastic, 1/7 of 11; outside an intrusion its band shares
+    # the levels the link leaves free, none of which another hole showed, so a third each. Greisen
+    # reads its proximity row without the inside share: 0.22 of 0.30.
+    beside = math.log(0.06) + math.log(0.22 / 0.30)
+    beside_null = math.log(1 / 77) + math.log(1 / 3)
+    assert greisen.loc["P", "null_log_likelihood"] == pytest.approx(beside_null)
+    assert greisen.loc["P", "uniform_log_likelihood"] == pytest.approx(
+        math.log(1 / 7) + math.log(1 / 3)
     )
-    assert not greisen["below_uniform"].any()
+    assert greisen["below_uniform"].tolist() == [False] * 10 + [True]
     assert greisen["below_null"].tolist() == [True] * 10 + [False]
+    # Over all eleven the null loses: the clastic hole shows a host no other hole shows, which
+    # the null deems nearly impossible, and that one hole outweighs the ten it explains better.
     last = greisen.loc["P"]
     assert not last["cumulative_below_uniform"]
-    assert last["cumulative_below_null"]
+    assert not last["cumulative_below_null"]
     assert last["cumulative_log_bayes_factor_vs_null"] == pytest.approx(
-        10 * (common - common_null)
-        + math.log(0.8)
-        + math.log(0.22)
-        - math.log(71 / 77)
-        - math.log(1 / 44)
+        10 * (common - common_null) + beside - beside_null
     )
 
 
@@ -606,12 +612,15 @@ def test_a_model_below_a_reference_over_the_holes_is_falsified_whatever_their_or
         return table[table["model"] == model][column].tolist()
 
     # Hole by hole the Fe-Zn skarn beats the uniform reference on the skarn hole and loses more
-    # on the granite hole; the porphyry the other way round. A hole showing nothing adds nothing.
+    # on the granite hole; the porphyry the other way round, though its gain on the granite hole
+    # is the felsic host alone (inside the intrusion is that host read again) and does not make
+    # up its loss on the skarn hole. A hole showing nothing adds nothing.
     assert trace(forward, "fe_zn_skarn", "below_uniform") == [False, False, True]
     assert trace(forward, "fe_zn_skarn", "cumulative_below_uniform") == [False, False, True]
     assert trace(backward, "fe_zn_skarn", "cumulative_below_uniform") == [True, True, True]
-    assert trace(forward, "porphyry_cu_mo", "cumulative_below_uniform") == [True, True, False]
-    assert trace(backward, "porphyry_cu_mo", "cumulative_below_uniform") == [False] * 3
+    assert trace(forward, "porphyry_cu_mo", "below_uniform") == [True, False, False]
+    assert trace(forward, "porphyry_cu_mo", "cumulative_below_uniform") == [True, True, True]
+    assert trace(backward, "porphyry_cu_mo", "cumulative_below_uniform") == [False, False, True]
     assert trace(forward, "fe_zn_skarn", "observed_kinds") == [3, 0, 4]
     assert trace(forward, "fe_zn_skarn", "order") == [1, 2, 3]
     # Each hole's null learns from every other hole, so it does not depend on the order either.
@@ -631,7 +640,7 @@ def test_a_model_below_a_reference_over_the_holes_is_falsified_whatever_their_or
         )
     last = forward[forward["order"] == 3].set_index("model")
     totals = last["cumulative_log_bayes_factor_vs_uniform"].to_dict()
-    assert totals["fe_zn_skarn"] < 0 < totals["porphyry_cu_mo"]
+    assert totals["porphyry_cu_mo"] < totals["fe_zn_skarn"] < 0
 
 
 def test_holes_are_taken_in_the_order_they_were_finished():

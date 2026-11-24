@@ -1247,8 +1247,12 @@ def test_the_structure_sheet_compares_sources_and_keeps_the_euler_dykes_and_cont
     M = S.structure
     assert sorted(M.euler.structural_index) == [0.0, 1.0]
     assert set(M.lines.source) == {"terrain lineament", "mapped fault"}
-    # The mapped fault and the terrain lineament run 20 m apart in one strike.
+    # The mapped fault and the terrain lineament run 20 m apart in one strike, and each pair is
+    # set against the share of its length chance alone puts beside the other.
     assert (M.pieces.corroborated_by != "").all()
+    pairs = M.chance.set_index(["source", "beside"])
+    assert pairs.loc[("mapped fault", "terrain lineament"), "share"] == pytest.approx(1.0)
+    assert pairs["chance"].between(0.0, 1.0).all()
 
 
 def test_every_note_on_the_plan_stays_on_the_page(tmp_path):
