@@ -419,6 +419,12 @@ class HypothesesRun:
         weight = dict(zip(models, (rows["posterior"] / rows["prior"]).tolist(), strict=True))
         return {key: value / weight[barren] for key, value in weight.items()}
 
+    def evidence(self) -> pd.DataFrame:
+        """Every kind of evidence of every target, observed or why not
+        (``tables/evidence_observed.csv``: ``target``, ``kind``, ``evidence``, ``status``, ...)."""
+
+        return pd.read_csv(self.folder / FOLDER / "tables" / "evidence_observed.csv")
+
     def check_licence(self, compiled) -> None:
         """Refuse a run that ranked other models or priors than the licence file ``compiled``
         was compiled from: its posteriors would not be the ones that file implies."""

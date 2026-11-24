@@ -797,6 +797,28 @@ def test_a_run_ranked_with_other_priors_is_refused(tmp_path):
         execute(spec, tmp_path / "out", hypotheses_run=run)
 
 
+def test_the_decisions_are_drawn_hatched_and_labelled_in_colour_blind_safe_colours(tmp_path):
+    import geopandas as gpd
+
+    from mining_pipeline.engine.workflows.deposit_value import execute
+    from mining_pipeline.products.deposit_value import DECISION_COLOURS, decision_style
+
+    # Okabe and Ito's blue, orange and vermillion; test_area_ranking holds every pair apart for
+    # protan and deutan readers.
+    assert DECISION_COLOURS == {"go": "#0072B2", "undecided": "#E69F00", "no-go": "#D55E00"}
+    style = decision_style()
+    # No-go alone is hatched, so it is not read from its colour alone.
+    assert style.count("b_diagonal") == 1
+    assert all(f"{r},{g},{b},255" in style for r, g, b in ((0, 114, 178), (213, 94, 0)))
+    spec, run = _value_inputs(tmp_path)
+    execute(spec, tmp_path / "out", hypotheses_run=run)
+    layer = gpd.read_file(tmp_path / "out" / "package" / f"{STEM}.gpkg", layer="areas")
+    assert list(layer["label"]) == [
+        f"{target} ({decision})"
+        for target, decision in zip(layer["target"], layer["decision"], strict=True)
+    ]
+
+
 def test_the_licence_project_files_the_value_package_under_targeting(tmp_path):
     from mining_pipeline.engine.workflows.deposit_value import execute
     from mining_pipeline.products import licence_project

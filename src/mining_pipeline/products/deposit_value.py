@@ -49,6 +49,9 @@ __all__ = [
     "FOLDER",
     "QUALIFICATION",
     "ValueRun",
+    "DECISION_COLOURS",
+    "decision_colours",
+    "decision_style",
     "economic_inputs",
     "read_results",
     "write_values",
@@ -243,15 +246,39 @@ def economic_inputs(economics) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def _style() -> str:
+#: The colour each go rule decision is drawn in, from Okabe and Ito's colour-universal-design
+#: palette (Okabe and Ito 2008, Color Universal Design; Wong 2011, Nature Methods 8, 441): go
+#: blue, undecided orange, no-go vermillion. Readers with protan or deutan colour vision tell
+#: every two apart (at least 13 apart in OKLab x 100 as such a reader sees them), where tab10's
+#: orange and green, drawn before 24 November 2026, were 0.7 apart for a protanope.
+DECISION_COLOURS = {"go": "#0072B2", "undecided": "#E69F00", "no-go": "#D55E00"}
+#: The decision drawn hatched as well as coloured, so it is not read from colour alone.
+HATCHED = "no-go"
+
+
+def decision_colours() -> dict[str, str]:
+    """The colour each go rule decision is drawn in, on every layer and sheet that draws one."""
+
+    return dict(DECISION_COLOURS)
+
+
+def decision_style(colours: Mapping[str, str] | None = None, *, width_mm: float = 0.4) -> str:
+    """A QGIS style of polygons categorised by their ``decision``, each in its colour
+    (``colours``, :func:`decision_colours` by default), ``HATCHED`` drawn as hatching rather
+    than a fill."""
+
     from mining_pipeline.products.qgis_project import categorized_qml, polygon_fill
 
     categories = []
-    for decision, colour in zip(
-        DECISIONS, color_ramps.categorical_colours(len(DECISIONS)), strict=True
-    ):
+    for decision, colour in (colours or decision_colours()).items():
         red, green, blue = (int(round(255 * part)) for part in color_ramps.hex_to_rgb(colour))
-        fill = polygon_fill(f"{red},{green},{blue},110", f"{red},{green},{blue},255", 0.4)
+        hatched = decision == HATCHED
+        fill = polygon_fill(
+            f"{red},{green},{blue},{255 if hatched else 110}",
+            f"{red},{green},{blue},255",
+            width_mm,
+            style="b_diagonal" if hatched else "solid",
+        )
         categories.append((decision, decision, fill))
     return categorized_qml("decision", categories, geometry_type=2)
 
@@ -262,8 +289,12 @@ def _layer(frame: pd.DataFrame, features, epsg: int):
     if frame.empty:
         return gpd.GeoDataFrame(frame, geometry=[], crs=f"EPSG:{epsg}")  # ty: ignore[no-matching-overload]
     shapes = dict(zip(features["target"].astype(str), features.geometry, strict=True))
+    # The label names the decision as well as the target, so it is never read from colour alone.
+    labelled = frame.assign(
+        label=frame["target"].astype(str) + " (" + frame["decision"].astype(str) + ")"
+    )
     return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        frame, geometry=[shapes[str(name)] for name in frame["target"]], crs=f"EPSG:{epsg}"
+        labelled, geometry=[shapes[str(name)] for name in frame["target"]], crs=f"EPSG:{epsg}"
     )
 
 
@@ -383,7 +414,7 @@ def write_values(
         "type_values": type_values,
         "economic_inputs": economic_inputs(economics),
     }
-    style = _style()
+    style = decision_style()
     layers = [
         package_outputs.Layer(
             name=name,
@@ -391,7 +422,7 @@ def write_values(
             title=title,
             group="Conditional value",
             style=style,
-            label="target",
+            label="label",
             label_scale=package_outputs.AREA_LABEL_SCALE,
         )
         for name, frame, features, title in (

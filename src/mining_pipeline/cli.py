@@ -410,8 +410,9 @@ def runs_locks(
 
 site_app = typer.Typer(
     no_args_is_help=True,
-    help="Publish sealed runs' 3-D views, one per licence, and each licence's documents (its "
-    "QGIS project and package PDFs) to a web site of the server inventory.",
+    help="Publish sealed runs' 3-D views, one per licence, each licence's documents (its "
+    "QGIS project and package PDFs) and area ranking pages to a web site of the server "
+    "inventory.",
 )
 app.add_typer(site_app, name="site")
 _SERVERS = typer.Option(
@@ -444,7 +445,8 @@ def site_publish(
     licence: str | None = typer.Option(
         None,
         "--licence",
-        help=_LICENCE_HELP + " Made from the view's licence name by default.",
+        help=_LICENCE_HELP + " Made from the view's licence name by default; for a ranking "
+        "page, its name under /ranking/, made from its title by default.",
     ),
     servers: Path = _SERVERS,
     site: str | None = _SITE,
@@ -462,15 +464,17 @@ def site_publish(
     The run must be finished with its seals intact. The view is first opened in a headless
     browser as the site will serve it, and a view that raises an error, has no WebGL or draws
     nothing is refused (``--skip-check`` publishes without that). The licence's previous
-    releases stay for rollback; the site's manifest and front page are written again.
+    releases stay for rollback; the site's manifest and front page are written again. A run
+    with no 3-D view whose page is marked for a shelf of its own (an area ranking's) is
+    published on that shelf, at /ranking/<name>/, checked for errors alone.
     """
-    from mining_pipeline.engine.publication.web_site import publish, sealed_view
+    from mining_pipeline.engine.publication.web_site import publish, sealed_release
 
     try:
-        view = sealed_view(run, artifact)
+        view, shelf = sealed_release(run, artifact)
         target, server = _site(servers, site)
-        checked = None if skip_check else _check(view, licence)
-        report = publish(view, target, server, licence=licence, dry_run=dry_run)
+        checked = None if skip_check else _check(view, licence, shelf)
+        report = publish(view, target, server, licence=licence, dry_run=dry_run, shelf=shelf)
         if checked is not None:
             report["check"] = checked
         _echo(report)
@@ -478,22 +482,32 @@ def site_publish(
         _abort(exc)
 
 
-def _check(view, licence: str | None) -> dict:
-    """The browser check of ``view`` at its licence's path; refused where it fails."""
+def _site_path(view, licence: str | None, shelf) -> tuple[str, bool]:
+    """Where ``view`` is served below the site's root, and whether it is a 3-D view."""
+
+    from mining_pipeline.engine.publication.web_site import VIEWS, licence_path, licence_slug
+
+    name = licence_path(licence) if licence else licence_slug(view.names.get("en", ""))
+    return shelf.path(name).strip("/"), shelf == VIEWS
+
+
+def _check(view, licence: str | None, shelf) -> dict:
+    """The browser check of ``view`` at its path on the site; refused where it fails."""
 
     from mining_pipeline.engine.publication.view_check import check_view
-    from mining_pipeline.engine.publication.web_site import licence_path, licence_slug
 
-    path = licence_path(licence) if licence else licence_slug(view.names.get("en", ""))
-    report = check_view(view, path)
+    path, scene = _site_path(view, licence, shelf)
+    report = check_view(view, path, scene=scene)
     if not report["checked"]:
         raise ValueError(f"the view was not checked: {report['reason']}; use --skip-check")
     if not report["ok"]:
         problems = report.get("errors") or []
-        if not report.get("webgl", True):
+        if scene and not report.get("webgl", True):
             problems.append("no WebGL")
-        if not report.get("canvas"):
+        if scene and not report.get("canvas"):
             problems.append("nothing drawn")
+        if not scene and not report.get("text"):
+            problems.append("nothing shown")
         raise ValueError("the view fails in a browser: " + "; ".join(map(str, problems))[:2000])
     return report
 
@@ -519,16 +533,12 @@ def site_check(
     errors, WebGL, canvas and toolbar; exit 1 where it fails. Nothing is copied to a server."""
 
     from mining_pipeline.engine.publication.view_check import check_view
-    from mining_pipeline.engine.publication.web_site import (
-        licence_path,
-        licence_slug,
-        sealed_view,
-    )
+    from mining_pipeline.engine.publication.web_site import sealed_release
 
     try:
-        view = sealed_view(run, artifact)
-        path = licence_path(licence) if licence else licence_slug(view.names.get("en", ""))
-        report = check_view(view, path, screenshot=screenshot)
+        view, shelf = sealed_release(run, artifact)
+        path, scene = _site_path(view, licence, shelf)
+        report = check_view(view, path, scene=scene, screenshot=screenshot)
     except (ValueError, OSError, RuntimeError) as exc:
         _abort(exc)
     _echo(report)
@@ -607,15 +617,23 @@ def site_rollback(
     documents: bool = typer.Option(
         False, "--documents", help="Roll back the licence's documents rather than its 3-D view."
     ),
+    ranking: bool = typer.Option(
+        False,
+        "--ranking",
+        help="Roll back a ranking page; --licence then names the page under /ranking/.",
+    ),
     servers: Path = _SERVERS,
     site: str | None = _SITE,
 ) -> None:
-    """Show an earlier release of a licence's view, or of its documents, again."""
-    from mining_pipeline.engine.publication.web_site import DOCUMENTS, VIEWS, rollback
+    """Show an earlier release of a licence's view, of its documents, or of a ranking page."""
+    from mining_pipeline.engine.publication.web_site import DOCUMENTS, RANKINGS, VIEWS, rollback
 
     try:
+        if documents and ranking:
+            raise ValueError("--documents and --ranking name different shelves; give one")
+        shelf = DOCUMENTS if documents else RANKINGS if ranking else VIEWS
         target, server = _site(servers, site)
-        _echo(rollback(target, server, licence, to, shelf=DOCUMENTS if documents else VIEWS))
+        _echo(rollback(target, server, licence, to, shelf=shelf))
     except (ValueError, OSError, RuntimeError) as exc:
         _abort(exc)
 

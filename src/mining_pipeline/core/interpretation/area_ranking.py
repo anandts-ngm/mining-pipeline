@@ -1,0 +1,299 @@
+"""Licences' areas ranked on one basis: the value before drilling, with what else is known
+about each area beside it.
+
+An area's place is read from finished runs and never typed: its deposit models' relative
+weights and Bayes factors (``interpretation.deposit-hypotheses``), its conditional value before
+drilling and go rule decision (``interpretation.deposit-value``), the drill calculation's target
+volumes and test against the null, the drilled holes' verdicts against the null
+(``drilling.deposit-check``) and the best hole's value of information (``drilling.hole-value``).
+
+The order is the deposit-value run's own, by mean conditional value, carried across licences:
+the mean is the expected value of a deposit of the types ranked there under the go rule's
+economics, and a risk-neutral decision maker ranks prospects by their expected monetary value
+(Allais 1957, who appraised exploration over the Algerian Sahara that way; Eidsvik, Mukerji and
+Bhattacharjya 2015, chapter 3). The other quantities are shown beside the value and are never
+weighed into one score with it: no published basis says how much a nat of divergence, a family
+of evidence or a target volume is worth against a dollar of expected value.
+
+How far an area's own evidence moved its deposit-model weights is the Kullback-Leibler
+divergence of its relative weights from the licence's priors, KL(posterior || prior), in nats
+(Kullback and Leibler 1951), the owner's choice of 23 November 2026: an area whose divergence is
+near zero is ranked on its priors, the data having not yet spoken there. It is the divergence
+the geological scenarios' weights report (``core.drilling.information.realised_information``);
+the symmetric Jensen-Shannon divergence is for comparing two runs, not a posterior with its
+prior.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
+
+import pandas as pd
+
+from mining_pipeline.core.datasets.values import as_float
+from mining_pipeline.core.drilling.information import realised_information
+from mining_pipeline.core.interpretation.deposit_maps import FAMILIES, family_of
+
+__all__ = [
+    "DIVERGENCE_BASIS",
+    "FAMILY_BASIS",
+    "NULL_BASIS",
+    "PRIOR_FLAG_BASIS",
+    "PRIOR_FLAG_WORDS",
+    "RANK_BASIS",
+    "TIE_BASIS",
+    "TRACE_BASIS",
+    "basis_differences",
+    "divergence",
+    "families_observed",
+    "holes_against_null",
+    "holes_in_areas",
+    "leading_model",
+    "rank_areas",
+    "rests_on_prior",
+]
+
+RANK_BASIS = (
+    "Areas are ranked by the mean of their conditional value before drilling, highest first: "
+    "the expected after-tax value of a deposit of the types the deposit-hypotheses run ranks "
+    "there, mixed by their relative weights, as the deposit-value run ranks its own targets. A "
+    "risk-neutral decision maker ranks prospects by expected monetary value (Allais 1957, "
+    "Management Science 3(4), 285-347, appraising exploration over the Algerian Sahara; "
+    "Eidsvik, Mukerji and Bhattacharjya 2015, Value of Information in the Earth Sciences, "
+    "chapter 3), and the go rule's minimum value is a test on the same mean. Nothing else is "
+    "weighed into the order: the divergence, the families of evidence, the drill calculation's "
+    "targets, the holes' verdicts and the value of a hole's information are shown beside the "
+    "value, since no published basis prices them against it."
+)
+TIE_BASIS = (
+    "Judgement: areas of equal mean are ordered by the lower bound of P(economic), the go "
+    "rule's own first test, then by licence and area name so the order is reproducible."
+)
+DIVERGENCE_BASIS = (
+    "KL(posterior || prior) in nats, sum w log(w / p) over the area's deposit models, w the "
+    "relative weights the deposit-hypotheses run gives the area and p the licence's priors "
+    "(Kullback and Leibler 1951, Annals of Mathematical Statistics 22, 79-86): how far the "
+    "area's own evidence moved its weights, zero where nothing did, at most log(1 / p_min) "
+    "(kl_ceiling_nats) where all the weight goes to the model of least prior. It says where "
+    "the data have spoken, not whether they are right; the owner's choice of 23 November 2026, "
+    "Jensen-Shannon being kept for symmetric comparisons of one run with another."
+)
+FAMILY_BASIS = (
+    "The families of evidence the deposit maps read (magnetics, chargeability, resistivity, "
+    "soils, rock chips, geology, satellite; deposit_maps.FAMILIES), counted where the "
+    "deposit-hypotheses run observed at least one of the family's kinds at the area."
+)
+TRACE_BASIS = (
+    "A drilled hole lies in every area its trace passes through: the straight line, in plan, "
+    "from its collar along its recorded azimuth and dip to its drilled length, as the deposit "
+    "check draws it (its traces layer), crossing or touching the area's outline. A hole whose "
+    "trace crosses two areas counts in both and is named in each (the owner's rule of 24 "
+    "November 2026, in place of the area holding the collar); a hole whose trace reaches no "
+    "area is listed with its licence."
+)
+NULL_BASIS = (
+    "Each drilled hole in the area, set against the null that knows no deposit (Mern et al. "
+    "2024, arXiv:2410.10610): the log Bayes factor of the area's leading deposit model against "
+    "the null, summed over the area's holes, below zero where the null explains them better; "
+    "and whether the check falsifies that model over every hole of the licence."
+)
+PRIOR_FLAG_BASIS = (
+    "An area rests mostly on prior assumptions where its divergence is below the processing "
+    "standard's share of its ceiling (prior_flag_share, a judgement with no published basis, "
+    "the owner's decision of 24 November 2026): the data have moved its deposit-model weights "
+    "little, so its place is mostly what the licence's priors give it. The flag stands beside "
+    "the value and changes no rank."
+)
+#: What the flag says, in the words a reader of the table, map and page is given.
+PRIOR_FLAG_WORDS = "rests mostly on prior assumptions; the data have moved it little"
+
+
+def divergence(weights: Mapping[str, float], priors: Mapping[str, float]) -> tuple[float, float]:
+    """KL(weights || priors) in nats over the same models, and its ceiling log(1 / p_min)."""
+
+    if set(weights) != set(priors):
+        raise ValueError(
+            f"weights over {sorted(weights)} cannot be compared with priors over {sorted(priors)}"
+        )
+    keys = sorted(priors)
+    least = min(float(priors[key]) for key in keys)
+    if least <= 0:
+        raise ValueError("every prior must be positive")
+    return (
+        realised_information([weights[key] for key in keys], [priors[key] for key in keys]),
+        math.log(sum(float(priors[key]) for key in keys) / least),
+    )
+
+
+def families_observed(evidence: Iterable[str]) -> tuple[str, ...]:
+    """The families (in ``FAMILIES`` order) holding at least one of the observed kinds of
+    ``evidence`` (``magnetic``, ``geochemistry:<model>``, ...)."""
+
+    found = {family_of(str(name)) for name in evidence}
+    return tuple(family for family in FAMILIES if family in found)
+
+
+def leading_model(weights: Mapping[str, float], barren: str) -> str | None:
+    """The deposit model of greatest relative weight other than barren ground; none where only
+    barren ground is ranked."""
+
+    deposits = {key: value for key, value in weights.items() if key != barren}
+    return max(deposits, key=lambda key: (deposits[key], key)) if deposits else None
+
+
+def rank_areas(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """``rows`` with ``rank`` (1 the highest mean value) and ``rank_in_licence``; a row without
+    a finite ``value_mean_usd`` (its licence lacks a deposit-value run) has neither and follows
+    the ranked rows, in the order given."""
+
+    def valued(row) -> bool:
+        number = row.get("value_mean_usd")
+        return number is not None and math.isfinite(float(number))
+
+    ranked = sorted(
+        (dict(row) for row in rows if valued(row)),
+        key=lambda row: (
+            -float(row["value_mean_usd"]),
+            -float(row.get("p_economic_low") or 0.0),
+            str(row["licence"]),
+            str(row["area"]),
+        ),
+    )
+    within: Counter[str] = Counter()
+    for place, row in enumerate(ranked, start=1):
+        within[row["licence"]] += 1
+        row["rank"] = place
+        row["rank_in_licence"] = within[row["licence"]]
+    rest = [dict(row, rank=None, rank_in_licence=None) for row in rows if not valued(row)]
+    return ranked + rest
+
+
+def rests_on_prior(kl: float, ceiling: float, share: float) -> bool:
+    """Whether an area's ranking rests mostly on the priors: its divergence ``kl`` is below
+    ``share`` of its ``ceiling`` (``PRIOR_FLAG_BASIS``)."""
+
+    return kl < share * ceiling
+
+
+def holes_in_areas(traces: Mapping[str, Any], areas: Mapping[str, Any]) -> dict[str, list[str]]:
+    """Each area's drilled holes: every hole whose trace, in plan, passes through or touches the
+    area's outline, in the order of ``traces`` (hole id -> line); an area no trace reaches has
+    no entry. A hole whose trace crosses several areas lies in each (``TRACE_BASIS``)."""
+
+    found: dict[str, list[str]] = {}
+    for area, outline in areas.items():
+        holes = [
+            str(hole)
+            for hole, line in traces.items()
+            if line is not None and not line.is_empty and line.intersects(outline)
+        ]
+        if holes:
+            found[str(area)] = holes
+    return found
+
+
+def holes_against_null(
+    placed: Mapping[str, Sequence[str]],
+    verdicts: pd.DataFrame,
+    references: pd.DataFrame,
+    falsified: Mapping[str, bool],
+    leading: Mapping[str, str | None],
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """Each area's drilled holes set against the null, and one row per hole and area.
+
+    ``placed`` gives each area's holes (:func:`holes_in_areas`); ``verdicts`` is a deposit
+    check's ``hole_verdicts.csv``, read for the model each hole's own evidence favours;
+    ``references`` its ``models_vs_references.csv``; ``falsified`` whether the check falsifies
+    each model against the null over every hole; ``leading`` each area's leading deposit
+    model. A hole in several areas is set against each area's leading model in turn, and each of
+    its rows names every area it lies in (``areas_crossed``).
+    """
+
+    # A hole's own evidence favours one model whatever prediction it is set against.
+    first = verdicts.drop_duplicates("hole_id")
+    favours = first.set_index(first["hole_id"].astype(str))
+    crossed: dict[str, list[str]] = {}
+    for area, holes in placed.items():
+        for hole in holes:
+            crossed.setdefault(hole, []).append(area)
+    readable = {"hole_id", "model", "log_bayes_factor_vs_null"} <= set(references.columns)
+    rows: list[dict[str, Any]] = []
+    areas: dict[str, dict[str, Any]] = {}
+    for area, holes in placed.items():
+        model = leading.get(area)
+        scored: list[float] = []
+        favoured: Counter[str] = Counter()
+        for hole in holes:
+            against = (
+                references[(references["hole_id"] == hole) & (references["model"] == model)]
+                if readable
+                else references.iloc[0:0]
+            )
+            log_factor = (
+                float(against["log_bayes_factor_vs_null"].iloc[0]) if len(against) else math.nan
+            )
+            if math.isfinite(log_factor):
+                scored.append(log_factor)
+            top = str(favours.at[hole, "hole_top"]) if hole in favours.index else "unchecked"
+            favoured[top] += 1
+            rows.append(
+                {
+                    "area": area,
+                    "hole_id": hole,
+                    "areas_crossed": ", ".join(crossed[hole]),
+                    "hole_favours": top,
+                    "hole_bayes_factor_vs_barren": as_float(
+                        favours.at[hole, "hole_top_bayes_factor"]
+                        if hole in favours.index
+                        else math.nan
+                    ),
+                    "area_leading_model": model,
+                    "leading_log_bayes_factor_vs_null": log_factor,
+                    "leading_below_null": bool(log_factor < 0)
+                    if math.isfinite(log_factor)
+                    else None,
+                }
+            )
+        top, count = favoured.most_common(1)[0]
+        total = math.fsum(scored) if scored else math.nan
+        areas[area] = {
+            "holes": list(holes),
+            "holes_also_in": ", ".join(
+                f"{hole} ({', '.join(other for other in crossed[hole] if other != area)})"
+                for hole in holes
+                if len(crossed[hole]) > 1
+            ),
+            "leading_log_bayes_factor_vs_null": total,
+            "leading_below_null": bool(total < 0) if scored else None,
+            "leading_falsified_over_licence": bool(falsified.get(model, False)) if model else None,
+            "holes_favour": f"{top} ({count} of {len(holes)})",
+        }
+    return areas, rows
+
+
+def basis_differences(
+    catalogues: Mapping[str, str], economics: Mapping[str, pd.DataFrame]
+) -> list[str]:
+    """Why the runs given do not stand on one basis: deposit-hypotheses runs (by id) scored
+    with other catalogue versions, or deposit-value runs valued with other economic inputs (the
+    prices, costs, go rule and drilling costs, each table's ``input`` and ``value``)."""
+
+    found = []
+    if len(set(catalogues.values())) > 1:
+        found.append(
+            "the deposit-hypotheses runs were scored with other catalogue versions: "
+            + ", ".join(f"{run} {version}" for run, version in sorted(catalogues.items()))
+        )
+    tables = {
+        run: frame[["input", "value"]].astype(str).sort_values("input").reset_index(drop=True)
+        for run, frame in economics.items()
+    }
+    if tables:
+        first, *others = sorted(tables)
+        for run in others:
+            if not tables[run].equals(tables[first]):
+                found.append(f"{run} was valued with other economic inputs than {first}")
+    return found

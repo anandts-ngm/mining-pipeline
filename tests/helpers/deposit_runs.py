@@ -122,13 +122,21 @@ def catalogue_with_library(folder: Path, document: dict[str, Any] | None = None)
     return path
 
 
-def hypotheses_run(folder: Path, licence_path: Path, targets, selected=None, cells=None) -> Path:
+def hypotheses_run(
+    folder: Path,
+    licence_path: Path,
+    targets,
+    selected=None,
+    cells=None,
+    project: str = "Test licence",
+) -> Path:
     """A deposit-hypotheses run of ``targets`` (``(kind, name, area, polygon, top, base,
     {evidence: levels})``), written by the operation's own product writer, with the operation
     facts a sealed run carries. ``selected`` names, for a body, the kind of evidence it was
     drawn for and the levels that implies; what it shows of that kind is scored given them, as
     the operation scores it. ``cells`` gives a body its own cells, by name: the cell centres
-    (easting, northing, elevation) and their size; a body it does not name has none."""
+    (easting, northing, elevation) and their size; a body it does not name has none.
+    ``project`` names the licence the run records."""
 
     from mining_pipeline.core.interpretation.deposit_evidence import Target
 
@@ -155,6 +163,7 @@ def hypotheses_run(folder: Path, licence_path: Path, targets, selected=None, cel
             )
             for kind, name, area, polygon, top, base, levels in targets
         ],
+        project,
     )
 
 
@@ -200,7 +209,7 @@ def body_hypotheses_run(
     return _scored_run(folder, licence_path, scored)
 
 
-def _scored_run(folder: Path, licence_path: Path, targets) -> Path:
+def _scored_run(folder: Path, licence_path: Path, targets, project: str = "Test licence") -> Path:
     """A deposit-hypotheses run of ``targets`` (each a ``Target`` with ``{evidence: levels}``),
     what a body shows of the kind of evidence it was drawn for scored given its selection, as the
     operation scores it, written by the operation's own product writer with the operation facts a
@@ -225,7 +234,7 @@ def _scored_run(folder: Path, licence_path: Path, targets) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     write_results(
         folder,
-        project="Test licence",
+        project=project,
         epsg=EPSG,
         compiled=compiled,
         results=results,

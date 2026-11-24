@@ -7,7 +7,8 @@ headless Chrome or Edge with software WebGL (SwiftShader, so the result does not
 graphics driver) and reads back what the page did: every error it raised, whether WebGL ran,
 the size of the canvas it drew on and the controls of its toolbar, each by its words or, for an
 icon button, by the name it gives a screen reader. ``site publish`` runs it before
-anything is copied to the server and refuses a view that fails.
+anything is copied to the server and refuses a view that fails. A static page (an area ranking's)
+is checked the same way for errors and for having loaded at all, not for WebGL or a canvas.
 
 The copy, not the run, is changed: a short script is put at the top of the copied page so the
 errors of the page's own first moments are caught as well as later ones.
@@ -81,6 +82,7 @@ frame.addEventListener("load", () => setTimeout(() => {{
   const w = frame.contentWindow, d = frame.contentDocument, out = {{}};
   out.errors = (w.__viewCheckErrors || []).slice(0, 50);
   out.webgl = !(d.body && d.body.innerText.includes({json.dumps(_NO_WEBGL)}));
+  out.text = d.body ? d.body.innerText.trim().length : 0;
   const canvas = d.querySelector("canvas");
   out.canvas = canvas ? [canvas.width, canvas.height] : null;
   out.controls = [...d.querySelectorAll("button")].map(b => b.textContent.trim() || (b.getAttribute("aria-label") || "").trim()).filter(Boolean);
@@ -153,6 +155,7 @@ def check_view(
     view: SealedView,
     licence: str,
     *,
+    scene: bool = True,
     browser: str | None = None,
     screenshot: Path | None = None,
     budget_ms: int = 40_000,
@@ -161,7 +164,9 @@ def check_view(
 ) -> dict[str, Any]:
     """Open ``view`` as the site would serve it at ``/<licence>/`` and report what it did.
 
-    ``ok`` is true where the page raised no error, had WebGL and drew on a canvas of some size.
+    ``licence`` is the page's path on the site below its root (``ranking/<name>`` for a page of
+    the rankings' shelf). ``ok`` is true where the page raised no error and, for a 3-D view
+    (``scene``), had WebGL and drew on a canvas of some size, or, for a static page, shows text.
     With ``screenshot`` the page is also saved as a PNG of 1600 x 1000 pixels. Without a browser
     the report says the view was not checked (``checked`` false) and why.
     """
@@ -198,14 +203,16 @@ def check_view(
                 )  # fmt: skip
     canvas = found.get("canvas")
     drew = bool(canvas) and all(int(side) > 0 for side in canvas)
+    shown = drew and bool(found.get("webgl")) if scene else bool(found.get("text"))
     report = {
         "checked": True,
-        "ok": not found.get("errors") and bool(found.get("webgl")) and drew,
+        "ok": not found.get("errors") and shown,
         "browser": browser,
         "errors": found.get("errors", []),
         "webgl": bool(found.get("webgl")),
         "canvas": canvas,
         "controls": found.get("controls", []),
+        "text": found.get("text", 0),
     }
     if screenshot is not None:
         report["screenshot"] = str(screenshot) if screenshot.is_file() else None

@@ -367,22 +367,30 @@ def polygon_outline(color_rgba: str, width_mm: float, *, dash: bool = False):
     )
 
 
+#: The brush styles a polygon fill may take: solid, or hatched with lines rising to the right.
+BRUSH_STYLES = ("solid", "b_diagonal")
+
+
 def polygon_fill(
     fill_rgba: str,
     outline_rgba: str,
     width_mm: float,
     *,
     dash: bool = False,
+    style: str = "solid",
 ):
-    """A solid polygon fill with a separately controlled high-contrast outline."""
+    """A polygon fill with a separately controlled high-contrast outline: solid, or a hatching
+    of ``style`` (a QGIS brush style, ``b_diagonal`` for lines rising to the right)."""
 
     _color_with_rgb(fill_rgba)
     _color_with_rgb(outline_rgba)
+    if style not in BRUSH_STYLES:
+        raise ValueError(f"not a QGIS brush style the projects draw: {style!r}")
     return (
         "fill",
         {
             "color": fill_rgba,
-            "style": "solid",
+            "style": style,
             "outline_color": outline_rgba,
             "outline_style": "dash" if dash else "solid",
             "outline_width": str(width_mm),

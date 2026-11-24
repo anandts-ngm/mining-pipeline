@@ -90,3 +90,28 @@ def test_without_a_browser_the_view_is_reported_unchecked(tmp_path, monkeypatch)
     monkeypatch.setattr(view_check, "find_browser", lambda: None)
     report = check_view(_view(tmp_path, DRAWS), "test-area")
     assert report == {"checked": False, "ok": None, "reason": "no Chrome or Edge on this machine"}
+
+
+PAGE = """<!doctype html><html><head><title>ranking</title></head><body>
+<h1>Licence and area ranking</h1><table><tr><td>1</td><td>Altan Jim</td></tr></table>
+</body></html>"""
+
+
+def test_a_static_page_is_checked_for_errors_and_for_showing_text_not_for_webgl(tmp_path):
+    browser = require_browser("site check opens a ranking page")
+
+    report = check_view(
+        _view(tmp_path / "a", PAGE), "ranking/test-ranking", scene=False, browser=browser,
+        budget_ms=5000, settle_ms=500,
+    )  # fmt: skip
+
+    assert report["checked"] and report["ok"], report
+    assert report["canvas"] is None and report["text"] > 0
+
+    broken = PAGE.replace("</body>", "<script>undefinedFunction();</script></body>")
+    report = check_view(
+        _view(tmp_path / "b", broken), "ranking/test-ranking", scene=False, browser=browser,
+        budget_ms=5000, settle_ms=500,
+    )  # fmt: skip
+    assert report["ok"] is False
+    assert any("undefinedFunction" in error for error in report["errors"]), report["errors"]
