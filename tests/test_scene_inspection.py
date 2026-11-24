@@ -302,6 +302,53 @@ assert.equal(SceneInspection.value(null),'Unknown');
     )
 
 
+def test_a_proposed_hole_names_its_tier_and_a_proposed_trench_how_it_is_dug(tmp_path):
+    node = require_node("a proposed hole names its tier and a proposed trench how it is dug")
+    source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_inspection.js"
+    checks = r"""
+const assert=require('node:assert/strict');
+const proposal=tier=>({drill_run:'run',value_run:null,design_id:'NM01-0003',region_id:'NM01',candidate:'programme',tier,rank:2,drawn:3,rank_basis:'programme',best:false,hole_class:null,hit_fraction:0.2,deviated_hit_fraction:0.18,expected_target_m:4,intervals:[]});
+const hole=tier=>SceneInspection.drillDetails({id:'NTDH-NM01',kind:'proposed',e:1,n:2,z:3,depth_m:200,azimuth_deg:40,dip_deg:-60,proposal:proposal(tier)},32647);
+const near=hole('near miss'),rows=Object.fromEntries(near.rows);
+assert.equal(rows.Tier,'Near-miss hole: not a target');
+assert.equal(near.subtitle,'Proposed drill hole: not a target');
+assert.equal(Object.fromEntries(near.sections.find(s=>s.title==='Runs').rows)['Ground tested'],'NM01');
+const target=hole('target');
+assert.equal(Object.fromEntries(target.rows).Tier,'Target hole');
+assert.equal(target.subtitle,'Proposed drill hole');
+assert.equal(Object.fromEntries(hole(undefined).rows).Tier,'Target hole');
+assert.equal(Object.fromEntries(hole('best exploration').rows).Tier,'Best exploration hole: not a target');
+assert.equal(SceneInspection.TIER_TAGS['near miss'],'near miss, not a target');
+const trench={id:'NTTR-NM01',run:'run',drawn:2,design_id:'NM01-TR01',region_id:'NM01',ground_kind:'near miss',programme_rank:1,
+ length_m:96.2,azimuth_deg:44.6,strike_deg:134.4,strike_source:'measured attitudes',angle_to_strike_deg:89.8,trench_m:60,stepped_m:12,pits:3,undug_m:8,shortened_m:5,
+ volume_m3:723.4,samples:61,cost_usd:null,information_gain_nats:0.0812,information_gain_se_nats:0.004,expected_target_m:6.1,target_m_p10:0,target_m_p90:25,
+ crossing_fraction:0.23,slope_max_deg:33,families:[],persistence_max_in_reach:0.23};
+const details=SceneInspection.featureDetails({name:'Proposed trenches'},{pts:[[0,0],[1,1]],proposed_trench:trench},32647);
+const own=Object.fromEntries(details.rows);
+assert.equal(details.title,'NTTR-NM01');
+assert.equal(details.subtitle,'Proposed trench: not a target');
+assert.equal(own.Tests,'Near miss NM01: not a target');
+assert.equal(own.Rank,'1 of 2, by what it would settle');
+assert.equal(own.Strike,'134° (the measured attitudes)');
+assert.equal(own['Dug as'],'48 m trench; 12 m stepped trench; 3 pits; 8 m too steep to dig; shortened 5 m at its ends');
+assert.equal(own['Volume to dig'],'723 m³');
+assert.equal(own['Channel samples'],'61');
+assert.equal(own.Cost,'No cost declared');
+assert.equal(own.Information,'0.081 ± 0.004 nats about the competing interpretations');
+assert.equal(own['Expected target'],'6.1 m, P10–P90 0–25 m');
+const shared=SceneInspection.featureDetails({name:'Proposed trenches'},{proposed_trench:{...trench,ground_kind:'shared anomaly',region_id:'SA01',families:['IP sections','soil anomalies'],cost_usd:4120}},32647);
+assert.equal(Object.fromEntries(shared.rows).Tests,'Shared surface anomaly SA01: not a target');
+assert.equal(Object.fromEntries(shared.rows)['Evidence agreeing'],'IP sections; Soil anomalies');
+assert.equal(Object.fromEntries(shared.rows).Cost,'USD 4,120');
+const old=SceneInspection.featureDetails({name:'Proposed trenches'},{proposed_trench:{...trench,ground_kind:'target',trench_m:null,strike_deg:null}},32647);
+assert.equal(old.subtitle,'Proposed trench');
+assert.ok(!Object.hasOwn(Object.fromEntries(old.rows),'Dug as'));
+"""
+    run_node(
+        node, tmp_path, source.read_text(encoding="utf8") + checks, name="tiers.cjs", timeout=20
+    )
+
+
 def test_feature_details_preserve_nondetects_and_detected_zero(tmp_path):
     node = require_node("feature details preserve nondetects and detected zero")
     source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_inspection.js"

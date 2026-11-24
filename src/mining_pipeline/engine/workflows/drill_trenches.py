@@ -1,88 +1,213 @@
-"""The trench designs of a drill calculation's designs stage (``core.drilling.trench_design``).
+"""The trench programme of a drill calculation (``core.drilling.trench_design``).
 
-They are designed inside the designs stage, not as a stage of their own: the stage is where
-``planning.admit_regions`` sets a region's shallow ground aside for trenching, and the trenches
-are searched on the same realisations, regions, boundary and terrain as the holes, so a run that
-designs holes designs trenches beside them and a run whose regions are all trench targets still
-designs its trenches. The realisations live only in the run that drew them, so trenches could
-not be designed apart from the targets stage in any case.
+The trenches are designed after the holes and their tiers, on the base run's realisations: the
+target volumes that reach the ground, the near misses and undecided volumes that do (a near miss
+too shallow for a hole is trenched, the owner's decision of 24 November 2026), and the shallow
+ground the declared surface evidence shares. What a trench reads of the realisations is a plan
+layer, which is written with the run (``Trench_Layer.npz``, with the cell grounds and the run's
+logging channel), so a finished run can be trenched again from it without its targets stage
+(:func:`retrench`, a run of ``stages: ["trenches"]`` given the earlier run as ``previous``).
+Sensitivity variants compare target holes and design no trench.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.engine.workflows.drill_adaptive import _finite
 from mining_pipeline.engine.workflows.drill_context import Context
 
-__all__ = ["TRENCH_FILES", "trench_designs"]
+__all__ = ["LAYER_FILE", "TRENCH_FILES", "retrench", "trench_programme"]
 
 #: The files the trench designs are written to, beside the holes in ``06_designs``.
-TRENCH_FILES = ("Trench_Designs.csv", "Trench_Designs.gpkg")
+TRENCH_FILES = ("Trench_Designs.csv", "Trench_Designs.gpkg", "Trench_Grounds.csv")
+#: What a trench reads of the realisations, stored so a finished run can be trenched again.
+LAYER_FILE = "Trench_Layer.npz"
 
 METHOD = (
-    "Straight surface trenches across each target volume's near-surface footprint: its cells "
-    "within the trench's reach of the ground (each column's uppermost ground cell, and any "
-    "cell whose top lies within the reach), projected onto the terrain. Lines are searched over "
-    "a half-turn of azimuths with the region's principal axes, across them and across strike "
-    "added, and over parallel offsets across the footprint; each runs across the footprint and "
-    "past its edge into background on both ends. A line is kept only where all of it lies "
-    "inside the licence within the analysis extent and on terrain no steeper than the limit. "
-    "Lines are ranked by expected target metres, the length of the trench through cells whose "
-    "combined belief reaches the cutoff, averaged over the realisations (the persistence-"
-    "weighted length through the region's footprint grown by the region dilation); P10, P50 "
-    "and P90 are over the realisations. Expected target metres are a frequency over the stated "
-    "plausible models, not a probability of mineralisation."
+    "Straight surface trenches across each ground that reaches the trench's reach: the target "
+    "volumes, the near misses and undecided volumes (a near miss too shallow for a hole is "
+    "trenched instead) and the shallow ground where at least two kinds of the declared surface "
+    "evidence argue for a target (shared anomalies). A trench reads each column's cells within "
+    "its reach of the ground (the uppermost ground cell, and any cell whose top lies within the "
+    "reach). Lines are searched over a half-turn of azimuths with the ground's own directions "
+    "added and over parallel offsets across its footprint; where the ground has a strike (the "
+    "declared plane, else the measured and logged attitudes near it, else the mapped traces "
+    "near it, else its own tabular shape) only lines near across strike are searched. Each runs "
+    "across the footprint and past its edge into background at both ends, is kept only inside "
+    "the licence within the analysis extent, and is dug metre by metre as the terrain allows: "
+    "a trench up to the trench slope limit, a stepped trench up to the stepped limit, pits at a "
+    "spacing up to the pit limit, nothing steeper; an end that cannot be dug is cut short. Each "
+    "line's dug metres and pits are counted against the realisations (expected target metres, "
+    "their P10-P90, the share crossing target) and its channel samples, one reading per column "
+    "of each dug stretch and one per pit, are scored for the information they would give about "
+    "the competing interpretations through the run's logging channel. Lines are ranked by that "
+    "information, then expected target metres, then the mean belief crossed; the best of each "
+    "ground is its programme trench, and the programme is ranked the same way. Volumes, "
+    "channel samples and, where prices are declared, costs follow from each line's dug plan. "
+    "Expected target metres are a frequency over the stated plausible models, not a probability "
+    "of mineralisation."
 )
 
 
-def trench_designs(
+def _boundary(ctx: Context):
+    """The ground a trench must stay inside: the licence within the analysis extent."""
+
+    import geopandas as gpd
+
+    epsg = int(ctx.spec["epsg"])
+    licence = gpd.read_file(ctx.path(ctx.spec["boundary"])).to_crs(epsg).geometry.union_all()
+    return licence.intersection(ctx.extent)
+
+
+def _structures(ctx: Context):
+    """The attitudes and the mapped traces ``geology.structures`` declares, or None of each."""
+
+    declaration = (ctx.spec.get("geology") or {}).get("structures")
+    if not declaration:
+        return None, None
+    from mining_pipeline.core.geology import structures
+
+    path = ctx.path(declaration)
+    spec = structures.load(path)
+    epsg = int(ctx.spec["epsg"])
+    measured = structures.read_measurements(spec, path.parent, epsg).frame
+    traces = structures.read_traces(spec, path.parent, epsg).frame
+    return measured, traces
+
+
+def trench_programme(
     ctx: Context,
-    model,
-    regions: list[dict[str, Any]],
-    depth: np.ndarray,
-    *,
-    boundary,
-    dilation_cells: int,
-    out: Path,
+    targets: dict[str, Any],
+    designs: dict[str, Any],
+    near_misses: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Design the trenches of the run's target ``regions`` and write them into ``out``; return
-    the summary ``Designs_Summary.json`` records under ``trenches`` and the programme."""
+    """Design the base run's trenches over its target ``regions`` and ``near_misses`` (from
+    ``drill_tiers.hole_tiers``) and the shared surface anomalies, write them and the layer they
+    were designed on into ``06_designs``, and return the summary ``Designs_Summary.json`` and
+    ``Targeting_Run.json`` record under ``trenches`` with the programme."""
 
     from mining_pipeline.core.drilling.measured_plane import specified_plane
     from mining_pipeline.core.drilling.planning import region_geometry
-    from mining_pipeline.core.drilling.trench_design import (
-        TRENCH_BASES,
-        TrenchSearch,
-        design_trenches,
+    from mining_pipeline.core.drilling.trench_design import TrenchSearch
+    from mining_pipeline.core.drilling.trench_grounds import (
+        NEAR_MISS_GROUND,
+        TARGET_GROUND,
+        TrenchLayer,
+        cell_grounds,
+        save_trench_inputs,
     )
 
-    spec = ctx.spec["designs"]
-    search = TrenchSearch.declared(spec.get("trenches"))
+    out = ctx.stage("06_designs")
+    model = targets["model"]
+    search = TrenchSearch.declared(ctx.spec["designs"].get("trenches"))
+    layer = TrenchLayer.build(model, designs["depth"], search.reach_m)
     plane = specified_plane(ctx.spec, resolve=ctx.path, grid=model.grid, seed=ctx.seed)
-    placed = [
+    regions = [
         dict(
             region,
             geometry=region_geometry(model, region["region_id"], region["cells"], declared=plane),
         )
         if plane is not None and region["region_id"] in plane.get("regions", [region["region_id"]])
         else region
-        for region in regions
+        for region in targets["regions"]
     ]
+    grounds = cell_grounds(
+        model, layer, designs["depth"], [dict(r, status="target volume") for r in regions],
+        kind=TARGET_GROUND,
+    )  # fmt: skip
+    grounds += cell_grounds(model, layer, designs["depth"], near_misses, kind=NEAR_MISS_GROUND)
+    channel = designs["channel"]
+    save_trench_inputs(out / LAYER_FILE, layer, grounds, channel)
+    return _design(ctx, layer, grounds, channel, search, designs["boundary"], out)
+
+
+def retrench(ctx: Context) -> dict[str, Any]:
+    """Design the trenches of a finished run again from the layer it stored
+    (``06_designs/Trench_Layer.npz``, copied into this run's output from the run given as
+    ``previous``), with this specification's ``designs.trenches`` and structure, without its
+    targets stage."""
+
+    from mining_pipeline.core.drilling.trench_design import TrenchSearch
+    from mining_pipeline.core.drilling.trench_grounds import load_trench_inputs
+
+    out = ctx.stage("06_designs")
+    path = out / LAYER_FILE
+    if not path.is_file():
+        raise ValueError(
+            f"{path} is missing: a run of the trenches stage alone trenches an earlier run "
+            "made with this code, given as previous, which stored the layer its trenches read"
+        )
+    layer, grounds, channel = load_trench_inputs(path)
+    assert ctx.grid is not None
+    if tuple(ctx.grid.shape) != tuple(layer.shape) or not np.allclose(
+        np.asarray(ctx.grid.origin, float), layer.origin
+    ):
+        raise ValueError(
+            "the stored trench layer was made on another grid than this specification's"
+        )
+    search = TrenchSearch.declared(ctx.spec["designs"].get("trenches"))
+    if abs(search.reach_m - layer.reach_m) > 1e-9:
+        raise ValueError(
+            f"the stored trench layer reads {layer.reach_m:g} m below the ground and "
+            f"designs.trenches.reach_m is {search.reach_m:g} m: a new reach needs the targets "
+            "stage"
+        )
+    summary = _design(ctx, layer, grounds, channel, search, _boundary(ctx), out)
+    ctx.notes.append(
+        "Trenches designed again from the stored trench layer of the earlier run (no targets "
+        "stage was run)."
+    )
+    return summary
+
+
+def _design(ctx: Context, layer, grounds, channel, search, boundary, out: Path) -> dict:
+    from mining_pipeline.core.drilling.contracts import TrajectorySearch
+    from mining_pipeline.core.drilling.trench_design import (
+        GROUND_COLUMNS,
+        TRENCH_BASES,
+        design_trenches,
+    )
+    from mining_pipeline.core.drilling.trench_grounds import shared_grounds
+
+    measured, traces = _structures(ctx)
+    taken = np.concatenate([g.columns for g in grounds] + [np.zeros(0, np.int64)])
+    shared, shared_record = shared_grounds(
+        layer,
+        search.shared_evidence,
+        minimum=search.shared_minimum,
+        maximum=search.shared_grounds,
+        traces=traces,
+        taken=taken,
+    )
+    every = [*grounds, *shared]
+    # The hole search's own settings, its defaults where the specification declares none, so a
+    # trench counts a ground grown as its holes count it and reads on the run's information stream.
+    holes = TrajectorySearch(
+        **{k: v for k, v in ctx.spec["designs"]["search"].items() if k != "basis"}
+    )
+    dilation = int(holes.region_dilation_cells)
     table, records = design_trenches(
-        model,
-        placed,
-        depth,
+        layer,
+        every,
         terrain=ctx.terrain,
         boundary=boundary,
         search=search,
-        dilation_cells=dilation_cells,
+        dilation_cells=dilation,
+        channel=channel,
+        information_seed=(ctx.seed, 76),
+        information_samples=int(holes.information_samples),
+        measured=measured,
+        traces=traces,
     )
     table.to_csv(out / TRENCH_FILES[0], index=False)
-    files = [TRENCH_FILES[0]]
+    pd.DataFrame(records, columns=list(GROUND_COLUMNS)).to_csv(out / TRENCH_FILES[2], index=False)
+    files = [TRENCH_FILES[0], TRENCH_FILES[2], LAYER_FILE]
     stale = out / TRENCH_FILES[1]
     if stale.exists():
         stale.unlink()
@@ -90,41 +215,74 @@ def trench_designs(
         _write_lines(table, out / TRENCH_FILES[1], int(ctx.spec["epsg"]))
         files.append(TRENCH_FILES[1])
     programme = table[table.programme.astype(bool)] if len(table) else table
-    if regions:
-        ctx.notes.append(_note(programme, records))
-    return {
-        "programme": programme,
-        "summary": {
-            "programme": programme[
-                [
-                    "trench_id",
-                    "design_id",
-                    "region_id",
-                    "azimuth_deg",
-                    "length_m",
-                    "expected_target_m",
-                    "target_m_p10",
-                    "target_m_p50",
-                    "target_m_p90",
-                    "expected_target_m_per_m",
-                    "regions_crossed",
-                ]
-            ].to_dict("records"),
-            "options": int(len(table)),
-            "regions": records,
-            "settings": search.record(float(model.grid.cell)),
-            "region_dilation_cells": int(dilation_cells),
-            "declared_basis": search.basis,
-            "basis": TRENCH_BASES,
-            "method": METHOD,
-            "files": files,
-        },
+    if every:
+        ctx.notes.append(_note(programme, records, search))
+    summary = {
+        "programme": programme[
+            [
+                "trench_id",
+                "design_id",
+                "region_id",
+                "ground_kind",
+                "azimuth_deg",
+                "length_m",
+                "slope_handling",
+                "volume_m3",
+                "samples",
+                "cost_usd",
+                "information_gain_nats",
+                "expected_target_m",
+                "target_m_p10",
+                "target_m_p50",
+                "target_m_p90",
+                "expected_target_m_per_m",
+                "regions_crossed",
+            ]
+        ].to_dict("records"),  # fmt: skip
+        "options": int(len(table)),
+        # Keyed by region_id as well, as the readers of the run's records name every ground.
+        "regions": [dict(record, region_id=record["ground_id"]) for record in records],
+        "shared_evidence": shared_record,
+        "costs_declared": search.costs.declared,
+        "settings": search.record(float(layer.cell)),
+        "region_dilation_cells": dilation,
+        "declared_basis": search.basis,
+        "basis": TRENCH_BASES,
+        "method": METHOD,
+        "files": files,
     }
+    summary = _finite(json.loads(json.dumps(summary, default=_plain)))
+    _record(ctx, summary)
+    return {"trenches": summary, "programme": programme}
+
+
+def _plain(value):
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    return str(value)
+
+
+def _record(ctx: Context, summary: dict[str, Any]) -> None:
+    """Add the trenches to the designs stage's summary (``Designs_Summary.json``), with the
+    run's notes as they now stand."""
+
+    from mining_pipeline.engine.workflows.drill_targeting import _json
+
+    path = ctx.output / "06_designs" / "Designs_Summary.json"
+    record = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    record["trenches"] = summary
+    record["notes"] = ctx.notes
+    _json(path, record)
 
 
 def _write_lines(table: pd.DataFrame, path: Path, epsg: int) -> None:
+    """The trenches as lines (``trench_designs``, end to end as dug) and their pits as points
+    (``trench_pits``)."""
+
     import geopandas as gpd
-    from shapely.geometry import LineString
+    from shapely.geometry import LineString, Point
 
     lines = [
         LineString([(row.start_easting, row.start_northing), (row.end_easting, row.end_northing)])
@@ -133,21 +291,51 @@ def _write_lines(table: pd.DataFrame, path: Path, epsg: int) -> None:
     gpd.GeoDataFrame(table, geometry=lines, crs=f"EPSG:{epsg}").to_file(  # ty: ignore[no-matching-overload]
         path, layer="trench_designs", driver="GPKG"
     )
+    pits = []
+    for row in table.itertuples():
+        start = np.array([row.start_easting, row.start_northing], float)
+        end = np.array([row.end_easting, row.end_northing], float)
+        length = float(np.hypot(*(end - start)))
+        listed = row.pit_chainages_m
+        for chainage in json.loads(listed) if isinstance(listed, str) and listed else []:
+            at = start + (end - start) * (float(chainage) / length if length else 0.0)
+            pits.append(
+                {
+                    "design_id": row.design_id,
+                    "trench_id": row.trench_id,
+                    "chainage_m": float(chainage),
+                    "geometry": Point(at),
+                }
+            )
+    if pits:
+        gpd.GeoDataFrame(pits, geometry="geometry", crs=f"EPSG:{epsg}").to_file(  # ty: ignore[no-matching-overload]
+            path, layer="trench_pits", driver="GPKG"
+        )
 
 
-def _note(programme: pd.DataFrame, records: list[dict]) -> str:
-    """The run's note on its trenches: each programme trench, and each region left without one
+def _note(programme: pd.DataFrame, records: list[dict], search) -> str:
+    """The run's note on its trenches: each programme trench, and each ground left without one
     with why."""
 
-    parts = [
-        f"{row.trench_id} across {row.region_id} ({row.length_m:.0f} m at azimuth "
-        f"{row.azimuth_deg:.0f}, expected {row.expected_target_m:.1f} m of target, P10-P90 "
-        f"{row.target_m_p10:.0f}-{row.target_m_p90:.0f} m)"
-        for row in programme.itertuples()
-    ]
+    parts = []
+    for row in programme.itertuples():
+        price = row.cost_usd
+        cost = (
+            f", USD {price:,.0f}"
+            if isinstance(price, int | float) and np.isfinite(price)
+            else ", no cost declared"
+        )
+        parts.append(
+            f"{row.trench_id} across {row.ground_kind} {row.region_id} ({row.length_m:.0f} m at "
+            f"azimuth {row.azimuth_deg:.0f}, {row.slope_handling}; {row.volume_m3:.0f} m3, "
+            f"{row.samples} samples{cost}; {row.information_gain_nats:.3f} nats, expected "
+            f"{row.expected_target_m:.1f} m of target, P10-P90 {row.target_m_p10:.0f}-"
+            f"{row.target_m_p90:.0f} m)"
+        )
     parts += [
-        f"{record['region_id']} has none: {record['reason']}"
+        f"{record['ground_id']} ({record['ground_kind']}) has none: {record['reason']}"
         for record in records
         if record["status"] != "trenched"
     ]
-    return "Trench designs (Trench_Designs.csv): " + "; ".join(parts) + "."
+    costs = "" if search.costs.declared else " No trench cost is declared (designs.trenches.costs)."
+    return "Trench designs (Trench_Designs.csv): " + "; ".join(parts) + "." + costs

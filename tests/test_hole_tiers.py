@@ -1,6 +1,7 @@
 """A drill calculation always proposes holes, each labelled with its tier: target holes where a
-target volume clears the bar, else near-miss holes into the ground that came near it, else the
-best exploration hole with the next two options behind it (``hole_tiers``, ``drill_tiers``)."""
+target volume clears the bar, with near-miss holes beside them into the ground that came near
+it, or near-miss holes alone, else the best exploration hole with the next two options behind it
+(``hole_tiers``, ``drill_tiers``)."""
 
 from __future__ import annotations
 
@@ -49,10 +50,11 @@ def _block(x0, x1, y0, y1, z0, z1):
     return (east >= x0) & (east < x1) & (north >= y0) & (north < y1) & (up >= z0) & (up < z1)
 
 
-def _model(factors=(0.9, 1.0, 1.1), *, host=0.6, reliability=0.7, count=64):
+def _model(factors=(0.9, 1.0, 1.1), *, host=0.6, reliability=0.7, count=64, second=0.0):
     """Two competing intrusions and a chargeable block. Every IP option above its threshold
     makes a target where it meets the intrusion (``factors`` near one); one strong option in
-    five makes a near miss; a weak host and a weak IP make no target anywhere."""
+    five makes a near miss; a weak host and a weak IP make no target anywhere. ``second`` is
+    the chargeability of a second block below the first, apart from it by a cell."""
 
     _, _, z = GRID.centres()
     below = np.broadcast_to(z[None, None, :] < GROUND, GRID.shape)
@@ -75,6 +77,7 @@ def _model(factors=(0.9, 1.0, 1.1), *, host=0.6, reliability=0.7, count=64):
         option_groups=["A", "B"],
     )
     charge = np.where(_block(450, 650, 400, 600, 200, 350), 40.0, 5.0)
+    charge = np.where(_block(400, 600, 400, 600, 125, 175), second or 5.0, charge)
     ip = SourceModel(
         "ip",
         [
@@ -165,22 +168,63 @@ def _run(tmp_path, model, name="run"):
     designs = design_programme(ctx, holes, targets)
     folder = tmp_path / name / "06_designs"
     before = {path.name: path.read_bytes() for path in folder.iterdir() if path.suffix == ".csv"}
-    record = hole_tiers(ctx, targets, designs)["hole_tiers"]
-    return designs, record, folder, before, ctx
+    found = hole_tiers(ctx, targets, designs)
+    ctx.near_misses = found["near_misses"]  # ty: ignore[unresolved-attribute]
+    return designs, found["hole_tiers"], folder, before, ctx
 
 
-def test_a_target_gives_target_holes_only_and_changes_nothing_the_run_wrote(tmp_path):
+def test_a_target_without_a_near_miss_gives_target_holes_only_and_changes_nothing(tmp_path):
     designs, record, folder, before, _ = _run(tmp_path, _model())
     programme = pd.read_csv(folder / "Drill_Programme.csv")
     assert len(programme) and set(programme.tier) == {TARGET}
     assert set(pd.read_csv(folder / "Design_Options.csv").tier) == {TARGET}
     assert record["tier"] == TARGET and record["holes"] == list(programme.drill_hole_id)
-    # The tiers wrote no table and changed none: the target holes are the run's as ever.
+    assert record["tiers"] == [TARGET] and record["why"].startswith("TARGET HOLES:")
+    # The tiers changed no table the designs wrote: the target holes are the run's as ever.
     after = {path.name: path.read_bytes() for path in folder.iterdir() if path.suffix == ".csv"}
-    assert after == before and not (folder / "Hole_Tier_Grounds.csv").exists()
+    assert {name: after[name] for name in before} == before
+    assert pd.read_csv(folder / "Hole_Tier_Grounds.csv").empty
     summary = json.loads((folder / "Designs_Summary.json").read_text(encoding="utf-8"))
     assert summary["hole_tiers"]["tier"] == TARGET
-    assert summary["programme_holes"] == len(programme) == len(designs["programme"])
+    assert summary["programme_holes"] == summary["target_holes"] == len(programme)
+    assert len(programme) == len(designs["programme"])
+
+
+def test_near_misses_are_drilled_beside_the_target_holes_each_labelled_with_its_tier(tmp_path):
+    # Below the target block, a second block only the strongest IP option in five charges up.
+    model = _model((1.0, 1.0, 1.0, 1.0, 2.0), second=12.0)
+    designs, record, folder, before, ctx = _run(tmp_path, model)
+    targeted = designs["programme"].drill_hole_id.tolist()
+    assert targeted
+    programme = pd.read_csv(folder / "Drill_Programme.csv")
+    near = programme[programme.tier == NEAR_MISS]
+    # The target holes first, as the designs stage wrote them, then the near-miss holes.
+    assert programme.drill_hole_id.tolist()[: len(targeted)] == targeted
+    assert set(programme.tier.iloc[: len(targeted)]) == {TARGET}
+    assert near.drill_hole_id.tolist() == ["TT-NM01"]
+    assert near.programme_rank.tolist() == [len(targeted) + 1]
+    assert set(near.stage) == {"NEAR MISS"} and 0.0 < near.iloc[0].hit_fraction < 0.5
+    options = pd.read_csv(folder / "Design_Options.csv")
+    assert set(options.tier) == {TARGET, NEAR_MISS}
+    logs = pd.read_csv(folder / "Predicted_Logs.csv")
+    assert set(logs.drill_hole_id) == {*targeted, "TT-NM01"}
+    # The near-miss hole keeps clear of the target holes as programme holes keep apart.
+    from mining_pipeline.core.drilling.contracts import TrajectorySearch
+    from mining_pipeline.core.drilling.planning import design_path, paths_apart
+
+    search = TrajectorySearch(minimum_separation_m=50.0)
+    paths = {row["drill_hole_id"]: design_path(row, search) for row in programme.to_dict("records")}
+    assert all(paths_apart(paths["TT-NM01"], paths[hole], 50.0) for hole in targeted)
+    assert record["tier"] == TARGET and record["tiers"] == [TARGET, NEAR_MISS]
+    assert record["holes_by_tier"] == {TARGET: targeted, NEAR_MISS: ["TT-NM01"]}
+    assert record["why"].startswith("TARGET HOLES AND NEAR-MISS HOLES")
+    assert "NOT TARGET HOLES" in record["why"]
+    summary = json.loads((folder / "Designs_Summary.json").read_text(encoding="utf-8"))
+    assert summary["programme_holes"] == len(targeted) + 1
+    assert summary["target_holes"] == len(targeted)
+    # The near misses go on to the trench design with all their cells.
+    assert [g["region_id"] for g in ctx.near_misses] == ["NM01"]
+    assert len(ctx.near_misses[0]["cells"]) >= 4
 
 
 def test_near_misses_get_near_miss_holes_scored_as_designs_are(tmp_path):

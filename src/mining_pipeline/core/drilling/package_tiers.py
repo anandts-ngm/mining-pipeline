@@ -1,7 +1,8 @@
 """The tier of each hole a drill package draws, in words a reader cannot take for a target.
 
-A drill calculation proposes target holes, or where its target volumes give none, near-miss
-holes or a best exploration hole with the options behind it (``hole_tiers``). Each drawn hole's
+A drill calculation proposes target holes with near-miss holes beside them, or where its target
+volumes give none, near-miss holes or a best exploration hole with the options behind it
+(``hole_tiers``). Each drawn hole's
 tier is its row's (``tier``; a run made before the tiers designed target holes only). A
 near-miss or best exploration hole is labelled as such wherever it is named, its purpose says
 which ground it tests and how near that ground came, and its design page opens with its tier,
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
     from mining_pipeline.core.drilling.package_scene import PackageScene
 
 __all__ = [
+    "BESIDE_PROGRAMME",
     "TIER_HEADINGS",
     "TIER_PROGRAMMES",
     "chance",
@@ -49,6 +51,11 @@ TIER_PROGRAMMES = {
     NEAR_MISS: "PROGRAMME HOLES: NEAR-MISS HOLES - NOT TARGETS",
     EXPLORATION: "PROGRAMME HOLES: BEST EXPLORATION HOLES - NOT TARGETS",
 }
+#: How the summary heads a programme of target holes with near-miss holes beside them.
+BESIDE_PROGRAMME = (
+    "PROGRAMME HOLES: TARGET HOLES, THEN NEAR-MISS HOLES BESIDE THEM - THE NEAR-MISS HOLES ARE "
+    "NOT TARGETS"
+)
 
 
 def read_tiers(S: PackageScene) -> None:
@@ -223,8 +230,14 @@ def tier_lines(S: PackageScene, d: dict[str, Any], wrap) -> list[str]:
         *wrap(
             f"Chance of meeting target {chance(row):.2f} (the share of the plausible models in "
             f"which the hole crosses target); {tested}{target}; planned length "
-            f"{d['length']:.0f} m ({vertical(d['length'], dip):.0f} m vertical). It is proposed "
-            "because the run found no target a hole can reach; it is not a target hole."
+            f"{d['length']:.0f} m ({vertical(d['length'], dip):.0f} m vertical). "
+            + (
+                "It is proposed beside the run's target holes, aimed at ground that came near a "
+                "target without becoming one; it is not a target hole."
+                if targeted(S)
+                else "It is proposed because the run found no target a hole can reach; it is "
+                "not a target hole."
+            )
         ),
         "",
     ]

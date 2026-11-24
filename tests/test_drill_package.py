@@ -1294,8 +1294,24 @@ def test_the_key_names_drilled_holes_only_where_the_run_has_them():
     assert _drilled_key(undrilled, "vertical") == []  # ty: ignore[invalid-argument-type]
 
 
-def _trench(trench_id, design_id, start, end, *, programme, rank=None, option=1, expected=30.0):
-    """A row of a run's Trench_Designs.csv across TV01."""
+#: A trench's dug plan as a run made since trenches are dug as the terrain allows records it.
+DUG = {
+    "ground_kind": "target", "slope_handling": "trench; 20 m stepped; 2 pits where too steep for a trench",
+    "trench_m": 120.0, "stepped_m": 20.0, "pits": 2, "undug_m": 0.0, "shortened_m": 0.0,
+    "pieces": json.dumps([[0.0, 50.0, "trench"], [70.0, 120.0, "stepped trench"]]),
+    "pit_chainages_m": json.dumps([55.0, 65.0]), "volume_m3": 1443.0, "trench_volume_m3": 1440.0,
+    "pit_volume_m3": 3.0, "samples": 102, "trench_samples": 100, "pit_samples": 2,
+    "cost_usd": None, "cost_basis": "no cost: designs.trenches.costs declares no price",
+    "information_gain_nats": 0.21, "information_gain_se_nats": 0.01, "belief_m": 30.0,
+    "strike_deg": 0.0, "strike_source": "measured attitudes",
+    "purpose": "Tests target volume TV01, which reaches the ground.",
+}  # fmt: skip
+
+
+def _trench(trench_id, design_id, start, end, *, programme, rank=None, option=1, expected=30.0,
+            dug=None):  # fmt: skip
+    """A row of a run's Trench_Designs.csv across TV01; without ``dug`` (a dug plan) as a run made
+    before trenches were dug as the terrain allows wrote it."""
 
     from mining_pipeline.core.drilling.trench_design import TRENCH_COLUMNS
 
@@ -1314,11 +1330,12 @@ def _trench(trench_id, design_id, start, end, *, programme, rank=None, option=1,
         "persistence_max": 0.8, "regions_crossed": "TV01",
         "target_m_by_region": json.dumps({"TV01": expected}), "slope_max_deg": 0.6,
         "slope_mean_deg": 0.6, "reach_m": 3.0, "background_margin_m": 10.0,
+        **(dug or {}),
     }  # fmt: skip
-    return {key: row[key] for key in TRENCH_COLUMNS}
+    return {key: row.get(key) for key in TRENCH_COLUMNS}
 
 
-def _with_trenches(run) -> None:
+def _with_trenches(run, dug=None) -> None:
     """The run's trench designs across TV01: the programme trench TR-01 and one more option."""
 
     pd.DataFrame(
@@ -1331,6 +1348,7 @@ def _with_trenches(run) -> None:
                 programme=True,
                 rank=1,
                 expected=40.0,
+                dug=dug,
             ),
             _trench(
                 "",
@@ -2169,3 +2187,41 @@ def test_a_near_miss_hole_is_labelled_with_its_tier_and_a_target_hole_with_none(
     assert near["purpose"].startswith("Near-miss hole, NOT A TARGET: tests near miss NM01")
     assert "Chance of meeting target 0.15" in near["purpose"]
     assert tier_lines(scene, near, lambda text: [text])[0] == "TIER: NEAR-MISS HOLE - NOT A TARGET"
+
+
+def test_near_miss_holes_beside_target_holes_are_named_after_them_as_no_target(tmp_path):
+    """A run of target holes with a near-miss hole beside them (the owner's decision of 24
+    November 2026): the summary heads its programme as both, says what the near-miss hole is
+    and its chance of meeting target, and asks no reader why no target hole was designed."""
+
+    from mining_pipeline.core.drilling.package_tiers import BESIDE_PROGRAMME, tier_lines
+    from mining_pipeline.products.drill_package import summary_lines
+
+    spec, run = _synthetic_run(tmp_path)
+    designs = run / "06_designs"
+    programme = pd.read_csv(designs / "Drill_Programme.csv").assign(tier="target")
+    near = _design("NM01-0004", "AR-NM01", 600350.0, 5400350.0, 180.0, rank=3, hit=0.18)
+    near.update(tier="near miss", region_id="NM01", stage="NEAR MISS",
+                deviated_hit_fraction=0.15, ground_from_m=80.0, ground_to_m=130.0)  # fmt: skip
+    pd.concat([programme, pd.DataFrame([near])], ignore_index=True).to_csv(
+        designs / "Drill_Programme.csv", index=False
+    )
+    logs = pd.read_csv(designs / "Predicted_Logs.csv")
+    pd.concat([logs, _log("AR-NM01")]).to_csv(designs / "Predicted_Logs.csv", index=False)
+    settings = PackageSettings(area="Test Area", declination_date="2026-10-28")
+    scene = load_scene(spec, run, settings, tmp_path / "cache")
+    tiers = {d["name"]: d["tier"] for d in scene.designs if d["programme"]}
+    assert tiers == {"AR-01": "target", "AR-02": "target", "AR-NM01": "near miss"}
+    lines = [" ".join(line.split()) for line in summary_lines(scene)]
+    assert BESIDE_PROGRAMME in lines
+    assert "NEAR-MISS HOLES BESIDE THE TARGET HOLES - NOT TARGETS" in lines
+    assert (
+        "(the share of the plausible models in which each crosses target): AR-NM01 0.15"
+        in " ".join(lines)
+    )
+    assert "WHY NO TARGET HOLE WAS DESIGNED" not in lines
+    beside = next(d for d in scene.designs if d["name"] == "AR-NM01")
+    assert beside["label"].startswith("AR-NM01 (near-miss hole 3, NOT A TARGET")
+    opening = tier_lines(scene, beside, lambda text: [text])
+    assert opening[0] == "TIER: NEAR-MISS HOLE - NOT A TARGET"
+    assert "It is proposed beside the run's target holes" in opening[1]

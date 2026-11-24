@@ -1161,7 +1161,8 @@ def test_a_near_miss_hole_carries_its_tier_and_is_never_a_resource_hole(tmp_path
     assert holes.loc["TH-01", "hole_class"] != "resource"
     assert not holes.loc["TH-01", "region_decided"]
     summary = (tmp_path / "out" / "Hole_Value_Summary.md").read_text(encoding="utf-8")
-    assert "**NOT TARGET HOLES:" in summary
+    # Beside the target hole TH-02 the near-miss hole is named as no target.
+    assert "**NOT TARGET HOLES among them: beside its target holes" in summary
     assert "| TH-01 | programme | NEAR MISS (NOT A TARGET) |" in summary
     facts = json.loads((tmp_path / "out" / "Hole_Value_Facts.json").read_text(encoding="utf-8"))
     assert {hole["hole_id"]: hole["tier"] for hole in facts["holes"]}["TH-01"] == "near miss"

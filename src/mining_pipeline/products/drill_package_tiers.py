@@ -14,7 +14,7 @@ from mining_pipeline.core.drilling.package_models import num, vertical
 from mining_pipeline.core.drilling.package_scene import PackageScene
 from mining_pipeline.core.drilling.package_tiers import chance, targeted
 
-__all__ = ["TIER_SUMMARIES", "tier_hole_line", "tier_summary_lines"]
+__all__ = ["BESIDE_SUMMARY", "TIER_SUMMARIES", "tier_hole_line", "tier_summary_lines"]
 
 
 def _wrap(text: str, indent: str = "  ") -> list[str]:
@@ -41,17 +41,36 @@ TIER_SUMMARIES = {
 }
 
 
+#: What a package of target holes says first of the near-miss holes beside them.
+BESIDE_SUMMARY = (
+    "NEAR-MISS HOLES BESIDE THE TARGET HOLES - NOT TARGETS",
+    "Beside its target holes the run proposes near-miss holes, each aimed at a near miss, ground "
+    "whose persistence came near the bar of {bar:g} without clearing it, searched and ranked as "
+    "a target hole would be; they are scout holes, not target holes. Chance of meeting target "
+    "(the share of the plausible models in which each crosses target): {chances}.",
+)
+
+
 def tier_summary_lines(S: PackageScene) -> list[str]:
-    """The summary's opening where the drawn holes are near-miss or best exploration holes: what
-    they are, each one's chance of meeting target, and why no target hole was designed."""
+    """The summary's opening where some drawn holes are near-miss or best exploration holes:
+    what they are and each one's chance of meeting target, and where the run designed no target
+    hole, why."""
 
     tiers = {d["tier"] for d in S.designs if d["programme"]}
     tier = next((t for t in (NEAR_MISS, EXPLORATION) if t in tiers), None)
-    if tier is None or targeted(S):
+    if tier is None:
         return []
+    bar = num(S.spec.get("targets", {}).get("persistence_threshold"))
+    if targeted(S):
+        heading, words = BESIDE_SUMMARY
+        chances = "; ".join(
+            f"{d['name']} {chance(d['row']):.2f}"
+            for d in S.designs
+            if d["programme"] and d["tier"] == NEAR_MISS
+        )
+        return ["", heading, *_wrap(words.format(bar=bar, chances=chances))]
     heading, words = TIER_SUMMARIES[tier]
     chances = "; ".join(f"{d['name']} {chance(d['row']):.2f}" for d in S.designs if d["programme"])
-    bar = num(S.spec.get("targets", {}).get("persistence_threshold"))
     # The near misses that gave no hole, and why (too shallow, no feasible collar), so a reader
     # sees why the tier passed on to the best exploration hole.
     passed = [

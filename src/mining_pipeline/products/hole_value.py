@@ -120,6 +120,23 @@ NOT_TARGETS = (
     "their chance of meeting target, and their class is economic only: an exploration-class "
     "hole here is not a target."
 )
+#: What it says where near-miss holes stand beside the target holes.
+BESIDE_TARGETS = (
+    "NOT TARGET HOLES among them: beside its target holes the drill calculation proposed "
+    "near-miss holes (their tier), aimed at ground that came near a target without becoming one. "
+    "Their share meeting target is their chance of meeting target, and their class is economic "
+    "only: an exploration-class near-miss hole is not a target."
+)
+
+
+def _targeted(holes) -> bool:
+    """Whether the drill calculation's programme holds a target hole; a declared hole or a
+    design option carries no programme tier."""
+
+    programme = holes[holes["candidate"].astype(str) == "programme"]
+    return bool((programme["tier"].fillna("target") == "target").any())
+
+
 #: How the values of holes into one target are read, above the summary's tables.
 ALTERNATIVES = (
     "A hole's value of information is of the one target named with it. The values of holes "
@@ -196,7 +213,10 @@ def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFram
         ALTERNATIVES,
         "",
         *(
-            [f"**{NOT_TARGETS}**", ""]
+            [
+                f"**{BESIDE_TARGETS if _targeted(holes) else NOT_TARGETS}**",
+                "",
+            ]
             if "tier" in holes and (holes["tier"].fillna("target") != "target").any()
             else []
         ),

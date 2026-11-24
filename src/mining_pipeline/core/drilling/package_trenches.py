@@ -86,6 +86,11 @@ def read_trench_designs(S: PackageScene, azimuths: Callable[..., dict[str, float
                     "name": str(row["trench_id"]) if programme else str(row["design_id"]),
                     "design_id": str(row["design_id"]),
                     "region_id": str(row["region_id"]),
+                    # A run made before trenches were aimed at near misses and shared anomalies
+                    # trenched target volumes only, and dug each line whole.
+                    "kind": _text(row.get("ground_kind")) or "target",
+                    "pieces": _listed(row.get("pieces")),
+                    "pits": _listed(row.get("pit_chainages_m")),
                     "programme": programme,
                     "rank": int(row["programme_rank"]) if programme else None,
                     "row": row,
@@ -102,6 +107,17 @@ def read_trench_designs(S: PackageScene, azimuths: Callable[..., dict[str, float
                 }
             )  # fmt: skip
     _read_near_miss(S, spec)
+
+
+def _text(value) -> str:
+    return "" if value is None or (isinstance(value, float) and value != value) else str(value)
+
+
+def _listed(value) -> list | None:
+    """A JSON list the run wrote in a table cell, None where it wrote none."""
+
+    text = _text(value)
+    return json.loads(text) if text else None
 
 
 def _read_near_miss(S: PackageScene, spec: dict[str, Any]) -> None:
@@ -192,13 +208,14 @@ def why_no_trench(S: PackageScene) -> dict[str, Any] | None:
     names = ", ".join(str(region["region_id"]) for region in regions)
     if not regions:
         statement = (
-            "No trench was designed because the evidence outlines no target volume: no group of "
-            f"{S.no_hole['minimum_cells']} or more cells reached the persistence bar of "
-            f"{S.no_hole['persistence_threshold']:g}."
+            "No trench was designed because the evidence outlines no ground to trench: no group "
+            f"of {S.no_hole['minimum_cells']} or more cells reached the persistence bar of "
+            f"{S.no_hole['persistence_threshold']:g}, no near miss reaches the ground and no "
+            "shared surface anomaly was found."
         )
     else:
         statement = (
-            f"No trench was designed: no target volume ({names}) has a trench that crosses target "
+            f"No trench was designed: no ground ({names}) has a trench that can be dug across it "
             "within the search's limits."
         )
     found = None if regions else persistence_reason(S.no_hole)

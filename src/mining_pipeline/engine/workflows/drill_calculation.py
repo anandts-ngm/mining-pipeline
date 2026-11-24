@@ -3,12 +3,16 @@
 The stages run in order: holes, geology, surface, then the targets (``drill_targeting``), the
 hold-out tests (``drill_holdout``) with the target model's test against the null and the renewal
 of its deposit types where the holes falsify the leading ones (``drill_falsification``), the
-designs, which read the hold-out and repeat the test's verdict, with the trenches
-beside them (``drill_trenches``), the near-miss or best exploration holes where the target
-volumes give no hole (``drill_tiers``), the contingent plans over them and the economic layer
-(``drill_adaptive``, ``drill_economics``) and the surveys that would settle the ground that came
-close (``drill_surveys``), and the sensitivity variants (``drill_holdout``). A run asks for some
-of them (``stages``); a run without designs designs nothing, in its variants either.
+designs, which read the hold-out and repeat the test's verdict, the near-miss holes beside
+the target holes or in their place and the best exploration holes where neither gives one
+(``drill_tiers``), the trenches over the target volumes, the near misses and the shared surface
+anomalies that reach the ground (``drill_trenches``), the contingent plans over the target holes
+and the economic layer (``drill_adaptive``, ``drill_economics``) and the surveys that would
+settle the ground that came close (``drill_surveys``), and the sensitivity variants
+(``drill_holdout``). A run asks for some of them (``stages``); a run without designs designs
+nothing, in its variants either. A run of the ``trenches`` stage alone designs the trenches of
+an earlier run again from the layer it stored (``drill_trenches.retrench``), without its
+targets stage.
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ from mining_pipeline.engine.workflows.drill_targeting import (
     target_model,
 )
 from mining_pipeline.engine.workflows.drill_tiers import hole_tiers
+from mining_pipeline.engine.workflows.drill_trenches import retrench, trench_programme
 
 __all__ = ["execute"]
 
@@ -74,6 +79,25 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
     build_grid(ctx)
     holes = prepare_holes(ctx)
     result: dict[str, Any] = {"holes": holes.summary}
+    if "trenches" in wanted and "designs" not in wanted:
+        if wanted - {"trenches"}:
+            raise ValueError(
+                "the trenches stage runs alone, on an earlier run's stored layer, or within the "
+                "designs stage"
+            )
+        found = retrench(ctx)
+        result["trenches"] = found["programme"].to_dict("records")
+        _json(
+            output / "Targeting_Run.json",
+            {
+                "stages": sorted(wanted),
+                "hypothesis": spec.get("hypothesis"),
+                "limits": spec.get("limits", []),
+                "notes": ctx.notes,
+                "trenches": found["trenches"],
+            },
+        )
+        return result
     satellite = None
     if wanted & {"surface", "targets", "designs", "holdout"}:
         satellite = satellite_evidence(ctx)
@@ -132,12 +156,18 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
             result["designs"] = (
                 designs["programme"].to_dict("records") if len(designs["programme"]) else []
             )
-            result["trenches"] = designs["trenches"].to_dict("records")
-            # A run always proposes holes: where the target volumes give none, the near misses
-            # or the ground closest to being a target are drilled, each hole labelled with its
-            # tier (owner, 24 November 2026). The base run alone, so the hold-out, the
-            # back-test's plan and the variants compare target holes only.
-            result.update(hole_tiers(ctx, targets, designs))
+            # A run always proposes holes, each labelled with its tier: the near misses are
+            # drilled beside the target holes or in their place, and where neither gives a
+            # hole the ground closest to being a target (owner, 24 November 2026). The base
+            # run alone, so the hold-out, the back-test's plan and the variants compare target
+            # holes only.
+            tiers = hole_tiers(ctx, targets, designs)
+            result["hole_tiers"] = tiers["hole_tiers"]
+            # The trenches follow the tiers, which hand them the near misses too shallow for a
+            # hole; on the base run alone.
+            trenches = trench_programme(ctx, targets, designs, tiers["near_misses"])
+            result["trenches"] = trenches["programme"].to_dict("records")
+            result["trench_record"] = trenches["trenches"]
             # The contingent plans re-weight the base run's realisations; a sensitivity
             # variant's designs are compared by their programme alone and get none, nor values.
             result.update(adaptive_programme(ctx, targets, designs))
@@ -172,13 +202,14 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
             .get("rejuvenation"),
             "sensitivity": result.get("sensitivity"),
             "adaptive_programme": result.get("adaptive_programme"),
-            # Only a run that designs (the tiers, and the surveys it declares) or has a
-            # deposit-type link (the economics) records these.
+            # Only a run that designs (the tiers, the trenches and the surveys it declares)
+            # or has a deposit-type link (the economics) records these.
             **{
                 key: result[key]
                 for key in ("adaptive_programme_economic", "economics", "surveys", "hole_tiers")
                 if key in result
             },
+            **({"trenches": result["trench_record"]} if "trench_record" in result else {}),
         },
     )
     return result

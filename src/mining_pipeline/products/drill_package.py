@@ -2,8 +2,9 @@
 the standard outputs of every package beside them (``products.drill_package_outputs``).
 
 Pages, in order: a summary (opening with the target model's test against the drilled holes
-where they falsify it, ``drill_model_test``, and where the run found no target with the tier of
-the near-miss or best exploration holes it proposes instead, ``package_tiers``), the page saying
+where they falsify it, ``drill_model_test``, and with the tier of the near-miss holes it proposes
+beside its target holes or of the near-miss or best exploration holes it proposes in their place,
+``package_tiers``), the page saying
 why no target hole was designed where none was, a design page per drawn hole, the design table,
 the blind back-test
 where the run made one (``drill_backtest_page``), the plan, the long
@@ -46,6 +47,7 @@ from mining_pipeline.core.drilling.package_scene import (
     quantiles,
 )
 from mining_pipeline.core.drilling.package_tiers import (
+    BESIDE_PROGRAMME,
     TIER_PROGRAMMES,
     targeted,
     tier_lines,
@@ -784,12 +786,17 @@ def programme_lines(S: PackageScene) -> list[str]:
     out: list[str] = []
     declared = bool(S.settings.declared)
     tiers = {d["tier"] for d in S.designs if d["programme"]} - {TARGET}
+    heading = (
+        BESIDE_PROGRAMME
+        if tiers and any(d["tier"] == TARGET and d["programme"] for d in S.designs)
+        else TIER_PROGRAMMES[tiers.pop() if tiers else TARGET]
+    )
     out += [
         "",
         "COMPARED HOLES (declared in the specification; each scored on its target volume exactly as the run's own "
         "designs are)"
         if declared
-        else TIER_PROGRAMMES[tiers.pop() if tiers else TARGET],
+        else heading,
     ]
     for d in [d for d in S.designs if d["programme"]]:
         dip = d["dip"]

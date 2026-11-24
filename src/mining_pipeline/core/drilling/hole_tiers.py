@@ -6,13 +6,15 @@ three tiers that gives one:
 
 - **target**: the holes designed into the target volumes, the cells whose persistence is decided
   at or above the bar. They are the programme the calculation has always chosen.
-- **near miss**: where no target hole was designed, holes designed by the same search into each
-  ground the calculation calls a near miss: a connected group of cells whose persistence reaches
-  the survey design's floor and holds no cell of a target or undecided volume
-  (``survey_design.focus_regions``), and each undecided volume, whose persistence could reach the
-  bar but is not decided to, which is nearer still.
-- **best exploration**: where neither gave a hole, the hole aimed at the ground closest to being
-  a target, with the next options behind it. Closest is the highest persistence among the cells
+- **near miss**: holes designed by the same search into each ground the calculation calls a
+  near miss: a connected group of cells whose persistence reaches the survey design's floor and
+  holds no cell of a target or undecided volume (``survey_design.focus_regions``), and each
+  undecided volume, whose persistence could reach the bar but is not decided to, which is nearer
+  still. They are proposed beside the target holes where there are any (the owner's decision of
+  24 November 2026), and in their place where there are none. A near miss too shallow for a hole
+  is trenched instead (``trench_design``).
+- **best exploration**: where neither target volumes nor near misses gave a hole, the hole aimed
+  at the ground closest to being a target, with the next options behind it. Closest is the highest persistence among the cells
   a hole can reach or, where none of them has any, the highest mean combined belief; a ground is
   the connected cells around a peak that stand at or above half its height over the background.
 
@@ -44,6 +46,7 @@ __all__ = [
     "HoleTiers",
     "aim_values",
     "exploration_grounds",
+    "named_near_misses",
     "near_miss_grounds",
     "path_aim",
     "pick_apart",
@@ -103,10 +106,12 @@ class HoleTiers:
 #: ``basis``.
 TIER_BASES = {
     "tiers": (
-        "The owner's decision of 24 November 2026: where the calculation finds a target, its "
-        "target holes are proposed; where it does not, the near misses are drilled; where there "
-        "is neither, the closest and best exploration hole is proposed with the next two options "
-        "behind it. The persistence bar and what a target is stay as they are."
+        "The owner's decisions of 24 November 2026: where the calculation finds a target, its "
+        "target holes are proposed, with the near misses drilled beside them; where it finds "
+        "none, the near misses are drilled; where there is neither, the closest and best "
+        "exploration hole is proposed with the next two options behind it. The persistence bar "
+        "and what a target is stay as they are, and a near miss too shallow for a hole is "
+        "trenched."
     ),
     "near_miss": (
         "A near miss is a ground the calculation's survey design names (survey_design."
@@ -122,7 +127,9 @@ TIER_BASES = {
         "target volume is (planning.admit_regions), and needs targets.minimum_cells such cells or, "
         "where it has fewer cells than that, all of them; a target volume always holds at least "
         "minimum_cells cells, so for it the rule is admit_regions' own. A near miss shallower "
-        "than that is ground for a trench, not a hole (judgement)."
+        "than that is ground for a trench, not a hole: the minimum target depth is not relaxed "
+        "for it and a trench is designed across it instead (the owner's decision of 24 November "
+        "2026)."
     ),
     "holes_per_near_miss": (
         "Judgement: one hole tests whether a near miss holds target, chosen from the near "
@@ -222,6 +229,40 @@ def _ground_row(model, depth, cells, **values) -> dict[str, Any]:
     return found
 
 
+def named_near_misses(
+    model,
+    depth: np.ndarray,
+    *,
+    floor: float,
+    dilation: int,
+    regions,
+    undecided,
+    maximum: int,
+):
+    """The near misses and undecided volumes the tiers name (``NM01``, ...), most expected
+    target cells first, each with its ``survey_design.FocusRegion``; and the record of those
+    left beyond ``maximum``. The grounds are the survey design's (``survey_design.focus_regions``
+    with ``floor``, ``dilation`` and ``maximum``); its target volumes are the target tier's and
+    are left out."""
+
+    from mining_pipeline.core.drilling.survey_design import focus_regions
+
+    focus, left = focus_regions(
+        model,
+        depth,
+        floor=floor,
+        dilation=dilation,
+        regions=regions,
+        undecided=undecided,
+        maximum=maximum,
+    )
+    named = [
+        (f"{TIER_CODES[NEAR_MISS]}{k:02d}", f)
+        for k, f in enumerate((f for f in focus if f.status != "target"), start=1)
+    ]
+    return named, [item for item in left if item["status"] != "target"]
+
+
 def near_miss_grounds(
     model,
     depth: np.ndarray,
@@ -237,17 +278,13 @@ def near_miss_grounds(
     """The near misses and undecided volumes to drill, most expected target cells first, and a
     row of ``Hole_Tier_Grounds.csv`` for every one of them, drilled or not.
 
-    The grounds are the survey design's (``survey_design.focus_regions`` with ``floor``,
-    ``dilation`` and ``maximum``); its target volumes are the target tier's and are left out. A
-    ground is drilled at its cells whose centre lies at or below ``minimum_depth_m``
-    (``depth`` is each cell centre's depth below its column's ground) and needs
-    ``minimum_cells`` of them or, where it has fewer cells, all of them. Each drilled ground is
-    a region as ``planning.search_region`` takes one (``region_id`` ``NM01``, ..., its deep
-    cells and their persistence-weighted ``centroid``)."""
+    The grounds are :func:`named_near_misses`'. A ground is drilled at its cells whose centre
+    lies at or below ``minimum_depth_m`` (``depth`` is each cell centre's depth below its
+    column's ground) and needs ``minimum_cells`` of them or, where it has fewer cells, all of
+    them. Each drilled ground is a region as ``planning.search_region`` takes one (``region_id``
+    ``NM01``, ..., its deep cells and their persistence-weighted ``centroid``)."""
 
-    from mining_pipeline.core.drilling.survey_design import focus_regions
-
-    focus, left = focus_regions(
+    named, left = named_near_misses(
         model,
         depth,
         floor=floor,
@@ -258,9 +295,7 @@ def near_miss_grounds(
     )
     persistence = np.asarray(model.persistence, float)
     grounds, rows = [], []
-    named = [f for f in focus if f.status != "target"]
-    for k, f in enumerate(named, start=1):
-        region_id = f"{TIER_CODES[NEAR_MISS]}{k:02d}"
+    for region_id, f in named:
         deep = f.cells[depth[f.cells] >= minimum_depth_m]
         needed = min(int(minimum_cells), len(f.cells))
         row = _ground_row(
@@ -299,8 +334,6 @@ def near_miss_grounds(
             grounds.append({"region_id": region_id, "cells": deep, "centroid": centroid})
         rows.append(row)
     for item in left:
-        if item["status"] == "target":
-            continue
         rows.append(
             dict.fromkeys(GROUND_COLUMNS)
             | {

@@ -170,10 +170,18 @@ def draw_trenches(ax, D: PackageDrawing, view, detail: bool, labels: list) -> No
         xs, ys = t["line"].xy
         colour = trench_colour(S, t)
         if t["programme"]:
-            ax.plot(
-                xs, ys, color=colour, lw=3.4 if detail else 2.6, solid_capstyle="butt", zorder=12,
-                path_effects=[pe.withStroke(linewidth=5.2 if detail else 4.0, foreground="black")],
-            )  # fmt: skip
+            for a, b in _dug(t):
+                piece = [t["line"].interpolate(at) for at in (a, b)]
+                ax.plot(
+                    [p.x for p in piece], [p.y for p in piece], color=colour,
+                    lw=3.4 if detail else 2.6, solid_capstyle="butt", zorder=12,
+                    path_effects=[pe.withStroke(linewidth=5.2 if detail else 4.0,
+                                                foreground="black")],
+                )  # fmt: skip
+            for at in t["pits"] or []:
+                point = t["line"].interpolate(float(at))
+                ax.plot(point.x, point.y, "s", ms=4.0 if detail else 3.2, mfc=colour, mec="black",
+                        mew=0.7, zorder=12.6)  # fmt: skip
             ax.plot(xs, ys, "o", ms=3.2, mfc="white", mec="black", mew=0.6, zorder=12.5)
             middle = t["line"].interpolate(0.5, normalized=True)
             if view.contains(middle):
@@ -184,6 +192,23 @@ def draw_trenches(ax, D: PackageDrawing, view, detail: bool, labels: list) -> No
                 )  # fmt: skip
         else:
             ax.plot(xs, ys, color=colour, lw=1.1 if detail else 0.8, ls="--", zorder=11)
+
+
+def _dug(t: dict) -> list[tuple[float, float]]:
+    """The stretches of a trench dug as trench, by chainage from its start; the whole line for a
+    run that recorded none."""
+
+    if t["pieces"] is None:
+        return [(0.0, float(t["line"].length))]
+    return [(float(a), float(b)) for a, b, _ in t["pieces"]]
+
+
+#: What the kinds of ground a trench tests are called in the package.
+KIND_WORDS = {
+    "target": "target volume",
+    "near miss": "near miss, NOT A TARGET",
+    "shared anomaly": "shared surface anomaly, NOT A TARGET",
+}
 
 
 def plan_handles(D: PackageDrawing) -> list[Any]:
@@ -221,11 +246,18 @@ def trench_handles(D: PackageDrawing) -> list[Any]:
                 plt.Line2D(
                     [], [], color=trench_colour(S, t), lw=2.6,
                     path_effects=[pe.withStroke(linewidth=4.0, foreground="black")],
-                    label=f"{t['name']} (programme trench): {float(row['length_m']):.0f} m at az "
-                    f"{t['azimuth_grid']:.0f}, expected {float(row['expected_target_m']):.0f} m of "
-                    "target",
+                    label=f"{t['name']} (programme trench"
+                    + ("" if t["kind"] == "target" else f"; {KIND_WORDS.get(t['kind'], t['kind'])}")
+                    + "): "
+                    f"{float(row['length_m']):.0f} m at az {t['azimuth_grid']:.0f}, expected "
+                    f"{float(row['expected_target_m']):.0f} m of target",
                 )
             )  # fmt: skip
+    if any(t["programme"] and t["pits"] for t in S.trench_designs):
+        handles.append(
+            plt.Line2D([], [], ls="none", marker="s", ms=4.0, mfc="white", mec="black",
+                       label="pit, where the ground is too steep for a trench")
+        )  # fmt: skip
     if any(not t["programme"] for t in S.trench_designs):
         handles.append(
             plt.Line2D(
@@ -243,11 +275,52 @@ def _fmt(value, spec=".1f") -> str:
     return format(number, spec) if math.isfinite(number) else "-"
 
 
-def trench_words(t: dict) -> str:
-    """A trench in one clause: its length, azimuths and ends, and what it is expected to
-    cross."""
+def _number(row: dict, key: str) -> float:
+    from mining_pipeline.core.drilling.package_models import num
+
+    return num(row.get(key))
+
+
+def _crossed(row: dict) -> str:
+    """The grounds a trench crosses target in, or a dash where it crosses none."""
+
+    value = row.get("regions_crossed")
+    return value if isinstance(value, str) and value else "-"
+
+
+def cost_words(row: dict) -> str:
+    """A trench's cost, or that none is declared."""
+
+    cost = _number(row, "cost_usd")
+    if math.isfinite(cost):
+        return f"USD {cost:,.0f} ({row.get('cost_basis')})"
+    return "no cost declared"
+
+
+def dig_words(t: dict) -> str:
+    """How a trench is dug, what it digs and samples, what it costs and what it would settle."""
 
     row = t["row"]
+    if not isinstance(row.get("slope_handling"), str):
+        return ""
+    return (
+        f"dug as {row['slope_handling']}; {_number(row, 'volume_m3'):,.0f} m3 to dig "
+        f"({_number(row, 'trench_volume_m3'):,.0f} trench, {_number(row, 'pit_volume_m3'):,.0f} "
+        f"pits); {int(_number(row, 'samples'))} channel samples "
+        f"({int(_number(row, 'trench_samples'))} along the trench, "
+        f"{int(_number(row, 'pit_samples'))} from pits); {cost_words(row)}; its samples are "
+        f"expected to tell {_fmt(row.get('information_gain_nats'), '.3f')} nats "
+        f"(standard error {_fmt(row.get('information_gain_se_nats'), '.3f')}) about the "
+        "competing interpretations"
+    )
+
+
+def trench_words(t: dict) -> str:
+    """A trench in one clause: its length, azimuths and ends, how it is dug, and what it is
+    expected to cross."""
+
+    row = t["row"]
+    dug = dig_words(t)
     return (
         f"{float(row['length_m']):.0f} m (along the ground {float(row['ground_length_m']):.0f} m) "
         f"at azimuth {t['azimuth_grid']:.0f} grid ({t['azimuth_true']:.1f} true, "
@@ -259,7 +332,7 @@ def trench_words(t: dict) -> str:
         f"{_fmt(row['target_m_p90'], '.0f')} m), {float(row['expected_target_m_per_m']):.2f} m "
         f"per metre dug; crosses target in {float(row['crossing_fraction']):.0%} of the plausible "
         f"models; steepest ground {float(row['slope_max_deg']):.0f} degrees; crosses "
-        f"{row['regions_crossed'] or '-'}"
+        f"{_crossed(row)}" + (f"; {dug}" if dug else "")
     )
 
 
@@ -350,10 +423,14 @@ def _wrapper(width: int):
 
 #: What the trench table page says above its rows.
 TRENCH_TABLE_NOTE = (
-    "Every trench the drill calculation designed, its programme first; each crosses its target "
-    "volume's near-surface footprint and runs into background at both ends. Expected target "
-    "metres are over the calculation's plausible models, with their P10/P50/P90. Ends with WGS 84 "
-    "longitude and latitude in tables/{stem}_Trench_Ends.csv."
+    "Every trench the drill calculation designed, its programme first, ranked by the information "
+    "its channel samples would give; each crosses the near-surface footprint of the ground it "
+    "tests (a target volume, a near miss or a shared surface anomaly; the last two are NOT "
+    "TARGETS) and runs into background at both ends where the ground allows. Expected target "
+    "metres are over the calculation's plausible models, with their P10/P50/P90. Volumes are "
+    "dug to the trench's reach with sloped walls (an upper bound); a cost is given only where "
+    "the specification declares prices. Ends with WGS 84 longitude and latitude in "
+    "tables/{stem}_Trench_Ends.csv; every column in tables/{stem}_Trench_Table.csv."
 )
 
 
@@ -364,33 +441,42 @@ def trench_table(S: PackageScene, stem: str) -> tuple[str, list, list[dict], str
     rows = []
     for t in S.trench_designs:
         row = t["row"]
+        strike = _number(row, "strike_deg")
+        cost = _number(row, "cost_usd")
         rows.append(
             {
                 "trench": t["name"] + ("" if t["programme"] else " (option)"),
-                "region": f"{t['region_id']}; crosses {row['regions_crossed'] or '-'}",
+                "region": f"{t['region_id']} ({KIND_WORDS.get(t['kind'], t['kind'])}); crosses "
+                f"{_crossed(row)}",
                 "azimuth": f"{t['azimuth_grid']:.0f} grid / {t['azimuth_true']:.1f} true / "
-                f"{t['azimuth_magnetic']:.1f} mag; {row['orientation']}",
+                f"{t['azimuth_magnetic']:.1f} mag; {row['orientation']}"
+                + (f"; strike {strike:.0f} ({row.get('strike_source')})" if math.isfinite(strike) else ""),
                 "ends": f"E {float(row['start_easting']):.1f} N {float(row['start_northing']):.1f} "
                 f"to E {float(row['end_easting']):.1f} N {float(row['end_northing']):.1f}",
                 "length": f"{float(row['length_m']):.0f} ({float(row['ground_length_m']):.0f} along ground)",
+                "dug": f"{row.get('slope_handling') if isinstance(row.get('slope_handling'), str) else 'trench'}; "
+                f"steepest {float(row['slope_max_deg']):.0f} deg",
+                "volume": f"{_fmt(row.get('volume_m3'), ',.0f')}; {_fmt(row.get('samples'), '.0f')}",
+                "cost": f"{cost:,.0f}" if math.isfinite(cost) else "none declared",
+                "information": _fmt(row.get("information_gain_nats"), ".3f"),
                 "target": f"{float(row['expected_target_m']):.1f}; "
                 f"{_fmt(row['target_m_p10'], '.0f')}/{_fmt(row['target_m_p50'], '.0f')}/"
                 f"{_fmt(row['target_m_p90'], '.0f')}",
-                "rate": f"{float(row['expected_target_m_per_m']):.2f}",
                 "crossing": f"{float(row['crossing_fraction']):.2f}",
-                "slope": f"{float(row['slope_max_deg']):.0f}",
             }
         )  # fmt: skip
     columns = [
-        ("Trench", 0.08, "trench"),
-        ("Target volume; volumes crossed", 0.12, "region"),
-        ("Azimuth; orientation", 0.17, "azimuth"),
-        (f"Ends (EPSG:{S.epsg})", 0.2, "ends"),
-        ("Length (m)", 0.08, "length"),
-        ("Expected target m; P10/P50/P90", 0.11, "target"),
-        ("Target m per m dug", 0.07, "rate"),
-        ("Share crossing target", 0.07, "crossing"),
-        ("Steepest ground (deg)", 0.06, "slope"),
+        ("Trench", 0.07, "trench"),
+        ("Ground tested; grounds crossed", 0.11, "region"),
+        ("Azimuth; orientation; strike", 0.15, "azimuth"),
+        (f"Ends (EPSG:{S.epsg})", 0.14, "ends"),
+        ("Length (m)", 0.06, "length"),
+        ("How dug", 0.13, "dug"),
+        ("Volume (m3); samples", 0.07, "volume"),
+        ("Cost (USD)", 0.06, "cost"),
+        ("Information (nats)", 0.06, "information"),
+        ("Expected target m; P10/P50/P90", 0.09, "target"),
+        ("Share crossing target", 0.06, "crossing"),
     ]
     title = f"{S.title}: trench table (run {S.run_id}{', ' + S.variant_label if S.variant else ''})"
     return title, columns, rows, TRENCH_TABLE_NOTE.format(stem=stem)
@@ -476,8 +562,22 @@ def profile_figure(D: PackageDrawing, t: dict):
     if inside.any():
         ax.contour(s, z, inside, levels=[0.5], colors=REGION_COLOUR, linewidths=1.2, zorder=3)
     ax.plot(s, ground, color="black", lw=0.9, zorder=4)
-    ax.fill_between(s, ground - reach, ground, color=colour, alpha=0.9, lw=0, zorder=5)
-    ax.plot(s, ground, color=colour, lw=2.4, zorder=6)
+    stepped = {(float(a), float(b)) for a, b, kind in t["pieces"] or [] if kind == "stepped trench"}
+    for a, b in _dug(t):
+        on = (s >= a - 1e-9) & (s <= b + 1e-9)
+        ax.fill_between(
+            s[on], ground[on] - reach, ground[on], facecolor=colour, edgecolor="black", alpha=0.9,
+            lw=0, zorder=5, hatch="////" if (a, b) in stepped else None,
+        )  # fmt: skip
+        ax.plot(s[on], ground[on], color=colour, lw=2.4, zorder=6)
+    pit_depth = float((S.trench_record.get("settings") or {}).get("pit_depth_m", 1.5))
+    pit_width = float((S.trench_record.get("settings") or {}).get("pit_width_m", 1.0))
+    for at in t["pits"] or []:
+        k = int(np.argmin(np.abs(s - float(at))))
+        ax.add_patch(
+            plt.Rectangle((float(at) - pit_width / 2, ground[k] - pit_depth), pit_width,
+                          pit_depth, fc=colour, ec="black", lw=0.6, zorder=6)
+        )  # fmt: skip
     for at, words in ((0.0, "start"), (length, "end")):
         k = int(np.argmin(np.abs(s - at)))
         ax.annotate(
@@ -511,9 +611,13 @@ def profile_figure(D: PackageDrawing, t: dict):
         f"the trench every metre; each column's uppermost ground cell is drawn up to the ground, "
         f"because a trench reads it as the ground from the surface down, the model holding "
         f"nothing above it. Magenta: the target volumes' cells. The trench is drawn in its colour "
-        f"from the ground to its reach of {reach:g} m; it runs {float(row['background_margin_m']):g} m "
-        "past the footprint into background at both ends. Terrain: the package's ground.",
+        f"from the ground to its reach of {reach:g} m where it is dug (hatched where stepped), "
+        "and its pits as squares to their depth where the ground is too steep for a trench; it "
+        f"runs up to {float(row['background_margin_m']):g} m past the footprint into background "
+        "at each end where the ground allows. Terrain: the package's ground.",
     ]
+    if isinstance(row.get("purpose"), str):
+        notes.insert(1, f"Why and what it would settle: {row['purpose']}")
     fig.text(
         PROFILE_PANEL[0], 0.04,
         "\n".join(line for note in notes for line in textwrap.wrap(note, 175)),

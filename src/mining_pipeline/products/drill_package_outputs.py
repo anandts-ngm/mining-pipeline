@@ -22,6 +22,7 @@ from shapely.geometry import LineString, MultiLineString, Point, box
 from shapely.ops import substring
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.drilling.hole_tiers import TARGET
 from mining_pipeline.core.drilling.package_models import num, vertical
 from mining_pipeline.core.drilling.package_scene import (
     PackageScene,
@@ -1457,7 +1458,7 @@ def no_hole_methods(S: PackageScene) -> list[str]:
     if not S.no_hole["designed"]:
         out.append(f"No {'target ' if S.designs else ''}hole: {S.no_hole['statement']} From the "
                    "run's own records (Search_Coverage.csv, Target_Summary.json, Target_Model.npz).")  # fmt: skip
-    if S.designs and S.tier_record.get("method") and not S.no_hole["designed"]:
+    if S.tier_record.get("method") and any(d["tier"] != TARGET for d in S.designs):
         out.append(f"Hole tiers (Hole_Tier_Grounds.csv): {S.tier_record['method']}")
     return out
 

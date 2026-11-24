@@ -163,6 +163,35 @@ def test_the_summary_gives_each_trench_its_rank_length_azimuth_target_and_why(tm
         plt.close(figure)
 
 
+def test_the_summary_gives_each_trench_how_it_is_dug_its_volume_samples_and_what_it_settles(
+    tmp_path,
+):
+    from tests.test_drill_package import DUG
+
+    spec, run = _synthetic_run(tmp_path)
+    _with_trenches(run, dug=DUG)
+    _searched(run)
+    settings = PackageSettings(area=AREA, declination_date=DATE)
+    scene = load_scene(spec, run, settings, tmp_path / "cache")
+    words = " ".join(" ".join(summary_lines(trench_view(scene), None, [])).split())
+    assert "ranked by what each would settle" in words
+    assert (
+        "dug as trench; 20 m stepped; 2 pits where too steep for a trench; 1,443 m3 to dig "
+        "(1,440 trench, 3 pits); 102 channel samples (100 along the trench, 2 from pits); no "
+        "cost declared; its samples are expected to tell 0.210 nats"
+    ) in words
+    assert (
+        "of the trenches across it, its channel samples would tell the most about the competing "
+        "interpretations (0.210 nats), then cross the most target"
+    ) in words
+    assert "The run's statement: Tests target volume TV01" in words
+    assert (
+        "PROGRAMME TOTALS 1 trenches; 120 m dug as trench (of it 20 m stepped), 2 pits, 0 m too "
+        "steep to dig; 1,443 m3 to dig (an upper bound: dug to the reach with sloped walls); 102 "
+        "channel samples; no cost: the specification declares no price"
+    ) in words
+
+
 def test_a_geology_run_adds_the_structure_around_the_proposed_trenches(tmp_path):
     import geopandas as gpd
     import matplotlib.pyplot as plt
@@ -243,8 +272,8 @@ def test_a_run_that_designed_no_trench_gets_a_short_package_saying_why(tmp_path)
     assert result["trenches"] == []
     why = result["no_trench"]
     assert why["statement"] == (
-        "No trench was designed: no target volume (TV01) has a trench that crosses target "
-        "within the search's limits."
+        "No trench was designed: no ground (TV01) has a trench that can be dug across it within "
+        "the search's limits."
     )
     assert why["reasons"] == [f"TV01: not reached, {REACH}."]
     package = out / "package"
@@ -294,12 +323,16 @@ def test_a_run_of_no_target_volume_says_the_evidence_outlines_none(tmp_path):
     why = why_no_trench(scene)  # ty: ignore[invalid-argument-type]
     assert why is not None
     assert why["statement"] == (
-        "No trench was designed because the evidence outlines no target volume: no group of 8 "
-        "or more cells reached the persistence bar of 0.5."
+        "No trench was designed because the evidence outlines no ground to trench: no group "
+        "of 8 or more cells reached the persistence bar of 0.5, no near miss reaches the ground "
+        "and no shared surface anomaly was found."
     )
     first, second = why["reasons"]
     assert "The most persistent cell of the area reached 0.31 (0.27 at the" in first
-    assert second.endswith("no trench is designed for an undecided volume.")
+    assert second.endswith(
+        "no target trench is designed for it, and it is tested as a near miss where a near-miss "
+        "trench can reach it."
+    )
 
 
 def test_the_trench_package_is_an_operation_beside_the_drill_package():
