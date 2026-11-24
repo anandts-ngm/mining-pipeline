@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +46,7 @@ from mining_pipeline.core.drilling.deposit_check import REFERENCES
 from mining_pipeline.products import color_ramps, package_outputs, sheet_package
 from mining_pipeline.products.deposit_hypotheses import factor_text
 
-__all__ = ["FOLDER", "QUALIFICATION", "write_check"]
+__all__ = ["FOLDER", "QUALIFICATION", "CheckRun", "read_results", "write_check"]
 
 FOLDER = package_outputs.FOLDER
 QUALIFICATION = (
@@ -504,3 +505,51 @@ def write_check(
         "falsified": falsified,
         "outputs": [name for name in outputs if "." in name.rsplit("/", 1)[-1]],
     }
+
+
+@dataclass(frozen=True)
+class CheckRun:
+    """A finished ``drilling.deposit-check`` run as its package wrote it: each hole's verdicts
+    against each prediction (``verdicts``, ``hole_verdicts.csv``), each hole and model against
+    the uniform reference and the null (``references``, ``models_vs_references.csv``; empty for
+    a run written before it), and its facts."""
+
+    folder: Path
+    run_id: str
+    facts: dict[str, Any]
+    verdicts: pd.DataFrame
+    references: pd.DataFrame
+
+    @property
+    def hypotheses_run(self) -> str | None:
+        """The deposit-hypotheses run whose predictions the holes were checked against, if any."""
+
+        return (self.facts.get("runs") or {}).get("hypotheses_run")
+
+    def falsified(self, reference: str = "null") -> dict[str, bool]:
+        """Whether the holes falsify each model against ``reference`` over every hole."""
+
+        models = (self.facts.get("references") or {}).get("models") or {}
+        return {
+            key: bool((item.get(reference) or {}).get("falsified")) for key, item in models.items()
+        }
+
+
+def read_results(folder: Path) -> CheckRun:
+    """The run in ``folder`` (its scientific folder), read back from its package."""
+
+    folder, run_id = sheet_package.run_folder(
+        Path(folder), "drilling.deposit-check", "Operation_Facts.json"
+    )
+    package = folder / FOLDER
+    facts_files = sorted(package.glob("*_Deposit_Check_Facts.json"))
+    if len(facts_files) != 1:
+        raise ValueError(f"{package} holds {len(facts_files)} deposit-check facts files, not 1")
+    references = package / "tables" / "models_vs_references.csv"
+    return CheckRun(
+        folder=folder,
+        run_id=run_id,
+        facts=json.loads(facts_files[0].read_text(encoding="utf-8")),
+        verdicts=pd.read_csv(package / "tables" / "hole_verdicts.csv"),
+        references=pd.read_csv(references) if references.is_file() else pd.DataFrame(),
+    )

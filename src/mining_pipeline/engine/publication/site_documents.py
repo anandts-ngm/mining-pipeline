@@ -67,6 +67,7 @@ from mining_pipeline.engine.storage.run_manifest import load_run_manifest
 from mining_pipeline.engine.storage.run_storage import RunLayout
 from mining_pipeline.products.licence_project import FOLDER as PROJECT_FOLDER
 from mining_pipeline.products.licence_project import PACKAGE_SUBJECTS, SUBJECTS
+from mining_pipeline.products.site_page import PAGE_STYLE, both
 
 #: Where each licence's list of final deliverables is, named by the licence's path with
 #: underscores: Nudengiin Khar's is ``nudengiin_khar.json``.
@@ -368,23 +369,6 @@ def size_text(size: int) -> str:
     return f"{size / 1e6:.1f} MB" if size >= 1_000_000 else f"{max(1, round(size / 1e3))} kB"
 
 
-_PAGE_STYLE = (
-    "body{margin:24px;background:#101418;color:#e6e6e6;font:14px/1.45 system-ui,Segoe UI,Arial}"
-    "a{color:#8dd8ff}h1{font-size:20px;margin:0 0 4px}.mn{margin:0 0 12px;color:#c9d6e2}"
-    "table{border-collapse:collapse;margin-top:12px}"
-    "th,td{padding:6px 10px;text-align:left;vertical-align:top;"
-    "border-bottom:1px solid rgba(255,255,255,.12)}"
-    "th{color:#9fb4c7;font-weight:600}td.size{white-space:nowrap;text-align:right}"
-    "tbody th{padding-top:18px;color:#e6e6e6;font-size:15px;"
-    "border-bottom:1px solid rgba(255,255,255,.3)}"
-    "small{display:block;color:#9fb4c7}code{font:12px Consolas,monospace;word-break:break-all}"
-)
-
-
-def _both(english: str, mongolian: str) -> str:
-    return f'{html.escape(english)} <span lang="mn">· {html.escape(mongolian)}</span>'
-
-
 def documents_page(
     licence: str,
     names: Mapping[str, str],
@@ -403,8 +387,8 @@ def documents_page(
     rows: dict[str, list[str]] = {}
     for item in sorted(documents, key=lambda item: GROUPS.index(item.group)):
         if item.kind == PROJECT:
-            title = _both("QGIS project", "QGIS төсөл")
-            note = _both(
+            title = both("QGIS project", "QGIS төсөл")
+            note = both(
                 f"{item.members} files; unzip and open the .qgz",
                 f"{item.members} файл; задлаад .qgz файлыг нээнэ",
             )
@@ -423,7 +407,7 @@ def documents_page(
             f"<td>{html.escape(item.run_id)}</td><td><code>{item.file.sha256}</code></td></tr>"
         )
     groups = "".join(
-        f'<tbody>\n<tr><th colspan="4" scope="rowgroup">{_both(group, MONGOLIAN[group])}</th></tr>\n'
+        f'<tbody>\n<tr><th colspan="4" scope="rowgroup">{both(group, MONGOLIAN[group])}</th></tr>\n'
         + "\n".join(listed)
         + "\n</tbody>\n"
         for group, listed in rows.items()
@@ -432,13 +416,13 @@ def documents_page(
     return (
         '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-        f"<title>{html.escape(english)}: documents</title>\n<style>{_PAGE_STYLE}</style></head>\n"
+        f"<title>{html.escape(english)}: documents</title>\n<style>{PAGE_STYLE}</style></head>\n"
         f"<body><h1>{html.escape(english)}: documents</h1>\n"
         f'<p class="mn" lang="mn">{html.escape(mongolian)}: баримт бичиг</p>\n'
-        f"<p>{_both(f'Published {day}', f'Нийтэлсэн {day}')}<br>"
-        f'<a href="{VIEWS.path(licence)}">{_both("3-D view", "3D харагдац")}</a></p>\n'
+        f"<p>{both(f'Published {day}', f'Нийтэлсэн {day}')}<br>"
+        f'<a href="{VIEWS.path(licence)}">{both("3-D view", "3D харагдац")}</a></p>\n'
         "<p>"
-        + _both(
+        + both(
             "Each PDF is its sealed run's file byte for byte, and the QGIS project zips its run's "
             "sealed project folder; each SHA-256 checks a downloaded copy.",
             "PDF бүр битүүмжилсэн ажиллагааны файлтай байт бүрээрээ ижил, QGIS төслийн zip нь "
@@ -446,8 +430,8 @@ def documents_page(
             "SHA-256-аар нь шалгана.",
         )
         + "</p>\n<table><thead><tr>"
-        f"<th>{_both('Document', 'Баримт бичиг')}</th><th>{_both('Size', 'Хэмжээ')}</th>"
-        f"<th>{_both('Run', 'Ажиллагаа')}</th><th>SHA-256</th></tr></thead>\n"
+        f"<th>{both('Document', 'Баримт бичиг')}</th><th>{both('Size', 'Хэмжээ')}</th>"
+        f"<th>{both('Run', 'Ажиллагаа')}</th><th>SHA-256</th></tr></thead>\n"
         + groups
         + "</table></body></html>\n"
     )

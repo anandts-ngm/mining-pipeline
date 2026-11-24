@@ -49,6 +49,7 @@ __all__ = [
     "FOLDER",
     "QUALIFICATION",
     "ValueRun",
+    "decision_colours",
     "economic_inputs",
     "read_results",
     "write_values",
@@ -243,13 +244,17 @@ def economic_inputs(economics) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def decision_colours() -> dict[str, str]:
+    """The colour each go rule decision is drawn in, on every layer and sheet that draws one."""
+
+    return dict(zip(DECISIONS, color_ramps.categorical_colours(len(DECISIONS)), strict=True))
+
+
 def _style() -> str:
     from mining_pipeline.products.qgis_project import categorized_qml, polygon_fill
 
     categories = []
-    for decision, colour in zip(
-        DECISIONS, color_ramps.categorical_colours(len(DECISIONS)), strict=True
-    ):
+    for decision, colour in decision_colours().items():
         red, green, blue = (int(round(255 * part)) for part in color_ramps.hex_to_rgb(colour))
         fill = polygon_fill(f"{red},{green},{blue},110", f"{red},{green},{blue},255", 0.4)
         categories.append((decision, decision, fill))
