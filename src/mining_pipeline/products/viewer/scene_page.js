@@ -120,16 +120,26 @@
     // again.
     const DOTTED_GLSL = `float dotted(float s){float px=max(vd*dots.z,1e-6),level=log2(px*dots.y),top=ceil(level),period=exp2(top),k=floor(s/period+.5);
  if(abs(s-k*period)>.5*dots.x*px)return 0.;return mod(k,2.)>.5?smoothstep(0.,.3,top-level):1.;}`;
-    const vsrc = `attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat4 mv;uniform mat3 nm;uniform float vex;uniform vec3 org;uniform vec4 box;varying vec3 vn;varying vec2 vuv;varying float vz;varying vec3 wp;varying float vd;${SceneDrillLogs.GLSL}
-void main(){vec3 q=drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex);wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);vd=length((mv*vec4(q,1.0)).xyz);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=box.z>box.x?vec2((q.x-box.x)/(box.z-box.x),1.0-(q.y-box.y)/(box.w-box.y)):uv;vz=p.z;}`;
+    // A deposit-hypothesis body glows (glow.x, its strength) in its leading deposit model's colour:
+    // drawn unlit, its legend's colour where it faces the eye and lighter toward its silhouette, the
+    // more so the stronger it glows, where a surface turns from the eye (toward, the cosine between
+    // its normal and the line of sight; glow.z turns the normals out where a body's faces wind the
+    // other way). Its halo (glow.y 1) is the body again, pushed out along its normals by HALO_PX
+    // pixels (inflate) and added to the picture, its front faces only, fading out toward the halo's
+    // own silhouette.
+    const GLOW_GLSL = `if(glow.x>0.){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;
+ if(glow.y>0.){if(toward<=0.)discard;a=clamp(alpha*glow.x*pow(toward,.8),0.,1.);}
+ else rgb=mix(rgb,min(rgb*1.35+vec3(.38),vec3(1.)),glow.x*pow(1.-abs(toward),2.));}`;
+    const vsrc = `attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat4 mv;uniform mat3 nm;uniform float vex;uniform vec3 org;uniform vec4 box;varying vec3 vn;varying vec2 vuv;varying float vz;varying vec3 wp;varying float vd;varying vec3 vpos;uniform float inflate;${SceneDrillLogs.GLSL}
+void main(){vec3 q=drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex);if(inflate!=0.)q+=normalize(vec3(nrm.x,nrm.y,nrm.z/vex))*inflate*length(eye-q)*pxm;wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);vpos=(mv*vec4(q,1.0)).xyz;vd=length(vpos);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=box.z>box.x?vec2((q.x-box.x)/(box.z-box.x),1.0-(q.y-box.y)/(box.w-box.y)):uv;vz=p.z;}`;
     const fsrc = `#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
 precision mediump float;
 #endif
-uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int ground;uniform vec3 sun;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform float gloss;uniform float imageMix;uniform vec3 dots;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}${DOTTED_GLSL}
+uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int ground;uniform vec3 sun;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform float gloss;uniform float imageMix;uniform vec3 dots;uniform vec3 glow;varying vec3 vpos;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}${DOTTED_GLSL}
 void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(c.a>0.)c.rgb/=c.a;if(outside){if(ground==1)c=vec4(0.);else discard;}}
- if(ground==1){vec3 relief=vec3(${GROUND_RELIEF.join(',')});if(unlit==1)relief*=${GROUND_SHADOW}+${1 - GROUND_SHADOW}*max(dot(normalize(vn),sun),0.);c=vec4(mix(relief,c.rgb,c.a*imageMix),1.);}float a=clamp(alpha*c.a,0.,1.);if(dots.z>0.)a*=dotted(vuv.y);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up,gloss);}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));rgb=fogged(rgb);if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
+ if(ground==1){vec3 relief=vec3(${GROUND_RELIEF.join(',')});if(unlit==1)relief*=${GROUND_SHADOW}+${1 - GROUND_SHADOW}*max(dot(normalize(vn),sun),0.);c=vec4(mix(relief,c.rgb,c.a*imageMix),1.);}float a=clamp(alpha*c.a,0.,1.);if(dots.z>0.)a*=dotted(vuv.y);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up,gloss);}${GLOW_GLSL}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));rgb=fogged(rgb);if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
     function shader(t, s) { const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh); return sh; }
     const prog = gl.createProgram();
     gl.attachShader(prog, shader(gl.VERTEX_SHADER, vsrc));
@@ -142,7 +152,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     const A = { p: gl.getAttribLocation(prog, 'p'), n: gl.getAttribLocation(prog, 'nrm'), uv: gl.getAttribLocation(prog, 'uv') };
     const FOG = SceneShading.fogLocations(gl, prog), OUTLINES = SceneShading.outlines(gl), backdrop = SceneShading.backdrop(gl);
     gl.useProgram(prog);
-    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), mv: gl.getUniformLocation(prog, 'mv'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), lit: gl.getUniformLocation(prog, 'lit'), up: gl.getUniformLocation(prog, 'up'), alpha: gl.getUniformLocation(prog, 'alpha'), rim: gl.getUniformLocation(prog, 'rim'), hatch: gl.getUniformLocation(prog, 'hatch'), halo: gl.getUniformLocation(prog, 'halo'), hatchCol: gl.getUniformLocation(prog, 'hatchCol'), stripes: gl.getUniformLocation(prog, 'stripes'), gloss: gl.getUniformLocation(prog, 'gloss'), box: gl.getUniformLocation(prog, 'box'), pad: gl.getUniformLocation(prog, 'pad'), ground: gl.getUniformLocation(prog, 'ground'), sun: gl.getUniformLocation(prog, 'sun'), imageMix: gl.getUniformLocation(prog, 'imageMix'), dots: gl.getUniformLocation(prog, 'dots') };
+    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), mv: gl.getUniformLocation(prog, 'mv'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), lit: gl.getUniformLocation(prog, 'lit'), up: gl.getUniformLocation(prog, 'up'), alpha: gl.getUniformLocation(prog, 'alpha'), rim: gl.getUniformLocation(prog, 'rim'), hatch: gl.getUniformLocation(prog, 'hatch'), halo: gl.getUniformLocation(prog, 'halo'), hatchCol: gl.getUniformLocation(prog, 'hatchCol'), stripes: gl.getUniformLocation(prog, 'stripes'), gloss: gl.getUniformLocation(prog, 'gloss'), box: gl.getUniformLocation(prog, 'box'), pad: gl.getUniformLocation(prog, 'pad'), ground: gl.getUniformLocation(prog, 'ground'), sun: gl.getUniformLocation(prog, 'sun'), imageMix: gl.getUniformLocation(prog, 'imageMix'), dots: gl.getUniformLocation(prog, 'dots'), glow: gl.getUniformLocation(prog, 'glow'), inflate: gl.getUniformLocation(prog, 'inflate') };
     const DRILL = SceneDrillLogs.drillLocations(gl, prog);
     function localPositions(arr) { const out = new Float32Array(arr.length); for (let i = 0; i < arr.length; i++)
         out[i] = arr[i] - O[i % 3]; return out; }
@@ -200,6 +210,16 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     // A shell's buffers from its geometry: its surface and, where its model's depth of investigation
     // judged it, the solid inside it, drawn and picked in the shell's place. No part of a judged
     // shell beyond the depth of investigation is drawn: the data do not constrain that ground.
+    // Which way a closed surface's faces turn: 1 where the normals its faces give (normals) point
+    // out of it, by the sign of the volume they enclose, -1 where they point in.
+    function outwardSign(v, f) {
+        let volume = 0;
+        for (let k = 0; k < f.length; k += 3) {
+            const a = f[k] * 3, b = f[k + 1] * 3, c = f[k + 2] * 3;
+            volume += v[a] * (v[b + 1] * v[c + 2] - v[b + 2] * v[c + 1]) - v[a + 1] * (v[b] * v[c + 2] - v[b + 2] * v[c]) + v[a + 2] * (v[b] * v[c + 1] - v[b + 1] * v[c]);
+        }
+        return volume < 0 ? -1 : 1;
+    }
     function installBody(m, record) {
         const v = surfaceVertices(record), shell = surfaceMesh(record, v);
         Object.assign(m, shell, { bounds: SceneInspection.vertexBounds(v), uint: shell.type === gl.UNSIGNED_INT, full: shell, geometry: 'ready', outlineSource: record.doi_solid ?? record, outline: null });
@@ -208,11 +228,15 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             m.judged = true;
             Object.assign(m, m.solid);
         }
+        if (m.deposit) {
+            const drawn = record.doi_solid ?? record;
+            m.outward = outwardSign(localPositions(surfaceVertices(drawn)), meshFaces(drawn));
+        }
     }
     // A shell that opens hidden may keep its geometry in a file beside the page (its record's
     // geometry) until it is first shown (ensureBody); until then it has no buffers and draws nothing.
     S.bodies.forEach((bd, i) => {
-        const m = { name: bd.name, colour: bd.colour, bounds: null, vb: null, nb: null, ib: null, count: 0, type: gl.UNSIGNED_SHORT, visible: true, uint: false, full: { vb: null, count: 0 }, geometry: 'idle', stripes: bd.pattern === 'stripes', ...(bd.display_cell_m != null && bd.display_cell_m > 0 ? { cell: bd.display_cell_m } : {}) };
+        const m = { name: bd.name, colour: bd.colour, deposit: !!bd.deposit, bounds: null, vb: null, nb: null, ib: null, count: 0, type: gl.UNSIGNED_SHORT, visible: true, uint: false, full: { vb: null, count: 0 }, geometry: 'idle', stripes: bd.pattern === 'stripes', ...(bd.display_cell_m != null && bd.display_cell_m > 0 ? { cell: bd.display_cell_m } : {}) };
         if (!bd.geometry)
             installBody(m, bd);
         meshes.push(m);
@@ -227,6 +251,14 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         visible[i] = showCertainty && !!visible[shell]; }); }
     const isCoincidence = (i) => S.bodies[i].quantity === 'coincidence';
     const isDeposit = (i) => !!S.bodies[i].deposit;
+    // How strongly a deposit-hypothesis body glows, by the band of evidence its leading deposit model's
+    // Bayes factor against barren ground falls in (scene_deposits.GLOW_RULE, after Kass and Raftery,
+    // 1995): faint for positive evidence, bright for strong, brightest for very strong. Below 3, and
+    // where the run ranks barren ground first (drawn dim grey), a body is drawn matte, as a shell is.
+    const GLOW = { positive: 0.35, strong: 0.7, 'very strong': 1 };
+    // The halo's width on the screen, and how much of its colour it adds at its strongest.
+    const HALO_PX = 12, HALO_ALPHA = 0.9;
+    function glowOf(i) { const deposit = S.bodies[i].deposit; return deposit && !ghostBody(i) ? GLOW[deposit.evidence || ''] ?? 0 : 0; }
     // The deposit-hypothesis bodies found in each shell's inversion. Such a body lies at its model's
     // 90th percentile, almost the surface of that model's own shells, so the two are never drawn
     // opaque together: the shells go translucent while one of the bodies is shown.
@@ -237,6 +269,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     // coincidence volume, a body a deposit-hypotheses run ranked and a certain core are solid
     // whatever the opacity, so lowering it shows them inside the shells around them.
     const ENCLOSING_SHELL_ALPHA = 0.4, WIDEST_ALPHA = 0.2;
+    // The stencil bits of a frame (draw).
+    const MARKED = 1, HALO = 2, GLOWING = 4;
     // Shells of one inversion share faces: every solid of a model is cut where its resolved ground
     // ends by the same depth of investigation and ground, its chargeable classes are its
     // chargeable-threshold solid split in two, and a percentile level and a fixed one can lie a few
@@ -1224,6 +1258,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             canvas.width = w;
             canvas.height = h;
         }
+        gl.stencilMask(0xff);
         transparency.begin(w, h);
         backdrop.draw();
         gl.useProgram(prog);
@@ -1266,8 +1301,12 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         if (surf && reliefOnly)
             drapeBuffers(surf.shape);
         const groundOn = !!(surf && surf.shape.ib && (surf.tex || reliefOnly)), xray = transparency.supported && groundOn;
-        const mark = () => { if (!xray)
-            return; gl.enable(gl.STENCIL_TEST); gl.stencilFunc(gl.ALWAYS, 1, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE); };
+        // The stencil's bits: MARKED where something other than the ground is drawn, HALO where a
+        // glowing body's halo faces the eye unhidden by any solid in front of it, GLOWING where the body
+        // itself is drawn; each pass writes its own bit alone.
+        const stencil = transparency.supported;
+        const mark = () => { if (!stencil)
+            return; gl.enable(gl.STENCIL_TEST); gl.stencilFunc(gl.ALWAYS, MARKED, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE); gl.stencilMask(MARKED); };
         function drawGround(alpha) {
             if (!groundOn)
                 return;
@@ -1352,13 +1391,65 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         // Bodies and geological surfaces take the shaded light (SceneShading: key, sky and ground in
         // linear colour), bodies alone a faint highlight, so a shell's dents and bulges read from any
         // side, and their quantity's stripes; outlines and grid lines keep the plain light.
-        const drawBody = (m, alpha, i) => { behind(GROUND_RANK - BODY_RANK[i]); gl.uniform1i(U.lit, 1); gl.uniform1f(U.gloss, SceneShading.BODY_GLOSS); gl.uniform1i(U.stripes, m.stripes ? 1 : 0); drawMesh(m, alpha, solid(m)); gl.uniform1f(U.gloss, 0); gl.uniform1i(U.stripes, 0); gl.uniform1i(U.lit, 0); behind(0); };
+        // A glowing deposit body is drawn unlit in its glow, its pixels marked GLOWING too.
+        const drawBody = (m, alpha, i) => {
+            behind(GROUND_RANK - BODY_RANK[i]);
+            const g = alpha >= 1 ? glowOf(i) : 0;
+            if (g > 0) {
+                gl.uniform1i(U.unlit, 1);
+                gl.uniform3f(U.glow, g, 0, m.outward ?? 1);
+                if (stencil) {
+                    gl.stencilFunc(gl.ALWAYS, MARKED | GLOWING, 0xff);
+                    gl.stencilMask(MARKED | GLOWING);
+                }
+            }
+            else {
+                gl.uniform1i(U.lit, 1);
+                gl.uniform1f(U.gloss, SceneShading.BODY_GLOSS);
+            }
+            gl.uniform1i(U.stripes, m.stripes ? 1 : 0);
+            drawMesh(m, alpha, solid(m));
+            gl.uniform1f(U.gloss, 0);
+            gl.uniform1i(U.stripes, 0);
+            gl.uniform1i(U.lit, 0);
+            if (g > 0) {
+                gl.uniform1i(U.unlit, 0);
+                gl.uniform3f(U.glow, 0, 0, 0);
+                mark();
+            }
+            behind(0);
+        };
+        // The halos of the glowing bodies shown, drawn where the stencil allows (the glow pass below).
+        const halos = stencil ? meshes.map((m, i) => ({ m, i, g: visible[i] && bodyOpacity(i) >= 1 ? glowOf(i) : 0 })).filter(h => h.g > 0 && h.m.count) : [];
+        const drawHalo = (h, alpha) => {
+            const out = h.m.outward ?? 1;
+            gl.uniform1f(U.inflate, HALO_PX * out);
+            gl.uniform3f(U.glow, h.g, 1, out);
+            gl.uniform1i(U.unlit, 1);
+            drawMesh(h.m, alpha, solid(h.m));
+            gl.uniform1f(U.inflate, 0);
+            gl.uniform3f(U.glow, 0, 0, 0);
+            gl.uniform1i(U.unlit, 0);
+        };
         gl.uniform1i(transparencyPass, 0);
         gl.disable(gl.BLEND);
         gl.depthMask(true);
         mark();
         meshes.forEach((m, i) => { if (visible[i] && bodyOpacity(i) >= 1 && !ghostBody(i))
             drawBody(m, 1, i); });
+        // Where each halo faces the eye with no solid in front of it, the stencil is marked HALO; the
+        // halo is drawn there after the ground, so it lies over the ground around a body beneath it as
+        // the body shows through the ground, and never over a solid nearer the eye.
+        if (halos.length) {
+            gl.stencilFunc(gl.ALWAYS, HALO, 0xff);
+            gl.stencilMask(HALO);
+            gl.colorMask(false, false, false, false);
+            gl.depthMask(false);
+            halos.forEach(h => drawHalo(h, 1));
+            gl.colorMask(true, true, true, true);
+            gl.depthMask(true);
+            mark();
+        }
         const drawTextured = (m) => { if (!texturedVisible[m.toggle] || !m.tex || !m.count)
             return; gl.uniform1i(U.useTex, 1); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, m.tex); gl.uniform1i(U.tex, 0); gl.uniform1f(U.alpha, m.alpha); gl.bindBuffer(gl.ARRAY_BUFFER, m.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.nb); gl.enableVertexAttribArray(A.n); gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.uvb); gl.enableVertexAttribArray(A.uv); gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, 0, 0); gl.uniform2f(U.pad, m.pad[0], m.pad[1]); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib); gl.drawElements(gl.TRIANGLES, m.count, m.type, 0); gl.uniform2f(U.pad, 0, 0); };
         // A dug trench is drawn opaque and only from inside, its faces wound to face into the channel:
@@ -1398,7 +1489,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             gl.vertexAttrib2f(A.uv, 0, 0);
             // The see-through ground last, over the pixels the stencil marks.
             if (xray) {
-                gl.stencilFunc(gl.EQUAL, 1, 0xff);
+                gl.stencilFunc(gl.EQUAL, MARKED, MARKED);
                 gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
             }
             drawGround(xray ? groundOverSolids * imageOpacity : 1);
@@ -1415,7 +1506,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             gl.depthFunc(gl.LESS);
             gl.colorMask(true, true, true, true);
             gl.depthMask(true);
-            gl.stencilFunc(gl.EQUAL, 0, 0xff);
+            gl.stencilFunc(gl.EQUAL, 0, MARKED);
             gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
             gl.uniform1i(transparencyPass, 3);
             gl.disable(gl.BLEND);
@@ -1424,6 +1515,24 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             drawGround(1);
             gl.disable(gl.POLYGON_OFFSET_FILL);
             gl.disable(gl.STENCIL_TEST);
+        }
+        // The halos, added to the picture where they face the eye outside their bodies, untested for
+        // depth: the stencil has already left out what lies in front of them.
+        if (halos.length) {
+            gl.enable(gl.STENCIL_TEST);
+            gl.stencilFunc(gl.EQUAL, HALO, HALO | GLOWING);
+            gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+            gl.stencilMask(0);
+            gl.uniform1i(transparencyPass, 0);
+            gl.disable(gl.DEPTH_TEST);
+            gl.depthMask(false);
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+            halos.forEach(h => drawHalo(h, HALO_ALPHA));
+            gl.enable(gl.DEPTH_TEST);
+            gl.depthMask(true);
+            gl.disable(gl.STENCIL_TEST);
+            gl.stencilMask(0xff);
         }
         gl.uniform1i(transparencyPass, 0);
         gl.depthMask(true);
@@ -2003,7 +2112,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         if (holes.some(o => o.kind === 'proposed'))
             html += group('layers-proposed', 'Proposed drill holes', areaGroups('layers-proposed', proposedRows));
         // The bodies a deposit-hypotheses run ranked follow, each area's in their rank order, every one
-        // a tick of its own, shown when the page opens where the view opens it (scene_deposits.OPENING_RULE).
+        // a tick of its own, every one shown when the page opens (scene_deposits.OPENING_RULE).
         const depositRows = (area) => S.bodies.map((bd, i) => ({ bd, i })).filter(({ bd }) => bd.deposit && inArea(bd, area))
             .sort((a, b) => a.bd.deposit.rank - b.bd.deposit.rank || a.i - b.i).map(({ bd, i }) => {
             const c = bd.colour.map(v => Math.round(v * 255));
@@ -2263,10 +2372,30 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         const coincident = meshes.filter((_, i) => visible[i] && isCoincidence(i));
         if (coincident.length)
             html += `<div class="entry"><span class="sw" style="background:rgb(${rgb(coincident[0].colour).join(',')})"></span>${escapeHTML(say('Magnetic and chargeable coincidence'))} (${coincident.length})<div><small>${escapeHTML(say('Drawn solid: lower Shell opacity, under Display, to see them inside the shells.'))}</small></div></div>`;
-        // The deposit bodies shown share one entry: each is named by its label above it.
-        const deposits = meshes.filter((_, i) => visible[i] && isDeposit(i));
-        if (deposits.length)
-            html += `<div class="entry"><span class="sw" style="background:rgb(${rgb(deposits[0].colour).join(',')})"></span>${escapeHTML(say('Deposit-hypothesis bodies'))} (${deposits.length})<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model and that model's relative weight. Drawn solid, the shells of their inversions translucent around them."))}</small></div></div>`;
+        // The deposit bodies shown share one entry, a row for each leading deposit model among them in
+        // its colour and glowing, and one for those barren ground leads, dim grey; each body is named by
+        // its label above it.
+        const deposits = meshes.map((m, i) => ({ m, i })).filter(({ i }) => visible[i] && isDeposit(i));
+        if (deposits.length) {
+            const css = (colour) => `rgb(${rgb(colour).join(',')})`, models = new Map(), barren = { colour: null, count: 0 };
+            deposits.forEach(({ m, i }) => {
+                const deposit = S.bodies[i].deposit;
+                if (deposit.evidence === 'barren') {
+                    barren.colour = m.colour;
+                    barren.count++;
+                    return;
+                }
+                const key = deposit.leading?.model || '', row = models.get(key) || { colour: m.colour, label: deposit.leading?.label || 'no deposit model ranked', count: 0, glows: false };
+                row.count++;
+                row.glows ||= glowOf(i) > 0;
+                models.set(key, row);
+            });
+            html += `<div class="entry"><b>${escapeHTML(say('Deposit-hypothesis bodies'))} (${deposits.length})</b>`
+                + [...models.values()].map(row => `<div><span class="sw${row.glows ? ' glow' : ''}" style="background:${css(row.colour)};--glow:${css(row.colour)}"></span>${escapeHTML(say(row.label))} (${row.count})</div>`).join('')
+                + (barren.colour ? `<div><span class="sw" style="background:${css(barren.colour)}"></span>${escapeHTML(say('Barren ground ranked first: dim grey, no glow'))} (${barren.count})</div>` : '')
+                + `<div><small>${escapeHTML(say("Glow by the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995): none below 3, faint from 3 to 20 (positive), bright from 20 to 150 (strong), brightest above 150 (very strong)."))}</small></div>`
+                + `<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model and that model's relative weight. Drawn solid, the shells of their inversions translucent around them."))}</small></div></div>`;
+        }
         const certain = (kind) => meshes.find((_, i) => visible[i] && S.bodies[i].certainty === kind);
         if (certain('core') || certain('widest')) {
             const swatch = (m) => m ? `<span class="sw" style="background:rgb(${rgb(m.colour).join(',')})"></span>` : '';

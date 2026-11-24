@@ -1,6 +1,7 @@
 """A licence's deposit hypotheses in its 3-D view: the bodies a deposit-hypotheses run ranked,
-drawn from the view's own models and opened where their evidence is strong, and a deposit-maps
-run's rasters as hidden ground images."""
+drawn from the view's own models, every one shown when the page opens, in its leading deposit
+model's colour and glowing as strongly as its evidence, and a deposit-maps run's rasters as
+hidden ground images."""
 
 from __future__ import annotations
 
@@ -55,24 +56,12 @@ def _hypotheses(tmp_path: Path, magnetic: Path, chargeable: Path) -> Path:
     )
 
 
-#: The opening threshold the test view declares: the chargeable body's drafted evidence gives a
-#: Bayes factor of 4.2, short of the standard's 20.
-OPENING = 4.0
-
-
 def _spec(tmp_path: Path) -> Path:
-    """The test licence's view, its deposit bodies opening at ``OPENING``."""
+    """The test licence's view."""
 
     from tests.test_interpretation_scene import _spec as licence_spec
 
-    spec = licence_spec(tmp_path)
-    declared = json.loads(spec.read_text(encoding="utf-8"))
-    declared["deposit_body_opening_bayes_factor"] = OPENING
-    declared["standard_exceptions"]["deposit_body_opening_bayes_factor"] = (
-        "the synthetic run's drafted evidence gives a factor of 4.2"
-    )
-    spec.write_text(json.dumps(declared), encoding="utf-8")
-    return spec
+    return licence_spec(tmp_path)
 
 
 def _view(tmp_path: Path, **runs) -> tuple[dict, Path]:
@@ -91,14 +80,13 @@ def _view(tmp_path: Path, **runs) -> tuple[dict, Path]:
     return facts, tmp_path / "out"
 
 
-def test_the_view_draws_the_ranked_bodies_and_opens_where_the_evidence_reaches_its_threshold(
-    tmp_path,
-):
-    """Each body the run ranked is drawn from the view's own model, near white and solid, with
-    its rank in its area, the run's ranking of the deposit models and its source; the body whose
-    leading deposit model reaches the view's Bayes factor and leads it opens shown, the one the
-    run ranks barren ground first for hidden, and the view records the rule with its threshold,
-    the ranks and what it drew."""
+def test_the_view_draws_every_ranked_body_shown_in_its_leading_models_colour(tmp_path):
+    """Each body the run ranked is drawn from the view's own model, solid, with its rank in its
+    area, the run's ranking of the deposit models and its source, and every one opens shown: the
+    chargeable body in its leading model's (the porphyry's) colour with positive evidence (a
+    Bayes factor of 4.2), the magnetic body, which the run ranks barren ground first for, dim
+    grey; the view records the opening and glow rules, the ranks, each body's band and what it
+    drew."""
 
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from mining_pipeline.core.datasets.scientific_scene import decode_display_surface
@@ -106,6 +94,7 @@ def test_the_view_draws_the_ranked_bodies_and_opens_where_the_evidence_reaches_i
     from mining_pipeline.products.scene_deposits import (
         DEPOSIT_METHOD,
         DEPOSIT_NOTE,
+        GLOW_RULE,
         OPENING_RULE,
         SHELL_RULE,
     )
@@ -114,30 +103,32 @@ def test_the_view_draws_the_ranked_bodies_and_opens_where_the_evidence_reaches_i
     facts, out = _view(tmp_path)
     record = facts["deposit_hypotheses"]
     assert facts["runs"]["deposit_hypotheses"] == record["run"] == "hypotheses"
-    assert record["rule"] == OPENING_RULE.format("4") and record["bodies"] == 2
-    assert record["opening_bayes_factor"] == OPENING
-    assert "at least 4 and the run ranks a deposit model" in record["rule"]
-    assert sorted(record["drawn"]) == ["ip IP3D-01", "mag G01-SCALAR-01"]
-    assert record["shown"] == ["ip IP3D-01"] and record["not_drawn"] == {}
+    assert record["rule"] == OPENING_RULE and record["bodies"] == 2
+    assert record["glow_rule"] == GLOW_RULE and "opening_bayes_factor" not in record
+    assert sorted(record["drawn"]) == sorted(record["shown"]) == ["ip IP3D-01", "mag G01-SCALAR-01"]
+    assert record["not_drawn"] == {}
+    assert record["evidence"] == {"ip IP3D-01": "positive", "mag G01-SCALAR-01": "barren"}
     ranks = {item["target"]: item for item in record["ranks"]}
-    assert ranks["ip IP3D-01"] == {
-        "target": "ip IP3D-01", "area": "Block", "rank": 1, "ranked": 2, "shown": True
-    }  # fmt: skip
-    assert ranks["mag G01-SCALAR-01"]["rank"] == 2 and not ranks["mag G01-SCALAR-01"]["shown"]
-    assert facts["layers"]["deposit_bodies"] == 2 and facts["layers"]["deposit_bodies_shown"] == 1
+    assert ranks["ip IP3D-01"] == {"target": "ip IP3D-01", "area": "Block", "rank": 1, "ranked": 2}
+    assert ranks["mag G01-SCALAR-01"]["rank"] == 2
+    assert facts["layers"]["deposit_bodies"] == facts["layers"]["deposit_bodies_shown"] == 2
 
     scene = read_scene_payload(out / facts["html"])
     bodies = {body["deposit"]["target"]: body for body in scene["bodies"] if "deposit" in body}
     chargeable, magnetic = bodies["ip IP3D-01"], bodies["mag G01-SCALAR-01"]
-    white = color_ramps.hex_to_rgb(color_ramps.DEPOSIT_BODY_COLOUR)
+    porphyry = color_ramps.hex_to_rgb(color_ramps.DEPOSIT_MODEL_COLOURS["porphyry_cu_mo"])
+    assert chargeable["colour"] == pytest.approx(porphyry)
+    assert magnetic["colour"] == pytest.approx(
+        color_ramps.hex_to_rgb(color_ramps.DEPOSIT_BARREN_COLOUR)
+    )
     for body in bodies.values():
-        assert body["colour"] == pytest.approx(white)
+        assert body["visible_default"] is True
         assert body["scope_area"] == "Block" and body["scope_method"] == DEPOSIT_METHOD
         assert body["run_id"] == "hypotheses" and body["decision_use"] == "eligible"
         assert body["surface_smoothing"]["refine"] == 2
         assert body["surface_smoothing"]["taubin_iterations"] == 0
-    assert chargeable["visible_default"] is True and magnetic["visible_default"] is False
     deposit = chargeable["deposit"]
+    assert deposit["evidence"] == "positive" and magnetic["deposit"]["evidence"] == "barren"
     assert (deposit["rank"], deposit["ranked"], deposit["method"]) == (1, 2, "electrical")
     assert deposit["model"] == "ip: IP_3D:IP3D" and deposit["body"] == "IP3D-01"
     assert deposit["cells"] == 4 * 12 * 7 and deposit["volume_m3"] == pytest.approx(336 * CELL**3)
@@ -155,14 +146,14 @@ def test_the_view_draws_the_ranked_bodies_and_opens_where_the_evidence_reaches_i
     # crossing between their centres and the weak ground around them.
     points, _faces = decode_display_surface(magnetic)
     assert 125.0 < float(np.ptp(points[:, 0])) < 150.0
-    assert DEPOSIT_NOTE.format("4") in scene["scene_notes"]
+    assert DEPOSIT_NOTE in scene["scene_notes"]
     # Each shell of a body's inversion names the body, which draws it translucent while shown;
-    # the view opens with the chargeable body shown, so its inversion's shells open translucent.
+    # the view opens with both bodies shown, so both inversions' shells open translucent.
     assert record["shell_rule"] == SHELL_RULE
     assert record["inversions"] == {
         "ip IP3D-01": "ip: IP_3D", "mag G01-SCALAR-01": "mag: block_GROUND_B01"
     }  # fmt: skip
-    assert record["translucent_at_opening"] == ["ip: IP_3D"]
+    assert record["translucent_at_opening"] == ["ip: IP_3D", "mag: block_GROUND_B01"]
     shells = [body for body in scene["bodies"] if "deposit" not in body]
     for shell in shells:
         named = chargeable if shell["scope"].startswith("ip: ") else magnetic
@@ -209,15 +200,15 @@ def test_a_body_the_view_cannot_find_as_the_run_scored_it_is_not_drawn_and_said_
     )
 
 
-def test_a_body_opens_where_its_leading_deposit_model_reaches_strong_evidence():
+def test_bodies_are_ranked_in_their_areas_and_banded_by_their_evidence():
     """Bodies are ranked within the area the run assigned them to, the bodies of no area among
     themselves, by their leading deposit model's Bayes factor against barren ground, equal
-    factors sharing a rank. A body opens shown where that factor reaches the threshold (20,
-    where Kass and Raftery's strong evidence begins) and the run ranks a deposit model, not
-    barren ground, first for it, whatever its rank: an area opens with as many bodies as reach
-    it, or none."""
+    factors sharing a rank. Each glows by the band its factor falls in on the scale of Kass and
+    Raftery (1995): below 3 none, 3 to 20 positive, 20 to 150 strong, above 150 very strong, a
+    factor at a bound up to rounding in the band above it; a body the run ranks barren ground
+    first for is barren, however strong its leading deposit model."""
 
-    from mining_pipeline.products.scene_deposits import ranked_bodies
+    from mining_pipeline.products.scene_deposits import evidence_band, ranked_bodies
 
     frame = pd.DataFrame(
         [
@@ -235,42 +226,39 @@ def test_a_body_opens_where_its_leading_deposit_model_reaches_strong_evidence():
         ],
         columns=["target", "area", "top_model", "leading_bayes_factor"],
     )
-    ranked = ranked_bodies(frame, "barren", 20.0)
-    assert {key: (ranked[key]["rank"], ranked[key]["shown"]) for key in ranked} == {
-        "a1": (1, True), "a5": (2, False), "a2": (3, True), "a3": (3, True), "a4": (5, False),
-        "b1": (1, False), "b2": (2, False), "n1": (1, True), "n2": (2, False),
+    ranked = ranked_bodies(frame)
+    assert {key: ranked[key]["rank"] for key in ranked} == {
+        "a1": 1, "a5": 2, "a2": 3, "a3": 3, "a4": 5, "b1": 1, "b2": 2, "n1": 1, "n2": 2,
     }  # fmt: skip
     assert ranked["n2"]["area"] is None and ranked["a1"]["ranked"] == 5
-    # The threshold is the view's: below a4's factor, a4 opens too; barren ground first still
-    # keeps a5 hidden however low it is.
-    lowered = ranked_bodies(frame, "barren", 19.0)
-    assert lowered["a4"]["shown"] is True and lowered["a5"]["shown"] is False
+    bands = {
+        factor: evidence_band(factor, False)
+        for factor in (None, float("nan"), 0.5, 2.99, 3.0, 19.9, 20.0 * (1 - 1e-12), 149.0, 150.0, 151.0)
+    }  # fmt: skip
+    assert list(bands.values()) == [
+        "weak", "weak", "weak", "weak", "positive", "positive", "strong", "strong",
+        "very strong", "very strong",
+    ]  # fmt: skip
+    assert evidence_band(58.0, True) == "barren"
 
 
-def test_the_view_opens_deposit_bodies_at_the_standard_s_bayes_factor_unless_it_says_why(
-    tmp_path,
-):
-    """The threshold is the processing standard's, 20; a licence's view takes another only with
-    its reason under ``standard_exceptions``."""
+def test_no_opening_threshold_is_declared_or_taken(tmp_path):
+    """Every body opens shown, so the view has no opening Bayes factor: the processing standard
+    declares none, and a view that declares one is refused."""
 
     from mining_pipeline.core.processing_standard import read_specification
     from mining_pipeline.engine.workflows.interpretation_scene import SceneSpec
     from tests.test_interpretation_scene import _spec as licence_spec
 
+    standard = Path(__file__).parents[1] / "config/methodology/processing_standard.json"
+    assert "deposit_body_opening_bayes_factor" not in standard.read_text(encoding="utf-8")
     path = licence_spec(tmp_path)
-
-    def read() -> SceneSpec:
-        return SceneSpec.model_validate(read_specification(path, "interpretation.scene"))
-
-    assert read().deposit_body_opening_bayes_factor == 20.0
     declared = json.loads(path.read_text(encoding="utf-8"))
     declared["deposit_body_opening_bayes_factor"] = 10.0
-    path.write_text(json.dumps(declared), encoding="utf-8")
-    with pytest.raises(ValueError, match="deposit_body_opening_bayes_factor"):
-        read()
     declared["standard_exceptions"]["deposit_body_opening_bayes_factor"] = "a reason"
     path.write_text(json.dumps(declared), encoding="utf-8")
-    assert read().deposit_body_opening_bayes_factor == 10.0
+    with pytest.raises(ValueError, match="deposit_body_opening_bayes_factor"):
+        SceneSpec.model_validate(read_specification(path, "interpretation.scene"))
 
 
 def test_the_deposit_maps_are_hidden_ground_images_on_their_own_scales(tmp_path):
@@ -396,47 +384,39 @@ def test_the_operation_takes_both_runs_as_run_folders_and_passes_its_run_id(tmp_
     assert seen["deposit_maps_run"] == tmp_path / "maps"
 
 
-def test_the_deposit_body_colour_stands_apart_from_every_solid_hole_and_trench():
-    """Near white lies far (CIEDE2000) from every shell colour, the coincidence blue, the
-    drilled traces, the proposed holes' classes and the trench and survey colours."""
+def test_every_deposit_model_has_a_colour_of_its_own():
+    """Every deposit model of the catalogue but barren ground has a colour, Kelly's colours of
+    maximum contrast, at least 11.8 CIEDE2000 from one another; the dim grey of a body barren
+    ground leads lies far from them all. A model without a colour is refused."""
 
+    from itertools import combinations
+
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.scene_deposits import body_colour
+
+    catalogue = json.loads(
+        (Path(__file__).parents[1] / "config/methodology/deposit_models.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    models = set(catalogue["models"]) - {"barren_lithology"}
+    assert set(color_ramps.DEPOSIT_MODEL_COLOURS) == models
+    colours = [
+        color_ramps.hex_to_rgb(value) for value in color_ramps.DEPOSIT_MODEL_COLOURS.values()
+    ]
+    assert min(_distance(a, b) for a, b in combinations(colours, 2)) > 11.7
+    grey = color_ramps.hex_to_rgb(color_ramps.DEPOSIT_BARREN_COLOUR)
+    assert min(_distance(grey, colour) for colour in colours) > 25
+    assert body_colour("porphyry_cu_mo", True) == grey
+    with pytest.raises(ValueError, match="no colour"):
+        body_colour("unknown_model", False)
+
+
+def _distance(first, second) -> float:
     from skimage.color import deltaE_ciede2000, rgb2lab
 
-    from mining_pipeline.core.drilling.hole_support import TRENCH_COLOUR
-    from mining_pipeline.products import color_ramps
-    from mining_pipeline.products.scene_compose import (
-        SHELL_PALETTES,
-        SHELL_POSITIONS,
-        widest_colour,
-    )
-
-    def distance(colour) -> float:
-        lab = [
-            rgb2lab(np.asarray(item, float).reshape(1, 1, 3)).reshape(3) for item in (white, colour)
-        ]
-        return float(deltaE_ciede2000(*lab))
-
-    white = color_ramps.hex_to_rgb(color_ramps.DEPOSIT_BODY_COLOUR)
-    for quantity, (pair, fixed) in SHELL_POSITIONS.items():
-        palette = color_ramps.palette_of(SHELL_PALETTES.get(quantity, quantity))
-        shells = [color_ramps.sample(palette, t) for t in (*pair, *fixed)]
-        assert min(distance(colour) for colour in shells) > 30, quantity
-        assert min(distance(widest_colour(colour)) for colour in shells) > 20, quantity
-    for colour in (
-        color_ramps.COINCIDENCE_COLOUR,
-        color_ramps.DRILL_TRACE_COLOUR,
-        *color_ramps.PROPOSED_HOLE_COLOURS.values(),
-        *color_ramps.PROPOSED_TRENCH_COLOURS,
-    ):
-        assert distance(color_ramps.hex_to_rgb(colour)) > 30, colour
-    assert distance(TRENCH_COLOUR) > 30
-    assert (
-        min(
-            distance(color_ramps.hex_to_rgb(item))
-            for item in color_ramps.PROPOSED_SURVEY_COLOURS.values()
-        )
-        > 20
-    )
+    lab = [rgb2lab(np.asarray(item, float).reshape(1, 1, 3)).reshape(3) for item in (first, second)]
+    return float(deltaE_ciede2000(*lab))
 
 
 #: Run in the page before its first frame: the tree, the opening, a label, the legend and the
@@ -471,14 +451,14 @@ window.addEventListener('load',()=>setTimeout(()=>{
 """
 
 
-def test_the_page_lists_the_bodies_by_rank_opens_the_strong_and_describes_each(tmp_path):
+def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp_path):
     """In the page the bodies are listed under Deposit hypotheses, not among the inversions, by
-    rank with their leading model and weight; the body whose evidence reaches the view's
-    threshold is shown, solid and labelled by its rank and its leading model's short name (the
-    full name and weight its label's hover), inside its inversion's translucent shells, the other
-    a tick away; the legend names them, and a
-    body's details give its rank, the run's ranking with Bayes factors and weights, and the model
-    it was drawn from."""
+    rank with their leading model and weight; every body is shown when the page opens, solid and
+    labelled by its rank and its leading model's short name (the full name and weight its label's
+    hover), inside its inversion's translucent shells; the legend names the leading models shown,
+    the bodies barren ground leads and the glow's bands, and a body's details give its rank, its
+    band of evidence, the run's ranking with Bayes factors and weights, and the model it was drawn
+    from."""
 
     from tests.helpers.browser import before_first_draw, browser_result, require_browser
 
@@ -493,30 +473,37 @@ def test_the_page_lists_the_bodies_by_rank_opens_the_strong_and_describes_each(t
     assert result["group"] == "Deposit hypotheses"
     assert result["rows"][0].startswith("#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.64")
     assert result["rows"][1].startswith("#2 G01-SCALAR-01 · Cu(-Au-Mo) skarn · weight 0.03")
-    assert [checked for _, checked in result["ticks"]] == [True, False]
+    assert [checked for _, checked in result["ticks"]] == [True, True]
     assert result["inGeophysics"] == []
-    assert result["visible"] == [True, False] and result["opacity"] == 1
-    # The chargeable body opens solid inside its inversion's shells, shown and translucent; the
-    # hidden magnetic body leaves its shells as they are. Showing a body draws its inversion's
-    # shells translucent, and hiding it draws them opaque again.
+    assert result["visible"] == [True, True] and result["opacity"] == 1
+    # Both bodies open solid inside their inversions' shells, shown and translucent. Hiding a body
+    # draws its inversion's shells opaque again.
     shown, chargeable, magnetic = result["opening"]
     assert chargeable and magnetic and all(shown)
-    assert chargeable == [pytest.approx(0.4)] * len(chargeable) and set(magnetic) == {1}
-    assert result["magneticAfter"] == [pytest.approx(0.4)] * len(magnetic)
+    assert chargeable == [pytest.approx(0.4)] * len(chargeable)
+    assert magnetic == [pytest.approx(0.4)] * len(magnetic)
+    assert result["after"] is False and result["magneticAfter"] == [1] * len(magnetic)
     assert result["chargeableAfter"] == [False, [1] * len(chargeable)]
-    assert result["labels"] == [
-        ["#1 Porphyry Cu-Mo", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.64"]
+    assert sorted(result["labels"]) == [
+        ["#1 Porphyry Cu-Mo", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.64"],
+        ["#2 Cu skarn", "#2 G01-SCALAR-01 · Cu(-Au-Mo) skarn · weight 0.03"],
     ]
-    assert "Deposit-hypothesis bodies (1)" in result["legend"]
+    for words in (
+        "Deposit-hypothesis bodies (2)",
+        "Porphyry Cu-Mo(-Au) stockwork (1)",
+        "Barren ground ranked first: dim grey, no glow (1)",
+        "none below 3, faint from 3 to 20 (positive), bright from 20 to 150 (strong)",
+    ):
+        assert words in result["legend"], (words, result["legend"])
     for words in (
         "Deposit-hypothesis body",
         "1 of 2 in its area",
         "Bayes factor against barren ground",
         "4.2",
         "0.64",
+        "positive, a Bayes factor of 3 to 20: faint glow",
         "reference (1)",
         "ip: IP_3D:IP3D",
         "hypotheses",
     ):
         assert words in result["details"], words
-    assert result["after"] is True

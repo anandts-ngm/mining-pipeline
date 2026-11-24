@@ -219,6 +219,14 @@ const SceneInspection = (() => {
         return {title: shellName(body), subtitle: "Magnetic and chargeable coincidence", rows,
             sections: [{title: "Magnetic body", open: true, rows: side(magnetic, 4)}, {title: "Chargeable body", open: true, rows: side(chargeable, 2)}, {title: "Location", rows: location}]};
     }
+    // What a deposit-hypothesis body's band of evidence says, and how the view draws it.
+    const EVIDENCE_WORDS: Record<string, string> = {
+        barren: "barren ground ranked first: dim grey, no glow",
+        weak: "a Bayes factor below 3, not worth more than a bare mention: no glow",
+        positive: "positive, a Bayes factor of 3 to 20: faint glow",
+        strong: "strong, a Bayes factor of 20 to 150: bright glow",
+        "very strong": "very strong, a Bayes factor above 150: brightest glow",
+    };
     // The kind of inventory body a deposit-hypotheses run ranked.
     const DEPOSIT_SOURCES: Record<string, string> = {magnetic: "Magnetic body", electrical: "Chargeable body"};
     // A body a deposit-hypotheses run ranked: its rank in its area, how the run ranks the deposit
@@ -230,8 +238,8 @@ const SceneInspection = (() => {
             ["Leading deposit model", lead ? say(lead.label) : say("None")]];
         if (lead) rows.push(["Bayes factor against barren ground", lead.factor_text], ["Relative weight", lead.relative_weight.toFixed(2)]);
         if (d.top) rows.push(["Ranked first", say(d.top.label)]);
-        rows.push(["Barren ground's relative weight", finite(d.barren_weight) ? d.barren_weight.toFixed(2) : say("Unknown")],
-            ["When the page opens", say(d.shown ? "Shown: ranked first in its area, a deposit model above barren ground" : "Hidden")]);
+        rows.push(["Barren ground's relative weight", finite(d.barren_weight) ? d.barren_weight.toFixed(2) : say("Unknown")]);
+        if (d.evidence) rows.push(["Evidence (Kass and Raftery, 1995)", say(EVIDENCE_WORDS[d.evidence])]);
         const ranking: DetailSection = {title: "Deposit models", open: true, table: {
             columns: [["rank", "Rank"], ["model", "Model"], ["factor", "Bayes factor against barren ground"], ["weight", "Relative weight"]],
             records: d.models.map(item => ({rank: item.rank, model: say(item.label), factor: item.barren ? say("reference (1)") : item.factor_text, weight: item.relative_weight.toFixed(2)}))}};

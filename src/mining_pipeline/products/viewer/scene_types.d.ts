@@ -183,7 +183,10 @@ type SceneDeposit = {
     /** Its rank among the bodies of its area, by its leading deposit model's Bayes factor. */
     rank: number;
     ranked: number;
-    shown: boolean;
+    /** The band of evidence its leading deposit model's Bayes factor against barren ground falls
+        in (scene_deposits.evidence_band), which sets its glow: ``barren`` where the run ranks
+        barren ground first, ``weak`` below 3. */
+    evidence?: 'barren' | 'weak' | 'positive' | 'strong' | 'very strong';
     /** The kind of body the inventory drew: ``magnetic``, or ``electrical`` (chargeable). */
     method: string;
     model: string;

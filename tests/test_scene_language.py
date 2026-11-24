@@ -311,9 +311,8 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
     )
     assert facts["layers"]["pxrf_tracks"]["offered"] == ["Cu"]
     assert facts["layers"]["coincidence_volumes"] == 1 and facts["layers"]["certainty_shells"]
-    # The ranked body's drafted evidence falls short of the standard's opening Bayes factor, so
-    # neither body opens shown; the checks switch every layer on before reading the page.
-    assert facts["layers"]["deposit_bodies"] == 2 and facts["layers"]["deposit_bodies_shown"] == 0
+    # Every deposit body opens shown; the checks switch every layer on before reading the page.
+    assert facts["layers"]["deposit_bodies"] == facts["layers"]["deposit_bodies_shown"] == 2
     scene = read_scene_payload(out / facts["html"])
     assert {body["quantity"] for body in scene["bodies"]} >= {
         "susceptibility",

@@ -98,7 +98,7 @@ def write_scene_html(
         points[:, 2] += elevation_shift
         all_points.append(points)
         level_kind = str(body.get("level_kind") or "percentile")
-        colour = shell_colour(
+        colour = body.get("display_colour") or shell_colour(
             body.get("quantity"),
             body.get("percentile"),
             index,
@@ -456,17 +456,14 @@ def shell_colour(
     resistivity viridis. The core of a percentile
     pair sits beyond its halo, toward the end of the palette its quantity's anomaly lies at;
     absolute cutoffs step along it by ``rank``. A coincidence of a magnetic and a chargeable body
-    takes ``color_ramps.COINCIDENCE_COLOUR`` and a deposit-hypotheses body
-    ``color_ramps.DEPOSIT_BODY_COLOUR``. A quantity without a palette position takes the
+    takes ``color_ramps.COINCIDENCE_COLOUR`` (a deposit-hypotheses body brings its own,
+    ``display_colour``). A quantity without a palette position takes the
     categorical palette by ``index``."""
 
     from mining_pipeline.products import color_ramps
 
     key = str(quantity or "").casefold()
-    fixed = {
-        "coincidence": color_ramps.COINCIDENCE_COLOUR,
-        DEPOSIT_QUANTITY: color_ramps.DEPOSIT_BODY_COLOUR,
-    }
+    fixed = {"coincidence": color_ramps.COINCIDENCE_COLOUR}
     if key in fixed:
         return color_ramps.hex_to_rgb(fixed[key])
     positions = SHELL_POSITIONS.get(key)
