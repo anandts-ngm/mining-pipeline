@@ -4,10 +4,13 @@ Read from the run's own records: the persistence each cell reached (``Target_Mod
 target and undecided volumes (``Target_Regions.csv``, ``Undecided_Regions.csv``), the rule that
 decided them (``Target_Summary.json``), what the search did with each volume
 (``Search_Coverage.csv``), its programme (``Drill_Programme.csv``) and its trenches
-(``Designs_Summary.json``). The drill package's page saying why no hole was designed, the empty
-valuation of ``drilling.hole-value`` and the 3-D view's note all say it from here, so they say
-the same thing; the trench package's page saying why no trench was designed takes its sentences
-on the persistence and the undecided volumes from here too. Nothing is recalculated.
+(``Designs_Summary.json``). A programme of near-miss or best exploration holes
+(``hole_tiers``) holds no target hole: the run is said to have designed no target hole, and the
+tier of the holes it proposes instead is named. The drill package's page saying why no hole was
+designed, the empty valuation of ``drilling.hole-value`` and the 3-D view's note all say it from
+here, so they say the same thing; the trench package's page saying why no trench was designed
+takes its sentences on the persistence and the undecided volumes from here too. Nothing is
+recalculated.
 """
 
 from __future__ import annotations
@@ -47,10 +50,14 @@ def why_no_hole(folder: Path, spec: dict[str, Any] | None = None) -> dict[str, A
 
     ``spec`` is the specification the run was made with, its ``Operation_Native_Spec.json``
     where it is not given (a variant takes its overrides in it). Returns ``designed`` (whether
-    the programme holds a hole), ``statement`` (one sentence), ``reasons`` (one sentence per
-    finding), the persistence the area reached against its bar, each target volume with what
-    the search made of it, and the undecided volumes.
+    the programme holds a target hole), ``proposed_tier`` and ``proposed`` (the tier and ids of
+    the near-miss or best exploration holes proposed instead, None and empty where none),
+    ``statement`` (one sentence), ``reasons`` (one sentence per finding), the persistence the area
+    reached against its bar, each target volume with what the search made of it, and the
+    undecided volumes.
     """
+
+    from mining_pipeline.core.drilling.hole_tiers import TARGET, tier_of
 
     folder = Path(folder)
     if spec is None:
@@ -107,8 +114,20 @@ def why_no_hole(folder: Path, spec: dict[str, Any] | None = None) -> dict[str, A
                 "trench_reason": trench.get("reason", ""),
             }
         )
+    tiers = (
+        [tier_of(value) for value in programme["tier"]]
+        if "tier" in programme
+        else [TARGET] * len(programme)
+    )
+    others = [
+        str(hole)
+        for hole, tier in zip(programme.get("drill_hole_id", []), tiers, strict=False)
+        if tier != TARGET
+    ]
     record = {
-        "designed": bool(len(programme)),
+        "designed": TARGET in tiers,
+        "proposed_tier": next((tier for tier in tiers if tier != TARGET), None),
+        "proposed": others,
         "persistence_threshold": bar,
         "minimum_cells": minimum_cells,
         "minimum_target_depth_m": depth,
@@ -130,23 +149,25 @@ def _statement(record: dict[str, Any]) -> str:
     regions = record["regions"]
     if record["designed"]:
         return "The calculation designed holes."
+    # A run that proposes near-miss or best exploration holes designed no target hole.
+    subject = "No target hole was designed" if record["proposed"] else "No hole was designed"
     if not regions:
         return (
-            "No hole was designed because the evidence outlines no target volume: no group of "
+            f"{subject} because the evidence outlines no target volume: no group of "
             f"{record['minimum_cells']} or more cells reached the persistence bar of "
             f"{record['persistence_threshold']:g}."
         )
     if all(region["status"] == "trench_target" for region in regions):
         names = ", ".join(region["region_id"] for region in regions)
         return (
-            f"No hole was designed because every target volume ({names}) lies too near the "
+            f"{subject} because every target volume ({names}) lies too near the "
             f"surface for a hole: each has fewer than {record['minimum_cells']} cells deeper "
             f"than the minimum target depth of {record['minimum_target_depth_m']:g} m, so it is "
             "tested by trenching."
         )
     return (
-        "No hole was designed: no target volume has a collar and path that meets the search's "
-        "limits, or each lies too near the surface for a hole."
+        f"{subject}: no target volume has a collar and path that meets the search's limits, or "
+        "each lies too near the surface for a hole."
     )
 
 

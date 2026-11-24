@@ -18,7 +18,6 @@ from shapely.ops import substring
 from mining_pipeline.core.drilling.package_scene import region_footprint
 from mining_pipeline.products import (
     color_ramps,
-    drill_package_surveys,
     drill_package_trenches,
     map_sheets,
     sheet_package,
@@ -321,7 +320,6 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
             )
     drill_package_trenches.draw_near_miss(ax, D, labels)
     drill_package_trenches.draw_trenches(ax, D, view, detail, labels)
-    drill_package_surveys.draw_surveys(ax, D, view, detail, labels)
     for volume in S.volumes:
         footprint = region_footprint(S, volume["cells"])
         for part in getattr(footprint, "geoms", [footprint]):
@@ -683,7 +681,6 @@ def plan_figure(D: PackageDrawing):
         )
     handles += soil_handles(D)
     handles += drill_package_trenches.plan_handles(D)
-    handles += drill_package_surveys.plan_handles(D)
     if any(not d["programme"] for d in S.designs):
         handles.append(
             plt.Line2D(

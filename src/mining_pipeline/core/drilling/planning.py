@@ -602,11 +602,15 @@ def search_region(
     existing=None,
     seed,
     channel=None,
+    screen=None,
 ):
     """Every feasible complete design aimed at one target region, screened then fully scored.
 
     Screening uses persistence along the path, which is the exact expected target length over
     the realisations, so no design is dropped for a reason the full evaluation would reverse.
+    ``screen`` (one value per cell) replaces the persistence where a region is aimed at ground
+    no realisation makes a target in (``hole_tiers``' best exploration grounds): there every
+    path's persistence is nothing, and the screen ranks the paths by what they are aimed at.
     With crossing weights declared, a tabular region is screened on what its ranking weighs
     instead: the expected length times the sine of the crossing angle (true thickness) and the
     largest crossing penalty. Screening on length alone would keep only the holes running down
@@ -673,7 +677,7 @@ def search_region(
         region["geometry"] = region_geometry(model, region["region_id"], cells, normals=normals)
     geometry = region["geometry"]
     expected = np.zeros(len(starts))
-    regional = np.where(mask, model.persistence, 0.0)
+    regional = np.where(mask, model.persistence if screen is None else screen, 0.0)
     for start in range(0, len(starts), 4096):
         stop = min(start + 4096, len(starts))
         longest = float(lengths[start:stop].max())

@@ -2,7 +2,9 @@
 the standard outputs of every package beside them (``products.drill_package_outputs``).
 
 Pages, in order: a summary (opening with the target model's test against the drilled holes
-where they falsify it, ``drill_model_test``), a design page per drawn hole, the design table,
+where they falsify it, ``drill_model_test``, and where the run found no target with the tier of
+the near-miss or best exploration holes it proposes instead, ``package_tiers``), the page saying
+why no target hole was designed where none was, a design page per drawn hole, the design table,
 the blind back-test
 where the run made one (``drill_backtest_page``), the plan, the long
 sections (``drill_package_long``: along the IP lines and through the target volumes no line
@@ -32,6 +34,7 @@ import pandas as pd
 from shapely.geometry import Point
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.drilling.hole_tiers import TARGET
 from mining_pipeline.core.drilling.package_models import num, vertical
 from mining_pipeline.core.drilling.package_scene import (
     LOG_WORDS,
@@ -42,11 +45,16 @@ from mining_pipeline.core.drilling.package_scene import (
     logged_near,
     quantiles,
 )
+from mining_pipeline.core.drilling.package_tiers import (
+    TIER_PROGRAMMES,
+    targeted,
+    tier_lines,
+    tier_status,
+)
 from mining_pipeline.core.drilling.package_trenches import drill_view
 from mining_pipeline.products import (
     drill_model_test,
     drill_package_outputs,
-    drill_package_surveys,
     drill_package_trenches,
     package_outputs,
     sheet_package,
@@ -72,6 +80,7 @@ from mining_pipeline.products.drill_package_sections import (
     section_for,
     section_magnetics,
 )
+from mining_pipeline.products.drill_package_tiers import tier_hole_line, tier_summary_lines
 from mining_pipeline.products.package_pages import table_pages, text_page, text_pages
 
 __all__ = ["write_package"]
@@ -239,7 +248,6 @@ def write_package(
             ),
         }
     tables.update(drill_package_outputs.plan_tables(S))
-    tables.update(drill_package_surveys.survey_tables(S))
     near = logged_near(S)
     comparison = compare_runs(S, compare_run) if compare_run is not None else None
 
@@ -251,17 +259,22 @@ def write_package(
         (fig, f"{stem}_Summary_{i + 1}.png")
         for i, fig in enumerate(text_pages(title, summary_lines(S, trench_line, tested)))
     ]
-    if not S.designs:
+    if not targeted(S):
         why = drill_package_trenches.no_hole_lines(S)
-        pages.append(
-            (text_page(f"{S.title}: why no hole was designed", why, 9.0), f"{stem}_No_Hole.png")
-        )
+        heading = "why no target hole was designed" if S.designs else "why no hole was designed"
+        pages.append((text_page(f"{S.title}: {heading}", why, 9.0), f"{stem}_No_Hole.png"))
     for d in [d for d in S.designs if d["programme"]]:
         # The page title holds only the hole's name, so a long label cannot run off the page; the
         # full label opens the page body.
         design = text_pages(
             f"{S.title}: {d['name']} - design{S.at}",
-            [d["label"] + S.at, *drill_model_test.design_lines(tested), "", *design_lines(S, d)],
+            [
+                d["label"] + S.at,
+                *tier_lines(S, d, _wrap),
+                *drill_model_test.design_lines(tested),
+                "",
+                *design_lines(S, d),
+            ],
             size=6.8,
         )
         pages += [
@@ -273,13 +286,6 @@ def write_package(
         (fig, f"{stem}_Design_Table" + (f"_{i + 1}" if len(table_figures) > 1 else "") + ".png")
         for i, fig in enumerate(table_figures)
     ]
-    if S.survey_designs:
-        heading, columns, rows, subtitle = drill_package_surveys.survey_table(S, stem)
-        figures = table_pages(heading, columns, rows, size=5.6, subtitle=subtitle)
-        pages += [
-            (fig, f"{stem}_Survey_Table" + (f"_{i + 1}" if len(figures) > 1 else "") + ".png")
-            for i, fig in enumerate(figures)
-        ]
     if comparison is not None and compare_run is not None:
         tables[f"{stem}_Run_Comparison"] = (comparison, "utf-8-sig")
         figures = comparison_pages(S, comparison, compare_run)
@@ -362,7 +368,9 @@ def design_rows(S: PackageScene):
         row, dip = d["row"], d["dip"]
         e, n, z = d["collar"]
         rank = int(num(row.get("programme_rank", 0)))
-        if not d["programme"]:
+        if d["tier"] != TARGET:
+            status = tier_status(d) if d["programme"] else "design option (NOT A TARGET)"
+        elif not d["programme"]:
             status = "Pareto-optimal option"
         elif S.settings.declared:
             status = f"compared hole {rank}"
@@ -374,6 +382,7 @@ def design_rows(S: PackageScene):
             "design_id": d["design_id"],
             "stage": design_stage(d),
             "status": status,
+            "tier": d["tier"],
             "pareto_optimal": d["pareto"],
             "target_volume": d["volume"]["name"] if d["volume"] else "",
             "region_id": d["region_id"],
@@ -397,6 +406,13 @@ def design_rows(S: PackageScene):
             "expected_target_m": round(num(row.get("expected_target_m")), 1),
             **drill_package_outputs.value_of(d),
         }
+        # Where a near-miss or best exploration hole passes through the ground it is aimed at.
+        for name in ("ground_from_m", "ground_to_m"):
+            value = num(row.get(name))
+            record[name] = round(value, 1) if np.isfinite(value) else None
+            record[name.replace("_m", "_vertical_m")] = (
+                round(float(vertical(value, dip)), 1) if np.isfinite(value) else None
+            )
         for name, values in (("entry", d["entry"]), ("exit", d["exit"])):
             for q, value in zip((10, 50, 90), values, strict=True):
                 record[f"{name}_along_m_p{q}"] = value
@@ -411,6 +427,9 @@ def design_rows(S: PackageScene):
         extra = [
             *(k for k in row if str(k).startswith("deviated_")),
             "toe_lateral_spread_p90_m",
+            "aim_measure",
+            "aim_m",
+            "path_aim_peak",
             "expected_true_width_m",
             "information_gain_nats",
             "utility_median",
@@ -508,7 +527,14 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
             {
                 "hole": (r["drill_hole_id"] + "\n" if r["drill_hole_id"] else "") + r["design_id"],
                 "status": r["status"],
-                "target": f"{r['target_volume']} ({r['region_id']})",
+                "target": f"{r['target_volume']} ({r['region_id']})"
+                if r["tier"] == TARGET
+                else f"none: {r['tier']} ground {r['region_id']}"
+                + (
+                    f", {num(r['ground_from_m']):.0f}-{num(r['ground_to_m']):.0f} m along"
+                    if np.isfinite(num(r["ground_from_m"])) and np.isfinite(num(r["ground_to_m"]))
+                    else ""
+                ),
                 "collar": f"E {r['easting']:.1f} N {r['northing']:.1f} RL {r['rl_m']:.1f}",
                 "azimuth": f"{r['azimuth_grid_deg']:.0f} grid / {r['azimuth_true_deg']:.1f} true / {r['azimuth_magnetic_deg']:.1f} mag",
                 "geometry": f"dip {r['dip_deg']:.0f}, {r['planned_depth_m']:.0f} m ({r['end_vertical_depth_m']:.0f} m vertical)",
@@ -552,6 +578,12 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
         )
         + "Entry and exit along the hole and in vertical depth below the collar; hit fraction = share of plausible "
         "realisations in which the hole meets the target. Full columns in the CSV."
+        + (
+            " NO TARGET: these are near-miss or best exploration holes, not target holes; the hit "
+            "fraction is each one's chance of meeting target."
+            if (table["tier"] != TARGET).any()
+            else ""
+        )
         + (f"\n{drill_package_outputs.CLASS_NOTE}" if valued else "")
     )
     return table_pages(
@@ -702,11 +734,10 @@ def summary_lines(
             + _wrap(S.no_hole["statement"])
             + volume_lines(S)
             + [*trenches]
-            + drill_package_surveys.survey_lines(S, _wrap)
             + drill_package_trenches.evidence_lines(S, _wrap)
         )
+    out += tier_summary_lines(S)
     out += volume_lines(S) + [*trenches]
-    out += drill_package_surveys.survey_lines(S, _wrap)
     return out + programme_lines(S)
 
 
@@ -752,15 +783,19 @@ def programme_lines(S: PackageScene) -> list[str]:
 
     out: list[str] = []
     declared = bool(S.settings.declared)
+    tiers = {d["tier"] for d in S.designs if d["programme"]} - {TARGET}
     out += [
         "",
         "COMPARED HOLES (declared in the specification; each scored on its target volume exactly as the run's own "
         "designs are)"
         if declared
-        else "PROGRAMME HOLES",
+        else TIER_PROGRAMMES[tiers.pop() if tiers else TARGET],
     ]
     for d in [d for d in S.designs if d["programme"]]:
         dip = d["dip"]
+        if d["tier"] != TARGET:
+            out += _wrap(tier_hole_line(d))
+            continue
         out += _wrap(
             f"{d['label']}: collar E {d['collar'][0]:.1f} N {d['collar'][1]:.1f} RL {d['collar'][2]:.1f}; azimuth "
             f"{d['azimuth_grid']:.0f} grid ({d['azimuth_true']:.1f} true, {d['azimuth_magnetic']:.1f} magnetic), dip {dip:.0f}, "
@@ -1381,8 +1416,8 @@ def package_facts(
         "methods": drill_package_outputs.methods(D),
         "economics": drill_package_outputs.economics_record(S),
         "trench_package": trench_package,
-        "surveys": drill_package_surveys.survey_facts(S),
-        "no_hole": None if S.designs else S.no_hole,
+        "hole_tiers": {k: v for k, v in S.tier_record.items() if k not in ("basis", "method")},
+        "no_hole": None if targeted(S) else S.no_hole,
         "inputs": drill_package_outputs.inputs(S),
     }
     for d in S.designs:
@@ -1393,6 +1428,7 @@ def package_facts(
                 "run_hole_id": d["run_hole_id"],
                 "design_id": d["design_id"],
                 "programme": d["programme"],
+                "tier": d["tier"],
                 "pareto": d["pareto"],
                 "best": d["best"],
                 "collar": d["collar"],

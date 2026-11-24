@@ -382,3 +382,29 @@ def test_a_run_with_contingent_plans_draws_its_programme_and_the_plans_holes(tmp
     unclassed = [hole["id"] for hole in holes if hole["proposal"]["hole_class"] is None]
     assert unclassed == ["TH-02"] and drawn[-1] == "TH-02"
     assert runs[0]["not_worth_drilling"] == []
+
+
+def test_a_best_exploration_hole_is_drawn_with_its_tier_whatever_its_class(tmp_path):
+    import pandas as pd
+
+    from mining_pipeline.products.proposed_holes import proposed_holes
+
+    drill = drill_run(tmp_path / "drill", E0, N0, epsg=EPSG)
+    designs = drill / "06_designs"
+    programme = pd.read_csv(designs / "Drill_Programme.csv")
+    programme.assign(tier="best exploration").to_csv(designs / "Drill_Programme.csv", index=False)
+    valued = hole_value_run(
+        tmp_path / "value", drill,
+        {"TV01-0001": ("not worth drilling", 1), "TV01-0002": ("not worth drilling", 2)},
+    )  # fmt: skip
+    holes, runs = proposed_holes([drill], [valued], epsg=EPSG, areas=AREAS)
+    programme_holes = [hole for hole in holes if hole["proposal"]["candidate"] == "programme"]
+    # The run proposes them whatever they are worth: drawn unclassed, each with its tier.
+    assert [hole["id"] for hole in programme_holes] == ["TH-01", "TH-02"]
+    assert {hole["proposal"]["tier"] for hole in programme_holes} == {"best exploration"}
+    assert {hole["proposal"]["hole_class"] for hole in programme_holes} == {None}
+    # Its options the hole-value run does not class are left out, as ever.
+    assert runs[0]["not_worth_drilling"] == ["TV01-0004", "TV01-0003"]
+    # A run made before the tiers designed target holes.
+    target, _ = _holes(tmp_path / "earlier")
+    assert {hole["proposal"]["tier"] for hole in target} == {"target"}

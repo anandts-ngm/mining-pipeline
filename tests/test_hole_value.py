@@ -1141,3 +1141,27 @@ def test_declared_holes_none_of_which_was_evaluated_are_valued_as_no_hole(tmp_pa
     result = execute(spec, tmp_path / "out", **inputs)
     assert result["holes"] == [] and set(result["classes"].values()) == {0}
     assert pd.read_csv(tmp_path / "out" / "Hole_Values.csv").empty
+
+
+def test_a_near_miss_hole_carries_its_tier_and_is_never_a_resource_hole(tmp_path):
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    spec, inputs = _inputs(tmp_path)
+    designs = Path(inputs["drill_run"]) / "06_designs"
+    programme = pd.read_csv(designs / "Drill_Programme.csv", dtype={"design_id": str})
+    # The run's first hole as a near-miss hole: aimed at a near miss, no target volume.
+    first = programme["drill_hole_id"] == "TH-01"
+    # A run made before the tiers wrote none: an empty tier is a target hole.
+    programme["tier"] = np.where(first, "near miss", "")
+    programme.loc[first, "region_id"] = "NM01"
+    programme.to_csv(designs / "Drill_Programme.csv", index=False)
+    execute(spec, tmp_path / "out", **inputs)
+    holes = pd.read_csv(tmp_path / "out" / "Hole_Values.csv").set_index("hole_id")
+    assert holes.loc["TH-01", "tier"] == "near miss" and holes.loc["TH-02", "tier"] == "target"
+    assert holes.loc["TH-01", "hole_class"] != "resource"
+    assert not holes.loc["TH-01", "region_decided"]
+    summary = (tmp_path / "out" / "Hole_Value_Summary.md").read_text(encoding="utf-8")
+    assert "**NOT TARGET HOLES:" in summary
+    assert "| TH-01 | programme | NEAR MISS (NOT A TARGET) |" in summary
+    facts = json.loads((tmp_path / "out" / "Hole_Value_Facts.json").read_text(encoding="utf-8"))
+    assert {hole["hole_id"]: hole["tier"] for hole in facts["holes"]}["TH-01"] == "near miss"

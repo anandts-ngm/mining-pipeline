@@ -392,6 +392,7 @@ def _information(item, rows, information, results, rule) -> dict[tuple[str, str]
 def _hole_row(
     item, tested, targets, information, results, rule, drilling, decided
 ) -> dict[str, Any]:
+    from mining_pipeline.core.drilling.hole_tiers import tier_of
     from mining_pipeline.core.economics.information_value import classify
 
     share = float(item["crossing_share"]) if math.isfinite(item["crossing_share"]) else 0.0
@@ -416,6 +417,8 @@ def _hole_row(
     return {
         "hole_id": item["hole_id"],
         "candidate": item["candidate"],
+        # A near-miss or best exploration hole is never a target hole, whatever its class.
+        "tier": tier_of(item.get("tier")),
         "design_id": item["design_id"],
         "region_id": item.get("region_id"),
         "region_decided": region_decided,
@@ -855,6 +858,7 @@ def _realised_row(item, tested, targets, realised, decided) -> dict[str, Any]:
     calculation's realisations. The targets it tests, with their values from the deposit-value
     run, are given as they are by the other basis, for context; they decide nothing here."""
 
+    from mining_pipeline.core.drilling.hole_tiers import tier_of
     from mining_pipeline.core.economics.information_value import classify
 
     design = str(item["design_id"])
@@ -875,6 +879,7 @@ def _realised_row(item, tested, targets, realised, decided) -> dict[str, Any]:
     return {
         "hole_id": item["hole_id"],
         "candidate": item["candidate"],
+        "tier": tier_of(item.get("tier")),
         "design_id": design,
         "region_id": item.get("region_id"),
         "region_decided": region_decided,

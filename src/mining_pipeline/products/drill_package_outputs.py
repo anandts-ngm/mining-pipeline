@@ -233,8 +233,9 @@ def class_cell(S: PackageScene, r) -> str:
 
 
 def design_stage(d: dict) -> str:
-    """INITIAL or RESERVE for a programme hole (the run's stage), 'option' for a Pareto-optimal
-    design option."""
+    """A programme hole's stage in the run (INITIAL or RESERVE for a target hole, NEAR MISS for
+    a near-miss hole, BEST or ALTERNATIVE for a best exploration hole), 'option' for a
+    Pareto-optimal design option."""
 
     return str(d["row"].get("stage", "INITIAL")) if d["programme"] else "option"
 
@@ -523,6 +524,7 @@ def _design_frames(S: PackageScene, table: pd.DataFrame, survey: pd.DataFrame) -
             "run_hole_id": d["run_hole_id"],
             "design_id": d["design_id"],
             "stage": design_stage(d),
+            "tier": d["tier"],
             "target_id": d["region_id"],
             "target_volume": d["volume"]["name"] if d["volume"] else "",
         }
@@ -1437,8 +1439,8 @@ def logged_trench_methods(S: PackageScene) -> list[str]:
 
 
 def no_hole_methods(S: PackageScene) -> list[str]:
-    """The Methods statements on the undecided volumes, the near-miss ground and why no hole was
-    designed."""
+    """The Methods statements on the undecided volumes, the near-miss ground, why no (target)
+    hole was designed and how the near-miss or best exploration holes were chosen."""
 
     out = [
         "Undecided volumes (cells whose persistence interval could reach the bar but does not "
@@ -1452,9 +1454,11 @@ def no_hole_methods(S: PackageScene) -> list[str]:
             else "."
         )
     ]
-    if not S.designs:
-        out.append(f"No hole: {S.no_hole['statement']} From the run's own records "
-                   "(Search_Coverage.csv, Target_Summary.json, Target_Model.npz).")  # fmt: skip
+    if not S.no_hole["designed"]:
+        out.append(f"No {'target ' if S.designs else ''}hole: {S.no_hole['statement']} From the "
+                   "run's own records (Search_Coverage.csv, Target_Summary.json, Target_Model.npz).")  # fmt: skip
+    if S.designs and S.tier_record.get("method") and not S.no_hole["designed"]:
+        out.append(f"Hole tiers (Hole_Tier_Grounds.csv): {S.tier_record['method']}")
     return out
 
 

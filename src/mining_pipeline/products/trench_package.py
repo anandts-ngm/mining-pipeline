@@ -68,6 +68,8 @@ def write_trench_package(
     folder = Path(out) / package_outputs.FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     holes = [d["name"] for d in S.designs if d["programme"]]
+    # A near-miss or best exploration hole is named with its tier wherever it is named.
+    tiers = {d["name"]: d["tier"] for d in S.designs if d["programme"]}
     S = trench_view(S)
     D = prepare_drawing(S)
     D.background = background
@@ -79,7 +81,7 @@ def write_trench_package(
     title = f"{S.title}: {what} (run {S.run_id}{variant})"
     pages = [
         (fig, f"{stem}_Trench_Summary_{i + 1}.png")
-        for i, fig in enumerate(text_pages(title, summary_lines(S, why, holes)))
+        for i, fig in enumerate(text_pages(title, summary_lines(S, why, holes, tiers)))
     ]
     makers: list[tuple[Callable[[], Any], str]] = []
     if why is not None:
@@ -249,10 +251,23 @@ def programme_lines(S: PackageScene) -> list[str]:
     return out
 
 
-def summary_lines(S: PackageScene, why: dict[str, Any] | None, holes: list[str]) -> list[str]:
+def summary_lines(
+    S: PackageScene,
+    why: dict[str, Any] | None,
+    holes: list[str],
+    tiers: dict[str, str] | None = None,
+) -> list[str]:
     """The summary page's lines: the run, the trench programme (or why there is none), the
     target volumes, where the holes are and what the pages hold. ``holes`` are the holes the
-    run's drill package draws."""
+    run's drill package draws, ``tiers`` each one's tier (a target hole where not given)."""
+
+    from mining_pipeline.core.drilling.hole_tiers import TARGET
+
+    tiers = tiers or {}
+    named = [
+        hole if tiers.get(hole, TARGET) == TARGET else f"{hole}, a {tiers[hole]} hole, NOT A TARGET"
+        for hole in holes
+    ]
 
     out = run_lines(S, "drill calculation specification")
     if why is not None:
@@ -263,7 +278,8 @@ def summary_lines(S: PackageScene, why: dict[str, Any] | None, holes: list[str])
     drill = f"{S.stem}_Drill_Design_Package"
     out += ["", "HOLES"]
     out += _wrap(
-        f"The run's holes ({', '.join(holes)}) are drawn in its drill design package, {drill}."
+        f"The run's holes ({('; ' if named != holes else ', ').join(named)}) are drawn in its "
+        f"drill design package, {drill}."
         if holes
         else f"The run designed no hole; its drill package, {drill}, says why."
     )
