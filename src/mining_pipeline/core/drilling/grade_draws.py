@@ -227,8 +227,10 @@ def sample_ranges(
     evenly than independent draws, so the predictions' Monte Carlo error falls much faster with
     the number of nodes, and a proposal shaped on the posterior keeps the weights even, so few
     nodes are wasted. Only the nodes are kriging systems: the pilot's and the proposal's points
-    cost one likelihood each. Returns ``settings.range_draws`` models, their weights and a
-    record of the sampler.
+    cost one likelihood each. A range whose kriging system cannot be built has no likelihood
+    and weighs nothing. Returns ``settings.range_draws`` models, their weights and a record of
+    the sampler; ``ValueError`` where the fitted-or-declared ranges, or every proposal point or
+    every node, have no likelihood, naming the step and what the kriging systems failed with.
     """
 
     from scipy.stats import qmc, t
