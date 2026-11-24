@@ -345,6 +345,17 @@ def test_too_few_pairs_fall_back_to_the_declared_model_and_say_so():
     assert sparse["Ag"]["status"] in {"estimated", "unsupported"}
 
 
+def test_a_fit_whose_ranges_cannot_be_sampled_names_its_element_and_holes(monkeypatch):
+    import mining_pipeline.core.drilling.grade_draws as grade_draws
+
+    def no_system(points, model, error_variance=None):
+        raise np.linalg.LinAlgError("Matrix is not positive definite")
+
+    monkeypatch.setattr(grade_draws.KrigingSystem, "build", staticmethod(no_system))
+    with pytest.raises(ValueError, match=r"grade_model Ag, fitted from H1, H2, .*H6: grade model"):
+        fit_grade_models(_settings(), _evidence(), terrain=_terrain)
+
+
 def test_calibration_support_never_kriges_an_interval_from_its_own_hole():
     from mining_pipeline.core.interpretation.target_model import grid_cell_index
 

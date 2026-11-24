@@ -120,6 +120,71 @@ def test_range_draws_find_the_true_range_from_many_pairs_and_keep_the_prior_with
     )
 
 
+def _vertical_hole_case():
+    points = _line(np.arange(0.0, 120.0, 4.0))
+    return points, _field(points, MODEL, 11), np.full(len(points), MODEL.nugget)
+
+
+def test_range_nodes_without_a_kriging_system_weigh_nothing(monkeypatch):
+    import mining_pipeline.core.drilling.grade_draws as grade_draws
+
+    points, scores, errors = _vertical_hole_case()
+    build = grade_draws.KrigingSystem.build
+
+    def refusing_long_ranges(at, model, error_variance=None):
+        if model.range_m > 75.0:
+            raise np.linalg.LinAlgError("Matrix is not positive definite")
+        return build(at, model, error_variance)
+
+    monkeypatch.setattr(grade_draws.KrigingSystem, "build", staticmethod(refusing_long_ranges))
+    models, weights, record = sample_ranges(
+        points, scores, errors, MODEL, SamplingSettings(), np.random.default_rng(12)
+    )
+    majors = np.array([m.range_m for m in models])
+    assert np.isfinite(weights).all() and weights.sum() == pytest.approx(1.0)
+    assert (majors > 75.0).any() and (weights[majors > 75.0] == 0.0).all()
+    assert record["ranges_without_likelihood"] > 0
+
+
+def test_range_sampling_names_the_step_no_kriging_system_could_be_built_in(monkeypatch):
+    # The Khargant hold-out of 24 November 2026: the pilot found finite likelihoods, then not
+    # one proposal point had a kriging system; the NaN weights that followed surfaced only as
+    # a non-finite anisotropy several steps later.
+    import mining_pipeline.core.drilling.grade_draws as grade_draws
+
+    points, scores, errors = _vertical_hole_case()
+    settings = SamplingSettings(range_draws=8, range_proposal_points=16)
+    _, _, record = sample_ranges(points, scores, errors, MODEL, settings, np.random.default_rng(4))
+    pilot = record["density_evaluations"] - 16 - 8
+    build = grade_draws.KrigingSystem.build
+    calls = []
+
+    def failing_after_the_pilot(at, model, error_variance=None):
+        calls.append(1)
+        if len(calls) > pilot:
+            raise np.linalg.LinAlgError("Matrix is not positive definite")
+        return build(at, model, error_variance)
+
+    monkeypatch.setattr(grade_draws.KrigingSystem, "build", staticmethod(failing_after_the_pilot))
+    with pytest.raises(ValueError, match="proposal points: none of the 16 ranges") as raised:
+        sample_ranges(points, scores, errors, MODEL, settings, np.random.default_rng(4))
+    assert "LinAlgError: Matrix is not positive definite (16 times)" in str(raised.value)
+
+
+def test_range_sampling_refuses_ranges_whose_start_has_no_likelihood():
+    # A negative error variance leaves every range without a kriging system; the slice pilot
+    # started there would search for a better density forever.
+    points, scores, errors = _vertical_hole_case()
+    errors[3] = -0.1
+    with pytest.raises(ValueError, match="at the fitted-or-declared ranges"):
+        sample_ranges(points, scores, errors, MODEL, SamplingSettings(), np.random.default_rng(1))
+    scores[0] = np.nan
+    with pytest.raises(ValueError, match="has no score"):
+        sample_ranges(
+            points, scores, np.abs(errors), MODEL, SamplingSettings(), np.random.default_rng(1)
+        )
+
+
 def test_sampling_settings_are_whole_positive_counts_and_known_names():
     assert SamplingSettings.read({"range_draws": 0, "basis": "why"}).range_draws == 0
     for bad in (

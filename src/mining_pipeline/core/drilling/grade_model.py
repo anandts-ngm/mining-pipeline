@@ -755,7 +755,12 @@ def _fit_element(
     )
     error = model.nugget * share
     rng = np.random.default_rng([seed, DRAW_STREAM, zlib.crc32(element.encode())])
-    draws, sampled = draw_models(xyz, bottom, bounds, error, model, sampling, rng)
+    try:
+        draws, sampled = draw_models(xyz, bottom, bounds, error, model, sampling, rng)
+    except ValueError as failure:
+        raise ValueError(
+            f"grade_model {element}, fitted from {', '.join(summary['holes'])}: {failure}"
+        ) from failure
     scores = bottom.copy()
     if interval.any():
         row_weight = np.concatenate(
