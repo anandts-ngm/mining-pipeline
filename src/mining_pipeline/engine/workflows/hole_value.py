@@ -676,6 +676,7 @@ def _common_facts(
     drilled holes say of the drill calculation's target model (``target_model_test``, ``None``
     where it tested none)."""
 
+    from mining_pipeline.core.drilling.no_hole import attainability
     from mining_pipeline.products.drill_model_test import facts, read_target_test
 
     status = (
@@ -699,6 +700,7 @@ def _common_facts(
         "licence": {"path": compiled.paths.get("licence"), "barren": compiled.barren},
         "target_volumes_decided": decided,
         "target_model_test": facts(read_target_test(Path(drill) / "07_holdout")),
+        "target_attainability": attainability(Path(drill)),
     }
 
 

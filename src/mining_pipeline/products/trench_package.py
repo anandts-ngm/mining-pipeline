@@ -342,10 +342,26 @@ def programme_lines(S: PackageScene) -> list[str]:
             )
             + "."
         )
+    return out + unproposed_lines(S)
+
+
+def unproposed_lines(S: PackageScene) -> list[str]:
+    """The grounds considered and not proposed, because their best trench would settle nothing
+    in the models, and the grounds without a feasible trench, each with why."""
+
+    from mining_pipeline.core.drilling.trench_design import CONSIDERED
+
+    out: list[str] = []
     left = [r for r in _regions(S).values() if r.get("status") not in ("", None, "trenched")]
-    if left:
+    considered = [r for r in left if r.get("status") == CONSIDERED]
+    if considered:
+        out += ["", "CONSIDERED, NOT PROPOSED (their channel samples would settle nothing)"]
+        for record in considered:
+            out += _wrap(f"{record['region_id']}: {record['reason']}.")
+    others = [r for r in left if r.get("status") != CONSIDERED]
+    if others:
         out += ["", "GROUNDS WITHOUT A TRENCH"]
-        for record in left:
+        for record in others:
             out += _wrap(f"{record['region_id']}: {record['status']}, {record['reason']}.")
     return out
 
@@ -371,6 +387,7 @@ def summary_lines(
     out = run_lines(S, "drill calculation specification")
     if why is not None:
         out += ["", "WHY NO TRENCH WAS DESIGNED", *_wrap(why["statement"])]
+        out += unproposed_lines(S)
     else:
         out += programme_lines(S)
     out += volume_lines(S)

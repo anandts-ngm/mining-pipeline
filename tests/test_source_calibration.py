@@ -238,3 +238,124 @@ def test_realisations_on_shared_sources_agree_whether_run_alone_or_side_by_side(
     assert serial[0].source_largest_target["ip"] == pytest.approx(
         max(float(layer.target.max()) for layer in noisy), rel=1e-6
     )
+
+
+def test_an_absence_reliability_is_the_measured_decrease_of_belief_below_the_base_rate():
+    from mining_pipeline.core.interpretation.source_calibration import fit_absence_reliability
+
+    # Eight intervals, three mineralised: a base rate of 0.375. The source counts fully against
+    # four of them, and one of those four is mineralised: a miss rate of 0.25.
+    mineralised = np.array([0, 0, 0, 1, 1, 1, 0, 0], bool)
+    against = np.array([1, 1, 1, 1, 0, 0, 0, 0], float)
+    raw = fit_absence_reliability("ip", against, mineralised, declared=0.2, prior_count=0)
+    assert raw.base_rate == pytest.approx(0.375) and raw.miss_rate == pytest.approx(0.25)
+    assert raw.fitted == pytest.approx((0.375 - 0.25) / 0.375)
+    # A prior of ten intervals at the miss rate whose decrease is the declared 0.2.
+    shrunk = fit_absence_reliability("ip", against, mineralised, declared=0.2, prior_count=10)
+    assert shrunk.miss_rate == pytest.approx((1 + 10 * 0.375 * 0.8) / 14)
+    miss = shrunk.miss_rate
+    assert miss is not None and shrunk.fitted == pytest.approx((0.375 - miss) / 0.375)
+    assert 0.2 < shrunk.fitted < raw.fitted
+    record = shrunk.as_record()
+    assert record["declared_absence_reliability"] == 0.2
+    assert record["fitted_absence_reliability"] == shrunk.fitted
+    # Quiet ground mineralised more often than the rest: no skill, and the floor at zero.
+    worse = fit_absence_reliability(
+        "ip", mineralised.astype(float), mineralised, declared=0.2, prior_count=0
+    )
+    assert worse.decrease is not None and worse.decrease < 0 and worse.fitted == 0.0
+    # Where the drilling cannot measure it the declared value stands.
+    for nothing, outcome in (
+        (np.zeros(8), mineralised),  # no interval under the source's quiet ground
+        (against, np.zeros(8, bool)),  # no mineralised interval
+        (np.zeros(0), np.zeros(0, bool)),  # no interval at all
+    ):
+        stands = fit_absence_reliability("ip", nothing, outcome, declared=0.2, prior_count=5)
+        assert stands.fitted == 0.2
+
+
+def test_a_source_s_absence_is_discounted_and_fitted_apart_from_its_presence():
+    from mining_pipeline.core.interpretation.source_calibration import unit_masses
+
+    target = np.zeros(GRID.count)
+    against = np.zeros(GRID.count)
+    target[3], against[7] = 0.4, 0.4  # built at a declared reliability of 0.4
+    source = SourceModel("ip", [_layer("a", "ip", target, against)], np.ones(1), ["a"])
+    support, quiet = unit_masses(source, np.array([[3, 3], [7, 7], [7, -1]]), reliability=0.4)
+    assert support == pytest.approx([1.0, 0.0, 0.0]) and quiet == pytest.approx([0.0, 1.0, 0.5])
+    # Declared at half the reliability, the absence is discounted on its own side.
+    halved = rescaled_source(source, 0.4, declared=0.4, absence=0.2)
+    assert (halved.scale, halved.against_scale) == pytest.approx((1.0, 0.5))
+    # A presence fitted to nothing keeps the absence it measured.
+    silent = rescaled_source(source, 0.0, declared=0.4, absence=0.3)
+    assert (silent.scale, silent.against_scale) == pytest.approx((0.0, 0.75))
+    # Without an absence both sides scale together, as Shafer's discounting does.
+    both = rescaled_source(halved, 0.2, declared=0.4)
+    assert (both.scale, both.against_scale) == pytest.approx((0.5, 0.25))
+    model = build_realisations(
+        GRID,
+        below_ground=np.ones(GRID.count, bool),
+        geology=SourceModel("geology", [_layer("g", "geology", np.zeros(GRID.count))],
+                            np.ones(1), ["g"]),
+        classes=np.zeros((1, GRID.count), dtype=np.int8),
+        class_names=["rock"],
+        sources=[halved],
+        count=4,
+        belief_threshold=0.5,
+        rng=np.random.default_rng(1),
+    )  # fmt: skip
+    assert model.source_against_mean["ip"][7] == pytest.approx(0.2)
+    assert model.source_target_mean["ip"][3] == pytest.approx(0.4)
+
+
+def test_the_fitted_sources_fit_their_absence_where_it_is_a_reading_that_is_not_anomalous():
+    import pandas as pd
+
+    from mining_pipeline.core.interpretation.evidence_sources import (
+        absence_share,
+        calibrated_sources,
+        measured_masses,
+    )
+
+    target = np.zeros(GRID.count)
+    against = np.zeros(GRID.count)
+    target[:10], against[10:20] = 0.5, 0.5
+    layer = _layer("a", "x", target, against)
+
+    def source(name):
+        built = BeliefLayer("a", name, "volume", layer.target, layer.against)
+        return SourceModel(name, [built], np.ones(1), ["a"])
+
+    # Twenty intervals: ten under the anomaly (six mineralised), ten under quiet ground (one).
+    cells = np.repeat(np.arange(20)[:, None], 2, axis=1)
+    intervals = pd.DataFrame(
+        {"hole_id": ["A"] * 10 + ["B"] * 10,
+         "mineralised": [True] * 6 + [False] * 4 + [True] + [False] * 9}
+    )  # fmt: skip
+    spec = {
+        "ip": {"reliability": 0.5, "fit_prior_count": 0},
+        "grade_model": {"reliability": 0.5, "fit_prior_count": 0},
+    }
+    sources = [source("ip"), source("grade_model")]
+    support, quiet = measured_masses(sources, spec, cells)
+    assert set(support) == {"ip", "grade_model"} and set(quiet) == {"ip"}
+    fitted, fits, absences = calibrated_sources(
+        sources, spec, intervals, cells, measured=support, measured_against=quiet
+    )
+    assert [fit.source for fit in fits] == ["ip", "grade_model"]
+    (absence,) = absences
+    assert absence.source == "ip"
+    # The processing standard's share of the reliability is what the fit is shrunk towards.
+    share = absence_share("ip", spec["ip"])
+    assert share is not None and absence.declared == pytest.approx(share * 0.5)
+    assert absence.base_rate == pytest.approx(0.35) and absence.miss_rate == pytest.approx(0.1)
+    assert absence.fitted == pytest.approx((0.35 - 0.1) / 0.35)
+    assert fitted[0].against_scale == pytest.approx(absence.fitted / 0.5)
+    # The grade model counts a measured low grade against the target at its own reliability.
+    assert fitted[1].against_scale == pytest.approx(fitted[1].scale)
+    # A fold that withholds a hole refits both sides from the holes it keeps.
+    _, _, kept = calibrated_sources(
+        sources, spec, intervals, cells, exclude_holes=["A"], measured=support,
+        measured_against=quiet,
+    )  # fmt: skip
+    assert kept[0].base_rate == pytest.approx(0.1)

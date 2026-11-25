@@ -423,6 +423,9 @@ class SharedEvidence:
     cells: np.ndarray
     support: dict[str, np.ndarray] = field(default_factory=dict)
     posterior: dict[str, Any] = field(default_factory=dict)
+    #: Each fitted fixed source's mass against the target at the intervals, per unit
+    #: reliability, where its absence is fitted too (``evidence_sources.measured_masses``).
+    against: dict[str, np.ndarray] = field(default_factory=dict)
 
 
 def shared_evidence(
@@ -432,7 +435,7 @@ def shared_evidence(
         fixed_sources,
         geology_source,
         interval_cells,
-        measured_support,
+        measured_masses,
         outcome_intervals,
     )
     from mining_pipeline.core.interpretation.target_sources import depth_below_ground
@@ -476,7 +479,9 @@ def shared_evidence(
         draws=draws,
         rng=np.random.default_rng((ctx.seed, 11)),
     )
-    support = measured_support(fixed, sources_spec, cells, below=below) if len(intervals) else {}
+    support, against = (
+        measured_masses(fixed, sources_spec, cells, below=below) if len(intervals) else ({}, {})
+    )
     return SharedEvidence(
         geology,
         geology_layer,
@@ -487,6 +492,7 @@ def shared_evidence(
         cells,
         support,
         posterior=geophysics.get("posterior", {}),
+        against=against,
     )
 
 
@@ -595,6 +601,7 @@ def target_model(
     own (``drill_falsification.rejuvenate``'s renewed types).
     """
 
+    from mining_pipeline.core.interpretation.attainability import target_attainability
     from mining_pipeline.core.interpretation.evidence_sources import (
         calibrated_sources,
         drilled_sources,
@@ -649,13 +656,14 @@ def target_model(
         drilled.append(grade.source)
         if grade.support is not None:
             measured[grade.source.name] = grade.support
-    sources, fits = calibrated_sources(
+    sources, fits, absence_fits = calibrated_sources(
         [*shared.fixed, *drilled],
         sources_spec,
         shared.intervals,
         shared.cells,
         exclude_holes=exclude_holes,
         measured=measured,
+        measured_against=shared.against,
         below=shared.below,
     )
     if write and not tuple(exclude_holes):
@@ -697,6 +705,7 @@ def target_model(
         }
         for name, value in model.source_largest_target.items()
     ]
+    attainability = target_attainability(model)
     if not write:
         return {
             "model": model,
@@ -704,10 +713,14 @@ def target_model(
             "table": table,
             "summary": {},
             "fits": fits,
+            "absence_fits": absence_fits,
             "attainable": attainable,
+            "attainability": attainability,
             "grade": grade,
             "sources": [geology_layer, *sources],
         }
+    if not label:
+        ctx.notes.append(f"Target attainability: {attainability['statement']}")
     table.to_csv(out / "Target_Regions.csv", index=False)
     undecided = undecided_regions(
         model, persistence_threshold=bar, minimum_cells=int(spec["minimum_cells"]), rule=rule
@@ -762,9 +775,11 @@ def target_model(
         "persistence_sensitivity": sensitivity,
         "interpretation_groups": len(model.group_names),
         "reliability_fits": [fit.as_record() for fit in fits],
+        "absence": absence_record(sources_spec, sources, absence_fits),
         "geophysical_posterior": shared.posterior,
         "attainable_belief": attainable,
         "attainable_basis": "The largest target mass each source committed in any cell of any realisation, against the belief cutoff: a source below the cutoff can only make a target together with others.",
+        "target_attainability": attainability,
         "basis": "Persistence is the share of the stated plausible realisations in which a cell's combined belief reaches the threshold; it is not a probability of mineralisation.",
     }
     if grade is not None:
@@ -787,10 +802,45 @@ def target_model(
         "table": table,
         "summary": summary,
         "fits": fits,
+        "absence_fits": absence_fits,
         "attainable": attainable,
+        "attainability": attainability,
         "grade": grade,
         "sources": [geology_layer, *sources],
     }
+
+
+def absence_record(sources_spec: dict[str, Any], sources, fits) -> list[dict[str, Any]]:
+    """Per source whose non-anomalous reading has its own reliability, the reliability of its
+    absence as applied: declared (its share of the source's reliability) or fitted on the
+    drilled intervals, with the fit."""
+
+    from mining_pipeline.core.interpretation.evidence_sources import (
+        ABSENCE_BASIS,
+        absence_share,
+    )
+
+    fitted = {fit.source: fit for fit in fits}
+    records = []
+    for source in sources:
+        share = absence_share(source.name, sources_spec.get(source.name) or {})
+        if share is None:
+            continue
+        reliability = float(sources_spec[source.name]["reliability"])
+        fit = fitted.get(source.name)
+        records.append(
+            {
+                "source": source.name,
+                "reliability": reliability,
+                "absence_share": share,
+                "declared_absence_reliability": share * reliability,
+                "absence_reliability": share * reliability if fit is None else fit.fitted,
+                "fitted": fit is not None,
+                "fit": None if fit is None else fit.as_record(),
+                "basis": ABSENCE_BASIS,
+            }
+        )
+    return records
 
 
 # --------------------------------------------------------------------------- stage 6: designs

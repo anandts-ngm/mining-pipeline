@@ -122,6 +122,9 @@ def read_drill_run(folder: Path) -> DrillRun:
     run = json.loads((folder / DRILL_MARKER).read_text("utf-8"))
     test = run.get("target_model_test") or {}
     renewal = run.get("rejuvenation") or {}
+    # Whether the calculation's declared sources could reach its belief cutoff at all; a run
+    # made before it was recorded leaves the columns empty.
+    attained = why.get("attainability") or {}
     return DrillRun(
         run_id=run_id,
         folder=folder,
@@ -134,6 +137,9 @@ def read_drill_run(folder: Path) -> DrillRun:
             "persistence_bar": why["persistence_threshold"],
             "persistence_max": why["persistence_max"],
             "persistence_lower_max": why["persistence_lower_max"],
+            "belief_cutoff": attained.get("belief_cutoff"),
+            "attainable_belief": attained.get("attainable_belief"),
+            "target_attainable": attained.get("attainable"),
             "target_volumes": len(regions),
             "target_volume_m3": float(regions["volume_m3"].sum()) if len(regions) else 0.0,
             "undecided_volumes": len(why["undecided"]),

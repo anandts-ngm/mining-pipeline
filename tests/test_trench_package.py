@@ -350,3 +350,58 @@ def test_the_trench_package_is_an_operation_beside_the_drill_package():
         "mining_pipeline.products.trench_package",
         "mining_pipeline.products.drill_package_structure",
     } <= covered
+
+
+def test_a_ground_whose_trench_would_settle_nothing_is_listed_and_not_drawn(tmp_path):
+    from types import SimpleNamespace
+
+    from mining_pipeline.core.drilling.package_trenches import why_no_trench
+    from mining_pipeline.core.drilling.trench_design import CONSIDERED
+    from mining_pipeline.products.trench_package import unproposed_lines
+    from tests.test_drill_package import _trench
+
+    reason = (
+        "its best trench (SA01-TR01, 60 m at azimuth 90) would settle nothing in the models: its "
+        "channel samples are expected to tell 0.0000 nats about the competing interpretations "
+        "(standard error 0.0000), below the 0.0001 nats a proposed trench must tell, and it "
+        "crosses target in 0.00 of the plausible models"
+    )
+    spec, run = _synthetic_run(tmp_path)
+    _with_trenches(run)
+    _searched(run)
+    designs = run / "06_designs"
+    table = pd.read_csv(designs / "Trench_Designs.csv")
+    row = _trench(
+        "", "SA01-TR01", (600400.0, 5400250.0), (600460.0, 5400250.0), programme=False,
+        expected=0.0,
+    )  # fmt: skip
+    row.update(region_id="SA01", status=CONSIDERED, purpose=f"Considered, not proposed: {reason}.")
+    pd.concat([table, pd.DataFrame([row])]).to_csv(designs / "Trench_Designs.csv", index=False)
+    summary = json.loads((designs / "Designs_Summary.json").read_text(encoding="utf-8"))
+    summary["trenches"]["regions"].append(
+        {"region_id": "SA01", "ground_kind": "shared anomaly", "status": CONSIDERED,
+         "reason": reason, "programme_trench": ""}
+    )  # fmt: skip
+    (designs / "Designs_Summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    settings = PackageSettings(area=AREA, declination_date=DATE)
+    view = trench_view(load_scene(spec, run, settings, tmp_path / "cache"))
+    # Its line is not drawn, as an option or otherwise; the summary lists its ground and why.
+    assert [t["design_id"] for t in view.trench_designs] == ["TV01-TR01", "TV01-TR02"]
+    words = " ".join(" ".join(summary_lines(view, None, [])).split())
+    assert "CONSIDERED, NOT PROPOSED (their channel samples would settle nothing)" in words
+    assert f"SA01: {reason}." in words
+    assert "SA01-TR01 across" not in words
+    # A run whose every ground was considered and not proposed says why none is proposed.
+    scene = SimpleNamespace(
+        trench_designs=[], design_root=run, no_hole=view.no_hole,
+        trench_record={"regions": [{"region_id": "SA01", "status": CONSIDERED, "reason": reason}]},
+    )  # fmt: skip
+    why = why_no_trench(scene)  # ty: ignore[invalid-argument-type]
+    assert why is not None
+    assert why["statement"] == (
+        "No trench is proposed: the trenches across SA01 would settle nothing in the models, so "
+        "they are considered and not proposed."
+    )
+    assert why["reasons"] == [f"SA01: {CONSIDERED}, {reason}."]
+    lines = unproposed_lines(scene)  # ty: ignore[invalid-argument-type]
+    assert lines[1].startswith("CONSIDERED, NOT PROPOSED")

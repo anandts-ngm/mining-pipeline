@@ -729,6 +729,7 @@ def summary_lines(
         out = [*verdict[1:], "", *run_lines(S)]
     else:
         out = run_lines(S) + verdict
+    out += attainability_lines(S)
     if not S.designs:
         return (
             out
@@ -741,6 +742,16 @@ def summary_lines(
     out += tier_summary_lines(S)
     out += volume_lines(S) + [*trenches]
     return out + programme_lines(S)
+
+
+def attainability_lines(S: PackageScene) -> list[str]:
+    """Whether the declared sources could reach the belief cutoff at all, as the run recorded
+    it (``no_hole.attainability``); nothing for a run made before it was recorded."""
+
+    attained = (S.no_hole or {}).get("attainability")
+    if not attained:
+        return []
+    return ["", "CAN A TARGET BE REACHED", *_wrap(str(attained["statement"]))]
 
 
 def volume_lines(S: PackageScene) -> list[str]:
@@ -1429,6 +1440,7 @@ def package_facts(
         "trench_package": trench_package,
         "hole_tiers": {k: v for k, v in S.tier_record.items() if k not in ("basis", "method")},
         "no_hole": None if targeted(S) else S.no_hole,
+        "target_attainability": (S.no_hole or {}).get("attainability"),
         "inputs": drill_package_outputs.inputs(S),
     }
     for d in S.designs:

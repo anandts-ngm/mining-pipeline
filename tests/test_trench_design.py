@@ -113,6 +113,9 @@ STRIP = _cells(slice(8, 14), 10, slice(4, 6))
 
 
 def _search(**changes) -> TrenchSearch:
+    # These models hold one interpretation group unless a test gives them more, so no trench
+    # would settle anything in them; the tests of the geometry take every trench.
+    changes.setdefault("minimum_information_nats", 0.0)
     return TrenchSearch(**changes)
 
 
@@ -469,7 +472,11 @@ def _stage(tmp_path, target):
             },
             "minimum_target_depth_m": 30.0,
             "designs_per_region": 5,
-            "trenches": {"trench_id_prefix": "NTTR", "basis": "synthetic"},
+            "trenches": {
+                "trench_id_prefix": "NTTR",
+                "minimum_information_nats": 0.0,
+                "basis": "synthetic",
+            },
         },
     }
     model, depth = _model(target)
@@ -567,3 +574,61 @@ def test_a_run_with_no_region_writes_an_empty_trench_table(tmp_path):
     assert not (out / "Trench_Designs.gpkg").exists()
     summary = json.loads((out / "Designs_Summary.json").read_text(encoding="utf-8"))
     assert summary["trenches"]["programme"] == [] and summary["trenches"]["regions"] == []
+
+
+def test_a_trench_that_would_settle_nothing_is_considered_and_not_proposed():
+    from mining_pipeline.core.drilling.trench_design import CONSIDERED
+    from mining_pipeline.engine.workflows.drill_trenches import _note
+
+    # The near miss is target only in the first interpretation's realisations, so a trench
+    # across it tells the two apart. No realisation makes a target in the shared anomaly, so
+    # its channel samples would settle nothing (Nogoon Tolgoi, 24 November 2026).
+    near = _cells(slice(4, 6), 4, 5)
+    ip = np.zeros(GRID.count)
+    soil = np.zeros(GRID.count)
+    anomaly = _cells(slice(10, 13), slice(18, 20), 5)
+    ip[anomaly], soil[anomaly] = 0.4, 0.6
+    support = {"ip": (ip, np.full(GRID.count, 0.1)), "surface": (soil, np.full(GRID.count, 0.2))}
+    groups = np.repeat([0, 1], REALISATIONS // 2)
+    model, depth = _model(_target(near, share=0.25), groups=groups, support=support)
+
+    def grounds(layer):
+        found = cell_grounds(
+            model, layer, depth,
+            [{"region_id": "NM01", "cells": np.flatnonzero(near), "status": "near miss"}],
+            kind=NEAR_MISS_GROUND,
+        )  # fmt: skip
+        shared, _ = shared_grounds(
+            layer, _search().shared_evidence, minimum=2, maximum=6,
+            taken=np.concatenate([g.columns for g in found]),
+        )  # fmt: skip
+        return found + shared
+
+    search = TrenchSearch()
+    assert search.minimum_information_nats == pytest.approx(0.0001)
+    table, records = _trench(model, depth, grounds=grounds, minimum_information_nats=0.0001)
+    near_record, shared_record = records
+    assert near_record["status"] == "trenched" and near_record["programme_trench"] == "TR-NM01"
+    assert shared_record["status"] == CONSIDERED and not shared_record["programme_trench"]
+    assert "would settle nothing in the models" in shared_record["reason"]
+    assert "0.0000 nats about the competing interpretations" in shared_record["reason"]
+    assert "crosses target in 0.00 of the plausible models" in shared_record["reason"]
+    # Its lines stay in the table, none of them in the programme, with the reason.
+    programme = table[table.programme.astype(bool)]
+    assert programme.trench_id.tolist() == ["TR-NM01"]
+    assert programme.status.tolist() == ["proposed"]
+    assert set(table[table.region_id == "NM01"].status) == {"proposed", "option"}
+    considered = table[table.region_id == "SA01"]
+    assert len(considered) and set(considered.status) == {CONSIDERED}
+    assert not considered.programme.astype(bool).any()
+    assert considered.trench_id.eq("").all()
+    assert considered.purpose.str.startswith("Considered, not proposed: its best trench").all()
+    # The run's note says so.
+    note = _note(programme, records, search)
+    assert "SA01 (shared anomaly) is considered, not proposed: its best trench" in note
+    # With no minimum the shared anomaly is trenched, as before the owner's decision.
+    table, records = _trench(model, depth, grounds=grounds, minimum_information_nats=0.0)
+    assert records[1]["status"] == "trenched"
+    assert set(table[table.programme.astype(bool)].trench_id) == {"TR-NM01", "TR-SA01"}
+    with pytest.raises(ValueError, match="minimum information"):
+        TrenchSearch(minimum_information_nats=-1.0)
