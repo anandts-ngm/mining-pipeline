@@ -21,7 +21,12 @@ class Rig:
     name: str
     capacities_m: dict[str, float]
     wireline_rope_m: float
-    minimum_inclination_deg: float = 45.0
+    # A rig file states what its supplier rates the rig for; the flattest hole the company drills
+    # is the processing standard's (``designs.search.shallowest_inclination_deg``), which also
+    # bounds every search, so a rig declared flatter still drills nothing flatter.
+    minimum_inclination_deg: float = field(
+        default_factory=lambda: _standard_search("shallowest_inclination_deg")
+    )
     maximum_inclination_deg: float = 90.0
 
     def limit(self, core_size: str) -> float:
@@ -67,7 +72,14 @@ class TrajectorySearch:
     core_size: str = "HQ"
     collar_spacing_m: float = 25.0
     azimuth_step_deg: float = 10.0
-    inclinations_deg: tuple[float, ...] = (45, 50, 55, 60, 65, 70, 75, 80, 85, 90)
+    inclinations_deg: tuple[float, ...] = field(
+        default_factory=lambda: tuple(
+            float(x) for x in range(int(_standard_search("shallowest_inclination_deg")), 91, 5)
+        )
+    )
+    shallowest_inclination_deg: float = field(
+        default_factory=lambda: _standard_search("shallowest_inclination_deg")
+    )
     step_m: float = 2.5
     bin_m: float = 10.0
     tail_m: float = 30.0
@@ -150,6 +162,16 @@ class TrajectorySearch:
             raise ValueError("invalid downhole length limits")
         if not self.inclinations_deg or any(not 0 < x <= 90 for x in self.inclinations_deg):
             raise ValueError("inclinations must be degrees below horizontal in (0, 90]")
+        if not 0 < self.shallowest_inclination_deg <= 90:
+            raise ValueError(
+                "the shallowest inclination must be degrees below horizontal in (0, 90]"
+            )
+        if min(self.inclinations_deg) < self.shallowest_inclination_deg:
+            raise ValueError(
+                f"inclination {min(self.inclinations_deg):g} is flatter than the "
+                f"{self.shallowest_inclination_deg:g} degrees below horizontal the drillers accept "
+                "(designs.search.shallowest_inclination_deg)"
+            )
         if not 0 < self.logging_error < 0.5:
             raise ValueError("logging error must lie in (0, 0.5)")
         if not 0 <= self.mineralised_base_rate < 1 or not 0 <= self.target_reliability <= 1:

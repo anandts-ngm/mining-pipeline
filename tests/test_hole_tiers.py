@@ -125,7 +125,7 @@ SPEC: dict[str, Any] = {
         "search": {
             "collar_spacing_m": 50.0,
             "azimuth_step_deg": 30.0,
-            "inclinations_deg": [50, 60, 70, 80, 90],
+            "inclinations_deg": [60, 70, 80, 90],
             "screen_paths": 30,
             "information_samples": 128,
             "initial_holes": 2,

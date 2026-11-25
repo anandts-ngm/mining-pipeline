@@ -89,7 +89,7 @@ def _search(**overrides):
     base = TrajectorySearch(
         collar_spacing_m=50.0,
         azimuth_step_deg=30.0,
-        inclinations_deg=(50, 60, 70, 80, 90),
+        inclinations_deg=(60, 70, 80, 90),
         screen_paths=40,
         information_samples=128,
         initial_holes=2,
@@ -564,14 +564,18 @@ def test_a_tabular_region_has_its_plane_and_a_declared_plane_overrides_it():
 
 
 def test_a_dipping_tabular_target_is_crossed_near_perpendicular_and_reports_true_thickness():
-    model = _slab_model()
+    # The slab dips 30 degrees, so the hole that crosses it at a right angle plunges 60 degrees,
+    # the flattest the drillers accept (processing standard, designs.search).
+    model = _slab_model(dip_deg=30.0)
     regions, _ = target_regions(model, persistence_threshold=0.5, minimum_cells=4)
     _, plain, _ = _search_slab(model, regions[0])
-    search, crossing, outcomes = _search_slab(model, regions[0], crossing_weights=(0.5, 1.0, 2.0))
+    # From 60 degrees down the designs that cross the slab obliquely also drill its longest
+    # intervals, so the sweep weighs the crossing penalty strongly enough to be seen at work.
+    search, crossing, outcomes = _search_slab(model, regions[0], crossing_weights=(2.0, 4.0, 8.0))
     # Length times the sine of the crossing angle is the same thickness whatever the angle, so
-    # without a crossing weight the best designs run obliquely down the plane.
-    assert plain.crossing_angle_deg.iloc[0] < 45.0
+    # without a crossing weight the best designs run more obliquely through the plane than with it.
     best = crossing.iloc[0]
+    assert plain.crossing_angle_deg.iloc[0] < best["crossing_angle_deg"]
     assert best["crossing_angle_deg"] > 75.0
     assert best["crossing_penalty"] < 0.05
     assert best["true_thickness_factor"] == pytest.approx(
@@ -584,7 +588,7 @@ def test_a_dipping_tabular_target_is_crossed_near_perpendicular_and_reports_true
     assert np.allclose(full.true_thickness_m_p50, full.target_m_p50 * full.true_thickness_factor)
     assert (abs(full.true_thickness_m_p50 - 50.0) <= GRID.cell).all()
     programme = select_programme(crossing, outcomes, model, search, seed=2)
-    assert (programme.crossing_angle_deg > 75.0).all()
+    assert (programme.crossing_angle_deg > plain.crossing_angle_deg.iloc[0]).all()
 
 
 def test_the_deviated_hit_is_judged_on_true_width_as_the_planned_one_is():
@@ -708,7 +712,7 @@ def test_the_designs_read_their_logs_as_the_hold_out_measured_the_target(tmp_pat
             "search": {
                 "collar_spacing_m": 50.0,
                 "azimuth_step_deg": 30.0,
-                "inclinations_deg": [50, 60, 70, 80, 90],
+                "inclinations_deg": [60, 70, 80, 90],
                 "screen_paths": 30,
                 # Classes misread nearly half the time, so that the two geological models are
                 # not told apart outright and the target's reading counts.
@@ -1044,7 +1048,7 @@ def test_a_contingent_plan_is_drawn_from_the_searched_designs_and_written_beside
             "search": {
                 "collar_spacing_m": 50.0,
                 "azimuth_step_deg": 30.0,
-                "inclinations_deg": [50, 60, 70, 80, 90],
+                "inclinations_deg": [60, 70, 80, 90],
                 "screen_paths": 12,
                 "information_samples": 128,
                 "initial_holes": 2,

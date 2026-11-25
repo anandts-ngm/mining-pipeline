@@ -260,6 +260,26 @@ def test_no_design_is_flatter_than_the_drillers_accept(stem):
         assert min(choice["designs"]["search"]["inclinations_deg"]) >= SHALLOWEST_INCLINATION_DEG
 
 
+def test_no_search_or_rig_defaults_to_a_hole_flatter_than_the_drillers_accept():
+    """The drillers' limit is the processing standard's, not a number in the code: a search left
+    to its defaults, and a rig whose file states no limit, start at it, and a search that lists a
+    flatter hole is refused."""
+
+    from mining_pipeline.core.drilling.contracts import Rig
+    from mining_pipeline.core.processing_standard import operation_standard
+
+    standard = operation_standard("drilling.calculate")["designs?"]["search"]
+    assert standard["shallowest_inclination_deg"] == SHALLOWEST_INCLINATION_DEG
+    search = TrajectorySearch()
+    assert min(search.inclinations_deg) == SHALLOWEST_INCLINATION_DEG
+    assert max(search.inclinations_deg) == 90.0
+    rig = Rig("C1300", {"HQ": 800.0}, 1200.0)
+    assert rig.minimum_inclination_deg == SHALLOWEST_INCLINATION_DEG
+    assert not rig.accepts("HQ", 45.0, 300.0) and rig.accepts("HQ", 60.0, 300.0)
+    with pytest.raises(ValueError, match="flatter than the 60 degrees"):
+        TrajectorySearch(inclinations_deg=(45, 60, 75, 90))
+
+
 def _without_basis(block):
     return {key: value for key, value in block.items() if not key.endswith("basis")}
 
