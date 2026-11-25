@@ -637,10 +637,9 @@ def _map_sheet(project: str, rows, outlines) -> bytes:
     map_sheets.north_arrow(figure, x=0.92, y=0.28)
     map_sheets.footer(
         figure,
-        "Rank 1 is the highest mean value before drilling with the chance of a deposit, read "
-        "from each licence's deposit-value run at its base rate of record; resting on published "
-        "deposit densities, drafted likelihoods, the licences' priors and declared economic "
-        "inputs, not a probability of discovery.",
+        "Rank 1 is the highest mean value before drilling with the chance of a deposit (each "
+        "licence's deposit-value run, base rate of record); on published densities and drafted "
+        "likelihoods, not a probability of discovery.",
     )
     buffer = io.BytesIO()
     figure.savefig(buffer, format="png", dpi=map_sheets.SHEET_DPI)
