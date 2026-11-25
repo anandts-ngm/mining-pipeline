@@ -743,6 +743,7 @@ def write_maps(
             "path": compiled.paths.get("licence"),
             "priors": {key: item.prior for key, item in compiled.licence.models.items()},
             "barren": compiled.barren,
+            "barren_from_map": compiled.barren_rows,
         },
         "cuts": compiled.cuts,
         "grid": {

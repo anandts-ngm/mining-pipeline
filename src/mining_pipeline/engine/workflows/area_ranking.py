@@ -251,6 +251,7 @@ def _licence_rows(
             check.references,
             check.falsified(),
             leading,
+            check.campaigns(),
         )
         found.holes = [{"licence": name, **row} for row in hole_rows]
         inside = {hole for held in placed.values() for hole in held["holes"]}
@@ -258,6 +259,9 @@ def _licence_rows(
             hole
             for hole in dict.fromkeys(check.verdicts["hole_id"].astype(str))
             if hole not in inside
+        )
+        found.record["historical_holes_not_tested"] = "; ".join(
+            f"{hole} ({why})" for hole, why in check.historical_not_tested.items()
         )
     found.rows = [
         {"licence": name, "area": area, "lacks": NOT_SCORED[0] + run.run_id}

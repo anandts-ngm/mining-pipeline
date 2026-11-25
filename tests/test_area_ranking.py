@@ -156,6 +156,33 @@ def test_an_areas_holes_are_set_against_the_null_by_its_leading_model():
     assert math.isnan(areas["North"]["leading_log_bayes_factor_vs_null"])
 
 
+def test_an_area_names_its_historical_holes_and_each_hole_its_campaign():
+    verdicts = pd.DataFrame(
+        {
+            "hole_id": ["H1", "DH-1"],
+            "campaign": ["recent", "historical"],
+            "prediction_kind": ["licence priors", "licence priors"],
+            "prediction": ["licence priors", "licence priors"],
+            "hole_top": ["vein", "vein"],
+            "hole_top_bayes_factor": [4.0, 3.0],
+        }
+    )
+    campaigns = dict(zip(verdicts.hole_id, verdicts.campaign, strict=True))
+    areas, rows = ranking.holes_against_null(
+        {"North": ["H1", "DH-1"]}, verdicts, pd.DataFrame(), {}, {"North": "vein"}, campaigns
+    )
+    assert areas["North"]["historical_holes"] == "DH-1"
+    assert [(row["hole_id"], row["campaign"]) for row in rows] == [
+        ("H1", "recent"),
+        ("DH-1", "historical"),
+    ]
+    # A check that read no historical register names none.
+    areas, _rows = ranking.holes_against_null(
+        {"North": ["H1"]}, verdicts, pd.DataFrame(), {}, {"North": "vein"}
+    )
+    assert areas["North"]["historical_holes"] == ""
+
+
 def test_an_area_rests_on_its_priors_below_the_standards_share_of_its_ceiling():
     from mining_pipeline.core.processing_standard import processing_standard
 

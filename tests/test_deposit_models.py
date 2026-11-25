@@ -253,6 +253,11 @@ def _break(document: dict, change) -> dict:
         (lambda d: d["priors"]["basis_kinds"].update(soils="the soils"), "basis kinds"),
         (lambda d: d["priors"]["barren"].update(model="rock"), "barren model"),
         (lambda d: d["priors"]["barren"]["minimum"].update(value=1.0), "barren minimum"),
+        (
+            lambda d: d["priors"]["barren"]["from_map"]["generic_share"].update(value=1.0),
+            "generic share",
+        ),
+        (lambda d: d["priors"]["barren"]["from_map"].pop("basis"), "basis"),
         (lambda d: d.pop("priors"), "priors"),
         (lambda d: d["evidence"]["intrusion_proximity"]["given"].pop("basis"), "basis"),
         (
@@ -302,6 +307,82 @@ def test_the_catalogue_scores_proximity_given_the_host_rock():
         assert marginal["inside"] == pytest.approx(
             host["felsic_intrusive"] + host["intermediate_mafic_intrusive"]
         )
+
+
+def test_barren_ground_takes_its_map_rows_from_the_licences_own_shares():
+    from mining_pipeline.core.interpretation.deposit_evidence import Observation, score
+
+    models = {"greisen": 0.25, "epithermal_ag_au": 0.25, "barren_lithology": 0.5}
+    compiled = _compiled(models)
+    rule = compiled.catalogue.priors.barren.from_map
+    assert rule is not None and rule.basis.strip() and rule.generic_share.basis.strip()
+    weight = rule.generic_share.value
+    generic = dict(compiled.model.likelihoods["host_rock"]["barren_lithology"])
+    shares = {
+        "host_rock": {"felsic_intrusive": 0.6, "volcanic": 0.3, "carbonate": 0.1},
+        "intrusion_proximity": {"inside": 0.6, "proximal": 0.1, "distal": 0.1, "remote": 0.2},
+    }
+    local = catalogue_module.barren_from_shares(compiled, shares, source="a test map")
+    row = local.model.likelihoods["host_rock"]["barren_lithology"]
+    # The map's shares, with the declared share of the catalogue's generic row mixed in, so a
+    # class the map does not draw stays possible.
+    assert row["felsic_intrusive"] == pytest.approx(
+        (1 - weight) * 0.6 + weight * generic["felsic_intrusive"]
+    )
+    assert row["clastic"] == pytest.approx(weight * generic["clastic"]) and row["clastic"] > 0
+    assert sum(row.values()) == pytest.approx(1.0)
+    # The deposit models keep their rows: they describe a deposit type wherever it occurs.
+    for key in ("greisen", "epithermal_ag_au"):
+        for kind in catalogue_module.MAP_KINDS:
+            assert local.model.likelihoods[kind][key] == compiled.model.likelihoods[kind][key]
+    assert "a test map" in local.bases["host_rock"]["barren_lithology"]
+    assert local.barren_rows is not None
+    assert local.barren_rows["shares"]["host_rock"]["felsic_intrusive"] == pytest.approx(0.6)
+    # On a licence that is mostly granite, ground on granite favours greisen far less than
+    # against the generic row (0.8 / 0.15, about 5.3 times).
+    granite = {
+        "host_rock": Observation(("felsic_intrusive",), "test"),
+        "intrusion_proximity": Observation(("inside",), "test"),
+    }
+    before = score(compiled, granite)["bayes_factors"]["greisen"]
+    after = score(local, granite)["bayes_factors"]["greisen"]
+    assert before == pytest.approx(0.8 / generic["felsic_intrusive"])
+    assert after == pytest.approx(0.8 / row["felsic_intrusive"])
+    assert after < before / 3
+
+
+def test_barren_ground_keeps_the_catalogues_rows_without_the_rule_or_the_map():
+    document = _document()
+    document["priors"]["barren"].pop("from_map")
+    compiled = compile_hypotheses(
+        Catalogue.model_validate(document),
+        _licence({"greisen": 0.5, "barren_lithology": 0.5}),
+        _groups(),
+    )
+    shares = {"host_rock": {"felsic_intrusive": 1.0}}
+    assert catalogue_module.barren_from_shares(compiled, shares, source="x") is compiled
+    declared = _compiled({"greisen": 0.5, "barren_lithology": 0.5})
+    unchanged = catalogue_module.barren_from_shares(declared, {}, source="x")
+    assert unchanged is declared and unchanged.barren_rows is None
+    with pytest.raises(ValueError, match="not shares"):
+        catalogue_module.barren_from_shares(declared, {"host_rock": {"granite": 1.0}}, source="x")
+
+
+def test_a_runs_barren_rows_are_applied_as_recorded_and_checked():
+    compiled = _compiled({"greisen": 0.5, "barren_lithology": 0.5})
+    local = catalogue_module.barren_from_shares(
+        compiled, {"host_rock": {"volcanic": 0.7, "felsic_intrusive": 0.3}}, source="x"
+    )
+    record = json.loads(json.dumps(local.barren_rows))
+    again = catalogue_module.with_barren_rows(compiled, record)
+    assert again.model.likelihoods == local.model.likelihoods
+    assert (
+        again.model.likelihoods["intrusion_proximity"]
+        == (compiled.model.likelihoods["intrusion_proximity"])
+    )
+    record["rows"]["host_rock"]["volcanic"] += 0.1
+    with pytest.raises(ValueError, match="sums to"):
+        catalogue_module.with_barren_rows(compiled, record)
 
 
 def test_a_model_linking_a_system_the_library_lacks_is_refused(tmp_path):

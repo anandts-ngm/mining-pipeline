@@ -62,6 +62,8 @@ OPERATION = ScientificOperation(
             "project",
             "epsg",
             "hypotheses",
+            "boundary",
+            "boundary_layer",
             "detail_areas",
             "geology",
             "rock_units",

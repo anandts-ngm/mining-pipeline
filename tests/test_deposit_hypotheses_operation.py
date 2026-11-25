@@ -299,6 +299,43 @@ def test_the_outputs_are_a_package_of_layers_tables_facts_and_a_summary(scored):
     assert {"area_rankings", "body_rankings", "evidence_observed", "contributions"} <= set(sheets)
 
 
+def test_barren_ground_scores_the_maps_by_their_own_shares_and_the_run_keeps_them(scored, tmp_path):
+    from mining_pipeline.core.interpretation.deposit_models import load_licence
+    from mining_pipeline.products.deposit_hypotheses import read_results
+
+    _result, folder = scored
+    facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+    record = facts["licence"]["barren_from_map"]
+    # The test map draws a granite of 1.1 by 2 km and a volcanic strip of 1.9 by 404.5 km; with
+    # no licence outline declared, all of it is read.
+    assert "over all the ground drawn" in record["source"]
+    volcanic, granite = 1_900 * 404_500, 1_100 * 2_000
+    assert record["shares"]["host_rock"]["volcanic"] == pytest.approx(
+        volcanic / (volcanic + granite)
+    )
+    contributions = _table(folder, "contributions")
+    host = contributions[
+        (contributions["evidence"] == "host_rock") & (contributions["model"] == "barren_lithology")
+    ]
+    assert host["basis"].str.startswith("The licence's own mapped shares").all()
+    summary = (folder / f"{STEM}_Summary.md").read_text(encoding="utf-8")
+    assert "by the licence's own mapped shares" in summary
+    # An operation reading the run scores barren ground as the run did.
+    compiled = load_licence(tmp_path / "test_deposit_priors.json")
+    (folder.parent / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "interpretation.deposit-hypotheses"}), encoding="utf-8"
+    )
+    run = read_results(folder.parent)
+    local = run.barren_rows(compiled)
+    assert local.model.likelihoods["host_rock"]["barren_lithology"] == pytest.approx(
+        record["rows"]["host_rock"]
+    )
+    assert (
+        local.model.likelihoods["host_rock"]["porphyry_cu_mo"]
+        == (compiled.model.likelihoods["host_rock"]["porphyry_cu_mo"])
+    )
+
+
 def test_the_licence_project_files_the_package_under_targeting(scored):
     from mining_pipeline.products import licence_project
 

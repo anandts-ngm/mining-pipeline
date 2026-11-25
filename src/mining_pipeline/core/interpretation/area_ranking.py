@@ -201,6 +201,7 @@ def holes_against_null(
     references: pd.DataFrame,
     falsified: Mapping[str, bool],
     leading: Mapping[str, str | None],
+    campaigns: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
     """Each area's drilled holes set against the null, and one row per hole and area.
 
@@ -208,9 +209,13 @@ def holes_against_null(
     check's ``hole_verdicts.csv``, read for the model each hole's own evidence favours;
     ``references`` its ``models_vs_references.csv``; ``falsified`` whether the check falsifies
     each model against the null over every hole; ``leading`` each area's leading deposit
-    model. A hole in several areas is set against each area's leading model in turn, and each of
-    its rows names every area it lies in (``areas_crossed``).
+    model; ``campaigns`` each hole's campaign (``historical`` or ``recent``, the check's), so an
+    area names its historical holes (``historical_holes``) and each hole's row its campaign. A
+    hole in several areas is set against each area's leading model in turn, and each of its rows
+    names every area it lies in (``areas_crossed``).
     """
+
+    campaigns = campaigns or {}
 
     # A hole's own evidence favours one model whatever prediction it is set against.
     first = verdicts.drop_duplicates("hole_id")
@@ -243,6 +248,7 @@ def holes_against_null(
                 {
                     "area": area,
                     "hole_id": hole,
+                    "campaign": campaigns.get(hole),
                     "areas_crossed": ", ".join(crossed[hole]),
                     "hole_favours": top,
                     "hole_bayes_factor_vs_barren": as_float(
@@ -261,6 +267,9 @@ def holes_against_null(
         total = math.fsum(scored) if scored else math.nan
         areas[area] = {
             "holes": list(holes),
+            "historical_holes": ", ".join(
+                hole for hole in holes if campaigns.get(hole) == "historical"
+            ),
             "holes_also_in": ", ".join(
                 f"{hole} ({', '.join(other for other in crossed[hole] if other != area)})"
                 for hole in holes

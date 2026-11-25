@@ -22,6 +22,14 @@ basis it rests on (``basis_kind``), and the catalogue names the barren model and
 it takes (``priors.barren``), because most of the ground an area outlines and most of the bodies
 an inventory draws are rock units.
 
+A barren target is a rock unit of the licence, so its host rock and its intrusion band are those
+of the licence's ground: where the catalogue declares it (``priors.barren.from_map``), barren
+ground scores the kinds read from the maps by the licence's own mapped shares
+(:func:`barren_from_shares`), as weights of evidence takes a pattern's chance away from the
+deposits to be its share of the study area. A belt-wide abundance in its place would let every
+target on a licence that is mostly granite favour the granite-hosted models, whatever share of
+the licence the granite is.
+
 Two kinds of evidence come as families, one member per item: the pathfinder suite of every
 plausible model (read twice: in the soils, the primary evidence, and in the rock chips at their
 own population's higher percentiles, a family scored by the same rows at a declared lower
@@ -47,7 +55,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -62,14 +70,17 @@ __all__ = [
     "FAMILIES",
     "LEVELS",
     "LICENCE_SCHEMA",
+    "MAP_KINDS",
     "PRIOR_BASES",
     "SINGLE",
     "Catalogue",
     "CompiledHypotheses",
     "LicenceHypotheses",
+    "barren_from_shares",
     "compile_hypotheses",
     "load_catalogue",
     "load_licence",
+    "with_barren_rows",
 ]
 
 CATALOGUE_SCHEMA = "mining-pipeline.deposit-models.v1"
@@ -113,6 +124,9 @@ SINGLE = (
     "intrusion_proximity",
     "host_rock",
 )
+#: The kinds read from the declared maps, whose barren rows the catalogue may take from the
+#: licence's own maps (``priors.barren.from_map``).
+MAP_KINDS = ("host_rock", "intrusion_proximity")
 #: The kinds scored once per member: ``geochemistry:<model>`` per plausible model's suite read
 #: in the soils, ``rock_geochemistry:<model>`` the same suite read in the rock chips (scored by
 #: the suite's ``geochemistry`` row), and ``mineral_system:<system>`` per system a plausible
@@ -331,11 +345,29 @@ class Unlinked(Contract):
     mineral_system: Row
 
 
+class FromMap(Contract):
+    """Barren ground's rows of the kinds read from the maps (:data:`MAP_KINDS`), taken from the
+    licence's own maps: each level's share of the mapped ground, with ``generic_share`` of the
+    barren model's catalogue row mixed in, and the rule's basis."""
+
+    generic_share: Cut
+    basis: str = Field(min_length=1)
+
+    @field_validator("generic_share")
+    @classmethod
+    def _weight(cls, value: Cut) -> Cut:
+        if not 0.0 <= value.value < 1.0:
+            raise ValueError("the generic share is a weight and must lie in [0, 1)")
+        return value
+
+
 class Barren(Contract):
-    """The model every deposit model must beat, and the least prior a licence may give it."""
+    """The model every deposit model must beat, the least prior a licence may give it, and,
+    where declared, how its map rows are taken from the licence's own maps (``from_map``)."""
 
     model: str = Field(min_length=1)
     minimum: Cut
+    from_map: FromMap | None = None
 
     @field_validator("minimum")
     @classmethod
@@ -481,7 +513,8 @@ class CompiledHypotheses:
     licence); ``suites`` the pathfinder elements of every plausible model that has a suite;
     ``systems`` the alteration groups of every system a plausible model links; ``bases`` the
     basis of each scored row, by evidence and model; ``barren`` the model each deposit model's
-    Bayes factor is taken against.
+    Bayes factor is taken against. ``barren_rows`` records barren ground's rows taken from the
+    licence's own maps (:func:`barren_from_shares`), ``None`` while it scores by the catalogue's.
     """
 
     model: HypothesisModel
@@ -493,6 +526,7 @@ class CompiledHypotheses:
     bases: dict[str, dict[str, str]]
     paths: dict[str, str]
     barren: str
+    barren_rows: dict[str, Any] | None = None
 
     def cut(self, kind: str, name: str) -> float:
         return float(self.cuts[kind][name]["value"])
@@ -702,6 +736,88 @@ def compile_hypotheses(
         bases=bases,
         paths=dict(paths or {}),
         barren=barren,
+    )
+
+
+def barren_from_shares(
+    compiled: CompiledHypotheses, shares: Mapping[str, Mapping[str, float]], *, source: str
+) -> CompiledHypotheses:
+    """``compiled`` with barren ground's rows of the map kinds taken from the licence's own maps
+    (the catalogue's ``priors.barren.from_map``), unchanged where the catalogue declares no
+    such rule.
+
+    ``shares`` gives, for each kind of :data:`MAP_KINDS` the maps observe, each level's share of
+    the licence's mapped ground (``deposit_evidence.mapped_shares``); ``source`` says which
+    ground. Each row is those shares with the declared ``generic_share`` of barren ground's
+    catalogue row mixed in, so a level the map does not draw (a dyke narrower than its smallest
+    polygon, which a hole can still log) stays possible. A kind the maps did not observe keeps
+    its catalogue row. The deposit models' rows are not touched: they say how often a deposit
+    type shows a level where it occurs, which no licence's map can say.
+    """
+
+    rule = compiled.catalogue.priors.barren.from_map
+    if rule is None:
+        return compiled
+    weight = rule.generic_share.value
+    barren = compiled.barren
+    rows, read = {}, {}
+    for kind in MAP_KINDS:
+        found = shares.get(kind)
+        if not found:
+            continue
+        unknown = sorted(set(found) - set(LEVELS[kind]))
+        total = sum(found.values())
+        if unknown or not math.isfinite(total) or total <= 0:
+            raise ValueError(f"the {kind} shares {dict(found)} are not shares of its levels")
+        generic = compiled.model.likelihoods[kind][barren]
+        rows[kind] = {
+            level: (1.0 - weight) * float(found.get(level, 0.0)) / total + weight * generic[level]
+            for level in LEVELS[kind]
+        }
+        read[kind] = {level: float(found.get(level, 0.0)) / total for level in LEVELS[kind]}
+    if not rows:
+        return compiled
+    record = {
+        "basis": rule.basis,
+        "generic_share": weight,
+        "generic_share_basis": rule.generic_share.basis,
+        "source": source,
+        "shares": read,
+        "generic_rows": {kind: dict(compiled.model.likelihoods[kind][barren]) for kind in rows},
+        "rows": rows,
+    }
+    return with_barren_rows(compiled, record)
+
+
+def with_barren_rows(compiled: CompiledHypotheses, record: Mapping[str, Any]) -> CompiledHypotheses:
+    """``compiled`` with barren ground scoring the map kinds by ``record``'s rows, as
+    :func:`barren_from_shares` recorded them (and a deposit-hypotheses run keeps them), so an
+    operation reading that run scores barren ground as the run did."""
+
+    barren = compiled.barren
+    likelihoods = {kind: dict(rows) for kind, rows in compiled.model.likelihoods.items()}
+    bases = {kind: dict(found) for kind, found in compiled.bases.items()}
+    for kind, row in record["rows"].items():
+        if kind not in MAP_KINDS or set(row) != set(LEVELS[kind]):
+            raise ValueError(f"barren ground's {kind} row must give the levels {LEVELS[kind]}")
+        if abs(sum(row.values()) - 1.0) > _TOLERANCE:
+            raise ValueError(f"barren ground's {kind} row sums to {sum(row.values()):g}, not 1")
+        likelihoods[kind][barren] = {level: float(value) for level, value in row.items()}
+        shown = ", ".join(
+            f"{level} {100 * share:.1f} %"
+            for level, share in record["shares"][kind].items()
+            if share > 0
+        )
+        bases[kind][barren] = (
+            f"The licence's own mapped shares ({record['source']}: {shown}), with "
+            f"{100 * record['generic_share']:g} % of the catalogue's generic row: "
+            f"{record['basis']}"
+        )
+    return replace(
+        compiled,
+        model=replace(compiled.model, likelihoods=likelihoods),
+        bases=bases,
+        barren_rows=dict(record),
     )
 
 

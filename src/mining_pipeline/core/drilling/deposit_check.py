@@ -26,6 +26,8 @@ directly, and this module reads them from a ``drilling.database`` run as the cat
   Elements the pXRF cannot measure (the declared ``unusable`` list) are left out of every suite.
 
 Shape, size, depth to top and resistivity are not seen by a hole, and rock chips are not core.
+A licence's historical holes are read into the same forms by ``historical_check`` (their rock
+descriptions classed, their laboratory assays judged by method) and are tested alike.
 
 The hole's levels are scored by the catalogue (``deposit_evidence.score``) and set against a
 prediction: the licence's priors, and where a deposit-hypotheses run is given, the relative
@@ -56,7 +58,7 @@ but not the null. Neither reference is a hypothesis: they take no prior and no w
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -422,8 +424,13 @@ def hole_evidence(
     judged: pd.DataFrame,
     settings: CheckSettings,
     compiled: CompiledHypotheses,
+    unusable: Collection[str] | None = None,
 ) -> HoleEvidence:
-    """Every kind of evidence the compiled hypotheses score, as ``hole`` shows it."""
+    """Every kind of evidence the compiled hypotheses score, as ``hole`` shows it.
+
+    ``unusable`` names the elements left out of every suite: by default the core pXRF's
+    (``settings.geochemistry.unusable``). A historical hole's laboratory assays are not the
+    pXRF's, so it is read with none (``historical_check``)."""
 
     found: dict[str, Observation] = {kind: Observation(None, why) for kind, why in UNSEEN.items()}
     found.update(_geology(rocks[rocks["hole_id"] == hole], compiled))
@@ -444,7 +451,7 @@ def hole_evidence(
     enough = set(shares.index[shares >= settings.geochemistry.minimum_judged_share])
     mine = readings[readings["anomalous"].notna() & readings["element"].isin(enough)]
     mine = mine.assign(anomalous=mine["anomalous"].astype(bool))
-    unusable = set(settings.geochemistry.unusable)
+    unusable = set(settings.geochemistry.unusable if unusable is None else unusable)
     cuts = compiled.kind_cuts("geochemistry")
     for key, elements in compiled.suites.items():
         usable = tuple(element for element in elements if element not in unusable)

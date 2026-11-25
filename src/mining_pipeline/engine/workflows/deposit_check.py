@@ -11,6 +11,13 @@ wrote them and through the prism around a body that records none (``deposit_chec
 the stretches in ``tables/body_crossings.csv``); without one, against the licence's priors.
 Every model is also set against a uniform reference and the null (the other holes' level
 histograms) over the holes in the order they were finished (``deposit_check.reference_check``).
+Barren ground scores the host rock and the intrusion bands as the deposit-hypotheses run scored
+them (``HypothesesRun.barren_rows``: the licence's own mapped shares where the run took them).
+
+Where the specification declares ``historical``, the licence's historical holes are read beside
+the database run's (``historical_check``: placed as the named drill specifications place them,
+their rock descriptions classed and their assays judged by method) and tested alike; each keeps
+``campaign`` historical, and a hole that could not be tested is reported with the reason.
 """
 
 from __future__ import annotations
@@ -23,6 +30,7 @@ from pydantic import Field
 
 from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.drilling.deposit_check import CheckSettings
+from mining_pipeline.core.drilling.historical_check import HistoricalHoles
 from mining_pipeline.products.sheet_package import ProvenanceRegister
 
 __all__ = ["DepositCheckSpec", "execute", "reference_readings", "source_paths"]
@@ -35,23 +43,34 @@ TRACE_STEP_M = 2.0
 
 class DepositCheckSpec(CheckSettings):
     """The native specification: the licence's hypotheses (``deposit_models`` form), what the
-    check reads and how it judges (``deposit_check.CheckSettings``), and the ``archive_root`` and
+    check reads and how it judges (``deposit_check.CheckSettings``), the licence's historical
+    holes where it has any (``historical_check.HistoricalHoles``), and the ``archive_root`` and
     ``provenance`` of the Sources (``sheet_package.PresentationSpec``)."""
 
     project: str = Field(min_length=1)
     epsg: int
     hypotheses: str = Field(min_length=1)
+    historical: HistoricalHoles | None = None
     archive_root: str | None = None
     provenance: tuple[ProvenanceRegister, ...] = ()
 
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
-    """The licence's hypotheses, the catalogue and mineral-systems library behind them, and the
-    governance records."""
+    """The licence's hypotheses, the catalogue and mineral-systems library behind them, the
+    historical holes' drill specifications and the files they read, and the governance
+    records."""
 
+    from mining_pipeline.core.drilling.historical_check import historical_sources
     from mining_pipeline.engine.workflows import deposit_hypotheses
 
-    return deposit_hypotheses.source_paths({**spec, "detail_areas": []}, base)
+    found = deposit_hypotheses.source_paths(
+        {key: value for key, value in spec.items() if key != "historical"} | {"detail_areas": []},
+        base,
+    )
+    if spec.get("historical"):
+        declared = HistoricalHoles.model_validate(spec["historical"])
+        found += [path for path in historical_sources(declared, base) if path.exists()]
+    return list(dict.fromkeys(found))
 
 
 def reference_readings(database, unusable) -> tuple[pd.DataFrame, str | None]:
@@ -128,6 +147,11 @@ def execute(
     outputs into ``output``."""
 
     from mining_pipeline.core.drilling import deposit_check as check
+    from mining_pipeline.core.drilling.historical_check import (
+        CAMPAIGN,
+        judged_assays,
+        read_historical,
+    )
     from mining_pipeline.core.interpretation.deposit_models import load_licence
     from mining_pipeline.core.remote_sensing.mineral_systems import load_library
     from mining_pipeline.engine.workflows.package_layers import package_lineage
@@ -147,9 +171,30 @@ def execute(
         raise ValueError(
             f"the alteration names groups the mineral-systems library lacks: {unknown}"
         )
+    run = read_results(Path(hypotheses_run)) if hypotheses_run is not None else None
+    if run is not None:
+        run.check_licence(compiled)
+        compiled = run.barren_rows(compiled)
     database = read_run(Path(database_run))
     collars = database.table("Collars")
-    collars = collars.assign(hole_id=collars.hole_id.astype(str))
+    collars = collars.assign(hole_id=collars.hole_id.astype(str), campaign=CAMPAIGN["recent"])
+    order, order_basis = check.drilling_order(collars)
+    historical = record = None
+    if spec.historical is not None:
+        historical = read_historical(spec.historical, base=base, epsg=spec.epsg)
+        record = historical.record(spec.historical)
+    if historical is not None and len(historical.collars):
+        clash = sorted(set(historical.collars.hole_id) & set(collars.hole_id))
+        if clash:
+            raise ValueError(f"historical holes share the database run's hole ids {clash}")
+        collars = pd.concat([collars, historical.collars], ignore_index=True)
+        # The register records no finish date, and every historical hole was drilled before
+        # the database run's, so they come first, in the order of their numbers.
+        order = [*historical.collars.hole_id.astype(str), *order]
+        order_basis = (
+            "the historical register's holes first, by their numbers (the register records no "
+            f"finish date and they predate the database run's holes); then {order_basis}"
+        )
     holes = list(collars.hole_id)
     classes = database.table("pXRF_Rock_Classes")
     rocks = (
@@ -178,6 +223,15 @@ def execute(
         if len(readings)
         else pd.DataFrame(columns=["hole_id", "element", "population", "anomalous"])
     )
+    fences = fences.assign(population=population) if len(fences) else fences
+    old: set[str] = set()
+    if historical is not None and spec.historical is not None:
+        old = set(historical.collars.hole_id.astype(str))
+        rocks = pd.concat([rocks, historical.rocks], ignore_index=True)
+        assays = historical.readings[historical.readings["element"].isin(suites)]
+        old_fences, old_judged = judged_assays(assays, spec.historical.fences)
+        fences = pd.concat([fences, old_fences], ignore_index=True)
+        judged = pd.concat([judged, old_judged], ignore_index=True)
     evidence = {
         hole: check.hole_evidence(
             hole,
@@ -187,16 +241,15 @@ def execute(
             judged=judged,
             settings=spec,
             compiled=compiled,
+            unusable=() if hole in old else None,
         )
         for hole in holes
     }
     sources = {
         hole: [("licence priors", "licence priors", dict(compiled.model.priors))] for hole in holes
     }
-    run = read_results(Path(hypotheses_run)) if hypotheses_run is not None else None
     crossings = crossing = None
     if run is not None:
-        run.check_licence(compiled)
         predictions, crossings = _predictions(collars, run, spec.epsg)
         crossing = _crossing_record(run, crossings)
         for hole, tested in predictions.items():
@@ -206,7 +259,6 @@ def execute(
         for kind, name, prediction in sources[hole]:
             summary, rows = check.compare(evidence[hole], prediction, compiled, spec.verdicts)
             comparisons.append((hole, kind, name, summary, rows))
-    order, order_basis = check.drilling_order(collars)
     references = check.reference_check([evidence[hole] for hole in order], compiled)
     read = [Path(database_run)] + ([Path(hypotheses_run)] if hypotheses_run is not None else [])
     own = [spec_path, *source_paths(spec.model_dump(exclude={"provenance"}), base)]
@@ -227,9 +279,11 @@ def execute(
         provenance=package_lineage(spec, base, read, own),
         crossings=crossings,
         crossing=crossing,
+        historical=(record, historical.holes) if historical is not None and record else None,
     )
     return {
         "holes": len(holes),
+        **({"historical": record["holes"]} if record else {}),
         "predictions": facts["predictions"],
         "verdicts": facts["verdicts"],
         "falsified": facts["falsified"],

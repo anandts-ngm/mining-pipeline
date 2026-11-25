@@ -729,6 +729,50 @@ def test_both_geology_kinds_come_from_the_most_detailed_map_that_covers_the_grou
     assert cover["host_rock"].levels is None
 
 
+def test_barren_grounds_map_rows_are_the_governing_maps_own_shares_inside_the_licence():
+    geology = _geology()
+    cuts = CUTS.kind_cuts("intrusion_proximity")
+    whole = evidence.mapped_shares(geology, cuts)
+    # The licence map's granite (0.3 km²) and volcanic rock (0.63 km²), with the area map's
+    # diorite (0.01 km²) and volcanic rock in place of the licence map's beneath them; the
+    # cover is left out of the host classes, as a target's host leaves it out.
+    classed = 0.3 + 0.63
+    assert whole["host_rock"] == pytest.approx(
+        {
+            "felsic_intrusive": 0.3 / classed,
+            "intermediate_mafic_intrusive": 0.01 / classed,
+            "volcanic": 0.62 / classed,
+        }
+    )
+    # The bands are shares of all the ground drawn, cover included.
+    assert whole["intrusion_proximity"]["inside"] == pytest.approx(0.31)
+    assert sum(whole["intrusion_proximity"].values()) == pytest.approx(1.0)
+    # Inside a licence outline only its own ground counts; an intrusion outside it still sets
+    # the bands of the ground beside it: the granite west of this strip makes its western 300 m
+    # proximal and the rest distal.
+    outline = box(300, 0, 1000, 100)
+    inside = evidence.mapped_shares(geology, cuts, outline)
+    assert inside["host_rock"] == pytest.approx({"volcanic": 1.0})
+    assert inside["intrusion_proximity"] == pytest.approx(
+        {"inside": 0.0, "proximal": 3 / 7, "distal": 4 / 7, "remote": 0.0}, abs=1e-6
+    )
+    compiled = _compiled({"greisen": 0.25, "epithermal_ag_au": 0.25, "barren_lithology": 0.5})
+    local = evidence.barren_from_map(compiled, geology, outline)
+    row = local.model.likelihoods["host_rock"]["barren_lithology"]
+    weight = compiled.catalogue.priors.barren.from_map.generic_share.value
+    generic = compiled.model.likelihoods["host_rock"]["barren_lithology"]
+    assert row["volcanic"] == pytest.approx((1 - weight) + weight * generic["volcanic"])
+    assert local.barren_rows is not None
+    assert "inside the licence outline" in local.barren_rows["source"]
+    # Ground of the licence's commonest rock says little: the epithermal model's volcanic host
+    # (0.6) against barren ground's 0.2 in the catalogue, against nearly all of it here.
+    volcanic = {"host_rock": evidence.Observation(("volcanic",), "test")}
+    before = evidence.score(compiled, volcanic)["bayes_factors"]["epithermal_ag_au"]
+    after = evidence.score(local, volcanic)["bayes_factors"]["epithermal_ag_au"]
+    assert before == pytest.approx(0.6 / generic["volcanic"])
+    assert after == pytest.approx(0.6 / row["volcanic"]) and after < 1.0
+
+
 def test_an_area_map_overrides_the_licence_maps_intrusion_beneath_it():
     # The licence map draws granite over the whole west strip; an area map, the more detailed,
     # draws volcanic rock over its southern part. There the target is volcanic and outside the

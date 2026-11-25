@@ -266,7 +266,7 @@ def test_a_station_grid_wider_than_the_window_is_read_without_a_lattice(tmp_path
 def test_the_boundary_is_its_named_polygon_layer_or_the_first_reprojected(tmp_path):
     from shapely.geometry import LineString
 
-    from mining_pipeline.engine.workflows.deposit_maps import _boundary
+    from mining_pipeline.engine.workflows.deposit_hypotheses import licence_boundary
 
     path = tmp_path / "boundary.gpkg"
     utm = box(600_000, 5_000_000, 603_000, 5_002_000)
@@ -279,12 +279,12 @@ def test_the_boundary_is_its_named_polygon_layer_or_the_first_reprojected(tmp_pa
     gpd.GeoDataFrame({"name": ["outline"]}, geometry=[line], crs=EPSG).to_file(  # ty: ignore[no-matching-overload]
         path, layer="licence_line"
     )
-    first, record = _boundary(path, None, EPSG)
-    named, _ = _boundary(path, "licence_utm", EPSG)
+    first, record = licence_boundary(path, None, EPSG)
+    named, _ = licence_boundary(path, "licence_utm", EPSG)
     assert record["layer"] == "licence_wgs84" and "4326" in str(record["layer_crs"])
     assert first.symmetric_difference(named).area < 1.0
     with pytest.raises(ValueError, match="boundary_layer"):
-        _boundary(path, "licence_line", EPSG)
+        licence_boundary(path, "licence_line", EPSG)
 
 
 def test_the_magnetic_grid_stands_in_only_where_no_inverted_model_observes(tmp_path):
