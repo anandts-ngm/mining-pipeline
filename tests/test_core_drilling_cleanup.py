@@ -14,9 +14,10 @@ from mining_pipeline.core.drilling.planning import directions
 def test_rig_envelope_uses_rope_and_downhole_length():
     rig = Rig("rig", {"HQ": 800, "NQ": 1300}, 1200)
     assert rig.limit("NQ") == 1200
-    assert rig.accepts("HQ", 45, 800)
+    assert rig.accepts("HQ", 60, 800)
     assert not rig.accepts("NQ", 60, 1250)
-    assert not rig.accepts("HQ", 40, 200)
+    # The rig takes the processing standard's flattest hole, 60 degrees, where its file says none.
+    assert not rig.accepts("HQ", 45, 200)
     assert not rig.accepts("UNKNOWN", 60, 200)
     np.testing.assert_allclose(directions(90, 60) * 200, [100, 0, -np.sqrt(3) * 100], atol=1e-9)
 

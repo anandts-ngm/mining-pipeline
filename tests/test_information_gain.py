@@ -449,8 +449,12 @@ def test_the_declared_target_reading_is_the_standard_s_and_says_it_is_a_judgemen
         search.logging_error, declared["mineralised_base_rate"], declared["target_reliability"]
     )
     assert search.target_prior_count == declared["target_prior_count"]
-    for key in declared:
+    for key in ("mineralised_base_rate", "target_reliability", "target_prior_count"):
         assert section["basis"][f"designs?.search.{key}"].startswith("Judgement: ")
+    # The flattest hole is the drillers' practice, stated as such, not a judgement.
+    assert section["basis"]["designs?.search.shallowest_inclination_deg"].startswith(
+        "The company's drilling practice"
+    )
     # A specification that designs takes them beside its own search settings; one that does
     # not design is given no designs block.
     laid = standard_specification("drilling.calculate", {"designs": {"search": {"top_k": 2}}})
