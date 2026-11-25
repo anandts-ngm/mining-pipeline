@@ -449,6 +449,29 @@ class HypothesesRun:
 
         return pd.read_csv(self.folder / FOLDER / "tables" / "evidence_observed.csv")
 
+    def observations(self, area: str) -> dict[str, Any]:
+        """What the run observed at the area ``area``, as it scored it: each kind of evidence's
+        ``deposit_evidence.Observation`` (its levels, or none with why), as the facts record them,
+        so the area can be scored again by ``deposit_evidence.score`` under other numbers."""
+
+        from mining_pipeline.core.interpretation.deposit_evidence import Observation
+
+        found = [item for item in self.facts.get("areas", []) if item.get("name") == area]
+        if len(found) != 1 or "observations" not in found[0]:
+            raise ValueError(f"{self.run_id} records no observations of the area {area}")
+
+        def levels(value) -> tuple[str, ...] | None:
+            return None if value is None else tuple(str(level) for level in value)
+
+        return {
+            str(name): Observation(
+                levels(item.get("levels")),
+                str(item.get("reason") or ""),
+                given=levels(item.get("drawn_as")),
+            )
+            for name, item in found[0]["observations"].items()
+        }
+
     def barren_rows(self, compiled):
         """``compiled`` with barren ground scoring the map kinds as this run scored them: by the
         licence's own mapped shares where the run took them from its maps

@@ -257,42 +257,15 @@ def _targets(value_run, rule, held, rate: str) -> dict[tuple[str, str], Any]:
     weights already hold (``held``, from ``_evidence_held``). The row given with each is the
     run's, its value and decision those at ``rate``."""
 
-    from mining_pipeline.core.economics.information_value import TargetEconomics
-
     found = {}
-    types = value_run.target_types
     for row in value_run.targets.to_dict("records"):
         key = (str(row["kind"]), str(row["target"]))
         observed, selected = held.get(key, (frozenset(), {}))
-        mine = types[(types["kind"] == key[0]) & (types["target"].astype(str) == key[1])]
-        if mine.empty:
-            raise ValueError(f"{value_run.run_id} lists no deposit types for {key[1]}")
-        weights = dict(zip(mine["type"], mine["relative_weight"].astype(float), strict=True))
-        valued = mine["valued"] == "valued"
-        chances = mine[f"existence_given_type_{rate}"]
         view = {**row, **{name: row[f"{name}_{rate}"] for name in RATED_COLUMNS}}
-        target = TargetEconomics(
-            key=f"{key[0]}:{key[1]}",
-            kind=key[0],
-            weights=weights,
-            value_given_type=dict(
-                zip(mine["type"][valued], mine["value_mean_given_type_usd"][valued], strict=True)
-            ),
-            paying_given_type=dict(
-                zip(mine["type"][valued], mine["p_economic_given_type"][valued], strict=True)
-            ),
-            not_valued=frozenset(mine["type"][mine["valued"] == "not valued"]),
-            decision=str(view["decision"]),
-            observed=observed,
-            selected=selected,
-            existence=dict(
-                zip(
-                    mine["type"][chances.notna()],
-                    chances[chances.notna()].astype(float),
-                    strict=True,
-                )
-            ),
+        target = value_run.target_economics(
+            *key, rate, decision=str(view["decision"]), observed=observed, selected=selected
         )
+        weights = dict(target.weights)
         keys = list(weights)
         now = target.row(np.array([weights[k] for k in keys])[None, :], keys)
         row_now = {name: float(values[0]) for name, values in now.items()}

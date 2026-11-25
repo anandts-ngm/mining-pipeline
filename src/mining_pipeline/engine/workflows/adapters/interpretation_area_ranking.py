@@ -1,6 +1,7 @@
 """``interpretation.area-ranking``: every area of one or more licences ranked on one basis, the
 value before drilling, with its deposit models, their divergence from the priors, the evidence
-observing it, its drill calculation, its drilled holes and its next hole beside it."""
+observing it, its drill calculation, its drilled holes, its next hole and how stable its place is
+under the drafted likelihoods and priors beside it."""
 
 from __future__ import annotations
 
@@ -59,6 +60,7 @@ OPERATION = ScientificOperation(
             "archive_root",
             "provenance",
             "prior_flag_share",
+            "stability",
         }
     ),
     native_sources=_sources,
@@ -73,5 +75,6 @@ OPERATION = ScientificOperation(
         "package/*_Area_Ranking_Index.json",
         "package/tables/area_ranking.csv",
         "package/tables/licences.csv",
+        "package/tables/rank_stability.csv",
     ),
 )

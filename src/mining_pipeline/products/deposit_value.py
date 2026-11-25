@@ -45,6 +45,7 @@ from typing import Any
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.economics.information_value import TargetEconomics
 from mining_pipeline.core.economics.mine_economics import BASE_RATES
 from mining_pipeline.products import color_ramps, package_outputs, sheet_package
 from mining_pipeline.products.deposit_hypotheses import factor_text
@@ -780,6 +781,70 @@ class ValueRun:
                 "values are conditional alone, so value its targets again"
             )
         return str(existence["decided_by"]["value"])
+
+    def _types_of(self, kind: str, target: str) -> pd.DataFrame:
+        types = self.target_types
+        found = types[(types["kind"] == kind) & (types["target"].astype(str) == target)]
+        if found.empty:
+            raise ValueError(f"{self.run_id} lists no deposit types for {target}")
+        return found
+
+    def target_economics(
+        self,
+        kind: str,
+        target: str,
+        rate: str | None,
+        *,
+        decision: str = "",
+        observed: frozenset[str] = frozenset(),
+        selected: Mapping[str, tuple[str, ...]] | None = None,
+    ) -> TargetEconomics:
+        """The target's economics as its ``target_types.csv`` records them: each type's relative
+        weight, the mean value and share paying of a deposit of the type at the target, the types
+        not valued, and each type's chance of holding a deposit there given that it explains the
+        target at the base rate ``rate`` (none, the conditional value, where ``rate`` is None).
+        ``decision``, ``observed`` and ``selected`` are what ``drilling.hole-value`` carries with
+        it: the run's decision and what the deposit-hypotheses run observed at the target."""
+
+        mine = self._types_of(kind, target)
+        valued = mine["valued"] == "valued"
+        existence = {}
+        if rate is not None:
+            chances = mine[f"existence_given_type_{rate}"]
+            existence = dict(
+                zip(
+                    mine["type"][chances.notna()],
+                    chances[chances.notna()].astype(float),
+                    strict=True,
+                )
+            )
+        return TargetEconomics(
+            key=f"{kind}:{target}",
+            kind=kind,
+            weights=dict(zip(mine["type"], mine["relative_weight"].astype(float), strict=True)),
+            value_given_type=dict(
+                zip(mine["type"][valued], mine["value_mean_given_type_usd"][valued], strict=True)
+            ),
+            paying_given_type=dict(
+                zip(mine["type"][valued], mine["p_economic_given_type"][valued], strict=True)
+            ),
+            not_valued=frozenset(mine["type"][mine["valued"] == "not valued"]),
+            decision=decision,
+            observed=observed,
+            selected=dict(selected or {}),
+            existence=existence,
+        )
+
+    def deposit_chances(self, kind: str, target: str, rate: str) -> dict[str, float]:
+        """Each type's chance that the target's ground holds a deposit of it at the base rate
+        ``rate`` (``deposit_value.existence_chance``, before the type's prior divides it), for
+        every type that could hold one."""
+
+        mine = self._types_of(kind, target)
+        chances = mine[f"deposit_chance_{rate}"]
+        return dict(
+            zip(mine["type"][chances.notna()], chances[chances.notna()].astype(float), strict=True)
+        )
 
     def draws_file(self) -> Path:
         """The run's ``<stem>_Draws.parquet``."""
