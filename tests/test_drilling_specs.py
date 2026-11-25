@@ -247,14 +247,10 @@ SHALLOWEST_INCLINATION_DEG = 60.0
 
 
 @pytest.mark.licence_config
-@pytest.mark.parametrize(
-    "stem",
-    [
-        "nergui_undur_zuun_targeting",
-        "nergui_undur_zn_l5_targeting",
-    ],
-)
+@pytest.mark.parametrize("stem", [path.stem for path in SPECS])
 def test_no_design_is_flatter_than_the_drillers_accept(stem):
+    """Every drill specification and every sensitivity variant of it, on every licence."""
+
     spec = _spec(stem)
     choices = [spec] + [
         _varied(spec, variant["overrides"])
