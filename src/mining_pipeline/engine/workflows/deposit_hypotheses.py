@@ -70,14 +70,19 @@ class PopulationChoice(BaseModel):
 class DepositHypothesesSpec(BaseModel):
     """The native specification: the licence's hypotheses, its detail areas, its maps and the
     table classing their units, and which magnetic models and surface populations are read.
-    ``archive_root`` and ``provenance`` say where the files behind the outputs lie, as for a
-    package (``sheet_package.PresentationSpec``)."""
+    ``boundary`` (and ``boundary_layer``, as the deposit maps read it) is the licence outline
+    over which barren ground's map rows are taken (``deposit_evidence.barren_from_map``); where
+    it is omitted they are taken over all the ground the maps draw. ``archive_root`` and
+    ``provenance`` say where the files behind the outputs lie, as for a package
+    (``sheet_package.PresentationSpec``)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     project: str = Field(min_length=1)
     epsg: int
     hypotheses: str = Field(min_length=1)
+    boundary: str | None = None
+    boundary_layer: str | None = None
     detail_areas: tuple[sheet_package.AreaOutline, ...] = Field(min_length=1)
     geology: tuple[geology_map.GeologyMap, ...] = ()
     rock_units: RockUnits | None = None
@@ -104,6 +109,8 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
 
     found = package_layers.source_paths(spec, base)
     found += [beside(item["path"], base) for item in spec.get("detail_areas", [])]
+    if spec.get("boundary"):
+        found.append(beside(spec["boundary"], base))
     hypotheses = beside(spec["hypotheses"], base)
     found.append(hypotheses)
     if hypotheses.is_file():
@@ -314,6 +321,28 @@ def read_samples(assay_runs, pxrf_runs, choice: PopulationChoice | None, cuts, n
     return samples, judged, read
 
 
+def licence_boundary(path: Path, layer: str | None, epsg: int):
+    """The licence polygon in ``epsg`` and what was read: the named layer, or the file's first
+    layer where none is named (a GeoPackage may hold the licence in several CRSs beside its
+    outline and vertices; any polygon layer of the licence reprojects to the same ground)."""
+
+    import pyogrio
+    from shapely import force_2d
+
+    from mining_pipeline.core.spatial.vector_io import read_layer_in
+
+    read = layer or str(pyogrio.list_layers(path)[0][0])
+    frame = read_layer_in(path, read, epsg)
+    shape = force_2d(frame.geometry.union_all())
+    if shape.is_empty or shape.geom_type not in ("Polygon", "MultiPolygon"):
+        raise ValueError(
+            f"{path.name} layer {read} holds {shape.geom_type}, not the licence polygon; name its "
+            "polygon layer with boundary_layer"
+        )
+    source = pyogrio.read_info(path, layer=read).get("crs")
+    return shape, {"path": str(path), "layer": read, "layer_crs": source, "epsg": epsg}
+
+
 def _area_of(footprint, areas: Sequence[tuple[str, Any]]) -> str | None:
     shared = [(footprint.intersection(geometry).area, name) for name, geometry in areas]
     best = max(shared, default=(0.0, None))
@@ -386,6 +415,13 @@ def execute(
         if layers and spec.rock_units is not None
         else None
     )
+    boundary = boundary_record = None
+    if spec.boundary is not None:
+        boundary, boundary_record = licence_boundary(
+            beside(spec.boundary, base), spec.boundary_layer, spec.epsg
+        )
+    if geology is not None:
+        compiled = evidence.barren_from_map(compiled, geology, within=boundary)
     inputs = evidence.EvidenceInputs(
         magnetic=magnetic,
         ip=ip,
@@ -446,6 +482,7 @@ def execute(
             "populations": populations,
             "mineral_systems_run": str(mineral_systems_run) if mineral_systems_run else None,
             "geology": [item.title for item in layers],
+            "boundary": boundary_record,
             "rock_units": spec.rock_units.model_dump() if spec.rock_units else None,
             "magnetics": spec.magnetics.model_dump() if spec.magnetics else None,
             "geochemistry": spec.geochemistry.model_dump() if spec.geochemistry else None,

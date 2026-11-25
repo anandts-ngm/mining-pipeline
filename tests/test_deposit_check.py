@@ -220,6 +220,239 @@ def test_a_hypotheses_run_adds_the_area_and_the_bodies_each_hole_tests(tmp_path)
     assert facts["body_crossings"]["read_by_cells"] == 0
 
 
+def _historical(tmp_path: Path) -> Path:
+    """The check's specification with a historical register beside the database run: DH-3694-1
+    (granodiorite under cover, its fire-assayed Ag at 25-34 g/t) stands at its field fix and
+    DH-3694-7 (rhyodacite, Ag at 0.2 g/t, two Cu and Mo outliers) at its corrected map position,
+    both placed by a drill specification; DH-3694-5 is listed but no map or field fix places it,
+    and DH-3694-9 is in the register but listed by no placement."""
+
+    from tests.helpers.historical import write_drill_specification, write_register
+
+    spec = _specification(tmp_path)
+    write_drill_specification(
+        tmp_path / "drill", epsg=deposit_runs.EPSG, origin=(684_900, 5_451_900)
+    )
+    samples = []
+    for index in range(10):
+        samples.append(
+            {
+                "hole_id": "DH-3694-1",
+                "from_m": 20.0 + 2 * index,
+                "to_m": 22.0 + 2 * index,
+                "cu_pct": 0.0030 + 0.0001 * index,
+                "mo_chem_pct": 0.0010 + 0.0001 * index,
+                "ag_gpt": 25.0 + index,
+                "column_order": "Mo|Cu(спектр); Mo(хими); Ag(пробирный)",
+                "checked": "checked",
+            }
+        )
+        samples.append(
+            {
+                "hole_id": "DH-3694-7",
+                "from_m": 2.0 * index,
+                "to_m": 2.0 * index + 2,
+                "cu_pct": 0.5 if index >= 8 else 0.0030 + 0.0001 * index,
+                "mo_chem_pct": 0.2 if index >= 8 else 0.0010 + 0.0001 * index,
+                "ag_gpt": 0.2,
+                "column_order": "Cu; Mo(хими); Ag(пробирный)",
+                "checked": "checked",
+            }
+        )
+    write_register(
+        tmp_path / "register.xlsx",
+        [("DH-3694-1", 60.0), ("DH-3694-5", 40.0), ("DH-3694-7", 57.6), ("DH-3694-9", 100.0)],
+        [
+            ("DH-3694-1", 0.0, 2.0, "Песчано-дресвянистые отложения"),
+            ("DH-3694-1", 2.0, 60.0, "Выветрелые гранодиориты"),
+            ("DH-3694-7", 0.0, 57.6, "Риодацит"),
+        ],
+        samples,
+    )
+    weight = {"method_weight": 0.5}
+    document = json.loads(spec.read_text(encoding="utf-8"))
+    document["historical"] = {
+        "register_workbook": "register.xlsx",
+        "placements": [
+            {
+                "drill_spec": "drill/spec/drill_spec.json",
+                "holes": ["DH-3694-1", "DH-3694-5", "DH-3694-7"],
+                "basis": "test sheet",
+            }
+        ],
+        "analyses": {
+            "composite_length_m": 2.0,
+            "minimum_coverage": 0.5,
+            "elements": {
+                "Cu": {
+                    "unit": "%",
+                    "columns": [{"column": "cu_pct", "method": "historical spectral", **weight}],
+                },
+                "Mo": {
+                    "unit": "%",
+                    "columns": [
+                        {"column": "mo_chem_pct", "method": "historical chemical", **weight}
+                    ],
+                },
+                "Ag": {
+                    "unit": "g/t",
+                    "requires_order_token": ["Ag(пробирный)"],
+                    "columns": [{"column": "ag_gpt", "method": "historical fire assay", **weight}],
+                },
+            },
+            "verification_tiers": {
+                "default": 0.85,
+                "checked_tokens": ["checked"],
+                "withheld_tokens": ["unreadable"],
+                "notes": [],
+            },
+        },
+        "rock_units": {
+            "units": [
+                {"name": "cover", "tokens": ["отложени"], "host": None},
+                {
+                    "name": "granodiorite",
+                    "tokens": ["гранодиорит"],
+                    "host": "felsic_intrusive",
+                    "intrusive": True,
+                },
+                {"name": "rhyodacite", "tokens": ["риодацит"], "host": "volcanic"},
+            ],
+            "basis": "test",
+        },
+        "fences": {"historical fire assay": {"Ag": {"value": 1.0, "basis": "test fence"}}},
+        "basis": "test register",
+    }
+    spec.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+    return spec
+
+
+def test_historical_holes_are_tested_beside_the_database_runs_and_the_rest_reported(tmp_path):
+    from mining_pipeline.engine.workflows.deposit_check import execute
+
+    spec = _historical(tmp_path)
+    targets = [
+        ("area", "Skarn belt", "Skarn belt", box(684_500, 5_451_500, 685_500, 5_452_500), 0.0,
+         200.0, {"magnetic": ["direct"]}),
+    ]  # fmt: skip
+    run = deposit_runs.hypotheses_run(
+        tmp_path / "hypotheses", tmp_path / "test_deposit_priors.json", targets
+    )
+    database = deposit_runs.database_run(tmp_path / "database")
+    result = execute(spec, tmp_path / "out", database_run=database, hypotheses_run=run)
+    folder = tmp_path / "out" / "package"
+    assert result["historical"] == {
+        "tested": 2,
+        "no collar": 1,
+        "no log or assay": 0,
+        "no placement lists it": 1,
+    }
+    holes = _table(folder, "historical_holes").set_index("hole_id")
+    assert holes.loc["DH-3694-1", "status"] == "tested"
+    assert holes.loc["DH-3694-1", "position_source"] == "controls.gpkg:placemarks"
+    assert holes.loc["DH-3694-7", "position_source"] == "corrected map position"
+    assert holes.loc["DH-3694-5", "status"] == "no collar"
+    assert holes.loc["DH-3694-9", "status"] == "no placement lists it"
+    seen = _table(folder, "observations").set_index(["hole_id", "evidence"])
+    assert seen.loc[("DH-3694-1", "host_rock"), "levels"] == "felsic_intrusive"
+    assert seen.loc[("DH-3694-1", "intrusion_proximity"), "levels"] == "inside"
+    assert seen.loc[("DH-3694-7", "host_rock"), "levels"] == "volcanic"
+    # The register's log is free text with no rated intensity.
+    assert seen.loc[("DH-3694-1", "magnetic"), "status"] == "not observed"
+    # The fire-assayed Ag is judged against its declared fence, each method its own population;
+    # the pXRF's unusable Mo is read in the laboratory's chemical assays.
+    assert seen.loc[("DH-3694-1", "geochemistry:polymetallic_vein"), "levels"] == "strong"
+    assert "Ag" in str(seen.loc[("DH-3694-1", "geochemistry:polymetallic_vein"), "reason"])
+    assert seen.loc[("DH-3694-1", "geochemistry:porphyry_cu_mo"), "levels"] == "absent"
+    assert "(Cu)" in str(seen.loc[("DH-3694-7", "geochemistry:polymetallic_vein"), "reason"])
+    fences = _table(folder, "fences").set_index(["population", "element"])
+    assert fences.loc[("historical fire assay", "Ag"), "fence_ppm"] == 1.0
+    assert str(fences.loc[("historical fire assay", "Ag"), "reason"]).startswith("declared:")
+    assert ("historical chemical", "Mo") in fences.index
+    verdicts = _table(folder, "hole_verdicts")
+    campaigns = dict(zip(verdicts.hole_id, verdicts.campaign, strict=True))
+    assert campaigns["DH-3694-1"] == "historical" and campaigns["SKARN"] == "recent"
+    historical = verdicts[verdicts.hole_id == "DH-3694-1"]
+    assert list(historical.prediction) == ["licence priors", "Skarn belt"]
+    # The register records no finish date and its holes predate the database run's.
+    order = list(dict.fromkeys(_table(folder, "models_vs_references").hole_id))
+    assert order[:2] == ["DH-3694-1", "DH-3694-7"] and set(order[2:]) == {
+        "SKARN",
+        "GRANITE",
+        "BLIND",
+    }
+    facts = json.loads((folder / f"{STEM}_Facts.json").read_text("utf-8"))
+    assert set(facts["historical"]["not_tested"]) == {"DH-3694-5", "DH-3694-9"}
+    assert facts["references"]["order_basis"].startswith("the historical register's holes first")
+    summary = (folder / f"{STEM}_Summary.md").read_text("utf-8")
+    assert "## Historical holes" in summary and "- DH-3694-5: no collar" in summary
+    from mining_pipeline.products.deposit_check import read_results
+
+    (tmp_path / "out" / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "drilling.deposit-check"}), encoding="utf-8"
+    )
+    check = read_results(tmp_path / "out")
+    assert check.campaigns()["DH-3694-7"] == "historical"
+    assert set(check.historical_not_tested) == {"DH-3694-5", "DH-3694-9"}
+    assert set(check.traces[check.traces.campaign == "historical"].hole_id) == {
+        "DH-3694-1",
+        "DH-3694-7",
+    }
+
+
+def test_a_historical_hole_is_placed_by_one_specification_only(tmp_path):
+    from mining_pipeline.core.drilling.historical_check import HistoricalHoles
+
+    document = json.loads(_historical(tmp_path).read_text(encoding="utf-8"))["historical"]
+    twice = {**document, "placements": document["placements"] * 2}
+    with pytest.raises(ValueError, match="one specification only"):
+        HistoricalHoles.model_validate(twice)
+    unread = {**document, "fences": {"historical spectral": {"Ag": {"value": 1.0, "basis": "t"}}}}
+    with pytest.raises(ValueError, match="never read"):
+        HistoricalHoles.model_validate(unread)
+
+
+def test_holes_score_barren_ground_as_the_hypotheses_run_scored_it(tmp_path):
+    from mining_pipeline.core.interpretation.deposit_models import barren_from_shares, load_licence
+    from mining_pipeline.engine.workflows.deposit_check import execute
+
+    spec = _specification(tmp_path)
+    licence = tmp_path / "test_deposit_priors.json"
+    targets = [
+        ("area", "Skarn belt", "Skarn belt", box(684_500, 5_451_500, 685_500, 5_452_500), 0.0,
+         200.0, {"magnetic": ["direct"]}),
+    ]  # fmt: skip
+    run = deposit_runs.hypotheses_run(tmp_path / "hypotheses", licence, targets)
+    database = deposit_runs.database_run(tmp_path / "database")
+    execute(spec, tmp_path / "generic", database_run=database, hypotheses_run=run)
+    compiled = load_licence(licence)
+    local = barren_from_shares(
+        compiled, {"host_rock": {"felsic_intrusive": 0.7, "volcanic": 0.3}}, source="a test map"
+    )
+    facts_path = run / "package" / "Test_licence_Deposit_Hypotheses_Facts.json"
+    facts = json.loads(facts_path.read_text(encoding="utf-8"))
+    facts["licence"]["barren_from_map"] = local.barren_rows
+    facts_path.write_text(json.dumps(facts), encoding="utf-8")
+    execute(spec, tmp_path / "local", database_run=database, hypotheses_run=run)
+
+    def factor(folder: str) -> float:
+        rankings = _table(tmp_path / folder / "package", "hole_rankings")
+        own = rankings[(rankings.hole_id == "GRANITE") & (rankings.model == "porphyry_cu_mo")]
+        return float(own["bayes_factor_vs_barren"].iloc[0])
+
+    # GRANITE logs granodiorite throughout: only barren ground's chance of a felsic intrusive
+    # host moves, from the catalogue's row to the licence's own shares.
+    generic = compiled.model.likelihoods["host_rock"]["barren_lithology"]["felsic_intrusive"]
+    mapped = local.model.likelihoods["host_rock"]["barren_lithology"]["felsic_intrusive"]
+    assert factor("local") / factor("generic") == pytest.approx(generic / mapped)
+    checked = json.loads(
+        (tmp_path / "local" / "package" / f"{STEM}_Facts.json").read_text(encoding="utf-8")
+    )
+    assert checked["licence"]["barren_from_map"]["source"] == "a test map"
+    summary = (tmp_path / "local" / "package" / f"{STEM}_Summary.md").read_text("utf-8")
+    assert "as the deposit-hypotheses run scored them" in summary
+
+
 #: An L-shaped body in the vertical plane through northing 5,452,000, 10 m cells two deep across
 #: it: a flat leg 20-30 m below a 900 m collar from easting 684,900 to 685,000 and an upright leg
 #: at easting 684,990-685,000 down to 120 m. Its prism, the footprint of its columns between its

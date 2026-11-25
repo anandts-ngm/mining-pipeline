@@ -87,7 +87,7 @@ COLUMNS = (
     "undecided_volumes", "programme_holes", "target_model_test", "targets_falsified",
     "deposit_types_renewed", "drill_statement", "hole_value_run", "holes_valued", "best_hole",
     "best_hole_class", "best_value_of_information_usd", "best_hole_cost_usd",
-    "best_information_per_cost", "holes_drilled", "holes", "holes_also_in",
+    "best_information_per_cost", "holes_drilled", "holes", "historical_holes", "holes_also_in",
     "leading_log_bayes_factor_vs_null", "leading_below_null", "leading_falsified_over_licence",
     "holes_favour", "lacks",
 )  # fmt: skip
@@ -311,6 +311,10 @@ def _holes_words(row: Mapping[str, Any]) -> Words:
     model, _, count = _text(row.get("holes_favour")).partition(" (")
     english = [f"{int(drilled)} ({holes}); favour {model} ({count}"]
     mongolian = [f"{int(drilled)} ({holes}); {model}-г дэмжинэ ({count.replace(' of ', '/')}"]
+    historical = _text(row.get("historical_holes"))
+    if historical:
+        english.append(f"historical: {historical}")
+        mongolian.append(f"түүхэн цооног: {historical}")
     shared = _text(row.get("holes_also_in"))
     if shared:
         english.append(f"also in another area: {shared}")
@@ -832,6 +836,7 @@ def write_ranking(
                 "drill_runs",
                 "hole_value_runs",
                 "holes_outside_areas",
+                "historical_holes_not_tested",
                 "lacks",
                 "status",
             ),
@@ -855,6 +860,7 @@ def write_ranking(
                 "licence",
                 "area",
                 "hole_id",
+                "campaign",
                 "areas_crossed",
                 "hole_favours",
                 "hole_bayes_factor_vs_barren",

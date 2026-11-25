@@ -315,6 +315,29 @@ def _ranking_table(compiled, scored) -> list[str]:
     return lines
 
 
+def _barren_lines(compiled) -> list[str]:
+    """How barren ground scores the kinds read from the maps: the licence's own shares, or the
+    catalogue's rows."""
+
+    record = compiled.barren_rows
+    if not record:
+        return [
+            "Barren ground scores the host rock and the intrusion bands by the catalogue's rows.",
+            "",
+        ]
+    rows = "; ".join(
+        f"{kind} "
+        + ", ".join(f"{level} {value:.2f}" for level, value in row.items() if value >= 0.005)
+        for kind, row in record["rows"].items()
+    )
+    return [
+        "Barren ground scores the host rock and the intrusion bands by the licence's own mapped "
+        f"shares ({record['source']}), with {100 * record['generic_share']:g} % of the "
+        f"catalogue's row: {rows}.",
+        "",
+    ]
+
+
 def _summary(project: str, compiled, results) -> str:
     model = compiled.model
     barren = model.hypotheses[compiled.barren]["label"]
@@ -331,6 +354,7 @@ def _summary(project: str, compiled, results) -> str:
         "ranked and are conditional on the drafted likelihoods and the priors; they are not "
         "probabilities that a deposit exists.",
         "",
+        *_barren_lines(compiled),
     ]
     bodies: dict[str | None, list[str]] = {}
     for target, _observations, scored in results:
@@ -424,6 +448,18 @@ class HypothesesRun:
         (``tables/evidence_observed.csv``: ``target``, ``kind``, ``evidence``, ``status``, ...)."""
 
         return pd.read_csv(self.folder / FOLDER / "tables" / "evidence_observed.csv")
+
+    def barren_rows(self, compiled):
+        """``compiled`` with barren ground scoring the map kinds as this run scored them: by the
+        licence's own mapped shares where the run took them from its maps
+        (``deposit_models.barren_from_shares``), else by the catalogue's rows. An operation that
+        weighs a hole or a reading against this run's targets reads barren ground through it,
+        so the two never score barren ground apart."""
+
+        from mining_pipeline.core.interpretation.deposit_models import with_barren_rows
+
+        record = (self.facts.get("licence") or {}).get("barren_from_map")
+        return with_barren_rows(compiled, record) if record else compiled
 
     def check_licence(self, compiled) -> None:
         """Refuse a run that ranked other models or priors than the licence file ``compiled``
@@ -627,6 +663,7 @@ def write_results(
             },
             "barren": compiled.barren,
             "prior_rule": compiled.catalogue.priors.rule,
+            "barren_from_map": compiled.barren_rows,
         },
         "cuts": compiled.cuts,
         "areas": areas,

@@ -513,6 +513,7 @@ def execute(
     drilling = economics.require_drilling()
     hypotheses = read_hypotheses(Path(hypotheses_run))
     hypotheses.check_licence(compiled)
+    compiled = hypotheses.barren_rows(compiled)
     values = read_values(Path(value_run))
     if values.facts.get("hypotheses_run") != hypotheses.run_id:
         raise ValueError(

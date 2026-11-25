@@ -36,6 +36,7 @@ __all__ = [
     "SystemRaster",
     "Target",
     "assemble",
+    "barren_from_map",
     "bayes_factors",
     "body_levels",
     "conditioned",
@@ -47,6 +48,7 @@ __all__ = [
     "magnetic_level",
     "MagneticBackground",
     "magnetic_background",
+    "mapped_shares",
     "rock_levels",
     "rock_suite_levels",
     "mineral_system_levels",
@@ -972,6 +974,58 @@ def geology_levels(
         {"shares": bands},
     )
     return found
+
+
+def mapped_shares(
+    geology: Geology, proximity: Mapping[str, float], within=None
+) -> dict[str, dict[str, float]]:
+    """The share of the governing map's classed rock (cover left out) on each host class, and
+    of all its drawn ground in each intrusion band, inside the licence outline ``within`` (all
+    the ground the maps draw where it is ``None``), read by the rules a target is read by
+    (:func:`geology_levels`): the chance that ground drawn from the licence with no deposit in
+    it shows each level, which barren ground scores where the catalogue takes its rows from the
+    map (``deposit_models.barren_from_shares``). An intrusion outside the outline still sets
+    the bands of the ground beside it."""
+
+    found: dict[str, dict[str, float]] = {}
+    rock = geology.host_units()
+    shapes = rock.geometry if within is None else rock.geometry.intersection(within)
+    areas = shapes.area.to_numpy(float)
+    total = float(areas.sum())
+    if total > 0:
+        shares: dict[str, float] = {}
+        for name, value in zip(rock["host"], areas, strict=True):
+            if value > 0:
+                shares[str(name)] = shares.get(str(name), 0.0) + float(value) / total
+        found["host_rock"] = shares
+    covered = geology.coverage if within is None else geology.coverage.intersection(within)
+    if covered is not None and covered.area > 0:
+        found["intrusion_proximity"] = _bands(covered, geology, proximity)
+    return found
+
+
+def barren_from_map(
+    compiled: CompiledHypotheses, geology: Geology, within=None
+) -> CompiledHypotheses:
+    """``compiled`` with barren ground's host-rock and intrusion-proximity rows taken from
+    ``geology``'s governing map inside the licence outline ``within`` (all the ground the maps
+    draw where it is ``None``; :func:`mapped_shares`), where the catalogue declares the rule."""
+
+    from mining_pipeline.core.interpretation.deposit_models import barren_from_shares
+
+    rock = geology.host_units().geometry
+    covered = geology.coverage
+    if within is not None:
+        rock, covered = rock.intersection(within), covered.intersection(within)
+    ground = "inside the licence outline" if within is not None else "over all the ground drawn"
+    return barren_from_shares(
+        compiled,
+        mapped_shares(geology, compiled.kind_cuts("intrusion_proximity"), within),
+        source=(
+            f"the governing map {ground}, {float(rock.area.sum()) / 1e6:.1f} km² of classed "
+            f"rock in {float(covered.area) / 1e6:.1f} km² mapped"
+        ),
+    )
 
 
 def _bands(covered, geology: Geology, cuts: Mapping[str, float]) -> dict[str, float]:

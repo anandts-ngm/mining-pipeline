@@ -231,6 +231,7 @@ def execute(
     from mining_pipeline.core.interpretation.deposit_sources import rock_units, system_rasters
     from mining_pipeline.core.spatial.vector_io import read_layer_in
     from mining_pipeline.engine.workflows.deposit_hypotheses import (
+        licence_boundary,
         read_ip,
         read_magnetics,
         read_samples,
@@ -246,7 +247,7 @@ def execute(
     spec = DepositMapsSpec.model_validate(read_specification(spec_path, OPERATION_ID))
     compiled = load_licence(beside(spec.hypotheses, base))
     notes: list[str] = []
-    boundary, boundary_record = _boundary(
+    boundary, boundary_record = licence_boundary(
         beside(spec.boundary, base), spec.boundary_layer, spec.epsg
     )
     areas = [
@@ -282,6 +283,8 @@ def execute(
         if layers and spec.rock_units is not None
         else None
     )
+    if geology is not None:
+        compiled = evidence.barren_from_map(compiled, geology, within=boundary)
     grid_record = None
     magnetic_grid = None
     if magnetics_run is not None:
@@ -419,28 +422,6 @@ def execute(
             "notes": notes,
         },
     )
-
-
-def _boundary(path: Path, layer: str | None, epsg: int):
-    """The licence polygon in ``epsg`` and what was read: the named layer, or the file's first
-    layer where none is named (a GeoPackage may hold the licence in several CRSs beside its
-    outline and vertices; any polygon layer of the licence reprojects to the same ground)."""
-
-    import pyogrio
-    from shapely import force_2d
-
-    from mining_pipeline.core.spatial.vector_io import read_layer_in
-
-    read = layer or str(pyogrio.list_layers(path)[0][0])
-    frame = read_layer_in(path, read, epsg)
-    shape = force_2d(frame.geometry.union_all())
-    if shape.is_empty or shape.geom_type not in ("Polygon", "MultiPolygon"):
-        raise ValueError(
-            f"{path.name} layer {read} holds {shape.geom_type}, not the licence polygon; name its "
-            "polygon layer with boundary_layer"
-        )
-    source = pyogrio.read_info(path, layer=read).get("crs")
-    return shape, {"path": str(path), "layer": read, "layer_crs": source, "epsg": epsg}
 
 
 def _satellite_record(choice, systems, supports, intervals, notes: list[str]) -> dict[str, Any]:

@@ -21,7 +21,10 @@ Written to ``package/`` beside the operation's records, the way every package wr
   ``tables/readings_by_hole.csv``: the core pXRF fences and the readings judged against them;
   with a deposit-hypotheses run, ``tables/body_crossings.csv``: every stretch of a hole inside a
   body, from and to along the hole, read through the body's own cells or, for a body that
-  records none, through the prism of its footprint between its top and base;
+  records none, through the prism of its footprint between its top and base; with historical
+  holes, ``tables/historical_holes.csv``: every historical hole, whether it was tested and if
+  not why, and where and by which specification it was placed. Every hole's rows and features
+  carry its ``campaign``, ``historical`` or ``recent``;
 - ``<stem>.xlsx``, ``<stem>_Summary.md``, ``<stem>_Facts.json``, ``<stem>_Sources.csv``,
   ``<stem>.qgz`` and ``<stem>_Index.json``.
 
@@ -91,7 +94,17 @@ def _plain(value):
     return str(value)
 
 
-def _tables(evidence, comparisons, compiled, judged, fences) -> dict[str, pd.DataFrame]:
+def _campaigns(collars: pd.DataFrame) -> dict[str, str]:
+    """Each hole's campaign: ``historical`` for a historical register's hole, ``recent`` for a
+    database run's (every hole of a check that reads no register)."""
+
+    campaign = collars["campaign"] if "campaign" in collars else pd.Series("recent", collars.index)
+    return dict(
+        zip(collars["hole_id"].astype(str), campaign.fillna("recent").astype(str), strict=True)
+    )
+
+
+def _tables(evidence, comparisons, compiled, judged, fences, campaigns) -> dict[str, pd.DataFrame]:
     model = compiled.model
     holes, rows, observations, rankings = [], [], [], []
     for hole, kind, name, summary, items in comparisons:
@@ -101,6 +114,7 @@ def _tables(evidence, comparisons, compiled, judged, fences) -> dict[str, pd.Dat
         holes.append(
             {
                 "hole_id": hole,
+                "campaign": campaigns.get(hole, "recent"),
                 "prediction_kind": kind,
                 "prediction": name,
                 **{key: value for key, value in summary.items() if not isinstance(value, Mapping)},
@@ -252,6 +266,7 @@ def _layers(collars: pd.DataFrame, verdicts: pd.DataFrame, labels: Mapping[str, 
     }
     rows, points, lines = [], [], []
     columns = ["easting", "northing", "elevation_m", "azimuth_deg", "dip_deg", "length_m"]
+    campaigns = _campaigns(collars)
     for hole, (east, north, elevation, azimuth, dip, length) in zip(
         collars["hole_id"].astype(str), collars[columns].to_numpy(float), strict=True
     ):
@@ -259,6 +274,7 @@ def _layers(collars: pd.DataFrame, verdicts: pd.DataFrame, labels: Mapping[str, 
         rows.append(
             {
                 "hole_id": hole,
+                "campaign": campaigns[hole],
                 "hole_top": item.get("hole_top"),
                 "hole_top_bayes_factor": item.get("hole_top_bayes_factor"),
                 "type_verdict": item.get("type_verdict"),
@@ -288,7 +304,12 @@ def _layers(collars: pd.DataFrame, verdicts: pd.DataFrame, labels: Mapping[str, 
         package_outputs.Layer(
             name="traces",
             frame=gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-                {"hole_id": [row["hole_id"] for row in rows]}, geometry=lines, crs=crs
+                {
+                    "hole_id": [row["hole_id"] for row in rows],
+                    "campaign": [row["campaign"] for row in rows],
+                },
+                geometry=lines,
+                crs=crs,
             ),
             title="Hole traces",
             group="Deposit check",
@@ -296,7 +317,30 @@ def _layers(collars: pd.DataFrame, verdicts: pd.DataFrame, labels: Mapping[str, 
     ]
 
 
-def _summary(project, compiled, tables, judged, runs, reference_lines) -> str:
+def _barren_line(compiled) -> str:
+    record = compiled.barren_rows
+    if not record:
+        return "Barren ground scores the logged host rock and bands by the catalogue's rows."
+    return (
+        "Barren ground scores the logged host rock and bands by the licence's own mapped shares, "
+        f"as the deposit-hypotheses run scored them ({record['source']}, with "
+        f"{100 * record['generic_share']:g} % of the catalogue's row)."
+    )
+
+
+def _historical_lines(historical: Mapping[str, Any] | None) -> list[str]:
+    if not historical:
+        return []
+    lines = ["", "## Historical holes", "", historical["basis"], ""]
+    counts = historical["holes"]
+    lines.append("; ".join(f"{status}: {count}" for status, count in counts.items() if count) + ".")
+    if historical["not_tested"]:
+        lines += ["", "Not tested:", ""]
+        lines += [f"- {hole}: {why}." for hole, why in historical["not_tested"].items()]
+    return lines
+
+
+def _summary(project, compiled, tables, judged, runs, reference_lines, historical=None) -> str:
     model = compiled.model
     verdicts = tables["hole_verdicts"]
     rows = tables["evidence_verdicts"]
@@ -312,8 +356,10 @@ def _summary(project, compiled, tables, judged, runs, reference_lines) -> str:
         f"Database run {runs['database_run']}; deposit-hypotheses run "
         f"{runs['hypotheses_run'] or 'none (each hole is checked against the licence priors only)'}.",
         "",
-        f"Core pXRF: {judged_count} readings judged against their element's fence, {above} above "
-        "it.",
+        f"{'Core pXRF and historical assays' if historical else 'Core pXRF'}: {judged_count} "
+        f"readings judged against their population's fence, {above} above it.",
+        "",
+        _barren_line(compiled),
         "",
         "## What each hole's own evidence favours",
         "",
@@ -321,20 +367,21 @@ def _summary(project, compiled, tables, judged, runs, reference_lines) -> str:
         "factor is against barren ground, and its relative weight is under the licence's "
         "priors and the drafted likelihoods, not a probability of discovery.",
         "",
-        "| Hole | Observed kinds | Favoured model | Bayes factor against barren ground | "
+        "| Hole | Campaign | Observed kinds | Favoured model | Bayes factor against barren ground | "
         "Relative weight (licence priors) |",
-        "|---|---|---|---|---|",
+        "|---|---|---|---|---|---|",
     ]
     rankings = tables["hole_rankings"]
     for hole, group in rankings.groupby("hole_id", sort=False) if len(rankings) else []:
         top = group.sort_values("bayes_factor_vs_barren", ascending=False).iloc[0]
-        observed = verdicts[
+        own = verdicts[
             (verdicts["hole_id"] == hole) & (verdicts["prediction_kind"] == "licence priors")
-        ]["observed_kinds"].iloc[0]
+        ].iloc[0]
         lines.append(
-            f"| {hole} | {observed} | {top['label']} | "
+            f"| {hole} | {own['campaign']} | {own['observed_kinds']} | {top['label']} | "
             f"{factor_text(top['bayes_factor_vs_barren'])} | {top['relative_weight']:.2f} |"
         )
+    lines += _historical_lines(historical)
     lines += ["", "## Predictions against the holes", ""]
     for row in verdicts.itertuples():
         label = model.hypotheses[row.predicted_top]["label"]
@@ -399,13 +446,17 @@ def write_check(
     provenance: tuple[Sequence[Any], Sequence[Any]],
     crossings: pd.DataFrame | None = None,
     crossing: Mapping[str, Any] | None = None,
+    historical: tuple[Mapping[str, Any], pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
     """Write every output of the check to ``output/package`` and return the facts.
 
     ``references`` is ``deposit_check.reference_check``'s table over the holes in the order
     ``order_basis`` states. With a deposit-hypotheses run, ``crossings`` is every stretch of a
     hole inside one of its bodies (``deposit_check.body_crossings``), tabled as
-    ``body_crossings``, and ``crossing`` how the bodies were read, in the facts."""
+    ``body_crossings``, and ``crossing`` how the bodies were read, in the facts. With historical
+    holes, ``historical`` is their record (``HistoricalRead.record``), in the facts, and their
+    table (``HistoricalRead.holes``), tabled as ``historical_holes``; every hole carries its
+    ``campaign`` (``collars``' column, ``recent`` where it has none)."""
 
     from mining_pipeline.products.workbooks import write_workbook
     from mining_pipeline.strict_json import dump_json, finite_or_none
@@ -414,10 +465,13 @@ def write_check(
     folder.mkdir(parents=True, exist_ok=True)
     stem = f"{sheet_package.safe_name(project, 'Licence')}_Deposit_Check"
     labels = {key: item["label"] for key, item in compiled.model.hypotheses.items()}
-    tables = _tables(evidence, comparisons, compiled, judged, fences)
+    tables = _tables(evidence, comparisons, compiled, judged, fences, _campaigns(collars))
     tables["models_vs_references"] = references
     if crossings is not None:
         tables["body_crossings"] = crossings
+    record = historical[0] if historical is not None else None
+    if historical is not None:
+        tables["historical_holes"] = historical[1]
     against = _against_references(references)
     falsified = _falsified(against)
     found, files = provenance
@@ -440,6 +494,7 @@ def write_check(
             judged,
             runs,
             _reference_lines(references, against, order_basis),
+            record,
         ).encode("utf-8"),
     )
     verdicts = {
@@ -454,8 +509,10 @@ def write_check(
             "path": compiled.paths.get("licence"),
             "priors": dict(compiled.model.priors),
             "barren": compiled.barren,
+            "barren_from_map": compiled.barren_rows,
         },
         "runs": dict(runs),
+        **({"historical": dict(record)} if record is not None else {}),
         "settings": settings.model_dump(mode="json"),
         "holes": {
             hole: {
@@ -528,6 +585,27 @@ class CheckRun:
         """The deposit-hypotheses run whose predictions the holes were checked against, if any."""
 
         return (self.facts.get("runs") or {}).get("hypotheses_run")
+
+    @property
+    def historical_not_tested(self) -> dict[str, str]:
+        """Each historical hole the check could not test, with why (none for a check that read
+        no historical register)."""
+
+        return dict((self.facts.get("historical") or {}).get("not_tested") or {})
+
+    def campaigns(self) -> dict[str, str]:
+        """Each checked hole's campaign, ``historical`` or ``recent`` (``recent`` for every hole
+        of a run written before it recorded one)."""
+
+        verdicts = self.verdicts
+        if not len(verdicts):
+            return {}
+        campaign = (
+            verdicts["campaign"].fillna("recent").astype(str)
+            if "campaign" in verdicts
+            else pd.Series("recent", index=verdicts.index)
+        )
+        return dict(zip(verdicts["hole_id"].astype(str), campaign, strict=True))
 
     def falsified(self, reference: str = "null") -> dict[str, bool]:
         """Whether the holes falsify each model against ``reference`` over every hole."""

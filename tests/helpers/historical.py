@@ -207,6 +207,58 @@ def write_register_workbook(path):
         samples.to_excel(writer, sheet_name="Сорьц", header=False, index=False)
 
 
+#: The converter's sample columns after the hole and sample ids and the interval, in order.
+SAMPLE_VALUES = (
+    "length_m",
+    "cu_pct",
+    "mo_pct",
+    "pb_pct",
+    "zn_pct",
+    "w_pct",
+    "au_gpt",
+    "ag_gpt",
+    "mo_chem_pct",
+    "cu_chem_pct",
+    "method",
+    "ocr_raw",
+    "column_order",
+    "qa_note",
+    "checked",
+)
+
+
+def write_register(path, holes, lithology, samples):
+    """A register workbook in the converter's layout of ``holes`` (``(hole_id, depth_m)``),
+    ``lithology`` (``(hole_id, from_m, to_m, description)``) and ``samples`` (dicts keyed by
+    ``hole_id``, ``sample_id``, ``from_m``, ``to_m`` and any of :data:`SAMPLE_VALUES`)."""
+
+    with pd.ExcelWriter(path, engine="openpyxl") as writer:
+        rows = [["REGISTER", *[None] * 13], [None] * 14, ["№", "Цооногийн ID", *[None] * 12]]
+        rows += [
+            [number, hole, None, None, None, None, depth, *[None] * 7]
+            for number, (hole, depth) in enumerate(holes, start=1)
+        ]
+        pd.DataFrame(rows).to_excel(writer, sheet_name="Цооног", header=False, index=False)
+        rows = [["ЛИТОЛОГИ", *[None] * 7], [None] * 8, ["Цооногийн ID", *[None] * 7]]
+        rows += [
+            [hole, number, start, end, end - start, text, None, None]
+            for number, (hole, start, end, text) in enumerate(lithology, start=1)
+        ]
+        pd.DataFrame(rows).to_excel(writer, sheet_name="Литологи", header=False, index=False)
+        rows = [["СОРЬЦ", *[None] * 18], [None] * 19, ["Цооногийн ID", *[None] * 18], [None] * 19]
+        rows += [
+            [
+                sample["hole_id"],
+                sample.get("sample_id"),
+                sample["from_m"],
+                sample["to_m"],
+                *(sample.get(name) for name in SAMPLE_VALUES),
+            ]
+            for sample in samples
+        ]
+        pd.DataFrame(rows).to_excel(writer, sheet_name="Сорьц", header=False, index=False)
+
+
 #: Hole offsets (metres east and north of the specification's origin) in the map-position table,
 #: with the depth the table records for holes the register does not hold. DH-3694-9 lies far
 #: outside any test extent.
