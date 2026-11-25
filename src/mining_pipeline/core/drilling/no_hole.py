@@ -6,7 +6,10 @@ decided them (``Target_Summary.json``), what the search did with each volume
 (``Search_Coverage.csv``), its programme (``Drill_Programme.csv``) and its trenches
 (``Designs_Summary.json``). A programme of near-miss or best exploration holes
 (``hole_tiers``) holds no target hole: the run is said to have designed no target hole, and the
-tier of the holes it proposes instead is named. The drill package's page saying why no hole was
+tier of the holes it proposes instead is named. Whether the declared sources could reach the
+belief cutoff at all is the run's own record (``Target_Summary.json``'s
+``target_attainability``, :func:`attainability`), said beside the persistence where no target
+volume was outlined. The drill package's page saying why no hole was
 designed, the empty valuation of ``drilling.hole-value`` and the 3-D view's note all say it from
 here, so they say the same thing; the trench package's page saying why no trench was designed
 takes its sentences on the persistence and the undecided volumes from here too. Nothing is
@@ -22,7 +25,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-__all__ = ["persistence_reason", "undecided_reasons", "why_no_hole"]
+__all__ = ["attainability", "persistence_reason", "undecided_reasons", "why_no_hole"]
 
 
 def _table(path: Path) -> pd.DataFrame:
@@ -44,6 +47,15 @@ def _number(value, default=float("nan")) -> float:
     return number if np.isfinite(number) else default
 
 
+def attainability(folder: Path) -> dict[str, Any] | None:
+    """Whether the declared sources of the drill calculation in ``folder`` (its scientific
+    folder, or a sensitivity variant's) could reach the belief cutoff, as the run recorded it
+    (``core.interpretation.attainability``); None for a run made before it was recorded."""
+
+    summary = _json(Path(folder) / "05_targets" / "Target_Summary.json")
+    return summary.get("target_attainability")
+
+
 def why_no_hole(folder: Path, spec: dict[str, Any] | None = None) -> dict[str, Any]:
     """What the drill calculation whose ``05_targets`` and ``06_designs`` lie in ``folder`` (its
     scientific folder, or a sensitivity variant's) designed and why it designed no hole.
@@ -53,8 +65,8 @@ def why_no_hole(folder: Path, spec: dict[str, Any] | None = None) -> dict[str, A
     the programme holds a target hole), ``proposed_tier`` and ``proposed`` (the tier and ids of
     the near-miss or best exploration holes proposed instead, None and empty where none),
     ``statement`` (one sentence), ``reasons`` (one sentence per finding), the persistence the area
-    reached against its bar, each target volume with what the search made of it, and the
-    undecided volumes.
+    reached against its bar, each target volume with what the search made of it, the undecided
+    volumes and ``attainability`` (:func:`attainability`).
     """
 
     from mining_pipeline.core.drilling.hole_tiers import TARGET, tier_of
@@ -139,6 +151,7 @@ def why_no_hole(folder: Path, spec: dict[str, Any] | None = None) -> dict[str, A
         "regions": found,
         "undecided": undecided.to_dict("records") if len(undecided) else [],
         "trenches": sorted(programme_trenches),
+        "attainability": summary.get("target_attainability"),
     }
     record["reasons"] = _reasons(record, programme_trenches)
     record["statement"] = _statement(record)
@@ -215,9 +228,14 @@ def _reasons(record: dict[str, Any], trenches: dict[str, dict]) -> list[str]:
     """One plain sentence per finding: the area's best persistence against its bar, each target
     volume and what became of it, and each undecided volume."""
 
+    from mining_pipeline.core.drilling.trench_design import CONSIDERED
+
     cells = record["minimum_cells"]
     found = persistence_reason(record)
     out = [found] if found else []
+    attained = record.get("attainability")
+    if found and attained:
+        out.append(str(attained["statement"]))
     for region in record["regions"]:
         top = (
             f" (persistence up to {region['persistence_max']:.2f})"
@@ -247,6 +265,8 @@ def _reasons(record: dict[str, Any], trenches: dict[str, dict]) -> list[str]:
                 f"azimuth {float(trench['azimuth_deg']):.0f}, expected "
                 f"{float(trench['expected_target_m']):.1f} m of target)"
             )
+        elif region["trench_status"] == CONSIDERED:
+            text += f"; its trench is considered, not proposed: {region['trench_reason']}"
         elif region["trench_status"] and region["trench_status"] != "trenched":
             text += f"; no trench is designed for it: {region['trench_reason']}"
         out.append(text + ".")

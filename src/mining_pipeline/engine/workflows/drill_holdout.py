@@ -399,6 +399,7 @@ def holdout_predictions(
         total = np.where(inside, model["model"].belief_mean[safe], 0.0).sum(axis=0)
         covered = np.where(inside, model["model"].persistence[safe], 0.0).sum(axis=0)
         fits = {fit.source: fit.fitted for fit in model["fits"]}
+        absences = {fit.source: fit.fitted for fit in model.get("absence_fits", [])}
         prediction = HeldOutHole.predicted(
             model["model"],
             cells,
@@ -420,6 +421,7 @@ def holdout_predictions(
                 ),
                 "draws_inside_grid": landed / len(cells),
                 **{f"reliability_{name}": value for name, value in fits.items()},
+                **{f"absence_reliability_{name}": value for name, value in absences.items()},
             }
         )
 
@@ -485,18 +487,26 @@ def historical_holdout(ctx, holes: HoleEvidence, shared: SharedEvidence, *, out:
 def fold_reliabilities(table: pd.DataFrame, sources_spec: dict[str, Any]) -> list[dict[str, Any]]:
     """Per fitted source, the range of reliabilities the hold-out folds fitted from the holes
     each kept, beside the declared one: a source the drilling does not bear out stays low in
-    every fold."""
+    every fold. A source whose absence is fitted too has a second record, its absence
+    reliability's (``side`` ``absence``)."""
+
+    from mining_pipeline.core.interpretation.evidence_sources import absence_share
 
     records = []
     for column in table.columns:
-        if not column.startswith("reliability_"):
+        side = "absence" if column.startswith("absence_reliability_") else "presence"
+        if side == "presence" and not column.startswith("reliability_"):
             continue
-        name = column.removeprefix("reliability_")
+        name = column.removeprefix("absence_reliability_").removeprefix("reliability_")
         per_fold = table.groupby("hole_id")[column].first()
+        declared = float(sources_spec[name]["reliability"])
+        if side == "absence":
+            declared *= absence_share(name, sources_spec[name]) or 1.0
         records.append(
             {
                 "source": name,
-                "declared_reliability": float(sources_spec[name]["reliability"]),
+                **({"side": side} if side == "absence" else {}),
+                "declared_reliability": declared,
                 "folds": int(len(per_fold)),
                 "fitted_min": float(per_fold.min()),
                 "fitted_median": float(per_fold.median()),

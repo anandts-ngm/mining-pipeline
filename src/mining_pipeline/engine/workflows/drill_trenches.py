@@ -48,7 +48,9 @@ METHOD = (
     "of each dug stretch and one per pit, are scored for the information they would give about "
     "the competing interpretations through the run's logging channel. Lines are ranked by that "
     "information, then expected target metres, then the mean belief crossed; the best of each "
-    "ground is its programme trench, and the programme is ranked the same way. Volumes, "
+    "ground is its programme trench, and the programme is ranked the same way. A ground whose "
+    "best trench would settle nothing in the models (an information gain below the minimum) is "
+    "considered and not proposed, listed with the reason. Volumes, "
     "channel samples and, where prices are declared, costs follow from each line's dug plan. "
     "Expected target metres are a frequency over the stated plausible models, not a probability "
     "of mineralisation."
@@ -315,7 +317,9 @@ def _write_lines(table: pd.DataFrame, path: Path, epsg: int) -> None:
 
 def _note(programme: pd.DataFrame, records: list[dict], search) -> str:
     """The run's note on its trenches: each programme trench, and each ground left without one
-    with why."""
+    with why, those considered and not proposed among them."""
+
+    from mining_pipeline.core.drilling.trench_design import CONSIDERED
 
     parts = []
     for row in programme.itertuples():
@@ -333,7 +337,9 @@ def _note(programme: pd.DataFrame, records: list[dict], search) -> str:
             f"{row.target_m_p90:.0f} m)"
         )
     parts += [
-        f"{record['ground_id']} ({record['ground_kind']}) has none: {record['reason']}"
+        f"{record['ground_id']} ({record['ground_kind']}) "
+        + ("is considered, not proposed" if record["status"] == CONSIDERED else "has none")
+        + f": {record['reason']}"
         for record in records
         if record["status"] != "trenched"
     ]

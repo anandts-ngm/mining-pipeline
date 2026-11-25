@@ -31,10 +31,12 @@ terrain, or has nothing it can dig.
 Each line's dug metres and pits are counted against the realisations: the expected target
 metres, their spread, the chance it crosses target, and the information its channel samples
 would give about the competing interpretations (``information.expected_information_gain``, the
-measure the holes are chosen on), which is what it would settle. The volume to dig, the channel
-samples and, where the specification declares prices, the cost follow from the plan. Nothing
-here is drawn at random except the readings the information gain samples, from the run's fixed
-information stream.
+measure the holes are chosen on), which is what it would settle. A ground whose best trench
+would settle nothing (an information gain below ``minimum_information_nats``) is considered and
+not proposed, its lines kept in the tables with the reason (the owner's decision of 25 November
+2026). The volume to dig, the channel samples and, where the specification declares prices,
+the cost follow from the plan. Nothing here is drawn at random except the readings the
+information gain samples, from the run's fixed information stream.
 """
 
 from __future__ import annotations
@@ -62,6 +64,7 @@ from mining_pipeline.core.drilling.trench_grounds import (
 )
 
 __all__ = [
+    "CONSIDERED",
     "GROUND_COLUMNS",
     "REFUSALS",
     "TRENCH_BASES",
@@ -79,6 +82,9 @@ __all__ = [
 PROTECTIVE_DEPTH_M = 1.52
 #: How each metre of a line is dug, from the gentlest ground to the steepest.
 TRENCH, STEPPED, PIT, NONE = 0, 1, 2, 3
+#: The status of a ground, and of its lines, whose best trench would settle nothing in the
+#: models: it is listed with the reason and not proposed.
+CONSIDERED = "considered, not proposed"
 
 #: The surface evidence whose agreement makes a shared anomaly, by default: each family names the
 #: target sources and the mapped trace types that count for it (the owner's request of 20
@@ -163,6 +169,7 @@ class TrenchSearch:
     step_m: float = 1.0
     options_per_region: int = 3
     screen_lines: int = 60
+    minimum_information_nats: float = 0.0001
     trench_id_prefix: str = "TR"
     width_m: float = 1.0
     wall_slope_h_per_v: float = 1.0
@@ -223,6 +230,10 @@ class TrenchSearch:
             raise ValueError("the trench strike tolerance must lie between 0 and 90 degrees")
         if self.options_per_region < 1 or self.screen_lines < 1:
             raise ValueError("at least one trench option per region and one screened line")
+        if not (
+            math.isfinite(self.minimum_information_nats) and self.minimum_information_nats >= 0
+        ):
+            raise ValueError("the trench's minimum information must be finite and nonnegative")
         if self.shared_minimum < 1 or self.shared_grounds < 0:
             raise ValueError("a shared anomaly needs at least one kind of evidence")
         for name, family in self.shared_evidence.items():
@@ -377,6 +388,18 @@ TRENCH_BASES = {
         "its expected target metres, then the mean belief it crosses, then the shorter. The "
         "programme takes each ground's best line and is ranked the same way."
     ),
+    "minimum_information_nats": (
+        "The owner's decision of 25 November 2026: a trench whose channel samples would settle "
+        "nothing in the models is not proposed; its ground is listed as considered, not "
+        "proposed, with the reason, and its lines stay in the tables (at Nogoon Tolgoi on 24 "
+        "November six shared-anomaly trenches would have told nothing of the interpretations, "
+        "0.0000 nats, where no plausible model makes a target). Judgement: settling nothing is "
+        "an expected gain below 0.0001 nats, the fourth decimal of a nat to which the trenches "
+        "are ranked (ranking); the sampled estimates of such lines lie within their standard "
+        "error of zero (1e-16 to 5e-7 nats at Nogoon Tolgoi, against 0.066-0.075 nats for its "
+        "near misses). A target volume's trench is held to it too: one that settles nothing "
+        "tells the models nothing they do not all predict."
+    ),
     "trench_id_prefix": (
         "The programme trenches across target volumes are named <prefix>-01, -02, ... in "
         "programme order, as designs.search.hole_id_prefix names the holes; a trench across a "
@@ -481,6 +504,7 @@ TRENCH_COLUMNS = (
     "pit_samples",
     "cost_usd",
     "cost_basis",
+    "status",
     "information_gain_nats",
     "information_gain_se_nats",
     "expected_target_m",
@@ -1204,7 +1228,8 @@ def _infeasible_reason(record: dict, search: TrenchSearch) -> str:
 def _programme(rows: list[dict], records: list[dict], grounds, search: TrenchSearch, cell: float):
     """The options with the programme marked: the best option of each ground, a ground whose
     best trench is one already chosen sharing it, ranked by the information it would give, then
-    expected target metres, and named by the kind of ground it tests."""
+    expected target metres, and named by the kind of ground it tests. A ground whose best trench
+    would settle nothing (``minimum_information_nats``) is considered and not proposed."""
 
     kind_order = {kind: k for k, kind in enumerate(GROUND_KINDS)}
     kinds = {g.ground_id: g.kind for g in grounds}
@@ -1221,6 +1246,10 @@ def _programme(rows: list[dict], records: list[dict], grounds, search: TrenchSea
         same = next((c for c in chosen if row["_line"].hausdorff_distance(c["_line"]) < cell), None)
         if same is not None:
             shared[record["ground_id"]] = same
+            continue
+        if row["information_gain_nats"] < search.minimum_information_nats:
+            record["status"] = CONSIDERED
+            record["reason"] = _settles_nothing(row, search)
             continue
         chosen.append(row)
     chosen.sort(key=lambda r: (*_rank_key(r)[:1], kind_order[kinds[r["region_id"]]],
@@ -1246,7 +1275,14 @@ def _programme(rows: list[dict], records: list[dict], grounds, search: TrenchSea
         row.setdefault("trench_id", "")
         row.setdefault("information_gain_nats", math.nan)
         row.setdefault("information_gain_se_nats", math.nan)
-        row["purpose"] = _purpose(row, by_ground[row["region_id"]])
+        record = by_ground[row["region_id"]]
+        considered = record["status"] == CONSIDERED
+        row["status"] = CONSIDERED if considered else "proposed" if row["programme"] else "option"
+        row["purpose"] = (
+            f"Considered, not proposed: {record['reason']}."
+            if considered
+            else _purpose(row, record)
+        )
     table = pd.DataFrame(
         [{key: row.get(key) for key in TRENCH_COLUMNS} for row in rows],
         columns=list(TRENCH_COLUMNS),
@@ -1259,6 +1295,19 @@ def _programme(rows: list[dict], records: list[dict], grounds, search: TrenchSea
         .sort_values(["_rank", "region_id", "option_rank"], kind="stable")
         .drop(columns="_rank")
         .reset_index(drop=True)
+    )
+
+
+def _settles_nothing(row: dict, search: TrenchSearch) -> str:
+    """Why a ground's best trench is not proposed, in plain words."""
+
+    return (
+        f"its best trench ({row['design_id']}, {row['length_m']:.0f} m at azimuth "
+        f"{row['azimuth_deg']:.0f}) would settle nothing in the models: its channel samples are "
+        f"expected to tell {row['information_gain_nats']:.4f} nats about the competing "
+        f"interpretations (standard error {row['information_gain_se_nats']:.4f}), below the "
+        f"{search.minimum_information_nats:g} nats a proposed trench must tell, and it crosses "
+        f"target in {row['crossing_fraction']:.2f} of the plausible models"
     )
 
 

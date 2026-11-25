@@ -91,7 +91,8 @@ COLUMNS = (
     "leading_weight", "leading_bayes_factor", "barren_weight", "kl_posterior_prior_nats",
     "kl_ceiling_nats", "kl_share_of_ceiling", "rests_on_prior", "prior_flag",
     "families_observed", "families", "drill_run", "persistence_bar",
-    "persistence_max", "persistence_lower_max", "target_volumes", "target_volume_m3",
+    "persistence_max", "persistence_lower_max", "belief_cutoff", "attainable_belief",
+    "target_attainable", "target_volumes", "target_volume_m3",
     "undecided_volumes", "programme_holes", "target_model_test", "targets_falsified",
     "deposit_types_renewed", "drill_statement", "hole_value_run", "holes_valued", "best_hole",
     "best_hole_class", "best_value_of_information_usd", "best_hole_cost_usd",
@@ -334,6 +335,17 @@ def _drill_words(row: Mapping[str, Any]) -> Words:
     top, bar = _fraction(row.get("persistence_max")), _fraction(row.get("persistence_bar"))
     english.append(f"persistence up to {top} against a bar of {bar}")
     mongolian.append(f"тогтвортой байдал {top} хүртэл, босго {bar}")
+    if row.get("target_attainable") is False:
+        most = _fraction(row.get("attainable_belief"), 3)
+        cutoff = _fraction(row.get("belief_cutoff"))
+        english.append(
+            f"no target can be reached with the declared trusts: highest attainable {most} "
+            f"against {cutoff}"
+        )
+        mongolian.append(
+            f"зарласан найдвартай байдлаар зорилтод хүрэх боломжгүй: хүрч болох хамгийн их итгэл "
+            f"{most}, босго {cutoff}"
+        )
     holes = int(_number(row.get("programme_holes")) or 0)
     if holes:
         english.append(f"{holes} programme hole{'s' if holes != 1 else ''}")
@@ -441,8 +453,11 @@ def _methods(epsg: int, prior_flag_share: float) -> pd.DataFrame:
             "Drill calculation",
             "The drill calculation whose deposit-type link (targets.deposit_types) aims at the "
             "area or at a body in it: the persistence bar, the area's most persistent cell and "
-            "the lower end of its interval, the target volumes it decided and their volume, the "
-            "undecided volumes, the programme's holes, the target model's test against the null "
+            "the lower end of its interval, whether its declared sources can reach the belief "
+            "cutoff at all (the most belief all of them together can give a cell, "
+            "05_targets/Target_Summary.json target_attainability), the target volumes it "
+            "decided and their volume, the undecided volumes, the programme's holes, the target "
+            "model's test against the null "
             "(07_holdout/Target_Model_Test.json) and whether its deposit types were renewed, as "
             "core.drilling.no_hole reads them for the drill package.",
         ),

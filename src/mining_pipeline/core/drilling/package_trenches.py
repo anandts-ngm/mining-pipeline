@@ -57,6 +57,7 @@ def read_trench_designs(S: PackageScene, azimuths: Callable[..., dict[str, float
     """
 
     from mining_pipeline.core.drilling.no_hole import why_no_hole
+    from mining_pipeline.core.drilling.trench_design import CONSIDERED
 
     spec = _variant_spec(S)
     S.no_hole = why_no_hole(S.design_root, spec)
@@ -76,6 +77,10 @@ def read_trench_designs(S: PackageScene, azimuths: Callable[..., dict[str, float
             ["_rank", "region_id", "option_rank"], kind="stable"
         )
         for row in table.drop(columns="_rank").to_dict("records"):
+            # A line of a ground whose best trench would settle nothing is not proposed and is
+            # not drawn; the summary names its ground with the reason.
+            if _text(row.get("status")) == CONSIDERED:
+                continue
             programme = str(row.get("programme")).lower() == "true"
             start = (float(row["start_easting"]), float(row["start_northing"]))
             end = (float(row["end_easting"]), float(row["end_northing"]))
@@ -194,6 +199,7 @@ def why_no_trench(S: PackageScene) -> dict[str, Any] | None:
     evidence outlines no volume, and each undecided volume); None where it designed one."""
 
     from mining_pipeline.core.drilling.no_hole import persistence_reason, undecided_reasons
+    from mining_pipeline.core.drilling.trench_design import CONSIDERED
 
     if any(t["programme"] for t in S.trench_designs):
         return None
@@ -206,7 +212,21 @@ def why_no_trench(S: PackageScene) -> dict[str, Any] | None:
         }
     regions = S.trench_record.get("regions") or []
     names = ", ".join(str(region["region_id"]) for region in regions)
-    if not regions:
+    considered = [str(r["region_id"]) for r in regions if r.get("status") == CONSIDERED]
+    others = [str(r["region_id"]) for r in regions if r.get("status") != CONSIDERED]
+    if considered:
+        statement = (
+            f"No trench is proposed: the trenches across {', '.join(considered)} would settle "
+            "nothing in the models, so they are considered and not proposed"
+            + (
+                f", and no other ground ({', '.join(others)}) has a trench that can be dug "
+                "across it within the search's limits"
+                if others
+                else ""
+            )
+            + "."
+        )
+    elif not regions:
         statement = (
             "No trench was designed because the evidence outlines no ground to trench: no group "
             f"of {S.no_hole['minimum_cells']} or more cells reached the persistence bar of "

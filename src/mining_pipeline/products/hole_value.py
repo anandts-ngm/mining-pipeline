@@ -186,6 +186,11 @@ def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFram
     drilling = facts["drilling"]
     realised = facts.get("basis") == "realisations"
     tested = facts.get("target_model_test")
+    # Whether the drill calculation's sources could reach its belief cutoff at all: where they
+    # cannot, no hole here can be a target hole.
+    attained = facts.get("target_attainability") or {}
+    reach = attained.get("statement")
+    reach = [reach if attained["attainable"] else f"**{reach}**", ""] if reach else []
     lines = [
         f"# {facts['project']}: drill holes by value of information",
         "",
@@ -196,6 +201,7 @@ def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFram
         ),
         facts["status"],
         "",
+        *reach,
         *(
             [tested["decision"]["sentence"], ""]
             if tested and tested["targets_supported"] is not False

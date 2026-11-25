@@ -22,6 +22,16 @@ Because a few holes cannot pin the precision down, it is shrunk towards the decl
 reliability by a Beta prior of declared strength, and every fit reports how much support it
 actually rested on.
 
+The side against the target is measured on its own. A source counts against the target where
+its reading is not anomalous, and how often mineralisation still lies there says nothing of
+how often it lies under the anomaly: a target can be too deep, covered, small or of a style the
+method does not see. The mineralised share of the intervals a source counts against is its
+miss rate ``q``, and the reliability of its absence is ``(b - q) / b``, the measure of
+increased disbelief of Shortliffe and Buchanan (1975), zero for a source whose quiet ground is
+mineralised as often as anywhere. It is shrunk the same way towards the declared absence
+reliability. Belief and disbelief fitted apart from drilled outcomes are the data-driven
+evidential belief functions of Carranza and Hale (2003, Ore Geology Reviews 22, 117-132).
+
 The fit is a parameter choice, so a hold-out test must make it inside each fold, from the
 holes that fold keeps; otherwise the withheld holes would grade a reliability they chose.
 """
@@ -34,7 +44,15 @@ import numpy as np
 
 from mining_pipeline.core.interpretation.target_model import ActiveCells, SourceModel
 
-__all__ = ["ReliabilityFit", "fit_reliability", "rescaled_source", "unit_support"]
+__all__ = [
+    "AbsenceFit",
+    "ReliabilityFit",
+    "fit_absence_reliability",
+    "fit_reliability",
+    "rescaled_source",
+    "unit_masses",
+    "unit_support",
+]
 
 
 @dataclass(frozen=True)
@@ -69,6 +87,42 @@ class ReliabilityFit:
         }
 
 
+@dataclass(frozen=True)
+class AbsenceFit:
+    """The reliability of a source's absence (its non-anomalous reading), declared and fitted."""
+
+    source: str
+    declared: float
+    fitted: float
+    #: Mass against the target summed over the drilled intervals (per unit reliability), and
+    #: over the mineralised ones among them.
+    against: float
+    mineralised_against: float
+    prior_count: float
+    intervals: int
+    #: The mineralised share of the intervals; ``None`` without an interval.
+    base_rate: float | None = None
+    #: The shrunk mineralised share of the intervals the source counts against, and the
+    #: decrease of belief it measures before the floor at zero; ``None`` where the drilling
+    #: cannot measure them.
+    miss_rate: float | None = None
+    decrease: float | None = None
+
+    def as_record(self) -> dict:
+        return {
+            "source": self.source,
+            "declared_absence_reliability": self.declared,
+            "fitted_absence_reliability": self.fitted,
+            "miss_rate": self.miss_rate,
+            "base_rate": self.base_rate,
+            "decrease": self.decrease,
+            "against_on_intervals": self.against,
+            "against_on_mineralised": self.mineralised_against,
+            "prior_count": self.prior_count,
+            "intervals": self.intervals,
+        }
+
+
 def unit_support(
     source: SourceModel,
     cells: np.ndarray,
@@ -76,7 +130,23 @@ def unit_support(
     reliability: float,
     active: ActiveCells | None = None,
 ) -> np.ndarray:
-    """(intervals,) the source's option-weighted support at each interval, per unit reliability.
+    """(intervals,) the source's option-weighted support at each interval, per unit reliability
+    (:func:`unit_masses`' first part)."""
+
+    return unit_masses(source, cells, reliability=reliability, active=active)[0]
+
+
+def unit_masses(
+    source: SourceModel,
+    cells: np.ndarray,
+    *,
+    reliability: float,
+    active: ActiveCells | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """(intervals,) twice: the source's option-weighted support for the target at each interval,
+    per unit reliability, and its mass against the target the same way. The support is
+    discounted as the source discounts its target mass (``scale``); the mass against is read
+    as the layers hold it, before the discounting of an absence, whose reliability it fits.
 
     ``cells`` is (intervals, draws) flat cell indices of each interval's position draws, -1
     outside the grid; a draw outside the grid supports nothing. ``reliability`` is the one the
@@ -97,13 +167,16 @@ def unit_support(
     inside = cells >= 0
     safe = np.where(inside, cells, 0)
     support = np.zeros(cells.shape[0])
+    against = np.zeros(cells.shape[0])
     for index, weight in enumerate(source.option_weights):
         if weight <= 0:
             continue
         layer = source.full_layer(index, keep_for=active)
         values = np.where(inside, np.asarray(layer.target, dtype=float).reshape(-1)[safe], 0.0)
         support += weight * values.mean(axis=1)
-    return support * source.scale / reliability
+        values = np.where(inside, np.asarray(layer.against, dtype=float).reshape(-1)[safe], 0.0)
+        against += weight * values.mean(axis=1)
+    return support * source.scale / reliability, against / reliability
 
 
 def fit_reliability(
@@ -169,17 +242,77 @@ def fit_reliability(
     )
 
 
-def rescaled_source(source: SourceModel, reliability: float, *, declared: float) -> SourceModel:
+def fit_absence_reliability(
+    name: str,
+    against: np.ndarray,
+    mineralised: np.ndarray,
+    *,
+    declared: float,
+    prior_count: float,
+) -> AbsenceFit:
+    """The decrease of the Beta-shrunk miss rate below the base rate, floored at zero.
+
+    ``against`` is each interval's mass against the target per unit reliability and
+    ``mineralised`` its outcome, over every interval the fit may use. The base rate ``b`` is the
+    mineralised share of them all and the miss rate the share of the mass against that lies on
+    mineralised intervals::
+
+        miss_rate = (sum of against on mineralised + a) / (sum of against + prior_count)
+        decrease  = (b - miss_rate) / b
+
+    ``a = prior_count * b * (1 - declared)`` places a Beta prior of ``prior_count`` intervals at
+    the miss rate whose decrease is ``declared``, so with little mass against the declared
+    absence reliability stands, as :func:`fit_reliability` shrinks the presence side. The
+    absence reliability is the decrease, zero where the source's quiet ground is mineralised as
+    often as anywhere.
+
+    Where the drilling cannot measure it the declared value stands: with no interval, with none
+    the source counts against, and with no mineralised interval (judgement, the mirror of
+    :func:`fit_reliability`'s every interval mineralised: with no mineralisation found nothing
+    tells the source's quiet ground from the rest).
+    """
+
+    a_i = np.clip(np.asarray(against, dtype=float), 0.0, 1.0)
+    y = np.asarray(mineralised, dtype=float)
+    if a_i.shape != y.shape:
+        raise ValueError(f"{name}: one mass against the target per drilled interval")
+    if not 0.0 <= declared <= 1.0 or prior_count < 0:
+        raise ValueError(f"{name}: the prior needs a reliability in [0, 1] and a nonnegative count")
+    total, misses = float(a_i.sum()), float((a_i * y).sum())
+    base = float(y.mean()) if len(y) else None
+    miss = decrease = None
+    fitted = declared
+    if base is not None and total > 0:
+        miss = (misses + prior_count * base * (1.0 - declared)) / (total + prior_count)
+        if base > 0.0:
+            decrease = (base - miss) / base
+            fitted = min(max(decrease, 0.0), 1.0)
+    return AbsenceFit(
+        name, declared, float(fitted), total, misses, float(prior_count), len(a_i), base, miss,
+        decrease,
+    )  # fmt: skip
+
+
+def rescaled_source(
+    source: SourceModel, reliability: float, *, declared: float, absence: float | None = None
+) -> SourceModel:
     """The source discounted to ``reliability`` instead of the ``declared`` one it was built at.
 
-    Target and against masses scale together (Shafer discounting), so the source keeps its
-    shape and only how much it commits changes. The copy shares the original's stored layers.
-    Each builder commits at most its declared reliability in any cell, so a fitted reliability
-    up to one keeps every cell's committed mass within one.
+    Without ``absence`` the target and against masses scale together (Shafer discounting), so
+    the source keeps its shape and only how much it commits changes. With it, the mass against
+    the target is discounted to ``absence``, the reliability of the source's absence, from the
+    ``declared`` reliability its layers commit against the target. The copy shares the
+    original's stored layers. Each builder commits at most its declared reliability on each
+    side of any cell, so fitted reliabilities up to one keep every cell's committed mass within
+    one.
     """
 
     import dataclasses
 
     if declared <= 0 or not 0.0 <= reliability <= 1.0:
         raise ValueError(f"{source.name}: reliabilities must lie in (0, 1]")
-    return dataclasses.replace(source, scale=source.scale * reliability / declared)
+    if absence is not None and not 0.0 <= absence <= 1.0:
+        raise ValueError(f"{source.name}: an absence reliability must lie in [0, 1]")
+    factor = reliability / declared
+    against = source.against_scale * factor if absence is None else absence / declared
+    return dataclasses.replace(source, scale=source.scale * factor, against_scale=against)

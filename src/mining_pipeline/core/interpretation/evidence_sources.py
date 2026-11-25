@@ -31,9 +31,12 @@ from mining_pipeline.core.interpretation.target_model import (
 from mining_pipeline.core.interpretation.volume_stack import BeliefLayer, VoxelGrid
 
 __all__ = [
+    "ABSENCE_BASIS",
+    "ABSENCE_SOURCES",
     "MAGNETIC_GROUPS",
     "MAGNETIC_HYPOTHESES",
     "GradeEvidence",
+    "absence_share",
     "calibrated_sources",
     "downhole_favour",
     "drilled_sources",
@@ -42,6 +45,8 @@ __all__ = [
     "grade_evidence",
     "magnetic_groups",
     "magnetic_hypothesis_prior",
+    "measured_masses",
+    "measured_support",
     "merged_source",
     "outcome_intervals",
     "outcome_known",
@@ -82,6 +87,96 @@ def outcome_level(spec: dict[str, Any]) -> float:
     return float(spec.get("calibration", {}).get("outcome_favour", 0.5))
 
 
+#: The sources whose mass against the target comes from a reading that is not anomalous (an
+#: IP or magnetic member below its threshold, or outside the halo; soil below its anomaly), and
+#: so carries the reliability of an absence: the source's reliability times its
+#: ``absence_share``, which the processing standard lays under each. The geology declares its
+#: absence reliability outright (``absence_reliability``); drilled analyses and the grade model
+#: count a measured low grade against the target at their full reliability, and the satellite
+#: source and the structure never count against it.
+ABSENCE_SOURCES = ("ip", "magnetics", "surface")
+#: Why an absence counts for less than a presence; the processing standard gives the default.
+ABSENCE_BASIS = (
+    "A source's non-anomalous reading counts against a target with its own reliability, the "
+    "source's reliability times its absence_share: a target can lie under quiet ground because "
+    "it is too deep, covered, too small or of a style the method does not see, so the absence of "
+    "a response is weaker evidence than its presence. Where drilled intervals lie under ground "
+    "the source counts against, the absence reliability is fitted as the measure of increased "
+    "disbelief (Shortliffe and Buchanan 1975), Beta-shrunk towards the declared one; belief and "
+    "disbelief are fitted separately, as data-driven evidential belief functions are (Carranza "
+    "and Hale 2003)."
+)
+
+
+def absence_share(name: str, block: dict[str, Any]) -> float | None:
+    """The share of source ``name``'s reliability its non-anomalous reading commits against the
+    target (``targets.sources.<name>.absence_share``), the processing standard's where the block
+    holds none (a specification read without the standard laid under it, as a fixture builds
+    one); None for a source whose mass against the target is not an absence
+    (:data:`ABSENCE_SOURCES`)."""
+
+    if name not in ABSENCE_SOURCES:
+        return None
+    if "absence_share" in block:
+        share = float(block["absence_share"])
+    else:
+        from mining_pipeline.core.processing_standard import operation_standard
+
+        standard = operation_standard("drilling.calculate")["targets"]["sources?"]
+        share = float(standard[f"{name}?"]["absence_share"])
+    if not 0.0 <= share <= 1.0:
+        raise ValueError(f"targets.sources.{name}.absence_share must lie in [0, 1], not {share}")
+    return share
+
+
+def _with_absence(source: SourceModel, block: dict[str, Any]) -> SourceModel:
+    """``source`` with its mass against the target discounted to its declared absence share."""
+
+    import dataclasses
+
+    share = absence_share(source.name, block)
+    if share is None or share == 1.0:
+        return source
+    return dataclasses.replace(source, against_scale=source.against_scale * share)
+
+
+def _fits_absence(source: SourceModel, block: dict[str, Any]) -> bool:
+    """Whether the drilled intervals fit the source's absence reliability as well as its
+    reliability: a source of :data:`ABSENCE_SOURCES` that declares a fitted reliability."""
+
+    return block.get("fit_prior_count") is not None and source.name in ABSENCE_SOURCES
+
+
+def measured_masses(
+    sources: list[SourceModel],
+    sources_spec: dict[str, Any],
+    cells: np.ndarray,
+    *,
+    below: np.ndarray | None = None,
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Support for and against the target at the outcome intervals of every source that declares
+    a fitted reliability, per unit reliability; the second only for the sources whose absence is
+    fitted too (``source_calibration.unit_masses``).
+
+    ``below`` is the mask of the cells the realisations will combine; given it, the layers
+    built to be measured are kept for the realisations.
+    """
+
+    from mining_pipeline.core.interpretation.source_calibration import unit_masses
+
+    active = None if below is None else ActiveCells.where(below)
+    support, against = {}, {}
+    for source in sources:
+        declared_spec = sources_spec.get(source.name, {})
+        if declared_spec.get("fit_prior_count") is not None and len(cells):
+            support[source.name], measured = unit_masses(
+                source, cells, reliability=float(declared_spec["reliability"]), active=active
+            )
+            if _fits_absence(source, declared_spec):
+                against[source.name] = measured
+    return support, against
+
+
 def measured_support(
     sources: list[SourceModel],
     sources_spec: dict[str, Any],
@@ -89,23 +184,10 @@ def measured_support(
     *,
     below: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
-    """Support at the outcome intervals of every source that declares a fitted reliability.
+    """Support at the outcome intervals of every source that declares a fitted reliability
+    (:func:`measured_masses`' first part)."""
 
-    ``below`` is the mask of the cells the realisations will combine; given it, the layers
-    built to be measured are kept for the realisations (``source_calibration.unit_support``).
-    """
-
-    from mining_pipeline.core.interpretation.source_calibration import unit_support
-
-    active = None if below is None else ActiveCells.where(below)
-    out = {}
-    for source in sources:
-        declared_spec = sources_spec.get(source.name, {})
-        if declared_spec.get("fit_prior_count") is not None and len(cells):
-            out[source.name] = unit_support(
-                source, cells, reliability=float(declared_spec["reliability"]), active=active
-            )
-    return out
+    return measured_masses(sources, sources_spec, cells, below=below)[0]
 
 
 def calibrated_sources(
@@ -116,30 +198,34 @@ def calibrated_sources(
     *,
     exclude_holes: Iterable[str] = (),
     measured: dict[str, np.ndarray] | None = None,
+    measured_against: dict[str, np.ndarray] | None = None,
     below: np.ndarray | None = None,
 ):
-    """Each source that declares ``fit_prior_count`` discounted to its fitted reliability.
+    """Each source that declares ``fit_prior_count`` discounted to its fitted reliability, and
+    a source of :data:`ABSENCE_SOURCES` to its fitted absence reliability as well.
 
-    The fit uses only intervals of holes outside ``exclude_holes``, so a held-out hole never
-    chooses the reliability it is graded with, and the base rate it measures the source
-    against is the mineralised share of those same intervals. ``measured`` holds the support
-    already measured for sources that do not change between folds (see
-    :func:`measured_support`); any other fitted source is measured here, and with ``below``
-    its layers are kept for the realisations as there. Returns the sources (fitted ones
-    replaced by discounted copies sharing their layers) and the fits made.
+    The fits use only intervals of holes outside ``exclude_holes``, so a held-out hole never
+    chooses the reliability it is graded with, and the base rate they measure the source
+    against is the mineralised share of those same intervals. ``measured`` and
+    ``measured_against`` hold the support for and against the target already measured for
+    sources that do not change between folds (see :func:`measured_masses`); any other fitted
+    source is measured here, and with ``below`` its layers are kept for the realisations as
+    there. Returns the sources (fitted ones replaced by discounted copies sharing their
+    layers), the reliability fits and the absence fits made.
     """
 
     from mining_pipeline.core.interpretation.source_calibration import (
+        fit_absence_reliability,
         fit_reliability,
         rescaled_source,
-        unit_support,
+        unit_masses,
     )
 
     active = None
     excluded = set(exclude_holes)
     keep = ~intervals.hole_id.isin(excluded).to_numpy() if len(intervals) else np.zeros(0, bool)
     mineralised = intervals.mineralised.to_numpy(bool) if len(intervals) else np.zeros(0, bool)
-    out, fits = [], []
+    out, fits, absence_fits = [], [], []
     for source in sources:
         declared_spec = sources_spec.get(source.name, {})
         prior = declared_spec.get("fit_prior_count")
@@ -147,12 +233,13 @@ def calibrated_sources(
             out.append(source)
             continue
         declared = float(declared_spec["reliability"])
-        if measured is not None and source.name in measured:
-            support = measured[source.name]
-        else:
+        fitting_absence = _fits_absence(source, declared_spec)
+        support = (measured or {}).get(source.name)
+        against = (measured_against or {}).get(source.name)
+        if support is None or (fitting_absence and against is None):
             if active is None and below is not None:
                 active = ActiveCells.where(below)
-            support = unit_support(source, cells, reliability=declared, active=active)
+            support, against = unit_masses(source, cells, reliability=declared, active=active)
         fit = fit_reliability(
             source.name,
             support[keep],
@@ -161,8 +248,21 @@ def calibrated_sources(
             prior_count=float(prior),
         )
         fits.append(fit)
-        out.append(rescaled_source(source, fit.fitted, declared=declared))
-    return out, fits
+        absence = None
+        if fitting_absence and against is not None:
+            share = absence_share(source.name, declared_spec)
+            assert share is not None
+            absence_fit = fit_absence_reliability(
+                source.name,
+                against[keep],
+                mineralised[keep],
+                declared=share * declared,
+                prior_count=float(prior),
+            )
+            absence_fits.append(absence_fit)
+            absence = absence_fit.fitted
+        out.append(rescaled_source(source, fit.fitted, declared=declared, absence=absence))
+    return out, fits, absence_fits
 
 
 #: The readings of the magnetic field a specification weighs (``hypothesis_prior``): the
@@ -465,7 +565,9 @@ def fixed_sources(
                 decay_lengths_m=satellite_spec["decay_lengths_m"],
             )
         )
-    return sources
+    # A non-anomalous reading of the IP, the magnetics or the soil counts against the target
+    # with its own, weaker reliability (absence_share).
+    return [_with_absence(source, sources_spec.get(source.name) or {}) for source in sources]
 
 
 def drilled_sources(

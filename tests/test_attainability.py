@@ -1,0 +1,306 @@
+"""Whether the declared sources can make a target at all, and the reliability of an absence."""
+
+import dataclasses
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from mining_pipeline.core.interpretation.attainability import (
+    attainable_belief,
+    target_attainability,
+)
+from mining_pipeline.core.interpretation.target_model import SourceModel, build_realisations
+from mining_pipeline.core.interpretation.volume_stack import BeliefLayer, VoxelGrid, combine_sources
+
+GRID = VoxelGrid(origin=(0.0, 0.0, 0.0), cell=10.0, shape=(4, 3, 2))
+
+
+def _layer(name, source, target, against):
+    return BeliefLayer(
+        name,
+        source,
+        "volume",
+        np.full(GRID.count, 0.0) + np.asarray(target, float),
+        np.full(GRID.count, 0.0) + np.asarray(against, float),
+    )
+
+
+def _single(name, target, against=0.0):
+    return SourceModel(name, [_layer(name, name, target, against)], np.ones(1), [name])
+
+
+def _build(sources, *, cutoff=0.5, count=40, dependent=(), seed=3):
+    geology = SourceModel(
+        "geology",
+        [_layer("g0", "geology", 0.0, 0.0), _layer("g1", "geology", 0.0, 0.0)],
+        np.ones(2),
+        ["geology-000", "geology-001"],
+        option_groups=["geology-000", "geology-001"],
+    )
+    return build_realisations(
+        GRID,
+        below_ground=np.ones(GRID.count, bool),
+        geology=geology,
+        classes=np.zeros((2, GRID.count), dtype=np.int8),
+        class_names=["rock"],
+        sources=sources,
+        count=count,
+        belief_threshold=cutoff,
+        rng=np.random.default_rng(seed),
+        dependent=dependent,
+    )
+
+
+def test_the_attainable_belief_is_dempster_s_rule_on_the_largest_target_masses():
+    # The review's arithmetic at Tsagaan Del (24 November 2026).
+    largest = {"ip": 0.264, "magnetics": 0.145, "surface": 0.150, "geology": 0.0}
+    assert attainable_belief(largest) == pytest.approx(1 - 0.736 * 0.855 * 0.850)
+    assert attainable_belief(largest) == pytest.approx(0.465, abs=5e-4)
+    # A group combined by the cautious rule is no stronger than its strongest member.
+    grouped = attainable_belief(largest, [("ip", "magnetics")])
+    assert grouped == pytest.approx(1 - 0.736 * 0.850)
+    # Per cell, the bound is taken cell by cell.
+    cells = attainable_belief({"a": np.array([0.4, 0.0]), "b": np.array([0.0, 0.4])})
+    assert cells == pytest.approx([0.4, 0.4])
+    assert attainable_belief({}) == 0.0
+
+
+def test_no_combination_of_the_sources_masses_exceeds_the_bound():
+    rng = np.random.default_rng(11)
+    for _ in range(200):
+        layers, largest = [], {}
+        for k in range(4):
+            target = rng.uniform(0, 0.6)
+            against = rng.uniform(0, 1 - target)
+            layers.append(
+                BeliefLayer(f"s{k}", f"s{k}", "volume", np.array([target]), np.array([against]))
+            )
+            largest[f"s{k}"] = target
+        combined = combine_sources(layers, dependent=[("s0", "s1")])
+        assert combined.belief[0] <= attainable_belief(largest, [("s0", "s1")]) + 1e-12
+
+
+def test_a_run_whose_trusts_cannot_reach_the_cutoff_says_so():
+    model = _build(
+        [_single("ip", 0.264, 0.3), _single("magnetics", 0.145), _single("surface", 0.15)]
+    )
+    record = target_attainability(model)
+    assert record["attainable_belief"] == pytest.approx(0.465, abs=5e-4)
+    assert not record["attainable"] and not record["reached"]
+    assert record["largest_belief"] <= record["attainable_belief"] + 1e-6
+    assert record["statement"].startswith(
+        "No target can be reached with the declared trusts: the highest attainable belief is "
+        "0.465 against the cutoff of 0.5"
+    )
+    assert "geology commits none" in record["statement"]
+    # The record is what Target_Summary.json keeps.
+    json.dumps(record)
+
+
+def test_strongest_readings_that_lie_apart_cannot_make_a_target_in_this_ground():
+    apart = np.zeros(GRID.count)
+    apart[0] = 0.45
+    other = np.zeros(GRID.count)
+    other[-1] = 0.45
+    sources = [
+        SourceModel("ip", [_layer("ip", "ip", apart, 0.0)], np.ones(1), ["ip"]),
+        SourceModel("surface", [_layer("s", "surface", other, 0.0)], np.ones(1), ["s"]),
+    ]
+    record = target_attainability(_build(sources))
+    assert record["attainable"] and not record["attainable_in_this_ground"]
+    assert record["attainable_belief"] == pytest.approx(1 - 0.55**2)
+    assert record["attainable_in_one_cell"] == pytest.approx(0.45)
+    assert record["statement"].startswith("No target can be reached in this ground")
+
+
+def test_each_realisation_family_has_its_own_bound():
+    # The magnetics read as a magnetite core commit to the target; read as sulphides with no
+    # magnetic expression they commit nothing, so that family cannot reach the cutoff.
+    magnetics = SourceModel(
+        "magnetics",
+        [_layer("direct", "magnetics", 0.4, 0.0), _layer("silent", "magnetics", 0.0, 0.0)],
+        np.ones(2),
+        ["direct", "silent"],
+        option_groups=["magnetite-bearing core", "sulphides with no magnetic expression"],
+    )
+    record = target_attainability(_build([_single("ip", 0.3), magnetics], count=60))
+    families = {family["family"]: family for family in record["families"]}
+    assert set(families) == {
+        "magnetics=magnetite-bearing core",
+        "magnetics=sulphides with no magnetic expression",
+    }
+    core = families["magnetics=magnetite-bearing core"]
+    silent = families["magnetics=sulphides with no magnetic expression"]
+    assert core["attainable_belief"] == pytest.approx(1 - 0.7 * 0.6)
+    assert core["reaches_cutoff"] and core["largest_belief"] == pytest.approx(0.58)
+    assert silent["attainable_belief"] == pytest.approx(0.3) and not silent["reaches_cutoff"]
+    assert core["realisations"] + silent["realisations"] == 60
+    assert record["reached"]
+    assert "In 1 of the 2 realisation families no target can be reached" in record["statement"]
+    assert "sulphides with no magnetic expression (at most 0.300)" in record["statement"]
+
+
+def test_a_source_s_absence_is_discounted_on_its_own():
+    # A cell the source rates low: 0.1 for the target, 0.5 against it.
+    ip = _single("ip", 0.1, 0.5)
+    halved = dataclasses.replace(ip, against_scale=0.5)
+    symmetric = target_attainability(_build([ip, _single("surface", 0.45)]))
+    weaker = target_attainability(_build([halved, _single("surface", 0.45)]))
+    # The bound is the presence side's alone; the absence moves what the cells reach.
+    assert symmetric["attainable_belief"] == weaker["attainable_belief"]
+    assert weaker["largest_belief"] > symmetric["largest_belief"]
+    expected = combine_sources(
+        [
+            BeliefLayer("ip", "ip", "volume", np.array([0.1]), np.array([0.25])),
+            BeliefLayer("s", "surface", "volume", np.array([0.45]), np.array([0.0])),
+        ]
+    ).belief[0]
+    assert weaker["largest_belief"] == pytest.approx(expected)
+
+
+# ---- the run's record and its readers -----------------------------------------------------------
+
+
+def _unattainable():
+    """The Tsagaan Del record of 24 November 2026's arithmetic, as a run writes it."""
+
+    model = _build(
+        [_single("ip", 0.264, 0.3), _single("magnetics", 0.145), _single("surface", 0.15)]
+    )
+    return target_attainability(model)
+
+
+def test_the_run_records_whether_its_sources_can_reach_the_cutoff_and_notes_it(tmp_path):
+    from mining_pipeline.core.drilling.hole_evidence import no_hole_evidence
+    from mining_pipeline.engine.workflows import drill_targeting
+    from tests.test_satellite_source import SATELLITE, _anomalous_above, _context, _shared
+
+    evidence = no_hole_evidence(())
+    sources = {"ip": {}, "magnetics": {}, "satellite": SATELLITE}
+    shared = _shared(evidence, sources, satellite=_anomalous_above(410.0))
+    ctx = _context(tmp_path, sources)
+    model = drill_targeting.target_model(ctx, evidence, shared, rng=np.random.default_rng(5))
+    record = model["summary"]["target_attainability"]
+    # The geology commits nothing and the satellite source at most its 0.2: short of 0.3.
+    assert record["attainable_belief"] == pytest.approx(0.2)
+    assert record["belief_cutoff"] == 0.3 and record["attainable"] is False
+    assert record == model["attainability"]
+    assert f"Target attainability: {record['statement']}" in ctx.notes
+    written = json.loads((ctx.output / "05_targets" / "Target_Summary.json").read_text("utf-8"))
+    assert written["target_attainability"]["statement"] == record["statement"]
+    # No IP, magnetic or soil source is built here, so no absence is recorded.
+    assert written["absence"] == []
+
+
+def test_the_readers_of_a_run_say_when_no_target_can_be_reached(tmp_path):
+    from types import SimpleNamespace
+
+    from mining_pipeline.core.drilling.no_hole import attainability, why_no_hole
+    from mining_pipeline.engine.workflows.area_ranking import read_drill_run
+    from mining_pipeline.products.area_ranking import _drill_words
+    from mining_pipeline.products.drill_package import attainability_lines
+    from tests.test_area_ranking import _drill_run
+
+    record = _unattainable()
+    drill = _drill_run(tmp_path / "drill", "hypotheses", "value", "Skarn belt")
+    summary_path = drill / "05_targets" / "Target_Summary.json"
+    assert attainability(drill) is None
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    summary_path.write_text(
+        json.dumps({**summary, "target_attainability": record}), encoding="utf-8"
+    )
+    (drill / "05_targets" / "Target_Regions.csv").write_text("region_id\n", encoding="utf-8")
+    assert attainability(drill) == record
+    why = why_no_hole(drill)
+    assert why["attainability"] == record
+    # Where no target volume was outlined, it is said after the persistence.
+    assert why["reasons"][1] == record["statement"]
+    # The drill package's summary.
+    lines = attainability_lines(SimpleNamespace(no_hole=why))  # ty: ignore[invalid-argument-type]
+    assert lines[1] == "CAN A TARGET BE REACHED"
+    assert " ".join(" ".join(lines[2:]).split()) == record["statement"]
+    assert attainability_lines(SimpleNamespace(no_hole={})) == []  # ty: ignore[invalid-argument-type]
+    # The area ranking.
+    row = read_drill_run(drill).record
+    assert row["target_attainable"] is False and row["belief_cutoff"] == 0.5
+    assert row["attainable_belief"] == pytest.approx(0.465, abs=5e-4)
+    english, mongolian = _drill_words({**row, "drill_run": "drill"})
+    assert (
+        "no target can be reached with the declared trusts: highest attainable 0.465 against 0.50"
+        in english
+    )
+    assert "зорилтод хүрэх боломжгүй" in mongolian and "0.465" in mongolian
+
+
+def test_hole_values_say_when_no_target_can_be_reached(tmp_path):
+    from mining_pipeline.engine.workflows.hole_value import execute
+    from tests.test_hole_value import _inputs
+
+    record = _unattainable()
+    spec, inputs = _inputs(tmp_path)
+    path = Path(inputs["drill_run"]) / "05_targets" / "Target_Summary.json"
+    summary = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    path.write_text(json.dumps({**summary, "target_attainability": record}), encoding="utf-8")
+    execute(spec, tmp_path / "out", **inputs)
+    facts = json.loads((tmp_path / "out" / "Hole_Value_Facts.json").read_text(encoding="utf-8"))
+    assert facts["target_attainability"] == record
+    text = (tmp_path / "out" / "Hole_Value_Summary.md").read_text(encoding="utf-8")
+    assert f"**{record['statement']}**" in text
+
+
+def test_the_hold_out_folds_record_the_range_of_each_fitted_absence():
+    import pandas as pd
+
+    from mining_pipeline.engine.workflows.drill_holdout import fold_reliabilities
+
+    table = pd.DataFrame(
+        {
+            "hole_id": ["A", "A", "B", "C"],
+            "reliability_ip": [0.5, 0.5, 0.3, 0.4],
+            "absence_reliability_ip": [0.1, 0.1, 0.25, 0.2],
+            "reliability_grade_model": [0.6, 0.6, 0.55, 0.5],
+        }
+    )
+    spec = {"ip": {"reliability": 0.4}, "grade_model": {"reliability": 0.6}}
+    records = {(r["source"], r.get("side", "presence")): r for r in fold_reliabilities(table, spec)}
+    assert set(records) == {("ip", "presence"), ("ip", "absence"), ("grade_model", "presence")}
+    absence = records["ip", "absence"]
+    # Declared at the processing standard's share of the reliability.
+    assert absence["declared_reliability"] == pytest.approx(0.2)
+    assert (absence["folds"], absence["fitted_min"], absence["fitted_max"]) == (3, 0.1, 0.25)
+    assert absence["fitted_median"] == pytest.approx(0.2)
+    assert records["ip", "presence"]["declared_reliability"] == 0.4
+
+
+def test_a_reading_that_falls_short_under_every_deposit_type_is_named_once():
+    from mining_pipeline.core.interpretation.attainability import statement
+
+    def family(kind, reading, bound):
+        return {
+            "family": f"deposit type={kind}; magnetics={reading}",
+            "attainable_belief": bound,
+            "reaches_cutoff": bound >= 0.5,
+        }
+
+    # Nogoon Tolgoi's families on 25 November 2026, two of its six deposit types.
+    families = [
+        family(kind, reading, bound)
+        for kind in ("porphyry_mo", "cu_zn_vms")
+        for reading, bound in (("magnetite-destructive halo", 0.611), ("silent", 0.453))
+    ]
+    families.append(family("porphyry_mo", "magnetite-bearing core", 0.48))
+    record = {
+        "belief_cutoff": 0.5, "attainable_belief": 0.611, "attainable_in_one_cell": 0.596,
+        "largest_belief": 0.596, "attainable": True, "attainable_in_this_ground": True,
+        "reached": True, "largest_target_mass": {"ip": 0.158, "magnetics": 0.29},
+        "families": families,
+    }  # fmt: skip
+    words = statement(record)
+    assert words.startswith("A target can be reached with the declared trusts: up to 0.596")
+    assert words.endswith(
+        "In 3 of the 5 realisation families no target can be reached: magnetics=silent, under "
+        "every deposit type (at most 0.453); deposit type=porphyry_mo; magnetics=magnetite-"
+        "bearing core (at most 0.480)."
+    )

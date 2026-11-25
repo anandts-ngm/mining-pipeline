@@ -58,6 +58,7 @@ __all__ = [
     "draw_options",
     "grid_cell_index",
     "persistence_rule",
+    "realisation_family",
     "target_regions",
     "undecided_regions",
 ]
@@ -181,10 +182,14 @@ class SourceModel:
     option_weights: np.ndarray
     option_labels: Sequence[str]
     option_groups: Sequence[str] | None = None
-    #: Shafer discounting applied when the masses are combined: every committed mass of every
-    #: option is multiplied by it. A rescaled copy (``dataclasses.replace``) shares the stored
-    #: layers, so refitting a reliability per hold-out fold does not rebuild them.
+    #: Discounting applied to the target mass of every option when the masses are combined. A
+    #: rescaled copy (``dataclasses.replace``) shares the stored layers, so refitting a
+    #: reliability per hold-out fold does not rebuild them.
     scale: float = 1.0
+    #: The same for the mass against the target. Shafer's discounting scales both sides alike;
+    #: a source whose non-anomalous reading is weaker evidence than its anomaly (its absence
+    #: reliability, ``evidence_sources.absence_share``) scales this side on its own.
+    against_scale: float = 1.0
     #: A source whose options were built from the options of another (``follows`` names it):
     #: block ``k`` of its options holds one option per option of that source, in its order, so
     #: a realisation takes the option of the leader's draw in the block its own draw falls in.
@@ -207,7 +212,7 @@ class SourceModel:
         self.option_weights = weights / weights.sum()
         if self.option_groups is not None and len(self.option_groups) != len(self.options):
             raise ValueError(f"{self.name}: one interpretation group per option")
-        if not self.scale >= 0.0:
+        if not (self.scale >= 0.0 and self.against_scale >= 0.0):
             raise ValueError(f"{self.name}: the discounting scale cannot be negative")
 
     def layer(self, index: int) -> BeliefLayer:
@@ -481,6 +486,18 @@ class RealisationSet:
     #: Per source, the largest target mass any realisation committed in any cell: the most
     #: belief that source can give a cell on its own, to compare with ``belief_threshold``.
     source_largest_target: dict[str, float] = field(default_factory=dict)
+    #: The realisation families (:func:`realisation_family`) and each realisation's, as an index
+    #: into them; per family, each source's largest target mass and the largest combined belief
+    #: any cell reached in any of its realisations.
+    families: tuple[str, ...] = ()
+    family: np.ndarray | None = None
+    family_largest_target: dict[str, dict[str, float]] = field(default_factory=dict)
+    family_largest_belief: dict[str, float] = field(default_factory=dict)
+    #: The most belief the sources could give any one cell together, each at the largest target
+    #: mass it committed in that cell in any realisation (``attainability.attainable_belief``).
+    largest_in_one_cell: float = 0.0
+    #: The groups of sources combined by the cautious rule before Dempster's rule.
+    dependent: tuple[tuple[str, ...], ...] = ()
     #: The deposit types the realisations were drawn from (:class:`DepositTypes`), and each
     #: realisation's, as an index into them; empty and ``None`` where none were.
     deposit_types: tuple[str, ...] = ()
@@ -538,6 +555,21 @@ def _follow(sources: Sequence[SourceModel], draws: dict[str, np.ndarray]) -> Non
         if len(source.options) % size:
             raise ValueError(f"{source.name}: one block of options per {leader.name} option")
         draws[source.name] = (draws[source.name] // size) * size + draws[leader.name]
+
+
+def realisation_family(
+    sources: Sequence[SourceModel], draws: Mapping[str, np.ndarray], row: int, *, geology: str
+) -> str:
+    """The family of realisation ``row``: its sources' competing readings (the option groups of
+    every grouped source but the geological models and the sources that follow them, such as
+    the magnetic readings or a structure's continuity), every geological scenario taken
+    together; empty where no source has competing readings."""
+
+    return "; ".join(
+        f"{s.name}={s.option_groups[draws[s.name][row]]}"
+        for s in sources
+        if s.option_groups is not None and geology not in (s.name, s.follows)
+    )
 
 
 def build_realisations(
@@ -602,6 +634,15 @@ def build_realisations(
             parts.insert(0, f"deposit type={type_names[kinds[r]]}")
         group_labels.append("; ".join(parts) or "all")
     group_names, groups = np.unique(np.asarray(group_labels), return_inverse=True)
+    family_labels = []
+    for r in range(count):
+        parts = [realisation_family(every, draws, r, geology=geology.name)]
+        if kinds is not None:
+            parts.insert(0, f"deposit type={type_names[kinds[r]]}")
+        family_labels.append("; ".join(part for part in parts if part) or "all")
+    family_names, family_of = np.unique(np.asarray(family_labels), return_inverse=True)
+    family_target = np.zeros((len(family_names), len(every)))
+    family_belief = np.zeros(len(family_names))
     # Only cells below ground are combined; everything above stays uncommitted. Working on
     # them alone keeps a large grid's layers and sums in memory.
     active = ActiveCells.where(below)
@@ -613,15 +654,19 @@ def build_realisations(
     conflict_sum = np.zeros(active.index.size)
     target_means = {name: np.zeros(active.index.size) for name in names}
     against_means = {name: np.zeros(active.index.size) for name in names}
-    largest = dict.fromkeys(names, 0.0)
+    # Each source's largest target mass in each cell over the realisations, for the most belief
+    # the sources could give one cell together.
+    cell_largest = {name: np.zeros(active.index.size, dtype=np.float32) for name in names}
     for r in range(count):
         layers = []
-        for source in every:
+        family = int(family_of[r])
+        for k, source in enumerate(every):
             option = int(draws[source.name][r])
             flat_target, flat_against = source.compact(option, active)
             if source.scale != 1.0:
                 flat_target = flat_target * np.float32(source.scale)
-                flat_against = flat_against * np.float32(source.scale)
+            if source.against_scale != 1.0:
+                flat_against = flat_against * np.float32(source.against_scale)
             layers.append(
                 BeliefLayer(
                     source.option_labels[option], source.name, "volume", flat_target, flat_against
@@ -630,8 +675,11 @@ def build_realisations(
             target_means[source.name] += flat_target
             against_means[source.name] += flat_against
             if flat_target.size:
-                largest[source.name] = max(largest[source.name], float(flat_target.max()))
+                family_target[family, k] = max(family_target[family, k], float(flat_target.max()))
+                np.maximum(cell_largest[source.name], flat_target, out=cell_largest[source.name])
         combined = combine_sources(layers, dependent=dependent)
+        if combined.belief.size:
+            family_belief[family] = max(family_belief[family], float(combined.belief.max()))
         hit = combined.belief >= belief_threshold
         # The cells that are not combined are never written, so they stay false throughout.
         reached[active.index] = hit
@@ -648,6 +696,10 @@ def build_realisations(
         out[active.index] = values / count
         return out
 
+    from mining_pipeline.core.interpretation.attainability import attainable_belief
+
+    together = tuple(tuple(group) for group in dependent)
+    one_cell = attainable_belief(cell_largest, together)
     weights = np.full(count, 1.0 / count)
     return RealisationSet(
         grid=grid,
@@ -667,7 +719,20 @@ def build_realisations(
         source_against_mean={k: full(v) for k, v in against_means.items()},
         belief_threshold=belief_threshold,
         draws=draws,
-        source_largest_target=largest,
+        source_largest_target={
+            name: float(family_target[:, k].max()) for k, name in enumerate(names)
+        },
+        families=tuple(str(name) for name in family_names),
+        family=np.asarray(family_of),
+        family_largest_target={
+            str(family): {name: float(family_target[f, k]) for k, name in enumerate(names)}
+            for f, family in enumerate(family_names)
+        },
+        family_largest_belief={
+            str(family): float(family_belief[f]) for f, family in enumerate(family_names)
+        },
+        largest_in_one_cell=float(np.max(one_cell)) if np.size(one_cell) else 0.0,
+        dependent=together,
         deposit_types=type_names,
         deposit_type=kinds,
     )
