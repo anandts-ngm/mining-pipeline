@@ -40,6 +40,7 @@ __all__ = [
     "OPEN_QUANTITIES",
     "area_overlay",
     "assemblage_channels",
+    "covered_area",
     "geochemistry_layers",
     "hillshade_drape",
     "historical_holes",
@@ -207,6 +208,13 @@ MAGNETIC_SURVEYS = (
     ("_Magnetic_", "flown survey"),
     ("_Ground_Magnetic_", "walking survey"),
 )
+#: A merged field is named by what it merges, which its grids' tags record
+#: (``merged_bins_ground``, the walking survey's share of the merge), as the run's sheets and the
+#: magnetics package name it; a merged grid without that tag keeps the plain ``merged field``.
+MERGED_SURVEYS = {True: "merged flown and walking field", False: "merged field of the flown blocks"}
+#: The share of an area's ground a geophysical grid's drawn cells must cover for the grid to be
+#: that area's: more than half of it, so a survey is its area's when it measured most of it.
+AREA_COVER = 0.5
 
 
 def _grid_content(product: str, grid: np.ndarray, transform, crs) -> str:
@@ -224,23 +232,44 @@ def _grid_content(product: str, grid: np.ndarray, transform, crs) -> str:
     return digest.hexdigest()
 
 
-def magnetic_field_drapes(run: Path, label: str, seen: set[str] | None = None) -> list[dict]:
+def magnetic_field_drapes(
+    run: Path,
+    label: str,
+    seen: set[str] | None = None,
+    areas: Sequence[tuple[str, Any]] = (),
+) -> list[dict]:
     """The ground images of the 2-D grids a magnetics run wrote (``MAGNETIC_DRAPE_GRIDS``) from
     its first gridded survey (``MAGNETIC_SURVEYS``), each in its quantity's palette and stretch as
-    the magnetics package draws it (``magnetic_grids.scale``) and named by its quantity, unit,
-    survey and run. A grid whose content ``seen`` already holds (the same field another run of
-    the view wrote, as each area's 3-D run and a licence-wide 3-D run write the licence's walking
-    grids again) is drawn once, from the first run given. Content is the grid's cells, their
+    the magnetics package draws it (``magnetic_grids.scale``), named by its quantity and unit,
+    grouped by its survey (``group``; a merged field by what it merges, ``MERGED_SURVEYS``) and
+    recording its run (``run_id``, which its legend's note also names).
+
+    A merged field's cells its run marked as interpolated rather than measured (its inferred-cell
+    mask, ``magnetic_maps.inferred_cells``) are left blank and its colour stretch is taken from
+    the measured cells alone, as the run's sheets and the magnetics package draw it, and its
+    legend's note says so; a run that wrote no mask, or whose mask marks no cell, is drawn as its
+    grids hold it.
+
+    Every image of the run is placed in one of the view's ``areas`` (``area``) by the cells its
+    first grid draws (``covered_area``), else in the area holding its whole extent, else none, so
+    the page lists it under that area's heading or licence-wide.
+
+    A grid whose content ``seen`` already holds (the same field another run of the view wrote, as
+    each area's 3-D run and a licence-wide 3-D run write the licence's walking grids again) is
+    drawn once, from the first run given. Content is the grid's cells as written, their
     georeferencing and the product, not the file's bytes: runs of different code write the same
     cells under different metadata tags."""
 
     import rasterio
+    from shapely.geometry import box
 
+    from mining_pipeline.core.datasets.values import as_float
     from mining_pipeline.core.magnetics.interpretation import grid_product
-    from mining_pipeline.products import magnetic_grids
+    from mining_pipeline.products import magnetic_grids, magnetic_maps
 
     seen = set() if seen is None else seen
     walking = MAGNETIC_SURVEYS[-1][0]
+    merged = MAGNETIC_SURVEYS[0][0]
 
     def written(marker: str) -> dict[str, Path]:
         return {
@@ -259,34 +288,83 @@ def magnetic_field_drapes(run: Path, label: str, seen: set[str] | None = None) -
             is not None
         }
 
-    survey, grids = next(
-        ((survey, grids) for marker, survey in MAGNETIC_SURVEYS if (grids := written(marker))),
-        ("", {}),
+    marker, survey, grids = next(
+        (
+            (marker, survey, grids)
+            for marker, survey in MAGNETIC_SURVEYS
+            if (grids := written(marker))
+        ),
+        ("", "", {}),
     )
     found = []
-    for product, path in grids.items():
+    area: str | None = None
+    for index, (product, path) in enumerate(grids.items()):
         with rasterio.open(path) as source:
             grid = source.read(1, masked=True).filled(np.nan).astype(float)
-            bounds = source.bounds
-            digest = _grid_content(product, grid, source.transform, source.crs)
+            bounds, transform, tags = source.bounds, source.transform, source.tags()
+            digest = _grid_content(product, grid, transform, source.crs)
+        note = f"{path.name} of run {label}, as the magnetics package draws it."
+        if marker == merged:
+            ground = as_float(tags.get("merged_bins_ground"))
+            if np.isfinite(ground):
+                survey = MERGED_SURVEYS[bool(ground > 0)]
+            # The run names its merged grids <prefix>_Phase11_Magnetic_Merged_<product>_v01.tif
+            # and their mask after the same prefix (magnetic_maps.merged_support_paths).
+            prefix = path.name.removesuffix(f"_Phase11{marker}{product}_v01.tif")
+            mask, _ = magnetic_maps.merged_support_paths(path.parent, prefix)
+            blank = magnetic_maps.inferred_cells(
+                mask if mask.is_file() else None, grid.shape, transform
+            )
+            if blank is not None and blank.any():
+                grid[blank] = np.nan
+                note = " ".join(filter(None, (note, magnetic_maps.inferred_note(tags))))
+        extent = [bounds.left, bounds.bottom, bounds.right, bounds.top]
+        if index == 0:
+            area = layer_area(
+                areas,
+                declared=covered_area(np.isfinite(grid), transform, areas),
+                within=box(*extent),
+            )
         if digest in seen:
             continue
         seen.add(digest)
         scale = magnetic_grids.scale(product, grid)
         described = grid_product(product)
-        extent = [bounds.left, bounds.bottom, bounds.right, bounds.top]
         found.append(
             {
-                "name": f"{described.title} ({described.unit}) · {survey} · {label}",
+                "name": f"{described.title} ({described.unit})",
+                "group": survey,
+                **({"area": area} if area is not None else {}),
+                "run_id": label,
                 "extent": extent,
                 # A GeoTIFF band is north-row-first, as the drape's image is, and each cell of
                 # the grid is one pixel of it.
                 **ground_image(color_ramps.colourize(grid, scale), extent),
                 "role": "observation",
-                "legend": legend(scale, note=f"{path.name}, as the magnetics package draws it."),
+                "legend": legend(scale, note=note),
             }
         )
     return found
+
+
+def covered_area(drawn: np.ndarray, transform, areas: Sequence[tuple[str, Any]]) -> str | None:
+    """The one area of ``areas`` more than ``AREA_COVER`` of whose ground the cells ``drawn``
+    cover (a grid's cells with a value, on its ``transform``), or ``None`` where they cover
+    several areas or none: a survey of one area is that area's, a survey over several or between
+    them is not. An area is judged by its own ground, not by the grid's: a licence-wide survey
+    holds little of its cells in any one area yet covers every area."""
+
+    from rasterio.features import geometry_mask
+
+    cell = abs(transform.a * transform.e - transform.b * transform.d)
+    covered = []
+    for name, outline in areas:
+        if outline is None or outline.is_empty or outline.area <= 0:
+            continue
+        inside = geometry_mask([outline], out_shape=drawn.shape, transform=transform, invert=True)
+        if np.count_nonzero(drawn & inside) * cell > AREA_COVER * outline.area:
+            covered.append(name)
+    return covered[0] if len(covered) == 1 else None
 
 
 def model_shells(
@@ -641,8 +719,8 @@ def scope_heading(scope: str, quantity: str, centres, areas: Sequence[tuple[str,
 
 
 #: The ground's opacity over the shells, sections, surfaces and holes beneath it when the page
-#: opens, so they show through it; elsewhere the ground is opaque. The page's image opacity
-#: control, which opens at 1, scales it and lays the image over the grey relief alike.
+#: opens, so they show through it; elsewhere the ground is opaque. The page's ground opacity
+#: control, which opens at 1, scales it and the opacity of the rest of the ground alike.
 GROUND_OPACITY_OVER_SOLIDS = 0.3
 #: The areas' outlines in the view: a dotted black line, in every licence's view (the owner's
 #: choice of 24 November 2026), its dots keeping their size on the screen; the packages' maps
@@ -653,7 +731,7 @@ AREA_OUTLINE_STYLE = "dotted"
 
 def open_drape(drapes: Sequence[dict]) -> None:
     """The one ground image the view opens with, since the page shows one at a time, drawn at
-    the image opacity's full 1 and at ``GROUND_OPACITY_OVER_SOLIDS`` over what lies beneath the
+    the ground opacity's full 1 and at ``GROUND_OPACITY_OVER_SOLIDS`` over what lies beneath the
     ground: the Sentinel-2 natural-colour image shaded by the terrain
     (``scene_imagery.relief_shaded``; the owner's request of 16 November 2026), else the terrain
     hillshade (the owner's choice of 12 November 2026), else the licence's own geological map
@@ -1271,6 +1349,10 @@ def layer_area(
     - a sample population by the area holding every one of its samples, a draped image by the
       area holding its whole extent (``within``), or a geological map by the area it is
       ``declared`` for;
+    - a geophysical grid's image by the one area more than half of whose ground its drawn cells
+      cover (:func:`covered_area`, which ``magnetic_field_drapes`` gives as its ``declared``
+      area), else as any draped image, so a survey of one area is listed under it and a survey
+      over several areas licence-wide;
     - the outlines (areas, IP lines, candidate areas, trend axes) and the licence boundary span
       the licence, and are licence-wide without asking.
 

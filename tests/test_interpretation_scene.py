@@ -459,15 +459,20 @@ def test_the_flown_residual_field_is_drawn_before_a_walking_grid(tmp_path):
     # The walking grid's name also ends in the flown grid's suffix and sorts first; the flown
     # grid is still the one drawn, under its own name.
     (drape,) = magnetic_field_drapes(tmp_path, "run")
-    assert drape["name"] == "Residual total magnetic intensity (nT) · flown survey · run"
+    assert (drape["name"], drape["group"], drape["run_id"]) == (
+        "Residual total magnetic intensity (nT)",
+        "flown survey",
+        "run",
+    )
     assert "Ground" not in drape["legend"]["note"]
 
 
 def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_path):
     """The residual field, its reduction to the pole, first vertical derivative, tilt derivative
     and analytic signal of a run's walking survey, each in its quantity's palette and stretch as
-    the magnetics package draws it, named by quantity, unit, survey and run; a grid another run
-    of the view already drew is drawn once."""
+    the magnetics package draws it, named by quantity and unit, grouped by its survey and
+    recording its run, which its legend's note names; a grid another run of the view already
+    drew is drawn once."""
 
     import rasterio
     from rasterio.transform import from_origin
@@ -500,12 +505,17 @@ def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_
     seen: set[str] = set()
     drapes = magnetic_field_drapes(tmp_path / "licence", "mag-r1", seen)
     assert [drape["name"] for drape in drapes] == [
-        "Residual total magnetic intensity (nT) · walking survey · mag-r1",
-        "Reduced to the pole (nT) · walking survey · mag-r1",
-        "First vertical derivative (nT/m) · walking survey · mag-r1",
-        "Tilt derivative (degrees) · walking survey · mag-r1",
-        "Analytic signal amplitude (nT/m) · walking survey · mag-r1",
+        "Residual total magnetic intensity (nT)",
+        "Reduced to the pole (nT)",
+        "First vertical derivative (nT/m)",
+        "Tilt derivative (degrees)",
+        "Analytic signal amplitude (nT/m)",
     ]
+    assert {(drape["group"], drape["run_id"]) for drape in drapes} == {("walking survey", "mag-r1")}
+    assert drapes[0]["legend"]["note"] == (
+        "XV_Phase11_Ground_Magnetic_residual_tmi_v01.tif of run mag-r1, as the magnetics "
+        "package draws it."
+    )
     tilt = drapes[3]["legend"]
     assert (tilt["minimum"], tilt["maximum"]) == (-90.0, 90.0)
     expected = magnetic_grids.scale("reduced_to_pole", grids["reduced_to_pole"])
@@ -562,6 +572,190 @@ def test_a_ground_image_keeps_every_cell_of_its_grid_on_the_page_and_in_its_asse
     (surface,) = scene_transport.read_scene_payload(path)["surfaces"]
     assert _image(surface).shape == (548, 1129, 4)
     assert surface["pixels"] == [1129, 548] and surface["interpolation"] == "nearest"
+
+
+def _grid_run(
+    folder: Path,
+    grid: np.ndarray,
+    *,
+    origin: tuple[float, float] = (WEST, SOUTH),
+    epsg: int = EPSG,
+    survey: str = "Magnetic_Merged",
+    inferred: np.ndarray | None = None,
+    ground_bins: float = 3720.0,
+) -> Path:
+    """A magnetics run's residual field of ``survey`` on 10 m cells from ``origin`` (west, south),
+    tagged as a run tags its merged grids, with its inferred-cell mask in ``merged_support/``
+    where ``inferred`` is given."""
+
+    import rasterio
+    from rasterio.transform import from_origin
+
+    from mining_pipeline.products import magnetic_maps
+
+    folder.mkdir(parents=True)
+    transform = from_origin(origin[0], origin[1] + 10 * grid.shape[0], 10, 10)
+    marked = 0 if inferred is None else int(inferred.sum())
+    tags = {
+        "merged_bins_ground": str(ground_bins),
+        "merged_inferred_beyond_m": "394.4",
+        "merged_inferred_marked_area_ha": str(marked * 100 / 1e4),
+        "merged_area_ha": str(np.isfinite(grid).sum() * 100 / 1e4),
+    }
+
+    def write(path: Path, values: np.ndarray, dtype: str, nodata) -> None:
+        with rasterio.open(
+            path, "w", driver="GTiff", height=values.shape[0], width=values.shape[1], count=1,
+            dtype=dtype, nodata=nodata, crs=f"EPSG:{epsg}", transform=transform,
+        ) as target:  # fmt: skip
+            target.write(values.astype(dtype), 1)
+            target.update_tags(**tags)
+
+    write(folder / f"XV_Phase11_{survey}_residual_tmi_v01.tif", grid, "float32", np.nan)
+    if inferred is not None:
+        mask, _ = magnetic_maps.merged_support_paths(folder, "XV")
+        mask.parent.mkdir()
+        write(mask, inferred, "uint8", 0)
+    return folder
+
+
+def test_a_merged_field_leaves_its_inferred_cells_blank_as_its_sheets_do(tmp_path):
+    """The cells a run's inferred-cell mask marks as interpolated rather than measured are left
+    clear, and the colour stretch comes from the measured cells alone, as the run's sheets and
+    the magnetics package draw the merged field; the legend's note says so. A run that wrote no
+    mask, or whose mask marks no cell, is drawn as its grid holds it, and a mask on another grid
+    is refused. A merged field is grouped by what it merges."""
+
+    from mining_pipeline.products import magnetic_grids
+    from mining_pipeline.products.licence_scene import magnetic_field_drapes
+
+    rng = np.random.default_rng(5)
+    grid = rng.normal(0.0, 30.0, (20, 20))
+    inferred = np.zeros(grid.shape, bool)
+    inferred[:, 12:] = True
+    # Between the flown blocks, far from any reading, the interpolation swings far beyond the
+    # measured field: drawn, it would take the stretch and leave the measured cells pale.
+    grid[inferred] = 900.0 + rng.normal(0.0, 5.0, int(inferred.sum()))
+    (drape,) = magnetic_field_drapes(
+        _grid_run(tmp_path / "masked", grid, inferred=inferred), "mag-r1"
+    )
+    image = _image(drape)
+    assert (image[inferred][:, 3] == 0).all() and (image[~inferred][:, 3] == 255).all()
+    measured = magnetic_grids.scale("residual_tmi", np.where(inferred, np.nan, grid))
+    legend = drape["legend"]
+    assert (legend["minimum"], legend["maximum"]) == pytest.approx(
+        (measured.minimum, measured.maximum)
+    )
+    assert legend["maximum"] < 200
+    assert drape["group"] == "merged flown and walking field" and drape["run_id"] == "mag-r1"
+    assert legend["note"] == (
+        "XV_Phase11_Magnetic_Merged_residual_tmi_v01.tif of run mag-r1, as the magnetics "
+        "package draws it. Cells more than 394 m from any reading (2 ha of 4 ha) are left "
+        "blank, as on the run's sheets; the GeoTIFF keeps their values."
+    )
+    # No mask, or a mask that marks nothing: every cell drawn, on the stretch of them all.
+    for name, mask in (("whole", None), ("unmarked", np.zeros(grid.shape, bool))):
+        (whole,) = magnetic_field_drapes(
+            _grid_run(tmp_path / name, grid, inferred=mask, ground_bins=0.0), name
+        )
+        assert (_image(whole)[..., 3] == 255).all() and whole["legend"]["maximum"] > 800
+        assert whole["group"] == "merged field of the flown blocks"
+        assert "left blank" not in whole["legend"]["note"]
+    with pytest.raises(ValueError, match="not on the merged field's grid"):
+        magnetic_field_drapes(
+            _grid_run(tmp_path / "other", grid, inferred=np.zeros((5, 5), bool)), "other"
+        )
+
+
+def test_a_geophysical_grid_is_listed_under_the_one_area_its_cells_cover(tmp_path):
+    """A survey whose cells cover more than half of one area's ground is that area's, though its
+    grid reaches beyond the area; a survey over both areas is licence-wide, though few of its
+    cells lie in either; a small survey that covers little of an area is placed as any image is,
+    by the area holding its whole extent, and one beyond every area is licence-wide."""
+
+    from rasterio.transform import from_origin
+    from shapely.geometry import box
+
+    from mining_pipeline.products.licence_scene import covered_area, magnetic_field_drapes
+
+    areas = [
+        ("West", box(WEST, SOUTH, WEST + 100, SOUTH + 100)),
+        ("East", box(WEST + 100, SOUTH, WEST + 200, SOUTH + 100)),
+    ]
+    transform = from_origin(WEST, SOUTH + 100, 10, 10)
+    drawn = np.zeros((10, 20), bool)
+    drawn[:, :12] = True
+    assert covered_area(drawn, transform, areas) == "West"
+    drawn[:, :] = True
+    assert covered_area(drawn, transform, areas) is None
+    assert covered_area(drawn, transform, []) is None
+
+    def placed(name: str, shape: tuple[int, int], origin: tuple[float, float]):
+        grid = np.random.default_rng(2).normal(0.0, 30.0, shape)
+        run = _grid_run(tmp_path / name, grid, origin=origin, survey="Ground_Magnetic")
+        return {drape.get("area") for drape in magnetic_field_drapes(run, name, areas=areas)}
+
+    assert placed("west", (12, 13), (WEST - 10, SOUTH - 10)) == {"West"}
+    assert placed("licence", (60, 60), (WEST - 200, SOUTH - 250)) == {None}
+    assert placed("small", (3, 3), (WEST + 140, SOUTH + 20)) == {"East"}
+    assert placed("beyond", (3, 3), (WEST + 400, SOUTH + 20)) == {None}
+
+
+def test_a_views_magnetic_maps_record_their_area_survey_and_run(tmp_path):
+    """In a view of areas, a merged field over the south is listed under the south and its
+    survey, named by its quantity, its inferred cells blank; the page and the facts record its
+    area, group and run."""
+
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from tests.test_ip_package import E0, N0
+    from tests.test_ip_package import EPSG as IP_EPSG
+
+    grid = np.random.default_rng(4).normal(0.0, 30.0, (40, 100))
+    inferred = np.zeros(grid.shape, bool)
+    inferred[:, 90:] = True
+    run = _grid_run(
+        tmp_path / "runs" / "merged",
+        grid,
+        origin=(E0 - 250, N0 - 300),
+        epsg=IP_EPSG,
+        inferred=inferred,
+    )
+    facts, out = _area_view(tmp_path, areas=True, more_magnetics=(run,))
+    page = read_scene_payload(out / facts["html"])
+    (surface,) = [item for item in page["surfaces"] if item.get("category") == "magnetics"]
+    assert (surface["name"], surface.get("area"), surface["group"], surface["run_id"]) == (
+        "Residual total magnetic intensity (nT)",
+        "South",
+        "merged flown and walking field",
+        "merged",
+    )
+    assert "of run merged" in surface["legend"]["note"]
+    assert "left blank" in surface["legend"]["note"]
+    assert (_image(surface)[:, 90:, 3] == 0).all() and surface["visible_default"] is False
+    (recorded,) = [item for item in facts["layers"]["ground_images"] if item.get("run_id")]
+    assert (recorded["area"], recorded["group"], recorded["run_id"]) == (
+        "South",
+        "merged flown and walking field",
+        "merged",
+    )
+
+
+def test_runs_under_one_heading_are_told_apart_by_their_run():
+    """Each image is named by its quantity under a heading of its area and survey; where two runs'
+    images would share a heading, each run's group also names its run."""
+
+    from mining_pipeline.engine.workflows.interpretation_scene import _apart
+
+    drapes = [
+        {"name": "Tilt derivative (degrees)", "group": "walking survey", "area": "South",
+         "run_id": run}
+        for run in ("mag-r1", "mag-r2")
+    ] + [{"name": "Tilt derivative (degrees)", "group": "walking survey", "run_id": "mag-r3"}]  # fmt: skip
+    assert [drape["group"] for drape in _apart(drapes)] == [
+        "walking survey · mag-r1",
+        "walking survey · mag-r2",
+        "walking survey",
+    ]
 
 
 def _area_specifications(tmp_path: Path) -> tuple[Path, Path]:
@@ -1027,8 +1221,11 @@ def test_a_zonation_run_lies_on_the_ground_in_its_package_colours(tmp_path):
         if item["name"] == "Soil, Vanta: proximity index"
     )  # fmt: skip
     assert image == {
-        key: drapes[0][key]
-        for key in ("name", "pixels", "cell_m", "image_kind", "interpolation", "classes")
+        "group": "Geochemical zonation (zonation_run)",
+        **{
+            key: drapes[0][key]
+            for key in ("name", "pixels", "cell_m", "image_kind", "interpolation", "classes")
+        },
     }
 
 
@@ -1870,8 +2067,9 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
     assert result["closed"] == [[], False, True]
     assert result["methods"] == [["layers-magnetics", "Magnetics"], ["layers-ip", "IP"]]
     assert result["listed"] == {"magnetics": ["magnetics"], "ip": ["ip"]}
-    # One ground image shows at a time: the images stay in one list, headed by area as the tree.
-    assert result["ground"] == [["South · Geology", 1], ["Base map", 1]]
+    # One ground image shows at a time: the images stay in one list, headed by area as the tree,
+    # the licence-wide ones last under Licence-wide.
+    assert result["ground"] == [["South · Geology", 1], ["Licence-wide · Base map", 1]]
     assert result["mongolian"] == [
         ["Хойд", False, True],
         ["South", False, True],

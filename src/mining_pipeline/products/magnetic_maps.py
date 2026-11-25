@@ -13,6 +13,7 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.datasets.values import as_float
 from mining_pipeline.core.magnetics import cartography
 from mining_pipeline.core.magnetics.anomalies import PICK_COLUMNS
 from mining_pipeline.core.spatial import vector_io
@@ -708,6 +709,38 @@ def merged_support_paths(output_dir: Path, prefix: str) -> tuple[Path, Path]:
     return (
         folder / f"{stem}_Inferred_Mask_v01.tif",
         folder / f"{stem}_Distance_To_Reading_v01.tif",
+    )
+
+
+def inferred_cells(mask: Path | None, shape, transform) -> np.ndarray | None:
+    """The merged-field cells a run's inferred-cell mask (``merged_support_paths``) marks as
+    interpolated rather than measured, or ``None`` where the run wrote no mask. The run's sheets,
+    the magnetics package and the 3-D view leave these cells blank, so their colour stretch comes
+    from measured ground alone. The mask must lie on the merged field's own grid."""
+
+    import rasterio
+
+    if mask is None:
+        return None
+    with rasterio.open(mask) as dataset:
+        if dataset.shape != tuple(shape) or dataset.transform != transform:
+            raise ValueError(f"{Path(mask).name} is not on the merged field's grid")
+        return dataset.read(1) == 1
+
+
+def inferred_note(tags: dict[str, str]) -> str:
+    """What a drawing of a merged grid says of the cells it leaves blank, from the grid's own
+    ``merged_inferred_*`` tags, or nothing where the grid records none."""
+
+    beyond = as_float(tags.get("merged_inferred_beyond_m"))
+    area = as_float(tags.get("merged_inferred_marked_area_ha"))
+    total = as_float(tags.get("merged_area_ha"))
+    if not (np.isfinite(beyond) and np.isfinite(area)):
+        return ""
+    return (
+        f"Cells more than {beyond:,.0f} m from any reading ({area:,.0f} ha"
+        + (f" of {total:,.0f} ha" if np.isfinite(total) else "")
+        + ") are left blank, as on the run's sheets; the GeoTIFF keeps their values."
     )
 
 

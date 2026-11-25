@@ -38,6 +38,7 @@ from mining_pipeline.products import (
     color_ramps,
     geology_map,
     magnetic_grids,
+    magnetic_maps,
     map_sheets,
     package_outputs,
     sheet_package,
@@ -432,7 +433,11 @@ def _field_sheet(c: _Context, name: str, sheet: str):
     with rasterio.open(path) as dataset:
         values = dataset.read(1, masked=True).filled(np.nan).astype(float)
         transform, tags, crs = dataset.transform, dataset.tags(), dataset.crs
-    blank = _inferred(c.run, values.shape, transform) if scope == "merged" else None
+    blank = (
+        magnetic_maps.inferred_cells(c.run.inferred_mask, values.shape, transform)
+        if scope == "merged"
+        else None
+    )
     if blank is not None:
         values[blank] = np.nan
     extent = _extent(transform, values.shape)
@@ -445,7 +450,7 @@ def _field_sheet(c: _Context, name: str, sheet: str):
     )
     notes = [
         _prediction_note(tags, "merged_" if scope == "merged" else "", None),
-        _inferred_note(tags) if blank is not None else "",
+        magnetic_maps.inferred_note(tags) if blank is not None else "",
         *_rtp_note(c.run, scope, name),
         _relief_note(c),
     ]
@@ -570,19 +575,6 @@ def _block_values(path: Path, block, frame):
     inside = geometry_mask([block], out_shape=values.shape, transform=transform, invert=True)
     values[~inside] = np.nan
     return values, transform, tags, crs
-
-
-def _inferred(run: MagneticRun, shape, transform) -> np.ndarray | None:
-    """The merged cells the run marked as interpolated, which its own sheets leave blank."""
-
-    import rasterio
-
-    if run.inferred_mask is None:
-        return None
-    with rasterio.open(run.inferred_mask) as dataset:
-        if dataset.shape != tuple(shape) or dataset.transform != transform:
-            raise ValueError(f"{run.inferred_mask.name} is not on the merged field's grid")
-        return dataset.read(1) == 1
 
 
 # ---- summary and coverage ------------------------------------------------------------------------
@@ -1264,19 +1256,6 @@ def _prediction_note(tags: dict[str, str], prefix: str, block: str | None) -> st
         return ""
     height = as_float(tags.get(f"{prefix}prediction_height_m"))
     return f"Predicted at a constant {height:,.0f} m elevation." if np.isfinite(height) else ""
-
-
-def _inferred_note(tags: dict[str, str]) -> str:
-    beyond = as_float(tags.get("merged_inferred_beyond_m"))
-    area = as_float(tags.get("merged_inferred_marked_area_ha"))
-    total = as_float(tags.get("merged_area_ha"))
-    if not (np.isfinite(beyond) and np.isfinite(area)):
-        return ""
-    return (
-        f"Cells more than {beyond:,.0f} m from any reading ({area:,.0f} ha"
-        + (f" of {total:,.0f} ha" if np.isfinite(total) else "")
-        + ") are left blank, as on the run's sheets; the GeoTIFF keeps their values."
-    )
 
 
 def _rtp_note(run: MagneticRun, scope: str, name: str) -> tuple[str, ...]:
