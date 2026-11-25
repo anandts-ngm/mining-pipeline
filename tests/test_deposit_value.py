@@ -1003,7 +1003,7 @@ def test_the_operation_binds_its_run_and_specification_and_writes_its_outputs(pr
 def test_the_declared_economics_give_every_catalogue_deposit_type_two_cited_base_rates():
     """Every catalogue type that could hold a deposit has a low and a high published deposit
     density and a reach, each citing its source or labelled judgement, and the go rule decides
-    at the low one."""
+    at the low one; the owner confirmed them on 25 November 2026."""
 
     from mining_pipeline.core.interpretation.deposit_models import load_catalogue
 
@@ -1015,8 +1015,9 @@ def test_the_declared_economics_give_every_catalogue_deposit_type_two_cited_base
         assert 0 < rates.low.value <= rates.high.value and rates.reach_km.value > 0
         for item in (rates.low, rates.high, rates.reach_km):
             assert "Singer" in item.source or "1640-A" in item.source, item.source
-            assert item.review == "proposed"
+            assert item.review == "confirmed"
     assert economics.existence.decided_by.value == "low"
+    assert economics.existence.decided_by.review == "confirmed"
     assert "Judgement" in economics.existence.decided_by.source
 
 
