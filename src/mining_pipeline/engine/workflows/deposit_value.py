@@ -1,11 +1,13 @@
 """``interpretation.deposit-value``: what each area and body of a finished deposit-hypotheses run
-would be worth if it held a deposit of the types it ranks, before any drilling.
+is worth before any drilling, with the chance that it holds a deposit of the types it ranks at
+all, and what it would be worth if it held one (the conditional value).
 
 The workflow only orchestrates. The ranking is the run's; the licence's hypotheses are compiled
-again (``deposit_models.load_licence``) to name each type's grade-tonnage models, and the run is
-refused if it ranked another licence's models or priors. The draws, the mine model and the
-mixture over a target's types are ``core.economics.deposit_value``'s, the declared economic
-inputs ``core.economics.mine_economics``', and the outputs ``products.deposit_value``'s.
+again (``deposit_models.load_licence``) to name each type's grade-tonnage models and priors, and
+the run is refused if it ranked another licence's models or priors. The draws, the mine model,
+the chance of a deposit and the mixture over a target's types are
+``core.economics.deposit_value``'s, the declared economic inputs and deposit densities
+``core.economics.mine_economics``', and the outputs ``products.deposit_value``'s.
 """
 
 from __future__ import annotations
@@ -76,6 +78,83 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     return [path for path in dict.fromkeys(found) if path.exists()]
 
 
+def _outlines(run, epsg: int) -> dict[tuple[str, str], Any]:
+    """Each target's plan outline by ``(kind, name)``: an area's outline and a body's footprint,
+    in the run's coordinates, which must be in metres for their areas to be measured."""
+
+    found: dict[tuple[str, str], Any] = {}
+    for kind, layer in (("area", run.areas), ("body", run.bodies)):
+        if not len(layer):
+            continue
+        crs = layer.crs
+        if crs is None or not crs.is_projected or crs.axis_info[0].unit_conversion_factor != 1:
+            raise ValueError(
+                f"{run.run_id}'s {kind} outlines are not in metres ({crs}, the specification "
+                f"names EPSG:{epsg}), so the ground a deposit could lie in cannot be measured"
+            )
+        found.update({(kind, str(row.target)): row.geometry for row in layer.itertuples()})
+    unknown = sorted(
+        f"{kind} {name}"
+        for name, kind in run.rankings[["target", "kind"]].astype(str).itertuples(index=False)
+        if (kind, name) not in found
+    )
+    if unknown:
+        raise ValueError(f"{run.run_id} ranks targets it draws no outline of: {unknown}")
+    return found
+
+
+def _existence(outline, weights, priors, worthless, economics) -> dict[str, dict[str, Any]]:
+    """Each deposit type's chance of holding a deposit at the target whose plan ``outline`` is
+    given, under each base rate (``mine_economics.BASE_RATES``): the ground the deposit's
+    counted location may lie in (the outline grown by the type's reach), the type's published
+    deposit density over it (``existence_chance``) and that given the type explains the target
+    (``existence_given_type``, over the licence's ``priors``)."""
+
+    from mining_pipeline.core.economics import deposit_value as value
+    from mining_pipeline.core.economics.mine_economics import BASE_RATES
+
+    found: dict[str, dict[str, Any]] = {rate: {} for rate in BASE_RATES}
+    for key in weights:
+        if key in worthless:
+            continue
+        reach = economics.existence.reach_km(key)
+        ground = value.reach_area_km2(outline, reach)
+        for rate in BASE_RATES:
+            density = economics.existence.density(key, rate)
+            chance = value.existence_chance(density, ground)
+            found[rate][key] = {
+                "prior": priors[key],
+                "density_per_km2": density,
+                "reach_km": reach,
+                "reach_area_km2": ground,
+                "deposit_chance": chance,
+                "given_type": value.existence_given_type(chance, priors[key]),
+            }
+    return found
+
+
+def _valued(weights, existence, types, worthless, method_of, rule, decided) -> dict[str, Any]:
+    """A target's conditional value and decision, and its value and decision under each base
+    rate (``existence``, from ``_existence``), the go rule judging each by ``decision_row``;
+    ``decided`` names the base rate the decision of record is taken at."""
+
+    from mining_pipeline.core.economics import deposit_value as value
+
+    conditional = value.target_value(weights, types, worthless, method_of)
+    decision, basis = rule.judge(conditional)
+    by_rate = {}
+    for rate, chances in existence.items():
+        given = {key: item["given_type"] for key, item in chances.items()}
+        row = value.target_value(weights, types, worthless, method_of, given)
+        judged, why = rule.judge(value.decision_row(conditional, row))
+        by_rate[rate] = {**row, "decision": judged, "decision_basis": why, "types": chances}
+    return {
+        "conditional": {**conditional, "decision": decision, "decision_basis": basis},
+        "existence": by_rate,
+        "base_rate": decided,
+    }
+
+
 def execute(spec_path: Path, output: Path, *, hypotheses_run: Path) -> dict[str, Any]:
     """Value every area and body of ``hypotheses_run`` and write the outputs into ``output``."""
 
@@ -101,12 +180,15 @@ def execute(spec_path: Path, output: Path, *, hypotheses_run: Path) -> dict[str,
 
     mapped = value.type_models(compiled.model.hypotheses, library)
     worthless = {key for key, item in compiled.model.hypotheses.items() if not item["commodities"]}
+    economics.require_existence(key for key in compiled.model.hypotheses if key not in worthless)
     types = {
         key: value.value_type(key, models, economics, count=spec.draws, seed=spec.seed)
         for key, (models, _basis) in mapped.items()
         if models
     }
     rule = value.Decision(**economics.decision.thresholds())
+    priors = {key: float(item.prior) for key, item in compiled.licence.models.items()}
+    outlines = _outlines(run, spec.epsg)
     depths = {
         str(row.target): float(row.depth_from_m)
         for row in run.bodies.itertuples()
@@ -120,19 +202,25 @@ def execute(spec_path: Path, output: Path, *, hypotheses_run: Path) -> dict[str,
             return economics.method(key, depth)
 
         weights = run.posteriors(str(target))
-        row = value.target_value(weights, types, worthless, method_of)
-        decision, basis = rule.judge(row)
+        outline = outlines[str(kind), str(target)]
         targets.append(
             {
                 "target": str(target),
                 "kind": str(kind),
                 "depth_to_top_m": depth,
+                "area_km2": float(outline.area) / 1e6,
                 "weights": weights,
                 "bayes_factors": run.bayes_factors(str(target), compiled.barren),
                 "methods": {key: method_of(key) for key in types},
-                **row,
-                "decision": decision,
-                "decision_basis": basis,
+                **_valued(
+                    weights,
+                    _existence(outline, weights, priors, worthless, economics),
+                    types,
+                    worthless,
+                    method_of,
+                    rule,
+                    str(economics.existence.decided_by.value),
+                ),
             }
         )
     own = [spec_path, *source_paths(spec.model_dump(exclude={"provenance"}), base)]
@@ -153,6 +241,7 @@ def execute(spec_path: Path, output: Path, *, hypotheses_run: Path) -> dict[str,
             "seed": spec.seed,
             "decision": economics.decision.model_dump(mode="json"),
             "decision_rule": rule.describe(),
+            "existence": economics.existence.model_dump(mode="json"),
         },
         provenance=package_lineage(spec, base, [Path(hypotheses_run)], own),
     )

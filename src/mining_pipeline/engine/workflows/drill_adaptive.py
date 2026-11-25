@@ -65,7 +65,14 @@ def adaptive_programme(
         # specification draws no plan, so a design's value is its first step's.
         scenarios = settings or AdaptiveSettings()
         table = design_values(
-            ctx, model, designs, holes, layer.reward, scenarios, seed=(ctx.seed, STREAM)
+            ctx,
+            model,
+            designs,
+            holes,
+            layer.reward,
+            scenarios,
+            seed=(ctx.seed, STREAM),
+            rewards=layer.rewards,
         )
         layer.record["values"] = values_record(table, scenarios, (ctx.seed, STREAM))
     if settings is not None:

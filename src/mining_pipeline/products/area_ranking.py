@@ -67,19 +67,27 @@ __all__ = [
 
 FOLDER = package_outputs.FOLDER
 QUALIFICATION = (
-    "Each area's place is its mean conditional value before drilling, read from the licence's "
-    "deposit-value run: what a deposit of each type the deposit-hypotheses run ranks there would "
-    "be worth, mixed by the types' relative weights under the catalogue's drafted likelihoods "
-    "and the licence's priors, and valued by declared economic inputs. Relative weights, Bayes "
-    "factors and P(economic) are conditional on those likelihoods and priors and are not "
-    "probabilities of discovery; nothing here is a resource. The divergence of an area's weights "
-    "from its priors says how far its own evidence moved them, not whether they are right."
+    "Each area's place is its mean value before drilling with the chance of a deposit, read "
+    "from the licence's deposit-value run at the base rate its economic inputs decide by: what "
+    "a deposit of each type the deposit-hypotheses run ranks there would be worth, each type "
+    "weighed by its relative weight under the catalogue's drafted likelihoods and the licence's "
+    "priors times its chance of holding a deposit there, from a published deposit density over "
+    "the area's ground, and valued by declared economic inputs. The value and decision at the "
+    "other base rate, and the conditional value (what the area would be worth if it held a "
+    "deposit), stand beside it with their own ranks. Relative weights, Bayes factors and "
+    "P(economic) are conditional on those likelihoods and priors, and the chance of a deposit "
+    "rests on other districts' densities; none is a measured probability of discovery, and "
+    "nothing here is a resource. The divergence of an area's weights from its priors says how "
+    "far its own evidence moved them, not whether they are right."
 )
 #: The columns of ``area_ranking.csv``, in order; an area's empty columns say what was not read.
 COLUMNS = (
-    "rank", "licence", "area", "rank_in_licence", "value_mean_usd", "value_p10_usd",
-    "value_p50_usd", "value_p90_usd", "p_economic_low", "p_economic_high", "weight_not_valued",
-    "decision", "decision_basis", "ranked_first", "leading_model", "leading_label",
+    "rank", "licence", "area", "rank_in_licence", "rank_low", "rank_high", "rank_conditional",
+    "base_rate", "value_mean_usd", "value_p10_usd", "value_p50_usd", "value_p90_usd",
+    "p_deposit", "value_mean_usd_low", "value_mean_usd_high", "p_deposit_low",
+    "p_deposit_high", "conditional_value_mean_usd", "p_economic_low", "p_economic_high",
+    "weight_not_valued", "decision", "decision_basis", "decision_low", "decision_high",
+    "conditional_decision", "ranked_first", "leading_model", "leading_label",
     "leading_weight", "leading_bayes_factor", "barren_weight", "kl_posterior_prior_nats",
     "kl_ceiling_nats", "kl_share_of_ceiling", "rests_on_prior", "prior_flag",
     "families_observed", "families", "drill_run", "persistence_bar",
@@ -93,8 +101,10 @@ COLUMNS = (
 )  # fmt: skip
 #: The fields of the GeoPackage's ``areas`` layer, beside its label and geometry.
 LAYER_COLUMNS = (
-    "rank", "rank_in_licence", "licence", "area", "decision", "value_mean_usd", "value_p10_usd",
-    "value_p90_usd", "p_economic_low", "p_economic_high", "leading_label", "leading_weight",
+    "rank", "rank_in_licence", "licence", "area", "decision", "base_rate", "value_mean_usd",
+    "value_p10_usd", "value_p90_usd", "p_deposit", "decision_low", "value_mean_usd_low",
+    "decision_high", "value_mean_usd_high", "conditional_decision", "conditional_value_mean_usd",
+    "p_economic_low", "p_economic_high", "leading_label", "leading_weight",
     "leading_bayes_factor", "barren_weight", "kl_posterior_prior_nats", "kl_ceiling_nats",
     "kl_share_of_ceiling", "prior_flag", "families_observed", "target_volumes",
     "persistence_max", "holes_drilled", "best_information_per_cost", "lacks",
@@ -138,20 +148,30 @@ MODEL_MONGOLIAN = {
     "Barren rock unit": "Хүдэржилтгүй чулуулгийн нэгж",
 }  # fmt: skip
 RULE_MONGOLIAN = (
-    "Өрөмдлөгийн өмнөх нөхцөлт үнэ цэнийн дунджаар эрэмбэлсэн: ордын таамаглалын ажиллагааны "
-    "тухайн талбайд эрэмбэлсэн төрлүүдийн ордын татварын дараах хүлээгдэж буй үнэ цэнийг "
-    "харьцангуй жингээр нь холисон дундаж. Ордын үнэ цэнийн ажиллагаа өөрийн зорилтуудыг ийм "
-    "дарааллаар эрэмбэлдэг бөгөөд үүнийг бүх тусгай зөвшөөрөлд нэгэн зэрэг хэрэглэсэн. Дундаж нь "
-    "тэнцүү бол P(ашигтай)-н доод хязгаараар эрэмбэлнэ. Бусад баганыг үнэ цэнийн хажууд харуулсан "
-    "бөгөөд түүнтэй нэг оноо болгон нэгтгээгүй."
+    "Орд байх магадлалыг тооцсон өрөмдлөгийн өмнөх үнэ цэнийн дунджаар, эдийн засгийн оролтын "
+    "шийдвэр гаргахад ашигладаг ордын нягтшилаар эрэмбэлсэн: ордын таамаглалын ажиллагааны "
+    "тухайн талбайд эрэмбэлсэн төрлүүдийн ордын татварын дараах хүлээгдэж буй үнэ цэнэ бөгөөд "
+    "төрөл бүрийг харьцангуй жинг нь тэнд орд байх магадлалаар үржүүлж жигнэсэн; тэр магадлалыг "
+    "талбайн газарт хэвлэгдсэн ордын нягтшилаас гаргасан. Ордын үнэ цэнийн ажиллагаа өөрийн "
+    "зорилтуудыг ийм дарааллаар эрэмбэлдэг бөгөөд үүнийг бүх тусгай зөвшөөрөлд нэгэн зэрэг "
+    "хэрэглэсэн. Дундаж нь тэнцүү бол P(ашигтай)-н доод хязгаараар эрэмбэлнэ. Ордын бага ба өндөр "
+    "нягтшил тус бүрийн үнэ цэнэ, шийдвэр болон нөхцөлт үнэ цэнэ (талбайд орд байгаа гэж үзвэл) "
+    "өөрсдийн эрэмбийн хамт хажууд нь байна. Бусад баганыг үнэ цэнийн хажууд харуулсан бөгөөд "
+    "түүнтэй нэг оноо болгон нэгтгээгүй."
 )
 RULE_ENGLISH = (
-    "Ranked by the mean conditional value before drilling: the expected after-tax value of a "
-    "deposit of the types the deposit-hypotheses run ranks in the area, mixed by their relative "
-    "weights. The deposit-value run orders its own targets so, and the ranking carries that "
-    "order across the licences. Equal means are ordered by the lower bound of P(economic). The "
+    "Ranked by the mean value before drilling with the chance of a deposit, at the deposit "
+    "density the economic inputs decide by: the expected after-tax value of a deposit of the "
+    "types the deposit-hypotheses run ranks in the area, each type weighed by its relative "
+    "weight times its chance of holding a deposit there, from a published deposit density over "
+    "the area's ground. The deposit-value run orders its own targets so, and the ranking "
+    "carries that order across the licences. Equal means are ordered by the lower bound of "
+    "P(economic). The value and decision at the low and the high deposit density and the "
+    "conditional value (if the area held a deposit) stand beside it with their own ranks. The "
     "other columns stand beside the value and are not combined with it into a score."
 )
+#: The two base rates on the page, in Mongolian.
+RATE_MONGOLIAN = {"low": "бага", "high": "өндөр"}
 DIVERGENCE_ENGLISH = (
     "KL(posterior || prior) is how far the area's own evidence moved its deposit-model weights "
     "from the licence's priors, in nats: 0 where nothing moved them, at most the ceiling shown "
@@ -166,14 +186,17 @@ DIVERGENCE_MONGOLIAN = (
     "хэлснийг заадаг болохоос зөв эсэхийг заадаггүй."
 )
 QUALIFICATION_ENGLISH = (
-    "Conditional values, relative weights and P(economic) rest on drafted likelihoods, the "
-    "licences' priors and declared economic inputs; they are not probabilities of discovery, "
-    "and nothing here is a resource."
+    "The chance of a deposit rests on published deposit densities of other districts, a low and "
+    "a high one for each type; values, relative weights and P(economic) rest on drafted "
+    "likelihoods, the licences' priors and declared economic inputs. None is a measured "
+    "probability of discovery, and nothing here is a resource."
 )
 QUALIFICATION_MONGOLIAN = (
-    "Нөхцөлт үнэ цэнэ, харьцангуй жин, P(ашигтай) нь төсөл үнэний хувь бүхий функц, тусгай "
-    "зөвшөөрлүүдийн априори магадлал, тунхагласан эдийн засгийн оролтод тулгуурласан; эдгээр нь "
-    "илрүүлэлтийн магадлал биш бөгөөд энд нөөц гэж тооцох зүйл алга."
+    "Орд байх магадлал нь бусад дүүргийн хэвлэгдсэн ордын нягтшилд (төрөл бүрд бага ба өндөр "
+    "нэг нэг нягтшил) тулгуурласан; үнэ цэнэ, харьцангуй жин, P(ашигтай) нь төсөл үнэний хувь "
+    "бүхий функц, тусгай зөвшөөрлүүдийн априори магадлал, тунхагласан эдийн засгийн оролтод "
+    "тулгуурласан. Эдгээрийн аль нь ч хэмжсэн илрүүлэлтийн магадлал биш бөгөөд энд нөөц гэж "
+    "тооцох зүйл алга."
 )
 
 
@@ -186,13 +209,27 @@ def _number(value) -> float:
 
 
 def _millions(value) -> str:
+    """USD in millions; below ten million to two decimals, since a value with the chance of a
+    deposit is often a few hundred thousand."""
+
     number = _number(value)
-    return f"{number / 1e6:,.1f}" if math.isfinite(number) else map_sheets.MISSING
+    if not math.isfinite(number):
+        return map_sheets.MISSING
+    return f"{number / 1e6:,.2f}" if abs(number) < 1e7 else f"{number / 1e6:,.1f}"
 
 
 def _fraction(value, digits: int = 2) -> str:
     number = _number(value)
     return f"{number:.{digits}f}" if math.isfinite(number) else map_sheets.MISSING
+
+
+def _chance(value) -> str:
+    """A chance to two significant figures, small ones in scientific notation."""
+
+    number = _number(value)
+    if not math.isfinite(number):
+        return map_sheets.MISSING
+    return f"{number:.2f}" if number >= 0.01 or number == 0 else f"{number:.1e}"
 
 
 def _text(value) -> str:
@@ -203,6 +240,13 @@ def _text(value) -> str:
 
 def _decision(row: Mapping[str, Any]) -> str:
     return _text(row.get("decision")) or NOT_RANKED
+
+
+def _decision_words(row: Mapping[str, Any], column: str) -> str:
+    """One of an area's decisions (``column``) in English and Mongolian on the page."""
+
+    decision = _text(row.get(column)) or NOT_RANKED
+    return both(decision, DECISION_MONGOLIAN.get(decision, decision))
 
 
 def _colours() -> dict[str, str]:
@@ -372,9 +416,12 @@ def _methods(epsg: int, prior_flag_share: float) -> pd.DataFrame:
         ),
         (
             "Value before drilling",
-            "Each area's mean, P10, P50 and P90 conditional value, its P(economic) bounds, the "
-            "share of its weight on types no grade-tonnage model values, and its go rule "
-            "decision, as the licence's deposit-value run wrote them (area_values.csv).",
+            "Each area's mean, P10, P50 and P90 value with the chance of a deposit and its go "
+            "rule decision at the base rate its economic inputs decide by (base_rate), its mean "
+            "value, chance of a deposit and decision at the low and the high base rate, its "
+            "conditional mean value and decision (if it held a deposit), its P(economic) bounds "
+            "over the relative weights and the share of its weight on types no grade-tonnage "
+            "model values, as the licence's deposit-value run wrote them (area_values.csv).",
         ),
         (
             "Deposit models",
@@ -464,7 +511,10 @@ def _layer(rows, outlines, epsg: int):
     if not frames:
         return gpd.GeoDataFrame(geometry=[], crs=f"EPSG:{epsg}")  # ty: ignore[no-matching-overload]
     layer = pd.concat(frames, ignore_index=True)
-    words = ("label", "licence", "area", "decision", "leading_label", "prior_flag", "lacks")
+    words = (
+        "label", "licence", "area", "decision", "base_rate", "decision_low", "decision_high",
+        "conditional_decision", "leading_label", "prior_flag", "lacks",
+    )  # fmt: skip
     for column in LAYER_COLUMNS:
         if column in words:
             layer[column] = layer[column].fillna("").astype(str)
@@ -494,7 +544,9 @@ def _map_sheet(project: str, rows, outlines) -> bytes:
     from shapely.ops import unary_union
 
     figure = map_sheets.new_sheet()
-    map_sheets.titles(figure, project, "Areas ranked by mean conditional value before drilling")
+    map_sheets.titles(
+        figure, project, "Areas ranked by mean value before drilling with the chance of a deposit"
+    )
     colours = _colours()
     found = {(str(row["licence"]), str(row["area"])): row for row in rows}
     licences = list(dict.fromkeys(licence for licence, *_rest in outlines))
@@ -585,9 +637,10 @@ def _map_sheet(project: str, rows, outlines) -> bytes:
     map_sheets.north_arrow(figure, x=0.92, y=0.28)
     map_sheets.footer(
         figure,
-        "Rank 1 is the highest mean conditional value before drilling, read from each "
-        "licence's deposit-value run; conditional on drafted likelihoods, the licences' priors "
-        "and declared economic inputs, not a probability of discovery.",
+        "Rank 1 is the highest mean value before drilling with the chance of a deposit, read "
+        "from each licence's deposit-value run at its base rate of record; resting on published "
+        "deposit densities, drafted likelihoods, the licences' priors and declared economic "
+        "inputs, not a probability of discovery.",
     )
     buffer = io.BytesIO()
     figure.savefig(buffer, format="png", dpi=map_sheets.SHEET_DPI)
@@ -614,10 +667,11 @@ def _page(project, stem, rows, licences, translations, status, files) -> str:
         both("Rank", "Эрэмбэ"),
         both("Licence", "Тусгай зөвшөөрөл"),
         both("Area", "Талбай"),
-        both("Mean value before drilling (USD M)", "Өрөмдлөгийн өмнөх дундаж үнэ цэнэ (сая ам.доллар)"),
-        both("P10-P90 (USD M)", "P10-P90 (сая ам.доллар)"),
+        both("Mean value with the chance of a deposit (USD M), low / high deposit density", "Орд байх магадлалыг тооцсон дундаж үнэ цэнэ (сая ам.доллар), ордын бага / өндөр нягтшил"),
+        both("Decision, low / high deposit density", "Шийдвэр, ордын бага / өндөр нягтшил"),
+        both("Chance of a deposit, low-high", "Орд байх магадлал, бага-өндөр"),
+        both("Mean value if the area held a deposit (USD M; decision)", "Талбайд орд байгаа нөхцөлд дундаж үнэ цэнэ (сая ам.доллар; шийдвэр)"),
         both("P(economic)", "P(ашигтай)"),
-        both("Decision", "Шийдвэр"),
         both("Leading deposit model (weight, Bayes factor)", "Тэргүүлэх ордын загвар (жин, Байесийн фактор)"),
         both("Barren ground's relative weight", "Хүдэржилтгүй чулуулгийн харьцангуй жин"),
         both("KL(posterior || prior), nats (ceiling)", "KL(апостериори || априори), нат (дээд хязгаар)"),
@@ -631,16 +685,17 @@ def _page(project, stem, rows, licences, translations, status, files) -> str:
     body = []
     for row in rows:
         rank = row.get("rank")
-        decision = _decision(row)
         leading = _text(row.get("leading_label"))
         cells = [
             str(int(rank)) if rank is not None and math.isfinite(_number(rank)) else "-",
             _named(str(row["licence"]), mongolian),
             _named(str(row["area"]), mongolian),
-            _millions(row.get("value_mean_usd")),
-            f"{_millions(row.get('value_p10_usd'))}-{_millions(row.get('value_p90_usd'))}",
+            f"{_millions(row.get('value_mean_usd_low'))} / {_millions(row.get('value_mean_usd_high'))}",
+            " / ".join(_decision_words(row, f"decision_{rate}") for rate in ("low", "high")),
+            f"{_chance(row.get('p_deposit_low'))}-{_chance(row.get('p_deposit_high'))}",
+            f"{_millions(row.get('conditional_value_mean_usd'))} "
+            f"({_decision_words(row, 'conditional_decision')})",
             f"{_fraction(row.get('p_economic_low'))}-{_fraction(row.get('p_economic_high'))}",
-            both(decision, DECISION_MONGOLIAN.get(decision, decision)),
             (
                 f"{_named(leading, mongolian)} ({_fraction(row.get('leading_weight'))}, "
                 f"{factor_text(_number(row.get('leading_bayes_factor')))})"
@@ -729,11 +784,12 @@ def _page(project, stem, rows, licences, translations, status, files) -> str:
 def _summary(project, status, rows, licences) -> str:
     lines = [f"# {project}", "", status, "", QUALIFICATION, "", RANK_BASIS, "", TIE_BASIS, ""]
     lines += [
-        "| Rank | Licence | Area | Mean (USD M) | P10-P90 (USD M) | P(economic) | Decision | "
-        "Leading deposit model (weight, Bayes factor) | Barren weight | KL nats (ceiling) | "
-        "Data or prior assumptions | Families | Drill calculation | Drilled holes | Next hole | "
-        "Lacks |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Rank (low, high, conditional) | Licence | Area | Mean, low / high (USD M) | "
+        "Decision, low / high | Chance of a deposit, low-high | Mean if it held a deposit "
+        "(USD M; decision) | P(economic) | Leading deposit model (weight, Bayes factor) | "
+        "Barren weight | KL nats (ceiling) | Data or prior assumptions | Families | Drill "
+        "calculation | Drilled holes | Next hole | Lacks |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in rows:
         rank = row.get("rank")
@@ -742,14 +798,27 @@ def _summary(project, status, rows, licences) -> str:
             "| "
             + " | ".join(
                 (
-                    str(int(rank)) if rank is not None and math.isfinite(_number(rank)) else "-",
+                    (
+                        f"{int(rank)} ("
+                        + ", ".join(
+                            _text(row.get(name)) or "-"
+                            for name in ("rank_low", "rank_high", "rank_conditional")
+                        )
+                        + ")"
+                    )
+                    if rank is not None and math.isfinite(_number(rank))
+                    else "-",
                     str(row["licence"]),
                     str(row["area"]),
-                    _millions(row.get("value_mean_usd")),
-                    f"{_millions(row.get('value_p10_usd'))}-{_millions(row.get('value_p90_usd'))}",
+                    f"{_millions(row.get('value_mean_usd_low'))} / "
+                    f"{_millions(row.get('value_mean_usd_high'))}",
+                    f"{_text(row.get('decision_low')) or NOT_RANKED} / "
+                    f"{_text(row.get('decision_high')) or NOT_RANKED}",
+                    f"{_chance(row.get('p_deposit_low'))}-{_chance(row.get('p_deposit_high'))}",
+                    f"{_millions(row.get('conditional_value_mean_usd'))} "
+                    f"({_text(row.get('conditional_decision')) or NOT_RANKED})",
                     f"{_fraction(row.get('p_economic_low'))}-"
                     f"{_fraction(row.get('p_economic_high'))}",
-                    _decision(row),
                     f"{leading} ({_fraction(row.get('leading_weight'))}, "
                     f"{factor_text(_number(row.get('leading_bayes_factor')))})"
                     if leading
@@ -932,9 +1001,33 @@ def write_ranking(
             "licence": row["licence"],
             "area": row["area"],
             "decision": row.get("decision"),
-            "value_mean_usd_m": round(_number(row.get("value_mean_usd")) / 1e6, 1)
+            "base_rate": row.get("base_rate"),
+            "value_mean_usd_m": round(_number(row.get("value_mean_usd")) / 1e6, 2)
             if math.isfinite(_number(row.get("value_mean_usd")))
             else None,
+            **{
+                name: row.get(name)
+                for name in (
+                    "rank_low",
+                    "rank_high",
+                    "rank_conditional",
+                    "decision_low",
+                    "decision_high",
+                    "conditional_decision",
+                    "p_deposit_low",
+                    "p_deposit_high",
+                )
+            },
+            **{
+                name: round(_number(row.get(column)) / 1e6, 2)
+                if math.isfinite(_number(row.get(column)))
+                else None
+                for name, column in (
+                    ("value_mean_usd_m_low", "value_mean_usd_low"),
+                    ("value_mean_usd_m_high", "value_mean_usd_high"),
+                    ("conditional_value_mean_usd_m", "conditional_value_mean_usd"),
+                )
+            },
             "kl_posterior_prior_nats": row.get("kl_posterior_prior_nats"),
             "rests_on_prior": row.get("rests_on_prior"),
             "families_observed": row.get("families_observed"),

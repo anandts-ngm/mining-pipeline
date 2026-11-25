@@ -1,5 +1,6 @@
-"""The outputs of ``interpretation.deposit-value``: each area and body ranked by what a deposit
-of its ranked types would be worth, with its go/no-go.
+"""The outputs of ``interpretation.deposit-value``: each area and body ranked by its value before
+drilling with the chance that it holds a deposit at all, with its go/no-go under a low and a high
+published base rate, and its conditional value (if it held a deposit) beside them.
 
 Written to ``package/`` beside the operation's records, the way every package writes
 (``package_outputs``):
@@ -9,9 +10,11 @@ Written to ``package/`` beside the operation's records, the way every package wr
   (``decision_basis``: the go floor, the exploration band or the exploration floor), styled by
   the decision;
 - ``tables/area_values.csv`` and ``tables/body_values.csv``: every target ranked by its mean
-  conditional value; ``tables/target_types.csv``: each target's types with their relative weight
-  and Bayes factor against barren ground, the mining method, the share of a type's draws that pay
-  and its mean value;
+  value with the chance of a deposit at the base rate the go rule decides by, with its value and
+  decision under each base rate (``_<rate>``) and its conditional value and decision
+  (``conditional_``); ``tables/target_types.csv``: each target's types with their relative weight
+  and Bayes factor against barren ground, the mining method, the share of a type's draws that pay,
+  its mean value, and its chance of holding a deposit under each base rate;
   ``tables/type_values.csv``: each deposit type's valuation by each method, or why it has none;
   ``tables/economic_inputs.csv``: every declared price, recovery, cost, rate and threshold with
   its source and review state;
@@ -26,7 +29,8 @@ Written to ``package/`` beside the operation's records, the way every package wr
 The types are presented as the deposit-hypotheses package presents them: each by its relative
 weight (the run's posterior) and its Bayes factor against barren ground, never as a probability
 of discovery; the probability of being economic is stated as computed over those weights.
-Nothing here computes a value: the draws and the mixtures are the workflow's.
+Nothing here computes a value: the draws, the chances of a deposit and the mixtures are the
+workflow's.
 """
 
 from __future__ import annotations
@@ -41,27 +45,39 @@ from typing import Any
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.economics.mine_economics import BASE_RATES
 from mining_pipeline.products import color_ramps, package_outputs, sheet_package
 from mining_pipeline.products.deposit_hypotheses import factor_text
 
 __all__ = [
+    "BARREN_FLOOR",
+    "CONDITIONAL_COLUMNS",
     "DECISIONS",
+    "DECISION_READS",
+    "EXISTENCE_RULE",
     "FOLDER",
+    "MIX_COLUMNS",
     "QUALIFICATION",
+    "RATE_COLUMNS",
+    "RECORD_COLUMNS",
     "ValueRun",
     "DECISION_COLOURS",
     "decision_colours",
     "decision_style",
     "economic_inputs",
     "read_results",
+    "value_columns",
     "write_values",
 ]
 
 FOLDER = package_outputs.FOLDER
 QUALIFICATION = (
-    "Conditional value: what a deposit of each type the deposit-hypotheses run ranks would be "
-    "worth if the target holds one, drawn from the published USGS grade-tonnage models of that "
-    "type, never from the target's geophysics, each draw truncated at the largest recorded "
+    "Value before drilling with the chance of a deposit: each type the deposit-hypotheses run "
+    "ranks holds a deposit at the target only with the chance that a published deposit density "
+    "of the type gives the target's ground, shown under a low and a high base rate; the "
+    "conditional value beside it is what a deposit of each type would be worth if the target "
+    "holds one. A deposit is drawn from the published USGS grade-tonnage models of its type, "
+    "never from the target's geophysics, each draw truncated at the largest recorded "
     "deposit of its model (or a declared percentile where none is published), and valued as a "
     "simple mine: a production rate and life from the drawn tonnage by a published "
     "capacity-tonnage relation, initial capital scaled from published studies by that rate, "
@@ -76,6 +92,47 @@ QUALIFICATION = (
     "factor against barren ground. The probability of being economic (P(economic), as bounds) is "
     "computed over those relative weights, so it holds only as far as the drafted likelihoods and "
     "the priors do. Nothing here is a resource or a reserve."
+)
+#: How the chance of a deposit enters the value, as the facts and the summary state it.
+EXISTENCE_RULE = (
+    "Each type that explains a target holds a deposit of its grade-tonnage population only with "
+    "the chance that the target's ground holds one, as the USGS three-part assessment puts the "
+    "number of deposits between a type and its grade-tonnage draws (Singer 1993; Singer and "
+    "Menzie 2010). The chance comes from a published deposit density of the type, D deposits "
+    "per km2 of ground permissive for it, counted in well-explored control areas (Singer et al. "
+    "2001, USGS Professional Paper 1640-A, Table 1; Singer et al. 2005, Economic Geology 100, "
+    "491-514), and from the ground the deposit's counted location may lie in, A km2: the "
+    "target's plan outline (an area's outline, a body's footprint) grown by the type's reach, "
+    "because a density counts each deposit as one point while the deposit occupies ground "
+    "around it. The deposits fall as a Poisson process (Allais 1957), so the ground holds at "
+    "least one with chance 1 - exp(-D x A), a larger chance for a larger target. That chance "
+    "holds before any of the target's evidence, as the licence's prior that the target is a "
+    "system of the type does, so the chance of a deposit given the type is their ratio, at most "
+    "one, and the target holds a deposit of the type with its relative weight times that ratio: "
+    "the base rate where the evidence says nothing, moved as the evidence moves the type's "
+    "weight. A target is valued as holding at most one deposit of each type, so where D x A is "
+    "not small its value is a lower bound."
+)
+#: What each test of the go rule reads, as the facts and the summary state it.
+DECISION_READS = (
+    "The go rule's probability floors read P(economic), the share of the relative weight on "
+    "types whose deposits would pay (the types not valued counted as uneconomic): they judge the "
+    "mix of types that explain the target, which the chance of a deposit does not change. Its "
+    "minimum value reads the mean value with the chance of a deposit: whether pursuing the "
+    "target is worth what that costs. Every decision is shown under the low and the high base "
+    "rate; the decision of record is the one at the base rate the economic inputs decide by "
+    "(existence.decided_by), and the conditional decision, the same rule on the conditional "
+    "value, stands beside them."
+)
+#: Why barren ground's floor in the licences' priors no longer sets a value.
+BARREN_FLOOR = (
+    "Barren ground's least prior of one half (the catalogue's priors.barren.minimum) no longer "
+    "keeps a value small; the published deposit density does. With the chance of a deposit, a "
+    "target holds a deposit of type t with the base rate times t's Bayes factor against barren "
+    "ground over the sum of every model's prior times its Bayes factor (at most t's relative "
+    "weight), so barren ground's prior enters only through that sum and changes nothing where "
+    "the evidence says nothing. It still sets how the relative weights rank the explanations, "
+    "and with them the conditional value."
 )
 #: The mine each draw is valued as (``core.economics.cash_flow``), as the facts and the summary
 #: state it.
@@ -102,17 +159,63 @@ MINE_MODEL = (
     "would not be built; economic where the after-tax net present value is positive.",
 )
 DECISIONS = ("go", "undecided", "no-go")
-_VALUE_COLUMNS = (
+#: The value of record: the columns of the base rate the go rule decides by, unsuffixed.
+RECORD_COLUMNS = (
+    "decision",
+    "decision_basis",
     "value_mean_usd",
     "value_p10_usd",
     "value_p50_usd",
     "value_p90_usd",
+    "p_deposit",
+)
+#: A target's columns under each base rate, suffixed ``_<rate>``, by the name the mixture
+#: (``deposit_value.target_value``) gives them: with the chance of a deposit its P(economic) is
+#: the chance of an economic deposit.
+RATE_COLUMNS = {
+    "decision": "decision",
+    "decision_basis": "decision_basis",
+    "value_mean_usd": "value_mean_usd",
+    "value_p10_usd": "value_p10_usd",
+    "value_p50_usd": "value_p50_usd",
+    "value_p90_usd": "value_p90_usd",
+    "p_deposit": "p_deposit",
+    "p_economic_deposit": "p_economic_low",
+    "p_economic_deposit_upper": "p_economic_high",
+}
+#: The conditional value and decision, prefixed ``conditional_``.
+CONDITIONAL_COLUMNS = (
+    "decision",
+    "decision_basis",
+    "value_mean_usd",
+    "value_p10_usd",
+    "value_p50_usd",
+    "value_p90_usd",
+)
+#: The shares of the relative weight the go rule's floors read, which the chance of a deposit
+#: does not change.
+MIX_COLUMNS = (
     "p_economic_low",
     "p_economic_high",
     "weight_valued",
     "weight_worthless",
     "weight_not_valued",
 )
+
+
+def value_columns(item: Mapping[str, Any]) -> dict[str, Any]:
+    """A valued target's columns (one of the workflow's targets): the value of record, its value
+    under each base rate, its conditional value and the shares of its relative weight."""
+
+    conditional, rates = item["conditional"], item["existence"]
+    decided = rates[item["base_rate"]]
+    row: dict[str, Any] = {name: decided[name] for name in RECORD_COLUMNS}
+    row["base_rate"] = item["base_rate"]
+    for rate in BASE_RATES:
+        row |= {f"{name}_{rate}": rates[rate][key] for name, key in RATE_COLUMNS.items()}
+    row |= {f"conditional_{name}": conditional[name] for name in CONDITIONAL_COLUMNS}
+    row |= {name: conditional[name] for name in MIX_COLUMNS}
+    return row
 
 
 def _millions(value: float) -> str:
@@ -130,9 +233,8 @@ def _ranked(targets: Sequence[Mapping[str, Any]], kind: str, labels, areas) -> p
             {
                 "target": item["target"],
                 "area": areas.get(item["target"], item["target"] if kind == "area" else None),
-                "decision": item["decision"],
-                "decision_basis": item["decision_basis"],
-                **{column: item[column] for column in _VALUE_COLUMNS},
+                **value_columns(item),
+                "area_km2": item["area_km2"],
                 "top_type": top,
                 "top_label": labels[top],
                 "top_weight": weights[top],
@@ -143,6 +245,8 @@ def _ranked(targets: Sequence[Mapping[str, Any]], kind: str, labels, areas) -> p
     frame = pd.DataFrame(rows)
     if frame.empty:
         return frame
+    conditional = frame["conditional_value_mean_usd"].rank(ascending=False, method="first")
+    frame = frame.assign(conditional_rank=conditional.astype(int))
     frame = frame.sort_values("value_mean_usd", ascending=False, kind="stable")
     return frame.assign(rank=range(1, len(frame) + 1)).reset_index(drop=True)
 
@@ -175,8 +279,35 @@ def _target_types(targets, types, mapped, worthless, labels) -> pd.DataFrame:
                     valued="worthless" if key in worthless else "not valued",
                     reason=mapped[key][1],
                 )
+            if key not in worthless:
+                row.update(
+                    _existence_columns(item, key, weight, row.get("value_mean_given_type_usd"))
+                )
             rows.append(row)
     return pd.DataFrame(rows)
+
+
+def _existence_columns(item, key: str, weight: float, worth: float | None) -> dict[str, Any]:
+    """A type's chance of holding a deposit at the target under each base rate: its prior, reach
+    and the ground it may lie in, the density, the chance that the ground holds a deposit, that
+    given the type, the chance that the target holds a deposit of the type (its relative weight
+    times that) and, for a valued type, what it adds to the target's value."""
+
+    first = item["existence"][BASE_RATES[0]]["types"][key]
+    found: dict[str, Any] = {
+        "prior": first["prior"],
+        "reach_km": first["reach_km"],
+        "reach_area_km2": first["reach_area_km2"],
+    }
+    for rate in BASE_RATES:
+        chances = item["existence"][rate]["types"][key]
+        found[f"density_per_km2_{rate}"] = chances["density_per_km2"]
+        found[f"deposit_chance_{rate}"] = chances["deposit_chance"]
+        found[f"existence_given_type_{rate}"] = chances["given_type"]
+        found[f"p_deposit_{rate}"] = weight * chances["given_type"]
+        if worth is not None:
+            found[f"contribution_usd_{rate}"] = weight * chances["given_type"] * worth
+    return found
 
 
 def _type_values(types, mapped, worthless, labels) -> pd.DataFrame:
@@ -298,12 +429,37 @@ def _layer(frame: pd.DataFrame, features, epsg: int):
     )
 
 
-def _summary(project, status, rule, areas, bodies, type_values) -> str:
-    lines = [f"# {project}: conditional value before drilling", "", status, "", QUALIFICATION, ""]
+def _chance(value: float) -> str:
+    """A chance as a reader takes it in: two significant figures, small ones in scientific
+    notation, since the chance of a deposit at a small target can be a few in a million."""
+
+    if not math.isfinite(value):
+        return "n/a"
+    return f"{value:.2f}" if value >= 0.01 or value == 0 else f"{value:.1e}"
+
+
+def _summary(project, status, rule, areas, bodies, type_values, existence) -> str:
+    decided = existence["decided_by"]["value"]
+    lines = [f"# {project}: value before drilling", "", status, "", QUALIFICATION, ""]
     lines += [
-        "Decision, on P(economic), the share of the relative weight on deposits whose after-tax "
-        "net present value is positive (types not valued counted as uneconomic), and on the mean "
-        "conditional value:",
+        "## The chance of a deposit",
+        "",
+        EXISTENCE_RULE,
+        "",
+        BARREN_FLOOR,
+        "",
+        "| Deposit type | Low base rate (deposits/km2) | High base rate (deposits/km2) | "
+        "Reach (km) |",
+        "|---|---|---|---|",
+        *(
+            f"| {key} | {item['low']['value']:g} | {item['high']['value']:g} | "
+            f"{item['reach_km']['value']:g} |"
+            for key, item in existence["densities"].items()
+        ),
+        "",
+        "## The go rule",
+        "",
+        DECISION_READS,
         "",
         *(f"- **{name}**: {text}." for name, text in rule["states"].items()),
         "",
@@ -314,21 +470,29 @@ def _summary(project, status, rule, areas, bodies, type_values) -> str:
         "relative weights of the deposit-hypotheses run (its posterior under drafted likelihoods "
         "and the priors), not over probabilities of discovery.",
         "",
-        "## Areas, by mean conditional value",
+        f"## Areas, by mean value with the chance of a deposit at the {decided} base rate",
         "",
-        "| Rank | Area | Decision | Why | Mean (USD M) | P10-P50-P90 (USD M) | P(economic) | "
-        "Weight not valued | Top type (relative weight, Bayes factor against barren ground) |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Rank | Area | Decision, low | Decision, high | Decision, conditional | Mean, low "
+        "(USD M) | Mean, high (USD M) | Mean, conditional (USD M) | P(deposit), low-high | "
+        "P(economic) over the weights | Area (km2) | Top type (relative weight, Bayes factor "
+        "against barren ground) |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in areas.itertuples():
         lines.append(
-            f"| {row.rank} | {row.target} | {row.decision} | {row.decision_basis} | "
-            f"{_millions(row.value_mean_usd)} | "
-            f"{_millions(row.value_p10_usd)}-{_millions(row.value_p50_usd)}-"
-            f"{_millions(row.value_p90_usd)} | {row.p_economic_low:.2f}-{row.p_economic_high:.2f}"
-            f" | {row.weight_not_valued:.2f} | {row.top_label} ({row.top_weight:.2f}, "
-            f"{factor_text(row.top_bayes_factor)}) |"
+            f"| {row.rank} | {row.target} | {row.decision_low} | {row.decision_high} | "
+            f"{row.conditional_decision} | {_millions(row.value_mean_usd_low)} | "
+            f"{_millions(row.value_mean_usd_high)} | {_millions(row.conditional_value_mean_usd)} "
+            f"| {_chance(row.p_deposit_low)}-{_chance(row.p_deposit_high)} | "
+            f"{row.p_economic_low:.2f}-{row.p_economic_high:.2f} | {row.area_km2:.2f} | "
+            f"{row.top_label} ({row.top_weight:.2f}, {factor_text(row.top_bayes_factor)}) |"
         )
+    lines += [
+        "",
+        f"Why each area is decided as it is at the {decided} base rate:",
+        "",
+        *(f"- {row.target}: {row.decision} ({row.decision_basis})." for row in areas.itertuples()),
+    ]
     lines += ["", "## Mine model", "", *(f"- {line}" for line in MINE_MODEL)]
     lines += ["", "## Deposit types", ""]
     valued = type_values[type_values["valued"] == "valued"]
@@ -351,22 +515,35 @@ def _summary(project, status, rule, areas, bodies, type_values) -> str:
     for row in type_values[type_values["valued"] != "valued"].itertuples():
         lines.append(f"- {row.label}: {row.valued}. {row.basis}")
     if not bodies.empty:
-        counts = bodies["decision"].value_counts()
+        counts = {
+            column: bodies[column].value_counts()
+            for column in ("decision_low", "decision_high", "conditional_decision")
+        }
         lines += [
             "",
             "## Bodies",
             "",
-            f"{len(bodies)} bodies: "
-            + ", ".join(f"{counts.get(d, 0)} {d}" for d in DECISIONS)
-            + ". The ten of highest mean conditional value:",
+            f"{len(bodies)} bodies, "
+            + "; ".join(
+                f"{label}: " + ", ".join(f"{counts[column].get(d, 0)} {d}" for d in DECISIONS)
+                for column, label in (
+                    ("decision_low", "at the low base rate"),
+                    ("decision_high", "at the high base rate"),
+                    ("conditional_decision", "conditional"),
+                )
+            )
+            + f". The ten of highest mean value at the {decided} base rate:",
             "",
         ]
         for row in bodies.head(10).itertuples():
             area = row.area if isinstance(row.area, str) else "no detail area"
             lines.append(
-                f"- {row.target} ({area}): {row.decision}, mean USD "
-                f"{_millions(row.value_mean_usd)} M, P(economic) "
-                f"{row.p_economic_low:.2f}-{row.p_economic_high:.2f}, top {row.top_label}."
+                f"- {row.target} ({area}): {row.decision_low} at the low base rate, "
+                f"{row.decision_high} at the high, {row.conditional_decision} conditional; mean "
+                f"USD {_millions(row.value_mean_usd_low)} M, "
+                f"{_millions(row.value_mean_usd_high)} M and "
+                f"{_millions(row.conditional_value_mean_usd)} M; P(deposit) "
+                f"{_chance(row.p_deposit_low)}-{_chance(row.p_deposit_high)}; top {row.top_label}."
             )
     return "\n".join(lines) + "\n"
 
@@ -403,6 +580,7 @@ def write_values(
         if unconfirmed
         else "Every economic input is confirmed by the owner"
     )
+    decided = settings["existence"]["decided_by"]["value"]
     body_areas = {str(row.target): row.area for row in run.bodies.itertuples()}
     areas = _ranked(targets, "area", labels, {})
     bodies = _ranked(targets, "body", labels, body_areas)
@@ -420,21 +598,21 @@ def write_values(
             name=name,
             frame=_layer(frame, features, epsg),
             title=title,
-            group="Conditional value",
+            group="Value before drilling",
             style=style,
             label="label",
             label_scale=package_outputs.AREA_LABEL_SCALE,
         )
         for name, frame, features, title in (
-            ("areas", areas, run.areas, "Areas by go/no-go"),
-            ("bodies", bodies, run.bodies, "Bodies by go/no-go"),
+            ("areas", areas, run.areas, f"Areas by go/no-go at the {decided} base rate"),
+            ("bodies", bodies, run.bodies, f"Bodies by go/no-go at the {decided} base rate"),
         )
     ]
     runs, files = provenance
     package_outputs.write_outputs(
         folder,
         stem,
-        title=f"{project}: conditional value before drilling",
+        title=f"{project}: value before drilling",
         epsg=epsg,
         layers=layers,
         tables=[package_outputs.Table(name, frame) for name, frame in tables.items()],
@@ -444,9 +622,25 @@ def write_values(
     _draws(types).to_parquet(folder / f"{stem}_Draws.parquet", index=False)
     atomic_bytes(
         folder / f"{stem}_Summary.md",
-        _summary(project, status, settings["decision_rule"], areas, bodies, type_values).encode(
-            "utf-8"
-        ),
+        _summary(
+            project,
+            status,
+            settings["decision_rule"],
+            areas,
+            bodies,
+            type_values,
+            settings["existence"],
+        ).encode("utf-8"),
+    )
+    summary_columns = (
+        "rank",
+        "conditional_rank",
+        "base_rate",
+        *RECORD_COLUMNS,
+        *(f"{name}_{rate}" for rate in BASE_RATES for name in RATE_COLUMNS),
+        *(f"conditional_{name}" for name in CONDITIONAL_COLUMNS),
+        *MIX_COLUMNS,
+        "area_km2",
     )
     facts = {
         "project": project,
@@ -463,6 +657,12 @@ def write_values(
         "weights": "Each type's relative weight is the deposit-hypotheses run's posterior under "
         "the catalogue's drafted likelihoods and the licence's priors, and its Bayes factor is "
         "taken against barren ground; P(economic) is computed over the relative weights.",
+        "existence": {
+            "rule": EXISTENCE_RULE,
+            "decision": DECISION_READS,
+            "barren_floor": BARREN_FLOOR,
+            "decided_by": decided,
+        },
         "catalogue": {"version": compiled.catalogue.version, "status": compiled.catalogue.status},
         "grade_tonnage": {
             "path": str(library.path),
@@ -489,18 +689,19 @@ def write_values(
             for key, (models, basis) in mapped.items()
         },
         "areas": [
-            {
-                "name": row["target"],
-                "rank": int(row["rank"]),
-                "decision": row["decision"],
-                "decision_basis": row["decision_basis"],
-                **{column: row[column] for column in _VALUE_COLUMNS},
-            }
+            {"name": row["target"], **{column: row[column] for column in summary_columns}}
             for row in areas.to_dict("records")
         ],
         "bodies": {
             "count": len(bodies),
-            "decisions": {d: int((bodies["decision"] == d).sum()) for d in DECISIONS}
+            "decisions": {
+                column: {d: int((bodies[column] == d).sum()) for d in DECISIONS}
+                for column in (
+                    "decision",
+                    *(f"decision_{rate}" for rate in BASE_RATES),
+                    "conditional_decision",
+                )
+            }
             if len(bodies)
             else {},
         },
@@ -519,7 +720,17 @@ def write_values(
                 "name": row["target"],
                 "decision": row["decision"],
                 "decision_basis": row["decision_basis"],
-                "value_mean_usd_m": round(row["value_mean_usd"] / 1e6, 1),
+                "base_rate": row["base_rate"],
+                "value_mean_usd_m": round(row["value_mean_usd"] / 1e6, 2),
+                **{
+                    f"{field}_{rate}": row[f"decision_{rate}"]
+                    if field == "decision"
+                    else round(row[f"value_mean_usd_{rate}"] / 1e6, 2)
+                    for rate in BASE_RATES
+                    for field in ("decision", "value_mean_usd_m")
+                },
+                "conditional_decision": row["conditional_decision"],
+                "conditional_value_mean_usd_m": round(row["conditional_value_mean_usd"] / 1e6, 1),
                 "p_economic": [round(row["p_economic_low"], 3), round(row["p_economic_high"], 3)],
             }
             for row in areas.to_dict("records")
@@ -555,6 +766,20 @@ class ValueRun:
 
         rule = self.facts["settings"]["decision"]
         return {name: float(rule[name]["value"]) for name in DECISION_SETTINGS}
+
+    def base_rate(self) -> str:
+        """The base rate the run's decisions of record are taken at; a run valued before the
+        chance of a deposit was (25 November 2026) is refused, its values being conditional
+        alone."""
+
+        existence = self.facts.get("settings", {}).get("existence")
+        if not existence:
+            raise ValueError(
+                f"{self.run_id} was valued before the chance that a target holds a deposit at all "
+                "entered the value (economic inputs mining-pipeline.mine-economics.v3): its "
+                "values are conditional alone, so value its targets again"
+            )
+        return str(existence["decided_by"]["value"])
 
     def draws_file(self) -> Path:
         """The run's ``<stem>_Draws.parquet``."""

@@ -1,5 +1,6 @@
 """``interpretation.deposit-value``: each area and body of a deposit-hypotheses run valued, before
-drilling, by the published grade-tonnage models of its ranked types and a simple mine model."""
+drilling, by the published grade-tonnage models of its ranked types and a simple mine model, with
+the chance that it holds a deposit at all from published deposit densities."""
 
 from __future__ import annotations
 

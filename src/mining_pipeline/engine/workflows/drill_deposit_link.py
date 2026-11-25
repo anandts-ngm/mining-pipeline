@@ -90,13 +90,21 @@ def _resolve_link(block: dict[str, Any], resolve):
             f"targets.deposit_types: {values.run_id} valued "
             f"{values.facts.get('hypotheses_run')}, not {hypotheses.run_id}"
         )
+    from mining_pipeline.core.economics.mine_economics import BASE_RATES
+
+    base_rate = values.base_rate()
     types = values.target_types
     mine = types[(types["kind"] == kind) & (types["target"].astype(str) == name)]
     draws = values.draws(DRAW_COLUMNS)
     valuations = {}
     for row in mine.to_dict("records"):
+        existence = (
+            {}
+            if row["valued"] == "worthless"
+            else {rate: float(row[f"existence_given_type_{rate}"]) for rate in BASE_RATES}
+        )
         if row["valued"] != "valued":
-            valuations[str(row["type"])] = TypeValuation(str(row["valued"]))
+            valuations[str(row["type"])] = TypeValuation(str(row["valued"]), existence=existence)
             continue
         chosen = draws[(draws["type"] == row["type"]) & (draws["method"] == row["method"])]
         if chosen.empty:
@@ -105,7 +113,7 @@ def _resolve_link(block: dict[str, Any], resolve):
                 f"{row['method']}"
             )
         valuations[str(row["type"])] = TypeValuation(
-            "valued", str(row["method"]), chosen.reset_index(drop=True)
+            "valued", str(row["method"]), chosen.reset_index(drop=True), existence
         )
     return linked_types(
         link,
@@ -114,6 +122,7 @@ def _resolve_link(block: dict[str, Any], resolve):
         valuations,
         hypotheses_run=hypotheses.run_id,
         value_run=values.run_id,
+        base_rate=base_rate,
     )
 
 
@@ -228,7 +237,13 @@ def _realisation_types(
     kinds = model.deposit_type
     valued = link.value_run is not None
     deposits = (
-        realisation_deposits(kinds, names, link.valuations, np.random.default_rng((ctx.seed, 81)))
+        realisation_deposits(
+            kinds,
+            names,
+            link.valuations,
+            np.random.default_rng((ctx.seed, 81)),
+            base_rate=link.base_rate,
+        )
         if valued
         else pd.DataFrame({"deposit_type": [names[k] for k in kinds]})
     )
@@ -283,6 +298,15 @@ def _realisation_types(
         "groups": TYPE_GROUPS,
         "group_names": list(model.group_names),
         "value_rule": VALUE_RULE if valued else ECONOMICS_OFF,
+        **(
+            {
+                "share_holding_deposit": float(
+                    np.asarray(weights) @ deposits["holds_deposit"].to_numpy(dtype=float)
+                )
+            }
+            if valued
+            else {}
+        ),
         "held_rule": HELD_RULE,
         "regions": held,
         "file": "Realisations.csv",

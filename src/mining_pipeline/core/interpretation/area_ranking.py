@@ -7,9 +7,12 @@ drilling and go rule decision (``interpretation.deposit-value``), the drill calc
 volumes and test against the null, the drilled holes' verdicts against the null
 (``drilling.deposit-check``) and the best hole's value of information (``drilling.hole-value``).
 
-The order is the deposit-value run's own, by mean conditional value, carried across licences:
-the mean is the expected value of a deposit of the types ranked there under the go rule's
-economics, and a risk-neutral decision maker ranks prospects by their expected monetary value
+The order is the deposit-value run's own, by mean value with the chance of a deposit at the base
+rate of record, carried across licences: the mean is the expected value of a deposit of the
+types ranked there, each holding one only with the chance a published deposit density gives the
+area's ground, under the go rule's economics; the orders at each base rate and by the
+conditional value (if a deposit is present) stand beside it. A risk-neutral decision maker ranks
+prospects by their expected monetary value
 (Allais 1957, who appraised exploration over the Algerian Sahara that way; Eidsvik, Mukerji and
 Bhattacharjya 2015, chapter 3). The other quantities are shown beside the value and are never
 weighed into one score with it: no published basis says how much a nat of divergence, a family
@@ -41,6 +44,7 @@ __all__ = [
     "DIVERGENCE_BASIS",
     "FAMILY_BASIS",
     "NULL_BASIS",
+    "OTHER_ORDERS",
     "PRIOR_FLAG_BASIS",
     "PRIOR_FLAG_WORDS",
     "RANK_BASIS",
@@ -57,17 +61,28 @@ __all__ = [
 ]
 
 RANK_BASIS = (
-    "Areas are ranked by the mean of their conditional value before drilling, highest first: "
-    "the expected after-tax value of a deposit of the types the deposit-hypotheses run ranks "
-    "there, mixed by their relative weights, as the deposit-value run ranks its own targets. A "
-    "risk-neutral decision maker ranks prospects by expected monetary value (Allais 1957, "
-    "Management Science 3(4), 285-347, appraising exploration over the Algerian Sahara; "
-    "Eidsvik, Mukerji and Bhattacharjya 2015, Value of Information in the Earth Sciences, "
-    "chapter 3), and the go rule's minimum value is a test on the same mean. Nothing else is "
-    "weighed into the order: the divergence, the families of evidence, the drill calculation's "
-    "targets, the holes' verdicts and the value of a hole's information are shown beside the "
-    "value, since no published basis prices them against it."
+    "Areas are ranked by the mean of their value before drilling with the chance of a deposit, "
+    "at the base rate the economic inputs decide by (base_rate), highest first: the expected "
+    "after-tax value of a deposit of the types the deposit-hypotheses run ranks there, each "
+    "type weighed by its relative weight times its chance of holding a deposit there (a "
+    "published deposit density over the area's ground), as the deposit-value run ranks its own "
+    "targets. A risk-neutral decision maker ranks prospects by expected monetary value (Allais "
+    "1957, Management Science 3(4), 285-347, appraising exploration over the Algerian Sahara "
+    "from deposits per km2 of explored ground; Eidsvik, Mukerji and Bhattacharjya 2015, Value "
+    "of Information in the Earth Sciences, chapter 3), and the go rule's minimum value is a test "
+    "on the same mean. The order at each base rate (rank_low, rank_high) and by the conditional "
+    "value, what the area would be worth if it held a deposit (rank_conditional), stand beside "
+    "it. Nothing else is weighed into the order: the divergence, the families of evidence, the "
+    "drill calculation's targets, the holes' verdicts and the value of a hole's information are "
+    "shown beside the value, since no published basis prices them against it."
 )
+#: The orders shown beside the ranking, by column: the value with the chance of a deposit at
+#: each base rate, and the conditional value.
+OTHER_ORDERS = {
+    "rank_low": "value_mean_usd_low",
+    "rank_high": "value_mean_usd_high",
+    "rank_conditional": "conditional_value_mean_usd",
+}
 TIE_BASIS = (
     "Judgement: areas of equal mean are ordered by the lower bound of P(economic), the go "
     "rule's own first test, then by licence and area name so the order is reproducible."
@@ -145,28 +160,35 @@ def leading_model(weights: Mapping[str, float], barren: str) -> str | None:
 
 
 def rank_areas(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """``rows`` with ``rank`` (1 the highest mean value) and ``rank_in_licence``; a row without
-    a finite ``value_mean_usd`` (its licence lacks a deposit-value run) has neither and follows
-    the ranked rows, in the order given."""
+    """``rows`` with ``rank`` (1 the highest mean value) and ``rank_in_licence``, and the place
+    of each row with the columns of ``OTHER_ORDERS`` in each of those orders; a row without a
+    finite ``value_mean_usd`` (its licence lacks a deposit-value run) has none and follows the
+    ranked rows, in the order given."""
 
-    def valued(row) -> bool:
-        number = row.get("value_mean_usd")
+    def valued(row, column: str = "value_mean_usd") -> bool:
+        number = row.get(column)
         return number is not None and math.isfinite(float(number))
 
-    ranked = sorted(
-        (dict(row) for row in rows if valued(row)),
-        key=lambda row: (
-            -float(row["value_mean_usd"]),
-            -float(row.get("p_economic_low") or 0.0),
-            str(row["licence"]),
-            str(row["area"]),
-        ),
-    )
+    def order(found, column: str):
+        return sorted(
+            (row for row in found if valued(row, column)),
+            key=lambda row: (
+                -float(row[column]),
+                -float(row.get("p_economic_low") or 0.0),
+                str(row["licence"]),
+                str(row["area"]),
+            ),
+        )
+
+    ranked = order([dict(row) for row in rows if valued(row)], "value_mean_usd")
     within: Counter[str] = Counter()
     for place, row in enumerate(ranked, start=1):
         within[row["licence"]] += 1
         row["rank"] = place
         row["rank_in_licence"] = within[row["licence"]]
+    for name, column in OTHER_ORDERS.items():
+        for place, row in enumerate(order(ranked, column), start=1):
+            row[name] = place
     rest = [dict(row, rank=None, rank_in_licence=None) for row in rows if not valued(row)]
     return ranked + rest
 

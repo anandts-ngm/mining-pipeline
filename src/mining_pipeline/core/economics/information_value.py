@@ -7,8 +7,13 @@ made once the hole's result is known than now, averaged over the results the hol
 - **Targets and their value.** A target is an area or a body of a deposit-hypotheses run, valued
   by ``interpretation.deposit-value``: each deposit type has its relative weight (the run's
   posterior under the catalogue's drafted likelihoods), the mean value of a deposit of that type
-  at this target and the share of its draws that pay (``TargetEconomics``). A target's value is
-  the weighted mean, and the owner's go rule (``deposit_value.Decision``) decides it.
+  at this target, the share of its draws that pay and the chance that the target holds a deposit
+  of the type given that the type explains it (``TargetEconomics``, at one base rate). A
+  target's value is the weighted mean of each type's value times that chance, and the owner's go
+  rule (``deposit_value.Decision``) decides it on that value and the weighted share paying
+  (``deposit_value.decision_row``). A hole reads which type explains the target, not whether a
+  deposit is there, so the chance moves with no result: what a hole can change is the mix of
+  types, and through it the value.
 - **What a hole would show.** A hole that crosses a target logs the kinds of evidence a drilled
   hole shows, as ``drilling.deposit-check`` reads them (``hole_readings``): host rock, whether it
   is inside an intrusion, logged magnetite and sulphides, the alteration of each mineral system
@@ -68,7 +73,7 @@ from __future__ import annotations
 import math
 import zlib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -134,7 +139,10 @@ class TargetEconomics:
 
     ``observed`` names the evidence its deposit-hypotheses run observed at it, which its weights
     therefore hold, and ``selected`` the kind of evidence a body was drawn for with the levels
-    that implies (``deposit_sources.SELECTED_BY``; empty for an area)."""
+    that implies (``deposit_sources.SELECTED_BY``; empty for an area). ``existence`` is each
+    type's chance of holding a deposit at the target given that it explains it
+    (``deposit_value.existence_given_type``, at one base rate); a type it does not name holds a
+    full deposit, as the conditional value counts it."""
 
     key: str
     kind: str
@@ -145,13 +153,17 @@ class TargetEconomics:
     decision: str
     observed: frozenset[str]
     selected: Mapping[str, tuple[str, ...]]
+    existence: Mapping[str, float] = field(default_factory=dict)
 
     def row(self, weights: np.ndarray, keys: Sequence[str]) -> dict[str, np.ndarray]:
-        """The target's value, its lower probability of being economic and the weight of the
-        types not valued under ``weights`` (one row of relative weights per result, over
-        ``keys``), as ``deposit_value.target_value`` computes them."""
+        """The target's value with the chance of a deposit, its lower probability of being
+        economic and the weight of the types not valued under ``weights`` (one row of relative
+        weights per result, over ``keys``), as ``deposit_value.target_value`` computes them and
+        ``deposit_value.decision_row`` hands them to the go rule."""
 
-        value = np.array([self.value_given_type.get(key, 0.0) for key in keys])
+        value = np.array(
+            [self.value_given_type.get(key, 0.0) * self.existence.get(key, 1.0) for key in keys]
+        )
         paying = np.array([self.paying_given_type.get(key, 0.0) for key in keys])
         open_ = np.array([key in self.not_valued for key in keys], dtype=float)
         return {

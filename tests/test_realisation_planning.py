@@ -1094,13 +1094,16 @@ def test_a_contingent_plan_is_drawn_from_the_searched_designs_and_written_beside
         widths = realisation_widths(model, row, region, designs["search"])
         assert model.weights @ widths == pytest.approx(row["expected_true_width_m"])
 
-    # With the link, each realisation is worth its type's mean draw where it holds the target.
+    # With the link, each realisation is worth its type's mean draw times its chance of holding
+    # a deposit where it holds the target: the skarn holds one surely at the base rate of record
+    # and half the time at the other.
     draws = pd.DataFrame({"value_usd": [0.0, 300e6, 500e6, 0.0]})
+    sure = {"low": 1.0, "high": 0.5}
     link = SimpleNamespace(
         block=SimpleNamespace(value_run="value", economics="on"),
         valuations={
-            "skarn": TypeValuation("valued", "open_pit", draws),
-            "vein": TypeValuation("not valued"),
+            "skarn": TypeValuation("valued", "open_pit", draws, sure),
+            "vein": TypeValuation("not valued", existence=sure),
         },
     )
     inputs = pd.DataFrame(
@@ -1119,6 +1122,7 @@ def test_a_contingent_plan_is_drawn_from_the_searched_designs_and_written_beside
         run_id="value-run",
         economic_inputs=inputs,
         decision_rule=lambda: rule,
+        base_rate=lambda: "low",
         facts={"economics": {"unconfirmed": ["prices.Cu"]}},
     )
     monkeypatch.setattr(deposit_value, "read_results", lambda folder: value_run)
@@ -1165,6 +1169,15 @@ def test_a_contingent_plan_is_drawn_from_the_searched_designs_and_written_beside
     assert economics["types_counted_worth_nothing"] == {"vein": pytest.approx(0.5, abs=0.05)}
     assert economics["values"]["designs"] == len(values)
     assert economics["economic_plan"]["first_hole"] == economic["first_hole"]
+    # The plan and the values of record are at the base rate of record; each base rate's
+    # values stand beside them, the skarn holding a deposit half the time at the high one.
+    assert economics["base_rate"] == "low"
+    by_rate = economics["now_by_base_rate"]
+    assert by_rate["low"] == economics["now"]
+    assert by_rate["high"]["value_mean_usd"] == pytest.approx(50e6)
+    assert (values["value_of_information_usd_low"] == values["value_of_information_usd"]).all()
+    assert {"value_of_information_usd_high", "net_value_usd_high"} <= set(values.columns)
+    assert economics["existence_given_type"]["skarn"] == sure
 
     # With the link's economics off the run is what it is without the link: one plan on the
     # search's score, and no value read or written.

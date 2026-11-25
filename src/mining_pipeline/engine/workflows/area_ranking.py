@@ -188,14 +188,27 @@ class _Licence:
     outlines: list[tuple[str, str, Any, int]] = field(default_factory=list)
 
 
-#: The value run's columns an area's row repeats.
+#: The value run's columns an area's row repeats: the value and decision of record (with the
+#: chance of a deposit at the base rate the run decides by), those at each base rate, the
+#: conditional value and decision, and the shares of the relative weight the go rule's floors
+#: read.
 VALUE_COLUMNS = (
     "decision",
     "decision_basis",
+    "base_rate",
     "value_mean_usd",
     "value_p10_usd",
     "value_p50_usd",
     "value_p90_usd",
+    "p_deposit",
+    "decision_low",
+    "value_mean_usd_low",
+    "p_deposit_low",
+    "decision_high",
+    "value_mean_usd_high",
+    "p_deposit_high",
+    "conditional_decision",
+    "conditional_value_mean_usd",
     "p_economic_low",
     "p_economic_high",
     "weight_not_valued",
@@ -281,6 +294,9 @@ def _licence_rows(
         )
         lacks_here = [] if value is not None else [LACKS["value"][0]]
         if value is not None:
+            # A run valued before the chance of a deposit holds conditional values alone, which
+            # would rank on another basis than the rest.
+            value.base_rate()
             target = value.targets[
                 (value.targets["kind"] == "area") & (value.targets["target"] == area)
             ]

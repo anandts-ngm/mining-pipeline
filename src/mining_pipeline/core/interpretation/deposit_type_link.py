@@ -15,8 +15,10 @@ catalogue row summed over the group's levels (:class:`target_model.DepositTypes`
 source's own group shares are the types' mixture of these rows, the options are drawn as often
 over all realisations as without the link; what changes is that they now go with a type.
 
-Where the link's economics is on (``economics``, the processing standard's default), every
-realisation also holds one deposit of its type, drawn from the draws of the
+Where the link's economics is on (``economics``, the processing standard's default), a
+realisation of a deposit type also holds a deposit of its type with the type's chance of
+holding one at the linked target, at the value run's base rate of record (the deposit-value
+run's ``existence_given_type_<rate>``), drawn from the draws of the
 ``interpretation.deposit-value`` run the link names, which valued the same deposit-hypotheses
 run (:func:`realisation_deposits`). Its value is that draw's value at the linked target's mining
 method, nothing for a type without commodities, and nothing, recorded as not valued, for a type
@@ -66,12 +68,16 @@ __all__ = [
 DRAW_COLUMNS = ("type", "method", "draw", "grade_tonnage_model", "tonnage_mt", "value_usd")
 #: What a realisation's deposit is worth, as the records state it.
 VALUE_RULE = (
-    "Each realisation holds one deposit of its deposit type: a draw of the deposit-value run, "
-    "drawn from one of the type's grade-tonnage models and valued as a mine by the type's mining "
-    "method at the linked target, worth its after-tax net present value at the decision where "
-    "positive and nothing otherwise. A type without commodities is worth nothing; a type the "
-    "value run does not value (valued: not valued) is counted as worth nothing, as the value run "
-    "counts it, so a mean over the realisations is a lower bound by its share."
+    "A realisation of a deposit type holds a deposit of the type with the type's chance of "
+    "holding one at the linked target given that the type explains it (the deposit-value run's "
+    "existence_given_type at its base rate of record: a published deposit density over the "
+    "target's ground, over the type's prior), and otherwise none (holds_deposit). The deposit is "
+    "a draw of the deposit-value run, drawn from one of the type's grade-tonnage models and "
+    "valued as a mine by the type's mining method at the linked target, worth its after-tax net "
+    "present value at the decision where positive and nothing otherwise. A type without "
+    "commodities is worth nothing; a type the value run does not value (valued: not valued) is "
+    "counted as worth nothing, as the value run counts it, so a mean over the realisations is a "
+    "lower bound by its share."
 )
 #: How a realisation holds the target in a target volume, as the records state it.
 HELD_RULE = (
@@ -150,11 +156,22 @@ class DepositTypeLink(Contract):
 class TypeValuation:
     """How the value run values a deposit of one type at the linked target: ``valued``,
     ``worthless`` (no commodities) or ``not valued`` (no grade-tonnage model), the mining method
-    it is valued by and the run's draws of it by that method (``DRAW_COLUMNS``)."""
+    it is valued by, the run's draws of it by that method (``DRAW_COLUMNS``), and its chance of
+    holding a deposit at the target given that it explains it, by base rate (``existence``,
+    empty for a worthless type)."""
 
     valued: str
     method: str | None = None
     draws: pd.DataFrame | None = None
+    existence: Mapping[str, float] = dataclasses.field(default_factory=dict)
+
+    def held(self, base_rate: str | None) -> float:
+        """The chance that a realisation of the type holds a deposit, at ``base_rate``: none for
+        a worthless type, and a whole deposit where no base rate is given."""
+
+        if self.valued == "worthless":
+            return 0.0
+        return 1.0 if base_rate is None else float(self.existence[base_rate])
 
     def __post_init__(self) -> None:
         if self.valued not in ("valued", "worthless", "not valued"):
@@ -166,8 +183,9 @@ class TypeValuation:
 @dataclass(frozen=True)
 class LinkedTypes:
     """A resolved link: the block, the runs it read (no value run with economics off), the
-    types with how each linked source follows them, and how each type is valued (none with
-    economics off)."""
+    types with how each linked source follows them, how each type is valued (none with
+    economics off) and the value run's base rate of record (``base_rate``, none with economics
+    off), at which a realisation holds a deposit."""
 
     block: DepositTypeLink
     hypotheses_run: str
@@ -175,6 +193,7 @@ class LinkedTypes:
     barren: str
     types: DepositTypes
     valuations: Mapping[str, TypeValuation]
+    base_rate: str | None = None
 
     def record(self) -> dict[str, Any]:
         """The link as the run records it."""
@@ -209,9 +228,11 @@ class LinkedTypes:
                     "valued": item.valued,
                     "method": item.method,
                     "draws": 0 if item.draws is None else len(item.draws),
+                    "existence_given_type": dict(item.existence),
                 }
                 for kind, item in self.valuations.items()
             },
+            "base_rate": self.base_rate,
             "basis": self.block.basis,
         }
 
@@ -341,10 +362,12 @@ def linked_types(
     *,
     hypotheses_run: str,
     value_run: str | None,
+    base_rate: str | None = None,
 ) -> LinkedTypes:
     """The link resolved against the licence's compiled hypotheses (``compiled``), the linked
     target's relative ``weights`` and the value run's ``valuations`` of its types, which every
-    type must have unless no value run was read (``value_run`` ``None``, economics off).
+    type must have unless no value run was read (``value_run`` ``None``, economics off), and
+    the value run's base rate of record (``base_rate``).
 
     Each linked source's group probability under a type is the type's catalogue row for the
     source's kind summed over the levels the group stands for. A kind the catalogue does not
@@ -387,25 +410,34 @@ def linked_types(
         barren=compiled.barren,
         types=DepositTypes(names, np.array([prior[kind] for kind in names]), linked),
         valuations={kind: valuations[kind] for kind in names if kind in valuations},
+        base_rate=base_rate,
     )
 
 
 def realisation_deposits(
-    kinds: np.ndarray, names: Sequence[str], valuations: Mapping[str, TypeValuation], rng
+    kinds: np.ndarray,
+    names: Sequence[str],
+    valuations: Mapping[str, TypeValuation],
+    rng,
+    base_rate: str | None = None,
 ) -> pd.DataFrame:
-    """One deposit per realisation, of its type (``kinds`` indexes ``names``).
+    """One deposit or none per realisation, of its type (``kinds`` indexes ``names``).
 
-    A valued type's realisations take draws of the value run, each a deposit drawn from one of
-    the type's grade-tonnage models and valued as a mine by the type's method at the target,
-    without repeating a draw while the run has enough of them; a worthless or unvalued type's
-    are worth nothing. The draws are taken in the order of ``names`` from ``rng``, so a seed
-    repeats them."""
+    A realisation holds a deposit with its type's chance at ``base_rate``
+    (``TypeValuation.held``: a whole deposit where none is given, never for a worthless type),
+    drawn after the deposits so that leaving the chance out changes no draw. A valued type's
+    deposits are draws of the value run, each drawn from one of the type's grade-tonnage models
+    and valued as a mine by the type's method at the target, without repeating a draw while the
+    run has enough of them; a realisation holding none, or of an unvalued type, is worth
+    nothing. The draws are taken in the order of ``names`` from ``rng``, so a seed repeats
+    them."""
 
     count = len(kinds)
     frame = pd.DataFrame(
         {
             "deposit_type": [names[k] for k in kinds],
             "valued": "",
+            "holds_deposit": False,
             "method": None,
             "grade_tonnage_model": None,
             "draw": pd.array([pd.NA] * count, dtype="Int64"),
@@ -427,6 +459,17 @@ def realisation_deposits(
         frame.loc[rows, "draw"] = chosen["draw"].to_numpy()
         frame.loc[rows, "tonnage_mt"] = chosen["tonnage_mt"].to_numpy(float)
         frame.loc[rows, "value_usd"] = chosen["value_usd"].to_numpy(float)
+    for k, name in enumerate(names):
+        rows = np.flatnonzero(np.asarray(kinds) == k)
+        if not rows.size:
+            continue
+        held = rng.random(rows.size) < valuations[name].held(base_rate)
+        frame.loc[rows, "holds_deposit"] = held
+        empty = rows[~held]
+        frame.loc[empty, ["method", "grade_tonnage_model"]] = None
+        frame.loc[empty, "draw"] = pd.NA
+        frame.loc[empty, "tonnage_mt"] = np.nan
+        frame.loc[empty, "value_usd"] = 0.0
     return frame
 
 

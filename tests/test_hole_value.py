@@ -18,7 +18,7 @@ from mining_pipeline.core.economics.deposit_value import Decision
 from mining_pipeline.core.economics.mine_economics import MineEconomics
 from mining_pipeline.core.interpretation.deposit_models import load_licence
 from tests.helpers import deposit_runs
-from tests.test_deposit_value import PRIORS, _sourced, economics_document
+from tests.test_deposit_value import PRIORS, _sourced, certain, economics_document
 
 #: The go rule's minimum value: the porphyry ground is worth more, the open ground and its body
 #: somewhat less, the barren ground far less, each valued at the decision (about USD 408 million
@@ -37,8 +37,16 @@ TARGETS = [
 ]  # fmt: skip
 
 
-def _economics(drilling: bool = True, minimum_value: float = MINIMUM_VALUE) -> dict:
+def _economics(
+    drilling: bool = True, minimum_value: float = MINIMUM_VALUE, sure: bool = True
+) -> dict:
+    """The test's economic inputs; with ``sure`` every target holds a deposit of every type that
+    explains it, so the values are the conditional ones and the tests of what a hole learns
+    read as they did before the chance of a deposit entered the value."""
+
     document = economics_document()
+    if sure:
+        certain(document)
     document["decision"]["minimum_value_usd"] = _sourced(minimum_value)
     if drilling:
         document["drilling"] = {
@@ -194,9 +202,10 @@ def _inputs(
     drilling: bool = True,
     minimum_value: float = MINIMUM_VALUE,
     selected=None,
+    sure: bool = True,
 ):
     """A deposit-hypotheses run, its valuation, a drill calculation and a hole-value
-    specification."""
+    specification (``sure``: every target holds a deposit of each type that explains it)."""
 
     from mining_pipeline.engine.workflows.deposit_value import execute as value
 
@@ -204,7 +213,7 @@ def _inputs(
     licence = deposit_runs.licence(tmp_path, PRIORS, catalogue)
     hypotheses = deposit_runs.hypotheses_run(tmp_path / "hypotheses", licence, TARGETS, selected)
     economics = tmp_path / "mine_economics.json"
-    economics.write_text(json.dumps(_economics(drilling, minimum_value)), encoding="utf-8")
+    economics.write_text(json.dumps(_economics(drilling, minimum_value, sure)), encoding="utf-8")
     spec = {
         "project": "Test licence",
         "epsg": deposit_runs.EPSG,
@@ -690,6 +699,51 @@ def test_every_candidate_is_classed_and_ranked_by_what_it_would_learn_less_its_c
     assert crossings["bodies_without_cells"] == ["open body"]
     assert (crossings["read_by_cells"], crossings["read_by_prism"]) == (0, 2)
     assert "except those that record none (open body)" in summary
+
+
+def test_holes_are_valued_and_classed_at_each_base_rate_with_the_chance_of_a_deposit(tmp_path):
+    """With published deposit densities a target holds a deposit only with its chance, so the
+    porphyry ground that TH-01 tests, a go where every type holds a deposit, is worth less than
+    the minimum at either base rate: explored further, never drilled for a resource. The class
+    and value of record are those at the low base rate, the high one's beside them."""
+
+    for name in ("sure", "rates"):
+        (tmp_path / name).mkdir()
+    _result, sure = _run(tmp_path / "sure")
+    _result, holes = _run(tmp_path / "rates", sure=False)
+    first, surely = holes.loc["TH-01"], sure.loc["TH-01"]
+    assert surely["hole_class"] == "resource" and surely["target_decision"] == "go"
+    for rate in ("low", "high"):
+        assert first[f"target_decision_{rate}"] == "undecided"
+        assert first[f"hole_class_{rate}"] != "resource"
+        assert first[f"target_value_mean_usd_{rate}"] < surely["target_value_mean_usd"] / 10
+    assert first["target_value_mean_usd_low"] <= first["target_value_mean_usd_high"]
+    assert (holes["hole_class"] == holes["hole_class_low"]).all()
+    assert holes["value_of_information_usd"].to_numpy() == pytest.approx(
+        holes["value_of_information_usd_low"].to_numpy()
+    )
+    targets = pd.read_csv(tmp_path / "rates" / "out" / "Target_Information.csv")
+    assert {"decision_low", "decision_high", "value_mean_usd_low", "value_mean_usd_high"} <= set(
+        targets.columns
+    )
+    folder = tmp_path / "rates" / "out"
+    facts = json.loads((folder / "Hole_Value_Facts.json").read_text(encoding="utf-8"))
+    assert facts["base_rate"] == "low" and facts["existence"]["decided_by"]["value"] == "low"
+    summary = (folder / "Hole_Value_Summary.md").read_text(encoding="utf-8")
+    assert "Classes, values and ranks of record are at the low base rate" in summary
+    assert "not whether a deposit is there" in facts["qualification"]
+
+
+def test_a_value_run_made_before_the_chance_of_a_deposit_is_refused(tmp_path):
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    spec, inputs = _inputs(tmp_path)
+    facts_file = next((inputs["value_run"] / "package").glob("*_Deposit_Value_Facts.json"))
+    facts = json.loads(facts_file.read_text(encoding="utf-8"))
+    del facts["settings"]["existence"]
+    facts_file.write_text(json.dumps(facts), encoding="utf-8")
+    with pytest.raises(ValueError, match="value its targets again"):
+        execute(spec, tmp_path / "out", **inputs)
 
 
 def test_a_planned_hole_tests_a_body_only_where_its_interval_passes_through_its_cells():

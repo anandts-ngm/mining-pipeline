@@ -56,12 +56,36 @@ def _taylor() -> dict:
     return {"coefficient": _sourced(0.014), "exponent": _sourced(0.75), "unit": "t/d"}
 
 
+def _rates(low: float, high: float, reach_km: float) -> dict:
+    return {"low": _sourced(low), "high": _sourced(high), "reach_km": _sourced(reach_km)}
+
+
+#: The test's deposit densities: every deposit type of ``PRIORS`` holds a deposit somewhere, the
+#: porphyry rarely (its deposits large), the vein and the gold more often.
+DENSITIES = {
+    "porphyry_cu_mo": _rates(4e-5, 3.5e-4, 1.0),
+    "polymetallic_vein": _rates(0.0033, 0.04, 0.25),
+    "intrusion_related_gold": _rates(4e-5, 3.5e-4, 1.0),
+}
+
+
+def certain(document: dict) -> dict:
+    """``document`` with every deposit density so high that each test target holds a deposit of
+    every type that explains it, so its values are the conditional ones: for tests of what the
+    chance of a deposit does not change."""
+
+    document["existence"]["densities"] = {
+        key: _rates(1e3, 1e3, 1.0) for key in document["existence"]["densities"]
+    }
+    return document
+
+
 def economics_document() -> dict:
     method = {"value": "open_pit", "source": "test", "review": "confirmed"}
     deep = {"value": "underground_bulk", "source": "test", "review": "confirmed"}
     stoped = {"value": "underground_selective", "source": "test", "review": "confirmed"}
     return {
-        "schema": "mining-pipeline.mine-economics.v2",
+        "schema": "mining-pipeline.mine-economics.v3",
         "status": "test",
         "currency": "USD",
         "prices": {
@@ -127,6 +151,10 @@ def economics_document() -> dict:
             "margin": _sourced(0.05),
             "exploration_floor": _sourced(0.1),
             "minimum_value_usd": _sourced(1e8),
+        },
+        "existence": {
+            "decided_by": {"value": "low", "source": "test", "review": "proposed"},
+            "densities": copy.deepcopy(DENSITIES),
         },
         "deposit_models": {
             "porphyry_cu_mo": {
@@ -512,6 +540,26 @@ def _broken(change):
             _broken(lambda d: d["finance"]["income_tax"]["brackets"].reverse()),
             "start at an income of 0",
         ),
+        (_broken(lambda d: d.pop("existence")), "existence"),
+        (
+            _broken(lambda d: d["existence"]["densities"]["porphyry_cu_mo"]["low"].pop("source")),
+            "source",
+        ),
+        (
+            _broken(
+                lambda d: d["existence"]["densities"]["porphyry_cu_mo"]["low"].update(value=1.0)
+            ),
+            "low deposit density must not exceed its high one",
+        ),
+        (
+            _broken(
+                lambda d: d["existence"]["densities"]["porphyry_cu_mo"]["high"].update(value=0.0)
+            ),
+            "positive",
+        ),
+        (_broken(lambda d: d["existence"]["densities"]["porphyry_cu_mo"].pop("reach_km")), "reach"),
+        (_broken(lambda d: d["existence"]["decided_by"].update(value="median")), "decided_by"),
+        (_broken(lambda d: d.update(schema="mining-pipeline.mine-economics.v2")), "schema"),
     ],
 )
 def test_unsourced_or_malformed_economic_inputs_are_refused(document, message):
@@ -568,6 +616,71 @@ def test_a_target_mixes_its_types_and_bounds_what_the_unvalued_types_leave_open(
     assert row["value_mean_usd"] == pytest.approx(0.4 * pit.value_usd["open_pit"].mean())
     # Six tenths of the mixture is worth nothing, so its median is zero.
     assert row["value_p50_usd"] == 0.0 and row["value_p90_usd"] > 0
+    assert row["p_deposit"] == pytest.approx(0.65) and row["weight_no_deposit"] == 0.0
+
+
+def test_a_target_holds_a_deposit_at_the_base_rate_over_its_ground_moved_by_its_evidence():
+    import math
+
+    # The ground a deposit's counted point may lie in is the outline grown by the type's reach:
+    # a square kilometre grown by 250 m.
+    ground = value.reach_area_km2(box(0, 0, 1000, 1000), 0.25)
+    assert ground == pytest.approx(1 + 4 * 0.25 + math.pi * 0.25**2, rel=1e-3)
+    # The deposits fall as a Poisson process, so the ground holds at least one with chance
+    # 1 - exp(-density x area), a larger chance on larger ground.
+    assert value.existence_chance(0.01, 10.0) == pytest.approx(1 - math.exp(-0.1))
+    assert value.existence_chance(0.01, 20.0) > value.existence_chance(0.01, 10.0)
+    assert value.existence_chance(4e-5, 0.0) == 0.0
+    # Given the type, the chance is the base rate over the type's prior, at most one: with no
+    # evidence (weight = prior) the target holds a deposit at the base rate itself.
+    assert value.existence_given_type(0.02, 0.1) == pytest.approx(0.2)
+    assert 0.1 * value.existence_given_type(0.02, 0.1) == pytest.approx(0.02)
+    assert value.existence_given_type(0.5, 0.1) == 1.0
+    assert value.existence_given_type(0.5, 0.0) == 0.0
+
+
+def test_each_type_weighs_its_weight_times_its_chance_and_the_rule_reads_the_value_with_it():
+    library = grade_tonnage_from(deposit_runs.grade_tonnage_document())
+    economics = MineEconomics.model_validate(economics_document())
+    pit = value.value_type(
+        "porphyry_cu_mo", [library.models["porphyry_cu_mo_2008"]], economics, count=5_000, seed=3
+    )
+    types, worthless = {"porphyry_cu_mo": pit}, {"barren_lithology"}
+    weights = {"porphyry_cu_mo": 0.7, "intrusion_related_gold": 0.05, "barren_lithology": 0.25}
+
+    def method(key: str) -> str:
+        return "open_pit"
+
+    conditional = value.target_value(weights, types, worthless, method)
+    chances = {"porphyry_cu_mo": 0.01, "intrusion_related_gold": 0.2}
+    row = value.target_value(weights, types, worthless, method, chances)
+    p_pays = pit.summary("open_pit")["p_economic"]
+    assert row["value_mean_usd"] == pytest.approx(0.7 * 0.01 * pit.value_usd["open_pit"].mean())
+    assert row["p_economic_low"] == pytest.approx(0.7 * 0.01 * p_pays)
+    assert row["p_economic_high"] == pytest.approx(0.7 * 0.01 * p_pays + 0.05 * 0.2)
+    assert row["p_deposit"] == pytest.approx(0.007 + 0.01)
+    assert row["weight_no_deposit"] == pytest.approx(0.7 * 0.99 + 0.05 * 0.8)
+    # Almost all of the mixture now holds no deposit, so even its P90 is nothing.
+    assert row["value_p90_usd"] == 0.0 < conditional["value_p90_usd"]
+    with pytest.raises(ValueError, match="no chance of holding a deposit"):
+        value.target_value(weights, types, worthless, method, {"porphyry_cu_mo": 0.1})
+    # The go rule's floors read the mix of types (the conditional shares); its minimum value
+    # reads the value with the chance of a deposit. A go on the conditional value whose value
+    # with the chance falls below the minimum is explored further, not drilled for a resource.
+    rule = value.Decision(0.2, 0.05, 0.1, 1e8)
+    judged = value.decision_row(conditional, row)
+    assert judged == {
+        "p_economic_low": conditional["p_economic_low"],
+        "weight_not_valued": conditional["weight_not_valued"],
+        "value_mean_usd": row["value_mean_usd"],
+    }
+    assert rule(conditional) == "go"
+    assert rule.judge(judged) == (
+        "undecided",
+        "P(economic) at or above the go floor 0.25, mean below the minimum",
+    )
+    certainly = value.target_value(weights, types, worthless, method, dict.fromkeys(chances, 1.0))
+    assert certainly["value_mean_usd"] == pytest.approx(conditional["value_mean_usd"])
 
 
 def test_a_go_needs_the_resource_floor_and_its_margin_and_the_band_below_stays_undecided():
@@ -689,8 +802,25 @@ def test_every_area_and_body_of_the_run_is_valued_and_ranked(tmp_path):
         "polymetallic_replacement",
     ]
     summary = (folder / f"{STEM}_Summary.md").read_text(encoding="utf-8")
-    assert "Conditional value" in summary and "Intrusion-related gold" in summary
+    assert "value before drilling" in summary and "Intrusion-related gold" in summary
+    assert "conditional value" in summary and "## The chance of a deposit" in summary
     assert "exploration band, at least 0.1 and below 0.25" in summary
+    # Every value and decision is written at each base rate and as the conditional one, and
+    # the value of record is the one at the base rate the economic inputs decide by.
+    for column in ("decision", "value_mean_usd", "p_deposit", "p_economic_deposit"):
+        assert {f"{column}_low", f"{column}_high"} <= set(areas.columns)
+    assert {"conditional_decision", "conditional_value_mean_usd", "conditional_rank"} <= set(
+        areas.columns
+    )
+    assert set(areas["base_rate"]) == {"low"}
+    assert (areas["value_mean_usd"] == areas["value_mean_usd_low"]).all()
+    assert (areas["decision"] == areas["decision_low"]).all()
+    assert (areas["value_mean_usd_low"] <= areas["value_mean_usd_high"]).all()
+    assert (areas["value_mean_usd_high"] <= areas["conditional_value_mean_usd"]).all()
+    assert facts["existence"]["decided_by"] == "low"
+    assert "1 - exp(-D x A)" in facts["existence"]["rule"]
+    assert "priors.barren.minimum" in facts["existence"]["barren_floor"]
+    assert "existence.densities.porphyry_cu_mo.low" in set(inputs["input"])
     assert result["status"] == facts["status"]
     # The types read as relative weights and Bayes factors against barren ground, as the
     # deposit-hypotheses run presents them, and P(economic) says what it is computed over.
@@ -743,13 +873,23 @@ def test_ground_with_no_evidence_keeps_its_priors_and_is_not_a_go(tmp_path):
     assert dict(zip(kinds["type"], kinds["relative_weight"], strict=True)) == pytest.approx(PRIORS)
     areas = pd.read_csv(tables / "area_values.csv").set_index("target")
     area = areas.loc["Untested"]
-    # The priors alone are worth more than the minimum and clear the exploration floor, so a
-    # single floor there would call ground nobody has looked at a resource target. The resource
-    # floor and its margin keep it undecided.
-    assert area["value_mean_usd"] >= 1e8
+    # The priors alone are worth more than the minimum conditionally and clear the exploration
+    # floor, so a single floor there would call ground nobody has looked at a resource target.
+    # The resource floor and its margin keep it undecided.
+    assert area["conditional_value_mean_usd"] >= 1e8
     assert 0.1 <= area["p_economic_low"] < 0.25
-    assert area["decision"] == "undecided"
-    assert "exploration band" in area["decision_basis"]
+    assert area["conditional_decision"] == "undecided"
+    assert "exploration band" in area["conditional_decision_basis"]
+    # With no evidence, its chance of holding a deposit of each type is the published base rate
+    # over its ground: the type's prior times the chance given the type.
+    deposits = kinds[kinds.type != "barren_lithology"]
+    for rate in ("low", "high"):
+        assert deposits[f"p_deposit_{rate}"].to_numpy() == pytest.approx(
+            deposits[f"deposit_chance_{rate}"].to_numpy()
+        )
+        assert area[f"p_deposit_{rate}"] == pytest.approx(deposits[f"p_deposit_{rate}"].sum())
+        assert area[f"decision_{rate}"] != "go"
+        assert area[f"value_mean_usd_{rate}"] < area["conditional_value_mean_usd"] / 10
 
 
 @pytest.mark.licence_config
@@ -858,6 +998,26 @@ def test_the_operation_binds_its_run_and_specification_and_writes_its_outputs(pr
     report = operation.qaqc(ctx)
     # Every economic input is a proposal, so the run carries a pending qualification.
     assert {item.decision for item in report.items} == {Decision.PASS, Decision.PENDING}
+
+
+def test_the_declared_economics_give_every_catalogue_deposit_type_two_cited_base_rates():
+    """Every catalogue type that could hold a deposit has a low and a high published deposit
+    density and a reach, each citing its source or labelled judgement, and the go rule decides
+    at the low one."""
+
+    from mining_pipeline.core.interpretation.deposit_models import load_catalogue
+
+    economics = load_economics(REAL_ECONOMICS)
+    catalogue, _library = load_catalogue(deposit_runs.CATALOGUE)
+    deposits = {key for key, model in catalogue.models.items() if model.model_dump()["commodities"]}
+    assert set(economics.existence.densities) == deposits
+    for rates in economics.existence.densities.values():
+        assert 0 < rates.low.value <= rates.high.value and rates.reach_km.value > 0
+        for item in (rates.low, rates.high, rates.reach_km):
+            assert "Singer" in item.source or "1640-A" in item.source, item.source
+            assert item.review == "proposed"
+    assert economics.existence.decided_by.value == "low"
+    assert "Judgement" in economics.existence.decided_by.source
 
 
 def test_the_declared_economics_value_every_catalogue_type_but_intrusion_related_gold():
