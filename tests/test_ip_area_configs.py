@@ -21,10 +21,10 @@ IP_RAW = PurePosixPath(
 )
 #: The lines each area config must find, and the folder below the raw collection holding them.
 AREA_LINES = {
-    "zuun": {f"ZN-L{number}": "." for number in range(1, 10)},
-    "khargant": {"HRG-1": "Harganat-IP", "HRG-2": "Harganat-IP"},
-    "sant": {"ST-L1": "Sant-IP", "ST-L2": "Sant-IP"},
-    "urtiin_gol": {"UT-LN1": ".", "UT-LN2": "."},
+    "zuun": {f"ZN-L{number}": "Zuun" for number in range(1, 10)},
+    "khargant": {"HRG-1": "Khargant", "HRG-2": "Khargant"},
+    "sant": {"ST-L1": "Sant", "ST-L2": "Sant"},
+    "urtiin_gol": {"UT-LN1": "Urtiin gol", "UT-LN2": "Urtiin gol"},
 }
 
 
@@ -143,7 +143,7 @@ def test_each_area_config_reads_only_its_own_ip_lines(tmp_path):
             folder = station_folder(raw / parent, line_id)
             readings = pole_pole_readings()
             _write_bin(folder / f"{line_id}.bin", readings)
-            if parent == "Harganat-IP":
+            if parent == "Khargant":
                 _write_bin(
                     folder / f"{line_id}_davtalt.bin", [remeasured(row) for row in readings[3:9]]
                 )

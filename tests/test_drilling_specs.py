@@ -94,7 +94,7 @@ def test_a_drill_specification_is_consistent(path):
             variant["overrides"].get("geophysics.ip.volume_models") == [] for variant in variants
         )
     for variant in variants:
-        changed = _with_overrides(spec, variant["overrides"])
+        changed = _varied(spec, variant["overrides"])
         variant_rebuilds(variant["overrides"])
         assert changed["geophysics"].get("ip", {}).get("member_doi", "member_sensitivity") in (
             MEMBER_DOI_CHOICES
@@ -114,7 +114,6 @@ def test_a_drill_specification_is_consistent(path):
     [
         ("nergui_undur_sant_targeting", 0.5),
         ("nergui_undur_khargant_targeting", 0.5),
-        ("nergui_undur_urtiin_gol_targeting", 0.0),
         ("nergui_undur_zuun_targeting", 0.0),
         ("nergui_undur_zn_l5_targeting", 0.0),
     ],
@@ -125,6 +124,20 @@ def test_only_the_sulphide_studies_weigh_a_target_the_magnetics_cannot_see(stem,
     )
     assert prior["non_magnetic"] == non_magnetic
     assert prior["direct"] == prior["halo"]
+
+
+@pytest.mark.licence_config
+def test_urtiin_gol_weighs_its_magnetic_readings_by_its_deposit_types():
+    """Urtiin Gol links its realisations to the deposit models (targets.deposit_types), so its
+    magnetic prior is the mixture its deposit-hypotheses run gives the area's types (the owner's
+    decision of 24 November 2026), not the even split of the studies above: every reading,
+    including a target the magnetics cannot see, keeps a share."""
+
+    spec = _spec("nergui_undur_urtiin_gol_targeting")
+    prior = magnetic_hypothesis_prior(spec["targets"]["sources"]["magnetics"]["hypothesis_prior"])
+    assert "deposit_types" in spec["targets"]
+    assert math.isclose(sum(prior.values()), 1.0, abs_tol=1e-9)
+    assert all(share > 0 for share in prior.values())
 
 
 #: The units of register input 13 (Nergui_undur_2026.gpkg) by code, with the class and age the
@@ -214,6 +227,16 @@ def test_the_zn_l5_study_reads_the_master_map_alone():
         assert names[classify_map_code(code, rules)] == expected, code
 
 
+def _varied(spec: dict, overrides: dict) -> dict:
+    """``spec`` as a sensitivity variant runs it: laid over the processing standard first, as
+    the calculation reads every specification (``read_specification``), so a variant may
+    change a value the specification leaves to the standard."""
+
+    from mining_pipeline.core.processing_standard import standard_specification
+
+    return _with_overrides(standard_specification("drilling.calculate", spec), overrides)
+
+
 def _spec(stem):
     return json.loads(next(path for path in SPECS if path.stem == stem).read_text(encoding="utf-8"))
 
@@ -234,7 +257,7 @@ SHALLOWEST_INCLINATION_DEG = 60.0
 def test_no_design_is_flatter_than_the_drillers_accept(stem):
     spec = _spec(stem)
     choices = [spec] + [
-        _with_overrides(spec, variant["overrides"])
+        _varied(spec, variant["overrides"])
         for variant in spec.get("sensitivity", {}).get("variants", [])
     ]
     for choice in choices:
@@ -386,7 +409,7 @@ def test_a_nudengiin_khar_target_needs_independent_evidence_to_coincide(stem):
     assert "holes" not in spec
     cutoff = spec["targets"]["belief_threshold"]
     choices = [spec] + [
-        _with_overrides(spec, variant["overrides"]) for variant in spec["sensitivity"]["variants"]
+        _varied(spec, variant["overrides"]) for variant in spec["sensitivity"]["variants"]
     ]
     for choice in choices:
         # A source commits at most its reliability to the target, and Dempster's rule never
@@ -440,7 +463,7 @@ def test_a_nudengiin_khar_target_needs_independent_evidence_to_coincide(stem):
     # variant that changes the linked magnetic prior unlinks them, as the link requires.
     link = spec["targets"]["deposit_types"]
     assert link["target"] == {"kind": "area", "name": area.replace("-", " ").title()}
-    assert re.search(r"/runs/nkh-deposit-value-\d{8}-r\d+/", link["value_run"])
+    assert re.search(r"/runs/nkh-deposit-value-(?:[a-z]+-)?\d{8}-r\d+/", link["value_run"])
     for variant in spec["sensitivity"]["variants"]:
         if "targets.sources.magnetics.hypothesis_prior" in variant["overrides"]:
             assert variant["overrides"]["targets.deposit_types"] is None, variant["name"]
