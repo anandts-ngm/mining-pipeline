@@ -56,7 +56,11 @@ def test_lines_inverted_side_by_side_reproduce_the_serial_sections(tmp_path, cap
         ) == (1, 2)
 
     # A run taken up again with another count finds the fits the workers checkpointed.
+    # Only the resumed run's records are judged: where INFO is already captured (a log level set
+    # by the command line or an earlier test in the same process), the serial run above has
+    # logged its own "computing" stages.
     caplog.set_level(logging.INFO, logger="mining_pipeline.core.ip.checkpoints")
+    caplog.clear()
     resumed = _sections(support, tmp_path / "pooled")
     stages = [record.getMessage() for record in caplog.records if "IP stage" in record.getMessage()]
     assert stages and all("loaded completed checkpoint" in message for message in stages)
