@@ -64,6 +64,10 @@ HOLE_COLUMNS = (
     "value_of_information_se_usd", "information_basis", "value_of_information_on_miss_usd",
     "types_at_overall_crossing_share", "hole_cost_usd", "net_value_of_information_usd",
     "hole_class", "rank", "holes_sharing_information_target",
+    "target_decision_low", "target_value_mean_usd_low", "value_of_information_usd_low",
+    "net_value_of_information_usd_low", "hole_class_low",
+    "target_decision_high", "target_value_mean_usd_high", "value_of_information_usd_high",
+    "net_value_of_information_usd_high", "hole_class_high",
 )  # fmt: skip
 TARGET_COLUMNS = (
     "target", "kind", "decision", "value_mean_usd", "value_p10_usd", "value_p90_usd",
@@ -73,16 +77,23 @@ TARGET_COLUMNS = (
     "value_mean_after_p50_usd", "value_mean_after_p90_usd", "largest_weight_drift", "kinds_read",
     "evidence_read", "draws", "holes_valued_on_it", "best_hole",
     "programme_value_of_information_usd", "programme_value_of_information_se_usd",
+    "decision_low", "value_mean_usd_low", "value_of_information_given_crossing_usd_low",
+    "programme_value_of_information_usd_low",
+    "decision_high", "value_mean_usd_high", "value_of_information_given_crossing_usd_high",
+    "programme_value_of_information_usd_high",
 )  # fmt: skip
 QUALIFICATION = (
-    "Value of information before drilling. Each target's value is the deposit-value run's "
-    "conditional value: what a deposit of each type its deposit-hypotheses run ranks would be "
-    "worth, each deposit drawn from the published USGS grade-tonnage models and valued as a "
-    "mine by its after-tax net present value at the decision to pursue the target (initial and "
-    "sustaining capital, operating costs, royalty and income tax, discounted at a real rate; "
-    "nothing where that value is not positive), mixed by the run's relative weights (its "
-    "posterior under the catalogue's drafted likelihoods and the licence's priors), which are "
-    "not probabilities of discovery. What a hole would learn is drawn from the same drafted "
+    "Value of information before drilling. Each target's value is the deposit-value run's value "
+    "with the chance of a deposit: each type that explains the target holds a deposit only with "
+    "the chance a published deposit density gives the target's ground (at a low and a high base "
+    "rate; the class and rank of record are at the base rate the value run decides by), and a "
+    "deposit is what it would be worth, drawn from the published USGS grade-tonnage models and "
+    "valued as a mine by its after-tax net present value at the decision to pursue the target "
+    "(initial and sustaining capital, operating costs, royalty and income tax, discounted at a "
+    "real rate; nothing where that value is not positive), the types mixed by the run's relative "
+    "weights (its posterior under the catalogue's drafted likelihoods and the licence's priors), "
+    "which are not probabilities of discovery. A hole reads which type explains its target, not "
+    "whether a deposit is there. What a hole would learn is drawn from the same drafted "
     "likelihoods for the kinds of evidence a drilled hole shows and its target has not already "
     "shown, and the share of plausible models in which the hole meets its target is the drill "
     "calculation's hit fraction (by deposit type where its realisations carry one), a "
@@ -99,8 +110,9 @@ QUALIFICATION_REALISED = (
     "realisations, as its economic contingent plan values a first hole. Each realisation is a "
     "deposit type drawn by the deposit-hypotheses run's relative weights (its posterior under "
     "the catalogue's drafted likelihoods and the licence's priors, not a probability of "
-    "discovery), worth, where it holds the target in a target volume, the mean conditional "
-    "value of a deposit of its type from the deposit-value run (each deposit drawn from the "
+    "discovery), worth, where it holds the target in a target volume, the mean value of a "
+    "deposit of its type from the deposit-value run times the type's chance of holding a "
+    "deposit at the target at the run's base rate of record (each deposit drawn from the "
     "published USGS grade-tonnage models and valued as a mine by its after-tax net present "
     "value at the decision to pursue the target, nothing where that is not positive); types "
     "the deposit-value run does not value count as worth nothing, so the values are lower "
@@ -191,6 +203,7 @@ def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFram
         ),
         qualification(facts),
         "",
+        *_rate_lines(facts, holes),
         *(_economics_lines(facts["economics"]) if realised else []),
         *(_no_hole_lines(facts["no_hole"]) if facts.get("no_hole") else []),
         f"Runs: drill calculation {facts['runs']['drill_run']}, deposit value "
@@ -283,6 +296,29 @@ def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFram
                 f"{_millions(row.programme_value_of_information_usd)}{best} |"
             )
     return "\n".join(lines) + "\n"
+
+
+def _rate_lines(facts: Mapping[str, Any], holes: pd.DataFrame) -> list[str]:
+    """The base rate the classes of record are taken at, and how many holes fall in each class
+    at each base rate the holes were valued at."""
+
+    from mining_pipeline.core.economics.information_value import CLASSES
+
+    base_rate = facts.get("base_rate")
+    if not base_rate:
+        return []
+    counted = [
+        f"at the {rate} base rate "
+        + ", ".join(f"{int((holes[column] == name).sum())} {name}" for name in CLASSES)
+        for rate in ("low", "high")
+        if (column := f"hole_class_{rate}") in holes
+    ]
+    return [
+        f"Classes, values and ranks of record are at the {base_rate} base rate"
+        + (": " + "; ".join(counted) if counted else "")
+        + ".",
+        "",
+    ]
 
 
 def _no_hole_lines(record: Mapping[str, Any]) -> list[str]:

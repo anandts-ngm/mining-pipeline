@@ -19,6 +19,13 @@ valuation decides by (``decision``). It holds no smelter terms or financing.
 
 It also declares what a drill hole costs (``drilling``), which the value of a hole's information
 is weighed against; the valuation itself does not read it.
+
+And it declares how often a target holds a deposit of each type at all (``existence``): two
+published deposit densities per type, a low and a high, in deposits per square kilometre of
+ground permissive for the type, with the distance within which a deposit counts as lying at a
+target, and which of the two the go rule decides by. The densities are the third part of the
+USGS three-part assessment (Singer 1993; Singer and Menzie 2010), the number of deposits, which
+stands between a deposit type and its grade-tonnage draws (``deposit_value.existence_chance``).
 """
 
 from __future__ import annotations
@@ -27,7 +34,7 @@ import itertools
 import math
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal
+from typing import ClassVar, Literal
 
 import numpy as np
 from pydantic import Field, field_validator, model_validator
@@ -35,15 +42,19 @@ from pydantic import Field, field_validator, model_validator
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
 
 __all__ = [
+    "BASE_RATES",
     "SCHEMA",
     "TROY_OUNCE_G",
     "Drilling",
+    "Existence",
     "GoRule",
     "MineEconomics",
     "load_economics",
 ]
 
-SCHEMA = "mining-pipeline.mine-economics.v2"
+SCHEMA = "mining-pipeline.mine-economics.v3"
+#: The two published deposit densities every value and decision is shown under.
+BASE_RATES = ("low", "high")
 #: Grams in a troy ounce, the unit gold and silver are priced in.
 TROY_OUNCE_G = 31.1034768
 METHODS = ("open_pit", "underground_bulk", "underground_selective")
@@ -319,8 +330,8 @@ class Finance(Contract):
 
 class GoRule(Contract):
     """The go/no-go thresholds (``deposit_value.Decision``), on the share of a target's relative
-    weight on deposits whose after-tax value is positive (P(economic)) and on its mean
-    conditional value.
+    weight on deposits whose after-tax value is positive (P(economic)) and on its mean value
+    with the chance that it holds a deposit at all (``Existence``).
 
     Drilling to define a resource commits more than exploring further, so it asks for stronger
     support: a target is a go (a resource target) only where P(economic) reaches
@@ -345,6 +356,57 @@ class GoRule(Contract):
         """The four thresholds as numbers, by name."""
 
         return {name: getattr(self, name).value for name in type(self).model_fields}
+
+
+class Density(Positive):
+    """Deposits of a type per square kilometre of ground permissive for it, counted in a
+    well-explored control area as the type's grade-tonnage model counts deposits."""
+
+    unit: ClassVar[str] = "deposits/km2"
+
+
+class Reach(Positive):
+    """How far from a target, in km, a deposit's counted location may lie and the deposit still
+    lie at the target: the deposits a density counts are points, while a deposit occupies
+    ground around its point."""
+
+    unit: ClassVar[str] = "km"
+
+
+class BaseRates(Contract):
+    """A deposit type's low and high published densities, and its reach."""
+
+    low: Density
+    high: Density
+    reach_km: Reach
+
+    @model_validator(mode="after")
+    def _ordered(self):
+        if self.low.value > self.high.value:
+            raise ValueError("a type's low deposit density must not exceed its high one")
+        return self
+
+
+class BaseRateChoice(Contract):
+    value: Literal["low", "high"]
+    source: str = Field(min_length=1)
+    review: Literal["proposed", "confirmed"]
+
+
+class Existence(Contract):
+    """How often a target holds a deposit of each type at all: each type's low and high
+    published deposit densities with its reach (``densities``, by deposit model), and which of
+    the two base rates the go rule decides by (``decided_by``); every value and decision is
+    shown under both."""
+
+    decided_by: BaseRateChoice
+    densities: dict[str, BaseRates] = Field(min_length=1)
+
+    def density(self, model: str, base_rate: str) -> float:
+        return getattr(self.densities[model], base_rate).value
+
+    def reach_km(self, model: str) -> float:
+        return self.densities[model].reach_km.value
 
 
 class Drilling(Contract):
@@ -380,13 +442,13 @@ class DepositEconomics(Contract):
 
 #: One declared input as ``values`` lists it: a number, a schedule or a choice, each with its
 #: source and review state.
-type Declared = Sourced | Surtax | IncomeTax | MethodChoice | RouteChoice
+type Declared = Sourced | Surtax | IncomeTax | MethodChoice | RouteChoice | BaseRateChoice
 
 
 class MineEconomics(Contract):
     """The declared economic inputs, as read and checked."""
 
-    schema_id: Literal["mining-pipeline.mine-economics.v2"] = Field(alias="schema")
+    schema_id: Literal["mining-pipeline.mine-economics.v3"] = Field(alias="schema")
     status: str = Field(min_length=1)
     currency: Literal["USD"]
     prices: dict[str, Price] = Field(min_length=1)
@@ -396,6 +458,7 @@ class MineEconomics(Contract):
     capital: Capital
     finance: Finance
     decision: GoRule
+    existence: Existence
     deposit_models: dict[str, DepositEconomics] = Field(min_length=1)
     #: Only the value of a drill hole's information reads the drilling costs
     #: (``require_drilling``), so a valuation runs without them.
@@ -418,6 +481,18 @@ class MineEconomics(Contract):
         if missing:
             raise ValueError(f"declare the capital of every processing route: {missing}")
         return self
+
+    def require_existence(self, models) -> None:
+        """Refuse deposit types (``models``, each holding a deposit when it holds the target)
+        without their deposit densities: no target is valued without the chance that it holds
+        a deposit at all."""
+
+        missing = sorted(set(models) - set(self.existence.densities))
+        if missing:
+            raise ValueError(
+                f"the economics declare no deposit densities (existence.densities) of {missing}, "
+                "so the chance that a target holds such a deposit at all is unknown"
+            )
 
     def require_drilling(self) -> Drilling:
         """The declared drilling costs; a hole is never costed by a default."""
@@ -486,6 +561,10 @@ class MineEconomics(Contract):
             found[f"finance.{name}"] = getattr(self.finance, name)
         for name in GoRule.model_fields:
             found[f"decision.{name}"] = getattr(self.decision, name)
+        found["existence.decided_by"] = self.existence.decided_by
+        for model, rates in self.existence.densities.items():
+            for name in ("low", "high", "reach_km"):
+                found[f"existence.densities.{model}.{name}"] = getattr(rates, name)
         return found
 
     def unconfirmed(self) -> list[str]:

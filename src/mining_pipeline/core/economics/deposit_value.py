@@ -43,6 +43,15 @@ library's ``no_model`` entry, as for intrusion-related gold) is counted as worth
 value and reported apart (``weight_not_valued``), so the value is a lower bound by that share. The
 probability of being economic is given as the bounds that share leaves; it is computed over the
 relative weights, so it holds only as far as the drafted likelihoods and the priors do.
+
+That mixture is the conditional value: what the target is worth if a type that explains its
+evidence brings a deposit of the type's grade-tonnage population with it. Most ground that a
+type's mineral system could occupy holds no such deposit, so the value with existence puts the
+third part of the USGS three-part assessment (Singer 1993; Singer and Menzie 2010) between the
+type and its draws: the chance that the target holds a deposit of the type at all
+(``existence_chance``, ``existence_given_type``), from a published deposit density, the target's
+size and the deposit's reach. Each type then weighs its relative weight times that chance, and
+the rest is the chance that no deposit lies there, worth nothing as barren ground is.
 """
 
 from __future__ import annotations
@@ -72,7 +81,11 @@ __all__ = [
     "Decision",
     "DepositDraws",
     "TypeValue",
+    "decision_row",
     "draw_deposits",
+    "existence_chance",
+    "existence_given_type",
+    "reach_area_km2",
     "target_value",
     "type_models",
     "value_type",
@@ -465,23 +478,85 @@ def _weighted_quantiles(
     return [float(values[order][np.searchsorted(cumulative, q)]) for q in quantiles]
 
 
+def reach_area_km2(outline, reach_km: float) -> float:
+    """The area, in km2, of a target's plan ``outline`` (in metres) grown by ``reach_km``: the
+    ground in which a deposit's counted location may lie with the deposit still at the target.
+    A density counts each deposit as one point, while the deposit occupies ground around it, so
+    a target smaller than a deposit could otherwise never be said to hold one."""
+
+    return float(outline.buffer(1000.0 * reach_km).area) / 1e6
+
+
+def existence_chance(density_per_km2: float, area_km2: float) -> float:
+    """The chance that ground of ``area_km2`` holds at least one deposit of a type found at
+    ``density_per_km2`` deposits per km2 of ground permissive for it: the deposits fall as a
+    Poisson process, as Allais (1957, Management Science 3, 285-345) first estimated them from
+    the deposits per km2 of explored ground (Singer et al. 2001, USGS Professional Paper
+    1640-A, p. A2), so the count is Poisson with mean density times area and the chance of at
+    least one is 1 - exp(-density x area)."""
+
+    return float(-math.expm1(-float(density_per_km2) * float(area_km2)))
+
+
+def existence_given_type(chance: float, prior: float) -> float:
+    """The chance that a target holds a deposit of a type, given that the type explains its
+    evidence: ``chance`` (``existence_chance`` over the target's ground) over the type's
+    licence ``prior``, at most one.
+
+    A deposit density counts deposits per km2 of ground permissive for the type, most of which
+    holds none, so it already counts the barren majority of such ground. The type's relative
+    weight starts at its prior, which also leaves most of the weight to barren ground; weight
+    times density would count barren ground twice, and ground with no evidence (its weights its
+    priors) would hold a deposit at the prior times the base rate instead of at the base rate.
+    Read as two chances before any of the target's evidence, the base rate is that the ground
+    holds a deposit of the type and the prior that it is a system of the type, and every
+    deposit lies in a system, so the chance of a deposit given the system is their ratio. A
+    target's chance of holding a deposit of the type is then its weight times this: the base
+    rate with no evidence, moved as the evidence moves the type's weight from its prior. Where
+    the base rate exceeds the prior, the licence holds systems of the type rarer than deposits
+    of it; the chance given the type is then one."""
+
+    if prior <= 0.0:
+        return 0.0
+    return min(1.0, float(chance) / float(prior))
+
+
 def target_value(
     weights: Mapping[str, float],
     types: Mapping[str, TypeValue],
     worthless: set[str],
     method_of: Callable[[str], str],
+    existence: Mapping[str, float] | None = None,
 ) -> dict[str, float]:
     """A target's value over its ranked types: ``weights`` its relative weight per type (the
     deposit-hypotheses run's posterior), ``types`` the valued types, ``worthless`` the types that
-    hold no deposit, and ``method_of`` the mining method of each valued type at this target."""
+    hold no deposit, and ``method_of`` the mining method of each valued type at this target.
 
-    valued = {key: p for key, p in weights.items() if key in types}
+    Without ``existence`` it is the conditional value: a type that explains the target holds a
+    full deposit of its grade-tonnage population. With it (each type other than ``worthless``
+    by its chance of holding a deposit given that it explains the target,
+    ``existence_given_type``) each type weighs its relative weight times that chance, and the
+    rest of its weight, the chance that no deposit lies there (``weight_no_deposit``), is worth
+    nothing as barren ground is."""
+
+    if existence is not None:
+        missing = sorted(key for key in weights if key not in worthless and key not in existence)
+        if missing:
+            raise ValueError(f"no chance of holding a deposit is given for the types {missing}")
+
+    def held(key: str) -> float:
+        return 1.0 if existence is None else float(existence[key])
+
+    valued = {key: p * held(key) for key, p in weights.items() if key in types}
     zero = sum(p for key, p in weights.items() if key in worthless)
-    not_valued = sum(p for key, p in weights.items() if key not in types and key not in worthless)
+    open_ = {key: p for key, p in weights.items() if key not in types and key not in worthless}
+    not_valued = sum(p * held(key) for key, p in open_.items())
+    absent = sum(p * (1.0 - held(key)) for key, p in weights.items() if key not in worthless)
     economic = sum(
         p * float(types[key].economic[method_of(key)].mean()) for key, p in valued.items()
     )
-    values, masses = [np.zeros(1)], [np.array([zero + not_valued])]
+    values = [np.zeros(1)]
+    masses = [np.array([max(0.0, sum(weights.values()) - sum(valued.values()))])]
     for key, p in valued.items():
         drawn = types[key].value_usd[method_of(key)]
         values.append(drawn)
@@ -496,6 +571,8 @@ def target_value(
         "weight_valued": float(sum(valued.values())),
         "weight_worthless": float(zero),
         "weight_not_valued": float(not_valued),
+        "weight_no_deposit": float(absent),
+        "p_deposit": float(sum(valued.values()) + not_valued),
         "p_economic_low": float(economic),
         "p_economic_high": float(economic + not_valued),
         "value_mean_usd": float(
@@ -508,10 +585,30 @@ def target_value(
     }
 
 
+def decision_row(
+    conditional: Mapping[str, float], with_existence: Mapping[str, float]
+) -> dict[str, float]:
+    """What the go rule (``Decision``) judges a target on: its probability floors on the
+    conditional ``p_economic_low`` and ``weight_not_valued``, the shares of the relative weight
+    on types whose deposits would pay and on types not valued, which judge the mix of types
+    that explain the target; and its minimum value on the mean ``with_existence``, the value
+    with the chance that the target holds a deposit at all, which judges whether pursuing the
+    target is worth what that costs. Whether a deposit is there at all changes the expected
+    value, not which types explain the evidence, so it enters the rule through the value."""
+
+    return {
+        "p_economic_low": float(conditional["p_economic_low"]),
+        "weight_not_valued": float(conditional["weight_not_valued"]),
+        "value_mean_usd": float(with_existence["value_mean_usd"]),
+    }
+
+
 @dataclass(frozen=True)
 class Decision:
-    """The go/no-go rule (``mine_economics.GoRule``) on a target's lower P(economic) (the types
-    not valued counted as uneconomic) and its mean conditional value, in three states:
+    """The go/no-go rule (``mine_economics.GoRule``) on a target's lower P(economic) (the share of
+    its relative weight on types whose deposits would pay, the types not valued counted as
+    uneconomic) and its mean value (``decision_row``: with the chance that it holds a deposit at
+    all), in three states:
 
     - **go** (a target for drilling a resource): P(economic) at least the go floor, the resource
       floor plus its margin, and a mean of at least ``minimum_value_usd``;
@@ -569,8 +666,8 @@ class Decision:
             "exploration_band": [self.exploration_floor, self.go_floor],
             "states": {
                 "go": f"P(economic) at least {go} (the resource floor {self.resource_floor:g} "
-                f"plus a margin of {self.margin:g}) and a mean conditional value of at least "
-                f"{minimum}: a target for drilling a resource",
+                f"plus a margin of {self.margin:g}) and a mean value of at least {minimum}: a "
+                "target for drilling a resource",
                 "undecided": f"P(economic) in the exploration band, at least {explore} and "
                 f"below {go}; or at least {go} with a mean below {minimum}; or below {explore} "
                 f"while the types not valued hold at least {explore} of the relative weight: "

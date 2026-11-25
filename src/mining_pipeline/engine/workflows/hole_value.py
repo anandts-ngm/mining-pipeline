@@ -18,6 +18,11 @@ over the same realisations (``CLASS_RULES_REALISED``). Without those values (no 
 run, or a value run that declared no drilling cost) the holes are valued by the targets they
 test (``CLASS_RULES``), as before. A run whose link's economics is off values no hole.
 
+Every target is valued with the chance that it holds a deposit at all, at a low and a high
+published base rate (``mine_economics.BASE_RATES``): the holes are valued and classed at both,
+and the class, value and rank of record are those at the base rate the deposit-value run decides
+by (``ValueRun.base_rate``), the other's standing beside them.
+
 It is an operation of its own rather than a stage of ``drilling.calculate`` because it weighs
 the calculation's finished designs against the economic inputs, which are proposals the owner
 will revise: a revised price or cost revalues the holes in seconds, where the calculation takes
@@ -29,6 +34,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -232,9 +238,24 @@ def _evidence_held(hypotheses) -> dict[tuple[str, str], tuple[frozenset[str], di
     }
 
 
-def _targets(value_run, rule, held) -> dict[tuple[str, str], Any]:
-    """Each valued target's economics, checked against the run's own value and decision, with
-    what its weights already hold (``held``, from ``_evidence_held``)."""
+#: A target's columns the value run writes at each base rate (``<name>_<rate>``), which a hole
+#: valued at that rate reads as the target's own.
+RATED_COLUMNS = (
+    "decision",
+    "decision_basis",
+    "value_mean_usd",
+    "value_p10_usd",
+    "value_p50_usd",
+    "value_p90_usd",
+    "p_deposit",
+)
+
+
+def _targets(value_run, rule, held, rate: str) -> dict[tuple[str, str], Any]:
+    """Each valued target's economics at the base rate ``rate`` (each type's chance of holding a
+    deposit there), checked against the run's own value and decision at it, with what its
+    weights already hold (``held``, from ``_evidence_held``). The row given with each is the
+    run's, its value and decision those at ``rate``."""
 
     from mining_pipeline.core.economics.information_value import TargetEconomics
 
@@ -248,6 +269,8 @@ def _targets(value_run, rule, held) -> dict[tuple[str, str], Any]:
             raise ValueError(f"{value_run.run_id} lists no deposit types for {key[1]}")
         weights = dict(zip(mine["type"], mine["relative_weight"].astype(float), strict=True))
         valued = mine["valued"] == "valued"
+        chances = mine[f"existence_given_type_{rate}"]
+        view = {**row, **{name: row[f"{name}_{rate}"] for name in RATED_COLUMNS}}
         target = TargetEconomics(
             key=f"{key[0]}:{key[1]}",
             kind=key[0],
@@ -259,24 +282,62 @@ def _targets(value_run, rule, held) -> dict[tuple[str, str], Any]:
                 zip(mine["type"][valued], mine["p_economic_given_type"][valued], strict=True)
             ),
             not_valued=frozenset(mine["type"][mine["valued"] == "not valued"]),
-            decision=str(row["decision"]),
+            decision=str(view["decision"]),
             observed=observed,
             selected=selected,
+            existence=dict(
+                zip(
+                    mine["type"][chances.notna()],
+                    chances[chances.notna()].astype(float),
+                    strict=True,
+                )
+            ),
         )
         keys = list(weights)
         now = target.row(np.array([weights[k] for k in keys])[None, :], keys)
         row_now = {name: float(values[0]) for name, values in now.items()}
         if not (
-            math.isclose(row_now["value_mean_usd"], row["value_mean_usd"], rel_tol=1e-6, abs_tol=1)
+            math.isclose(row_now["value_mean_usd"], view["value_mean_usd"], rel_tol=1e-6, abs_tol=1)
             and math.isclose(row_now["p_economic_low"], row["p_economic_low"], abs_tol=1e-6)
             and rule(row_now) == target.decision
         ):
             raise ValueError(
                 f"{value_run.run_id}: the types of {key[1]} do not give its recorded value and "
-                "decision"
+                f"decision at the {rate} base rate"
             )
-        found[key] = (target, row)
+        found[key] = (target, view)
     return found
+
+
+#: A hole's and a target's columns repeated at each base rate (``<name>_<rate>``) beside those
+#: of record.
+HOLE_RATED = (
+    "target_decision",
+    "target_value_mean_usd",
+    "value_of_information_usd",
+    "net_value_of_information_usd",
+    "hole_class",
+)
+TARGET_RATED = (
+    "decision",
+    "value_mean_usd",
+    "value_of_information_given_crossing_usd",
+    "programme_value_of_information_usd",
+)
+
+
+def _beside(by_rate: Mapping[str, tuple], base_rate: str) -> tuple:
+    """The holes, targets and basis valued at the base rate of record (``base_rate``), with each
+    base rate's value of information, class and target decision beside them."""
+
+    holes, target_rows, basis = by_rate[base_rate]
+    for rate, (others, rows, _basis) in by_rate.items():
+        extra = others.set_index("hole_id")[list(HOLE_RATED)].add_suffix(f"_{rate}")
+        holes = holes.join(extra, on="hole_id")
+        if len(rows):
+            keyed = rows.set_index(["kind", "target"])[list(TARGET_RATED)]
+            target_rows = target_rows.join(keyed.add_suffix(f"_{rate}"), on=["kind", "target"])
+    return holes, target_rows, {**basis, "base_rate": base_rate}
 
 
 def _rank(holes: pd.DataFrame) -> pd.DataFrame:
@@ -497,7 +558,7 @@ def execute(
 
     from mining_pipeline.core.economics.deposit_value import Decision
     from mining_pipeline.core.economics.information_value import CLASSES, tested_targets
-    from mining_pipeline.core.economics.mine_economics import load_economics
+    from mining_pipeline.core.economics.mine_economics import BASE_RATES, load_economics
     from mining_pipeline.core.interpretation.deposit_models import load_licence
     from mining_pipeline.products import hole_value as product
     from mining_pipeline.products import sheet_package
@@ -520,6 +581,7 @@ def execute(
             f"{values.run_id} valued {values.facts.get('hypotheses_run')}, not {hypotheses.run_id}"
         )
     _check_economics(economics, values)
+    base_rate = values.base_rate()
     drill, drill_id = sheet_package.run_folder(
         Path(drill_run), "drilling.calculate", "Operation_Native_Spec.json"
     )
@@ -544,21 +606,27 @@ def execute(
     common = _common_facts(spec, runs, values, compiled, drilling, decided, unconfirmed, drill)
     realised = realised_values(drill, drill_id)
     rule = Decision(**values.decision_rule())
-    targets = _targets(values, rule, _evidence_held(hypotheses))
+    held = _evidence_held(hypotheses)
+    targets = {rate: _targets(values, rule, held, rate) for rate in BASE_RATES}
     tested, crossings = tested_targets(
         found, hypotheses.areas, hypotheses.bodies, hypotheses.body_cells
     )
     reading = _body_reading(hypotheses, crossings)
     if realised is None:
-        holes, target_rows, basis = _by_targets(
-            compiled, spec, found, tested, targets, rule, drilling, decided
+        holes, target_rows, basis = _beside(
+            {
+                rate: _by_targets(compiled, spec, found, tested, chosen, rule, drilling, decided)
+                for rate, chosen in targets.items()
+            },
+            base_rate,
         )
         basis["crossing"] = _crossing_record(drill, hypotheses.run_id, found)
     else:
         _check_realised(realised, values.run_id, drilling, drill_id)
         holes, target_rows, basis = _by_realisations(
-            found, tested, targets, realised, drilling, decided
+            found, tested, targets[base_rate], realised, drilling, decided
         )
+        basis["base_rate"] = base_rate
     facts = {
         **common,
         "not_worth_drilling": holes.loc[holes["hole_class"] == CLASSES[2], "hole_id"].tolist(),
@@ -622,6 +690,8 @@ def _common_facts(
         "unconfirmed": unconfirmed,
         "runs": runs,
         "decision": values.facts["settings"]["decision"],
+        "existence": values.facts["settings"]["existence"],
+        "base_rate": values.base_rate(),
         "drilling": {
             name: getattr(drilling, name).model_dump()
             for name in ("cost_per_m", "mobilisation_per_hole")
@@ -777,6 +847,11 @@ def realised_values(drill: Path, drill_id: str) -> dict[str, Any] | None:
         "values": {str(row["design_id"]): row for row in values.to_dict("records")},
         "target": (str(target.get("kind", "")), str(target.get("name", ""))),
         "go_now": record["now"]["decision_now"] == "go",
+        "go_now_by_rate": {
+            str(rate): now["decision_now"] == "go"
+            for rate, now in (record.get("now_by_base_rate") or {}).items()
+        },
+        "base_rate": record.get("base_rate"),
         "plan_first": plan.get("first_hole") if plan.get("drill_first_hole") else None,
         "drill_run": drill_id,
     }
@@ -877,6 +952,23 @@ def _realised_row(item, tested, targets, realised, decided) -> dict[str, Any]:
     gain, cost = float(value["value_of_information_usd"]), float(value["hole_cost_usd"])
     opens = design == realised["plan_first"]
     by_type = item.get("crossing_share_by_type")
+    rated: dict[str, Any] = {}
+    for rate, go_now in realised["go_now_by_rate"].items():
+        worth = value.get(f"value_of_information_usd_{rate}")
+        if worth is None or not math.isfinite(float(worth)):
+            continue
+        # The economic plan is drawn at the base rate of record alone, so only there does
+        # opening it make a hole worth drilling.
+        rated |= {
+            f"value_of_information_usd_{rate}": float(worth),
+            f"net_value_of_information_usd_{rate}": float(worth) - cost,
+            f"hole_class_{rate}": classify(
+                go_now and region_decided and share > 0,
+                float(worth),
+                cost,
+                opens_plan=opens and rate == realised["base_rate"],
+            ),
+        }
     return {
         "hole_id": item["hole_id"],
         "candidate": item["candidate"],
@@ -920,6 +1012,7 @@ def _realised_row(item, tested, targets, realised, decided) -> dict[str, Any]:
         "hole_cost_usd": cost,
         "net_value_of_information_usd": gain - cost,
         "hole_class": classify(resource, gain, cost, opens_plan=opens),
+        **rated,
     }
 
 
@@ -971,7 +1064,14 @@ METHOD = (
     "now as an exact Bayes update's would; the largest difference over the deposit types is "
     "recorded with each target (largest_weight_drift).",
     "The target's value and decision are recomputed from the updated weights with the deposit-"
-    "value run's mean value and share paying of each type and its go rule. The rule's minimum "
+    "value run's mean value, share paying and chance of a deposit of each type and its go rule, "
+    "at each base rate (the low and the high published deposit density): each type is worth its "
+    "mean value times its chance of holding a deposit given that it explains the target, and "
+    "the rule's floors read the share paying over the weights. A hole reads which type explains "
+    "the target, not whether a deposit is there, so no result moves that chance; the decision "
+    "of record, the class and the rank are those at the base rate the deposit-value run decides "
+    "by, and the other base rate's value of information and class stand beside them "
+    "(value_of_information_usd_<rate>, hole_class_<rate>). The rule's minimum "
     "value is read as the cost of pursuing a target, so a go pays the target's value less that "
     "minimum and an undecided or no-go pays nothing. A result gains what the rule's decision "
     "after it pays less what the rule's decision now pays, both at the value the result leaves, "
@@ -1004,8 +1104,9 @@ METHOD = (
 #: The linked target's row of the targets table on the realisations basis, in words.
 TARGET_REALISED = (
     "The linked target as the drill calculation's realisations hold it: each realisation worth "
-    "its deposit type's mean value where it holds the target in a target volume, nothing "
-    "elsewhere; the decision is the go rule's on that value and lower P(economic) now."
+    "its deposit type's mean value times the type's chance of holding a deposit at the target, "
+    "where it holds the target in a target volume, nothing elsewhere; the decision is the go "
+    "rule's on that value and lower P(economic) now."
 )
 #: The method on the realisations basis, as the facts and the summary state it.
 METHOD_REALISED = (
@@ -1016,9 +1117,13 @@ METHOD_REALISED = (
     "hole drilled first and alone, given no result before it, as its economic contingent plan's "
     "first step values it, with its Monte Carlo standard error; this run computes none, so a "
     "hole's value here and in the plan are one number. Each realisation, drawn as a deposit "
-    "type by the deposit-type link, is worth its type's mean value over the deposit-value run's "
-    "draws where it holds the target in one of the run's target volumes and nothing elsewhere; "
-    "types the value run does not value count as worth nothing. A scenario is a realisation "
+    "type by the deposit-type link, holds a deposit only with its type's chance of holding one "
+    "at the linked target, and is worth its type's mean value over the deposit-value run's "
+    "draws times that chance where it holds the target in one of the run's target volumes and "
+    "nothing elsewhere; types the value run does not value count as worth nothing. The values "
+    "and the class of record are at the base rate the deposit-value run decides by; where the "
+    "calculation recorded the other base rate's values too, they stand beside them. A scenario "
+    "is a realisation "
     "drawn by its weight and the log the hole reads there through the logging channel the "
     "designs were scored with; the log re-weights the realisations by Bayes' rule, and the gain "
     "is what the go rule's decision pays after the log less what it pays now, both at the value "

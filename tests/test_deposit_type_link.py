@@ -235,6 +235,8 @@ def test_every_realisation_holds_a_deposit_type_and_a_deposit_of_it(tmp_path):
     models = table.groupby("deposit_type")["grade_tonnage_model"].unique()
     assert set(models["porphyry_cu_mo"]) == {"porphyry_cu_mo_2008"}
     assert set(models["polymetallic_vein"]) <= {"polymetallic_veins", "polymetallic_replacement"}
+    # Every type explaining the test area here holds a deposit with chance one.
+    assert table["holds_deposit"].all()
     # A type the value run does not value is worth nothing, and recorded so.
     gold = table[table["deposit_type"] == "intrusion_related_gold"]
     assert len(gold) and (gold["valued"] == "not valued").all()
@@ -271,8 +273,9 @@ def test_every_realisation_holds_a_deposit_type_and_a_deposit_of_it(tmp_path):
 
 def test_every_nudengiin_khar_type_but_intrusion_related_gold_holds_a_valued_deposit(tmp_path):
     """By the published grade-tonnage models and the declared economic inputs, a realisation of
-    each of Nudengiin Khar's deposit types holds a deposit of that type that the value run
-    valued, but intrusion-related gold's, for which no grade-tonnage model is published."""
+    each of Nudengiin Khar's deposit types that holds a deposit holds one of that type that the
+    value run valued, but intrusion-related gold's, for which no grade-tonnage model is
+    published."""
 
     methodology = Path(__file__).resolve().parents[1] / "config" / "methodology"
     library = json.loads((methodology / "grade_tonnage_models.json").read_text(encoding="utf-8"))
@@ -296,10 +299,63 @@ def test_every_nudengiin_khar_type_but_intrusion_related_gold_holds_a_valued_dep
     assert (
         table.loc[table["deposit_type"] != "intrusion_related_gold", "valued"] == "valued"
     ).all()
-    models = table.groupby("deposit_type")["grade_tonnage_model"].unique()
+    # By the declared deposit densities a realisation holds a deposit only with its type's
+    # chance, and one that holds none is worth nothing.
+    holds = table["holds_deposit"]
+    assert holds.any() and not holds.all()
+    assert (table.loc[~holds, "value_usd"] == 0.0).all()
+    assert table.loc[~holds, "grade_tonnage_model"].isna().all()
+    models = table[holds].groupby("deposit_type")["grade_tonnage_model"].unique()
     assert set(models["cu_au_skarn"]) == {"cu_skarn"}
     assert set(models["cu_zn_vms"]) <= {"vms_bimodal_mafic_2009", "vms_mafic_2009"}
     assert set(models["pyritic_silicified_replacement"]) == {"distal_disseminated_ag_au"}
+
+
+def test_a_realisation_holds_a_deposit_only_with_its_types_chance(tmp_path):
+    """At the value run's base rate of record a realisation holds a deposit of its type with the
+    type's chance of holding one at the linked target, and the economic layer values each
+    realisation at its type's mean value times that chance, at each base rate."""
+
+    from mining_pipeline.core.interpretation.deposit_type_link import realisation_deposits
+    from mining_pipeline.engine.workflows.drill_economics import economic_layer
+    from mining_pipeline.products.deposit_value import read_results
+
+    runs = _runs(tmp_path, economics=_economics(sure=False))
+    ctx = _context(tmp_path, runs)
+    found = _targets(ctx)
+    model = found["model"]
+    types = read_results(runs["value"]).target_types
+    area = types[(types["kind"] == "area") & (types["target"] == "Porphyry ground")]
+    chance = area.set_index("type")["existence_given_type_low"]
+    table = pd.read_csv(ctx.output / "05_targets" / "Realisations.csv")
+    assert not table["holds_deposit"].all()
+    assert (table.loc[~table["holds_deposit"], "value_usd"] == 0.0).all()
+    summary = json.loads((ctx.output / "05_targets" / "Target_Summary.json").read_text())
+    block = summary["deposit_types"]
+    assert block["base_rate"] == "low"
+    assert block["valuation"]["polymetallic_vein"]["existence_given_type"]["low"] == (
+        pytest.approx(chance["polymetallic_vein"])
+    )
+    # Drawn many times, each type's share holding a deposit is its chance.
+    link = drill_deposit_link.deposit_type_link(ctx)
+    kinds = np.repeat(np.arange(len(link.types.names)), 20_000)
+    drawn = realisation_deposits(
+        kinds, link.types.names, link.valuations, np.random.default_rng(3), base_rate="low"
+    )
+    shares = drawn.groupby("deposit_type")["holds_deposit"].mean()
+    for name in link.types.names:
+        assert shares[name] == pytest.approx(chance[name], abs=0.01)
+    # The economic layer values each realisation at its type's mean value times its chance.
+    layer = economic_layer(ctx, link, model, found)
+    assert layer is not None and set(layer.rewards) == {"low", "high"}
+    assert layer.record["base_rate"] == "low" and set(layer.record["now_by_base_rate"]) == {
+        "low",
+        "high",
+    }
+    assert layer.reward is layer.rewards["low"]
+    low, high = layer.rewards["low"].value_usd, layer.rewards["high"].value_usd
+    assert (low <= high + 1e-9).all() and (low < high).any()
+    assert (layer.rewards["low"].paying == layer.rewards["high"].paying).all()
 
 
 def test_the_same_seed_repeats_the_types_and_the_deposits(tmp_path):

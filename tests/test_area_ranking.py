@@ -76,6 +76,36 @@ def test_areas_are_ranked_by_mean_value_with_ties_on_the_lower_p_economic():
     assert [row["rank_in_licence"] for row in ranked] == [1, 2, 1, 2, None]
 
 
+def test_the_orders_at_each_base_rate_and_by_the_conditional_value_stand_beside_the_rank():
+    # A large, rare porphyry leads if every area held a deposit; with the chance of one the
+    # smaller, commoner vein leads, and the rank of record follows the value with that chance.
+    rows = [
+        {
+            "licence": "A",
+            "area": "porphyry",
+            "value_mean_usd": 1e5,
+            "value_mean_usd_low": 1e5,
+            "value_mean_usd_high": 9e5,
+            "conditional_value_mean_usd": 3e8,
+        },
+        {
+            "licence": "A",
+            "area": "vein",
+            "value_mean_usd": 4e6,
+            "value_mean_usd_low": 4e6,
+            "value_mean_usd_high": 2e7,
+            "conditional_value_mean_usd": 5e7,
+        },
+        {"licence": "B", "area": "unvalued"},
+    ]
+    ranked = {row["area"]: row for row in ranking.rank_areas(rows)}
+    assert (ranked["vein"]["rank"], ranked["porphyry"]["rank"]) == (1, 2)
+    assert (ranked["vein"]["rank_low"], ranked["vein"]["rank_high"]) == (1, 1)
+    assert (ranked["porphyry"]["rank_conditional"], ranked["vein"]["rank_conditional"]) == (1, 2)
+    assert "rank_low" not in ranked["unvalued"] and ranked["unvalued"]["rank"] is None
+    assert "chance of a deposit" in ranking.RANK_BASIS
+
+
 def test_an_area_with_only_barren_ground_ranked_has_no_leading_deposit_model():
     assert ranking.leading_model({"barren": 0.7, "vein": 0.2, "skarn": 0.1}, "barren") == "vein"
     assert ranking.leading_model({"barren": 1.0}, "barren") is None
@@ -463,12 +493,29 @@ def test_every_area_is_ranked_by_its_value_with_what_else_is_known_beside_it(run
         "Vein ground",
         "Quiet ground",
     }
-    # The value, its spread, P(economic) and the decision are the value run's own.
+    # The value, its spread, P(economic) and the decision are the value run's own: of record
+    # with the chance of a deposit at the low base rate, with the high base rate's and the
+    # conditional ones beside them, each with its own order.
     package = Path(inputs["value_runs"][1]) / "package" / "tables" / "area_values.csv"
     values = pd.read_csv(package).set_index("target")
     vein = table.set_index("area").loc["Vein ground"]
-    for column in ("value_mean_usd", "value_p90_usd", "p_economic_low", "decision"):
+    for column in (
+        "value_mean_usd",
+        "value_p90_usd",
+        "p_economic_low",
+        "decision",
+        "value_mean_usd_high",
+        "decision_high",
+        "p_deposit_low",
+        "conditional_value_mean_usd",
+        "conditional_decision",
+    ):
         assert vein[column] == values.loc["Vein ground", column]
+    assert set(ranked["base_rate"]) == {"low"}
+    assert (ranked["value_mean_usd"] == ranked["value_mean_usd_low"]).all()
+    assert (ranked["rank"] == ranked["rank_low"]).all()
+    assert sorted(ranked["rank_conditional"]) == [1, 2, 3, 4, 5]
+    assert (ranked["value_mean_usd_high"] <= ranked["conditional_value_mean_usd"]).all()
     # Ground with no evidence keeps its priors: the divergence is nil and no family observes it.
     quiet = table.set_index("area").loc["Quiet ground"]
     assert quiet["kl_posterior_prior_nats"] == pytest.approx(0.0, abs=1e-12)
@@ -560,6 +607,21 @@ def test_runs_that_do_not_stand_on_one_basis_are_refused(runs, tmp_path):
     dearer = _value_run(tmp_path / "dearer-value", licence, inputs["hypotheses_runs"][1], other)
     with pytest.raises(ValueError, match="one basis"):
         execute(spec, tmp_path / "b", **{**inputs, "value_runs": [inputs["value_runs"][0], dearer]})
+    # Or with other deposit densities, which are among its economic inputs.
+    other = economics_document()
+    other["existence"]["densities"]["polymetallic_vein"]["high"]["value"] = 0.08
+    denser = _value_run(tmp_path / "denser-value", licence, inputs["hypotheses_runs"][1], other)
+    with pytest.raises(ValueError, match="one basis"):
+        execute(spec, tmp_path / "e", **{**inputs, "value_runs": [inputs["value_runs"][0], denser]})
+    # A value run made before the chance of a deposit holds conditional values alone.
+    facts_file = next((Path(inputs["value_runs"][0]) / "package").glob("*_Facts.json"))
+    original = facts_file.read_text(encoding="utf-8")
+    facts = json.loads(original)
+    del facts["settings"]["existence"]
+    facts_file.write_text(json.dumps(facts), encoding="utf-8")
+    with pytest.raises(ValueError, match="value its targets again"):
+        execute(spec, tmp_path / "f", **inputs)
+    facts_file.write_text(original, encoding="utf-8")
     # A drill calculation that names no area.
     unlinked = _drill_run(tmp_path / "unlinked-drill", "first-hypotheses", None, "Skarn belt")
     summary = unlinked / "05_targets" / "Target_Summary.json"
@@ -609,6 +671,13 @@ def test_the_package_maps_tables_and_pages_the_ranking(runs, tmp_path):
     assert "өрөмдлөгийн тооцоо" in page
     # The flag is said in words a manager reads, in both languages.
     assert "Data or prior assumptions?" in page and PRIOR_FLAG_MONGOLIAN in page
+    # The value with the chance of a deposit at both densities and the conditional value stand
+    # in both languages.
+    assert "low / high deposit density" in page and "ордын бага / өндөр нягтшил" in page
+    assert "Mean value if the area held a deposit" in page
+    assert "Талбайд орд байгаа нөхцөлд" in page
+    assert facts["areas"][0]["decision_high"] in {"go", "undecided", "no-go"}
+    assert "conditional_value_mean_usd_m" in facts["areas"][0]
     # The page tells the site which shelf it belongs on and its names.
     assert page_marks(page) == (
         "ranking",
