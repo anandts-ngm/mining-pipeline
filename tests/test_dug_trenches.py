@@ -320,7 +320,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
   result.legend=document.getElementById('legend').textContent;
   inspector.inspect(key);const panel=document.getElementById('feature-inspector');
   result.title=panel.querySelector('h2').textContent;result.rows=panel.querySelectorAll('tbody tr').length;
-  surfaceIndex=-1;showGround=showFloor=false;camera.orient(0,0);
+  // No ground drawn (None would draw the grey relief), so the floor is read as drawn.
+  groundOpacity=0;showGround=showFloor=false;camera.orient(0,0);
   const t=S.textured[index].trench,z=terrainZ(t.start[0]+2.8,t.start[1]);
   camera.frame([t.start[0]+2.8-O[0],t.start[1]-O[1],(z-1-O[2])*vexag],12);draw();
   const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);

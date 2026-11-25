@@ -73,11 +73,13 @@
         else
             cameraActions.push([method, args]); return operation(...args); };
     }
-    // The image opacity control mixes the ground image into the grey relief it lies on, as a map
-    // image is laid over a hillshade: at 1, where the page opens, the image's own colours, at 0 the
-    // relief alone. Over what lies beneath the ground the ground is also see-through: it is drawn
-    // there at the view's ground opacity over solids times the image opacity (groundOverSolids).
-    let vexag = 1.0, imageOpacity = 1.0, bodyAlpha = 1.0;
+    // The ground opacity control is the opacity of the whole ground, its image and the grey relief
+    // where the image has no pixel alike: at 1, where the page opens, the ground is opaque wherever
+    // nothing lies beneath it; lower, it is drawn see-through at that opacity; at 0 it is not drawn,
+    // so what lies beneath it shows whole. Over what lies beneath the ground the ground is
+    // see-through at every opacity: it is drawn there at the view's ground opacity over solids times
+    // the ground opacity (groundOverSolids).
+    let vexag = 1.0, groundOpacity = 1.0, bodyAlpha = 1.0;
     const visible = {};
     const groundOverSolids = S.ground_opacity_over_solids ?? 0.4;
     // A ground image opens unlit, in its legend's own colours; shading it by the terrain's relief
@@ -103,11 +105,11 @@
     // Textures hold colours multiplied by their opacity, which the fragment shader divides out.
     // The ground is the terrain wherever the terrain is drawn: where its image has no pixel, beyond
     // the image's extent or where it is clear (a satellite scene masked to the licence, a map's
-    // blank cells), the terrain shows in GROUND_RELIEF, a neutral earth grey, lit from the north-west
-    // at 45 degrees as a hillshade is (GROUND_SUN), down to GROUND_SHADOW of it on a slope turned
-    // away. Without it the ground had holes wherever its image had, and the view's background
-    // showed through them as black bands across the licence. The image is laid over that relief at
-    // the image opacity (imageMix).
+    // blank cells), and all over where no image is chosen, the terrain shows in GROUND_RELIEF, a
+    // neutral earth grey, lit from the north-west at 45 degrees as a hillshade is (GROUND_SUN), down
+    // to GROUND_SHADOW of it on a slope turned away. Without it the ground had holes wherever its
+    // image had, and the view's background showed through them as black bands across the licence.
+    // The image lies over that relief in its own colours; the ground opacity fades both alike.
     const GROUND_RELIEF = [0.56, 0.54, 0.5], GROUND_SHADOW = 0.3, GROUND_SUN = [-0.5, 0.5, Math.SQRT1_2];
     // A dotted line (an outline layer's line_style) is a ribbon whose uv.y is the distance along it in
     // metres. Its dots keep their size on the screen however near or far: each is dots.x pixels long
@@ -137,9 +139,9 @@ precision highp float;
 #else
 precision mediump float;
 #endif
-uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int ground;uniform vec3 sun;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform float gloss;uniform float imageMix;uniform vec3 dots;uniform vec3 glow;varying vec3 vpos;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}${DOTTED_GLSL}
+uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int ground;uniform vec3 sun;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform float gloss;uniform vec3 dots;uniform vec3 glow;varying vec3 vpos;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}${DOTTED_GLSL}
 void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(c.a>0.)c.rgb/=c.a;if(outside){if(ground==1)c=vec4(0.);else discard;}}
- if(ground==1){vec3 relief=vec3(${GROUND_RELIEF.join(',')});if(unlit==1)relief*=${GROUND_SHADOW}+${1 - GROUND_SHADOW}*max(dot(normalize(vn),sun),0.);c=vec4(mix(relief,c.rgb,c.a*imageMix),1.);}float a=clamp(alpha*c.a,0.,1.);if(dots.z>0.)a*=dotted(vuv.y);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up,gloss);}${GLOW_GLSL}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));rgb=fogged(rgb);if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
+ if(ground==1){vec3 relief=vec3(${GROUND_RELIEF.join(',')});if(unlit==1)relief*=${GROUND_SHADOW}+${1 - GROUND_SHADOW}*max(dot(normalize(vn),sun),0.);c=vec4(mix(relief,c.rgb,c.a),1.);}float a=clamp(alpha*c.a,0.,1.);if(dots.z>0.)a*=dotted(vuv.y);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up,gloss);}${GLOW_GLSL}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));rgb=fogged(rgb);if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
     function shader(t, s) { const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh); return sh; }
     const prog = gl.createProgram();
     gl.attachShader(prog, shader(gl.VERTEX_SHADER, vsrc));
@@ -152,7 +154,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     const A = { p: gl.getAttribLocation(prog, 'p'), n: gl.getAttribLocation(prog, 'nrm'), uv: gl.getAttribLocation(prog, 'uv') };
     const FOG = SceneShading.fogLocations(gl, prog), OUTLINES = SceneShading.outlines(gl), backdrop = SceneShading.backdrop(gl);
     gl.useProgram(prog);
-    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), mv: gl.getUniformLocation(prog, 'mv'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), lit: gl.getUniformLocation(prog, 'lit'), up: gl.getUniformLocation(prog, 'up'), alpha: gl.getUniformLocation(prog, 'alpha'), rim: gl.getUniformLocation(prog, 'rim'), hatch: gl.getUniformLocation(prog, 'hatch'), halo: gl.getUniformLocation(prog, 'halo'), hatchCol: gl.getUniformLocation(prog, 'hatchCol'), stripes: gl.getUniformLocation(prog, 'stripes'), gloss: gl.getUniformLocation(prog, 'gloss'), box: gl.getUniformLocation(prog, 'box'), pad: gl.getUniformLocation(prog, 'pad'), ground: gl.getUniformLocation(prog, 'ground'), sun: gl.getUniformLocation(prog, 'sun'), imageMix: gl.getUniformLocation(prog, 'imageMix'), dots: gl.getUniformLocation(prog, 'dots'), glow: gl.getUniformLocation(prog, 'glow'), inflate: gl.getUniformLocation(prog, 'inflate') };
+    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), mv: gl.getUniformLocation(prog, 'mv'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), lit: gl.getUniformLocation(prog, 'lit'), up: gl.getUniformLocation(prog, 'up'), alpha: gl.getUniformLocation(prog, 'alpha'), rim: gl.getUniformLocation(prog, 'rim'), hatch: gl.getUniformLocation(prog, 'hatch'), halo: gl.getUniformLocation(prog, 'halo'), hatchCol: gl.getUniformLocation(prog, 'hatchCol'), stripes: gl.getUniformLocation(prog, 'stripes'), gloss: gl.getUniformLocation(prog, 'gloss'), box: gl.getUniformLocation(prog, 'box'), pad: gl.getUniformLocation(prog, 'pad'), ground: gl.getUniformLocation(prog, 'ground'), sun: gl.getUniformLocation(prog, 'sun'), dots: gl.getUniformLocation(prog, 'dots'), glow: gl.getUniformLocation(prog, 'glow'), inflate: gl.getUniformLocation(prog, 'inflate') };
     const DRILL = SceneDrillLogs.drillLocations(gl, prog);
     function localPositions(arr) { const out = new Float32Array(arr.length); for (let i = 0; i < arr.length; i++)
         out[i] = arr[i] - O[i % 3]; return out; }
@@ -625,7 +627,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         surface.loadToken = token;
         surface.status = 'loading';
         surfaceTextureStatus();
-        const selected = () => !contextLost && !gl.isContextLost() && generation === textureGeneration && surface.loadToken === token && surfaceIndex === index && imageOpacity > 0;
+        const selected = () => !contextLost && !gl.isContextLost() && generation === textureGeneration && surface.loadToken === token && surfaceIndex === index && groundOpacity > 0;
         function loadImage(source) {
             if (!selected())
                 return;
@@ -634,7 +636,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             image.onload = () => {
                 // A cancelled load may finish after a selection change or context loss. It must
                 // never allocate a hidden texture or bind objects from the previous context.
-                if (contextLost || gl.isContextLost() || generation !== textureGeneration || surface.image !== image || surfaceIndex !== index || imageOpacity <= 0)
+                if (contextLost || gl.isContextLost() || generation !== textureGeneration || surface.image !== image || surfaceIndex !== index || groundOpacity <= 0)
                     return;
                 let texture = null;
                 try {
@@ -668,13 +670,29 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         else
             loadImage(source);
     }
-    // At image opacity 0 no pixel of the image is drawn, only the relief (draw), so its texture is
-    // released until the opacity is raised again.
-    function syncSurfaceTexture() { const index = imageOpacity > 0 ? surfaceIndex : -1; if (requestedSurfaceIndex !== index) {
+    // At ground opacity 0 the ground is not drawn (draw), so the image's texture is released until
+    // the opacity is raised again.
+    function syncSurfaceTexture() { const index = groundOpacity > 0 ? surfaceIndex : -1; if (requestedSurfaceIndex !== index) {
         releaseSurfaceTexture(requestedSurfaceIndex);
         requestedSurfaceIndex = index;
     } if (index >= 0)
         ensureSurfaceTexture(index); surfaceTextureStatus(); }
+    // With None chosen in a view of ground images the ground is the grey relief alone, over the
+    // terrain's whole extent; a view without ground images draws no ground.
+    const RELIEF = TER && (S.surfaces || []).length ? drapeShape(TER.extent) : null;
+    // The ground as it is drawn and picked: the chosen image once its texture is on the graphics
+    // card, or the relief alone where None is chosen; nothing at ground opacity 0.
+    function drawnGround() {
+        if (groundOpacity <= 0)
+            return null;
+        const surf = surfaceIndex >= 0 ? surfaces[surfaceIndex] : null;
+        if (surf)
+            return surf.shape.ib && surf.tex ? { shape: surf.shape, tex: surf.tex, pad: surf.pad } : null;
+        if (!RELIEF || !RELIEF.count)
+            return null;
+        drapeBuffers(RELIEF);
+        return { shape: RELIEF, tex: null, pad: [0, 0] };
+    }
     // Every layer is listed under the sub-area the view assigned it (a shell under the area heading
     // its inversion), or under the licence-wide group ('') where no single area holds it.
     function layerArea(record) { return record?.area || record?.scope_area || ''; }
@@ -1288,19 +1306,18 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         SceneShading.applyFog(gl, FOG, showFog, camera.distance, span, h);
         // The relief's sun turned into view space, as the normals are.
         gl.uniform3f(U.sun, ...[0, 1, 2].map(i => view[i] * GROUND_SUN[0] + view[4 + i] * GROUND_SUN[1] + view[8 + i] * GROUND_SUN[2]));
-        // The ground is drawn opaque where nothing else is drawn on the same pixel, and see-through only
-        // over the shells, sections, surfaces and holes beneath it, at the ground opacity over solids
-        // times the image opacity, so the solids show through it (more as the image opacity is lowered)
-        // while the rest of the ground reads in its own colours rather than faded into the background.
-        // Everywhere the image is laid over the grey relief at the image opacity, so at 0 the relief
-        // alone remains, opaque, and the solids beneath it show whole. The stencil marks every pixel
-        // something other than the ground is drawn at, as it is drawn; the see-through ground is drawn
-        // over the marked pixels, the opaque ground over the rest. A device without blended
-        // transparency draws everything opaque, the ground too.
-        const surf = surfaceIndex >= 0 ? surfaces[surfaceIndex] : null, reliefOnly = imageOpacity <= 0;
-        if (surf && reliefOnly)
-            drapeBuffers(surf.shape);
-        const groundOn = !!(surf && surf.shape.ib && (surf.tex || reliefOnly)), xray = transparency.supported && groundOn;
+        // The ground (its image over the grey relief, or the relief alone) is drawn at the ground
+        // opacity where nothing else is drawn on the same pixel, and over the shells, sections,
+        // surfaces and holes beneath it at the ground opacity over solids times the ground opacity, so
+        // they show through it even at full opacity while the rest of the ground reads in its own
+        // colours. At 0 no ground is drawn. The stencil marks every pixel something other than the
+        // ground is drawn at, as it is drawn; the ground over the marked pixels is drawn with the other
+        // see-through surfaces, the ground over the rest after them. At full opacity that rest is
+        // opaque and hides the lines beneath it (the floor's, the MVI arrows); below it, it is laid over
+        // everything drawn before it, those lines included (seeThrough, after the lines). A device
+        // without blended transparency draws the ground opaque at full opacity and, below it, see-through
+        // at the ground opacity over everything.
+        const ground = drawnGround(), groundOn = !!ground, seeThrough = groundOn && groundOpacity < 1, xray = transparency.supported && groundOn;
         // The stencil's bits: MARKED where something other than the ground is drawn, HALO where a
         // glowing body's halo faces the eye unhidden by any solid in front of it, GLOWING where the body
         // itself is drawn; each pass writes its own bit alone.
@@ -1308,20 +1325,19 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         const mark = () => { if (!stencil)
             return; gl.enable(gl.STENCIL_TEST); gl.stencilFunc(gl.ALWAYS, MARKED, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE); gl.stencilMask(MARKED); };
         function drawGround(alpha) {
-            if (!groundOn)
+            if (!ground)
                 return;
-            const shape = surf.shape, ex = shape.extent;
-            gl.uniform1i(U.useTex, reliefOnly ? 0 : 1);
+            const { shape, tex, pad } = ground, ex = shape.extent;
+            gl.uniform1i(U.useTex, tex ? 1 : 0);
             gl.uniform4f(U.col, 0, 0, 0, 0);
             gl.uniform1i(U.unlit, shadeDrapes ? 0 : 1);
             gl.uniform1i(U.ground, shape.cells ? 1 : 0);
-            gl.uniform1f(U.imageMix, imageOpacity);
             gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D, surf.tex);
+            gl.bindTexture(gl.TEXTURE_2D, tex);
             gl.uniform1i(U.tex, 0);
             gl.uniform1f(U.alpha, alpha);
             gl.uniform4f(U.box, ex[0] - O[0], ex[1] - O[1], ex[2] - O[0], ex[3] - O[1]);
-            gl.uniform2f(U.pad, surf.pad[0], surf.pad[1]);
+            gl.uniform2f(U.pad, pad[0], pad[1]);
             gl.bindBuffer(gl.ARRAY_BUFFER, shape.vb);
             gl.enableVertexAttribArray(A.p);
             gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0);
@@ -1487,12 +1503,15 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             gl.uniform1i(U.unlit, 0);
             gl.disableVertexAttribArray(A.uv);
             gl.vertexAttrib2f(A.uv, 0, 0);
-            // The see-through ground last, over the pixels the stencil marks.
+            // The see-through ground last, over the pixels the stencil marks; without blended
+            // transparency, the opaque ground everywhere.
             if (xray) {
                 gl.stencilFunc(gl.EQUAL, MARKED, MARKED);
                 gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+                drawGround(groundOverSolids * groundOpacity);
             }
-            drawGround(xray ? groundOverSolids * imageOpacity : 1);
+            else if (!seeThrough)
+                drawGround(1);
             gl.disable(gl.STENCIL_TEST);
         });
         // The holes are drawn over everything later, so their pixels are marked first and left to them;
@@ -1506,19 +1525,24 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             gl.depthFunc(gl.LESS);
             gl.colorMask(true, true, true, true);
             gl.depthMask(true);
-            gl.stencilFunc(gl.EQUAL, 0, MARKED);
-            gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
-            gl.uniform1i(transparencyPass, 3);
-            gl.disable(gl.BLEND);
-            gl.enable(gl.POLYGON_OFFSET_FILL);
-            gl.polygonOffset(1, 1);
-            drawGround(1);
-            gl.disable(gl.POLYGON_OFFSET_FILL);
+            if (!seeThrough) {
+                gl.stencilFunc(gl.EQUAL, 0, MARKED);
+                gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+                gl.uniform1i(transparencyPass, 3);
+                gl.disable(gl.BLEND);
+                gl.enable(gl.POLYGON_OFFSET_FILL);
+                gl.polygonOffset(1, 1);
+                drawGround(1);
+                gl.disable(gl.POLYGON_OFFSET_FILL);
+            }
             gl.disable(gl.STENCIL_TEST);
         }
         // The halos, added to the picture where they face the eye outside their bodies, untested for
-        // depth: the stencil has already left out what lies in front of them.
-        if (halos.length) {
+        // depth: the stencil has already left out what lies in front of them. They are added after the
+        // ground: here where the ground is opaque, after the see-through ground (below) where it is not.
+        const drawHalos = () => {
+            if (!halos.length)
+                return;
             gl.enable(gl.STENCIL_TEST);
             gl.stencilFunc(gl.EQUAL, HALO, HALO | GLOWING);
             gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
@@ -1533,7 +1557,9 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             gl.depthMask(true);
             gl.disable(gl.STENCIL_TEST);
             gl.stencilMask(0xff);
-        }
+        };
+        if (!seeThrough)
+            drawHalos();
         gl.uniform1i(transparencyPass, 0);
         gl.depthMask(true);
         gl.enable(gl.BLEND);
@@ -1625,6 +1651,42 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0);
             parts.forEach((p, i) => { if (p.strikeOk && shown(p, i))
                 gl.drawArrays(gl.LINES, i * 2, 2); });
+        }
+        // Below full opacity the ground over the pixels nothing marked is laid at the ground opacity
+        // over everything drawn so far, a little behind its own depth so the lines laid on it stay in
+        // front and the lines beneath it are faded as the solids are. Its depth goes first, alone, so
+        // that where a ridge hides a valley only the ridge is laid over what lies behind.
+        if (seeThrough) {
+            if (xray) {
+                gl.enable(gl.STENCIL_TEST);
+                gl.stencilFunc(gl.EQUAL, 0, MARKED);
+                gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+                gl.stencilMask(0);
+            }
+            gl.uniform1i(transparencyPass, 0);
+            gl.enable(gl.POLYGON_OFFSET_FILL);
+            gl.polygonOffset(1, 1);
+            gl.disable(gl.BLEND);
+            gl.colorMask(false, false, false, false);
+            gl.depthMask(true);
+            gl.depthFunc(gl.LESS);
+            drawGround(groundOpacity);
+            gl.colorMask(true, true, true, true);
+            gl.depthMask(false);
+            gl.depthFunc(gl.LEQUAL);
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+            drawGround(groundOpacity);
+            gl.depthMask(true);
+            gl.depthFunc(gl.LESS);
+            gl.disable(gl.POLYGON_OFFSET_FILL);
+            gl.disable(gl.STENCIL_TEST);
+            gl.stencilMask(0xff);
+            drawHalos();
+            gl.disableVertexAttribArray(A.n);
+            gl.vertexAttrib3f(A.n, 0, 0, 1);
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         }
         drawHoles();
         gl.depthFunc(gl.LESS);
@@ -1935,18 +1997,25 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         return [...(S.focus_areas || []).map(a => a.name).filter(name => named.delete(name)), ...named];
     })();
     const DRAPE_GROUPS = { base: 'Base map', remote_sensing: 'Remote sensing' };
-    // A ground image list's images, ordered and headed by area as the tree is.
+    // A ground image list's images, ordered and headed by area as the tree is, the licence-wide ones
+    // last under Licence-wide where the view has areas, and within an area by group (a magnetic
+    // run's survey), each heading once, so an image's name need not repeat its area or group.
     function drapeOptions(list) {
         let out = '', current = null, opened = false;
         const rank = (i) => { const area = layerArea(S.surfaces[i]); return area ? AREAS.indexOf(area) : AREAS.length; };
-        S.surfaces.map((_, i) => i).filter(i => drapeList(i) === list).sort((a, b) => rank(a) - rank(b) || a - b).forEach(i => {
-            const sd = S.surfaces[i], area = layerArea(sd), g = sd.group || DRAPE_GROUPS[sd.category] || '', key = area + '\n' + g;
+        const groupOf = (i) => { const sd = S.surfaces[i]; return sd.group || DRAPE_GROUPS[sd.category] || ''; }, keyOf = (i) => layerArea(S.surfaces[i]) + '\n' + groupOf(i);
+        const members = S.surfaces.map((_, i) => i).filter(i => drapeList(i) === list), first = new Map();
+        members.forEach(i => { if (!first.has(keyOf(i)))
+            first.set(keyOf(i), i); });
+        members.sort((a, b) => rank(a) - rank(b) || first.get(keyOf(a)) - first.get(keyOf(b)) || a - b).forEach(i => {
+            const sd = S.surfaces[i], area = layerArea(sd), key = keyOf(i);
+            const heading = [area || (AREAS.length ? 'Licence-wide' : ''), groupOf(i)].filter(Boolean).map(say).join(' · ');
             if (key !== current) {
                 if (opened)
                     out += '</optgroup>';
-                opened = !!(area || g);
+                opened = !!heading;
                 if (opened)
-                    out += `<optgroup label="${escapeHTML([area, g].filter(Boolean).map(say).join(' · '))}">`;
+                    out += `<optgroup label="${escapeHTML(heading)}">`;
                 current = key;
             }
             out += `<option value="${i}">${escapeHTML(say(sd.name))}</option>`;
@@ -1955,14 +2024,14 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             out += '</optgroup>';
         return out;
     }
-    // A list's choice and its image opacity, outside the list's area groups. One ground image shows at
-    // a time, so every list shows it where it holds it and None where another list does.
+    // A list's choice and the ground opacity, outside the list's area groups. One ground image shows
+    // at a time, so every list shows it where it holds it and None where another list does.
     function groundImages(list) {
         if (!(S.surfaces || []).some((_, i) => drapeList(i) === list))
             return '';
         const suffix = listSuffix(list);
         return `<div class="row"><label>${escapeHTML(say('Ground image'))} <select id="drape${suffix}" data-drape="${list}">${drapeOptions(list)}<option value="-1">${escapeHTML(say('None'))}</option></select></label></div><div id="surface-status${suffix}" class="grpnote" role="status"></div>`
-            + `<div class="row"><label>${escapeHTML(say('Image opacity'))} <input id="alp${suffix}" data-alpha type="range" min="0" max="1" step="0.05" value="${imageOpacity}"></label></div>`;
+            + `<div class="row"><label>${escapeHTML(say('Ground opacity'))} <input id="alp${suffix}" data-alpha type="range" min="0" max="1" step="0.05" value="${groundOpacity}"></label></div>`;
     }
     function syncDrapeLists() {
         const list = surfaceIndex >= 0 ? drapeList(surfaceIndex) : null;
@@ -2087,7 +2156,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             html += note(format("Presentation only: with Outline the bodies on, each body's silhouette and its edges sharper than {0}° are drawn as thin dark lines. They are off when the page opens, since on the many small shells of a licence-wide view they darken the shells' colours.", SceneShading.CREASE_DEGREES));
         html += note(say("Presentation only: the labels give way to one another so that none covers another: the areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank and its leading deposit model's short name; the full name and the model's weight are on the label's hover and in the body's details."));
         if (TER && (S.surfaces || []).length)
-            html += note(format("Presentation only: the ground is the terrain over its whole extent: where the ground image has no pixel, beyond its extent or where it is clear, the terrain is drawn in grey, lit from the north-west as a hillshade is. The image opacity lays the ground image over that grey relief, as map software lays an image over a hillshade: at 100 % the image's own colours, lower down the image fades into the relief, and at 0 the relief alone remains. The ground is drawn opaque where nothing else is drawn on the same line of sight, and see-through over the shells, sections, surfaces and holes beneath or above it, at {0} % of the image opacity, so they show through it, the more so as the image opacity is lowered.", Math.round(100 * groundOverSolids)));
+            html += note(format("Presentation only: the ground is the terrain over its whole extent: where the ground image has no pixel, beyond its extent or where it is clear, and all over when the image list says None, the terrain is drawn in grey, lit from the north-west as a hillshade is, and the image lies over it in its own colours. The ground opacity fades the whole ground, the image and the grey relief alike: at 100 % the ground is opaque where nothing else is drawn on the same line of sight, lower down it is drawn see-through at that opacity, and at 0 it is not drawn at all, so whatever lies beneath it shows whole. Over the shells, sections, surfaces and holes beneath or above it the ground is drawn at {0} % of the ground opacity, so they show through it even at 100 %.", Math.round(100 * groundOverSolids)));
         if (textured.some(m => !isTrench(m)))
             html += note(say("Presentation only: far off, a section's picture is drawn from levels each the average of the one above (a class picture's by its commonest class), as the ground images are, so that a licence-wide view does not show one cell in many for each pixel of the screen; close up every cell is drawn whole."));
         if (S.bodies.length || (S.textured || []).length || (S.geology || []).length)
@@ -2263,7 +2332,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             draw();
         }));
         hud.querySelectorAll('input[data-alpha]').forEach(input => input.addEventListener('input', () => {
-            imageOpacity = parseFloat(input.value);
+            groundOpacity = parseFloat(input.value);
             hud.querySelectorAll('input[data-alpha]').forEach(other => { if (other !== input)
                 other.value = input.value; });
             draw();
@@ -2513,9 +2582,11 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             list.push(m); });
         geoMeshes.forEach((m, i) => { if (geoVisible[i] && !ghostGeology(i))
             list.push(m); });
-        const surf = surfaceIndex >= 0 ? surfaces[surfaceIndex] : null;
-        if (surf && surf.shape.ib && (surf.tex || imageOpacity <= 0))
-            list.push({ vb: surf.shape.vb, ib: surf.shape.ib, count: surf.shape.count, type: surf.shape.type });
+        // The ground is picked where it is drawn: at ground opacity 0 the cursor, the measure and the
+        // camera find what lies beneath it.
+        const ground = drawnGround();
+        if (ground)
+            list.push({ vb: ground.shape.vb, ib: ground.shape.ib, count: ground.shape.count, type: ground.shape.type });
         textured.forEach(m => { if (texturedVisible[m.toggle])
             list.push(m); });
         if (showHoles)

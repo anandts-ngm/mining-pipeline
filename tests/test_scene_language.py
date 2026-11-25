@@ -492,6 +492,12 @@ const assert=require('node:assert/strict'),{t,format,letter}=SceneI18n;
 SceneI18n.configure({translations:{mn:{'South':'Өмнөд хэсэг','Soil, Vanta':'Хөрс, Vanta'}}});SceneI18n.set('mn');
 assert.equal(t('Surface samples: W'),'Гадаргын дээж: W');
 assert.equal(t('Reduced to the pole (nT) · walking survey · mag-r1'),'Туйлд шилжүүлсэн орон (nT) · явган зураглал · mag-r1');
+// A magnetic map's heading, its group told apart by its run, and its note with the cells left blank.
+assert.equal(t('Licence-wide · merged flown and walking field'),'Тусгай зөвшөөрлийн хэмжээнд · агаарын ба явган зураглалын нэгтгэсэн орон');
+assert.equal(t('South · merged field of the flown blocks · mag-r2'),'Өмнөд хэсэг · агаарын блокуудын нэгтгэсэн орон · mag-r2');
+assert.equal(t('XV_Ground_Magnetic_tilt_derivative_v01.tif of run mag-r1, as the magnetics package draws it.'),'mag-r1 ажиллагааны XV_Ground_Magnetic_tilt_derivative_v01.tif, соронзон багцын зурдагаар.');
+assert.equal(t("XV_Magnetic_Merged_tilt_derivative_v01.tif of run mag-r1, as the magnetics package draws it. Cells more than 394 m from any reading (2,935 ha of 12,012 ha) are left blank, as on the run's sheets; the GeoTIFF keeps their values."),
+ 'mag-r1 ажиллагааны XV_Magnetic_Merged_tilt_derivative_v01.tif, соронзон багцын зурдагаар. Аль ч уншилтаас 394 m-ээс хол нүднүүдийг (12,012 ha-гаас 2,935 ha) ажиллагааны зургуудын адил хоосон үлдээсэн; GeoTIFF файл тэдгээрийн утгыг хадгална.');
 assert.equal(t('Soil, Vanta: proximity index'),'Хөрс, Vanta: эх үүсвэрт ойр байдлын индекс');
 assert.equal(t('South · Geology'),'Өмнөд хэсэг · Геологи');
 assert.equal(t('doi_dc_index at most 0.4'),'doi_dc_index ≤ 0.4');

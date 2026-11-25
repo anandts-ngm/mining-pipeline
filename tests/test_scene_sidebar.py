@@ -154,7 +154,7 @@ GEOPHYSICS_CHECKS = r"""
   choose(maps,0);result.back=[surfaceIndex,maps.value,magnetic.value];
   // The lists' opacities move together.
   const opacity=document.getElementById('alp-magnetics');opacity.value='0.75';opacity.dispatchEvent(new Event('input'));
-  result.opacity=[imageOpacity,document.getElementById('alp').value];
+  result.opacity=[groundOpacity,document.getElementById('alp').value];
   result.passed=true;
  }catch(error){result.error=String(error);}
  const output=document.createElement('pre');output.id='geophysics-result';output.textContent=JSON.stringify(result);document.body.append(output);
@@ -210,3 +210,76 @@ def test_geophysics_lists_magnetics_and_ip_apart_with_their_own_ground_images(tm
     assert result["ownNone"] == [-1, "-1", "-1"]
     assert result["back"] == [0, "0", "-1"]
     assert result["opacity"] == [0.75, "0.75"]
+
+
+HEADINGS_CHECKS = r"""
+(() => {
+ const result={};
+ try{
+  const lists=()=>Object.fromEntries([...document.querySelectorAll('select[data-drape]')].map(select=>[select.dataset.drape||'maps',
+   [...select.children].map(child=>child.tagName==='OPTGROUP'?[child.label,[...child.children].map(o=>o.textContent)]:child.textContent)]));
+  result.english=lists();
+  // An image's run is in its legend's note, where the list no longer names it.
+  const magnetic=document.getElementById('drape-magnetics');magnetic.value='2';magnetic.dispatchEvent(new Event('change'));
+  result.legend=[document.getElementById('surface-name').textContent,document.getElementById('surface-legend').textContent];
+  SceneI18n.set('mn');result.mongolian=lists().magnetics.map(item=>Array.isArray(item)?item[0]:item);SceneI18n.set('en');
+  result.passed=true;
+ }catch(error){result.error=String(error&&error.stack||error);}
+ const output=document.createElement('pre');output.id='headings-result';output.textContent=JSON.stringify(result);document.body.append(output);
+})();
+"""
+
+
+def test_the_magnetic_maps_are_listed_under_their_area_and_survey(tmp_path):
+    """Each magnetic map is listed under a heading of its area (Licence-wide where it has none and
+    the view has areas) and its survey, every heading once even where its images are not
+    neighbours in the scene, so an image is named by its quantity alone; its run is in its
+    legend. The other list heads its licence-wide images alike, and the headings are read in
+    Mongolian."""
+
+    browser = require_browser("the magnetic maps listed under their area and survey")
+    scene = _scene()
+    image = png_data_uri(np.zeros((2, 2, 3), dtype=np.uint8))
+    extent = [-100, -100, 100, 100]
+
+    def magnetic(name, run, group, area=None):
+        return {
+            "name": name, "extent": extent, "image": image, "category": "magnetics",
+            "visible_default": False, "group": group, "run_id": run,
+            **({"area": area} if area else {}),
+            "legend": {"note": f"XV_Phase11_grid_v01.tif of run {run}, as the magnetics package draws it."},
+        }  # fmt: skip
+
+    scene["surfaces"] = [
+        {"name": "Terrain hillshade", "extent": extent, "image": image, "category": "base"},
+        magnetic("Reduced to the pole (nT)", "mag-2d", "merged flown and walking field"),
+        magnetic("Tilt derivative (degrees)", "mag-south", "walking survey", "South"),
+        magnetic("Tilt derivative (degrees)", "mag-2d", "merged flown and walking field"),
+    ]
+    page = render_scene_html(scene)
+    result = browser_result(
+        browser,
+        tmp_path,
+        page.replace(FIRST_DRAW, FIRST_DRAW + HEADINGS_CHECKS),
+        "headings-result",
+        window="1200,900",
+    )
+    assert result.get("passed"), result
+    assert result["english"] == {
+        "magnetics": [
+            ["South · walking survey", ["Tilt derivative (degrees)"]],
+            [
+                "Licence-wide · merged flown and walking field",
+                ["Reduced to the pole (nT)", "Tilt derivative (degrees)"],
+            ],
+            "None",
+        ],
+        "maps": [["Licence-wide · Base map", ["Terrain hillshade"]], "None"],
+    }
+    name, legend = result["legend"]
+    assert name == "Tilt derivative (degrees)" and "of run mag-south" in legend, result
+    assert result["mongolian"] == [
+        "South · явган зураглал",
+        "Тусгай зөвшөөрлийн хэмжээнд · агаарын ба явган зураглалын нэгтгэсэн орон",
+        "Байхгүй",
+    ]

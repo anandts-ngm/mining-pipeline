@@ -444,13 +444,24 @@ def _historical_facts(drill_specs, historical, origin, drawn_trenches, trenches,
 
 
 def _ground_images(drapes) -> list[dict]:
-    """Each ground image's name, pixels, cell, whether it is data or a picture, interpolation and
-    whether it is a class image, as the view draws it."""
+    """Each ground image's name, the area, group and run it is listed under where it records
+    them, its pixels, cell, whether it is data or a picture, interpolation and whether it is a
+    class image, as the view draws it."""
 
     return [
         {
             key: drape[key]
-            for key in ("name", "pixels", "cell_m", "image_kind", "interpolation", "classes")
+            for key in (
+                "name",
+                "area",
+                "group",
+                "run_id",
+                "pixels",
+                "cell_m",
+                "image_kind",
+                "interpolation",
+                "classes",
+            )
             if key in drape
         }
         for drape in drapes
@@ -640,9 +651,10 @@ def _satellite(
 def _magnetics(
     runs: Sequence[Path], output: Path, terrain, spec: SceneSpec, areas
 ) -> tuple[list[dict], list[dict], dict[str, dict[str, Any]]]:
-    """The magnetics runs' shells, their 2-D grids as ground images, a grid two runs wrote drawn
-    once, and each inversion scope with the quantities it modelled. A scope whose run drew no
-    bodies is contoured here at its fixed levels and the view's (``licence_scene.model_shells``)."""
+    """The magnetics runs' shells, their 2-D grids as ground images, each placed in its area and
+    grouped by its survey, a grid two runs wrote drawn once, and each inversion scope with the
+    quantities it modelled. A scope whose run drew no bodies is contoured here at its fixed levels
+    and the view's (``licence_scene.model_shells``)."""
 
     from mining_pipeline.core.magnetics import bodies
     from mining_pipeline.products import licence_scene
@@ -654,7 +666,7 @@ def _magnetics(
     levels_si = sorted({level.level_si for level in spec.magnetic_shells})
     for run in runs:
         run_id = _run_id(run)
-        drapes += licence_scene.magnetic_field_drapes(Path(run), run_id, grids)
+        drapes += licence_scene.magnetic_field_drapes(Path(run), run_id, grids, areas)
         written = bodies.load_bodies(Path(run) / "inversion")
         drawn = {record["scope"] for record in written}
         for scope_dir in sorted(
@@ -670,7 +682,21 @@ def _magnetics(
                 )
         shells += _shells(written, run_id)
         modelled |= licence_scene.magnetic_models(Path(run), run_id, areas)
-    return shells, drapes, modelled
+    return shells, _apart(drapes), modelled
+
+
+def _apart(drapes: list[dict]) -> list[dict]:
+    """The runs' ground images, each named by its quantity alone under a heading of its area and
+    survey: where two runs' images would share a heading, each run's group also names its run,
+    so that no two images of one heading share a name."""
+
+    runs: dict[tuple[str | None, str], set[str]] = {}
+    for drape in drapes:
+        runs.setdefault((drape.get("area"), drape["group"]), set()).add(drape["run_id"])
+    for drape in drapes:
+        if len(runs[(drape.get("area"), drape["group"])]) > 1:
+            drape["group"] = f"{drape['group']} · {drape['run_id']}"
+    return drapes
 
 
 def _ip_sections(lines: Sequence[Any], terrain, areas) -> list[dict]:
