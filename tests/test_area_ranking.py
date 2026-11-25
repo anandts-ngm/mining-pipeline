@@ -453,11 +453,19 @@ def runs(tmp_path):
                 "project": "Licence ranking",
                 "epsg": 32648,
                 "licences": [
-                    {"name": FIRST, "areas": ["Skarn belt", "Granite ground", "Lost ground"]},
-                    {"name": SECOND},
+                    {
+                        "name": FIRST,
+                        "areas": ["Skarn belt", "Granite ground", "Lost ground"],
+                        "hypotheses": str(licence),
+                    },
+                    {"name": SECOND, "hypotheses": str(licence)},
                     {"name": UNPROCESSED, "areas": ["Far ground"]},
                 ],
                 "translations": {"mn": {FIRST: "Туршилтын тусгай зөвшөөрөл"}},
+                "stability": {"maximum_standard_error": 0.1},
+                "standard_exceptions": {
+                    "stability.maximum_standard_error": "25 draws keep the tests quick"
+                },
             },
             ensure_ascii=False,
         ),
@@ -640,7 +648,11 @@ def test_the_package_maps_tables_and_pages_the_ranking(runs, tmp_path):
     import geopandas as gpd
     from openpyxl import load_workbook
 
-    from mining_pipeline.products.area_ranking import PRIOR_FLAG_MONGOLIAN
+    from mining_pipeline.products.area_ranking import (
+        PRIOR_FLAG_MONGOLIAN,
+        STABILITY_COLUMNS,
+        STABILITY_HEADING,
+    )
     from mining_pipeline.products.site_page import page_marks
 
     spec, inputs = runs
@@ -656,8 +668,21 @@ def test_the_package_maps_tables_and_pages_the_ranking(runs, tmp_path):
     # The label names the decision too, which two of the decision colours cannot show to a
     # colour-blind reader.
     assert all(label.endswith(("(go)", "(undecided)", "(no-go)")) for label in layer["label"])
-    sheets = load_workbook(folder / f"{STEM}.xlsx", read_only=True).sheetnames
+    workbook = load_workbook(folder / f"{STEM}.xlsx", read_only=True)
+    sheets = workbook.sheetnames
     assert {"Ranking", "Licences", "Weights", "Holes", "Methods", "Sources"} <= set(sheets)
+    # How stable each place is stands in its own sheets and tables, with its method and basis.
+    assert {"Stability", "Ranks"} <= set(sheets)
+    methods = {row[0]: row[1] for row in workbook["Methods"].iter_rows(min_row=2, values_only=True)}
+    assert "Dirichlet" in methods["Rank stability"] and "25 draws" in methods["Rank stability"]
+    stability = pd.read_csv(folder / "tables" / "rank_stability.csv")
+    assert list(stability.columns) == list(STABILITY_COLUMNS)
+    assert len(stability) == 5 and list(stability["rank"]) == [1, 2, 3, 4, 5]
+    assert stability["in_words"].str.contains("of draws").all()
+    ranking_table = pd.read_csv(folder / "tables" / "area_ranking.csv")
+    shown = ranking_table.dropna(subset=["rank"]).set_index("area")["top_three_overall"]
+    assert (shown == stability.set_index("area")["top_three_overall_low"].loc[shown.index]).all()
+    assert (folder / "tables" / "rank_distribution.csv").is_file()
     index = json.loads((folder / f"{STEM}_Index.json").read_text(encoding="utf-8"))
     assert index["package"] == "area ranking"
     facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
@@ -678,6 +703,11 @@ def test_the_package_maps_tables_and_pages_the_ranking(runs, tmp_path):
     assert "Талбайд орд байгаа нөхцөлд" in page
     assert facts["areas"][0]["decision_high"] in {"go", "undecided", "no-go"}
     assert "conditional_value_mean_usd_m" in facts["areas"][0]
+    # The stability's heading, method and words are on the page in both languages.
+    assert all(words in page for words in STABILITY_HEADING)
+    assert "of draws" in page and "түүврийн" in page and "Дирихлегийн" in page
+    assert 'href="tables/rank_stability.csv"' in page
+    assert facts["stability"]["draws"] == 25 and len(facts["stability"]["areas"]) == 5
     # The page tells the site which shelf it belongs on and its names.
     assert page_marks(page) == (
         "ranking",
@@ -729,6 +759,181 @@ def test_the_operation_binds_its_runs_and_writes_its_outputs(project, runs):
     # ranking provisional.
     assert Decision.FAIL not in {item.decision for item in report.items}
     assert Decision.PENDING in {item.decision for item in report.items}
+
+
+# ---- rank stability ---------------------------------------------------------------------------
+def _stability_licences(spec: Path, inputs):
+    """Each ranked licence of the fixture as the rank stability scores it again."""
+
+    from mining_pipeline.engine.workflows.area_ranking import LicenceAreas, _stability_inputs
+    from mining_pipeline.products import deposit_hypotheses, deposit_value
+
+    document = json.loads(spec.read_text(encoding="utf-8"))
+    entries = {item["name"]: LicenceAreas(**item) for item in document["licences"]}
+    found = []
+    for hypotheses, value in zip(inputs["hypotheses_runs"], inputs["value_runs"], strict=True):
+        run = deposit_hypotheses.read_results(hypotheses)
+        entry = entries[run.facts["project"]]
+        found.append(_stability_inputs(entry, spec.parent, run, deposit_value.read_results(value)))
+    return found
+
+
+def test_the_draws_hold_every_share_within_the_declared_standard_error():
+    from mining_pipeline.core.interpretation.rank_stability import draws_for
+
+    assert draws_for(0.01) == 2_500
+    assert draws_for(0.1) == 25
+    # A share of n independent draws has a standard error of at most 1 / (2 sqrt(n)), and the
+    # number of draws is the least that holds it within the declared error.
+    for error in (0.01, 0.03, 0.1):
+        count = draws_for(error)
+        assert math.sqrt(0.25 / count) <= error < math.sqrt(0.25 / (count - 1))
+    with pytest.raises(ValueError, match="standard error"):
+        draws_for(0.5)
+
+
+def test_a_drafted_row_is_the_centre_of_its_draws():
+    from mining_pipeline.core.interpretation.rank_stability import _dirichlet
+
+    row = {"strong": 0.1, "moderate": 0.2, "weak": 0.7, "absent": 0.0}
+    drawn = _dirichlet(np.random.default_rng(3), row, 20.0, 40_000)
+    assert np.allclose(drawn.sum(axis=1), 1.0)
+    assert np.allclose(drawn.mean(axis=0), [0.1, 0.2, 0.7, 0.0], atol=0.003)
+    # A concentration c gives a drafted share p the variance p (1 - p) / (c + 1), as if it had
+    # been counted over c cases; a level drafted at nought stays nought.
+    assert drawn[:, 0].var() == pytest.approx(0.1 * 0.9 / 21, rel=0.05)
+    assert (drawn[:, 3] == 0).all()
+
+
+def test_drawn_priors_keep_barren_grounds_least_prior(tmp_path):
+    from mining_pipeline.core.interpretation.deposit_models import LicenceHypotheses
+    from mining_pipeline.core.interpretation.rank_stability import _priors
+
+    path = deposit_runs.licence(tmp_path, PRIORS)
+    document = LicenceHypotheses.model_validate(json.loads(path.read_text(encoding="utf-8")))
+    drawn, refused = _priors(
+        document, "barren_lithology", 0.5, np.random.default_rng(5), 20.0, 4_000
+    )
+    assert len(drawn) == 4_000 and refused > 0
+    assert all(item["barren_lithology"] >= 0.5 for item in drawn)
+    assert all(sum(item.values()) == pytest.approx(1.0) for item in drawn)
+    # Barren ground's share conditions the draw, not the deposit models' shares of the rest,
+    # which keep their drafted proportions (a Dirichlet's shares renormalised over a subset are
+    # again Dirichlet, with the same centre).
+    porphyry = np.mean([item["porphyry_cu_mo"] / (1 - item["barren_lithology"]) for item in drawn])
+    assert porphyry == pytest.approx(0.2 / 0.5, abs=0.01)
+
+
+def test_under_an_overwhelming_concentration_every_draw_ranks_as_the_runs_do(runs, tmp_path):
+    from mining_pipeline.core.economics.mine_economics import BASE_RATES
+    from mining_pipeline.core.interpretation import rank_stability
+
+    spec, inputs = runs
+    table = _rank(spec, tmp_path / "out", inputs)
+    result = rank_stability.stability(
+        _stability_licences(spec, inputs),
+        rank_stability.Settings(1e9, 1e9, 0.1, 5),
+        rates=BASE_RATES,
+        base_rate="low",
+    )
+    found = {(item["licence"], item["area"]): item for item in result.areas}
+    ranked = table[table["rank"].notna()]
+    assert len(found) == len(ranked) == 5
+    # The draws are scored and valued as the runs scored and valued the areas, so where the
+    # drafted numbers can hardly move every draw ranks every area where the ranking does.
+    for row in ranked.to_dict("records"):
+        item = found[row["licence"], row["area"]]
+        assert item["rank_p05_low"] == item["rank_p95_low"] == row["rank"]
+        assert item["rank_p50_high"] == row["rank_high"]
+        assert item["top_three_overall_low"] == float(row["rank"] <= 3)
+        assert item["top_three_in_licence_low"] == float(row["rank_in_licence"] <= 3)
+        assert item["leading_model"] == row["leading_model"]
+        assert item["leading_model_kept"] == 1.0
+        for name, column in (
+            ("leading_bayes_factor_p50", "leading_bayes_factor"),
+            ("value_mean_usd_p50_low", "value_mean_usd_low"),
+            ("value_mean_usd_p50_high", "value_mean_usd_high"),
+        ):
+            assert item[name] == pytest.approx(row[column], rel=1e-3)
+
+
+def test_the_shares_of_draws_add_up_and_a_drafted_number_moves_a_place(runs):
+    from mining_pipeline.core.economics.mine_economics import BASE_RATES
+    from mining_pipeline.core.interpretation import rank_stability
+
+    spec, inputs = runs
+    licences = _stability_licences(spec, inputs)
+    settings = rank_stability.Settings(20.0, 20.0, 0.1, 11)
+    result = rank_stability.stability(licences, settings, rates=BASE_RATES, base_rate="low")
+    again = rank_stability.stability(licences, settings, rates=BASE_RATES, base_rate="low")
+    # The seed fixes the draws.
+    assert result.areas == again.areas
+    assert result.record["draws"] == 25
+    assert result.record["largest_standard_error"] <= 0.1
+    distribution = pd.DataFrame(result.distribution)
+    for rate in BASE_RATES:
+        # Three areas are in the top three of every draw, and each licence's areas fill its
+        # own top three where it has no more than three.
+        assert sum(item[f"top_three_overall_{rate}"] for item in result.areas) == pytest.approx(3)
+        assert all(item[f"top_three_in_licence_{rate}"] == 1.0 for item in result.areas)
+        shares = distribution[distribution["base_rate"] == rate].groupby("area")["share_of_draws"]
+        assert np.allclose(shares.sum(), 1.0)
+        for item in result.areas:
+            assert item[f"rank_p05_{rate}"] <= item[f"rank_p50_{rate}"] <= item[f"rank_p95_{rate}"]
+            low, middle, high = (item[f"value_mean_usd_{q}_{rate}"] for q in ("p05", "p50", "p95"))
+            assert low <= middle <= high
+    # Ground with no evidence leads with the deposit model of greatest prior, which a drawn prior
+    # can overturn: the drafted numbers alone decide it.
+    quiet = next(item for item in result.areas if item["area"] == "Quiet ground")
+    assert 0 < quiet["leading_model_kept"] < 1
+    assert quiet["leading_bayes_factor_p05"] == quiet["leading_bayes_factor_p95"] == 1.0
+
+
+def test_the_stability_refuses_priors_the_runs_were_not_made_with(runs, tmp_path):
+    from mining_pipeline.engine.workflows.area_ranking import execute
+
+    spec, inputs = runs
+    document = json.loads(spec.read_text(encoding="utf-8"))
+    licence = json.loads(Path(document["licences"][0]["hypotheses"]).read_text(encoding="utf-8"))
+    # A ranked licence that names no deposit priors.
+    missing = json.loads(json.dumps(document))
+    del missing["licences"][1]["hypotheses"]
+    spec.write_text(json.dumps(missing), encoding="utf-8")
+    with pytest.raises(ValueError, match="names no deposit priors"):
+        execute(spec, tmp_path / "a", **inputs)
+    # Other priors than the runs were scored with.
+    other = json.loads(json.dumps(licence))
+    other["models"]["barren_lithology"]["prior"] = 0.6
+    other["models"]["porphyry_cu_mo"]["prior"] = 0.1
+    # A row the licence replaces, which the runs did not score with.
+    replaced = json.loads(json.dumps(licence))
+    replaced["overrides"] = {
+        "porphyry_cu_mo": {
+            "host_rock": {
+                "likelihood": dict(
+                    zip(
+                        ("felsic_intrusive", "intermediate_mafic_intrusive", "volcanic",
+                         "carbonate", "clastic", "chemical", "metamorphic"),
+                        (0.1, 0.1, 0.2, 0.2, 0.2, 0.1, 0.1),
+                        strict=True,
+                    )
+                ),
+                "basis": "test",
+            }
+        }
+    }  # fmt: skip
+    for name, changed, words in (
+        ("other", other, "other models or priors"),
+        ("replaced", replaced, "gives other relative weights"),
+    ):
+        path = tmp_path / f"{name}_priors.json"
+        path.write_text(json.dumps(changed), encoding="utf-8")
+        moved = json.loads(json.dumps(document))
+        for entry in moved["licences"][:2]:
+            entry["hypotheses"] = str(path)
+        spec.write_text(json.dumps(moved), encoding="utf-8")
+        with pytest.raises(ValueError, match=words):
+            execute(spec, tmp_path / name, **inputs)
 
 
 def test_a_run_s_near_miss_or_exploration_holes_are_not_counted_as_its_programme(tmp_path):

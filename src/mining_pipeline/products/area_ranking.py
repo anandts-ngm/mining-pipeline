@@ -10,19 +10,22 @@ Written to ``package/`` beside the operation's records, the way every package wr
   ``tables/licences.csv``: each licence with the runs read and what it lacks;
   ``tables/area_weights.csv``: each area's models with prior, relative weight, Bayes factor
   against barren ground and their term of the divergence; ``tables/holes.csv``: each drilled
-  hole placed in an area, against the null;
+  hole placed in an area, against the null; ``tables/rank_stability.csv``: how stable each
+  ranked area's place is under the drafted likelihoods and priors (``rank_stability``), and
+  ``tables/rank_distribution.csv`` its share of draws at each rank;
 - ``<stem>.xlsx``: the same tables with a Methods and a Sources sheet;
 - ``<stem>.gpkg`` and ``<stem>.qgz``: the areas' outlines in the declared coordinate system,
   styled by the go rule decision and labelled with their rank;
 - ``<stem>_Map.png``: one panel per licence in its own coordinate system, each area filled by
   its decision and labelled with its rank, name and decision;
-- ``<stem>.html``: a static page of the ranking in English and Mongolian, the map and the files,
-  which the site could serve beside the licences' views;
+- ``<stem>.html``: a static page of the ranking and of how stable each place is, in English and
+  Mongolian, the map and the files, which the site could serve beside the licences' views;
 - ``<stem>_Summary.md``, ``<stem>_Facts.json``, ``<stem>_Sources.csv`` and ``<stem>_Index.json``.
 
 The deposit models are presented as the deposit-hypotheses package presents them, by relative
 weight and Bayes factor against barren ground, never as probabilities of discovery. Nothing here
-computes a value: the order is ``core.interpretation.area_ranking``'s.
+computes a value: the order is ``core.interpretation.area_ranking``'s and the stability
+``core.interpretation.rank_stability``'s.
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ from urllib.parse import quote
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.economics.mine_economics import BASE_RATES
 from mining_pipeline.core.interpretation.area_ranking import (
     DIVERGENCE_BASIS,
     FAMILY_BASIS,
@@ -50,6 +54,8 @@ from mining_pipeline.core.interpretation.area_ranking import (
     TRACE_BASIS,
 )
 from mining_pipeline.core.interpretation.deposit_maps import FAMILIES
+from mining_pipeline.core.interpretation.rank_stability import BASIS as STABILITY_BASIS
+from mining_pipeline.core.interpretation.rank_stability import Stability
 from mining_pipeline.products import map_sheets, package_outputs, sheet_package
 from mining_pipeline.products.deposit_hypotheses import factor_text
 from mining_pipeline.products.deposit_value import HATCHED, decision_colours, decision_style
@@ -62,6 +68,8 @@ __all__ = [
     "MODEL_MONGOLIAN",
     "NOT_RANKED",
     "QUALIFICATION",
+    "STABILITY_COLUMNS",
+    "STABILITY_HEADING",
     "write_ranking",
 ]
 
@@ -83,6 +91,7 @@ QUALIFICATION = (
 #: The columns of ``area_ranking.csv``, in order; an area's empty columns say what was not read.
 COLUMNS = (
     "rank", "licence", "area", "rank_in_licence", "rank_low", "rank_high", "rank_conditional",
+    "top_three_in_licence", "top_three_overall", "leading_model_kept",
     "base_rate", "value_mean_usd", "value_p10_usd", "value_p50_usd", "value_p90_usd",
     "p_deposit", "value_mean_usd_low", "value_mean_usd_high", "p_deposit_low",
     "p_deposit_high", "conditional_value_mean_usd", "p_economic_low", "p_economic_high",
@@ -102,7 +111,8 @@ COLUMNS = (
 )  # fmt: skip
 #: The fields of the GeoPackage's ``areas`` layer, beside its label and geometry.
 LAYER_COLUMNS = (
-    "rank", "rank_in_licence", "licence", "area", "decision", "base_rate", "value_mean_usd",
+    "rank", "rank_in_licence", "top_three_in_licence", "top_three_overall", "licence", "area",
+    "decision", "base_rate", "value_mean_usd",
     "value_p10_usd", "value_p90_usd", "p_deposit", "decision_low", "value_mean_usd_low",
     "decision_high", "value_mean_usd_high", "conditional_decision", "conditional_value_mean_usd",
     "p_economic_low", "p_economic_high", "leading_label", "leading_weight",
@@ -199,6 +209,60 @@ QUALIFICATION_MONGOLIAN = (
     "тулгуурласан. Эдгээрийн аль нь ч хэмжсэн илрүүлэлтийн магадлал биш бөгөөд энд нөөц гэж "
     "тооцох зүйл алга."
 )
+#: The rank stability's table (``rank_stability.csv``), in order: each ranked area with its
+#: place, and at each base rate the spread of its rank, its shares of draws in the top three of
+#: its licence and of all areas and the spread of its value; its leading deposit model with the
+#: share of draws in which it stays the leading one and the spread of its Bayes factor; and the
+#: same in words.
+STABILITY_COLUMNS = (
+    "licence", "area", "rank", "rank_in_licence", "base_rate", "draws",
+    *(
+        f"{name}_{rate}"
+        for rate in BASE_RATES
+        for name in (
+            "rank_p05", "rank_p50", "rank_p95", "top_three_in_licence", "top_three_overall",
+            "value_mean_usd_p05", "value_mean_usd_p50", "value_mean_usd_p95",
+        )
+    ),
+    "leading_model", "leading_label", "leading_model_kept", "leading_bayes_factor_p05",
+    "leading_bayes_factor_p50", "leading_bayes_factor_p95", "in_words",
+)  # fmt: skip
+STABILITY_HEADING = ("How stable is each place?", "Байр бүр хэр тогтвортой вэ?")
+#: The rank stability on the page, in English and Mongolian, given the number of draws, the two
+#: concentrations and the standard error.
+STABILITY_ENGLISH = (
+    "The catalogue's likelihood rows and the licences' priors are drafted judgement. Every row "
+    "and every prior was drawn again {draws:,} times around its drafted value (a Dirichlet "
+    "distribution of concentration {rows:g} for the rows and {priors:g} for the priors, as if "
+    "each had been counted over that many cases: judgement for the owner's review), barren "
+    "ground keeping at least its minimum prior. In each draw every area was scored and valued "
+    "again as its deposit-hypotheses and deposit-value runs score it, and the areas were ranked "
+    "again. Each share below is a share of those draws, within {error:g} of its limit (one "
+    "standard error). An area in the top three in nearly every draw keeps its place whatever "
+    "the drafted numbers; one that is there in about half of them owes its place to them. The "
+    "levels the evidence shows, the cut values that read them, the deposit densities and the "
+    "economic inputs were not varied."
+)
+STABILITY_MONGOLIAN = (
+    "Каталогийн төсөл үнэний хувь бүхий функцын мөрүүд болон тусгай зөвшөөрлүүдийн априори "
+    "магадлалууд нь шинжээчийн үнэлгээгээр төсөөлсөн тоонууд. Мөр бүр болон априори магадлал "
+    "бүрийг төсөөлсөн утгынх нь орчимд {draws:,} удаа дахин санамсаргүй түүвэрлэсэн (мөрүүдэд "
+    "{rows:g}, априори магадлалд {priors:g} концентрацитай Дирихлегийн тархалт, тус бүрийг тэр "
+    "тооны тохиолдлоор тоолсон мэт: эзэмшигчийн хянах шинжээчийн үнэлгээ), хүдэржилтгүй чулуулаг "
+    "доод хязгаар априори магадлалаа хадгалсан. Түүвэр бүрт талбай бүрийг ордын таамаглалын болон "
+    "ордын үнэ цэнийн ажиллагаанууд үнэлдэг яг адил аргаар дахин үнэлж, талбайнуудыг дахин "
+    "эрэмбэлсэн. Доорх хувь бүр нь эдгээр түүврийн хувь бөгөөд стандарт алдаа нь {error:g}-аас "
+    "ихгүй. Бараг бүх түүвэрт эхний гуравт орсон талбай төсөөлсөн тооноос үл хамааран байраа "
+    "хадгална; тэдгээрийн ойролцоогоор талд нь орсон талбай байраа эдгээр тооны ачаар эзэлдэг. "
+    "Нотолгооны түвшин, тэдгээрийг уншдаг босго утгууд, ордын нягтшил болон эдийн засгийн "
+    "оролтыг өөрчлөөгүй."
+)
+#: The base rates in the stability's words, English and Mongolian ("at the low deposit
+#: density").
+RATE_WORDS = {
+    "low": ("at the low deposit density", "ордын бага нягтшилд"),
+    "high": ("at the high", "өндөр нягтшилд"),
+}
 
 
 def _number(value) -> float:
@@ -415,12 +479,88 @@ def _next_hole_words(row: Mapping[str, Any]) -> Words:
     )  # fmt: skip
 
 
+def _share(value) -> str:
+    """A share of draws as a percentage; below one half of one per cent, or above 99.5 % short
+    of all, it is said so rather than rounded to none or all."""
+
+    number = _number(value)
+    if not math.isfinite(number):
+        return map_sheets.MISSING
+    if 0 < number < 0.005:
+        return "<1 %"
+    if 0.995 <= number < 1:
+        return ">99 %"
+    return f"{100 * number:.0f} %"
+
+
+def _stability_words(summary: Mapping[str, Any]) -> Words:
+    """An area's rank stability in a sentence a manager reads, in English and Mongolian."""
+
+    def shares(name: str) -> list[str]:
+        return [_share(summary.get(f"{name}_{rate}")) for rate in BASE_RATES]
+
+    overall, within = shares("top_three_overall"), shares("top_three_in_licence")
+    english = (
+        f"In the top three of all areas in {overall[0]} of draws {RATE_WORDS[BASE_RATES[0]][0]} "
+        f"and {overall[1]} {RATE_WORDS[BASE_RATES[1]][0]}; in its licence's top three in "
+        f"{within[0]} and {within[1]}."
+    )
+    mongolian = (
+        f"Бүх талбайн эхний гуравт {RATE_WORDS[BASE_RATES[0]][1]} түүврийн {overall[0]}-д, "
+        f"{RATE_WORDS[BASE_RATES[1]][1]} {overall[1]}-д; тусгай зөвшөөрлийнхөө эхний гуравт "
+        f"{within[0]} ба {within[1]}-д орсон."
+    )
+    kept = _number(summary.get("leading_model_kept"))
+    if math.isfinite(kept):
+        english += f" Its leading deposit model stays the leading one in {_share(kept)} of draws."
+        mongolian += f" Тэргүүлэх ордын загвар нь түүврийн {_share(kept)}-д тэргүүлсээр байна."
+    return english, mongolian
+
+
+def _stability_rows(
+    stability: Stability | None, rows: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """Each ranked area's rank stability (``STABILITY_COLUMNS``), in the ranking's order."""
+
+    if stability is None:
+        return []
+    held = {(item["licence"], item["area"]): item for item in stability.areas}
+    found = []
+    for row in rows:
+        summary = held.get((row["licence"], row["area"]))
+        if summary is None:
+            continue
+        found.append(
+            {
+                **summary,
+                "rank": row.get("rank"),
+                "rank_in_licence": row.get("rank_in_licence"),
+                "base_rate": stability.record["base_rate"],
+                "leading_label": row.get("leading_label"),
+                "in_words": _stability_words(summary)[0],
+            }
+        )
+    return found
+
+
+def _stability_settings(stability: Stability) -> str:
+    record = stability.record
+    return (
+        f"{record['draws']:,} draws at seed {record['seed']}; Dirichlet concentration "
+        f"{record['likelihood_concentration']:g} for the likelihood rows and "
+        f"{record['prior_concentration']:g} for the priors (judgement for the owner's review, "
+        "the processing standard's interpretation.area-ranking stability); every share within a "
+        f"standard error of {record['maximum_standard_error']:g} (the largest "
+        f"{record['largest_standard_error']:.4f})."
+    )
+
+
 # ---- tables and layers ------------------------------------------------------------------------
 def _frame(rows: Sequence[Mapping[str, Any]], columns: Sequence[str]) -> pd.DataFrame:
     return pd.DataFrame([dict(row) for row in rows], columns=list(columns))
 
 
-def _methods(epsg: int, prior_flag_share: float) -> pd.DataFrame:
+def _methods(epsg: int, prior_flag_share: float, stability: Stability | None) -> pd.DataFrame:
     statements = [
         ("Rule", RANK_BASIS),
         ("Ties", TIE_BASIS),
@@ -494,6 +634,10 @@ def _methods(epsg: int, prior_flag_share: float) -> pd.DataFrame:
         ),
         ("Qualification", QUALIFICATION),
     ]
+    if stability is not None and stability.areas:
+        statements.insert(
+            2, ("Rank stability", f"{STABILITY_BASIS} {_stability_settings(stability)}")
+        )
     return pd.DataFrame(statements, columns=["item", "statement"])
 
 
@@ -678,7 +822,82 @@ def _both_words(words: Words) -> str:
     return both(english, mongolian) if mongolian != english else html.escape(english)
 
 
-def _page(project, stem, rows, licences, translations, status, files) -> str:
+def _stability_section(stability: Stability | None, rows, mongolian: Mapping[str, str]) -> str:
+    """The page's table of how stable each ranked area's place is, with how it was found, in
+    English and Mongolian; nothing where no area was ranked."""
+
+    found = _stability_rows(stability, rows)
+    if stability is None or not found:
+        return ""
+    record = stability.record
+    settings = {
+        "draws": record["draws"],
+        "rows": record["likelihood_concentration"],
+        "priors": record["prior_concentration"],
+        "error": record["maximum_standard_error"],
+    }
+    low, high = (RATE_MONGOLIAN[rate] for rate in BASE_RATES)
+    headers = [
+        both("Rank", "Эрэмбэ"),
+        both("Licence", "Тусгай зөвшөөрөл"),
+        both("Area", "Талбай"),
+        both("In its licence's top three, share of draws: low / high deposit density", f"Тусгай зөвшөөрлийнхөө эхний гуравт орсон түүврийн хувь: ордын {low} / {high} нягтшил"),
+        both("In the top three of all areas, share of draws: low / high deposit density", f"Бүх талбайн эхний гуравт орсон түүврийн хувь: ордын {low} / {high} нягтшил"),
+        both("Rank, 5th-95th percentile (median): low / high deposit density", f"Эрэмбэ, 5-95-р перцентиль (медиан): ордын {low} / {high} нягтшил"),
+        both("Leading deposit model (share of draws it stays the leading one)", "Тэргүүлэх ордын загвар (тэргүүлсээр байгаа түүврийн хувь)"),
+        both("Its Bayes factor, 5th-95th percentile (median)", "Түүний Байесийн фактор, 5-95-р перцентиль (медиан)"),
+        both("Mean value with the chance of a deposit, 5th-95th percentile (USD M): low / high deposit density", f"Орд байх магадлалыг тооцсон дундаж үнэ цэнэ, 5-95-р перцентиль (сая ам.доллар): ордын {low} / {high} нягтшил"),
+        both("In words", "Үгээр"),
+    ]  # fmt: skip
+
+    def spread(item, name: str, show) -> str:
+        return " / ".join(
+            f"{show(item.get(f'{name}_p05_{rate}'))}-{show(item.get(f'{name}_p95_{rate}'))} "
+            f"({show(item.get(f'{name}_p50_{rate}'))})"
+            for rate in BASE_RATES
+        )
+
+    def rank_text(value) -> str:
+        number = _number(value)
+        return str(int(number)) if math.isfinite(number) else "-"
+
+    body = []
+    for item in found:
+        leading = _text(item.get("leading_label"))
+        factors = " ".join(
+            (
+                f"{factor_text(_number(item.get('leading_bayes_factor_p05')))}-"
+                f"{factor_text(_number(item.get('leading_bayes_factor_p95')))}",
+                f"({factor_text(_number(item.get('leading_bayes_factor_p50')))})",
+            )
+        )
+        cells = [
+            rank_text(item.get("rank")),
+            _named(str(item["licence"]), mongolian),
+            _named(str(item["area"]), mongolian),
+            " / ".join(_share(item.get(f"top_three_in_licence_{rate}")) for rate in BASE_RATES),
+            " / ".join(_share(item.get(f"top_three_overall_{rate}")) for rate in BASE_RATES),
+            spread(item, "rank", rank_text),
+            f"{_named(leading, mongolian)} ({_share(item.get('leading_model_kept'))})"
+            if leading
+            else "-",
+            factors if leading else "-",
+            spread(item, "value_mean_usd", _millions),
+            _both_words(_stability_words(item)),
+        ]
+        body.append("<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>")
+    return (
+        f"<h2>{both(*STABILITY_HEADING)}</h2>\n"
+        f"<p>{both(STABILITY_ENGLISH.format(**settings), STABILITY_MONGOLIAN.format(**settings))}"
+        "</p>\n<table><thead><tr>"
+        + "".join(f"<th>{header}</th>" for header in headers)
+        + "</tr></thead>\n<tbody>\n"
+        + "\n".join(body)
+        + "\n</tbody></table>\n"
+    )
+
+
+def _page(project, stem, rows, licences, translations, status, files, stability=None) -> str:
     mongolian = translations.get("mn", {})
     provisional = status.upper().startswith("PROVISIONAL")
     headers = [
@@ -788,7 +1007,8 @@ def _page(project, stem, rows, licences, translations, status, files) -> str:
         + "</tr></thead>\n<tbody>\n"
         + "\n".join(body)
         + "\n</tbody></table>\n"
-        f"<h2>{both('Licences and the runs read', 'Тусгай зөвшөөрлүүд ба уншсан ажиллагаанууд')}</h2>\n"
+        + _stability_section(stability, rows, mongolian)
+        + f"<h2>{both('Licences and the runs read', 'Тусгай зөвшөөрлүүд ба уншсан ажиллагаанууд')}</h2>\n"
         "<table><thead><tr>"
         f"<th>{both('Licence', 'Тусгай зөвшөөрөл')}</th>"
         f"<th>{both('Runs read', 'Уншсан ажиллагаанууд')}</th>"
@@ -799,7 +1019,7 @@ def _page(project, stem, rows, licences, translations, status, files) -> str:
 
 
 # ---- the summary ------------------------------------------------------------------------------
-def _summary(project, status, rows, licences) -> str:
+def _summary(project, status, rows, licences, stability=None) -> str:
     lines = [f"# {project}", "", status, "", QUALIFICATION, "", RANK_BASIS, "", TIE_BASIS, ""]
     lines += [
         "| Rank (low, high, conditional) | Licence | Area | Mean, low / high (USD M) | "
@@ -862,9 +1082,64 @@ def _summary(project, status, rows, licences) -> str:
             f"deposit value {item.get('value_run') or '-'}, deposit check "
             f"{item.get('check_run') or '-'}" + (f"; lacks {lacks}" if lacks else "") + "."
         )
+    lines += _stability_summary(stability, rows)
     lines += ["", "## Divergence", "", DIVERGENCE_BASIS, "", "## Families", "", FAMILY_BASIS]
     lines += ["", "## Drilled holes", "", NULL_BASIS]
     return "\n".join(lines) + "\n"
+
+
+def _stability_summary(stability: Stability | None, rows) -> list[str]:
+    found = _stability_rows(stability, rows)
+    if stability is None or not found:
+        return []
+    record = stability.record
+    settings = {
+        "draws": record["draws"],
+        "rows": record["likelihood_concentration"],
+        "priors": record["prior_concentration"],
+        "error": record["maximum_standard_error"],
+    }
+    lines = ["", f"## {STABILITY_HEADING[0]}", "", STABILITY_ENGLISH.format(**settings), ""]
+    lines += [
+        "| Rank | Licence | Area | Top three of its licence, low / high | Top three of all, "
+        "low / high | Rank 5th-95th (median), low / high | Leading deposit model (kept) | Its "
+        "Bayes factor 5th-95th (median) | Mean value 5th-95th (USD M), low / high |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for item in found:
+        ranks = " / ".join(
+            f"{item[f'rank_p05_{rate}']}-{item[f'rank_p95_{rate}']} ({item[f'rank_p50_{rate}']})"
+            for rate in BASE_RATES
+        )
+        values = " / ".join(
+            f"{_millions(item.get(f'value_mean_usd_p05_{rate}'))}-"
+            f"{_millions(item.get(f'value_mean_usd_p95_{rate}'))}"
+            for rate in BASE_RATES
+        )
+        leading = _text(item.get("leading_label"))
+        lines.append(
+            "| "
+            + " | ".join(
+                (
+                    _text(item.get("rank")) or "-",
+                    str(item["licence"]),
+                    str(item["area"]),
+                    " / ".join(_share(item[f"top_three_in_licence_{r}"]) for r in BASE_RATES),
+                    " / ".join(_share(item[f"top_three_overall_{r}"]) for r in BASE_RATES),
+                    ranks,
+                    f"{leading} ({_share(item.get('leading_model_kept'))})" if leading else "-",
+                    f"{factor_text(_number(item.get('leading_bayes_factor_p05')))}-"
+                    f"{factor_text(_number(item.get('leading_bayes_factor_p95')))} "
+                    f"({factor_text(_number(item.get('leading_bayes_factor_p50')))})"
+                    if leading
+                    else "-",
+                    values,
+                )
+            )
+            + " |"
+        )
+    lines += ["", _stability_settings(stability)]
+    return lines
 
 
 def _plain(value):
@@ -889,6 +1164,7 @@ def write_ranking(
     status: str,
     prior_flag_share: float,
     provenance: tuple[Sequence[Any], Sequence[Any]],
+    stability: Stability | None = None,
 ) -> dict[str, Any]:
     """Write every output of the ranked ``rows`` to ``output/package`` and return the facts.
 
@@ -896,7 +1172,9 @@ def write_ranking(
     system; ``licences`` each licence with the runs read and what it lacks; ``weights`` each
     area's deposit models; ``holes`` each drilled hole in an area, once for each area its trace
     crosses; ``prior_flag_share`` the share of its ceiling below which an area's divergence was
-    flagged (``rests_on_prior``), which every output says in words.
+    flagged (``rests_on_prior``), which every output says in words; ``stability`` how stable
+    each ranked area's place is under the drafted likelihoods and priors
+    (``rank_stability.stability``).
     """
 
     from mining_pipeline.products.workbooks import write_workbook
@@ -952,6 +1230,11 @@ def write_ranking(
                 "leading_below_null",
             ),
         ),
+        "rank_stability": _frame(_stability_rows(stability, rows), STABILITY_COLUMNS),
+        "rank_distribution": _frame(
+            stability.distribution if stability is not None else [],
+            ("licence", "area", "base_rate", "rank", "share_of_draws"),
+        ),
     }
     layer = _layer(rows, outlines, epsg)
     extent = None
@@ -986,16 +1269,23 @@ def write_ranking(
             "Licences": tables["licences"],
             "Weights": tables["area_weights"],
             "Holes": tables["holes"],
-            "Methods": _methods(epsg, prior_flag_share),
+            "Stability": tables["rank_stability"],
+            "Ranks": tables["rank_distribution"],
+            "Methods": _methods(epsg, prior_flag_share, stability),
             "Sources": _sources(runs),
         },
         wrapped=frozenset(
-            {"statement", "drill_statement", "decision_basis", "prior_flag", "lacks"}
+            {"statement", "drill_statement", "decision_basis", "prior_flag", "lacks", "in_words"}
         ),
     )
     atomic_bytes(folder / f"{stem}_Map.png", _map_sheet(project, rows, outlines))
     links = [
         ("tables/area_ranking.csv", "Table (CSV)", "Хүснэгт (CSV)"),
+        (
+            "tables/rank_stability.csv",
+            "Rank stability (CSV)",
+            "Эрэмбийн тогтвортой байдал (CSV)",
+        ),
         (f"{stem}.xlsx", "Workbook with Methods and Sources", "Арга зүй, эх сурвалжтай ажлын ном"),
         (f"{stem}.gpkg", "GeoPackage", "GeoPackage"),
         (f"{stem}.qgz", "QGIS project", "QGIS төсөл"),
@@ -1010,10 +1300,12 @@ def write_ranking(
             translations,
             status,
             [item for item in links if (folder / item[0]).is_file()],
+            stability,
         ).encode("utf-8"),
     )
     atomic_bytes(
-        folder / f"{stem}_Summary.md", _summary(project, status, rows, licences).encode("utf-8")
+        folder / f"{stem}_Summary.md",
+        _summary(project, status, rows, licences, stability).encode("utf-8"),
     )
     areas: list[dict[str, Any]] = [
         {
@@ -1050,6 +1342,9 @@ def write_ranking(
             },
             "kl_posterior_prior_nats": row.get("kl_posterior_prior_nats"),
             "rests_on_prior": row.get("rests_on_prior"),
+            "top_three_in_licence": row.get("top_three_in_licence"),
+            "top_three_overall": row.get("top_three_overall"),
+            "leading_model_kept": row.get("leading_model_kept"),
             "families_observed": row.get("families_observed"),
             "lacks": row.get("lacks") or None,
         }
@@ -1075,6 +1370,11 @@ def write_ranking(
             "holes": NULL_BASIS,
         },
         "families": list(FAMILIES),
+        "stability": (
+            {**stability.record, "areas": _stability_rows(stability, rows)}
+            if stability is not None
+            else None
+        ),
         "licences": [dict(item) for item in licences],
         "areas": areas,
         "runs": [getattr(item, "run_id", str(item)) for item in runs],

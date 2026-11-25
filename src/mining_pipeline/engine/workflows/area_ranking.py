@@ -9,8 +9,10 @@ calculation's target volumes, programme and test against the null through
 areas the specification declares, and refused where the runs do not stand on one basis: one
 catalogue version, one set of economic inputs, and every drill calculation, deposit check and
 hole valuation made on the deposit-hypotheses and deposit-value runs ranked. The rule, the
-divergence and the families of evidence are ``core.interpretation.area_ranking``'s, the outputs
-``products.area_ranking``'s.
+divergence and the families of evidence are ``core.interpretation.area_ranking``'s, how stable
+each place is under the drafted likelihoods and priors ``core.interpretation.rank_stability``'s
+(each ranked licence's deposit priors read again, and refused unless they score the runs' own
+areas as the runs did), the outputs ``products.area_ranking``'s.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from typing import Any
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.products.sheet_package import ProvenanceRegister
 
 __all__ = ["AreaRankingSpec", "LicenceAreas", "execute", "read_drill_run", "source_paths"]
@@ -34,14 +37,31 @@ DRILL_MARKER = "Targeting_Run.json"
 
 
 class LicenceAreas(BaseModel):
-    """A licence ranked, by the name its runs record (``project``), and the areas expected of
-    it; an area its deposit-hypotheses run did not score is listed with what it lacks, and the
-    run's areas are ranked whether declared or not."""
+    """A licence ranked, by the name its runs record (``project``), the areas expected of it,
+    and its deposit priors (``hypotheses``, the licence file its deposit-hypotheses run was
+    scored with, relative to the specification), which the rank stability scores its areas
+    again under; a licence with a deposit-value run must name it. An area its
+    deposit-hypotheses run did not score is listed with what it lacks, and the run's areas are
+    ranked whether declared or not."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     name: str = Field(min_length=1)
     areas: tuple[str, ...] = ()
+    hypotheses: str | None = None
+
+
+class StabilitySpec(BaseModel):
+    """How the rank stability draws the drafted numbers again (``rank_stability.Settings``): the
+    Dirichlet concentrations of the likelihood rows and of the priors, the Monte Carlo standard
+    error every share of draws must hold, which sets the number of draws, and the seed."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    likelihood_concentration: float = Field(gt=0)
+    prior_concentration: float = Field(gt=0)
+    maximum_standard_error: float = Field(gt=0, lt=0.5)
+    seed: int
 
 
 class AreaRankingSpec(BaseModel):
@@ -51,7 +71,8 @@ class AreaRankingSpec(BaseModel):
     areas expected of each, the names its page shows in other languages (``translations``,
     ``{"mn": {English: Mongolian}}``, as a scene's are), the ``archive_root`` and ``provenance``
     of the Sources, and from the standard the share of its ceiling below which an area's
-    divergence flags it as resting mostly on the priors (``prior_flag_share``)."""
+    divergence flags it as resting mostly on the priors (``prior_flag_share``) and how the rank
+    stability draws (``stability``)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -62,6 +83,7 @@ class AreaRankingSpec(BaseModel):
     archive_root: str | None = None
     provenance: tuple[ProvenanceRegister, ...] = ()
     prior_flag_share: float = Field(gt=0, lt=1)
+    stability: StabilitySpec
     standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -74,11 +96,32 @@ class AreaRankingSpec(BaseModel):
 
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
-    """The governance records the Sources read; the ranking reads no other file of its own."""
+    """The governance records the Sources read, and each licence's deposit priors with the
+    catalogue and mineral-systems library they compile against, which the rank stability
+    reads."""
 
     from mining_pipeline.engine.workflows import package_layers
 
-    return package_layers.source_paths(spec, base)
+    found = package_layers.source_paths(spec, base)
+    for entry in spec.get("licences", []):
+        if entry.get("hypotheses"):
+            found += _hypotheses_files(beside(entry["hypotheses"], base))
+    return [path for path in dict.fromkeys(found) if path.exists()]
+
+
+def _hypotheses_files(path: Path) -> list[Path]:
+    """A licence's deposit priors, the catalogue they name and the catalogue's mineral-systems
+    library, as far as each is there to name the next."""
+
+    found = [path]
+    if path.is_file():
+        catalogue = beside(json.loads(path.read_text("utf-8"))["catalogue"], path.parent)
+        found.append(catalogue)
+        if catalogue.is_file():
+            library = json.loads(catalogue.read_text("utf-8")).get("mineral_systems")
+            if library:
+                found.append(beside(library, catalogue.parent))
+    return found
 
 
 @dataclass(frozen=True)
@@ -403,6 +446,90 @@ def _area_row(
     return row, weights
 
 
+def _stability_inputs(entry: LicenceAreas, base: Path, run, value):
+    """A ranked licence's areas as the rank stability scores them again: the licence's deposit
+    priors compiled with the run's barren rows, each area's observations as the run recorded
+    them, and its economics and deposit chances as the value run recorded them.
+
+    Refused: a licence that names no deposit priors, priors or a catalogue version other than
+    the run's, and priors and a catalogue under which the run's own areas do not score again to
+    the run's weights, Bayes factors and values, since the draws would then not be centred on
+    what the ranking shows."""
+
+    from mining_pipeline.core.economics.mine_economics import BASE_RATES
+    from mining_pipeline.core.interpretation import rank_stability
+    from mining_pipeline.core.interpretation.deposit_models import load_licence
+
+    if not entry.hypotheses:
+        raise ValueError(
+            f"{entry.name} names no deposit priors (hypotheses): the rank stability scores its "
+            "areas again under the licence file its deposit-hypotheses run was scored with"
+        )
+    path = beside(entry.hypotheses, base)
+    compiled = load_licence(path)
+    run.check_licence(compiled)
+    version = str(run.facts["catalogue"]["version"])
+    if compiled.catalogue.version != version:
+        raise ValueError(
+            f"{path} compiles against catalogue {compiled.catalogue.version}, while "
+            f"{run.run_id} was scored with {version}"
+        )
+    rankings = run.rankings[run.rankings["kind"] == "area"]
+    areas = {
+        area: rank_stability.AreaInputs(
+            observations=run.observations(area),
+            economics=value.target_economics("area", area, None),
+            chances={rate: value.deposit_chances("area", area, rate) for rate in BASE_RATES},
+        )
+        for area in dict.fromkeys(rankings["target"].astype(str))
+    }
+    licence = rank_stability.LicenceInputs(entry.name, run.barren_rows(compiled), areas)
+    drafted = rank_stability.rescore(
+        licence,
+        rank_stability.compiled_for(licence, licence.compiled.catalogue, licence.compiled.licence),
+        BASE_RATES,
+    )
+    for area, scored in drafted.items():
+        differs = _rescoring_differs(scored, run, value, area, compiled.barren)
+        if differs:
+            raise ValueError(
+                f"{area} scored again under {path} gives other {', '.join(differs)} than "
+                f"{run.run_id} and {value.run_id}: name the deposit priors and catalogue the runs "
+                "were made with"
+            )
+    return licence
+
+
+def _rescoring_differs(scored, run, value, area: str, barren: str) -> list[str]:
+    """What of an area scored again at the drafted numbers differs from its runs' records."""
+
+    from mining_pipeline.core.economics.mine_economics import BASE_RATES
+
+    def close(a, b, relative: float, absolute: float) -> bool:
+        a, b = float(a), float(b)
+        if math.isnan(a) or math.isnan(b):
+            return math.isnan(a) and math.isnan(b)
+        return math.isclose(a, b, rel_tol=relative, abs_tol=absolute)
+
+    weights = run.posteriors(area, "area")
+    factors = run.bayes_factors(area, barren)
+    target = value.targets[(value.targets["kind"] == "area") & (value.targets["target"] == area)]
+    found = []
+    if set(weights) != set(scored["weights"]) or not all(
+        close(scored["weights"][key], weights[key], 0.0, 1e-9) for key in weights
+    ):
+        found.append("relative weights")
+    if not all(close(scored["bayes_factors"][key], factors[key], 1e-6, 0.0) for key in factors):
+        found.append("Bayes factors")
+    row = target.iloc[0]
+    columns = [f"value_mean_usd_{rate}" for rate in BASE_RATES] + ["conditional_value_mean_usd"]
+    if not all(close(scored[column], row[column], 1e-6, 1.0) for column in columns):
+        found.append("values")
+    if not close(scored["p_economic_low"], row["p_economic_low"], 0.0, 1e-9):
+        found.append("P(economic)")
+    return found
+
+
 def _by_licence(items, licence_of, kind: str) -> dict[str, Any]:
     found: dict[str, Any] = {}
     for item in items:
@@ -426,7 +553,9 @@ def execute(
     """Rank every area of the declared licences from the runs given and write the outputs into
     ``output``."""
 
+    from mining_pipeline.core.economics.mine_economics import BASE_RATES
     from mining_pipeline.core.interpretation import area_ranking as ranking
+    from mining_pipeline.core.interpretation import rank_stability
     from mining_pipeline.core.processing_standard import read_specification
     from mining_pipeline.engine.workflows.package_layers import package_lineage
     from mining_pipeline.products import area_ranking as product
@@ -525,6 +654,24 @@ def execute(
         for entry in spec.licences
     ]
     ranked = ranking.rank_areas([row for item in found for row in item.rows])
+    stability = rank_stability.stability(
+        [
+            _stability_inputs(entry, base, hypotheses[entry.name], values[entry.name])
+            for entry in spec.licences
+            if entry.name in values
+        ],
+        rank_stability.Settings(**spec.stability.model_dump()),
+        rates=BASE_RATES,
+        base_rate=next(iter(values.values())).base_rate() if values else BASE_RATES[0],
+    )
+    held = {(item["licence"], item["area"]): item for item in stability.areas}
+    for row in ranked:
+        summary = held.get((row["licence"], row["area"]))
+        if summary is not None:
+            rate = stability.record["base_rate"]
+            row["top_three_in_licence"] = summary[f"top_three_in_licence_{rate}"]
+            row["top_three_overall"] = summary[f"top_three_overall_{rate}"]
+            row["leading_model_kept"] = summary["leading_model_kept"]
     provisional = [
         name
         for name, run in values.items()
@@ -552,7 +699,21 @@ def execute(
         translations=spec.translations,
         status=status,
         prior_flag_share=spec.prior_flag_share,
-        provenance=package_lineage(spec, base, runs, [spec_path]),
+        stability=stability,
+        provenance=package_lineage(
+            spec,
+            base,
+            runs,
+            [
+                spec_path,
+                *(
+                    path
+                    for entry in spec.licences
+                    if entry.hypotheses
+                    for path in _hypotheses_files(beside(entry.hypotheses, base))
+                ),
+            ],
+        ),
     )
     return {
         "status": status,
