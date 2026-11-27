@@ -42,13 +42,13 @@ PXRF_TRACK_NOTE = (
 
 class MagneticShell(BaseModel):
     """A magnetic model's shell the view lists: its quantity, its fixed level in SI and whether
-    it is shown when the page opens."""
+    it is shown when the page opens, as every body the view lists is unless declared not."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     quantity: Literal["susceptibility", "mvi_amplitude"]
     level_si: float = Field(gt=0)
-    shown: bool = False
+    shown: bool = True
 
 
 class TrenchDimensions(BaseModel):
@@ -71,7 +71,8 @@ class SceneSpec(BaseModel):
     ``terrain_cells`` is the ground mesh's nodes along its longer side; without it the mesh takes
     the terrain raster's own cell (``scene_grid.terrain_grid``).
     ``magnetic_shells`` are the only shells of a magnetic model the view lists, each at a fixed
-    level in SI, shown or hidden when the page opens (``licence_scene.magnetic_levels``).
+    level in SI, shown or hidden when the page opens (``licence_scene.magnetic_levels``); every
+    other shell opens shown (``licence_scene.open_shells``).
     ``hidden_runs`` maps a pattern of run ids to the reason every shell of a run it matches opens
     hidden, whatever its level or quantity: a licence-wide model drawn over the area models of the
     same ground, for one, stays one click away rather than doubling them at opening.
@@ -101,9 +102,9 @@ class SceneSpec(BaseModel):
     margin_m: float = Field(default=500.0, ge=0)
     terrain_cells: int | None = Field(default=None, ge=16, le=1024)
     magnetic_shells: tuple[MagneticShell, ...] = (
-        MagneticShell(quantity="susceptibility", level_si=0.01, shown=True),
-        MagneticShell(quantity="susceptibility", level_si=0.05, shown=False),
-        MagneticShell(quantity="mvi_amplitude", level_si=0.01, shown=False),
+        MagneticShell(quantity="susceptibility", level_si=0.01),
+        MagneticShell(quantity="susceptibility", level_si=0.05),
+        MagneticShell(quantity="mvi_amplitude", level_si=0.01),
     )
     title: str | None = None
     focus_area: str | None = None
@@ -643,7 +644,8 @@ def _notes(
         "resistivity's depth of investigation reaches; and its resistors, the resistivity in "
         "ohm m at or above its own 90th and 97th percentiles over the same ground, judged the "
         "same way; silicification and quartz veining can read resistive. Conductors and "
-        "resistors are hidden until turned on. Where a run records them, conductivity and "
+        "resistors are shown when the page opens, as every shell is. Where a run records them, "
+        "conductivity and "
         "resistivity are contoured on a logarithmic scale, and a cell the inversion held at a "
         "bound it was given (a resistivity floor or ceiling, the chargeability ceiling) is "
         "unknown and inside no shell.",

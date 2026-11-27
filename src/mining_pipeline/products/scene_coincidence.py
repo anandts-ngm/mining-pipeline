@@ -28,7 +28,7 @@ __all__ = [
 #: The magnetic models whose bodies are compared with the chargeable ones: the susceptibility,
 #: which the drill calculation reads (``package_models.sample_magnetics``) and the view opens
 #: on. Judgement: the magnetisation amplitude's bodies lie over mostly the same ground and would
-#: draw each coincidence twice; where remanence matters its own shells are one click away.
+#: draw each coincidence twice; where remanence matters its own shells are drawn beside them.
 COINCIDENCE_TAGS = ("SCALAR",)
 #: How the layer tree heads the coincidence volumes of an area.
 COINCIDENCE_METHOD = "magnetic and chargeable coincidence"

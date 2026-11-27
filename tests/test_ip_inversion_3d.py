@@ -912,7 +912,7 @@ def test_the_view_contours_a_resistor_as_its_run_did(ceiling):
 def test_a_run_written_before_the_resistor_shells_still_loads(inverted, tmp_path):
     """A joint run from before the resistor shells holds chargeability and conductor bodies
     only (and so none of the later class shells). The view loads it, contours it, heads it and
-    opens it as any joint model: on its chargeability shell."""
+    opens it as any joint model: on every shell it holds."""
 
     import shutil
 
@@ -939,9 +939,8 @@ def test_a_run_written_before_the_resistor_shells_still_loads(inverted, tmp_path
     name_scopes(shells, [])
     open_shells(shells)
     assert {b["scope_method"] for b in shells} == {"3-D IP", "3-D IP conductors"}
-    # The chargeability opens on its shell; the conductors open hidden, their leading shell one
-    # click away.
-    assert {b["scope"] for b in shells if b["visible_default"]} == {ip_inversion_3d.IP3D_SCOPE}
+    # The chargeability and the conductors both open shown, each headed by its leading shell.
+    assert all(b["visible_default"] for b in shells)
     assert {b["scope"] for b in shells if b["leading"]} == {
         ip_inversion_3d.IP3D_SCOPE,
         ip_inversion_3d.IP3D_CONDUCTOR_SCOPE,

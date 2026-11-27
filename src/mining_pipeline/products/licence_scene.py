@@ -40,7 +40,6 @@ __all__ = [
     "GROUND_OPACITY_OVER_SOLIDS",
     "MAGNETIC_DRAPE_GRIDS",
     "MODEL_CHECK_TABLE",
-    "OPEN_QUANTITIES",
     "area_overlay",
     "assemblage_channels",
     "covered_area",
@@ -533,12 +532,6 @@ def name_scopes(shells: Sequence[dict], areas: Sequence[tuple[str, Any]]) -> Non
             shell.update(heading)
 
 
-#: The quantities every shell of which the view opens with (the owner's opening view of 12
-#: November 2026): a 3-D IP model's chargeability at every level its run drew, its chargeable
-#: thresholds and its percentiles, and a joint model's chargeable ground split by the resistivity,
-#: both classes. Conductors and resistors open hidden; a magnetic model opens with the levels its
-#: view declares shown (``magnetic_levels``).
-OPEN_QUANTITIES = frozenset({"chargeability", "chargeable_conductive", "chargeable_resistive"})
 #: The magnetic quantities whose shells the view lists only at its declared levels.
 MAGNETIC_QUANTITIES = ("susceptibility", "mvi_amplitude")
 
@@ -548,19 +541,20 @@ def open_shells(
     magnetic: Sequence[Any] = (),
     hidden_runs: Mapping[str, str] | None = None,
 ) -> None:
-    """The shells the view opens with: every chargeability shell of each 3-D IP model and both
-    classes of its chargeable ground by resistivity (``OPEN_QUANTITIES``), and each magnetic
-    model's shells at the levels ``magnetic`` (the view's ``magnetic_shells``) declares shown.
-    These open even where their campaign or fit keeps them from planning, as a diagnostic
-    magnetic model's does; every other shell opens hidden, so the conductors, the resistors and
-    the magnetic levels declared hidden are one click away. A shell of a run whose id matches a
-    pattern of ``hidden_runs`` (the view's) opens hidden whatever it is, and records why.
+    """The shells the view opens with: every shell it lists (the owner's decision of 27 November
+    2026, "lets show all 3d bodies by default"), each 3-D IP model's chargeability shells, its
+    classes of chargeable ground by resistivity, its conductors and its resistors at every level
+    its run drew, and each magnetic model's shells at the levels ``magnetic`` (the view's
+    ``magnetic_shells``) declares, all three shown unless one is declared not. They open even
+    where their campaign or fit keeps them from planning, as a diagnostic magnetic model's does.
+    A shell of a run whose id matches a pattern of ``hidden_runs`` (the view's) opens hidden
+    whatever it is, and records why; a magnetic level declared not shown opens hidden too.
 
     Each quantity of an inversion also has a leading shell (``leading``), which the layer list
-    shows at the inversion's head, shown or not, while its other levels wait under its further
-    thresholds: the shell at its first fixed level where it has one, else at its 90th
-    percentile. So a conductor or resistor shell, which opens hidden, is still one click away
-    rather than behind the further thresholds."""
+    shows at the inversion's head, shown or not, while its other levels, where hidden, wait under
+    its further thresholds: the shell at its first fixed level where it has one, else at its
+    90th percentile. So a hidden run's shells are still one click away rather than all behind
+    the further thresholds."""
 
     groups: dict[str, list[dict]] = {}
     for shell in shells:
@@ -568,9 +562,7 @@ def open_shells(
     for group in groups.values():
         for shell in group:
             declared = _declared_level(shell, magnetic)
-            shown = _shell_kind(shell)[0] in OPEN_QUANTITIES or bool(
-                declared is not None and declared.shown
-            )
+            shown = declared is None or bool(declared.shown)
             held = next(
                 (
                     basis
