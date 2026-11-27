@@ -722,6 +722,89 @@ def no_hole_evidence(rules: Sequence[ClassRule]) -> HoleEvidence:
     )
 
 
+def _map_positions(
+    historical: dict[str, Any], *, epsg: int, resolve: Callable[[Any], Path]
+) -> tuple[dict[str, tuple[float, float]], dict[str, float]]:
+    """Each historical hole's position on the declared maps (``map_positions``), and the depth a
+    map records for it where it records a positive one."""
+
+    import geopandas as gpd
+
+    from mining_pipeline.core.drilling.register_readers import hole_number
+
+    prefix = historical["hole_prefix"]
+    map_positions: dict[str, tuple[float, float]] = {}
+    map_depths: dict[str, float] = {}
+    for source in historical["map_positions"]:
+        frame = (
+            pd.read_csv(resolve(source["path"]))
+            if str(source["path"]).casefold().endswith(".csv")
+            else gpd.read_file(resolve(source["path"]), layer=source.get("layer")).to_crs(epsg)
+        )
+        for row in frame.to_dict("records"):
+            number = hole_number(row.get(source["id_column"]))
+            if number is None:
+                continue
+            if "geometry" in row and row["geometry"] is not None:
+                x, y = float(row["geometry"].x), float(row["geometry"].y)
+            else:
+                x, y = float(row.get("easting", np.nan)), float(row.get("northing", np.nan))
+            hole = f"{prefix}{number}"
+            # Sources are listed in order of authority: the first position found for a hole
+            # stands, and a later source only fills holes the earlier ones never located.
+            if math.isfinite(x) and math.isfinite(y) and hole not in map_positions:
+                map_positions[hole] = (x, y)
+                depth = as_float(row.get(source.get("depth_column", "")))
+                if math.isfinite(depth) and depth > 0:
+                    map_depths[hole] = depth
+    return map_positions, map_depths
+
+
+def _classified_logs(
+    lithology: pd.DataFrame,
+    records: list[dict[str, Any]],
+    *,
+    rules: Sequence[ClassRule],
+    resolve: Callable[[Any], Path],
+) -> pd.DataFrame:
+    """Every logged interval with its description classed by ``rules``: the register's
+    ``lithology`` of the historical holes used, then each recent hole's declared geology log."""
+
+    class_rows = []
+    for row in lithology.itertuples():
+        index = classify_text(row.description, rules)
+        class_rows.append(
+            {
+                "hole_id": row.hole_id,
+                "from_m": row.from_m,
+                "to_m": row.to_m,
+                "class_index": index,
+                "class_name": rules[index].name if index >= 0 else "unknown",
+                "source": "historical log",
+                "text": str(row.description) if pd.notna(row.description) else "",
+            }
+        )
+    for record in records:
+        recent = record.get("spec")
+        if not recent or not recent.get("geology_log"):
+            continue
+        table = recent_log(recent, resolve)
+        for start, end, words in table[["from_m", "to_m", "text"]].itertuples(index=False):
+            index = classify_text(words, rules)
+            class_rows.append(
+                {
+                    "hole_id": recent["hole_id"],
+                    "from_m": float(start),
+                    "to_m": float(end),
+                    "class_index": index,
+                    "class_name": rules[index].name if index >= 0 else "unknown",
+                    "source": recent.get("log_source", "recent log"),
+                    "text": words,
+                }
+            )
+    return _table(class_rows, CLASS_COLUMNS)
+
+
 def read_hole_evidence(
     spec: dict[str, Any] | None,
     *,
@@ -747,7 +830,7 @@ def read_hole_evidence(
 
     from mining_pipeline.core.drilling.drillholes import beyond_recorded_depth
     from mining_pipeline.core.drilling.normalization import read_register
-    from mining_pipeline.core.drilling.register_readers import hole_number, sample_depth
+    from mining_pipeline.core.drilling.register_readers import sample_depth
 
     if spec is None:
         notes.append(NO_DRILLING)
@@ -757,31 +840,7 @@ def read_hole_evidence(
         resolve(historical["register_workbook"]), columns=historical.get("register_columns")
     )
     prefix = historical["hole_prefix"]
-
-    map_positions: dict[str, tuple[float, float]] = {}
-    map_depths: dict[str, float] = {}
-    for source in historical["map_positions"]:
-        frame = (
-            pd.read_csv(resolve(source["path"]))
-            if str(source["path"]).casefold().endswith(".csv")
-            else gpd.read_file(resolve(source["path"]), layer=source.get("layer")).to_crs(epsg)
-        )
-        for row in frame.to_dict("records"):
-            number = hole_number(row.get(source["id_column"]))
-            if number is None:
-                continue
-            if "geometry" in row and row["geometry"] is not None:
-                x, y = float(row["geometry"].x), float(row["geometry"].y)
-            else:
-                x, y = float(row.get("easting", np.nan)), float(row.get("northing", np.nan))
-            hole = f"{prefix}{number}"
-            # Sources are listed in order of authority: the first position found for a hole
-            # stands, and a later source only fills holes the earlier ones never located.
-            if math.isfinite(x) and math.isfinite(y) and hole not in map_positions:
-                map_positions[hole] = (x, y)
-                depth = as_float(row.get(source.get("depth_column", "")))
-                if math.isfinite(depth) and depth > 0:
-                    map_depths[hole] = depth
+    map_positions, map_depths = _map_positions(historical, epsg=epsg, resolve=resolve)
 
     field_positions, placed_by, source_records = _field_fixes(
         collar_sources(historical),
@@ -918,41 +977,9 @@ def read_hole_evidence(
         )
     holes = _table(hole_rows, HOLE_COLUMNS)
     included = {r["position"].hole_id for r in records}
-
-    class_rows = []
-    hist_lith = lithology[lithology.hole_id.isin(included)]
-    for row in hist_lith.itertuples():
-        index = classify_text(row.description, rules)
-        class_rows.append(
-            {
-                "hole_id": row.hole_id,
-                "from_m": row.from_m,
-                "to_m": row.to_m,
-                "class_index": index,
-                "class_name": rules[index].name if index >= 0 else "unknown",
-                "source": "historical log",
-                "text": str(row.description) if pd.notna(row.description) else "",
-            }
-        )
-    for record in records:
-        recent = record.get("spec")
-        if not recent or not recent.get("geology_log"):
-            continue
-        table = recent_log(recent, resolve)
-        for start, end, words in table[["from_m", "to_m", "text"]].itertuples(index=False):
-            index = classify_text(words, rules)
-            class_rows.append(
-                {
-                    "hole_id": recent["hole_id"],
-                    "from_m": float(start),
-                    "to_m": float(end),
-                    "class_index": index,
-                    "class_name": rules[index].name if index >= 0 else "unknown",
-                    "source": recent.get("log_source", "recent log"),
-                    "text": words,
-                }
-            )
-    classes = _table(class_rows, CLASS_COLUMNS)
+    classes = _classified_logs(
+        lithology[lithology.hole_id.isin(included)], records, rules=rules, resolve=resolve
+    )
 
     analysis = historical["analyses"]
     precedence = method_precedence(analysis)

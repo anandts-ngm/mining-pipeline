@@ -624,7 +624,7 @@ def test_the_holes_drilled_in_an_area_move_its_weights_its_value_and_its_rank(ru
     from mining_pipeline.core.economics.deposit_value import Decision
     from mining_pipeline.core.interpretation import deposit_evidence
     from mining_pipeline.products import deposit_value
-    from mining_pipeline.products.area_ranking import RANKED_ON
+    from mining_pipeline.products.area_ranking_words import RANKED_ON
 
     spec, inputs = runs
     table = _rank(spec, tmp_path / "out", inputs).set_index("area")
@@ -821,11 +821,8 @@ def test_the_package_maps_tables_and_pages_the_ranking(runs, tmp_path):
     import geopandas as gpd
     from openpyxl import load_workbook
 
-    from mining_pipeline.products.area_ranking import (
-        PRIOR_FLAG_MONGOLIAN,
-        STABILITY_COLUMNS,
-        STABILITY_HEADING,
-    )
+    from mining_pipeline.products.area_ranking import STABILITY_COLUMNS, STABILITY_HEADING
+    from mining_pipeline.products.area_ranking_words import PRIOR_FLAG_MONGOLIAN
     from mining_pipeline.products.site_page import page_marks
 
     spec, inputs = runs
@@ -890,7 +887,7 @@ def test_the_package_maps_tables_and_pages_the_ranking(runs, tmp_path):
 
 
 def test_every_deposit_model_on_the_page_is_named_as_the_3d_view_names_it():
-    from mining_pipeline.products.area_ranking import MODEL_MONGOLIAN
+    from mining_pipeline.products.area_ranking_words import MODEL_MONGOLIAN
 
     catalogue = json.loads(deposit_runs.CATALOGUE.read_text(encoding="utf-8"))
     labels = {item["label"] for item in catalogue["models"].values()}

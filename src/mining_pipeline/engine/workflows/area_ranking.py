@@ -292,7 +292,7 @@ def _licence_rows(
     its ceiling below which an area's divergence flags it."""
 
     from mining_pipeline.core.interpretation import area_ranking as ranking
-    from mining_pipeline.products.area_ranking import LACKS, NOT_SCORED
+    from mining_pipeline.products.area_ranking_words import LACKS, NOT_SCORED
 
     name = entry.name
     missing = (("hypotheses", run), ("value", value), ("check", check))
@@ -427,7 +427,7 @@ def _drilled(name, area, drafted, value, labels, barren, campaigns) -> _Update:
     from mining_pipeline.core.economics.mine_economics import BASE_RATES
     from mining_pipeline.core.interpretation import drilled_update
     from mining_pipeline.core.interpretation.area_ranking import DRILLED
-    from mining_pipeline.products.area_ranking import RANKED_ON
+    from mining_pipeline.products.area_ranking_words import RANKED_ON
 
     holes = drafted.licence.areas[area].holes
     scored = drafted.scored[area]

@@ -199,7 +199,7 @@ def test_the_readers_of_a_run_say_when_no_target_can_be_reached(tmp_path):
 
     from mining_pipeline.core.drilling.no_hole import attainability, why_no_hole
     from mining_pipeline.engine.workflows.area_ranking import read_drill_run
-    from mining_pipeline.products.area_ranking import _drill_words
+    from mining_pipeline.products.area_ranking_words import _drill_words
     from mining_pipeline.products.drill_package import attainability_lines
     from tests.test_area_ranking import _drill_run
 
