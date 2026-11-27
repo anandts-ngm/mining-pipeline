@@ -1031,6 +1031,94 @@ def _scores(observed, predicted, sigma, counting) -> dict:
     }
 
 
+def paired_bootstrap(
+    observed: np.ndarray,
+    first: np.ndarray,
+    second: np.ndarray,
+    lines,
+    *,
+    samples: int,
+    seed: int,
+) -> dict:
+    """``RMS(first) - RMS(second)`` on the same held-out readings, with lines resampled.
+
+    Readings along a line share their errors (the footprint, the flight's level), so whole
+    lines are drawn with replacement, both predictions scored on the same draw. The difference
+    is in percent of the drawn readings' mean. The first is ``better`` where the 90% interval
+    lies below zero, ``worse`` where it lies above, and otherwise ``indistinguishable``.
+    """
+
+    observed = np.asarray(observed, dtype=float)
+    labels, groups = np.unique(np.asarray(lines).astype(str), return_inverse=True)
+    first_squares = np.bincount(groups, weights=(observed - first) ** 2, minlength=len(labels))
+    second_squares = np.bincount(groups, weights=(observed - second) ** 2, minlength=len(labels))
+    totals = np.bincount(groups, weights=observed, minlength=len(labels))
+    counts = np.bincount(groups, minlength=len(labels))
+
+    def difference(picked: np.ndarray) -> float:
+        number = counts[picked].sum()
+        return float(
+            100
+            * (
+                math.sqrt(first_squares[picked].sum() / number)
+                - math.sqrt(second_squares[picked].sum() / number)
+            )
+            / (totals[picked].sum() / number)
+        )
+
+    rng = np.random.default_rng(seed)
+    draws = np.array(
+        [difference(rng.integers(0, len(labels), len(labels))) for _ in range(samples)]
+    )
+    low, high = np.percentile(draws, [5, 95]) if len(draws) else (np.nan, np.nan)
+    verdict = (
+        "better"
+        if high < 0
+        else "worse"
+        if low > 0
+        else "indistinguishable"
+        if len(draws)
+        else None
+    )
+    return {
+        "difference_pct_of_mean": difference(np.arange(len(labels))),
+        "median": float(np.median(draws)) if len(draws) else None,
+        "interval_90": [float(low), float(high)] if len(draws) else None,
+        "lines": len(labels),
+        "samples": int(samples),
+        "verdict": verdict,
+    }
+
+
+def block_overlap(frame: pd.DataFrame, coverage) -> dict:
+    """How many readings of each block lie inside another block's reach: there a fold's fit of
+    one block also uses the other's readings, which the kriging of its own block does not."""
+
+    x, y = frame.x.to_numpy(dtype=float), frame.y.to_numpy(dtype=float)
+    blocks = frame.block_id.astype(str).to_numpy()
+    out = {}
+    for block in np.unique(blocks):
+        mine = blocks == block
+        inside = {
+            str(row.block_id): int(shapely.contains_xy(row.geometry, x[mine], y[mine]).sum())
+            for row in coverage.itertuples()
+            if str(row.block_id) != block
+        }
+        out[str(block)] = {
+            "readings": int(mine.sum()),
+            "inside_reach_of": {name: count for name, count in inside.items() if count},
+        }
+    return out
+
+
+#: What every fold fit shares with the full fit: they come from all lines, as the kriging's
+#: variogram does, so neither is scored on a fold it never saw.
+SHARED_BY_FOLDS = (
+    "beta, the reference model, the consecutive excess and the flight level offsets come from "
+    "all lines and are shared by every fold fit, as the Stage 2 variogram is by every kriged fold"
+)
+
+
 def kriging_held_out(
     data: Readings,
     quantity: str,
@@ -1244,17 +1332,20 @@ def take_off_spots(
     """On-ground readings at take-off and landing spots, merged into sites.
 
     A spot is a run of at least three positioned on-ground records of one recording, as the
-    climbs are found (``height.climbs``). Its value is their mean in concentration units and its
-    sigma their random counting error (the floor is shared with the airborne readings and
-    cancels against the fitted ground). Spots within ``_SITE_RADIUS_M`` of each other are one
-    site, the inverse-variance mean of its visits.
+    climbs are found (``height.climbs``). Its value is their mean in concentration units, with
+    its flight's level factor where the levelling applied one, as the airborne readings take
+    it (``readings``), and its sigma their random counting error (the floor is shared with the
+    airborne readings and cancels against the fitted ground). Spots are joined into sites by
+    complete linkage, so no two spots of a site lie more than ``_SITE_RADIUS_M`` apart; a site
+    is the inverse-variance mean of its visits, which it lists with their positions.
     """
 
-    column, sigma_column, nuclide, _level, _factor, _unit = QUANTITIES[quantity]
+    column, sigma_column, nuclide, level, _factor, _unit = QUANTITIES[quantity]
     scale = UNIT_FACTORS[settings.unit_factors][nuclide] if nuclide else 1.0
     floors = {
         segment: float(entry.get(column, 0.0)) for segment, entry in (variance_floors or {}).items()
     }
+    offset_column = f"level_offset_{level}"
     spots = []
     for recording, group in records.groupby("recording", sort=False):
         group = group.sort_values("centre_time_ms")
@@ -1270,14 +1361,21 @@ def take_off_spots(
             part = group.iloc[run]
             floor = floors.get(str(part.segment.iloc[0]), 0.0) if nuclide else 0.0
             random_variance = np.maximum(part[sigma_column].to_numpy(dtype=float) ** 2 - floor, 0)
+            offset = (
+                float(np.nan_to_num(np.nanmedian(part[offset_column].to_numpy(dtype=float))))
+                if offset_column in part and np.isfinite(part[offset_column]).any()
+                else 0.0
+            )
+            # eU's level offsets are additive and never applied, as for the airborne readings.
+            gain = 1.0 if level == "eu" else math.exp(offset)
             spots.append(
                 {
                     "recording": str(recording),
                     "x": float(np.median(part.x)),
                     "y": float(np.median(part.y)),
                     "records": len(run),
-                    "value": float(part[column].mean()) / scale,
-                    "sigma": float(np.sqrt(random_variance.sum()) / len(run)) / scale,
+                    "value": float(part[column].mean()) / scale * gain,
+                    "sigma": float(np.sqrt(random_variance.sum()) / len(run)) / scale * gain,
                 }
             )
     table = pd.DataFrame(spots)
@@ -1286,7 +1384,7 @@ def take_off_spots(
     from scipy.cluster.hierarchy import fcluster, linkage
 
     table["site"] = (
-        fcluster(linkage(table[["x", "y"]].to_numpy(), "single"), _SITE_RADIUS_M, "distance")
+        fcluster(linkage(table[["x", "y"]].to_numpy(), "complete"), _SITE_RADIUS_M, "distance")
         if len(table) > 1
         else 1
     )
@@ -1303,6 +1401,9 @@ def take_off_spots(
                 "value": float(np.average(part.value, weights=weights)),
                 "sigma": float(1.0 / np.sqrt(weights.sum())),
                 "visit_values": [float(value) for value in part.value],
+                "visit_positions": [
+                    [float(x), float(y)] for x, y in zip(part.x, part.y, strict=True)
+                ],
             }
         )
     return pd.DataFrame(rows)
@@ -1319,51 +1420,70 @@ def _grid_sample(ground: terrain_kernel.Surface, grid: np.ndarray, x, y) -> np.n
     return ndimage.map_coordinates(grid, [row, column], order=1, mode="constant", cval=np.nan)
 
 
+#: Fewest climbs at other sites from which a site's pad-to-surroundings centre and spread are
+#: taken.
+_SPOT_MIN_CLIMBS = 5
+
+
 def compare_spots(
     spots: pd.DataFrame,
     ground: terrain_kernel.Surface,
     estimate: np.ndarray,
-    sigma: np.ndarray,
+    sigma: np.ndarray | None,
     published: np.ndarray,
-    pad_to_surroundings: dict | None,
+    pads: list[dict] | None,
 ) -> dict:
-    """The take-off sites against the fitted ground there (acceptance 3).
+    """The take-off sites against a ground surface there (acceptance 3).
 
-    The pad reading sees the few metres of pad under the drone; the fitted ground at the site
-    is the ground around it, at the model's resolution. The climbs over the same pads measure
-    how the two differ, ``ln(surroundings / pad)`` per climb (``calibrate_attenuation``), with
-    a typical value and a spread. A site agrees when ``ln(pad / model)`` lies within
-    ``_SPOT_Z`` times the root sum of squares of that spread and the two relative sigmas of the
-    climbs' typical ``ln(pad / surroundings)``. Sites inside the published reach are judged; the
-    others are listed. The count of sites within the same band about zero is reported beside it.
+    The pad reading sees the few metres of pad under the drone; the ground at the site is the
+    ground around it, at the surface's resolution. The climbs over the pads measure how the two
+    differ, ``ln(surroundings / pad)`` per climb (``pads``, from ``calibrate_attenuation`` at
+    the applied attenuation). A site is judged against the climbs at the other sites (those
+    whose pads lie more than ``_SITE_RADIUS_M`` from every visit of the site), so its own
+    climbs do not set the band it is judged in: it agrees when ``ln(pad / surface)`` lies
+    within ``_SPOT_Z`` times the root sum of squares of their spread and the two relative
+    sigmas of their median. ``sigma`` is the surface's own uncertainty (none for a surface
+    without one). Sites inside the published reach are judged; the others are listed. The
+    count of sites within the same band about zero is reported beside it.
     """
 
-    pad_to_surroundings = pad_to_surroundings or {}
-    spread_ln = pad_to_surroundings.get("spread_ln")
-    typical = pad_to_surroundings.get("median_ratio")
-    if spots.empty or spread_ln is None or not typical:
-        return {"judged": 0, "passed": None, "reason": "no take-off spot or no climb spread"}
+    climbs = pd.DataFrame(pads or [])
+    if spots.empty or len(climbs) < _SPOT_MIN_CLIMBS + 1:
+        return {"judged": 0, "passed": None, "reason": "no take-off spot or too few climbs"}
     model = _grid_sample(ground, estimate, spots.x, spots.y)
-    model_sigma = _grid_sample(ground, sigma, spots.x, spots.y)
+    model_sigma = (
+        _grid_sample(ground, sigma, spots.x, spots.y) if sigma is not None else np.zeros(len(spots))
+    )
     inside = _grid_sample(ground, published.astype(float), spots.x, spots.y) > 0.5
+    pad_x, pad_y = climbs.x.to_numpy(dtype=float), climbs.y.to_numpy(dtype=float)
+    pad_ln = climbs.ln_surroundings_over_pad.to_numpy(dtype=float)
     values, sigmas = spots.value.to_numpy(dtype=float), spots.sigma.to_numpy(dtype=float)
     x, y = spots.x.to_numpy(dtype=float), spots.y.to_numpy(dtype=float)
-    sites, visits = spots.site.to_numpy(dtype=int), spots.visits.to_numpy(dtype=int)
-    centre = -math.log(typical)
+    sites, visits_of = spots.site.to_numpy(dtype=int), spots.visits.to_numpy(dtype=int)
     rows, judged = [], []
-    for index in range(len(spots)):
+    for index, positions in enumerate(spots.visit_positions):
+        visits = np.asarray(positions, dtype=float).reshape(-1, 2)
+        near = np.min(
+            np.hypot(pad_x[:, None] - visits[None, :, 0], pad_y[:, None] - visits[None, :, 1]),
+            axis=1,
+        )
+        others = pad_ln[near > _SITE_RADIUS_M]
         value, fitted = float(values[index]), float(model[index])
         own_sigma = float(model_sigma[index]) if np.isfinite(model_sigma[index]) else 0.0
-        usable = value > 0 and np.isfinite(fitted) and fitted > 0
+        usable = (
+            value > 0 and np.isfinite(fitted) and fitted > 0 and len(others) >= _SPOT_MIN_CLIMBS
+        )
+        centre = -float(np.median(others)) if usable else None
+        spread_ln = float(np.std(others, ddof=1)) if usable else None
         log_ratio = math.log(value / fitted) if usable else None
         spread = (
             math.sqrt(spread_ln**2 + (sigmas[index] / value) ** 2 + (own_sigma / fitted) ** 2)
-            if usable
+            if usable and spread_ln is not None
             else None
         )
         agrees = (
             bool(abs(log_ratio - centre) <= _SPOT_Z * spread)
-            if log_ratio is not None and spread
+            if log_ratio is not None and centre is not None and spread
             else None
         )
         about_zero = (
@@ -1374,12 +1494,14 @@ def compare_spots(
                 "site": int(sites[index]),
                 "x": float(x[index]),
                 "y": float(y[index]),
-                "visits": int(visits[index]),
+                "visits": int(visits_of[index]),
                 "pad_value": value,
                 "pad_sigma": float(sigmas[index]),
                 "model_value": fitted if np.isfinite(fitted) else None,
                 "model_sigma": own_sigma if np.isfinite(model_sigma[index]) else None,
                 "ratio_pad_over_model": value / fitted if usable else None,
+                "other_climbs": int(len(others)),
+                "expected_ln_pad_over_model": centre,
                 "allowed_ln": _SPOT_Z * spread if spread else None,
                 "inside_reach": bool(inside[index]),
                 "agrees": agrees,
@@ -1398,10 +1520,12 @@ def compare_spots(
         else None,
         "agreeing_about_one": sum(1 for row in judged if row["agrees_about_one"]),
         "rule": f"ln(pad / model) within {_SPOT_Z:g} x sqrt(spread^2 + relative sigmas^2) of the "
-        f"climbs' median ln(pad / surroundings), at {_SPOT_PASS_SHARE:.0%} of the sites inside "
-        "the reach (at least three)",
-        "pad_to_surroundings_spread_ln": spread_ln,
-        "climbs_median_ratio_pad_over_surroundings": 1.0 / typical,
+        "median ln(pad / surroundings) of the climbs at the other sites (more than "
+        f"{_SITE_RADIUS_M:g} m from each of the site's visits, at least {_SPOT_MIN_CLIMBS}), "
+        f"at {_SPOT_PASS_SHARE:.0%} of the sites inside the reach (at least three)",
+        "climbs": int(len(climbs)),
+        "climbs_spread_ln": float(np.std(pad_ln, ddof=1)),
+        "climbs_median_ratio_pad_over_surroundings": float(np.exp(-np.median(pad_ln))),
         "median_ratio_pad_over_model": float(np.median(ratios)) if ratios else None,
         "sites": rows,
     }
@@ -1872,8 +1996,12 @@ def invert_survey(
                 "folds": settings.inversion_folds,
                 "lines": int(frame_rows.line_id.nunique()),
                 "settled_fits": {"terrain": settled_terrain, "flat": settled_flat},
+                "fold_iteration_cap": settings.inversion_fold_max_iterations,
                 "kriging_compared": compare_kriging,
+                "shared": SHARED_BY_FOLDS,
             }
+            if not grids.coverage.empty:
+                validation["block_overlap"] = block_overlap(frame_rows, grids.coverage)
             validation["coverage"] = predictive_coverage(
                 data.observed - held_terrain,
                 data,
@@ -1899,24 +2027,30 @@ def invert_survey(
                         *((("stage2_kriging", kriged),) if compare_kriging else ()),
                     )
                 }
-                entry["passed"] = (
-                    bool(
-                        entry["terrain_inversion"]["rms_error"]
-                        <= entry["stage2_kriging"]["rms_error"]
+                entry["passed"] = None
+                if compare_kriging:
+                    entry["terrain_minus_kriging"] = paired_bootstrap(
+                        data.observed[chosen],
+                        held_terrain[chosen],
+                        kriged[chosen],
+                        frame_rows.line_id.to_numpy()[chosen],
+                        samples=settings.bootstrap_samples,
+                        seed=settings.seed,
                     )
-                    if compare_kriging
-                    else None
-                )
+                    entry["passed"] = entry["terrain_minus_kriging"]["verdict"] != "worse"
                 validation.setdefault("blocks", {})[str(block_id)] = entry
         spots = take_off_spots(records, quantity, settings, variance_floors)
-        spot_check = compare_spots(
-            spots,
-            ground,
-            estimate,
-            full["anomaly_sigma"],
-            published,
-            attenuation[quantity].get("pad_to_surroundings"),
-        )
+        pads = attenuation[quantity].get("climbs", {}).get("pads")
+        # The flat-earth and Stage 2 surfaces face the same rule, so a pass shows what the
+        # rule can tell apart.
+        spot_check = {
+            surface: compare_spots(spots, ground, values, own_sigma, published, pads)
+            for surface, values, own_sigma in (
+                ("terrain", estimate, full["anomaly_sigma"]),
+                ("flat_earth", flat_estimate, None),
+                ("stage2_before", before, None),
+            )
+        }
         layers[quantity] = {
             name: np.where(published, values, np.nan) for name, values in full.items()
         }
@@ -2045,8 +2179,9 @@ def acceptance(quantities: dict[str, dict]) -> dict:
         "synthetic_tests": "tests/test_radiometrics_inversion.py, run with the repository's "
         "tests rather than by the operation",
         "leave_lines_out_rule": "per block, the terrain inversion's RMS error on the held-out "
-        "flown readings is no larger than the Stage 2 kriging's on the same folds and readings, "
-        "both carried to the flown scale",
+        "flown readings is not worse than the Stage 2 kriging's on the same folds and readings, "
+        "both carried to the flown scale: the 90% interval of their difference, with lines "
+        "resampled, does not lie wholly above zero",
         "leave_lines_out": {
             name: {
                 block: record["passed"]
@@ -2056,14 +2191,18 @@ def acceptance(quantities: dict[str, dict]) -> dict:
         },
         "take_off_spots_rule": _spot_rule(inverted),
         "take_off_spots": {
-            name: entry.get("take_off_spots", {}).get("passed") for name, entry in inverted.items()
+            name: {
+                surface: record.get("passed")
+                for surface, record in entry.get("take_off_spots", {}).items()
+            }
+            for name, entry in inverted.items()
         },
     }
 
 
 def _spot_rule(inverted: dict[str, dict]) -> str | None:
     for entry in inverted.values():
-        rule = entry.get("take_off_spots", {}).get("rule")
+        rule = entry.get("take_off_spots", {}).get("terrain", {}).get("rule")
         if rule:
             return rule
     return None

@@ -5,6 +5,7 @@ second or two.
 """
 
 import dataclasses
+import math
 
 import numpy as np
 import pandas as pd
@@ -679,7 +680,16 @@ def surveyed(tmp_path_factory):
     records = levelling.apply(records, report, lines)
     grids = gridding.grid(records, lines, None, settings, report)
     climbs = _climbs(
-        [(200.0, 300.0, 1.9), (400.0, 150.0, 2.1), (600.0, 450.0, 1.8)],
+        [
+            (200.0, 300.0, 1.9),
+            (400.0, 150.0, 2.1),
+            (600.0, 450.0, 1.8),
+            (100.0, 100.0, 2.0),
+            (300.0, 500.0, 1.7),
+            (500.0, 300.0, 2.0),
+            (700.0, 100.0, 1.9),
+            (250.0, 200.0, 2.2),
+        ],
         mu=MU,
         start_ms=1_800_000_000_000.0,
     )
@@ -769,8 +779,11 @@ def test_a_survey_inverts_into_published_layers_with_its_checks(surveyed):
     assert coverage["readings"] > 100
     assert 0.5 < coverage["fit_posterior_and_level"]["within_1_sigma"] < 0.9
     spots = entry["take_off_spots"]
-    assert spots["sites"] and spots["pad_to_surroundings_spread_ln"] is not None
+    assert set(spots) == {"terrain", "flat_earth", "stage2_before"}
+    assert spots["terrain"]["sites"] and spots["terrain"]["climbs"] >= 6
     assert set(result.report["acceptance"]) >= {"leave_lines_out", "take_off_spots"}
+    assert all(record["terrain_minus_kriging"]["verdict"] is not None for record in blocks.values())
+    assert "shared" in entry["leave_lines_out"]["folds"]
 
 
 def test_the_inversion_layers_are_written_and_drawn(surveyed, tmp_path):
@@ -1060,7 +1073,7 @@ def test_the_kriging_rescore_divides_by_each_reading_height_factor():
     assert predicted == pytest.approx(direct / frame.k40_height_factor.to_numpy())
 
 
-def test_a_site_is_judged_about_the_climbs_typical_pad_excess():
+def test_a_site_is_judged_against_the_climbs_at_the_other_sites():
     level = _flat(np.array([0.0, 100.0]), np.array([0.0, 100.0]))
     estimate = np.full(level.active.shape, 2.0)
     sigma = np.full(level.active.shape, 0.1)
@@ -1074,19 +1087,99 @@ def test_a_site_is_judged_about_the_climbs_typical_pad_excess():
             # second 40% beyond that, the third 5% below its surroundings.
             "value": [2.0 * 1.14, 2.0 * 1.14 * 1.4, 2.0 * 0.95],
             "sigma": [0.01, 0.01, 0.01],
+            "visit_positions": [[[20.0, 20.0], [22.0, 21.0]], [[50.0, 50.0]], [[80.0, 80.0]]],
         }
     )
-    result = inversion.compare_spots(
-        spots,
-        level,
-        estimate,
-        sigma,
-        level.active,
-        {"median_ratio": 1 / 1.14, "spread_ln": 0.1},
-    )
+    # Eight climbs at pads far from the sites, and two over the second site's own pad, which
+    # read the pad 40% above its surroundings: left out, the second site is judged by the rest.
+    spread = np.array([-0.1, -0.05, 0.0, 0.05, 0.1, -0.08, 0.08, 0.0])
+    pads = [
+        {"x": 400.0 + 30 * k, "y": 400.0, "ln_surroundings_over_pad": -math.log(1.14) + value}
+        for k, value in enumerate(spread)
+    ] + [
+        {"x": 50.0, "y": 52.0, "ln_surroundings_over_pad": -math.log(1.14 * 1.4)},
+        {"x": 51.0, "y": 49.0, "ln_surroundings_over_pad": -math.log(1.14 * 1.4)},
+    ]
+
+    result = inversion.compare_spots(spots, level, estimate, sigma, level.active, pads)
+
+    assert [site["other_climbs"] for site in result["sites"]] == [10, 8, 10]
     assert [site["agrees"] for site in result["sites"]] == [True, False, True]
     assert result["judged"] == 3 and result["agreeing"] == 2 and result["passed"] is False
-    assert result["climbs_median_ratio_pad_over_surroundings"] == pytest.approx(1.14)
+    # Without a sigma of its own (the flat-earth and Stage 2 surfaces) the band is the climbs'.
+    bare = inversion.compare_spots(spots, level, estimate, None, level.active, pads)
+    assert bare["sites"][0]["allowed_ln"] < result["sites"][0]["allowed_ln"]
+    too_few = inversion.compare_spots(spots, level, estimate, sigma, level.active, pads[:4])
+    assert too_few["passed"] is None
+
+
+def test_take_off_sites_have_a_capped_diameter_and_the_flight_level():
+    rows = []
+    # Spots 10 m apart in a chain: single linkage would join all three into one site.
+    for number, (x, offset) in enumerate(((0.0, 0.05), (10.0, 0.05), (20.0, np.nan))):
+        rows.append(
+            pd.DataFrame(
+                {
+                    "recording": f"R{number}",
+                    "segment": "S01",
+                    "centre_time_ms": 3000.0 * np.arange(4),
+                    "x": x,
+                    "y": 0.0,
+                    "clearance_m": 0.3,
+                    "th232_bq_kg": 40.6,
+                    "th232_sigma_bq_kg": 4.06,
+                    "level_offset_eth": offset,
+                }
+            )
+        )
+    records = pd.concat(rows, ignore_index=True)
+
+    sites = inversion.take_off_spots(records, "eth_ppm", RadiometricSettings(), None)
+
+    assert sorted(sites.visits) == [1, 2]
+    joined = sites[sites.visits == 2].iloc[0]
+    # The pads take their flight's level factor, as the airborne readings do.
+    assert joined.value == pytest.approx(10.0 * math.exp(0.05))
+    assert sites[sites.visits == 1].iloc[0].value == pytest.approx(10.0)
+    assert len(joined.visit_positions) == 2
+
+
+def test_the_pass_rule_resamples_lines_and_says_when_it_cannot_tell():
+    rng = np.random.default_rng(0)
+    lines = np.repeat(np.arange(40), 50)
+    observed = 10.0 + rng.normal(0, 1, len(lines))
+    near = observed + rng.normal(0, 1.0, len(lines))
+    far = observed + rng.normal(0, 1.5, len(lines))
+    twin = observed + rng.normal(0, 1.0, len(lines))
+
+    def verdict(first, second):
+        return inversion.paired_bootstrap(observed, first, second, lines, samples=200, seed=0)
+
+    better = verdict(near, far)
+    assert better["verdict"] == "better" and better["interval_90"][1] < 0
+    assert better["difference_pct_of_mean"] == pytest.approx(-5.0, abs=1.0)
+    assert verdict(far, near)["verdict"] == "worse"
+    assert verdict(near, twin)["verdict"] == "indistinguishable"
+    assert better["lines"] == 40
+
+
+def test_readings_inside_another_block_reach_are_counted():
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    frame = pd.DataFrame(
+        {"x": [5.0, 15.0, 25.0, 15.0], "y": 5.0, "block_id": ["B1", "B1", "B2", "B2"]}
+    )
+    coverage = gpd.GeoDataFrame(
+        {"block_id": ["B1", "B2"]}, geometry=[box(0, 0, 20, 10), box(10, 0, 30, 10)]
+    )
+
+    overlap = inversion.block_overlap(frame, coverage)
+
+    assert overlap == {
+        "B1": {"readings": 2, "inside_reach_of": {"B2": 1}},
+        "B2": {"readings": 2, "inside_reach_of": {"B1": 1}},
+    }
 
 
 def test_the_before_layer_samples_the_stage2_cell_under_each_inversion_cell():
