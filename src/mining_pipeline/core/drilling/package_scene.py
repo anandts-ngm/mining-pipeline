@@ -590,6 +590,10 @@ def _read_extent_layers(S: PackageScene) -> None:
             continue
         path = S.resolve(fp["vector"])
         frame = S.read_vector(path, fp.get("layer"))
+        # The calculation read only this feature of the layer (analysis_extent.footprint), and
+        # the layer's other features are other areas' outlines.
+        if fp.get("feature") is not None:
+            frame = frame.iloc[[int(fp["feature"]) - 1]]
         if "coverage" in str(fp.get("layer", "")):
             S.coverage.append(frame)
             S.inputs.append(("magnetic survey coverage", path, False))

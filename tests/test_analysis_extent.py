@@ -46,6 +46,49 @@ def test_a_footprint_outside_the_boundary_is_an_error(tmp_path):
         )
 
 
+def test_a_vector_footprint_can_take_one_feature_of_a_layer_of_several_areas(tmp_path):
+    # Two areas delivered as unnamed outlines of one layer, 5 km apart.
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["first", "second"]},
+        geometry=[box(0, 0, 1000, 1000), box(6000, 0, 7000, 1000)],
+        crs=32649,
+    ).to_file(tmp_path / "areas.gpkg", layer="areas", driver="GPKG")
+    second, _ = evidence_extent(
+        [{"vector": "areas.gpkg", "layer": "areas", "feature": 2, "basis": "the second area"}],
+        epsg=32649,
+        resolve=lambda value: tmp_path / value,
+        buffer_m=100.0,
+    )
+    assert second.bounds == pytest.approx((5900.0, -100.0, 7100.0, 1100.0))
+    both, _ = evidence_extent(
+        [{"vector": "areas.gpkg", "layer": "areas"}],
+        epsg=32649,
+        resolve=lambda value: tmp_path / value,
+        buffer_m=100.0,
+    )
+    assert both.area > 1.9 * second.area
+    with pytest.raises(ValueError, match="holds 2 features, not feature 3"):
+        evidence_extent(
+            [{"vector": "areas.gpkg", "layer": "areas", "feature": 3}],
+            epsg=32649,
+            resolve=lambda value: tmp_path / value,
+            buffer_m=100.0,
+        )
+
+
+def test_a_footprint_key_the_reader_does_not_know_is_refused_not_ignored(tmp_path):
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["area"]}, geometry=[box(0, 0, 1000, 1000)], crs=32649
+    ).to_file(tmp_path / "areas.gpkg", layer="areas", driver="GPKG")
+    with pytest.raises(ValueError, match=r"unknown keys \['fid'\]"):
+        evidence_extent(
+            [{"vector": "areas.gpkg", "layer": "areas", "fid": 1}],
+            epsg=32649,
+            resolve=lambda value: tmp_path / value,
+            buffer_m=100.0,
+        )
+
+
 def test_a_study_window_narrows_the_extent_but_never_widens_it(tmp_path):
     gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"name": ["line"]}, geometry=[LineString([(0, 500), (2000, 500)])], crs=32649

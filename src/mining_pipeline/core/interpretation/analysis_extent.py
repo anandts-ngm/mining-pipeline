@@ -22,28 +22,48 @@ __all__ = [
 ]
 
 
+#: The keys each kind of footprint may declare beside its ``basis``. A key outside them is
+#: refused rather than ignored: a footprint that names one feature of a layer and is read by
+#: code that does not know the key would silently take every feature of the layer instead.
+FOOTPRINT_KEYS = {
+    "vector": {"vector", "layer", "feature"},
+    "ip_sections": {"ip_sections"},
+    "magnetic_models": {"magnetic_models", "sensitivity_field", "sensitivity_percentile"},
+}
+
+
 def footprint(item: dict[str, Any], *, epsg: int, resolve: Callable[[Any], Path]):
     """One declared footprint as a geometry in ``epsg``.
 
     ``vector`` reads every feature of a vector layer (coverage polygons, survey lines, collar
-    points); ``ip_sections`` traces each 2.5-D section model listed by its glob patterns along
-    its stations; ``magnetic_models`` takes the horizontal outline of the cells each inversion
-    model holds in its core (where the model marks it, ``in_core``) and above its sensitivity
-    floor.
+    points), or only the ``feature``-th, counting from 1, for areas delivered as unnamed
+    outlines of one layer; ``ip_sections`` traces each 2.5-D section model listed by its glob
+    patterns along its stations; ``magnetic_models`` takes the horizontal outline of the cells
+    each inversion model holds in its core (where the model marks it, ``in_core``) and above
+    its sensitivity floor.
     """
 
     import glob
 
-    import geopandas as gpd
     import numpy as np
     import pandas as pd
     import shapely
     from shapely.geometry import LineString
 
-    if "vector" in item:
-        frame = gpd.read_file(resolve(item["vector"]), layer=item.get("layer")).to_crs(epsg)
+    kind = next((name for name in FOOTPRINT_KEYS if name in item), None)
+    if kind is None:
+        raise ValueError(f"unknown footprint declaration: {sorted(item)}")
+    unknown = set(item) - FOOTPRINT_KEYS[kind] - {"basis"}
+    if unknown:
+        raise ValueError(f"a {kind} footprint declares unknown keys {sorted(unknown)}")
+    if kind == "vector":
+        from mining_pipeline.core.spatial.vector_io import read_layer_in
+
+        frame = read_layer_in(
+            resolve(item["vector"]), item.get("layer"), epsg, feature=item.get("feature")
+        )
         return frame.geometry.union_all()
-    if "ip_sections" in item:
+    if kind == "ip_sections":
         lines = []
         for pattern in item["ip_sections"]:
             for path in sorted(glob.glob(str(resolve(pattern)))):
@@ -51,7 +71,7 @@ def footprint(item: dict[str, Any], *, epsg: int, resolve: Callable[[Any], Path]
                 ordered = model.sort_values("along_m")[["easting", "northing"]].to_numpy(float)
                 lines.append(LineString(ordered))
         return shapely.union_all(lines) if lines else shapely.Point()
-    if "magnetic_models" in item:
+    if kind == "magnetic_models":
         import pyvista as pv
 
         from mining_pipeline.core.magnetics.bodies import scope_metadata
