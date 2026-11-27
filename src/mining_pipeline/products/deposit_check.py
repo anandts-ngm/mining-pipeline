@@ -607,6 +607,24 @@ class CheckRun:
         )
         return dict(zip(verdicts["hole_id"].astype(str), campaign, strict=True))
 
+    def observations(self, hole: str) -> dict[str, Any]:
+        """What the check observed in ``hole``, as it scored it: each kind of evidence the hole
+        showed with its levels (a ``deposit_evidence.Observation``), as the facts record them, so
+        the hole can be scored again by the catalogue under other numbers. A kind it did not
+        show is left out."""
+
+        from mining_pipeline.core.interpretation.deposit_evidence import Observation
+
+        held = (self.facts.get("holes") or {}).get(hole)
+        if held is None:
+            raise ValueError(f"{self.run_id} records no observations of the hole {hole}")
+        return {
+            str(name): Observation(
+                tuple(str(level) for level in levels), f"read in {hole} by {self.run_id}"
+            )
+            for name, levels in (held.get("observed") or {}).items()
+        }
+
     def falsified(self, reference: str = "null") -> dict[str, bool]:
         """Whether the holes falsify each model against ``reference`` over every hole."""
 

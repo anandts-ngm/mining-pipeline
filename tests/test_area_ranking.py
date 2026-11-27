@@ -493,7 +493,13 @@ def test_every_area_is_ranked_by_its_value_with_what_else_is_known_beside_it(run
     table = _rank(spec, tmp_path / "out", inputs)
     ranked = table[table["rank"].notna()]
     assert list(ranked["rank"]) == [1, 2, 3, 4, 5]
-    assert ranked["value_mean_usd"].is_monotonic_decreasing
+    # The order is by the value of record: after drilling where an area's holes add evidence,
+    # else before; the order before drilling stands beside it.
+    record = ranked["drilled_value_mean_usd"].fillna(ranked["value_mean_usd"])
+    assert record.is_monotonic_decreasing
+    before = ranked.sort_values("value_mean_usd", ascending=False)
+    assert list(before["rank_before_drilling"]) == [1, 2, 3, 4, 5]
+    assert (ranked["rank_change"] == ranked["rank_before_drilling"] - ranked["rank"]).all()
     assert set(ranked["area"]) == {
         "Skarn belt",
         "Granite ground",
@@ -586,6 +592,153 @@ def test_the_drill_calculation_and_the_holes_are_read_where_an_area_has_them(run
     assert pd.isna(table.loc["Vein ground", "holes_drilled"])
 
 
+def _scored_with_hole(spec: Path, inputs, area: str, hole: str, compiled=None):
+    """The area's observations with the hole's kinds its surface did not observe added, and the
+    licence's hypotheses (``compiled`` where given): what the scorer would weigh the area on."""
+
+    from mining_pipeline.core.interpretation.deposit_models import load_licence
+    from mining_pipeline.products import deposit_check, deposit_hypotheses
+
+    run = deposit_hypotheses.read_results(inputs["hypotheses_runs"][0])
+    check = deposit_check.read_results(inputs["check_runs"][0])
+    licence = json.loads(spec.read_text(encoding="utf-8"))["licences"][0]["hypotheses"]
+    compiled = compiled or run.barren_rows(load_licence(Path(licence)))
+    surface = run.observations(area)
+    seen = {name for name, item in surface.items() if item.observed}
+    added = {
+        name: item
+        for name, item in check.observations(hole).items()
+        if name not in seen and name in compiled.model.likelihoods
+    }
+    return compiled, {**surface, **added}
+
+
+def test_the_holes_drilled_in_an_area_move_its_weights_its_value_and_its_rank(runs, tmp_path):
+    import geopandas as gpd
+    from openpyxl import load_workbook
+
+    from mining_pipeline.core.economics.deposit_value import Decision
+    from mining_pipeline.core.interpretation import deposit_evidence
+    from mining_pipeline.products import deposit_value
+    from mining_pipeline.products.area_ranking import RANKED_ON
+
+    spec, inputs = runs
+    table = _rank(spec, tmp_path / "out", inputs).set_index("area")
+    folder = tmp_path / "out" / "package"
+    weights = pd.read_csv(folder / "tables" / "area_weights.csv")
+    belt = table.loc["Skarn belt"]
+    assert belt["ranked_on"] == RANKED_ON["after"][0]
+    assert belt["drilled_holes_read"] == "SKARN"
+    # The belt's surface read its magnetics and its host rock, so the hole's are not counted.
+    assert belt["drilled_not_counted"] == "host rock, logged magnetite (observed at the surface)"
+    assert "logged sulphides (1 hole)" in belt["drilled_kinds"]
+    # With one hole, its weights after drilling are the scorer's on its own observations with
+    # the hole's other kinds added.
+    compiled, merged = _scored_with_hole(spec, inputs, "Skarn belt", "SKARN")
+    expected = deposit_evidence.score(compiled, merged)["probabilities"]
+    own = weights[weights.area == "Skarn belt"].set_index("model")
+    for key, value in expected.items():
+        assert own.loc[key, "drilled_relative_weight"] == pytest.approx(value, rel=1e-9)
+    assert belt["drilled_leading_weight"] == pytest.approx(
+        expected[belt["drilled_leading_model"]], rel=1e-9
+    )
+    # Its value after drilling is the value run's own per-type values and chance of a deposit
+    # on those weights, judged by the run's own go rule.
+    value = deposit_value.read_results(inputs["value_runs"][0])
+    keys = list(expected)
+    after = value.target_economics("area", "Skarn belt", "low").row(
+        np.array([[expected[key] for key in keys]]), keys
+    )
+    assert belt["drilled_value_mean_usd"] == pytest.approx(after["value_mean_usd"][0], rel=1e-9)
+    assert belt["drilled_p_economic_low"] == pytest.approx(after["p_economic_low"][0], rel=1e-9)
+    assert belt["value_change_usd"] == pytest.approx(
+        belt["drilled_value_mean_usd"] - belt["value_mean_usd"]
+    )
+    rule = Decision(**value.decision_rule())
+    record = next(
+        row for row in table.reset_index().to_dict("records") if row["area"] == "Skarn belt"
+    )
+    assert belt["drilled_decision"] == rule(
+        {
+            name: float(record[f"drilled_{name}"])
+            for name in ("p_economic_low", "weight_not_valued", "value_mean_usd")
+        }
+    )
+    # The weight the holes moved most is named, with the hole that moved it.
+    assert "most from SKARN" in belt["drilled_moves"]
+    # Each hole's readings, summed over an area's holes, give the holes' Bayes factor.
+    readings = pd.read_csv(folder / "tables" / "drilled_update.csv")
+    for (area, key), group in readings.groupby(["area", "model"]):
+        held = weights[(weights.area == area) & (weights.model == key)].iloc[0]
+        total = math.exp(group["log_bayes_factor_vs_barren"].sum())
+        assert held["holes_bayes_factor_vs_barren"] == pytest.approx(total, rel=1e-9)
+    # BLIND's trace crosses two areas, and its core is read in both.
+    assert set(readings.loc[readings.hole_id == "BLIND", "area"]) == {
+        "Granite ground",
+        "Contact zone",
+    }
+    # The second licence has no deposit check, so its areas are ranked before drilling.
+    vein = table.loc["Vein ground"]
+    assert vein["ranked_on"] == RANKED_ON["no check"][0]
+    assert pd.isna(vein["drilled_value_mean_usd"]) and pd.isna(vein["drilled_leading_model"])
+    # The layer is coloured by the decision of record, the decision before drilling beside it.
+    layer = gpd.read_file(folder / f"{STEM}.gpkg", layer="areas").set_index("area")
+    assert layer.loc["Skarn belt", "decision"] == belt["drilled_decision"]
+    assert layer.loc["Skarn belt", "decision_before_drilling"] == belt["decision"]
+    assert layer.loc["Vein ground", "decision"] == vein["decision"]
+    workbook = load_workbook(folder / f"{STEM}.xlsx", read_only=True)
+    assert "Drilled" in workbook.sheetnames
+    methods = {row[0]: row[1] for row in workbook["Methods"].iter_rows(min_row=2, values_only=True)}
+    assert "Varin, Reid and Firth 2011" in methods["Weights after drilling"]
+    # The page shows both orders and what the holes changed, in English and Mongolian.
+    page = (folder / f"{STEM}.html").read_text(encoding="utf-8")
+    for english, mongolian in (
+        ("Rank before drilling", "Өрөмдлөгийн өмнөх эрэмбэ"),
+        ("What the drilled holes changed", "Өрөмдсөн цооногуудын өөрчилсөн зүйл"),
+        ("Mean value after drilling", "Өрөмдлөгийн дараах дундаж үнэ цэнэ"),
+        RANKED_ON["no check"],
+        ("logged sulphides", "бүртгэсэн сульфид"),
+    ):
+        assert english in page and mongolian in page, english
+    summary = (folder / f"{STEM}_Summary.md").read_text(encoding="utf-8")
+    assert "## Weights and value after drilling" in summary
+    assert "Skarn belt: after drilling; rank" in summary
+    facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+    assert facts["rule"]["drilled_kind_weight"] == 1.0
+    assert "Skarn belt" in " ".join(facts["stability"]["updated_by_holes"])
+
+
+def test_each_draw_updates_an_area_by_its_holes_under_the_rows_it_draws(runs):
+    from mining_pipeline.core.economics.mine_economics import BASE_RATES
+    from mining_pipeline.core.interpretation import deposit_evidence, rank_stability
+
+    spec, inputs = runs
+    licence = _stability_licences(spec, inputs)[0]
+    catalogue = licence.compiled.catalogue
+    rows = rank_stability._catalogue_rows(catalogue)
+    rng = np.random.default_rng(4)
+    drawn = {
+        key: rank_stability._dirichlet(rng, row.likelihood, 20.0, 1) for key, row in rows.items()
+    }
+    compiled = rank_stability.compiled_for(
+        licence, rank_stability._catalogue_at(catalogue, rows, drawn, 0), licence.compiled.licence
+    )
+    scored = rank_stability.rescore(licence, compiled, BASE_RATES)["Skarn belt"]
+    _compiled, merged = _scored_with_hole(spec, inputs, "Skarn belt", "SKARN", compiled)
+    expected = deposit_evidence.score(compiled, merged)["probabilities"]
+    drafted = rank_stability.rescore(licence, licence.compiled, BASE_RATES)["Skarn belt"]
+    # The drawn rows move the weights after drilling, and they are what the scorer gives the
+    # area with its hole's kinds under the same drawn rows.
+    assert scored["drilled"]["weights"] != pytest.approx(drafted["drilled"]["weights"])
+    for key, value in expected.items():
+        assert scored["drilled"]["weights"][key] == pytest.approx(value, rel=1e-9)
+    # An area whose licence has no deposit check carries no update in any draw.
+    second = _stability_licences(spec, inputs)[1]
+    assert all(item["drilled"] is None for item in rank_stability.rescore(
+        second, second.compiled, BASE_RATES
+    ).values())  # fmt: skip
+
+
 def test_what_a_licence_or_area_lacks_is_listed_and_it_is_not_ranked(runs, tmp_path):
     spec, inputs = runs
     table = _rank(spec, tmp_path / "out", inputs).set_index("area")
@@ -629,6 +782,16 @@ def test_runs_that_do_not_stand_on_one_basis_are_refused(runs, tmp_path):
     facts_file.write_text(json.dumps(facts), encoding="utf-8")
     with pytest.raises(ValueError, match="value its targets again"):
         execute(spec, tmp_path / "f", **inputs)
+    facts_file.write_text(original, encoding="utf-8")
+    # A deposit check scored with another catalogue version, whose levels the licence's rows
+    # would not read alike.
+    facts_file = next((Path(inputs["check_runs"][0]) / "package").glob("*_Facts.json"))
+    original = facts_file.read_text(encoding="utf-8")
+    facts = json.loads(original)
+    facts["catalogue"]["version"] = "0.0.1"
+    facts_file.write_text(json.dumps(facts), encoding="utf-8")
+    with pytest.raises(ValueError, match="deposit checks were scored with other catalogue"):
+        execute(spec, tmp_path / "g", **inputs)
     facts_file.write_text(original, encoding="utf-8")
     # A drill calculation that names no area.
     unlinked = _drill_run(tmp_path / "unlinked-drill", "first-hypotheses", None, "Skarn belt")
@@ -765,16 +928,30 @@ def test_the_operation_binds_its_runs_and_writes_its_outputs(project, runs):
 def _stability_licences(spec: Path, inputs):
     """Each ranked licence of the fixture as the rank stability scores it again."""
 
-    from mining_pipeline.engine.workflows.area_ranking import LicenceAreas, _stability_inputs
-    from mining_pipeline.products import deposit_hypotheses, deposit_value
+    from mining_pipeline.engine.workflows.area_ranking import (
+        LicenceAreas,
+        _holes_by_trace,
+        _stability_inputs,
+    )
+    from mining_pipeline.products import deposit_check, deposit_hypotheses, deposit_value
 
     document = json.loads(spec.read_text(encoding="utf-8"))
     entries = {item["name"]: LicenceAreas(**item) for item in document["licences"]}
+    checks = {
+        check.hypotheses_run: check
+        for check in (deposit_check.read_results(item) for item in inputs["check_runs"])
+    }
     found = []
     for hypotheses, value in zip(inputs["hypotheses_runs"], inputs["value_runs"], strict=True):
         run = deposit_hypotheses.read_results(hypotheses)
         entry = entries[run.facts["project"]]
-        found.append(_stability_inputs(entry, spec.parent, run, deposit_value.read_results(value)))
+        check = checks.get(run.run_id)
+        placed = _holes_by_trace(check, run) if check is not None else {}
+        found.append(
+            _stability_inputs(
+                entry, spec.parent, run, deposit_value.read_results(value), check, placed
+            ).licence
+        )
     return found
 
 
@@ -839,22 +1016,26 @@ def test_under_an_overwhelming_concentration_every_draw_ranks_as_the_runs_do(run
     found = {(item["licence"], item["area"]): item for item in result.areas}
     ranked = table[table["rank"].notna()]
     assert len(found) == len(ranked) == 5
-    # The draws are scored and valued as the runs scored and valued the areas, so where the
-    # drafted numbers can hardly move every draw ranks every area where the ranking does.
+    # The draws are scored and valued as the runs scored and valued the areas, and updated by
+    # their drilled holes where the ranking is, so where the drafted numbers can hardly move
+    # every draw ranks every area where the ranking does.
+    assert (ranked["ranked_on"] == "after drilling").sum() == 3
     for row in ranked.to_dict("records"):
         item = found[row["licence"], row["area"]]
         assert item["rank_p05_low"] == item["rank_p95_low"] == row["rank"]
         assert item["rank_p50_high"] == row["rank_high"]
         assert item["top_three_overall_low"] == float(row["rank"] <= 3)
         assert item["top_three_in_licence_low"] == float(row["rank_in_licence"] <= 3)
-        assert item["leading_model"] == row["leading_model"]
+        drilled = row["ranked_on"] == "after drilling"
+        prefix = "drilled_" if drilled else ""
+        assert item["leading_model"] == row[f"{prefix}leading_model"]
         assert item["leading_model_kept"] == 1.0
         for name, column in (
             ("leading_bayes_factor_p50", "leading_bayes_factor"),
             ("value_mean_usd_p50_low", "value_mean_usd_low"),
             ("value_mean_usd_p50_high", "value_mean_usd_high"),
         ):
-            assert item[name] == pytest.approx(row[column], rel=1e-3)
+            assert item[name] == pytest.approx(row[prefix + column], rel=1e-3)
 
 
 def test_the_shares_of_draws_add_up_and_a_drafted_number_moves_a_place(runs):

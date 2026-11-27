@@ -9,10 +9,13 @@ calculation's target volumes, programme and test against the null through
 areas the specification declares, and refused where the runs do not stand on one basis: one
 catalogue version, one set of economic inputs, and every drill calculation, deposit check and
 hole valuation made on the deposit-hypotheses and deposit-value runs ranked. The rule, the
-divergence and the families of evidence are ``core.interpretation.area_ranking``'s, how stable
-each place is under the drafted likelihoods and priors ``core.interpretation.rank_stability``'s
-(each ranked licence's deposit priors read again, and refused unless they score the runs' own
-areas as the runs did), the outputs ``products.area_ranking``'s.
+divergence and the families of evidence are ``core.interpretation.area_ranking``'s, the weights
+after drilling ``core.interpretation.drilled_update``'s, how stable each place is under the
+drafted likelihoods and priors ``core.interpretation.rank_stability``'s (each ranked licence's
+deposit priors read again, and refused unless they score the runs' own areas as the runs did);
+the weights and values after drilling the table shows are the rank stability's own scoring at
+the drafted numbers, so its draws are centred on them. The outputs are
+``products.area_ranking``'s.
 """
 
 from __future__ import annotations
@@ -40,9 +43,9 @@ class LicenceAreas(BaseModel):
     """A licence ranked, by the name its runs record (``project``), the areas expected of it,
     and its deposit priors (``hypotheses``, the licence file its deposit-hypotheses run was
     scored with, relative to the specification), which the rank stability scores its areas
-    again under; a licence with a deposit-value run must name it. An area its
-    deposit-hypotheses run did not score is listed with what it lacks, and the run's areas are
-    ranked whether declared or not."""
+    again under and the holes drilled in them are scored by; a licence with a deposit-value run
+    must name it. An area its deposit-hypotheses run did not score is listed with what it
+    lacks, and the run's areas are ranked whether declared or not."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -71,8 +74,9 @@ class AreaRankingSpec(BaseModel):
     areas expected of each, the names its page shows in other languages (``translations``,
     ``{"mn": {English: Mongolian}}``, as a scene's are), the ``archive_root`` and ``provenance``
     of the Sources, and from the standard the share of its ceiling below which an area's
-    divergence flags it as resting mostly on the priors (``prior_flag_share``) and how the rank
-    stability draws (``stability``)."""
+    divergence flags it as resting mostly on the priors (``prior_flag_share``), the weight the
+    holes drilled in one area carry together for one kind of evidence (``drilled_kind_weight``,
+    ``drilled_update``) and how the rank stability draws (``stability``)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -83,6 +87,7 @@ class AreaRankingSpec(BaseModel):
     archive_root: str | None = None
     provenance: tuple[ProvenanceRegister, ...] = ()
     prior_flag_share: float = Field(gt=0, lt=1)
+    drilled_kind_weight: float = Field(gt=0, le=1)
     stability: StabilitySpec
     standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
@@ -227,13 +232,15 @@ def _hole_values(run) -> dict[str, Any]:
 @dataclass
 class _Licence:
     """What one licence adds to the ranking: its record (its runs and what it lacks), its areas'
-    rows, their deposit models' weights, its holes placed in an area and its areas' outlines
-    (``(licence, area, geometry, epsg)``)."""
+    rows, their deposit models' weights, its holes placed in an area, each hole's reading that
+    moved an area's weights (``drilled``) and its areas' outlines (``(licence, area, geometry,
+    epsg)``)."""
 
     record: dict[str, Any]
     rows: list[dict[str, Any]] = field(default_factory=list)
     weights: list[dict[str, Any]] = field(default_factory=list)
     holes: list[dict[str, Any]] = field(default_factory=list)
+    drilled: list[dict[str, Any]] = field(default_factory=list)
     outlines: list[tuple[str, str, Any, int]] = field(default_factory=list)
 
 
@@ -265,12 +272,24 @@ VALUE_COLUMNS = (
 
 
 def _licence_rows(
-    entry: LicenceAreas, *, run, value, check, drills, hole_values, prior_flag_share: float
+    entry: LicenceAreas,
+    *,
+    run,
+    value,
+    check,
+    placed_holes: dict[str, list[str]],
+    drafted: _Drafted | None,
+    drills,
+    hole_values,
+    prior_flag_share: float,
 ) -> _Licence:
     """One licence's areas, each read from its runs: ``run`` its deposit-hypotheses run,
     ``value`` its deposit-value run and ``check`` its deposit check (each None where it has
-    none), ``drills`` its drill calculations and ``hole_values`` its best holes, by area;
-    ``prior_flag_share`` the share of its ceiling below which an area's divergence flags it."""
+    none), ``placed_holes`` the check's holes by the areas their traces cross, ``drafted`` its
+    areas as the rank stability scores them at the drafted numbers (with the weights after
+    drilling where holes add a reading; None without a value run), ``drills`` its drill
+    calculations and ``hole_values`` its best holes, by area; ``prior_flag_share`` the share of
+    its ceiling below which an area's divergence flags it."""
 
     from mining_pipeline.core.interpretation import area_ranking as ranking
     from mining_pipeline.products.area_ranking import LACKS, NOT_SCORED
@@ -302,13 +321,11 @@ def _licence_rows(
     evidence = run.evidence()
     observed = evidence[(evidence["kind"] == "area") & (evidence["status"] == "observed")]
     leading = {area: ranking.leading_model(run.posteriors(area, "area"), barren) for area in scored}
-    geometry = {str(feature.target): feature.geometry for feature in run.areas.itertuples()}
+    geometry = _outlines(run)
     placed: dict[str, dict[str, Any]] = {}
     if check is not None:
         placed, hole_rows = ranking.holes_against_null(
-            _holes_by_trace(
-                check, run, {area: geometry[area] for area in scored if area in geometry}
-            ),
+            placed_holes,
             check.verdicts,
             check.references,
             check.falsified(),
@@ -371,6 +388,17 @@ def _licence_rows(
         if held:
             row |= {key: item for key, item in held.items() if key != "holes"}
             row["holes"] = ", ".join(held["holes"])
+        if value is not None and drafted is not None:
+            update = _drilled(
+                name, area, drafted, value, labels, barren, check.campaigns() if check else {}
+            )
+            row |= update.row
+            if "drilled_value_mean_usd" in row:
+                row["value_change_usd"] = row["drilled_value_mean_usd"] - float(
+                    row["value_mean_usd"]
+                )
+            weights = [item | update.weights.get(item["model"], {}) for item in weights]
+            found.drilled += update.readings
         row["lacks"] = "; ".join(lacks_here)
         found.rows.append(row)
         found.weights += weights
@@ -379,7 +407,130 @@ def _licence_rows(
     return found
 
 
-def _holes_by_trace(check, run, outlines: dict[str, Any]) -> dict[str, list[str]]:
+@dataclass
+class _Update:
+    """An area's update by its drilled holes as the ranking shows it: its row's columns after
+    drilling, each model's weight after drilling (by model) and each hole's readings."""
+
+    row: dict[str, Any]
+    weights: dict[str, dict[str, Any]] = field(default_factory=dict)
+    readings: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _drilled(name, area, drafted, value, labels, barren, campaigns) -> _Update:
+    """The area ``area`` after drilling, from its scoring at the drafted numbers (``drafted``,
+    the rank stability's): the value and go rule decision of the value run on the weights after
+    drilling, its leading model then, how far each model's weight moved and which hole moved it
+    most, and each hole's reading with each model's log-likelihood of it."""
+
+    from mining_pipeline.core.economics.deposit_value import Decision, decision_row
+    from mining_pipeline.core.economics.mine_economics import BASE_RATES
+    from mining_pipeline.core.interpretation import drilled_update
+    from mining_pipeline.core.interpretation.area_ranking import DRILLED
+    from mining_pipeline.products.area_ranking import RANKED_ON
+
+    holes = drafted.licence.areas[area].holes
+    scored = drafted.scored[area]
+    if holes is None:
+        return _Update({"ranked_on": RANKED_ON["no check"][0]})
+    after = scored["drilled"]
+    counted = list(dict.fromkeys(reading.hole for reading in holes.readings))
+    row: dict[str, Any] = {
+        "drilled_holes": len(counted),
+        "drilled_holes_read": ", ".join(counted),
+        "drilled_kinds_added": dict(holes.added),
+        "drilled_kinds_not_counted": dict(holes.not_counted),
+        "ranked_on": RANKED_ON["after" if after else "nothing new" if holes.holes else "no hole"][
+            0
+        ],
+    }
+    if after is None:
+        return _Update(row)
+    rule = Decision(**value.decision_rule())
+    rate = value.base_rate()
+    conditional = {key: after[key] for key in ("p_economic_low", "weight_not_valued")}
+    for each in BASE_RATES:
+        decision, basis = rule.judge(
+            decision_row(conditional, {"value_mean_usd": after[f"value_mean_usd_{each}"]})
+        )
+        row |= {
+            f"{DRILLED}value_mean_usd_{each}": after[f"value_mean_usd_{each}"],
+            f"{DRILLED}decision_{each}": decision,
+            f"{DRILLED}decision_basis_{each}": basis,
+        }
+    top = after["leading_model"]
+    row |= {
+        f"{DRILLED}value_mean_usd": row[f"{DRILLED}value_mean_usd_{rate}"],
+        f"{DRILLED}decision": row[f"{DRILLED}decision_{rate}"],
+        f"{DRILLED}decision_basis": row[f"{DRILLED}decision_basis_{rate}"],
+        f"{DRILLED}conditional_value_mean_usd": after["conditional_value_mean_usd"],
+        f"{DRILLED}conditional_decision": rule.judge(
+            {**conditional, "value_mean_usd": after["conditional_value_mean_usd"]}
+        )[0],
+        f"{DRILLED}p_economic_low": after["p_economic_low"],
+        f"{DRILLED}p_economic_high": after["p_economic_low"] + after["weight_not_valued"],
+        f"{DRILLED}weight_not_valued": after["weight_not_valued"],
+        f"{DRILLED}leading_model": top,
+        f"{DRILLED}leading_label": labels.get(top) if top else None,
+        f"{DRILLED}leading_weight": after["weights"].get(top) if top else None,
+        f"{DRILLED}leading_bayes_factor": after["leading_bayes_factor"],
+        f"{DRILLED}barren_weight": after["weights"][barren],
+    }
+    readings = drilled_update.reading_log_likelihoods(drafted.compiled, holes)
+    shares = drilled_update.hole_factors(readings, barren)
+    pooled = after["holes_log_likelihood"]
+    weights = {}
+    for key, weight in after["weights"].items():
+        # Barren ground's factor against itself is one, and a model whose rows read the holes
+        # as barren ground's do was moved by no hole.
+        moving = max(shares, key=lambda hole: (abs(shares[hole][key]), hole), default=None)
+        if key == barren or moving is None or shares[moving][key] == 0:
+            moving = None
+        weights[key] = {
+            "drilled_relative_weight": weight,
+            "drilled_bayes_factor_vs_barren": after["bayes_factors"][key],
+            "holes_bayes_factor_vs_barren": math.exp(pooled[key] - pooled[barren]),
+            "weight_change": weight - scored["weights"][key],
+            "hole_moving_most": moving,
+            "hole_moving_most_bayes_factor": math.exp(shares[moving][key]) if moving else None,
+        }
+    found = []
+    for reading, logs in readings:
+        common = {
+            "licence": name,
+            "area": area,
+            "hole_id": reading.hole,
+            "campaign": campaigns.get(reading.hole),
+            "evidence": "; ".join(
+                f"{kind}: {' or '.join(item.levels or ())}"
+                for kind, item in reading.observations.items()
+            ),
+            "given_surface": "; ".join(
+                f"{kind}: {' or '.join(item.levels or ())}"
+                for kind, item in reading.context.items()
+            ),
+            "share": reading.share,
+        }
+        found += [
+            common
+            | {
+                "model": key,
+                "label": labels.get(key, key),
+                "log_likelihood": logs[key],
+                "log_bayes_factor_vs_barren": logs[key] - logs[barren],
+            }
+            for key in logs
+        ]
+    return _Update(row, weights, found)
+
+
+def _outlines(run) -> dict[str, Any]:
+    """Each area's outline in the deposit-hypotheses run, by name."""
+
+    return {str(feature.target): feature.geometry for feature in run.areas.itertuples()}
+
+
+def _holes_by_trace(check, run) -> dict[str, list[str]]:
     """Each area's holes by their traces (``area_ranking.holes_in_areas``), the check's traces
     moved into the deposit-hypotheses run's coordinate system where they are in another.
 
@@ -388,6 +539,13 @@ def _holes_by_trace(check, run, outlines: dict[str, Any]) -> dict[str, list[str]
 
     from mining_pipeline.core.interpretation import area_ranking as ranking
 
+    rankings = run.rankings[run.rankings["kind"] == "area"]
+    geometry = _outlines(run)
+    outlines = {
+        area: geometry[area]
+        for area in dict.fromkeys(rankings["target"].astype(str))
+        if area in geometry
+    }
     traces = check.traces
     if len(check.verdicts) and not len(traces):
         raise ValueError(
@@ -405,7 +563,8 @@ def _area_row(
     name, area, posterior, priors, factors, labels, *, barren, top, observed, prior_flag_share
 ):
     """An area's deposit models as the ranking shows them, and one row per model with its prior,
-    relative weight, Bayes factor against barren ground and its term of the divergence."""
+    relative weight, Bayes factor against barren ground and its term of the divergence, barren
+    ground's row marked (``barren``)."""
 
     from mining_pipeline.core.interpretation import area_ranking as ranking
 
@@ -440,16 +599,38 @@ def _area_row(
             "kl_term_nats": posterior[key] * math.log(posterior[key] / priors[key])
             if posterior[key] > 0
             else 0.0,
+            "barren": key == barren,
         }
         for key in sorted(posterior, key=lambda key: -posterior[key])
     ]
     return row, weights
 
 
-def _stability_inputs(entry: LicenceAreas, base: Path, run, value):
+@dataclass(frozen=True)
+class _Drafted:
+    """A ranked licence as the rank stability scores it again (``licence``), the hypotheses it
+    compiles to at the drafted numbers (``compiled``) and each area scored under them
+    (``scored``, ``rank_stability.rescore``)."""
+
+    licence: Any
+    compiled: Any
+    scored: dict[str, dict[str, Any]]
+
+
+def _stability_inputs(
+    entry: LicenceAreas,
+    base: Path,
+    run,
+    value,
+    check=None,
+    placed: dict[str, list[str]] | None = None,
+    kind_weight: float = 1.0,
+) -> _Drafted:
     """A ranked licence's areas as the rank stability scores them again: the licence's deposit
     priors compiled with the run's barren rows, each area's observations as the run recorded
-    them, and its economics and deposit chances as the value run recorded them.
+    them, its economics and deposit chances as the value run recorded them, and, with a deposit
+    check, the readings of the holes ``placed`` in it (by area) that its weights do not hold,
+    each kind counting ``kind_weight`` of one observation (``drilled_update.area_holes``).
 
     Refused: a licence that names no deposit priors, priors or a catalogue version other than
     the run's, and priors and a catalogue under which the run's own areas do not score again to
@@ -457,9 +638,12 @@ def _stability_inputs(entry: LicenceAreas, base: Path, run, value):
     what the ranking shows."""
 
     from mining_pipeline.core.economics.mine_economics import BASE_RATES
-    from mining_pipeline.core.interpretation import rank_stability
+    from mining_pipeline.core.interpretation import drilled_update, rank_stability
     from mining_pipeline.core.interpretation.deposit_models import load_licence
 
+    # A run valued before the chance of a deposit holds conditional values alone, which would
+    # rank on another basis than the rest.
+    value.base_rate()
     if not entry.hypotheses:
         raise ValueError(
             f"{entry.name} names no deposit priors (hypotheses): the rank stability scores its "
@@ -474,30 +658,39 @@ def _stability_inputs(entry: LicenceAreas, base: Path, run, value):
             f"{path} compiles against catalogue {compiled.catalogue.version}, while "
             f"{run.run_id} was scored with {version}"
         )
+    compiled = run.barren_rows(compiled)
     rankings = run.rankings[run.rankings["kind"] == "area"]
-    areas = {
-        area: rank_stability.AreaInputs(
-            observations=run.observations(area),
+    areas = {}
+    for area in dict.fromkeys(rankings["target"].astype(str)):
+        observations = run.observations(area)
+        holes = None
+        if check is not None:
+            holes = drilled_update.area_holes(
+                compiled,
+                observations,
+                {hole: check.observations(hole) for hole in (placed or {}).get(area, [])},
+                kind_weight,
+            )
+        areas[area] = rank_stability.AreaInputs(
+            observations=observations,
             economics=value.target_economics("area", area, None),
             chances={rate: value.deposit_chances("area", area, rate) for rate in BASE_RATES},
+            holes=holes,
         )
-        for area in dict.fromkeys(rankings["target"].astype(str))
-    }
-    licence = rank_stability.LicenceInputs(entry.name, run.barren_rows(compiled), areas)
-    drafted = rank_stability.rescore(
-        licence,
-        rank_stability.compiled_for(licence, licence.compiled.catalogue, licence.compiled.licence),
-        BASE_RATES,
+    licence = rank_stability.LicenceInputs(entry.name, compiled, areas)
+    drafted = rank_stability.compiled_for(
+        licence, licence.compiled.catalogue, licence.compiled.licence
     )
-    for area, scored in drafted.items():
-        differs = _rescoring_differs(scored, run, value, area, compiled.barren)
+    scored = rank_stability.rescore(licence, drafted, BASE_RATES)
+    for area, item in scored.items():
+        differs = _rescoring_differs(item, run, value, area, compiled.barren)
         if differs:
             raise ValueError(
                 f"{area} scored again under {path} gives other {', '.join(differs)} than "
                 f"{run.run_id} and {value.run_id}: name the deposit priors and catalogue the runs "
                 "were made with"
             )
-    return licence
+    return _Drafted(licence, drafted, scored)
 
 
 def _rescoring_differs(scored, run, value, area: str, barren: str) -> list[str]:
@@ -598,7 +791,10 @@ def execute(
         "deposit-check",
     )
     differences = ranking.basis_differences(
-        {run.run_id: str(run.facts["catalogue"]["version"]) for run in hypotheses.values()},
+        {
+            run.run_id: str(run.facts["catalogue"]["version"])
+            for run in (*hypotheses.values(), *checks.values())
+        },
         {run.run_id: run.economic_inputs for run in values.values()},
     )
     if differences:
@@ -641,25 +837,41 @@ def execute(
             raise ValueError(f"two hole-value runs of {run.drill_run}")
         hole_values[key] = _hole_values(run)
 
-    found = [
-        _licence_rows(
-            entry,
-            run=hypotheses.get(entry.name),
-            value=values.get(entry.name),
-            check=checks.get(entry.name),
-            drills={area: d for (lic, area), d in drills.items() if lic == entry.name},
-            hole_values={area: h for (lic, area), h in hole_values.items() if lic == entry.name},
-            prior_flag_share=spec.prior_flag_share,
+    found, drafted = [], []
+    for entry in spec.licences:
+        run, value, check = (
+            hypotheses.get(entry.name),
+            values.get(entry.name),
+            checks.get(entry.name),
         )
-        for entry in spec.licences
-    ]
+        placed = _holes_by_trace(check, run) if check is not None and run is not None else {}
+        # The table's weights and values after drilling are the rank stability's own scoring at
+        # the drafted numbers, so the draws are centred on what the table shows.
+        own = (
+            _stability_inputs(entry, base, run, value, check, placed, spec.drilled_kind_weight)
+            if value is not None
+            else None
+        )
+        if own is not None:
+            drafted.append(own)
+        found.append(
+            _licence_rows(
+                entry,
+                run=run,
+                value=value,
+                check=check,
+                placed_holes=placed,
+                drafted=own,
+                drills={area: d for (lic, area), d in drills.items() if lic == entry.name},
+                hole_values={
+                    area: h for (lic, area), h in hole_values.items() if lic == entry.name
+                },
+                prior_flag_share=spec.prior_flag_share,
+            )
+        )
     ranked = ranking.rank_areas([row for item in found for row in item.rows])
     stability = rank_stability.stability(
-        [
-            _stability_inputs(entry, base, hypotheses[entry.name], values[entry.name])
-            for entry in spec.licences
-            if entry.name in values
-        ],
+        [item.licence for item in drafted],
         rank_stability.Settings(**spec.stability.model_dump()),
         rates=BASE_RATES,
         base_rate=next(iter(values.values())).base_rate() if values else BASE_RATES[0],
@@ -695,10 +907,12 @@ def execute(
         licences=[item.record for item in found],
         weights=[row for item in found for row in item.weights],
         holes=[row for item in found for row in item.holes],
+        drilled=[row for item in found for row in item.drilled],
         outlines=[outline for item in found for outline in item.outlines],
         translations=spec.translations,
         status=status,
         prior_flag_share=spec.prior_flag_share,
+        drilled_kind_weight=spec.drilled_kind_weight,
         stability=stability,
         provenance=package_lineage(
             spec,
