@@ -324,6 +324,68 @@ def terrain_at(tmp_path: Path, x: float, y: float) -> float:
     return float(np.asarray(ground(np.array([x]), np.array([y])), float)[0])
 
 
+def test_a_historical_trench_is_a_channel_as_its_drawing_states_along_its_bends(tmp_path):
+    """A historical trench is cut along its centre-line, bends and all, as wide and deep as its
+    drawing's header states, its walls in its logged zones' colours; one with no table is cut
+    at the view's default dimensions, and the facts say which."""
+
+    import pandas as pd
+    from matplotlib.colors import to_hex
+    from shapely.geometry import LineString
+
+    from mining_pipeline.products.dug_trenches import NO_ZONE, UNLOGGED_COLOUR, historical_layers
+
+    folder = tmp_path / "tables" / "K-7" / "csv"
+    folder.mkdir(parents=True)
+    pd.DataFrame(
+        [{"HOLE_ID": "K-7", "LENGTH": 40.0, "AZ": 90.0, "WIDTH_HEADER": 1.2, "DEPTH_HEADER": 1.5}]
+    ).to_csv(folder / "K-7_COLLAR.csv", index=False)
+    pd.DataFrame([{"HOLE_ID": "K-7", "FROM": 10.0, "TO": 18.0, "ZONE": "CRUSH"}]).to_csv(
+        folder / "K-7_ZONE.csv", index=False
+    )
+    x0, y0 = START
+    bent = LineString([(x0, y0), (x0 + 20.0, y0), (x0 + 20.0, y0 + 20.0)])
+    straight = LineString([(x0, y0 + 50.0), (x0 + 30.0, y0 + 50.0)])
+    trenches = [
+        {"id": "K-7", "geometry": bent, "status": "PLACED", "source": "spec.json", "sd_m": 5.0},
+        {"id": "K-8", "geometry": straight, "source": "endpoints.csv"},
+    ]
+    layers, facts = historical_layers(
+        trenches, [tmp_path / "tables"], terrain, areas=[], depth_m=1.0, width_m=1.0
+    )
+
+    assert [(item["id"], item["depth_m"], item["width_m"]) for item in facts] == [
+        ("K-7", 1.5, 1.2),
+        ("K-8", 1.0, 1.0),
+    ]
+    assert facts[0]["dimensions_source"] == "K-7_COLLAR.csv: WIDTH_HEADER, DEPTH_HEADER"
+    assert facts[1]["dimensions_source"] == "the view's default dimensions"
+    assert all(item["channel"] and item["drawn"] for item in facts)
+    record = layers[0]["trench"]
+    assert record["historical"] and record["length_m"] == 40.0
+    assert record["footprint"]["line"] == [[x0, y0], [x0 + 20.0, y0], [x0 + 20.0, y0 + 20.0]]
+    assert record["footprint"]["half_width_m"] == 0.6
+    assert record["depth"] == {"recorded_m": [1.5, 1.5], "default_m": None, "defaulted_share": 0.0}
+    assert record["georeference"]["position_sd_m"] == 5.0
+    assert [(row["kind"], row["code"], row["from_m"]) for row in record["intervals"]] == [
+        ("zone", "crush zone", 10.0)
+    ]
+    assert [item["label"] for item in layers[0]["legend"]["classes"]] == [
+        "crush zone",
+        NO_ZONE,
+        "Floor and ends, not logged",
+    ]
+    assert layers[0]["legend"]["classes"][0]["colour"] == to_hex("dimgray")
+    assert layers[1]["legend"]["classes"][0]["colour"] == UNLOGGED_COLOUR
+    # Every corner lies within half the width of the bent line, between the ground and the
+    # stated depth below it.
+    west, south, low, east, north, high = layers[0]["extent_m"]
+    assert (west, south) == pytest.approx((x0, y0 - 0.6), abs=1e-6)
+    assert (east, north) == pytest.approx((x0 + 20.6, y0 + 20.0), abs=1e-6)
+    ground = terrain(np.array([x0, x0 + 20.6]), np.array([y0 - 0.6, y0 + 20.0]))
+    assert low == pytest.approx(float(ground.min()) - 1.5, abs=0.01)
+
+
 def test_a_view_without_trench_logs_is_unchanged(tmp_path):
     """Without trench logs the view draws no channel, notes none and records none, and a view
     declaring none is the same page."""
@@ -393,6 +455,61 @@ window.addEventListener('load',()=>setTimeout(()=>{
     assert result["title"] == "NK26-CH901" and result["rows"] == 9
     floor = [round(255 * c) for c in color_ramps.hex_to_rgb(FLOOR_COLOUR)]
     assert np.abs(np.array(result["floor"]) - floor).max() <= 2, (result["floor"], middle)
+    assert result["glError"] == 0
+
+
+CUT_CHECKS = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={};
+ try {
+  const index=(S.textured||[]).findIndex(t=>t.trench),t=S.textured[index].trench,m=textured.find(x=>x.index===index);
+  const pixel=(e,n,z)=>{const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
+   const p=project(e,n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
+  // Close up, looking straight down with the ground opaque: the floor shows inside the trench,
+  // the ground 2 m beside it.
+  showGround=showFloor=false;camera.orient(0,0);
+  const e=t.start[0]+2.8,n=t.start[1],z=terrainZ(e,n);
+  camera.frame([e-O[0],n-O[1],(z-1-O[2])*vexag],12);draw();
+  result.opacity=groundOpacity;result.floor=pixel(e,n,z-1);result.beside=pixel(e,n+2,terrainZ(e,n+2));
+  // Hidden, the trench gives the ground back.
+  texturedVisible[m.toggle]=false;draw();result.hidden=pixel(e,n,z-1);texturedVisible[m.toggle]=true;
+  // Far off, where the trench is far under a pixel, its rim still shows around it, and not once
+  // the trench is hidden.
+  camera.frame([e-O[0],n-O[1],(z-O[2])*vexag],3000);
+  const rimmed=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
+   const p=project(e,n,z),cx=Math.round(p.x),cy=canvas.height-1-Math.round(p.y),rim=t.footprint.outline_rgb.map(v=>Math.round(v*255));let found=0;
+   for(let y=cy-8;y<=cy+8;y++)for(let x=cx-8;x<=cx+8;x++){const i=4*(y*canvas.width+x);if(Math.abs(data[i]-rim[0])+Math.abs(data[i+1]-rim[1])+Math.abs(data[i+2]-rim[2])<40)found++;}return found;};
+  result.rim=rimmed();texturedVisible[m.toggle]=false;result.rimHidden=rimmed();texturedVisible[m.toggle]=true;result.glError=gl.getError();
+ }catch(e){result.error=String(e&&e.stack||e);}
+ const out=document.createElement('pre');out.id='cut-result';out.textContent=JSON.stringify(result);document.body.append(out);
+},100));
+"""
+
+
+def test_the_ground_is_cut_away_over_a_trench_and_its_rim_shows_far_off(tmp_path):
+    """With the ground opaque, looking down into a dug trench shows its floor, not the ground,
+    while the ground 2 m beside it is drawn; hiding the trench gives the ground back; and far
+    off, where the trench is far under a pixel, its rim keeps a few pixels' width."""
+
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.dug_trenches import FLOOR_COLOUR
+
+    _, page = _trench_view(tmp_path)
+    browser = require_browser("the ground cut over a dug trench")
+    result = browser_result(
+        browser,
+        tmp_path,
+        before_first_draw(page.read_text(encoding="utf-8"), CUT_CHECKS),
+        "cut-result",
+        window="900,700",
+    )
+    assert "error" not in result, result
+    assert result["opacity"] == 1
+    floor = np.array([round(255 * c) for c in color_ramps.hex_to_rgb(FLOOR_COLOUR)])
+    assert np.abs(np.array(result["floor"]) - floor).max() <= 2, result
+    assert np.abs(np.array(result["beside"]) - floor).max() > 20, result
+    assert np.abs(np.array(result["hidden"]) - floor).max() > 20, result
+    assert result["rim"] >= 4 and result["rimHidden"] == 0, result
     assert result["glError"] == 0
 
 

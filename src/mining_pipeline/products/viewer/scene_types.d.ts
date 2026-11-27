@@ -345,12 +345,17 @@ type TrenchInterval = {
     source: [file: string, layer: string, row: number];
 };
 
-/** A dug trench drawn as a channel in the ground (``products.dug_trenches``). */
+/** A trench drawn as a channel in the ground (``products.dug_trenches``): dug and logged, or
+    historical (``historical``), placed by its centre-line and coloured by its logged zones. */
 type SceneTrench = {
     id: string;
+    historical?: boolean;
     source: string;
     layout: string;
     files: string[];
+    /** The ground the channel opens: its centre-line and half its widest width, which the page
+        leaves out of the ground and outlines in ``outline_rgb``. */
+    footprint?: {line: number[][]; half_width_m: number; outline_rgb?: Colour};
     /** Logged at one chainage only: no line runs through it, so a square pit marks its one
         logged panel, and it has no length, direction or end of its own. */
     one_chainage?: boolean;
@@ -760,12 +765,15 @@ type DrawableMesh = {
     mode?: number;
     tri?: boolean;
     /** A drill symbol's placement (SceneDrillLogs.GLSL): 1 a tube, or a dotted outline's ribbon
-        widened alike, 2 a core pXRF track. */
+        widened alike, 2 a core pXRF track, 3 an outline on the ground widened and lifted by
+        pixels (a trench's rim). */
     drill?: number;
     uvb?: WebGLBuffer | null;
     /** A tube's radius and the fewest pixels it is drawn across. */
     radius?: number;
     minimum_px?: number;
+    /** How many pixels' worth of metres an outline on the ground is lifted by (drill 3). */
+    lift_px?: number;
     /** A track interval read only by an unconverted instrument, drawn hatched. */
     hatch?: boolean;
 };

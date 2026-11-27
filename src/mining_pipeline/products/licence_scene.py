@@ -60,7 +60,6 @@ __all__ = [
     "register_holes",
     "scope_heading",
     "section_layers",
-    "trench_overlay",
 ]
 
 #: The most pixels along either side of the hillshade drape, which is otherwise one pixel a
@@ -1459,77 +1458,6 @@ def _analysis_channels(rows: pd.DataFrame) -> list[dict]:
                 }
             )
     return channels
-
-
-#: How far above a trench's ribbon its logged zones are lifted, as a multiple of the ribbon's
-#: own lift, so the zones are drawn over the trench rather than flickering against it.
-ZONE_LIFT = 1.6
-
-
-def trench_overlay(trenches: Sequence[dict], tables: Sequence[Path] = ()) -> dict | None:
-    """Trenches (``id``, ``geometry``, optional ``status`` and ``source``) as labelled ground
-    ribbons, with their logged zones (``trench_tables.trench_zones``) laid along them by
-    chainage, metres from the first point of the line. The page names each trench at that first
-    point whatever its size on the screen (``label_role``), as it names a dug trench."""
-
-    from matplotlib.colors import to_rgb
-    from shapely.ops import substring
-
-    from mining_pipeline.core.drilling.hole_support import TRENCH_COLOUR
-    from mining_pipeline.core.drilling.trench_tables import trench_zones
-
-    colours: dict[str, tuple[str, list[float]]] = {"trench": ("trench", list(TRENCH_COLOUR))}
-    counts: dict[str, int] = {"trench": 0}
-    rings = []
-    folders = tuple(Path(table) for table in tables)
-    for trench in trenches:
-        line = trench["geometry"]
-        if line is None or line.is_empty:
-            continue
-        status = f" ({trench['status']})" if trench.get("status") else ""
-        source = f"; {trench['source']}" if trench.get("source") else ""
-        rings.append(
-            {
-                "pts": [[float(x), float(y)] for x, y, *_ in line.coords],
-                "cls": "trench",
-                "label": trench["id"],
-                "title": f"{trench['id']}{status}, {line.length:.0f} m{source}",
-            }
-        )
-        counts["trench"] += 1
-        zones, _ = trench_zones(folders, trench["id"])
-        for start, end, name, colour in zones:
-            if not end > start or start >= line.length:
-                continue
-            piece = substring(line, start, min(end, line.length))
-            if piece.geom_type != "LineString" or piece.length <= 0:
-                continue
-            key = f"zone_{name}"
-            colours.setdefault(key, (name, list(to_rgb(colour))))
-            counts[key] = counts.get(key, 0) + 1
-            rings.append(
-                {
-                    "pts": [[float(x), float(y)] for x, y, *_ in piece.coords],
-                    "cls": key,
-                    "label": "",
-                    "title": f"{trench['id']} {name}, {start:g}-{end:g} m",
-                    "lift": ZONE_LIFT,
-                }
-            )
-    if not rings:
-        return None
-    return {
-        "name": "Historical trenches",
-        "title": "Historical trenches",
-        "role": "observation",
-        "label_role": "trench",
-        "classes": [
-            {"key": key, "label": label, "colour": colour, "count": counts[key]}
-            for key, (label, colour) in colours.items()
-        ],
-        "rings": rings,
-        "visible_default": True,
-    }
 
 
 def layer_area(

@@ -124,6 +124,28 @@ const GLOW_GLSL=`if(glow.x>0.){float toward=dot(normalize(vn),normalize(-vpos))*
 // it is drawn at its own size. At its own size a marker is a pixel or less in a licence-wide view.
 const MARKER_GLSL=`uniform vec2 marker;vec3 markerPlace(vec3 q,vec3 n,float ve){if(marker.x<=0.)return q;float r=length(n);vec3 b=q-vec3(n.x,n.y,(n.z+r/3.)*ve);
  return b+(q-b)*max(1.,.5*marker.y*max(length(eye-b),1e-6)*pxm/marker.x);}`;
+// The ground is not drawn over a trench, so its channel shows open (trenchCut). Each trench
+// shown lays its footprint's legs, each a centre-line from a to b and half the trench's width,
+// in cutSegs, one leg a row of five numbers (a.x, a.y, b.x, b.y and the half width, each in
+// centimetres from the grid's corner cutGrid.xy, held in a texel's red, green and blue as one
+// 24-bit whole number, so no float texture is needed). The grid of cutGrid.z-metre cells over
+// the legs (cutCells, cutSize.xy cells) holds in each cell where its legs' numbers start in
+// cutList and how many there are, so a ground fragment tests only the legs near it. A leg is a
+// rectangle with square ends; a fragment inside one is left out. At most CUT_LEGS legs reach a
+// cell; cutGrid.w is 0 where no trench is shown.
+const CUT_LEGS=64;
+const TRENCH_CUT_GLSL=`uniform sampler2D cutCells;uniform sampler2D cutList;uniform sampler2D cutSegs;uniform vec4 cutGrid;uniform vec4 cutSize;uniform float cutRows;
+float cutNumber(vec4 t){t=floor(t*255.+.5);return t.r*65536.+t.g*256.+t.b;}
+bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutGrid.z);
+ if(c.x<0.||c.y<0.||c.x>=cutSize.x||c.y>=cutSize.y)return false;
+ vec4 cell=texture2D(cutCells,(c+.5)/cutSize.xy);float count=floor(cell.a*255.+.5),first=cutNumber(cell);
+ for(int k=0;k<${CUT_LEGS};k++){if(float(k)>=count)break;float i=first+float(k);
+  float s=cutNumber(texture2D(cutList,(vec2(mod(i,cutSize.z),floor(i/cutSize.z))+.5)/cutSize.zw)),row=(s+.5)/cutRows;
+  vec2 a=vec2(cutNumber(texture2D(cutSegs,vec2(.1,row))),cutNumber(texture2D(cutSegs,vec2(.3,row))))/100.+cutGrid.xy;
+  vec2 b=vec2(cutNumber(texture2D(cutSegs,vec2(.5,row))),cutNumber(texture2D(cutSegs,vec2(.7,row))))/100.+cutGrid.xy;
+  float h=cutNumber(texture2D(cutSegs,vec2(.9,row)))/100.;vec2 ab=b-a;float l2=dot(ab,ab),t=l2>0.?dot(w-a,ab)/l2:0.;
+  if(t<0.||t>1.)continue;vec2 d=w-(a+ab*t);if(dot(d,d)<=h*h)return true;}
+ return false;}`;
 const vsrc=`attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat4 mv;uniform mat3 nm;uniform float vex;uniform vec3 org;uniform vec4 box;varying vec3 vn;varying vec2 vuv;varying float vz;varying vec3 wp;varying float vd;varying vec3 vpos;uniform float inflate;${SceneDrillLogs.GLSL}${MARKER_GLSL}
 void main(){vec3 q=markerPlace(drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex),nrm,vex);if(inflate!=0.)q+=normalize(vec3(nrm.x,nrm.y,nrm.z/vex))*inflate*length(eye-q)*pxm;wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);vpos=(mv*vec4(q,1.0)).xyz;vd=length(vpos);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=box.z>box.x?vec2((q.x-box.x)/(box.z-box.x),1.0-(q.y-box.y)/(box.w-box.y)):uv;vz=p.z;}`;
 const fsrc=`#ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -131,8 +153,8 @@ precision highp float;
 #else
 precision mediump float;
 #endif
-uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int ground;uniform vec3 sun;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform float gloss;uniform vec3 dots;uniform vec3 glow;varying vec3 vpos;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}${DOTTED_GLSL}
-void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(c.a>0.)c.rgb/=c.a;if(outside){if(ground==1)c=vec4(0.);else discard;}}
+uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int ground;uniform vec3 sun;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform float gloss;uniform vec3 dots;uniform vec3 glow;varying vec3 vpos;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}${DOTTED_GLSL}${TRENCH_CUT_GLSL}
+void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(c.a>0.)c.rgb/=c.a;if(outside){if(ground==1)c=vec4(0.);else discard;}}
  if(ground==1){vec3 relief=vec3(${GROUND_RELIEF.join(',')});if(unlit==1)relief*=${GROUND_SHADOW}+${1-GROUND_SHADOW}*max(dot(normalize(vn),sun),0.);c=vec4(mix(relief,c.rgb,c.a),1.);}float a=clamp(alpha*c.a,0.,1.);if(dots.z>0.)a*=dotted(vuv.y);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up,gloss);}${GLOW_GLSL}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));rgb=fogged(rgb);if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
 function shader(t: number,s: string){const sh=gl.createShader(t)!;gl.shaderSource(sh,s);gl.compileShader(sh);return sh;}
 const prog=gl.createProgram()!;gl.attachShader(prog,shader(gl.VERTEX_SHADER,vsrc));gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,fsrc));gl.linkProgram(prog);gl.useProgram(prog);
@@ -142,6 +164,7 @@ const A={p:gl.getAttribLocation(prog,'p'),n:gl.getAttribLocation(prog,'nrm'),uv:
 const FOG=SceneShading.fogLocations(gl,prog),OUTLINES=SceneShading.outlines(gl),backdrop=SceneShading.backdrop(gl);gl.useProgram(prog);
 const U={mvp:gl.getUniformLocation(prog,'mvp'),mv:gl.getUniformLocation(prog,'mv'),nm:gl.getUniformLocation(prog,'nm'),vex:gl.getUniformLocation(prog,'vex'),org:gl.getUniformLocation(prog,'org'),col:gl.getUniformLocation(prog,'col'),tex:gl.getUniformLocation(prog,'tex'),useTex:gl.getUniformLocation(prog,'useTex'),unlit:gl.getUniformLocation(prog,'unlit'),lit:gl.getUniformLocation(prog,'lit'),up:gl.getUniformLocation(prog,'up'),alpha:gl.getUniformLocation(prog,'alpha'),rim:gl.getUniformLocation(prog,'rim'),hatch:gl.getUniformLocation(prog,'hatch'),halo:gl.getUniformLocation(prog,'halo'),hatchCol:gl.getUniformLocation(prog,'hatchCol'),stripes:gl.getUniformLocation(prog,'stripes'),gloss:gl.getUniformLocation(prog,'gloss'),box:gl.getUniformLocation(prog,'box'),pad:gl.getUniformLocation(prog,'pad'),ground:gl.getUniformLocation(prog,'ground'),sun:gl.getUniformLocation(prog,'sun'),dots:gl.getUniformLocation(prog,'dots'),glow:gl.getUniformLocation(prog,'glow'),inflate:gl.getUniformLocation(prog,'inflate'),marker:gl.getUniformLocation(prog,'marker')};
 const DRILL=SceneDrillLogs.drillLocations(gl,prog);
+const CUT={cells:gl.getUniformLocation(prog,'cutCells'),list:gl.getUniformLocation(prog,'cutList'),segs:gl.getUniformLocation(prog,'cutSegs'),grid:gl.getUniformLocation(prog,'cutGrid'),size:gl.getUniformLocation(prog,'cutSize'),rows:gl.getUniformLocation(prog,'cutRows')};
 function localPositions(arr: ArrayLike<number>){const out=new Float32Array(arr.length);for(let i=0;i<arr.length;i++)out[i]=arr[i]-O[i%3];return out;}
 function positionBuffer(arr: ArrayLike<number>){return buf(localPositions(arr));}
 // A mesh's world positions: 16-bit steps within its bounding box (quantized_uint16, each axis's
@@ -539,6 +562,63 @@ function dottedRibbon(pts: number[][],lift: number){const d=densify(pts),v: numb
   for(const side of [-1,1,1,-1,1,-1])n.push(cx*side,cy*side,0);
   uv.push(1,s0, 1,s0, 1,s1, 1,s0, 1,s1, 1,s1);}
  return v.length?{vb:positionBuffer(v),nb:buf(new Float32Array(n)),uvb:buf(new Float32Array(uv)),count:v.length/3,tri:true,drill:1,radius:half,minimum_px:DOT_PX}:null;}
+// A ring on the ground half ``half`` metres wide, each segment's vertices carrying its across
+// direction and their side and end of it, which drill mode 3 widens, lengthens and lifts.
+function rimRibbon(pts: number[][],half: number){const d=densify(pts),v: number[]=[],n: number[]=[],uv: number[]=[];
+ for(let i=1;i<d.length;i++){const a=d[i-1],b=d[i],ux=b[0]-a[0],uy=b[1]-a[1],L=Math.hypot(ux,uy);if(L<1e-6)continue;
+  const cx=-uy/L,cy=ux/L,az=GZ(a[0],a[1]),bz=GZ(b[0],b[1]);
+  for(const [p,z,side,end] of [[a,az,-1,-1],[a,az,1,-1],[b,bz,1,1],[a,az,-1,-1],[b,bz,1,1],[b,bz,-1,1]] as [number[],number,number,number][]){
+   v.push(p[0]+cx*half*side,p[1]+cy*half*side,z);n.push(cx,cy,0);uv.push(side,end);}}
+ return v.length?{vb:positionBuffer(v),nb:buf(new Float32Array(n)),uvb:buf(new Float32Array(uv)),count:v.length/3,tri:true,drill:3,radius:half,minimum_px:RIM_PX}:null;}
+// A trench shown is left out of the ground (TRENCH_CUT_GLSL) and outlined around its opening by a
+// rim that keeps RIM_PX pixels' width far off, lifted RIM_LIFT_PX pixels' worth of metres, so a
+// trench a few metres across shows at licence scale while its channel shows open close up. Both
+// follow the trenches shown, rebuilt when that changes (trenchCut).
+const RIM_PX=3,RIM_LIFT_PX=2,RIM_HALF_M=0.05;
+const cutTextures={cells:gl.createTexture(),list:gl.createTexture(),segs:gl.createTexture()};
+let cutKey: string | null=null,cutGrid=[0,0,1,0],cutSize=[1,1,1,1],cutRows=1,rims: (DrawableMesh & {col: Colour})[]=[];
+function byteTexture(texture: WebGLTexture | null,width: number,height: number,data: Uint8Array){gl.bindTexture(gl.TEXTURE_2D,texture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,0);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,0);
+ gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,width,height,0,gl.RGBA,gl.UNSIGNED_BYTE,data);
+ for(const name of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,name,gl.NEAREST);
+ for(const name of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,name,gl.CLAMP_TO_EDGE);}
+// Each texture holds a texel before any trench is shown, so a ground draw never samples an empty one.
+for(const texture of Object.values(cutTextures))byteTexture(texture,1,1,new Uint8Array(4));
+gl.bindTexture(gl.TEXTURE_2D,null);
+// A whole number in a texel's red, green and blue, as cutNumber reads it.
+function put24(data: Uint8Array,at: number,value: number){const v=Math.max(0,Math.min(16777215,Math.round(value)));data[at]=(v>>16)&255;data[at+1]=(v>>8)&255;data[at+2]=v&255;}
+// The ring around a footprint's opening: its left edge out, its right edge back, closed.
+function footprintRing(line: number[][],half: number){const left: number[][]=[],right: number[][]=[];
+ for(let i=0;i<line.length;i++){const a=line[Math.max(0,i-1)],b=line[Math.min(line.length-1,i+1)];let ux=b[0]-a[0],uy=b[1]-a[1];const L=Math.hypot(ux,uy)||1;ux/=L;uy/=L;
+  left.push([line[i][0]-uy*half,line[i][1]+ux*half]);right.push([line[i][0]+uy*half,line[i][1]-ux*half]);}
+ return [...left,...right.reverse(),left[0]];}
+function trenchCut(){if(contextLost)return;
+ const shown=textured.filter(m=>isTrench(m)&&texturedVisible[m.toggle]&&m.count>0),key=shown.map(m=>m.index).join(',');if(key===cutKey)return;cutKey=key;
+ for(const rim of rims)for(const buffer of [rim.vb,rim.nb,rim.uvb])if(buffer)gl.deleteBuffer(buffer);rims=[];
+ const legs: number[][]=[];
+ for(const m of shown){const f=S.textured![m.index].trench!.footprint;if(!f||!(f.half_width_m>0)||f.line.length<2)continue;
+  for(let i=1;i<f.line.length;i++)legs.push([f.line[i-1][0]-O[0],f.line[i-1][1]-O[1],f.line[i][0]-O[0],f.line[i][1]-O[1],f.half_width_m]);
+  const ring=rimRibbon(footprintRing(f.line,f.half_width_m),RIM_HALF_M);
+  if(ring)rims.push(Object.assign(ring,{lift_px:RIM_LIFT_PX,col:(f.outline_rgb||[0.75,0.45,0.1]) as Colour}));}
+ legs.splice(MAX_TEXTURE);
+ if(!legs.length){cutGrid=[0,0,1,0];return;}
+ let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+ for(const [ax,ay,bx,by,h] of legs){x0=Math.min(x0,ax-h,bx-h);y0=Math.min(y0,ay-h,by-h);x1=Math.max(x1,ax+h,bx+h);y1=Math.max(y1,ay+h,by+h);}
+ // Cells of at least 4 m, at most 256 along either side of the legs' box.
+ const cell=Math.max(4,Math.max(x1-x0,y1-y0)/256),nx=Math.floor((x1-x0)/cell)+1,ny=Math.floor((y1-y0)/cell)+1;
+ const lists: number[][]=Array.from({length:nx*ny},()=>[]);
+ legs.forEach(([ax,ay,bx,by,h],k)=>{const i0=Math.floor((Math.min(ax,bx)-h-x0)/cell),i1=Math.floor((Math.max(ax,bx)+h-x0)/cell);
+  const j0=Math.floor((Math.min(ay,by)-h-y0)/cell),j1=Math.floor((Math.max(ay,by)+h-y0)/cell);
+  for(let j=Math.max(0,j0);j<=Math.min(ny-1,j1);j++)for(let i=Math.max(0,i0);i<=Math.min(nx-1,i1);i++)if(lists[j*nx+i].length<CUT_LEGS)lists[j*nx+i].push(k);});
+ const total=lists.reduce((sum,list)=>sum+list.length,0),width=256,height=Math.max(1,Math.ceil(total/width));
+ const cells=new Uint8Array(nx*ny*4),list=new Uint8Array(width*height*4),segs=new Uint8Array(5*legs.length*4);let next=0;
+ lists.forEach((own,c)=>{put24(cells,4*c,next);cells[4*c+3]=own.length;for(const k of own){put24(list,4*next,k);next++;}});
+ legs.forEach(([ax,ay,bx,by,h],k)=>[ax-x0,ay-y0,bx-x0,by-y0,h].forEach((value,j)=>put24(segs,4*(5*k+j),value*100)));
+ byteTexture(cutTextures.cells,nx,ny,cells);byteTexture(cutTextures.list,width,height,list);byteTexture(cutTextures.segs,5,legs.length,segs);
+ gl.bindTexture(gl.TEXTURE_2D,null);cutGrid=[x0,y0,cell,1];cutSize=[nx,ny,width,height];cutRows=legs.length;}
+// The cut's textures on units 1-3 and its numbers, for a ground draw; unit 0 stays the active one.
+function applyCut(){gl.uniform4f(CUT.grid,cutGrid[0],cutGrid[1],cutGrid[2],cutGrid[3]);gl.uniform4f(CUT.size,cutSize[0],cutSize[1],cutSize[2],cutSize[3]);gl.uniform1f(CUT.rows,cutRows);
+ [cutTextures.cells,cutTextures.list,cutTextures.segs].forEach((texture,i)=>{gl.activeTexture(gl.TEXTURE1+i);gl.bindTexture(gl.TEXTURE_2D,texture);});
+ gl.uniform1i(CUT.cells,1);gl.uniform1i(CUT.list,2);gl.uniform1i(CUT.segs,3);gl.activeTexture(gl.TEXTURE0);}
 // One set per source - the IP lines, the walked ground, a delivered interpretation - each with
 // its own toggle, because they answer different questions and a reader wants one of them at a
 // time.
@@ -699,7 +779,7 @@ function mat4(){return new Float32Array(16);}
 // A perspective whose middle is drawn ``shift`` (normalised device coordinates) off the screen's.
 function persp(fov: number,asp: number,near: number,far: number,shift: [number, number]=[0,0]){const f=1/Math.tan(fov/2),m=mat4();m[0]=f/asp;m[5]=f;m[8]=-shift[0];m[9]=-shift[1];m[10]=(far+near)/(near-far);m[11]=-1;m[14]=2*far*near/(near-far);return m;}
 function mul(a: ArrayLike<number>,b: ArrayLike<number>){const o=mat4();for(let i=0;i<4;i++)for(let j=0;j<4;j++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+j]*b[i*4+k];o[i*4+j]=s;}return o;}
-function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestoredState||switchingArea||gl.isContextLost())return;syncSurfaceTexture();syncTexturedTextures();syncBodies();sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}gl.stencilMask(0xff);transparency.begin(w,h);backdrop.draw();gl.useProgram(prog);
+function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestoredState||switchingArea||gl.isContextLost())return;syncSurfaceTexture();syncTexturedTextures();syncBodies();trenchCut();sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}gl.stencilMask(0xff);transparency.begin(w,h);backdrop.draw();gl.useProgram(prog);
  // The eye is the view's translation turned back by its rotation (the view is a rigid motion).
  const view=camera.view(),t=[view[12],view[13],view[14]],eye: Vec3=[0,1,2].map(j=>-(view[j*4]*t[0]+view[j*4+1]*t[1]+view[j*4+2]*t[2])) as Vec3;
  // Near and far span the drawn scene as seen from the eye (``SceneCamera.depthRange``).
@@ -732,7 +812,7 @@ function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestored
  // itself is drawn; each pass writes its own bit alone.
  const stencil=transparency.supported;
  const mark=()=>{if(!stencil)return;gl.enable(gl.STENCIL_TEST);gl.stencilFunc(gl.ALWAYS,MARKED,0xff);gl.stencilOp(gl.KEEP,gl.KEEP,gl.REPLACE);gl.stencilMask(MARKED);};
- function drawGround(alpha: number){if(!ground)return;const {shape,tex,pad}=ground,ex=shape.extent;gl.uniform1i(U.useTex,tex?1:0);gl.uniform4f(U.col,0,0,0,0);gl.uniform1i(U.unlit,shadeDrapes?0:1);gl.uniform1i(U.ground,shape.cells?1:0);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,alpha);
+ function drawGround(alpha: number){if(!ground)return;applyCut();const {shape,tex,pad}=ground,ex=shape.extent;gl.uniform1i(U.useTex,tex?1:0);gl.uniform4f(U.col,0,0,0,0);gl.uniform1i(U.unlit,shadeDrapes?0:1);gl.uniform1i(U.ground,shape.cells?1:0);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,alpha);
   gl.uniform4f(U.box,ex[0]-O[0],ex[1]-O[1],ex[2]-O[0],ex[3]-O[1]);gl.uniform2f(U.pad,pad[0],pad[1]);
   gl.bindBuffer(gl.ARRAY_BUFFER,shape.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,shape.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,shape.ib);gl.drawElements(gl.TRIANGLES,shape.count,shape.type,0);gl.uniform4f(U.box,0,0,0,0);gl.uniform2f(U.pad,0,0);gl.uniform1i(U.unlit,0);gl.uniform1i(U.ground,0);}
@@ -809,6 +889,11 @@ function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestored
  if(!seeThrough)drawHalos();
  gl.uniform1i(transparencyPass,0);gl.depthMask(true);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
  gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,0.95,0.2,0.2,1);gl.uniform1f(U.alpha,1.0);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);if(showBoundary)lines.forEach(l=>{gl.bindBuffer(gl.ARRAY_BUFFER,l.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINE_STRIP,0,l.count);});
+ // A trench's rim, widened and lifted on the screen (trenchCut), unlit in its outline colour.
+ if(rims.length){gl.uniform1f(U.alpha,1);gl.uniform1i(U.unlit,1);rims.forEach(r=>{gl.uniform4f(U.col,r.col[0],r.col[1],r.col[2],1);SceneDrillLogs.applyMesh(gl,DRILL,r,drillStyle);
+  gl.bindBuffer(gl.ARRAY_BUFFER,r.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,r.nb!);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);
+  gl.bindBuffer(gl.ARRAY_BUFFER,r.uvb!);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);gl.drawArrays(gl.TRIANGLES,0,r.count);});
+  gl.uniform1i(U.unlit,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);SceneDrillLogs.applyView(gl,DRILL,drillView);}
  // A dotted outline is widened on the screen and drawn in dots (dottedRibbon), unlit, so its dots
  // are its legend's colour from every side.
  {gl.uniform1f(U.alpha,0.95);overlayBufs.forEach(l=>{if(!overlayVisible[l.ov])return;gl.uniform4f(U.col,l.col[0],l.col[1],l.col[2],1);gl.bindBuffer(gl.ARRAY_BUFFER,l.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);
@@ -1006,9 +1091,12 @@ function syncDrapeLists(){const list=surfaceIndex>=0?drapeList(surfaceIndex):nul
 // A category's rows, all of them (area null) or those of one area ('' the licence-wide ones).
 function inArea(record: Parameters<typeof layerArea>[0],area: string | null){return area===null||layerArea(record)===area;}
 function overlayRows(category: string,area: string | null=null){return (S.overlays||[]).map((ov,oi): [SceneOverlay, number]=>[ov,oi]).filter(([ov])=>categoryOf(ov,'overlay')===category&&inArea(ov,area)).map(([ov,oi])=>`<div class="row"><label><input type="checkbox" data-ov="${oi}" ${overlayVisible[oi]?'checked':''}> ${escapeHTML(say(ov.name||ov.title))}</label></div><div id="overlay-status-${oi}" class="grpnote" role="status"></div>`).join('');}
-// Each dug trench a row of its own: its tick and a button to its details.
-function trenchRows(area: string | null){const own=textured.filter(m=>isTrench(m)&&(area===null||m.area===area));if(!own.length)return '';
- return `<div class="grp">${escapeHTML(say('Dug trenches'))}</div>`+own.map(m=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(m.toggle)}" aria-label="${escapeHTML(m.name)}" ${texturedVisible[m.toggle]?'checked':''}></label> <button type="button" data-inspect="trench:${m.index}">${escapeHTML(m.name)}</button></div>`).join('');}
+// Each trench a row of its own: its tick and a button to its details, the dug trenches under
+// their heading and the historical ones under theirs.
+function trenchRows(area: string | null){const own=textured.filter(m=>isTrench(m)&&(area===null||m.area===area));
+ const row=(m: TexturedMesh)=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(m.toggle)}" aria-label="${escapeHTML(m.name)}" ${texturedVisible[m.toggle]?'checked':''}></label> <button type="button" data-inspect="trench:${m.index}">${escapeHTML(m.name)}</button></div>`;
+ return ([['Dug trenches',false],['Historical trenches',true]] as const).map(([heading,historical])=>{const kind=own.filter(m=>!!S.textured![m.index].trench!.historical===historical);
+  return kind.length?`<div class="grp">${escapeHTML(say(heading))}</div>`+kind.map(row).join(''):'';}).join('');}
 function texturedRows(category: string,area: string | null=null){return (texturedByCategory[category]||[]).filter(t=>area===null||textured[texturedToggles[t][0]].area===area).map(t=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(t)}" ${texturedVisible[t]?'checked':''}> ${escapeHTML(say(textured[texturedToggles[t][0]].group))} (${texturedToggles[t].length})</label></div>`).join('');}
 // Every group, sub-group and list of further thresholds opens closed (the owner's request of 23
 // November 2026); one the reader opens or closes stays so while the page is in use, through a

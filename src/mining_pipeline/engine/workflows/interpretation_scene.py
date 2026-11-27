@@ -184,6 +184,7 @@ def execute(
     from mining_pipeline.engine.workflows import drill_logs
     from mining_pipeline.products import (
         color_ramps,
+        dug_trenches,
         licence_scene,
         scene_compose,
         scene_omf,
@@ -289,6 +290,15 @@ def execute(
     )
     planned, planned_runs = proposed_trenches(drill_runs)
     drawn_trenches = _trenches(supports, trenches, extent)
+    trench_channels, channel_facts = dug_trenches.historical_layers(
+        drawn_trenches,
+        trench_tables,
+        ground_mesh,
+        areas=areas,
+        depth_m=spec.trench_dimensions.depth_m,
+        width_m=spec.trench_dimensions.width_m,
+    )
+    textured += trench_channels
     overlays = [
         layer
         for layer in (
@@ -299,7 +309,6 @@ def execute(
                 ],
                 "context",
             ),
-            *_trench_layers(drawn_trenches, trench_tables, areas),
             *trench_layers(planned, areas),
             *images["overlays"],
         )
@@ -319,7 +328,7 @@ def execute(
         ),
         register=register["register"] if register and register["origin"] else None,
         collars_only=bool(collars_only),
-        trenches=bool(drawn_trenches),
+        trenches=bool(trench_channels),
         remote=satellite_run is not None or mineral_systems_run is not None,
         zonation=zonation_run is not None,
         deposit_maps=deposit_maps_run is not None,
@@ -438,7 +447,7 @@ def execute(
             drill_specs,
             historical,
             origin,
-            drawn_trenches,
+            channel_facts,
             trenches,
             history_notes,
             register,
@@ -461,7 +470,7 @@ def execute(
             "historical_collars_without_depth": len(collars_only),
             "proposed_holes": len(proposed),
             "proposed_trenches": len(planned),
-            "trenches": len(drawn_trenches),
+            "trenches": len(trench_channels),
             "dug_trenches": len(dug["layers"]) - len((dug["facts"] or {}).get("one_chainage", [])),
             "dug_trenches_one_chainage": len((dug["facts"] or {}).get("one_chainage", [])),
             "remote_sensing_drapes": sum(
@@ -475,12 +484,13 @@ def execute(
 
 
 def _historical_facts(
-    drill_specs, historical, origin, drawn_trenches, trenches, notes, register=None
+    drill_specs, historical, origin, channels, trenches, notes, register=None
 ) -> dict:
     """What the view records of the drilled history it drew: the register of record and what
     became of its holes, the specifications read, the holes drawn on a path by the specification
-    that placed each, those drawn as their collars only, the trenches and their table, and the
-    notes."""
+    that placed each, those drawn as their collars only, the trenches drawn, each channel's
+    dimensions and their source (``channels``, ``dug_trenches.historical_layers``), the trench
+    table, and the notes."""
 
     traced = [hole["id"] for hole in historical if not hole.get("collar_only")]
     collars = [hole["id"] for hole in historical if hole.get("collar_only")]
@@ -504,7 +514,8 @@ def _historical_facts(
             for name in dict.fromkeys(origin[hole] for hole in traced)
         },
         "collars_without_depth": {hole: origin[hole] for hole in collars},
-        "trenches": [trench["id"] for trench in drawn_trenches],
+        "trenches": [item["id"] for item in channels if item["drawn"]],
+        "trench_channels": channels,
         "trench_table": Path(trenches).name if trenches is not None else None,
         "notes": notes,
     }
@@ -681,8 +692,10 @@ def _notes(
         )
     if trenches:
         notes.append(
-            "Historical trenches lie on the ground as their centre-lines or end points place "
-            "them, their logged zones along them by chainage from the first point."
+            "Historical trenches are cut into the ground along the centre-lines or end points "
+            "that place them, as wide and deep as their drawings state, else at the view's "
+            "default, their walls in the colours of the zones their logs place along them by "
+            "chainage from the first point."
         )
     if remote:
         notes.append(
@@ -1107,6 +1120,7 @@ def _trenches(supports, table: Path | None, extent) -> list[dict]:
                     "geometry": row.geometry,
                     "status": str(row.status),
                     "source": Path(support.specification).name,
+                    "sd_m": float(row.sd_m) if np.isfinite(row.sd_m) else None,
                 },
             )
     if table is not None:
@@ -1154,26 +1168,6 @@ def _samples(population):
     points = population.values[["easting", "northing"]].to_numpy(float)
     points = np.unique(points[np.isfinite(points).all(axis=1)], axis=0)
     return MultiPoint(points) if len(points) else None
-
-
-def _trench_layers(trenches: Sequence[dict], tables: Sequence[Path], areas) -> list[dict | None]:
-    """The trenches as one outline layer per area holding their first points, so the page lists
-    each under its area (``licence_scene.layer_area``); the trenches no area holds share one."""
-
-    from shapely.geometry import Point
-
-    from mining_pipeline.products import licence_scene
-
-    groups: dict[str | None, list[dict]] = {}
-    for trench in trenches:
-        line = trench["geometry"]
-        start = None if line is None or line.is_empty else Point(line.coords[0][:2])
-        groups.setdefault(licence_scene.layer_area(areas, start=start), []).append(trench)
-    return [
-        layer
-        for area, group in groups.items()
-        for layer in _tagged([licence_scene.trench_overlay(group, tables)], "drilling", area)
-    ]
 
 
 def _dug_trenches(spec: SceneSpec, base: Path, terrain, areas) -> dict[str, Any]:

@@ -506,9 +506,10 @@ def _drillholes(holes: Sequence[dict]) -> Iterator[_Element]:
 
 
 def _outlines(scene: dict, drape: Terrain) -> Iterator[_Element]:
-    """The licence boundary and every outline layer (areas, IP lines, trenches, candidate areas)
-    draped on the view's terrain, each piece with its label and class. A layer the page lists
-    once per area under one name (the trenches) is one element, as it is one kind of outline."""
+    """The licence boundary, every outline layer (areas, IP lines, proposed trenches, candidate
+    areas) and the centre-lines of the trenches the view cuts into the ground, draped on the
+    view's terrain, each piece with its label and class. A layer the page lists once per area
+    under one name is one element, as it is one kind of outline."""
 
     layers: dict[str, tuple[str, list, dict[str, str]]] = {}
     if scene.get("boundary"):
@@ -519,6 +520,17 @@ def _outlines(scene: dict, drape: Terrain) -> Iterator[_Element]:
         rings += overlay.get("rings") or []
         for item in overlay.get("classes") or []:
             classes.setdefault(str(item.get("key")), str(item.get("label") or item.get("key")))
+    # A trench the view cuts into the ground is a channel, not an outline: its centre-line is
+    # written here, labelled by its id and classed dug or historical.
+    for record in scene.get("textured") or []:
+        trench = record.get("trench") or {}
+        line = (trench.get("footprint") or {}).get("line")
+        if line and not trench.get("one_chainage"):
+            kind = "historical" if trench.get("historical") else "dug"
+            _, rings, _ = layers.setdefault(
+                "Trench centre-lines", ("Trench centre-lines, dug and historical", [], {})
+            )
+            rings.append({"pts": line, "label": trench.get("id"), "cls": kind})
     for name, (title, rings, classes) in layers.items():
         vertices, segments, labels, kinds = [], [], [], []
         count = 0

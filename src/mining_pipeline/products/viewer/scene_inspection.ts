@@ -345,7 +345,7 @@ const SceneInspection = (() => {
 
     // A dug trench: where its log places it, how deep and wide it is drawn and why, how sure its
     // position is, and every interval and attitude as logged.
-    const TRENCH_KINDS: Record<string, string> = {lithology: "Lithology", alteration: "Alteration", mineralisation: "Mineralisation", vein: "Vein", structure: "Structure"};
+    const TRENCH_KINDS: Record<string, string> = {lithology: "Lithology", alteration: "Alteration", mineralisation: "Mineralisation", vein: "Vein", structure: "Structure", zone: "Zone"};
     const TRENCH_WALLS: Record<string, string> = {left: "Left wall", right: "Right wall", both: "Both walls"};
     const STRUCTURE_TYPES: Record<string, string> = {bedding: "Bedding", foliation: "Foliation", fault: "Fault", joint: "Joint", vein: "Vein", dyke: "Dyke", contact: "Contact", undifferentiated: "Undifferentiated"};
     function trenchDimension(item: TrenchDimension) {
@@ -363,10 +363,14 @@ const SceneInspection = (() => {
         const placed: DetailRow[] = trench.one_chainage
             ? [["Logged", format("At one chainage only ({0}–{1} m): no line can be drawn through it, so a square pit marks its logged panel", number(trench.drawn_m[0], 2), number(trench.drawn_m[1], 2))]]
             : [["Length", number(trench.length_m, 2, "m")], ["Chainage drawn", `${number(trench.drawn_m[0], 2)}–${number(trench.drawn_m[1], 2)} m`], ["Azimuth", number(trench.azimuth_deg, 1, "°")]];
+        // A historical trench is placed by its centre-line, which its details name in place of a
+        // log's georeference, and has no measured plane.
+        const placement: DetailRow[] = trench.historical
+            ? [["Placed by", georeference.basis], ["Position uncertainty", sd != null ? format("about {0} m", number(sd, 1)) : say("Not estimated")]]
+            : [["Georeference", say(georeference.status === "unverified" ? "Unverified: placed by hand from its drawing" : "Measured")],
+                ["Position uncertainty", sd != null ? format("about {0} m", number(sd, 1)) : say("Not estimated: the file records no check point")], ["Planes drawn", String(trench.planes)]];
         const rows: DetailRow[] = [...placed, ["Depth", trenchDimension(trench.depth)], ["Width", trenchDimension(trench.width)],
-            ["Georeference", say(georeference.status === "unverified" ? "Unverified: placed by hand from its drawing" : "Measured")],
-            ["Position uncertainty", sd != null ? format("about {0} m", number(sd, 1)) : say("Not estimated: the file records no check point")],
-            ["Planes drawn", String(trench.planes)], ["Source", trench.source], ["Layout", trench.layout]];
+            ...placement, ["Source", trench.source], ["Layout", trench.layout]];
         const intervals: DetailSection = {title: format("Logged intervals ({0})", trench.intervals.length), open: true, table: {
             columns: [["kind", "Record"], ["chainage", "Chainage"], ["code", "Code"], ["name", "Name"], ["intensity", "Intensity"], ["thickness", "Thickness"], ["attitude", "Dip direction/dip"], ["wall", "Wall"], ["description", "Description"], ["source", "Source"]],
             records: trench.intervals.map(row => ({kind: say(TRENCH_KINDS[row.kind]), chainage: chainage(row), code: row.code, name: row.name ?? "—", intensity: row.intensity ?? "—",
@@ -378,6 +382,7 @@ const SceneInspection = (() => {
         const end: DetailRow[] = [["Easting", number(trench.end[0], 1, "m")], ["Northing", number(trench.end[1], 1, "m")]];
         const files: DetailSection = {title: "Files", rows: trench.files.map((file): DetailRow => ["File", file])};
         if (trench.one_chainage) return {title: trench.id, subtitle: "Dug trench", rows, sections: [intervals, {title: "Logged panel", rows: start}, files]};
+        if (trench.historical) return {title: trench.id, subtitle: "Historical trench", rows, sections: [intervals, {title: "Start", rows: start}, {title: "End", rows: end}, files]};
         return {title: trench.id, subtitle: "Dug trench", rows, sections: [intervals, checks, {title: "Start", rows: start}, {title: "End", rows: end}, files]};
     }
 

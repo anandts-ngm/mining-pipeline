@@ -18,11 +18,17 @@ const SceneDrillLogs = (() => {
        track: a ribbon square to the eye beside the trace, uv.x across it in track widths and uv.y
        the depth along the hole; nrm holds the hole's direction. Tracks keep the same order left to
        right on screen from any side, and a track is drillSize.z metres wide, or drillSize.w
-       pixels where that is wider. */
+       pixels where that is wider. ``drill`` 3 is an outline laid on the ground (a trench's
+       rim), nrm its segment's across direction and uv (side, end) each vertex's side of it
+       (-1 or 1) and end of it (-1 at its start, 1 at its end): each segment grows across and
+       along until it is drillSize.y pixels across, so far off even a rim smaller than a pixel
+       shows as a mark of that size, and is lifted by drillSize.z pixels' worth of metres, so it
+       stays above the coarser ground the page draws; close up it lies on the ground. */
     const GLSL = `uniform int drill;uniform vec3 eye;uniform vec3 right;uniform float pxm;uniform vec4 drillSize;varying float vf;varying float vh;
 vec3 drillPlace(vec3 q,vec3 n,vec2 s,float ve){vf=1.0;vh=0.0;if(drill==0)return q;
 float metre=max(length(eye-q),1e-6)*pxm;float r=max(drillSize.x,0.5*drillSize.y*metre);
 if(drill==1){vec3 m=normalize(vec3(n.x,n.y,n.z/ve));vec3 p=q+m*(r-drillSize.x)*s.x;vf=abs(dot(m,normalize(eye-p)));return p;}
+if(drill==3){vec3 m=normalize(vec3(n.x,n.y,0.0));vec3 p=q+(m*s.x+vec3(m.y,-m.x,0.0)*s.y)*(r-drillSize.x);p.z+=drillSize.z*metre;return p;}
 vec3 t=normalize(vec3(n.x,n.y,n.z*ve));vec3 side=cross(t,normalize(eye-q));float l=length(side);side=l>1e-6?side/l:right;if(dot(side,right)<0.0)side=-side;
 float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s.x*w);}`;
     function drillLocations(gl, program) {
@@ -42,6 +48,10 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         gl.uniform1i(at.mode, style ? mode : 0);
         if (!style || !mode)
             return;
+        if (mode === 3) {
+            gl.uniform4f(at.size, mesh.radius ?? 0, mesh.minimum_px ?? 0, mesh.lift_px ?? 0, 0);
+            return;
+        }
         gl.uniform4f(at.size, mode === 1 ? mesh.radius ?? style.radius_m : style.radius_m, mode === 1 ? mesh.minimum_px ?? style.trace_minimum_px : style.trace_minimum_px, style.track_width_m, style.track_minimum_px);
     }
     // The CPU twin of drillPlace for a track, in displayed metres: where a track label stands.

@@ -246,12 +246,8 @@ def _hole(hole_id: str, kind: str, e: float, n: float) -> dict:
 
 
 def _drilled_scene():
-    """Historical and 2026 holes, a historical trench and an IP line as long as it, seen whole
-    across a 2 km licence."""
-
-    from shapely.geometry import LineString
-
-    from mining_pipeline.products.licence_scene import trench_overlay
+    """Historical and 2026 holes, a trench outline (as a drill run's programme trench is drawn)
+    and an IP line as long as it, seen whole across a 2 km licence."""
 
     scene = _scene()
     scene["geology"], scene["bodies"] = [], []
@@ -261,8 +257,12 @@ def _drilled_scene():
         _hole("DH-3694-26", "historical", -400.0, 300.0),
         _hole("DTDH2601", "current", 400.0, -300.0),
     ]
-    trenches = trench_overlay([{"id": "K-9", "geometry": LineString([(300, 300), (340, 300)])}])
-    assert trenches is not None and trenches["label_role"] == "trench"
+    trenches = {
+        "name": "Proposed trenches",
+        "label_role": "trench",
+        "classes": [{"key": "trench", "colour": [0.75, 0.45, 0.1], "label": "trench", "count": 1}],
+        "rings": [{"pts": [[300, 300], [340, 300]], "cls": "trench", "label": "K-9"}],
+    }
     line = {"pts": [[-340, -300], [-300, -300]], "cls": "line", "label": "L-7"}
     scene["overlays"] = [
         trenches,
@@ -295,7 +295,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
 
 def test_every_hole_and_trench_is_named_when_the_view_opens(tmp_path):
     """Historical holes are named from the start, as the holes of 2026 are, and unticking Label
-    historical holes takes their names away; a historical trench is named at its first point
+    historical holes takes their names away; a trench outline is named at its first point
     however small it is drawn, while an IP line as short waits until the camera nears it."""
 
     browser = require_browser("the names of holes and trenches")

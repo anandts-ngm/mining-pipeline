@@ -2266,23 +2266,26 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
     drawn = json.loads((out / "Scene_Drill_Logs.json").read_text(encoding="utf-8"))
     assert {hole["area"] for hole in drawn["holes"]} == {"North"}
     assert [surface.get("area") for surface in page["surfaces"]] == [None, "South"]
-    # The trenches are one outline layer per area holding their first points, licence-wide
-    # where none does; the facts and the OMF file still hold them as one layer.
-    trenches = [overlay for overlay in page["overlays"] if overlay["name"] == "Historical trenches"]
-    assert [overlay.get("area") for overlay in trenches] == ["North", "South", None]
-    labels = [{ring["label"] for ring in overlay["rings"] if ring["label"]} for overlay in trenches]
-    assert labels[1:] == [{"K-9"}, {"K-20"}] and "K-1" in labels[0]
+    # Each historical trench is a channel listed under the area holding its first point,
+    # licence-wide where none does; the facts and the OMF file hold their centre-lines.
+    trenches = {
+        record["trench"]["id"]: record.get("area")
+        for record in page["textured"]
+        if record.get("trench", {}).get("historical")
+    }
+    assert trenches == {"K-1": "North", "K-9": "South", "K-20": None}
+    assert {record["category"] for record in page["textured"] if "trench" in record} == {"drilling"}
     assert [overlay.get("area") for overlay in page["overlays"][:2]] == [None, None]
-    assert facts["layers"]["overlays"] == ["Areas", "IP lines", "Historical trenches"]
-    assert set(facts["historical"]["trenches"]) == set().union(*labels)
+    assert facts["layers"]["overlays"] == ["Areas", "IP lines"]
+    assert set(facts["historical"]["trenches"]) == set(trenches)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         import omf
 
         project = omf.OMFReader(str(out / facts["omf"])).get_project()
-    (element,) = [element for element in project.elements if element.name == "Historical trenches"]
+    (element,) = [element for element in project.elements if element.name == "Trench centre-lines"]
     written = {item.name: item.array.array for item in element.data}["label"]
-    assert set(written) == set().union(*labels)
+    assert set(written) == set(trenches)
 
     browser = require_browser("the layer tree grouped by area")
     checks = r"""
@@ -2304,29 +2307,25 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
   check(textured.every(m=>texturedVisible[m.toggle]===(S.textured[m.index].visible_default!==false)),'a textured layer opens otherwise');
   check(S.overlays.every((o,i)=>overlayVisible[i]===(o.visible_default!==false)),'an outline opens otherwise');
   check(holes.every((_,i)=>holeAreaShown(i))&&showHoles&&!document.getElementById('hol'),'the holes open otherwise');
-  const legend=()=>[...document.querySelectorAll('#legend-layers .entry b')].map(b=>b.textContent);
-  check(legend().filter(t=>t==='Historical trenches').length===1,'the trenches have one legend entry');
-  const trenchEntry=[...document.querySelectorAll('#legend-layers .entry')].find(e=>e.querySelector('b')?.textContent==='Historical trenches');
-  const trenchTotal=S.overlays.filter(o=>o.name==='Historical trenches').reduce((n,o)=>n+o.classes.find(c=>c.key==='trench').count,0);
-  check(trenchEntry.textContent.includes(`(${trenchTotal})`),'the trench legend does not count every area');
   // The north's drilling: its holes and its trenches switch together and come back as they were.
   const drilling=document.querySelector('#layers-drilling details.area-group'),tick=drilling.querySelector(':scope>summary>input');
-  const north=holes.findIndex(o=>o.h.area==='North'&&o.path),trenches=S.overlays.findIndex(o=>o.area==='North');
-  check(drilling.querySelector(`input[data-holes="North"]`)&&drilling.querySelector(`input[data-ov="${trenches}"]`),'the north lists its holes and trenches');
+  const north=holes.findIndex(o=>o.h.area==='North'&&o.path),trenches='North / K-1';
+  check(drilling.querySelector(`input[data-holes="North"]`)&&drilling.querySelector(`input[data-tx="${trenches}"]`),'the north lists its holes and trenches');
+  check([...drilling.querySelectorAll('.grp')].some(g=>g.textContent==='Historical trenches'),'the north heads its historical trenches');
   inspector.inspect('hole:'+north);const details=document.getElementById('feature-inspector');check(!details.hidden,'a north hole cannot be inspected');
   tick.click();
   check(!drilling.open,'ticking a group opens it');
-  check(!tick.checked&&!holeAreaShown(north)&&!overlayVisible[trenches],'switching the north off leaves its holes or trenches shown');
+  check(!tick.checked&&!holeAreaShown(north)&&!texturedVisible[trenches],'switching the north off leaves its holes or trenches shown');
   check(details.hidden,'the details of a hidden hole stay open');
   inspector.inspect('hole:'+north);check(details.hidden,'a hidden hole can be inspected');
-  check(overlayVisible[S.overlays.findIndex(o=>o.area==='South')],'switching the north off hides the south');
+  check(texturedVisible['South / K-9'],'switching the north off hides the south');
   tick.click();
-  check(tick.checked&&holeAreaShown(north)&&overlayVisible[trenches],'switching the north on does not bring its layers back');
+  check(tick.checked&&holeAreaShown(north)&&texturedVisible[trenches],'switching the north on does not bring its layers back');
   inspector.inspect('hole:'+north);check(!details.hidden,'a shown hole cannot be inspected again');
   // The south's magnetics: off hides every shell and leaves its IP sections shown; the south's
   // IP: off hides its sections and leaves the shells shown; on, each brings back only those shown.
   const magnetics=document.querySelector('#layers-magnetics details.area-group'),geoTick=magnetics.querySelector(':scope>summary>input');
-  const ipTick=document.querySelector('#layers-ip details.area-group>summary>input'),sections=textured.filter(m=>m.area==='South');
+  const ipTick=document.querySelector('#layers-ip details.area-group>summary>input'),sections=textured.filter(m=>m.area==='South'&&!isTrench(m));
   // The samples open hidden; shown, they stay shown while another area's geophysics switches.
   const northSamples=[...document.querySelectorAll('input[data-tx]')].find(i=>i.dataset.tx===textured.find(m=>m.area==='North').toggle);
   check(!northSamples.checked,'the samples open shown');northSamples.click();
@@ -2397,8 +2396,8 @@ def test_a_view_without_areas_lists_its_layers_as_before(tmp_path):
         for record in page[kind]
     )
     assert not any("scope_area" in body for body in page["bodies"])
-    trenches = [overlay for overlay in page["overlays"] if overlay["name"] == "Historical trenches"]
-    assert len(trenches) == 1
+    trenches = [record for record in page["textured"] if "trench" in record]
+    assert {record["trench"]["id"] for record in trenches} == {"K-1", "K-9", "K-20"}
     browser = require_browser("the layer tree without areas")
     checks = r"""
 (() => {
@@ -2408,7 +2407,7 @@ def test_a_view_without_areas_lists_its_layers_as_before(tmp_path):
  result.toggles=Object.keys(texturedVisible).sort();
  result.groupsByName=Object.keys(texturedGroups).sort();
  result.ground=[...document.getElementById('drape').querySelectorAll('optgroup')].map(g=>[g.label,g.children.length]);
- result.rows=[...document.querySelectorAll('#layers-drilling input[data-ov], #layers-context input[data-ov]')].map(i=>i.closest('details').id);
+ result.rows=[...new Set([...document.querySelectorAll('#layers-drilling input[data-tx], #layers-context input[data-ov]')].map(i=>i.closest('details').id))];
  result.opening=[S.surfaces[surfaceIndex].name,document.getElementById('drape').value===String(surfaceIndex)];
  const output=document.createElement('pre');output.id='flat';output.textContent=JSON.stringify(result);document.body.append(output);
 })();
