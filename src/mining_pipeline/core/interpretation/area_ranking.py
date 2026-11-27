@@ -13,9 +13,10 @@ rate of record, carried across licences: the mean is the expected value of a dep
 types ranked there, each holding one only with the chance a published deposit density gives the
 area's ground, under the go rule's economics; the orders at each base rate and by the
 conditional value (if a deposit is present) stand beside it. Where the holes drilled in an area
-add evidence its surface did not observe (``drilled_update``), its weights after drilling are
-valued as the run values them and the order is taken on that value, the order before drilling
-beside it. A risk-neutral decision maker ranks prospects by their expected monetary value
+read evidence the deposit models score, the area is scored again with their readings in place
+of the surface's readings of the same evidence (``drilled_update``), its weights after drilling
+are valued as the run values them and the order is taken on that value, the order before
+drilling beside it. A risk-neutral decision maker ranks prospects by their expected monetary value
 (Allais 1957, who appraised exploration over the Algerian Sahara that way; Eidsvik, Mukerji and
 Bhattacharjya 2015, chapter 3). The other quantities are shown beside the value and are never
 weighed into one score with it: no published basis says how much a nat of divergence, a family
@@ -73,10 +74,11 @@ RANK_BASIS = (
     "deposit of the types the deposit-hypotheses run ranks there, each type weighed by its "
     "relative weight times its chance of holding a deposit there (a published deposit density "
     "over the area's ground), as the deposit-value run ranks its own targets. Where the holes "
-    "drilled in an area add evidence its surface did not observe (its licence's deposit check "
-    "read them), the relative weights are those after drilling (the owner's decision of 27 "
-    "November 2026) and the value is taken on them; elsewhere they are the weights before "
-    "drilling. The order by the value before drilling (rank_before_drilling) and how far "
+    "drilled in an area read evidence the deposit models score (its licence's deposit check "
+    "read them), the relative weights are those after drilling, the area scored with the "
+    "holes' readings in place of the surface's readings of the same evidence (the owner's "
+    "decisions of 27 November 2026), and the value is taken on them; elsewhere they are the "
+    "weights before drilling. The order by the value before drilling (rank_before_drilling) and how far "
     "drilling moved each area (rank_change) stand beside it. A risk-neutral decision maker "
     "ranks prospects by expected monetary value (Allais 1957, Management Science 3(4), 285-347, "
     "appraising exploration over the Algerian Sahara from deposits per km2 of explored ground; "
