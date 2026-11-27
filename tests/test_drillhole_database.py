@@ -759,6 +759,16 @@ def _assert_standard_outputs(package, database):
     assert holes.hole_id.tolist() == ["H1", "H2"]
     sources = pd.read_csv(package / "Test_Drillhole_Package_Sources.csv")
     assert "read by the package" in set(sources.input)
+    # The workbook holds every table with the Methods and the Sources the report ends with.
+    workbook = pd.ExcelFile(package / "Test_Drillhole_Package.xlsx")
+    tables = {path.stem for path in (package / "tables").glob("*.csv")}
+    assert set(workbook.sheet_names[:-2]) == tables
+    assert workbook.sheet_names[-2:] == ["Methods", "Sources"]
+    assert pd.read_excel(workbook, "Sources").sha256.tolist() == sources.sha256.tolist()
+    methods = pd.read_excel(workbook, "Methods")
+    assert methods.item.iloc[0] == "This package"
+    # The database run drawn here lies outside a runs root, so it is named by its folder alone.
+    assert methods.item.tolist()[-1] == "run out"
 
 
 def test_a_collar_without_z_beyond_the_terrain_names_the_hole(field_files, monkeypatch):
