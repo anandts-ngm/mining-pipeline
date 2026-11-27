@@ -389,7 +389,8 @@ def test_the_operation_takes_both_runs_as_run_folders_and_passes_its_run_id(tmp_
 
 def test_every_deposit_model_has_a_colour_of_its_own():
     """Every deposit model of the catalogue but barren ground has a colour, Kelly's colours of
-    maximum contrast, at least 11.8 CIEDE2000 from one another; the dim grey of a body barren
+    maximum contrast, at least 15 CIEDE2000 from one another (intrusion-related gold's white no
+    longer the porphyry's near twin); the dim grey of a body barren
     ground leads lies far from them all. A model without a colour is refused."""
 
     from itertools import combinations
@@ -407,7 +408,7 @@ def test_every_deposit_model_has_a_colour_of_its_own():
     colours = [
         color_ramps.hex_to_rgb(value) for value in color_ramps.DEPOSIT_MODEL_COLOURS.values()
     ]
-    assert min(_distance(a, b) for a, b in combinations(colours, 2)) > 11.7
+    assert min(_distance(a, b) for a, b in combinations(colours, 2)) > 14.9
     grey = color_ramps.hex_to_rgb(color_ramps.DEPOSIT_BARREN_COLOUR)
     assert min(_distance(grey, colour) for colour in colours) > 25
     assert body_colour("porphyry_cu_mo", True) == grey

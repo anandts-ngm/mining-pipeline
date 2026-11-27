@@ -187,9 +187,10 @@ COINCIDENCE_COLOUR = "#40c8ff"
 #: leading deposit model, glowing by its evidence (``scene_deposits.GLOW_RULE``; the owner's
 #: request of 24 November 2026, in place of one lavender white for all). Eleven of Kelly's (1965,
 #: Color Engineering 3(6): 26-27) twenty-two colours of maximum contrast, the light ones (CIELAB L*
-#: 45 and above) so that each glows: the eleven of those twelve that lie farthest apart, at least
-#: 11.8 CIEDE2000 (the porphyry's orange and intrusion-related gold's orange yellow, which a view
-#: rarely shows together; every other pair 15 or more). No hue is left that no shell, hole, trench
+#: 45 and above) so that each glows, at least 15.0 CIEDE2000 apart. Intrusion-related gold takes
+#: Kelly's white, not his orange yellow, which lay 11.8 from the porphyry's orange and read as the
+#: same colour in a view (owner, 27 November 2026); the white is 18.4 or more from every other
+#: model colour and 36.4 from the barren grey. No hue is left that no shell, hole, trench
 #: or line of the view takes, so several lie close to a shell colour (cu_zn_vms 2.9 and the
 #: replacement 3.2 from the susceptibility shells' reds, the epithermal 4.9 from chargeability's
 #: yellow, the porphyry 5.1 from the IP lines' orange): a deposit body is told from a shell by its
@@ -204,7 +205,7 @@ DEPOSIT_MODEL_COLOURS = {
     "polymetallic_vein": "#b3446c",
     "epithermal_ag_au": "#dcd300",
     "greisen": "#c2b280",
-    "intrusion_related_gold": "#f6a600",
+    "intrusion_related_gold": "#f2f3f4",
     "cu_zn_vms": "#e25822",
     "pyritic_silicified_replacement": "#f99379",
 }
