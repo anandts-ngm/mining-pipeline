@@ -53,8 +53,10 @@ def test_a_drill_specification_is_consistent(path):
         # An area never drilled has no drilled analyses to score, krige or withhold.
         assert "downhole" not in sources and "grade_model" not in spec
         assert not spec["holdout"].get("blind_holes")
-    # An area no IP line crosses declares neither the sections nor the source.
+    # An area no IP line crosses declares neither the sections nor the source; an area no
+    # magnetic survey covers lists no magnetic model and declares the magnetic source null.
     assert ("ip" in spec["geophysics"]) == ("ip" in sources)
+    assert bool(spec["geophysics"]["magnetics"]["models"]) == (sources["magnetics"] is not None)
     panels = spec.get("structure", {}).get("trench_panels")
     if panels:
         assert {"path", "layer", "text_columns", "zones", "depth_m", "position_sd_m"} <= set(panels)
@@ -86,7 +88,8 @@ def test_a_drill_specification_is_consistent(path):
     assert spec["geophysics"].get("ip", {}).get("member_doi", "member_sensitivity") in (
         MEMBER_DOI_CHOICES
     )
-    magnetic_hypothesis_prior(spec["targets"]["sources"]["magnetics"]["hypothesis_prior"])
+    if sources["magnetics"] is not None:
+        magnetic_hypothesis_prior(sources["magnetics"]["hypothesis_prior"])
     variants = spec.get("sensitivity", {}).get("variants", [])
     if volume_model_patterns(spec["geophysics"].get("ip")):
         # What the joint 3-D IP models change is measured against the sections alone.
@@ -100,7 +103,9 @@ def test_a_drill_specification_is_consistent(path):
             MEMBER_DOI_CHOICES
         )
         volume_model_patterns(changed["geophysics"].get("ip"))
-        magnetic_hypothesis_prior(changed["targets"]["sources"]["magnetics"]["hypothesis_prior"])
+        magnetics = changed["targets"]["sources"]["magnetics"]
+        if magnetics is not None:
+            magnetic_hypothesis_prior(magnetics["hypothesis_prior"])
         satellite = changed["targets"]["sources"].get("satellite")
         if satellite is not None:
             SatelliteSource.model_validate(satellite)
@@ -251,13 +256,21 @@ SHALLOWEST_INCLINATION_DEG = 60.0
 def test_no_design_is_flatter_than_the_drillers_accept(stem):
     """Every drill specification and every sensitivity variant of it, on every licence."""
 
+    from mining_pipeline.core.drilling.contracts import TrajectorySearch
+    from mining_pipeline.core.processing_standard import standard_specification
+
     spec = _spec(stem)
-    choices = [spec] + [
+    # Each specification as the calculation reads it, laid over the standard; one that declares
+    # no inclinations searches the search's own, which the standard's shallowest bounds.
+    choices = [standard_specification("drilling.calculate", spec)] + [
         _varied(spec, variant["overrides"])
         for variant in spec.get("sensitivity", {}).get("variants", [])
     ]
     for choice in choices:
-        assert min(choice["designs"]["search"]["inclinations_deg"]) >= SHALLOWEST_INCLINATION_DEG
+        search = choice["designs"]["search"]
+        inclinations = search.get("inclinations_deg") or TrajectorySearch().inclinations_deg
+        assert min(inclinations) >= SHALLOWEST_INCLINATION_DEG
+        assert search["shallowest_inclination_deg"] >= SHALLOWEST_INCLINATION_DEG
 
 
 def test_no_search_or_rig_defaults_to_a_hole_flatter_than_the_drillers_accept():
@@ -373,6 +386,14 @@ def test_the_zuun_recent_holes_read_both_pxrf_instruments_on_the_database_scale(
     recent = {hole["hole_id"]: hole for hole in spec["holes"]["recent"]}
     # Every hole of the licence's drillhole database drilled in Zuun is evidence.
     held = {hole["hole_id"]: hole for hole in database["holes"] if _drilled_in(hole, "Zuun")}
+    if stem in OWN_COLLAR_TABLE:
+        from mining_pipeline.core.drilling.register_readers import read_collar_sheet
+
+        # A specification frozen on an earlier collar sheet reads the database's Zuun holes that
+        # sheet holds; a hole collared since joins it only when it is refrozen on a later sheet.
+        (table,) = {hole["collar_workbook"] for hole in recent.values()}
+        listed = set(read_collar_sheet(Path(table), "NU_DH collar").hole_id)
+        held = {hole_id: hole for hole_id, hole in held.items() if hole_id in listed}
     assert set(recent) == set(held)
     assert {hole["collar_sheet"] for hole in recent.values()} == {"NU_DH collar"}
     tables = {Path(hole["collar_workbook"]).name for hole in recent.values()}
