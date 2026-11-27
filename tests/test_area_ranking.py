@@ -593,24 +593,28 @@ def test_the_drill_calculation_and_the_holes_are_read_where_an_area_has_them(run
 
 
 def _scored_with_hole(spec: Path, inputs, area: str, hole: str, compiled=None):
-    """The area's observations with the hole's kinds its surface did not observe added, and the
-    licence's hypotheses (``compiled`` where given): what the scorer would weigh the area on."""
+    """The area's observations with the hole's in place of the surface's readings of the units
+    the hole reads (a family, and the host rock with its band, whole), and the licence's
+    hypotheses (``compiled`` where given): what the scorer would weigh the area on."""
 
     from mining_pipeline.core.interpretation.deposit_models import load_licence
+    from mining_pipeline.core.interpretation.drilled_update import unit_of
     from mining_pipeline.products import deposit_check, deposit_hypotheses
 
     run = deposit_hypotheses.read_results(inputs["hypotheses_runs"][0])
     check = deposit_check.read_results(inputs["check_runs"][0])
     licence = json.loads(spec.read_text(encoding="utf-8"))["licences"][0]["hypotheses"]
     compiled = compiled or run.barren_rows(load_licence(Path(licence)))
-    surface = run.observations(area)
-    seen = {name for name, item in surface.items() if item.observed}
-    added = {
+    read = {
         name: item
         for name, item in check.observations(hole).items()
-        if name not in seen and name in compiled.model.likelihoods
+        if name in compiled.model.likelihoods
     }
-    return compiled, {**surface, **added}
+    units = {unit_of(name) for name in read}
+    surface = {
+        name: item for name, item in run.observations(area).items() if unit_of(name) not in units
+    }
+    return compiled, {**surface, **read}
 
 
 def test_the_holes_drilled_in_an_area_move_its_weights_its_value_and_its_rank(runs, tmp_path):
@@ -629,11 +633,16 @@ def test_the_holes_drilled_in_an_area_move_its_weights_its_value_and_its_rank(ru
     belt = table.loc["Skarn belt"]
     assert belt["ranked_on"] == RANKED_ON["after"][0]
     assert belt["drilled_holes_read"] == "SKARN"
-    # The belt's surface read its magnetics and its host rock, so the hole's are not counted.
-    assert belt["drilled_not_counted"] == "host rock, logged magnetite (observed at the surface)"
+    # The belt's surface read its magnetics and its host rock; the hole's logged magnetite and
+    # rock replace them, the host with its band.
+    assert belt["drilled_replaced"] == (
+        "magnetic models' level (direct) → logged magnetite (1 hole); "
+        "mapped host rock and intrusion proximity (carbonate) → logged host rock and intrusion "
+        "proximity (1 hole)"
+    )
     assert "logged sulphides (1 hole)" in belt["drilled_kinds"]
-    # With one hole, its weights after drilling are the scorer's on its own observations with
-    # the hole's other kinds added.
+    # With one hole, its weights after drilling are the scorer's on its surface observations
+    # with the hole's readings in place of the surface's readings of the same units.
     compiled, merged = _scored_with_hole(spec, inputs, "Skarn belt", "SKARN")
     expected = deposit_evidence.score(compiled, merged)["probabilities"]
     own = weights[weights.area == "Skarn belt"].set_index("model")
@@ -665,7 +674,7 @@ def test_the_holes_drilled_in_an_area_move_its_weights_its_value_and_its_rank(ru
         }
     )
     # The weight the holes moved most is named, with the hole that moved it.
-    assert "most from SKARN" in belt["drilled_moves"]
+    assert "SKARN moved its Bayes factor most" in belt["drilled_moves"]
     # Each hole's readings, summed over an area's holes, give the holes' Bayes factor.
     readings = pd.read_csv(folder / "tables" / "drilled_update.csv")
     for (area, key), group in readings.groupby(["area", "model"]):
@@ -698,6 +707,7 @@ def test_the_holes_drilled_in_an_area_move_its_weights_its_value_and_its_rank(ru
         ("Mean value after drilling", "Өрөмдлөгийн дараах дундаж үнэ цэнэ"),
         RANKED_ON["no check"],
         ("logged sulphides", "бүртгэсэн сульфид"),
+        ("Replaced magnetic models", "Орлуулсан: соронзон загваруудын түвшин"),
     ):
         assert english in page and mongolian in page, english
     summary = (folder / f"{STEM}_Summary.md").read_text(encoding="utf-8")

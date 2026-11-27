@@ -435,12 +435,18 @@ def _drilled(name, area, drafted, value, labels, barren, campaigns) -> _Update:
         return _Update({"ranked_on": RANKED_ON["no check"][0]})
     after = scored["drilled"]
     counted = list(dict.fromkeys(reading.hole for reading in holes.readings))
+    readers = Counter(reading.unit for reading in holes.readings)
     row: dict[str, Any] = {
         "drilled_holes": len(counted),
         "drilled_holes_read": ", ".join(counted),
         "drilled_kinds_added": dict(holes.added),
-        "drilled_kinds_not_counted": dict(holes.not_counted),
-        "ranked_on": RANKED_ON["after" if after else "nothing new" if holes.holes else "no hole"][
+        # Each surface reading the holes replace, by unit: the surface's kinds with the levels
+        # they showed, and how many holes read the unit in their place.
+        "drilled_replaced_by_unit": {
+            unit: {"surface": dict(kinds), "holes": readers[unit]}
+            for unit, kinds in holes.replaced.items()
+        },
+        "ranked_on": RANKED_ON["after" if after else "nothing read" if holes.holes else "no hole"][
             0
         ],
     }
@@ -505,9 +511,9 @@ def _drilled(name, area, drafted, value, labels, barren, campaigns) -> _Update:
                 f"{kind}: {' or '.join(item.levels or ())}"
                 for kind, item in reading.observations.items()
             ),
-            "given_surface": "; ".join(
-                f"{kind}: {' or '.join(item.levels or ())}"
-                for kind, item in reading.context.items()
+            "replaces_surface": "; ".join(
+                f"{kind}: {' or '.join(levels)}"
+                for kind, levels in holes.replaced.get(reading.unit, {}).items()
             ),
             "share": reading.share,
         }
@@ -629,8 +635,9 @@ def _stability_inputs(
     """A ranked licence's areas as the rank stability scores them again: the licence's deposit
     priors compiled with the run's barren rows, each area's observations as the run recorded
     them, its economics and deposit chances as the value run recorded them, and, with a deposit
-    check, the readings of the holes ``placed`` in it (by area) that its weights do not hold,
-    each kind counting ``kind_weight`` of one observation (``drilled_update.area_holes``).
+    check, the readings of the holes ``placed`` in it (by area) and the surface readings they
+    replace, each unit counting ``kind_weight`` of one observation
+    (``drilled_update.area_holes``).
 
     Refused: a licence that names no deposit priors, priors or a catalogue version other than
     the run's, and priors and a catalogue under which the run's own areas do not score again to

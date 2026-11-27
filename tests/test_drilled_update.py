@@ -1,6 +1,6 @@
-"""An area's deposit-model weights after drilling: the weights before drilling updated by what
-its holes show, as the deposit-hypotheses scorer updates weights, each kind its surface did not
-observe counted once for the area."""
+"""An area's deposit-model weights after drilling: the area scored again by the deposit-hypotheses
+scorer with what its holes read directly in place of the surface's readings of the same
+evidence, the holes in one area counting as one observation of each unit."""
 
 from __future__ import annotations
 
@@ -20,6 +20,8 @@ PRIORS = {
     "intrusion_related_gold": 0.15,
     "barren_lithology": 0.5,
 }
+NOT_CHARGEABLE = ["adjacent_chargeable", "not_chargeable"]
+SULPHIDES = ["chargeable_conductive", "chargeable_resistive"]
 
 
 @pytest.fixture
@@ -34,82 +36,106 @@ def _seen(**levels) -> dict[str, Observation]:
 
 
 def _after(compiled, surface, holes, kind_weight=1.0):
-    """The area's weights and Bayes factors after drilling, from its surface's scoring."""
-
     area = drilled.area_holes(compiled, surface, holes, kind_weight)
-    before = deposit_evidence.score(compiled, surface)
-    weights, factors = drilled.updated(
-        before["probabilities"],
-        before["bayes_factors"],
-        drilled.log_likelihood(compiled, area),
-        compiled.barren,
-    )
+    weights, factors, _holes = drilled.after_drilling(compiled, surface, area)
     return area, weights, factors
 
 
-def test_one_hole_moves_the_weights_as_the_scorer_would_with_its_new_kinds_added(compiled):
-    surface = _seen(magnetic=["direct"], host_rock=["carbonate"])
-    hole = _seen(
-        magnetic=["halo", "adjacent", "absent"],
-        host_rock=["felsic_intrusive"],
-        intrusion_proximity=["proximal"],
-        ip=["chargeable_conductive", "chargeable_resistive"],
-        geochemistry__polymetallic_vein=["strong"],
-        geochemistry__porphyry_cu_mo=["absent"],
-        mineral_system__porphyry=["not_expressed"],
-    )
-    area, weights, factors = _after(compiled, surface, {"H1": hole})
-    # The magnetic and host readings are in the surface's weights already; the hole's own are
-    # not counted again.
-    assert area.not_counted == {"magnetic": drilled.SEEN, "host_rock": drilled.SEEN}
-    assert area.added == {
-        "intrusion_proximity": 1,
-        "ip": 1,
-        "geochemistry": 1,
-        "mineral_system": 1,
-    }
-    # With one hole and a kind weight of one, the weights after drilling are the scorer's with
-    # the hole's new kinds added to the surface's, the proximity read given the surface's host
-    # and the suites sharing one weight.
-    merged = {
-        **surface,
-        **{name: item for name, item in hole.items() if name not in ("magnetic", "host_rock")},
-    }
-    expected = deposit_evidence.score(compiled, merged)
+def _assert_scored(compiled, weights, factors, observations):
+    """The weights and Bayes factors are the scorer's on ``observations``."""
+
+    expected = deposit_evidence.score(compiled, observations)
     for key in compiled.model.keys:
         assert weights[key] == pytest.approx(expected["probabilities"][key], rel=1e-12)
         assert factors[key] == pytest.approx(expected["bayes_factors"][key], rel=1e-12)
 
 
-def test_a_host_read_in_a_hole_is_scored_given_the_proximity_the_surface_read(compiled):
-    # The link joins the two: the hole's host counts by Bayes' rule over their joint, so the
-    # weights after are the scorer's with both read.
-    surface = _seen(intrusion_proximity=["distal"])
-    hole = _seen(host_rock=["volcanic"], intrusion_proximity=["proximal"])
-    area, weights, _factors = _after(compiled, surface, {"H1": hole})
-    assert area.not_counted == {"intrusion_proximity": drilled.SEEN}
-    expected = deposit_evidence.score(compiled, {**surface, "host_rock": hole["host_rock"]})
-    for key in compiled.model.keys:
-        assert weights[key] == pytest.approx(expected["probabilities"][key], rel=1e-12)
+def test_a_hole_s_sulphides_replace_a_non_chargeable_ip_reading(compiled):
+    # The surface's IP reads the area not chargeable; a hole logs sulphides over the declared
+    # share. The hole sees the rock that makes ground chargeable, so its reading stands for the
+    # area's and the IP's is left out; the resistivity, which no hole reads, stays.
+    surface = _seen(ip=NOT_CHARGEABLE, resistivity=["neutral"])
+    hole = _seen(ip=SULPHIDES)
+    area, weights, factors = _after(compiled, surface, {"H1": hole})
+    assert area.replaced == {"ip": {"ip": tuple(NOT_CHARGEABLE)}}
+    assert drilled.kept(surface, area) == {"resistivity": surface["resistivity"]}
+    _assert_scored(compiled, weights, factors, {"resistivity": surface["resistivity"], **hole})
+    # The chargeable hole moves weight onto the models that expect chargeable ground.
+    before = deposit_evidence.score(compiled, surface)["probabilities"]
+    rows = compiled.model.likelihoods["ip"]
+    likelier = max(compiled.model.keys, key=lambda key: sum(rows[key][x] for x in SULPHIDES))
+    assert weights[likelier] > before[likelier]
 
 
-def test_a_reading_the_link_makes_impossible_beside_the_surface_is_left_out(compiled):
-    # An intrusive host fixes the band at inside, so a hole's proximal band cannot be scored
-    # beside it, as the scorer leaves out such a pair's conditioned kind.
-    surface = _seen(host_rock=["felsic_intrusive"])
-    area = drilled.area_holes(compiled, surface, {"H1": _seen(intrusion_proximity=["proximal"])}, 1)
-    assert not area.counted and area.not_counted == {"intrusion_proximity": drilled.IMPOSSIBLE}
+def test_one_hole_s_readings_stand_in_for_the_surface_s_as_the_scorer_would_score_them(compiled):
+    surface = _seen(
+        magnetic=["direct"],
+        host_rock=["carbonate"],
+        intrusion_proximity=["distal"],
+        resistivity=["conductive"],
+    )
+    hole = _seen(
+        magnetic=["halo", "adjacent", "absent"],
+        host_rock=["volcanic"],
+        intrusion_proximity=["proximal"],
+        ip=SULPHIDES,
+        geochemistry__polymetallic_vein=["strong"],
+        geochemistry__porphyry_cu_mo=["absent"],
+        mineral_system__porphyry=["not_expressed"],
+    )
+    area, weights, factors = _after(compiled, surface, {"H1": hole})
+    # The host rock and its band are one observation, replaced together; the IP, the suites and
+    # the systems the surface did not read are added.
+    assert area.replaced == {
+        "magnetic": {"magnetic": ("direct",)},
+        "geology": {"host_rock": ("carbonate",), "intrusion_proximity": ("distal",)},
+    }
+    assert area.added == {
+        "magnetic": 1,
+        "host_rock": 1,
+        "intrusion_proximity": 1,
+        "ip": 1,
+        "geochemistry": 1,
+        "mineral_system": 1,
+    }
+    # With one hole and a kind weight of one, the weights after drilling are the scorer's on the
+    # surface's resistivity with the hole's readings, the band read given the hole's host and
+    # the suites sharing one weight.
+    _assert_scored(compiled, weights, factors, {"resistivity": surface["resistivity"], **hole})
 
 
-def test_a_family_the_surface_observed_any_member_of_is_not_read_from_a_hole(compiled):
-    surface = _seen(geochemistry__porphyry_cu_mo=["weak"])
-    hole = _seen(geochemistry__polymetallic_vein=["strong"], mineral_system__porphyry=["weak"])
-    area = drilled.area_holes(compiled, surface, {"H1": hole}, 1.0)
-    assert area.not_counted == {"geochemistry": drilled.SEEN}
-    assert [reading.unit for reading in area.readings] == ["mineral_system"]
+def test_the_core_s_suites_replace_the_soils_whole_family_and_rock_chips_stay(compiled):
+    # The suites count together as one observation, so the core's replaces the soils' family
+    # whole, even a suite the core does not read; the rock chips are a kind of their own.
+    surface = _seen(
+        geochemistry__porphyry_cu_mo=["weak"],
+        geochemistry__polymetallic_vein=["strong"],
+        rock_geochemistry__polymetallic_vein=["strong"],
+    )
+    hole = _seen(geochemistry__polymetallic_vein=["absent"])
+    area, weights, factors = _after(compiled, surface, {"H1": hole})
+    assert area.replaced == {
+        "geochemistry": {
+            "geochemistry:porphyry_cu_mo": ("weak",),
+            "geochemistry:polymetallic_vein": ("strong",),
+        }
+    }
+    chips = {"rock_geochemistry:polymetallic_vein": surface["rock_geochemistry:polymetallic_vein"]}
+    _assert_scored(compiled, weights, factors, {**chips, **hole})
 
 
-def test_the_holes_of_one_area_count_as_one_observation_of_each_kind(compiled):
+def test_a_unit_no_hole_reads_keeps_the_surface_s_reading(compiled):
+    surface = _seen(magnetic=["direct"], ip=NOT_CHARGEABLE)
+    hole = _seen(mineral_system__quartz_veins=["expressed"])
+    area, weights, factors = _after(compiled, surface, {"H1": hole})
+    assert area.replaced == {}
+    _assert_scored(compiled, weights, factors, {**surface, **hole})
+    # Holes that read nothing the models score leave the area as it was.
+    empty = drilled.area_holes(compiled, surface, {"H2": {}}, 1.0)
+    assert not empty.counted and empty.holes == ("H2",)
+
+
+def test_the_holes_of_one_area_count_as_one_observation_of_each_unit(compiled):
     surface = _seen(host_rock=["carbonate"])
     strong = _seen(geochemistry__polymetallic_vein=["strong"], magnetic=["direct"])
     absent = _seen(geochemistry__polymetallic_vein=["absent"])
@@ -119,8 +145,8 @@ def test_the_holes_of_one_area_count_as_one_observation_of_each_kind(compiled):
     assert [reading.share for reading in twice.readings] == [0.5] * 4
     for key, value in drilled.log_likelihood(compiled, twice).items():
         assert value == pytest.approx(one[key])
-    # Holes reading apart share the kind's one weight equally: the geometric mean of their
-    # likelihoods; a kind only one of them read keeps its whole weight.
+    # Holes reading apart share the unit's one weight equally: the geometric mean of their
+    # likelihoods; a unit only one of them read keeps its whole weight.
     apart = drilled.area_holes(compiled, surface, {"A": strong, "B": absent}, 1.0)
     rows = compiled.model.likelihoods
     suite = rows["geochemistry:polymetallic_vein"]
@@ -152,7 +178,7 @@ def test_each_hole_s_share_of_the_holes_bayes_factor_says_which_hole_moved_a_mod
     assert all(shares[hole][compiled.barren] == 0 for hole in shares)
 
 
-def test_the_update_is_bayes_rule_on_the_weights_before(compiled):
+def test_the_update_is_bayes_rule_on_the_weights_it_is_given(compiled):
     weights = {"a": 0.5, "b": 0.3, "c": 0.2, "barren": 0.0}
     factors = {"a": 2.0, "b": 1.0, "c": math.nan, "barren": 1.0}
     holes = {"a": math.log(0.2), "b": math.log(0.6), "c": 0.0, "barren": math.log(0.4)}
@@ -161,6 +187,6 @@ def test_the_update_is_bayes_rule_on_the_weights_before(compiled):
     assert after == pytest.approx(
         {"a": 0.1 / total, "b": 0.18 / total, "c": 0.2 / total, "barren": 0.0}
     )
-    # A Bayes factor after drilling is the factor before times the holes'.
+    # A Bayes factor after the update is the factor before times the holes'.
     assert moved["a"] == pytest.approx(2.0 * 0.2 / 0.4) and moved["barren"] == 1.0
     assert math.isnan(moved["c"])

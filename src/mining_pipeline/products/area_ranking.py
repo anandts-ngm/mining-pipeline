@@ -61,7 +61,7 @@ from mining_pipeline.core.interpretation.area_ranking import (
 )
 from mining_pipeline.core.interpretation.deposit_maps import FAMILIES
 from mining_pipeline.core.interpretation.drilled_update import BASIS as DRILLED_BASIS
-from mining_pipeline.core.interpretation.drilled_update import IMPOSSIBLE, SEEN
+from mining_pipeline.core.interpretation.drilled_update import SUPERSEDES
 from mining_pipeline.core.interpretation.rank_stability import BASIS as STABILITY_BASIS
 from mining_pipeline.core.interpretation.rank_stability import Stability
 from mining_pipeline.products import map_sheets, package_outputs, sheet_package
@@ -94,9 +94,10 @@ QUALIFICATION = (
     "relative weight under the catalogue's drafted likelihoods and the licence's priors times "
     "its chance of holding a deposit there, from a published deposit density over the area's "
     "ground, and valued by declared economic inputs. Where the licence's holes were checked and "
-    "those drilled in an area show evidence its surface did not, the weights are those after "
-    "drilling, the holes' readings scored by the same likelihoods, and the value before "
-    "drilling stands beside it with its own rank. The value and decision at the other base "
+    "those drilled in an area read evidence the deposit models score, the weights are those "
+    "after drilling, the area scored by the same likelihoods with its holes' readings in place "
+    "of the surface's readings of the same evidence, and the value before drilling stands "
+    "beside it with its own rank. The value and decision at the other base "
     "rate, and the conditional value (what the area would be worth if it held a deposit), stand "
     "beside it with their own ranks. Relative weights, Bayes factors and P(economic) are "
     "conditional on those likelihoods and priors, and the chance of a deposit rests on other "
@@ -123,7 +124,7 @@ COLUMNS = (
     "leading_weight", "leading_bayes_factor", "barren_weight", "drilled_leading_model",
     "drilled_leading_label", "drilled_leading_weight", "drilled_leading_bayes_factor",
     "drilled_barren_weight", "drilled_holes", "drilled_holes_read", "drilled_kinds",
-    "drilled_not_counted", "drilled_moves", "kl_posterior_prior_nats",
+    "drilled_replaced", "drilled_moves", "kl_posterior_prior_nats",
     "kl_ceiling_nats", "kl_share_of_ceiling", "rests_on_prior", "prior_flag",
     "families_observed", "families", "drill_run", "persistence_bar",
     "persistence_max", "persistence_lower_max", "belief_cutoff", "attainable_belief",
@@ -211,21 +212,25 @@ RULE_ENGLISH = (
     "other columns stand beside the value and are not combined with it into a score."
 )
 DRILLED_ENGLISH = (
-    "Where a licence's holes were checked against the deposit models, an area whose holes show "
-    "a kind of evidence its surface did not is ranked by its value after drilling instead: its "
-    "deposit-model weights before drilling updated by what its holes show, scored by the same "
-    "likelihoods, the holes in one area together counting as one observation of each kind, and "
-    "valued as the deposit-value run values it. A kind its surface already observed is not "
-    "counted again. Its rank before drilling, and how far drilling moved it, stand beside it."
+    "Where a licence's holes were checked against the deposit models, an area whose holes read "
+    "evidence the models score is ranked by its value after drilling instead: the area scored "
+    "again by the same likelihoods with what its holes read in place of the surface's reading "
+    "of the same evidence (logged rock for the map's, logged magnetite for the magnetic models', "
+    "logged sulphides for the IP chargeability, logged alteration for the satellite's, the "
+    "core's geochemistry for the soils'), since a hole sees the rock itself, the holes in one "
+    "area together counting as one observation of each kind, and valued as the deposit-value "
+    "run values it. Its rank before drilling, and how far drilling moved it, stand beside it."
 )
 DRILLED_MONGOLIAN = (
-    "Тусгай зөвшөөрлийн цооногуудыг ордын загвартай тулган шалгасан бол цооног нь гадаргаас "
-    "ажиглаагүй нотолгооны төрлийг харуулсан талбайг өрөмдлөгийн дараах үнэ цэнээр нь "
-    "эрэмбэлнэ: өрөмдлөгийн өмнөх ордын загваруудын жинг цооногуудын харуулсан зүйлээр ижил "
-    "үнэний хувь бүхий функцоор шинэчилж, нэг талбайн цооногуудыг нотолгооны төрөл бүрт хамтдаа "
-    "нэг ажиглалт гэж тооцож, ордын үнэ цэнийн ажиллагааны аргаар үнэлсэн. Гадаргаас аль хэдийн "
-    "ажигласан нотолгооны төрлийг дахин тооцохгүй. Өрөмдлөгийн өмнөх эрэмбэ болон өрөмдлөг "
-    "түүнийг хэр хөдөлгөсөн нь хажууд нь байна."
+    "Тусгай зөвшөөрлийн цооногуудыг ордын загвартай тулган шалгасан бол цооног нь загваруудын "
+    "үнэлдэг нотолгоог уншсан талбайг өрөмдлөгийн дараах үнэ цэнээр нь эрэмбэлнэ: талбайг ижил "
+    "үнэний хувь бүхий функцоор дахин үнэлж, гадаргын ижил нотолгооны уншилтын оронд "
+    "цооногуудын уншсан зүйлийг ашигласан (газрын зургийн чулуулгийн оронд бүртгэсэн чулуулаг, "
+    "соронзон загварын оронд бүртгэсэн магнетит, IP цэнэглэгдэх чадварын оронд бүртгэсэн "
+    "сульфид, хиймэл дагуулын хувиралтын оронд бүртгэсэн хувиралт, хөрсний геохимийн оронд "
+    "кернийн геохими), учир нь цооног чулуулгийг өөрийг нь хардаг; нэг талбайн цооногуудыг "
+    "нотолгооны төрөл бүрт хамтдаа нэг ажиглалт гэж тооцож, ордын үнэ цэнийн ажиллагааны аргаар "
+    "үнэлсэн. Өрөмдлөгийн өмнөх эрэмбэ болон өрөмдлөг түүнийг хэр хөдөлгөсөн нь хажууд нь байна."
 )
 #: How an area's rank was taken, in English (the workflow's ``ranked_on``) and Mongolian.
 RANKED_ON: dict[str, Words] = {
@@ -238,9 +243,9 @@ RANKED_ON: dict[str, Words] = {
         "before drilling: no checked hole crosses it",
         "өрөмдлөгийн өмнөх: шалгасан цооног түүнийг огтлоогүй",
     ),
-    "nothing new": (
-        "before drilling: its holes show no kind of evidence its surface did not",
-        "өрөмдлөгийн өмнөх: цооногууд нь гадаргаас ажиглаагүй нотолгооны төрөл харуулаагүй",
+    "nothing read": (
+        "before drilling: its holes read no kind of evidence the deposit models score",
+        "өрөмдлөгийн өмнөх: цооногууд нь ордын загваруудын үнэлдэг нотолгооны төрөл уншаагүй",
     ),
 }
 #: The kinds of evidence a hole reads (``drilled_update.kind_of``), in English and Mongolian.
@@ -252,14 +257,24 @@ HOLE_KINDS: dict[str, Words] = {
     "mineral_system": ("logged alteration", "бүртгэсэн хувиралт"),
     "geochemistry": ("core geochemistry", "кернийн геохими"),
 }
-#: Why a hole's reading of a kind is not counted (``drilled_update.SEEN``, ``IMPOSSIBLE``).
-NOT_COUNTED: dict[str, Words] = {
-    SEEN: ("observed at the surface", "гадаргаас ажигласан"),
-    IMPOSSIBLE: (
-        "impossible beside the surface's reading by the map's link",
-        "газрын зургийн холбоосоор гадаргын уншилттай зэрэгцэх боломжгүй",
+#: Each unit of evidence (``drilled_update.unit_of``) as the surface reads it and as a hole
+#: reads it in its place (``drilled_update.SUPERSEDES``), in English and Mongolian.
+REPLACED_UNITS: dict[str, tuple[Words, Words]] = {
+    "geology": (
+        ("mapped host rock and intrusion proximity", "зураглалын агуулагч чулуулаг ба интрузид ойр байдал"),
+        ("logged host rock and intrusion proximity", "бүртгэсэн агуулагч чулуулаг ба интрузид ойр байдал"),
     ),
-}
+    "magnetic": (
+        ("magnetic models' level", "соронзон загваруудын түвшин"),
+        HOLE_KINDS["magnetic"],
+    ),
+    "ip": (("IP chargeability", "IP цэнэглэгдэх чадвар"), HOLE_KINDS["ip"]),
+    "mineral_system": (
+        ("satellite alteration", "хиймэл дагуулын хувиралт"),
+        HOLE_KINDS["mineral_system"],
+    ),
+    "geochemistry": (("soil geochemistry", "хөрсний геохими"), HOLE_KINDS["geochemistry"]),
+}  # fmt: skip
 #: The least change of a model's weight the words name.
 MOVED = 0.005
 #: The two base rates on the page, in Mongolian.
@@ -318,11 +333,11 @@ WEIGHT_COLUMNS = (
     "hole_moving_most_bayes_factor",
 )  # fmt: skip
 #: The columns of ``drilled_update.csv``: each hole's reading that entered an area's weights
-#: (the kinds it showed, the surface's linked reading it was scored given and its share of the
-#: area's kind weight), with each model's log-likelihood of it and its log Bayes factor against
-#: barren ground, whose sum over an area's readings is the holes' log Bayes factor.
+#: (the kinds it showed, the surface's reading of the same unit the holes replace and its share
+#: of the area's kind weight), with each model's log-likelihood of it and its log Bayes factor
+#: against barren ground, whose sum over an area's readings is the holes' log Bayes factor.
 DRILLED_COLUMNS = (
-    "licence", "area", "hole_id", "campaign", "evidence", "given_surface", "share", "model",
+    "licence", "area", "hole_id", "campaign", "evidence", "replaces_surface", "share", "model",
     "label", "log_likelihood", "log_bayes_factor_vs_barren",
 )  # fmt: skip
 #: The rank stability on the page, in English and Mongolian, given the number of draws, the two
@@ -558,42 +573,39 @@ def _kind_words(kind: str) -> Words:
     return HOLE_KINDS.get(kind, (kind, kind))
 
 
+def _holes(count: int) -> Words:
+    return f"{count} hole{'s' if count != 1 else ''}", f"{count} цооног"
+
+
 def _added_words(row: Mapping[str, Any]) -> Words:
-    """The kinds the holes drilled in an area added to its weights, each with how many holes
-    read it, in English and Mongolian."""
+    """The kinds the holes drilled in an area read, each with how many holes read it, in
+    English and Mongolian."""
 
     added = row.get("drilled_kinds_added") or {}
     return (
-        ", ".join(
-            f"{_kind_words(kind)[0]} ({count} hole{'s' if count != 1 else ''})"
-            for kind, count in added.items()
-        ),
-        ", ".join(f"{_kind_words(kind)[1]} ({count} цооног)" for kind, count in added.items()),
+        ", ".join(f"{_kind_words(kind)[0]} ({_holes(count)[0]})" for kind, count in added.items()),
+        ", ".join(f"{_kind_words(kind)[1]} ({_holes(count)[1]})" for kind, count in added.items()),
     )
 
 
-def _not_counted_words(row: Mapping[str, Any]) -> Words:
-    """The kinds the holes drilled in an area showed that are not counted, with why."""
+def _replaced_words(row: Mapping[str, Any]) -> Words:
+    """Each surface reading the holes drilled in an area replace, with the levels it showed (a
+    family by its name alone), and the holes' reading in its place, in English and Mongolian."""
 
-    skipped = row.get("drilled_kinds_not_counted") or {}
     english, mongolian = [], []
-    for why in dict.fromkeys(skipped.values()):
-        kinds = [kind for kind, reason in skipped.items() if reason == why]
-        reason = NOT_COUNTED.get(why, (why, why))
-        english.append(f"{', '.join(_kind_words(kind)[0] for kind in kinds)} ({reason[0]})")
-        mongolian.append(f"{', '.join(_kind_words(kind)[1] for kind in kinds)} ({reason[1]})")
+    for unit, item in (row.get("drilled_replaced_by_unit") or {}).items():
+        surface, hole = REPLACED_UNITS.get(unit, ((unit, unit), (unit, unit)))
+        kinds = item["surface"]
+        # A family's members each show their own level; the family is named alone.
+        levels = (
+            ""
+            if any(":" in name for name in kinds)
+            else f" ({'; '.join(' or '.join(levels) for levels in kinds.values())})"
+        )
+        count = _holes(int(item["holes"]))
+        english.append(f"{surface[0]}{levels} → {hole[0]} ({count[0]})")
+        mongolian.append(f"{surface[1]}{levels} → {hole[1]} ({count[1]})")
     return "; ".join(english), "; ".join(mongolian)
-
-
-def _kinds_words(row: Mapping[str, Any]) -> Words:
-    """The kinds the holes drilled in an area added to its weights and those not counted with
-    why, in English and Mongolian."""
-
-    added, skipped = _added_words(row), _not_counted_words(row)
-    return (
-        "; ".join([*([added[0]] if added[0] else []), *([f"not counted: {skipped[0]}"] if skipped[0] else [])]),
-        "; ".join([*([added[1]] if added[1] else []), *([f"тооцоогүй: {skipped[1]}"] if skipped[1] else [])]),
-    )  # fmt: skip
 
 
 def _moves_words(row: Mapping[str, Any], weights: Sequence[Mapping[str, Any]]) -> Words:
@@ -632,9 +644,12 @@ def _moves_words(row: Mapping[str, Any], weights: Sequence[Mapping[str, Any]]) -
         hole = _text(item.get("hole_moving_most"))
         if hole:
             factor = factor_text(_number(item.get("hole_moving_most_bayes_factor")))
-            english[-1] += f" (most from {hole}, x{factor} against barren ground)"
+            # The weight also moves with the surface readings the holes replace, so the hole is
+            # named for its own Bayes factor, not as the cause of the whole change.
+            english[-1] += f" ({hole} moved its Bayes factor most, x{factor} against barren ground)"
             mongolian[-1] += (
-                f" (хамгийн ихийг нь {hole} өгсөн, хүдэржилтгүй чулуулгийн эсрэг x{factor})"
+                f" ({hole} түүний Байесийн факторыг хамгийн их хөдөлгөсөн, хүдэржилтгүй "
+                f"чулуулгийн эсрэг x{factor})"
             )
     before, after = _text(row.get("leading_label")), _text(row.get("drilled_leading_label"))
     if after and after != before:
@@ -647,19 +662,23 @@ def _moves_words(row: Mapping[str, Any], weights: Sequence[Mapping[str, Any]]) -
 
 
 def _drilled_words(row: Mapping[str, Any], weights: Sequence[Mapping[str, Any]]) -> Words:
-    """What the holes drilled in an area changed, in English and Mongolian: the kinds they
-    added and which models' weights moved, or why the area is ranked before drilling."""
+    """What the holes drilled in an area changed, in English and Mongolian: the kinds they read,
+    the surface readings those replace and which models' weights moved, or why the area is
+    ranked before drilling."""
 
     if not _text(row.get("ranked_on")):
         return NOT_READ
     ranked = _ranked_on_words(row)
     if not math.isfinite(_number(row.get("drilled_value_mean_usd"))):
-        kinds = _kinds_words(row)
-        if not kinds[0]:
-            return ranked
-        return f"{ranked[0]} ({kinds[0]})", f"{ranked[1]} ({kinds[1]})"
-    kinds, moves = _kinds_words(row), _moves_words(row, weights)
-    return f"Added {kinds[0]}. {moves[0]}.", f"Нэмсэн: {kinds[1]}. {moves[1]}."
+        return ranked
+    added, replaced = _added_words(row), _replaced_words(row)
+    moves = _moves_words(row, weights)
+    english = [f"Holes read {added[0]}."]
+    mongolian = [f"Цооногууд уншсан: {added[1]}."]
+    if replaced[0]:
+        english.append(f"Replaced {replaced[0]}.")
+        mongolian.append(f"Орлуулсан: {replaced[1]}.")
+    return " ".join([*english, f"{moves[0]}."]), " ".join([*mongolian, f"{moves[1]}."])
 
 
 def _rank_before_words(row: Mapping[str, Any]) -> str:
@@ -806,9 +825,14 @@ def _methods(
             f"{DRILLED_BASIS} The kind weight is {kind_weight:g} (the processing standard's "
             "drilled_kind_weight, judgement for the owner's review). An area is ranked after "
             "drilling (ranked_on) where its licence's deposit check placed a hole in it that "
-            "shows a kind its surface did not observe; drilled_update.csv gives each such "
-            "reading with each model's log-likelihood of it, and area_weights.csv each model's "
-            "weight after drilling, the holes' Bayes factor and the hole that moved it most.",
+            "reads a kind the deposit models score; drilled_replaced names each surface reading "
+            "its holes replace and by what, drilled_update.csv gives each hole's reading with "
+            "each model's log-likelihood of it, and area_weights.csv each model's weight after "
+            "drilling, the holes' Bayes factor and the hole that moved it most. Each unit a "
+            "hole reads replaces the surface's reading of the same unit: "
+            + "; ".join(f"{unit}, {why}" for unit, why in SUPERSEDES.items())
+            + ". The surface's resistivity and rock chips are never replaced: no hole reads "
+            "them.",
         ),
         ("Value after drilling", DRILLED_VALUE_BASIS),
         (
@@ -1316,8 +1340,7 @@ def _drilled_summary(rows, weights) -> list[str]:
                 + _drilled_words(row, models.get((str(row["licence"]), str(row["area"])), []))[0]
             )
         else:
-            kinds = _kinds_words(row)[0]
-            head += f" ({kinds})." if kinds else "."
+            head += "."
         lines.append(head)
     return lines
 
@@ -1513,7 +1536,7 @@ def write_ranking(
             row,
             prior_flag=PRIOR_FLAG_WORDS if _on_prior(row) else "",
             drilled_kinds=_added_words(row)[0] or None,
-            drilled_not_counted=_not_counted_words(row)[0] or None,
+            drilled_replaced=_replaced_words(row)[0] or None,
             drilled_moves=_moves_words(
                 row, models.get((str(row["licence"]), str(row["area"])), [])
             )[0]
@@ -1608,7 +1631,7 @@ def write_ranking(
                 "decision_basis",
                 "drilled_decision_basis",
                 "drilled_kinds",
-                "drilled_not_counted",
+                "drilled_replaced",
                 "drilled_moves",
                 "prior_flag",
                 "lacks",
@@ -1678,6 +1701,7 @@ def write_ranking(
                     "p_deposit_high",
                     "drilled_holes",
                     "drilled_kinds",
+                    "drilled_replaced",
                     "drilled_moves",
                     "drilled_leading_model",
                 )

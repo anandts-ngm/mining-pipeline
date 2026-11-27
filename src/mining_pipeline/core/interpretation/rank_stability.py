@@ -23,10 +23,10 @@ areas again by the ranking's own rule (``area_ranking.rank_areas``).
   deposit-value run's (``TargetEconomics``), and its chance of holding a deposit given that it
   explains the area is the run's chance that the ground holds one over the drawn prior
   (``deposit_value.existence_given_type``).
-- **Drilled holes.** Where an area's licence has a deposit check, the weights each draw scores
-  are updated by the holes drilled in the area under the same drawn rows
-  (``drilled_update``), and the area is valued and ranked on the weights after drilling, as
-  the ranking ranks it.
+- **Drilled holes.** Where an area's licence has a deposit check, each draw also scores the area
+  after drilling under the same drawn rows and priors: the surface readings its holes replace
+  left out and the holes' readings added (``drilled_update.after_drilling``), and the area is
+  valued and ranked on the weights after drilling, as the ranking ranks it.
 - **Not drawn.** The levels the evidence shows, the cut values that read them, the deposit
   densities and the economic inputs: the levels are the runs', and the rest would need the runs
   made again.
@@ -89,8 +89,9 @@ BASIS = (
     "less than the catalogue's minimum is drawn again, as the licence loader would refuse it. One "
     "draw of the catalogue serves every licence, since a row is one judgement wherever it is "
     "read. Each ranked area is scored again from the levels its deposit-hypotheses run observed, "
-    "as that run scored it (deposit_evidence.score), its weights updated by the holes drilled in "
-    "it under the same drawn rows where its licence has a deposit check, and valued as its "
+    "as that run scored it (deposit_evidence.score), and where its licence has a deposit check "
+    "again after drilling under the same drawn rows (its holes' readings in place of the surface "
+    "readings they replace), and valued as its "
     "deposit-value run valued it (each type's value from the run, its chance of holding a "
     "deposit the run's chance for the ground over the drawn prior), and the areas are ranked "
     "again by the ranking's rule, after drilling where the ranking ranks so. Each "
@@ -234,8 +235,9 @@ def rescore(
         before = _valued(item, weights, factors, compiled, rates)
         drilled = None
         if item.holes is not None and item.holes.counted:
-            holes = drilled_update.log_likelihood(compiled, item.holes)
-            after, moved = drilled_update.updated(weights, factors, holes, compiled.barren)
+            after, moved, holes = drilled_update.after_drilling(
+                compiled, item.observations, item.holes
+            )
             drilled = {
                 **_valued(item, after, moved, compiled, rates),
                 "holes_log_likelihood": holes,
