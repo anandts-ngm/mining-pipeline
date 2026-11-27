@@ -1023,31 +1023,38 @@ def geochemistry_layers(population, elements: Sequence[str], terrain, *, visible
             ]
         )
         rgba = np.concatenate([np.round(strip), np.full((STRIP + 1, 1), 255.0)], axis=1)
-        layers.append(
-            textured_mesh(
-                f"{population.name}: {element}",
-                f"Surface samples: {element}",
-                points,
-                faces,
-                uv,
-                rgba.astype(np.uint8)[None, :, :],
-                legend=legend(
-                    scale,
-                    note=f"{population.method}; the population's own stretch. Grey: below "
-                    "detection. Larger: above the population's fence"
-                    + (f" ({fence:.4g} ppm)." if fence is not None else " (none drawn)."),
-                ),
-                visible=visible and element == elements[0],
-                nearest=True,
-            )
+        layer = textured_mesh(
+            f"{population.name}: {element}",
+            f"Surface samples: {element}",
+            points,
+            faces,
+            uv,
+            rgba.astype(np.uint8)[None, :, :],
+            legend=legend(
+                scale,
+                note=f"{population.method}; the population's own stretch. Grey: below "
+                "detection. Larger: above the population's fence"
+                + (f" ({fence:.4g} ppm)." if fence is not None else " (none drawn)."),
+            ),
+            visible=visible and element == elements[0],
+            nearest=True,
         )
+        # The page grows the markers far off so that none shrinks below a few pixels; it reads
+        # them four vertices a marker (``_markers``) and keeps the larger ones larger by this,
+        # the smallest marker's size.
+        layer["marker_radius_m"] = float(radius.min())
+        layers.append(layer)
     return layers
 
 
 def _markers(centres: np.ndarray, radius: np.ndarray):
     """A small tetrahedron standing on each ground point, its apex up; ``index`` maps vertices to
     points. Four corners and four faces a sample keep a layer of thousands of samples small: each
-    element of a population needs its own markers, sized by that element's fence."""
+    element of a population needs its own markers, sized by that element's fence.
+
+    The corners are written four to a marker, in order, around the marker's centre, which stands
+    a third of ``radius`` above its ground point: the page relies on that layout to grow each
+    marker about its ground point far off (``marker_radius_m``)."""
 
     # A regular tetrahedron of unit circumradius, apex up and its base a third of that below.
     third, side = 1.0 / 3.0, np.sqrt(8.0) / 3.0

@@ -137,8 +137,16 @@
     const GLOW_GLSL = `if(glow.x>0.){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;
  if(glow.y>0.){if(toward<=0.)discard;a=clamp(alpha*glow.x*pow(toward,.8),0.,1.);}
  else rgb=mix(rgb,min(rgb*1.35+vec3(.38),vec3(1.)),glow.x*pow(1.-abs(toward),2.));}`;
-    const vsrc = `attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat4 mv;uniform mat3 nm;uniform float vex;uniform vec3 org;uniform vec4 box;varying vec3 vn;varying vec2 vuv;varying float vz;varying vec3 wp;varying float vd;varying vec3 vpos;uniform float inflate;${SceneDrillLogs.GLSL}
-void main(){vec3 q=drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex);if(inflate!=0.)q+=normalize(vec3(nrm.x,nrm.y,nrm.z/vex))*inflate*length(eye-q)*pxm;wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);vpos=(mv*vec4(q,1.0)).xyz;vd=length(vpos);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=box.z>box.x?vec2((q.x-box.x)/(box.z-box.x),1.0-(q.y-box.y)/(box.w-box.y)):uv;vz=p.z;}`;
+    // A sample marker (marker.x its layer's smallest circumradius in metres, 0 for any other mesh)
+    // carries its offset from its own centre as its normal, so its length is the marker's circumradius
+    // and the marker's ground point lies a third of it below the centre. Far off, the marker grows
+    // about that ground point until the layer's smallest marker is marker.y pixels across, every
+    // marker of the layer by the same factor so a marker above its fence stays the larger; close up
+    // it is drawn at its own size. At its own size a marker is a pixel or less in a licence-wide view.
+    const MARKER_GLSL = `uniform vec2 marker;vec3 markerPlace(vec3 q,vec3 n,float ve){if(marker.x<=0.)return q;float r=length(n);vec3 b=q-vec3(n.x,n.y,(n.z+r/3.)*ve);
+ return b+(q-b)*max(1.,.5*marker.y*max(length(eye-b),1e-6)*pxm/marker.x);}`;
+    const vsrc = `attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat4 mv;uniform mat3 nm;uniform float vex;uniform vec3 org;uniform vec4 box;varying vec3 vn;varying vec2 vuv;varying float vz;varying vec3 wp;varying float vd;varying vec3 vpos;uniform float inflate;${SceneDrillLogs.GLSL}${MARKER_GLSL}
+void main(){vec3 q=markerPlace(drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex),nrm,vex);if(inflate!=0.)q+=normalize(vec3(nrm.x,nrm.y,nrm.z/vex))*inflate*length(eye-q)*pxm;wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);vpos=(mv*vec4(q,1.0)).xyz;vd=length(vpos);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=box.z>box.x?vec2((q.x-box.x)/(box.z-box.x),1.0-(q.y-box.y)/(box.w-box.y)):uv;vz=p.z;}`;
     const fsrc = `#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
@@ -159,7 +167,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     const A = { p: gl.getAttribLocation(prog, 'p'), n: gl.getAttribLocation(prog, 'nrm'), uv: gl.getAttribLocation(prog, 'uv') };
     const FOG = SceneShading.fogLocations(gl, prog), OUTLINES = SceneShading.outlines(gl), backdrop = SceneShading.backdrop(gl);
     gl.useProgram(prog);
-    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), mv: gl.getUniformLocation(prog, 'mv'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), lit: gl.getUniformLocation(prog, 'lit'), up: gl.getUniformLocation(prog, 'up'), alpha: gl.getUniformLocation(prog, 'alpha'), rim: gl.getUniformLocation(prog, 'rim'), hatch: gl.getUniformLocation(prog, 'hatch'), halo: gl.getUniformLocation(prog, 'halo'), hatchCol: gl.getUniformLocation(prog, 'hatchCol'), stripes: gl.getUniformLocation(prog, 'stripes'), gloss: gl.getUniformLocation(prog, 'gloss'), box: gl.getUniformLocation(prog, 'box'), pad: gl.getUniformLocation(prog, 'pad'), ground: gl.getUniformLocation(prog, 'ground'), sun: gl.getUniformLocation(prog, 'sun'), dots: gl.getUniformLocation(prog, 'dots'), glow: gl.getUniformLocation(prog, 'glow'), inflate: gl.getUniformLocation(prog, 'inflate') };
+    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), mv: gl.getUniformLocation(prog, 'mv'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), lit: gl.getUniformLocation(prog, 'lit'), up: gl.getUniformLocation(prog, 'up'), alpha: gl.getUniformLocation(prog, 'alpha'), rim: gl.getUniformLocation(prog, 'rim'), hatch: gl.getUniformLocation(prog, 'hatch'), halo: gl.getUniformLocation(prog, 'halo'), hatchCol: gl.getUniformLocation(prog, 'hatchCol'), stripes: gl.getUniformLocation(prog, 'stripes'), gloss: gl.getUniformLocation(prog, 'gloss'), box: gl.getUniformLocation(prog, 'box'), pad: gl.getUniformLocation(prog, 'pad'), ground: gl.getUniformLocation(prog, 'ground'), sun: gl.getUniformLocation(prog, 'sun'), dots: gl.getUniformLocation(prog, 'dots'), glow: gl.getUniformLocation(prog, 'glow'), inflate: gl.getUniformLocation(prog, 'inflate'), marker: gl.getUniformLocation(prog, 'marker') };
     const DRILL = SceneDrillLogs.drillLocations(gl, prog);
     function localPositions(arr) { const out = new Float32Array(arr.length); for (let i = 0; i < arr.length; i++)
         out[i] = arr[i] - O[i % 3]; return out; }
@@ -711,11 +719,21 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         const v = surfaceVertices(record), f = meshFaces(record), wide = v.length / 3 > 65535;
         if (wide)
             gl.getExtension('OES_element_index_uint');
-        Object.assign(m, { vb: positionBuffer(v), nb: buf(normals(v, f)), uvb: buf(b64f(record.uv)), ib: buf(wide ? f : new Uint16Array(f), gl.ELEMENT_ARRAY_BUFFER), count: f.length, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, geometry: 'ready' });
+        Object.assign(m, { vb: positionBuffer(v), nb: buf(m.marker ? markerOffsets(v) : normals(v, f)), uvb: buf(b64f(record.uv)), ib: buf(wide ? f : new Uint16Array(f), gl.ELEMENT_ARRAY_BUFFER), count: f.length, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, geometry: 'ready' });
     }
+    // How many pixels across a layer's smallest sample marker is drawn at the least (MARKER_GLSL).
+    const MARKER_PX = 8;
+    // Each vertex's offset from the centre of its marker, four vertices a marker in order: outward, as
+    // a normal is, and as long as the marker's circumradius, which MARKER_GLSL grows it by.
+    function markerOffsets(v) { const n = new Float32Array(v.length); for (let i = 0; i + 12 <= v.length; i += 12)
+        for (let k = 0; k < 3; k++) {
+            const c = (v[i + k] + v[i + 3 + k] + v[i + 6 + k] + v[i + 9 + k]) / 4;
+            for (let j = 0; j < 12; j += 3)
+                n[i + j + k] = v[i + j + k] - c;
+        } return n; }
     const textured = (S.textured || []).map((td, i) => {
         const group = td.group || td.name, area = layerArea(td);
-        const m = { name: td.name, group, area, toggle: area ? `${area} / ${group}` : group, vb: null, nb: null, uvb: null, ib: null, count: 0, type: gl.UNSIGNED_SHORT, tex: null, image: null, status: 'idle', index: i, alpha: td.alpha == null ? 1 : td.alpha, geometry: 'idle', pad: [0, 0] };
+        const m = { name: td.name, group, area, toggle: area ? `${area} / ${group}` : group, vb: null, nb: null, uvb: null, ib: null, count: 0, type: gl.UNSIGNED_SHORT, tex: null, image: null, status: 'idle', index: i, alpha: td.alpha == null ? 1 : td.alpha, geometry: 'idle', pad: [0, 0], marker: td.marker_radius_m && td.marker_radius_m > 0 ? td.marker_radius_m : 0 };
         if (!td.geometry)
             installTextured(m, td);
         (texturedGroups[m.group] = texturedGroups[m.group] || []).push(i);
@@ -1472,7 +1490,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             mark();
         }
         const drawTextured = (m) => { if (!texturedVisible[m.toggle] || !m.tex || !m.count)
-            return; gl.uniform1i(U.useTex, 1); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, m.tex); gl.uniform1i(U.tex, 0); gl.uniform1f(U.alpha, m.alpha); gl.bindBuffer(gl.ARRAY_BUFFER, m.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.nb); gl.enableVertexAttribArray(A.n); gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.uvb); gl.enableVertexAttribArray(A.uv); gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, 0, 0); gl.uniform2f(U.pad, m.pad[0], m.pad[1]); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib); gl.drawElements(gl.TRIANGLES, m.count, m.type, 0); gl.uniform2f(U.pad, 0, 0); };
+            return; gl.uniform1i(U.useTex, 1); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, m.tex); gl.uniform1i(U.tex, 0); gl.uniform1f(U.alpha, m.alpha); gl.bindBuffer(gl.ARRAY_BUFFER, m.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.nb); gl.enableVertexAttribArray(A.n); gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.uvb); gl.enableVertexAttribArray(A.uv); gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, 0, 0); gl.uniform2f(U.pad, m.pad[0], m.pad[1]); gl.uniform2f(U.marker, m.marker, MARKER_PX); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib); gl.drawElements(gl.TRIANGLES, m.count, m.type, 0); gl.uniform2f(U.pad, 0, 0); gl.uniform2f(U.marker, 0, 0); };
         // A dug trench is drawn opaque and only from inside, its faces wound to face into the channel:
         // seen through the translucent ground its near wall would otherwise cover the cut it bounds,
         // and blended with the far wall each pixel would take a colour no logged rock has.
@@ -2176,6 +2194,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         html += note(say("Presentation only: the labels give way to one another so that none covers another: the areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank and its leading deposit model's short name; the full name and the model's weight are on the label's hover and in the body's details."));
         if (TER && (S.surfaces || []).length)
             html += note(format("Presentation only: the ground is the terrain over its whole extent: where the ground image has no pixel, beyond its extent or where it is clear, and all over when the image list says None, the terrain is drawn in grey, lit from the north-west as a hillshade is, and the image lies over it in its own colours. The ground opacity fades the whole ground, the image and the grey relief alike: at 100 % the ground is opaque where nothing else is drawn on the same line of sight, lower down it is drawn see-through at that opacity, and at 0 it is not drawn at all, so whatever lies beneath it shows whole. Over the shells, sections, surfaces and holes beneath or above it the ground is drawn at {0} % of the ground opacity, so they show through it even at 100 %.", Math.round(100 * groundOverSolids)));
+        if (textured.some(m => m.marker))
+            html += note(format("Presentation only: far off, the sample markers grow about their ground points until the smallest is {0} pixels across, those above a population's fence growing as much and staying the larger, so that a licence-wide view shows every sample; close up each is drawn at its own size.", MARKER_PX));
         if (textured.some(m => !isTrench(m)))
             html += note(say("Presentation only: far off, a section's picture is drawn from levels each the average of the one above (a class picture's by its commonest class), as the ground images are, so that a licence-wide view does not show one cell in many for each pixel of the screen; close up every cell is drawn whole."));
         if (S.bodies.length || (S.textured || []).length || (S.geology || []).length)

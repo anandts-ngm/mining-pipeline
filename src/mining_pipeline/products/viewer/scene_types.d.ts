@@ -384,6 +384,10 @@ type SceneTextured = Partial<SceneMeshRecord> & {
     alpha?: number | null;
     visible_default?: boolean;
     legend?: TexturedLegend;
+    /** A layer of sample markers (licence_scene._markers: four vertices to a marker, in order,
+        around its centre a third of its size above its ground point): the smallest marker's
+        circumradius in metres, which the page grows every marker by far off. */
+    marker_radius_m?: number;
     /** A dug trench's channel: drawn opaque and only from inside, listed under Drilling,
         labelled at its start and picked for its details. */
     trench?: SceneTrench;
