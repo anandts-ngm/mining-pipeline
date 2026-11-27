@@ -23,6 +23,10 @@ areas again by the ranking's own rule (``area_ranking.rank_areas``).
   deposit-value run's (``TargetEconomics``), and its chance of holding a deposit given that it
   explains the area is the run's chance that the ground holds one over the drawn prior
   (``deposit_value.existence_given_type``).
+- **Drilled holes.** Where an area's licence has a deposit check, the weights each draw scores
+  are updated by the holes drilled in the area under the same drawn rows
+  (``drilled_update``), and the area is valued and ranked on the weights after drilling, as
+  the ranking ranks it.
 - **Not drawn.** The levels the evidence shows, the cut values that read them, the deposit
   densities and the economic inputs: the levels are the runs', and the rest would need the runs
   made again.
@@ -43,7 +47,7 @@ import numpy as np
 
 from mining_pipeline.core.economics.deposit_value import existence_given_type
 from mining_pipeline.core.economics.information_value import TargetEconomics
-from mining_pipeline.core.interpretation import area_ranking, deposit_evidence
+from mining_pipeline.core.interpretation import area_ranking, deposit_evidence, drilled_update
 from mining_pipeline.core.interpretation.deposit_evidence import Observation
 from mining_pipeline.core.interpretation.deposit_models import (
     Catalogue,
@@ -54,6 +58,7 @@ from mining_pipeline.core.interpretation.deposit_models import (
     barren_from_shares,
     compile_hypotheses,
 )
+from mining_pipeline.core.interpretation.drilled_update import AreaHoles
 
 __all__ = [
     "BASIS",
@@ -64,6 +69,7 @@ __all__ = [
     "Stability",
     "compiled_for",
     "draws_for",
+    "of_record",
     "rescore",
     "stability",
 ]
@@ -83,9 +89,11 @@ BASIS = (
     "less than the catalogue's minimum is drawn again, as the licence loader would refuse it. One "
     "draw of the catalogue serves every licence, since a row is one judgement wherever it is "
     "read. Each ranked area is scored again from the levels its deposit-hypotheses run observed, "
-    "as that run scored it (deposit_evidence.score), and valued as its deposit-value run valued "
-    "it (each type's value from the run, its chance of holding a deposit the run's chance for the "
-    "ground over the drawn prior), and the areas are ranked again by the ranking's rule. Each "
+    "as that run scored it (deposit_evidence.score), its weights updated by the holes drilled in "
+    "it under the same drawn rows where its licence has a deposit check, and valued as its "
+    "deposit-value run valued it (each type's value from the run, its chance of holding a "
+    "deposit the run's chance for the ground over the drawn prior), and the areas are ranked "
+    "again by the ranking's rule, after drilling where the ranking ranks so. Each "
     "area's share of draws in the top three of its licence and of all areas, its rank's spread "
     "and the spread of its leading deposit model's Bayes factor and of its value at each base "
     "rate are reported; the draws are independent, so the number of draws is the least that "
@@ -126,12 +134,14 @@ def draws_for(standard_error: float) -> int:
 class AreaInputs:
     """One ranked area as its runs scored and valued it: what the deposit-hypotheses run
     observed there (``observations``), its economics as the deposit-value run recorded them, with
-    no chance of a deposit applied (``economics``), and each type's chance that the area's ground
-    holds a deposit of it at each base rate (``chances``, by rate and type)."""
+    no chance of a deposit applied (``economics``), each type's chance that the area's ground
+    holds a deposit of it at each base rate (``chances``, by rate and type), and the readings of
+    the holes drilled in it (``holes``; none where its licence has no deposit check)."""
 
     observations: Mapping[str, Observation]
     economics: TargetEconomics
     chances: Mapping[str, Mapping[str, float]]
+    holes: AreaHoles | None = None
 
 
 @dataclass(frozen=True)
@@ -169,43 +179,76 @@ def compiled_for(
     return barren_from_shares(compiled, record["shares"], source=str(record["source"]))
 
 
+def _valued(
+    item: AreaInputs,
+    weights: Mapping[str, float],
+    factors: Mapping[str, float],
+    compiled: CompiledHypotheses,
+    rates: Sequence[str],
+) -> dict[str, Any]:
+    """An area under ``weights`` and ``factors``: its leading deposit model and that model's
+    Bayes factor, its conditional value, lower P(economic) and weight not valued, and its value
+    with the chance of a deposit at each of ``rates``, the chance given a type being the run's
+    chance for the ground over ``compiled``'s prior."""
+
+    priors = compiled.model.priors
+    keys = list(weights)
+    row = np.array([[weights[key] for key in keys]])
+    leading = area_ranking.leading_model(weights, compiled.barren)
+    conditional = item.economics.row(row, keys)
+    values = {}
+    for rate in rates:
+        held = {
+            key: existence_given_type(chance, priors[key])
+            for key, chance in item.chances[rate].items()
+        }
+        values[f"value_mean_usd_{rate}"] = float(
+            replace(item.economics, existence=held).row(row, keys)["value_mean_usd"][0]
+        )
+    return {
+        "weights": dict(weights),
+        "bayes_factors": dict(factors),
+        "leading_model": leading,
+        "leading_bayes_factor": float(factors[leading]) if leading else math.nan,
+        "conditional_value_mean_usd": float(conditional["value_mean_usd"][0]),
+        "p_economic_low": float(conditional["p_economic_low"][0]),
+        "weight_not_valued": float(conditional["weight_not_valued"][0]),
+        **values,
+    }
+
+
 def rescore(
     licence: LicenceInputs, compiled: CompiledHypotheses, rates: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
     """Each area of ``licence`` scored and valued under ``compiled`` (its rows and priors): its
     relative weights and Bayes factors against barren ground, its leading deposit model and that
     model's Bayes factor, its conditional value, its value with the chance of a deposit at each
-    of ``rates`` and its lower P(economic)."""
+    of ``rates``, its lower P(economic) and its weight not valued; and, where holes drilled in it
+    add a reading (``AreaInputs.holes``), the same after drilling (``drilled``, with the holes'
+    log-likelihood of each model, ``holes_log_likelihood``), else ``drilled`` None."""
 
-    priors = compiled.model.priors
     found = {}
     for area, item in licence.areas.items():
         scored = deposit_evidence.score(compiled, item.observations)
-        weights = scored["probabilities"]
-        factors = scored["bayes_factors"]
-        keys = list(weights)
-        row = np.array([[weights[key] for key in keys]])
-        leading = area_ranking.leading_model(weights, compiled.barren)
-        conditional = item.economics.row(row, keys)
-        values = {}
-        for rate in rates:
-            held = {
-                key: existence_given_type(chance, priors[key])
-                for key, chance in item.chances[rate].items()
+        weights, factors = scored["probabilities"], scored["bayes_factors"]
+        before = _valued(item, weights, factors, compiled, rates)
+        drilled = None
+        if item.holes is not None and item.holes.counted:
+            holes = drilled_update.log_likelihood(compiled, item.holes)
+            after, moved = drilled_update.updated(weights, factors, holes, compiled.barren)
+            drilled = {
+                **_valued(item, after, moved, compiled, rates),
+                "holes_log_likelihood": holes,
             }
-            values[f"value_mean_usd_{rate}"] = float(
-                replace(item.economics, existence=held).row(row, keys)["value_mean_usd"][0]
-            )
-        found[area] = {
-            "weights": dict(weights),
-            "bayes_factors": dict(factors),
-            "leading_model": leading,
-            "leading_bayes_factor": float(factors[leading]) if leading else math.nan,
-            "conditional_value_mean_usd": float(conditional["value_mean_usd"][0]),
-            "p_economic_low": float(conditional["p_economic_low"][0]),
-            **values,
-        }
+        found[area] = {**before, "drilled": drilled}
     return found
+
+
+def of_record(scored: Mapping[str, Any]) -> Mapping[str, Any]:
+    """An area's scoring the ranking ranks it on (``rescore``): after drilling where its holes
+    add a reading, else before."""
+
+    return scored["drilled"] or scored
 
 
 # ---- the draws --------------------------------------------------------------------------------
@@ -374,7 +417,7 @@ def stability(
 
     places = [(licence.name, area) for licence in licences for area in licence.areas]
     first = {
-        (licence.name, area): scored["leading_model"]
+        (licence.name, area): of_record(scored)["leading_model"]
         for licence in licences
         for area, scored in rescore(licence, licence.compiled, rates).items()
     }
@@ -395,9 +438,10 @@ def stability(
             )
             for area, scored in rescore(licence, compiled, rates).items():
                 place = column[licence.name, area]
-                leading[index, place] = scored["leading_model"]
-                factor[index, place] = scored["leading_bayes_factor"]
-                scored_rows.append({"licence": licence.name, "area": area, **scored})
+                record = of_record(scored)
+                leading[index, place] = record["leading_model"]
+                factor[index, place] = record["leading_bayes_factor"]
+                scored_rows.append({"licence": licence.name, "area": area, **record})
         for rate in rates:
             ranked = area_ranking.rank_areas(
                 [
@@ -474,6 +518,12 @@ def stability(
         "rates": list(rates),
         "top": TOP,
         "rows_drawn": len(drawn),
+        "updated_by_holes": [
+            f"{licence.name}: {area}"
+            for licence in licences
+            for area, item in licence.areas.items()
+            if item.holes is not None and item.holes.counted
+        ],
         "priors": {
             licence.name: {
                 "drafted": dict(licence.compiled.model.priors),

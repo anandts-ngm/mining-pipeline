@@ -1,7 +1,8 @@
 """``interpretation.area-ranking``: every area of one or more licences ranked on one basis, the
-value before drilling, with its deposit models, their divergence from the priors, the evidence
-observing it, its drill calculation, its drilled holes, its next hole and how stable its place is
-under the drafted likelihoods and priors beside it."""
+value with the chance of a deposit after drilling where its licence's holes were checked (the
+value before drilling beside it), with its deposit models, their divergence from the priors, the
+evidence observing it, its drill calculation, its drilled holes, its next hole and how stable its
+place is under the drafted likelihoods and priors beside it."""
 
 from __future__ import annotations
 
@@ -60,6 +61,7 @@ OPERATION = ScientificOperation(
             "archive_root",
             "provenance",
             "prior_flag_share",
+            "drilled_kind_weight",
             "stability",
         }
     ),

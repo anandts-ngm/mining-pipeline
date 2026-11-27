@@ -3,15 +3,20 @@
 Written to ``package/`` beside the operation's records, the way every package writes
 (``package_outputs``), stem ``<project>_Area_Ranking``:
 
-- ``tables/area_ranking.csv``: every area with its rank, its value before drilling and its
-  uncertainty, its deposit models, the divergence of their weights from the priors, the
-  families of evidence observing it, the drill calculation's targets and test, the drilled
-  holes against the null, the best hole's value of information per dollar, and what it lacks;
+- ``tables/area_ranking.csv``: every area with its rank (after drilling where its holes add
+  evidence) and its rank before drilling, its value before drilling and its uncertainty, its
+  value and decision after drilling, its deposit models before and after drilling and what the
+  holes changed, the divergence of their weights from the priors, the families of evidence
+  observing it, the drill calculation's targets and test, the drilled holes against the null,
+  the best hole's value of information per dollar, and what it lacks;
   ``tables/licences.csv``: each licence with the runs read and what it lacks;
   ``tables/area_weights.csv``: each area's models with prior, relative weight, Bayes factor
-  against barren ground and their term of the divergence; ``tables/holes.csv``: each drilled
-  hole placed in an area, against the null; ``tables/rank_stability.csv``: how stable each
-  ranked area's place is under the drafted likelihoods and priors (``rank_stability``), and
+  against barren ground and their term of the divergence, and after drilling their weight,
+  Bayes factor, the holes' Bayes factor and the hole that moved each most;
+  ``tables/holes.csv``: each drilled hole placed in an area, against the null;
+  ``tables/drilled_update.csv``: each hole's reading that entered an area's weights, with each
+  model's log-likelihood of it; ``tables/rank_stability.csv``: how stable each ranked area's
+  place is under the drafted likelihoods and priors (``rank_stability``), and
   ``tables/rank_distribution.csv`` its share of draws at each rank;
 - ``<stem>.xlsx``: the same tables with a Methods and a Sources sheet;
 - ``<stem>.gpkg`` and ``<stem>.qgz``: the areas' outlines in the declared coordinate system,
@@ -45,6 +50,7 @@ from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.economics.mine_economics import BASE_RATES
 from mining_pipeline.core.interpretation.area_ranking import (
     DIVERGENCE_BASIS,
+    DRILLED_VALUE_BASIS,
     FAMILY_BASIS,
     NULL_BASIS,
     PRIOR_FLAG_BASIS,
@@ -54,6 +60,8 @@ from mining_pipeline.core.interpretation.area_ranking import (
     TRACE_BASIS,
 )
 from mining_pipeline.core.interpretation.deposit_maps import FAMILIES
+from mining_pipeline.core.interpretation.drilled_update import BASIS as DRILLED_BASIS
+from mining_pipeline.core.interpretation.drilled_update import IMPOSSIBLE, SEEN
 from mining_pipeline.core.interpretation.rank_stability import BASIS as STABILITY_BASIS
 from mining_pipeline.core.interpretation.rank_stability import Stability
 from mining_pipeline.products import map_sheets, package_outputs, sheet_package
@@ -64,40 +72,58 @@ from mining_pipeline.products.site_page import PAGE_STYLE, RANKING, both, page_h
 __all__ = [
     "COLUMNS",
     "DECISION_MONGOLIAN",
+    "DRILLED_COLUMNS",
     "FOLDER",
+    "HOLE_KINDS",
     "MODEL_MONGOLIAN",
     "NOT_RANKED",
     "QUALIFICATION",
+    "RANKED_ON",
     "STABILITY_COLUMNS",
     "STABILITY_HEADING",
     "write_ranking",
 ]
 
 FOLDER = package_outputs.FOLDER
+#: A text in English and in Mongolian.
+Words = tuple[str, str]
 QUALIFICATION = (
-    "Each area's place is its mean value before drilling with the chance of a deposit, read "
-    "from the licence's deposit-value run at the base rate its economic inputs decide by: what "
-    "a deposit of each type the deposit-hypotheses run ranks there would be worth, each type "
-    "weighed by its relative weight under the catalogue's drafted likelihoods and the licence's "
-    "priors times its chance of holding a deposit there, from a published deposit density over "
-    "the area's ground, and valued by declared economic inputs. The value and decision at the "
-    "other base rate, and the conditional value (what the area would be worth if it held a "
-    "deposit), stand beside it with their own ranks. Relative weights, Bayes factors and "
-    "P(economic) are conditional on those likelihoods and priors, and the chance of a deposit "
-    "rests on other districts' densities; none is a measured probability of discovery, and "
-    "nothing here is a resource. The divergence of an area's weights from its priors says how "
-    "far its own evidence moved them, not whether they are right."
+    "Each area's place is its mean value with the chance of a deposit, read from the licence's "
+    "deposit-value run at the base rate its economic inputs decide by: what a deposit of each "
+    "type the deposit-hypotheses run ranks there would be worth, each type weighed by its "
+    "relative weight under the catalogue's drafted likelihoods and the licence's priors times "
+    "its chance of holding a deposit there, from a published deposit density over the area's "
+    "ground, and valued by declared economic inputs. Where the licence's holes were checked and "
+    "those drilled in an area show evidence its surface did not, the weights are those after "
+    "drilling, the holes' readings scored by the same likelihoods, and the value before "
+    "drilling stands beside it with its own rank. The value and decision at the other base "
+    "rate, and the conditional value (what the area would be worth if it held a deposit), stand "
+    "beside it with their own ranks. Relative weights, Bayes factors and P(economic) are "
+    "conditional on those likelihoods and priors, and the chance of a deposit rests on other "
+    "districts' densities; none is a measured probability of discovery, and nothing here is a "
+    "resource. The divergence of an area's weights from its priors says how far its own "
+    "surface evidence moved them, not whether they are right."
 )
 #: The columns of ``area_ranking.csv``, in order; an area's empty columns say what was not read.
+#: The value run's columns are its values before drilling; ``drilled_`` columns are after.
 COLUMNS = (
-    "rank", "licence", "area", "rank_in_licence", "rank_low", "rank_high", "rank_conditional",
+    "rank", "licence", "area", "rank_in_licence", "rank_before_drilling", "rank_change",
+    "ranked_on", "rank_low", "rank_high", "rank_conditional",
     "top_three_in_licence", "top_three_overall", "leading_model_kept",
     "base_rate", "value_mean_usd", "value_p10_usd", "value_p50_usd", "value_p90_usd",
     "p_deposit", "value_mean_usd_low", "value_mean_usd_high", "p_deposit_low",
     "p_deposit_high", "conditional_value_mean_usd", "p_economic_low", "p_economic_high",
     "weight_not_valued", "decision", "decision_basis", "decision_low", "decision_high",
-    "conditional_decision", "ranked_first", "leading_model", "leading_label",
-    "leading_weight", "leading_bayes_factor", "barren_weight", "kl_posterior_prior_nats",
+    "conditional_decision", "drilled_value_mean_usd", "value_change_usd",
+    "drilled_value_mean_usd_low", "drilled_value_mean_usd_high",
+    "drilled_conditional_value_mean_usd", "drilled_p_economic_low", "drilled_p_economic_high",
+    "drilled_weight_not_valued", "drilled_decision", "drilled_decision_basis",
+    "drilled_decision_low", "drilled_decision_high", "drilled_conditional_decision",
+    "ranked_first", "leading_model", "leading_label",
+    "leading_weight", "leading_bayes_factor", "barren_weight", "drilled_leading_model",
+    "drilled_leading_label", "drilled_leading_weight", "drilled_leading_bayes_factor",
+    "drilled_barren_weight", "drilled_holes", "drilled_holes_read", "drilled_kinds",
+    "drilled_not_counted", "drilled_moves", "kl_posterior_prior_nats",
     "kl_ceiling_nats", "kl_share_of_ceiling", "rests_on_prior", "prior_flag",
     "families_observed", "families", "drill_run", "persistence_bar",
     "persistence_max", "persistence_lower_max", "belief_cutoff", "attainable_belief",
@@ -109,10 +135,13 @@ COLUMNS = (
     "leading_log_bayes_factor_vs_null", "leading_below_null", "leading_falsified_over_licence",
     "holes_favour", "lacks",
 )  # fmt: skip
-#: The fields of the GeoPackage's ``areas`` layer, beside its label and geometry.
+#: The fields of the GeoPackage's ``areas`` layer, beside its label and geometry. Its
+#: ``decision`` is the decision of record, after drilling where the rank is, which the layer is
+#: styled by; ``decision_before_drilling`` is the value run's.
 LAYER_COLUMNS = (
-    "rank", "rank_in_licence", "top_three_in_licence", "top_three_overall", "licence", "area",
-    "decision", "base_rate", "value_mean_usd",
+    "rank", "rank_in_licence", "rank_before_drilling", "rank_change", "ranked_on",
+    "top_three_in_licence", "top_three_overall", "licence", "area",
+    "decision", "decision_before_drilling", "drilled_value_mean_usd", "base_rate", "value_mean_usd",
     "value_p10_usd", "value_p90_usd", "p_deposit", "decision_low", "value_mean_usd_low",
     "decision_high", "value_mean_usd_high", "conditional_decision", "conditional_value_mean_usd",
     "p_economic_low", "p_economic_high", "leading_label", "leading_weight",
@@ -181,6 +210,58 @@ RULE_ENGLISH = (
     "conditional value (if the area held a deposit) stand beside it with their own ranks. The "
     "other columns stand beside the value and are not combined with it into a score."
 )
+DRILLED_ENGLISH = (
+    "Where a licence's holes were checked against the deposit models, an area whose holes show "
+    "a kind of evidence its surface did not is ranked by its value after drilling instead: its "
+    "deposit-model weights before drilling updated by what its holes show, scored by the same "
+    "likelihoods, the holes in one area together counting as one observation of each kind, and "
+    "valued as the deposit-value run values it. A kind its surface already observed is not "
+    "counted again. Its rank before drilling, and how far drilling moved it, stand beside it."
+)
+DRILLED_MONGOLIAN = (
+    "Тусгай зөвшөөрлийн цооногуудыг ордын загвартай тулган шалгасан бол цооног нь гадаргаас "
+    "ажиглаагүй нотолгооны төрлийг харуулсан талбайг өрөмдлөгийн дараах үнэ цэнээр нь "
+    "эрэмбэлнэ: өрөмдлөгийн өмнөх ордын загваруудын жинг цооногуудын харуулсан зүйлээр ижил "
+    "үнэний хувь бүхий функцоор шинэчилж, нэг талбайн цооногуудыг нотолгооны төрөл бүрт хамтдаа "
+    "нэг ажиглалт гэж тооцож, ордын үнэ цэнийн ажиллагааны аргаар үнэлсэн. Гадаргаас аль хэдийн "
+    "ажигласан нотолгооны төрлийг дахин тооцохгүй. Өрөмдлөгийн өмнөх эрэмбэ болон өрөмдлөг "
+    "түүнийг хэр хөдөлгөсөн нь хажууд нь байна."
+)
+#: How an area's rank was taken, in English (the workflow's ``ranked_on``) and Mongolian.
+RANKED_ON: dict[str, Words] = {
+    "after": ("after drilling", "өрөмдлөгийн дараах"),
+    "no check": (
+        "before drilling: its licence has no deposit check",
+        "өрөмдлөгийн өмнөх: тусгай зөвшөөрөлд нь ордын загварыг цооногоор шалгах ажиллагаа алга",
+    ),
+    "no hole": (
+        "before drilling: no checked hole crosses it",
+        "өрөмдлөгийн өмнөх: шалгасан цооног түүнийг огтлоогүй",
+    ),
+    "nothing new": (
+        "before drilling: its holes show no kind of evidence its surface did not",
+        "өрөмдлөгийн өмнөх: цооногууд нь гадаргаас ажиглаагүй нотолгооны төрөл харуулаагүй",
+    ),
+}
+#: The kinds of evidence a hole reads (``drilled_update.kind_of``), in English and Mongolian.
+HOLE_KINDS: dict[str, Words] = {
+    "host_rock": ("host rock", "агуулагч чулуулаг"),
+    "intrusion_proximity": ("intrusion proximity", "интрузид ойр байдал"),
+    "magnetic": ("logged magnetite", "бүртгэсэн магнетит"),
+    "ip": ("logged sulphides", "бүртгэсэн сульфид"),
+    "mineral_system": ("logged alteration", "бүртгэсэн хувиралт"),
+    "geochemistry": ("core geochemistry", "кернийн геохими"),
+}
+#: Why a hole's reading of a kind is not counted (``drilled_update.SEEN``, ``IMPOSSIBLE``).
+NOT_COUNTED: dict[str, Words] = {
+    SEEN: ("observed at the surface", "гадаргаас ажигласан"),
+    IMPOSSIBLE: (
+        "impossible beside the surface's reading by the map's link",
+        "газрын зургийн холбоосоор гадаргын уншилттай зэрэгцэх боломжгүй",
+    ),
+}
+#: The least change of a model's weight the words name.
+MOVED = 0.005
 #: The two base rates on the page, in Mongolian.
 RATE_MONGOLIAN = {"low": "бага", "high": "өндөр"}
 DIVERGENCE_ENGLISH = (
@@ -228,6 +309,22 @@ STABILITY_COLUMNS = (
     "leading_bayes_factor_p50", "leading_bayes_factor_p95", "in_words",
 )  # fmt: skip
 STABILITY_HEADING = ("How stable is each place?", "Байр бүр хэр тогтвортой вэ?")
+#: The columns of ``area_weights.csv``: each area's models before drilling, and after drilling
+#: where its holes add a reading, with the holes' Bayes factor and the hole that moved each most.
+WEIGHT_COLUMNS = (
+    "licence", "area", "model", "label", "prior", "relative_weight", "bayes_factor_vs_barren",
+    "kl_term_nats", "drilled_relative_weight", "drilled_bayes_factor_vs_barren",
+    "holes_bayes_factor_vs_barren", "weight_change", "hole_moving_most",
+    "hole_moving_most_bayes_factor",
+)  # fmt: skip
+#: The columns of ``drilled_update.csv``: each hole's reading that entered an area's weights
+#: (the kinds it showed, the surface's linked reading it was scored given and its share of the
+#: area's kind weight), with each model's log-likelihood of it and its log Bayes factor against
+#: barren ground, whose sum over an area's readings is the holes' log Bayes factor.
+DRILLED_COLUMNS = (
+    "licence", "area", "hole_id", "campaign", "evidence", "given_surface", "share", "model",
+    "label", "log_likelihood", "log_bayes_factor_vs_barren",
+)  # fmt: skip
 #: The rank stability on the page, in English and Mongolian, given the number of draws, the two
 #: concentrations and the standard error.
 STABILITY_ENGLISH = (
@@ -236,7 +333,8 @@ STABILITY_ENGLISH = (
     "distribution of concentration {rows:g} for the rows and {priors:g} for the priors, as if "
     "each had been counted over that many cases: judgement for the owner's review), barren "
     "ground keeping at least its minimum prior. In each draw every area was scored and valued "
-    "again as its deposit-hypotheses and deposit-value runs score it, and the areas were ranked "
+    "again as its deposit-hypotheses and deposit-value runs score it, an area ranked after "
+    "drilling updated by its holes under the same drawn rows, and the areas were ranked "
     "again. Each share below is a share of those draws, within {error:g} of its limit (one "
     "standard error). An area in the top three in nearly every draw keeps its place whatever "
     "the drafted numbers; one that is there in about half of them owes its place to them. The "
@@ -250,8 +348,9 @@ STABILITY_MONGOLIAN = (
     "{rows:g}, априори магадлалд {priors:g} концентрацитай Дирихлегийн тархалт, тус бүрийг тэр "
     "тооны тохиолдлоор тоолсон мэт: эзэмшигчийн хянах шинжээчийн үнэлгээ), хүдэржилтгүй чулуулаг "
     "доод хязгаар априори магадлалаа хадгалсан. Түүвэр бүрт талбай бүрийг ордын таамаглалын болон "
-    "ордын үнэ цэнийн ажиллагаанууд үнэлдэг яг адил аргаар дахин үнэлж, талбайнуудыг дахин "
-    "эрэмбэлсэн. Доорх хувь бүр нь эдгээр түүврийн хувь бөгөөд стандарт алдаа нь {error:g}-аас "
+    "ордын үнэ цэнийн ажиллагаанууд үнэлдэг яг адил аргаар дахин үнэлж, өрөмдлөгийн дараах үнэ "
+    "цэнээр эрэмбэлсэн талбайг ижил түүвэрлэсэн мөрүүдээр цооногуудаар нь шинэчилж, "
+    "талбайнуудыг дахин эрэмбэлсэн. Доорх хувь бүр нь эдгээр түүврийн хувь бөгөөд стандарт алдаа нь {error:g}-аас "
     "ихгүй. Бараг бүх түүвэрт эхний гуравт орсон талбай төсөөлсөн тооноос үл хамааран байраа "
     "хадгална; тэдгээрийн ойролцоогоор талд нь орсон талбай байраа эдгээр тооны ачаар эзэлдэг. "
     "Нотолгооны түвшин, тэдгээрийг уншдаг босго утгууд, ордын нягтшил болон эдийн засгийн "
@@ -304,7 +403,10 @@ def _text(value) -> str:
 
 
 def _decision(row: Mapping[str, Any]) -> str:
-    return _text(row.get("decision")) or NOT_RANKED
+    """An area's decision of record: after drilling where it is ranked so, else the value
+    run's."""
+
+    return _text(row.get("drilled_decision")) or _text(row.get("decision")) or NOT_RANKED
 
 
 def _decision_words(row: Mapping[str, Any], column: str) -> str:
@@ -325,8 +427,6 @@ def _label(row: Mapping[str, Any]) -> str:
     return f"{int(rank)}. {row['area']}"
 
 
-#: A text in English and in Mongolian.
-Words = tuple[str, str]
 NOT_READ: Words = ("not read", "уншаагүй")
 #: The families of evidence on the page.
 FAMILY_MONGOLIAN = {
@@ -449,6 +549,139 @@ def _holes_words(row: Mapping[str, Any]) -> Words:
     return "; ".join(english), "; ".join(mongolian)
 
 
+def _ranked_on_words(row: Mapping[str, Any]) -> Words:
+    english = _text(row.get("ranked_on"))
+    return next((words for words in RANKED_ON.values() if words[0] == english), (english, english))
+
+
+def _kind_words(kind: str) -> Words:
+    return HOLE_KINDS.get(kind, (kind, kind))
+
+
+def _added_words(row: Mapping[str, Any]) -> Words:
+    """The kinds the holes drilled in an area added to its weights, each with how many holes
+    read it, in English and Mongolian."""
+
+    added = row.get("drilled_kinds_added") or {}
+    return (
+        ", ".join(
+            f"{_kind_words(kind)[0]} ({count} hole{'s' if count != 1 else ''})"
+            for kind, count in added.items()
+        ),
+        ", ".join(f"{_kind_words(kind)[1]} ({count} цооног)" for kind, count in added.items()),
+    )
+
+
+def _not_counted_words(row: Mapping[str, Any]) -> Words:
+    """The kinds the holes drilled in an area showed that are not counted, with why."""
+
+    skipped = row.get("drilled_kinds_not_counted") or {}
+    english, mongolian = [], []
+    for why in dict.fromkeys(skipped.values()):
+        kinds = [kind for kind, reason in skipped.items() if reason == why]
+        reason = NOT_COUNTED.get(why, (why, why))
+        english.append(f"{', '.join(_kind_words(kind)[0] for kind in kinds)} ({reason[0]})")
+        mongolian.append(f"{', '.join(_kind_words(kind)[1] for kind in kinds)} ({reason[1]})")
+    return "; ".join(english), "; ".join(mongolian)
+
+
+def _kinds_words(row: Mapping[str, Any]) -> Words:
+    """The kinds the holes drilled in an area added to its weights and those not counted with
+    why, in English and Mongolian."""
+
+    added, skipped = _added_words(row), _not_counted_words(row)
+    return (
+        "; ".join([*([added[0]] if added[0] else []), *([f"not counted: {skipped[0]}"] if skipped[0] else [])]),
+        "; ".join([*([added[1]] if added[1] else []), *([f"тооцоогүй: {skipped[1]}"] if skipped[1] else [])]),
+    )  # fmt: skip
+
+
+def _moves_words(row: Mapping[str, Any], weights: Sequence[Mapping[str, Any]]) -> Words:
+    """Which deposit models' weights the holes drilled in an area moved most (the two that
+    moved most, by at least ``MOVED``), from what to what, and which hole moved each most with
+    its Bayes factor against barren ground; barren ground's weight; and the leading model's
+    change, in English and Mongolian. ``weights`` are the area's ``area_weights`` rows."""
+
+    def change(item) -> float:
+        return _number(item.get("weight_change"))
+
+    barren = [item for item in weights if item.get("barren") is True]
+    moved = sorted(
+        (
+            item
+            for item in weights
+            if item not in barren and math.isfinite(change(item)) and abs(change(item)) >= MOVED
+        ),
+        key=lambda item: -abs(change(item)),
+    )[:2]
+    if not moved:
+        return (
+            f"No deposit model's weight moved by {MOVED:g} or more",
+            f"Ямар ч ордын загварын жин {MOVED:g}-аас илүү хөдлөөгүй",
+        )
+    english, mongolian = [], []
+    for item in [*moved, *barren]:
+        label = str(item["label"])
+        # Three decimals, so a change of at least MOVED always shows.
+        span = (
+            f"{_fraction(item['relative_weight'], 3)} → "
+            f"{_fraction(item['drilled_relative_weight'], 3)}"
+        )
+        english.append(f"{label} {span}")
+        mongolian.append(f"{MODEL_MONGOLIAN.get(label, label)} {span}")
+        hole = _text(item.get("hole_moving_most"))
+        if hole:
+            factor = factor_text(_number(item.get("hole_moving_most_bayes_factor")))
+            english[-1] += f" (most from {hole}, x{factor} against barren ground)"
+            mongolian[-1] += (
+                f" (хамгийн ихийг нь {hole} өгсөн, хүдэржилтгүй чулуулгийн эсрэг x{factor})"
+            )
+    before, after = _text(row.get("leading_label")), _text(row.get("drilled_leading_label"))
+    if after and after != before:
+        english.append(f"leading model {before or '-'} → {after}")
+        mongolian.append(
+            f"тэргүүлэх загвар {MODEL_MONGOLIAN.get(before, before) or '-'} → "
+            f"{MODEL_MONGOLIAN.get(after, after)}"
+        )
+    return "Weights moved: " + "; ".join(english), "Жин хөдөлсөн: " + "; ".join(mongolian)
+
+
+def _drilled_words(row: Mapping[str, Any], weights: Sequence[Mapping[str, Any]]) -> Words:
+    """What the holes drilled in an area changed, in English and Mongolian: the kinds they
+    added and which models' weights moved, or why the area is ranked before drilling."""
+
+    if not _text(row.get("ranked_on")):
+        return NOT_READ
+    ranked = _ranked_on_words(row)
+    if not math.isfinite(_number(row.get("drilled_value_mean_usd"))):
+        kinds = _kinds_words(row)
+        if not kinds[0]:
+            return ranked
+        return f"{ranked[0]} ({kinds[0]})", f"{ranked[1]} ({kinds[1]})"
+    kinds, moves = _kinds_words(row), _moves_words(row, weights)
+    return f"Added {kinds[0]}. {moves[0]}.", f"Нэмсэн: {kinds[1]}. {moves[1]}."
+
+
+def _rank_before_words(row: Mapping[str, Any]) -> str:
+    before, change = _number(row.get("rank_before_drilling")), _number(row.get("rank_change"))
+    if not math.isfinite(before):
+        return "-"
+    if not change:
+        return f"{int(before)} (=)"
+    return f"{int(before)} ({'+' if change > 0 else ''}{int(change)})"
+
+
+def _drilled_value_words(row: Mapping[str, Any]) -> str:
+    """The value after drilling at each base rate and its decision, on the page; '-' where the
+    area is ranked before drilling."""
+
+    if not math.isfinite(_number(row.get("drilled_value_mean_usd"))):
+        return "-"
+    values = " / ".join(_millions(row.get(f"drilled_value_mean_usd_{rate}")) for rate in BASE_RATES)
+    decisions = " / ".join(_decision_words(row, f"drilled_decision_{rate}") for rate in BASE_RATES)
+    return f"{values} ({decisions})"
+
+
 def _prior_words(row: Mapping[str, Any]) -> Words:
     share = _number(row.get("kl_share_of_ceiling"))
     if not math.isfinite(share):
@@ -536,7 +769,9 @@ def _stability_rows(
                 "rank": row.get("rank"),
                 "rank_in_licence": row.get("rank_in_licence"),
                 "base_rate": stability.record["base_rate"],
-                "leading_label": row.get("leading_label"),
+                # The draws keep the leading model of record, after drilling where the rank is.
+                "leading_label": _text(row.get("drilled_leading_label"))
+                or row.get("leading_label"),
                 "in_words": _stability_words(summary)[0],
             }
         )
@@ -560,10 +795,22 @@ def _frame(rows: Sequence[Mapping[str, Any]], columns: Sequence[str]) -> pd.Data
     return pd.DataFrame([dict(row) for row in rows], columns=list(columns))
 
 
-def _methods(epsg: int, prior_flag_share: float, stability: Stability | None) -> pd.DataFrame:
+def _methods(
+    epsg: int, prior_flag_share: float, stability: Stability | None, kind_weight: float
+) -> pd.DataFrame:
     statements = [
         ("Rule", RANK_BASIS),
         ("Ties", TIE_BASIS),
+        (
+            "Weights after drilling",
+            f"{DRILLED_BASIS} The kind weight is {kind_weight:g} (the processing standard's "
+            "drilled_kind_weight, judgement for the owner's review). An area is ranked after "
+            "drilling (ranked_on) where its licence's deposit check placed a hole in it that "
+            "shows a kind its surface did not observe; drilled_update.csv gives each such "
+            "reading with each model's log-likelihood of it, and area_weights.csv each model's "
+            "weight after drilling, the holes' Bayes factor and the hole that moved it most.",
+        ),
+        ("Value after drilling", DRILLED_VALUE_BASIS),
         (
             "Rests mostly on prior assumptions",
             f"{PRIOR_FLAG_BASIS} The share is {prior_flag_share:g}: an area is flagged "
@@ -665,8 +912,13 @@ def _layer(rows, outlines, epsg: int):
         row = found[licence, area]
         # The label names the decision as well as the rank, so it is never read from colour alone.
         label = f"{_label(row)} ({_decision(row)})"
+        fields = {
+            **{column: row.get(column) for column in LAYER_COLUMNS},
+            "decision": _decision(row),
+            "decision_before_drilling": row.get("decision"),
+        }
         frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            [{"label": label, **{column: row.get(column) for column in LAYER_COLUMNS}}],
+            [{"label": label, **fields}],
             geometry=[geometry],
             crs=f"EPSG:{own}",
         )
@@ -675,8 +927,9 @@ def _layer(rows, outlines, epsg: int):
         return gpd.GeoDataFrame(geometry=[], crs=f"EPSG:{epsg}")  # ty: ignore[no-matching-overload]
     layer = pd.concat(frames, ignore_index=True)
     words = (
-        "label", "licence", "area", "decision", "base_rate", "decision_low", "decision_high",
-        "conditional_decision", "leading_label", "prior_flag", "lacks",
+        "label", "licence", "area", "decision", "decision_before_drilling", "ranked_on",
+        "base_rate", "decision_low", "decision_high", "conditional_decision", "leading_label",
+        "prior_flag", "lacks",
     )  # fmt: skip
     for column in LAYER_COLUMNS:
         if column in words:
@@ -708,7 +961,10 @@ def _map_sheet(project: str, rows, outlines) -> bytes:
 
     figure = map_sheets.new_sheet()
     map_sheets.titles(
-        figure, project, "Areas ranked by mean value before drilling with the chance of a deposit"
+        figure,
+        project,
+        "Areas ranked by mean value with the chance of a deposit, after drilling where checked "
+        "holes add evidence",
     )
     colours = _colours()
     found = {(str(row["licence"]), str(row["area"])): row for row in rows}
@@ -800,8 +1056,8 @@ def _map_sheet(project: str, rows, outlines) -> bytes:
     map_sheets.north_arrow(figure, x=0.92, y=0.28)
     map_sheets.footer(
         figure,
-        "Rank 1 is the highest mean value before drilling with the chance of a deposit (each "
-        "licence's deposit-value run, base rate of record); on published densities and drafted "
+        "Rank 1: the highest mean value with the chance of a deposit (base rate of record), "
+        "after drilling where a checked hole adds evidence; published densities and drafted "
         "likelihoods, not a probability of discovery.",
     )
     buffer = io.BytesIO()
@@ -897,20 +1153,33 @@ def _stability_section(stability: Stability | None, rows, mongolian: Mapping[str
     )
 
 
-def _page(project, stem, rows, licences, translations, status, files, stability=None) -> str:
+def _by_area(weights: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str], list]:
+    found: dict[tuple[str, str], list] = {}
+    for item in weights:
+        found.setdefault((str(item["licence"]), str(item["area"])), []).append(item)
+    return found
+
+
+def _page(
+    project, stem, rows, licences, translations, status, files, stability=None, weights=()
+) -> str:
     mongolian = translations.get("mn", {})
     provisional = status.upper().startswith("PROVISIONAL")
+    models = _by_area(weights)
     headers = [
         both("Rank", "Эрэмбэ"),
+        both("Rank before drilling (places drilling moved it up)", "Өрөмдлөгийн өмнөх эрэмбэ (өрөмдлөгөөр дээшилсэн байр)"),
         both("Licence", "Тусгай зөвшөөрөл"),
         both("Area", "Талбай"),
-        both("Mean value with the chance of a deposit (USD M), low / high deposit density", "Орд байх магадлалыг тооцсон дундаж үнэ цэнэ (сая ам.доллар), ордын бага / өндөр нягтшил"),
-        both("Decision, low / high deposit density", "Шийдвэр, ордын бага / өндөр нягтшил"),
+        both("Mean value with the chance of a deposit before drilling (USD M), low / high deposit density", "Орд байх магадлалыг тооцсон өрөмдлөгийн өмнөх дундаж үнэ цэнэ (сая ам.доллар), ордын бага / өндөр нягтшил"),
+        both("Decision before drilling, low / high deposit density", "Өрөмдлөгийн өмнөх шийдвэр, ордын бага / өндөр нягтшил"),
+        both("Mean value after drilling (USD M; decision), low / high deposit density", "Өрөмдлөгийн дараах дундаж үнэ цэнэ (сая ам.доллар; шийдвэр), ордын бага / өндөр нягтшил"),
+        both("What the drilled holes changed", "Өрөмдсөн цооногуудын өөрчилсөн зүйл"),
         both("Chance of a deposit, low-high", "Орд байх магадлал, бага-өндөр"),
-        both("Mean value if the area held a deposit (USD M; decision)", "Талбайд орд байгаа нөхцөлд дундаж үнэ цэнэ (сая ам.доллар; шийдвэр)"),
-        both("P(economic)", "P(ашигтай)"),
-        both("Leading deposit model (weight, Bayes factor)", "Тэргүүлэх ордын загвар (жин, Байесийн фактор)"),
-        both("Barren ground's relative weight", "Хүдэржилтгүй чулуулгийн харьцангуй жин"),
+        both("Mean value if the area held a deposit, before drilling (USD M; decision)", "Талбайд орд байгаа нөхцөлд өрөмдлөгийн өмнөх дундаж үнэ цэнэ (сая ам.доллар; шийдвэр)"),
+        both("P(economic) before drilling", "Өрөмдлөгийн өмнөх P(ашигтай)"),
+        both("Leading deposit model before drilling (weight, Bayes factor)", "Өрөмдлөгийн өмнөх тэргүүлэх ордын загвар (жин, Байесийн фактор)"),
+        both("Barren ground's relative weight before drilling", "Хүдэржилтгүй чулуулгийн өрөмдлөгийн өмнөх харьцангуй жин"),
         both("KL(posterior || prior), nats (ceiling)", "KL(апостериори || априори), нат (дээд хязгаар)"),
         both("Data or prior assumptions?", "Өгөгдөл үү, априори таамаглал уу?"),
         both("Families of evidence", "Нотолгооны бүлгүүд"),
@@ -923,12 +1192,16 @@ def _page(project, stem, rows, licences, translations, status, files, stability=
     for row in rows:
         rank = row.get("rank")
         leading = _text(row.get("leading_label"))
+        own = models.get((str(row["licence"]), str(row["area"])), [])
         cells = [
             str(int(rank)) if rank is not None and math.isfinite(_number(rank)) else "-",
+            _rank_before_words(row),
             _named(str(row["licence"]), mongolian),
             _named(str(row["area"]), mongolian),
             f"{_millions(row.get('value_mean_usd_low'))} / {_millions(row.get('value_mean_usd_high'))}",
             " / ".join(_decision_words(row, f"decision_{rate}") for rate in ("low", "high")),
+            _drilled_value_words(row),
+            _both_words(_drilled_words(row, own)),
             f"{_chance(row.get('p_deposit_low'))}-{_chance(row.get('p_deposit_high'))}",
             f"{_millions(row.get('conditional_value_mean_usd'))} "
             f"({_decision_words(row, 'conditional_decision')})",
@@ -998,6 +1271,7 @@ def _page(project, stem, rows, licences, translations, status, files, stability=
             else ""
         )
         + f"<p>{both(RULE_ENGLISH, RULE_MONGOLIAN)}</p>\n"
+        f"<p>{both(DRILLED_ENGLISH, DRILLED_MONGOLIAN)}</p>\n"
         f"<p>{both(DIVERGENCE_ENGLISH, DIVERGENCE_MONGOLIAN)}</p>\n"
         f"<p>{both(QUALIFICATION_ENGLISH, QUALIFICATION_MONGOLIAN)}</p>\n"
         f"<p>{links}</p>\n"
@@ -1019,15 +1293,45 @@ def _page(project, stem, rows, licences, translations, status, files, stability=
 
 
 # ---- the summary ------------------------------------------------------------------------------
-def _summary(project, status, rows, licences, stability=None) -> str:
+def _drilled_summary(rows, weights) -> list[str]:
+    """The summary's section on what the holes drilled in each area changed: the rule, and per
+    area its ranks before and after, its value and decision before and after, the kinds its
+    holes added and the weights they moved."""
+
+    models = _by_area(weights)
+    lines = ["", "## Weights and value after drilling", "", DRILLED_BASIS, "", DRILLED_VALUE_BASIS]
+    lines += [""]
+    drilled = [row for row in rows if _text(row.get("ranked_on"))]
+    if not drilled:
+        return [*lines, "No ranked licence has a deposit check."]
+    for row in drilled:
+        head = f"- {row['licence']}, {row['area']}: {_text(row.get('ranked_on'))}"
+        if math.isfinite(_number(row.get("drilled_value_mean_usd"))):
+            head += (
+                f"; rank {_text(row.get('rank_before_drilling'))} before drilling, "
+                f"{_text(row.get('rank'))} after; mean value USD "
+                f"{_millions(row.get('value_mean_usd'))} M ({_text(row.get('decision'))}) before, "
+                f"{_millions(row.get('drilled_value_mean_usd'))} M "
+                f"({_text(row.get('drilled_decision'))}) after. "
+                + _drilled_words(row, models.get((str(row["licence"]), str(row["area"])), []))[0]
+            )
+        else:
+            kinds = _kinds_words(row)[0]
+            head += f" ({kinds})." if kinds else "."
+        lines.append(head)
+    return lines
+
+
+def _summary(project, status, rows, licences, stability=None, weights=()) -> str:
     lines = [f"# {project}", "", status, "", QUALIFICATION, "", RANK_BASIS, "", TIE_BASIS, ""]
     lines += [
-        "| Rank (low, high, conditional) | Licence | Area | Mean, low / high (USD M) | "
-        "Decision, low / high | Chance of a deposit, low-high | Mean if it held a deposit "
-        "(USD M; decision) | P(economic) | Leading deposit model (weight, Bayes factor) | "
-        "Barren weight | KL nats (ceiling) | Data or prior assumptions | Families | Drill "
-        "calculation | Drilled holes | Next hole | Lacks |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Rank (low, high, conditional) | Rank before drilling (moved up) | Licence | Area | "
+        "Mean before drilling, low / high (USD M) | Decision before drilling, low / high | "
+        "Mean after drilling, low / high (USD M; decision) | Chance of a deposit, low-high | "
+        "Mean if it held a deposit (USD M; decision) | P(economic) | Leading deposit model "
+        "(weight, Bayes factor) | Barren weight | KL nats (ceiling) | Data or prior "
+        "assumptions | Families | Drill calculation | Drilled holes | Next hole | Lacks |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in rows:
         rank = row.get("rank")
@@ -1046,12 +1350,26 @@ def _summary(project, status, rows, licences, stability=None) -> str:
                     )
                     if rank is not None and math.isfinite(_number(rank))
                     else "-",
+                    _rank_before_words(row),
                     str(row["licence"]),
                     str(row["area"]),
                     f"{_millions(row.get('value_mean_usd_low'))} / "
                     f"{_millions(row.get('value_mean_usd_high'))}",
                     f"{_text(row.get('decision_low')) or NOT_RANKED} / "
                     f"{_text(row.get('decision_high')) or NOT_RANKED}",
+                    (
+                        " / ".join(
+                            _millions(row.get(f"drilled_value_mean_usd_{rate}"))
+                            for rate in BASE_RATES
+                        )
+                        + " ("
+                        + " / ".join(
+                            _text(row.get(f"drilled_decision_{rate}")) for rate in BASE_RATES
+                        )
+                        + ")"
+                    )
+                    if math.isfinite(_number(row.get("drilled_value_mean_usd")))
+                    else "-",
                     f"{_chance(row.get('p_deposit_low'))}-{_chance(row.get('p_deposit_high'))}",
                     f"{_millions(row.get('conditional_value_mean_usd'))} "
                     f"({_text(row.get('conditional_decision')) or NOT_RANKED})",
@@ -1082,6 +1400,7 @@ def _summary(project, status, rows, licences, stability=None) -> str:
             f"deposit value {item.get('value_run') or '-'}, deposit check "
             f"{item.get('check_run') or '-'}" + (f"; lacks {lacks}" if lacks else "") + "."
         )
+    lines += _drilled_summary(rows, weights)
     lines += _stability_summary(stability, rows)
     lines += ["", "## Divergence", "", DIVERGENCE_BASIS, "", "## Families", "", FAMILY_BASIS]
     lines += ["", "## Drilled holes", "", NULL_BASIS]
@@ -1165,16 +1484,20 @@ def write_ranking(
     prior_flag_share: float,
     provenance: tuple[Sequence[Any], Sequence[Any]],
     stability: Stability | None = None,
+    drilled: Sequence[Mapping[str, Any]] = (),
+    drilled_kind_weight: float = 1.0,
 ) -> dict[str, Any]:
     """Write every output of the ranked ``rows`` to ``output/package`` and return the facts.
 
     ``outlines`` are ``(licence, area, geometry, epsg)``, each in its licence's coordinate
     system; ``licences`` each licence with the runs read and what it lacks; ``weights`` each
-    area's deposit models; ``holes`` each drilled hole in an area, once for each area its trace
-    crosses; ``prior_flag_share`` the share of its ceiling below which an area's divergence was
-    flagged (``rests_on_prior``), which every output says in words; ``stability`` how stable
-    each ranked area's place is under the drafted likelihoods and priors
-    (``rank_stability.stability``).
+    area's deposit models, before and after drilling; ``holes`` each drilled hole in an area,
+    once for each area its trace crosses; ``drilled`` each hole's reading that entered an area's
+    weights, with each model's log-likelihood of it (``DRILLED_COLUMNS``), weighted by
+    ``drilled_kind_weight``; ``prior_flag_share`` the share of its ceiling below which an area's
+    divergence was flagged (``rests_on_prior``), which every output says in words;
+    ``stability`` how stable each ranked area's place is under the drafted likelihoods and
+    priors (``rank_stability.stability``).
     """
 
     from mining_pipeline.products.workbooks import write_workbook
@@ -1184,7 +1507,21 @@ def write_ranking(
     folder.mkdir(parents=True, exist_ok=True)
     stem = f"{sheet_package.safe_name(project, 'Licences')}_Area_Ranking"
     runs, files = provenance
-    rows = [dict(row, prior_flag=PRIOR_FLAG_WORDS if _on_prior(row) else "") for row in rows]
+    models = _by_area(weights)
+    rows = [
+        dict(
+            row,
+            prior_flag=PRIOR_FLAG_WORDS if _on_prior(row) else "",
+            drilled_kinds=_added_words(row)[0] or None,
+            drilled_not_counted=_not_counted_words(row)[0] or None,
+            drilled_moves=_moves_words(
+                row, models.get((str(row["licence"]), str(row["area"])), [])
+            )[0]
+            if math.isfinite(_number(row.get("drilled_value_mean_usd")))
+            else None,
+        )
+        for row in rows
+    ]
     tables = {
         "area_ranking": _frame(rows, COLUMNS),
         "licences": _frame(
@@ -1202,19 +1539,8 @@ def write_ranking(
                 "status",
             ),
         ),
-        "area_weights": _frame(
-            weights,
-            (
-                "licence",
-                "area",
-                "model",
-                "label",
-                "prior",
-                "relative_weight",
-                "bayes_factor_vs_barren",
-                "kl_term_nats",
-            ),
-        ),
+        "area_weights": _frame(weights, WEIGHT_COLUMNS),
+        "drilled_update": _frame(drilled, DRILLED_COLUMNS),
         "holes": _frame(
             holes,
             (
@@ -1269,13 +1595,25 @@ def write_ranking(
             "Licences": tables["licences"],
             "Weights": tables["area_weights"],
             "Holes": tables["holes"],
+            "Drilled": tables["drilled_update"],
             "Stability": tables["rank_stability"],
             "Ranks": tables["rank_distribution"],
-            "Methods": _methods(epsg, prior_flag_share, stability),
+            "Methods": _methods(epsg, prior_flag_share, stability, drilled_kind_weight),
             "Sources": _sources(runs),
         },
         wrapped=frozenset(
-            {"statement", "drill_statement", "decision_basis", "prior_flag", "lacks", "in_words"}
+            {
+                "statement",
+                "drill_statement",
+                "decision_basis",
+                "drilled_decision_basis",
+                "drilled_kinds",
+                "drilled_not_counted",
+                "drilled_moves",
+                "prior_flag",
+                "lacks",
+                "in_words",
+            }
         ),
     )
     atomic_bytes(folder / f"{stem}_Map.png", _map_sheet(project, rows, outlines))
@@ -1285,6 +1623,11 @@ def write_ranking(
             "tables/rank_stability.csv",
             "Rank stability (CSV)",
             "Эрэмбийн тогтвортой байдал (CSV)",
+        ),
+        (
+            "tables/drilled_update.csv",
+            "Holes' readings in the weights (CSV)",
+            "Жинд орсон цооногийн уншилтууд (CSV)",
         ),
         (f"{stem}.xlsx", "Workbook with Methods and Sources", "Арга зүй, эх сурвалжтай ажлын ном"),
         (f"{stem}.gpkg", "GeoPackage", "GeoPackage"),
@@ -1301,18 +1644,23 @@ def write_ranking(
             status,
             [item for item in links if (folder / item[0]).is_file()],
             stability,
+            weights,
         ).encode("utf-8"),
     )
     atomic_bytes(
         folder / f"{stem}_Summary.md",
-        _summary(project, status, rows, licences, stability).encode("utf-8"),
+        _summary(project, status, rows, licences, stability, weights).encode("utf-8"),
     )
     areas: list[dict[str, Any]] = [
         {
             "rank": row.get("rank"),
             "licence": row["licence"],
             "area": row["area"],
+            "rank_before_drilling": row.get("rank_before_drilling"),
+            "rank_change": row.get("rank_change"),
+            "ranked_on": row.get("ranked_on"),
             "decision": row.get("decision"),
+            "drilled_decision": row.get("drilled_decision"),
             "base_rate": row.get("base_rate"),
             "value_mean_usd_m": round(_number(row.get("value_mean_usd")) / 1e6, 2)
             if math.isfinite(_number(row.get("value_mean_usd")))
@@ -1328,6 +1676,10 @@ def write_ranking(
                     "conditional_decision",
                     "p_deposit_low",
                     "p_deposit_high",
+                    "drilled_holes",
+                    "drilled_kinds",
+                    "drilled_moves",
+                    "drilled_leading_model",
                 )
             },
             **{
@@ -1338,6 +1690,9 @@ def write_ranking(
                     ("value_mean_usd_m_low", "value_mean_usd_low"),
                     ("value_mean_usd_m_high", "value_mean_usd_high"),
                     ("conditional_value_mean_usd_m", "conditional_value_mean_usd"),
+                    ("drilled_value_mean_usd_m", "drilled_value_mean_usd"),
+                    ("drilled_value_mean_usd_m_low", "drilled_value_mean_usd_low"),
+                    ("drilled_value_mean_usd_m_high", "drilled_value_mean_usd_high"),
                 )
             },
             "kl_posterior_prior_nats": row.get("kl_posterior_prior_nats"),
@@ -1368,6 +1723,9 @@ def write_ranking(
             "prior_flag_words": PRIOR_FLAG_WORDS,
             "holes_placed": TRACE_BASIS,
             "holes": NULL_BASIS,
+            "weights_after_drilling": DRILLED_BASIS,
+            "drilled_kind_weight": drilled_kind_weight,
+            "value_after_drilling": DRILLED_VALUE_BASIS,
         },
         "families": list(FAMILIES),
         "stability": (
