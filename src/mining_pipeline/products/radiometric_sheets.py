@@ -48,6 +48,8 @@ class Sheet:
     ``extent`` (west, east, south, north) defaults to the gamma-ray grids' frame; ``signed``
     draws the values on the diverging scale symmetric about zero; ``caveat`` replaces
     ``RELATIVE_VALUES``; ``legend`` lists an image's colour channels in place of a colour bar.
+    ``label`` replaces the quantity's title and ``reach_label`` names the outline drawn around the
+    values.
     """
 
     name: str
@@ -59,6 +61,8 @@ class Sheet:
     signed: bool = False
     caveat: str = RELATIVE_VALUES
     legend: list[tuple[str, str]] = field(default_factory=list)
+    label: str | None = None
+    reach_label: str = "Gridded reach of the flown blocks"
 
 
 COVERAGE_COLOUR = "#3b3b3b"
@@ -133,9 +137,10 @@ def quantity_notes(
         f"Levelling: {tag.get('levelling', 'not recorded')}.",
         *([f"{tag['qualifier'].capitalize()}."] if "qualifier" in tag else []),
         f"Judge anomalies by anomaly_sigma, median {_percent(medians.get('anomaly_sigma'))} "
-        "(kriging and flight level). Absolute values: total_sigma, median "
-        f"{_percent(medians.get('total_sigma'))}, adding a counting floor "
-        f"({_percent(medians.get('floor_sigma'))}) shared by a block that cancels between places.",
+        "(kriging, with the readings' random scatter, and flight level). Absolute values: "
+        f"total_sigma, median {_percent(medians.get('total_sigma'))}, adding the shared part of "
+        f"the counting floor ({_percent(medians.get('floor_sigma'))}), which cancels between "
+        "places.",
         *_validation_notes(blocks, name),
         *_agreement_notes(agreement, name),
     ]
@@ -241,7 +246,7 @@ def _render(
 
     figure = Figure(figsize=map_sheets.SHEET_SIZE_IN, dpi=map_sheets.SHEET_DPI, facecolor="white")
     FigureCanvasAgg(figure)
-    heading = TITLES[sheet.name] + (f" ({sheet.unit})" if sheet.unit else "")
+    heading = (sheet.label or TITLES[sheet.name]) + (f" ({sheet.unit})" if sheet.unit else "")
     figure.text(0.04, 0.955, title, fontsize=14, fontweight="bold", va="top")
     figure.text(0.04, 0.915, heading, fontsize=12, va="top", color="#222222")
     axes = figure.add_axes((0.07, 0.11, 0.6, 0.76))
@@ -297,9 +302,7 @@ def _render(
                 dashes=(5, 3),
                 label="Licence boundary",
             ),
-            Line2D(
-                [], [], color=COVERAGE_COLOUR, lw=0.9, label="Gridded reach of the flown blocks"
-            ),
+            Line2D([], [], color=COVERAGE_COLOUR, lw=0.9, label=sheet.reach_label),
         ],
         loc="upper left",
         bbox_to_anchor=(0.705, 0.43),

@@ -131,6 +131,64 @@ class RadiometricSettings(BaseModel):
     cs137_min_records: int = Field(default=5, ge=2)
     #: Activity per unit concentration: IAEA-TECDOC-1363 (313/12.35/4.06) or mDOS (316/12.4/4.07).
     unit_factors: Literal["iaea_tecdoc_1363", "mdos"] = "iaea_tecdoc_1363"
+    #: Invert the accepted line readings for ground-surface concentrations over the registered
+    #: terrain after gridding (``core/radiometrics/inversion``). Off by default: it adds a
+    #: kernel, two fits, the posterior and the held-out folds per quantity.
+    terrain_inversion: bool = False
+    inversion_quantities: tuple[Literal["k_pct", "eu_ppm", "eth_ppm", "tc_cps"], ...] = (
+        "k_pct",
+        "eu_ppm",
+        "eth_ppm",
+        "tc_cps",
+    )
+    #: Ground cells (about a quarter of the narrower line spacing, as Minty & Brodie use) and the
+    #: radius within which each reading sees them. Beyond 300 m lies 3.4% of the flat-ground flux
+    #: at 30 m (5.5% at 45 m) with the effective attenuation of K-40 on Artsat (0.002 per m), 1.1%
+    #: with narrow-beam attenuation; the attenuation is calibrated with the same radius, so the
+    #: truncated kernel stays consistent with its calibration.
+    inversion_cell_m: float = Field(default=15.0, gt=0)
+    inversion_kernel_radius_m: float = Field(default=300.0, gt=0)
+    #: The calibration geometry of the onboard values: a detector this far above flat ground
+    #: (Medusa's ``.a`` calibration file). The kernel reads one there over a unit plane.
+    inversion_calibration_height_m: float = Field(default=0.8, gt=0)
+    #: A facet is hidden when the terrain rises more than this above its line of sight.
+    inversion_occlusion_tolerance_m: float = Field(default=0.5, ge=0)
+    #: The detector's elevation in the kernel (``inversion.detector_elevation``). ``track_mean``:
+    #: the terrain under each record plus its laser range, averaged along the track over
+    #: ``clearance_footprint_m`` among moving records, as the footprint clearance is. ``gnss``:
+    #: the receiver's orthometric height, spikes screened, plus its difference from the terrain
+    #: plus laser range averaged the same way. The laser range alone jitters by about 1.5 m
+    #: between readings that do not follow it.
+    inversion_detector_height: Literal["track_mean", "gnss"] = "gnss"
+    #: The regularisation is second differences along both axes plus a weak pull towards the
+    #: survey's median ground value; this length sets their balance (curvature governs features
+    #: shorter than about 2 pi times it), so the pull matters only where readings are weak.
+    inversion_smallness_length_m: float = Field(default=300.0, gt=0)
+    #: Beta starts at this ratio of the data and regularisation eigenvalues and is divided by the
+    #: cooling factor each iteration until the misfit reaches the number of data.
+    inversion_beta0_ratio: float = Field(default=1.0, gt=0)
+    inversion_cooling_factor: float = Field(default=2.0, gt=1)
+    inversion_max_iterations: int = Field(default=30, ge=1)
+    inversion_cg_max_iterations: int = Field(default=50, ge=1)
+    #: Lines are dealt into this many folds, each left out in turn (0 turns the check off); a
+    #: fold's fit runs at the full fit's beta per datum for at most this many iterations.
+    inversion_folds: int = Field(default=10, ge=0)
+    inversion_fold_max_iterations: int = Field(default=15, ge=1)
+    #: Posterior probing: cells of one probe lie this many cells apart in both directions, and
+    #: this many cells are also solved exactly to measure the probing error. On a synthetic
+    #: survey (15 m cells, lines 40 m apart at 30 m) 8 cells left resolution errors of up to a
+    #: quarter at single cells and 12 cells up to 4%.
+    inversion_probe_spacing_cells: int = Field(default=12, ge=1)
+    inversion_probe_checks: int = Field(default=12, ge=0)
+    #: Readings drawn at random from each block whose prediction variance is solved exactly, to
+    #: check the sigmas against the held-out errors (one solve column each).
+    inversion_predictive_readings: int = Field(default=150, ge=0)
+
+    @model_validator(mode="after")
+    def _inversion_folds(self):
+        if self.inversion_folds == 1:
+            raise ValueError("inversion_folds must be 0 (no check) or at least 2")
+        return self
 
     @model_validator(mode="after")
     def _ordered_windows(self):

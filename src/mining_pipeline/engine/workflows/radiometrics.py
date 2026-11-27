@@ -94,11 +94,13 @@ def _grid_tags(report: dict, settings: RadiometricSettings) -> dict[str, dict]:
             )
             if entry.get("applied")
             else "not levelled",
-            "uncertainty": "anomaly_sigma combines kriging_sigma (which holds the random counting "
-            "error, shown alone as counting_sigma) and level_sigma, and judges whether a place "
-            "stands out from others; total_sigma adds floor_sigma, one error shared by a block's "
-            "records that cancels between places, and is the uncertainty of an absolute value; "
-            "it is cautious (see rms_error_over_total_sigma in the grids report)",
+            "uncertainty": "anomaly_sigma combines kriging_sigma (which holds the records' random "
+            "error: counting, shown alone as counting_sigma, and the scatter consecutive readings "
+            "show beyond it) and level_sigma, and judges whether a place stands out from others; "
+            "total_sigma adds floor_sigma, the part of the counting floor consecutive readings do "
+            "not show changing, one error shared by a block's records that cancels between "
+            "places, and is the uncertainty of an absolute value; it is cautious (see "
+            "rms_error_over_total_sigma in the grids report)",
             "level_sigma_basis": (
                 "offset covariance of the flights levelled together; levels kept as flown: "
                 if entry.get("applied")
@@ -313,6 +315,117 @@ def _qualifications(report: dict, grids_report: dict) -> list[str]:
         )
         statements.append(f"Blocks {'/'.join(pair['blocks'])} on shared ground: {ratios}.")
     return statements
+
+
+def _inversion_tags(report: dict, settings: RadiometricSettings, grid_tags: dict) -> dict:
+    """Raster tags per inverted quantity: the method, ground units and what the values are not."""
+
+    tags = {}
+    for quantity, entry in report["quantities"].items():
+        if not entry.get("inverted"):
+            continue
+        fit = entry["terrain_fit"]
+        tags[quantity] = {
+            "quantity": quantity,
+            "unit": entry["unit"],
+            "method": "terrain-aware inversion for ground-surface concentrations (Minty & Brodie "
+            "2016): facet kernel over the registered terrain with slant range, facing slope, "
+            "hidden ground, the three spectra of each reading along the track and effective "
+            "air attenuation fitted on the repeated passes; second-difference regularisation, "
+            "non-negative, beta by the discrepancy principle (SimPEG)",
+            "uncertainty": "anomaly_sigma combines posterior_sigma (the readings' noise and the "
+            "regulariser read as a prior; noise_sigma is the noise's part), level_sigma (flight "
+            "levels) and the part of attenuation_sigma that differs between places, and judges "
+            "whether a place stands out from others; total_sigma adds floor_sigma (the shared "
+            "counting floor) and the block's shared attenuation scale, for an absolute value",
+            "ground_units": "what the detector would report 80 cm above flat ground of this "
+            "composition, the onboard calibration's geometry",
+            "values": "relative: calibration unverified; no background, cosmic or radon "
+            "correction; no depth information",
+            "inversion_cell_m": settings.inversion_cell_m,
+            "kernel_radius_m": settings.inversion_kernel_radius_m,
+            "attenuation_per_m": report["attenuation"][quantity]["mu_per_m"],
+            "beta": fit["beta"],
+            "misfit_over_target": fit["misfit_over_target"],
+            "levelling": grid_tags.get(quantity, {}).get("levelling", "not recorded"),
+        }
+        if "qualifier" in grid_tags.get(quantity, {}):
+            tags[quantity]["qualifier"] = grid_tags[quantity]["qualifier"]
+    return tags
+
+
+def _invert(
+    output_dir: Path,
+    data_prefix: str,
+    levelled: pd.DataFrame,
+    grids,
+    settings: RadiometricSettings,
+    *,
+    processed,
+    variance_floors: dict,
+    boundary,
+    dem_path: Path | None,
+    target_epsg: int,
+    grid_tags: dict,
+    title: str,
+    levelling_report: dict | None = None,
+) -> dict | None:
+    """Run the terrain-aware inversion where ``terrain_inversion`` asks for it and write its
+    rasters, sheets and report. Returns its acceptance results, its sheets and its entry for the
+    corrections ledger's terrain step, or None where it does not run."""
+
+    if not settings.terrain_inversion:
+        return None
+    if dem_path is None:
+        raise ValueError("terrain_inversion needs the registered ground terrain (input dem)")
+    if not grids.layers:
+        raise ValueError("terrain_inversion needs gridded blocks: their reach bounds its cells")
+    from mining_pipeline.core.radiometrics import inversion
+    from mining_pipeline.products.radiometric_inversion import (
+        write_inversion_grids,
+        write_inversion_sheets,
+    )
+
+    result = inversion.invert_survey(
+        levelled,
+        grids,
+        settings,
+        dem_path=dem_path,
+        epsg=target_epsg,
+        reference_density=processed.reference_density,
+        variance_floors=variance_floors,
+        responses=processed.responses,
+        log=print,
+        levelling=levelling_report,
+    )
+    tags = _inversion_tags(result.report, settings, grid_tags)
+    write_inversion_grids(output_dir, data_prefix, result, target_epsg, tags)
+    sheets = write_inversion_sheets(
+        output_dir,
+        data_prefix,
+        result,
+        boundary=boundary,
+        reach=grids.coverage.union_all() if not grids.coverage.empty else None,
+        dem_path=dem_path,
+        epsg=target_epsg,
+        tags=tags,
+        title=title,
+    )
+    atomic_bytes(
+        output_dir / f"{data_prefix}_Phase11_Radiometric_Inversion.json",
+        dump_json(finite_or_none(result.report)).encode("utf8"),
+    )
+    return {
+        "acceptance": result.report["acceptance"],
+        "sheets": sheets,
+        "ledger": {
+            "step": "terrain",
+            "state": "modelled by the terrain-aware inversion, in its own products; not applied "
+            "to the records or the Stage 2 grids",
+            "basis": f"See {data_prefix}_Phase11_Radiometric_Inversion.json: the readings as "
+            "flown are inverted for ground-surface concentrations over the registered terrain.",
+        },
+    }
 
 
 def _utc(milliseconds: float) -> str | None:
@@ -577,6 +690,22 @@ def process_campaign(
             agreement=agreement,
             extra=extra,
         )
+    inverted = _invert(
+        output_dir,
+        data_prefix,
+        levelled,
+        grids,
+        settings,
+        processed=processed,
+        variance_floors=variance_floors,
+        boundary=boundary,
+        dem_path=dem_path,
+        target_epsg=target_epsg,
+        grid_tags=tags,
+        title=f"{project_name}: drone gamma-ray spectrometry, terrain-aware inversion",
+        levelling_report=report,
+    )
+    sheets += inverted["sheets"] if inverted else []
     median_relative = {
         quantity: gridding.median_relative_sigmas(grids.layers[quantity])
         for quantity in gridding.GRIDDED
@@ -615,6 +744,7 @@ def process_campaign(
     replaced = {
         "levelling": levelling.ledger_entry(report, settings),
         "timing and lag": lag.ledger_entry(timing, settings),
+        **({"terrain": inverted["ledger"]} if inverted else {}),
     }
     ledger = [replaced.get(item["step"], item) for item in processed.ledger]
     line_summary = {
@@ -673,6 +803,8 @@ def process_campaign(
         for block, record in grids.blocks.items()
     }
     summary["sheets"] = [path.relative_to(output_dir).as_posix() for path in sheets]
+    if inverted:
+        summary["inversion"] = inverted["acceptance"]
     summary["levelling"] = {
         name: {"applied": entry.get("applied"), "verdict": entry.get("verdict")}
         for name, entry in report["quantities"].items()

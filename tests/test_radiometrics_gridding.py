@@ -172,7 +172,7 @@ def test_levelled_quantities_carry_level_errors_and_are_validated():
     )
     assert k["level_sigma_basis"].startswith("offset covariance")
     # The fitted nugget never falls below the random counting variance it holds.
-    assert k["model"]["nugget_fitted"] >= k["model"]["mean_random_counting_variance"] * (1 - 1e-9)
+    assert k["model"]["nugget_fitted"] >= k["model"]["mean_random_error_variance"] * (1 - 1e-9)
 
 
 def test_a_nugget_holding_only_counting_noise_leaves_none_for_the_signal():
@@ -186,7 +186,7 @@ def test_a_nugget_holding_only_counting_noise_leaves_none_for_the_signal():
         xy, values, np.full(len(xy), noise**2), SETTINGS, np.random.default_rng(0)
     )
 
-    assert fitted["mean_random_counting_variance"] == pytest.approx(noise**2)
+    assert fitted["mean_random_error_variance"] == pytest.approx(noise**2)
     assert model.nugget < 0.25 * noise**2
     assert model.sill > 0.5
 
@@ -313,12 +313,14 @@ def test_kriging_of_a_block_matches_the_shared_kriging_directly():
     part = records[on_block & records.accepted]
     x, y = grids.frame.centres()
     cells = grids.owner == block
+    # Each record's random error is its counting variance and the block's consecutive excess.
+    excess = grids.blocks[block]["quantities"]["k_pct"]["consecutive_excess"]["excess_variance"]
     direct = geostatistics.krige(
         part[["x", "y"]].to_numpy(),
         part.k_pct_levelled.to_numpy(),
         np.column_stack((x[cells], y[cells])),
         model,
-        error_variance=part.k_pct_levelled_sigma_counting.to_numpy() ** 2,
+        error_variance=part.k_pct_levelled_sigma_counting.to_numpy() ** 2 + excess,
     )
     assert grids.layers["k_pct"]["estimate"][cells] == pytest.approx(direct.estimate)
 

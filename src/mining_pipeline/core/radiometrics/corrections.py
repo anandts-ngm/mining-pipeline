@@ -63,23 +63,49 @@ def footprint_clearance(
     flown towards the ground.
     """
 
+    return along_track_mean(
+        records,
+        records.clearance_m.to_numpy(dtype=float),
+        length_m,
+        min_speed_m_s=min_speed_m_s,
+        min_samples=min_samples,
+    )
+
+
+def along_track_mean(
+    records: pd.DataFrame,
+    values,
+    length_m: float,
+    *,
+    min_speed_m_s: float,
+    min_samples: int = 3,
+) -> np.ndarray:
+    """``values`` (one per record) averaged along each recording's track over ``length_m``.
+
+    The mean of the finite values of the moving records within half the length either side,
+    along the track; NaN for records not moving at ``min_speed_m_s``, or with fewer than
+    ``min_samples`` values in their window (``footprint_clearance`` gives the reason).
+    """
+
+    values = np.asarray(values, dtype=float)
     out = np.full(len(records), np.nan)
     half = length_m / 2
     for _, group in records.groupby("recording", sort=False):
+        position = records.index.get_indexer(group.index)
         along = group.along_track_m.to_numpy(dtype=float)
-        clearance = group.clearance_m.to_numpy(dtype=float)
+        own = values[position]
         moving = np.isfinite(along) & (
             group.horizontal_speed_m_s.to_numpy(dtype=float) >= min_speed_m_s
         )
-        source = moving & np.isfinite(clearance)
+        source = moving & np.isfinite(own)
         order = np.argsort(along[source], kind="stable")
-        source_along, source_clearance = along[source][order], clearance[source][order]
-        sums = np.concatenate([[0.0], np.cumsum(source_clearance)])
+        source_along, source_values = along[source][order], own[source][order]
+        sums = np.concatenate([[0.0], np.cumsum(source_values)])
         start = np.searchsorted(source_along, along[moving] - half, side="left")
         stop = np.searchsorted(source_along, along[moving] + half, side="right")
         n = stop - start
         mean = np.where(n >= min_samples, (sums[stop] - sums[start]) / np.maximum(n, 1), np.nan)
-        out[records.index.get_indexer(group.index[moving])] = mean
+        out[position[moving]] = mean
     return out
 
 

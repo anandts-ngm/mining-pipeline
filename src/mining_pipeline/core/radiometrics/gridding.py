@@ -2,13 +2,15 @@
 
 Gamma rays are not a potential field, so the magnetic equivalent sources do not apply; each
 block is kriged from the accepted records on its own lines (``core/geostatistics.krige``). A
-record's counting sigma has two parts (``OperatorFit.variance_floor``): random counting noise,
-which is independent between records, and a floor that does not shrink with counts and is
-shared by every record. Only the random part is each record's measurement-error variance in the
-kriging system and the floor of the variogram's nugget (``fit_variogram``'s ``nugget_floor``):
-the nugget of raw records holds that noise, which the error variance already carries, and
-counting it twice would smooth the grid twice. The kriged surface is the noise-free signal (the
-nugget filtered).
+record's reported counting variance is random counting noise plus a floor ``b`` that does not
+shrink with counts (``OperatorFit.variance_floor``). Consecutive readings of a line show how much
+of the floor changes from reading to reading (``noise.consecutive_excess``): each record's
+random error is its random counting variance plus that excess, and only what of ``b`` the
+excess leaves (``noise.shared_floor``) is carried as an error every record shares. The random
+error is each record's measurement-error variance in the kriging system and the floor of the
+variogram's nugget (``fit_variogram``'s ``nugget_floor``): the nugget of raw records holds that
+noise, which the error variance already carries, and counting it twice would smooth the grid
+twice. The kriged surface is the noise-free signal (the nugget filtered).
 
 Each cell carries these uncertainties beside the estimate:
 - ``kriging_sigma``: the model's uncertainty of the signal there, short-range geology and the
@@ -22,17 +24,18 @@ Each cell carries these uncertainties beside the estimate:
   flight levels (``as_flown_spread``): omega's estimate, or the upper end of its 68% interval
   (about one sigma) where the estimate is zero, the same basis for every quantity. Where flight
   levels cannot be identified the layer is missing, with the reason;
-- ``floor_sigma``: the counting-sigma floor, shared by every record, carried through the weights;
+- ``floor_sigma``: what of the counting-sigma floor the excess leaves (``noise.shared_floor``),
+  shared by every record, carried through the weights;
 - ``total_sigma``: the root of the sum of the squares of ``kriging_sigma``, ``level_sigma`` and
   ``floor_sigma``, which are separate errors; missing where ``level_sigma`` is. It is cautious: the
   variogram of values that are partly unlevelled already holds some of the level variance, and
   the level sigma adds it again. Leaving lines out measures how cautious
   (``rms_error_over_total_sigma``). It is the uncertainty of an absolute value;
 - ``anomaly_sigma``: ``kriging_sigma`` and ``level_sigma`` combined, without the floor; missing
-  where ``level_sigma`` is. The floor is one error shared by every record of a block, so it moves
-  the whole block's surface together and cancels when one place is compared with another. This
-  is the uncertainty that judges whether a place stands out from its surroundings; where it
-  dominates (eU, eTh on the 2026 Artsat survey) the total would hide anomalies the data resolve.
+  where ``level_sigma`` is. The shared floor is one error common to every record of a block, so
+  it moves the whole block's surface together and cancels when one place is compared with
+  another. This is the uncertainty that judges whether a place stands out from its
+  surroundings.
 The height coefficient's uncertainty and the calibration's are common to the whole survey and
 stay in the corrections ledger, not in the grids.
 
@@ -58,6 +61,7 @@ import pandas as pd
 import shapely
 
 from mining_pipeline.core import geostatistics, survey_lines
+from mining_pipeline.core.radiometrics import noise
 from mining_pipeline.core.radiometrics.contracts import RadiometricSettings
 
 #: Gridded quantity -> (levelled record column, unit).
@@ -222,10 +226,11 @@ def cell_owners(reach: gpd.GeoDataFrame, x: np.ndarray, y: np.ndarray) -> np.nda
 
 
 def fit_model(xy, values, random_variance, settings: RadiometricSettings, rng):
-    """The block's covariance model for a quantity, the random counting variance below its nugget.
+    """The block's covariance model for a quantity, the records' random error below its nugget.
 
-    The fitted nugget is held at or above the records' mean random counting variance
-    (``fit_variogram``'s ``nugget_floor``) and the model keeps what lies above it.
+    The fitted nugget is held at or above the records' mean random error variance, their random
+    counting variance and the consecutive readings' excess (``fit_variogram``'s
+    ``nugget_floor``), and the model keeps what lies above it.
     """
 
     picked = rng.choice(
@@ -247,7 +252,7 @@ def fit_model(xy, values, random_variance, settings: RadiometricSettings, rng):
         "sill": fitted.sill,
         "range_m": fitted.range_m,
         "nugget_fitted": fitted.nugget,
-        "mean_random_counting_variance": floor,
+        "mean_random_error_variance": floor,
         "nugget_floor_binds": bool(fitted.nugget <= floor * (1 + 1e-6) + 1e-12),
         "nugget": model.nugget,
         "variogram_records": len(picked),
@@ -498,6 +503,57 @@ def median_relative_sigmas(layers: dict[str, np.ndarray]) -> dict[str, float | N
     return out
 
 
+@dataclass(frozen=True)
+class BlockErrors:
+    """A block's usable records of one grid column and their errors (``core/radiometrics/noise``).
+
+    ``usable`` marks them among the records given; ``random_variance`` is each record's random
+    counting variance plus the block's consecutive excess, and ``shared_floor`` what of the
+    reported floor the excess leaves.
+    """
+
+    records: pd.DataFrame
+    usable: np.ndarray
+    values: np.ndarray
+    reported_floor: np.ndarray
+    counting_variance: np.ndarray
+    excess: noise.Excess
+    shared_floor: np.ndarray
+
+    @property
+    def random_variance(self) -> np.ndarray:
+        return self.counting_variance + self.excess.variance
+
+
+def block_errors(part: pd.DataFrame, column: str) -> BlockErrors:
+    """The errors of one block's records of ``column``, as the kriging uses them."""
+
+    values = part[column].to_numpy(dtype=float)
+    counting = part[f"{column}_sigma_counting"].to_numpy(dtype=float)
+    floor = part[f"{column}_sigma_counting_floor"].to_numpy(dtype=float)
+    usable = np.isfinite(values) & np.isfinite(counting) & np.isfinite(floor)
+    kept = part[usable]
+    values, floor = values[usable], floor[usable]
+    counting_variance = np.maximum(counting[usable] ** 2 - floor**2, 0.0)
+    excess = noise.consecutive_excess(
+        kept.line_id,
+        kept.centre_time_ms,
+        values,
+        np.sqrt(counting_variance),
+        x=kept.x,
+        y=kept.y,
+    )
+    return BlockErrors(
+        kept,
+        usable,
+        values,
+        floor,
+        counting_variance,
+        excess,
+        noise.shared_floor(floor, excess.variance),
+    )
+
+
 def grid(
     records: pd.DataFrame,
     lines,
@@ -561,28 +617,27 @@ def grid(
             "quantities": {},
         }
         for quantity, (column, unit) in quantities.items():
-            values = part[column].to_numpy(dtype=float)
-            counting = part[f"{column}_sigma_counting"].to_numpy(dtype=float)
-            floor = part[f"{column}_sigma_counting_floor"].to_numpy(dtype=float)
-            usable = np.isfinite(values) & np.isfinite(counting) & np.isfinite(floor)
-            count = int(usable.sum())
+            errors = block_errors(part, column)
+            count = len(errors.values)
             if count < settings.grid_min_records:
                 report["quantities"][quantity] = {
                     "gridded": False,
                     "reason": f"{count} usable records, fewer than {settings.grid_min_records}",
                 }
                 continue
-            kept = part[usable]
+            kept = errors.records
             xy = kept[["x", "y"]].to_numpy(dtype=float)
-            values, floor = values[usable], floor[usable]
-            random_variance = np.maximum(counting[usable] ** 2 - floor**2, 0.0)
+            values, reported_floor = errors.values, errors.reported_floor
+            counting_variance, excess = errors.counting_variance, errors.excess
+            random_variance = errors.random_variance
+            floor = errors.shared_floor
             try:
                 model, fitted = fit_model(xy, values, random_variance, settings, rng)
             except ValueError as error:
                 report["quantities"][quantity] = {"gridded": False, "reason": str(error)}
                 continue
             propagate = {
-                "counting": (np.sqrt(random_variance), None),
+                "counting": (np.sqrt(counting_variance), None),
                 "floor": (floor, np.zeros(len(values), dtype=int)),
             }
             base = quantity.removesuffix("_unlevelled")
@@ -626,6 +681,8 @@ def grid(
                 "model": fitted,
                 "level_sigma_basis": level_basis,
                 "median_floor_sigma": float(np.median(floor)),
+                "median_reported_floor_sigma": float(np.median(reported_floor)),
+                "consecutive_excess": excess.report["survey"],
             }
             if settings.grid_validation and quantity in GRIDDED:
                 entry["validation"] = _validation(

@@ -281,10 +281,17 @@ def survey_flight(
     frame["recording"] = name
     frame["export"] = name[:8]
     frame["centre_time_ms"] = start_ms + 3000.0 * np.arange(len(frame))
+    # Readings of three one-second spectra, 12 m apart on the legs: 4 m/s.
+    frame["spectra_in_window"] = 3
+    frame["horizontal_speed_m_s"] = np.where(frame.qc_speed, 4.0, 0.0)
+    frame["along_track_m"] = np.concatenate(
+        [[0.0], np.cumsum(np.hypot(np.diff(frame.x), np.diff(frame.y)))]
+    )
     frame["qc_position"] = True
     frame["clearance_m"] = 30.0
     frame["accepted"] = frame.qc_speed
     frame["footprint_clearance_m"] = 30.0
+    frame["equivalent_clearance_m"] = 30.0
     frame["air_density_kg_m3"] = 0.95
     # A smooth ground field, scaled by the flight's level, with counting noise.
     field = 1 + 0.1 * np.sin(frame.x / 150.0) * np.cos(frame.y / 170.0)
