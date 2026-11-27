@@ -29,12 +29,15 @@ __all__ = [
     "FEATURE_GROUPS",
     "TRACE_COLOUR",
     "assemblage_status",
+    "element_ranges",
     "hole_rows",
     "layers",
     "level_colours",
     "lithology_colours",
+    "lithology_column",
     "lithology_labels",
     "lithology_names",
+    "rock_class_column",
 ]
 
 #: A hole's trace and collar, dark so every class colour beside it reads.
@@ -95,6 +98,62 @@ def lithology_colours(names: Sequence[str]) -> dict[str, str]:
     palette = color_ramps.categorical_colours(20)
     light_first = [*palette[1::2], *palette[0::2]]
     return {name: light_first[i % len(light_first)] for i, name in enumerate(names)}
+
+
+# ---- columns --------------------------------------------------------------------------------
+def lithology_column(axes, geology: pd.DataFrame, names: list[str], length: float) -> list:
+    """A hole's logged intervals in their lithology's colour, each named where it is long
+    enough; returns the legend's patches."""
+
+    from matplotlib.patches import Patch
+
+    labels = lithology_labels(geology)
+    colours = lithology_colours(names)
+    for (start, end), label in zip(
+        geology[["from_m", "to_m"]].to_numpy(float), labels, strict=True
+    ):
+        name = label or "unrecorded"
+        axes.fill_between([0, 1], start, end, color=colours[name], ec="black", lw=0.25)
+        if end - start >= length / 40:
+            axes.text(0.03, (start + end) / 2, map_sheets.shortened(name, 34), fontsize=5,
+                      va="center", clip_on=True)  # fmt: skip
+    axes.set_xlim(0, 1)
+    axes.set_xticks([])
+    axes.set_title("Logged lithology", fontsize=7)
+    return [Patch(fc=colour, ec="black", lw=0.25, label=map_sheets.shortened(name, 40))
+            for name, colour in colours.items()]  # fmt: skip
+
+
+def rock_class_column(axes, classified: pd.DataFrame, colours: dict[str, str]) -> None:
+    """Each composite's rock class read from core pXRF chemistry in its colour, the bar's
+    width its probability."""
+
+    for row in classified.to_dict("records"):
+        name = str(row["rock_class"])
+        axes.fill_betweenx([row["from_m"], row["to_m"]], 0, finite_float(row.get(f"p_{name}")),
+                           color=colours.get(name, "white"), lw=0)  # fmt: skip
+    axes.set_xlim(0, 1)
+    axes.set_xticks([0, 0.5, 1], ["0", "0.5", "1"])
+    axes.tick_params(axis="x", labelsize=5)
+    axes.set_title("Rock class\n(core pXRF)", fontsize=6.5)
+
+
+def element_ranges(composites: pd.DataFrame, elements) -> dict[str, tuple[float, float]]:
+    """Each element's stretch over every hole, so one element reads alike on every strip log."""
+
+    ranges = {}
+    for element in elements:
+        rows = composites[composites.element == element] if len(composites) else composites
+        if rows.empty:
+            continue
+        detected = rows[rows.censored.to_numpy(float) < 1.0].value_ppm.to_numpy(float)
+        detected = detected[np.isfinite(detected) & (detected > 0)]
+        if not len(detected):
+            continue
+        low = max(float(np.percentile(detected, 1)), float(detected.min()))
+        high = float(np.percentile(detected, 99.5))
+        ranges[element] = (low, high if high > low * 1.5 else low * 10.0)
+    return ranges
 
 
 # ---- layers ----------------------------------------------------------------------------------
