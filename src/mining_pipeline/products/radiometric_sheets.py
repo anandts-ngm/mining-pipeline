@@ -46,10 +46,10 @@ class Sheet:
     """One map sheet: a grid of ``values`` on the shared colour scale, or an RGBA ``image``.
 
     ``extent`` (west, east, south, north) defaults to the gamma-ray grids' frame; ``signed``
-    draws the values on the diverging scale symmetric about zero, and ``centre`` on the diverging
-    scale centred on that value (a ratio about one); ``caveat`` replaces ``RELATIVE_VALUES``;
-    ``legend`` lists an image's colour channels in place of a colour bar. ``label`` replaces the
-    quantity's title and ``reach_label`` names the outline drawn around the values.
+    draws the values on the diverging scale symmetric about zero; ``caveat`` replaces
+    ``RELATIVE_VALUES``; ``legend`` lists an image's colour channels in place of a colour bar.
+    ``label`` replaces the quantity's title and ``reach_label`` names the outline drawn around the
+    values.
     """
 
     name: str
@@ -62,7 +62,6 @@ class Sheet:
     caveat: str = RELATIVE_VALUES
     legend: list[tuple[str, str]] = field(default_factory=list)
     label: str | None = None
-    centre: float | None = None
     reach_label: str = "Gridded reach of the flown blocks"
 
 
@@ -259,13 +258,10 @@ def _render(
         colours = sheet.image.copy()
     else:
         colour_scale = color_ramps.resolve_scale(
-            color_ramps.QuantityStyle(sheet.name, "diverging", "centred", sheet.unit or "ratio")
-            if sheet.centre is not None
-            else color_ramps.quantity_style(
+            color_ramps.quantity_style(
                 sheet.name, unit=sheet.unit, signed=True if sheet.signed else None
             ),
             sheet.values,
-            center=sheet.centre,
         )
         colours = color_ramps.colourize(sheet.values, colour_scale)
         stretch = colour_scale.limits_basis

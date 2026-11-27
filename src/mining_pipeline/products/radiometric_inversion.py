@@ -223,15 +223,17 @@ def write_inversion_sheets(
             if not np.isfinite(values).any():
                 continue
             layer_title, unit, ratio = LAYER_TITLES[layer]
+            # A diverging palette is drawn only about zero (``color_ramps.QuantityStyle``), so a
+            # ratio about one is drawn as its percentage difference from one.
             sheet = Sheet(
                 quantity,
-                unit or quantity_unit,
+                "% difference" if ratio else unit or quantity_unit,
                 layer_notes(quantity, layer, entry, attenuation, tag),
-                values=values,
+                values=100.0 * (values - 1.0) if ratio else values,
                 extent=array_extent,
+                signed=ratio,
                 caveat=f"{DOES_NOT} Calibration unverified.",
                 label=f"{QUANTITY_TITLES[quantity]}: {layer_title}",
-                centre=1.0 if ratio else None,
                 reach_label="Published reach (the Stage 2 grids' reach)",
             )
             sheets.append(
