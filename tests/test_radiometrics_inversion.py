@@ -437,6 +437,8 @@ def _climbs(pads, *, mu, start_ms):
                     "y": y,
                     "clearance_m": heights,
                     "air_density_kg_m3": 0.95,
+                    "horizontal_speed_m_s": 0.0,
+                    "along_track_m": 0.0,
                     "accepted": False,
                     "k40_bq_kg": value * 313.0 * ratio,
                     "k40_sigma_bq_kg": 0.02 * value * 313.0,
@@ -480,6 +482,14 @@ def surveyed(tmp_path_factory):
     )
     records = pd.concat([records, climbs], ignore_index=True)
     records["accepted"] = records.accepted.fillna(False).astype(bool)
+    # The receiver reads 3 m above the detector, with a metre of noise between readings.
+    records["orthometric_height_m"] = (
+        1800.0
+        + 0.05 * records.x
+        + records.clearance_m
+        + 3.0
+        + np.random.default_rng(7).normal(0.0, 1.0, len(records))
+    )
     # Terrain in decimetres with a 0.1 scale, as GEDTM30 stores it.
     folder = tmp_path_factory.mktemp("terrain")
     dem = folder / "dem.tif"
@@ -574,6 +584,104 @@ def test_the_inversion_layers_are_written_and_drawn(surveyed, tmp_path):
     )
     assert {path.stem.rsplit("_", 1)[-1] for path in sheets} >= {"estimate", "effect", "after"}
     assert all(path.stat().st_size > 10_000 for path in sheets)
+
+
+def _one_flight(readings=200, *, seed=0):
+    """A flight east along y = 0 at 4 m/s over a gentle ridge, readings 3 s and 12 m apart."""
+
+    rng = np.random.default_rng(seed)
+    x = 12.0 * np.arange(readings)
+    frame = tk.frame_around(x, np.zeros(readings), CELL, 100.0)
+    cx, _cy = frame.centres()
+    relief = 1800.0 + 20.0 * np.sin(cx / 400.0)
+    ground = tk.surface(frame, relief, np.ones(relief.shape, dtype=bool))
+    terrain = ground.sample(x, np.zeros(readings))
+    # The detector flies a smooth path about 30 m up; the laser sees it with 1.5 m of jitter.
+    truth = terrain + 30.0 + 3.0 * np.sin(x / 700.0)
+    records = pd.DataFrame(
+        {
+            "recording": "F1",
+            "centre_time_ms": 3000.0 * np.arange(readings),
+            "x": x,
+            "y": 0.0,
+            "along_track_m": x,
+            "horizontal_speed_m_s": 4.0,
+            "heading_deg": 90.0,
+            "spectra_in_window": 3,
+            "clearance_m": truth - terrain + rng.normal(0.0, 1.5, readings),
+        }
+    )
+    return records, ground, truth, rng
+
+
+def test_the_gnss_height_keeps_its_shape_and_takes_its_level_from_terrain_and_laser():
+    records, ground, truth, rng = _one_flight()
+    x = records.x.to_numpy()
+    # The receiver reads 4 m high, drifts by 6 m over the flight, has 0.2 m of noise and one
+    # spike.
+    gnss = truth + 4.0 + 6.0 * x / x.max() + rng.normal(0.0, 0.2, len(x))
+    gnss[50] += 80.0
+    records["orthometric_height_m"] = gnss
+    settings = RadiometricSettings(inversion_detector_height="gnss")
+
+    heights = inversion.detector_elevation(records, ground, settings, records.index)
+
+    inner = slice(10, -10)
+    error = heights.elevation.to_numpy() - truth
+    laser_error = ground.sample(x, records.y.to_numpy()) + records.clearance_m.to_numpy() - truth
+    # The drift and the receiver's offset are taken out over the footprint, and the laser's
+    # jitter averaged over its nine readings (to about a third); the spike is screened and the
+    # track mean stands in for it.
+    rms = float(np.sqrt(np.mean(error[inner] ** 2)))
+    assert rms < 0.7 and rms < 0.45 * float(np.sqrt(np.mean(laser_error[inner] ** 2)))
+    assert heights.report["gnss"]["screened_spikes"] == 1
+    assert heights.report["gnss"]["track_mean_stand_ins"] == 1
+    track = inversion.detector_elevation(
+        records, ground, RadiometricSettings(inversion_detector_height="track_mean"), records.index
+    )
+    assert track.report["model"] == "track_mean" and "gnss" not in track.report
+    with pytest.raises(ValueError, match="GNSS heights"):
+        inversion.detector_elevation(
+            records.drop(columns="orthometric_height_m"), ground, settings, records.index
+        )
+
+
+def test_a_reading_is_taken_at_its_three_spectra_along_the_track():
+    records, ground, truth, _rng = _one_flight(20)
+    elevation = pd.Series(truth, index=records.index)
+    readings = records.iloc[[5, 6]].assign(heading_deg=[90.0, 0.0])
+
+    x, y, z = inversion.track_positions(readings, records, elevation)
+
+    # At 4 m/s the spectra one second either side of the centre sit 4 m along the heading.
+    assert x[0] == pytest.approx(records.x.iloc[5] + np.array([-4.0, 0.0, 4.0]))
+    assert y[0] == pytest.approx(np.zeros(3))
+    assert y[1] == pytest.approx(np.array([-4.0, 0.0, 4.0]))
+    # The elevation is the record's own at the centre and interpolated in time either side.
+    assert z[0, 1] == pytest.approx(truth[5])
+    assert z[0, 2] == pytest.approx(truth[5] + (truth[6] - truth[5]) / 3)
+
+
+def test_a_reading_of_several_positions_is_the_mean_of_their_rows():
+    frame = tk.frame_around(np.array([0.0]), np.array([0.0]), CELL, 240.0)
+    cx, cy = frame.centres()
+    # A ridge across the track, so some cells hide from one position and not another.
+    relief = 40.0 * np.exp(-(((cx - 60.0) / 30.0) ** 2))
+    ground = tk.surface(frame, relief, np.ones(relief.shape, dtype=bool))
+    x, y = np.array([[-40.0, 0.0, 40.0]]), np.zeros((1, 3))
+    z = ground.sample(x, y) + 25.0
+
+    def kernel(*position):
+        return tk.kernel(ground, *position, mu_per_m=MU, radius_m=200.0, calibration_height_m=0.8)
+
+    together = kernel(x, y, z)
+    apart = kernel(x.ravel(), y.ravel(), z.ravel())
+
+    mean = np.asarray(apart.matrices[0].mean(axis=0)).ravel()
+    assert np.asarray(together.matrices[0].todense()).ravel() == pytest.approx(mean, abs=1e-15)
+    # Cells within the radius of any position are in the row: more than any one position sees.
+    assert together.matrices[0].nnz > max(np.diff(apart.matrices[0].indptr))
+    assert 0 < together.hidden_share == pytest.approx(apart.hidden_share)
 
 
 def test_kernel_matrices_are_sparse_rows_of_cells_within_the_radius():

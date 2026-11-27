@@ -308,20 +308,51 @@ def _visible(grid, west, north, cell, xc, yc, zc, xd, yd, zd, tolerance):
     return True
 
 
+@numba.njit(cache=True)
+def _window(x, y, i, west, north, cell, radius, rows, columns):
+    """The rows and columns of the cells that may lie within ``radius`` of any of reading
+    ``i``'s positions."""
+
+    low_x = x[i, 0]
+    high_x = x[i, 0]
+    low_y = y[i, 0]
+    high_y = y[i, 0]
+    for s in range(1, x.shape[1]):
+        low_x = min(low_x, x[i, s])
+        high_x = max(high_x, x[i, s])
+        low_y = min(low_y, y[i, s])
+        high_y = max(high_y, y[i, s])
+    first_column = max(int(math.floor((low_x - radius - west) / cell)), 0)
+    last_column = min(int(math.floor((high_x + radius - west) / cell)) + 1, columns)
+    first_row = max(int(math.floor((north - high_y - radius) / cell)), 0)
+    last_row = min(int(math.floor((north - low_y + radius) / cell)) + 1, rows)
+    return first_row, last_row, first_column, last_column
+
+
+@numba.njit(cache=True)
+def _near(x, y, i, xc, yc, radius):
+    """Whether a cell centre lies within ``radius`` of any of reading ``i``'s positions."""
+
+    for s in range(x.shape[1]):
+        if (xc - x[i, s]) ** 2 + (yc - y[i, s]) ** 2 <= radius * radius:
+            return True
+    return False
+
+
 @numba.njit(parallel=True, cache=True)
 def _count(x, y, west, north, cell, number, radius):
     rows, columns = number.shape
-    reach = int(math.ceil(radius / cell)) + 1
-    counts = np.zeros(len(x), dtype=np.int64)
-    for i in _prange(len(x)):
-        column0 = int(math.floor((x[i] - west) / cell))
-        row0 = int(math.floor((north - y[i]) / cell))
+    counts = np.zeros(x.shape[0], dtype=np.int64)
+    for i in _prange(x.shape[0]):
+        first_row, last_row, first_column, last_column = _window(
+            x, y, i, west, north, cell, radius, rows, columns
+        )
         found = 0
-        for row in range(max(row0 - reach, 0), min(row0 + reach + 1, rows)):
-            dy = north - (row + 0.5) * cell - y[i]
-            for column in range(max(column0 - reach, 0), min(column0 + reach + 1, columns)):
-                dx = west + (column + 0.5) * cell - x[i]
-                if dx * dx + dy * dy <= radius * radius and number[row, column] >= 0:
+        for row in range(first_row, last_row):
+            yc = north - (row + 0.5) * cell
+            for column in range(first_column, last_column):
+                xc = west + (column + 0.5) * cell
+                if number[row, column] >= 0 and _near(x, y, i, xc, yc, radius):
                     found += 1
         counts[i] = found
     return counts
@@ -347,73 +378,87 @@ def _fill(
     offsets,
     columns_out,
     values_out,
+    pairs_out,
     hidden_out,
+    facing_away_out,
     hidden_weight_out,
     weight_out,
 ):
     rows, columns = number.shape
-    reach = int(math.ceil(radius / cell)) + 1
     area = cell * cell
-    for i in _prange(len(x)):
+    positions = x.shape[1]
+    for i in _prange(x.shape[0]):
+        first_row, last_row, first_column, last_column = _window(
+            x, y, i, west, north, cell, radius, rows, columns
+        )
         position = offsets[i]
-        column0 = int(math.floor((x[i] - west) / cell))
-        row0 = int(math.floor((north - y[i]) / cell))
-        hidden = 0
-        hidden_weight = 0.0
-        weight = 0.0
-        for row in range(max(row0 - reach, 0), min(row0 + reach + 1, rows)):
+        part = np.zeros(len(mu))
+        for row in range(first_row, last_row):
             yc = north - (row + 0.5) * cell
-            for column in range(max(column0 - reach, 0), min(column0 + reach + 1, columns)):
+            for column in range(first_column, last_column):
                 xc = west + (column + 0.5) * cell
-                if (xc - x[i]) ** 2 + (yc - y[i]) ** 2 > radius * radius:
-                    continue
-                if number[row, column] < 0:
+                if number[row, column] < 0 or not _near(x, y, i, xc, yc, radius):
                     continue
                 columns_out[position] = number[row, column]
                 zc = elevation[row, column]
                 gx = slope_x[row, column]
                 gy = slope_y[row, column]
-                vx = x[i] - xc
-                vy = y[i] - yc
-                vz = z[i] - zc
-                slant = math.sqrt(vx * vx + vy * vy + vz * vz)
-                seen = True
-                if occlusion:
-                    seen = _visible(
-                        elevation, west, north, cell, xc, yc, zc, x[i], y[i], z[i], tolerance
-                    )
-                if not seen:
-                    hidden += 1
-                if slant > 0:
-                    points = int(math.ceil(_SUBCELL_FACTOR * cell / slant))
-                    points = min(max(points, 1), _SUBCELL_MAX)
-                    for a in range(points):
-                        offset_x = ((a + 0.5) / points - 0.5) * cell
-                        for b in range(points):
-                            offset_y = ((b + 0.5) / points - 0.5) * cell
-                            px = vx - offset_x
-                            py = vy - offset_y
-                            pz = z[i] - (zc + gx * offset_x + gy * offset_y)
-                            facing = pz - gx * px - gy * py
-                            if facing <= 0:
-                                continue
-                            r = math.sqrt(px * px + py * py + pz * pz)
-                            base = facing / (r * r * r) * area / (points * points)
-                            for k in range(len(mu)):
-                                values_out[position, k] += base * math.exp(
-                                    -mu[k] * density_ratio[i] * r
-                                )
-                # A hidden facet's weight is measured, so the share of the signal the terrain
-                # hides is known, and then taken out of the kernel.
-                weight += values_out[position, 0]
-                if not seen:
-                    hidden_weight += values_out[position, 0]
+                # A reading sums spectra taken along the track; each of its positions sees the
+                # cells within the radius of it and adds its share of the reading.
+                for s in range(positions):
+                    vx = x[i, s] - xc
+                    vy = y[i, s] - yc
+                    if vx * vx + vy * vy > radius * radius:
+                        continue
+                    pairs_out[i] += 1
+                    vz = z[i, s] - zc
+                    slant = math.sqrt(vx * vx + vy * vy + vz * vz)
+                    seen = True
+                    if occlusion:
+                        seen = _visible(
+                            elevation,
+                            west,
+                            north,
+                            cell,
+                            xc,
+                            yc,
+                            zc,
+                            x[i, s],
+                            y[i, s],
+                            z[i, s],
+                            tolerance,
+                        )
                     for k in range(len(mu)):
-                        values_out[position, k] = 0.0
+                        part[k] = 0.0
+                    if slant > 0:
+                        points = int(math.ceil(_SUBCELL_FACTOR * cell / slant))
+                        points = min(max(points, 1), _SUBCELL_MAX)
+                        for a in range(points):
+                            offset_x = ((a + 0.5) / points - 0.5) * cell
+                            for b in range(points):
+                                offset_y = ((b + 0.5) / points - 0.5) * cell
+                                px = vx - offset_x
+                                py = vy - offset_y
+                                pz = z[i, s] - (zc + gx * offset_x + gy * offset_y)
+                                facing = pz - gx * px - gy * py
+                                if facing <= 0:
+                                    continue
+                                r = math.sqrt(px * px + py * py + pz * pz)
+                                base = facing / (r * r * r) * area / (points * points)
+                                for k in range(len(mu)):
+                                    part[k] += base * math.exp(-mu[k] * density_ratio[i] * r)
+                    # A hidden facet's weight is measured, so the share of the signal the
+                    # terrain hides is known, and then left out of the kernel.
+                    weight_out[i] += part[0] / positions
+                    if not seen:
+                        hidden_out[i] += 1
+                        hidden_weight_out[i] += part[0] / positions
+                    elif part[0] == 0.0:
+                        facing_away_out[i] += 1
+                    else:
+                        for k in range(len(mu)):
+                            values_out[position, k] += part[k] / positions
                 position += 1
-        hidden_out[i] = hidden
-        hidden_weight_out[i] = hidden_weight
-        weight_out[i] = weight
 
 
 @dataclass(frozen=True)
@@ -421,7 +466,7 @@ class Kernel:
     """One sparse sensitivity matrix per attenuation coefficient: readings by active cells."""
 
     matrices: tuple[sparse.csr_matrix, ...]
-    #: The share of (reading, cell) pairs within the radius hidden by terrain, and facing away.
+    #: The share of (position, cell) pairs within the radius hidden by terrain, and facing away.
     hidden_share: float
     facing_away_share: float
     #: Each reading's share of its unhidden kernel weight (first coefficient) that terrain hides.
@@ -443,15 +488,22 @@ def kernel(
 ) -> Kernel:
     """The sensitivity of each reading at ``(x, y, z)`` to every active cell within ``radius_m``.
 
-    ``mu_per_m`` is one or more effective attenuation coefficients at the reference air density;
-    a reading's own is scaled by ``density_ratio`` (its air density over the reference). Each
-    matrix is divided by its coefficient's flat-ground integral at ``calibration_height_m``.
+    ``x``, ``y`` and ``z`` hold one position per reading, or one row of positions per reading
+    (the spectra a reading sums, taken along the track): the reading's row is then the mean of
+    its positions' rows, over the cells within ``radius_m`` of any of them. ``mu_per_m`` is one
+    or more effective attenuation coefficients at the reference air density; a reading's own is
+    scaled by ``density_ratio`` (its air density over the reference). Each matrix is divided by
+    its coefficient's flat-ground integral at ``calibration_height_m``.
     """
 
-    x, y, z = (np.ascontiguousarray(value, dtype=float) for value in (x, y, z))
+    x, y, z = (
+        np.ascontiguousarray(np.asarray(value, dtype=float).reshape(len(value), -1))
+        for value in (x, y, z)
+    )
+    readings = x.shape[0]
     mu = np.atleast_1d(np.asarray(mu_per_m, dtype=float))
     ratio = (
-        np.ones(len(x))
+        np.ones(readings)
         if density_ratio is None
         else np.ascontiguousarray(density_ratio, dtype=float)
     )
@@ -461,9 +513,11 @@ def kernel(
     offsets = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
     columns = np.zeros(int(offsets[-1]), dtype=np.int64)
     values = np.zeros((int(offsets[-1]), len(mu)))
-    hidden = np.zeros(len(x), dtype=np.int64)
-    hidden_weight = np.zeros(len(x))
-    weight = np.zeros(len(x))
+    pairs = np.zeros(readings, dtype=np.int64)
+    hidden = np.zeros(readings, dtype=np.int64)
+    facing_away = np.zeros(readings, dtype=np.int64)
+    hidden_weight = np.zeros(readings)
+    weight = np.zeros(readings)
     _fill(
         x,
         y,
@@ -483,12 +537,13 @@ def kernel(
         offsets,
         columns,
         values,
+        pairs,
         hidden,
+        facing_away,
         hidden_weight,
         weight,
     )
-    pairs = max(int(offsets[-1]), 1)
-    seen_nothing = int(np.count_nonzero(values[:, 0] == 0)) - int(hidden.sum())
+    total = max(int(pairs.sum()), 1)
     matrices = []
     for index, coefficient in enumerate(mu):
         matrix = sparse.csr_matrix(
@@ -497,15 +552,15 @@ def kernel(
                 columns,
                 offsets,
             ),
-            shape=(len(x), ground.cells),
+            shape=(readings, ground.cells),
         )
         matrix.eliminate_zeros()
         matrices.append(matrix)
     return Kernel(
         tuple(matrices),
-        float(hidden.sum()) / pairs,
-        max(seen_nothing, 0) / pairs,
-        np.divide(hidden_weight, weight, out=np.zeros(len(x)), where=weight > 0),
+        float(hidden.sum()) / total,
+        float(facing_away.sum()) / total,
+        np.divide(hidden_weight, weight, out=np.zeros(readings), where=weight > 0),
     )
 
 

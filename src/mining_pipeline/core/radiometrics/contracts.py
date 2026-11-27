@@ -153,6 +153,13 @@ class RadiometricSettings(BaseModel):
     inversion_calibration_height_m: float = Field(default=0.8, gt=0)
     #: A facet is hidden when the terrain rises more than this above its line of sight.
     inversion_occlusion_tolerance_m: float = Field(default=0.5, ge=0)
+    #: The detector's elevation in the kernel (``inversion.detector_elevation``). ``track_mean``:
+    #: the terrain under each record plus its laser range, averaged along the track over
+    #: ``clearance_footprint_m`` among moving records, as the footprint clearance is. ``gnss``:
+    #: the receiver's orthometric height, spikes screened, plus its difference from the terrain
+    #: plus laser range averaged the same way. The laser range alone jitters by about 1.5 m
+    #: between readings that do not follow it.
+    inversion_detector_height: Literal["track_mean", "gnss"] = "gnss"
     #: The regularisation is second differences along both axes plus a weak pull towards the
     #: survey's median ground value; this length sets their balance (curvature governs features
     #: shorter than about 2 pi times it), so the pull matters only where readings are weak.

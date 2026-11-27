@@ -696,6 +696,178 @@ def readings(
     )
 
 
+#: GNSS heights further than this from the running median of this many records of their
+#: recording are spikes, not flight.
+_GNSS_SPIKE_M = 30.0
+_GNSS_MEDIAN_RECORDS = 9
+
+
+@dataclass(frozen=True)
+class DetectorHeights:
+    """Each record's detector elevation (``records``' index; NaN where none) and how it was
+    taken."""
+
+    elevation: pd.Series
+    report: dict
+
+
+def _screened_gnss(records: pd.DataFrame) -> np.ndarray:
+    """Orthometric heights with spikes, ``_GNSS_SPIKE_M`` from their recording's running median
+    of ``_GNSS_MEDIAN_RECORDS`` records, set missing."""
+
+    heights = records.orthometric_height_m.to_numpy(dtype=float).copy()
+    order = np.lexsort((records.centre_time_ms.to_numpy(), records.recording.astype(str)))
+    ordered = pd.Series(heights[order])
+    median = (
+        ordered.groupby(records.recording.astype(str).to_numpy()[order])
+        .transform(
+            lambda part: part.rolling(_GNSS_MEDIAN_RECORDS, center=True, min_periods=1).median()
+        )
+        .to_numpy()
+    )
+    spikes = np.zeros(len(heights), dtype=bool)
+    spikes[order] = np.abs(ordered.to_numpy() - median) > _GNSS_SPIKE_M
+    heights[spikes] = np.nan
+    return heights
+
+
+def detector_elevation(
+    records: pd.DataFrame,
+    ground: terrain_kernel.Surface,
+    settings: RadiometricSettings,
+    readings_index: pd.Index,
+) -> DetectorHeights:
+    """The detector's elevation at every record, by ``inversion_detector_height``.
+
+    The terrain under a record plus its laser range places the detector in the model's own
+    frame, but the laser range jitters by about 1.5 m from reading to reading while the
+    readings do not follow it. ``track_mean`` averages it along the track over the footprint
+    length, as the footprint clearance averages the laser range
+    (``corrections.along_track_mean``); over curved ground that average is biased. ``gnss``
+    takes the receiver's orthometric height, spikes screened, which is smooth, and adds its
+    difference from the terrain plus laser range averaged along the track over the same length:
+    the geoid, the antenna's offset, the receiver's drift and the terrain model's errors longer
+    than the footprint come from the terrain plus laser range, the shape within it from the
+    receiver. Where the receiver's height is screened out or missing, the track mean stands in.
+    Terrain is sampled only inside ``ground``'s frame. The report's spreads are over
+    ``readings_index``.
+    """
+
+    from mining_pipeline.core.radiometrics.corrections import along_track_mean
+
+    frame = ground.frame
+    x = records.x.to_numpy(dtype=float)
+    y = records.y.to_numpy(dtype=float)
+    inside = (
+        np.isfinite(x)
+        & np.isfinite(y)
+        & (x >= frame.west)
+        & (x <= frame.west + frame.columns * frame.cell_m)
+        & (y <= frame.north)
+        & (y >= frame.north - frame.rows * frame.cell_m)
+    )
+    terrain = np.full(len(records), np.nan)
+    terrain[inside] = ground.sample(x[inside], y[inside])
+    laser_top = terrain + records.clearance_m.to_numpy(dtype=float)
+
+    def along(values: np.ndarray) -> np.ndarray:
+        return along_track_mean(
+            records,
+            values,
+            settings.clearance_footprint_m,
+            min_speed_m_s=settings.speed_window_m_s[0],
+        )
+
+    track = along(laser_top)
+    chosen = records.index.get_indexer(readings_index)
+
+    def spread(values: np.ndarray) -> dict:
+        finite = values[chosen][np.isfinite(values[chosen])]
+        return (
+            {
+                "median_m": float(np.median(finite)),
+                "percentiles_5_95_m": [float(v) for v in np.percentile(finite, [5, 95])],
+            }
+            if finite.size
+            else {}
+        )
+
+    window = (
+        f"averaged along the track over {settings.clearance_footprint_m:g} m among records "
+        f"moving at {settings.speed_window_m_s[0]:g} m/s or faster"
+    )
+    report: dict = {
+        "model": settings.inversion_detector_height,
+        "track_mean": {
+            "basis": f"terrain under each record plus its laser range, {window}",
+            "minus_terrain_plus_laser": spread(track - laser_top),
+        },
+    }
+    elevation = track
+    if settings.inversion_detector_height == "gnss":
+        if "orthometric_height_m" not in records:
+            raise ValueError("inversion_detector_height gnss needs the records' GNSS heights")
+        gnss = _screened_gnss(records)
+        anchored = gnss + along(laser_top - gnss)
+        stand_in = ~np.isfinite(anchored)
+        elevation = np.where(stand_in, track, anchored)
+        report["gnss"] = {
+            "basis": "receiver orthometric height, spikes more than "
+            f"{_GNSS_SPIKE_M:g} m from the running median of {_GNSS_MEDIAN_RECORDS} records "
+            "screened out, plus its difference from the terrain plus laser range "
+            f"{window}; the track mean where it has none",
+            "screened_spikes": int(
+                np.count_nonzero(np.isfinite(records.orthometric_height_m) & ~np.isfinite(gnss))
+            ),
+            "track_mean_stand_ins": int(np.count_nonzero(stand_in[chosen])),
+            "receiver_minus_terrain_plus_laser": spread(gnss - laser_top),
+            "minus_terrain_plus_laser": spread(elevation - laser_top),
+            "minus_track_mean": spread(elevation - track),
+        }
+    return DetectorHeights(pd.Series(elevation, index=records.index), report)
+
+
+def track_positions(
+    frame: pd.DataFrame, records: pd.DataFrame, elevation: pd.Series
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Where the spectra each reading of ``frame`` sums were taken: three positions a reading.
+
+    A reading sits at the middle of the one-second spectra it sums (``records.analysis_records``),
+    so a reading of three spectra, as every Artsat reading is, was taken at its centre and one
+    second either side; other counts are taken as three positions over the same window. The
+    positions lie along the reading's heading at its speed. Their elevation is ``elevation``
+    (one per record of ``records``, ``detector_elevation``) interpolated in time along the
+    reading's recording. Returns x, y and z with one row per reading.
+    """
+
+    half_s = (
+        (frame.spectra_in_window.to_numpy(dtype=float) - 1) / 2
+        if "spectra_in_window" in frame
+        else np.ones(len(frame))
+    )
+    seconds = half_s[:, None] * np.array([-1.0, 0.0, 1.0])[None, :]
+    heading = np.radians(frame.heading_deg.to_numpy(dtype=float))
+    step = np.nan_to_num(frame.horizontal_speed_m_s.to_numpy(dtype=float))[:, None] * seconds
+    x = frame.x.to_numpy(dtype=float)[:, None] + np.nan_to_num(step * np.sin(heading)[:, None])
+    y = frame.y.to_numpy(dtype=float)[:, None] + np.nan_to_num(step * np.cos(heading)[:, None])
+    times = frame.centre_time_ms.to_numpy(dtype=float)[:, None] + 1000.0 * seconds
+    z = np.full(x.shape, np.nan)
+    own = elevation.reindex(records.index).to_numpy(dtype=float)
+    recordings = frame.recording.astype(str).to_numpy()
+    for recording, part in records.groupby(records.recording.astype(str), sort=False):
+        mine = recordings == recording
+        if not mine.any():
+            continue
+        position = records.index.get_indexer(part.index)
+        known = np.isfinite(own[position])
+        source_times = part.centre_time_ms.to_numpy(dtype=float)[known]
+        order = np.argsort(source_times)
+        if not order.size:
+            continue
+        z[mine] = np.interp(times[mine], source_times[order], own[position][known][order])
+    return x, y, z
+
+
 def line_folds(line_ids, folds: int, seed: int) -> np.ndarray:
     """Each reading's fold: whole lines are dealt to folds in a seeded random order."""
 
@@ -1151,6 +1323,18 @@ def invert_survey(
         rows.x, rows.y, settings.inversion_cell_m, radius + settings.inversion_cell_m
     )
     elevation = terrain_kernel.elevation_on_frame(dem_path, frame, epsg)
+    heights = detector_elevation(
+        records,
+        terrain_kernel.surface(frame, elevation, np.ones(elevation.shape, dtype=bool)),
+        settings,
+        rows.index,
+    )
+    positions = track_positions(rows, records, heights.elevation)
+    placed = np.all(np.isfinite(np.stack(positions)), axis=(0, 2))
+    if not placed.any():
+        raise ValueError("no accepted line reading has a detector elevation")
+    rows = rows[placed]
+    positions = tuple(values[placed] for values in positions)
     active = terrain_kernel.cells_within(frame, rows.x, rows.y, radius)
     ground = terrain_kernel.surface(frame, elevation, active)
     level = terrain_kernel.flat_surface(frame, active)
@@ -1161,7 +1345,6 @@ def invert_survey(
     say(f"inversion: {ground.cells} cells, {len(rows)} readings")
     layers: dict[str, dict[str, np.ndarray]] = {}
     quantities: dict[str, dict] = {}
-    kernel_report: dict = {}
     rng = np.random.default_rng(settings.seed)
     published_numbers = ground.number[published]
     probe_cells = np.zeros(ground.cells, dtype=bool)
@@ -1183,13 +1366,7 @@ def invert_survey(
         started = time.perf_counter()
         data = readings(rows, quantity, settings, variance_floors)
         frame_rows = data.frame
-        clearance = frame_rows.clearance_m.to_numpy(dtype=float)
-        footprint = frame_rows.footprint_clearance_m.to_numpy(dtype=float)
-        laser = np.isfinite(clearance)
-        detector_height = np.where(laser, clearance, footprint)
-        x = frame_rows.x.to_numpy(dtype=float)
-        y = frame_rows.y.to_numpy(dtype=float)
-        z = ground.sample(x, y) + detector_height
+        x, y, z = (values[rows.index.get_indexer(frame_rows.index)] for values in positions)
         ratio = frame_rows.air_density_kg_m3.to_numpy(dtype=float) / reference_density
         terrain = terrain_kernel.kernel(
             ground,
@@ -1206,7 +1383,7 @@ def invert_survey(
             level,
             x,
             y,
-            np.where(np.isfinite(footprint), footprint, clearance),
+            z - ground.sample(x, y),
             mu_per_m=mu,
             density_ratio=ratio,
             radius_m=radius,
@@ -1339,8 +1516,6 @@ def invert_survey(
                 "median_relative_fit_sigma": float(np.median(data.sigma / np.abs(data.observed))),
                 "consecutive_excess": data.excess,
                 "median_relative_floor_sigma": float(relative_floor),
-                "laser_clearance_records": int(laser.sum()),
-                "footprint_clearance_fallback_records": int((~laser).sum()),
             },
             "attenuation_mu_per_m": mu,
             "reference_model": reference,
@@ -1380,12 +1555,6 @@ def invert_survey(
             "take_off_spots": spot_check,
             "seconds": time.perf_counter() - started,
         }
-        if not kernel_report:
-            kernel_report = {
-                "detector_elevation": "terrain at the reading's position plus its laser clearance "
-                "(the footprint clearance where the laser had no valid range)",
-                "gnss_minus_detector_m": _gnss_check(frame_rows, z),
-            }
         say(f"inversion: {quantity} done in {time.perf_counter() - started:.0f} s")
     clock["total"] = time.perf_counter() - clock["start"]
     report = {
@@ -1406,8 +1575,11 @@ def invert_survey(
             f"the detector averaged over up to {terrain_kernel._SUBCELL_MAX} x "
             f"{terrain_kernel._SUBCELL_MAX} points",
             "occlusion_tolerance_m": settings.inversion_occlusion_tolerance_m,
-            "flat_earth_height": "footprint clearance (laser clearance where it has none)",
-            **kernel_report,
+            "positions": "three a reading, where the spectra it sums were taken: its centre and "
+            "its speed times one second either side along its heading",
+            "detector_elevation": heights.report,
+            "readings_without_detector_elevation": int(np.count_nonzero(~placed)),
+            "flat_earth_height": "each position's detector elevation less the terrain under it",
         },
         "attenuation": attenuation,
         "quantities": quantities,
@@ -1463,18 +1635,3 @@ def _spot_rule(inverted: dict[str, dict]) -> str | None:
         if rule:
             return rule
     return None
-
-
-def _gnss_check(frame_rows: pd.DataFrame, detector_z: np.ndarray) -> dict | None:
-    if "orthometric_height_m" not in frame_rows:
-        return None
-    difference = frame_rows.orthometric_height_m.to_numpy(dtype=float) - detector_z
-    finite = difference[np.isfinite(difference)]
-    if not finite.size:
-        return None
-    return {
-        "median": float(np.median(finite)),
-        "percentiles_5_95": [float(v) for v in np.percentile(finite, [5, 95])],
-        "basis": "receiver orthometric height less terrain plus laser; a diagnostic of the "
-        "terrain's level under the survey, not used",
-    }

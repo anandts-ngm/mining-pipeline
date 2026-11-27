@@ -141,6 +141,23 @@ def test_footprint_clearance_averages_out_a_gully_under_the_laser():
     assert np.nanmax(smoothed) < 32.0
 
 
+def test_any_column_is_averaged_along_the_track_as_the_clearance_is():
+    elevation = 1800.0 + 0.5 * np.arange(41)
+    elevation[20] += 15.0
+    table = _records(41, horizontal_speed_m_s=np.r_[0.0, np.full(40, 4.0)])
+
+    averaged = corrections.along_track_mean(table, elevation, 100.0, min_speed_m_s=2.0)
+
+    # Nine records within 50 m either side; the stopped first record has none and lends none.
+    assert np.isnan(averaged[0])
+    assert averaged[20] == pytest.approx(np.mean(elevation[16:25]))
+    assert averaged[2] == pytest.approx(np.mean(elevation[1:7]))
+    assert corrections.footprint_clearance(table, 100.0, min_speed_m_s=2.0) == pytest.approx(
+        corrections.along_track_mean(table, table.clearance_m, 100.0, min_speed_m_s=2.0),
+        nan_ok=True,
+    )
+
+
 def test_repeated_passes_and_climbs_recover_a_known_response():
     rng = np.random.default_rng(4)
     mu = 0.008
