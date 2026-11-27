@@ -564,6 +564,85 @@ def kernel(
     )
 
 
+#: The attenuations at which the repeated passes' kernel row sums are computed (one kernel build
+#: takes them all); ln(row sum) is interpolated linearly in ln mu between them.
+PASS_MU_GRID = tuple(float(value) for value in np.geomspace(2e-4, 2e-2, 25))
+
+
+def fit_cell_attenuation(
+    row_sums: np.ndarray,
+    log_values: np.ndarray,
+    cells,
+    *,
+    mu_grid=PASS_MU_GRID,
+    samples: int,
+    seed: int,
+) -> dict:
+    """The effective attenuation that makes the kernel follow readings repeated over ground cells.
+
+    ``row_sums`` holds each reading's kernel row sum (its response to uniform ground of unit
+    value) at every ``mu_grid`` value. Readings of one cell share their ground, so with each
+    cell's level free the differences of ``log_values`` within a cell are what the kernel must
+    reproduce: the change of each reading's height and of the ground it sees. The fit
+    minimises the within-cell squared residual of ``log_values - ln(row sum)`` over ``ln mu``
+    inside the grid; a 5-95% interval comes from resampling cells.
+    """
+
+    from scipy.optimize import minimize_scalar
+
+    grid = np.log(np.asarray(mu_grid, dtype=float))
+    log_sums = np.log(np.asarray(row_sums, dtype=float))
+    log_values = np.asarray(log_values, dtype=float)
+    labels, groups = np.unique(np.asarray(cells).astype(str), return_inverse=True)
+
+    def modelled(log_mu: float) -> np.ndarray:
+        place = float(np.interp(log_mu, grid, np.arange(len(grid))))
+        low = min(int(place), len(grid) - 2)
+        weight = place - low
+        return (1 - weight) * log_sums[:, low] + weight * log_sums[:, low + 1]
+
+    def centred(values: np.ndarray, index: np.ndarray, local: np.ndarray) -> np.ndarray:
+        sums = np.bincount(local, weights=values[index], minlength=len(labels))
+        sizes = np.bincount(local, minlength=len(labels))
+        return values[index] - (sums / np.maximum(sizes, 1))[local]
+
+    def fit(index: np.ndarray, local: np.ndarray) -> float:
+        result = minimize_scalar(
+            lambda log_mu: float(np.sum(centred(log_values - modelled(log_mu), index, local) ** 2)),
+            bounds=(grid[0], grid[-1]),
+            method="bounded",
+            options={"xatol": 1e-4},
+        )
+        return math.exp(float(result.x))
+
+    everything = np.arange(len(log_values))
+    mu = fit(everything, groups)
+    rng = np.random.default_rng(seed)
+    members = [np.flatnonzero(groups == label) for label in range(len(labels))]
+    draws = []
+    for _ in range(samples):
+        picked = rng.integers(0, len(labels), len(labels))
+        index = np.concatenate([members[label] for label in picked])
+        # Each drawn cell is its own group, so a cell drawn twice keeps two levels.
+        local = np.repeat(np.arange(len(picked)), [len(members[label]) for label in picked])
+        draws.append(fit(index, local))
+    spread = centred(log_values, everything, groups)
+    residual = centred(log_values - modelled(math.log(mu)), everything, groups)
+    return {
+        "mu_per_m": mu,
+        "interval": [float(np.percentile(draws, 5)), float(np.percentile(draws, 95))]
+        if draws
+        else [None, None],
+        "cells": len(labels),
+        "records": len(log_values),
+        "at_grid_edge": bool(math.log(mu) <= grid[0] + 1e-3 or math.log(mu) >= grid[-1] - 1e-3),
+        "within_cell_variance_explained": float(1 - np.sum(residual**2) / np.sum(spread**2))
+        if np.sum(spread**2) > 0
+        else None,
+        "residual_rms_ln": float(np.sqrt(np.mean(residual**2))),
+    }
+
+
 def calibrate_attenuation(
     climb_records: pd.DataFrame,
     column: str,
@@ -576,16 +655,19 @@ def calibrate_attenuation(
     samples: int,
     seed: int,
     bounds: tuple[float, float] = (1e-5, 0.05),
+    levels_at: float | None = None,
 ) -> dict:
     """The effective attenuation that makes the flat-ground kernel follow the climbs.
 
     Each climb's readings within ``window_m`` (laser clearance) are compared with the flat-ground
     response at their clearance and air density, relative to the calibration height. Every climb
     keeps its own level (the mean log residual), so only the shape of the response with height
-    fits ``mu``; a 5-95% interval comes from resampling climbs. The level is reported against the
+    fits ``mu``; a 5-95% interval comes from resampling climbs. The level, at ``levels_at`` (the
+    attenuation the inversion applies) or else at the fitted ``mu``, is reported against the
     climb's on-ground reading as ``ln(surroundings / pad)``: the ground the detector sees from
-    the air against the few metres of pad it sees on the ground. Its spread over climbs is the
-    pad-to-surroundings spread that judges the take-off spots.
+    the air against the few metres of pad it sees on the ground. Each climb's value is listed
+    with its pad's position (``pads``), and its spread over climbs is the pad-to-surroundings
+    spread that judges the take-off spots.
     """
 
     from scipy.optimize import minimize_scalar
@@ -646,9 +728,19 @@ def calibrate_attenuation(
         picked = rng.integers(0, len(labels), len(labels))
         index = np.concatenate([members[label] for label in picked])
         draws.append(fit(index))
-    left, level = residual(mu, everything)
+    left, _level = residual(mu, everything)
+    _left, level = residual(levels_at or mu, everything)
     first = np.array([member[0] for member in members])
     pad = level - ground[first]
+    pads = [
+        {
+            "climb": str(label),
+            "x": float(np.median(inside.x.to_numpy(dtype=float)[member])),
+            "y": float(np.median(inside.y.to_numpy(dtype=float)[member])),
+            "ln_surroundings_over_pad": float(value),
+        }
+        for label, member, value in zip(labels, members, pad, strict=True)
+    ]
     sizes = np.array([len(member) for member in members])
     bins = []
     for low, high in ((8, 12), (12, 18), (18, 24), (24, 30), (30, 40), (40, 60)):
@@ -702,8 +794,10 @@ def calibrate_attenuation(
             "median_ratio": float(np.exp(np.median(pad))),
             "spread_ln": float(np.std(pad, ddof=1)) if len(pad) > 1 else None,
             "climbs_with_at_least_three_records": int(np.sum(sizes >= 3)),
-            "basis": "each climb's level from the kernel fit against its on-ground reading, "
-            "ln(surroundings / pad)",
+            "levels_at_mu_per_m": float(levels_at or mu),
+            "basis": "each climb's level from the kernel at the attenuation given against its "
+            "on-ground reading, ln(surroundings / pad)",
         },
+        "pads": pads,
         "bins": bins,
     }

@@ -110,7 +110,7 @@ def _within_cell(values: np.ndarray, groups: np.ndarray) -> np.ndarray:
     return (frame.v - frame.groupby("g").v.transform("mean")).to_numpy()
 
 
-def repeated_pass_fit(
+def qualifying_cells(
     records: pd.DataFrame,
     value: str,
     *,
@@ -118,16 +118,15 @@ def repeated_pass_fit(
     min_records: int,
     min_passes: int,
     min_spread_m: float,
-    samples: int,
-    seed: int,
-) -> dict:
-    """The response of log value to footprint clearance (``equivalent_clearance_m``) within ground cells.
+) -> pd.DataFrame:
+    """The records of the ground cells crossed often enough to measure the height response.
 
-    Records of one ground cell share their ground, so their spread in log value against height
-    is the response. A cell counts when its records reach ``min_records``, come from at least
+    Records of one ground cell share their ground. A cell counts when its records with a
+    positive ``value`` and a footprint clearance reach ``min_records``, come from at least
     ``min_passes`` passes and their laser ranges (``clearance_m``) span at least
     ``min_spread_m``. A pass is a run of a recording's records, in time, inside the cell: one
-    pass over relief changes the ground as well as the height, so it is not a repeat.
+    pass over relief changes the ground as well as the height, so it is not a repeat. The
+    records are returned with their ``cell``, in recording and time order.
     """
 
     usable = records[
@@ -158,7 +157,32 @@ def repeated_pass_fit(
         & (stats["passes"] >= min_passes)
         & ((stats["high"] - stats["low"]) >= min_spread_m)
     ].index
-    chosen = grouped[grouped.cell.isin(keep)]
+    return grouped[grouped.cell.isin(keep)].drop(columns="traverse")
+
+
+def repeated_pass_fit(
+    records: pd.DataFrame,
+    value: str,
+    *,
+    cell_m: float,
+    min_records: int,
+    min_passes: int,
+    min_spread_m: float,
+    samples: int,
+    seed: int,
+) -> dict:
+    """The response of log value to footprint clearance (``equivalent_clearance_m``) within the
+    ground cells of ``qualifying_cells``: their spread in log value against height is the
+    response."""
+
+    chosen = qualifying_cells(
+        records,
+        value,
+        cell_m=cell_m,
+        min_records=min_records,
+        min_passes=min_passes,
+        min_spread_m=min_spread_m,
+    )
     if chosen.empty:
         return {
             "mu": float("nan"),

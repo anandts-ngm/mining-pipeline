@@ -46,7 +46,7 @@ import gc
 import math
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast
 
@@ -80,6 +80,7 @@ LAYERS = (
     "sigma",
     "resolution",
     "floor_sigma",
+    "attenuation_sigma",
     "flat_estimate",
     "terrain_effect",
     "before_after",
@@ -1207,62 +1208,145 @@ class InversionResult:
     seconds: dict[str, float] = field(default_factory=dict)
 
 
+def pass_attenuation(
+    records: pd.DataFrame,
+    terrain: terrain_kernel.Surface,
+    elevation: pd.Series,
+    reference_density: float,
+    settings: RadiometricSettings,
+) -> dict[str, dict]:
+    """The effective attenuation of K-40, Th-232 and the total count from the repeated passes.
+
+    The readings are those the height response is measured on (``height.qualifying_cells``):
+    accepted readings of ground cells crossed on several passes at different heights. Each is
+    placed as the inversion places its readings (``track_positions`` at ``elevation``) over
+    ``terrain``, whose frame must reach a kernel radius beyond them, and its kernel row sum is
+    computed at every ``terrain_kernel.PASS_MU_GRID`` value in one kernel build; the attenuation
+    is fitted with each cell's level free (``terrain_kernel.fit_cell_attenuation``). These are
+    the readings the inversion fits, flown at the survey's heights, as IAEA-TECDOC-1363 takes
+    height coefficients from flights over a test line; the climbs over the take-off pads are
+    reported beside them as a check.
+    """
+
+    accepted = records[records.accepted.astype(bool)]
+    out = {}
+    for quantity, column in _CLIMB_FITS.items():
+        cells = height.qualifying_cells(
+            accepted,
+            column,
+            cell_m=settings.height_cell_m,
+            min_records=settings.height_cell_min_records,
+            min_passes=settings.height_cell_min_passes,
+            min_spread_m=settings.height_cell_min_spread_m,
+        )
+        x, y, z = track_positions(cells, records, elevation)
+        density = cells.air_density_kg_m3.to_numpy(dtype=float) / reference_density
+        usable = np.all(np.isfinite(np.stack((x, y, z))), axis=(0, 2)) & np.isfinite(density)
+        cells, x, y, z, density = cells[usable], x[usable], y[usable], z[usable], density[usable]
+        if cells.cell.nunique() < 3:
+            out[quantity] = {"mu_per_m": None, "cells": int(cells.cell.nunique())}
+            continue
+        around = replace(
+            terrain,
+            active=terrain_kernel.cells_within(
+                terrain.frame, x.ravel(), y.ravel(), settings.inversion_kernel_radius_m
+            ),
+        )
+        built = terrain_kernel.kernel(
+            around,
+            x,
+            y,
+            z,
+            mu_per_m=terrain_kernel.PASS_MU_GRID,
+            density_ratio=density,
+            radius_m=settings.inversion_kernel_radius_m,
+            calibration_height_m=settings.inversion_calibration_height_m,
+            occlusion_tolerance_m=settings.inversion_occlusion_tolerance_m,
+        )
+        sums = np.column_stack(
+            [np.asarray(matrix.sum(axis=1)).ravel() for matrix in built.matrices]
+        )
+        del built
+        fitted = terrain_kernel.fit_cell_attenuation(
+            sums,
+            np.log(cells[column].to_numpy(dtype=float)),
+            cells.cell.to_numpy(),
+            samples=settings.bootstrap_samples,
+            seed=settings.seed,
+        )
+        fitted["exponential_equivalent_at_reference_per_m"] = terrain_kernel.exponential_equivalent(
+            settings.reference_clearance_m,
+            fitted["mu_per_m"],
+            radius_m=settings.inversion_kernel_radius_m,
+        )
+        out[quantity] = fitted
+    return out
+
+
 def _attenuation(
+    passes: dict[str, dict],
     climb_records: pd.DataFrame,
     reference_density: float,
     settings: RadiometricSettings,
     responses: dict | None,
 ) -> dict[str, dict]:
-    out = {}
-    for quantity, column in _CLIMB_FITS.items():
-        out[quantity] = terrain_kernel.calibrate_attenuation(
+    """Each quantity's applied attenuation: the repeated passes', else the climbs'.
+
+    U-238 is interpolated between K-40 and Th-232, as its height coefficient is. The climbs
+    are fitted as an independent check and give each pad's difference from its surroundings at
+    the applied attenuation.
+    """
+
+    radius = settings.inversion_kernel_radius_m
+
+    def climbs(column: str, levels_at: float | None) -> dict:
+        return terrain_kernel.calibrate_attenuation(
             climb_records,
             column,
             window_m=settings.climb_window_m,
             reference_density=reference_density,
-            radius_m=settings.inversion_kernel_radius_m,
+            radius_m=radius,
             calibration_height_m=settings.inversion_calibration_height_m,
             reference_clearance_m=settings.reference_clearance_m,
             samples=settings.bootstrap_samples,
             seed=settings.seed,
+            levels_at=levels_at,
         )
+
+    out: dict[str, dict] = {}
+    for quantity, column in _CLIMB_FITS.items():
+        fitted = passes.get(quantity, {})
+        if fitted.get("mu_per_m"):
+            entry = {
+                "mu_per_m": fitted["mu_per_m"],
+                "interval": fitted["interval"],
+                "basis": "repeated passes over the same ground cells, through the terrain kernel",
+            }
+        else:
+            check = climbs(column, None)
+            entry = {
+                "mu_per_m": check.get("mu_per_m"),
+                "interval": check.get("interval", [None, None]),
+                "basis": "climbs over the take-off pads: too few repeated passes",
+            }
+        entry["passes"] = fitted
+        entry["climbs"] = climbs(column, entry["mu_per_m"])
+        out[quantity] = entry
     k, th = out["k_pct"], out["eth_ppm"]
     if k.get("mu_per_m") and th.get("mu_per_m"):
-        mu = U_FROM_K_WEIGHT * k["mu_per_m"] + (1 - U_FROM_K_WEIGHT) * th["mu_per_m"]
-        own = terrain_kernel.calibrate_attenuation(
-            climb_records,
-            "u238_bq_kg",
-            window_m=settings.climb_window_m,
-            reference_density=reference_density,
-            radius_m=settings.inversion_kernel_radius_m,
-            calibration_height_m=settings.inversion_calibration_height_m,
-            reference_clearance_m=settings.reference_clearance_m,
-            samples=settings.bootstrap_samples,
-            seed=settings.seed,
-        )
+
+        def between(first, second):
+            return U_FROM_K_WEIGHT * first + (1 - U_FROM_K_WEIGHT) * second
+
+        mu = between(k["mu_per_m"], th["mu_per_m"])
         out["eu_ppm"] = {
             "mu_per_m": mu,
-            "interval": [
-                U_FROM_K_WEIGHT * a + (1 - U_FROM_K_WEIGHT) * b
-                for a, b in zip(k["interval"], th["interval"], strict=True)
-            ]
+            "interval": [between(a, b) for a, b in zip(k["interval"], th["interval"], strict=True)]
             if None not in k["interval"] and None not in th["interval"]
             else [None, None],
             "basis": "interpolated between K-40 and Th-232 by narrow-beam air attenuation, as "
             "the height coefficient is; the onboard U-238 is too noisy to calibrate alone",
-            "own_climb_fit": own,
-            "exponential_equivalent_at_reference_per_m": terrain_kernel.exponential_equivalent(
-                settings.reference_clearance_m, mu, radius_m=settings.inversion_kernel_radius_m
-            ),
-            "relative_response_at_reference": float(
-                terrain_kernel.relative_response(
-                    settings.reference_clearance_m,
-                    mu,
-                    radius_m=settings.inversion_kernel_radius_m,
-                    calibration_height_m=settings.inversion_calibration_height_m,
-                )
-            ),
-            "pad_to_surroundings": own.get("pad_to_surroundings"),
+            "climbs": climbs("u238_bq_kg", mu),
         }
     responses = responses or {}
     for quantity, entry in out.items():
@@ -1271,7 +1355,24 @@ def _attenuation(
         if mu:
             entry["mu_stp_per_m"] = mu * height.STP_DENSITY / reference_density
             entry["reference_air_density_kg_m3"] = reference_density
+            entry["kernel_radius_m"] = radius
+            entry["exponential_equivalent_at_reference_per_m"] = (
+                terrain_kernel.exponential_equivalent(
+                    settings.reference_clearance_m, mu, radius_m=radius
+                )
+            )
+            entry["relative_response_at_reference"] = float(
+                terrain_kernel.relative_response(
+                    settings.reference_clearance_m,
+                    mu,
+                    radius_m=radius,
+                    calibration_height_m=settings.inversion_calibration_height_m,
+                )
+            )
+        entry["pad_to_surroundings"] = entry["climbs"].get("pad_to_surroundings")
         if nuclide is not None and nuclide in terrain_kernel.NARROW_BEAM_CM2_G:
+            # Unscattered photons alone, at any radius: the fitted coefficients hold the
+            # scattered photons that still reach the detector within the kernel's radius.
             entry["narrow_beam_mu_per_m"] = (
                 terrain_kernel.NARROW_BEAM_CM2_G[nuclide] * reference_density / 10.0
             )
@@ -1319,16 +1420,17 @@ def invert_survey(
     if rows.empty:
         raise ValueError("no accepted line readings to invert")
     radius = settings.inversion_kernel_radius_m
+    # The frame reaches a kernel radius beyond every accepted reading, not only the line
+    # readings, so the repeated passes off the lines see their whole ground.
+    accepted = records[
+        records.accepted.astype(bool) & np.isfinite(records.x) & np.isfinite(records.y)
+    ]
     frame = terrain_kernel.frame_around(
-        rows.x, rows.y, settings.inversion_cell_m, radius + settings.inversion_cell_m
+        accepted.x, accepted.y, settings.inversion_cell_m, radius + settings.inversion_cell_m
     )
     elevation = terrain_kernel.elevation_on_frame(dem_path, frame, epsg)
-    heights = detector_elevation(
-        records,
-        terrain_kernel.surface(frame, elevation, np.ones(elevation.shape, dtype=bool)),
-        settings,
-        rows.index,
-    )
+    terrain = terrain_kernel.surface(frame, elevation, np.ones(elevation.shape, dtype=bool))
+    heights = detector_elevation(records, terrain, settings, rows.index)
     positions = track_positions(rows, records, heights.elevation)
     placed = np.all(np.isfinite(np.stack(positions)), axis=(0, 2))
     if not placed.any():
@@ -1340,7 +1442,9 @@ def invert_survey(
     level = terrain_kernel.flat_surface(frame, active)
     published = _published(grids, frame) & active
     climb_records = height.climbs(records, radius_m=settings.climb_radius_m)
-    attenuation = _attenuation(climb_records, reference_density, settings, responses)
+    passes = pass_attenuation(records, terrain, heights.elevation, reference_density, settings)
+    attenuation = _attenuation(passes, climb_records, reference_density, settings, responses)
+    del terrain
     clock["calibration"] = time.perf_counter() - clock["start"]
     say(f"inversion: {ground.cells} cells, {len(rows)} readings")
     layers: dict[str, dict[str, np.ndarray]] = {}
@@ -1368,12 +1472,16 @@ def invert_survey(
         frame_rows = data.frame
         x, y, z = (values[rows.index.get_indexer(frame_rows.index)] for values in positions)
         ratio = frame_rows.air_density_kg_m3.to_numpy(dtype=float) / reference_density
+        # The attenuation's 5% and 95% values are built with it, for the fits that carry its
+        # uncertainty into the model.
+        interval = [value for value in attenuation[quantity].get("interval") or () if value]
+        sides = interval if len(interval) == 2 else []
         terrain = terrain_kernel.kernel(
             ground,
             x,
             y,
             z,
-            mu_per_m=mu,
+            mu_per_m=[mu, *sides],
             density_ratio=ratio,
             radius_m=radius,
             calibration_height_m=settings.inversion_calibration_height_m,
@@ -1391,6 +1499,14 @@ def invert_survey(
             occlusion=False,
         )
         matrix, flat_matrix = terrain.matrices[0], flat.matrices[0]
+        side_matrices = list(terrain.matrices[1:])
+        kernel_shares = {
+            "hidden_pair_share": terrain.hidden_share,
+            "hidden_weight_share_median_p99_max": [
+                float(v) for v in np.percentile(terrain.hidden_weight_share, [50, 99, 100])
+            ],
+            "facing_away_share": terrain.facing_away_share,
+        }
         sums = np.asarray(matrix.sum(axis=1)).ravel()
         reference = float(np.median(data.observed / sums))
         say(f"inversion: {quantity} terrain fit")
@@ -1402,6 +1518,31 @@ def invert_survey(
         flat_fit = fit(
             flat_operator, data.observed, data.sigma, level, settings, reference=reference
         )
+        relative_change = np.full(ground.cells, np.nan)
+        side_settled = []
+        if side_matrices:
+            say(f"inversion: {quantity} fits at the attenuation's 5% and 95%")
+            side_models = []
+            for side in side_matrices:
+                side_fit = fit(
+                    Operator(side),
+                    data.observed,
+                    data.sigma,
+                    ground,
+                    settings,
+                    reference=reference,
+                    beta=terrain_fit.beta,
+                    start=terrain_fit.model,
+                )
+                side_models.append(side_fit.model)
+                side_settled.append(side_fit.settled)
+            # The 5-95% interval spans 2 x 1.645 sigma of a normal estimate.
+            with np.errstate(divide="ignore", invalid="ignore"):
+                relative_change = np.abs(side_models[1] - side_models[0]) / (
+                    2 * height._Z90 * np.abs(terrain_fit.model)
+                )
+            del side_models
+        del side_matrices, terrain
         say(f"inversion: {quantity} posterior")
         spread = posterior(
             terrain_operator,
@@ -1430,6 +1571,7 @@ def invert_survey(
             "sigma": ground.to_grid(spread.sigma),
             "resolution": ground.to_grid(spread.resolution),
             "floor_sigma": ground.to_grid(spread.floor_sigma),
+            "attenuation_sigma": ground.to_grid(relative_change * terrain_fit.model),
             "flat_estimate": flat_estimate,
             "terrain_effect": effect,
             "before_after": before_after,
@@ -1518,15 +1660,22 @@ def invert_survey(
                 "median_relative_floor_sigma": float(relative_floor),
             },
             "attenuation_mu_per_m": mu,
+            "attenuation_uncertainty": {
+                "mu_5_95_per_m": sides or None,
+                "side_fits_settled": side_settled,
+                "median_relative_model_change_in_reach": float(
+                    np.nanmedian(ground.to_grid(relative_change)[published])
+                )
+                if np.isfinite(ground.to_grid(relative_change)[published]).any()
+                else None,
+                "basis": "fits at the attenuation's 5% and 95% values with beta fixed at the "
+                "main fit's; each cell's sigma is their difference over 2 x 1.645",
+            },
             "reference_model": reference,
             "kernel": {
                 "terrain_nonzeros": int(matrix.nnz),
                 "flat_nonzeros": int(flat_matrix.nnz),
-                "hidden_pair_share": terrain.hidden_share,
-                "hidden_weight_share_median_p99_max": [
-                    float(v) for v in np.percentile(terrain.hidden_weight_share, [50, 99, 100])
-                ],
-                "facing_away_share": terrain.facing_away_share,
+                **kernel_shares,
                 "median_row_sum": float(np.median(sums)),
                 "flat_relative_response_at_reference": float(relative),
             },

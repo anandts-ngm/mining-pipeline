@@ -118,6 +118,81 @@ def test_terrain_hides_ground_behind_a_ridge_and_slopes_facing_away():
     assert seen.hidden_share > 0 and blind.facing_away_share > 0
 
 
+def _repeated_passes(true_mu: float):
+    """Four flights east along one line at 15, 25, 35 and 45 m over a slope, each 40 m ground
+    cell with its own uniform level, read through the terrain kernel at ``true_mu``."""
+
+    frames = []
+    for number, clearance in enumerate((15.0, 25.0, 35.0, 45.0)):
+        x = np.arange(0.0, 600.0, 12.0) + 3.0 * number
+        frames.append(
+            pd.DataFrame(
+                {
+                    "recording": f"F{number}",
+                    "centre_time_ms": 1e7 * number + 3000.0 * np.arange(len(x)),
+                    "x": x,
+                    "y": 5.0,
+                    "along_track_m": x,
+                    "horizontal_speed_m_s": 4.0,
+                    "heading_deg": 90.0,
+                    "spectra_in_window": 3,
+                    "clearance_m": clearance,
+                    "equivalent_clearance_m": clearance,
+                    "air_density_kg_m3": 0.95,
+                    "accepted": True,
+                }
+            )
+        )
+    records = pd.concat(frames, ignore_index=True)
+    frame = tk.frame_around(records.x, records.y, CELL, 300.0 + CELL)
+    cx, _cy = frame.centres()
+    terrain = tk.surface(frame, 0.05 * cx, np.ones(cx.shape, dtype=bool))
+    elevation = pd.Series(
+        terrain.sample(records.x, records.y) + records.clearance_m, index=records.index
+    )
+    x, y, z = inversion.track_positions(records, records, elevation)
+    sums = np.asarray(
+        tk.kernel(terrain, x, y, z, mu_per_m=true_mu, radius_m=300.0, calibration_height_m=0.8)
+        .matrices[0]
+        .sum(axis=1)
+    ).ravel()
+    level = 1.0 + 0.2 * np.sin(np.floor(records.x / 40.0))
+    for column in ("k40_bq_kg", "th232_bq_kg", "tc_cps"):
+        records[column] = 100.0 * level * sums
+    return records, terrain, elevation
+
+
+def test_the_attenuation_is_recovered_from_repeated_passes_through_the_terrain_kernel():
+    true_mu = 0.0035
+    records, terrain, elevation = _repeated_passes(true_mu)
+    settings = RadiometricSettings(bootstrap_samples=20)
+
+    fitted = inversion.pass_attenuation(records, terrain, elevation, 0.95, settings)
+
+    for quantity in ("k_pct", "eth_ppm", "tc_cps"):
+        entry = fitted[quantity]
+        assert entry["mu_per_m"] == pytest.approx(true_mu, rel=0.03)
+        assert entry["cells"] == 15 and entry["within_cell_variance_explained"] > 0.99
+        assert entry["exponential_equivalent_at_reference_per_m"] > entry["mu_per_m"]
+    # With passes the applied attenuation is theirs; U-238 lies between K-40 and Th-232, and
+    # the climbs (none here) are only a check.
+    applied = inversion._attenuation(fitted, pd.DataFrame(), 0.95, settings, None)
+    assert applied["k_pct"]["mu_per_m"] == fitted["k_pct"]["mu_per_m"]
+    assert applied["k_pct"]["basis"].startswith("repeated passes")
+    assert applied["eu_ppm"]["mu_per_m"] == pytest.approx(true_mu, rel=0.03)
+    assert applied["k_pct"]["climbs"]["mu_per_m"] is None
+    assert applied["k_pct"]["kernel_radius_m"] == 300.0
+
+
+def test_without_repeated_passes_the_climbs_give_the_attenuation():
+    settings = RadiometricSettings(bootstrap_samples=0)
+    applied = inversion._attenuation(
+        {"k_pct": {"mu_per_m": None}}, pd.DataFrame(), 0.95, settings, None
+    )
+    assert applied["k_pct"]["basis"].startswith("climbs")
+    assert applied["k_pct"]["mu_per_m"] is None and "eu_ppm" not in applied
+
+
 def test_the_attenuation_is_recovered_from_synthetic_climbs():
     rng = np.random.default_rng(4)
     rows = []
@@ -137,6 +212,8 @@ def test_the_attenuation_is_recovered_from_synthetic_climbs():
             pd.DataFrame(
                 {
                     "climb": f"c{climb}",
+                    "x": 100.0 * climb,
+                    "y": 50.0,
                     "clearance_m": heights,
                     "air_density_kg_m3": density,
                     "k40_bq_kg": values,
@@ -162,6 +239,26 @@ def test_the_attenuation_is_recovered_from_synthetic_climbs():
     # reported, not fitted into the attenuation.
     assert 0.03 < fitted["pad_to_surroundings"]["spread_ln"] < 0.25
     assert fitted["exponential_equivalent_at_reference_per_m"] > fitted["mu_per_m"]
+    # Each pad is listed where it is, with its level at the attenuation asked for: a larger
+    # attenuation makes the readings aloft stand for more ground.
+    assert [(pad["x"], pad["y"]) for pad in fitted["pads"]] == [(100.0 * c, 50.0) for c in range(8)]
+    steeper = tk.calibrate_attenuation(
+        pd.concat(rows, ignore_index=True),
+        "k40_bq_kg",
+        window_m=(8.0, 45.0),
+        reference_density=0.95,
+        radius_m=300.0,
+        calibration_height_m=0.8,
+        reference_clearance_m=30.0,
+        samples=0,
+        seed=0,
+        levels_at=2 * true_mu,
+    )
+    assert steeper["mu_per_m"] == pytest.approx(fitted["mu_per_m"])
+    assert all(
+        high["ln_surroundings_over_pad"] > low["ln_surroundings_over_pad"]
+        for high, low in zip(steeper["pads"], fitted["pads"], strict=True)
+    )
 
 
 @pytest.fixture(scope="module")

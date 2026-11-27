@@ -23,6 +23,7 @@ LAYER_TITLES = {
     "sigma": ("posterior sigma", None, False),
     "resolution": ("model resolution (diagonal)", "1", False),
     "floor_sigma": ("shared counting-floor response", None, False),
+    "attenuation_sigma": ("attenuation uncertainty", None, False),
     "flat_estimate": ("flat-earth estimate", None, False),
     "terrain_effect": ("terrain effect, terrain over flat-earth estimate", "ratio", True),
     "before_after": ("inversion over the Stage 2 grid in ground units", "ratio", True),

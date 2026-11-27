@@ -291,6 +291,7 @@ def survey_flight(
     frame["clearance_m"] = 30.0
     frame["accepted"] = frame.qc_speed
     frame["footprint_clearance_m"] = 30.0
+    frame["equivalent_clearance_m"] = 30.0
     frame["air_density_kg_m3"] = 0.95
     # A smooth ground field, scaled by the flight's level, with counting noise.
     field = 1 + 0.1 * np.sin(frame.x / 150.0) * np.cos(frame.y / 170.0)
