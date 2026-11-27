@@ -226,7 +226,6 @@ def write_image(
 OPEN_CHECKS = (
     "Stabilisation gain (A1) jumps between consecutive records: telling a jump from the gain "
     "tracking temperature needs A1's temperature response.",
-    "GNSS height (HeightMSL) spikes: the height is not used until the terrain inversion.",
     "Cosmic channel filtered over 10-20 records as a QC covariate.",
     "A per-export flag when the climbs' height coefficient moves outside the pooled interval.",
 )
