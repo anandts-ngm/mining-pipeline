@@ -330,9 +330,14 @@ def _inversion_tags(report: dict, settings: RadiometricSettings, grid_tags: dict
             "unit": entry["unit"],
             "method": "terrain-aware inversion for ground-surface concentrations (Minty & Brodie "
             "2016): facet kernel over the registered terrain with slant range, facing slope, "
-            "hidden ground and effective air attenuation calibrated on the climbs; "
-            "second-difference regularisation, non-negative, beta by the discrepancy principle "
-            "(SimPEG)",
+            "hidden ground, the three spectra of each reading along the track and effective "
+            "air attenuation fitted on the repeated passes; second-difference regularisation, "
+            "non-negative, beta by the discrepancy principle (SimPEG)",
+            "uncertainty": "anomaly_sigma combines posterior_sigma (the readings' noise and the "
+            "regulariser read as a prior; noise_sigma is the noise's part), level_sigma (flight "
+            "levels) and the part of attenuation_sigma that differs between places, and judges "
+            "whether a place stands out from others; total_sigma adds floor_sigma (the shared "
+            "counting floor) and the block's shared attenuation scale, for an absolute value",
             "ground_units": "what the detector would report 80 cm above flat ground of this "
             "composition, the onboard calibration's geometry",
             "values": "relative: calibration unverified; no background, cosmic or radon "
@@ -363,6 +368,7 @@ def _invert(
     target_epsg: int,
     grid_tags: dict,
     title: str,
+    levelling_report: dict | None = None,
 ) -> tuple[dict, list[Path]]:
     """Run the terrain-aware inversion and write its rasters, sheets and report."""
 
@@ -386,6 +392,7 @@ def _invert(
         variance_floors=variance_floors,
         responses=processed.responses,
         log=print,
+        levelling=levelling_report,
     )
     tags = _inversion_tags(result.report, settings, grid_tags)
     write_inversion_grids(output_dir, data_prefix, result, target_epsg, tags)
@@ -684,6 +691,7 @@ def process_campaign(
             target_epsg=target_epsg,
             grid_tags=tags,
             title=f"{project_name}: drone gamma-ray spectrometry, terrain-aware inversion",
+            levelling_report=report,
         )
         sheets += inversion_sheets
     median_relative = {

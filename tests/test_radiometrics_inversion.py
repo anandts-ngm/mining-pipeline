@@ -4,6 +4,8 @@ The synthetic surveys are small (hundreds of readings, a few thousand cells) so 
 second or two.
 """
 
+import dataclasses
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -429,6 +431,12 @@ def test_probing_matches_the_exact_posterior_diagonals():
     cx, cy = frame.centres()
     probed = np.zeros(level.cells, dtype=bool)
     probed[level.number[level.active & (np.abs(cx) < 90) & (np.abs(cy) < 90)]] = True
+    # Two flights, the readings west of x = 0 in one; their levels correlate.
+    flights = (x > 0).astype(np.int64)
+    flight_levels = inversion.LevelErrors(
+        clean, flights, np.array([[4e-4, 1e-4], [1e-4, 9e-4]]), "two flights"
+    )
+    sampled = np.array([3, 40, 77])
     posterior = inversion.posterior(
         inversion.Operator(matrix),
         sigma,
@@ -438,6 +446,8 @@ def test_probing_matches_the_exact_posterior_diagonals():
         settings,
         probe_cells=probed,
         check_cells=np.flatnonzero(probed)[:3],
+        level=flight_levels,
+        predictive_readings=sampled,
     )
     dense = matrix.toarray()
     data_term = dense.T @ (dense / sigma[:, None] ** 2)
@@ -481,7 +491,103 @@ def test_probing_matches_the_exact_posterior_diagonals():
     assert np.isnan(posterior.sigma[~probed]).all()
     floor = inverse @ (dense.T @ (0.01 * clean / sigma**2))
     assert np.allclose(posterior.floor_sigma, np.abs(floor), rtol=1e-3, atol=1e-6)
-    assert posterior.report["checks_against_exact_solves"]["sigma_relative_error_max_abs"] < 0.02
+    checks = posterior.report["checks_against_exact_solves"]
+    assert checks["sigma_relative_error_max_abs"] < 0.02
+    # The noise's part, A^-1 B A^-1, by its own probes with the coarse part exact.
+    exact_noise = np.sqrt(np.diag(inverse @ data_term @ inverse))
+    assert np.allclose(posterior.noise_sigma[probed], exact_noise[probed], rtol=0.03)
+    assert np.all(posterior.noise_sigma[probed] < posterior.sigma[probed])
+    assert checks["noise_sigma_relative_error_max_abs"] < 0.03
+    # The flights' level errors carried through the fit: L L' with L = A^-1 G'W'W E.
+    levels = flight_levels.in_readings()
+    assert levels @ levels.T == pytest.approx(
+        np.outer(clean, clean) * flight_levels.covariance[np.ix_(flights, flights)]
+    )
+    carried = inverse @ (dense.T @ (levels / sigma[:, None] ** 2))
+    assert posterior.level_sigma == pytest.approx(np.sqrt(np.sum(carried**2, axis=1)), rel=1e-3)
+    # A reading's prediction: g'A^-1 g, its noise part, and its level error less the prediction's.
+    rows = dense[sampled]
+    assert posterior.predictive.posterior.to_numpy() == pytest.approx(
+        np.einsum("ij,jk,ik->i", rows, inverse, rows), rel=1e-3
+    )
+    assert posterior.predictive.noise.to_numpy() == pytest.approx(
+        np.einsum("ij,jk,ik->i", rows, inverse @ data_term @ inverse, rows), rel=1e-3
+    )
+    left = levels[sampled] - rows @ carried
+    assert posterior.predictive.level.to_numpy() == pytest.approx(np.sum(left**2, axis=1), rel=1e-3)
+
+
+def test_the_attenuation_scale_a_block_shares_goes_only_into_the_total():
+    frame = gridding.Frame(0.0, 30.0, 15.0, 4, 2)
+    ground = tk.flat_surface(frame, np.ones((2, 4), dtype=bool))
+    cells = ground.cells
+    spread = inversion.Posterior(
+        sigma=np.full(cells, 0.3),
+        noise_sigma=np.full(cells, 0.2),
+        resolution=np.full(cells, 0.5),
+        floor_sigma=np.full(cells, 0.1),
+        level_sigma=np.full(cells, 0.4),
+        predictive=pd.DataFrame(),
+        report={},
+    )
+    # Two blocks, west and east; each cell's relative change between the attenuation's 5% and
+    # 95% fits, in model order (south row first).
+    relative = np.array([0.02, 0.04, 0.10, 0.10, 0.03, 0.04, 0.10, 0.10])
+    blocks = np.array([["W", "W", "E", "E"], ["W", "W", "E", "E"]], dtype=object)
+    model = np.full(cells, 10.0)
+
+    layers, report = inversion.sigma_layers(
+        ground, spread, relative, model, blocks, np.ones((2, 4), dtype=bool)
+    )
+
+    assert report["attenuation_shared_relative_by_block"] == {"E": 0.10, "W": 0.035}
+    grid = ground.to_grid(relative)
+    local = np.sqrt(np.maximum(grid**2 - np.where(blocks == "W", 0.035, 0.10) ** 2, 0)) * 10
+    assert layers["attenuation_sigma"] == pytest.approx(grid * 10)
+    assert layers["anomaly_sigma"] == pytest.approx(np.sqrt(0.3**2 + 0.4**2 + local**2))
+    # Where every cell of a block moves by the same share, it cancels between places.
+    assert layers["anomaly_sigma"][:, 2:] == pytest.approx(0.5)
+    shared = np.where(blocks == "W", 0.35, 1.0)
+    assert layers["total_sigma"] == pytest.approx(
+        np.sqrt(layers["anomaly_sigma"] ** 2 + 0.1**2 + shared**2)
+    )
+    unknown = dataclasses.replace(spread, level_sigma=None)
+    assert np.isnan(
+        inversion.sigma_layers(
+            ground, unknown, relative, model, blocks, np.ones((2, 4), dtype=bool)
+        )[0]["anomaly_sigma"]
+    ).all()
+
+
+def test_coverage_counts_held_out_errors_within_each_sigma():
+    rng = np.random.default_rng(0)
+    readings = 4000
+    counting = np.full(readings, 1.0)
+    fit_sigma = np.full(readings, 1.2)
+    # The prediction's own error adds 0.9 in quadrature to the reading's.
+    errors = rng.normal(0.0, np.hypot(1.2, 0.9), readings)
+    data = inversion.Readings(
+        pd.DataFrame(index=range(readings)), np.ones(readings), fit_sigma, counting, np.zeros(1)
+    )
+    predictive = pd.DataFrame(
+        {
+            "reading": np.arange(0, readings, 2),
+            "posterior": 0.81,
+            "noise": 0.25,
+            "level": np.nan,
+        }
+    )
+    blocks = np.where(np.arange(readings) < readings / 2, "B1", "B2")
+
+    coverage = inversion.predictive_coverage(errors, data, predictive, blocks)
+
+    every = coverage["all"]
+    assert every["readings"] == readings // 2
+    assert every["fit_and_posterior"]["within_1_sigma"] == pytest.approx(0.683, abs=0.03)
+    assert every["fit_and_posterior"]["within_1_96_sigma"] == pytest.approx(0.95, abs=0.015)
+    assert every["fit_and_posterior"]["rms_standardised"] == pytest.approx(1.0, abs=0.05)
+    assert every["counting"]["rms_standardised"] > every["fit"]["rms_standardised"] > 1.1
+    assert set(coverage["blocks"]) == {"B1", "B2"}
 
 
 def test_folds_keep_each_line_whole():
@@ -617,6 +723,7 @@ def surveyed(tmp_path_factory):
         epsg=32646,
         reference_density=0.95,
         variance_floors={"S01": {"k40_bq_kg": 25.0}},
+        levelling=report,
     )
     return result, grids, records, dem
 
@@ -648,6 +755,19 @@ def test_a_survey_inverts_into_published_layers_with_its_checks(surveyed):
         set(record) >= {"terrain_inversion", "flat_inversion", "stage2_kriging", "passed"}
         for record in blocks.values()
     )
+    # The sigmas carry the synthetic survey's flight levels, and are checked at sampled readings.
+    assert entry["uncertainty"]["level_basis"].startswith("not levelled, per flight")
+    assert np.nanmedian(layers["level_sigma"]) > 0
+    inside_layers = {name: values[inside] for name, values in layers.items()}
+    assert (
+        np.nanmedian(inside_layers["noise_sigma"])
+        < np.nanmedian(inside_layers["posterior_sigma"])
+        <= np.nanmedian(inside_layers["anomaly_sigma"])
+        <= np.nanmedian(inside_layers["total_sigma"])
+    )
+    coverage = entry["leave_lines_out"]["coverage"]["all"]
+    assert coverage["readings"] > 100
+    assert 0.5 < coverage["fit_posterior_and_level"]["within_1_sigma"] < 0.9
     spots = entry["take_off_spots"]
     assert spots["sites"] and spots["pad_to_surroundings_spread_ln"] is not None
     assert set(result.report["acceptance"]) >= {"leave_lines_out", "take_off_spots"}

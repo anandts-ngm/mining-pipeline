@@ -14,32 +14,35 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.products.radiometric_sheets import TITLES, Sheet, _render, _terrain_shade
+from mining_pipeline.products.radiometric_sheets import Sheet, _render, _terrain_shade
 from mining_pipeline.products.radiometrics import _write_grid
 
 #: Layer -> (title, unit: None for the quantity's own, and whether it is a ratio about one).
+#: Titles stay short: the sheet's colour bar carries the quantity and the title above it.
 LAYER_TITLES = {
     "estimate": ("ground concentration", None, False),
-    "sigma": ("posterior sigma", None, False),
-    "resolution": ("model resolution (diagonal)", "1", False),
-    "floor_sigma": ("shared counting-floor response", None, False),
-    "attenuation_sigma": ("attenuation uncertainty", None, False),
+    "anomaly_sigma": ("anomaly sigma", None, False),
+    "total_sigma": ("total sigma", None, False),
+    "posterior_sigma": ("posterior sigma", None, False),
+    "noise_sigma": ("noise sigma", None, False),
+    "level_sigma": ("flight-level sigma", None, False),
+    "floor_sigma": ("shared-floor sigma", None, False),
+    "attenuation_sigma": ("attenuation sigma", None, False),
+    "resolution": ("resolution", "1", False),
     "flat_estimate": ("flat-earth estimate", None, False),
-    "terrain_effect": ("terrain effect, terrain over flat-earth estimate", "ratio", True),
-    "before_after": ("inversion over the Stage 2 grid in ground units", "ratio", True),
+    "terrain_effect": ("terrain over flat earth", "ratio", True),
+    "before_after": ("inversion over Stage 2", "ratio", True),
 }
-SHEET_LAYERS = ("estimate", "sigma", "resolution", "terrain_effect", "before_after")
+SHEET_LAYERS = ("estimate", "anomaly_sigma", "resolution", "terrain_effect", "before_after")
 #: The inversion's total count is a ground value, not a value at the reference clearance.
-QUANTITY_TITLES = {**TITLES, "tc_cps": "Total count"}
+QUANTITY_TITLES = {"k_pct": "K", "eu_ppm": "eU", "eth_ppm": "eTh", "tc_cps": "Total count"}
 GROUND_UNITS = (
     "Ground concentration in the calibration's units: what the detector would report 80 cm "
     "above flat ground of this composition"
 )
 DOES = (
-    "The inversion models each reading's slant range to every ground cell within the kernel "
-    "radius, the slope of the ground facing the detector, ground the terrain hides, and air "
-    "attenuation (calibrated on the take-off and landing climbs), so valleys no longer read "
-    "high and ridges low, and it sharpens the footprint blur."
+    "Models each reading's slant range to the ground, the slope facing the detector, hidden "
+    "ground and air attenuation, so valleys no longer read high nor ridges low."
 )
 DOES_NOT = (
     "It does not see depth (gamma rays come from the top 30-50 cm), correct background, cosmic "
@@ -93,74 +96,75 @@ def _number(value, digits: int = 3) -> str:
     return f"{value:.{digits}g}" if value is not None and np.isfinite(value) else "not available"
 
 
+def _share(medians: dict, layer: str):
+    """A layer's median over the estimate's, or None where either is missing."""
+
+    value, estimate = medians.get(layer), medians.get("estimate")
+    return value / estimate if value is not None and estimate else None
+
+
 def layer_notes(quantity: str, layer: str, entry: dict, attenuation: dict, tag: dict) -> list[str]:
     """What a sheet says about its layer, from the inversion report's entry for the quantity."""
 
-    fit = entry.get("terrain_fit", {})
     medians = entry.get("medians_in_reach", {})
-    estimate = medians.get("estimate")
     notes = []
-    if layer in ("estimate", "sigma", "resolution"):
-        notes.append(f"{GROUND_UNITS}.")
-        notes.append(DOES)
-    notes.append(
-        f"Attenuation {_number(attenuation.get('mu_per_m'))} per m at the survey's air density "
-        f"(5-95% {_number((attenuation.get('interval') or [None])[0])}-"
-        f"{_number((attenuation.get('interval') or [None, None])[1])}); beta "
-        f"{_number(fit.get('beta'))}, misfit {_number(fit.get('misfit_over_target'))} of the "
-        "number of readings."
-    )
     if layer == "estimate":
-        sigma, floor = medians.get("sigma"), medians.get("floor_sigma")
+        notes += [f"{GROUND_UNITS}.", DOES]
         notes.append(
-            "Judge places against each other by the posterior sigma, median "
-            f"{_percent(sigma / estimate if sigma and estimate else None)}; a counting floor "
-            "shared by every reading moves the whole surface by a median "
-            f"{_percent(floor / estimate if floor and estimate else None)} and cancels between "
-            "places."
+            f"Compare places by anomaly_sigma, median {_percent(_share(medians, 'anomaly_sigma'))}"
+            f"; absolute values by total_sigma, {_percent(_share(medians, 'total_sigma'))}."
         )
-    if layer == "sigma":
+        interval = attenuation.get("interval") or [None, None]
         notes.append(
-            "Posterior standard deviation from the readings' random counting error and the "
-            "regularisation, linearised about the fit with the zero bound ignored; it does not "
-            "hold the smoothing, which the resolution shows."
+            f"Attenuation {_number(attenuation.get('mu_per_m'))} per m "
+            f"({_number(interval[0])}-{_number(interval[1])}), "
+            f"{'repeated passes' if attenuation.get('basis', '').startswith('repeated') else 'climbs'}."
         )
+    if layer == "anomaly_sigma":
+        notes.append(
+            "Posterior (readings' noise and the smoothing read as a prior), flight-level and "
+            "local attenuation sigmas: judges one place against another."
+        )
+        notes.append(
+            f"Medians: posterior {_percent(_share(medians, 'posterior_sigma'))}, noise alone "
+            f"{_percent(_share(medians, 'noise_sigma'))}, level "
+            f"{_percent(_share(medians, 'level_sigma'))}, attenuation "
+            f"{_percent(_share(medians, 'attenuation_sigma'))}; the total adds the shared floor "
+            f"({_percent(_share(medians, 'floor_sigma'))})."
+        )
+        coverage = entry.get("leave_lines_out", {}).get("coverage", {}).get("all", {})
+        posterior = coverage.get("fit_posterior_and_level") or {}
+        if posterior:
+            notes.append(
+                "Held-out readings within one sigma (reading and prediction): "
+                f"{_percent(posterior.get('within_1_sigma'))} of {coverage['readings']}."
+            )
     if layer == "resolution":
         notes.append(
-            "The diagonal of the model resolution matrix: 1 where a cell is fully resolved, "
-            "near 0 where the regularisation sets it. The cell area over it is the area one "
-            "independent value represents."
+            "The model resolution matrix's diagonal: 1 where a cell is fully resolved, near 0 "
+            "where the regularisation sets it."
         )
     if layer == "terrain_effect":
         summary = entry.get("terrain_effect", {})
         notes.append(
-            "Above 1 where the terrain-aware estimate exceeds a flat-earth inversion of the same "
-            "readings (ground falling away, as on ridges), below 1 where the flat-earth "
-            "treatment reads high (ground surrounding the detector, as in valleys). Median "
-            f"{_number(summary.get('valley_median'))} in valleys and "
+            "Terrain-aware over flat-earth estimate: above 0 where ground falls away (ridges), "
+            f"below where it surrounds the detector (valleys). Median ratio "
+            f"{_number(summary.get('valley_median'))} in valleys, "
             f"{_number(summary.get('ridge_median'))} on ridges."
         )
     if layer == "before_after":
-        conversion = entry.get("before_after", {}).get("conversion", "")
-        notes.append(f"Before: {conversion}.")
+        notes.append(f"Before: {entry.get('before_after', {}).get('conversion', '')}.")
     validation = entry.get("leave_lines_out", {}).get("blocks", {})
-    if validation:
+    if validation and layer in ("estimate", "before_after"):
         parts = []
         for block, record in sorted(validation.items()):
             terrain = record["terrain_inversion"]["rms_error_relative_to_mean"]
             kriging = record.get("stage2_kriging", {}).get("rms_error_relative_to_mean")
             parts.append(
                 f"{block} {100 * terrain:.1f}%"
-                + (f" against kriging {100 * kriging:.1f}%" if kriging is not None else "")
+                + (f" (kriging {100 * kriging:.1f}%)" if kriging is not None else "")
             )
-        notes.append("Lines left out, RMS error of the flown readings: " + "; ".join(parts) + ".")
-    spots = entry.get("take_off_spots", {})
-    if spots.get("judged"):
-        notes.append(
-            f"Take-off spots: {spots['agreeing']} of {spots['judged']} agree with the fitted "
-            "ground within their pad-to-surroundings spread; median pad over model "
-            f"{_number(spots.get('median_ratio_pad_over_model'))}."
-        )
+        notes.append("Lines left out, RMS error: " + "; ".join(parts) + ".")
     if "qualifier" in tag:
         notes.append(f"{tag['qualifier'].capitalize()}.")
     return notes
@@ -235,7 +239,7 @@ def write_inversion_sheets(
                 signed=ratio,
                 caveat=f"{DOES_NOT} Calibration unverified.",
                 label=f"{QUANTITY_TITLES[quantity]}: {layer_title}",
-                reach_label="Published reach (the Stage 2 grids' reach)",
+                reach_label="Published reach",
             )
             sheets.append(
                 _render(

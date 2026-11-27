@@ -180,6 +180,9 @@ class RadiometricSettings(BaseModel):
     #: quarter at single cells and 12 cells up to 4%.
     inversion_probe_spacing_cells: int = Field(default=12, ge=1)
     inversion_probe_checks: int = Field(default=12, ge=0)
+    #: Readings drawn at random from each block whose prediction variance is solved exactly, to
+    #: check the sigmas against the held-out errors (one solve column each).
+    inversion_predictive_readings: int = Field(default=150, ge=0)
 
     @model_validator(mode="after")
     def _inversion_folds(self):
