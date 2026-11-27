@@ -1762,7 +1762,7 @@ def test_the_view_opens_on_its_focus_area_and_lists_its_layers_by_kind(tmp_path)
     facts = execute(spec, tmp_path / "out", pxrf_run=_pxrf_run(tmp_path / "pxrf"))
     text = (tmp_path / "out" / facts["html"]).read_text(encoding="utf-8")
     document = SceneDocument(text)
-    scene = json.loads(text[document.start : document.end])
+    scene = json.loads(document.scene_json)
     assert [area["name"] for area in scene["focus_areas"]] == ["Test licence", "Block"]
     block = scene["focus_areas"][1]
     assert block["bounds"] == [WEST + 100, SOUTH + 100, WEST + 900, SOUTH + 900]

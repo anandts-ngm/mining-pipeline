@@ -11,6 +11,10 @@ const SceneI18n = (() => {
         // Toolbar and panels
         'Go to': 'Очих', 'Plan': 'План', '3-D': '3D',
         'Change licence': 'Тусгай зөвшөөрөл солих',
+        // The load bar (scene_loading.ts)
+        'Opening {0}…': '{0} нээгдэж байна…', 'Opening the view…': 'Харагдацыг нээж байна…',
+        'Preparing the view…': 'Харагдацыг бэлтгэж байна…', 'Cancel': 'Цуцлах',
+        'The view could not be opened: {0}': 'Харагдацыг нээж чадсангүй: {0}',
         'Documents': 'Баримт бичиг', 'QGIS project': 'QGIS төсөл',
         "The licence's QGIS project to download and its reports to read": 'Тусгай зөвшөөрлийн QGIS төслийг татаж авах, тайлангуудыг нээж унших',
         'All documents, with their checksums': 'Бүх баримт бичиг, хяналтын нийлбэрийн хамт',
@@ -510,15 +514,23 @@ const SceneI18n = (() => {
     // drawn), and so does the pipeline; a whole the dictionary does not hold is read part by part.
     const JOIN = ' · ';
     const KEY = 'mining-pipeline.scene.language';
-    let language = 'en', project = {}, listeners = [];
+    // The language the reader last chose in any view, which the browser keeps; null where none
+    // was chosen or the browser keeps nothing.
+    function saved() {
+        try {
+            const code = localStorage.getItem(KEY);
+            return code === 'mn' || code === 'en' ? code : null;
+        }
+        catch {
+            return null;
+        }
+    }
+    // The page's load bar speaks before the scene, and with it the project's translations, has
+    // been read, so the language is the reader's from the start.
+    let language = saved() || 'en', project = {}, listeners = [];
     function configure(scene) {
         project = (scene && scene.translations) || {};
-        try {
-            const saved = localStorage.getItem(KEY);
-            if (saved === 'mn' || saved === 'en')
-                language = saved;
-        }
-        catch { }
+        language = saved() || language;
     }
     function named(value) { return (project[language] || {})[value] || value; }
     function lookup(value) {

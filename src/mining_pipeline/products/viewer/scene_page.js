@@ -5,8 +5,11 @@
    SceneCamera, SceneTransparency, SceneShading, SceneMinimap, SceneToolbar, SceneDrillLogs,
    SceneAssets and SceneSite. */
 (function () {
-    const S = JSON.parse(document.getElementById('scene').textContent);
-    const drillLogData = JSON.parse(document.getElementById('drill-log-data').textContent);
+    // The text of the page's data element ``id`` and of the elements continuing it: the page cuts
+    // its data into parts, in page order, so its load bar can count them (scene_browser.render_scene_html).
+    function embedded(id) { return [document.getElementById(id), ...document.querySelectorAll(`script[data-continues="${id}"]`)].map(part => part.textContent).join(''); }
+    const S = JSON.parse(embedded('scene'));
+    const drillLogData = JSON.parse(embedded('drill-log-data'));
     const drillStyle = JSON.parse(document.getElementById('drillhole-style').textContent);
     const localHole = S.coordinate_mode === 'local_hole';
     const ipOnly = S.method === 'ip';
@@ -3054,4 +3057,5 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     });
     window.addEventListener('resize', draw);
     draw();
+    SceneLoading.ready();
 })();

@@ -28,8 +28,11 @@ type DrapeShape = {vb: WebGLBuffer | null; nb: WebGLBuffer | null; ib: WebGLBuff
 type SurfaceMesh = {name: string; shape: DrapeShape; count: number; tex: WebGLTexture | null; image: HTMLImageElement | null; status: string; loadToken?: object | null; pad: [number, number]};
 type TexturedMesh = DrapeMesh & {name: string; group: string; area: string; toggle: string; type: number; tex: WebGLTexture | null; image: HTMLImageElement | null; status: string; index: number; alpha: number; loadToken?: object | null; geometry: GeometryState; pad: [number, number]};
 type ScreenPoint = {x: number; y: number};
-const S: SceneDocument=JSON.parse(document.getElementById('scene')!.textContent!);
-const drillLogData: DrillLogData=JSON.parse(document.getElementById('drill-log-data')!.textContent!);
+// The text of the page's data element ``id`` and of the elements continuing it: the page cuts
+// its data into parts, in page order, so its load bar can count them (scene_browser.render_scene_html).
+function embedded(id: string){return [document.getElementById(id)!,...document.querySelectorAll(`script[data-continues="${id}"]`)].map(part=>part.textContent).join('');}
+const S: SceneDocument=JSON.parse(embedded('scene'));
+const drillLogData: DrillLogData=JSON.parse(embedded('drill-log-data'));
 const drillStyle: DrillholeStyle=JSON.parse(document.getElementById('drillhole-style')!.textContent!);
 const localHole=S.coordinate_mode==='local_hole';
 const ipOnly=S.method==='ip';
@@ -1446,4 +1449,5 @@ canvas.addEventListener('webglcontextrestored',()=>{
  window.location.reload();
 });
 window.addEventListener('resize',draw);draw();
+SceneLoading.ready();
 })();

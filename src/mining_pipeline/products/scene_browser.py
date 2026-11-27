@@ -1,20 +1,31 @@
 """Portable offline browser view of the scientific product scene."""
 
+import html
 import json
 import math
+import re
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
+
+from mining_pipeline.core.datasets.scene_transport import CONTINUES
 
 #: The viewer's JavaScript, compiled from the TypeScript beside it and committed, so rendering a
 #: page never needs Node.
 VIEWER = Path(__file__).parent / "viewer"
 
-#: The order the page runs the scripts in. They are classic scripts sharing one global scope: each
-#: defines a global (SceneI18n, SceneTools, ...) that the later ones use, and scene_page.js, last,
-#: starts the page.
-VIEWER_SCRIPTS = (
+#: The scripts the page runs before its data, in order, in one script element at the top of its
+#: body: the dictionary the load bar speaks in, and the load bar, which the data's parts report
+#: to as the page is read. They are classic scripts sharing one global scope with the others.
+EARLY_SCRIPTS = (
     "scene_i18n.js",
+    "scene_loading.js",
+)
+
+#: The order the page runs the scripts after its data in. Each defines a global (SceneTools,
+#: SceneInspection, ...) that the later ones use, and scene_page.js, last, starts the page.
+VIEWER_SCRIPTS = (
     "scene_tools.js",
     "scene_inspection.js",
     "scene_camera.js",
@@ -31,9 +42,11 @@ VIEWER_SCRIPTS = (
 
 #: The scripts every page inlines, bound into the code identity of each run that renders one
 #: (core/datasets/code_identity). That scan reads this literal without importing the module, so it
-#: repeats the files of VIEWER_SCRIPTS, which alone gives their order; a test holds the two equal.
+#: repeats the files of EARLY_SCRIPTS and VIEWER_SCRIPTS, which alone give their order; a test
+#: holds them equal.
 PROVENANCE_ASSETS = (
     "viewer/scene_i18n.js",
+    "viewer/scene_loading.js",
     "viewer/scene_tools.js",
     "viewer/scene_inspection.js",
     "viewer/scene_camera.js",
@@ -49,8 +62,22 @@ PROVENANCE_ASSETS = (
 )
 
 
-def _inlined_viewer() -> str:
-    """The viewer scripts, in order, as one text the page inlines in a single script element.
+#: The most characters one script element of the page's data holds. The scene's JSON and the
+#: drill logs' are cut into parts of this size, each followed by a short script telling the load
+#: bar the share of the page's bytes before it (``_READ``), which the browser runs once it has
+#: read that far; the page joins the parts before it parses them. A part of a million characters
+#: is about 1.4 % of a 70 MB page.
+DATA_PART_CHARS = 1_000_000
+#: The script after each part of the data. Its share has a fixed number of decimals, so the
+#: page's size, which the shares are taken of, does not depend on them.
+_READ = "<script>SceneLoading.read({share:.4f})</script>\n"
+#: The script after the last of the data: the view is now prepared.
+_PREPARE = "<script>SceneLoading.prepare()</script>\n"
+
+
+def _inlined(names: tuple[str, ...]) -> str:
+    """The viewer scripts ``names``, in order, as one text the page inlines in a single script
+    element.
 
     Inside that element the HTML parser ends the script at the first ``</script`` in any case, and
     ``<!--`` puts it in a state where a later ``<script`` can keep it from ending at all; either
@@ -58,7 +85,7 @@ def _inlined_viewer() -> str:
     """
 
     scripts = []
-    for name in VIEWER_SCRIPTS:
+    for name in names:
         text = (VIEWER / name).read_text(encoding="utf-8")
         folded = text.casefold()
         for marker in ("</script", "<!--"):
@@ -82,6 +109,56 @@ def _json_safe(value):
     if isinstance(value, Path):
         return str(value)
     return value
+
+
+def licence_names(scene: Mapping) -> dict[str, str]:
+    """The name of the scene's project (its licence, in a licence's view) in each language the
+    view offers: the project in English and its own entry in the scene's translations; none for a
+    scene without a project."""
+
+    project = scene.get("project")
+    if not isinstance(project, str) or not project.strip():
+        return {}
+    names: dict[str, str] = {"en": project.strip()}
+    for language, table in (scene.get("translations") or {}).items():
+        own = table.get(project) if isinstance(table, dict) else None
+        if isinstance(own, str) and own.strip():
+            names.setdefault(str(language), own.strip())
+    return names
+
+
+def _data(element: str, text: str) -> list[str | None]:
+    """``text`` as script elements of ``element``'s data, each of at most ``DATA_PART_CHARS``:
+    the first with ``element`` as its id, each later one continuing it, each followed by None
+    where the page reports to its load bar."""
+
+    parts = [text[at : at + DATA_PART_CHARS] for at in range(0, len(text), DATA_PART_CHARS)]
+    pieces: list[str | None] = []
+    for index, part in enumerate(parts or [""]):
+        opening = f'id="{element}"' if index == 0 else f'{CONTINUES}="{element}"'
+        pieces += [f'<script {opening} type="application/json">{part}</script>\n', None]
+    return pieces
+
+
+def _assemble(before: str, after: list[str | None]) -> str:
+    """The page: ``before``, then the page's size in bytes (where its head gives it), then
+    ``after``, each None in it the script telling the load bar the share of the page's bytes
+    before that point."""
+
+    marker = len(_READ.format(share=0).encode("utf8"))
+    lengths = [marker if piece is None else len(piece.encode("utf8")) for piece in after]
+    known = len(before.encode("utf8")) + sum(lengths)
+    # The size counts its own digits: one more than the rest of the page's count has only where
+    # adding them carries into another digit.
+    digits = len(str(known))
+    if len(str(known + digits)) > digits:
+        digits += 1
+    size = known + digits
+    page, done = [before, str(size)], size - sum(lengths)
+    for piece, length in zip(after, lengths, strict=True):
+        page.append(_READ.format(share=done / size) if piece is None else piece)
+        done += length
+    return "".join(page)
 
 
 def render_scene_html(scene: dict) -> str:
@@ -110,7 +187,6 @@ def render_scene_html(scene: dict) -> str:
                     "local hole geometry requires its own explicit local spatial path basis"
                 )
     payload = json.dumps(_json_safe(scene), allow_nan=False).replace("</", "<\\/")
-    viewer = _inlined_viewer()
     logs_payload = build_scene_logs(scene)
     paths = {
         str(index): path
@@ -124,12 +200,26 @@ def render_scene_html(scene: dict) -> str:
     ]
     log_data = json.dumps(logs_payload, allow_nan=False).replace("<", "\\u003c")
     style_data = json.dumps(drillhole_style(scene), allow_nan=False).replace("<", "\\u003c")
-    return (
-        _SCENE_TEMPLATE.replace("__VIEWER_JS__", viewer)
-        .replace("__DRILL_LOG_DATA__", log_data)
-        .replace("__DRILLHOLE_STYLE__", style_data)
-        .replace("__SCENE_JSON__", payload)
-    )
+    names = html.escape(json.dumps(licence_names(scene), ensure_ascii=False), quote=True)
+    filled = {
+        "PAGE_NAMES": names,
+        "EARLY_JS": _inlined(EARLY_SCRIPTS),
+        "VIEWER_JS": _inlined(VIEWER_SCRIPTS),
+    }
+
+    def fill(text: str) -> str:
+        # One pass over the template alone, so nothing put in it is read as a placeholder.
+        return re.sub(r"__([A-Z_]+)__", lambda found: filled[found[1]], text)
+
+    before, rest = _SCENE_TEMPLATE.split("__PAGE_BYTES__")
+    head, tail = rest.split("__DATA__")
+    data = [
+        *_data("scene", payload),
+        *_data("drill-log-data", log_data),
+        f'<script id="drillhole-style" type="application/json">{style_data}</script>\n',
+        _PREPARE,
+    ]
+    return _assemble(before, [fill(head), *data, fill(tail)])
 
 
 #: The page around the viewer scripts. The style keeps its colours, sizes and fonts in the custom
@@ -139,8 +229,15 @@ def render_scene_html(scene: dict) -> str:
 #: contrast (4.5:1) even over the brightest ground, which a glass blur over the moving canvas
 #: would not guarantee and would cost every frame. The icons are inline SVG drawn in the text's
 #: colour, so the page fetches nothing.
+#:
+#: The head gives the page's own size in bytes first (``mining-pipeline:page-bytes``), which the
+#: licence switcher of another page reads to measure this one's download (``scene_site.ts``).
+#: The load bar (``#page-load``, ``scene_loading.ts``) and the scripts it needs come first in the
+#: body, before the data, so the bar shows from the first bytes drawn; its moving parts move by
+#: transform alone, which the browser animates apart from the page's own work, so they keep
+#: moving while the page starts.
 _SCENE_TEMPLATE = r"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>Geophysical inversion 3-D scene</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="mining-pipeline:page-bytes" content="__PAGE_BYTES__"><title>Geophysical inversion 3-D scene</title>
 <style>
 :root{color-scheme:dark;
  --font-ui:system-ui,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;
@@ -333,7 +430,21 @@ select:hover{border-color:rgba(255,255,255,.2)}
 #isolation{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--status-h) + 10px);z-index:4;max-width:70vw;display:flex;align-items:center;gap:10px;padding:5px 6px 5px 12px;border-color:var(--pressed-edge)}
 #context-menu{position:fixed;z-index:8;display:flex;flex-direction:column;gap:3px;min-width:150px;max-width:280px;padding:4px;border-radius:var(--radius)}
 #context-menu .name{padding:2px 4px;color:var(--muted);font-size:var(--fs-note);overflow-wrap:anywhere}
+#page-load{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:10;width:min(360px,calc(100vw - 48px));box-sizing:border-box;padding:14px 16px 12px;background:var(--surface-solid);border:1px solid var(--edge);border-radius:var(--radius);box-shadow:var(--shadow)}
+#page-load-name{display:block;min-height:18px;margin-bottom:10px;font-size:var(--fs-group);font-weight:600;overflow-wrap:anywhere}
+#page-load-bar{position:relative;height:6px;border-radius:3px;background:rgba(255,255,255,.1);overflow:hidden}
+#page-load-bar>div{position:relative;height:100%;width:calc(var(--share,0)*100%);border-radius:inherit;background:var(--accent);overflow:hidden}
+#page-load-bar>div::after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.5),transparent);animation:page-load-sheen 1.6s linear infinite}
+#page-load-bar.indeterminate>div{width:30%;animation:page-load-slide 1.5s ease-in-out infinite}
+#page-load-bar.indeterminate>div::after{display:none}
+@keyframes page-load-slide{from{transform:translateX(-100%)}to{transform:translateX(335%)}}
+@keyframes page-load-sheen{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+@media (prefers-reduced-motion:reduce){#page-load-bar>div::after{display:none;animation:none}#page-load-bar.indeterminate>div{width:100%;opacity:.35;animation:none}}
+#page-load .foot{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:16px;margin-top:8px;color:var(--muted)}
 </style></head><body>
+<div id="page-load" data-names="__PAGE_NAMES__"><span id="page-load-name"></span><div id="page-load-bar" class="indeterminate" role="progressbar" aria-labelledby="page-load-name" aria-valuemin="0" aria-valuemax="100"><div></div></div><div class="foot"><span id="page-load-status"></span><button type="button" id="page-load-cancel" class="button" aria-describedby="page-load-name" hidden></button></div></div>
+<script>
+__EARLY_JS__</script>
 <canvas id="c"></canvas>
 <div id="toolbar" role="toolbar"><span class="lead"><strong id="toolbar-title"></strong><button type="button" id="licence-switch" class="icon" hidden aria-haspopup="menu" aria-expanded="false" aria-controls="licence-menu" data-tip="Change licence"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4.5 6.25 8 9.75l3.5-3.5"/></svg></button><label class="goto"><span data-say="Go to">Go to</span><select id="goto"></select></label></span>
 <span class="group"><button type="button" class="icon" data-view="plan" data-tip="Plan view, north up"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.75 3.75 5.75 2.25l4.5 1.5 4-1.5v10l-4 1.5-4.5-1.5-4 1.5Z"/><path d="M5.75 2.25v10M10.25 3.75v10"/></svg></button><button type="button" class="letter" data-view="n" data-letter="N" data-tip="Look north">N</button><button type="button" class="letter" data-view="s" data-letter="S" data-tip="Look south">S</button><button type="button" class="letter" data-view="e" data-letter="E" data-tip="Look east">E</button><button type="button" class="letter" data-view="w" data-letter="W" data-tip="Look west">W</button><button type="button" class="icon" data-view="oblique" data-tip="Oblique view"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 1.75 13.75 5v6.5L8 14.75 2.25 11.5V5Z"/><path d="M2.25 5 8 8.25 13.75 5M8 8.25v6.5"/></svg></button><button type="button" class="icon" id="view-reset" data-tip="Back to the opening view" data-key="R"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.25 7.6 8 2.5l5.75 5.1"/><path d="M3.9 6.4v7.35h8.2V6.4"/><path d="M6.6 13.75V10h2.8v3.75"/></svg></button></span>
@@ -352,9 +463,6 @@ select:hover{border-color:rgba(255,255,255,.2)}
 <div id="slice-panel" hidden></div><div id="measure-panel" hidden></div>
 <div id="isolation" role="status" hidden></div><div id="context-menu" role="menu" hidden></div>
 <dialog id="about"></dialog><div id="warn" hidden></div>
-<script id="scene" type="application/json">__SCENE_JSON__</script>
-<script id="drill-log-data" type="application/json">__DRILL_LOG_DATA__</script>
-<script id="drillhole-style" type="application/json">__DRILLHOLE_STYLE__</script>
-<script>
+__DATA__<script>
 __VIEWER_JS__</script></body></html>
 """
