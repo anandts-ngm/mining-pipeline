@@ -370,34 +370,6 @@ def fit(
     )
 
 
-def _block_cg(apply, rhs: np.ndarray, precondition, *, rtol: float, maxiter: int):
-    """Preconditioned conjugate gradients on every column of ``rhs`` at once."""
-
-    solution = np.zeros_like(rhs)
-    residual = rhs.copy()
-    scale = np.linalg.norm(rhs, axis=0)
-    scale[scale == 0] = 1.0
-    preconditioned = precondition(residual)
-    direction = preconditioned.copy()
-    product = np.sum(residual * preconditioned, axis=0)
-    relative = np.linalg.norm(residual, axis=0) / scale
-    iterations = 0
-    while iterations < maxiter and not np.all(relative < rtol):
-        iterations += 1
-        applied = apply(direction)
-        curvature = np.sum(direction * applied, axis=0)
-        step = np.divide(product, curvature, out=np.zeros_like(product), where=curvature > 0)
-        solution += direction * step
-        residual -= applied * step
-        relative = np.linalg.norm(residual, axis=0) / scale
-        preconditioned = precondition(residual)
-        updated = np.sum(residual * preconditioned, axis=0)
-        ratio = np.divide(updated, product, out=np.zeros_like(updated), where=product > 0)
-        direction = preconditioned + direction * ratio
-        product = updated
-    return solution, iterations, float(np.max(relative))
-
-
 def coarse_basis(ground: terrain_kernel.Surface, spacing_cells: int) -> sparse.csr_matrix:
     """Bilinear hat functions on nodes every ``spacing_cells`` cells: model cells by nodes.
 
@@ -525,6 +497,8 @@ def posterior(
 
     from scipy.linalg import cho_factor, cho_solve
 
+    from mining_pipeline.core.linearised_posterior import conjugate_gradients, probe_colours
+
     weights = 1.0 / np.asarray(sigma, dtype=float) ** 2
     root_weights = np.sqrt(weights)
     half = 0.5 * result.beta * result.hessian
@@ -536,7 +510,14 @@ def posterior(
         return data_term(block) + half @ block
 
     def solve(block):
-        return _block_cg(apply, block, precondition, rtol=rtol, maxiter=maxiter)
+        solution, iterations, relative = conjugate_gradients(
+            apply, block, precondition, relative_tolerance=rtol, max_iterations=maxiter
+        )
+        return (
+            solution,
+            int(iterations.max()) if iterations.size else 0,
+            float(relative.max()) if relative.size else 0.0,
+        )
 
     def noise_norms(solved):
         """``||W G x||^2`` for every column ``x``: its ``x'Bx``."""
@@ -582,8 +563,9 @@ def posterior(
     coarse_noise = coarse_diagonal(noise_coarse)
     number = ground.number
     rows, columns_index = np.nonzero(ground.active)
-    colour = np.empty(cells, dtype=np.int64)
-    colour[number[rows, columns_index]] = (rows % spacing) * spacing + (columns_index % spacing)
+    position_of = np.empty((cells, 2))
+    position_of[number[rows, columns_index]] = np.column_stack((rows, columns_index))
+    colour = probe_colours(position_of, 1.0, spacing)
     probed = np.flatnonzero(np.asarray(probe_cells, dtype=bool))
     rng = np.random.default_rng(settings.seed)
     signs = rng.choice((-1.0, 1.0), len(probed))
@@ -689,8 +671,10 @@ def posterior(
             "probed_cells": len(probed),
             "probe_spacing_cells": spacing,
             "cg_relative_tolerance": rtol,
+            "cg_stopping": "the estimated error in the energy norm relative to the solution "
+            "(linearised_posterior.conjugate_gradients)",
             "cg_iterations": iterations,
-            "cg_final_relative_residual": residuals,
+            "cg_estimated_relative_error": residuals,
             "variance_estimates_at_or_below_zero": int(np.count_nonzero(variance[probed] <= 0)),
             "noise_variance_estimates_at_or_below_zero": int(
                 np.count_nonzero(noise_variance[probed] <= 0)
