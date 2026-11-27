@@ -1170,7 +1170,7 @@ def test_readings_inside_another_block_reach_are_counted():
     frame = pd.DataFrame(
         {"x": [5.0, 15.0, 25.0, 15.0], "y": 5.0, "block_id": ["B1", "B1", "B2", "B2"]}
     )
-    coverage = gpd.GeoDataFrame(
+    coverage = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"block_id": ["B1", "B2"]}, geometry=[box(0, 0, 20, 10), box(10, 0, 30, 10)]
     )
 
