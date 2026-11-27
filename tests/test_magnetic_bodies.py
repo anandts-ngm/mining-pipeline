@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from affine import Affine
 
+from mining_pipeline.core.datasets.scene_transport import SceneDocument
 from mining_pipeline.core.magnetics import anomalies, bodies
 from mining_pipeline.core.terrain import scene_grid
 from mining_pipeline.products import magnetic_maps, qgis_project, scene_compose
@@ -278,9 +279,7 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
     assert "EPSG" in html and "vertical exaggeration" in html.lower()
     assert "<script src=" not in html  # self-contained: no external libraries
     # The browser's JSON.parse is strict: a bare NaN would leave the page blank.
-    start = html.index('<script id="scene" type="application/json">')
-    payload = html[html.index(">", start) + 1 : html.index("</script>", start)]
-    scene_json = json.loads(payload, parse_constant=_reject_non_finite)
+    scene_json = json.loads(SceneDocument(html).scene_json, parse_constant=_reject_non_finite)
     assert len(scene_json["bodies"]) == 4 and scene_json["epsg"] == EPSG
     # Magnetisation amplitude's shells carry the stripes the view draws over them; the
     # susceptibility shells, in the same colour family, carry none.
@@ -811,22 +810,26 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
     assert "cyan arrow" in html and "purple arrow" not in html
     assert "Left-drag: rotate" in html and "R: reset view" in html
     assert "Right-drag / Shift-drag / middle-drag: pan" in html
-    # An unterminated template literal once killed the whole page, so the script is checked.
-    scripts = re.findall(
-        r"<script(?![^>]*(?:src=|type=\"application/json\"))[^>]*>(.*?)</script>", html, re.S
-    )
-    assert len(scripts) == 1
+    # An unterminated template literal once killed the whole page, so every script is checked.
+    # Between the parts of the page's data stand the load bar's one-call progress scripts.
+    scripts = [
+        script
+        for script in re.findall(
+            r"<script(?![^>]*(?:src=|type=\"application/json\"))[^>]*>(.*?)</script>", html, re.S
+        )
+        if not re.fullmatch(r"SceneLoading\.(read\(\{share:[0-9.]+\}\)|prepare\(\))", script)
+    ]
+    assert scripts
     node = require_node("scene script syntax check")
-    run_node(node, tmp_path, scripts[0], name="scene.js", syntax_only=True)
+    for index, script in enumerate(scripts):
+        run_node(node, tmp_path, script, name=f"scene_{index}.js", syntax_only=True)
 
 
 def _scene_payload(path):
     import json
 
     html = path.read_text(encoding="utf-8")
-    start = html.index('<script id="scene" type="application/json">')
-    payload = html[html.index(">", start) + 1 : html.index("</script>", start)]
-    return html, json.loads(payload, parse_constant=_reject_non_finite)
+    return html, json.loads(SceneDocument(html).scene_json, parse_constant=_reject_non_finite)
 
 
 def test_terrain_grid_fills_what_it_can_sample_and_declines_what_it_cannot():
