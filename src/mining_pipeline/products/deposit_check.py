@@ -587,6 +587,39 @@ class CheckRun:
         return (self.facts.get("runs") or {}).get("hypotheses_run")
 
     @property
+    def database_run(self) -> str | None:
+        """The drillhole database run whose holes were checked."""
+
+        return (self.facts.get("runs") or {}).get("database_run")
+
+    def table(self, name: str) -> pd.DataFrame:
+        """One of the package's tables (``tables/<name>.csv``), empty where the run wrote none."""
+
+        path = self.folder / FOLDER / "tables" / f"{name}.csv"
+        return pd.read_csv(path) if path.is_file() else pd.DataFrame()
+
+    def check_licence(self, compiled) -> None:
+        """Refuse a licence file ``compiled`` that is not the one the check scored with: another
+        catalogue version, or other models or priors."""
+
+        recorded = {
+            str(key): float(value)
+            for key, value in ((self.facts.get("licence") or {}).get("priors") or {}).items()
+        }
+        declared = {str(key): float(value) for key, value in compiled.model.priors.items()}
+        version = (self.facts.get("catalogue") or {}).get("version")
+        if (
+            version != compiled.catalogue.version
+            or set(recorded) != set(declared)
+            or any(not math.isclose(recorded[key], declared[key], abs_tol=1e-9) for key in declared)
+        ):
+            raise ValueError(
+                f"{self.run_id} was scored with catalogue {version} and other priors than "
+                f"{compiled.paths.get('licence')} (catalogue {compiled.catalogue.version}): read "
+                "the check with the licence file it was scored with"
+            )
+
+    @property
     def historical_not_tested(self) -> dict[str, str]:
         """Each historical hole the check could not test, with why (none for a check that read
         no historical register)."""

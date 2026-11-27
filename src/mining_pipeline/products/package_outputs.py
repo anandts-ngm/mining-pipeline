@@ -63,6 +63,7 @@ __all__ = [
     "write_outputs",
     "write_project",
     "write_sources",
+    "write_workbook",
 ]
 
 FOLDER = "package"
@@ -233,7 +234,8 @@ def provenance_sheets(
     sources_name: str,
     background=None,
 ) -> list[sheet_package.Sheet]:
-    """The Methods sheet and the Sources sheets that close every report.
+    """The Methods sheets and the Sources sheets that close every report, each continuing on
+    further sheets where it needs them.
 
     ``statements`` say what the package itself does; ``runs`` and ``files`` are its lineage;
     ``sources_name`` is the CSV listing every file, named on the sheets. ``background``, the
@@ -241,11 +243,14 @@ def provenance_sheets(
     presentation.
     """
 
+    notes = _methods_notes(statements, runs, epsg, terrain, background)
+    parts = _methods_pages(notes)
     sheets = [
         sheet_package.Sheet(
-            "Methods",
-            lambda: _methods_sheet(project, statements, runs, epsg, terrain, background),
+            "Methods" if index == 1 else f"Methods_{index}",
+            lambda part=part: _methods_sheet(project, part),
         )
+        for index, part in enumerate(parts, start=1)
     ]
     pages = _source_pages(runs, files)
     for index, (run_rows, folder_rows, other_rows) in enumerate(pages, start=1):
@@ -260,11 +265,52 @@ def provenance_sheets(
     return sheets
 
 
-def _methods_sheet(project, statements, runs, epsg, terrain, background=None):
-    from pyproj import CRS
+#: How the Methods sheet sets its notes: their size and wrap, and how far down the sheet they run.
+METHODS_SIZE, METHODS_WIDTH, METHODS_TOP, METHODS_FLOOR = 7.4, 190, 0.86, 0.06
+#: The smallest size ``map_sheets.wrapped`` sets notes at, as a share of their own.
+METHODS_SMALLEST = 0.78
 
+
+def _methods_sheet(project, notes):
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, project, "Methods")
+    map_sheets.wrapped(
+        figure, notes, x=0.05, y=METHODS_TOP, width=METHODS_WIDTH, bottom=METHODS_FLOOR,
+        size=METHODS_SIZE,
+    )  # fmt: skip
+    return figure
+
+
+def _methods_height(notes: Sequence[str], scale: float) -> float:
+    """The height ``map_sheets.wrapped`` gives ``notes`` on the Methods sheet at ``scale``."""
+
+    import textwrap
+
+    step = METHODS_SIZE * scale * 1.45 / (map_sheets.SHEET_SIZE_IN[1] * 72)
+    lines = sum(len(textwrap.wrap(str(note), round(METHODS_WIDTH / scale))) for note in notes)
+    return step * (lines + 0.5 * len(notes)) - step * 0.5
+
+
+def _methods_pages(notes: list[str]) -> list[list[str]]:
+    """The Methods notes on as many sheets as they need. Notes that fit on one sheet at the
+    smallest size ``map_sheets.wrapped`` shrinks to stay on one; a longer lineage (a package
+    drawing a run that read many others) continues at full size on further sheets, so no run of
+    it is cut off the report."""
+
+    room = METHODS_TOP - METHODS_FLOOR
+    if _methods_height(notes, METHODS_SMALLEST) <= room:
+        return [notes]
+    pages: list[list[str]] = [[]]
+    for note in notes:
+        if pages[-1] and _methods_height([*pages[-1], note], 1.0) > room:
+            pages.append([])
+        pages[-1].append(note)
+    return pages
+
+
+def _methods_notes(statements, runs, epsg, terrain, background=None) -> list[str]:
+    from pyproj import CRS
+
     notes = ["This package"] + [f"  {statement}" for statement in statements]
     notes.append("Runs drawn and the runs behind them")
     for run in runs:
@@ -283,8 +329,7 @@ def _methods_sheet(project, statements, runs, epsg, terrain, background=None):
         *([f"  {background.statement}"] if background is not None else []),
         f"  Drawn with {software}, on {datetime.now(UTC).strftime('%Y-%m-%d')}.",
     ]
-    map_sheets.wrapped(figure, notes, x=0.05, y=0.86, width=190, bottom=0.06, size=7.4)
-    return figure
+    return notes
 
 
 def _version(name: str) -> str:
@@ -747,16 +792,71 @@ def write_sources(path: Path, files: Sequence[SourceFile]) -> None:
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\n")
     writer.writerow(SOURCE_COLUMNS)
-    for item in files:
-        writer.writerow(
-            (
-                item.archive_path, "" if item.archive_path else _shown(item.path), item.size_bytes,
-                item.sha256, _input_words(item.role), item.read_by, item.drive_file_id,
-                item.drive_folder_id,
-                item.drive_tree, item.drive_path, item.drive_link,
-            )
-        )  # fmt: skip
+    writer.writerows(_source_rows(files))
     atomic_bytes(path, buffer.getvalue().encode("utf-8"))
+
+
+def _source_rows(files: Sequence[SourceFile]) -> list[tuple]:
+    """One row of ``SOURCE_COLUMNS`` per file behind a package."""
+
+    return [
+        (
+            item.archive_path,
+            "" if item.archive_path else _shown(item.path),
+            item.size_bytes,
+            item.sha256,
+            _input_words(item.role),
+            item.read_by,
+            item.drive_file_id,
+            item.drive_folder_id,
+            item.drive_tree,
+            item.drive_path,
+            item.drive_link,
+        )  # fmt: skip
+        for item in files
+    ]
+
+
+#: The longest sheet name Excel accepts.
+SHEET_NAME_CHARACTERS = 31
+
+
+def write_workbook(
+    folder: Path,
+    stem: str,
+    tables: Sequence[Table],
+    *,
+    statements: Sequence[str],
+    runs: Sequence[RunRecord],
+    files: Sequence[SourceFile],
+) -> Path:
+    """``<stem>.xlsx``: every table of the package on a sheet of its own name, then a Methods
+    sheet (what the package does, ``statements``, and each run behind it with what its operation
+    qualifies it by) and a Sources sheet (every file behind the package, as ``<stem>_Sources.csv``
+    lists it), so the workbook can be read without the report."""
+
+    import pandas as pd
+
+    from mining_pipeline.products.workbooks import write_workbook as write_sheets
+
+    sheets: dict[str, Any] = {}
+    for table in tables:
+        if len(table.name) > SHEET_NAME_CHARACTERS or table.name in ("Methods", "Sources"):
+            raise ValueError(f"a workbook sheet cannot be named {table.name!r}")
+        sheets[table.name] = table.frame
+    methods = [("This package", statement) for statement in statements]
+    methods += [
+        (
+            f"{run.workflow} run {run.run_id}".strip(),
+            f"Finished {run.finished_at[:10]}"
+            + (f": {run.qualification}" if run.qualification else "."),
+        )
+        for run in runs
+    ]
+    sheets["Methods"] = pd.DataFrame(methods, columns=["item", "statement"])
+    sheets["Sources"] = pd.DataFrame(_source_rows(files), columns=list(SOURCE_COLUMNS))
+    path = Path(folder) / f"{stem}.xlsx"
+    return write_sheets(path, sheets, wrapped=frozenset({"statement"}), widths={"statement": 110})
 
 
 #: What each output is, by where it lies and what it is called.
