@@ -441,9 +441,10 @@ type SceneOverlay = EvidenceRecord & {
     /** The sub-area the layer tree lists it under; licence-wide without one. */
     area?: string;
     visible_default?: boolean;
-    /** What its outlines' labels name, which ranks them among the scene's labels: the view's
-        areas, observed lines (the IP lines) or any other feature. */
-    label_role?: 'area' | 'line' | 'feature';
+    /** What its outlines' labels name, which ranks them among the scene's labels and places
+        them: the view's areas, observed lines (the IP lines), trenches (historical or proposed,
+        each named at its first point whatever its size on the screen) or any other feature. */
+    label_role?: 'area' | 'line' | 'trench' | 'feature';
     /** How its outlines are drawn: a dotted line (the areas'), else a solid ribbon. */
     line_style?: 'dotted';
     classes: {key: string; colour: Colour; label: string; count: number}[];

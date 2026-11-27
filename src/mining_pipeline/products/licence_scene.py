@@ -1263,7 +1263,8 @@ ZONE_LIFT = 1.6
 def trench_overlay(trenches: Sequence[dict], tables: Sequence[Path] = ()) -> dict | None:
     """Trenches (``id``, ``geometry``, optional ``status`` and ``source``) as labelled ground
     ribbons, with their logged zones (``trench_tables.trench_zones``) laid along them by
-    chainage, metres from the first point of the line."""
+    chainage, metres from the first point of the line. The page names each trench at that first
+    point whatever its size on the screen (``label_role``), as it names a dug trench."""
 
     from matplotlib.colors import to_rgb
     from shapely.ops import substring
@@ -1315,6 +1316,7 @@ def trench_overlay(trenches: Sequence[dict], tables: Sequence[Path] = ()) -> dic
         "name": "Historical trenches",
         "title": "Historical trenches",
         "role": "observation",
+        "label_role": "trench",
         "classes": [
             {"key": key, "label": label, "colour": colour, "count": counts[key]}
             for key, (label, colour) in colours.items()

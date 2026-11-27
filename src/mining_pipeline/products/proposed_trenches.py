@@ -178,7 +178,8 @@ def proposed_trenches(
 
 def trench_layers(trenches: Sequence[dict[str, Any]], areas) -> list[dict[str, Any]]:
     """The trenches as one ground layer per area holding their first points (the trenches no
-    area holds share one), each trench a class of its own in its colour, opened shown."""
+    area holds share one), each trench a class of its own in its colour, opened shown and named
+    at its first point whatever its size on the screen (``label_role``)."""
 
     from shapely.geometry import Point
 
@@ -195,6 +196,7 @@ def trench_layers(trenches: Sequence[dict[str, Any]], areas) -> list[dict[str, A
             "title": TRENCH_LAYER,
             "role": "interpretation",
             "category": "drilling",
+            "label_role": "trench",
             "classes": [],
             "rings": [],
             "visible_default": True,
