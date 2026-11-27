@@ -29,7 +29,7 @@ import pandas as pd
 from pydantic import Field
 
 from mining_pipeline.core.datasets.paths import beside
-from mining_pipeline.core.drilling.deposit_check import CheckSettings
+from mining_pipeline.core.drilling.deposit_check import TRACE_STEP_M, CheckSettings
 from mining_pipeline.core.drilling.historical_check import HistoricalHoles
 from mining_pipeline.products.sheet_package import ProvenanceRegister
 
@@ -37,8 +37,6 @@ __all__ = ["DepositCheckSpec", "execute", "reference_readings", "source_paths"]
 
 #: The reference-scale readings ``drilling.database`` writes beside its other tables.
 READINGS = "csv/pXRF_Reference_Scale.csv"
-#: The step along each trace at which the bodies it crosses are looked for.
-TRACE_STEP_M = 2.0
 
 
 class DepositCheckSpec(CheckSettings):

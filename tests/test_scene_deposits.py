@@ -510,3 +510,141 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
         "hypotheses",
     ):
         assert words in result["details"], words
+
+
+def _drilled(tmp_path: Path) -> Path:
+    """A drilling specification of the test register whose DH-3694-1 (vertical, 305.9 m from
+    the ground near 910 m) stands at its field fix over the chargeable body's eastern columns,
+    read over a box holding its holes."""
+
+    import geopandas as gpd
+
+    from tests.helpers.historical import write_drill_specification
+
+    x0, y0 = WEST + 500.0, SOUTH + 383.0
+    path = write_drill_specification(tmp_path / "drill", epsg=EPSG, origin=(x0, y0))
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["holes"]},
+        geometry=[box(x0 - 20.0, y0 - 20.0, x0 + 160.0, y0 + 120.0)],
+        crs=f"EPSG:{EPSG}",
+    ).to_file(tmp_path / "drill" / "inputs" / "holes.gpkg", driver="GPKG")
+    spec = json.loads(path.read_text(encoding="utf-8"))
+    extent = {"footprints": [{"vector": "../inputs/holes.gpkg"}], "buffer_m": 0.0}
+    spec["grid"] = {"extent": {**extent, "clip_to_boundary": False}, "cell_m": 10.0}
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    return path
+
+
+def test_a_hole_through_a_body_is_drawn_in_its_colour_where_the_check_finds_it(tmp_path):
+    """Where a hole passes through a deposit body the view draws, the view records the stretch
+    with the body's rank, id, leading model and colour, on the hole the page draws; the stretch
+    is the one the deposit check finds on the same trace, and a hole that misses every body
+    records none."""
+
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from mining_pipeline.core.drilling.deposit_check import TRACE_STEP_M, body_crossings
+    from mining_pipeline.core.drilling.model_check import hole_samples
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.deposit_hypotheses import read_results
+    from mining_pipeline.products.scene_deposits import CROSSING_NOTE
+
+    facts, out = _view(tmp_path, drill_specs=[_drilled(tmp_path)])
+    crossings = facts["deposit_crossings"]
+    # DH-3694-1 passes through the chargeable body and DH-3694-3, 90 m deep, ends in its top
+    # cells; the other holes miss it and the magnetic body.
+    assert set(crossings) == {"DH-3694-1", "DH-3694-3"}
+    (stretch,) = crossings["DH-3694-1"]
+    (top,) = crossings["DH-3694-3"]
+    assert top["target"] == "ip IP3D-01" and top["to_m"] == pytest.approx(90.0)
+    porphyry = color_ramps.DEPOSIT_MODEL_COLOURS["porphyry_cu_mo"]
+    assert stretch["target"] == "ip IP3D-01" and stretch["body"] == "IP3D-01"
+    assert (stretch["rank"], stretch["ranked"], stretch["area"]) == (1, 2, "Block")
+    assert stretch["leading_model"] == "Porphyry Cu-Mo(-Au) stockwork"
+    assert stretch["colour"] == porphyry.lower() and stretch["read_by"] == "cells"
+    assert facts["layers"]["deposit_crossings"] == 2
+    scene = read_scene_payload(out / facts["html"])
+    hole = next(item for item in scene["drillholes"] if item["id"] == "DH-3694-1")
+    body = next(
+        item for item in scene["bodies"] if item.get("deposit", {}).get("body") == "IP3D-01"
+    )
+    assert hole["deposit_crossings"][0]["node_id"] == body["node_id"]
+    assert CROSSING_NOTE in scene["scene_notes"]
+    # The deposit check, sampling the same straight trace at its own step, finds the same stretch.
+    collars = pd.DataFrame(
+        [
+            {
+                "hole_id": hole["id"],
+                "easting": hole["e"],
+                "northing": hole["n"],
+                "elevation_m": hole["z"],
+                "azimuth_deg": 0.0,
+                "dip_deg": 90.0,
+                "length_m": hole["depth_m"],
+            }
+        ]
+    )
+    run = read_results(tmp_path / "hypotheses")
+    checked = body_crossings(
+        hole_samples(collars, TRACE_STEP_M), {hole["id"]: hole["z"]}, run.bodies, run.body_cells
+    )
+    assert checked[["target", "from_m", "to_m"]].values.tolist() == [
+        ["ip IP3D-01", stretch["from_m"], stretch["to_m"]]
+    ]
+    # The stretch is where the hole is inside the body's cells, from their top to their base.
+    assert run.body_cells is not None
+    cells = run.body_cells[run.body_cells["target"] == "ip IP3D-01"]
+    top, base = cells["elevation_m"].max() + CELL / 2, cells["elevation_m"].min() - CELL / 2
+    assert hole["z"] - stretch["from_m"] == pytest.approx(top, abs=TRACE_STEP_M + 1e-6)
+    assert hole["z"] - stretch["to_m"] == pytest.approx(base, abs=TRACE_STEP_M + 1e-6)
+
+
+#: Run in the page: the colour drawn where the hole's stretch lies inside its body, with the body
+#: shown, then hidden, the legend line and the hole's details.
+CROSSING_CHECKS = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={};
+ try{
+  const hi=S.drillholes.findIndex(h=>h.id==='DH-3694-3'),hole=S.drillholes[hi],c=hole.deposit_crossings[0];
+  const bi=S.bodies.findIndex(b=>b.node_id===c.node_id);
+  const middle=(c.from_m+c.to_m)/2,z=hole.z-middle;
+  groundOpacity=0;showGround=showFloor=false;camera.orient(0,-35);
+  camera.frame([hole.e-O[0],hole.n-O[1],(z-O[2])*vexag],120);
+  const read=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
+   const p=project(hole.e,hole.n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
+  result.colour=c.colour;result.shown=read();
+  updateLegend();result.legend=document.getElementById('legend-body').textContent;
+  inspector.inspect('hole:'+hi);result.details=document.getElementById('feature-inspector').textContent;
+  visible[bi]=false;updateLegend();result.legendHidden=document.getElementById('legend-body').textContent;
+  // With its body hidden the stretch is the hole's trace again, seen once no other shell covers it.
+  S.bodies.forEach((_,i)=>{visible[i]=false;});result.hidden=read();
+  result.trace=drillStyle.actual_color.map(v=>Math.round(v*255));
+  result.glError=gl.getError();
+ }catch(e){result.error=String(e&&e.stack||e);}
+ const out=document.createElement('pre');out.id='crossing-result';out.textContent=JSON.stringify(result);document.body.append(out);
+},100));
+"""
+
+
+def test_the_page_draws_the_stretch_in_its_bodys_colour_while_the_body_is_shown(tmp_path):
+    """In the page the hole's stretch inside the body is drawn in the body's colour, through the
+    body's surface, while the body is shown, with a legend line saying so and the stretch in the
+    hole's details; hidden, the body leaves the hole its ordinary trace there."""
+
+    from mining_pipeline.products import color_ramps
+    from tests.helpers.browser import before_first_draw, browser_result, require_browser
+
+    browser = require_browser("a hole through a deposit body in the page")
+    facts, out = _view(tmp_path, drill_specs=[_drilled(tmp_path)])
+    page = before_first_draw((out / facts["html"]).read_text(encoding="utf-8"), CROSSING_CHECKS)
+    result = browser_result(
+        browser, tmp_path, page, "crossing-result", window="1000,800", budget_ms=6000, timeout=90
+    )
+    assert "error" not in result, result
+    assert result["glError"] == 0
+    body = [round(255 * v) for v in color_ramps.hex_to_rgb(result["colour"])]
+    assert np.abs(np.array(result["shown"]) - body).max() <= 3, (result["shown"], body)
+    assert np.abs(np.array(result["hidden"]) - result["trace"]).max() <= 3, result["hidden"]
+    assert "Hole interval inside a deposit body, in the body's colour" in result["legend"]
+    assert "Hole interval inside a deposit body" not in result["legendHidden"]
+    for words in ("Inside deposit bodies", "IP3D-01", "1 of 2 in its area", "Porphyry"):
+        assert words in result["details"], words

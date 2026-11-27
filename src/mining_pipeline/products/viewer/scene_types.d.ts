@@ -490,6 +490,9 @@ type SceneDrillhole = EvidenceRecord & {
     /** A historical hole located on its map whose depth was never recorded: drawn as a post on
         its collar (its path), nothing below the ground. */
     collar_only?: boolean;
+    /** The stretches of the hole inside the deposit-hypothesis bodies the view draws
+        (scene_deposits.hole_crossings), each drawn in its body's colour while that body is shown. */
+    deposit_crossings?: SceneDepositCrossing[];
     body?: string;
     part?: number;
     coordinate_mode?: string;
@@ -512,6 +515,23 @@ type SceneDrillhole = EvidenceRecord & {
     /** A hole a drill calculation designed (products/proposed_holes.py). */
     proposal?: SceneProposal;
     logs?: {label: string; unit?: string; intervals?: Record<string, unknown>[]}[];
+};
+
+/** A stretch of a hole inside a deposit-hypothesis body: its depths along the hole, the body by
+    its run's target, its id, its rank among its area's bodies and its leading deposit model, the
+    colour it is drawn in and the body's node, whose visibility it follows. */
+type SceneDepositCrossing = {
+    from_m: number;
+    to_m: number;
+    target: string;
+    body: string;
+    rank: number;
+    ranked: number;
+    area?: string | null;
+    leading_model?: string | null;
+    colour: string;
+    node_id: string;
+    read_by: string;
 };
 
 type SceneBlock = {scope: string; title: string; facts: string; note?: string};

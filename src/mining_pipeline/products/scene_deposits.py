@@ -30,8 +30,12 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
+
+from mining_pipeline.core.drilling.deposit_check import TRACE_STEP_M
 
 __all__ = [
+    "CROSSING_NOTE",
     "DEPOSIT_MAPS_NOTE",
     "DEPOSIT_METHOD",
     "DEPOSIT_NOTE",
@@ -43,6 +47,7 @@ __all__ = [
     "deposit_bodies",
     "deposit_map_drapes",
     "evidence_band",
+    "hole_crossings",
     "ranked_bodies",
 ]
 
@@ -110,6 +115,16 @@ DEPOSIT_NOTE = (
     "drawn translucent and the body reads inside them: the page opens with the bodies shown and "
     "their inversions' shells translucent, and hiding a body draws its inversion's shells as "
     "before."
+)
+#: The note behind About on the holes drawn through the bodies (``hole_crossings``).
+CROSSING_NOTE = (
+    "Where a drill hole passes through a deposit-hypothesis body, that stretch of the hole is "
+    "drawn thicker, in the body's colour with a dark rim, through the body's surface, while the "
+    "body is shown. A stretch is found as the deposit check finds it: a sample every "
+    f"{TRACE_STEP_M:g} m down the hole's drawn path is inside the body where it lies in one of the "
+    "body's own cells (inside its footprint between its top and base where the run recorded no "
+    "cells), and a stretch runs from the top of its first sample inside to the base of its last. "
+    "Each hole's details list its stretches with the body's rank, id and leading deposit model."
 )
 DEPOSIT_MAPS_NOTE = (
     "Deposit maps lie on the ground as their package draws them, each cell scored as the centre "
@@ -504,6 +519,84 @@ def deposit_bodies(
         "ranks": [{"target": target, **rank} for target, rank in ranks.items()],
     }
     return records, facts, notes
+
+
+def hole_crossings(holes: Sequence[dict], run: Path, records: Sequence[dict]) -> dict[str, list]:
+    """Where each of ``holes`` (the view's hole records) passes through one of the bodies the
+    view draws of the deposit-hypotheses run ``run`` (``records``, :func:`deposit_bodies`), by
+    hole id: each stretch's depths along the hole, the body (its target, id, rank and leading
+    deposit model), its colour and node, and how it was read.
+
+    The stretches are found as ``drilling.deposit-check`` finds them
+    (``deposit_check.body_crossings`` against the run's body cells, or the prism of a body that
+    records none), on samples every ``TRACE_STEP_M`` down the path the page draws the hole on
+    (``drill_style.drillhole_path``: its surveys where it has them), so the view colours the
+    stretches the check reads. A hole the page draws no path for (a collar-only hole) crosses
+    nothing."""
+
+    from matplotlib.colors import to_hex
+
+    from mining_pipeline.core.drilling.deposit_check import body_crossings
+    from mining_pipeline.products.deposit_hypotheses import read_results
+    from mining_pipeline.products.drill_style import drillhole_path
+
+    drawn = {str(record["deposit"]["target"]): record for record in records}
+    samples, collars = [], {}
+    for hole in holes:
+        path = drillhole_path(hole) if not hole.get("collar_only") else None
+        if path is None:
+            continue
+        points = np.asarray(path["points"], float)
+        depths = np.asarray(path["depths_m"], float)
+        tops = np.arange(0.0, depths[-1], TRACE_STEP_M)
+        if not len(tops):
+            continue
+        bottoms = np.minimum(tops + TRACE_STEP_M, depths[-1])
+        middle = (tops + bottoms) / 2
+        name = str(hole["id"])
+        collars[name] = float(points[0, 2])
+        samples.append(
+            pd.DataFrame(
+                {
+                    "hole_id": name,
+                    "from_m": tops,
+                    "to_m": bottoms,
+                    "easting": np.interp(middle, depths, points[:, 0]),
+                    "northing": np.interp(middle, depths, points[:, 1]),
+                    "elevation_m": np.interp(middle, depths, points[:, 2]),
+                }
+            )
+        )
+    if not drawn or not samples:
+        return {}
+    hypotheses = read_results(Path(run))
+    bodies = hypotheses.bodies[hypotheses.bodies["target"].astype(str).isin(drawn)]
+    crossings = body_crossings(
+        pd.concat(samples, ignore_index=True), collars, bodies, hypotheses.body_cells
+    )
+    found: dict[str, list] = {}
+    for row in crossings.to_dict("records"):
+        record = drawn[str(row["target"])]
+        deposit = record["deposit"]
+        leading = deposit.get("leading") or {}
+        found.setdefault(str(row["hole_id"]), []).append(
+            {
+                "from_m": round(float(row["from_m"]), 2),
+                "to_m": round(float(row["to_m"]), 2),
+                "target": str(row["target"]),
+                "body": str(deposit["body"]),
+                "rank": int(deposit["rank"]),
+                "ranked": int(deposit["ranked"]),
+                "area": deposit.get("area"),
+                "leading_model": leading.get("label"),
+                "colour": to_hex(record["display_colour"]),
+                "node_id": str(record["node_id"]),
+                "read_by": str(row["read_by"]),
+            }
+        )
+    for stretches in found.values():
+        stretches.sort(key=lambda item: (item["from_m"], item["target"]))
+    return found
 
 
 def _drape(name: str, group: str, extent, image, legend: dict, *, classes: bool) -> dict:

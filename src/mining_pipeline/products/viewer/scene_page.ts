@@ -740,6 +740,13 @@ function proposedMeshes(){const groups=new Map<Colour, {dashes: Vec3[][]; best: 
  return out;}
 let histMesh=holeMesh(holes.filter(o=>o.kind!=='proposed'),drillStyle.actual_color),propMeshes=proposedMeshes();const holeBuf=histMesh?true:null;let showHoles=true;
 const drillLogs=SceneDrillLogs.create(drillLogData,S,holeMesh,gl,pointMesh,drillStyle,holeAreaShown,ribbonMesh);
+// Each stretch of a hole inside a deposit-hypothesis body (scene_deposits.hole_crossings): a
+// sleeve as wide as a proposed hole's target interval, in the body's colour, drawn while the
+// body and the hole are shown (drawCrossings). A stretch whose body the page lacks is not drawn.
+const hexColour=(hex: string): Colour=>[1,3,5].map(k=>parseInt(hex.slice(k,k+2),16)/255) as Colour;
+const crossings=holes.flatMap((o,i)=>(o.h.deposit_crossings||[]).map(c=>{const body=nodeIndex.get(c.node_id),piece=o.path?SceneDrillLogs.along(o.path,c.from_m,c.to_m):null;
+ return {c,hole:i,body:body??-1,mesh:piece&&body!==undefined?holeMesh([{path:piece}],hexColour(c.colour),drillStyle.proposed_target_radius_m,drillStyle.trace_minimum_px+4):null};})).filter(x=>x.mesh);
+const crossingShown=(x: typeof crossings[number])=>showHoles&&visible[x.body]&&holeAreaShown(x.hole);
 // Where the camera was when the drill symbols were last drawn, which picking places them by.
 let drillView: DrillView | null=null;
 function rebuildHoles(){for(const mesh of [histMesh,...propMeshes])if(mesh&&!contextLost)for(const buffer of [mesh.vb,mesh.nb,mesh.ib,mesh.uvb])if(buffer)gl.deleteBuffer(buffer);
@@ -818,6 +825,21 @@ function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestored
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,shape.ib);gl.drawElements(gl.TRIANGLES,shape.count,shape.type,0);gl.uniform4f(U.box,0,0,0,0);gl.uniform2f(U.pad,0,0);gl.uniform1i(U.unlit,0);gl.uniform1i(U.ground,0);}
  // Traces and logged sleeves are drawn flat in their colours with a dark rim, the traces neon
  // whatever log is shown; the pXRF tracks flat beside them, unconverted readings hatched.
+ // A hole's stretches inside the deposit bodies shown are drawn through the bodies' surfaces,
+ // since a body is opaque and a stretch lies inside it: untested for depth, only where a solid
+ // marked the stencil, so a stretch shows where its body shows (through the see-through ground
+ // as the body does) and not where the opaque ground covers it. Without the stencil they are
+ // tested for depth as the traces are. Their dark rim sets them apart from their body's glow.
+ function drawCrossings(){const shown=crossings.filter(crossingShown);if(!shown.length)return;
+  if(stencil){gl.enable(gl.STENCIL_TEST);gl.stencilFunc(gl.EQUAL,MARKED,MARKED);gl.stencilOp(gl.KEEP,gl.KEEP,gl.KEEP);gl.stencilMask(0);gl.disable(gl.DEPTH_TEST);}
+  gl.uniform1i(U.useTex,0);gl.uniform1f(U.alpha,1.0);gl.uniform1i(U.unlit,1);gl.uniform1i(U.rim,1);const halo=drillStyle.trace_halo_color;gl.uniform3f(U.halo,halo[0],halo[1],halo[2]);
+  for(const {mesh} of shown){const m=mesh!;SceneDrillLogs.applyMesh(gl,DRILL,m,drillStyle);gl.uniform4f(U.col,m.colour[0],m.colour[1],m.colour[2],1);
+   gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);
+   if(m.uvb){gl.bindBuffer(gl.ARRAY_BUFFER,m.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);}
+   if(m.ib){gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(m.mode,m.count,m.type,0);}else gl.drawArrays(m.mode,0,m.count);}
+  gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);
+  gl.uniform1i(U.rim,0);gl.uniform1i(U.unlit,0);SceneDrillLogs.applyView(gl,DRILL,drillView);
+  if(stencil){gl.enable(gl.DEPTH_TEST);gl.disable(gl.STENCIL_TEST);gl.stencilMask(0xff);}}
  function drawHoles(){if(!showHoles)return;const drawDrill=(m: DrillMesh)=>{gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);
    if(m.uvb){gl.bindBuffer(gl.ARRAY_BUFFER,m.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);}else{gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);}
    if(m.ib){gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(m.mode,m.count,m.type,0);}else gl.drawArrays(m.mode,0,m.count);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);};
@@ -917,7 +939,7 @@ function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestored
   gl.colorMask(true,true,true,true);gl.depthMask(false);gl.depthFunc(gl.LEQUAL);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);drawGround(groundOpacity);
   gl.depthMask(true);gl.depthFunc(gl.LESS);gl.disable(gl.POLYGON_OFFSET_FILL);gl.disable(gl.STENCIL_TEST);gl.stencilMask(0xff);
   drawHalos();gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);}
- drawHoles();
+ drawHoles();drawCrossings();
  gl.depthFunc(gl.LESS);
  // The measured line stays visible through whatever lies in front of it.
  if(measureLine){gl.disable(gl.DEPTH_TEST);gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,0.84,1.0,0.35,1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,measureLine.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,measureLine.count);gl.enable(gl.DEPTH_TEST);}
@@ -1288,6 +1310,10 @@ function updateSurfaceLegend(){
 function proposedLegend(){if(!showHoles)return '';const shownHoles=holes.filter((o,i)=>o.kind==='proposed'&&o.path&&holeAreaShown(i));if(!shownHoles.length)return '';
  const present=new Set<string>(shownHoles.map(o=>proposedKey(o.h.proposal)));
  return `<div class="entry"><b>${escapeHTML(say('Proposed drill holes'))}</b>${Object.keys(PROPOSED_CLASSES).filter(k=>present.has(k)).map(k=>{const c=drillStyle.proposed_colors[k].map(v=>Math.round(v*255));return `<div><span class="sw" style="background:rgb(${c.join(',')})"></span>${escapeHTML(say(PROPOSED_CLASSES[k]))}</div>`;}).join('')}<div><small>${escapeHTML(say('Dashed: the planned path. Solid: the predicted target interval. Wider: the best-ranked hole of each drill calculation.'))}</small></div></div>`;}
+// What the sleeves in the bodies' colours on the holes mean, while any is shown, with a swatch
+// of each colour shown.
+function crossingLegend(){const colours=[...new Set(crossings.filter(crossingShown).map(x=>x.c.colour))];if(!colours.length)return '';
+ return `<div class="entry"><div>${colours.map(c=>`<span class="sw" style="background:${escapeHTML(c)}"></span>`).join('')}${escapeHTML(say("Hole interval inside a deposit body, in the body's colour"))}</div></div>`;}
 // One box for what every shown layer's colours mean.
 // The ground image's entry stays one element, so a reader holding it sees it follow the choice.
 function updateLegend(){const body=document.getElementById('legend-body');if(!body)return;let html='';
@@ -1326,7 +1352,7 @@ function updateLegend(){const body=document.getElementById('legend-body');if(!bo
   ov.classes.forEach(c=>{const held=entry.classes.find(k=>k.key===c.key);if(held)held.count+=c.count;else entry.classes.push({...c});});});
  outlines.forEach(({classes,dotted},name)=>{html+=`<div class="entry"><b>${escapeHTML(say(name))}</b>${classes.slice(0,8).map(c=>{const k=`rgb(${c.colour.map(v=>Math.round(v*255)).join(',')})`;return `<div><span class="sw${dotted?' dotted':''}" style="${dotted?`--dot:${k}`:`background:${k}`}"></span>${escapeHTML(say(c.label))} (${escapeHTML(c.count)})</div>`;}).join('')}</div>`;});
  if(isolated)html=`<div class="entry"><b>${escapeHTML(format('Isolated: {0}',isolatedName()))}</b><div><small>${escapeHTML(say('The other shells and surfaces are drawn as faint ghosts and cannot be picked.'))}</small></div></div>`+html;
- html=proposedLegend()+drillLogs.legendHTML(showHoles&&!!holeBuf)+html;
+ html=proposedLegend()+crossingLegend()+drillLogs.legendHTML(showHoles&&!!holeBuf)+html;
  document.getElementById('legend-layers')!.innerHTML=html;updateSurfaceLegend();document.getElementById('legend')!.hidden=!html&&!sd;}
 // The toolbar: where to go, which way to look, the tools and the language.
 const openingArea=(()=>{let best=-1,size=Infinity;(S.focus_areas||[]).forEach((a,i)=>{const [w,s,e,n]=a.bounds;if(O[0]>=w&&O[0]<=e&&O[1]>=s&&O[1]<=n&&(e-w)*(n-s)<size){best=i;size=(e-w)*(n-s);}});return best;})();

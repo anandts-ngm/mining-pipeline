@@ -92,6 +92,7 @@ __all__ = [
     "HoleEvidence",
     "READ_BY_CELLS",
     "READ_BY_PRISM",
+    "TRACE_STEP_M",
     "Verdicts",
     "bodies_crossed",
     "body_crossings",
@@ -477,6 +478,10 @@ def hole_evidence(
 READ_BY_CELLS = "cells"
 READ_BY_PRISM = "footprint, top and base"
 CROSSING_COLUMNS = ("hole_id", "target", "from_m", "to_m", "read_by")
+#: The step along each trace at which the bodies it crosses are looked for, by the check and by
+#: the 3-D view that colours a hole where it passes through one, so the two find the same
+#: stretches.
+TRACE_STEP_M = 2.0
 
 
 def _in_cells(points: np.ndarray, centres: np.ndarray, cell_m: float) -> np.ndarray:

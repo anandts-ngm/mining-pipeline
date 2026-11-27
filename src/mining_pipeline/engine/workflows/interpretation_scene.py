@@ -192,6 +192,7 @@ def execute(
     from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
     from mining_pipeline.products.proposed_holes import proposed_holes
     from mining_pipeline.products.proposed_trenches import proposed_trenches, trench_layers
+    from mining_pipeline.products.scene_deposits import CROSSING_NOTE
     from mining_pipeline.products.sheet_package import safe_name
 
     spec_path = Path(spec_path).resolve()
@@ -376,8 +377,13 @@ def execute(
         "translations": spec.translations,
     }
     holes, channels, pxrf = 0, 0, None
+    crossings_of = _crossings_of(deposit_hypotheses_run, models["deposits"])
+    crossings = crossings_of(proposed) if crossings_of is not None else {}
+    for hole in proposed:
+        if crossings.get(str(hole["id"])):
+            hole["deposit_crossings"] = crossings[str(hole["id"])]
     if database_run is not None or historical:
-        specification, pxrf = _log_specification(
+        specification, pxrf, drilled = _log_specification(
             Path(database_run) if database_run is not None else None,
             model_check_run,
             output,
@@ -385,14 +391,20 @@ def execute(
             epsg=spec.epsg,
             historical=(historical, historical_logs),
             areas=areas,
+            crossings_of=crossings_of,
         )
+        crossings = {**crossings, **drilled}
         if pxrf["offered"]:
             layers["scene_notes"] = [*layers["scene_notes"], PXRF_TRACK_NOTE]
+        if crossings:
+            layers["scene_notes"] = [*layers["scene_notes"], CROSSING_NOTE]
         scene_compose.write_scene_html(output, stem, filename=BASE_SCENE, **layers)
         report = drill_logs.execute(output / BASE_SCENE, html, specification=specification)
         # The report counts the page's proposed holes too, which the facts count apart.
         holes, channels = report["holes"] - len(proposed), report["channels"]
     else:
+        if crossings:
+            layers["scene_notes"] = [*layers["scene_notes"], CROSSING_NOTE]
         scene_compose.write_scene_html(output, stem, filename=html.name, **layers)
     omf_file = html.with_suffix(".omf")
     omf_elements = scene_omf.write_scene_omf(
@@ -428,6 +440,7 @@ def execute(
         "proposed_holes": proposals,
         "proposed_trenches": planned_runs,
         "dug_trenches": dug["facts"],
+        "deposit_crossings": crossings,
         "hidden_runs": {
             pattern: {
                 "basis": basis,
@@ -473,6 +486,7 @@ def execute(
             "trenches": len(trench_channels),
             "dug_trenches": len(dug["layers"]) - len((dug["facts"] or {}).get("one_chainage", [])),
             "dug_trenches_one_chainage": len((dug["facts"] or {}).get("one_chainage", [])),
+            "deposit_crossings": sum(len(items) for items in crossings.values()),
             "remote_sensing_drapes": sum(
                 str(drape.get("group", "")).startswith(("Satellite", "Mineral systems"))
                 for drape in drapes
@@ -927,8 +941,8 @@ def _models(
     the declared magnetic levels a model has no shell at), each shell's certain core and widest
     extent where its model holds its sensitivity ensemble, the coincidence volumes of the
     magnetic and joint 3-D IP models (``products.scene_coincidence``) and the bodies a
-    deposit-hypotheses run ranked, found in those models (``products.scene_deposits``); with the
-    notes behind About and what ``Scene_Facts.json`` records of the certainty, the coincidences
+    deposit-hypotheses run ranked, found in those models (``products.scene_deposits``, also
+    alone as ``deposits``); with the notes behind About and what ``Scene_Facts.json`` records of the certainty, the coincidences
     and the deposit bodies (``facts``, and the counts among its ``layers``)."""
 
     from mining_pipeline.products.scene_certainty import CERTAINTY_NOTE
@@ -986,6 +1000,7 @@ def _models(
         "absent": _tagged(absent, "magnetics"),
         "grids": grids,
         "bodies": [*shells, *certain, *coincident, *deposits],
+        "deposits": deposits,
         "notes": notes,
         "facts": {
             "coincidence": coincidence,
@@ -999,6 +1014,21 @@ def _models(
             "deposit_bodies_shown": sum(bool(item["visible_default"]) for item in deposits),
         },
     }
+
+
+def _crossings_of(run: Path | None, deposits: Sequence[dict]):
+    """Where holes pass through the deposit bodies the view draws of the deposit-hypotheses run
+    ``run`` (``scene_deposits.hole_crossings``), as a function of the holes; ``None`` where the
+    view draws no such body."""
+
+    if run is None or not deposits:
+        return None
+    from mining_pipeline.products.scene_deposits import hole_crossings
+
+    def crossings_of(holes: Sequence[dict]) -> dict[str, list]:
+        return hole_crossings(holes, Path(run), deposits)
+
+    return crossings_of
 
 
 def _coincidence_notes(coincidence: dict[str, Any]) -> list[str]:
@@ -1276,14 +1306,17 @@ def _log_specification(
     epsg: int,
     historical: tuple[list[dict], list[dict]] = ([], []),
     areas: Sequence[tuple[str, Any]] = (),
-) -> tuple[Path, dict[str, Any]]:
+    crossings_of=None,
+) -> tuple[Path, dict[str, Any], dict[str, list]]:
     """The database run's drill-log specification with its alteration assemblages and, where a
     model check is given, its intervals added as categorical channels, and the ``historical``
-    holes with their logs; written beside the view, with what it drew of the core pXRF. The
-    database's core pXRF channels give way to element tracks of the view's declared
-    ``elements`` on their fixed scales (``drill_pxrf_tracks``), for the elements the
-    methodology offers. Each hole names the area holding its collar
-    (``licence_scene.layer_area``), the one the page lists it under."""
+    holes with their logs; written beside the view, with what it drew of the core pXRF and the
+    stretches of the holes inside the view's deposit bodies. The database's core pXRF channels
+    give way to element tracks of the view's declared ``elements`` on their fixed scales
+    (``drill_pxrf_tracks``), for the elements the methodology offers. Each hole names the area
+    holding its collar (``licence_scene.layer_area``), the one the page lists it under, and the
+    stretches ``crossings_of(holes)`` finds it inside a deposit body (``deposit_crossings``,
+    ``scene_deposits.hole_crossings``)."""
 
     from shapely.geometry import Point
 
@@ -1361,11 +1394,20 @@ def _log_specification(
         if item["hole_id"] not in held:
             logs.setdefault(item["hole_id"], item)
     specification["logs"] = list(logs.values())
+    crossings: dict[str, list] = {}
+    if crossings_of is not None:
+        # The holes as the page will draw them: validated, so each carries the grid north its
+        # survey azimuths are read in, which its drawn path is computed from.
+        drawn = LogSpecification.model_validate(specification).holes
+        crossings = crossings_of([hole.model_dump(exclude_none=True) for hole in drawn])
+        for item in specification["holes"]:
+            if crossings.get(str(item["id"])):
+                item["deposit_crossings"] = crossings[str(item["id"])]
     path = output / LOG_SPECIFICATION
     path.write_text(
         LogSpecification.model_validate(specification).model_dump_json(), encoding="utf-8"
     )
-    return path, pxrf
+    return path, pxrf, crossings
 
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:

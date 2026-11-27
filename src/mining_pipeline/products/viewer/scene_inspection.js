@@ -156,7 +156,15 @@ const SceneInspection = (() => {
         if (p.value_run)
             runs.push(["Hole-value run", p.value_run], ["Hole-value rank", format("{0} of {1} candidates", p.hole_value_rank, p.candidates)]);
         const collar = [["CRS", `EPSG:${epsg}`], ["Easting", number(hole.e, 2)], ["Northing", number(hole.n, 2)], ["Elevation", number(hole.z, 2, "m")], ...drillBasis(hole)];
-        return { title: hole.id, subtitle: tier === "target" ? "Proposed drill hole" : "Proposed drill hole: not a target", rows, sections: [intervals, { title: "Runs", rows: runs }, { title: "Collar details", rows: collar }] };
+        return { title: hole.id, subtitle: tier === "target" ? "Proposed drill hole" : "Proposed drill hole: not a target", rows, sections: [intervals, ...crossingSections(hole), { title: "Runs", rows: runs }, { title: "Collar details", rows: collar }] };
+    }
+    // Where a hole passes through a deposit-hypothesis body, each stretch with its body and the
+    // colour it is drawn in.
+    function crossingSections(hole) {
+        if (!hole.deposit_crossings?.length)
+            return [];
+        return [{ title: "Inside deposit bodies", open: true, table: { columns: [["interval", "Downhole depth"], ["body", "Body"], ["rank", "Rank"], ["model", "Leading deposit model"], ["colour", "Colour"]],
+                    records: hole.deposit_crossings.map(c => ({ interval: interval(c), body: c.body, rank: format("{0} of {1} in its area", c.rank, c.ranked), model: c.leading_model ? say(c.leading_model) : say("None"), colour: c.colour })) } }];
     }
     // A trench a drill calculation designed: what it tests, how it is laid and dug on the terrain,
     // what it would cost to dig and sample, and what it would settle.
@@ -228,7 +236,7 @@ const SceneInspection = (() => {
                 collar.push([label, value(register[key])]);
         const models = updated ? [hole.model_intervals.length ? { title: "Updated model intervals", open: true, table: { columns: [["model", "Model"], ["interval", "Downhole depth"]], records: hole.model_intervals.map(r => ({ model: value(r.model).replaceAll("_", " "), interval: interval(r) })) } } : { title: "Updated model intervals", rows: [["Above selected threshold", say("None")]] }] : [];
         return { title: hole.id || say("Drill hole"), subtitle: proposed ? (hole.stage === 'COMMITTED' ? 'Committed design · Retained drill path' : `${hole.stage || "Proposed"} · Planned drill hole`) : hole.kind === 'current' ? 'Current drill hole' : "Historical drill hole", rows,
-            sections: [...models, ...(history?.sections || []), { title: "Collar details", rows: collar }, ...evidenceSections(hole)] };
+            sections: [...crossingSections(hole), ...models, ...(history?.sections || []), { title: "Collar details", rows: collar }, ...evidenceSections(hole)] };
     }
     function partRows(part) {
         const rows = [];
