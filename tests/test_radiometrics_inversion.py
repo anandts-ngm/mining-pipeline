@@ -13,7 +13,15 @@ import pytest
 import shapely
 from scipy import sparse
 
-from mining_pipeline.core.radiometrics import gridding, inversion, levelling
+from mining_pipeline.core.radiometrics import (
+    gridding,
+    inversion,
+    inversion_checks,
+    inversion_fit,
+    inversion_readings,
+    inversion_uncertainty,
+    levelling,
+)
 from mining_pipeline.core.radiometrics import terrain_kernel as tk
 from mining_pipeline.core.radiometrics.contracts import RadiometricSettings
 from mining_pipeline.core.radiometrics.lines import survey_lines_of
@@ -153,7 +161,7 @@ def _repeated_passes(true_mu: float):
     elevation = pd.Series(
         terrain.sample(records.x, records.y) + records.clearance_m, index=records.index
     )
-    x, y, z = inversion.track_positions(records, records, elevation)
+    x, y, z = inversion_readings.track_positions(records, records, elevation)
     sums = np.asarray(
         tk.kernel(terrain, x, y, z, mu_per_m=true_mu, radius_m=300.0, calibration_height_m=0.8)
         .matrices[0]
@@ -300,8 +308,8 @@ def valley_and_ridge():
     observed = clean + sigma * np.random.default_rng(1).standard_normal(len(clean))
     fits = {
         name: ground.to_grid(
-            inversion.fit(
-                inversion.Operator(matrix), observed, sigma, surface, SETTINGS, reference=0.8
+            inversion_fit.fit(
+                inversion_fit.Operator(matrix), observed, sigma, surface, SETTINGS, reference=0.8
             ).model
         )
         for name, matrix, surface in (("terrain", terrain, ground), ("flat", flat, level))
@@ -348,8 +356,8 @@ def test_terrain_and_flat_earth_fits_agree_on_flat_ground():
     sigma = 0.02 * clean
     observed = clean + sigma * np.random.default_rng(2).standard_normal(len(clean))
     models = [
-        inversion.fit(
-            inversion.Operator(kernel.matrices[0]),
+        inversion_fit.fit(
+            inversion_fit.Operator(kernel.matrices[0]),
             observed,
             sigma,
             surface,
@@ -390,8 +398,8 @@ def test_a_narrow_strip_is_resolved_to_a_width_set_by_noise_and_keeps_its_excess
         sigma = noise * clean
         observed = clean + sigma * np.random.default_rng(3).standard_normal(len(clean))
         model = level.to_grid(
-            inversion.fit(
-                inversion.Operator(matrix), observed, sigma, level, SETTINGS, reference=1.0
+            inversion_fit.fit(
+                inversion_fit.Operator(matrix), observed, sigma, level, SETTINGS, reference=1.0
             ).model
         )
         rows = np.abs(cy[:, 0]) < 150
@@ -426,20 +434,20 @@ def test_probing_matches_the_exact_posterior_diagonals():
     clean = matrix @ np.ones(level.cells)
     sigma = 0.03 * clean
     observed = clean + sigma * np.random.default_rng(5).standard_normal(len(clean))
-    result = inversion.fit(
-        inversion.Operator(matrix), observed, sigma, level, settings, reference=1.0
+    result = inversion_fit.fit(
+        inversion_fit.Operator(matrix), observed, sigma, level, settings, reference=1.0
     )
     cx, cy = frame.centres()
     probed = np.zeros(level.cells, dtype=bool)
     probed[level.number[level.active & (np.abs(cx) < 90) & (np.abs(cy) < 90)]] = True
     # Two flights, the readings west of x = 0 in one; their levels correlate.
     flights = (x > 0).astype(np.int64)
-    flight_levels = inversion.LevelErrors(
+    flight_levels = inversion_uncertainty.LevelErrors(
         clean, flights, np.array([[4e-4, 1e-4], [1e-4, 9e-4]]), "two flights"
     )
     sampled = np.array([3, 40, 77])
-    posterior = inversion.posterior(
-        inversion.Operator(matrix),
+    posterior = inversion_uncertainty.posterior(
+        inversion_fit.Operator(matrix),
         sigma,
         0.01 * clean,
         result,
@@ -459,8 +467,8 @@ def test_probing_matches_the_exact_posterior_diagonals():
     # factors.
     from simpeg import data, data_misfit
 
-    run = inversion._run(
-        inversion.Operator(matrix),
+    run = inversion_fit._run(
+        inversion_fit.Operator(matrix),
         observed,
         sigma,
         level,
@@ -470,7 +478,7 @@ def test_probing_matches_the_exact_posterior_diagonals():
         start=result.model,
         max_iterations=1,
     )
-    simulation = inversion._simulation(inversion.Operator(matrix), level.cells)
+    simulation = inversion_fit._simulation(inversion_fit.Operator(matrix), level.cells)
     misfit = data_misfit.L2DataMisfit(
         data=data.Data(simulation.survey, dobs=observed, standard_deviation=sigma),
         simulation=simulation,
@@ -522,7 +530,7 @@ def test_the_attenuation_scale_a_block_shares_goes_only_into_the_total():
     frame = gridding.Frame(0.0, 30.0, 15.0, 4, 2)
     ground = tk.flat_surface(frame, np.ones((2, 4), dtype=bool))
     cells = ground.cells
-    spread = inversion.Posterior(
+    spread = inversion_uncertainty.Posterior(
         sigma=np.full(cells, 0.3),
         noise_sigma=np.full(cells, 0.2),
         resolution=np.full(cells, 0.5),
@@ -537,7 +545,7 @@ def test_the_attenuation_scale_a_block_shares_goes_only_into_the_total():
     blocks = np.array([["W", "W", "E", "E"], ["W", "W", "E", "E"]], dtype=object)
     model = np.full(cells, 10.0)
 
-    layers, report = inversion.sigma_layers(
+    layers, report = inversion_uncertainty.sigma_layers(
         ground, spread, relative, model, blocks, np.ones((2, 4), dtype=bool)
     )
 
@@ -554,7 +562,7 @@ def test_the_attenuation_scale_a_block_shares_goes_only_into_the_total():
     )
     unknown = dataclasses.replace(spread, level_sigma=None)
     assert np.isnan(
-        inversion.sigma_layers(
+        inversion_uncertainty.sigma_layers(
             ground, unknown, relative, model, blocks, np.ones((2, 4), dtype=bool)
         )[0]["anomaly_sigma"]
     ).all()
@@ -567,7 +575,7 @@ def test_coverage_counts_held_out_errors_within_each_sigma():
     fit_sigma = np.full(readings, 1.2)
     # The prediction's own error adds 0.9 in quadrature to the reading's.
     errors = rng.normal(0.0, np.hypot(1.2, 0.9), readings)
-    data = inversion.Readings(
+    data = inversion_readings.Readings(
         pd.DataFrame(index=range(readings)), np.ones(readings), fit_sigma, counting, np.zeros(1)
     )
     predictive = pd.DataFrame(
@@ -580,7 +588,7 @@ def test_coverage_counts_held_out_errors_within_each_sigma():
     )
     blocks = np.where(np.arange(readings) < readings / 2, "B1", "B2")
 
-    coverage = inversion.predictive_coverage(errors, data, predictive, blocks)
+    coverage = inversion_uncertainty.predictive_coverage(errors, data, predictive, blocks)
 
     every = coverage["all"]
     assert every["readings"] == readings // 2
@@ -593,7 +601,7 @@ def test_coverage_counts_held_out_errors_within_each_sigma():
 
 def test_folds_keep_each_line_whole():
     lines = np.repeat([f"RAD-L{index:03d}" for index in range(23)], 7)
-    folds = inversion.line_folds(lines, 5, seed=0)
+    folds = inversion_fit.line_folds(lines, 5, seed=0)
     for line in np.unique(lines):
         assert len(set(folds[lines == line])) == 1
     assert set(folds) == set(range(5))
@@ -854,7 +862,7 @@ def test_the_gnss_height_keeps_its_shape_and_takes_its_level_from_terrain_and_la
     records["orthometric_height_m"] = gnss
     settings = RadiometricSettings(inversion_detector_height="gnss")
 
-    heights = inversion.detector_elevation(records, ground, settings, records.index)
+    heights = inversion_readings.detector_elevation(records, ground, settings, records.index)
 
     inner = slice(10, -10)
     error = heights.elevation.to_numpy() - truth
@@ -866,12 +874,12 @@ def test_the_gnss_height_keeps_its_shape_and_takes_its_level_from_terrain_and_la
     assert rms < 0.7 and rms < 0.45 * float(np.sqrt(np.mean(laser_error[inner] ** 2)))
     assert heights.report["gnss"]["screened_spikes"] == 1
     assert heights.report["gnss"]["track_mean_stand_ins"] == 1
-    track = inversion.detector_elevation(
+    track = inversion_readings.detector_elevation(
         records, ground, RadiometricSettings(inversion_detector_height="track_mean"), records.index
     )
     assert track.report["model"] == "track_mean" and "gnss" not in track.report
     with pytest.raises(ValueError, match="GNSS heights"):
-        inversion.detector_elevation(
+        inversion_readings.detector_elevation(
             records.drop(columns="orthometric_height_m"), ground, settings, records.index
         )
 
@@ -881,7 +889,7 @@ def test_a_reading_is_taken_at_its_three_spectra_along_the_track():
     elevation = pd.Series(truth, index=records.index)
     readings = records.iloc[[5, 6]].assign(heading_deg=[90.0, 0.0])
 
-    x, y, z = inversion.track_positions(readings, records, elevation)
+    x, y, z = inversion_readings.track_positions(readings, records, elevation)
 
     # At 4 m/s the spectra one second either side of the centre sit 4 m along the heading.
     assert x[0] == pytest.approx(records.x.iloc[5] + np.array([-4.0, 0.0, 4.0]))
@@ -1027,7 +1035,7 @@ def test_readings_are_as_flown_with_the_flight_gain_and_the_noise_model():
     floors = {"S01": {"th232_bq_kg": 9.0, "u238_bq_kg": 4.0}}
     settings = RadiometricSettings()
 
-    eth = inversion.readings(frame, "eth_ppm", settings, floors)
+    eth = inversion_readings.readings(frame, "eth_ppm", settings, floors)
     gain = np.where(frame.recording == "F1", np.exp(0.05), 1.0)
     assert eth.observed == pytest.approx(frame.th232_bq_kg / 4.06 * gain)
     counting = np.sqrt(36.0 - 9.0) / 4.06 * gain
@@ -1037,7 +1045,7 @@ def test_readings_are_as_flown_with_the_flight_gain_and_the_noise_model():
     )
     assert eth.sigma == pytest.approx(np.sqrt(counting**2 + excess.variance))
     assert eth.floor == pytest.approx(noise.shared_floor(3.0 / 4.06 * gain, excess.variance))
-    eu = inversion.readings(frame, "eu_ppm", settings, floors)
+    eu = inversion_readings.readings(frame, "eu_ppm", settings, floors)
     # eU's offsets are additive and never applied.
     assert eu.observed == pytest.approx(frame.u238_bq_kg / 12.35)
 
@@ -1054,13 +1062,13 @@ def test_the_kriging_rescore_divides_by_each_reading_height_factor():
     frame["k40_height_factor"] = rng.uniform(0.7, 1.3, len(frame))
     model = {"sill": 0.02, "range_m": 400.0, "nugget": 0.0}
     grids = _grids(blocks={"B1": {"gridded": True, "quantities": {"k_pct": {"model": model}}}})
-    folds = inversion.line_folds(frame.line_id.to_numpy(), 3, seed=0)
+    folds = inversion_fit.line_folds(frame.line_id.to_numpy(), 3, seed=0)
     flown = normalised / frame.k40_height_factor.to_numpy()
-    data = inversion.Readings(
+    data = inversion_readings.Readings(
         frame, flown, np.full(len(frame), 0.05), np.full(len(frame), 0.05), np.zeros(len(frame))
     )
 
-    predicted = inversion.kriging_held_out(data, "k_pct", folds, grids)
+    predicted = inversion_checks.kriging_held_out(data, "k_pct", folds, grids)
 
     errors = gridding.block_errors(frame, "k_pct_levelled")
     direct = geostatistics.cross_validate(
@@ -1101,15 +1109,15 @@ def test_a_site_is_judged_against_the_climbs_at_the_other_sites():
         {"x": 51.0, "y": 49.0, "ln_surroundings_over_pad": -math.log(1.14 * 1.4)},
     ]
 
-    result = inversion.compare_spots(spots, level, estimate, sigma, level.active, pads)
+    result = inversion_checks.compare_spots(spots, level, estimate, sigma, level.active, pads)
 
     assert [site["other_climbs"] for site in result["sites"]] == [10, 8, 10]
     assert [site["agrees"] for site in result["sites"]] == [True, False, True]
     assert result["judged"] == 3 and result["agreeing"] == 2 and result["passed"] is False
     # Without a sigma of its own (the flat-earth and Stage 2 surfaces) the band is the climbs'.
-    bare = inversion.compare_spots(spots, level, estimate, None, level.active, pads)
+    bare = inversion_checks.compare_spots(spots, level, estimate, None, level.active, pads)
     assert bare["sites"][0]["allowed_ln"] < result["sites"][0]["allowed_ln"]
-    too_few = inversion.compare_spots(spots, level, estimate, sigma, level.active, pads[:4])
+    too_few = inversion_checks.compare_spots(spots, level, estimate, sigma, level.active, pads[:4])
     assert too_few["passed"] is None
 
 
@@ -1134,7 +1142,7 @@ def test_take_off_sites_have_a_capped_diameter_and_the_flight_level():
         )
     records = pd.concat(rows, ignore_index=True)
 
-    sites = inversion.take_off_spots(records, "eth_ppm", RadiometricSettings(), None)
+    sites = inversion_checks.take_off_spots(records, "eth_ppm", RadiometricSettings(), None)
 
     assert sorted(sites.visits) == [1, 2]
     joined = sites[sites.visits == 2].iloc[0]
@@ -1153,7 +1161,9 @@ def test_the_pass_rule_resamples_lines_and_says_when_it_cannot_tell():
     twin = observed + rng.normal(0, 1.0, len(lines))
 
     def verdict(first, second):
-        return inversion.paired_bootstrap(observed, first, second, lines, samples=200, seed=0)
+        return inversion_checks.paired_bootstrap(
+            observed, first, second, lines, samples=200, seed=0
+        )
 
     better = verdict(near, far)
     assert better["verdict"] == "better" and better["interval_90"][1] < 0
@@ -1174,7 +1184,7 @@ def test_readings_inside_another_block_reach_are_counted():
         {"block_id": ["B1", "B2"]}, geometry=[box(0, 0, 20, 10), box(10, 0, 30, 10)]
     )
 
-    overlap = inversion.block_overlap(frame, coverage)
+    overlap = inversion_checks.block_overlap(frame, coverage)
 
     assert overlap == {
         "B1": {"readings": 2, "inside_reach_of": {"B2": 1}},
@@ -1199,7 +1209,7 @@ def test_the_before_layer_samples_the_stage2_cell_under_each_inversion_cell():
 def test_the_coarse_basis_sums_to_one_and_holds_every_plane():
     x, y = _grid_survey(150.0, 40.0)
     level = _flat(x, y)
-    basis = inversion.coarse_basis(level, 6)
+    basis = inversion_uncertainty.coarse_basis(level, 6)
     assert np.asarray(basis.sum(axis=1)).ravel() == pytest.approx(np.ones(level.cells))
     rows, columns = np.nonzero(level.active)
     plane = np.empty(level.cells)

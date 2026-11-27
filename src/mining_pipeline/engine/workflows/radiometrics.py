@@ -369,9 +369,13 @@ def _invert(
     grid_tags: dict,
     title: str,
     levelling_report: dict | None = None,
-) -> tuple[dict, list[Path]]:
-    """Run the terrain-aware inversion and write its rasters, sheets and report."""
+) -> dict | None:
+    """Run the terrain-aware inversion where ``terrain_inversion`` asks for it and write its
+    rasters, sheets and report. Returns its acceptance results, its sheets and its entry for the
+    corrections ledger's terrain step, or None where it does not run."""
 
+    if not settings.terrain_inversion:
+        return None
     if dem_path is None:
         raise ValueError("terrain_inversion needs the registered ground terrain (input dem)")
     if not grids.layers:
@@ -411,7 +415,17 @@ def _invert(
         output_dir / f"{data_prefix}_Phase11_Radiometric_Inversion.json",
         dump_json(finite_or_none(result.report)).encode("utf8"),
     )
-    return result.report["acceptance"], sheets
+    return {
+        "acceptance": result.report["acceptance"],
+        "sheets": sheets,
+        "ledger": {
+            "step": "terrain",
+            "state": "modelled by the terrain-aware inversion, in its own products; not applied "
+            "to the records or the Stage 2 grids",
+            "basis": f"See {data_prefix}_Phase11_Radiometric_Inversion.json: the readings as "
+            "flown are inverted for ground-surface concentrations over the registered terrain.",
+        },
+    }
 
 
 def _utc(milliseconds: float) -> str | None:
@@ -676,24 +690,22 @@ def process_campaign(
             agreement=agreement,
             extra=extra,
         )
-    inversion_acceptance = None
-    if settings.terrain_inversion:
-        inversion_acceptance, inversion_sheets = _invert(
-            output_dir,
-            data_prefix,
-            levelled,
-            grids,
-            settings,
-            processed=processed,
-            variance_floors=variance_floors,
-            boundary=boundary,
-            dem_path=dem_path,
-            target_epsg=target_epsg,
-            grid_tags=tags,
-            title=f"{project_name}: drone gamma-ray spectrometry, terrain-aware inversion",
-            levelling_report=report,
-        )
-        sheets += inversion_sheets
+    inverted = _invert(
+        output_dir,
+        data_prefix,
+        levelled,
+        grids,
+        settings,
+        processed=processed,
+        variance_floors=variance_floors,
+        boundary=boundary,
+        dem_path=dem_path,
+        target_epsg=target_epsg,
+        grid_tags=tags,
+        title=f"{project_name}: drone gamma-ray spectrometry, terrain-aware inversion",
+        levelling_report=report,
+    )
+    sheets += inverted["sheets"] if inverted else []
     median_relative = {
         quantity: gridding.median_relative_sigmas(grids.layers[quantity])
         for quantity in gridding.GRIDDED
@@ -732,15 +744,8 @@ def process_campaign(
     replaced = {
         "levelling": levelling.ledger_entry(report, settings),
         "timing and lag": lag.ledger_entry(timing, settings),
+        **({"terrain": inverted["ledger"]} if inverted else {}),
     }
-    if inversion_acceptance is not None:
-        replaced["terrain"] = {
-            "step": "terrain",
-            "state": "modelled by the terrain-aware inversion, in its own products; not applied "
-            "to the records or the Stage 2 grids",
-            "basis": f"See {data_prefix}_Phase11_Radiometric_Inversion.json: the readings as "
-            "flown are inverted for ground-surface concentrations over the registered terrain.",
-        }
     ledger = [replaced.get(item["step"], item) for item in processed.ledger]
     line_summary = {
         "lines": len(survey),
@@ -798,8 +803,8 @@ def process_campaign(
         for block, record in grids.blocks.items()
     }
     summary["sheets"] = [path.relative_to(output_dir).as_posix() for path in sheets]
-    if inversion_acceptance is not None:
-        summary["inversion"] = inversion_acceptance
+    if inverted:
+        summary["inversion"] = inverted["acceptance"]
     summary["levelling"] = {
         name: {"applied": entry.get("applied"), "verdict": entry.get("verdict")}
         for name, entry in report["quantities"].items()
