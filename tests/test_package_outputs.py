@@ -168,6 +168,30 @@ def test_a_long_lineage_continues_on_further_sheets_and_never_runs_into_the_note
     assert sorted(seen) == sorted(tokens) and len(sheets) > 2
 
 
+def test_a_long_lineage_continues_the_methods_on_further_sheets_and_cuts_no_run():
+    qualification = "A run of the lineage, with the method statement its facts record. " * 3
+    runs = [
+        RunRecord(f"run-{i:02d}", "ip.process", "2026-11-20T01:00:00", "0.9", "f", qualification)
+        for i in range(40)
+    ]
+    sheets = package_outputs.provenance_sheets(
+        "Test", statements=["Drawn."], runs=runs, files=[], epsg=32649, terrain=None,
+        sources_name="Test_Sources.csv",
+    )  # fmt: skip
+    methods = [sheet for sheet in sheets if sheet.name.startswith("Methods")]
+    assert [sheet.name for sheet in methods[:2]] == ["Methods", "Methods_2"]
+    texts = [text.get_text() for sheet in methods for text in sheet.draw().texts]
+    assert "..." not in texts
+    named = [f"run-{i:02d}" for i in range(40) if any(f"run run-{i:02d}," in t for t in texts)]
+    assert len(named) == 40
+    # A short lineage keeps its one sheet.
+    short = package_outputs.provenance_sheets(
+        "Test", statements=["Drawn."], runs=runs[:2], files=[], epsg=32649, terrain=None,
+        sources_name="Test_Sources.csv",
+    )  # fmt: skip
+    assert [sheet.name for sheet in short if sheet.name.startswith("Methods")] == ["Methods"]
+
+
 def test_a_project_opens_on_features_along_one_straight_line():
     collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"hole_id": ["H1", "H2"]},

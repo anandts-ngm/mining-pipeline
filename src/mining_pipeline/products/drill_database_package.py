@@ -5,13 +5,17 @@ The sheets draw what a sealed ``drilling.database`` run wrote, with the shared c
 it is now: a summary of every hole, a plan of the collars and traces on the terrain, a strip log
 of every hole logged, sampled or read down its length, the core pXRF instruments and the
 conversions that put them on one scale, and, where the run read rock classes from core
-chemistry, how those compare with the logged holes, closing with the Methods and Sources sheets
-every package ends with. Beside the sheets lie the package's standard outputs
-(``products.package_outputs``): a GeoPackage of the collars, the traces and every interval the
-sheets draw as 3-D lines along the traces, the tables behind the sheets, a QGIS project drawing
-each layer in its sheet's colours, the sources list and the index. Nothing here computes a
-scientific quantity: a depth below the collar is the down-hole depth times the sine of the hole's
-dip, and the counts describe what is drawn.
+chemistry, how those compare with the logged holes. Given a deposit check of the run, read by
+``products.drill_model_agreement``, a summary and a page per hole (``products.drill_model_sheets``)
+set each hole's core pXRF, as the check read it against its fences, beside the deposit model the
+hole's evidence favours and the hypotheses its area held before drilling. The report closes with
+the Methods and Sources sheets every package ends with. Beside the sheets lie the package's
+standard outputs (``products.package_outputs``): a GeoPackage of the collars, the traces and every
+interval the sheets draw as 3-D lines along the traces, the tables behind the sheets, a workbook
+of those tables with a Methods and a Sources sheet, a QGIS project drawing each layer in its
+sheet's colours, the sources list and the index. Nothing here computes a scientific quantity: a
+depth below the collar is the down-hole depth times the sine of the hole's dip, and the counts
+describe what is drawn.
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -32,6 +36,8 @@ from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.products import (
     color_ramps,
     drill_database_layers,
+    drill_model_agreement,
+    drill_model_sheets,
     geology_map,
     map_sheets,
     package_outputs,
@@ -41,11 +47,12 @@ from mining_pipeline.products.drill_database_layers import (
     FEATURE_GROUPS,
     TRACE_COLOUR,
     assemblage_status,
+    element_ranges,
     hole_rows,
     level_colours,
-    lithology_colours,
-    lithology_labels,
+    lithology_column,
     lithology_names,
+    rock_class_column,
 )
 
 __all__ = [
@@ -156,6 +163,10 @@ class _Context:
     geology: tuple = ()
     #: The satellite background under the plan (``satellite_background.Background``), if any.
     background: Any = None
+    #: The deposit check drawn on the core pXRF pages (``drill_model_agreement.DepositModels``),
+    #: and each of its elements' stretch over every reading, if a check was given.
+    deposit_models: drill_model_agreement.DepositModels | None = None
+    fence_ranges: dict[str, tuple[float, float]] = field(default_factory=dict)
 
     @property
     def classes(self) -> list[str]:
@@ -184,6 +195,7 @@ def write_package(
     provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
     geology: Sequence[Any] = (),
     background=None,
+    deposit_models: drill_model_agreement.DepositModels | None = None,
 ) -> dict[str, Any]:
     """Draw the run in ``run_folder`` into ``output/package`` with the package's standard
     outputs.
@@ -193,7 +205,10 @@ def write_package(
     and source files (``package_layers.package_lineage``). ``geology``, the declared geological
     maps, are filled under the plan and written as layers of the group ``Geology``.
     ``background``, a ``satellite_background.Background``, lies faded under the plan and at the
-    bottom of the QGIS project. Returns the package's facts, also written beside it.
+    bottom of the QGIS project. ``deposit_models``, a deposit check of this run read for the
+    package (``drill_model_agreement.read_deposit_models``), adds the core pXRF pages against
+    the deposit models, their tables and layers. Returns the package's facts, also written
+    beside it.
     """
 
     run = read_run(Path(run_folder))
@@ -214,12 +229,14 @@ def write_package(
             for row in run.table("Collars").to_dict("records")
         },
         composites=composites,
-        element_ranges=_element_ranges(composites, spec.elements),
+        element_ranges=element_ranges(composites, spec.elements),
         class_colours={
             name: CLASS_COLOURS[index % len(CLASS_COLOURS)] for index, name in enumerate(classes)
         },
         geology=tuple(geology),
         background=background,
+        deposit_models=deposit_models,
+        fence_ranges=drill_model_sheets.fence_ranges(deposit_models),
     )
     strips = [hole for hole in context.collars if _has_strip(context, hole)]
     makers: list[tuple[str, Callable[[], Any]]] = [
@@ -249,6 +266,22 @@ def write_package(
     makers.append(("Core_pXRF", lambda: _pxrf_sheet(context)))
     if run.rock_classes:
         makers.append(("Rock_Classes", lambda: _rock_class_sheet(context)))
+    statements = [*METHODS, *geology_map.statement(context.geology)]
+    if deposit_models is not None:
+        models = deposit_models
+        modelled = [hole for hole in context.collars if hole in models.holes]
+        if modelled:
+            makers.append(
+                ("Models_Summary", lambda: drill_model_sheets.summary_sheet(context, models))
+            )
+        makers += [
+            (
+                f"Models_{sheet_package.safe_name(hole, 'Package')}",
+                lambda hole=hole: drill_model_sheets.hole_sheet(context, models, hole),
+            )
+            for hole in modelled
+        ]
+        statements += drill_model_agreement.methods(models)
 
     folder = Path(output) / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
@@ -257,8 +290,7 @@ def write_package(
     lineage_runs, lineage_files = provenance
     sheets = [sheet_package.Sheet(name, make) for name, make in makers]
     sheets += package_outputs.provenance_sheets(
-        spec.project, statements=(*METHODS, *geology_map.statement(context.geology)),
-        runs=lineage_runs, files=lineage_files,
+        spec.project, statements=statements, runs=lineage_runs, files=lineage_files,
         epsg=spec.epsg, terrain=terrain, sources_name=f"{package_stem}_Sources.csv",
         background=background,
     )  # fmt: skip
@@ -290,16 +322,22 @@ def write_package(
     }
     if background is not None:
         facts["background"] = background.record()
+    if deposit_models is not None:
+        facts["deposit_models"] = drill_model_sheets.facts(deposit_models, pages)
     atomic_bytes(
         folder / f"{package_stem}_Facts.json",
         (json.dumps(facts, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"),
     )
     layers, views = drill_database_layers.layers(context, _holes_table(context))
     layers += package_outputs.geology_layers(context.geology)
+    tables = _tables(context)
     package_outputs.write_outputs(
         folder, package_stem, title=f"{spec.project}: drill holes", epsg=spec.epsg,
-        layers=layers, views=views, tables=_tables(context), files=lineage_files,
-        background=background,
+        layers=layers, views=views, tables=tables, files=lineage_files, background=background,
+    )  # fmt: skip
+    package_outputs.write_workbook(
+        folder, package_stem, tables, statements=statements, runs=lineage_runs,
+        files=lineage_files,
     )  # fmt: skip
     package_outputs.write_index(folder, package_stem, project=spec.project, package="drillholes")
     return facts
@@ -331,24 +369,6 @@ METHODS = (
 def _metres(value) -> str:
     number = finite_float(value)
     return "" if not math.isfinite(number) else f"{number:g}"
-
-
-def _element_ranges(composites: pd.DataFrame, elements) -> dict[str, tuple[float, float]]:
-    """Each element's stretch over every hole, so one element reads alike on every strip log."""
-
-    ranges = {}
-    for element in elements:
-        rows = composites[composites.element == element] if len(composites) else composites
-        if rows.empty:
-            continue
-        detected = rows[rows.censored.to_numpy(float) < 1.0].value_ppm.to_numpy(float)
-        detected = detected[np.isfinite(detected) & (detected > 0)]
-        if not len(detected):
-            continue
-        low = max(float(np.percentile(detected, 1)), float(detected.min()))
-        high = float(np.percentile(detected, 99.5))
-        ranges[element] = (low, high if high > low * 1.5 else low * 10.0)
-    return ranges
 
 
 def _has_strip(c: _Context, hole: str) -> bool:
@@ -474,6 +494,19 @@ def _tables(c: _Context) -> list[package_outputs.Table]:
             package_outputs.Table("rock_class_test", _rock_class_test_table(c)),
             package_outputs.Table(
                 "rock_class_untrained_codes", c.run.table("pXRF_Rock_Class_Untrained_Codes")
+            ),
+        ]
+    models = c.deposit_models
+    if models is not None:
+        tables += [
+            package_outputs.Table(
+                "deposit_model_agreement", drill_model_agreement.agreement_table(models)
+            ),
+            package_outputs.Table(
+                "deposit_model_suites", drill_model_agreement.suites_table(models)
+            ),
+            package_outputs.Table(
+                "core_pxrf_fences_by_hole", drill_model_agreement.elements_table(models)
             ),
         ]
     return tables
@@ -682,7 +715,7 @@ def _strip_sheet(c: _Context, hole: str):
         if kind == "lithology":
             legend += lithology_column(axes, geology, names, length)
         elif kind == "rock_class":
-            _rock_class_column(c, axes, classified)
+            rock_class_column(axes, classified, c.class_colours)
         elif kind.startswith("element:"):
             _element_column(c, axes, composites, kind.split(":", 1)[1], LogNorm)
         elif kind == "samples":
@@ -849,37 +882,6 @@ def _logged_sheet(c: _Context, hole: str):
     figure.legend(handles=legend, loc="upper left", bbox_to_anchor=(0.07, 0.165), ncol=4,
                   fontsize=6, frameon=False)  # fmt: skip
     return figure
-
-
-def lithology_column(axes, geology: pd.DataFrame, names: list[str], length: float) -> list:
-    from matplotlib.patches import Patch
-
-    labels = lithology_labels(geology)
-    colours = lithology_colours(names)
-    for (start, end), label in zip(
-        geology[["from_m", "to_m"]].to_numpy(float), labels, strict=True
-    ):
-        name = label or "unrecorded"
-        axes.fill_between([0, 1], start, end, color=colours[name], ec="black", lw=0.25)
-        if end - start >= length / 40:
-            axes.text(0.03, (start + end) / 2, map_sheets.shortened(name, 34), fontsize=5,
-                      va="center", clip_on=True)  # fmt: skip
-    axes.set_xlim(0, 1)
-    axes.set_xticks([])
-    axes.set_title("Logged lithology", fontsize=7)
-    return [Patch(fc=colour, ec="black", lw=0.25, label=map_sheets.shortened(name, 40))
-            for name, colour in colours.items()]  # fmt: skip
-
-
-def _rock_class_column(c: _Context, axes, classified: pd.DataFrame) -> None:
-    for row in classified.to_dict("records"):
-        name = str(row["rock_class"])
-        axes.fill_betweenx([row["from_m"], row["to_m"]], 0, finite_float(row.get(f"p_{name}")),
-                           color=c.class_colours.get(name, "white"), lw=0)  # fmt: skip
-    axes.set_xlim(0, 1)
-    axes.set_xticks([0, 0.5, 1], ["0", "0.5", "1"])
-    axes.tick_params(axis="x", labelsize=5)
-    axes.set_title("Rock class\n(core pXRF)", fontsize=6.5)
 
 
 def _element_column(c: _Context, axes, composites: pd.DataFrame, element: str, LogNorm) -> None:

@@ -26,6 +26,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         operation.path("database_run"),
         output,
         satellite_run=operation.path("satellite_run", optional=True),
+        deposit_check_run=operation.path("deposit_check_run", optional=True),
     )
 
 
@@ -39,8 +40,8 @@ OPERATION = ScientificOperation(
     id="drilling.database-package",
     phase_id="11",
     run=_run,
-    input_keys=("database_run", "satellite_run"),
-    run_folder_inputs=("database_run", "satellite_run"),
+    input_keys=("database_run", "satellite_run", "deposit_check_run"),
+    run_folder_inputs=("database_run", "satellite_run", "deposit_check_run"),
     native_spec=True,
     native_keys=frozenset(
         {
@@ -64,5 +65,6 @@ OPERATION = ScientificOperation(
         "package/*_Drillhole_Package.qgz",
         "package/*_Drillhole_Package_Sources.csv",
         "package/*_Drillhole_Package_Index.json",
+        "package/*_Drillhole_Package.xlsx",
     ),
 )

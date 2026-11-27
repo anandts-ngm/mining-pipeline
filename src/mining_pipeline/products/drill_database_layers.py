@@ -19,20 +19,25 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.products import color_ramps, map_sheets, package_outputs
+from mining_pipeline.products import drill_model_agreement as agreement
 
 if TYPE_CHECKING:
     from mining_pipeline.products.drill_database_package import _Context
 
 __all__ = [
+    "AGREEMENT_COLOURS",
     "FEATURE_GROUPS",
     "TRACE_COLOUR",
     "assemblage_status",
+    "element_ranges",
     "hole_rows",
     "layers",
     "level_colours",
     "lithology_colours",
+    "lithology_column",
     "lithology_labels",
     "lithology_names",
+    "rock_class_column",
 ]
 
 #: A hole's trace and collar, dark so every class colour beside it reads.
@@ -40,6 +45,17 @@ TRACE_COLOUR = "#222222"
 
 #: The groups of logged features, in the order their columns are drawn.
 FEATURE_GROUPS = ("state", "alteration", "mineral")
+
+#: How a hole stands to its area's deposit hypothesis (``drill_model_agreement``): the model
+#: check's green and orange for agreeing and not, purple between them for a related type, and
+#: grey where there is no area to compare with.
+AGREEMENT_COLOURS = {
+    agreement.SAME: "#1b9e77",
+    agreement.RELATED: "#7570b3",
+    agreement.DIFFERENT: "#d95f02",
+    agreement.BARREN: "#ffffff",
+    agreement.NO_HYPOTHESIS: "#bdbdbd",
+}
 
 
 def hole_rows(table: pd.DataFrame, hole: str) -> pd.DataFrame:
@@ -84,6 +100,62 @@ def lithology_colours(names: Sequence[str]) -> dict[str, str]:
     return {name: light_first[i % len(light_first)] for i, name in enumerate(names)}
 
 
+# ---- columns --------------------------------------------------------------------------------
+def lithology_column(axes, geology: pd.DataFrame, names: list[str], length: float) -> list:
+    """A hole's logged intervals in their lithology's colour, each named where it is long
+    enough; returns the legend's patches."""
+
+    from matplotlib.patches import Patch
+
+    labels = lithology_labels(geology)
+    colours = lithology_colours(names)
+    for (start, end), label in zip(
+        geology[["from_m", "to_m"]].to_numpy(float), labels, strict=True
+    ):
+        name = label or "unrecorded"
+        axes.fill_between([0, 1], start, end, color=colours[name], ec="black", lw=0.25)
+        if end - start >= length / 40:
+            axes.text(0.03, (start + end) / 2, map_sheets.shortened(name, 34), fontsize=5,
+                      va="center", clip_on=True)  # fmt: skip
+    axes.set_xlim(0, 1)
+    axes.set_xticks([])
+    axes.set_title("Logged lithology", fontsize=7)
+    return [Patch(fc=colour, ec="black", lw=0.25, label=map_sheets.shortened(name, 40))
+            for name, colour in colours.items()]  # fmt: skip
+
+
+def rock_class_column(axes, classified: pd.DataFrame, colours: dict[str, str]) -> None:
+    """Each composite's rock class read from core pXRF chemistry in its colour, the bar's
+    width its probability."""
+
+    for row in classified.to_dict("records"):
+        name = str(row["rock_class"])
+        axes.fill_betweenx([row["from_m"], row["to_m"]], 0, finite_float(row.get(f"p_{name}")),
+                           color=colours.get(name, "white"), lw=0)  # fmt: skip
+    axes.set_xlim(0, 1)
+    axes.set_xticks([0, 0.5, 1], ["0", "0.5", "1"])
+    axes.tick_params(axis="x", labelsize=5)
+    axes.set_title("Rock class\n(core pXRF)", fontsize=6.5)
+
+
+def element_ranges(composites: pd.DataFrame, elements) -> dict[str, tuple[float, float]]:
+    """Each element's stretch over every hole, so one element reads alike on every strip log."""
+
+    ranges = {}
+    for element in elements:
+        rows = composites[composites.element == element] if len(composites) else composites
+        if rows.empty:
+            continue
+        detected = rows[rows.censored.to_numpy(float) < 1.0].value_ppm.to_numpy(float)
+        detected = detected[np.isfinite(detected) & (detected > 0)]
+        if not len(detected):
+            continue
+        low = max(float(np.percentile(detected, 1)), float(detected.min()))
+        high = float(np.percentile(detected, 99.5))
+        ranges[element] = (low, high if high > low * 1.5 else low * 10.0)
+    return ranges
+
+
 # ---- layers ----------------------------------------------------------------------------------
 #: Line widths in the QGIS project (mm): a trace as thin as on the plan, a rock class as wide as
 #: the plan draws it, and every other interval as a strip log's bar seen from above.
@@ -100,9 +172,10 @@ class _Drawn:
     layers: list[package_outputs.Layer] = field(default_factory=list)
     views: list[package_outputs.View] = field(default_factory=list)
 
-    def add(self, name, frame, geometry, group, styles, *, visible=False) -> None:
+    def add(self, name, frame, geometry, group, styles, *, visible=False, label=None) -> None:
         """One table, drawn as one project layer per ``(title, style)`` in ``styles``; the first
-        style is also the table's own. A row without a place on a trace is left out."""
+        style is also the table's own, and each layer is labelled with the field ``label``. A row
+        without a place on a trace is left out."""
 
         import geopandas as gpd
 
@@ -115,9 +188,9 @@ class _Drawn:
         if located.empty:
             return
         title, style = styles[0]
-        self.layers.append(package_outputs.Layer(name, located, title, group, style))
+        self.layers.append(package_outputs.Layer(name, located, title, group, style, label=label))
         self.views += [
-            package_outputs.View(name, title, group, style, visible and index == 0)
+            package_outputs.View(name, title, group, style, visible and index == 0, label=label)
             for index, (title, style) in enumerate(styles)
         ]
 
@@ -253,6 +326,8 @@ def layers(c: _Context, holes: pd.DataFrame) -> tuple[list, list]:
             [("Structure angle to the core axis", style)],
         )
 
+    if c.deposit_models is not None:
+        _deposit_model_layers(c, c.deposit_models, drawn, collars)
     if c.areas:
         drawn.add(
             "areas",
@@ -272,6 +347,65 @@ def layers(c: _Context, holes: pd.DataFrame) -> tuple[list, list]:
             visible=True,
         )
     return drawn.layers, drawn.views
+
+
+def _deposit_model_layers(
+    c: _Context, models: agreement.DepositModels, drawn: _Drawn, collars: pd.DataFrame
+) -> None:
+    """The core pXRF pages' layers: each collar with how the hole stands to the hypothesis its
+    summary row sets it against, and every reading the check found above its fence, at its
+    depth on the trace."""
+
+    from mining_pipeline.products.drill_database import depth_points
+    from mining_pipeline.products.qgis_project import categorized_qml
+
+    # The area row of a hole comes before its body rows, as on the summary page.
+    rows = agreement.agreement_table(models).drop_duplicates("hole_id", keep="first")
+    kept = [
+        "hole_id", "before_drilling_kind", "before_drilling", "favoured_label",
+        "favoured_bayes_factor", "licence_verdict", "leading_label", "leading_bayes_factor",
+        "barren_weight_before", "first_weight_before", "first_weight_after", "agreement",
+        "movement", "statement",
+    ]  # fmt: skip
+    rows = rows.loc[rows.hole_id.isin(list(c.collars)), kept]
+    style = categorized_qml(
+        "agreement",
+        [(name, name, _point(colour, 2.4)) for name, colour in AGREEMENT_COLOURS.items()],
+        geometry_type=0,
+    )
+    drawn.add(
+        "deposit_model_agreement",
+        rows,
+        [_collar_point(c.collars[hole]) for hole in rows.hole_id],
+        "Deposit models",
+        [("Holes against their area's deposit hypothesis", style)],
+        label="hole_id",
+    )
+    readings = models.readings
+    above = readings[readings.anomalous.fillna(False).astype(bool)]
+    above = above[above.hole_id.isin(list(c.collars))]
+    if above.empty:
+        return
+    frame = above[["hole_id", "depth_m", "element", "value_ppm", "fence_ppm"]].assign(
+        population=models.population
+    )
+    elements = [element for element in models.elements if element in set(frame.element)]
+    hues = color_ramps.categorical_colours(len(elements))
+    style = categorized_qml(
+        "element",
+        [
+            (element, f"{element} above the fence", _point(hue, 1.4, ring_mm=0.1))
+            for element, hue in zip(elements, hues, strict=True)
+        ],
+        geometry_type=0,
+    )
+    drawn.add(
+        "core_pxrf_above_fence",
+        frame.reset_index(drop=True),
+        depth_points(frame, collars),
+        "Deposit models",
+        [("Core pXRF readings above the deposit check's fence", style)],
+    )
 
 
 def _present(frame: pd.DataFrame, columns: Sequence[str]) -> list[str]:
