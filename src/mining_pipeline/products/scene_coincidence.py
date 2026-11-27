@@ -43,7 +43,7 @@ COINCIDENCE_NOTE = (
     "ground. Pieces of fewer than 8 cells are left out. Each is contoured as a shell at a fixed "
     "level is: on its cells, on a grid twice as fine interpolated linearly between their centres, "
     "where the first of the two models falls below its level, neither the model nor the surface "
-    "smoothed. They open hidden and are drawn solid whatever the shell opacity, so lowering Shell "
+    "smoothed. They open shown and are drawn solid whatever the shell opacity, so lowering Shell "
     "opacity, under Display, shows them inside the shells."
 )
 
