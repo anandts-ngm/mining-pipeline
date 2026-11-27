@@ -179,6 +179,7 @@ def execute(
     from mining_pipeline.core.drilling.hole_support import read_specification_holes
     from mining_pipeline.core.ip.package import read_runs
     from mining_pipeline.core.spatial.vector_io import read_layer_in
+    from mining_pipeline.core.terrain import scene_grid
     from mining_pipeline.core.terrain.global_dem import declared_vertical_datum
     from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
     from mining_pipeline.engine.workflows import drill_logs
@@ -263,7 +264,18 @@ def execute(
             licence_scene.layer_area(areas, within=_samples(population)),
         )
 
-    dug = _dug_trenches(spec, base, ground_mesh, areas)
+    # The page draws its ground as flat triangles between the nodes of a grid over its drapes,
+    # coarser than the raster where the vertex cap coarsens it; the trenches are hung from that
+    # same ground, made once here and given to the page, so their walls meet it at the lip.
+    ground_grid = (
+        scene_compose.scene_terrain(
+            ground_mesh, drapes, {}, terrain_path.name, cells=spec.terrain_cells
+        )
+        if drapes
+        else None
+    )
+    drawn_ground = scene_grid.drawn_ground(ground_grid) if ground_grid else ground_mesh
+    dug = _dug_trenches(spec, base, drawn_ground, areas)
     textured += dug["layers"]
     history_notes: list[str] = []
     register = _register_holes(historical_spec, spec.epsg, terrain)
@@ -294,7 +306,7 @@ def execute(
     trench_channels, channel_facts = dug_trenches.historical_layers(
         drawn_trenches,
         trench_tables,
-        ground_mesh,
+        drawn_ground,
         areas=areas,
         depth_m=spec.trench_dimensions.depth_m,
         width_m=spec.trench_dimensions.width_m,
@@ -363,6 +375,7 @@ def execute(
         "status": "sealed runs drawn; nothing recalculated",
         "overlays": overlays,
         "terrain_of": ground_mesh,
+        "ground": ground_grid,
         "terrain_name": terrain_path.name,
         "terrain_cells": spec.terrain_cells,
         "vertical_datum": declared_vertical_datum(terrain_path),

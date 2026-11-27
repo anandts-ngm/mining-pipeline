@@ -115,6 +115,33 @@ def test_scene_terrain_preserves_original_validity():
     assert grid["planning_authority"] is False
 
 
+def test_the_drawn_ground_is_the_grid_in_the_page_s_two_triangles_a_cell():
+    """The ground the page draws is each grid cell split along its diagonal from the south-west
+    to the north-east node into two flat triangles: a point is read on its own triangle, not
+    between the four nodes as the raster is, and off the grid it has no ground."""
+
+    heights = np.array([[100.0, 100.0, 100.0], [100.0, 110.0, 110.0], [100.0, 110.0, 110.0]])
+    grid = {
+        "extent": [0.0, 0.0, 100.0, 100.0],
+        "nx": 3,
+        "ny": 3,
+        "z": base64.b64encode(heights.astype("<f4").tobytes()).decode("ascii"),
+    }
+    ground = scene_grid.drawn_ground(grid)
+    # The nodes stand at 0, 50 and 100 m; only (50, 50), (100, 50), (50, 100) and (100, 100) of
+    # them are raised.
+    assert ground(np.array([0.0, 50.0, 100.0]), np.array([0.0, 50.0, 100.0])) == pytest.approx(
+        [100.0, 110.0, 110.0]
+    )
+    # In the south-west cell the raised node is its north-east one, which both triangles hold:
+    # each point rises by its share of the way along x and y on its own triangle.
+    assert ground(np.array([40.0, 10.0]), np.array([10.0, 40.0])) == pytest.approx(
+        [100.0 + 10.0 * (10 / 50), 100.0 + 10.0 * (10 / 50)]
+    )
+    assert ground(np.array([30.0]), np.array([20.0])) == pytest.approx([100.0 + 10.0 * 20 / 50])
+    assert np.isnan(ground(np.array([-1.0]), np.array([50.0]))).all()
+
+
 def test_scene_gpu_encoding_holds_every_vertex_within_half_its_step(tmp_path, monkeypatch):
     scene, points = _written_scene(tmp_path, monkeypatch)
     record = scene["bodies"][0]

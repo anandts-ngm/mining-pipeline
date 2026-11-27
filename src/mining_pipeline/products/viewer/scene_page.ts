@@ -562,11 +562,36 @@ function dottedRibbon(pts: number[][],lift: number){const d=densify(pts),v: numb
   for(const side of [-1,1,1,-1,1,-1])n.push(cx*side,cy*side,0);
   uv.push(1,s0, 1,s0, 1,s1, 1,s0, 1,s1, 1,s1);}
  return v.length?{vb:positionBuffer(v),nb:buf(new Float32Array(n)),uvb:buf(new Float32Array(uv)),count:v.length/3,tri:true,drill:1,radius:half,minimum_px:DOT_PX}:null;}
-// A ring on the ground half ``half`` metres wide, each segment's vertices carrying its across
-// direction and their side and end of it, which drill mode 3 widens, lengthens and lifts.
-function rimRibbon(pts: number[][],half: number){const d=densify(pts),v: number[]=[],n: number[]=[],uv: number[]=[];
+// The height of the ground the page draws at (x, y): the ground mesh's flat triangles, each cell
+// split along its diagonal from its south-west node to its north-east one (drapeBuffers), not the
+// grid read between its four nodes as terrainZ reads it. On a slope the two differ by more than a
+// rim's lift, so a rim on terrainZ would sink under the ground it outlines.
+// The cell of the sorted node coordinates ``nodes`` that holds ``v``: the last node at or before it.
+function gridCell(nodes: number[],v: number){let lo=0,hi=nodes.length-2;while(lo<hi){const mid=(lo+hi+1)>>1;if(nodes[mid]<=v)lo=mid;else hi=mid-1;}return Math.max(0,Math.min(nodes.length-2,lo));}
+function drawnZ(x: number,y: number){if(!GROUND)return GZ(x,y);const gx=GROUND.x,gy=GROUND.y;
+ const i=gridCell(gx,x),j=gridCell(gy,y),tx=Math.max(0,Math.min(1,(x-gx[i])/(gx[i+1]-gx[i]))),ty=Math.max(0,Math.min(1,(y-gy[j])/(gy[j+1]-gy[j])));
+ const sw=terrainZ(gx[i],gy[j]),se=terrainZ(gx[i+1],gy[j]),nw=terrainZ(gx[i],gy[j+1]),ne=terrainZ(gx[i+1],gy[j+1]);
+ return tx>=ty?sw+tx*(se-sw)+ty*(ne-se):sw+ty*(nw-sw)+tx*(ne-nw);}
+// The points of ``pts`` with every crossing of an edge of the drawn ground's triangles between
+// them, so a line through them on drawnZ follows the ground's every bend: between two crossings
+// the ground is one flat triangle. Within each grid cell the diagonal is crossed where the share
+// of the cell's width and of its height reached are equal.
+function groundSplit(pts: number[][]){if(!GROUND||pts.length<2)return pts.slice();const gx=GROUND.x,gy=GROUND.y,out: number[][]=[pts[0]];
+ const lines=(grid: number[],v0: number,v1: number)=>{const lo=Math.min(v0,v1),hi=Math.max(v0,v1),out: number[]=[];for(let i=gridCell(grid,lo);i<grid.length&&grid[i]<hi;i++)if(grid[i]>lo)out.push(grid[i]);return out;};
+ const cell=gridCell;
+ for(let k=1;k<pts.length;k++){const a=pts[k-1],b=pts[k],dx=b[0]-a[0],dy=b[1]-a[1],at=(t: number)=>[a[0]+dx*t,a[1]+dy*t];
+  const ts=[0,1,...lines(gx,a[0],b[0]).map(x=>(x-a[0])/dx),...lines(gy,a[1],b[1]).map(y=>(y-a[1])/dy)].sort((p,q)=>p-q);
+  const all=[...ts];
+  for(let s=1;s<ts.length;s++){const t0=ts[s-1],t1=ts[s];if(t1-t0<1e-9)continue;const m=at((t0+t1)/2),i=cell(gx,m[0]),j=cell(gy,m[1]);
+   const f=(t: number)=>{const p=at(t);return (p[0]-gx[i])/(gx[i+1]-gx[i])-(p[1]-gy[j])/(gy[j+1]-gy[j]);},f0=f(t0),f1=f(t1);
+   if(f0*f1<0)all.push(t0+(t1-t0)*f0/(f0-f1));}
+  all.sort((p,q)=>p-q).forEach(t=>{if(t>0)out.push(at(t));});}
+ return out;}
+// A ring on the drawn ground half ``half`` metres wide, each segment's vertices carrying its
+// across direction and their side and end of it, which drill mode 3 widens, lengthens and lifts.
+function rimRibbon(pts: number[][],half: number){const d=groundSplit(pts),v: number[]=[],n: number[]=[],uv: number[]=[];
  for(let i=1;i<d.length;i++){const a=d[i-1],b=d[i],ux=b[0]-a[0],uy=b[1]-a[1],L=Math.hypot(ux,uy);if(L<1e-6)continue;
-  const cx=-uy/L,cy=ux/L,az=GZ(a[0],a[1]),bz=GZ(b[0],b[1]);
+  const cx=-uy/L,cy=ux/L,az=drawnZ(a[0],a[1]),bz=drawnZ(b[0],b[1]);
   for(const [p,z,side,end] of [[a,az,-1,-1],[a,az,1,-1],[b,bz,1,1],[a,az,-1,-1],[b,bz,1,1],[b,bz,-1,1]] as [number[],number,number,number][]){
    v.push(p[0]+cx*half*side,p[1]+cy*half*side,z);n.push(cx,cy,0);uv.push(side,end);}}
  return v.length?{vb:positionBuffer(v),nb:buf(new Float32Array(n)),uvb:buf(new Float32Array(uv)),count:v.length/3,tri:true,drill:3,radius:half,minimum_px:RIM_PX}:null;}
@@ -874,9 +899,11 @@ function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestored
  const drawTextured=(m: TexturedMesh)=>{if(!texturedVisible[m.toggle]||!m.tex||!m.count)return;gl.uniform1i(U.useTex,1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,m.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,m.alpha);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);gl.uniform2f(U.pad,m.pad[0],m.pad[1]);gl.uniform2f(U.marker,m.marker,MARKER_PX);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(gl.TRIANGLES,m.count,m.type,0);gl.uniform2f(U.pad,0,0);gl.uniform2f(U.marker,0,0);};
  // A dug trench is drawn opaque and only from inside, its faces wound to face into the channel:
  // seen through the translucent ground its near wall would otherwise cover the cut it bounds,
- // and blended with the far wall each pixel would take a colour no logged rock has.
- if(textured.some(m=>isTrench(m)&&texturedVisible[m.toggle])){gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.uniform1i(U.unlit,1);textured.forEach(m=>{if(isTrench(m))drawTextured(m);});
-  gl.uniform1i(U.unlit,0);gl.disable(gl.CULL_FACE);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);}
+ // and blended with the far wall each pixel would take a colour no logged rock has. It marks no
+ // pixel for the see-through ground: the ground is cut open over it, and where the ground in
+ // front hides part of it, as the near lip hides the foot of the far wall, that ground is opaque.
+ if(textured.some(m=>isTrench(m)&&texturedVisible[m.toggle])){gl.stencilMask(0);gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.uniform1i(U.unlit,1);textured.forEach(m=>{if(isTrench(m))drawTextured(m);});
+  gl.uniform1i(U.unlit,0);gl.disable(gl.CULL_FACE);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.stencilMask(stencil?MARKED:0xff);}
  if(showOutlines)OUTLINES.draw(meshes.filter((m,i)=>visible[i]&&!ghostBody(i)&&m.geometry==='ready').map(outlineOf),{proj,mv:view,vexag,clip});
  // The blend composes its passes over the opaque ones untested, so the stencil is on only
  // while each pass draws.

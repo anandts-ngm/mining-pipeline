@@ -61,6 +61,7 @@ def write_scene_html(
     vertical_datum: str | None = None,
     ground_opacity_over_solids: float | None = None,
     absent_shells: Sequence[dict] = (),
+    ground: dict | None = None,
 ) -> Path:
     """An offline WebGL view: bodies at true coordinates beneath the residual-field image.
 
@@ -75,7 +76,8 @@ def write_scene_html(
     ``ground_opacity_over_solids`` is the ground's opacity over the shells, sections, surfaces
     and holes beneath it when the page opens, which the page's image opacity control scales (the
     page's own default where none is given). ``absent_shells`` name the declared levels an inversion has no
-    shell at, which the page lists under the inversion in place of a shell.
+    shell at, which the page lists under the inversion in place of a shell. ``ground`` is the
+    ground grid already made (:func:`scene_terrain`), for a caller that hung something from it.
     """
 
     from mining_pipeline.core.datasets.scientific_scene import (
@@ -279,7 +281,9 @@ def write_scene_html(
         },
         # The ground the page draws everything on. Sampled over the union of the draped images
         # so every drape, outline and grid line sits on the same surface.
-        "terrain": _scene_terrain(terrain_of, surfaces, bounds, terrain_name, cells=terrain_cells),
+        "terrain": ground
+        if ground is not None
+        else scene_terrain(terrain_of, surfaces, bounds, terrain_name, cells=terrain_cells),
         # What the heights are measured from: the terrain's declared datum, or none recorded.
         "vertical_datum": vertical_datum,
         **(
@@ -489,9 +493,7 @@ def widest_colour(colour) -> tuple[float, float, float]:
     return red, green, blue
 
 
-def _scene_terrain(
-    terrain_of, surfaces, bounds, name: str, cells: int | None = None
-) -> dict | None:
+def scene_terrain(terrain_of, surfaces, bounds, name: str, cells: int | None = None) -> dict | None:
     """The terrain grid for a scene: over every drape, or over the bodies when there is none, at
     ``cells`` nodes along its longer side or, without them, at the terrain's own cell
     (``scene_grid.terrain_grid``)."""

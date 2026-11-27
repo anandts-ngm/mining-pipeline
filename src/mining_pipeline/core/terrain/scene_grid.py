@@ -22,6 +22,36 @@ MAX_TERRAIN_VERTICES = 2**18
 DEFAULT_TERRAIN_CELLS = 192
 
 
+def drawn_ground(grid: dict):
+    """``sample(eastings, northings)``: the ground the page draws from ``grid``
+    (:func:`terrain_grid`), each cell the two flat triangles the page splits it into, along its
+    diagonal from its south-west to its north-east node; NaN off the grid.
+
+    The grid is coarser than the raster where the vertex cap coarsens it, and a flat triangle is
+    not the raster read between its nodes, so something hung from the raster can stand above or
+    below the drawn ground by metres on a slope. Hung from this, it meets the ground exactly."""
+
+    nx, ny = int(grid["nx"]), int(grid["ny"])
+    heights = np.frombuffer(base64.b64decode(grid["z"]), dtype="<f4").astype(float)
+    heights = heights.reshape(ny, nx)
+    x0, y0, x1, y1 = (float(value) for value in grid["extent"])
+
+    def sample(eastings, northings):
+        fx = (np.asarray(eastings, float) - x0) / (x1 - x0) * (nx - 1)
+        fy = (np.asarray(northings, float) - y0) / (y1 - y0) * (ny - 1)
+        inside = (fx >= 0) & (fx <= nx - 1) & (fy >= 0) & (fy <= ny - 1)
+        i = np.clip(np.floor(fx).astype(int), 0, nx - 2)
+        j = np.clip(np.floor(fy).astype(int), 0, ny - 2)
+        tx, ty = fx - i, fy - j
+        south_west, south_east = heights[j, i], heights[j, i + 1]
+        north_west, north_east = heights[j + 1, i], heights[j + 1, i + 1]
+        below = south_west + tx * (south_east - south_west) + ty * (north_east - south_east)
+        above = south_west + ty * (north_west - south_west) + tx * (north_east - north_west)
+        return np.where(inside, np.where(tx >= ty, below, above), np.nan)
+
+    return sample
+
+
 def terrain_grid(
     terrain_of,
     extent,
