@@ -53,7 +53,7 @@ def _written_scene(tmp_path, monkeypatch, **fields):
     )
     text = path.read_text(encoding="utf8")
     document = SceneDocument(text)
-    return json.loads(text[document.start : document.end]), points
+    return json.loads(document.scene_json), points
 
 
 def test_scene_preserves_fit_doi_and_explicit_exclusion(tmp_path, monkeypatch):

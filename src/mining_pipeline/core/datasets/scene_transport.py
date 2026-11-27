@@ -34,6 +34,11 @@ _SURFACE_FIELDS = ("doi_solid", "display_shell")
 _BASE64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 #: Every record field that may hold a scene asset reference, for code that rewrites their paths.
 ASSET_FIELDS = tuple(dict.fromkeys(field for _, field, _ in _FIELDS))
+#: The attribute of a script element continuing a page's data element: a page cuts the JSON of its
+#: scene (and of its drill logs) into parts so its load bar can count them as they arrive, the
+#: first in the element of id ``scene``, each later one in an element whose attribute names it,
+#: in page order.
+CONTINUES = "data-continues"
 
 
 def _digest(value):
@@ -227,27 +232,47 @@ def resolve_scene_assets(scene: dict, parent: Path) -> dict:
 
 
 class SceneDocument(HTMLParser):
+    """Where a page's scene JSON lies: the text of its ``scene`` script element and of each
+    element continuing it (``CONTINUES``), as spans of the page in page order."""
+
     def __init__(self, text):
         super().__init__(convert_charrefs=False)
         self.text = text
-        self.start = self.end = None
+        # The parser gives positions as lines counted by "\n" and columns within them.
+        self.lines = [0, *(found.end() for found in re.finditer("\n", text))]
+        self.spans: list[tuple[int, int]] = []
+        self.open: int | None = None
         self.feed(text)
-        if self.start is None or self.end is None:
+        if not self.spans or self.open is not None:
             raise ValueError("page has no embedded scene JSON")
+
+    @property
+    def scene_json(self) -> str:
+        """The scene's JSON, its parts joined in page order."""
+
+        return "".join(self.text[start:end] for start, end in self.spans)
 
     def character_offset(self):
         line, column = self.getpos()
-        return sum(len(s) for s in self.text.splitlines(keepends=True)[: line - 1]) + column
+        return self.lines[line - 1] + column
 
     def handle_starttag(self, tag, attrs):
-        if tag == "script" and dict(attrs).get("id") == "scene":
-            if self.start is not None:
+        if tag != "script":
+            return
+        attributes = dict(attrs)
+        if attributes.get("id") == "scene":
+            if self.spans or self.open is not None:
                 raise ValueError("multiple scene documents in one page")
-            self.start = self.character_offset() + len(self.get_starttag_text() or "")
+        elif attributes.get(CONTINUES) != "scene":
+            return
+        elif not self.spans:
+            raise ValueError("a part of the scene JSON comes before the scene")
+        self.open = self.character_offset() + len(self.get_starttag_text() or "")
 
     def handle_endtag(self, tag):
-        if tag == "script" and self.start is not None and self.end is None:
-            self.end = self.character_offset()
+        if tag == "script" and self.open is not None:
+            self.spans.append((self.open, self.character_offset()))
+            self.open = None
 
 
 def read_scene_payload(path: Path, *, hydrate: bool = True) -> dict:
@@ -255,8 +280,7 @@ def read_scene_payload(path: Path, *, hydrate: bool = True) -> dict:
     path = Path(path)
     text = path.read_text(encoding="utf-8-sig")
     if path.suffix.casefold() == ".html":
-        document = SceneDocument(text)
-        text = text[document.start : document.end]
+        text = SceneDocument(text).scene_json
     scene = parse_json(text, label=f"scene {path}")
     if not isinstance(scene, dict):
         raise ValueError("scene input must contain a JSON object")

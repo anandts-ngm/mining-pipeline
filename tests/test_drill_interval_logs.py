@@ -167,7 +167,7 @@ def test_log_refresh_preserves_models_and_rejects_measuring_a_proposal(tmp_path)
     report = execute(source, output)
     content = output.read_text(encoding="utf8")
     doc = SceneDocument(content)
-    assert json.loads(content[doc.start : doc.end]) == scene
+    assert json.loads(doc.scene_json) == scene
     assert report["interval_spans"] == 1
     assert "const SceneDrillLogs" in content
     spec = tmp_path / "spec.json"
@@ -222,7 +222,7 @@ def test_explicit_photo_projection_retains_the_planned_hole_and_its_basis(tmp_pa
     report = execute(source, output, specification=spec)
     page = output.read_text(encoding="utf8")
     document = SceneDocument(page)
-    updated = json.loads(page[document.start : document.end])["drillholes"][0]
+    updated = json.loads(document.scene_json)["drillholes"][0]
     assert updated["kind"] == "proposed"
     assert updated["e"] == scene["drillholes"][0]["e"]
     assert report["interval_spans"] == 1
@@ -261,7 +261,7 @@ def test_a_scene_exported_to_another_folder_takes_copies_of_everything_it_links_
     shutil.rmtree(models)
     page = handover.read_text(encoding="utf8")
     document = SceneDocument(page)
-    exported = json.loads(page[document.start : document.end])
+    exported = json.loads(document.scene_json)
     links = {
         "document": exported["drill_documents"][0]["url"],
         "model": exported["bodies"][0]["authoritative_vtu"]["path"],

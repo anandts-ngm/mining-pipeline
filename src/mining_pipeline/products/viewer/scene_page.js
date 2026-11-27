@@ -5,8 +5,11 @@
    SceneCamera, SceneTransparency, SceneShading, SceneMinimap, SceneToolbar, SceneDrillLogs,
    SceneAssets and SceneSite. */
 (function () {
-    const S = JSON.parse(document.getElementById('scene').textContent);
-    const drillLogData = JSON.parse(document.getElementById('drill-log-data').textContent);
+    // The text of the page's data element ``id`` and of the elements continuing it: the page cuts
+    // its data into parts, in page order, so its load bar can count them (scene_browser.render_scene_html).
+    function embedded(id) { return [document.getElementById(id), ...document.querySelectorAll(`script[data-continues="${id}"]`)].map(part => part.textContent).join(''); }
+    const S = JSON.parse(embedded('scene'));
+    const drillLogData = JSON.parse(embedded('drill-log-data'));
     const drillStyle = JSON.parse(document.getElementById('drillhole-style').textContent);
     const localHole = S.coordinate_mode === 'local_hole';
     const ipOnly = S.method === 'ip';
@@ -88,7 +91,9 @@
     /** A legend swatch's CSS background: the colour, striped in a darker shade for a striped shell. */
     function swatchBackground(c, striped) { const rgb = `rgb(${c[0]},${c[1]},${c[2]})`; if (!striped)
         return rgb; const dark = `rgb(${Math.round(c[0] * 0.55)},${Math.round(c[1] * 0.55)},${Math.round(c[2] * 0.55)})`; return `repeating-linear-gradient(135deg,${rgb} 0 3px,${dark} 3px 5px)`; }
-    let showGround = true, showDepths = false, showStrikes = false, labelAll = false, showBoundary = true, labelHistorical = false;
+    // Every drill hole is named when the page opens, the historical ones as the holes of 2026; the
+    // label placer leaves out a name that finds no room (SceneLabels.place).
+    let showGround = true, showDepths = false, showStrikes = false, labelAll = false, showBoundary = true, labelHistorical = true;
     // Depth fog fades far data off its legend colours, so it opens off (SceneShading.applyFog).
     let showFog = false, showOutlines = false;
     function shown(p, i) {
@@ -1860,7 +1865,9 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         // An outline that carries a label is named on the ground: an area in the middle of its outline,
         // a line or any other feature at its midpoint, the line or feature only once it is drawn wide
         // enough on the screen to carry its name (SceneLabels.bySize), so far off the outlines go
-        // unnamed and their names come in as the camera nears them.
+        // unnamed and their names come in as the camera nears them. A trench, historical or proposed,
+        // is named as a dug trench is: at its first point, where its chainage begins, however small it
+        // is drawn, by its id as recorded.
         (S.overlays || []).forEach((ov, oi) => {
             if (!overlayVisible[oi])
                 return;
@@ -1868,6 +1875,11 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
                 if (!r.label || !r.pts.length)
                     return;
                 const role = labelRole(ov, r);
+                if (role === 'trench') {
+                    const [x, y] = r.pts[0], point = [x, y, GZ(x, y) + LIFT];
+                    put('line', 'line', r.label, point, at(...point), { key: `overlay:${oi}:${ri}`, beside: true });
+                    return;
+                }
                 let x = 0, y = 0;
                 if (role === 'area') {
                     const xs = r.pts.map(p => p[0]), ys = r.pts.map(p => p[1]);
@@ -1911,10 +1923,10 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         }).join('');
     }
     // What an outline's label names, which decides its place among the labels: an area of the view,
-    // an observed line, or any other feature. The view records it on the layer (``label_role``); a
-    // view written before it did names its areas by the areas it declares.
+    // an observed line, a trench, or any other feature. The view records it on the layer
+    // (``label_role``); a view written before it did names its areas by the areas it declares.
     function labelRole(ov, ring) {
-        if (ov.label_role === 'area' || ov.label_role === 'line' || ov.label_role === 'feature')
+        if (ov.label_role === 'area' || ov.label_role === 'line' || ov.label_role === 'trench' || ov.label_role === 'feature')
             return ov.label_role;
         return (S.focus_areas || []).some(a => a.name === ring.label) ? 'area' : 'feature';
     }
@@ -2055,14 +2067,19 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     function group(id, title, content, kind = '') { if (!content)
         return ''; return `<details class="layer-group${kind ? ' ' + kind : ''}" id="${id}"${groupOpen[id] ? ' open' : ''}><summary>${escapeHTML(say(title))}</summary>${content}</details>`; }
     // Inside a category, one collapsible group per area that has layers there, then the licence-wide
-    // group; its tick switches its layers (areaSwitches).
+    // group; its tick switches its layers (areaSwitches). A group holding no layer tick (only notes,
+    // such as a model with no shell at any declared level) has no tick of its own, since it would
+    // switch nothing.
     function areaGroups(category, rows) {
         if (!AREAS.length)
             return rows(null);
         const filled = [...AREAS, ''].map((area, k) => [area, k, rows(area)]).filter(([, , content]) => content);
         return filled.map(([area, k, content]) => {
             const id = `${category}-area-${k}`, title = escapeHTML(say(area || 'Licence-wide')), open = !!groupOpen[id];
-            return `<details class="layer-group area-group" id="${id}"${open ? ' open' : ''}><summary><input type="checkbox" data-area-switch aria-label="${title}"> ${title}</summary>${content}</details>`;
+            const holder = document.createElement('template');
+            holder.innerHTML = content;
+            const tick = holder.content.querySelector(LAYER_TICKS) ? `<input type="checkbox" data-area-switch aria-label="${title}"> ` : '';
+            return `<details class="layer-group area-group" id="${id}"${open ? ' open' : ''}><summary>${tick}${title}</summary>${content}</details>`;
         }).join('');
     }
     // The layer ticks a group switches, and the selector that finds a tick again once the tree is
@@ -2076,6 +2093,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     function areaSwitches() {
         hud.querySelectorAll('details.area-group').forEach(details => {
             const tick = details.querySelector(':scope>summary>input[data-area-switch]'), ticks = Array.from(details.querySelectorAll(LAYER_TICKS));
+            if (!tick)
+                return;
             const sync = () => { tick.checked = ticks.some(t => t.checked); };
             sync();
             ticks.forEach(t => t.addEventListener('change', () => { if (!switchingArea)
@@ -3054,4 +3073,5 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     });
     window.addEventListener('resize', draw);
     draw();
+    SceneLoading.ready();
 })();

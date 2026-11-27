@@ -105,7 +105,7 @@ def specification(tmp_path, *, local=False):
 def output_scene(path):
     text = path.read_text(encoding="utf8")
     document = SceneDocument(text)
-    return json.loads(text[document.start : document.end])
+    return json.loads(document.scene_json)
 
 
 @pytest.mark.parametrize("local", [False, True])

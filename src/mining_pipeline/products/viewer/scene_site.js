@@ -5,7 +5,8 @@
    `site documents` write: every licence the site shows, with its names in each language, its path
    and its documents (its QGIS project and package PDFs). An arrow beside the licence's name in
    the toolbar then opens a menu of the licences, the page's own marked, and choosing another
-   opens its page; a Documents button opens the page's own licence's documents, a tab for each
+   opens its page, the load bar (scene_loading.ts) saying how much of it has arrived; a
+   Documents button opens the page's own licence's documents, a tab for each
    group the manifest files them in (the QGIS project, Magnetics, IP and so on): the QGIS project
    a download, each PDF opened in a new tab of the browser to read. A page opened from disk, or
    from a server without such a manifest, shows neither and nothing else changes; a licence
@@ -105,6 +106,88 @@ const SceneSite = (() => {
         const language = SceneI18n.language;
         return item.names[language] ? { text: item.names[language], language } : { text: item.names.en || item.licence, language: 'en' };
     }
+    // The mark a view's page puts first in its head: its own size in bytes
+    // (scene_browser.render_scene_html).
+    const PAGE_BYTES = /<meta name="mining-pipeline:page-bytes" content="(\d+)">/;
+    // How far into a page that mark is looked for: its head comes first and is short.
+    const HEAD_CHARS = 64 * 1024;
+    /** Reads the page at ``href`` to its end, telling ``progress`` the share of it read each time
+        more arrives, and resolves to its size in bytes. The size is the one the page's head
+        gives, which counts the bytes as fetch hands them over, after the browser has undone any
+        compression the server applied; for a page without one, the Content-Length of a body the
+        server did not compress. A page whose size neither gives, a response that failed or one
+        the browser may not keep (no-store) is left unread at once and resolves to null: the
+        caller then opens it as any link, its bar without a share. */
+    async function download(href, fetcher, signal, progress) {
+        const response = await fetcher(href, { credentials: 'same-origin', signal });
+        const kept = response.ok && !/no-store/i.test(response.headers.get('cache-control') || '');
+        const reader = kept ? response.body?.getReader() : undefined;
+        if (!reader) {
+            await response.body?.cancel().catch(() => undefined);
+            return null;
+        }
+        const encoding = (response.headers.get('content-encoding') || 'identity').trim().toLowerCase();
+        const length = Number(response.headers.get('content-length'));
+        let size = encoding === 'identity' && length > 0 ? length : 0, head = '', read = 0;
+        const decoder = new TextDecoder();
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done)
+                break;
+            read += value.byteLength;
+            if (head !== null) {
+                head += decoder.decode(value, { stream: true });
+                const mark = PAGE_BYTES.exec(head);
+                if (mark)
+                    size = Number(mark[1]);
+                if (mark || head.length > HEAD_CHARS)
+                    head = null;
+                if (head === null && !(size > 0)) {
+                    await reader.cancel();
+                    return null;
+                }
+            }
+            if (size > 0)
+                progress(Math.min(1, read / size));
+        }
+        return size > 0 ? size : null;
+    }
+    // The opening of another licence's page under way, which choosing another or Cancel stops.
+    let leaving = null;
+    /** Opens ``item``'s page, the load bar saying how much of it has arrived, by fetching it whole
+        and then following its link. The browser keeps what fetch read in its HTTP cache, under
+        the key the link's navigation uses (the same address on the page's own origin), and the
+        navigation takes it from there: at once while the cache holds it fresh, else after asking
+        the server whether it changed, which a static server answers with 304 Not Modified and no
+        body (the site's nginx marks its pages no-cache, so the navigation always asks); either
+        way the page crosses the network once. That holds wherever the browser keeps the
+        response: one marked no-store is not read here (download), and a page larger than a
+        browser keeps in its cache (Chrome keeps no entry larger than a share of its cache, which
+        it sizes by the free disk; Firefox none above 50 MB by default) is downloaded again as it
+        opens, which no page can find out beforehand. Cancel or Esc stops the fetch, or the
+        navigation once it has begun, and leaves this page as it was. */
+    function leave(item) {
+        leaving?.abort();
+        const own = new AbortController();
+        leaving = own;
+        let navigating = false;
+        SceneLoading.open(item.names, () => {
+            own.abort();
+            if (navigating)
+                window.stop();
+            if (leaving === own)
+                leaving = null;
+            document.getElementById('licence-switch')?.focus();
+        });
+        const go = () => {
+            if (own.signal.aborted)
+                return;
+            navigating = true;
+            window.location.assign(item.href);
+        };
+        download(item.href, (...args) => fetch(...args), own.signal, share => { if (!own.signal.aborted)
+            SceneLoading.read(share); }).then(go, go);
+    }
     // The arrow and its menu, once the page knows its site's licences.
     function attach(found) {
         const button = document.getElementById('licence-switch'), menu = document.getElementById('licence-menu');
@@ -116,6 +199,7 @@ const SceneSite = (() => {
             menu.replaceChildren(...found.map(item => {
                 const link = document.createElement('a'), shown = name(item);
                 link.href = item.href;
+                link.dataset.licence = item.licence;
                 link.setAttribute('role', 'menuitem');
                 link.lang = shown.language;
                 link.textContent = shown.text;
@@ -163,15 +247,35 @@ const SceneSite = (() => {
             event.preventDefault();
             event.stopPropagation();
         });
-        // Choosing the page's own licence only closes the menu; another opens that licence's page.
+        // Choosing the page's own licence only closes the menu; another opens that licence's page
+        // with its load bar. A click asking for a new tab or window is the browser's to follow.
         menu.addEventListener('click', event => {
-            if (event.target.closest('a')?.hasAttribute('aria-current')) {
+            const link = event.target.closest('a');
+            if (!link)
+                return;
+            if (link.hasAttribute('aria-current')) {
                 event.preventDefault();
                 open(false);
+                return;
             }
+            const item = found.find(each => each.licence === link.dataset.licence);
+            if (!item || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
+                return;
+            event.preventDefault();
+            open(false);
+            leave(item);
         });
         document.addEventListener('click', event => { if (!menu.hidden && !menu.contains(event.target))
             open(false); });
+        // A page the browser brings back from its memory with Back, after a licence was opened
+        // from it, still shows the bar it was left with.
+        window.addEventListener('pageshow', event => {
+            if (!event.persisted || !leaving)
+                return;
+            leaving.abort();
+            leaving = null;
+            SceneLoading.close();
+        });
         SceneI18n.onChange(render);
         render();
         title.classList.add('switchable');
@@ -349,5 +453,5 @@ const SceneSite = (() => {
         });
         return ready;
     }
-    return { manifestUrl, licences, load, install, sizeText, groups, get ready() { return ready; } };
+    return { manifestUrl, licences, load, install, sizeText, groups, download, get ready() { return ready; } };
 })();

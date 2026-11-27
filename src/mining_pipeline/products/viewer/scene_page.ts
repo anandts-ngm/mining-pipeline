@@ -28,8 +28,11 @@ type DrapeShape = {vb: WebGLBuffer | null; nb: WebGLBuffer | null; ib: WebGLBuff
 type SurfaceMesh = {name: string; shape: DrapeShape; count: number; tex: WebGLTexture | null; image: HTMLImageElement | null; status: string; loadToken?: object | null; pad: [number, number]};
 type TexturedMesh = DrapeMesh & {name: string; group: string; area: string; toggle: string; type: number; tex: WebGLTexture | null; image: HTMLImageElement | null; status: string; index: number; alpha: number; loadToken?: object | null; geometry: GeometryState; pad: [number, number]};
 type ScreenPoint = {x: number; y: number};
-const S: SceneDocument=JSON.parse(document.getElementById('scene')!.textContent!);
-const drillLogData: DrillLogData=JSON.parse(document.getElementById('drill-log-data')!.textContent!);
+// The text of the page's data element ``id`` and of the elements continuing it: the page cuts
+// its data into parts, in page order, so its load bar can count them (scene_browser.render_scene_html).
+function embedded(id: string){return [document.getElementById(id)!,...document.querySelectorAll(`script[data-continues="${id}"]`)].map(part=>part.textContent).join('');}
+const S: SceneDocument=JSON.parse(embedded('scene'));
+const drillLogData: DrillLogData=JSON.parse(embedded('drill-log-data'));
 const drillStyle: DrillholeStyle=JSON.parse(document.getElementById('drillhole-style')!.textContent!);
 const localHole=S.coordinate_mode==='local_hole';
 const ipOnly=S.method==='ip';
@@ -72,7 +75,9 @@ const groundOverSolids=S.ground_opacity_over_solids??0.4;
 let shadeDrapes=false;
 /** A legend swatch's CSS background: the colour, striped in a darker shade for a striped shell. */
 function swatchBackground(c: number[],striped: boolean){const rgb=`rgb(${c[0]},${c[1]},${c[2]})`;if(!striped)return rgb;const dark=`rgb(${Math.round(c[0]*0.55)},${Math.round(c[1]*0.55)},${Math.round(c[2]*0.55)})`;return `repeating-linear-gradient(135deg,${rgb} 0 3px,${dark} 3px 5px)`;}
-let showGround=true,showDepths=false,showStrikes=false,labelAll=false,showBoundary=true,labelHistorical=false;
+// Every drill hole is named when the page opens, the historical ones as the holes of 2026; the
+// label placer leaves out a name that finds no room (SceneLabels.place).
+let showGround=true,showDepths=false,showStrikes=false,labelAll=false,showBoundary=true,labelHistorical=true;
 // Depth fog fades far data off its legend colours, so it opens off (SceneShading.applyFog).
 let showFog=false,showOutlines=false;
 function shown(p: ScenePart,i: number){if(!visible[p.body])return false;if(selected>=0)return selected===i;
@@ -894,8 +899,11 @@ function drawLabels(){const host=document.getElementById('labels')!;const candid
  // An outline that carries a label is named on the ground: an area in the middle of its outline,
  // a line or any other feature at its midpoint, the line or feature only once it is drawn wide
  // enough on the screen to carry its name (SceneLabels.bySize), so far off the outlines go
- // unnamed and their names come in as the camera nears them.
+ // unnamed and their names come in as the camera nears them. A trench, historical or proposed,
+ // is named as a dug trench is: at its first point, where its chainage begins, however small it
+ // is drawn, by its id as recorded.
  (S.overlays||[]).forEach((ov,oi)=>{if(!overlayVisible[oi])return;(overlayRings[oi]||[]).forEach((r,ri)=>{if(!r.label||!r.pts.length)return;const role=labelRole(ov,r);
+  if(role==='trench'){const [x,y]=r.pts[0],point: [number, number, number]=[x,y,GZ(x,y)+LIFT];put('line','line',r.label,point,at(...point),{key:`overlay:${oi}:${ri}`,beside:true});return;}
   let x=0,y=0;if(role==='area'){const xs=r.pts.map(p=>p[0]),ys=r.pts.map(p=>p[1]);x=(Math.min(...xs)+Math.max(...xs))/2;y=(Math.min(...ys)+Math.max(...ys))/2;}else{[x,y]=r.pts[Math.floor(r.pts.length/2)];}
   const point: [number, number, number]=[x,y,GZ(x,y)+LIFT];
   put(role,role,say(r.label),point,at(...point),{key:`overlay:${oi}:${ri}`,order:oi,...(role==='area'?{beside:true}:{opacity:outlineReach(r.pts)})});});});
@@ -913,10 +921,10 @@ function drawLabels(){const host=document.getElementById('labels')!;const candid
  host.innerHTML=placed.map(item=>{const [x,y]=SceneLabels.at(item),style=[`left:${x.toFixed(1)}px`,`top:${y.toFixed(1)}px`];if(item.opacity!==undefined&&item.opacity<1)style.push(`opacity:${item.opacity.toFixed(2)}`);if(item.swatch)style.push(`--swatch:${item.swatch}`);
   return `<div class="${item.cls}"${item.key?` data-inspect="${safe(item.key)}"`:''}${item.title?` title="${safe(item.title)}"`:''} style="${style.join(';')}">${safe(item.text)}</div>`;}).join('');}
 // What an outline's label names, which decides its place among the labels: an area of the view,
-// an observed line, or any other feature. The view records it on the layer (``label_role``); a
-// view written before it did names its areas by the areas it declares.
-function labelRole(ov: SceneOverlay,ring: OverlayRing): 'area' | 'line' | 'feature'{
- if(ov.label_role==='area'||ov.label_role==='line'||ov.label_role==='feature')return ov.label_role;
+// an observed line, a trench, or any other feature. The view records it on the layer
+// (``label_role``); a view written before it did names its areas by the areas it declares.
+function labelRole(ov: SceneOverlay,ring: OverlayRing): 'area' | 'line' | 'trench' | 'feature'{
+ if(ov.label_role==='area'||ov.label_role==='line'||ov.label_role==='trench'||ov.label_role==='feature')return ov.label_role;
  return (S.focus_areas||[]).some(a=>a.name===ring.label)?'area':'feature';}
 // The wheel zooms about the drawn point under the cursor; the picker gives true metres, the
 // camera works in displayed ones, so its height takes the vertical exaggeration.
@@ -995,11 +1003,15 @@ function texturedRows(category: string,area: string | null=null){return (texture
 const groupOpen: Record<string, boolean>={};
 function group(id: string,title: string,content: string,kind=''){if(!content)return '';return `<details class="layer-group${kind?' '+kind:''}" id="${id}"${groupOpen[id]?' open':''}><summary>${escapeHTML(say(title))}</summary>${content}</details>`;}
 // Inside a category, one collapsible group per area that has layers there, then the licence-wide
-// group; its tick switches its layers (areaSwitches).
+// group; its tick switches its layers (areaSwitches). A group holding no layer tick (only notes,
+// such as a model with no shell at any declared level) has no tick of its own, since it would
+// switch nothing.
 function areaGroups(category: string,rows: (area: string | null)=>string){if(!AREAS.length)return rows(null);
  const filled=[...AREAS,''].map((area,k): [string, number, string]=>[area,k,rows(area)]).filter(([,,content])=>content);
  return filled.map(([area,k,content])=>{const id=`${category}-area-${k}`,title=escapeHTML(say(area||'Licence-wide')),open=!!groupOpen[id];
-  return `<details class="layer-group area-group" id="${id}"${open?' open':''}><summary><input type="checkbox" data-area-switch aria-label="${title}"> ${title}</summary>${content}</details>`;}).join('');}
+  const holder=document.createElement('template');holder.innerHTML=content;
+  const tick=holder.content.querySelector(LAYER_TICKS)?`<input type="checkbox" data-area-switch aria-label="${title}"> `:'';
+  return `<details class="layer-group area-group" id="${id}"${open?' open':''}><summary>${tick}${title}</summary>${content}</details>`;}).join('');}
 // The layer ticks a group switches, and the selector that finds a tick again once the tree is
 // rebuilt.
 const LAYER_TICKS='input[data-i],input[data-g],input[data-ov],input[data-tx],input[data-holes],input[data-proposed],input#bnd';
@@ -1009,7 +1021,8 @@ function tickSelector(control: HTMLInputElement | HTMLSelectElement){return cont
 // remembers none. Ticking a layer of the group yourself forgets what it remembered.
 const areaMemory: Record<string, string[]>={};
 function areaSwitches(){hud.querySelectorAll<HTMLDetailsElement>('details.area-group').forEach(details=>{
- const tick=details.querySelector<HTMLInputElement>(':scope>summary>input[data-area-switch]')!,ticks=Array.from(details.querySelectorAll<HTMLInputElement>(LAYER_TICKS));
+ const tick=details.querySelector<HTMLInputElement>(':scope>summary>input[data-area-switch]'),ticks=Array.from(details.querySelectorAll<HTMLInputElement>(LAYER_TICKS));
+ if(!tick)return;
  const sync=()=>{tick.checked=ticks.some(t=>t.checked);};sync();
  ticks.forEach(t=>t.addEventListener('change',()=>{if(!switchingArea)delete areaMemory[details.id];sync();}));
  tick.addEventListener('change',()=>{const shown=ticks.filter(t=>t.checked);let chosen=shown,on=false;
@@ -1446,4 +1459,5 @@ canvas.addEventListener('webglcontextrestored',()=>{
  window.location.reload();
 });
 window.addEventListener('resize',draw);draw();
+SceneLoading.ready();
 })();

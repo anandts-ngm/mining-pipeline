@@ -12,18 +12,18 @@ import pytest
 from mining_pipeline.core.datasets.code_identity import asset_path, static_dependency_records
 from mining_pipeline.engine.workflows import drill_logs
 from mining_pipeline.products import scene_browser
-from mining_pipeline.products.scene_browser import VIEWER, VIEWER_SCRIPTS
+from mining_pipeline.products.scene_browser import EARLY_SCRIPTS, VIEWER, VIEWER_SCRIPTS
 from tests.helpers.browser import REPOSITORY_ROOT, require_node, require_typescript
 
 SRC = REPOSITORY_ROOT / "src" / "mining_pipeline"
+#: Every script a page inlines: those before its data and those after.
+INLINED = (*EARLY_SCRIPTS, *VIEWER_SCRIPTS)
 
 
 def test_the_code_identity_of_a_scene_run_binds_every_inlined_script() -> None:
     # PROVENANCE_ASSETS is a literal the identity scan reads from source, so it repeats the files
-    # VIEWER_SCRIPTS orders; the two must not drift apart.
-    assert sorted(scene_browser.PROVENANCE_ASSETS) == sorted(
-        f"viewer/{name}" for name in VIEWER_SCRIPTS
-    )
+    # EARLY_SCRIPTS and VIEWER_SCRIPTS order; they must not drift apart.
+    assert sorted(scene_browser.PROVENANCE_ASSETS) == sorted(f"viewer/{name}" for name in INLINED)
     owner = Path(drill_logs.__file__)
     assert {asset_path(owner, asset) for asset in drill_logs.PROVENANCE_ASSETS} <= {
         asset_path(Path(scene_browser.__file__), asset) for asset in scene_browser.PROVENANCE_ASSETS
@@ -34,21 +34,23 @@ def test_the_code_identity_of_a_scene_run_binds_every_inlined_script() -> None:
             ("mining_pipeline.engine.workflows.adapters.interpretation_scene",)
         )
     }
-    assert {f"mining_pipeline/products/viewer/{name}" for name in VIEWER_SCRIPTS} <= bound
+    assert {f"mining_pipeline/products/viewer/{name}" for name in INLINED} <= bound
 
 
 @pytest.mark.parametrize("marker", ["</script>", "</SCRIPT ", "<!--"])
+@pytest.mark.parametrize("cut", ["scene_loading.js", "scene_tools.js"])
 def test_a_viewer_script_that_would_cut_its_page_is_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: str, cut: str
 ) -> None:
-    for name in VIEWER_SCRIPTS:
+    # Whether it runs before the page's data or after it.
+    for name in INLINED:
         shutil.copyfile(VIEWER / name, tmp_path / name)
     assert "<script" in scene_browser.render_scene_html({})
-    with (tmp_path / "scene_tools.js").open("a", encoding="utf-8") as script:
+    with (tmp_path / cut).open("a", encoding="utf-8") as script:
         script.write(f"const note = '{marker}';\n")
     monkeypatch.setattr(scene_browser, "VIEWER", tmp_path)
 
-    with pytest.raises(ValueError, match="viewer/scene_tools.js holds .* which would cut the page"):
+    with pytest.raises(ValueError, match=f"viewer/{cut} holds .* which would cut the page"):
         scene_browser.render_scene_html({})
 
 
@@ -65,14 +67,14 @@ def test_every_viewer_script_is_compiled_from_typescript_and_inlined() -> None:
     assert sources == compiled, (
         "each viewer .ts has its compiled .js beside it, and no .js lacks one"
     )
-    # The page inlines every compiled script and nothing else; a script left out of the order
-    # would be shipped but never run.
-    assert sorted(VIEWER_SCRIPTS) == sorted(f"{stem}.js" for stem in compiled)
+    # The page inlines every compiled script, once, and nothing else; a script left out of the
+    # order would be shipped but never run.
+    assert sorted(INLINED) == sorted(f"{stem}.js" for stem in compiled)
     stray = sorted(
         path.relative_to(SRC).as_posix() for path in SRC.rglob("*.js") if path.parent != VIEWER
     )
     assert not stray, f"hand-written JavaScript outside the compiled viewer: {stray}"
-    for name in VIEWER_SCRIPTS:
+    for name in INLINED:
         script = VIEWER / name
         text = script.read_text(encoding="utf8")
         assert text.startswith(_header(script)), f"{name} lacks its generated-file header"

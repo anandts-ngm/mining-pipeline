@@ -67,7 +67,7 @@ def test_log_workflow_preserves_source_trajectory_authority_and_plan(
     execute(source, output, specification=spec)
     text = output.read_text(encoding="utf8")
     document = SceneDocument(text)
-    result = json.loads(text[document.start : document.end])
+    result = json.loads(document.scene_json)
     assert result["drillholes"][0] == original["drillholes"][0]
     field = result["drillholes"][1]
     for key in ("position_basis", "elevation_basis", "survey_record", "surveys"):

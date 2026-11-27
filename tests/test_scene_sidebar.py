@@ -63,7 +63,7 @@ def test_sidebar_keeps_exact_notes_behind_about_and_layers_in_compact_groups(tmp
     original = copy.deepcopy(scene)
     page = render_scene_html(scene)
     document = SceneDocument(page)
-    assert json.loads(page[document.start : document.end]) == original
+    assert json.loads(document.scene_json) == original
     checks = r"""
 (() => {
  const result={},check=(condition,message)=>{if(!condition)throw Error(message);};

@@ -239,3 +239,72 @@ def test_the_rl_post_keeps_round_ticks_that_clear_each_other_and_names_the_floor
     assert 2 <= len(result["rl"]) < result["all"], result
     assert result["floor"] == ["Floor RL -2000"], result
     assert result["floating"] == 0
+
+
+def _hole(hole_id: str, kind: str, e: float, n: float) -> dict:
+    return {"id": hole_id, "label": hole_id, "kind": kind, "e": e, "n": n, "z": 0.0, "e1": e, "n1": n, "z1": -150.0, "depth_m": 150.0}  # fmt: skip
+
+
+def _drilled_scene():
+    """Historical and 2026 holes, a historical trench and an IP line as long as it, seen whole
+    across a 2 km licence."""
+
+    from shapely.geometry import LineString
+
+    from mining_pipeline.products.licence_scene import trench_overlay
+
+    scene = _scene()
+    scene["geology"], scene["bodies"] = [], []
+    scene["bounds"].update(emin=-1000, emax=1000, nmin=-1000, nmax=1000, zmin=-200, zmax=20)
+    scene["view_span_m"] = 2000
+    scene["drillholes"] = [
+        _hole("DH-3694-26", "historical", -400.0, 300.0),
+        _hole("DTDH2601", "current", 400.0, -300.0),
+    ]
+    trenches = trench_overlay([{"id": "K-9", "geometry": LineString([(300, 300), (340, 300)])}])
+    assert trenches is not None and trenches["label_role"] == "trench"
+    line = {"pts": [[-340, -300], [-300, -300]], "cls": "line", "label": "L-7"}
+    scene["overlays"] = [
+        trenches,
+        {
+            "name": "IP lines",
+            "label_role": "line",
+            "classes": [
+                {"key": "line", "colour": [0.9, 0.5, 0.2], "label": "DC/IP line", "count": 1}
+            ],
+            "rings": [line],
+        },  # fmt: skip
+    ]
+    return scene
+
+
+DRILLED_CHECKS = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={};
+ try{
+  draw();
+  const names=cls=>[...document.querySelectorAll('#labels .'+cls)].map(l=>l.textContent);
+  const tick=document.getElementById('hlab');
+  result.ticked=tick.checked;result.holes=names('hole');result.lines=names('line');
+  tick.click();draw();result.unticked=names('hole');
+ }catch(e){result.error=String(e&&e.stack||e);}
+ const out=document.createElement('pre');out.id='drilled-result';out.textContent=JSON.stringify(result);document.body.append(out);
+},200));
+"""
+
+
+def test_every_hole_and_trench_is_named_when_the_view_opens(tmp_path):
+    """Historical holes are named from the start, as the holes of 2026 are, and unticking Label
+    historical holes takes their names away; a historical trench is named at its first point
+    however small it is drawn, while an IP line as short waits until the camera nears it."""
+
+    browser = require_browser("the names of holes and trenches")
+    page = before_first_draw(render_scene_html(_drilled_scene()), DRILLED_CHECKS)
+    result = browser_result(
+        browser, tmp_path, page, "drilled-result", window="1200,800", budget_ms=5000
+    )
+    assert "error" not in result, result
+    assert result["ticked"] is True
+    assert sorted(result["holes"]) == ["DH-3694-26", "DTDH2601"]
+    assert result["lines"] == ["K-9"]
+    assert result["unticked"] == ["DTDH2601"]

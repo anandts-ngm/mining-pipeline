@@ -777,12 +777,26 @@ def _first_shell(
 
 
 def _scope_footprint(scope_dir: Path, scope: str):
-    """The survey coverage of a scope's block from its run's campaign data, or ``None``."""
+    """The survey coverage of a scope's block from its run's campaign data, or ``None``.
+
+    A scope named after a survey block (``block_MAG_B03``) takes that block's coverage. A run of
+    one area inverts one scope named after the area (``block_GROUND_Sant``, ``block_Khargant``),
+    while its campaign data name the survey blocks it read (``GROUND-B01``, ``MAG-B01``), so no
+    block matches; that scope covers the run's whole survey, whose coverage it takes. A run of
+    several scopes gets no such fallback, since its whole coverage is not any one scope's. The
+    footprint places a model the view draws no shell of under its area (``magnetic_models``)
+    and bounds the shells the view contours again from a scope's models (``model_shells``), as
+    the run bounds its own by its survey."""
 
     import pyogrio
 
-    run = scope_dir.parents[1] if scope_dir.parent.name == "inversion" else scope_dir.parent
+    inverted = scope_dir.parent.name == "inversion"
+    run = scope_dir.parents[1] if inverted else scope_dir.parent
     block = scope.removeprefix("block_").replace("_", "-")
+    alone = inverted and [path for path in scope_dir.parent.iterdir() if path.is_dir()] == [
+        scope_dir
+    ]
+    whole = []
     for data in sorted(run.glob("*_Magnetic_Campaign_Data_v01.gpkg")):
         held = {str(name) for name, _ in pyogrio.list_layers(data)}
         for layer in ("survey_coverage", "ground_magnetic_coverage"):
@@ -794,6 +808,11 @@ def _scope_footprint(scope_dir: Path, scope: str):
             own = coverage[coverage.block_id.astype(str) == block]
             if len(own):
                 return own.geometry.union_all()
+            whole.append(coverage.geometry.union_all())
+    if alone and whole:
+        from shapely.ops import unary_union
+
+        return unary_union(whole)
     return None
 
 
@@ -1263,7 +1282,8 @@ ZONE_LIFT = 1.6
 def trench_overlay(trenches: Sequence[dict], tables: Sequence[Path] = ()) -> dict | None:
     """Trenches (``id``, ``geometry``, optional ``status`` and ``source``) as labelled ground
     ribbons, with their logged zones (``trench_tables.trench_zones``) laid along them by
-    chainage, metres from the first point of the line."""
+    chainage, metres from the first point of the line. The page names each trench at that first
+    point whatever its size on the screen (``label_role``), as it names a dug trench."""
 
     from matplotlib.colors import to_rgb
     from shapely.ops import substring
@@ -1315,6 +1335,7 @@ def trench_overlay(trenches: Sequence[dict], tables: Sequence[Path] = ()) -> dic
         "name": "Historical trenches",
         "title": "Historical trenches",
         "role": "observation",
+        "label_role": "trench",
         "classes": [
             {"key": key, "label": label, "colour": colour, "count": counts[key]}
             for key, (label, colour) in colours.items()

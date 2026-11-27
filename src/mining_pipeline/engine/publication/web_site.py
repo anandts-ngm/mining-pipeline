@@ -65,6 +65,7 @@ from mining_pipeline.core.datasets.scene_transport import (
 )
 from mining_pipeline.engine.storage.run_manifest import load_run_manifest
 from mining_pipeline.engine.storage.run_storage import RunLayout
+from mining_pipeline.products.scene_browser import licence_names
 from mining_pipeline.products.scene_update import scene_links
 from mining_pipeline.products.site_page import RANKING, page_marks
 
@@ -287,14 +288,7 @@ def served_name(relative: str) -> str:
 
 
 def _licence_names(scene: Mapping[str, Any]) -> dict[str, str]:
-    project = scene.get("project")
-    if not isinstance(project, str) or not project.strip():
-        return {}
-    names: dict[str, str] = {"en": project.strip()}
-    for language, table in (scene.get("translations") or {}).items():
-        own = table.get(project) if isinstance(table, dict) else None
-        if isinstance(own, str) and own.strip():
-            names.setdefault(str(language), own.strip())
+    names = licence_names(scene)
     for name in names.values():
         # The names are written into the site's manifest and front page.
         if not name.isprintable():
