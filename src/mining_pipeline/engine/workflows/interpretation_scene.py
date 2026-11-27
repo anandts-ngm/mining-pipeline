@@ -101,7 +101,7 @@ class SceneSpec(BaseModel):
     margin_m: float = Field(default=500.0, ge=0)
     terrain_cells: int | None = Field(default=None, ge=16, le=1024)
     magnetic_shells: tuple[MagneticShell, ...] = (
-        MagneticShell(quantity="susceptibility", level_si=0.01, shown=False),
+        MagneticShell(quantity="susceptibility", level_si=0.01, shown=True),
         MagneticShell(quantity="susceptibility", level_si=0.05, shown=False),
         MagneticShell(quantity="mvi_amplitude", level_si=0.01, shown=False),
     )

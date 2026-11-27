@@ -1580,9 +1580,13 @@ def test_the_view_opens_on_all_chargeability_and_its_declared_magnetic_levels():
         (weak, "susceptibility", "absolute", None, 0.05),
     ]
     assert len(shells) == 4 + len(ip)
-    # Every magnetic level the standard lists opens hidden, one click away.
-    assert not any(level.shown for level in levels)
+    # Of the magnetic levels the standard lists only the outer susceptibility body opens shown;
+    # the core inside it and the magnetisation amplitude are one click away.
+    assert [(level.quantity, level.level_si) for level in levels if level.shown] == [
+        ("susceptibility", 0.01)
+    ]
     assert described(s for s in shells if s["visible_default"]) == [
+        (mag, "susceptibility", "absolute", None, 0.01),
         ("ip-r1: IP_3D", "chargeability", "percentile", 90.0, 12.0),
         ("ip-r1: IP_3D", "chargeability", "percentile", 97.0, 18.0),
         ("ip-r1: IP_3D", "chargeability", "absolute", None, 15.0),
@@ -1986,13 +1990,8 @@ def _area_view(
     declared = {
         "project": "Area licence", "epsg": IP_EPSG, "terrain": "terrain.tif",
         "boundary": "licence.gpkg", "elements": ["Cu"], "margin_m": 50.0, "terrain_cells": 32,
-        "magnetic_shells": [{"quantity": "susceptibility", "level_si": 0.01, "shown": True},
-                            {"quantity": "susceptibility", "level_si": 0.05, "shown": False},
-                            {"quantity": "mvi_amplitude", "level_si": 0.01, "shown": False}],
                 "standard_exceptions": {"margin_m": "a small test licence", "terrain_cells": "a small test terrain",
-                                        "elements": "the test samples hold Cu alone",
-                                        "magnetic_shells": "a test view that opens one magnetic level, so the "
-                                        "tree's switches are checked on a shown shell"},
+                                        "elements": "the test samples hold Cu alone"},
         "geology": [
             {"title": "South map", "path": "south_map.gpkg", "layer": "geology",
              "unit": "unit_code", **({"area": "South"} if areas else {})}

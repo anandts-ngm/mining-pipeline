@@ -182,17 +182,9 @@ def _view(tmp_path: Path, chargeable_block, *, members=True) -> tuple[dict, Path
     from mining_pipeline.engine.workflows.interpretation_scene import execute
     from tests.test_interpretation_scene import _spec
 
+    # The standard opens one magnetic level shown, the susceptibility at 0.01 SI, so the
+    # certainty switch and the coincidence are checked on a shown shell.
     spec = _spec(tmp_path)
-    # The view opens one magnetic level shown, so the certainty switch and the coincidence are
-    # checked on a shown shell (the standard opens every magnetic level hidden).
-    declared = json.loads(spec.read_text(encoding="utf-8"))
-    declared["magnetic_shells"] = [
-        {"quantity": "susceptibility", "level_si": 0.01, "shown": True},
-        {"quantity": "susceptibility", "level_si": 0.05, "shown": False},
-        {"quantity": "mvi_amplitude", "level_si": 0.01, "shown": False},
-    ]
-    declared["standard_exceptions"]["magnetic_shells"] = "a test view that opens one magnetic level"
-    spec.write_text(json.dumps(declared), encoding="utf-8")
     facts = execute(
         spec,
         tmp_path / "out",
@@ -233,7 +225,7 @@ def test_the_view_records_and_draws_the_coincidence_and_the_certainty(tmp_path):
         item["category"] for item in scene["bodies"] if item["quantity"] == "chargeability"
     } == {"ip"}
     assert body["colour"] == pytest.approx(color_ramps.hex_to_rgb(color_ramps.COINCIDENCE_COLOUR))
-    assert body["visible_default"] is False and body["leading"] is True
+    assert body["visible_default"] is True and body["leading"] is True
     assert (
         body["scope_method"] == COINCIDENCE_METHOD and body["name"] == "G01-SCALAR-01 × IP3D-CT01"
     )
@@ -290,8 +282,8 @@ def test_a_view_whose_bodies_lie_apart_draws_no_coincidence_and_says_how_far(tmp
     )
 
 
-#: Run in the page before its first frame: the certainty switch and a coincidence volume shown,
-#: picked and inspected.
+#: Run in the page before its first frame: the certainty switch, and a coincidence volume as it
+#: opens (shown), picked and inspected.
 VIEW_CHECKS = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
@@ -313,7 +305,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   result.legendOn=document.getElementById('legend-layers').textContent;
   toggle.click();
   result.off=[visible[core],visible[widest]];
-  document.querySelector(`#hud input[data-i="${coincidence}"]`).click();
+  // The coincidence volume opens shown (owner, 27 November 2026); nothing is clicked.
   result.coincidenceShown=visible[coincidence];result.coincidenceOpacity=bodyOpacity(coincidence);
   result.legend=document.getElementById('legend-layers').textContent;
   result.pickedCoincidence=pickAt(coincidence);
