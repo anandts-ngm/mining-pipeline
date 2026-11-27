@@ -33,6 +33,7 @@ __all__ = [
     "measured_attitudes",
     "read_trench_logs",
     "rotated_bearings",
+    "trench_dimensions",
     "trench_id",
     "trench_zones",
     "zone_attitude",
@@ -239,6 +240,27 @@ def trench_zones(tables: tuple[Path, ...], tid: str):
             if zones:
                 break
     return sorted(set(zones)), list(dict.fromkeys(sources))
+
+
+def trench_dimensions(tables: tuple[Path, ...], tid: str) -> dict | None:
+    """The mean width and depth a trench's drawing states in its header (``WIDTH_HEADER`` and
+    ``DEPTH_HEADER`` of its house-layout ``<tid>_COLLAR.csv``, in metres), each ``None`` where
+    the header states none, with the table they came from; ``None`` where no table of it holds
+    either."""
+
+    for root in tables:
+        for path in sorted(Path(root).rglob(f"{tid}_COLLAR.csv")):
+            row = pd.read_csv(path, encoding="utf-8-sig").iloc[0]
+            found = {
+                key: value if math.isfinite(value) and value > 0 else None
+                for key, value in (
+                    ("width_m", _number(row.get("WIDTH_HEADER"))),
+                    ("depth_m", _number(row.get("DEPTH_HEADER"))),
+                )
+            }
+            if any(value is not None for value in found.values()):
+                return {**found, "table": path}
+    return None
 
 
 def endpoint_trenches(path) -> list[dict]:

@@ -34,7 +34,7 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pandas as pd
@@ -43,6 +43,9 @@ from pydantic import Field, model_validator
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
 from mining_pipeline.core.interpretation.deposit_models import Cut
 from mining_pipeline.core.interpretation.deposit_sources import RockUnits
+
+if TYPE_CHECKING:
+    from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
 
 __all__ = [
     "CAMPAIGN",
@@ -54,9 +57,12 @@ __all__ = [
     "HistoricalHoles",
     "HistoricalPlacement",
     "HistoricalRead",
+    "PlacedRegister",
+    "PlacementRead",
     "classify_descriptions",
     "historical_sources",
     "judged_assays",
+    "place_historical",
     "read_historical",
 ]
 
@@ -266,7 +272,8 @@ def classify_descriptions(lithology: pd.DataFrame, units: RockUnits) -> pd.DataF
     """Each log interval of ``lithology`` (``hole_id``, ``from_m``, ``to_m``, ``text``) classed
     by the first unit any of whose tokens its lower-cased text holds: the columns
     ``deposit_check.classify_rocks`` gives a composite (``code``, ``code_source``, ``host``,
-    ``intrusive``, ``metres``) and ``classed``, false where no unit's token is in the text."""
+    ``intrusive``, ``metres``), ``classed``, false where no unit's token is in the text, and
+    ``unit``, the unit's name (``None`` where unclassed)."""
 
     rows = []
     for hole, start, end, text in zip(
@@ -296,9 +303,10 @@ def classify_descriptions(lithology: pd.DataFrame, units: RockUnits) -> pd.DataF
                 "intrusive": bool(unit is not None and unit.intrusive),
                 "metres": float(end) - float(start),
                 "classed": unit is not None,
+                "unit": unit.name if unit is not None else None,
             }
         )
-    return pd.DataFrame(rows, columns=[*ROCK_COLUMNS, "classed"])
+    return pd.DataFrame(rows, columns=[*ROCK_COLUMNS, "classed", "unit"])
 
 
 def judged_assays(
@@ -335,37 +343,76 @@ def judged_assays(
     return pd.concat(tables, ignore_index=True), pd.concat(judged, ignore_index=True)
 
 
-def read_historical(
+@dataclass(frozen=True)
+class PlacementRead:
+    """One placement's reading: its drill specification (``path``, ``document``) with the
+    check's register and analyses in place of its own, every hole that reading locates
+    (``evidence``, ``hole_evidence.HoleEvidence``, over unbounded ground) and what it noted."""
+
+    placement: HistoricalPlacement
+    path: Path
+    document: dict[str, Any]
+    evidence: HoleEvidence
+    notes: tuple[str, ...]
+
+    def unlocated(self, hole: str) -> str:
+        """Why the placement stands ``hole`` nowhere: its reading's note of it, or that it has
+        no position for it."""
+
+        return next(
+            (note for note in self.notes if note.startswith(f"{hole}:")),
+            f"{self.path.name} gives it no map position or field fix",
+        )
+
+
+@dataclass(frozen=True)
+class PlacedRegister:
+    """The register of record (``register``, every hole id it holds in ``registered``) and each
+    placement's reading of it, in the order declared."""
+
+    register: Path
+    registered: frozenset[str]
+    placements: tuple[PlacementRead, ...]
+
+    @property
+    def notes(self) -> list[str]:
+        return [f"{item.path.name}: {note}" for item in self.placements for note in item.notes]
+
+    def unlisted(self) -> list[str]:
+        """The register's holes no placement lists, in the order of their numbers."""
+
+        from mining_pipeline.core.drilling.register_readers import hole_number
+
+        listed = {hole for item in self.placements for hole in item.placement.holes}
+        return sorted(self.registered - listed, key=lambda hole: hole_number(hole) or 0)
+
+
+def place_historical(
     declared: HistoricalHoles,
     *,
     base: Path,
     epsg: int,
     resolve: Callable[[Any], Path] = Path,
-    terrain: Callable[[Path], Callable] | None = None,
-) -> HistoricalRead:
-    """The historical holes of every placement, read as :class:`HistoricalRead` holds them.
+) -> PlacedRegister:
+    """Every placement's drill specification read with the declared register and ``analyses``
+    in place of its own, over unbounded ground, so each locates its holes as its drill
+    calculation does: by its own map positions, field fixes, map correction and map error.
 
-    ``base`` is the folder the check's specification lies in; ``resolve`` turns a path a drill
-    specification names into a file; ``terrain(path)`` gives the elevation sampler of a
-    specification's terrain (by default ``bodies.terrain_sampler``).
+    ``base`` is the folder of the specification that declares ``declared``; ``resolve`` turns a
+    path a drill specification names into a file. A placement's reading locates more holes
+    than it lists; only the holes it lists take its placement, since each map sheet carries an
+    offset of its own.
     """
 
     from mining_pipeline.core.datasets.paths import beside
     from mining_pipeline.core.drilling.hole_evidence import read_hole_evidence
     from mining_pipeline.core.drilling.normalization import read_register
-    from mining_pipeline.core.drilling.register_readers import hole_number
-
-    if terrain is None:
-        from mining_pipeline.core.magnetics.bodies import terrain_sampler
-
-        def terrain(path: Path):
-            return terrain_sampler(path, epsg=epsg, fallback_elevation=float("nan"))
 
     register = resolve(beside(declared.register_workbook, base))
     holes_table, _lithology, _samples = read_register(register, columns=declared.register_columns)
-    notes: list[str] = []
-    collars, rocks, readings, statuses = [], [], [], {}
+    numbers = [int(number) for number in holes_table["hole_number"].dropna()]
     registered: set[str] = set()
+    placements = []
     for placement in declared.placements:
         path = beside(placement.drill_spec, base)
         document, block = _drill_block(path, epsg)
@@ -377,8 +424,7 @@ def read_historical(
         def located(value, folder=path.parent):
             return resolve(beside(value, folder))
 
-        prefix = str(block["hole_prefix"])
-        registered |= {f"{prefix}{int(number)}" for number in holes_table["hole_number"].dropna()}
+        registered |= {f"{block['hole_prefix']}{number}" for number in numbers}
         read: list[str] = []
         evidence = read_hole_evidence(
             {"historical": block},
@@ -388,17 +434,55 @@ def read_historical(
             resolve=located,
             notes=read,
         )
-        notes += [f"{path.name}: {note}" for note in read]
+        placements.append(PlacementRead(placement, path, document, evidence, tuple(read)))
+    return PlacedRegister(register, frozenset(registered), tuple(placements))
+
+
+def read_historical(
+    declared: HistoricalHoles,
+    *,
+    base: Path,
+    epsg: int,
+    resolve: Callable[[Any], Path] = Path,
+    terrain: Callable[[Path], Callable] | None = None,
+) -> HistoricalRead:
+    """The historical holes of every placement (:func:`place_historical`), read as
+    :class:`HistoricalRead` holds them.
+
+    ``base`` is the folder the check's specification lies in; ``resolve`` turns a path a drill
+    specification names into a file; ``terrain(path)`` gives the elevation sampler of a
+    specification's terrain (by default ``bodies.terrain_sampler``).
+    """
+
+    from mining_pipeline.core.datasets.paths import beside
+    from mining_pipeline.core.drilling.register_readers import hole_number
+
+    if terrain is None:
+        from mining_pipeline.core.magnetics.bodies import terrain_sampler
+
+        def terrain(path: Path):
+            return terrain_sampler(path, epsg=epsg, fallback_elevation=float("nan"))
+
+    placed = place_historical(declared, base=base, epsg=epsg, resolve=resolve)
+    register = placed.register
+    collars, rocks, readings, statuses = [], [], [], {}
+    for item in placed.placements:
+        placement, path, document, evidence = (
+            item.placement,
+            item.path,
+            item.document,
+            item.evidence,
+        )
         positions = {str(row["hole_id"]): row for row in evidence.holes.to_dict("records")}
-        ground = terrain(located(document["terrain"])) if document.get("terrain") else None
+        ground = (
+            terrain(resolve(beside(document["terrain"], path.parent)))
+            if document.get("terrain")
+            else None
+        )
         for hole in placement.holes:
             row = positions.get(hole)
             if row is None:
-                why = next(
-                    (note for note in read if note.startswith(f"{hole}:")),
-                    f"{path.name} gives it no map position or field fix",
-                )
-                statuses[hole] = _status(hole, "no_collar", why, path.name)
+                statuses[hole] = _status(hole, "no_collar", item.unlocated(hole), path.name)
                 continue
             east, north = float(row["easting"]), float(row["northing"])
             elevation = (
@@ -447,19 +531,19 @@ def read_historical(
             )
             rocks.append(classed[classed["classed"]].drop(columns="classed"))
             readings.append(_ppm(assays, declared))
-    for hole in registered - set(statuses):
+    for hole in placed.registered - set(statuses):
         statuses[hole] = _status(hole, "not_listed", f"in {register.name}", "")
     order = sorted(statuses, key=lambda hole: (hole_number(hole) is None, hole_number(hole) or 0))
     holes = pd.DataFrame([statuses[hole] for hole in order], columns=list(HOLE_COLUMNS))
-    placed = {row["hole_id"]: row for row in collars}
+    tested = {row["hole_id"]: row for row in collars}
     return HistoricalRead(
         collars=pd.DataFrame(
-            [placed[hole] for hole in order if hole in placed], columns=list(COLLAR_COLUMNS)
+            [tested[hole] for hole in order if hole in tested], columns=list(COLLAR_COLUMNS)
         ),
         rocks=_concat(rocks, ROCK_COLUMNS),
         readings=_concat(readings, READING_COLUMNS),
         holes=holes,
-        notes=notes,
+        notes=placed.notes,
     )
 
 

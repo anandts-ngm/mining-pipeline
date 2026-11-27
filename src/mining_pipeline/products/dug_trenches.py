@@ -14,15 +14,24 @@ trench's depth or width, whichever is less, so it stays within the channel's cro
 centred on the trench's centre-line at half its depth, in the
 geology package's colour for its structure type.
 
+A trench logged at one chainage only is a square pit at its logged panel (:func:`marker_mesh`).
+A historical trench is a channel along its centre-line, bends and all, as wide and deep as its
+drawing's header states, else at the default, its walls in the colours of the zones its interval
+tables log (:func:`historical_layers`).
+
 A channel is a textured mesh (``scene_compose.textured_mesh``) carrying its trench
 (``trench``), which the page draws opaque and only from inside, so the near wall never hides the
 cut, lists under Drilling, labels at its start and opens in its details with the interval table.
+Its ``footprint`` (:func:`footprint`) is the ground it opens: the page does not draw the ground
+there, so the channel shows open from any side, and outlines it by a rim that keeps a few pixels'
+width far off.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -34,9 +43,14 @@ __all__ = [
     "DUG_TRENCH_GROUP",
     "DUG_TRENCH_NOTE",
     "FLOOR_COLOUR",
+    "NO_ZONE",
+    "ONE_CHAINAGE_NOTE",
     "UNLOGGED_COLOUR",
     "channel_mesh",
+    "footprint",
+    "historical_layers",
     "lithology_colours",
+    "marker_mesh",
     "trench_layers",
 ]
 
@@ -49,10 +63,17 @@ DUG_TRENCH_NOTE = (
     "at the view's default, and its details and legend say so. Each wall is painted by the "
     "lithology logged on it, in the geological map's unit colour where the map holds the code; "
     "the floor, and any stretch whose lithology is not coded, are dark earth. Veins and "
-    "structures are small planes at their measured attitudes. A trench is a few metres across, so "
-    "it shows only when the view is zoomed in on it; its label marks its start. A drawing whose "
-    "georeference is unverified may lie metres from where the trench was dug: its details give "
-    "the position uncertainty its own check points show."
+    "structures are small planes at their measured attitudes. The ground is not drawn over a "
+    "trench, so close up its channel shows open from any side; far off, where a trench a few "
+    "metres across is smaller than a pixel, its outline on the ground keeps a few pixels' width "
+    "and its label marks its start. A drawing whose georeference is unverified may lie metres "
+    "from where the trench was dug: its details give the position uncertainty its own check "
+    "points show."
+)
+#: The note behind About where the view marks a trench logged at one chainage.
+ONE_CHAINAGE_NOTE = (
+    "A dug trench logged at one chainage only gives no line to draw it along: a square pit of "
+    "its width and depth marks its one logged panel, named by its id, and its details say so."
 )
 #: The colours of what no log paints: the floor and a wall stretch whose lithology is not
 #: coded. Both are darker than every colour of the geology sequence (at least 15 CIEDE2000 from
@@ -105,6 +126,196 @@ def _dimension(stretches: pd.DataFrame, chainage: float, column: str) -> float:
     return math.nan if row is None else float(row[column])
 
 
+def _quad(points, faces, swatches, corners, inward, swatch: int, both: bool = False) -> None:
+    """Add a quad of four ``corners`` painted ``swatch``, wound so that its front faces
+    ``inward`` (both ways where ``both``)."""
+
+    base = len(points)
+    normal = np.cross(corners[1] - corners[0], corners[2] - corners[0])
+    order = [(0, 1, 2), (0, 2, 3)]
+    if float(np.dot(normal, inward)) < 0:
+        order = [(0, 2, 1), (0, 3, 2)]
+    if both:
+        order += [(a, c, b) for a, b, c in order]
+    points.extend(corners)
+    swatches.extend([swatch] * 4)
+    faces.extend((base + a, base + b, base + c) for a, b, c in order)
+
+
+def marker_mesh(trench, terrain, *, depth_m: float, width_m: float, classes: dict[str, int]):
+    """The pit marking a trench logged at one chainage (``trench_logs.MarkedTrench``) as
+    points, triangles and each vertex's class index, and how its depth and width were found.
+
+    Its log gives no direction, so the pit is square: its width on each side, centred on the
+    trench's point and as deep as the log records there, else ``depth_m`` and ``width_m``. Its
+    four walls are painted by the lithology logged at that chainage on either wall, its floor
+    dark earth; every face winds to face into the pit, which the page draws alone."""
+
+    middle = 0.5 * (trench.chainage_m[0] + trench.chainage_m[1])
+    depth = _dimension(trench.stretches, middle, "depth_m")
+    width = _dimension(trench.stretches, middle, "width_m")
+    used = {
+        "depth": ["recorded" if np.isfinite(depth) else "default"],
+        "width": ["recorded" if np.isfinite(width) else "default"],
+        "drawn_m": list(trench.chainage_m),
+    }
+    depth = depth if np.isfinite(depth) else depth_m
+    half = (width if np.isfinite(width) else width_m) / 2
+    x, y = trench.point
+    # The square's ground, as a channel's: a centre-line one side long and half a side across.
+    used["footprint"] = _outlined(
+        {
+            "line": [[round(x - half, 3), round(y, 3)], [round(x + half, 3), round(y, 3)]],
+            "half_width_m": round(half, 3),
+        }
+    )
+    corners = np.array(
+        [[x - half, y - half], [x + half, y - half], [x + half, y + half], [x - half, y + half]]
+    )
+    ground = np.asarray(terrain(corners[:, 0], corners[:, 1]), float)
+    if not np.isfinite(ground).all():
+        raise ValueError(f"{trench.trench_id} lies off the view's terrain")
+    tops = np.c_[corners, ground]
+    feet = tops - np.array([0.0, 0.0, depth])
+    lithology = trench.intervals[trench.intervals["kind"].eq("lithology")]
+    row = _covering(lithology, middle)
+    wall = classes[str(row["code"])] if row is not None else classes["unlogged"]
+    points: list[np.ndarray] = []
+    faces: list[tuple[int, int, int]] = []
+    swatches: list[int] = []
+    for side in range(4):
+        a, b = side, (side + 1) % 4
+        inward = np.r_[np.array([x, y]) - 0.5 * (corners[a] + corners[b]), 0.0]
+        _quad(points, faces, swatches, np.array([tops[a], tops[b], feet[b], feet[a]]), inward, wall)
+    _quad(points, faces, swatches, feet, np.array([0.0, 0.0, 1.0]), classes["floor"])
+    return np.array(points), np.array(faces, dtype=np.int64), np.array(swatches), used
+
+
+def _frame(line):
+    """``at(chainage)``: the point ``chainage`` metres along ``line``, the unit vector to its
+    left and its direction there. At a vertex of a bent line the direction is that of the two
+    legs averaged, so the walls of the legs meet."""
+
+    vertices = np.asarray(line.coords, float)[:, :2]
+    legs = np.diff(vertices, axis=0)
+    lengths = np.hypot(legs[:, 0], legs[:, 1])
+    keep = lengths > 0
+    vertices = np.vstack([vertices[:1], vertices[1:][keep]])
+    legs, lengths = legs[keep], lengths[keep]
+    directions = legs / lengths[:, None]
+    starts = np.r_[0.0, np.cumsum(lengths)]
+
+    def at(chainage: float):
+        c = float(np.clip(chainage, 0.0, starts[-1]))
+        leg = int(np.clip(np.searchsorted(starts, c, side="right") - 1, 0, len(legs) - 1))
+        along = directions[leg]
+        if leg > 0 and np.isclose(c, starts[leg]):
+            along = directions[leg - 1] + directions[leg]
+            along = along / np.hypot(*along)
+        point = vertices[leg] + directions[leg] * (c - starts[leg])
+        return point, np.array([-along[1], along[0]]), along
+
+    return at
+
+
+def _channel(name, line, terrain, *, span, marks, dimensions, wall, floor):
+    """The walls, floor and end walls of a channel along ``line`` over the chainage ``span``
+    (first, last), as points, triangles and each vertex's class index, with its segments
+    (from, to, middle, depth, width), its stations and its frame (:func:`_frame`).
+
+    Stations lie at every chainage of ``marks``, every bend of the line and at most
+    ``STATION_STEP_M`` apart, so the walls follow the ground the page draws between its nodes.
+    ``dimensions(middle)`` gives a segment's depth and width, ``wall(middle, side)`` the class
+    of its ``left`` or ``right`` wall, and ``floor`` the class of the floor and the end walls. A
+    wall's top is the ground at the wall, its foot the depth below it; every face winds so that
+    its front faces into the channel, which the page draws alone."""
+
+    from shapely.geometry import Point
+
+    first, last = span
+    frame = _frame(line)
+    bends = [line.project(Point(xy)) for xy in list(line.coords)[1:-1]]
+    steps = np.arange(first, last, STATION_STEP_M)
+    stations = np.unique(
+        np.clip([m for m in [first, last, *marks, *bends, *steps] if np.isfinite(m)], first, last)
+    )
+    segments = []
+    for a, b in zip(stations[:-1], stations[1:], strict=True):
+        middle = 0.5 * (a + b)
+        segments.append((a, b, middle, *dimensions(middle)))
+    framed = {float(c): frame(c) for c in stations}
+    tops = np.array(
+        [
+            framed[float(chainage)][0] + framed[float(chainage)][1] * side * width / 2
+            for a, b, _, _, width in segments
+            for side in (1.0, -1.0)
+            for chainage in (a, b)
+        ]
+    ).reshape(-1, 2)
+    ground = np.asarray(terrain(tops[:, 0], tops[:, 1]), float)
+    if not np.isfinite(ground).all():
+        raise ValueError(f"{name} runs off the view's terrain")
+    ground = ground.reshape(len(segments), 2, 2)
+    corners_3d = np.concatenate([tops.reshape(len(segments), 2, 2, 2), ground[..., None]], axis=-1)
+    points: list[np.ndarray] = []
+    faces: list[tuple[int, int, int]] = []
+    swatches: list[int] = []
+    up = np.array([0.0, 0.0, 1.0])
+    for index, (a, b, middle, depth, _) in enumerate(segments):
+        # Every bend is a station, so a segment lies on one leg and its middle gives its side.
+        left = frame(middle)[1]
+        feet = corners_3d[index] - np.array([0.0, 0.0, depth])
+        for side_index, side, name_ in ((0, 1.0, "left"), (1, -1.0, "right")):
+            top_a, top_b = corners_3d[index, side_index]
+            _quad(
+                points,
+                faces,
+                swatches,
+                np.array([top_a, top_b, feet[side_index, 1], feet[side_index, 0]]),
+                np.r_[-side * left, 0.0],
+                wall(middle, name_),
+            )
+        _quad(
+            points,
+            faces,
+            swatches,
+            np.array([feet[0, 0], feet[0, 1], feet[1, 1], feet[1, 0]]),
+            up,
+            floor,
+        )
+        ends = [(0, framed[float(a)][2])] if index == 0 else []
+        ends += [(1, -framed[float(b)][2])] if index == len(segments) - 1 else []
+        for end, inward in ends:
+            corners = [
+                corners_3d[index, 0, end],
+                corners_3d[index, 1, end],
+                feet[1, end],
+                feet[0, end],
+            ]
+            _quad(points, faces, swatches, np.array(corners), np.r_[inward, 0.0], floor)
+    return points, faces, swatches, segments, stations, frame
+
+
+def footprint(line, span, half_width_m: float) -> dict[str, Any]:
+    """The ground a channel opens, which the page leaves out of the ground it draws and outlines:
+    its centre-line over the chainage ``span`` (first, last) and half its widest width."""
+
+    from shapely.ops import substring
+
+    piece = substring(line, span[0], span[1])
+    coords = [[round(float(x), 3), round(float(y), 3)] for x, y, *_ in piece.coords]
+    return _outlined({"line": coords, "half_width_m": round(float(half_width_m), 3)})
+
+
+def _outlined(footprint: dict[str, Any]) -> dict[str, Any]:
+    """A footprint with the colour its outline is drawn in: the trench colour the sheets, the
+    QGIS project and the view share (``hole_support.TRENCH_COLOUR``)."""
+
+    from mining_pipeline.core.drilling.hole_support import TRENCH_COLOUR
+
+    return {**footprint, "outline_rgb": list(TRENCH_COLOUR)}
+
+
 def channel_mesh(trench, terrain, *, depth_m: float, width_m: float, classes: dict[str, int]):
     """The channel of ``trench`` as points, triangles and each vertex's class index, and how
     each segment's depth and width were found.
@@ -118,9 +329,6 @@ def channel_mesh(trench, terrain, *, depth_m: float, width_m: float, classes: di
     from mining_pipeline.core.geology.trench_logs import measured_planes
 
     length = float(trench.length_m)
-    (x0, y0), (x1, y1) = trench.line.coords[0][:2], trench.line.coords[-1][:2]
-    along = np.array([x1 - x0, y1 - y0]) / length
-    left = np.array([-along[1], along[0]])
     lithology = trench.intervals[trench.intervals["kind"].eq("lithology")]
     stretches = trench.stretches
     # The channel is drawn over the chainage its log covers: a log that begins past 0 m (a trench
@@ -130,81 +338,44 @@ def channel_mesh(trench, terrain, *, depth_m: float, width_m: float, classes: di
         stretches[["from_m", "to_m"]].to_numpy(float).ravel(),
     ]
     first = float(np.clip(np.nanmin(logged), 0.0, length)) if np.isfinite(logged).any() else 0.0
-    marks = [first, length, *lithology[["from_m", "to_m"]].to_numpy(float).ravel()]
+    marks = [*lithology[["from_m", "to_m"]].to_numpy(float).ravel()]
     marks += [*stretches[["from_m", "to_m"]].to_numpy(float).ravel()]
-    steps = np.arange(first, length, STATION_STEP_M)
-    stations = np.unique(np.clip([m for m in [*marks, *steps] if np.isfinite(m)], first, length))
-    points: list[np.ndarray] = []
-    faces: list[tuple[int, int, int]] = []
-    swatches: list[int] = []
-
-    def quad(corners: np.ndarray, inward: np.ndarray, swatch: int, both: bool = False) -> None:
-        base = len(points)
-        normal = np.cross(corners[1] - corners[0], corners[2] - corners[0])
-        order = [(0, 1, 2), (0, 2, 3)]
-        if float(np.dot(normal, inward)) < 0:
-            order = [(0, 2, 1), (0, 3, 2)]
-        if both:
-            order += [(a, c, b) for a, b, c in order]
-        points.extend(corners)
-        swatches.extend([swatch] * 4)
-        faces.extend((base + a, base + b, base + c) for a, b, c in order)
-
     used: dict[str, Any] = {"depth": [], "width": [], "drawn_m": [first, length]}
-    segments = []
-    for a, b in zip(stations[:-1], stations[1:], strict=True):
-        middle = 0.5 * (a + b)
-        depth, width = (
-            _dimension(stretches, middle, "depth_m"),
-            _dimension(stretches, middle, "width_m"),
-        )
+
+    def dimensions(middle: float) -> tuple[float, float]:
+        depth = _dimension(stretches, middle, "depth_m")
+        width = _dimension(stretches, middle, "width_m")
         used["depth"].append("recorded" if np.isfinite(depth) else "default")
         used["width"].append("recorded" if np.isfinite(width) else "default")
-        depth = depth if np.isfinite(depth) else depth_m
-        width = width if np.isfinite(width) else width_m
-        segments.append((a, b, middle, depth, width))
-    tops = np.array(
-        [
-            [x0, y0] + along * chainage + left * side * width / 2
-            for a, b, _, _, width in segments
-            for side in (1.0, -1.0)
-            for chainage in (a, b)
-        ]
-    ).reshape(-1, 2)
-    ground = np.asarray(terrain(tops[:, 0], tops[:, 1]), float)
-    if not np.isfinite(ground).all():
-        raise ValueError(f"{trench.trench_id} runs off the view's terrain")
-    ground = ground.reshape(len(segments), 2, 2)
-    corners_3d = np.concatenate([tops.reshape(len(segments), 2, 2, 2), ground[..., None]], axis=-1)
+        return (depth if np.isfinite(depth) else depth_m, width if np.isfinite(width) else width_m)
+
+    def wall(middle: float, side: str) -> int:
+        row = _covering(lithology, middle, side)
+        return classes[str(row["code"])] if row is not None else classes["unlogged"]
+
+    channel = _channel(
+        trench.trench_id,
+        trench.line,
+        terrain,
+        span=(first, length),
+        marks=marks,
+        dimensions=dimensions,
+        wall=wall,
+        floor=classes["floor"],
+    )
+    points, faces, swatches, segments, stations, frame = channel
+    used["width_m"] = max(width for *_, width in segments)
     up = np.array([0.0, 0.0, 1.0])
-    for index, (_, _, middle, depth, _) in enumerate(segments):
-        feet = corners_3d[index] - np.array([0.0, 0.0, depth])
-        for wall, side, name in ((0, 1.0, "left"), (1, -1.0, "right")):
-            row = _covering(lithology, middle, name)
-            swatch = classes[str(row["code"])] if row is not None else classes["unlogged"]
-            top_a, top_b = corners_3d[index, wall]
-            quad(
-                np.array([top_a, top_b, feet[wall, 1], feet[wall, 0]]),
-                np.r_[-side * left, 0.0],
-                swatch,
-            )
-        quad(np.array([feet[0, 0], feet[0, 1], feet[1, 1], feet[1, 0]]), up, classes["floor"])
-        ends = [(0, along)] if index == 0 else []
-        ends += [(1, -along)] if index == len(segments) - 1 else []
-        for end, inward in ends:
-            corners = [
-                corners_3d[index, 0, end],
-                corners_3d[index, 1, end],
-                feet[1, end],
-                feet[0, end],
-            ]
-            quad(np.array(corners), np.r_[inward, 0.0], classes["floor"])
+
+    def quad(corners: np.ndarray, inward: np.ndarray, swatch: int, both: bool = False) -> None:
+        _quad(points, faces, swatches, corners, inward, swatch, both)
+
     planes = measured_planes(trench)
     for row in planes.to_dict("records"):
         _, _, _, depth, width = segments[
             int(np.clip(np.searchsorted(stations, row["chainage_m"]) - 1, 0, len(segments) - 1))
         ]
-        centre_xy = np.array([x0, y0]) + along * row["chainage_m"]
+        centre_xy, _, _ = frame(row["chainage_m"])
         centre = np.r_[centre_xy, float(terrain(centre_xy[:1], centre_xy[1:])[0]) - depth / 2]
         direction, dip = math.radians(row["dip_direction_deg"]), math.radians(row["dip_deg"])
         strike = np.array(
@@ -228,9 +399,9 @@ def channel_mesh(trench, terrain, *, depth_m: float, width_m: float, classes: di
     return np.array(points), np.array(faces, dtype=np.int64), np.array(swatches), used, len(planes)
 
 
-def _class_table(trench, colours: dict[str, str]) -> list[dict[str, Any]]:
+def _class_table(trench, colours: dict[str, str], *, planes: bool = True) -> list[dict[str, Any]]:
     """The classes a trench's channel is painted in, in legend order: its lithology codes by
-    chainage, the unlogged wall, the floor, then its planes' structure types."""
+    chainage, the unlogged wall, the floor, then, with ``planes``, its planes' structure types."""
 
     from mining_pipeline.core.geology.trench_logs import measured_planes
     from mining_pipeline.products.geology_sheets import TYPE_COLOURS
@@ -247,6 +418,8 @@ def _class_table(trench, colours: dict[str, str]) -> list[dict[str, Any]]:
         {"key": "unlogged", "label": "Wall, lithology not coded", "colour": UNLOGGED_COLOUR}
     )
     classes.append({"key": "floor", "label": "Floor and ends, not logged", "colour": FLOOR_COLOUR})
+    if not planes:
+        return classes
     for kind in dict.fromkeys(
         measured_planes(trench)["structure_type"].replace("", "undifferentiated")
     ):
@@ -278,6 +451,59 @@ def _summary(values: pd.Series, used: list[str], default: float) -> dict[str, An
 def _record(trench, used, planes: int, *, depth_m: float, width_m: float, start_z: float):
     """What the page shows of a trench: its place, dimensions, georeference and every interval."""
 
+    first, last = used["drawn_m"]
+    (x0, y0), (x1, y1) = (trench.line.interpolate(c).coords[0][:2] for c in (first, last))
+    return {
+        "id": trench.trench_id,
+        "source": trench.source,
+        "layout": trench.layout,
+        "files": list(trench.files),
+        "start": [round(x0, 2), round(y0, 2), round(start_z, 2)],
+        "end": [round(x1, 2), round(y1, 2)],
+        "length_m": round(trench.length_m, 2),
+        "drawn_m": [round(first, 2), round(last, 2)],
+        "azimuth_deg": round(trench.azimuth_deg, 1),
+        "depth": _summary(trench.stretches["depth_m"], used["depth"], depth_m),
+        "width": _summary(trench.stretches["width_m"], used["width"], width_m),
+        "georeference": {key: _plain(value) for key, value in trench.georeference.items()},
+        "placement": trench.placement,
+        "planes": planes,
+        "intervals": _intervals(trench),
+        "footprint": footprint(trench.line, (first, last), used["width_m"] / 2),
+    }
+
+
+def _marker_record(trench, used, *, depth_m: float, width_m: float, start_z: float):
+    """What the page shows of a trench logged at one chainage: where its pit stands, at which
+    chainage, how deep and wide it is drawn, its georeference and every interval. It has no
+    line, so no length, direction or end."""
+
+    x, y = trench.point
+    first, last = used["drawn_m"]
+    return {
+        "id": trench.trench_id,
+        "source": trench.source,
+        "layout": trench.layout,
+        "files": list(trench.files),
+        "one_chainage": True,
+        "start": [round(x, 2), round(y, 2), round(start_z, 2)],
+        "end": [round(x, 2), round(y, 2)],
+        "length_m": None,
+        "drawn_m": [round(first, 2), round(last, 2)],
+        "azimuth_deg": None,
+        "depth": _summary(trench.stretches["depth_m"], used["depth"], depth_m),
+        "width": _summary(trench.stretches["width_m"], used["width"], width_m),
+        "georeference": {key: _plain(value) for key, value in trench.georeference.items()},
+        "placement": None,
+        "planes": 0,
+        "intervals": _intervals(trench),
+        "footprint": used["footprint"],
+    }
+
+
+def _intervals(trench) -> list[dict[str, Any]]:
+    """Every logged interval of ``trench`` as the page lists it: by kind, then chainage."""
+
     from mining_pipeline.core.geology.trench_logs import KINDS
 
     intervals = []
@@ -306,25 +532,7 @@ def _record(trench, used, planes: int, *, depth_m: float, width_m: float, start_
                 "source": [row["source_file"], row["source_layer"], int(row["source_row"])],
             }
         )
-    first, last = used["drawn_m"]
-    (x0, y0), (x1, y1) = (trench.line.interpolate(c).coords[0][:2] for c in (first, last))
-    return {
-        "id": trench.trench_id,
-        "source": trench.source,
-        "layout": trench.layout,
-        "files": list(trench.files),
-        "start": [round(x0, 2), round(y0, 2), round(start_z, 2)],
-        "end": [round(x1, 2), round(y1, 2)],
-        "length_m": round(trench.length_m, 2),
-        "drawn_m": [round(first, 2), round(last, 2)],
-        "azimuth_deg": round(trench.azimuth_deg, 1),
-        "depth": _summary(trench.stretches["depth_m"], used["depth"], depth_m),
-        "width": _summary(trench.stretches["width_m"], used["width"], width_m),
-        "georeference": {key: _plain(value) for key, value in trench.georeference.items()},
-        "placement": trench.placement,
-        "planes": planes,
-        "intervals": intervals,
-    }
+    return intervals
 
 
 def trench_layers(
@@ -335,25 +543,36 @@ def trench_layers(
     mapped_colours: dict[str, str],
     depth_m: float,
     width_m: float,
+    marked: Sequence[Any] = (),
 ) -> tuple[list[dict], list[dict]]:
     """Every trench as its channel (a textured mesh in the drilling category, under the area
-    holding its start, shown when the page opens) and what the facts record of each; a trench
-    off the view's terrain is recorded with the reason and not drawn."""
+    holding its start, shown when the page opens) and every trench logged at one chainage
+    (``trench_logs.MarkedTrench``, ``marked``) as the square pit marking it
+    (:func:`marker_mesh`), and what the facts record of each; a trench off the view's terrain
+    is recorded with the reason and not drawn."""
 
     from shapely.geometry import Point
 
     from mining_pipeline.products.licence_scene import layer_area
-    from mining_pipeline.products.scene_compose import textured_mesh
 
-    colours = lithology_colours(trenches, mapped_colours)
+    colours = lithology_colours([*trenches, *marked], mapped_colours)
     layers, facts = [], []
-    for trench in trenches:
-        table = _class_table(trench, colours)
+    for trench, one_chainage in [
+        *((item, False) for item in trenches),
+        *((item, True) for item in marked),
+    ]:
+        table = _class_table(trench, colours, planes=not one_chainage)
         index = {item["key"]: number for number, item in enumerate(table)}
         try:
-            points, faces, swatch, used, planes = channel_mesh(
-                trench, terrain, depth_m=depth_m, width_m=width_m, classes=index
-            )
+            if one_chainage:
+                points, faces, swatch, used = marker_mesh(
+                    trench, terrain, depth_m=depth_m, width_m=width_m, classes=index
+                )
+                planes = 0
+            else:
+                points, faces, swatch, used, planes = channel_mesh(
+                    trench, terrain, depth_m=depth_m, width_m=width_m, classes=index
+                )
         except ValueError as exc:
             facts.append(
                 {
@@ -364,53 +583,218 @@ def trench_layers(
                 }
             )
             continue
-        strip = np.array(
-            [
-                [
-                    [*(round(255 * c) for c in color_ramps.hex_to_rgb(item["colour"])), 255]
-                    for item in table
-                ]
-            ],
-            dtype=np.uint8,
+        start = (
+            trench.point
+            if one_chainage
+            else trench.line.interpolate(used["drawn_m"][0]).coords[0][:2]
         )
-        uv = np.c_[(swatch + 0.5) / len(table), np.full(len(swatch), 0.5)]
-        layer = textured_mesh(
-            trench.trench_id,
-            trench.trench_id,
-            points,
-            faces,
-            uv,
-            strip,
-            legend={
-                "palette": "geology units",
-                "classes": [
-                    {"label": table[i]["label"], "colour": table[i]["colour"]}
-                    for i in sorted({int(s) for s in swatch})
-                ],
-            },
-            visible=True,
-            nearest=True,
-        )
-        start = trench.line.interpolate(used["drawn_m"][0]).coords[0][:2]
         area = layer_area(areas, start=Point(start))
         start_z = float(np.asarray(terrain(np.array([start[0]]), np.array([start[1]])), float)[0])
-        record = _record(trench, used, planes, depth_m=depth_m, width_m=width_m, start_z=start_z)
+        dimensions = {"depth_m": depth_m, "width_m": width_m, "start_z": start_z}
+        record = (
+            _marker_record(trench, used, **dimensions)
+            if one_chainage
+            else _record(trench, used, planes, **dimensions)
+        )
+        layer = _layer(trench.trench_id, points, faces, swatch, table)
+        layer.update({"category": "drilling", "trench": record, **({"area": area} if area else {})})
+        layers.append(layer)
+        fact = {
+            "id": trench.trench_id,
+            "source": trench.source,
+            "layout": trench.layout,
+            "area": area,
+            "drawn": True,
+            "length_m": record["length_m"],
+            "depth": record["depth"],
+            "width": record["width"],
+            "georeference": trench.georeference["status"],
+            "position_sd_m": trench.georeference["position_sd_m"],
+            "intervals": trench.intervals["kind"].value_counts().to_dict(),
+            "planes": planes,
+        }
+        if one_chainage:
+            fact |= {"one_chainage": True, "chainage_m": record["drawn_m"]}
+        facts.append(fact)
+    return layers, facts
+
+
+#: A historical trench's wall where its interval tables log no zone.
+NO_ZONE = "Wall, no zone logged"
+
+
+def historical_layers(
+    trenches: Sequence[dict],
+    tables: Sequence[Any],
+    terrain,
+    *,
+    areas: Sequence[tuple[str, Any]],
+    depth_m: float,
+    width_m: float,
+) -> tuple[list[dict], list[dict]]:
+    """Historical trenches (``id``, ``geometry``, optional ``status``, ``source`` and ``sd_m``) as
+    channels cut along their centre-lines (:func:`_channel`), each listed, labelled and picked as a
+    dug trench (``trench`` with ``historical``), and what the facts record of each.
+
+    A trench is as wide and deep as its drawing's header states (``trench_tables.
+    trench_dimensions``), else the view's ``depth_m`` and ``width_m``; its walls take the colours
+    of the zones its interval tables log along it (``trench_tables.trench_zones``), the rest of
+    each wall and its floor the colours no log paints. A trench off the view's terrain is
+    recorded with the reason and not drawn."""
+
+    from matplotlib.colors import to_hex
+    from shapely.geometry import Point
+
+    from mining_pipeline.core.drilling.trench_tables import trench_dimensions, trench_zones
+    from mining_pipeline.products.licence_scene import layer_area
+
+    folders = tuple(Path(table) for table in tables)
+    layers, facts = [], []
+    for trench in trenches:
+        line = trench["geometry"]
+        if line is None or line.is_empty or not line.length > 0:
+            continue
+        name, length = str(trench["id"]), float(line.length)
+        zones, zone_files = trench_zones(folders, name)
+        stated = trench_dimensions(folders, name) or {}
+        depth = stated.get("depth_m") or depth_m
+        width = stated.get("width_m") or width_m
+        table = [
+            {"key": zone, "label": zone, "colour": to_hex(colour)}
+            for zone, colour in dict.fromkeys((zone, colour) for *_, zone, colour in zones)
+        ]
+        table += [
+            {"key": "unlogged", "label": NO_ZONE, "colour": UNLOGGED_COLOUR},
+            {"key": "floor", "label": "Floor and ends, not logged", "colour": FLOOR_COLOUR},
+        ]
+        index = {item["key"]: number for number, item in enumerate(table)}
+        logged = pd.DataFrame(zones, columns=["from_m", "to_m", "code", "colour"]).assign(
+            wall="both"
+        )
+
+        def wall(middle: float, side: str, logged=logged, index=index) -> int:
+            row = _covering(logged, middle, side)
+            return index[str(row["code"])] if row is not None else index["unlogged"]
+
+        try:
+            points, faces, swatch, *_ = _channel(
+                name,
+                line,
+                terrain,
+                span=(0.0, length),
+                marks=[edge for start, end, *_ in zones for edge in (start, end)],
+                dimensions=lambda _middle, depth=depth, width=width: (depth, width),
+                wall=wall,
+                floor=index["floor"],
+            )
+        except ValueError as exc:
+            facts.append({"id": name, "drawn": False, "reason": str(exc)})
+            continue
+        (x0, y0), (x1, y1) = line.coords[0][:2], line.coords[-1][:2]
+        start_z = float(np.asarray(terrain(np.array([x0]), np.array([y0])), float)[0])
+        area = layer_area(areas, start=Point(x0, y0))
+        sd = trench.get("sd_m")
+        status = f" ({trench['status']})" if trench.get("status") else ""
+        record = {
+            "id": name,
+            "historical": True,
+            "source": str(trench.get("source") or ""),
+            "layout": "historical interval tables" if zones else "centre-line only",
+            "files": [path.name for path in [*zone_files, stated.get("table")] if path],
+            "start": [round(x0, 2), round(y0, 2), round(start_z, 2)],
+            "end": [round(x1, 2), round(y1, 2)],
+            "length_m": round(length, 2),
+            "drawn_m": [0.0, round(length, 2)],
+            "azimuth_deg": round(math.degrees(math.atan2(x1 - x0, y1 - y0)) % 360.0, 1),
+            "depth": _stated(stated.get("depth_m"), depth_m),
+            "width": _stated(stated.get("width_m"), width_m),
+            "georeference": {
+                "status": "unverified",
+                "position_sd_m": _plain(float(sd)) if sd is not None else None,
+                "basis": f"centre-line{status}, {trench.get('source') or 'source not named'}",
+                "checks": [],
+            },
+            "placement": None,
+            "planes": 0,
+            "intervals": [
+                {
+                    "kind": "zone",
+                    "from_m": _plain(start),
+                    "to_m": _plain(end),
+                    "code": zone,
+                    "name": None,
+                    "intensity": None,
+                    "thickness": None,
+                    "attitude": None,
+                    "attitude_check": None,
+                    "structure_type": None,
+                    "wall": "both",
+                    "description": None,
+                    "source": [zone_files[0].name if zone_files else "", "zones", number],
+                }
+                for number, (start, end, zone, _) in enumerate(zones, start=1)
+            ],
+            "footprint": footprint(line, (0.0, length), width / 2),
+        }
+        layer = _layer(name, points, faces, np.asarray(swatch), table)
         layer.update({"category": "drilling", "trench": record, **({"area": area} if area else {})})
         layers.append(layer)
         facts.append(
             {
-                "id": trench.trench_id,
-                "source": trench.source,
-                "layout": trench.layout,
-                "area": area,
+                "id": name,
                 "drawn": True,
+                "channel": True,
+                "area": area,
                 "length_m": record["length_m"],
-                "depth": record["depth"],
-                "width": record["width"],
-                "georeference": trench.georeference["status"],
-                "position_sd_m": trench.georeference["position_sd_m"],
-                "intervals": trench.intervals["kind"].value_counts().to_dict(),
-                "planes": planes,
+                "depth_m": depth,
+                "width_m": width,
+                "dimensions_source": f"{stated['table'].name}: WIDTH_HEADER, DEPTH_HEADER"
+                if stated
+                else "the view's default dimensions",
+                "zones": len(zones),
             }
         )
     return layers, facts
+
+
+def _stated(value: float | None, default: float) -> dict[str, Any]:
+    """A historical trench's dimension in the form of a dug trench's (:func:`_summary`)."""
+
+    if value is not None:
+        return {"recorded_m": [value, value], "default_m": None, "defaulted_share": 0.0}
+    return {"recorded_m": None, "default_m": default, "defaulted_share": 1.0}
+
+
+def _layer(name: str, points, faces, swatch, table: list[dict[str, Any]]) -> dict:
+    """A trench's mesh as a textured mesh painted by its class ``table``, each class one
+    swatch of a one-pixel strip, drawn by nearest pixel so no class blends into another."""
+
+    from mining_pipeline.products.scene_compose import textured_mesh
+
+    strip = np.array(
+        [
+            [
+                [*(round(255 * c) for c in color_ramps.hex_to_rgb(item["colour"])), 255]
+                for item in table
+            ]
+        ],
+        dtype=np.uint8,
+    )
+    uv = np.c_[(swatch + 0.5) / len(table), np.full(len(swatch), 0.5)]
+    return textured_mesh(
+        name,
+        name,
+        points,
+        faces,
+        uv,
+        strip,
+        legend={
+            "palette": "geology units",
+            "classes": [
+                {"label": table[i]["label"], "colour": table[i]["colour"]}
+                for i in sorted({int(s) for s in swatch})
+            ],
+        },
+        visible=True,
+        nearest=True,
+    )

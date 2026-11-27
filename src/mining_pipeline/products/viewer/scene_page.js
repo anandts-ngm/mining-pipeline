@@ -137,15 +137,45 @@
     const GLOW_GLSL = `if(glow.x>0.){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;
  if(glow.y>0.){if(toward<=0.)discard;a=clamp(alpha*glow.x*pow(toward,.8),0.,1.);}
  else rgb=mix(rgb,min(rgb*1.35+vec3(.38),vec3(1.)),glow.x*pow(1.-abs(toward),2.));}`;
-    const vsrc = `attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat4 mv;uniform mat3 nm;uniform float vex;uniform vec3 org;uniform vec4 box;varying vec3 vn;varying vec2 vuv;varying float vz;varying vec3 wp;varying float vd;varying vec3 vpos;uniform float inflate;${SceneDrillLogs.GLSL}
-void main(){vec3 q=drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex);if(inflate!=0.)q+=normalize(vec3(nrm.x,nrm.y,nrm.z/vex))*inflate*length(eye-q)*pxm;wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);vpos=(mv*vec4(q,1.0)).xyz;vd=length(vpos);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=box.z>box.x?vec2((q.x-box.x)/(box.z-box.x),1.0-(q.y-box.y)/(box.w-box.y)):uv;vz=p.z;}`;
+    // A sample marker (marker.x its layer's smallest circumradius in metres, 0 for any other mesh)
+    // carries its offset from its own centre as its normal, so its length is the marker's circumradius
+    // and the marker's ground point lies a third of it below the centre. Far off, the marker grows
+    // about that ground point until the layer's smallest marker is marker.y pixels across, every
+    // marker of the layer by the same factor so a marker above its fence stays the larger; close up
+    // it is drawn at its own size. At its own size a marker is a pixel or less in a licence-wide view.
+    const MARKER_GLSL = `uniform vec2 marker;vec3 markerPlace(vec3 q,vec3 n,float ve){if(marker.x<=0.)return q;float r=length(n);vec3 b=q-vec3(n.x,n.y,(n.z+r/3.)*ve);
+ return b+(q-b)*max(1.,.5*marker.y*max(length(eye-b),1e-6)*pxm/marker.x);}`;
+    // The ground is not drawn over a trench, so its channel shows open (trenchCut). Each trench
+    // shown lays its footprint's legs, each a centre-line from a to b and half the trench's width,
+    // in cutSegs, one leg a row of five numbers (a.x, a.y, b.x, b.y and the half width, each in
+    // centimetres from the grid's corner cutGrid.xy, held in a texel's red, green and blue as one
+    // 24-bit whole number, so no float texture is needed). The grid of cutGrid.z-metre cells over
+    // the legs (cutCells, cutSize.xy cells) holds in each cell where its legs' numbers start in
+    // cutList and how many there are, so a ground fragment tests only the legs near it. A leg is a
+    // rectangle with square ends; a fragment inside one is left out. At most CUT_LEGS legs reach a
+    // cell; cutGrid.w is 0 where no trench is shown.
+    const CUT_LEGS = 64;
+    const TRENCH_CUT_GLSL = `uniform sampler2D cutCells;uniform sampler2D cutList;uniform sampler2D cutSegs;uniform vec4 cutGrid;uniform vec4 cutSize;uniform float cutRows;
+float cutNumber(vec4 t){t=floor(t*255.+.5);return t.r*65536.+t.g*256.+t.b;}
+bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutGrid.z);
+ if(c.x<0.||c.y<0.||c.x>=cutSize.x||c.y>=cutSize.y)return false;
+ vec4 cell=texture2D(cutCells,(c+.5)/cutSize.xy);float count=floor(cell.a*255.+.5),first=cutNumber(cell);
+ for(int k=0;k<${CUT_LEGS};k++){if(float(k)>=count)break;float i=first+float(k);
+  float s=cutNumber(texture2D(cutList,(vec2(mod(i,cutSize.z),floor(i/cutSize.z))+.5)/cutSize.zw)),row=(s+.5)/cutRows;
+  vec2 a=vec2(cutNumber(texture2D(cutSegs,vec2(.1,row))),cutNumber(texture2D(cutSegs,vec2(.3,row))))/100.+cutGrid.xy;
+  vec2 b=vec2(cutNumber(texture2D(cutSegs,vec2(.5,row))),cutNumber(texture2D(cutSegs,vec2(.7,row))))/100.+cutGrid.xy;
+  float h=cutNumber(texture2D(cutSegs,vec2(.9,row)))/100.;vec2 ab=b-a;float l2=dot(ab,ab),t=l2>0.?dot(w-a,ab)/l2:0.;
+  if(t<0.||t>1.)continue;vec2 d=w-(a+ab*t);if(dot(d,d)<=h*h)return true;}
+ return false;}`;
+    const vsrc = `attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat4 mv;uniform mat3 nm;uniform float vex;uniform vec3 org;uniform vec4 box;varying vec3 vn;varying vec2 vuv;varying float vz;varying vec3 wp;varying float vd;varying vec3 vpos;uniform float inflate;${SceneDrillLogs.GLSL}${MARKER_GLSL}
+void main(){vec3 q=markerPlace(drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex),nrm,vex);if(inflate!=0.)q+=normalize(vec3(nrm.x,nrm.y,nrm.z/vex))*inflate*length(eye-q)*pxm;wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);vpos=(mv*vec4(q,1.0)).xyz;vd=length(vpos);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=box.z>box.x?vec2((q.x-box.x)/(box.z-box.x),1.0-(q.y-box.y)/(box.w-box.y)):uv;vz=p.z;}`;
     const fsrc = `#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
 precision mediump float;
 #endif
-uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int ground;uniform vec3 sun;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform float gloss;uniform vec3 dots;uniform vec3 glow;varying vec3 vpos;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}${DOTTED_GLSL}
-void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(c.a>0.)c.rgb/=c.a;if(outside){if(ground==1)c=vec4(0.);else discard;}}
+uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int ground;uniform vec3 sun;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform float gloss;uniform vec3 dots;uniform vec3 glow;varying vec3 vpos;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}${DOTTED_GLSL}${TRENCH_CUT_GLSL}
+void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(c.a>0.)c.rgb/=c.a;if(outside){if(ground==1)c=vec4(0.);else discard;}}
  if(ground==1){vec3 relief=vec3(${GROUND_RELIEF.join(',')});if(unlit==1)relief*=${GROUND_SHADOW}+${1 - GROUND_SHADOW}*max(dot(normalize(vn),sun),0.);c=vec4(mix(relief,c.rgb,c.a),1.);}float a=clamp(alpha*c.a,0.,1.);if(dots.z>0.)a*=dotted(vuv.y);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up,gloss);}${GLOW_GLSL}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));rgb=fogged(rgb);if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
     function shader(t, s) { const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh); return sh; }
     const prog = gl.createProgram();
@@ -159,8 +189,9 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     const A = { p: gl.getAttribLocation(prog, 'p'), n: gl.getAttribLocation(prog, 'nrm'), uv: gl.getAttribLocation(prog, 'uv') };
     const FOG = SceneShading.fogLocations(gl, prog), OUTLINES = SceneShading.outlines(gl), backdrop = SceneShading.backdrop(gl);
     gl.useProgram(prog);
-    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), mv: gl.getUniformLocation(prog, 'mv'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), lit: gl.getUniformLocation(prog, 'lit'), up: gl.getUniformLocation(prog, 'up'), alpha: gl.getUniformLocation(prog, 'alpha'), rim: gl.getUniformLocation(prog, 'rim'), hatch: gl.getUniformLocation(prog, 'hatch'), halo: gl.getUniformLocation(prog, 'halo'), hatchCol: gl.getUniformLocation(prog, 'hatchCol'), stripes: gl.getUniformLocation(prog, 'stripes'), gloss: gl.getUniformLocation(prog, 'gloss'), box: gl.getUniformLocation(prog, 'box'), pad: gl.getUniformLocation(prog, 'pad'), ground: gl.getUniformLocation(prog, 'ground'), sun: gl.getUniformLocation(prog, 'sun'), dots: gl.getUniformLocation(prog, 'dots'), glow: gl.getUniformLocation(prog, 'glow'), inflate: gl.getUniformLocation(prog, 'inflate') };
+    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), mv: gl.getUniformLocation(prog, 'mv'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), lit: gl.getUniformLocation(prog, 'lit'), up: gl.getUniformLocation(prog, 'up'), alpha: gl.getUniformLocation(prog, 'alpha'), rim: gl.getUniformLocation(prog, 'rim'), hatch: gl.getUniformLocation(prog, 'hatch'), halo: gl.getUniformLocation(prog, 'halo'), hatchCol: gl.getUniformLocation(prog, 'hatchCol'), stripes: gl.getUniformLocation(prog, 'stripes'), gloss: gl.getUniformLocation(prog, 'gloss'), box: gl.getUniformLocation(prog, 'box'), pad: gl.getUniformLocation(prog, 'pad'), ground: gl.getUniformLocation(prog, 'ground'), sun: gl.getUniformLocation(prog, 'sun'), dots: gl.getUniformLocation(prog, 'dots'), glow: gl.getUniformLocation(prog, 'glow'), inflate: gl.getUniformLocation(prog, 'inflate'), marker: gl.getUniformLocation(prog, 'marker') };
     const DRILL = SceneDrillLogs.drillLocations(gl, prog);
+    const CUT = { cells: gl.getUniformLocation(prog, 'cutCells'), list: gl.getUniformLocation(prog, 'cutList'), segs: gl.getUniformLocation(prog, 'cutSegs'), grid: gl.getUniformLocation(prog, 'cutGrid'), size: gl.getUniformLocation(prog, 'cutSize'), rows: gl.getUniformLocation(prog, 'cutRows') };
     function localPositions(arr) { const out = new Float32Array(arr.length); for (let i = 0; i < arr.length; i++)
         out[i] = arr[i] - O[i % 3]; return out; }
     function positionBuffer(arr) { return buf(localPositions(arr)); }
@@ -711,11 +742,21 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         const v = surfaceVertices(record), f = meshFaces(record), wide = v.length / 3 > 65535;
         if (wide)
             gl.getExtension('OES_element_index_uint');
-        Object.assign(m, { vb: positionBuffer(v), nb: buf(normals(v, f)), uvb: buf(b64f(record.uv)), ib: buf(wide ? f : new Uint16Array(f), gl.ELEMENT_ARRAY_BUFFER), count: f.length, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, geometry: 'ready' });
+        Object.assign(m, { vb: positionBuffer(v), nb: buf(m.marker ? markerOffsets(v) : normals(v, f)), uvb: buf(b64f(record.uv)), ib: buf(wide ? f : new Uint16Array(f), gl.ELEMENT_ARRAY_BUFFER), count: f.length, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, geometry: 'ready' });
     }
+    // How many pixels across a layer's smallest sample marker is drawn at the least (MARKER_GLSL).
+    const MARKER_PX = 8;
+    // Each vertex's offset from the centre of its marker, four vertices a marker in order: outward, as
+    // a normal is, and as long as the marker's circumradius, which MARKER_GLSL grows it by.
+    function markerOffsets(v) { const n = new Float32Array(v.length); for (let i = 0; i + 12 <= v.length; i += 12)
+        for (let k = 0; k < 3; k++) {
+            const c = (v[i + k] + v[i + 3 + k] + v[i + 6 + k] + v[i + 9 + k]) / 4;
+            for (let j = 0; j < 12; j += 3)
+                n[i + j + k] = v[i + j + k] - c;
+        } return n; }
     const textured = (S.textured || []).map((td, i) => {
         const group = td.group || td.name, area = layerArea(td);
-        const m = { name: td.name, group, area, toggle: area ? `${area} / ${group}` : group, vb: null, nb: null, uvb: null, ib: null, count: 0, type: gl.UNSIGNED_SHORT, tex: null, image: null, status: 'idle', index: i, alpha: td.alpha == null ? 1 : td.alpha, geometry: 'idle', pad: [0, 0] };
+        const m = { name: td.name, group, area, toggle: area ? `${area} / ${group}` : group, vb: null, nb: null, uvb: null, ib: null, count: 0, type: gl.UNSIGNED_SHORT, tex: null, image: null, status: 'idle', index: i, alpha: td.alpha == null ? 1 : td.alpha, geometry: 'idle', pad: [0, 0], marker: td.marker_radius_m && td.marker_radius_m > 0 ? td.marker_radius_m : 0 };
         if (!td.geometry)
             installTextured(m, td);
         (texturedGroups[m.group] = texturedGroups[m.group] || []).push(i);
@@ -952,6 +993,183 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         }
         return v.length ? { vb: positionBuffer(v), nb: buf(new Float32Array(n)), uvb: buf(new Float32Array(uv)), count: v.length / 3, tri: true, drill: 1, radius: half, minimum_px: DOT_PX } : null;
     }
+    // The height of the ground the page draws at (x, y): the ground mesh's flat triangles, each cell
+    // split along its diagonal from its south-west node to its north-east one (drapeBuffers), not the
+    // grid read between its four nodes as terrainZ reads it. On a slope the two differ by more than a
+    // rim's lift, so a rim on terrainZ would sink under the ground it outlines.
+    // The cell of the sorted node coordinates ``nodes`` that holds ``v``: the last node at or before it.
+    function gridCell(nodes, v) { let lo = 0, hi = nodes.length - 2; while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (nodes[mid] <= v)
+            lo = mid;
+        else
+            hi = mid - 1;
+    } return Math.max(0, Math.min(nodes.length - 2, lo)); }
+    function drawnZ(x, y) {
+        if (!GROUND)
+            return GZ(x, y);
+        const gx = GROUND.x, gy = GROUND.y;
+        const i = gridCell(gx, x), j = gridCell(gy, y), tx = Math.max(0, Math.min(1, (x - gx[i]) / (gx[i + 1] - gx[i]))), ty = Math.max(0, Math.min(1, (y - gy[j]) / (gy[j + 1] - gy[j])));
+        const sw = terrainZ(gx[i], gy[j]), se = terrainZ(gx[i + 1], gy[j]), nw = terrainZ(gx[i], gy[j + 1]), ne = terrainZ(gx[i + 1], gy[j + 1]);
+        return tx >= ty ? sw + tx * (se - sw) + ty * (ne - se) : sw + ty * (nw - sw) + tx * (ne - nw);
+    }
+    // The points of ``pts`` with every crossing of an edge of the drawn ground's triangles between
+    // them, so a line through them on drawnZ follows the ground's every bend: between two crossings
+    // the ground is one flat triangle. Within each grid cell the diagonal is crossed where the share
+    // of the cell's width and of its height reached are equal.
+    function groundSplit(pts) {
+        if (!GROUND || pts.length < 2)
+            return pts.slice();
+        const gx = GROUND.x, gy = GROUND.y, out = [pts[0]];
+        const lines = (grid, v0, v1) => { const lo = Math.min(v0, v1), hi = Math.max(v0, v1), out = []; for (let i = gridCell(grid, lo); i < grid.length && grid[i] < hi; i++)
+            if (grid[i] > lo)
+                out.push(grid[i]); return out; };
+        const cell = gridCell;
+        for (let k = 1; k < pts.length; k++) {
+            const a = pts[k - 1], b = pts[k], dx = b[0] - a[0], dy = b[1] - a[1], at = (t) => [a[0] + dx * t, a[1] + dy * t];
+            const ts = [0, 1, ...lines(gx, a[0], b[0]).map(x => (x - a[0]) / dx), ...lines(gy, a[1], b[1]).map(y => (y - a[1]) / dy)].sort((p, q) => p - q);
+            const all = [...ts];
+            for (let s = 1; s < ts.length; s++) {
+                const t0 = ts[s - 1], t1 = ts[s];
+                if (t1 - t0 < 1e-9)
+                    continue;
+                const m = at((t0 + t1) / 2), i = cell(gx, m[0]), j = cell(gy, m[1]);
+                const f = (t) => { const p = at(t); return (p[0] - gx[i]) / (gx[i + 1] - gx[i]) - (p[1] - gy[j]) / (gy[j + 1] - gy[j]); }, f0 = f(t0), f1 = f(t1);
+                if (f0 * f1 < 0)
+                    all.push(t0 + (t1 - t0) * f0 / (f0 - f1));
+            }
+            all.sort((p, q) => p - q).forEach(t => { if (t > 0)
+                out.push(at(t)); });
+        }
+        return out;
+    }
+    // A ring on the drawn ground half ``half`` metres wide, each segment's vertices carrying its
+    // across direction and their side and end of it, which drill mode 3 widens, lengthens and lifts.
+    function rimRibbon(pts, half) {
+        const d = groundSplit(pts), v = [], n = [], uv = [];
+        for (let i = 1; i < d.length; i++) {
+            const a = d[i - 1], b = d[i], ux = b[0] - a[0], uy = b[1] - a[1], L = Math.hypot(ux, uy);
+            if (L < 1e-6)
+                continue;
+            const cx = -uy / L, cy = ux / L, az = drawnZ(a[0], a[1]), bz = drawnZ(b[0], b[1]);
+            for (const [p, z, side, end] of [[a, az, -1, -1], [a, az, 1, -1], [b, bz, 1, 1], [a, az, -1, -1], [b, bz, 1, 1], [b, bz, -1, 1]]) {
+                v.push(p[0] + cx * half * side, p[1] + cy * half * side, z);
+                n.push(cx, cy, 0);
+                uv.push(side, end);
+            }
+        }
+        return v.length ? { vb: positionBuffer(v), nb: buf(new Float32Array(n)), uvb: buf(new Float32Array(uv)), count: v.length / 3, tri: true, drill: 3, radius: half, minimum_px: RIM_PX } : null;
+    }
+    // A trench shown is left out of the ground (TRENCH_CUT_GLSL) and outlined around its opening by a
+    // rim that keeps RIM_PX pixels' width far off, lifted RIM_LIFT_PX pixels' worth of metres, so a
+    // trench a few metres across shows at licence scale while its channel shows open close up. Both
+    // follow the trenches shown, rebuilt when that changes (trenchCut).
+    const RIM_PX = 3, RIM_LIFT_PX = 2, RIM_HALF_M = 0.05;
+    const cutTextures = { cells: gl.createTexture(), list: gl.createTexture(), segs: gl.createTexture() };
+    let cutKey = null, cutGrid = [0, 0, 1, 0], cutSize = [1, 1, 1, 1], cutRows = 1, rims = [];
+    function byteTexture(texture, width, height, data) {
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+        for (const name of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER])
+            gl.texParameteri(gl.TEXTURE_2D, name, gl.NEAREST);
+        for (const name of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
+            gl.texParameteri(gl.TEXTURE_2D, name, gl.CLAMP_TO_EDGE);
+    }
+    // Each texture holds a texel before any trench is shown, so a ground draw never samples an empty one.
+    for (const texture of Object.values(cutTextures))
+        byteTexture(texture, 1, 1, new Uint8Array(4));
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    // A whole number in a texel's red, green and blue, as cutNumber reads it.
+    function put24(data, at, value) { const v = Math.max(0, Math.min(16777215, Math.round(value))); data[at] = (v >> 16) & 255; data[at + 1] = (v >> 8) & 255; data[at + 2] = v & 255; }
+    // The ring around a footprint's opening: its left edge out, its right edge back, closed.
+    function footprintRing(line, half) {
+        const left = [], right = [];
+        for (let i = 0; i < line.length; i++) {
+            const a = line[Math.max(0, i - 1)], b = line[Math.min(line.length - 1, i + 1)];
+            let ux = b[0] - a[0], uy = b[1] - a[1];
+            const L = Math.hypot(ux, uy) || 1;
+            ux /= L;
+            uy /= L;
+            left.push([line[i][0] - uy * half, line[i][1] + ux * half]);
+            right.push([line[i][0] + uy * half, line[i][1] - ux * half]);
+        }
+        return [...left, ...right.reverse(), left[0]];
+    }
+    function trenchCut() {
+        if (contextLost)
+            return;
+        const shown = textured.filter(m => isTrench(m) && texturedVisible[m.toggle] && m.count > 0), key = shown.map(m => m.index).join(',');
+        if (key === cutKey)
+            return;
+        cutKey = key;
+        for (const rim of rims)
+            for (const buffer of [rim.vb, rim.nb, rim.uvb])
+                if (buffer)
+                    gl.deleteBuffer(buffer);
+        rims = [];
+        const legs = [];
+        for (const m of shown) {
+            const f = S.textured[m.index].trench.footprint;
+            if (!f || !(f.half_width_m > 0) || f.line.length < 2)
+                continue;
+            for (let i = 1; i < f.line.length; i++)
+                legs.push([f.line[i - 1][0] - O[0], f.line[i - 1][1] - O[1], f.line[i][0] - O[0], f.line[i][1] - O[1], f.half_width_m]);
+            const ring = rimRibbon(footprintRing(f.line, f.half_width_m), RIM_HALF_M);
+            if (ring)
+                rims.push(Object.assign(ring, { lift_px: RIM_LIFT_PX, col: (f.outline_rgb || [0.75, 0.45, 0.1]) }));
+        }
+        legs.splice(MAX_TEXTURE);
+        if (!legs.length) {
+            cutGrid = [0, 0, 1, 0];
+            return;
+        }
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const [ax, ay, bx, by, h] of legs) {
+            x0 = Math.min(x0, ax - h, bx - h);
+            y0 = Math.min(y0, ay - h, by - h);
+            x1 = Math.max(x1, ax + h, bx + h);
+            y1 = Math.max(y1, ay + h, by + h);
+        }
+        // Cells of at least 4 m, at most 256 along either side of the legs' box.
+        const cell = Math.max(4, Math.max(x1 - x0, y1 - y0) / 256), nx = Math.floor((x1 - x0) / cell) + 1, ny = Math.floor((y1 - y0) / cell) + 1;
+        const lists = Array.from({ length: nx * ny }, () => []);
+        legs.forEach(([ax, ay, bx, by, h], k) => {
+            const i0 = Math.floor((Math.min(ax, bx) - h - x0) / cell), i1 = Math.floor((Math.max(ax, bx) + h - x0) / cell);
+            const j0 = Math.floor((Math.min(ay, by) - h - y0) / cell), j1 = Math.floor((Math.max(ay, by) + h - y0) / cell);
+            for (let j = Math.max(0, j0); j <= Math.min(ny - 1, j1); j++)
+                for (let i = Math.max(0, i0); i <= Math.min(nx - 1, i1); i++)
+                    if (lists[j * nx + i].length < CUT_LEGS)
+                        lists[j * nx + i].push(k);
+        });
+        const total = lists.reduce((sum, list) => sum + list.length, 0), width = 256, height = Math.max(1, Math.ceil(total / width));
+        const cells = new Uint8Array(nx * ny * 4), list = new Uint8Array(width * height * 4), segs = new Uint8Array(5 * legs.length * 4);
+        let next = 0;
+        lists.forEach((own, c) => { put24(cells, 4 * c, next); cells[4 * c + 3] = own.length; for (const k of own) {
+            put24(list, 4 * next, k);
+            next++;
+        } });
+        legs.forEach(([ax, ay, bx, by, h], k) => [ax - x0, ay - y0, bx - x0, by - y0, h].forEach((value, j) => put24(segs, 4 * (5 * k + j), value * 100)));
+        byteTexture(cutTextures.cells, nx, ny, cells);
+        byteTexture(cutTextures.list, width, height, list);
+        byteTexture(cutTextures.segs, 5, legs.length, segs);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        cutGrid = [x0, y0, cell, 1];
+        cutSize = [nx, ny, width, height];
+        cutRows = legs.length;
+    }
+    // The cut's textures on units 1-3 and its numbers, for a ground draw; unit 0 stays the active one.
+    function applyCut() {
+        gl.uniform4f(CUT.grid, cutGrid[0], cutGrid[1], cutGrid[2], cutGrid[3]);
+        gl.uniform4f(CUT.size, cutSize[0], cutSize[1], cutSize[2], cutSize[3]);
+        gl.uniform1f(CUT.rows, cutRows);
+        [cutTextures.cells, cutTextures.list, cutTextures.segs].forEach((texture, i) => { gl.activeTexture(gl.TEXTURE1 + i); gl.bindTexture(gl.TEXTURE_2D, texture); });
+        gl.uniform1i(CUT.cells, 1);
+        gl.uniform1i(CUT.list, 2);
+        gl.uniform1i(CUT.segs, 3);
+        gl.activeTexture(gl.TEXTURE0);
+    }
     // One set per source - the IP lines, the walked ground, a delivered interpretation - each with
     // its own toggle, because they answer different questions and a reader wants one of them at a
     // time.
@@ -1178,6 +1396,15 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     const holeBuf = histMesh ? true : null;
     let showHoles = true;
     const drillLogs = SceneDrillLogs.create(drillLogData, S, holeMesh, gl, pointMesh, drillStyle, holeAreaShown, ribbonMesh);
+    // Each stretch of a hole inside a deposit-hypothesis body (scene_deposits.hole_crossings): a
+    // sleeve as wide as a proposed hole's target interval, in the body's colour, drawn while the
+    // body and the hole are shown (drawCrossings). A stretch whose body the page lacks is not drawn.
+    const hexColour = (hex) => [1, 3, 5].map(k => parseInt(hex.slice(k, k + 2), 16) / 255);
+    const crossings = holes.flatMap((o, i) => (o.h.deposit_crossings || []).map(c => {
+        const body = nodeIndex.get(c.node_id), piece = o.path ? SceneDrillLogs.along(o.path, c.from_m, c.to_m) : null;
+        return { c, hole: i, body: body ?? -1, mesh: piece && body !== undefined ? holeMesh([{ path: piece }], hexColour(c.colour), drillStyle.proposed_target_radius_m, drillStyle.trace_minimum_px + 4) : null };
+    })).filter(x => x.mesh);
+    const crossingShown = (x) => showHoles && visible[x.body] && holeAreaShown(x.hole);
     // Where the camera was when the drill symbols were last drawn, which picking places them by.
     let drillView = null;
     function rebuildHoles() {
@@ -1271,6 +1498,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         syncSurfaceTexture();
         syncTexturedTextures();
         syncBodies();
+        trenchCut();
         sceneRevision++;
         if (inspector)
             inspector.changed();
@@ -1332,6 +1560,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         function drawGround(alpha) {
             if (!ground)
                 return;
+            applyCut();
             const { shape, tex, pad } = ground, ex = shape.extent;
             gl.uniform1i(U.useTex, tex ? 1 : 0);
             gl.uniform4f(U.col, 0, 0, 0, 0);
@@ -1360,6 +1589,63 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         }
         // Traces and logged sleeves are drawn flat in their colours with a dark rim, the traces neon
         // whatever log is shown; the pXRF tracks flat beside them, unconverted readings hatched.
+        // A hole's stretches inside the deposit bodies shown are drawn through the bodies' surfaces,
+        // since a body is opaque and a stretch lies inside it: untested for depth, only where a solid
+        // marked the stencil, so a stretch shows where its body shows (through the see-through ground
+        // as the body does) and not where the opaque ground covers it. Without the stencil they are
+        // tested for depth as the traces are. Their dark rim sets them apart from their body's glow.
+        function drawCrossings() {
+            const shown = crossings.filter(crossingShown);
+            if (!shown.length)
+                return;
+            if (stencil) {
+                gl.enable(gl.STENCIL_TEST);
+                gl.stencilFunc(gl.EQUAL, MARKED, MARKED);
+                gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+                gl.stencilMask(0);
+                gl.disable(gl.DEPTH_TEST);
+            }
+            gl.uniform1i(U.useTex, 0);
+            gl.uniform1f(U.alpha, 1.0);
+            gl.uniform1i(U.unlit, 1);
+            gl.uniform1i(U.rim, 1);
+            const halo = drillStyle.trace_halo_color;
+            gl.uniform3f(U.halo, halo[0], halo[1], halo[2]);
+            for (const { mesh } of shown) {
+                const m = mesh;
+                SceneDrillLogs.applyMesh(gl, DRILL, m, drillStyle);
+                gl.uniform4f(U.col, m.colour[0], m.colour[1], m.colour[2], 1);
+                gl.bindBuffer(gl.ARRAY_BUFFER, m.vb);
+                gl.enableVertexAttribArray(A.p);
+                gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0);
+                gl.bindBuffer(gl.ARRAY_BUFFER, m.nb);
+                gl.enableVertexAttribArray(A.n);
+                gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0);
+                if (m.uvb) {
+                    gl.bindBuffer(gl.ARRAY_BUFFER, m.uvb);
+                    gl.enableVertexAttribArray(A.uv);
+                    gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, 0, 0);
+                }
+                if (m.ib) {
+                    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib);
+                    gl.drawElements(m.mode, m.count, m.type, 0);
+                }
+                else
+                    gl.drawArrays(m.mode, 0, m.count);
+            }
+            gl.disableVertexAttribArray(A.uv);
+            gl.vertexAttrib2f(A.uv, 0, 0);
+            gl.disableVertexAttribArray(A.n);
+            gl.vertexAttrib3f(A.n, 0, 0, 1);
+            gl.uniform1i(U.rim, 0);
+            gl.uniform1i(U.unlit, 0);
+            SceneDrillLogs.applyView(gl, DRILL, drillView);
+            if (stencil) {
+                gl.enable(gl.DEPTH_TEST);
+                gl.disable(gl.STENCIL_TEST);
+                gl.stencilMask(0xff);
+            }
+        }
         function drawHoles() {
             if (!showHoles)
                 return;
@@ -1472,11 +1758,14 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             mark();
         }
         const drawTextured = (m) => { if (!texturedVisible[m.toggle] || !m.tex || !m.count)
-            return; gl.uniform1i(U.useTex, 1); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, m.tex); gl.uniform1i(U.tex, 0); gl.uniform1f(U.alpha, m.alpha); gl.bindBuffer(gl.ARRAY_BUFFER, m.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.nb); gl.enableVertexAttribArray(A.n); gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.uvb); gl.enableVertexAttribArray(A.uv); gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, 0, 0); gl.uniform2f(U.pad, m.pad[0], m.pad[1]); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib); gl.drawElements(gl.TRIANGLES, m.count, m.type, 0); gl.uniform2f(U.pad, 0, 0); };
+            return; gl.uniform1i(U.useTex, 1); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, m.tex); gl.uniform1i(U.tex, 0); gl.uniform1f(U.alpha, m.alpha); gl.bindBuffer(gl.ARRAY_BUFFER, m.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.nb); gl.enableVertexAttribArray(A.n); gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.uvb); gl.enableVertexAttribArray(A.uv); gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, 0, 0); gl.uniform2f(U.pad, m.pad[0], m.pad[1]); gl.uniform2f(U.marker, m.marker, MARKER_PX); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib); gl.drawElements(gl.TRIANGLES, m.count, m.type, 0); gl.uniform2f(U.pad, 0, 0); gl.uniform2f(U.marker, 0, 0); };
         // A dug trench is drawn opaque and only from inside, its faces wound to face into the channel:
         // seen through the translucent ground its near wall would otherwise cover the cut it bounds,
-        // and blended with the far wall each pixel would take a colour no logged rock has.
+        // and blended with the far wall each pixel would take a colour no logged rock has. It marks no
+        // pixel for the see-through ground: the ground is cut open over it, and where the ground in
+        // front hides part of it, as the near lip hides the foot of the far wall, that ground is opaque.
         if (textured.some(m => isTrench(m) && texturedVisible[m.toggle])) {
+            gl.stencilMask(0);
             gl.enable(gl.CULL_FACE);
             gl.cullFace(gl.BACK);
             gl.uniform1i(U.unlit, 1);
@@ -1486,6 +1775,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             gl.disable(gl.CULL_FACE);
             gl.disableVertexAttribArray(A.uv);
             gl.vertexAttrib2f(A.uv, 0, 0);
+            gl.stencilMask(stencil ? MARKED : 0xff);
         }
         if (showOutlines)
             OUTLINES.draw(meshes.filter((m, i) => visible[i] && !ghostBody(i) && m.geometry === 'ready').map(outlineOf), { proj, mv: view, vexag, clip });
@@ -1576,6 +1866,31 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         gl.vertexAttrib3f(A.n, 0, 0, 1);
         if (showBoundary)
             lines.forEach(l => { gl.bindBuffer(gl.ARRAY_BUFFER, l.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.drawArrays(gl.LINE_STRIP, 0, l.count); });
+        // A trench's rim, widened and lifted on the screen (trenchCut), unlit in its outline colour.
+        if (rims.length) {
+            gl.uniform1f(U.alpha, 1);
+            gl.uniform1i(U.unlit, 1);
+            rims.forEach(r => {
+                gl.uniform4f(U.col, r.col[0], r.col[1], r.col[2], 1);
+                SceneDrillLogs.applyMesh(gl, DRILL, r, drillStyle);
+                gl.bindBuffer(gl.ARRAY_BUFFER, r.vb);
+                gl.enableVertexAttribArray(A.p);
+                gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0);
+                gl.bindBuffer(gl.ARRAY_BUFFER, r.nb);
+                gl.enableVertexAttribArray(A.n);
+                gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0);
+                gl.bindBuffer(gl.ARRAY_BUFFER, r.uvb);
+                gl.enableVertexAttribArray(A.uv);
+                gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, 0, 0);
+                gl.drawArrays(gl.TRIANGLES, 0, r.count);
+            });
+            gl.uniform1i(U.unlit, 0);
+            gl.disableVertexAttribArray(A.uv);
+            gl.vertexAttrib2f(A.uv, 0, 0);
+            gl.disableVertexAttribArray(A.n);
+            gl.vertexAttrib3f(A.n, 0, 0, 1);
+            SceneDrillLogs.applyView(gl, DRILL, drillView);
+        }
         // A dotted outline is widened on the screen and drawn in dots (dottedRibbon), unlit, so its dots
         // are its legend's colour from every side.
         {
@@ -1694,6 +2009,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         }
         drawHoles();
+        drawCrossings();
         gl.depthFunc(gl.LESS);
         // The measured line stays visible through whatever lies in front of it.
         if (measureLine) {
@@ -2052,12 +2368,15 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     // A category's rows, all of them (area null) or those of one area ('' the licence-wide ones).
     function inArea(record, area) { return area === null || layerArea(record) === area; }
     function overlayRows(category, area = null) { return (S.overlays || []).map((ov, oi) => [ov, oi]).filter(([ov]) => categoryOf(ov, 'overlay') === category && inArea(ov, area)).map(([ov, oi]) => `<div class="row"><label><input type="checkbox" data-ov="${oi}" ${overlayVisible[oi] ? 'checked' : ''}> ${escapeHTML(say(ov.name || ov.title))}</label></div><div id="overlay-status-${oi}" class="grpnote" role="status"></div>`).join(''); }
-    // Each dug trench a row of its own: its tick and a button to its details.
+    // Each trench a row of its own: its tick and a button to its details, the dug trenches under
+    // their heading and the historical ones under theirs.
     function trenchRows(area) {
         const own = textured.filter(m => isTrench(m) && (area === null || m.area === area));
-        if (!own.length)
-            return '';
-        return `<div class="grp">${escapeHTML(say('Dug trenches'))}</div>` + own.map(m => `<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(m.toggle)}" aria-label="${escapeHTML(m.name)}" ${texturedVisible[m.toggle] ? 'checked' : ''}></label> <button type="button" data-inspect="trench:${m.index}">${escapeHTML(m.name)}</button></div>`).join('');
+        const row = (m) => `<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(m.toggle)}" aria-label="${escapeHTML(m.name)}" ${texturedVisible[m.toggle] ? 'checked' : ''}></label> <button type="button" data-inspect="trench:${m.index}">${escapeHTML(m.name)}</button></div>`;
+        return [['Dug trenches', false], ['Historical trenches', true]].map(([heading, historical]) => {
+            const kind = own.filter(m => !!S.textured[m.index].trench.historical === historical);
+            return kind.length ? `<div class="grp">${escapeHTML(say(heading))}</div>` + kind.map(row).join('') : '';
+        }).join('');
     }
     function texturedRows(category, area = null) { return (texturedByCategory[category] || []).filter(t => area === null || textured[texturedToggles[t][0]].area === area).map(t => `<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(t)}" ${texturedVisible[t] ? 'checked' : ''}> ${escapeHTML(say(textured[texturedToggles[t][0]].group))} (${texturedToggles[t].length})</label></div>`).join(''); }
     // Every group, sub-group and list of further thresholds opens closed (the owner's request of 23
@@ -2176,6 +2495,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         html += note(say("Presentation only: the labels give way to one another so that none covers another: the areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank and its leading deposit model's short name; the full name and the model's weight are on the label's hover and in the body's details."));
         if (TER && (S.surfaces || []).length)
             html += note(format("Presentation only: the ground is the terrain over its whole extent: where the ground image has no pixel, beyond its extent or where it is clear, and all over when the image list says None, the terrain is drawn in grey, lit from the north-west as a hillshade is, and the image lies over it in its own colours. The ground opacity fades the whole ground, the image and the grey relief alike: at 100 % the ground is opaque where nothing else is drawn on the same line of sight, lower down it is drawn see-through at that opacity, and at 0 it is not drawn at all, so whatever lies beneath it shows whole. Over the shells, sections, surfaces and holes beneath or above it the ground is drawn at {0} % of the ground opacity, so they show through it even at 100 %.", Math.round(100 * groundOverSolids)));
+        if (textured.some(m => m.marker))
+            html += note(format("Presentation only: far off, the sample markers grow about their ground points until the smallest is {0} pixels across, those above a population's fence growing as much and staying the larger, so that a licence-wide view shows every sample; close up each is drawn at its own size.", MARKER_PX));
         if (textured.some(m => !isTrench(m)))
             html += note(say("Presentation only: far off, a section's picture is drawn from levels each the average of the one above (a class picture's by its commonest class), as the ground images are, so that a licence-wide view does not show one cell in many for each pixel of the screen; close up every cell is drawn whole."));
         if (S.bodies.length || (S.textured || []).length || (S.geology || []).length)
@@ -2438,6 +2759,14 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         const present = new Set(shownHoles.map(o => proposedKey(o.h.proposal)));
         return `<div class="entry"><b>${escapeHTML(say('Proposed drill holes'))}</b>${Object.keys(PROPOSED_CLASSES).filter(k => present.has(k)).map(k => { const c = drillStyle.proposed_colors[k].map(v => Math.round(v * 255)); return `<div><span class="sw" style="background:rgb(${c.join(',')})"></span>${escapeHTML(say(PROPOSED_CLASSES[k]))}</div>`; }).join('')}<div><small>${escapeHTML(say('Dashed: the planned path. Solid: the predicted target interval. Wider: the best-ranked hole of each drill calculation.'))}</small></div></div>`;
     }
+    // What the sleeves in the bodies' colours on the holes mean, while any is shown, with a swatch
+    // of each colour shown.
+    function crossingLegend() {
+        const colours = [...new Set(crossings.filter(crossingShown).map(x => x.c.colour))];
+        if (!colours.length)
+            return '';
+        return `<div class="entry"><div>${colours.map(c => `<span class="sw" style="background:${escapeHTML(c)}"></span>`).join('')}${escapeHTML(say("Hole interval inside a deposit body, in the body's colour"))}</div></div>`;
+    }
     // One box for what every shown layer's colours mean.
     // The ground image's entry stays one element, so a reader holding it sees it follow the choice.
     function updateLegend() {
@@ -2509,7 +2838,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         outlines.forEach(({ classes, dotted }, name) => { html += `<div class="entry"><b>${escapeHTML(say(name))}</b>${classes.slice(0, 8).map(c => { const k = `rgb(${c.colour.map(v => Math.round(v * 255)).join(',')})`; return `<div><span class="sw${dotted ? ' dotted' : ''}" style="${dotted ? `--dot:${k}` : `background:${k}`}"></span>${escapeHTML(say(c.label))} (${escapeHTML(c.count)})</div>`; }).join('')}</div>`; });
         if (isolated)
             html = `<div class="entry"><b>${escapeHTML(format('Isolated: {0}', isolatedName()))}</b><div><small>${escapeHTML(say('The other shells and surfaces are drawn as faint ghosts and cannot be picked.'))}</small></div></div>` + html;
-        html = proposedLegend() + drillLogs.legendHTML(showHoles && !!holeBuf) + html;
+        html = proposedLegend() + crossingLegend() + drillLogs.legendHTML(showHoles && !!holeBuf) + html;
         document.getElementById('legend-layers').innerHTML = html;
         updateSurfaceLegend();
         document.getElementById('legend').hidden = !html && !sd;

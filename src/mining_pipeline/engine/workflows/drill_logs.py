@@ -43,6 +43,31 @@ class SurveyStation(BaseModel):
     dip_deg_below_horizontal: float = Field(ge=-90, le=90)
 
 
+class DepositCrossing(BaseModel):
+    """A stretch of a hole inside a deposit-hypothesis body the view draws
+    (``scene_deposits.hole_crossings``): its depths along the hole, the body, the colour the
+    page draws the stretch in and the body's node, whose visibility the stretch follows."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    from_m: float = Field(ge=0)
+    to_m: float = Field(ge=0)
+    target: str = Field(min_length=1)
+    body: str = Field(min_length=1)
+    rank: int = Field(ge=1)
+    ranked: int = Field(ge=1)
+    area: str | None = None
+    leading_model: str | None = None
+    colour: str = Field(pattern=r"^#[0-9a-fA-F]{6}$")
+    node_id: str = Field(min_length=1)
+    read_by: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def ordered(self):
+        if not self.to_m > self.from_m:
+            raise ValueError("a crossing ends below where it starts")
+        return self
+
+
 class MeasuredHole(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     id: str = Field(min_length=1)
@@ -50,19 +75,40 @@ class MeasuredHole(BaseModel):
     e: float
     n: float
     z: float
-    depth_m: float = Field(gt=0)
+    depth_m: float | None = Field(default=None, gt=0)
     position_basis: str = Field(min_length=1)
     elevation_basis: str = Field(min_length=1)
     survey_record: str = Field(min_length=1)
     path_basis: str = ""
     azimuth_reference: Literal["grid"] = "grid"
-    surveys: list[SurveyStation] = Field(min_length=1)
+    surveys: list[SurveyStation] = Field(default_factory=list)
     #: The sub-area of the licence a licence view lists the hole under; none where no single area
     #: holds its collar or the view has no areas.
     area: str | None = None
+    #: A historical hole located but never given a depth: it has a collar and no path, and the
+    #: page marks the collar (``drill_style.drillhole_path``).
+    collar_only: Literal[True] | None = None
+    #: The stretches of the hole inside the view's deposit-hypothesis bodies, none where it
+    #: passes through none.
+    deposit_crossings: list[DepositCrossing] | None = None
 
     @model_validator(mode="after")
     def survey_depths(self):
+        if self.collar_only:
+            if (
+                self.depth_m is not None
+                or self.surveys
+                or self.kind != "historical"
+                or self.deposit_crossings
+            ):
+                raise ValueError("a collar-only hole is historical and has no depth or survey")
+            return self
+        if self.deposit_crossings and any(
+            item.to_m > (self.depth_m or 0) + 1e-6 for item in self.deposit_crossings
+        ):
+            raise ValueError("a deposit crossing reaches below the hole's recorded depth")
+        if self.depth_m is None or not self.surveys:
+            raise ValueError("a measured hole needs its depth and at least one survey station")
         if any(station.depth_m > self.depth_m for station in self.surveys):
             raise ValueError("survey station exceeds recorded hole depth")
         return self

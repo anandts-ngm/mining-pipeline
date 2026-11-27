@@ -306,7 +306,7 @@ def test_the_view_draws_tracks_in_place_of_the_databases_pxrf_channels(tmp_path)
     run = database_run(tmp_path / "database")
     out = tmp_path / "out"
     out.mkdir()
-    path, drawn = _log_specification(run, None, out, ["Cu", "Mo", "Au", "Zn"], epsg=32649)
+    path, drawn, _ = _log_specification(run, None, out, ["Cu", "Mo", "Au", "Zn"], epsg=32649)
     assert drawn["offered"] == ["Cu", "Zn"]
     assert set(drawn["not_offered"]) == {"Mo", "Au"}
     assert drawn["intervals"] == {"below_detection": 1, "not_converted": 1, "value": 5}

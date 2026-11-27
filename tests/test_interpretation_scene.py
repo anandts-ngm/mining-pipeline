@@ -859,6 +859,211 @@ def test_historical_holes_and_trenches_stand_where_their_specification_places_th
     assert "Historical trenches" in page and "crush zone" in page and "quartz vein" in page
 
 
+def _map_hole(
+    drill: Path, number: int, offset: tuple[float, float], depth: float | None = None
+) -> None:
+    """Add a hole to the test specifications' map-position table, which their register does
+    not hold, at ``depth`` (none recorded without)."""
+
+    table = drill / "inputs" / "map_positions.csv"
+    rows = pd.read_csv(table)
+    x0, y0 = WEST + 300.0, SOUTH + 300.0
+    extra = {
+        "hole_id": f"DH-3694-{number}",
+        "easting": x0 + offset[0],
+        "northing": y0 + offset[1],
+        "depth": depth,
+    }
+    pd.concat([rows, pd.DataFrame([extra])], ignore_index=True).to_csv(table, index=False)
+
+
+def _register_of_record(tmp_path: Path, placement: Path) -> Path:
+    """A specification whose ``historical`` block names a register of record, as the deposit
+    check's does: DH-3694-1 and -7 (logged and assayed), -8 (listed, but no map or field fix
+    places it) and -6 (in the register, listed by no placement), placed by ``placement``."""
+
+    from tests.helpers.historical import write_register
+
+    write_register(
+        tmp_path / "register_of_record.xlsx",
+        [("DH-3694-1", 60.0), ("DH-3694-6", 30.0), ("DH-3694-7", 57.6), ("DH-3694-8", 40.0)],
+        [
+            ("DH-3694-1", 0.0, 2.0, "Песчано-дресвянистые отложения"),
+            ("DH-3694-1", 2.0, 60.0, "Выветрелые гранодиориты"),
+            ("DH-3694-7", 0.0, 57.6, "Брекчия дробления"),
+        ],
+        [{"hole_id": "DH-3694-1", "from_m": 20.0, "to_m": 22.0, "cu_pct": 0.12}],
+    )
+    path = tmp_path / "check.json"
+    path.write_text(
+        json.dumps(
+            {
+                "historical": {
+                    "register_workbook": "register_of_record.xlsx",
+                    "placements": [
+                        {
+                            "drill_spec": placement.relative_to(tmp_path).as_posix(),
+                            "holes": ["DH-3694-1", "DH-3694-7", "DH-3694-8"],
+                            "basis": "the test sheet",
+                        }
+                    ],
+                    "analyses": {
+                        "composite_length_m": 2.0,
+                        "minimum_coverage": 0.5,
+                        "elements": {
+                            "Cu": {
+                                "unit": "%",
+                                "columns": [
+                                    {
+                                        "column": "cu_pct",
+                                        "method": "historical spectral",
+                                        "method_weight": 0.5,
+                                    }
+                                ],
+                            }
+                        },
+                        "verification_tiers": {
+                            "default": 0.85,
+                            "checked_tokens": [],
+                            "withheld_tokens": [],
+                            "notes": [],
+                        },
+                    },
+                    "rock_units": {
+                        "units": [
+                            {"name": "cover", "tokens": ["отложени"], "host": None},
+                            {
+                                "name": "granodiorite",
+                                "tokens": ["гранодиорит"],
+                                "host": "felsic_intrusive",
+                                "intrusive": True,
+                            },
+                        ],
+                        "basis": "test",
+                    },
+                    "basis": "the test register of record",
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_a_register_of_record_draws_its_holes_and_says_which_it_cannot_place(tmp_path):
+    """The register of record's holes stand where their placement puts them, ahead of the drill
+    specifications' own reading of them; the drill specifications draw the holes it does not
+    hold. A hole it holds but nothing places is noted and not drawn, a located hole of no
+    recorded depth is drawn as its collar only, and a hole on the maps that no placement lists
+    and no drill specification's extent holds is noted as not drawn."""
+
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+
+    spec = _spec(tmp_path)
+    west, whole = _area_specifications(tmp_path)
+    _map_hole(tmp_path / "drill", 5, (70.0, 20.0))
+    _map_hole(tmp_path / "drill", 10, (400.0, 400.0), depth=50.0)
+    check = _register_of_record(tmp_path, whole)
+
+    facts = execute(spec, tmp_path / "out", historical_spec=check, drill_specs=[west, whole])
+
+    history = facts["historical"]
+    assert history["register_of_record"] == {
+        "specification": "check.json",
+        "register_workbook": "register_of_record.xlsx",
+        "holes": 2,
+        "collars_without_depth": [],
+        "not_placed": {
+            "DH-3694-8": "whole.json gives it no map position or field fix",
+            "DH-3694-6": "no placement lists it (in register_of_record.xlsx)",
+        },
+        "unlisted_on_maps": {
+            "DH-3694-10": "whole.json locates it on its maps, but no placement lists it and no "
+            "drilling specification's extent holds it"
+        },
+    }
+    # West reads DH-3694-1 and -7 first, but the register of record places them; the drill
+    # specifications draw the map's own holes.
+    assert history["holes_by_specification"] == {"whole.json": 4, "west.json": 1}
+    assert history["collars_without_depth"] == {"DH-3694-5": "whole.json"}
+    assert not any("DH-3694-5" in note for note in history["notes"])
+    assert (
+        facts["layers"]["historical_holes"],
+        facts["layers"]["historical_collars_without_depth"],
+    ) == (5, 1)
+    drawn = json.loads((tmp_path / "out" / "Scene_Drill_Logs.json").read_text(encoding="utf-8"))
+    holes = {hole["id"]: hole for hole in drawn["holes"]}
+    assert sorted(holes) == [f"DH-3694-{n}" for n in (1, 2, 3, 4, 5, 7)]
+    assert "whole.json" in holes["DH-3694-1"]["position_basis"]
+    channels = {
+        channel["key"]: channel
+        for log in drawn["logs"]
+        if log["hole_id"] == "DH-3694-1"
+        for channel in log["channels"]
+    }
+    units = channels["historical_rock_unit"]["intervals"]
+    assert [row["value"] for row in units] == ["cover", "granodiorite"]
+    assert units[1]["notes"] == "Выветрелые гранодиориты"
+    assert [row["value"] for row in channels["historical_cu_ppm"]["intervals"]] == [1200.0]
+    # A description no rock unit holds is not classed, its text kept.
+    crush = next(log for log in drawn["logs"] if log["hole_id"] == "DH-3694-7")["channels"][0]
+    assert [row["value"] for row in crush["intervals"]] == ["not classed"]
+    # The collar-only hole has a collar and nothing below it.
+    collar = holes["DH-3694-5"]
+    assert collar["collar_only"] is True and collar["depth_m"] is None and not collar["surveys"]
+    assert "Depth never recorded" in collar["survey_record"]
+    scene = read_scene_payload(tmp_path / "out" / facts["html"])
+    assert {hole["id"] for hole in scene["drillholes"] if hole.get("collar_only")} == {"DH-3694-5"}
+    notes = scene["scene_notes"]
+    assert any(note.startswith("The historical holes of the register of record") for note in notes)
+    assert any("drawn as its collar only" in note for note in notes)
+    assert any(note.startswith("Historical hole DH-3694-8 is in the register") for note in notes)
+    assert any(note.startswith("Historical hole DH-3694-10 is on the historical") for note in notes)
+
+
+def test_a_collar_only_hole_is_a_post_on_its_collar_named_and_picked_as_any_hole():
+    """A hole whose depth was never recorded has no path below the ground: the page draws a post
+    of a few trace radii on its collar, which the hole's other symbols are sized without."""
+
+    from mining_pipeline.engine.workflows.drill_logs import MeasuredHole
+    from mining_pipeline.products.drill_style import drillhole_path, drillhole_style
+
+    collar = {
+        "id": "DH-5",
+        "kind": "historical",
+        "collar_only": True,
+        "e": 100.0,
+        "n": 200.0,
+        "z": 900.0,
+        "position_basis": "map",
+        "elevation_basis": "terrain",
+        "survey_record": "never recorded",
+    }
+    traced = {
+        **{key: collar[key] for key in ("kind", "e", "n", "z")},
+        "id": "DH-1",
+        "depth_m": 110.0,
+        "azimuth_reference": "grid",
+        "surveys": [{"depth_m": 0.0, "azimuth_deg": 0.0, "dip_deg_below_horizontal": 90.0}],
+    }
+    style = drillhole_style({"drillholes": [collar, traced]})
+    assert style["reference_length_m"] == pytest.approx(110.0)
+    assert drillhole_path(collar) is None
+    post = drillhole_path(collar, post_m=style["collar_post_m"])
+    assert post is not None
+    assert np.asarray(post["points"]) == pytest.approx(
+        np.array([[100.0, 200.0, 900.0], [100.0, 200.0, 905.0]])
+    )
+    assert "never recorded" in post["path_basis"]
+    MeasuredHole.model_validate(collar)
+    with pytest.raises(ValueError, match="collar-only"):
+        MeasuredHole.model_validate({**collar, "depth_m": 10.0})
+    with pytest.raises(ValueError, match="needs its depth"):
+        MeasuredHole.model_validate({**collar, "collar_only": None})
+
+
 def test_the_facts_count_the_drilled_holes_apart_from_the_proposed_ones(tmp_path):
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from mining_pipeline.engine.workflows.interpretation_scene import execute
@@ -1328,11 +1533,17 @@ def test_a_shell_is_drawn_as_the_closed_solid_its_model_resolves(tmp_path):
         points, faces = half["doi_solid"]
         assert len(faces) and points[:, 0].max() < edge + 20.0
         assert half["inside_doi_fraction"] == pytest.approx(whole["inside_doi_fraction"], abs=0.1)
-    # A level a view declares shown opens shown although its campaign keeps it from planning;
-    # the inversion's other shells open hidden.
+    # A level opens shown although its campaign keeps it from planning; only a level the view
+    # declares not shown opens hidden.
     from mining_pipeline.engine.workflows.interpretation_scene import MagneticShell
 
-    open_shells(shells, (MagneticShell(quantity="susceptibility", level_si=0.01, shown=True),))
+    open_shells(
+        shells,
+        (
+            MagneticShell(quantity="susceptibility", level_si=0.01),
+            MagneticShell(quantity="susceptibility", level_si=0.02, shown=False),
+        ),
+    )
     opened = [shell for shell in shells if shell["visible_default"]]
     assert [(shell["level_kind"], shell["level"]) for shell in opened] == [("absolute", 0.01)]
     assert opened[0]["shown_despite_exclusion"] is True
@@ -1349,8 +1560,8 @@ def test_a_shell_is_drawn_as_the_closed_solid_its_model_resolves(tmp_path):
 def test_a_joint_models_conductor_is_solid_where_the_resistivity_is_resolved(tmp_path):
     """A conductor shell is contoured from the model's conductivity in mS/m and judged against the
     resistivity's DOI index, not the chargeability's; its inversion is headed as conductors, opens
-    with none of its shells shown and its 90th-percentile shell leading its list, and is drawn on
-    the resistivity palette, darker at its core."""
+    with every one of its shells shown and its 90th-percentile shell leading its list, and is
+    drawn on the resistivity palette, darker at its core."""
 
     import pyvista as pv
     from shapely.geometry import box
@@ -1396,7 +1607,7 @@ def test_a_joint_models_conductor_is_solid_where_the_resistivity_is_resolved(tmp
         assert len(faces) and points[:, 2].min() > 705.0
         assert shell["inside_doi_basis"] == "doi_dc_index at most 0.4"
     open_shells(shells)
-    assert not any(shell["visible_default"] for shell in shells)
+    assert all(shell["visible_default"] for shell in shells)
     assert [shell["percentile"] for shell in shells if shell["leading"]] == [90.0]
     name_scopes(shells, [("Near", box(WEST, SOUTH, WEST + 400, SOUTH + 400))])
     assert {shell["scope_method"] for shell in shells} == {"3-D IP conductors"}
@@ -1408,13 +1619,13 @@ def test_a_joint_models_conductor_is_solid_where_the_resistivity_is_resolved(tmp
     assert halo != shell_colour("chargeability", 90.0)
 
 
-def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
+def test_a_joint_models_resistors_are_headed_coloured_and_open_shown(tmp_path):
     """A resistor shell is contoured from the model's resistivity in ohm m and judged against the
     resistivity's DOI index, not the chargeability's. Its inversion is headed as resistors and
-    opens with none of its shells shown, as the conductors beside it do, while the chargeability
-    opens on its threshold; its 90th-percentile shell still leads its list rather than waiting
-    under the further thresholds. It is drawn at the bright end of the resistivity palette, brighter at its core,
-    as the conductors are drawn at its dark end, and the view's notes say so."""
+    opens with every one of its shells shown, as the conductors and the chargeability beside it
+    do (the owner's decision of 27 November 2026); its 90th-percentile shell leads its list. It
+    is drawn at the bright end of the resistivity palette, brighter at its core, as the
+    conductors are drawn at its dark end, and the view's notes say so."""
 
     import pyvista as pv
     from shapely.geometry import box
@@ -1481,8 +1692,7 @@ def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
         assert shell["inside_doi_basis"] == "doi_dc_index at most 0.4"
     shells = [*resistors, *beside]
     open_shells(shells)
-    assert not any(shell["visible_default"] for shell in resistors)
-    assert [shell["quantity"] for shell in beside if shell["visible_default"]] == ["chargeability"]
+    assert all(shell["visible_default"] for shell in shells)
     assert [shell["percentile"] for shell in resistors if shell["leading"]] == [90.0]
     assert all(shell["leading"] for shell in beside)
     name_scopes(shells, [("Near", box(WEST, SOUTH, WEST + 400, SOUTH + 400))])
@@ -1506,18 +1716,18 @@ def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
         _notes(Path("ground.tif"), historical=False, trenches=False, remote=False, zonation=False)
     )
     assert "its resistors, the resistivity in ohm m" in notes
-    assert "hidden until turned on" in notes
+    assert "Conductors and resistors are shown when the page opens, as every shell is." in notes
+    assert "hidden until turned on" not in notes
 
 
-def test_the_view_opens_on_all_chargeability_and_its_declared_magnetic_levels():
-    """The opening view the owner chose on 12 November 2026: every chargeability shell of each
-    3-D IP model at every level its run drew and both classes of its chargeable ground by
-    resistivity; and, since the owner's decision of 23 November 2026, every magnetic body: each
+def test_the_view_opens_on_every_body_it_lists():
+    """The opening view the owner chose on 27 November 2026 ("lets show all 3d bodies by
+    default"): every shell each 3-D IP model drew, its chargeability at every level, both
+    classes of its chargeable ground by resistivity, its conductors and its resistors; and each
     magnetic model's shells at every level it lists, shown although its campaign or fit is
     diagnostic only. A magnetic model lists only its declared levels (susceptibility at 0.01 and
-    0.05 SI, magnetisation amplitude at 0.01 SI); conductors and resistors open hidden, and each
-    quantity's leading shell still heads its inversion's list. A model with no shell at a
-    declared level says so."""
+    0.05 SI, magnetisation amplitude at 0.01 SI), each quantity's leading shell still heads its
+    inversion's list, and a model with no shell at a declared level says so."""
 
     from mining_pipeline.core.datasets.scientific_scene import ScientificScene
     from mining_pipeline.engine.workflows.interpretation_scene import SceneSpec
@@ -1580,20 +1790,10 @@ def test_the_view_opens_on_all_chargeability_and_its_declared_magnetic_levels():
         (weak, "susceptibility", "absolute", None, 0.05),
     ]
     assert len(shells) == 4 + len(ip)
-    # Of the magnetic levels the standard lists only the outer susceptibility body opens shown;
-    # the core inside it and the magnetisation amplitude are one click away.
-    assert [(level.quantity, level.level_si) for level in levels if level.shown] == [
-        ("susceptibility", 0.01)
-    ]
-    assert described(s for s in shells if s["visible_default"]) == [
-        (mag, "susceptibility", "absolute", None, 0.01),
-        ("ip-r1: IP_3D", "chargeability", "percentile", 90.0, 12.0),
-        ("ip-r1: IP_3D", "chargeability", "percentile", 97.0, 18.0),
-        ("ip-r1: IP_3D", "chargeability", "absolute", None, 15.0),
-        ("ip-r1: IP_3D_Classes", "chargeable_conductive", "absolute", None, 1.0),
-        ("ip-r1: IP_3D_Classes", "chargeable_resistive", "absolute", None, 1.0),
-    ]
-    assert all(s.get("shown_despite_exclusion") for s in shells if s["visible_default"])
+    # Every magnetic level the standard lists opens shown, and so does every other shell.
+    assert all(level.shown for level in levels) and len(levels) == 3
+    assert all(s["visible_default"] for s in shells)
+    assert all(s.get("shown_despite_exclusion") for s in shells)
     assert described(s for s in shells if s["leading"]) == [
         (mag, "mvi_amplitude", "absolute", None, 0.01),
         (mag, "susceptibility", "absolute", None, 0.01),
@@ -1945,6 +2145,7 @@ def _area_view(
     areas: bool,
     translations: dict | None = None,
     more_magnetics: tuple[Path, ...] = (),
+    collar_only: bool = False,
     **runs,
 ) -> tuple[dict, Path]:
     """A licence view of every kind of layer, split by ``areas`` into a North and a South area:
@@ -1952,7 +2153,8 @@ def _area_view(
     it runs in the north, the pXRF samples, historical holes and two trenches in the north, a
     trench in the south and one in neither, and a geological map declared for the south.
     ``translations`` replace the view's, ``more_magnetics`` are magnetic runs drawn beside its
-    own and ``runs`` are further sealed runs drawn with it."""
+    own, ``collar_only`` adds a historical hole located with no recorded depth and ``runs``
+    are further sealed runs drawn with it."""
 
     import geopandas as gpd
     from shapely.geometry import box
@@ -2006,13 +2208,18 @@ def _area_view(
         declared["focus_area"] = "South"
     spec = root / "scene.json"
     spec.write_text(json.dumps(declared), encoding="utf-8")
+    drill = _drill_specification(root / "drill")
+    if collar_only:
+        table = root / "drill" / "inputs" / "map_positions.csv"
+        extra = {"hole_id": "DH-3694-5", "easting": E0 + 170.0, "northing": N0 + 220.0}
+        pd.concat([pd.read_csv(table), pd.DataFrame([extra])]).to_csv(table, index=False)
     facts = execute(
         spec,
         root / "out",
         magnetics_runs=[_magnetics_run(root / "mag"), *more_magnetics],
         ip_runs=[_ip_run(root, "L1"), south],
         pxrf_run=omf_pxrf_run(root / "pxrf"),
-        drill_specs=[_drill_specification(root / "drill")],
+        drill_specs=[drill],
         trenches=root / "endpoints.csv",
         **runs,
     )
@@ -2059,23 +2266,26 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
     drawn = json.loads((out / "Scene_Drill_Logs.json").read_text(encoding="utf-8"))
     assert {hole["area"] for hole in drawn["holes"]} == {"North"}
     assert [surface.get("area") for surface in page["surfaces"]] == [None, "South"]
-    # The trenches are one outline layer per area holding their first points, licence-wide
-    # where none does; the facts and the OMF file still hold them as one layer.
-    trenches = [overlay for overlay in page["overlays"] if overlay["name"] == "Historical trenches"]
-    assert [overlay.get("area") for overlay in trenches] == ["North", "South", None]
-    labels = [{ring["label"] for ring in overlay["rings"] if ring["label"]} for overlay in trenches]
-    assert labels[1:] == [{"K-9"}, {"K-20"}] and "K-1" in labels[0]
+    # Each historical trench is a channel listed under the area holding its first point,
+    # licence-wide where none does; the facts and the OMF file hold their centre-lines.
+    trenches = {
+        record["trench"]["id"]: record.get("area")
+        for record in page["textured"]
+        if record.get("trench", {}).get("historical")
+    }
+    assert trenches == {"K-1": "North", "K-9": "South", "K-20": None}
+    assert {record["category"] for record in page["textured"] if "trench" in record} == {"drilling"}
     assert [overlay.get("area") for overlay in page["overlays"][:2]] == [None, None]
-    assert facts["layers"]["overlays"] == ["Areas", "IP lines", "Historical trenches"]
-    assert set(facts["historical"]["trenches"]) == set().union(*labels)
+    assert facts["layers"]["overlays"] == ["Areas", "IP lines"]
+    assert set(facts["historical"]["trenches"]) == set(trenches)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         import omf
 
         project = omf.OMFReader(str(out / facts["omf"])).get_project()
-    (element,) = [element for element in project.elements if element.name == "Historical trenches"]
+    (element,) = [element for element in project.elements if element.name == "Trench centre-lines"]
     written = {item.name: item.array.array for item in element.data}["label"]
-    assert set(written) == set().union(*labels)
+    assert set(written) == set(trenches)
 
     browser = require_browser("the layer tree grouped by area")
     checks = r"""
@@ -2097,29 +2307,25 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
   check(textured.every(m=>texturedVisible[m.toggle]===(S.textured[m.index].visible_default!==false)),'a textured layer opens otherwise');
   check(S.overlays.every((o,i)=>overlayVisible[i]===(o.visible_default!==false)),'an outline opens otherwise');
   check(holes.every((_,i)=>holeAreaShown(i))&&showHoles&&!document.getElementById('hol'),'the holes open otherwise');
-  const legend=()=>[...document.querySelectorAll('#legend-layers .entry b')].map(b=>b.textContent);
-  check(legend().filter(t=>t==='Historical trenches').length===1,'the trenches have one legend entry');
-  const trenchEntry=[...document.querySelectorAll('#legend-layers .entry')].find(e=>e.querySelector('b')?.textContent==='Historical trenches');
-  const trenchTotal=S.overlays.filter(o=>o.name==='Historical trenches').reduce((n,o)=>n+o.classes.find(c=>c.key==='trench').count,0);
-  check(trenchEntry.textContent.includes(`(${trenchTotal})`),'the trench legend does not count every area');
   // The north's drilling: its holes and its trenches switch together and come back as they were.
   const drilling=document.querySelector('#layers-drilling details.area-group'),tick=drilling.querySelector(':scope>summary>input');
-  const north=holes.findIndex(o=>o.h.area==='North'&&o.path),trenches=S.overlays.findIndex(o=>o.area==='North');
-  check(drilling.querySelector(`input[data-holes="North"]`)&&drilling.querySelector(`input[data-ov="${trenches}"]`),'the north lists its holes and trenches');
+  const north=holes.findIndex(o=>o.h.area==='North'&&o.path),trenches='North / K-1';
+  check(drilling.querySelector(`input[data-holes="North"]`)&&drilling.querySelector(`input[data-tx="${trenches}"]`),'the north lists its holes and trenches');
+  check([...drilling.querySelectorAll('.grp')].some(g=>g.textContent==='Historical trenches'),'the north heads its historical trenches');
   inspector.inspect('hole:'+north);const details=document.getElementById('feature-inspector');check(!details.hidden,'a north hole cannot be inspected');
   tick.click();
   check(!drilling.open,'ticking a group opens it');
-  check(!tick.checked&&!holeAreaShown(north)&&!overlayVisible[trenches],'switching the north off leaves its holes or trenches shown');
+  check(!tick.checked&&!holeAreaShown(north)&&!texturedVisible[trenches],'switching the north off leaves its holes or trenches shown');
   check(details.hidden,'the details of a hidden hole stay open');
   inspector.inspect('hole:'+north);check(details.hidden,'a hidden hole can be inspected');
-  check(overlayVisible[S.overlays.findIndex(o=>o.area==='South')],'switching the north off hides the south');
+  check(texturedVisible['South / K-9'],'switching the north off hides the south');
   tick.click();
-  check(tick.checked&&holeAreaShown(north)&&overlayVisible[trenches],'switching the north on does not bring its layers back');
+  check(tick.checked&&holeAreaShown(north)&&texturedVisible[trenches],'switching the north on does not bring its layers back');
   inspector.inspect('hole:'+north);check(!details.hidden,'a shown hole cannot be inspected again');
   // The south's magnetics: off hides every shell and leaves its IP sections shown; the south's
   // IP: off hides its sections and leaves the shells shown; on, each brings back only those shown.
   const magnetics=document.querySelector('#layers-magnetics details.area-group'),geoTick=magnetics.querySelector(':scope>summary>input');
-  const ipTick=document.querySelector('#layers-ip details.area-group>summary>input'),sections=textured.filter(m=>m.area==='South');
+  const ipTick=document.querySelector('#layers-ip details.area-group>summary>input'),sections=textured.filter(m=>m.area==='South'&&!isTrench(m));
   // The samples open hidden; shown, they stay shown while another area's geophysics switches.
   const northSamples=[...document.querySelectorAll('input[data-tx]')].find(i=>i.dataset.tx===textured.find(m=>m.area==='North').toggle);
   check(!northSamples.checked,'the samples open shown');northSamples.click();
@@ -2190,8 +2396,8 @@ def test_a_view_without_areas_lists_its_layers_as_before(tmp_path):
         for record in page[kind]
     )
     assert not any("scope_area" in body for body in page["bodies"])
-    trenches = [overlay for overlay in page["overlays"] if overlay["name"] == "Historical trenches"]
-    assert len(trenches) == 1
+    trenches = [record for record in page["textured"] if "trench" in record]
+    assert {record["trench"]["id"] for record in trenches} == {"K-1", "K-9", "K-20"}
     browser = require_browser("the layer tree without areas")
     checks = r"""
 (() => {
@@ -2201,7 +2407,7 @@ def test_a_view_without_areas_lists_its_layers_as_before(tmp_path):
  result.toggles=Object.keys(texturedVisible).sort();
  result.groupsByName=Object.keys(texturedGroups).sort();
  result.ground=[...document.getElementById('drape').querySelectorAll('optgroup')].map(g=>[g.label,g.children.length]);
- result.rows=[...document.querySelectorAll('#layers-drilling input[data-ov], #layers-context input[data-ov]')].map(i=>i.closest('details').id);
+ result.rows=[...new Set([...document.querySelectorAll('#layers-drilling input[data-tx], #layers-context input[data-ov]')].map(i=>i.closest('details').id))];
  result.opening=[S.surfaces[surfaceIndex].name,document.getElementById('drape').value===String(surfaceIndex)];
  const output=document.createElement('pre');output.id='flat';output.textContent=JSON.stringify(result);document.body.append(output);
 })();

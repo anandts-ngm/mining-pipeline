@@ -251,20 +251,21 @@ def test_the_decisions_stand_in_the_standard():
     assert operations["interpretation.scene"]["specification"]["elements"] == [
         "Cu", "Zn", "Pb", "Mo", "Au", "As", "Fe",
     ]  # fmt: skip
-    # The owner's decision of 27 November 2026: of the magnetic levels the view lists (those of
-    # 12 November) the susceptibility at 0.01 SI opens shown, the others hidden; the view's own
-    # default is the standard's.
+    # The owner's decision of 27 November 2026 ("lets show all 3d bodies by default"): every
+    # magnetic level the view lists (those of 12 November) opens shown; the view's own default
+    # is the standard's.
     from mining_pipeline.engine.workflows.interpretation_scene import SceneSpec
 
     shells = operations["interpretation.scene"]["specification"]["magnetic_shells"]
     assert shells == [
         {"quantity": "susceptibility", "level_si": 0.01, "shown": True},
-        {"quantity": "susceptibility", "level_si": 0.05, "shown": False},
-        {"quantity": "mvi_amplitude", "level_si": 0.01, "shown": False},
+        {"quantity": "susceptibility", "level_si": 0.05, "shown": True},
+        {"quantity": "mvi_amplitude", "level_si": 0.01, "shown": True},
     ]
     default = SceneSpec.model_fields["magnetic_shells"].default
     assert [level.model_dump() for level in default] == shells
-    assert "27 November 2026" in operations["interpretation.scene"]["basis"]["magnetic_shells"]
+    basis = operations["interpretation.scene"]["basis"]["magnetic_shells"]
+    assert "lets show all 3d bodies by default" in basis and "27 November 2026" in basis
 
 
 def test_the_inversions_a_drill_calculation_reads_carry_their_posterior_and_it_reads_it():

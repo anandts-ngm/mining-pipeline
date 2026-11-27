@@ -305,13 +305,34 @@ class LoggedTrench:
     files: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class MarkedTrench:
+    """A trench whose log places panels at one chainage only, so no line runs through them:
+    it stands at ``point``, the mean of those panels' positions, logged over ``chainage_m``
+    (from, to). ``intervals`` and ``stretches`` are its log as :class:`LoggedTrench` holds one;
+    ``georeference`` its source's status with the ``position_sd_m`` its layout declares for a
+    panel's position (None where none is declared) and its ``basis``."""
+
+    trench_id: str
+    source: str
+    layout: str
+    point: tuple[float, float]
+    chainage_m: tuple[float, float]
+    intervals: pd.DataFrame
+    stretches: pd.DataFrame
+    georeference: dict[str, Any]
+    files: tuple[str, ...]
+
+
 @dataclass
 class TrenchLogRead:
-    """The trenches placed, the files refused with their reasons, and per source what was read."""
+    """The trenches placed, those logged at one chainage only (``marked``), the files refused
+    with their reasons, and per source what was read."""
 
     trenches: list[LoggedTrench]
     refused: list[dict[str, str]] = field(default_factory=list)
     sources: list[dict[str, Any]] = field(default_factory=list)
+    marked: list[MarkedTrench] = field(default_factory=list)
 
 
 def load_layouts() -> LayoutContract:
@@ -401,7 +422,8 @@ def read_trench_logs(
                 for index, frame in merged.items()
             ]
         trenches, placing = _trenches(source, contract, rows, epsg)
-        read.trenches += trenches
+        read.trenches += [item for item in trenches if isinstance(item, LoggedTrench)]
+        read.marked += [item for item in trenches if isinstance(item, MarkedTrench)]
         read.sources.append({**record, **placing})
     return read
 
@@ -752,9 +774,15 @@ def _listed(fields) -> list[str]:
 
 
 def _trenches(source: TrenchLogSource, contract: LayoutContract, frames, epsg: int):
-    """Every trench of a source's rows, placed, and a record of the trenches that could not be."""
+    """Every trench of a source's rows, placed on its line or, logged at one chainage only,
+    marked at it, and a record of both and of the trenches that could not be placed."""
 
-    record: dict[str, Any] = {"trenches": 0, "not_placed": [], "rows_without_trench": 0}
+    record: dict[str, Any] = {
+        "trenches": 0,
+        "one_chainage": [],
+        "not_placed": [],
+        "rows_without_trench": 0,
+    }
     frames = [frame for frame in frames if len(frame)]
     if not frames:
         return [], record
@@ -773,13 +801,25 @@ def _trenches(source: TrenchLogSource, contract: LayoutContract, frames, epsg: i
             trenches.append(_placed(source, layouts[str(layout)], str(trench_id), block, epsg))
         except ValueError as exc:
             record["not_placed"].append({"trench_id": str(trench_id), "reason": str(exc)})
-    record["trenches"] = len(trenches)
+    for item in trenches:
+        if isinstance(item, MarkedTrench):
+            record["one_chainage"].append(
+                {
+                    "trench_id": item.trench_id,
+                    "chainage_m": list(item.chainage_m),
+                    "point": [round(value, 2) for value in item.point],
+                }
+            )
+    record["trenches"] = sum(isinstance(item, LoggedTrench) for item in trenches)
     return trenches, record
 
 
-def _placed(source: TrenchLogSource, layout: Layout, trench_id: str, rows: pd.DataFrame, epsg: int):
+def _placed(
+    source: TrenchLogSource, layout: Layout, trench_id: str, rows: pd.DataFrame, epsg: int
+) -> LoggedTrench | MarkedTrench:
     """One trench: its line fitted to its positioned rows by chainage, its georeference checked
-    against its check points and its attitudes turned to grid north."""
+    against its check points and its attitudes turned to grid north; or, where every positioned
+    row lies at one chainage, marked where they lie (:class:`MarkedTrench`)."""
 
     from shapely.geometry import LineString
 
@@ -800,7 +840,25 @@ def _placed(source: TrenchLogSource, layout: Layout, trench_id: str, rows: pd.Da
         fitted = fitted.loc[strips & fitted["kind"].ne("vein")]
     points = np.array([[g.centroid.x, g.centroid.y] for g in fitted["geometry"]]).reshape(-1, 2)
     middle = 0.5 * (fitted["from_m"].to_numpy(float) + fitted["to_m"].to_numpy(float))
-    fit = fit_centreline(middle, points, maximum_residual_m=layout.placement.maximum_residual_m)
+    located = np.isfinite(points).all(axis=1)
+    if not located.any():
+        raise ValueError("no logged row of it records a position")
+    if len(np.unique(middle[located])) == 1:
+        return _marked(source, layout, trench_id, rows, fitted, points, epsg)
+    try:
+        fit = fit_centreline(middle, points, maximum_residual_m=layout.placement.maximum_residual_m)
+    except ValueError as exc:
+        # Panels at several chainages whose positions no line runs through within the layout's
+        # residual: which of them were saved elsewhere cannot be told, so none is kept.
+        spread = max(float(np.hypot(*(a - b))) for a in points[located] for b in points[located])
+        ends = fitted.loc[located, ["from_m", "to_m"]].to_numpy(float)
+        span = float(ends[:, 1].max() - ends[:, 0].min())
+        raise ValueError(
+            f"{exc}: its {int(located.sum())} positioned panels over about {span:.0f} m of "
+            f"chainage lie up to {spread:,.0f} m apart, so no line runs within "
+            f"{layout.placement.maximum_residual_m:g} m of them and none can be told the one "
+            "saved elsewhere"
+        ) from exc
     ends = pd.concat([intervals, stretches])[["from_m", "to_m"]].to_numpy(float)
     length = float(np.nanmax(ends)) if np.isfinite(ends).any() else math.nan
     if not length > 0:
@@ -871,6 +929,50 @@ def _placed(source: TrenchLogSource, layout: Layout, trench_id: str, rows: pd.Da
             "rms_m": round(fit.rms_m, 3),
         },
         files=files,
+    )
+
+
+def _marked(
+    source: TrenchLogSource,
+    layout: Layout,
+    trench_id: str,
+    rows: pd.DataFrame,
+    fitted: pd.DataFrame,
+    points: np.ndarray,
+    epsg: int,
+) -> MarkedTrench:
+    """A trench whose positioned rows (``fitted``, at ``points``) all lie at one chainage: no
+    direction can be read from them, so it stands at their mean position with its log, its
+    attitudes turned to grid north there. Its position is as sure as one panel's fix."""
+
+    intervals = rows[rows["kind"].isin(KINDS)]
+    stretches = rows[rows["kind"].eq("stretch")]
+    located = np.isfinite(points).all(axis=1)
+    point = points[located].mean(axis=0)
+    correction = float(
+        azimuth_correction(
+            source.azimuth_reference, source.declination_deg, [point[0]], [point[1]], epsg
+        )[0]
+    )
+    span = fitted.loc[located, ["from_m", "to_m"]].to_numpy(float)
+    sd = layout.placement.position_sd_m
+    return MarkedTrench(
+        trench_id=trench_id,
+        source=source.title,
+        layout=layout.name,
+        point=(float(point[0]), float(point[1])),
+        chainage_m=(float(span[:, 0].min()), float(span[:, 1].max())),
+        intervals=_attitudes(intervals, correction)[list(INTERVAL_COLUMNS)].reset_index(drop=True),
+        stretches=stretches.reindex(columns=list(STRETCH_COLUMNS)).reset_index(drop=True),
+        georeference={
+            "status": source.georeference,
+            "position_sd_m": sd,
+            "basis": layout.placement.basis
+            if sd is not None
+            else "not estimated: the file records no check point",
+            "checks": [],
+        },
+        files=tuple(dict.fromkeys(rows["source_file"])),
     )
 
 

@@ -182,8 +182,8 @@ def _view(tmp_path: Path, chargeable_block, *, members=True) -> tuple[dict, Path
     from mining_pipeline.engine.workflows.interpretation_scene import execute
     from tests.test_interpretation_scene import _spec
 
-    # The standard opens one magnetic level shown, the susceptibility at 0.01 SI, so the
-    # certainty switch and the coincidence are checked on a shown shell.
+    # The standard opens every magnetic level shown, so the certainty switch and the
+    # coincidence are checked on a shown shell.
     spec = _spec(tmp_path)
     facts = execute(
         spec,
@@ -236,6 +236,15 @@ def test_the_view_records_and_draws_the_coincidence_and_the_certainty(tmp_path):
     # Each magnetic shell's certain core and widest extent are drawn beside it, hidden.
     shells = {item["node_id"]: item for item in scene["bodies"]}
     certain = [item for item in scene["bodies"] if item.get("certainty")]
+    # Every other body opens shown (the owner's decision of 27 November 2026, "lets show all 3d
+    # bodies by default"): each magnetic level, every shell of the joint model, and the
+    # coincidence.
+    others = [item for item in scene["bodies"] if not item.get("certainty")]
+    assert {"susceptibility", "chargeability", "coincidence"} <= {
+        item["quantity"] for item in others
+    }
+    assert len({item["level"] for item in others if item["quantity"] == "susceptibility"}) > 1
+    assert all(item["visible_default"] is True for item in others)
     assert facts["layers"]["certainty_shells"] == len(certain) == 4
     for item in certain:
         base = shells[item["certainty_of"]]

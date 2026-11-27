@@ -345,22 +345,30 @@ type TrenchInterval = {
     source: [file: string, layer: string, row: number];
 };
 
-/** A dug trench drawn as a channel in the ground (``products.dug_trenches``). */
+/** A trench drawn as a channel in the ground (``products.dug_trenches``): dug and logged, or
+    historical (``historical``), placed by its centre-line and coloured by its logged zones. */
 type SceneTrench = {
     id: string;
+    historical?: boolean;
     source: string;
     layout: string;
     files: string[];
+    /** The ground the channel opens: its centre-line and half its widest width, which the page
+        leaves out of the ground and outlines in ``outline_rgb``. */
+    footprint?: {line: number[][]; half_width_m: number; outline_rgb?: Colour};
+    /** Logged at one chainage only: no line runs through it, so a square pit marks its one
+        logged panel, and it has no length, direction or end of its own. */
+    one_chainage?: boolean;
     start: [number, number, number];
     end: [number, number];
-    length_m: number;
+    length_m: number | null;
     /** The chainage the channel is drawn over: what its log covers. */
     drawn_m: [number, number];
-    azimuth_deg: number;
+    azimuth_deg: number | null;
     depth: TrenchDimension;
     width: TrenchDimension;
     georeference: {status: 'measured' | 'unverified'; position_sd_m: number | null; basis: string; checks: TrenchCheck[]};
-    placement: {fit: string; records_fitted: number; records_off_line: number; rms_m: number};
+    placement: {fit: string; records_fitted: number; records_off_line: number; rms_m: number} | null;
     planes: number;
     intervals: TrenchInterval[];
 };
@@ -381,6 +389,10 @@ type SceneTextured = Partial<SceneMeshRecord> & {
     alpha?: number | null;
     visible_default?: boolean;
     legend?: TexturedLegend;
+    /** A layer of sample markers (licence_scene._markers: four vertices to a marker, in order,
+        around its centre a third of its size above its ground point): the smallest marker's
+        circumradius in metres, which the page grows every marker by far off. */
+    marker_radius_m?: number;
     /** A dug trench's channel: drawn opaque and only from inside, listed under Drilling,
         labelled at its start and picked for its details. */
     trench?: SceneTrench;
@@ -475,6 +487,12 @@ type SceneDrillhole = EvidenceRecord & {
     n1?: number;
     z1?: number;
     depth_m?: number | null;
+    /** A historical hole located on its map whose depth was never recorded: drawn as a post on
+        its collar (its path), nothing below the ground. */
+    collar_only?: boolean;
+    /** The stretches of the hole inside the deposit-hypothesis bodies the view draws
+        (scene_deposits.hole_crossings), each drawn in its body's colour while that body is shown. */
+    deposit_crossings?: SceneDepositCrossing[];
     body?: string;
     part?: number;
     coordinate_mode?: string;
@@ -497,6 +515,23 @@ type SceneDrillhole = EvidenceRecord & {
     /** A hole a drill calculation designed (products/proposed_holes.py). */
     proposal?: SceneProposal;
     logs?: {label: string; unit?: string; intervals?: Record<string, unknown>[]}[];
+};
+
+/** A stretch of a hole inside a deposit-hypothesis body: its depths along the hole, the body by
+    its run's target, its id, its rank among its area's bodies and its leading deposit model, the
+    colour it is drawn in and the body's node, whose visibility it follows. */
+type SceneDepositCrossing = {
+    from_m: number;
+    to_m: number;
+    target: string;
+    body: string;
+    rank: number;
+    ranked: number;
+    area?: string | null;
+    leading_model?: string | null;
+    colour: string;
+    node_id: string;
+    read_by: string;
 };
 
 type SceneBlock = {scope: string; title: string; facts: string; note?: string};
@@ -750,12 +785,15 @@ type DrawableMesh = {
     mode?: number;
     tri?: boolean;
     /** A drill symbol's placement (SceneDrillLogs.GLSL): 1 a tube, or a dotted outline's ribbon
-        widened alike, 2 a core pXRF track. */
+        widened alike, 2 a core pXRF track, 3 an outline on the ground widened and lifted by
+        pixels (a trench's rim). */
     drill?: number;
     uvb?: WebGLBuffer | null;
     /** A tube's radius and the fewest pixels it is drawn across. */
     radius?: number;
     minimum_px?: number;
+    /** How many pixels' worth of metres an outline on the ground is lifted by (drill 3). */
+    lift_px?: number;
     /** A track interval read only by an unconverted instrument, drawn hatched. */
     hatch?: boolean;
 };

@@ -139,7 +139,14 @@ const SceneInspection = (() => {
             ["Candidate", say(p.candidate === "programme" ? "Programme hole" : "Pareto-optimal option")]];
         if (p.value_run) runs.push(["Hole-value run", p.value_run], ["Hole-value rank", format("{0} of {1} candidates", p.hole_value_rank, p.candidates)]);
         const collar: DetailRow[] = [["CRS", `EPSG:${epsg}`], ["Easting", number(hole.e, 2)], ["Northing", number(hole.n, 2)], ["Elevation", number(hole.z, 2, "m")], ...drillBasis(hole)];
-        return {title: hole.id, subtitle: tier === "target" ? "Proposed drill hole" : "Proposed drill hole: not a target", rows, sections: [intervals, {title: "Runs", rows: runs}, {title: "Collar details", rows: collar}]};
+        return {title: hole.id, subtitle: tier === "target" ? "Proposed drill hole" : "Proposed drill hole: not a target", rows, sections: [intervals, ...crossingSections(hole), {title: "Runs", rows: runs}, {title: "Collar details", rows: collar}]};
+    }
+    // Where a hole passes through a deposit-hypothesis body, each stretch with its body and the
+    // colour it is drawn in.
+    function crossingSections(hole: SceneDrillhole): DetailSection[] {
+        if (!hole.deposit_crossings?.length) return [];
+        return [{title: "Inside deposit bodies", open: true, table: {columns: [["interval", "Downhole depth"], ["body", "Body"], ["rank", "Rank"], ["model", "Leading deposit model"], ["colour", "Colour"]],
+            records: hole.deposit_crossings.map(c => ({interval: interval(c), body: c.body, rank: format("{0} of {1} in its area", c.rank, c.ranked), model: c.leading_model ? say(c.leading_model) : say("None"), colour: c.colour}))}}];
     }
 
     // A trench a drill calculation designed: what it tests, how it is laid and dug on the terrain,
@@ -177,7 +184,8 @@ const SceneInspection = (() => {
         if (hole.proposal) return proposalDetails(hole, epsg);
         const proposed=hole.kind==="proposed", history=proposed?null:historicalDetails(hole.historical);
         const local=hole.coordinate_mode==='local_hole';
-        const rows: DetailRow[]=[[local?'Logged display extent':'Depth',number(local?(hole.display_extent_m??hole.depth_m):hole.depth_m,1,"m")],[local?'Local X':'Easting',number(hole.e,2)],[local?'Local Y':'Northing',number(hole.n,2)]];
+        const depth=hole.collar_only?say("Never recorded"):number(local?(hole.display_extent_m??hole.depth_m):hole.depth_m,1,"m");
+        const rows: DetailRow[]=[[local?'Logged display extent':'Depth',depth],[local?'Local X':'Easting',number(hole.e,2)],[local?'Local Y':'Northing',number(hole.n,2)]];
         if(local)rows.push(['Spatial basis',say('Illustrative local metres; no authoritative collar or licence alignment')],['Display extent basis',hole.depth_extent_basis||say('Recorded log coverage, not an end-of-hole declaration')]);
         rows.push(...drillBasis(hole));
         if(proposed) rows.push(["Azimuth",number(hole.azimuth_deg,1,"°")],["Dip",number(hole.dip_deg,1,"°")]);
@@ -194,7 +202,7 @@ const SceneInspection = (() => {
         for(const [key,label] of [["year","Year"],["area","Area"],["occurrence","Occurrence"],["profile","Line"],["picket","Station"]]) if(register[key]!=null&&register[key]!=="") collar.push([label,value(register[key])]);
         const models: DetailSection[]=updated?[hole.model_intervals!.length?{title:"Updated model intervals",open:true,table:{columns:[["model","Model"],["interval","Downhole depth"]],records:hole.model_intervals!.map(r=>({model:value(r.model).replaceAll("_"," "),interval:interval(r)}))}}:{title:"Updated model intervals",rows:[["Above selected threshold",say("None")]]}]:[];
         return {title:hole.id || say("Drill hole"),subtitle:proposed?(hole.stage==='COMMITTED'?'Committed design · Retained drill path':`${hole.stage || "Proposed"} · Planned drill hole`):hole.kind==='current'?'Current drill hole':"Historical drill hole",rows,
-            sections:[...models,...(history?.sections || []),{title:"Collar details",rows:collar},...evidenceSections(hole)]};
+            sections:[...crossingSections(hole),...models,...(history?.sections || []),{title:"Collar details",rows:collar},...evidenceSections(hole)]};
     }
 
     function partRows(part: SceneBodyPart) {
@@ -344,7 +352,7 @@ const SceneInspection = (() => {
 
     // A dug trench: where its log places it, how deep and wide it is drawn and why, how sure its
     // position is, and every interval and attitude as logged.
-    const TRENCH_KINDS: Record<string, string> = {lithology: "Lithology", alteration: "Alteration", mineralisation: "Mineralisation", vein: "Vein", structure: "Structure"};
+    const TRENCH_KINDS: Record<string, string> = {lithology: "Lithology", alteration: "Alteration", mineralisation: "Mineralisation", vein: "Vein", structure: "Structure", zone: "Zone"};
     const TRENCH_WALLS: Record<string, string> = {left: "Left wall", right: "Right wall", both: "Both walls"};
     const STRUCTURE_TYPES: Record<string, string> = {bedding: "Bedding", foliation: "Foliation", fault: "Fault", joint: "Joint", vein: "Vein", dyke: "Dyke", contact: "Contact", undifferentiated: "Undifferentiated"};
     function trenchDimension(item: TrenchDimension) {
@@ -357,11 +365,19 @@ const SceneInspection = (() => {
         const georeference = trench.georeference, sd = georeference.position_sd_m;
         const chainage = (row: TrenchInterval) => row.from_m === row.to_m ? `${number(row.from_m, 2)} m` : `${number(row.from_m, 2)}–${number(row.to_m, 2)} m`;
         const attitude = (row: TrenchInterval) => row.attitude ? `${row.attitude}${row.structure_type ? ` (${say(STRUCTURE_TYPES[row.structure_type] || row.structure_type)})` : ""}` : row.attitude_check ? say(row.attitude_check) : "";
-        const rows: DetailRow[] = [["Length", number(trench.length_m, 2, "m")], ["Chainage drawn", `${number(trench.drawn_m[0], 2)}–${number(trench.drawn_m[1], 2)} m`], ["Azimuth", number(trench.azimuth_deg, 1, "°")],
-            ["Depth", trenchDimension(trench.depth)], ["Width", trenchDimension(trench.width)],
-            ["Georeference", say(georeference.status === "unverified" ? "Unverified: placed by hand from its drawing" : "Measured")],
-            ["Position uncertainty", sd != null ? format("about {0} m", number(sd, 1)) : say("Not estimated: the file records no check point")],
-            ["Planes drawn", String(trench.planes)], ["Source", trench.source], ["Layout", trench.layout]];
+        // A trench logged at one chainage has no line: its details say so in place of a length
+        // and direction it does not have.
+        const placed: DetailRow[] = trench.one_chainage
+            ? [["Logged", format("At one chainage only ({0}–{1} m): no line can be drawn through it, so a square pit marks its logged panel", number(trench.drawn_m[0], 2), number(trench.drawn_m[1], 2))]]
+            : [["Length", number(trench.length_m, 2, "m")], ["Chainage drawn", `${number(trench.drawn_m[0], 2)}–${number(trench.drawn_m[1], 2)} m`], ["Azimuth", number(trench.azimuth_deg, 1, "°")]];
+        // A historical trench is placed by its centre-line, which its details name in place of a
+        // log's georeference, and has no measured plane.
+        const placement: DetailRow[] = trench.historical
+            ? [["Placed by", georeference.basis], ["Position uncertainty", sd != null ? format("about {0} m", number(sd, 1)) : say("Not estimated")]]
+            : [["Georeference", say(georeference.status === "unverified" ? "Unverified: placed by hand from its drawing" : "Measured")],
+                ["Position uncertainty", sd != null ? format("about {0} m", number(sd, 1)) : say("Not estimated: the file records no check point")], ["Planes drawn", String(trench.planes)]];
+        const rows: DetailRow[] = [...placed, ["Depth", trenchDimension(trench.depth)], ["Width", trenchDimension(trench.width)],
+            ...placement, ["Source", trench.source], ["Layout", trench.layout]];
         const intervals: DetailSection = {title: format("Logged intervals ({0})", trench.intervals.length), open: true, table: {
             columns: [["kind", "Record"], ["chainage", "Chainage"], ["code", "Code"], ["name", "Name"], ["intensity", "Intensity"], ["thickness", "Thickness"], ["attitude", "Dip direction/dip"], ["wall", "Wall"], ["description", "Description"], ["source", "Source"]],
             records: trench.intervals.map(row => ({kind: say(TRENCH_KINDS[row.kind]), chainage: chainage(row), code: row.code, name: row.name ?? "—", intensity: row.intensity ?? "—",
@@ -371,7 +387,10 @@ const SceneInspection = (() => {
                 : "{0} m from where the log places chainage {1} m", number(check.recorded_difference_m ?? check.difference_m, 2), number(check.chainage_m, 2))]) : [["Check points", say("None")]]};
         const start: DetailRow[] = [["CRS", `EPSG:${epsg}`], ["Easting", number(trench.start[0], 1, "m")], ["Northing", number(trench.start[1], 1, "m")], ["Elevation", number(trench.start[2], 1, "m")]];
         const end: DetailRow[] = [["Easting", number(trench.end[0], 1, "m")], ["Northing", number(trench.end[1], 1, "m")]];
-        return {title: trench.id, subtitle: "Dug trench", rows, sections: [intervals, checks, {title: "Start", rows: start}, {title: "End", rows: end}, {title: "Files", rows: trench.files.map((file): DetailRow => ["File", file])}]};
+        const files: DetailSection = {title: "Files", rows: trench.files.map((file): DetailRow => ["File", file])};
+        if (trench.one_chainage) return {title: trench.id, subtitle: "Dug trench", rows, sections: [intervals, {title: "Logged panel", rows: start}, files]};
+        if (trench.historical) return {title: trench.id, subtitle: "Historical trench", rows, sections: [intervals, {title: "Start", rows: start}, {title: "End", rows: end}, files]};
+        return {title: trench.id, subtitle: "Dug trench", rows, sections: [intervals, checks, {title: "Start", rows: start}, {title: "End", rows: end}, files]};
     }
 
     function decodeId(pixel: ArrayLike<number>) { return pixel[0] + pixel[1] * 256 + pixel[2] * 65536; }
