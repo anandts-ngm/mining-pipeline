@@ -1,0 +1,186 @@
+# mining-pipeline
+
+The exploration data pipeline for the company's mineral licences. It takes field and survey
+data (magnetics, IP, radiometrics, satellite scenes, terrain, pXRF, assays, drill holes,
+geology), processes each kind with a registered scientific operation, and builds the
+products the geologists and management use: packages with QGIS projects and PDFs, drill
+calculations with ranked holes, deposit hypotheses and their value, and a 3-D view of each
+licence published to the company site.
+
+One engine serves every licence; what sets a licence apart (its data, areas, surveys and
+settings) is in its configuration.
+
+## Requirements
+
+- Windows 11 (the laptop, the workstation and CI all run Windows; most of the code also runs
+  elsewhere, but only Windows is tested end to end).
+- Python 3.14, managed with [uv](https://docs.astral.sh/uv/).
+- Node.js, only to compile the 3-D viewer's TypeScript.
+
+## Setup
+
+```text
+uv sync --locked --all-extras
+npm ci --ignore-scripts
+```
+
+`uv sync` installs the package and its pinned dependencies into `.venv` and puts the
+`mining-pipeline` command there. The extras add the inversions (SimPEG), the 3-D rendering
+(PyVista/VTK), the satellite readers and an optional GPU path; `--all-extras` is what CI uses.
+
+## How it works
+
+**Operations.** Each kind of processing is a registered operation named `domain.operation`,
+filed under the exploration phase it belongs to. `mining-pipeline list` prints them all. They
+include:
+
+| Area | Operations |
+|---|---|
+| Remote sensing and terrain | `terrain.process`, `remote-sensing.process`, `remote-sensing.review`, `remote-sensing.package`, `interpretation.mineral-systems`, `interpretation.geological-mapping` |
+| Geophysics | `magnetics.process`, `magnetics.package`, `ip.process`, `ip.package`, `ip.volume-package`, `radiometrics.process` |
+| Geochemistry and geology | `pxrf.process`, `assays.process`, `geochemistry.package`, `geology.package`, `interpretation.geochemical-zonation` |
+| Drilling | `drilling.database`, `drilling.calculate`, `drilling.hole-value`, `drilling.package`, `drilling.trench-package`, `drilling.model-check`, `drilling.deposit-check` |
+| Interpretation and value | `interpretation.deposit-hypotheses`, `interpretation.deposit-value`, `interpretation.deposit-maps`, `interpretation.area-ranking`, `interpretation.body-inventory`, `interpretation.line-sheets` |
+| Deliverables | `interpretation.scene` (the 3-D view), `interpretation.licence-project` (the licence's QGIS project) |
+
+**Sealed runs.** Every operation runs as a run with its own id. A run records the hash of
+every input it read, the commit and environment of the code that made it, and its products;
+once it finishes it is sealed and never changed. A later run that reads it binds it by id and
+hash, so a result can always be traced back to the exact data and code behind it. A run
+folder holds:
+
+```text
+<work root>/<licence>/work/runs/<run id>/
+    run_manifest.json        inputs, code identity, settings, status
+    phases/<phase>/scientific/   the products
+    logs/                    what the run said while it ran
+    consumers/               a note from every run that reads this one
+```
+
+**Chains.** A chain is a JSON list of runs to make one after another, each step naming the
+runs or earlier steps it reads. `mining-pipeline chain run` freezes the code at a commit into
+a snapshot, waits for enough free memory before each step, records every step's state, and
+can be started detached to run overnight. A step not selected with `--only` stands for its
+latest successful run, so a chain can be resumed or partly rerun. `mining-pipeline update`
+writes the chain that reruns everything a change reaches.
+
+**The processing standard.** `config/methodology/processing_standard.json` holds the default
+of every scientific setting, each with its published basis, or labelled as a judgement where
+no published value exists. A licence's specification may change a setting only to a value of
+its own, never restate the standard's, so the standard stays the one place a default lives.
+
+## Configuration
+
+Only `config/methodology/` is tracked: the processing standard, the deposit and
+grade-tonnage models, mine economics and the other shared tables. Each licence's own
+configuration (`config/areas/`, `config/drilling/`, `config/geophysics/` and the rest, with
+paths to its data) is kept on the machines that process it and is never committed. A fresh
+clone therefore runs the tests and the shared code but no licence; tests that need a
+licence's configuration skip and say why.
+
+A licence configuration finds its folders from its own settings or from these environment
+variables:
+
+| Variable | Meaning |
+|---|---|
+| `MINING_PIPELINE_WORK_ROOT` | Root under which each licence keeps its runs and caches |
+| `MINING_PIPELINE_RAW_ROOT` | The licence's raw data archive |
+| `MINING_PIPELINE_OUTPUT_ROOT` | Where current outputs are written |
+| `MINING_PIPELINE_LOCAL_CONFIG` | A local overlay merged over the area configuration |
+
+**Data intake** takes text and numeric files only: spreadsheets, CSV and text exports,
+instrument files, GIS vector layers and numeric rasters. PDFs, photographs, scans and drawings
+are not processed, because they are made from the numbers.
+
+## Common commands
+
+```text
+mining-pipeline list                                      operations and phases
+mining-pipeline validate --config config/areas/<licence>.json
+mining-pipeline run --config <area config> --workflow <domain.operation> --spec <spec> --dry-run
+mining-pipeline run --config <area config> --workflow <domain.operation> --spec <spec>
+mining-pipeline inspect <run id> --config <area config>
+mining-pipeline chain run <chain.json> [--only "drill-*,scene"] [--dry-run] [--detach]
+mining-pipeline update <licence> --tag <tag> --changed <step or run>
+mining-pipeline runs prune <work roots>                    list; delete only with --delete
+mining-pipeline runs locks <work roots>
+mining-pipeline site publish <run folder>                 a 3-D view to the site
+mining-pipeline site documents <licence, e.g. nudengiin-khar>   its QGIS project and PDFs
+mining-pipeline site status
+mining-pipeline intake ...                                received files into a raw archive
+mining-pipeline satellite ...                             find and register satellite scenes
+```
+
+Each command has `--help`.
+
+A licence's final deliverables (its licence project, 3-D view, packages and the study runs
+they draw on) are listed in `config/deliverables/<licence>.json`; `runs prune` keeps them.
+
+## The 3-D viewer
+
+The viewer is TypeScript in `src/mining_pipeline/products/viewer/`. Edit only the `.ts`
+files, then compile and commit the `.js` beside each one:
+
+```text
+npm run typecheck
+npm run build
+```
+
+CI fails when a `.js` does not match its `.ts`. Every word the view shows has a Mongolian
+entry: the page's own words in `scene_i18n.ts` and a licence's names in its scene
+configuration's `translations`.
+
+## Checks
+
+```text
+uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
+uv run --no-sync ty check
+uv run --no-sync python -m pytest -n 8
+```
+
+On a machine that is running a long inversion, use at most `-n 2` and one suite at a time,
+so the tests do not take the memory the inversion needs.
+
+CI runs on both remotes. GitLab CI runs on the workstation's own runner: every push gets the
+quick checks (lock, dependency audit, lint, format, types and the viewer), and the full
+suite, the wheel and the dependency floor run nightly or when started by hand. GitHub
+Actions run when GitHub is pushed.
+
+## Repository layout
+
+```text
+src/mining_pipeline/
+    cli.py, cli_*.py     the mining-pipeline command
+    config.py            area configuration and its folders
+    core/                the science: magnetics, ip, radiometrics, remote_sensing, terrain,
+                         geochemistry, geology, drilling, interpretation, economics, ...
+    engine/              operations, the sealed-run lifecycle, chains, storage, publishing
+    products/            packages, figures, QGIS projects, the 3-D scene and viewer
+config/methodology/      the processing standard and shared scientific tables
+tests/                   the test suite
+tools/git-publish        the publishing script (below)
+BACKLOG.md               planned work, open items and known gaps, by area
+```
+
+## Publishing
+
+The repository has two remotes that do not share commits. GitLab
+(`net-mining-group/mining-engine`) is where the work is shared; each publish adds one
+snapshot commit made from `main`, so GitLab's hashes never match local ones. GitHub holds the
+full history and is updated about once a month.
+
+```text
+git publish --dry-run     show what would be published
+git publish               committed main to GitLab
+git publish --github      GitHub, then GitLab
+```
+
+`git publish` is `tools/git-publish`, installed on the path. It refuses to publish a
+local-only file. Never push to the GitLab remote directly, and never force-push either
+remote.
+
+## Open work
+
+`BACKLOG.md` lists the planned work, the open items and the known gaps of each area. An item
+is added when it is found and removed in the change that resolves it.
