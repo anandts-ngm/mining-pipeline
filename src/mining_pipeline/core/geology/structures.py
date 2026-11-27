@@ -592,6 +592,7 @@ def _trench_planes(spec: StructureSpec, base: Path, epsg: int):
                 "refused": [item for item in read.refused if item["source"] == source.title],
                 "trenches": [trench.trench_id for trench in own],
                 "not_placed": record["not_placed"],
+                "one_chainage": record["one_chainage"],
                 "kept": int(typed.sum()),
                 "undeclared_type_values": dict(sorted(Counter(frame.loc[~typed, "code"]).items())),
                 "georeference": source.georeference,

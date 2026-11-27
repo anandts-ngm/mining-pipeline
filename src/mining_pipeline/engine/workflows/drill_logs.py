@@ -50,19 +50,28 @@ class MeasuredHole(BaseModel):
     e: float
     n: float
     z: float
-    depth_m: float = Field(gt=0)
+    depth_m: float | None = Field(default=None, gt=0)
     position_basis: str = Field(min_length=1)
     elevation_basis: str = Field(min_length=1)
     survey_record: str = Field(min_length=1)
     path_basis: str = ""
     azimuth_reference: Literal["grid"] = "grid"
-    surveys: list[SurveyStation] = Field(min_length=1)
+    surveys: list[SurveyStation] = Field(default_factory=list)
     #: The sub-area of the licence a licence view lists the hole under; none where no single area
     #: holds its collar or the view has no areas.
     area: str | None = None
+    #: A historical hole located but never given a depth: it has a collar and no path, and the
+    #: page marks the collar (``drill_style.drillhole_path``).
+    collar_only: Literal[True] | None = None
 
     @model_validator(mode="after")
     def survey_depths(self):
+        if self.collar_only:
+            if self.depth_m is not None or self.surveys or self.kind != "historical":
+                raise ValueError("a collar-only hole is historical and has no depth or survey")
+            return self
+        if self.depth_m is None or not self.surveys:
+            raise ValueError("a measured hole needs its depth and at least one survey station")
         if any(station.depth_m > self.depth_m for station in self.surveys):
             raise ValueError("survey station exceeds recorded hole depth")
         return self

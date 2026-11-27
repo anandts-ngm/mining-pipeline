@@ -226,6 +226,50 @@ def test_wall_panel_returns_are_merged_and_a_lettered_chainage_is_a_leg_of_its_o
     assert read.sources[0]["versions_replaced"] >= 1
 
 
+def test_a_trench_logged_at_one_chainage_is_marked_where_its_panels_lie(tmp_path):
+    """Panels at one chainage give no line, so the trench is not placed on one but marked at
+    their mean position with its log; one with panels at two chainages is placed as before."""
+
+    from mining_pipeline.core.geology.trench_logs import read_trench_logs
+
+    frame = logs.Frame((686_000.0, 5_452_000.0), 90.0, 1.3)
+    logs.wall_panel_return(tmp_path / "a.gpkg", frame, 32649, trench="TR26-T1", panels=range(0, 4))
+    logs.wall_panel_return(
+        tmp_path / "b.gpkg", frame, 32649, trench="TR26-T2", panels=range(7, 8), spots={7: "GRN"}
+    )
+    # Two panels 1 m apart in chainage but 2 km apart on the ground: neither can be told the
+    # one saved elsewhere, so the trench is neither placed nor marked.
+    far = logs.Frame((688_000.0, 5_452_000.0), 90.0, 1.3)
+    logs.wall_panel_return(tmp_path / "c.gpkg", frame, 32649, trench="TR26-T3", panels=range(1, 2))
+    logs.wall_panel_return(tmp_path / "d.gpkg", far, 32649, trench="TR26-T3", panels=range(2, 3))
+    source = _source(tmp_path, glob="*.gpkg", georeference="measured")
+    read = read_trench_logs([source], tmp_path, 32649)
+    assert [trench.trench_id for trench in read.trenches] == ["TR26-T1"]
+    (refused,) = read.sources[0]["not_placed"]
+    assert refused["trench_id"] == "TR26-T3"
+    assert (
+        "2 positioned panels over about 2 m of chainage lie up to 2,001 m apart"
+        in (refused["reason"])
+    )
+    (marked,) = read.marked
+    assert marked.trench_id == "TR26-T2" and marked.chainage_m == (7.0, 8.0)
+    assert marked.point == pytest.approx(frame.at(7.5))
+    assert marked.intervals.loc[marked.intervals["kind"].eq("lithology"), "code"].tolist() == [
+        "GRN"
+    ]
+    assert marked.stretches["depth_m"].tolist() == [2.0]
+    assert marked.georeference["position_sd_m"] == 5.0 and marked.georeference["checks"] == []
+    (record,) = read.sources
+    assert record["trenches"] == 1
+    assert record["one_chainage"] == [
+        {
+            "trench_id": "TR26-T2",
+            "chainage_m": [7.0, 8.0],
+            "point": [round(value, 2) for value in frame.at(7.5)],
+        }
+    ]
+
+
 def test_measured_planes_name_each_reading_once_in_grid_north(tmp_path):
     """A structural point that repeats a vein's own reading is that vein; a reading with no
     attitude is no plane; magnetic azimuths are turned by the declination less the grid's

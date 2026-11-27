@@ -10,9 +10,22 @@ import numpy as np
 from mining_pipeline.core.drilling.interval_logs import hole_positions
 from mining_pipeline.products import color_ramps
 
+#: How tall the post marking a collar-only hole stands, in the trace radii of the view's holes.
+COLLAR_POST_RADII = 5.0
+COLLAR_POST_BASIS = (
+    "No trace: the hole's depth was never recorded, so nothing is drawn below the ground. A post "
+    "stands on its collar to mark it; its height is a display symbol, not a measurement."
+)
 
-def drillhole_path(hole: dict) -> dict | None:
-    """Use supported surveyed paths or explicit collar/toe coordinates without inventing positions."""
+
+def drillhole_path(hole: dict, *, post_m: float | None = None) -> dict | None:
+    """Use supported surveyed paths or explicit collar/toe coordinates without inventing positions.
+
+    A collar-only hole (``collar_only``) has no path below the ground. Given ``post_m`` it is
+    drawn as a post that tall standing on its collar, so the page draws, names and picks it as
+    any hole; without, it has no path."""
+    if hole.get("collar_only"):
+        return _collar_post(hole, post_m)
     keys = ("e", "n", "z", "depth_m")
     if not all(
         isinstance(hole.get(key), Real) and not isinstance(hole[key], bool | np.bool_)
@@ -66,6 +79,21 @@ def drillhole_path(hole: dict) -> dict | None:
     }
 
 
+def _collar_post(hole: dict, post_m: float | None) -> dict | None:
+    try:
+        collar = np.asarray([hole.get(key) for key in ("e", "n", "z")], dtype=float)
+    except TypeError, ValueError:
+        return None
+    if post_m is None or not post_m > 0 or not np.isfinite(collar).all():
+        return None
+    return {
+        "points": [collar.tolist(), (collar + [0.0, 0.0, post_m]).tolist()],
+        "depths_m": [0.0, 0.0],
+        "path_basis": COLLAR_POST_BASIS,
+        "geometry_authority": "display_only",
+    }
+
+
 def drillhole_style(scene: dict) -> dict:
     """Size symbols from drill support, independently of terrain or model extents."""
     lengths = []
@@ -86,6 +114,7 @@ def drillhole_style(scene: dict) -> dict:
         "radius_m": radius,
         "interval_radius_m": radius * 1.04,
         "point_radius_m": radius * 1.25,
+        "collar_post_m": radius * COLLAR_POST_RADII,
         "tube_sides": 24,
         "sphere_theta_resolution": 16,
         "sphere_phi_resolution": 12,

@@ -139,6 +139,7 @@ def execute(
     pxrf_run: Path | None = None,
     model_check_run: Path | None = None,
     drill_specs: Sequence[Path] = (),
+    historical_spec: Path | None = None,
     trenches: Path | None = None,
     trench_tables: Sequence[Path] = (),
     satellite_run: Path | None = None,
@@ -152,8 +153,15 @@ def execute(
 ) -> dict[str, Any]:
     """Draw the given sealed runs (their scientific folders) into one view in ``output``.
 
+    ``historical_spec`` is a specification whose ``historical`` block
+    (``historical_check.HistoricalHoles``, the one ``drilling.deposit-check`` reads) names a
+    register of record and the drill specifications that place its holes: every hole of that
+    register is drawn from it, placed as the deposit check places it
+    (``licence_scene.register_holes``), and one no placement locates is listed as not drawn.
     ``drill_specs`` are drilling specifications whose historical holes and trench centre-lines
-    are drawn where each places them (the first given wins a hole or trench two of them read);
+    are drawn where each places them (the first given wins a hole or trench two of them read),
+    the holes of a register of record left to it; a hole located but never given a depth is
+    drawn as its collar only.
     ``trenches`` is an end-point table of further trenches and ``trench_tables`` the folders of
     trench interval tables their logged zones are read from. ``drill_runs`` are finished drill
     calculations whose designed holes are drawn as proposed holes, and ``hole_value_runs`` the
@@ -255,11 +263,26 @@ def execute(
     dug = _dug_trenches(spec, base, ground_mesh, areas)
     textured += dug["layers"]
     history_notes: list[str] = []
+    register = _register_holes(historical_spec, spec.epsg, terrain)
     supports = [
         read_specification_holes(path, epsg=spec.epsg, terrain=terrain, notes=history_notes)
         for path in drill_specs
     ]
-    historical, historical_logs, origin = licence_scene.historical_holes(supports)
+    historical, historical_logs, origin = licence_scene.historical_holes(
+        supports, held=register["held"] if register else frozenset()
+    )
+    if register:
+        historical = register["holes"] + historical
+        historical_logs = register["logs"] + historical_logs
+        origin = {**register["origin"], **origin}
+    if register:
+        register["unlisted_on_maps"] = _unlisted_on_maps(register, historical, extent)
+    collars_only = [hole["id"] for hole in historical if hole.get("collar_only")]
+    # A collar-only hole's reading says it was not used, which is true of the drill calculation
+    # that read it; the view draws it, and its facts say how.
+    history_notes = _without_depthless_notes(
+        [*(register["notes"] if register else []), *history_notes], collars_only
+    )
     proposed, proposals = proposed_holes(
         drill_runs, hole_value_runs, epsg=spec.epsg, areas=areas, terrain=terrain
     )
@@ -289,13 +312,29 @@ def execute(
     title = spec.title or f"{spec.project}: 3-D view"
     notes = _notes(
         terrain_path,
-        historical=bool(historical),
+        historical=any(
+            not hole.get("collar_only") and hole["id"] not in (register or {}).get("origin", {})
+            for hole in historical
+        ),
+        register=register["register"] if register and register["origin"] else None,
+        collars_only=bool(collars_only),
         trenches=bool(drawn_trenches),
         remote=satellite_run is not None or mineral_systems_run is not None,
         zonation=zonation_run is not None,
         deposit_maps=deposit_maps_run is not None,
         hillshade=hillshade,
     )
+    notes += [
+        f"Historical hole {hole} is in the register of record but is not drawn, since no "
+        "placement locates it; Scene_Facts.json gives the reason."
+        for hole in (register["not_placed"] if register else {})
+    ]
+    notes += [
+        f"Historical hole {hole} is on the historical maps but is not drawn, since no placement "
+        "lists it and no drilling specification's extent holds it; Scene_Facts.json gives the "
+        "reason."
+        for hole in (register["unlisted_on_maps"] if register else {})
+    ]
     notes += _proposal_notes(proposed, proposals, planned_runs) + models["notes"]
     notes += dug["notes"]
     layers: dict[str, Any] = {
@@ -395,7 +434,13 @@ def execute(
         "natural_colour": natural["selection"] if natural is not None else None,
         **models["facts"],
         "historical": _historical_facts(
-            drill_specs, historical, origin, drawn_trenches, trenches, history_notes
+            drill_specs,
+            historical,
+            origin,
+            drawn_trenches,
+            trenches,
+            history_notes,
+            register,
         ),
         "layers": {
             "shells": len(shells),
@@ -411,11 +456,13 @@ def execute(
             "holes": holes,
             "log_channels": channels,
             "pxrf_tracks": pxrf,
-            "historical_holes": len(historical),
+            "historical_holes": len(historical) - len(collars_only),
+            "historical_collars_without_depth": len(collars_only),
             "proposed_holes": len(proposed),
             "proposed_trenches": len(planned),
             "trenches": len(drawn_trenches),
-            "dug_trenches": len(dug["layers"]),
+            "dug_trenches": len(dug["layers"]) - len((dug["facts"] or {}).get("one_chainage", [])),
+            "dug_trenches_one_chainage": len((dug["facts"] or {}).get("one_chainage", [])),
             "remote_sensing_drapes": sum(
                 str(drape.get("group", "")).startswith(("Satellite", "Mineral systems"))
                 for drape in drapes
@@ -426,21 +473,98 @@ def execute(
     return facts
 
 
-def _historical_facts(drill_specs, historical, origin, drawn_trenches, trenches, notes) -> dict:
-    """What the view records of the drilled history it drew: the specifications read, the holes
-    by specification, the trenches and their table, and the notes."""
+def _historical_facts(
+    drill_specs, historical, origin, drawn_trenches, trenches, notes, register=None
+) -> dict:
+    """What the view records of the drilled history it drew: the register of record and what
+    became of its holes, the specifications read, the holes drawn on a path by the specification
+    that placed each, those drawn as their collars only, the trenches and their table, and the
+    notes."""
 
+    traced = [hole["id"] for hole in historical if not hole.get("collar_only")]
+    collars = [hole["id"] for hole in historical if hole.get("collar_only")]
+    record = None
+    if register is not None:
+        drawn = register["origin"]
+        record = {
+            "specification": register["specification"],
+            "register_workbook": register["register"],
+            "holes": sum(hole not in collars for hole in drawn),
+            "collars_without_depth": [hole for hole in collars if hole in drawn],
+            "not_placed": register["not_placed"],
+            "unlisted_on_maps": register["unlisted_on_maps"],
+        }
     return {
+        "register_of_record": record,
         "specifications": [Path(path).name for path in drill_specs],
-        "holes": len(historical),
+        "holes": len(traced),
         "holes_by_specification": {
-            name: sum(value == name for value in origin.values())
-            for name in dict.fromkeys(origin.values())
+            name: sum(origin[hole] == name for hole in traced)
+            for name in dict.fromkeys(origin[hole] for hole in traced)
         },
+        "collars_without_depth": {hole: origin[hole] for hole in collars},
         "trenches": [trench["id"] for trench in drawn_trenches],
         "trench_table": Path(trenches).name if trenches is not None else None,
         "notes": notes,
     }
+
+
+def _register_holes(path: Path | None, epsg: int, terrain) -> dict[str, Any] | None:
+    """The holes of the register of record that ``path``'s ``historical`` block names
+    (``licence_scene.register_holes``), with the specification's and register's names, the hole
+    ids the drill specifications leave to it (``held``: every hole the register holds or the
+    block draws) and the placements' reading notes; ``None`` without ``path``."""
+
+    if path is None:
+        return None
+    from mining_pipeline.core.drilling.historical_check import HistoricalHoles, place_historical
+    from mining_pipeline.products import licence_scene
+    from mining_pipeline.strict_json import load_json
+
+    path = Path(path).resolve()
+    document = load_json(path)
+    block = document.get("historical") if isinstance(document, dict) else None
+    if not isinstance(block, dict):
+        raise ValueError(
+            f"{path.name} declares no historical block to draw the register of record from"
+        )
+    declared = HistoricalHoles.model_validate(block)
+    placed = place_historical(declared, base=path.parent, epsg=epsg)
+    drawn = licence_scene.register_holes(placed, declared.rock_units, terrain)
+    return {
+        **drawn,
+        "specification": path.name,
+        "register": placed.register.name,
+        "held": frozenset(placed.registered | set(drawn["origin"])),
+        "notes": placed.notes,
+    }
+
+
+def _unlisted_on_maps(register: dict[str, Any], historical: Sequence[dict], extent) -> dict:
+    """The holes inside the view's ``extent`` that a placement locates on its maps or field
+    fixes but that no placement lists and no drill specification draws, each with why: a
+    placement stands only the holes it lists, since each map sheet has an offset of its own, so
+    such a hole waits for the register of record's placements to name it."""
+
+    west, south, east, north = extent
+    drawn = {hole["id"] for hole in historical} | set(register["not_placed"])
+    return {
+        hole: f"{source} locates it on its maps, but no placement lists it and no drilling "
+        "specification's extent holds it"
+        for hole, (source, easting, northing) in sorted(register["located"].items())
+        if hole not in drawn and west <= easting <= east and south <= northing <= north
+    }
+
+
+def _without_depthless_notes(notes: Sequence[str], collars: Sequence[str]) -> list[str]:
+    """``notes`` without a reading's note that one of ``collars``, drawn as its collar only, was
+    not used for want of a depth (``hole_evidence.depthless_note``), whichever specification's
+    name heads the note."""
+
+    from mining_pipeline.core.drilling.hole_evidence import depthless_note
+
+    said = tuple(depthless_note(hole) for hole in collars)
+    return [note for note in notes if not note.endswith(said)] if said else list(notes)
 
 
 def _ground_images(drapes) -> list[dict]:
@@ -473,6 +597,8 @@ def _notes(
     *,
     historical: bool,
     trenches: bool,
+    register: str | None = None,
+    collars_only: bool = False,
     remote: bool,
     zonation: bool,
     deposit_maps: bool = False,
@@ -530,11 +656,26 @@ def _notes(
         "lines are fitted on their own on the one resistivity, and their shells are named by "
         "those lines and drawn at their own levels.",
     ]
+    if register is not None:
+        notes.append(
+            f"The historical holes of the register of record, {register}, each stand where the "
+            "drilling specification its placement names places it, on the nominal straight path "
+            "that specification's calculation spreads its plausible positions around, collared "
+            "on the view's terrain; their logs are the register's descriptions, each classed "
+            "into the first rock unit whose word it holds, and their register analyses are "
+            "shown in ppm."
+        )
     if historical:
         notes.append(
             "Historical holes stand where their area's drilling specification places them, on "
             "the nominal straight path its calculation spreads their plausible positions around, "
             "collared on the view's terrain; their register analyses are shown in ppm."
+        )
+    if collars_only:
+        notes.append(
+            "A historical hole located on its map whose depth was never recorded is drawn as its "
+            "collar only: a short post standing on the ground at the collar, named as any hole, "
+            "with nothing drawn below the ground."
         )
     if trenches:
         notes.append(
@@ -1055,9 +1196,12 @@ def _dug_trenches(spec: SceneSpec, base: Path, terrain, areas) -> dict[str, Any]
         mapped_colours=mapped,
         depth_m=dimensions.depth_m,
         width_m=dimensions.width_m,
+        marked=read.marked,
     )
     basis = processing_standard()["operations"]["interpretation.scene"]["basis"]
     notes = [dug_trenches.DUG_TRENCH_NOTE] if layers else []
+    if any(item.get("one_chainage") and item["drawn"] for item in drawn):
+        notes.append(dug_trenches.ONE_CHAINAGE_NOTE)
     notes += [
         f"Trench log {item['file']} could not be read and is not drawn; Scene_Facts.json gives "
         "the reason."
@@ -1074,6 +1218,9 @@ def _dug_trenches(spec: SceneSpec, base: Path, terrain, areas) -> dict[str, Any]
         "sources": read.sources,
         "refused": read.refused,
         "trenches": drawn,
+        "one_chainage": [
+            item["id"] for item in drawn if item.get("one_chainage") and item["drawn"]
+        ],
         "default_dimensions": dimensions.model_dump(),
         "default_basis": {
             key: spec.standard_exceptions.get(f"trench_dimensions.{key}")

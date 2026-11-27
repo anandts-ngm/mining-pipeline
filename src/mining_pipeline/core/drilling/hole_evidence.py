@@ -50,6 +50,7 @@ from mining_pipeline.core.spatial.control_correction import (
 from mining_pipeline.strict_json import finite_or_none
 
 __all__ = [
+    "DEPTHLESS_COLUMNS",
     "CollarSource",
     "CorePXRFSource",
     "HoleEvidence",
@@ -60,6 +61,7 @@ __all__ = [
     "composite_columns",
     "core_pxrf_analyses",
     "core_pxrf_sources",
+    "depthless_note",
     "map_error",
     "method_precedence",
     "no_hole_evidence",
@@ -75,6 +77,24 @@ NO_DRILLING = (
     "No drilled interval calibrates or tests a source, so every source's reliability stands "
     "as declared, and nothing is held out."
 )
+
+#: Columns of :attr:`HoleEvidence.depthless`, one row per located hole with no recorded depth.
+DEPTHLESS_COLUMNS = [
+    "hole_id",
+    "easting",
+    "northing",
+    "sd_easting_m",
+    "sd_northing_m",
+    "position_source",
+    "position_basis",
+]
+
+
+def depthless_note(hole: str) -> str:
+    """The note a reading makes of a historical hole it locates but has no depth of."""
+
+    return f"{hole}: located but no recorded depth; not used"
+
 
 #: ``position_source`` of a historical hole no collar source located.
 CORRECTED_MAP_POSITION = "corrected map position"
@@ -314,6 +334,10 @@ class HoleEvidence:
 
     ``core_pxrf`` is the recent holes' core pXRF per instrument, the relation between the
     instruments and the one series per hole the analyses take their core pXRF from.
+
+    ``depthless`` lists the historical holes located inside the bounds whose depth no register,
+    map or sample records (:data:`DEPTHLESS_COLUMNS`). No calculation can use a hole of unknown
+    length, so none is among ``records``; a view still marks where each was collared.
     """
 
     records: list[dict[str, Any]]
@@ -325,6 +349,9 @@ class HoleEvidence:
     summary: dict[str, Any] = field(default_factory=dict)
     set_aside: pd.DataFrame = field(default_factory=pd.DataFrame)
     core_pxrf: CorePXRF | None = None
+    depthless: pd.DataFrame = field(
+        default_factory=lambda: pd.DataFrame(columns=list(DEPTHLESS_COLUMNS))
+    )
 
     def positions(self) -> dict[str, HolePosition]:
         return {record["position"].hole_id: record["position"] for record in self.records}
@@ -807,7 +834,7 @@ def read_hole_evidence(
         float(deviation_spec["sd_dip_deg_per_100m"]),
     )
     unmapped_source = UNCORRECTED_MAP_POSITION if correction is None else CORRECTED_MAP_POSITION
-    hole_rows, records, undeclared = [], [], []
+    hole_rows, records, undeclared, depthless = [], [], [], []
     for hole, (x, y, sd_e, sd_n, basis, shared) in sorted(positions.items()):
         if not (x0 <= x <= x1 and y0 <= y <= y1):
             continue
@@ -816,7 +843,18 @@ def read_hole_evidence(
             sample_ends = samples.loc[samples.hole_id == hole, "to_m"]
             length = float(sample_ends.max()) if len(sample_ends) else float("nan")
         if not (math.isfinite(length) and length > 0):
-            notes.append(f"{hole}: located but no recorded depth; not used")
+            notes.append(depthless_note(hole))
+            depthless.append(
+                {
+                    "hole_id": hole,
+                    "easting": x,
+                    "northing": y,
+                    "sd_easting_m": sd_e,
+                    "sd_northing_m": sd_n,
+                    "position_source": placed_by.get(hole, unmapped_source),
+                    "position_basis": basis,
+                }
+            )
             continue
         # A map position's uncertainty that only a declaration could give is needed only for
         # the holes the run uses, so a hole outside the extent never asks for one.
@@ -986,6 +1024,7 @@ def read_hole_evidence(
         summary=summary,
         set_aside=pd.concat([set_aside, withheld], ignore_index=True),
         core_pxrf=core,
+        depthless=_table(depthless, DEPTHLESS_COLUMNS),
     )
 
 

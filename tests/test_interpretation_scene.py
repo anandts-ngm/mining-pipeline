@@ -859,6 +859,211 @@ def test_historical_holes_and_trenches_stand_where_their_specification_places_th
     assert "Historical trenches" in page and "crush zone" in page and "quartz vein" in page
 
 
+def _map_hole(
+    drill: Path, number: int, offset: tuple[float, float], depth: float | None = None
+) -> None:
+    """Add a hole to the test specifications' map-position table, which their register does
+    not hold, at ``depth`` (none recorded without)."""
+
+    table = drill / "inputs" / "map_positions.csv"
+    rows = pd.read_csv(table)
+    x0, y0 = WEST + 300.0, SOUTH + 300.0
+    extra = {
+        "hole_id": f"DH-3694-{number}",
+        "easting": x0 + offset[0],
+        "northing": y0 + offset[1],
+        "depth": depth,
+    }
+    pd.concat([rows, pd.DataFrame([extra])], ignore_index=True).to_csv(table, index=False)
+
+
+def _register_of_record(tmp_path: Path, placement: Path) -> Path:
+    """A specification whose ``historical`` block names a register of record, as the deposit
+    check's does: DH-3694-1 and -7 (logged and assayed), -8 (listed, but no map or field fix
+    places it) and -6 (in the register, listed by no placement), placed by ``placement``."""
+
+    from tests.helpers.historical import write_register
+
+    write_register(
+        tmp_path / "register_of_record.xlsx",
+        [("DH-3694-1", 60.0), ("DH-3694-6", 30.0), ("DH-3694-7", 57.6), ("DH-3694-8", 40.0)],
+        [
+            ("DH-3694-1", 0.0, 2.0, "Песчано-дресвянистые отложения"),
+            ("DH-3694-1", 2.0, 60.0, "Выветрелые гранодиориты"),
+            ("DH-3694-7", 0.0, 57.6, "Брекчия дробления"),
+        ],
+        [{"hole_id": "DH-3694-1", "from_m": 20.0, "to_m": 22.0, "cu_pct": 0.12}],
+    )
+    path = tmp_path / "check.json"
+    path.write_text(
+        json.dumps(
+            {
+                "historical": {
+                    "register_workbook": "register_of_record.xlsx",
+                    "placements": [
+                        {
+                            "drill_spec": placement.relative_to(tmp_path).as_posix(),
+                            "holes": ["DH-3694-1", "DH-3694-7", "DH-3694-8"],
+                            "basis": "the test sheet",
+                        }
+                    ],
+                    "analyses": {
+                        "composite_length_m": 2.0,
+                        "minimum_coverage": 0.5,
+                        "elements": {
+                            "Cu": {
+                                "unit": "%",
+                                "columns": [
+                                    {
+                                        "column": "cu_pct",
+                                        "method": "historical spectral",
+                                        "method_weight": 0.5,
+                                    }
+                                ],
+                            }
+                        },
+                        "verification_tiers": {
+                            "default": 0.85,
+                            "checked_tokens": [],
+                            "withheld_tokens": [],
+                            "notes": [],
+                        },
+                    },
+                    "rock_units": {
+                        "units": [
+                            {"name": "cover", "tokens": ["отложени"], "host": None},
+                            {
+                                "name": "granodiorite",
+                                "tokens": ["гранодиорит"],
+                                "host": "felsic_intrusive",
+                                "intrusive": True,
+                            },
+                        ],
+                        "basis": "test",
+                    },
+                    "basis": "the test register of record",
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_a_register_of_record_draws_its_holes_and_says_which_it_cannot_place(tmp_path):
+    """The register of record's holes stand where their placement puts them, ahead of the drill
+    specifications' own reading of them; the drill specifications draw the holes it does not
+    hold. A hole it holds but nothing places is noted and not drawn, a located hole of no
+    recorded depth is drawn as its collar only, and a hole on the maps that no placement lists
+    and no drill specification's extent holds is noted as not drawn."""
+
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+
+    spec = _spec(tmp_path)
+    west, whole = _area_specifications(tmp_path)
+    _map_hole(tmp_path / "drill", 5, (70.0, 20.0))
+    _map_hole(tmp_path / "drill", 10, (400.0, 400.0), depth=50.0)
+    check = _register_of_record(tmp_path, whole)
+
+    facts = execute(spec, tmp_path / "out", historical_spec=check, drill_specs=[west, whole])
+
+    history = facts["historical"]
+    assert history["register_of_record"] == {
+        "specification": "check.json",
+        "register_workbook": "register_of_record.xlsx",
+        "holes": 2,
+        "collars_without_depth": [],
+        "not_placed": {
+            "DH-3694-8": "whole.json gives it no map position or field fix",
+            "DH-3694-6": "no placement lists it (in register_of_record.xlsx)",
+        },
+        "unlisted_on_maps": {
+            "DH-3694-10": "whole.json locates it on its maps, but no placement lists it and no "
+            "drilling specification's extent holds it"
+        },
+    }
+    # West reads DH-3694-1 and -7 first, but the register of record places them; the drill
+    # specifications draw the map's own holes.
+    assert history["holes_by_specification"] == {"whole.json": 4, "west.json": 1}
+    assert history["collars_without_depth"] == {"DH-3694-5": "whole.json"}
+    assert not any("DH-3694-5" in note for note in history["notes"])
+    assert (
+        facts["layers"]["historical_holes"],
+        facts["layers"]["historical_collars_without_depth"],
+    ) == (5, 1)
+    drawn = json.loads((tmp_path / "out" / "Scene_Drill_Logs.json").read_text(encoding="utf-8"))
+    holes = {hole["id"]: hole for hole in drawn["holes"]}
+    assert sorted(holes) == [f"DH-3694-{n}" for n in (1, 2, 3, 4, 5, 7)]
+    assert "whole.json" in holes["DH-3694-1"]["position_basis"]
+    channels = {
+        channel["key"]: channel
+        for log in drawn["logs"]
+        if log["hole_id"] == "DH-3694-1"
+        for channel in log["channels"]
+    }
+    units = channels["historical_rock_unit"]["intervals"]
+    assert [row["value"] for row in units] == ["cover", "granodiorite"]
+    assert units[1]["notes"] == "Выветрелые гранодиориты"
+    assert [row["value"] for row in channels["historical_cu_ppm"]["intervals"]] == [1200.0]
+    # A description no rock unit holds is not classed, its text kept.
+    crush = next(log for log in drawn["logs"] if log["hole_id"] == "DH-3694-7")["channels"][0]
+    assert [row["value"] for row in crush["intervals"]] == ["not classed"]
+    # The collar-only hole has a collar and nothing below it.
+    collar = holes["DH-3694-5"]
+    assert collar["collar_only"] is True and collar["depth_m"] is None and not collar["surveys"]
+    assert "Depth never recorded" in collar["survey_record"]
+    scene = read_scene_payload(tmp_path / "out" / facts["html"])
+    assert {hole["id"] for hole in scene["drillholes"] if hole.get("collar_only")} == {"DH-3694-5"}
+    notes = scene["scene_notes"]
+    assert any(note.startswith("The historical holes of the register of record") for note in notes)
+    assert any("drawn as its collar only" in note for note in notes)
+    assert any(note.startswith("Historical hole DH-3694-8 is in the register") for note in notes)
+    assert any(note.startswith("Historical hole DH-3694-10 is on the historical") for note in notes)
+
+
+def test_a_collar_only_hole_is_a_post_on_its_collar_named_and_picked_as_any_hole():
+    """A hole whose depth was never recorded has no path below the ground: the page draws a post
+    of a few trace radii on its collar, which the hole's other symbols are sized without."""
+
+    from mining_pipeline.engine.workflows.drill_logs import MeasuredHole
+    from mining_pipeline.products.drill_style import drillhole_path, drillhole_style
+
+    collar = {
+        "id": "DH-5",
+        "kind": "historical",
+        "collar_only": True,
+        "e": 100.0,
+        "n": 200.0,
+        "z": 900.0,
+        "position_basis": "map",
+        "elevation_basis": "terrain",
+        "survey_record": "never recorded",
+    }
+    traced = {
+        **{key: collar[key] for key in ("kind", "e", "n", "z")},
+        "id": "DH-1",
+        "depth_m": 110.0,
+        "azimuth_reference": "grid",
+        "surveys": [{"depth_m": 0.0, "azimuth_deg": 0.0, "dip_deg_below_horizontal": 90.0}],
+    }
+    style = drillhole_style({"drillholes": [collar, traced]})
+    assert style["reference_length_m"] == pytest.approx(110.0)
+    assert drillhole_path(collar) is None
+    post = drillhole_path(collar, post_m=style["collar_post_m"])
+    assert post is not None
+    assert np.asarray(post["points"]) == pytest.approx(
+        np.array([[100.0, 200.0, 900.0], [100.0, 200.0, 905.0]])
+    )
+    assert "never recorded" in post["path_basis"]
+    MeasuredHole.model_validate(collar)
+    with pytest.raises(ValueError, match="collar-only"):
+        MeasuredHole.model_validate({**collar, "depth_m": 10.0})
+    with pytest.raises(ValueError, match="needs its depth"):
+        MeasuredHole.model_validate({**collar, "collar_only": None})
+
+
 def test_the_facts_count_the_drilled_holes_apart_from_the_proposed_ones(tmp_path):
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from mining_pipeline.engine.workflows.interpretation_scene import execute
@@ -1945,6 +2150,7 @@ def _area_view(
     areas: bool,
     translations: dict | None = None,
     more_magnetics: tuple[Path, ...] = (),
+    collar_only: bool = False,
     **runs,
 ) -> tuple[dict, Path]:
     """A licence view of every kind of layer, split by ``areas`` into a North and a South area:
@@ -1952,7 +2158,8 @@ def _area_view(
     it runs in the north, the pXRF samples, historical holes and two trenches in the north, a
     trench in the south and one in neither, and a geological map declared for the south.
     ``translations`` replace the view's, ``more_magnetics`` are magnetic runs drawn beside its
-    own and ``runs`` are further sealed runs drawn with it."""
+    own, ``collar_only`` adds a historical hole located with no recorded depth and ``runs``
+    are further sealed runs drawn with it."""
 
     import geopandas as gpd
     from shapely.geometry import box
@@ -2006,13 +2213,18 @@ def _area_view(
         declared["focus_area"] = "South"
     spec = root / "scene.json"
     spec.write_text(json.dumps(declared), encoding="utf-8")
+    drill = _drill_specification(root / "drill")
+    if collar_only:
+        table = root / "drill" / "inputs" / "map_positions.csv"
+        extra = {"hole_id": "DH-3694-5", "easting": E0 + 170.0, "northing": N0 + 220.0}
+        pd.concat([pd.read_csv(table), pd.DataFrame([extra])]).to_csv(table, index=False)
     facts = execute(
         spec,
         root / "out",
         magnetics_runs=[_magnetics_run(root / "mag"), *more_magnetics],
         ip_runs=[_ip_run(root, "L1"), south],
         pxrf_run=omf_pxrf_run(root / "pxrf"),
-        drill_specs=[_drill_specification(root / "drill")],
+        drill_specs=[drill],
         trenches=root / "endpoints.csv",
         **runs,
     )

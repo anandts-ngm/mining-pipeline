@@ -188,10 +188,11 @@ def render_scene_html(scene: dict) -> str:
                 )
     payload = json.dumps(_json_safe(scene), allow_nan=False).replace("</", "<\\/")
     logs_payload = build_scene_logs(scene)
+    style = drillhole_style(scene)
     paths = {
         str(index): path
         for index, hole in enumerate(scene.get("drillholes", []))
-        if (path := drillhole_path(hole)) is not None
+        if (path := drillhole_path(hole, post_m=style["collar_post_m"])) is not None
     }
     logs_payload["paths"] = {index: path["points"] for index, path in paths.items()}
     logs_payload["path_basis"] = {index: path["path_basis"] for index, path in paths.items()}
@@ -199,7 +200,7 @@ def render_scene_html(scene: dict) -> str:
         index for index in range(len(scene.get("drillholes", []))) if str(index) not in paths
     ]
     log_data = json.dumps(logs_payload, allow_nan=False).replace("<", "\\u003c")
-    style_data = json.dumps(drillhole_style(scene), allow_nan=False).replace("<", "\\u003c")
+    style_data = json.dumps(style, allow_nan=False).replace("<", "\\u003c")
     names = html.escape(json.dumps(licence_names(scene), ensure_ascii=False), quote=True)
     filled = {
         "PAGE_NAMES": names,

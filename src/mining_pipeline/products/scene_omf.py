@@ -473,6 +473,16 @@ def _drillholes(holes: Sequence[dict]) -> Iterator[_Element]:
         data["kind"] += [str(hole.get("kind") or "current")] * steps
         data["from_m"] += depths[:-1].tolist()
         data["to_m"] += depths[1:].tolist()
+    collars = [hole for hole in holes if hole.get("collar_only")]
+    if collars:
+        yield _Element(
+            "points",
+            "Historical collars without a recorded depth",
+            "The collars of historical holes located on their maps whose depth was never "
+            "recorded: each where the view marks it, on the view's terrain; no trace is known.",
+            np.array([[hole["e"], hole["n"], hole["z"]] for hole in collars], float),
+            data={"hole_id": [str(hole["id"]) for hole in collars]},
+        )
     if not vertices:
         return
     yield _Element(

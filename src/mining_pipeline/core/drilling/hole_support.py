@@ -34,7 +34,9 @@ from mining_pipeline.core.drilling.hole_evidence import (
 from mining_pipeline.core.drilling.positions import HolePosition, nominal_positions
 
 __all__ = [
+    "DEPTHLESS_COLUMNS",
     "DrillHoleSupport",
+    "depthless_collars",
     "load_specification",
     "nominal_path",
     "read_drill_holes",
@@ -51,6 +53,16 @@ SOURCE_TABLE = "source_provenance"
 ROLE_COLOURS = {"historical": (0.47, 0.04, 0.35), "recent": (0.05, 0.35, 0.75)}
 TRENCH_COLOUR = (0.75, 0.45, 0.10)
 ELEVATION_BASIS = "campaign terrain sampled at the collar; the drilling specification declares no collar elevation"
+#: Columns of :attr:`DrillHoleSupport.depthless`.
+DEPTHLESS_COLUMNS = (
+    "hole_id",
+    "easting",
+    "northing",
+    "rl_m",
+    "position_source",
+    "position_basis",
+    "elevation_basis",
+)
 
 
 def role_colour(role: str) -> tuple[float, float, float]:
@@ -62,7 +74,9 @@ class DrillHoleSupport:
     """The holes and trench centre-lines of one drilling specification inside a campaign extent.
 
     ``collars`` and ``traces`` hold one row per drawn hole, in the same order; ``evidence`` is
-    everything :func:`read_hole_evidence` returned, logs and analyses included.
+    everything :func:`read_hole_evidence` returned, logs and analyses included. ``depthless``
+    holds the historical holes located inside the extent whose depth was never recorded, each at
+    its collar on the terrain (:data:`DEPTHLESS_COLUMNS`); they have no path to draw.
     """
 
     specification: Path
@@ -72,6 +86,9 @@ class DrillHoleSupport:
     trenches: Any = None
     geopackage: Path | None = None
     notes: tuple[str, ...] = ()
+    depthless: pd.DataFrame = dataclasses.field(
+        default_factory=lambda: pd.DataFrame(columns=list(DEPTHLESS_COLUMNS))
+    )
 
     @property
     def outputs(self) -> tuple[Path, ...]:
@@ -251,6 +268,7 @@ def read_drill_holes(
         geometry=lines,
         crs=crs,
     )
+    depthless = depthless_collars(evidence.depthless, terrain, notes)
     return DrillHoleSupport(
         specification=specification,
         evidence=evidence,
@@ -258,7 +276,33 @@ def read_drill_holes(
         traces=traces,
         trenches=_trenches(spec, resolve, int(epsg), (x0, y0, x1, y1)),
         notes=tuple(notes),
+        depthless=depthless,
     )
+
+
+def depthless_collars(depthless: pd.DataFrame, terrain, notes: list[str]) -> pd.DataFrame:
+    """The located holes of ``depthless`` (``HoleEvidence.depthless``) at their collars on
+    ``terrain``; one the terrain does not reach is left out with a note."""
+
+    rows = []
+    for row in depthless.to_dict("records"):
+        east, north = float(row["easting"]), float(row["northing"])
+        ground = float(np.asarray(terrain(np.array([east]), np.array([north])), float).ravel()[0])
+        if not math.isfinite(ground):
+            notes.append(f"{row['hole_id']}: its collar lies off the terrain; not drawn")
+            continue
+        rows.append(
+            {
+                "hole_id": str(row["hole_id"]),
+                "easting": east,
+                "northing": north,
+                "rl_m": ground,
+                "position_source": str(row["position_source"]),
+                "position_basis": str(row["position_basis"]),
+                "elevation_basis": ELEVATION_BASIS,
+            }
+        )
+    return pd.DataFrame(rows, columns=list(DEPTHLESS_COLUMNS))
 
 
 def read_specification_holes(

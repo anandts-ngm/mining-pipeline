@@ -32,6 +32,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         pxrf_run=operation.path("pxrf_run", optional=True),
         model_check_run=operation.path("model_check_run", optional=True),
         drill_specs=operation.paths("drill_specs"),
+        historical_spec=operation.path("historical_spec", optional=True),
         trenches=operation.path("trenches", optional=True),
         trench_tables=operation.paths("trench_tables"),
         satellite_run=operation.path("satellite_run", optional=True),
@@ -66,6 +67,19 @@ def _extra_inputs(operation: OperationPhase):
             yield "drill_specs extent", source
         for source in drill_targeting.hole_source_paths(spec, path.parent):
             yield "drill_specs source", source
+    # The register of record and every file its placements' drill specifications place its
+    # holes by.
+    historical = operation.path("historical_spec", optional=True)
+    if historical is not None:
+        from mining_pipeline.core.drilling.historical_check import (
+            HistoricalHoles,
+            historical_sources,
+        )
+
+        block = cast(dict[str, Any], load_json(historical)).get("historical")
+        declared = HistoricalHoles.model_validate(block)
+        for source in historical_sources(declared, historical.parent):
+            yield "historical_spec source", source
     # A database's core pXRF is drawn on the methodology's element scales, whose upper anchors
     # are read from the grade-tonnage models.
     if operation.path("database_run", optional=True) is not None:
@@ -88,6 +102,7 @@ OPERATION = ScientificOperation(
         "pxrf_run",
         "model_check_run",
         "drill_specs",
+        "historical_spec",
         "trenches",
         "trench_tables",
         "satellite_run",

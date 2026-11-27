@@ -8,7 +8,10 @@ Soil and pXRF samples sit on the ground on their population's own stretch, as th
 package colours them. The drill holes carry their database logs, the logged alteration
 assemblages and, where a model check is given, the intervals it read. Historical holes stand where
 their area's drilling specification places them, with its logged classes and register analyses,
-and historical trenches lie on the ground with their logged zones along them.
+or, where a register of record is declared, where the drill specification its placement names
+places them, with the register's descriptions classed into rock units; a hole located but never
+given a depth stands as its collar only. Historical trenches lie on the ground with their logged
+zones along them.
 """
 
 from __future__ import annotations
@@ -55,6 +58,7 @@ __all__ = [
     "open_drape",
     "open_shells",
     "outline_overlay",
+    "register_holes",
     "scope_heading",
     "section_layers",
     "trench_overlay",
@@ -1149,17 +1153,27 @@ HISTORICAL_SURVEY = (
     "No downhole survey: the nominal straight path the drilling specification's calculation "
     "spreads its plausible positions around."
 )
+#: What the details of a historical hole drawn as its collar only say of its depth.
+COLLAR_ONLY_RECORD = (
+    "Depth never recorded: no register, map or sample gives how deep the hole went, so it is "
+    "drawn as its collar only, with nothing below the ground."
+)
 
 
-def historical_holes(supports) -> tuple[list[dict], list[dict], dict[str, str]]:
+def historical_holes(
+    supports, *, held: frozenset[str] = frozenset()
+) -> tuple[list[dict], list[dict], dict[str, str]]:
     """The historical holes of drilling specifications (``hole_support.DrillHoleSupport``), in
     the drill-log specification's form: the holes, their logs, and the specification each came
-    from.
+    from. A hole of ``held``, drawn from a register of record (:func:`register_holes`), is left
+    to it.
 
     A specification places a hole with its own area's position controls, so a hole two of them
     read is drawn once, from the first given. Its logs are the class its specification reads
     from each logged interval, the recorded description beside it, and the register analyses
     the calculation composites (one value per sample, by the declared preferred method) in ppm.
+    A hole located but with no recorded depth is drawn as its collar only (:func:`_collar_hole`),
+    where no specification draws its whole path.
     """
 
     holes: list[dict] = []
@@ -1170,47 +1184,228 @@ def historical_holes(supports) -> tuple[list[dict], list[dict], dict[str, str]]:
         classes, analyses = support.evidence.classes, support.evidence.analyses
         for row in support.collars.itertuples():
             hole = str(row.hole_id)
-            if row.role != "historical" or hole in origin:
+            if row.role != "historical" or hole in origin or hole in held:
                 continue
             origin[hole] = source
             holes.append(
-                {
-                    "id": hole,
-                    "kind": "historical",
-                    "e": float(row.easting),
-                    "n": float(row.northing),
-                    "z": float(row.rl_m),
-                    "depth_m": float(row.depth_m),
-                    "position_basis": f"{row.position_basis} ({source})",
-                    "elevation_basis": str(row.elevation_basis),
-                    "survey_record": HISTORICAL_SURVEY,
-                    "path_basis": str(row.path_basis),
-                    "surveys": [
-                        {
-                            "depth_m": 0.0,
-                            "azimuth_deg": float(row.azimuth_deg) % 360.0,
-                            "dip_deg_below_horizontal": float(row.dip_deg),
-                        }
-                    ],
-                }
+                _traced_hole(
+                    hole,
+                    e=float(row.easting),
+                    n=float(row.northing),
+                    z=float(row.rl_m),
+                    depth_m=float(row.depth_m),
+                    azimuth_deg=float(row.azimuth_deg),
+                    dip_deg=float(row.dip_deg),
+                    position_basis=f"{row.position_basis} ({source})",
+                    elevation_basis=str(row.elevation_basis),
+                    path_basis=str(row.path_basis),
+                )
             )
-            channels = _class_channel(classes[classes.hole_id == hole], source)
+            rows = classes[classes.hole_id == hole]
+            channels = _class_channel(
+                rows.assign(class_name=rows.class_name.where(rows.class_index >= 0)),
+                key="historical_log_class",
+                label="Historical log: class read from the description",
+                method=f"class read from the description by {source}",
+            )
             channels += _analysis_channels(analyses[analyses.hole_id == hole])
             if channels:
                 logs.append({"hole_id": hole, "channels": channels})
+    for support in supports:
+        source = Path(support.specification).name
+        for row in support.depthless.itertuples():
+            hole = str(row.hole_id)
+            if hole in origin or hole in held:
+                continue
+            origin[hole] = source
+            holes.append(
+                _collar_hole(
+                    hole,
+                    e=float(row.easting),
+                    n=float(row.northing),
+                    z=float(row.rl_m),
+                    position_basis=f"{row.position_basis} ({source})",
+                    elevation_basis=str(row.elevation_basis),
+                )
+            )
     return holes, logs, origin
 
 
-def _class_channel(rows: pd.DataFrame, source: str) -> list[dict]:
+def _traced_hole(
+    hole: str,
+    *,
+    e: float,
+    n: float,
+    z: float,
+    depth_m: float,
+    azimuth_deg: float,
+    dip_deg: float,
+    position_basis: str,
+    elevation_basis: str,
+    path_basis: str,
+) -> dict:
+    """A historical hole on its nominal straight path, in the drill-log specification's form."""
+
+    return {
+        "id": hole,
+        "kind": "historical",
+        "e": e,
+        "n": n,
+        "z": z,
+        "depth_m": depth_m,
+        "position_basis": position_basis,
+        "elevation_basis": elevation_basis,
+        "survey_record": HISTORICAL_SURVEY,
+        "path_basis": path_basis,
+        "surveys": [
+            {
+                "depth_m": 0.0,
+                "azimuth_deg": azimuth_deg % 360.0,
+                "dip_deg_below_horizontal": dip_deg,
+            }
+        ],
+    }
+
+
+def _collar_hole(
+    hole: str, *, e: float, n: float, z: float, position_basis: str, elevation_basis: str
+) -> dict:
+    """A historical hole whose depth was never recorded, in the drill-log specification's form:
+    its collar alone, which the page marks on the ground and names as any hole
+    (``drill_style.drillhole_path``)."""
+
+    return {
+        "id": hole,
+        "kind": "historical",
+        "collar_only": True,
+        "e": e,
+        "n": n,
+        "z": z,
+        "position_basis": position_basis,
+        "elevation_basis": elevation_basis,
+        "survey_record": COLLAR_ONLY_RECORD,
+    }
+
+
+def register_holes(placed, rock_units, terrain) -> dict[str, Any]:
+    """The historical holes of a register of record (``historical_check.place_historical``),
+    each placed by the drill specification its placement names, as the deposit check places
+    them: the ``holes``, their ``logs`` and the specification each came from (``origin``), in
+    :func:`historical_holes`' form, the register's holes not drawn with why (``not_placed``),
+    and every hole any placement's reading locates on its maps or field fixes, listed or not,
+    with the first such placement and where it puts the hole (``located``).
+
+    Every hole a placement lists and locates is drawn: on its nominal straight path where its
+    depth is recorded, as its collar only (:func:`_collar_hole`) where it is not. Its log is the
+    register's descriptions, each classed into the first of ``rock_units`` whose word it holds
+    (``historical_check.classify_descriptions``), and its analyses the register's, composited
+    by the declared preferred method, in ppm. A register hole no placement lists, or whose
+    placement does not locate it, is not drawn. ``terrain`` collars every hole.
+    """
+
+    from mining_pipeline.core.drilling.historical_check import classify_descriptions
+    from mining_pipeline.core.drilling.hole_support import ELEVATION_BASIS, nominal_path, path_basis
+
+    holes: list[dict] = []
+    logs: list[dict] = []
+    origin: dict[str, str] = {}
+    not_placed: dict[str, str] = {}
+    method = f"rock unit read from the description by the rock units declared with {placed.register.name}"
+    for item in placed.placements:
+        source = item.path.name
+        evidence = item.evidence
+        positions = evidence.positions()
+        depthless = {str(row["hole_id"]): row for row in evidence.depthless.to_dict("records")}
+        for hole in item.placement.holes:
+            position = positions.get(hole)
+            if position is None and hole in depthless:
+                row = depthless[hole]
+                e, n = float(row["easting"]), float(row["northing"])
+                z = float(np.asarray(terrain(np.array([e]), np.array([n])), float).ravel()[0])
+                if not math.isfinite(z):
+                    not_placed[hole] = f"{source}: its collar lies off the view's terrain"
+                    continue
+                origin[hole] = source
+                holes.append(
+                    _collar_hole(
+                        hole,
+                        e=e,
+                        n=n,
+                        z=z,
+                        position_basis=f"{row['position_basis']} ({source})",
+                        elevation_basis=ELEVATION_BASIS,
+                    )
+                )
+                continue
+            if position is None:
+                not_placed[hole] = item.unlocated(hole)
+                continue
+            try:
+                path = nominal_path(position, terrain)
+            except ValueError as exc:
+                not_placed[hole] = f"{source}: {exc}"
+                continue
+            origin[hole] = source
+            holes.append(
+                _traced_hole(
+                    hole,
+                    e=position.easting,
+                    n=position.northing,
+                    z=float(path[0, 2]),
+                    depth_m=position.length_m,
+                    azimuth_deg=position.azimuth_deg,
+                    dip_deg=position.dip_deg,
+                    position_basis=f"{position.basis} ({source})",
+                    elevation_basis=ELEVATION_BASIS,
+                    path_basis=path_basis(position),
+                )
+            )
+            classed = classify_descriptions(
+                evidence.classes[evidence.classes.hole_id.astype(str) == hole], rock_units
+            )
+            channels = _class_channel(
+                classed.rename(
+                    columns={"unit": "class_name", "code": "text", "code_source": "source"}
+                ),
+                key="historical_rock_unit",
+                label="Historical log: rock unit read from the description",
+                method=method,
+            )
+            channels += _analysis_channels(
+                evidence.analyses[evidence.analyses.hole_id.astype(str) == hole]
+            )
+            if channels:
+                logs.append({"hole_id": hole, "channels": channels})
+    for hole in placed.unlisted():
+        not_placed[hole] = f"no placement lists it (in {placed.register.name})"
+    located = {
+        str(row["hole_id"]): (item.path.name, float(row["easting"]), float(row["northing"]))
+        for item in reversed(placed.placements)
+        for frame in (item.evidence.holes, item.evidence.depthless)
+        for row in frame.to_dict("records")
+    }
+    return {
+        "holes": holes,
+        "logs": logs,
+        "origin": origin,
+        "not_placed": not_placed,
+        "located": located,
+    }
+
+
+def _class_channel(rows: pd.DataFrame, *, key: str, label: str, method: str) -> list[dict]:
+    """The logged intervals as a categorical channel of their ``class_name``, "not classed"
+    where it is missing, each with its recorded description (``text``) beside it."""
+
     intervals = [
         {
             "from_m": float(row["from_m"]),
             "to_m": float(row["to_m"]),
             "value": "not classed"
-            if int(row["class_index"]) < 0
+            if pd.isna(row["class_name"]) or not str(row["class_name"])
             else str(row["class_name"]).replace("_", " "),
             "source": str(row.get("source") or "historical log"),
-            "method": f"class read from the description by {source}",
+            "method": method,
             "notes": "" if pd.isna(row.get("text")) else str(row["text"]),
         }
         for row in rows.to_dict("records")
@@ -1218,14 +1413,7 @@ def _class_channel(rows: pd.DataFrame, source: str) -> list[dict]:
     ]
     if not intervals:
         return []
-    return [
-        {
-            "key": "historical_log_class",
-            "label": "Historical log: class read from the description",
-            "type": "categorical",
-            "intervals": intervals,
-        }
-    ]
+    return [{"key": key, "label": label, "type": "categorical", "intervals": intervals}]
 
 
 def _analysis_channels(rows: pd.DataFrame) -> list[dict]:

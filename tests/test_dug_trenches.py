@@ -275,6 +275,55 @@ def test_the_view_draws_each_dug_trench_under_drilling_in_its_area(tmp_path):
     assert any(path.name == "trench_log_layouts.json" for path in bound)
 
 
+def test_a_trench_logged_at_one_chainage_is_a_square_pit_at_its_panel(tmp_path):
+    """A trench whose panels lie at one chainage is drawn as a square pit at them, its width a
+    side and its logged depth deep, named and listed as any dug trench, counted apart, its
+    details saying it was logged at one chainage."""
+
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+    from mining_pipeline.products.dug_trenches import ONE_CHAINAGE_NOTE
+
+    (tmp_path / "logs").mkdir()
+    frame = logs.Frame(START, 90.0, 1.3)
+    logs.wall_panel_return(tmp_path / "logs" / "a.gpkg", frame, EPSG, panels=range(0, 4))
+    logs.wall_panel_return(
+        tmp_path / "logs" / "b.gpkg", frame, EPSG, trench="TR26-T2", panels=range(7, 8)
+    )
+    source = {**TRENCH_LOGS[0], "georeference": "measured", "title": "Wall panels"}
+    facts = execute(_scene_spec(tmp_path, trench_logs=[source]), tmp_path / "out")
+
+    assert facts["layers"]["dug_trenches"] == 1
+    assert facts["layers"]["dug_trenches_one_chainage"] == 1
+    assert facts["dug_trenches"]["one_chainage"] == ["TR26-T2"]
+    pit = next(item for item in facts["dug_trenches"]["trenches"] if item["id"] == "TR26-T2")
+    assert pit["drawn"] and pit["one_chainage"] and pit["chainage_m"] == [7.0, 8.0]
+    assert pit["length_m"] is None and pit["depth"]["recorded_m"] == [2.0, 2.0]
+    scene = _payload(tmp_path / "out" / facts["html"])
+    assert ONE_CHAINAGE_NOTE in scene["scene_notes"]
+    assert not any("TR26-T2 could not be placed" in note for note in scene["scene_notes"])
+    record = next(
+        item for item in scene["textured"] if item.get("trench", {}).get("id") == "TR26-T2"
+    )
+    trench = record["trench"]
+    assert trench["one_chainage"] and trench["azimuth_deg"] is None
+    x, y = frame.at(7.5)
+    assert trench["start"][:2] == pytest.approx([x, y], abs=0.01)
+    assert trench["start"][2] == pytest.approx(float(terrain_at(tmp_path, x, y)), abs=0.01)
+    west, south, low, east, north, high = record["extent_m"]
+    assert (west, south, east, north) == pytest.approx(
+        (x - 0.65, y - 0.65, x + 0.65, y + 0.65), abs=0.01
+    )
+    ground = float(terrain_at(tmp_path, x, y))
+    assert high == pytest.approx(ground, abs=0.1) and low == pytest.approx(ground - 2.0, abs=0.1)
+
+
+def terrain_at(tmp_path: Path, x: float, y: float) -> float:
+    from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
+
+    ground = SceneRasterTerrain(tmp_path / "dem.tif", epsg=EPSG, fallback=np.nan, bilinear=True)
+    return float(np.asarray(ground(np.array([x]), np.array([y])), float)[0])
+
+
 def test_a_view_without_trench_logs_is_unchanged(tmp_path):
     """Without trench logs the view draws no channel, notes none and records none, and a view
     declaring none is the same page."""

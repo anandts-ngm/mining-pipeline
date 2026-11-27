@@ -351,16 +351,19 @@ type SceneTrench = {
     source: string;
     layout: string;
     files: string[];
+    /** Logged at one chainage only: no line runs through it, so a square pit marks its one
+        logged panel, and it has no length, direction or end of its own. */
+    one_chainage?: boolean;
     start: [number, number, number];
     end: [number, number];
-    length_m: number;
+    length_m: number | null;
     /** The chainage the channel is drawn over: what its log covers. */
     drawn_m: [number, number];
-    azimuth_deg: number;
+    azimuth_deg: number | null;
     depth: TrenchDimension;
     width: TrenchDimension;
     georeference: {status: 'measured' | 'unverified'; position_sd_m: number | null; basis: string; checks: TrenchCheck[]};
-    placement: {fit: string; records_fitted: number; records_off_line: number; rms_m: number};
+    placement: {fit: string; records_fitted: number; records_off_line: number; rms_m: number} | null;
     planes: number;
     intervals: TrenchInterval[];
 };
@@ -475,6 +478,9 @@ type SceneDrillhole = EvidenceRecord & {
     n1?: number;
     z1?: number;
     depth_m?: number | null;
+    /** A historical hole located on its map whose depth was never recorded: drawn as a post on
+        its collar (its path), nothing below the ground. */
+    collar_only?: boolean;
     body?: string;
     part?: number;
     coordinate_mode?: string;

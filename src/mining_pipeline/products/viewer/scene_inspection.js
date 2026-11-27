@@ -199,7 +199,8 @@ const SceneInspection = (() => {
             return proposalDetails(hole, epsg);
         const proposed = hole.kind === "proposed", history = proposed ? null : historicalDetails(hole.historical);
         const local = hole.coordinate_mode === 'local_hole';
-        const rows = [[local ? 'Logged display extent' : 'Depth', number(local ? (hole.display_extent_m ?? hole.depth_m) : hole.depth_m, 1, "m")], [local ? 'Local X' : 'Easting', number(hole.e, 2)], [local ? 'Local Y' : 'Northing', number(hole.n, 2)]];
+        const depth = hole.collar_only ? say("Never recorded") : number(local ? (hole.display_extent_m ?? hole.depth_m) : hole.depth_m, 1, "m");
+        const rows = [[local ? 'Logged display extent' : 'Depth', depth], [local ? 'Local X' : 'Easting', number(hole.e, 2)], [local ? 'Local Y' : 'Northing', number(hole.n, 2)]];
         if (local)
             rows.push(['Spatial basis', say('Illustrative local metres; no authoritative collar or licence alignment')], ['Display extent basis', hole.depth_extent_basis || say('Recorded log coverage, not an end-of-hole declaration')]);
         rows.push(...drillBasis(hole));
@@ -435,8 +436,12 @@ const SceneInspection = (() => {
         const georeference = trench.georeference, sd = georeference.position_sd_m;
         const chainage = (row) => row.from_m === row.to_m ? `${number(row.from_m, 2)} m` : `${number(row.from_m, 2)}–${number(row.to_m, 2)} m`;
         const attitude = (row) => row.attitude ? `${row.attitude}${row.structure_type ? ` (${say(STRUCTURE_TYPES[row.structure_type] || row.structure_type)})` : ""}` : row.attitude_check ? say(row.attitude_check) : "";
-        const rows = [["Length", number(trench.length_m, 2, "m")], ["Chainage drawn", `${number(trench.drawn_m[0], 2)}–${number(trench.drawn_m[1], 2)} m`], ["Azimuth", number(trench.azimuth_deg, 1, "°")],
-            ["Depth", trenchDimension(trench.depth)], ["Width", trenchDimension(trench.width)],
+        // A trench logged at one chainage has no line: its details say so in place of a length
+        // and direction it does not have.
+        const placed = trench.one_chainage
+            ? [["Logged", format("At one chainage only ({0}–{1} m): no line can be drawn through it, so a square pit marks its logged panel", number(trench.drawn_m[0], 2), number(trench.drawn_m[1], 2))]]
+            : [["Length", number(trench.length_m, 2, "m")], ["Chainage drawn", `${number(trench.drawn_m[0], 2)}–${number(trench.drawn_m[1], 2)} m`], ["Azimuth", number(trench.azimuth_deg, 1, "°")]];
+        const rows = [...placed, ["Depth", trenchDimension(trench.depth)], ["Width", trenchDimension(trench.width)],
             ["Georeference", say(georeference.status === "unverified" ? "Unverified: placed by hand from its drawing" : "Measured")],
             ["Position uncertainty", sd != null ? format("about {0} m", number(sd, 1)) : say("Not estimated: the file records no check point")],
             ["Planes drawn", String(trench.planes)], ["Source", trench.source], ["Layout", trench.layout]];
@@ -450,7 +455,10 @@ const SceneInspection = (() => {
                     : "{0} m from where the log places chainage {1} m", number(check.recorded_difference_m ?? check.difference_m, 2), number(check.chainage_m, 2))]) : [["Check points", say("None")]] };
         const start = [["CRS", `EPSG:${epsg}`], ["Easting", number(trench.start[0], 1, "m")], ["Northing", number(trench.start[1], 1, "m")], ["Elevation", number(trench.start[2], 1, "m")]];
         const end = [["Easting", number(trench.end[0], 1, "m")], ["Northing", number(trench.end[1], 1, "m")]];
-        return { title: trench.id, subtitle: "Dug trench", rows, sections: [intervals, checks, { title: "Start", rows: start }, { title: "End", rows: end }, { title: "Files", rows: trench.files.map((file) => ["File", file]) }] };
+        const files = { title: "Files", rows: trench.files.map((file) => ["File", file]) };
+        if (trench.one_chainage)
+            return { title: trench.id, subtitle: "Dug trench", rows, sections: [intervals, { title: "Logged panel", rows: start }, files] };
+        return { title: trench.id, subtitle: "Dug trench", rows, sections: [intervals, checks, { title: "Start", rows: start }, { title: "End", rows: end }, files] };
     }
     function decodeId(pixel) { return pixel[0] + pixel[1] * 256 + pixel[2] * 65536; }
     function install(options) {

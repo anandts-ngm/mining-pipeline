@@ -311,7 +311,9 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
         database_run=database,
         deposit_hypotheses_run=hypotheses,
         deposit_maps_run=maps,
+        collar_only=True,
     )
+    assert facts["layers"]["historical_collars_without_depth"] == 1
     assert facts["layers"]["pxrf_tracks"]["offered"] == ["Cu"]
     assert facts["layers"]["coincidence_volumes"] == 1 and facts["layers"]["certainty_shells"]
     # Every deposit body opens shown; the checks switch every layer on before reading the page.
