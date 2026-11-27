@@ -4,6 +4,7 @@ import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -1619,6 +1620,108 @@ def test_the_view_opens_on_all_chargeability_and_its_declared_magnetic_levels():
     assert [body["visible_default"] for body in scene["bodies"]] == [
         s["visible_default"] for s in kept
     ]
+
+
+def _magnetics_run(folder: Path, scopes: list[str], coverage: dict[str, Any]) -> Path:
+    """A magnetics run that inverted ``scopes``, each holding a susceptibility model, its
+    campaign data covering the survey blocks ``coverage`` gives (block id to outline)."""
+
+    import geopandas as gpd
+
+    for scope in scopes:
+        (folder / "inversion" / scope).mkdir(parents=True)
+        (folder / "inversion" / scope / f"{scope}_Scalar_Susceptibility_Model_v01.vtu").touch()
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"block_id": list(coverage)}, geometry=list(coverage.values()), crs=EPSG
+    ).to_file(folder / "XV1_Phase11_Magnetic_Campaign_Data_v01.gpkg", layer="survey_coverage")
+    return folder
+
+
+def test_an_area_runs_one_scope_is_headed_by_the_area_its_survey_covers(tmp_path):
+    """An area's magnetic run names its one inversion scope after the area (block_GROUND_Sant),
+    its campaign data the survey block it read (GROUND-B01), so no block matches; the scope takes
+    the run's whole survey coverage and is headed by the area it lies in, which a model with no
+    shell at any declared level, and so no shell to place it, needs. A scope named after its
+    block takes that block's coverage alone, and a run of several scopes falls back to none."""
+
+    from shapely.geometry import box
+
+    from mining_pipeline.products.licence_scene import magnetic_models
+
+    sant, zuun = box(WEST, SOUTH, WEST + 1000, SOUTH + 1000), box(WEST + 3000, SOUTH, WEST + 4000, SOUTH + 1000)  # fmt: skip
+    areas = [("Sant", sant), ("Zuun", zuun)]
+    inside = {"GROUND-B01": box(WEST + 100, SOUTH + 100, WEST + 900, SOUTH + 900)}
+    one = _magnetics_run(tmp_path / "sant", ["block_GROUND_Sant"], inside)
+    assert magnetic_models(one, "mag-sant", areas) == {
+        "mag-sant: block_GROUND_Sant": {
+            "quantities": {"susceptibility"},
+            "run_id": "mag-sant",
+            "scope_method": "ground magnetics",
+            "scope_area": "Sant",
+        }
+    }
+    # The block the scope is named after comes first, wherever the others lie.
+    blocks = {"MAG-B01": box(WEST + 3100, SOUTH + 100, WEST + 3900, SOUTH + 900), **inside}
+    named = _magnetics_run(tmp_path / "named", ["block_MAG_B01"], blocks)
+    assert (
+        magnetic_models(named, "mag-b01", areas)["mag-b01: block_MAG_B01"]["scope_area"] == "Zuun"
+    )
+    # A licence-wide run's coverage is no one scope's, so a scope no block matches has no area.
+    several = _magnetics_run(tmp_path / "wide", ["block_North", "block_South"], blocks)
+    assert [
+        model.get("scope_area") for model in magnetic_models(several, "mag-wide", areas).values()
+    ] == [None, None]
+
+
+NOTES_ONLY_CHECKS = r"""
+(() => {
+ const result={};
+ try{
+  result.groups=[...document.querySelectorAll('#layers-magnetics details.area-group')].map(d=>({title:d.querySelector(':scope>summary').textContent.trim(),
+   tick:!!d.querySelector(':scope>summary>input'),layers:d.querySelectorAll(LAYER_TICKS).length,notes:[...d.querySelectorAll('.grpnote b')].map(b=>b.textContent)}));
+  // No tick in the tree switches nothing.
+  result.dead=[...document.querySelectorAll('#hud details.area-group')].filter(d=>d.querySelector(':scope>summary>input')&&!d.querySelector(LAYER_TICKS)).map(d=>d.id);
+  // The area's tick still switches its shell.
+  const north=document.querySelector('#layers-magnetics details.area-group>summary>input');
+  north.click();result.hidden=!visible[1];north.click();result.shownAgain=visible[1];
+ }catch(error){result.error=String(error&&error.stack||error);}
+ const out=document.createElement('pre');out.id='notes-result';out.textContent=JSON.stringify(result);document.body.append(out);
+})();
+"""
+
+
+def test_an_area_group_of_notes_alone_has_no_tick_that_switches_nothing(tmp_path):
+    """A magnetic model with no shell at any declared level is listed by its notes alone; the
+    group holding only such notes has no tick, while a group with a shell keeps one that works."""
+
+    from mining_pipeline.products.scene_browser import render_scene_html
+    from tests.helpers.scenes import _scene
+
+    browser = require_browser("an area group without layers")
+    scene = _scene()
+    scene["focus_areas"] = [{"name": "North", "bounds": [-100, 0, 100, 100], "elevation_m": 0}]
+    magnetic = {**scene["bodies"][0], "name": "block_A susceptibility 0.05 SI", "quantity": "susceptibility", "level_kind": "absolute", "level": 0.05, "unit": "SI", "scope": "mag-r1: block_A", "scope_area": "North", "scope_method": "ground magnetics"}  # fmt: skip
+    scene["bodies"].append(magnetic)
+    note = {"quantity": "susceptibility", "level": 0.01, "unit": "SI"}
+    scene["absent_shells"] = [
+        {
+            "scope": "mag-r1: block_A",
+            "run_id": "mag-r1",
+            "scope_area": "North",
+            "scope_method": "ground magnetics",
+            **note,
+        },  # fmt: skip
+        {"scope": "mag-r2: block_B", "run_id": "mag-r2", "scope_method": "magnetics", **note},
+    ]
+    page = before_first_draw(render_scene_html(scene), NOTES_ONLY_CHECKS)
+    result = browser_result(browser, tmp_path, page, "notes-result", budget_ms=4000)
+    assert "error" not in result, result["error"]
+    assert result["groups"] == [
+        {"title": "North", "tick": True, "layers": 1, "notes": ["North — ground magnetics"]},
+        {"title": "Licence-wide", "tick": False, "layers": 0, "notes": ["magnetics"]},
+    ]
+    assert result["dead"] == []
+    assert (result["hidden"], result["shownAgain"]) == (True, True)
 
 
 def test_the_view_opens_on_the_hillshade_else_the_licences_geology_map():

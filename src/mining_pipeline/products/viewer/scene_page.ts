@@ -1003,11 +1003,15 @@ function texturedRows(category: string,area: string | null=null){return (texture
 const groupOpen: Record<string, boolean>={};
 function group(id: string,title: string,content: string,kind=''){if(!content)return '';return `<details class="layer-group${kind?' '+kind:''}" id="${id}"${groupOpen[id]?' open':''}><summary>${escapeHTML(say(title))}</summary>${content}</details>`;}
 // Inside a category, one collapsible group per area that has layers there, then the licence-wide
-// group; its tick switches its layers (areaSwitches).
+// group; its tick switches its layers (areaSwitches). A group holding no layer tick (only notes,
+// such as a model with no shell at any declared level) has no tick of its own, since it would
+// switch nothing.
 function areaGroups(category: string,rows: (area: string | null)=>string){if(!AREAS.length)return rows(null);
  const filled=[...AREAS,''].map((area,k): [string, number, string]=>[area,k,rows(area)]).filter(([,,content])=>content);
  return filled.map(([area,k,content])=>{const id=`${category}-area-${k}`,title=escapeHTML(say(area||'Licence-wide')),open=!!groupOpen[id];
-  return `<details class="layer-group area-group" id="${id}"${open?' open':''}><summary><input type="checkbox" data-area-switch aria-label="${title}"> ${title}</summary>${content}</details>`;}).join('');}
+  const holder=document.createElement('template');holder.innerHTML=content;
+  const tick=holder.content.querySelector(LAYER_TICKS)?`<input type="checkbox" data-area-switch aria-label="${title}"> `:'';
+  return `<details class="layer-group area-group" id="${id}"${open?' open':''}><summary>${tick}${title}</summary>${content}</details>`;}).join('');}
 // The layer ticks a group switches, and the selector that finds a tick again once the tree is
 // rebuilt.
 const LAYER_TICKS='input[data-i],input[data-g],input[data-ov],input[data-tx],input[data-holes],input[data-proposed],input#bnd';
@@ -1017,7 +1021,8 @@ function tickSelector(control: HTMLInputElement | HTMLSelectElement){return cont
 // remembers none. Ticking a layer of the group yourself forgets what it remembered.
 const areaMemory: Record<string, string[]>={};
 function areaSwitches(){hud.querySelectorAll<HTMLDetailsElement>('details.area-group').forEach(details=>{
- const tick=details.querySelector<HTMLInputElement>(':scope>summary>input[data-area-switch]')!,ticks=Array.from(details.querySelectorAll<HTMLInputElement>(LAYER_TICKS));
+ const tick=details.querySelector<HTMLInputElement>(':scope>summary>input[data-area-switch]'),ticks=Array.from(details.querySelectorAll<HTMLInputElement>(LAYER_TICKS));
+ if(!tick)return;
  const sync=()=>{tick.checked=ticks.some(t=>t.checked);};sync();
  ticks.forEach(t=>t.addEventListener('change',()=>{if(!switchingArea)delete areaMemory[details.id];sync();}));
  tick.addEventListener('change',()=>{const shown=ticks.filter(t=>t.checked);let chosen=shown,on=false;
