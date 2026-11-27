@@ -618,7 +618,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   visible[bi]=false;updateLegend();result.legendHidden=document.getElementById('legend-body').textContent;
   // With its body hidden the stretch is the hole's trace again, seen once no other shell covers it.
   S.bodies.forEach((_,i)=>{visible[i]=false;});result.hidden=read();
-  result.trace=drillStyle.actual_color.map(v=>Math.round(v*255));
+  result.kind=hole.kind;result.trace=(hole.kind==='historical'?drillStyle.historical_color:drillStyle.actual_color).map(v=>Math.round(v*255));
   result.glError=gl.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='crossing-result';out.textContent=JSON.stringify(result);document.body.append(out);
@@ -644,6 +644,11 @@ def test_the_page_draws_the_stretch_in_its_bodys_colour_while_the_body_is_shown(
     assert result["glError"] == 0
     body = [round(255 * v) for v in color_ramps.hex_to_rgb(result["colour"])]
     assert np.abs(np.array(result["shown"]) - body).max() <= 3, (result["shown"], body)
+    # The hole is a historical one, so its ordinary trace is the historical holes' sage.
+    assert result["kind"] == "historical"
+    assert result["trace"] == [
+        round(255 * v) for v in color_ramps.hex_to_rgb(color_ramps.HISTORICAL_HOLE_COLOUR)
+    ]
     assert np.abs(np.array(result["hidden"]) - result["trace"]).max() <= 3, result["hidden"]
     assert "Hole interval inside a deposit body, in the body's colour" in result["legend"]
     assert "Hole interval inside a deposit body" not in result["legendHidden"]

@@ -1057,20 +1057,19 @@ def _placed_labels(items, placed: list[tuple[float, float, float, float]]) -> li
 def _drill_hole_commands(
     frame: pdf_map.MapFrame, holes, placed, *, unlabelled=frozenset()
 ) -> list[str]:
-    """Trench centre-lines, then collars: historical holes as dots, recent holes as diamonds."""
-
-    from mining_pipeline.core.drilling import hole_support
+    """Trench centre-lines, then collars: historical holes as dots, recent holes as diamonds,
+    each in its campaign's hole colour (``color_ramps.hole_colour``)."""
 
     commands: list[str] = []
     if holes.trenches is not None and len(holes.trenches):
-        r, g, b = hole_support.TRENCH_COLOUR
+        r, g, b = color_ramps.hex_to_rgb(color_ramps.TRENCH_COLOUR)
         commands.extend((f"{r:.3f} {g:.3f} {b:.3f} RG", "1.1 w", "[] 0 d"))
         for geometry in holes.trenches.geometry:
             commands.extend(frame.geometry_commands(geometry))
     labels = []
     for row in holes.collars.itertuples():
         x, y = frame.transform(float(row.easting), float(row.northing))
-        r, g, b = hole_support.role_colour(str(row.role))
+        r, g, b = color_ramps.hex_to_rgb(color_ramps.hole_colour(row.role == "historical"))
         commands.extend(("1 1 1 RG", "0.4 w", f"{r:.3f} {g:.3f} {b:.3f} rg"))
         if row.role == "historical":
             commands.extend(pdf_map.circle_commands(x, y, 2.3, fill=True))

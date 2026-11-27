@@ -25,6 +25,7 @@ import pandas as pd
 from mining_pipeline.core.geochemistry.zonation import PopulationZonation, Quantity, Surface
 from mining_pipeline.products import color_ramps, map_sheets, qgis_project, sheet_package
 from mining_pipeline.products import zonation_sheets as drawing
+from mining_pipeline.products.drill_style import campaign_qml
 from mining_pipeline.strict_json import dump_json, json_facts
 
 __all__ = ["write_delivery"]
@@ -701,8 +702,8 @@ def _write_layers(path: Path, *, populations, quantities, drilled, hole_summary,
         )
         qgis_project.write_styled_layer(
             lines, path, "drill_holes",
-            style=qgis_project.single_symbol_qml(
-                qgis_project.line_symbol("20,20,20,255", 0.4), geometry_type=1
+            style=campaign_qml(
+                "role", lambda colour: qgis_project.line_symbol(colour, 0.4), geometry_type=1
             ),
         )  # fmt: skip
         layers["drill_holes"] = len(lines)
@@ -721,7 +722,8 @@ def _write_layers(path: Path, *, populations, quantities, drilled, hole_summary,
         qgis_project.write_styled_layer(
             lines, path, "trench_lines",
             style=qgis_project.single_symbol_qml(
-                qgis_project.line_symbol("20,20,20,255", 0.9), geometry_type=1
+                qgis_project.line_symbol(qgis_project.qgis_rgba(color_ramps.TRENCH_COLOUR), 0.9),
+                geometry_type=1,
             ),
         )  # fmt: skip
         layers["trench_lines"] = len(lines)

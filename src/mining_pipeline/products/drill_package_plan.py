@@ -27,8 +27,10 @@ from mining_pipeline.products.drill_package_sections import (
     HALO,
     OPTION_COLOUR,
     REGION_COLOUR,
+    TRENCH_COLOUR,
     PackageDrawing,
     design_colour,
+    drilled_campaigns,
 )
 
 # Soil stations on the plan: the strongest element's value over its anomaly fence, in four classes
@@ -289,7 +291,7 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
         ax.plot(
             xs,
             ys,
-            color="saddlebrown",
+            color=TRENCH_COLOUR,
             lw=3.0 if detail else 2.2,
             alpha=0.85,
             solid_capstyle="butt",
@@ -315,7 +317,7 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
                     middle.x,
                     middle.y,
                     f"{T['id']} trench",
-                    {"fontsize": 6.3, "color": "saddlebrown", "fontweight": "bold"},
+                    {"fontsize": 6.3, "color": TRENCH_COLOUR, "fontweight": "bold"},
                 )
             )
     drill_package_trenches.draw_near_miss(ax, D, labels)
@@ -350,7 +352,7 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
             h["e"],
             h["n"],
             "s",
-            mfc="white" if h["role"] == "historical" else "royalblue",
+            mfc=color_ramps.hole_colour(h["role"] == "historical"),
             mec="black",
             ms=7,
             zorder=9,
@@ -673,12 +675,12 @@ def plan_figure(D: PackageDrawing):
             ),
             plt.Line2D([], [], color=REGION_COLOUR, lw=0.8, ls="--", label=S.spread_label),
         ]
-    if S.holes:
-        handles.append(
-            plt.Line2D(
-                [], [], marker="s", ls="", mfc="white", mec="black", label="drilled hole (depth)"
-            )
+    handles += [
+        plt.Line2D(
+            [], [], marker="s", ls="", mfc=colour, mec="black", label=f"{name} drilled hole (depth)"
         )
+        for colour, name in drilled_campaigns(S)
+    ]
     handles += soil_handles(D)
     handles += drill_package_trenches.plan_handles(D)
     if any(not d["programme"] for d in S.designs):
@@ -696,7 +698,7 @@ def plan_figure(D: PackageDrawing):
         )
     if S.trenches:
         handles.append(
-            plt.Line2D([], [], color="saddlebrown", lw=3.0, label="trench (logged zones in colour)")
+            plt.Line2D([], [], color=TRENCH_COLOUR, lw=3.0, label="trench (logged zones in colour)")
         )
         zone_colours = {name: colour for T in S.trenches for _, _, name, colour in T["zones"]}
         handles += [

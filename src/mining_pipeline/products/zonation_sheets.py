@@ -33,7 +33,7 @@ __all__ = [
     "VARIANCE_NOTE",
     "AFFINITY_COLOURS",
     "REACH_COLOUR",
-    "TRACE_COLOUR",
+    "historical_traces",
     "HoleMedians",
     "Layout",
     "Notes",
@@ -98,7 +98,6 @@ AFFINITY_COLOURS = {
     "neither": "#ddd8ca",
     "indeterminate": "#9e9e9e",
 }
-TRACE_COLOUR = "#222222"
 REACH_COLOUR = "#1f2a5a"
 
 
@@ -172,15 +171,16 @@ def draw_overlays(axes, *, boundary, traces: pd.DataFrame, trench_lines: pd.Data
         map_sheets.draw_outline(
             axes, geometry, colour=map_sheets.BOUNDARY_COLOUR, width=1.2, dashes=(5, 3)
         )
-    for path in traces.get("path", []):
+    for path, historical in zip(traces.get("path", []), historical_traces(traces), strict=True):
         array = np.asarray(path, dtype=float)
-        axes.plot(array[:, 0], array[:, 1], color=TRACE_COLOUR, lw=0.7, zorder=4)
-        axes.plot(array[0, 0], array[0, 1], "+", ms=4.5, mew=0.9, color=TRACE_COLOUR, zorder=4)
+        colour = color_ramps.hole_colour(historical)
+        axes.plot(array[:, 0], array[:, 1], color=colour, lw=0.7, zorder=4)
+        axes.plot(array[0, 0], array[0, 1], "+", ms=4.5, mew=0.9, color=colour, zorder=4)
     for row in trench_lines.itertuples():
         axes.plot(
             [row.start_easting, row.end_easting],
             [row.start_northing, row.end_northing],
-            color=TRACE_COLOUR,
+            color=color_ramps.TRENCH_COLOUR,
             lw=2.2,
             solid_capstyle="butt",
             zorder=4,
@@ -222,8 +222,17 @@ def draw_samples(
     return counts
 
 
-def legend_handles(*, surface: bool, traces: bool, trenches: bool, bounds: bool = True):
-    """The legend entries of a map: what it draws of samples, reach, holes and trenches."""
+def historical_traces(traces: pd.DataFrame) -> list[bool]:
+    """Whether each of ``traces`` is a historical hole's, by its ``role``; a trace that records
+    none is the current drilling's."""
+
+    roles = traces["role"] if "role" in traces else pd.Series("", index=traces.index)
+    return [str(role) == "historical" for role in roles]
+
+
+def legend_handles(*, surface: bool, traces: pd.DataFrame, trenches: bool, bounds: bool = True):
+    """The legend entries of a map: what it draws of samples, reach, holes (each campaign in
+    its colour) and trenches."""
 
     from matplotlib.lines import Line2D
 
@@ -243,12 +252,15 @@ def legend_handles(*, surface: bool, traces: bool, trenches: bool, bounds: bool 
         ]  # fmt: skip
     if surface:
         handles.append(Line2D([], [], color=REACH_COLOUR, lw=0.9, label="Mapped edge"))
-    if traces:
+    for historical in sorted(set(historical_traces(traces))):
         handles.append(
-            Line2D([], [], color=TRACE_COLOUR, lw=0.7, marker="+", ms=5, label="Drill hole")
-        )
+            Line2D(
+                [], [], color=color_ramps.hole_colour(historical), lw=0.7, marker="+", ms=5,
+                label="Historical drill hole" if historical else "Current drill hole",
+            )
+        )  # fmt: skip
     if trenches:
-        handles.append(Line2D([], [], color=TRACE_COLOUR, lw=2.2, label="Trench"))
+        handles.append(Line2D([], [], color=color_ramps.TRENCH_COLOUR, lw=2.2, label="Trench"))
     return handles
 
 
@@ -383,7 +395,7 @@ def _legend_and_notes(figure, layout: Layout, reach, notes: list[str]) -> None:
     legend = figure.legend(
         handles=legend_handles(
             surface=reach is not None,
-            traces=bool(len(layout.overlays["traces"])),
+            traces=layout.overlays["traces"],
             trenches=bool(len(layout.overlays["trench_lines"])),
         ),
         loc="upper left", bbox_to_anchor=(0.595, 0.645), fontsize=6.5, frameon=False,

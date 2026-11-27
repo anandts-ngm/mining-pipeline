@@ -112,12 +112,17 @@ def _paletted(categories) -> Any:
 
 
 def _leading_classes(compiled, models: Sequence[str]) -> list[tuple[int, str, str]]:
-    colours = color_ramps.categorical_colours(len(models))
     labels = compiled.model.hypotheses
     found = []
-    for index, (model, colour) in enumerate(zip(models, colours, strict=True)):
-        code = 0 if model == compiled.barren else index + 1
-        found.append((code, labels[model]["label"], "#d9d9d9" if code == 0 else colour))
+    for index, model in enumerate(models):
+        barren = model == compiled.barren
+        found.append(
+            (
+                0 if barren else index + 1,
+                labels[model]["label"],
+                color_ramps.deposit_colour(model, barren=barren),
+            )
+        )
     found.append((NO_EVIDENCE, "no family observes the cell", "#ffffff"))
     return sorted(found)
 

@@ -329,3 +329,76 @@ def test_canonical_electrical_fields_share_the_positive_log_policy(quantity):
 @pytest.mark.parametrize("quantity", ["dc_normalised_residual", "ip_normalised_residual"])
 def test_canonical_normalized_residuals_keep_physical_zero_center(quantity):
     assert color_ramps.quantity_style(quantity).normalization == "symmetric"
+
+
+def _lab(colours):
+    from skimage.color import rgb2lab
+
+    return rgb2lab(np.asarray(colours, float).reshape(-1, 1, 3)).reshape(-1, 3)
+
+
+def _nearest(colour, colours) -> float:
+    from skimage.color import deltaE_ciede2000
+
+    return float(deltaE_ciede2000(np.repeat(_lab([colour]), len(colours), 0), _lab(colours)).min())
+
+
+def test_the_historical_holes_sage_stands_apart_from_everything_a_view_or_sheet_draws():
+    """The historical holes' colour lies far (CIEDE2000) from the current holes' magenta, from
+    every deposit-model colour and the barren grey (a hole's stretch inside a deposit body takes
+    that body's colour), from the proposed holes and trenches, the coincidence, trench, boundary
+    and area colours, and no nearer than 14 to any palette data is drawn in; and it is light
+    enough to read inside a trace's dark rim and against the view's dark backdrop."""
+
+    from mining_pipeline.products import map_sheets
+
+    hex_rgb = color_ramps.hex_to_rgb
+    sage = hex_rgb(color_ramps.HISTORICAL_HOLE_COLOUR)
+
+    def ramp(key):
+        return [color_ramps.sample(key, t) for t in np.linspace(0, 1, 129)]
+
+    geology = [
+        matplotlib.colormaps[name](i)[:3]
+        for name in color_ramps.GEOLOGY_PALETTES
+        for i in range(matplotlib.colormaps[name].N)
+    ]
+    terrain = [matplotlib.colormaps["terrain"](0.25 + 0.75 * t)[:3] for t in np.linspace(0, 1, 129)]
+    palettes = {
+        "YlOrRd": ramp("geochemistry"),
+        "viridis": ramp("resistivity"),
+        "plasma": ramp("chargeability"),
+        "rainbow": ramp("magnetic_field"),
+        "RdBu_r": ramp("signed_geophysics"),
+        "greys": ramp("hillshade"),
+        "terrain": terrain,
+        "geology": geology,
+    }
+    for name, colours in palettes.items():
+        assert _nearest(sage, colours) > 14.0, name
+    assert _nearest(sage, [hex_rgb(color_ramps.DRILL_TRACE_COLOUR)]) > 55
+    assert _nearest(sage, [hex_rgb(c) for c in color_ramps.DEPOSIT_MODEL_COLOURS.values()]) > 17
+    assert _nearest(sage, [hex_rgb(color_ramps.DEPOSIT_BARREN_COLOUR)]) > 20
+    assert _nearest(sage, [hex_rgb(c) for c in color_ramps.PROPOSED_HOLE_COLOURS.values()]) > 25
+    assert _nearest(sage, [hex_rgb(c) for c in color_ramps.PROPOSED_TRENCH_COLOURS]) > 25
+    for colour in (
+        color_ramps.COINCIDENCE_COLOUR,
+        color_ramps.TRENCH_COLOUR,
+        map_sheets.BOUNDARY_COLOUR,
+        map_sheets.AREA_COLOUR,
+    ):
+        assert _nearest(sage, [hex_rgb(colour)]) > 25, colour
+    assert _nearest(sage, [hex_rgb(color_ramps.DRILL_TRACE_HALO)]) > 50
+    assert _lab([sage])[0][0] > 60
+    assert color_ramps.hole_colour(True) == color_ramps.HISTORICAL_HOLE_COLOUR
+    assert color_ramps.hole_colour(False) == color_ramps.DRILL_TRACE_COLOUR
+
+
+def test_a_deposit_model_has_one_colour_and_a_model_without_one_is_refused():
+    assert color_ramps.deposit_colour("porphyry_cu_mo") == "#f38400"
+    assert color_ramps.deposit_colour("porphyry_cu_mo", barren=True) == (
+        color_ramps.DEPOSIT_BARREN_COLOUR
+    )
+    assert color_ramps.deposit_colour(None, barren=True) == color_ramps.DEPOSIT_BARREN_COLOUR
+    with pytest.raises(ValueError, match="no colour"):
+        color_ramps.deposit_colour("unknown_model")

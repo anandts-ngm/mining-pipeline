@@ -33,8 +33,10 @@ from mining_pipeline.products.drill_package_plan import (
 from mining_pipeline.products.drill_package_sections import (
     A4L,
     HALO,
+    TRENCH_COLOUR,
     PackageDrawing,
     design_colour,
+    drilled_campaigns,
 )
 
 #: How each source's lines are drawn: colour, width and dash.
@@ -112,11 +114,11 @@ def structure_figure(D: PackageDrawing):
                     ls="", zorder=6)  # fmt: skip
     for T in S.trenches:
         xs, ys = T["geometry"].xy
-        ax.plot(xs, ys, color="saddlebrown", lw=2.6, alpha=0.8, solid_capstyle="butt", zorder=6)
+        ax.plot(xs, ys, color=TRENCH_COLOUR, lw=2.6, alpha=0.8, solid_capstyle="butt", zorder=6)
         middle = T["geometry"].interpolate(0.5, normalized=True)
         if view.contains(middle):
             labels.append((middle.x, middle.y, f"{T['id']} trench",
-                           {"fontsize": 6.4, "color": "saddlebrown", "fontweight": "bold"}))  # fmt: skip
+                           {"fontsize": 6.4, "color": TRENCH_COLOUR, "fontweight": "bold"}))  # fmt: skip
     span = x1 - x0
     shown = (
         M.attitudes[[view.contains(Point(r.easting, r.northing)) for r in M.attitudes.itertuples()]]
@@ -152,7 +154,8 @@ def structure_figure(D: PackageDrawing):
         e, n = L.line.xy(s)
         ax.plot(e, n, color="purple", lw=1.4, zorder=6)
     for h in S.holes:
-        ax.plot(h["e"], h["n"], "s", mfc="white", mec="black", ms=6, zorder=9)
+        ax.plot(h["e"], h["n"], "s", mfc=color_ramps.hole_colour(h["role"] == "historical"),
+                mec="black", ms=6, zorder=9)  # fmt: skip
         if view.contains(Point(h["e"], h["n"])):
             labels.append((h["e"], h["n"], h["hole_id"], {"fontsize": 6.0}))
     for d in [d for d in S.designs if d["programme"]]:
@@ -239,7 +242,7 @@ def _pole_net(fig, attitudes) -> None:
     markers = "o^sDv"
     for k, (trench, rows) in enumerate(attitudes.groupby("trench", sort=True)):
         x, y = pole_positions(rows.dip_direction_deg, rows.dip_deg)
-        ax.plot(x, y, markers[k % len(markers)], ms=4.5, mfc="saddlebrown", mec="black", mew=0.5,
+        ax.plot(x, y, markers[k % len(markers)], ms=4.5, mfc=TRENCH_COLOUR, mec="black", mew=0.5,
                 ls="", label=f"{trench} ({len(rows)})")  # fmt: skip
     ax.legend(loc="upper left", bbox_to_anchor=(0.92, 1.0), fontsize=6.5, frameon=False,
               handletextpad=0.2)  # fmt: skip
@@ -296,7 +299,7 @@ def _handles(D: PackageDrawing) -> list[Any]:
         handles.append(plt.Line2D([], [], color="black", lw=1.1, marker="|", ms=6,
                                   label="trench attitude: strike, tick to the dip direction, dip"))  # fmt: skip
     if S.trenches:
-        handles.append(plt.Line2D([], [], color="saddlebrown", lw=2.6, label="trench"))
+        handles.append(plt.Line2D([], [], color=TRENCH_COLOUR, lw=2.6, label="trench"))
     if len(M.logged):
         handles.append(plt.Line2D([], [], marker="D", ls="", mfc=LOGGED_COLOUR, mec="black",
                                   label="crushed, brecciated or faulted core (drill log)"))  # fmt: skip
@@ -305,9 +308,10 @@ def _handles(D: PackageDrawing) -> list[Any]:
                                   label="soil station at or over its element's fence"))  # fmt: skip
     if S.ip_lines:
         handles.append(plt.Line2D([], [], color="purple", lw=1.4, label="IP line"))
-    if S.holes:
-        handles.append(plt.Line2D([], [], marker="s", ls="", mfc="white", mec="black",
-                                  label="drilled hole"))  # fmt: skip
+    handles += [
+        plt.Line2D([], [], marker="s", ls="", mfc=colour, mec="black", label=f"{name} drilled hole")
+        for colour, name in drilled_campaigns(S)
+    ]
     kind = "compared" if S.settings.declared else "programme"
     handles += [
         plt.Line2D(

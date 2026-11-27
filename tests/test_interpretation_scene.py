@@ -1095,6 +1095,51 @@ def test_the_facts_count_the_drilled_holes_apart_from_the_proposed_ones(tmp_path
     assert (alone["holes"], alone["proposed_holes"]) == (0, 4)
 
 
+#: Run in the page once it has drawn: the drilled holes by kind, the colours of the meshes they
+#: are drawn in, and the legend.
+HOLE_COLOUR_CHECKS = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const out=document.createElement('pre');out.id='holes';
+ try{
+  showGround=showFloor=false;draw();
+  const kinds={};holes.forEach(o=>{if(o.kind!=='proposed')kinds[o.kind]=(kinds[o.kind]||0)+1;});
+  out.textContent=JSON.stringify({kinds,meshes:histMeshes.map(m=>m.colour),
+   legend:document.getElementById('legend-layers').textContent});
+ }catch(error){out.textContent=JSON.stringify({error:String(error.stack||error)});}
+ document.body.append(out);
+},50));
+"""
+
+
+def test_current_and_historical_holes_are_drawn_and_keyed_each_in_its_campaigns_colour(tmp_path):
+    """The database's holes are the current drilling's, drawn neon magenta; the historical
+    holes a drilling specification places are drawn in the historical holes' sage; the legend
+    names both."""
+
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+    from mining_pipeline.products import color_ramps
+    from tests.test_drill_pxrf_tracks import database_run
+
+    spec = _spec(tmp_path)
+    west, whole = _area_specifications(tmp_path)
+    database = database_run(
+        tmp_path / "database", holes={"DH1": (WEST + 400.0, SOUTH + 600.0)}, epsg=EPSG
+    )
+    facts = execute(spec, tmp_path / "out", database_run=database, drill_specs=[west, whole])
+    browser = require_browser("drilled holes in their campaigns' colours")
+    page = (tmp_path / "out" / facts["html"]).read_text(encoding="utf-8")
+    result = browser_result(
+        browser, tmp_path, before_first_draw(page, HOLE_COLOUR_CHECKS), "holes",
+        window="1200,900", budget_ms=4000, timeout=90,
+    )  # fmt: skip
+    assert "error" not in result, result
+    assert result["kinds"] == {"current": 1, "historical": 5}
+    current, historical = result["meshes"]
+    assert current == pytest.approx(color_ramps.hex_to_rgb(color_ramps.DRILL_TRACE_COLOUR))
+    assert historical == pytest.approx(color_ramps.hex_to_rgb(color_ramps.HISTORICAL_HOLE_COLOUR))
+    assert "Current drill hole" in result["legend"] and "Historical drill hole" in result["legend"]
+
+
 def _raster(path: Path, bands: np.ndarray, *, crs: str, transform) -> Path:
     import rasterio
 

@@ -309,11 +309,11 @@ def footprint(line, span, half_width_m: float) -> dict[str, Any]:
 
 def _outlined(footprint: dict[str, Any]) -> dict[str, Any]:
     """A footprint with the colour its outline is drawn in: the trench colour the sheets, the
-    QGIS project and the view share (``hole_support.TRENCH_COLOUR``)."""
+    QGIS project and the view share (``color_ramps.TRENCH_COLOUR``)."""
 
-    from mining_pipeline.core.drilling.hole_support import TRENCH_COLOUR
+    from mining_pipeline.products import color_ramps
 
-    return {**footprint, "outline_rgb": list(TRENCH_COLOUR)}
+    return {**footprint, "outline_rgb": list(color_ramps.hex_to_rgb(color_ramps.TRENCH_COLOUR))}
 
 
 def channel_mesh(trench, terrain, *, depth_m: float, width_m: float, classes: dict[str, int]):

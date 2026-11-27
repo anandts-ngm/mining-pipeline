@@ -722,11 +722,10 @@ def _qc_page(scope, label, frame, metadata, fit_key, subtitle, page_number):
 def _hole_path_commands(projected, x_of, y_of) -> list[str]:
     """Projected drill holes as lines in their role colour, each labelled at its collar."""
 
-    from mining_pipeline.core.drilling.hole_support import role_colour
-
     commands: list[str] = []
     for hole in projected:
-        colour = " ".join(f"{value:.3f}" for value in role_colour(hole["role"]))
+        rgb = color_ramps.hex_to_rgb(color_ramps.hole_colour(hole["role"] == "historical"))
+        colour = " ".join(f"{value:.3f}" for value in rgb)
         points = [
             (x_of(float(along)), y_of(float(elevation)))
             for along, elevation in zip(hole["along_m"], hole["elevation_m"], strict=True)

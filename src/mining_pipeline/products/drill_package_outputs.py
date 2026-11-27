@@ -1005,12 +1005,12 @@ def _interval_style(frame) -> str:
 def _hole_style(frame) -> str:
     roles = sorted(set(frame.role.astype(str)))
     return _by("role", [(role, f"drilled hole ({role})",
-                         _marker("white" if role == "historical" else "royalblue", 7.0, "square"))
+                         _marker(color_ramps.hole_colour(role == "historical"), 7.0, "square"))
                         for role in roles], 0)  # fmt: skip
 
 
 def _trench_style(frame) -> str:
-    return _single(_line("saddlebrown", 3.0, alpha=0.85), 1)
+    return _single(_line(color_ramps.TRENCH_COLOUR, 3.0, alpha=0.85), 1)
 
 
 def _soil_style(shape: str):

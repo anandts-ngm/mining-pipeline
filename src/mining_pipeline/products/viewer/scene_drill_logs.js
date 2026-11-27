@@ -319,6 +319,11 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
     function create(data, scene, holeMesh, gl, pointMesh = null, style, shown = () => true, ribbonMesh = null) {
         const available = (key) => data.tracks.some(t => t.channel === key) || (data.point_tracks || []).some(t => t.channel === key);
         const scales = data.element_scales || null, elementTracks = data.element_tracks || [];
+        // The legend's drilled holes, each campaign in its colour: the current drilling's, and the
+        // historical campaigns' (kind 'historical', or none recorded, as the page reads a hole).
+        const campaigns = new Set((scene.drillholes || []).filter(h => h.kind !== 'proposed').map(h => !h.kind || h.kind === 'historical' ? 'historical' : 'current'));
+        const holeKey = () => [...(campaigns.has('current') ? [{ colour: style.actual_color, text: say('Current drill hole') }] : []),
+            ...(campaigns.has('historical') ? [{ colour: style.historical_color, text: say('Historical drill hole') }] : [])];
         const order = scales ? scales.elements.map(item => item.element).filter(element => elementTracks.some(t => t.element === element)) : [];
         const maximum = scales?.maximum_tracks || 4;
         let active = data.channels.find(c => c.key === scene.drill_log_channel && available(c.key))?.key || (order.length ? '' : data.channels.find(c => c.label === 'Cu (copper)' && available(c.key))?.key || data.channels.find(c => available(c.key))?.key || ''), meshes = [], picks = [];
@@ -446,12 +451,12 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
             }
             return labels;
         }
-        // The legend's entries: the trace's colour, and the classes of the elements shown with
-        // each element's ranges, unit and scale.
+        // The legend's entries: the drilled holes' colours, and the classes of the elements shown
+        // with each element's ranges, unit and scale.
         function legendHTML(holesShown) {
             if (!holesShown)
                 return '';
-            let html = `<div class="entry"><span class="sw" style="background:${css(style.actual_color)}"></span>${escape(say('Drill-hole trace'))}</div>`;
+            let html = holeKey().map(item => `<div class="entry"><span class="sw" style="background:${css(item.colour)}"></span>${escape(item.text)}</div>`).join('');
             if (!scales || !ticked.length || !trackMeshes.length)
                 return html;
             const elements = ticked.map(element => scales.elements.find(item => item.element === element));
@@ -562,7 +567,10 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
                     c.categories.forEach(v => swatch(category(c, v, style), say(String(v)), list));
                     legend.append(box);
                 }
-                swatch(c ? style.missing_color : style.actual_color, say(c ? 'No value recorded / gap' : 'Actual / historical hole'));
+                if (c)
+                    swatch(style.missing_color, say('No value recorded / gap'));
+                else
+                    holeKey().forEach(item => swatch(item.colour, item.text));
                 if (c && data.tracks.some(t => t.channel === active && t.spans.some(s => s.status === 'conflict')))
                     swatch(style.conflict_color, say('Overlapping results — click for records'));
                 if (c && data.tracks.some(t => t.channel === active && t.spans.some(s => s.status === 'qualified')))

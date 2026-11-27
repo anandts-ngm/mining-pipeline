@@ -372,6 +372,22 @@ def test_historical_holes_are_tested_beside_the_database_runs_and_the_rest_repor
     verdicts = _table(folder, "hole_verdicts")
     campaigns = dict(zip(verdicts.hole_id, verdicts.campaign, strict=True))
     assert campaigns["DH-3694-1"] == "historical" and campaigns["SKARN"] == "recent"
+    # The traces take their campaign's hole colour, and the collars the colour of the deposit
+    # model each hole favours, as every view and sheet draws them.
+    import sqlite3
+
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.qgis_project import qgis_rgba
+
+    with sqlite3.connect(folder / f"{STEM}.gpkg") as connection:
+        styles = dict(connection.execute("SELECT f_table_name, styleQML FROM layer_styles"))
+    assert qgis_rgba(color_ramps.HISTORICAL_HOLE_COLOUR) in styles["traces"]
+    assert qgis_rgba(color_ramps.DRILL_TRACE_COLOUR) in styles["traces"]
+    favoured = set(verdicts.hole_top.dropna()) - {"barren_lithology"}
+    assert favoured
+    for model in favoured:
+        assert qgis_rgba(color_ramps.deposit_colour(model)) in styles["collars"], model
+    assert qgis_rgba(color_ramps.DEPOSIT_BARREN_COLOUR) in styles["collars"]
     historical = verdicts[verdicts.hole_id == "DH-3694-1"]
     assert list(historical.prediction) == ["licence priors", "Skarn belt"]
     # The register records no finish date and its holes predate the database run's.

@@ -623,7 +623,7 @@ function trenchCut(){if(contextLost)return;
  for(const m of shown){const f=S.textured![m.index].trench!.footprint;if(!f||!(f.half_width_m>0)||f.line.length<2)continue;
   for(let i=1;i<f.line.length;i++)legs.push([f.line[i-1][0]-O[0],f.line[i-1][1]-O[1],f.line[i][0]-O[0],f.line[i][1]-O[1],f.half_width_m]);
   const ring=rimRibbon(footprintRing(f.line,f.half_width_m),RIM_HALF_M);
-  if(ring)rims.push(Object.assign(ring,{lift_px:RIM_LIFT_PX,col:(f.outline_rgb||[0.75,0.45,0.1]) as Colour}));}
+  if(ring)rims.push(Object.assign(ring,{lift_px:RIM_LIFT_PX,col:f.outline_rgb||drillStyle.trench_color}));}
  legs.splice(MAX_TEXTURE);
  if(!legs.length){cutGrid=[0,0,1,0];return;}
  let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
@@ -763,7 +763,11 @@ function proposedMeshes(){const groups=new Map<Colour, {dashes: Vec3[][]; best: 
  groups.forEach((group,colour)=>{for(const mesh of [holeMesh(group.dashes.map(path=>({path})),colour),holeMesh(group.best.map(path=>({path})),colour,drillStyle.proposed_best_radius_m),
   holeMesh(group.zones.map(path=>({path})),colour,drillStyle.proposed_target_radius_m,drillStyle.trace_minimum_px+4)])if(mesh)out.push(mesh);});
  return out;}
-let histMesh=holeMesh(holes.filter(o=>o.kind!=='proposed'),drillStyle.actual_color),propMeshes=proposedMeshes();const holeBuf=histMesh?true:null;let showHoles=true;
+// A drilled hole is drawn in its campaign's colour: a historical hole, traced or a post on its
+// collar, in historical_color, a hole of the current drilling in actual_color.
+function recordedMeshes(){const shown=holes.filter((o,i)=>o.kind!=='proposed'&&holeAreaShown(i));
+ return [holeMesh(shown.filter(o=>o.kind!=='historical'),drillStyle.actual_color),holeMesh(shown.filter(o=>o.kind==='historical'),drillStyle.historical_color)].filter((m): m is DrillMesh=>!!m);}
+let histMeshes=recordedMeshes(),propMeshes=proposedMeshes();const holeBuf=histMeshes.length?true:null;let showHoles=true;
 const drillLogs=SceneDrillLogs.create(drillLogData,S,holeMesh,gl,pointMesh,drillStyle,holeAreaShown,ribbonMesh);
 // Each stretch of a hole inside a deposit-hypothesis body (scene_deposits.hole_crossings): a
 // sleeve as wide as a proposed hole's target interval, in the body's colour, drawn while the
@@ -774,8 +778,8 @@ const crossings=holes.flatMap((o,i)=>(o.h.deposit_crossings||[]).map(c=>{const b
 const crossingShown=(x: typeof crossings[number])=>showHoles&&visible[x.body]&&holeAreaShown(x.hole);
 // Where the camera was when the drill symbols were last drawn, which picking places them by.
 let drillView: DrillView | null=null;
-function rebuildHoles(){for(const mesh of [histMesh,...propMeshes])if(mesh&&!contextLost)for(const buffer of [mesh.vb,mesh.nb,mesh.ib,mesh.uvb])if(buffer)gl.deleteBuffer(buffer);
- histMesh=holeMesh(holes.filter((o,i)=>o.kind!=='proposed'&&holeAreaShown(i)),drillStyle.actual_color);propMeshes=proposedMeshes();
+function rebuildHoles(){for(const mesh of [...histMeshes,...propMeshes])if(mesh&&!contextLost)for(const buffer of [mesh.vb,mesh.nb,mesh.ib,mesh.uvb])if(buffer)gl.deleteBuffer(buffer);
+ histMeshes=recordedMeshes();propMeshes=proposedMeshes();
  drillLogs.refresh();if(inspector)inspector.setIntervals(drillLogs.picks);}
 // The PCA long axis is an unoriented geometric axis. Its bar runs both ways;
 // it does not supply a measured geological strike or a directed bearing.
@@ -869,7 +873,7 @@ function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestored
    if(m.uvb){gl.bindBuffer(gl.ARRAY_BUFFER,m.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);}else{gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);}
    if(m.ib){gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(m.mode,m.count,m.type,0);}else gl.drawArrays(m.mode,0,m.count);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);};
   gl.uniform1i(U.useTex,0);gl.uniform1f(U.alpha,1.0);gl.uniform1i(U.unlit,1);const halo=drillStyle.trace_halo_color,stripes=drillStyle.hatch_color;gl.uniform3f(U.halo,halo[0],halo[1],halo[2]);gl.uniform3f(U.hatchCol,stripes[0],stripes[1],stripes[2]);
-  [histMesh,...propMeshes,...drillLogs.meshes].forEach(m=>{if(!m)return;gl.depthFunc(m===histMesh||propMeshes.includes(m)?gl.LESS:gl.LEQUAL);SceneDrillLogs.applyMesh(gl,DRILL,m,drillStyle);gl.uniform1i(U.rim,m.drill===1?1:0);gl.uniform1i(U.unlit,m.drill?1:0);gl.uniform4f(U.col,m.colour[0],m.colour[1],m.colour[2],1);drawDrill(m);});
+  [...histMeshes,...propMeshes,...drillLogs.meshes].forEach(m=>{if(!m)return;gl.depthFunc(histMeshes.includes(m)||propMeshes.includes(m)?gl.LESS:gl.LEQUAL);SceneDrillLogs.applyMesh(gl,DRILL,m,drillStyle);gl.uniform1i(U.rim,m.drill===1?1:0);gl.uniform1i(U.unlit,m.drill?1:0);gl.uniform4f(U.col,m.colour[0],m.colour[1],m.colour[2],1);drawDrill(m);});
   gl.depthFunc(gl.LEQUAL);gl.uniform1i(U.rim,0);
   drillLogs.trackMeshes.forEach(m=>{if(!m)return;SceneDrillLogs.applyMesh(gl,DRILL,m,drillStyle);gl.uniform1i(U.hatch,m.hatch?1:0);gl.uniform4f(U.col,m.colour[0],m.colour[1],m.colour[2],1);drawDrill(m);});
   gl.uniform1i(U.hatch,0);gl.uniform1i(U.unlit,0);SceneDrillLogs.applyView(gl,DRILL,drillView);}
@@ -1438,7 +1442,7 @@ function pickMeshes(){const list: DrawableMesh[]=[];meshes.forEach((m,i)=>{if(vi
  // camera find what lies beneath it.
  const ground=drawnGround();if(ground)list.push({vb:ground.shape.vb,ib:ground.shape.ib,count:ground.shape.count,type:ground.shape.type});
  textured.forEach(m=>{if(texturedVisible[m.toggle])list.push(m);});
- if(showHoles)[histMesh,...propMeshes,...drillLogs.meshes].forEach(m=>{if(m)list.push(m);});return list;}
+ if(showHoles)[...histMeshes,...propMeshes,...drillLogs.meshes].forEach(m=>{if(m)list.push(m);});return list;}
 // Every pick follows a drawn frame, which set currentMvp.
 function pickView(): PickView{return {mvp:currentMvp!,vexag,revision:sceneRevision,clip,meshes:pickMeshes};}
 let cursor: Vec3 | null=null,cursorTimer=0;

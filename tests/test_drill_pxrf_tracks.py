@@ -345,7 +345,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
  try {
   showGround=showFloor=false;draw();
-  check(same(histMesh.colour,[1,0,1])&&same(drillStyle.actual_color,[1,0,1]),'every trace is neon magenta');
+  check(histMeshes.length===1&&same(histMeshes[0].colour,[1,0,1])&&same(drillStyle.actual_color,[1,0,1]),'every current hole is neon magenta');
   check(same(drillLogs.ticked,['Cu'])&&drillLogs.active==='','the view opens on Cu beside bare traces');
   const classes=drillLogData.element_scales.classes.map(c=>c.colour);
   const strong=drillLogs.trackMeshes.filter(m=>same(m.colour,classes[3]));
@@ -354,7 +354,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
   check(drillLogs.trackMeshes.every(m=>m.hatch||classes.some(c=>same(c,m.colour))||same(m.colour,drillStyle.qualified_color)),'tracks take only the classes, grey and hatching');
   const legend=document.getElementById('pxrf-legend').textContent;
   check(legend.includes('Cu (ppm)')&&legend.includes('Vanta 801119 scale')&&legend.includes('370–940')&&legend.includes('YlOrRd'),'the legend names the element, unit, scale and ranges: '+legend);
-  check(document.getElementById('legend-layers').textContent.includes('Drill-hole trace'),'the legend names the trace');
+  const holesKey=document.getElementById('legend-layers').textContent;
+  check(holesKey.includes('Current drill hole')&&!holesKey.includes('Historical drill hole'),'the legend names the current holes, and no historical one where none is drawn: '+holesKey);
   for(const element of ['Fe','Pb','Zn'])document.getElementById('pxrf-track-'+element).click();
   check(same(drillLogs.ticked,['Cu','Zn','Pb','Fe']),'tracks keep the scale order, not the order ticked: '+drillLogs.ticked);
   check(document.getElementById('pxrf-track-As').disabled,'no fifth track');

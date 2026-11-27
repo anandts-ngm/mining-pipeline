@@ -249,7 +249,7 @@ setTimeout(()=>{
  try{
   SceneI18n.set('en');showGround=showFloor=false;draw();
   const colours=drillStyle.proposed_colors;
-  check(same(histMesh.colour,[1,0,1]),'the drilled hole stays neon magenta');
+  check(histMeshes.length===1&&same(histMeshes[0].colour,[1,0,1]),'the current drilled hole stays neon magenta');
   check(propMeshes.length&&propMeshes.every(m=>[colours.resource,colours.exploration].some(c=>same(c,m.colour))),'proposed holes take their class colours');
   check(propMeshes.some(m=>m.radius===drillStyle.proposed_best_radius_m),'the best hole of its drill calculation is drawn wider');
   check(propMeshes.some(m=>m.radius===drillStyle.proposed_target_radius_m),'each predicted target interval is a wider sleeve');

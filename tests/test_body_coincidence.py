@@ -379,11 +379,10 @@ def test_the_page_shows_certainty_on_its_switch_and_picks_a_coincidence(tmp_path
 def test_the_coincidence_colour_stands_apart_from_both_bodies_and_every_hole_and_trench():
     """Sky blue lies far (CIEDE2000) from the magnetic shells' red and magenta and the
     chargeability shells' yellow and orange it joins, from every other shell colour, and from the
-    drilled traces, the proposed holes' classes and every trench colour."""
+    drilled holes of both campaigns, the proposed holes' classes and every trench colour."""
 
     from skimage.color import deltaE_ciede2000, rgb2lab
 
-    from mining_pipeline.core.drilling.hole_support import TRENCH_COLOUR
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.scene_compose import SHELL_PALETTES, SHELL_POSITIONS
 
@@ -401,12 +400,13 @@ def test_the_coincidence_colour_stands_apart_from_both_bodies_and_every_hole_and
         assert nearest > (45 if joined else 30), (quantity, nearest)
     others = [
         color_ramps.DRILL_TRACE_COLOUR,
+        color_ramps.HISTORICAL_HOLE_COLOUR,
         *color_ramps.PROPOSED_HOLE_COLOURS.values(),
         *color_ramps.PROPOSED_TRENCH_COLOURS,
+        color_ramps.TRENCH_COLOUR,
     ]
     for colour in others:
         assert distance(color_ramps.hex_to_rgb(colour)) > 25, colour
-    assert distance(TRENCH_COLOUR) > 25
 
 
 def test_bodies_that_touch_without_sharing_a_cell_are_said_to_touch(tmp_path):

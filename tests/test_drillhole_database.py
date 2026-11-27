@@ -737,6 +737,13 @@ def _assert_standard_outputs(package, database):
     assert 'type="line"' in styles["core_pxrf_composites"]
     assert 'type="marker"' not in styles["core_pxrf_composites"]
     assert 'value="H1: Granite"' in styles["lithology"]
+    # The database holds the current drilling: its collars and traces take the current holes'
+    # magenta, as the view draws them.
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.qgis_project import qgis_rgba
+
+    current = qgis_rgba(color_ramps.DRILL_TRACE_COLOUR)
+    assert current in styles["collars"] and current in styles["traces"]
     # The project is grouped as the sheets are and opens on the plan.
     project = {
         layer["name"]: layer for layer in read_qgz_layers(package / "Test_Drillhole_Package.qgz")

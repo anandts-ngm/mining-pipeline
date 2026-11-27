@@ -30,8 +30,9 @@ LOG_SPECIFICATION = "Scene_Drill_Logs.json"
 FACTS = "Scene_Facts.json"
 #: The note behind About where the view draws core pXRF tracks.
 PXRF_TRACK_NOTE = (
-    "Drill-hole traces are neon magenta, a colour no data is drawn in. Core pXRF runs beside "
-    "them as tracks of the database's composites, each in a class of its element's fixed scale "
+    "Drilled holes are drawn in colours no data is drawn in: the current drilling's in neon "
+    "magenta, the historical campaigns' in sage green. Core pXRF runs beside them as tracks of "
+    "the database's composites, each in a class of its element's fixed scale "
     "(config/methodology/element_scales.json): the same classes and colours on every hole and "
     "every licence, from twice the element's crustal abundance to the low-end grade of a "
     "deposit type. Grey: below detection, its class not known. Hatched: read only by an "

@@ -35,8 +35,11 @@ __all__ = [
     "lithology_names",
 ]
 
-#: A hole's trace and collar, dark so every class colour beside it reads.
-TRACE_COLOUR = "#222222"
+#: A hole's trace and collar. The database holds the current drilling (its holes are the view's
+#: ``current`` ones), so they take the current holes' colour everywhere they are drawn.
+TRACE_COLOUR = color_ramps.hole_colour(False)
+#: A structure measured down a hole: a dark mark ringed white over the trace.
+STRUCTURE_COLOUR = "#222222"
 
 #: The groups of logged features, in the order their columns are drawn.
 FEATURE_GROUPS = ("state", "alteration", "mineral")
@@ -243,7 +246,7 @@ def layers(c: _Context, holes: pd.DataFrame) -> tuple[list, list]:
             hole_id=structures.hole_id.astype(str),
             depth_m=(structures.from_m.astype(float) + structures.to_m.astype(float)) / 2,
         )
-        marker = _point(TRACE_COLOUR, 1.0, outline="#ffffff", ring_mm=0.1)
+        marker = _point(STRUCTURE_COLOUR, 1.0, outline="#ffffff", ring_mm=0.1)
         style = single_symbol_qml(marker, geometry_type=0)
         drawn.add(
             "structure_angles",

@@ -1124,7 +1124,9 @@ def _contrast_enhancement(tag: str, minimum: float, maximum: float) -> ET.Elemen
     return element
 
 
-def _qgis_rgba(colour: str) -> str:
+def qgis_rgba(colour: str) -> str:
+    """A ``#rrggbb`` colour as the opaque ``r,g,b,a`` text QGIS symbols take."""
+
     red, green, blue = (round(channel * 255) for channel in color_ramps.hex_to_rgb(colour))
     return f"{red},{green},{blue},255"
 
@@ -1142,15 +1144,15 @@ def _gradient_colorramp_element(stops: tuple[tuple[float, str], ...]) -> ET.Elem
     def option(name: str, value: str) -> None:
         ET.SubElement(options, "Option", {"type": "QString", "name": name, "value": value})
 
-    option("color1", _qgis_rgba(stops[0][1]))
-    option("color2", _qgis_rgba(stops[-1][1]))
+    option("color1", qgis_rgba(stops[0][1]))
+    option("color2", qgis_rgba(stops[-1][1]))
     option("direction", "ccw")
     option("discrete", "0")
     option("rampType", "gradient")
     option("spec", "rgb")
     option(
         "stops",
-        ":".join(f"{position:g};{_qgis_rgba(colour)}" for position, colour in stops[1:-1]),
+        ":".join(f"{position:g};{qgis_rgba(colour)}" for position, colour in stops[1:-1]),
     )
     return element
 
