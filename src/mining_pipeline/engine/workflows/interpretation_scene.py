@@ -1,10 +1,11 @@
 """``interpretation.scene``: the sealed runs of a licence in one offline 3-D view.
 
 The workflow only orchestrates. It reads the presentation settings and the sealed runs, has
-``products.licence_scene`` turn each run into layers the way the 2-D packages draw it, and writes
-them through the shared scene writer (``products.scene_compose``) with the drill logs drawn by
-``engine.workflows.drill_logs``, then writes what the view draws as an Open Mining Format file
-(``products.scene_omf``) for Leapfrog and other OMF readers. Nothing of any run is recalculated.
+``products.licence_scene`` turn each run into layers the way the 2-D packages draw it
+(``products.historical_holes`` the historical holes), and writes them through the shared scene
+writer (``products.scene_compose``) with the drill logs drawn by ``engine.workflows.drill_logs``,
+then writes what the view draws as an Open Mining Format file (``products.scene_omf``) for
+Leapfrog and other OMF readers. Nothing of any run is recalculated.
 """
 
 from __future__ import annotations
@@ -159,7 +160,7 @@ def execute(
     (``historical_check.HistoricalHoles``, the one ``drilling.deposit-check`` reads) names a
     register of record and the drill specifications that place its holes: every hole of that
     register is drawn from it, placed as the deposit check places it
-    (``licence_scene.register_holes``), and one no placement locates is listed as not drawn.
+    (``historical_holes.register_holes``), and one no placement locates is listed as not drawn.
     ``drill_specs`` are drilling specifications whose historical holes and trench centre-lines
     are drawn where each places them (the first given wins a hole or trench two of them read),
     the holes of a register of record left to it; a hole located but never given a depth is
@@ -177,23 +178,15 @@ def execute(
     view drawn outside a run names its output folder.
     """
 
-    from mining_pipeline.core.drilling.hole_support import read_specification_holes
     from mining_pipeline.core.ip.package import read_runs
-    from mining_pipeline.core.spatial.vector_io import read_layer_in
     from mining_pipeline.core.terrain import scene_grid
     from mining_pipeline.core.terrain.global_dem import declared_vertical_datum
     from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
     from mining_pipeline.engine.workflows import drill_logs
-    from mining_pipeline.products import (
-        color_ramps,
-        dug_trenches,
-        licence_scene,
-        scene_compose,
-        scene_omf,
-    )
-    from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
+    from mining_pipeline.products import color_ramps, licence_scene, scene_compose, scene_omf
+    from mining_pipeline.products.historical_holes import drilled_history
     from mining_pipeline.products.proposed_holes import proposed_holes
-    from mining_pipeline.products.proposed_trenches import proposed_trenches, trench_layers
+    from mining_pipeline.products.proposed_trenches import proposed_trenches
     from mining_pipeline.products.scene_deposits import CROSSING_NOTE
     from mining_pipeline.products.sheet_package import safe_name
 
@@ -207,23 +200,7 @@ def execute(
     # The ground mesh has about one node per raster cell, not on the cell centres, so it reads
     # the raster between them: a node reading the cell it falls in would step at every cell edge.
     ground_mesh = SceneRasterTerrain(terrain_path, epsg=spec.epsg, fallback=np.nan, bilinear=True)
-    boundary = read_layer_in(beside(spec.boundary, base), None, spec.epsg)
-    areas = [
-        (
-            area.name,
-            read_layer_in(
-                beside(area.path, base), area.layer, spec.epsg, feature=area.feature
-            ).geometry.union_all(),
-        )
-        for area in spec.areas
-    ]
-    west, south, east, north = boundary.total_bounds
-    extent = (
-        west - spec.margin_m,
-        south - spec.margin_m,
-        east + spec.margin_m,
-        north + spec.margin_m,
-    )
+    boundary, areas, extent = _outlines(spec, base)
 
     images = _images(
         spec,
@@ -248,22 +225,8 @@ def execute(
     lines = read_runs([Path(run) for run in ip_runs], spec.epsg) if ip_runs else []
     textured: list[dict] = _ip_sections(lines, terrain, areas)
     runs["ip_lines"] = sorted({line.run_id for line in lines})
-
-    populations = []
-    if assay_run is not None:
-        populations += read_assay_run(Path(assay_run))
-    if pxrf_run is not None:
-        populations += read_pxrf_run(Path(pxrf_run))
-    for population in populations:
-        # An element the pXRF run's laboratory gate holds out is drawn nowhere.
-        held = set(population.evidence.element)
-        elements = [element for element in spec.elements if element in held]
-        # The surface samples open hidden, each element one tick away in the Geochemistry list.
-        textured += _tagged(
-            licence_scene.geochemistry_layers(population, elements, terrain, visible=False),
-            "geochemistry",
-            licence_scene.layer_area(areas, within=_samples(population)),
-        )
+    populations, samples = _sample_layers(spec, terrain, areas, assay_run, pxrf_run)
+    textured += samples
 
     # The page draws its ground as flat triangles between the nodes of a grid over its drapes,
     # coarser than the raster where the vertex cap coarsens it; the trenches are hung from that
@@ -278,56 +241,20 @@ def execute(
     drawn_ground = scene_grid.drawn_ground(ground_grid) if ground_grid else ground_mesh
     dug = _dug_trenches(spec, base, drawn_ground, areas)
     textured += dug["layers"]
-    history_notes: list[str] = []
-    register = _register_holes(historical_spec, spec.epsg, terrain)
-    supports = [
-        read_specification_holes(path, epsg=spec.epsg, terrain=terrain, notes=history_notes)
-        for path in drill_specs
-    ]
-    historical, historical_logs, origin = licence_scene.historical_holes(
-        supports, held=register["held"] if register else frozenset()
+    history = drilled_history(
+        historical_spec, drill_specs, epsg=spec.epsg, terrain=terrain, extent=extent
     )
-    if register:
-        historical = register["holes"] + historical
-        historical_logs = register["logs"] + historical_logs
-        origin = {**register["origin"], **origin}
-    if register:
-        register["unlisted_on_maps"] = _unlisted_on_maps(register, historical, extent)
-    collars_only = [hole["id"] for hole in historical if hole.get("collar_only")]
-    # A collar-only hole's reading says it was not used, which is true of the drill calculation
-    # that read it; the view draws it, and its facts say how.
-    history_notes = _without_depthless_notes(
-        [*(register["notes"] if register else []), *history_notes], collars_only
-    )
+    historical, register = history["holes"], history["register"]
+    collars_only = history["collars_only"]
     proposed, proposals = proposed_holes(
         drill_runs, hole_value_runs, epsg=spec.epsg, areas=areas, terrain=terrain
     )
     planned, planned_runs = proposed_trenches(drill_runs)
-    drawn_trenches = _trenches(supports, trenches, extent)
-    trench_channels, channel_facts = dug_trenches.historical_layers(
-        drawn_trenches,
-        trench_tables,
-        drawn_ground,
-        areas=areas,
-        depth_m=spec.trench_dimensions.depth_m,
-        width_m=spec.trench_dimensions.width_m,
+    trench_channels, channel_facts = _historical_trenches(
+        spec, history["supports"], trenches, trench_tables, drawn_ground, areas, extent
     )
     textured += trench_channels
-    overlays = [
-        layer
-        for layer in (
-            *_tagged(
-                [
-                    licence_scene.area_overlay(areas),
-                    licence_scene.line_overlay(lines),
-                ],
-                "context",
-            ),
-            *trench_layers(planned, areas),
-            *images["overlays"],
-        )
-        if layer is not None
-    ]
+    overlays = _overlays(areas, lines, planned, images["overlays"])
     focus_areas = _focus_areas(spec, extent, areas, terrain)
     stem = safe_name(spec.project, "Licence")
     html = output / f"{stem}_3D_View.html"
@@ -348,17 +275,7 @@ def execute(
         deposit_maps=deposit_maps_run is not None,
         hillshade=hillshade,
     )
-    notes += [
-        f"Historical hole {hole} is in the register of record but is not drawn, since no "
-        "placement locates it; Scene_Facts.json gives the reason."
-        for hole in (register["not_placed"] if register else {})
-    ]
-    notes += [
-        f"Historical hole {hole} is on the historical maps but is not drawn, since no placement "
-        "lists it and no drilling specification's extent holds it; Scene_Facts.json gives the "
-        "reason."
-        for hole in (register["unlisted_on_maps"] if register else {})
-    ]
+    notes += _not_drawn_notes(register)
     notes += _proposal_notes(proposed, proposals, planned_runs) + models["notes"]
     notes += dug["notes"]
     layers: dict[str, Any] = {
@@ -403,7 +320,7 @@ def execute(
             output,
             spec.elements,
             epsg=spec.epsg,
-            historical=(historical, historical_logs),
+            historical=(historical, history["logs"]),
             areas=areas,
             crossings_of=crossings_of,
         )
@@ -455,30 +372,10 @@ def execute(
         "proposed_trenches": planned_runs,
         "dug_trenches": dug["facts"],
         "deposit_crossings": crossings,
-        "hidden_runs": {
-            pattern: {
-                "basis": basis,
-                "runs": sorted(
-                    {
-                        str(shell["run_id"])
-                        for shell in shells
-                        if shell.get("hidden_at_opening") == basis
-                    }
-                ),
-            }
-            for pattern, basis in spec.hidden_runs.items()
-        },
+        "hidden_runs": _hidden_runs(spec, shells),
         "natural_colour": natural["selection"] if natural is not None else None,
         **models["facts"],
-        "historical": _historical_facts(
-            drill_specs,
-            historical,
-            origin,
-            channel_facts,
-            trenches,
-            history_notes,
-            register,
-        ),
+        "historical": _historical_facts(drill_specs, history, channel_facts, trenches),
         "layers": {
             "shells": len(shells),
             "magnetic_levels_absent": absent,
@@ -511,15 +408,14 @@ def execute(
     return facts
 
 
-def _historical_facts(
-    drill_specs, historical, origin, channels, trenches, notes, register=None
-) -> dict:
-    """What the view records of the drilled history it drew: the register of record and what
-    became of its holes, the specifications read, the holes drawn on a path by the specification
-    that placed each, those drawn as their collars only, the trenches drawn, each channel's
-    dimensions and their source (``channels``, ``dug_trenches.historical_layers``), the trench
-    table, and the notes."""
+def _historical_facts(drill_specs, history: dict[str, Any], channels, trenches) -> dict:
+    """What the view records of the drilled history it drew (``history``,
+    ``historical_holes.drilled_history``): the register of record and what became of its holes,
+    the specifications read, the holes drawn on a path by the specification that placed each,
+    those drawn as their collars only, the trenches drawn, each channel's dimensions and their
+    source (``channels``, ``dug_trenches.historical_layers``), the trench table, and the notes."""
 
+    historical, origin, register = history["holes"], history["origin"], history["register"]
     traced = [hole["id"] for hole in historical if not hole.get("collar_only")]
     collars = [hole["id"] for hole in historical if hole.get("collar_only")]
     record = None
@@ -545,66 +441,146 @@ def _historical_facts(
         "trenches": [item["id"] for item in channels if item["drawn"]],
         "trench_channels": channels,
         "trench_table": Path(trenches).name if trenches is not None else None,
-        "notes": notes,
+        "notes": history["notes"],
     }
 
 
-def _register_holes(path: Path | None, epsg: int, terrain) -> dict[str, Any] | None:
-    """The holes of the register of record that ``path``'s ``historical`` block names
-    (``licence_scene.register_holes``), with the specification's and register's names, the hole
-    ids the drill specifications leave to it (``held``: every hole the register holds or the
-    block draws) and the placements' reading notes; ``None`` without ``path``."""
+def _outlines(
+    spec: SceneSpec, base: Path
+) -> tuple[Any, list[tuple[str, Any]], tuple[float, float, float, float]]:
+    """The licence boundary, the named areas (``(name, outline)``, in the order declared) and
+    the extent the view draws: the boundary's bounds widened by ``margin_m``."""
 
-    if path is None:
-        return None
-    from mining_pipeline.core.drilling.historical_check import HistoricalHoles, place_historical
-    from mining_pipeline.products import licence_scene
-    from mining_pipeline.strict_json import load_json
+    from mining_pipeline.core.spatial.vector_io import read_layer_in
 
-    path = Path(path).resolve()
-    document = load_json(path)
-    block = document.get("historical") if isinstance(document, dict) else None
-    if not isinstance(block, dict):
-        raise ValueError(
-            f"{path.name} declares no historical block to draw the register of record from"
+    boundary = read_layer_in(beside(spec.boundary, base), None, spec.epsg)
+    areas = [
+        (
+            area.name,
+            read_layer_in(
+                beside(area.path, base), area.layer, spec.epsg, feature=area.feature
+            ).geometry.union_all(),
         )
-    declared = HistoricalHoles.model_validate(block)
-    placed = place_historical(declared, base=path.parent, epsg=epsg)
-    drawn = licence_scene.register_holes(placed, declared.rock_units, terrain)
+        for area in spec.areas
+    ]
+    west, south, east, north = boundary.total_bounds
+    extent = (
+        west - spec.margin_m,
+        south - spec.margin_m,
+        east + spec.margin_m,
+        north + spec.margin_m,
+    )
+    return boundary, areas, extent
+
+
+def _sample_layers(
+    spec: SceneSpec, terrain, areas, assay_run: Path | None, pxrf_run: Path | None
+) -> tuple[list, list[dict]]:
+    """The surface sample populations of the assay and pXRF runs given, and their layers: each
+    population's declared elements it holds, hidden when the page opens and placed in the area
+    holding all its samples."""
+
+    from mining_pipeline.products import licence_scene
+    from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
+
+    populations = []
+    if assay_run is not None:
+        populations += read_assay_run(Path(assay_run))
+    if pxrf_run is not None:
+        populations += read_pxrf_run(Path(pxrf_run))
+    layers: list[dict] = []
+    for population in populations:
+        # An element the pXRF run's laboratory gate holds out is drawn nowhere.
+        held = set(population.evidence.element)
+        elements = [element for element in spec.elements if element in held]
+        # The surface samples open hidden, each element one tick away in the Geochemistry list.
+        layers += _tagged(
+            licence_scene.geochemistry_layers(population, elements, terrain, visible=False),
+            "geochemistry",
+            licence_scene.layer_area(areas, within=_samples(population)),
+        )
+    return populations, layers
+
+
+def _historical_trenches(
+    spec: SceneSpec, supports, table: Path | None, tables: Sequence[Path], ground, areas, extent
+) -> tuple[list[dict], list[dict]]:
+    """The historical trenches inside ``extent`` (:func:`_trenches`) as channels cut into
+    ``ground`` at the declared ``trench_dimensions``, their logged zones read from ``tables``,
+    with each one's record (``dug_trenches.historical_layers``)."""
+
+    from mining_pipeline.products import dug_trenches
+
+    return dug_trenches.historical_layers(
+        _trenches(supports, table, extent),
+        tables,
+        ground,
+        areas=areas,
+        depth_m=spec.trench_dimensions.depth_m,
+        width_m=spec.trench_dimensions.width_m,
+    )
+
+
+def _overlays(areas, lines, planned, extra: Sequence[dict]) -> list[dict]:
+    """The outlines the page draws over the ground: the named areas and the IP lines, the drill
+    runs' programme trenches (``proposed_trenches.trench_layers``) and the ``extra`` outlines
+    of the runs drawn, each tagged with its part of the layer list."""
+
+    from mining_pipeline.products import licence_scene
+    from mining_pipeline.products.proposed_trenches import trench_layers
+
+    return [
+        layer
+        for layer in (
+            *_tagged(
+                [
+                    licence_scene.area_overlay(areas),
+                    licence_scene.line_overlay(lines),
+                ],
+                "context",
+            ),
+            *trench_layers(planned, areas),
+            *extra,
+        )
+        if layer is not None
+    ]
+
+
+def _not_drawn_notes(register: dict[str, Any] | None) -> list[str]:
+    """The notes behind About on the register of record's holes not drawn: those no placement
+    locates, and those its maps locate but no placement lists; none without a register."""
+
+    notes = [
+        f"Historical hole {hole} is in the register of record but is not drawn, since no "
+        "placement locates it; Scene_Facts.json gives the reason."
+        for hole in (register["not_placed"] if register else {})
+    ]
+    notes += [
+        f"Historical hole {hole} is on the historical maps but is not drawn, since no placement "
+        "lists it and no drilling specification's extent holds it; Scene_Facts.json gives the "
+        "reason."
+        for hole in (register["unlisted_on_maps"] if register else {})
+    ]
+    return notes
+
+
+def _hidden_runs(spec: SceneSpec, shells: Sequence[dict]) -> dict[str, dict[str, Any]]:
+    """Each ``hidden_runs`` pattern with its reason and the runs whose shells it hid when the
+    page opens."""
+
     return {
-        **drawn,
-        "specification": path.name,
-        "register": placed.register.name,
-        "held": frozenset(placed.registered | set(drawn["origin"])),
-        "notes": placed.notes,
+        pattern: {
+            "basis": basis,
+            "runs": sorted(
+                {
+                    str(shell["run_id"])
+                    for shell in shells
+                    if shell.get("hidden_at_opening") == basis
+                }
+            ),
+        }
+        for pattern, basis in spec.hidden_runs.items()
     }
-
-
-def _unlisted_on_maps(register: dict[str, Any], historical: Sequence[dict], extent) -> dict:
-    """The holes inside the view's ``extent`` that a placement locates on its maps or field
-    fixes but that no placement lists and no drill specification draws, each with why: a
-    placement stands only the holes it lists, since each map sheet has an offset of its own, so
-    such a hole waits for the register of record's placements to name it."""
-
-    west, south, east, north = extent
-    drawn = {hole["id"] for hole in historical} | set(register["not_placed"])
-    return {
-        hole: f"{source} locates it on its maps, but no placement lists it and no drilling "
-        "specification's extent holds it"
-        for hole, (source, easting, northing) in sorted(register["located"].items())
-        if hole not in drawn and west <= easting <= east and south <= northing <= north
-    }
-
-
-def _without_depthless_notes(notes: Sequence[str], collars: Sequence[str]) -> list[str]:
-    """``notes`` without a reading's note that one of ``collars``, drawn as its collar only, was
-    not used for want of a depth (``hole_evidence.depthless_note``), whichever specification's
-    name heads the note."""
-
-    from mining_pipeline.core.drilling.hole_evidence import depthless_note
-
-    said = tuple(depthless_note(hole) for hole in collars)
-    return [note for note in notes if not note.endswith(said)] if said else list(notes)
 
 
 def _ground_images(drapes) -> list[dict]:

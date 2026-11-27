@@ -89,100 +89,9 @@ def write_scene_html(
     body_records = []
     all_points = []
     for index, body in enumerate(bodies):
-        # A shell the view contoured itself (a certainty shell, a coincidence volume) carries its
-        # surface; every other is the file its run wrote.
-        points, faces = body["surface"] if "surface" in body else read_surface(body["path"])
-        stem = str(body.get("stem") or Path(body["path"]).stem)
-        elevation_shift = float(body.get("elevation_shift_m", 0))
-        if not np.isfinite(elevation_shift):
-            raise ValueError("body elevation shift must be finite")
-        points = points.copy()
-        points[:, 2] += elevation_shift
+        record, points = _body_record(body, index, epsg=epsg)
+        body_records.append(record)
         all_points.append(points)
-        level_kind = str(body.get("level_kind") or "percentile")
-        colour = body.get("display_colour") or shell_colour(
-            body.get("quantity"),
-            body.get("percentile"),
-            index,
-            level_kind=level_kind,
-            rank=int(body.get("rank") or 0),
-        )
-        if body.get("certainty") == "widest":
-            colour = widest_colour(colour)
-        pattern = SHELL_PATTERNS.get(str(body.get("quantity") or "").casefold())
-        body_records.append(
-            {
-                "node_id": str(body.get("node_id") or f"body:{body.get('scope') or ''}:{stem}"),
-                "name": body.get("label") or body_label(body, body.get("field_nt")),
-                "level_kind": level_kind,
-                "level_tag": body.get("level_tag") or level_tag(body),
-                "visible_default": bool(body.get("visible_default", level_kind != "absolute")),
-                "colour": list(colour),
-                **({"pattern": pattern} if pattern else {}),
-                **encode_display_surface(points, faces),
-                **_doi_solid(body, elevation_shift),
-                **{
-                    key: body[key]
-                    for key in (
-                        "shown_despite_exclusion",
-                        "leading",
-                        "category",
-                        "scope_area",
-                        "scope_lines",
-                        "scope_method",
-                        "run_id",
-                        "member_agreement",
-                        "certainty",
-                        "certainty_of",
-                        "coincidence",
-                        "deposit",
-                        "deposit_bodies",
-                        "description",
-                    )
-                    if key in body
-                },
-                **scene_body_context(body, epsg=epsg),
-                "scope": str(body.get("scope") or ""),
-                "elevation_shift_m": elevation_shift,
-                "stem": stem,
-                "quantity": body.get("quantity"),
-                "unit": body["unit"]
-                if "unit" in body
-                else (body.get("scientific_metadata") or {}).get(
-                    "unit", QUANTITY_UNITS.get(str(body.get("quantity") or "").casefold())
-                ),
-                "percentile": body.get("percentile"),
-                "level": body.get("level"),
-                "depth_to_top_m": body.get("depth_to_top_m"),
-                "volume_m3": body.get("volume_m3"),
-                # The block's share is an average over its whole inverted volume, padding
-                # included; a p97 core sits where the data are and scores far higher. The
-                # reader picking a body off this list needs that body's number, not the block's.
-                "doi_constrained_fraction": body.get("doi_constrained_fraction"),
-                "doi_basis": body.get("doi_basis") or None,
-                "render_method": body.get("render_method"),
-                "surface_smoothing": drawn_surface(body),
-                "boundary_closure": body.get("boundary_closure"),
-                "display_cell_m": body.get("display_cell_m"),
-                "parts": [
-                    {
-                        key: value + elevation_shift
-                        if key
-                        in {
-                            "elevation_top_m",
-                            "elevation_base_m",
-                            "centroid_elevation_m",
-                            "top_elevation_m",
-                            "ground_elevation_m",
-                        }
-                        and value is not None
-                        else value
-                        for key, value in part.items()
-                    }
-                    for part in body.get("parts") or []
-                ],
-            }
-        )
     if surface_extent is not None:
         xmin, ymin, xmax, ymax = surface_extent
         all_points.append(
@@ -330,6 +239,111 @@ def write_scene_html(
     from mining_pipeline.products.scene_assets import write_scene_document
 
     return write_scene_document(path, scene)
+
+
+def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray]:
+    """The page's record of one shell (the ``index``-th of the view's bodies): its surface
+    shifted by its ``elevation_shift_m``, its colour and pattern, its solid inside the depth of
+    investigation and what its details say of it; with its shifted points, which the view's
+    bounds take in."""
+
+    from mining_pipeline.core.datasets.scientific_scene import (
+        encode_display_surface,
+        scene_body_context,
+    )
+
+    # A shell the view contoured itself (a certainty shell, a coincidence volume) carries its
+    # surface; every other is the file its run wrote.
+    points, faces = body["surface"] if "surface" in body else read_surface(body["path"])
+    stem = str(body.get("stem") or Path(body["path"]).stem)
+    elevation_shift = float(body.get("elevation_shift_m", 0))
+    if not np.isfinite(elevation_shift):
+        raise ValueError("body elevation shift must be finite")
+    points = points.copy()
+    points[:, 2] += elevation_shift
+    level_kind = str(body.get("level_kind") or "percentile")
+    colour = body.get("display_colour") or shell_colour(
+        body.get("quantity"),
+        body.get("percentile"),
+        index,
+        level_kind=level_kind,
+        rank=int(body.get("rank") or 0),
+    )
+    if body.get("certainty") == "widest":
+        colour = widest_colour(colour)
+    pattern = SHELL_PATTERNS.get(str(body.get("quantity") or "").casefold())
+    record = {
+        "node_id": str(body.get("node_id") or f"body:{body.get('scope') or ''}:{stem}"),
+        "name": body.get("label") or body_label(body, body.get("field_nt")),
+        "level_kind": level_kind,
+        "level_tag": body.get("level_tag") or level_tag(body),
+        "visible_default": bool(body.get("visible_default", level_kind != "absolute")),
+        "colour": list(colour),
+        **({"pattern": pattern} if pattern else {}),
+        **encode_display_surface(points, faces),
+        **_doi_solid(body, elevation_shift),
+        **{
+            key: body[key]
+            for key in (
+                "shown_despite_exclusion",
+                "leading",
+                "category",
+                "scope_area",
+                "scope_lines",
+                "scope_method",
+                "run_id",
+                "member_agreement",
+                "certainty",
+                "certainty_of",
+                "coincidence",
+                "deposit",
+                "deposit_bodies",
+                "description",
+            )
+            if key in body
+        },
+        **scene_body_context(body, epsg=epsg),
+        "scope": str(body.get("scope") or ""),
+        "elevation_shift_m": elevation_shift,
+        "stem": stem,
+        "quantity": body.get("quantity"),
+        "unit": body["unit"]
+        if "unit" in body
+        else (body.get("scientific_metadata") or {}).get(
+            "unit", QUANTITY_UNITS.get(str(body.get("quantity") or "").casefold())
+        ),
+        "percentile": body.get("percentile"),
+        "level": body.get("level"),
+        "depth_to_top_m": body.get("depth_to_top_m"),
+        "volume_m3": body.get("volume_m3"),
+        # The block's share is an average over its whole inverted volume, padding
+        # included; a p97 core sits where the data are and scores far higher. The
+        # reader picking a body off this list needs that body's number, not the block's.
+        "doi_constrained_fraction": body.get("doi_constrained_fraction"),
+        "doi_basis": body.get("doi_basis") or None,
+        "render_method": body.get("render_method"),
+        "surface_smoothing": drawn_surface(body),
+        "boundary_closure": body.get("boundary_closure"),
+        "display_cell_m": body.get("display_cell_m"),
+        "parts": [
+            {
+                key: value + elevation_shift
+                if key
+                in {
+                    "elevation_top_m",
+                    "elevation_base_m",
+                    "centroid_elevation_m",
+                    "top_elevation_m",
+                    "ground_elevation_m",
+                }
+                and value is not None
+                else value
+                for key, value in part.items()
+            }
+            for part in body.get("parts") or []
+        ],
+    }
+    return record, points
 
 
 def _doi_solid(body: dict, elevation_shift: float) -> dict:
