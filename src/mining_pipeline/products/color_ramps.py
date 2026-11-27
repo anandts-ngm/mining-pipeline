@@ -121,21 +121,47 @@ PALETTES = {
 }
 PALETTE_NAMES = {key: palette.name for key, palette in PALETTES.items()}
 
-#: The colour of every drill-hole trace in every 3-D view: neon magenta, the sRGB red and blue
-#: primaries at full strength. Of the neon colours compared it lies farthest (CIEDE2000) from
-#: every palette a view draws data in: 39 from YlOrRd, so a trace never reads as a pXRF class
-#: or a surface sample; 36 from viridis (resistivity), 20 from plasma (chargeability), 18 from
-#: the geophysics rainbow (magnetic drapes and susceptibility, whose peaks are a darker magenta), 29 from RdBu_r (magnetic derivatives), 32 from the terrain and hillshade
-#: greys and 13 from the nearest geology unit colour (tab20b's pink). Neon blue lies 11 from
-#: RdBu_r and 9 from the geology colours, neon green 11 from viridis.
+#: The colour of every hole of the current drilling (the drillhole database's holes, and the
+#: holes a drilling specification does not class historical) in every 3-D view, sheet and QGIS
+#: project: neon magenta, the sRGB red and blue primaries at full strength. Of the neon colours
+#: compared it lies farthest (CIEDE2000) from every palette a view draws data in: 39 from
+#: YlOrRd, so a trace never reads as a pXRF class or a surface sample; 36 from viridis
+#: (resistivity), 20 from plasma (chargeability), 18 from the geophysics rainbow (magnetic
+#: drapes and susceptibility, whose peaks are a darker magenta), 29 from RdBu_r (magnetic
+#: derivatives), 32 from the terrain and hillshade greys and 13 from the nearest geology unit
+#: colour (tab20b's pink). Neon blue lies 11 from RdBu_r and 9 from the geology colours, neon
+#: green 11 from viridis. A historical hole takes ``HISTORICAL_HOLE_COLOUR`` (:func:`hole_colour`).
 DRILL_TRACE_COLOUR = "#ff00ff"
+#: The colour of every hole of the historical campaigns (a drilling specification's or a
+#: register's historical holes, traced or marked at the collar only) in every 3-D view, sheet
+#: and QGIS project: a muted sage. Searching the sRGB cube (every 8 levels, then every 2 about
+#: the best), it is the colour whose smallest CIEDE2000 distance to everything else a view or a
+#: sheet draws is largest, among the colours light enough to read inside a trace's dark rim and
+#: against the view's dark backdrop: dark olives and browns lie up to 20 from everything but
+#: vanish there. It lies 58 from the current holes' magenta; 18 from the nearest deposit-model
+#: colour (greisen's sand; a hole's stretch inside a deposit body is drawn in that body's colour)
+#: and 21 from the barren grey; 27, 38 and 30 from the resource, exploration and unclassed
+#: proposed holes; 50, 54 and 27 from the three proposed trench colours; 31 from the coincidence
+#: blue, 32 from the trench brown, 50 from the licence boundary's red and 30 from the areas'
+#: green; and 27 from YlOrRd, 14 from viridis, 32 from plasma, 15 from the geophysics rainbow, 23
+#: from RdBu_r, 18 from the terrain palette and 14 from the hillshade greys and the nearest
+#: geology unit colour (tab20c's grey). Every bright colour lies 11 or less from some palette
+#: (neon green 10 from viridis and the rainbow's green); the sage gives up saturation for 14 from
+#: everything, so it reads quieter than the current holes and is never read as a value.
+HISTORICAL_HOLE_COLOUR = "#88a08a"
 #: The thin dark rim a trace is drawn with, so it stays legible over bright shells and ground.
 DRILL_TRACE_HALO = "#1a0420"
+#: The trenches of the record (a drilling specification's trench centre-lines) and the rim of
+#: every trench channel a 3-D view cuts into the ground, in every view, sheet and QGIS project:
+#: a burnt orange-brown, 32 CIEDE2000 from the historical holes' sage. A trench's logged zones
+#: and lithologies keep their own colours.
+TRENCH_COLOUR = "#bf731a"
 #: The holes a drill calculation proposes, in every 3-D view, by the class a hole-value run gives
 #: them: a resource hole neon aquamarine, an exploration hole periwinkle, and a hole no
 #: hole-value run has classed amber. They are drawn dashed, so a planned path never reads as a
-#: drilled one, and each lies far (CIEDE2000) from the drilled traces' magenta and from every
-#: palette a view draws data in. Aquamarine: 58 from magenta, 22 from viridis (resistivity),
+#: drilled one, and each lies far (CIEDE2000) from the drilled holes' colours and from every
+#: palette a view draws data in; from the historical holes' sage, aquamarine lies 27, periwinkle
+#: 38 and amber 30. Aquamarine: 58 from magenta, 22 from viridis (resistivity),
 #: 37 from plasma (chargeability), 18 from the geophysics rainbow (magnetic drapes and
 #: susceptibility), 23 from RdBu_r (magnetic derivatives), 28 from YlOrRd (samples
 #: and pXRF classes), 25 from the hillshade greys, 21 from the terrain palette and 18 from the
@@ -151,8 +177,9 @@ PROPOSED_HOLE_COLOURS = {"resource": "#00ffea", "exploration": "#8087ff", "uncla
 #: programme order and round again past the third. They lie on the ground, where no hole does,
 #: and are kept far (CIEDE2000) from every hole colour. Crimson: 34 from the drilled traces'
 #: magenta, 43 from periwinkle (exploration hole), 79 from aquamarine (resource hole), 36 from
-#: amber (unclassed), 30 from the historical trenches' brown and 92 from the packages' green
-#: best hole. Ultramarine: 35, 32, 72, 67, 63 and 85. Spring green: 62, 55, 16, 51, 56 and 14.
+#: amber (unclassed), 30 from the trench brown, 92 from the packages' green best hole and 50
+#: from the historical holes' sage. Ultramarine: 35, 32, 72, 67, 63, 85 and 54. Spring green:
+#: 62, 55, 16, 51, 56, 14 and 27.
 #: The three lie at least 48 from one another. Every bright colour lies near some palette:
 #: crimson 8-9 from the reds of YlOrRd, plasma, RdBu_r and the geophysics rainbow, ultramarine 9
 #: from plasma's blue end, spring green 9 from the terrain palette; a trench is labelled with
@@ -162,30 +189,32 @@ PROPOSED_TRENCH_COLOURS = ("#ff003c", "#000fe1", "#00ffa5")
 #: (``06_designs/Survey_Options.csv``), in its drill package (the 3-D view proposes no survey),
 #: by kind: an IP line maroon, magnetic infill jade and soil infill salmon. They are drawn over
 #: the near-miss shading in the persistence palette and the hillshade greys, beside the
-#: packages' programme holes, area outline and historical trenches, so they are kept far
-#: (CIEDE2000) from all of these. Maroon: 49 from the drilled traces' magenta, 94, 52 and 44 from the resource,
-#: exploration and unclassed holes, 34, 38 and 99 from the three trench colours, 42 and 24 from
-#: the historical trenches' browns (view and package), 78 from the coincidence blue, at least 27
-#: from every package hole, option, volume and outline colour, 31 from the persistence palette
-#: and 23 from the greys. Jade: 52; 29, 46 and 40; 74, 56 and 26; 44 and 50; 39; 22 (the area's
-#: dark green outline); 23 and 25. Salmon: 37; 54, 39 and 30; 25, 62 and 60; 26 and 38; 48; 23
-#: (chocolate); 27 and 22. The three lie at least 54 from one another; a recommended survey is
-#: labelled with its id, so none is read as a value.
+#: packages' programme and drilled holes, area outline and historical trenches, so they are
+#: kept far (CIEDE2000) from all of these. Maroon: 49 from the current holes' magenta and 57
+#: from the historical holes' sage, 94, 52 and 44 from the resource, exploration and unclassed
+#: holes, 34, 38 and 99 from the three trench colours, 42 from the trench brown, 78 from the
+#: coincidence blue, at least 27 from every other package hole, option, volume and outline
+#: colour, 31 from the persistence palette and 23 from the greys. Jade: 52 and 16; 29, 46 and
+#: 40; 74, 56 and 26; 44; 39; 22 (the area's dark green outline); 23 and 25. Salmon: 37 and 38;
+#: 54, 39 and 30; 25, 62 and 60; 26; 48; 23 (chocolate); 27 and 22. The three lie at least 54
+#: from one another; a recommended survey is labelled with its id, so none is read as a value.
 PROPOSED_SURVEY_COLOURS = {"ip": "#550011", "magnetics": "#119966", "soil": "#ffaa99"}
 #: The ground a magnetic body and a chargeable body both hold, in every 3-D view: sky blue, far
 #: (CIEDE2000) from both kinds of body it joins and from every hole and trench colour: 65 from
 #: the susceptibility shells' red, 61 from the magnetisation amplitude's magenta, 51 from the
 #: chargeability shells' yellow and orange, 61 and 60 from the chargeable ground's violet and
-#: rose, 35 from the conductors' blues and 42 from the resistors' greens; 55 from the drilled
-#: traces' magenta, 27 from the resource holes' aquamarine, 26 from the exploration holes'
-#: periwinkle and 54 from the unclassed amber; 66, 55 and 42 from the programme trenches, 53
-#: from the historical trenches' brown and 63 from the licence boundary's red. It lies nearer
-#: the ground images' palettes (8 from RdBu_r's blues, 14 from the geophysics rainbow), which are
-#: drawn on the ground and not as solids.
+#: rose, 35 from the conductors' blues and 42 from the resistors' greens; 55 from the current
+#: holes' magenta, 31 from the historical holes' sage, 27 from the resource holes' aquamarine,
+#: 26 from the exploration holes' periwinkle and 54 from the unclassed amber; 66, 55 and 42 from
+#: the programme trenches, 53 from the trench brown and 63 from the licence boundary's red. It
+#: lies nearer the ground images' palettes (8 from RdBu_r's blues, 14 from the geophysics
+#: rainbow), which are drawn on the ground and not as solids.
 COINCIDENCE_COLOUR = "#40c8ff"
-#: The bodies a deposit-hypotheses run ranks, in every 3-D view: each in the colour of its
+#: Each deposit model's colour on every view, sheet and QGIS project (:func:`deposit_colour`):
+#: the bodies a deposit-hypotheses run ranks, in every 3-D view, each in the colour of its
 #: leading deposit model, glowing by its evidence (``scene_deposits.GLOW_RULE``; the owner's
-#: request of 24 November 2026, in place of one lavender white for all). Eleven of Kelly's (1965,
+#: request of 24 November 2026, in place of one lavender white for all), and the model ranked
+#: first, favoured or top on the deposit maps, hypotheses and checks. Eleven of Kelly's (1965,
 #: Color Engineering 3(6): 26-27) twenty-two colours of maximum contrast, the light ones (CIELAB L*
 #: 45 and above) so that each glows, at least 15.0 CIEDE2000 apart. Intrusion-related gold takes
 #: Kelly's white, not his orange yellow, which lay 11.8 from the porphyry's orange and read as the
@@ -209,10 +238,34 @@ DEPOSIT_MODEL_COLOURS = {
     "cu_zn_vms": "#e25822",
     "pyritic_silicified_replacement": "#f99379",
 }
-#: A deposit-hypothesis body its run ranks barren ground first for: a dim, cool grey drawn matte
-#: and without glow, so it never reads as a target; 25.5 CIEDE2000 from every model colour and
-#: 12.5 from the terrain's relief grey, which lies on the ground and not as a solid.
+#: Barren ground wherever a deposit model's colour is drawn: a deposit-hypothesis body its run
+#: ranks barren ground first for, drawn matte and without glow, and barren ground ranked first,
+#: favoured or top on the maps and checks. A dim, cool grey, so it never reads as a target; 25.5
+#: CIEDE2000 from every model colour and 12.5 from the terrain's relief grey, which lies on the
+#: ground and not as a solid.
 DEPOSIT_BARREN_COLOUR = "#6e7276"
+
+
+def deposit_colour(model: str | None, *, barren: bool = False) -> str:
+    """The colour a deposit model is drawn in (:data:`DEPOSIT_MODEL_COLOURS`), or
+    :data:`DEPOSIT_BARREN_COLOUR` for barren ground. A model the standard names no colour for is
+    refused, so a new model of the catalogue is given one before anything draws it."""
+
+    if barren:
+        return DEPOSIT_BARREN_COLOUR
+    if model not in DEPOSIT_MODEL_COLOURS:
+        raise ValueError(
+            f"deposit model {model!r} has no colour in color_ramps.DEPOSIT_MODEL_COLOURS"
+        )
+    return DEPOSIT_MODEL_COLOURS[str(model)]
+
+
+def hole_colour(historical: bool) -> str:
+    """The colour a drilled hole is drawn in: :data:`HISTORICAL_HOLE_COLOUR` for a hole of the
+    historical campaigns, :data:`DRILL_TRACE_COLOUR` for one of the current drilling."""
+
+    return HISTORICAL_HOLE_COLOUR if historical else DRILL_TRACE_COLOUR
+
 
 #: Matplotlib's categorical palettes for classes without a legend of their own: the first up to
 #: ten classes, the second beyond.

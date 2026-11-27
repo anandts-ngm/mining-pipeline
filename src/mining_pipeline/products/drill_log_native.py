@@ -17,7 +17,7 @@ from matplotlib.colors import ListedColormap
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.scene_transport import read_scene_payload
 from mining_pipeline.core.datasets.scientific_scene import ScientificScene
-from mining_pipeline.products.drill_style import drillhole_path, drillhole_style
+from mining_pipeline.products.drill_style import drillhole_path, drillhole_style, hole_color
 
 
 class NativeDrillLogView:
@@ -243,9 +243,7 @@ class NativeDrillLogView:
             )
             self.plotter.add_mesh(
                 self._sphere(line.points[0], self.style["point_radius_m"]),
-                color=self.style["planned_color"]
-                if hole.get("kind") == "proposed"
-                else self.style["actual_color"],
+                color=hole_color(self.style, hole),
                 smooth_shading=True,
                 pickable=False,
                 name=f"collar:{index}",

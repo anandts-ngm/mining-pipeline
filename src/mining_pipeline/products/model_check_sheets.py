@@ -37,6 +37,8 @@ FOLDER = "package"
 SUMMARY_ROWS = 24
 #: An intersection's shade on a hole's model panel, by what the log says of it.
 VERDICT_COLOURS = {"explained": "#1b9e77", "not_explained": "#d95f02", "not_logged": "#bdbdbd"}
+#: The holes checked are the drillhole database's, the current drilling.
+HOLE_COLOUR = color_ramps.hole_colour(False)
 #: A logged zone's colour in the QGIS project, by what the model says of it: the intersections'
 #: green and orange for seen and missed, and the same qualitative family's violet for a zone the
 #: model reaches only beyond its depth of investigation.
@@ -425,7 +427,7 @@ def _layers(settings, collars: pd.DataFrame, tables: dict[str, pd.DataFrame], ep
             frame=_frame(holes, (Point(*_trace(r, [0.0])[0]) for r in records), epsg),
             title="Collars",
             group="Holes",
-            style=single_symbol_qml(point_symbol("40,40,40,255", 2.4), geometry_type=0),
+            style=single_symbol_qml(point_symbol(_rgba(HOLE_COLOUR), 2.4), geometry_type=0),
         )
     )
     layers.append(
@@ -436,7 +438,7 @@ def _layers(settings, collars: pd.DataFrame, tables: dict[str, pd.DataFrame], ep
             ),
             title="Traces",
             group="Holes",
-            style=single_symbol_qml(line_symbol("90,90,90,255", 0.4), geometry_type=1),
+            style=single_symbol_qml(line_symbol(_rgba(HOLE_COLOUR), 0.4), geometry_type=1),
         )
     )
     return layers, views

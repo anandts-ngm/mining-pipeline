@@ -72,6 +72,8 @@ OPTION_COLOUR = "deepskyblue"
 # green.
 PROGRAMME_COLOURS = ("lime", "orange", "gold", "darkorchid", "chocolate", "hotpink", "slateblue")
 REGION_COLOUR = "magenta"
+#: The trenches of the record, in the colour every view, sheet and project draws them in.
+TRENCH_COLOUR = color_ramps.TRENCH_COLOUR
 # The quantity each geophysical panel draws; the shared standard gives each its own palette, so
 # chargeability, resistivity and susceptibility cannot be mistaken for one another at a glance.
 PANEL_QUANTITIES = {"charge": "chargeability", "rho": "resistivity", "chi": "susceptibility"}
@@ -117,16 +119,29 @@ class PackageDrawing:
     joint_sources: dict[tuple[int, str], Any] = field(default_factory=dict)
 
 
+def drilled_campaigns(S: PackageScene) -> list[tuple[str, str]]:
+    """The campaigns of the run's drilled holes, the current drilling first, each with its
+    colour (``color_ramps.hole_colour``) and name; none for a run that has no holes to draw."""
+
+    found = sorted({h["role"] == "historical" for h in S.holes})
+    return [
+        (color_ramps.hole_colour(historical), "historical" if historical else "current")
+        for historical in found
+    ]
+
+
 def _drilled_key(S: PackageScene, detail: str) -> list[Any]:
-    """The key's entry for the drilled holes, or none for a run that has none to draw.
+    """The key's entries for the drilled holes, one per campaign, or none for a run that has
+    none to draw.
 
     ``detail`` may name ``{composites}``: the composite length the specification declares.
     """
 
-    if not S.holes:
-        return []
-    label = f"drilled hole, {detail.format(composites=composite_words(S))}"
-    return [plt.Line2D([], [], color="black", lw=1.0, label=label)]
+    words = detail.format(composites=composite_words(S))
+    return [
+        plt.Line2D([], [], color=colour, lw=1.0, label=f"{name} drilled hole, {words}")
+        for colour, name in drilled_campaigns(S)
+    ]
 
 
 def design_colour(d: dict) -> str:
@@ -714,7 +729,7 @@ def draw_historical(
         view = (x >= sec.xs[0]) & (x <= sec.xs[-1]) & (np.abs(o) <= window)
         if not view.any():
             continue
-        colour = "black" if h["role"] == "historical" else "royalblue"
+        colour = color_ramps.hole_colour(h["role"] == "historical")
         ax.plot(x, h["tz"], color="white", lw=2.6, zorder=7, solid_capstyle="butt")
         ax.plot(x, h["tz"], color=colour, lw=1.0, zorder=8)
         draw_hole_strips(ax, D, h, x, h["tz"], spacing)
@@ -765,7 +780,7 @@ def draw_trenches(
         ax.plot(
             np.where(view, x, np.nan),
             z,
-            color="saddlebrown",
+            color=TRENCH_COLOUR,
             lw=3.2,
             solid_capstyle="butt",
             zorder=9,
@@ -778,14 +793,14 @@ def draw_trenches(
         first = int(np.flatnonzero(view)[0])
         label = f"{T['id']} trench ({np.abs(o[view]).min():.0f} m off)"
         if long_section:
-            sec.labels.append((float(x[first]), float(z[first]), label, "saddlebrown", 5.6))
+            sec.labels.append((float(x[first]), float(z[first]), label, TRENCH_COLOUR, 5.6))
         else:
             ax.text(
                 x[first],
                 z[first] + 6,
                 label,
                 fontsize=5.5,
-                color="saddlebrown",
+                color=TRENCH_COLOUR,
                 ha="center",
                 va="bottom",
                 zorder=10,
@@ -1310,7 +1325,7 @@ def section_key(ax, D: PackageDrawing, d: dict) -> None:
     ]
     if S.trenches:
         handles.append(
-            plt.Line2D([], [], color="saddlebrown", lw=3.0, label="trench (logged zones in colour)")
+            plt.Line2D([], [], color=TRENCH_COLOUR, lw=3.0, label="trench (logged zones in colour)")
         )
     ax.legend(
         handles=handles,

@@ -748,6 +748,8 @@ type DrillholeStyle = {
     sphere_theta_resolution: number;
     sphere_phi_resolution: number;
     actual_color: Colour;
+    historical_color: Colour;
+    trench_color: Colour;
     planned_color: Colour;
     inactive_color: Colour;
     missing_color: Colour;

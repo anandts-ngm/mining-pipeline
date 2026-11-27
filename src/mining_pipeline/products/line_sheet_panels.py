@@ -69,6 +69,8 @@ SOILS_MIN_IN = 0.50
 PLAN_IN = 1.90
 FAINT = "#8c8c8c"
 BODY_COLOUR = "#111111"
+#: The line sheets' holes are the drillhole database's, the current drilling.
+HOLE_COLOUR = color_ramps.hole_colour(False)
 
 
 @dataclass(frozen=True)
@@ -264,10 +266,11 @@ def _draw_holes(axes, holes, *, label: bool) -> None:
         inside = trace.inside.to_numpy(bool)
         axes.plot(x, z, color=FAINT, lw=0.7, zorder=6)
         axes.plot(
-            np.where(inside, x, np.nan), np.where(inside, z, np.nan), color="black", lw=1.1,
+            np.where(inside, x, np.nan), np.where(inside, z, np.nan), color=HOLE_COLOUR, lw=1.1,
             zorder=6, path_effects=HALO,
         )  # fmt: skip
-        axes.plot(x[0], z[0], marker="v", markersize=3.5, color="black", zorder=7)
+        axes.plot(x[0], z[0], marker="v", markersize=3.5, color=HOLE_COLOUR, mec="black",
+                  mew=0.4, zorder=7)  # fmt: skip
         if label:
             axes.text(
                 x[0], z[0], f" {hole} ({trace.offset_m.iloc[0]:+.0f} m)", fontsize=5.4,
@@ -459,7 +462,8 @@ def draw_plan(figure, rect, *, frame, epsg, stretch, corridor, others, areas, la
     if len(samples):
         axes.scatter(samples.easting, samples.northing, s=2.0, color="black", zorder=6, lw=0)
     if len(collars):
-        axes.scatter(collars.easting, collars.northing, s=12, marker="v", color="black", zorder=7)
+        axes.scatter(collars.easting, collars.northing, s=12, marker="v", color=HOLE_COLOUR,
+                     edgecolors="black", linewidths=0.4, zorder=7)  # fmt: skip
     for body in bodies:
         map_sheets.draw_outline(axes, map_sheets.exterior(body["footprint"]),
                                 colour=BODY_COLOUR, width=0.6, dashes=(3, 1.5))  # fmt: skip

@@ -268,6 +268,18 @@ def test_the_outputs_are_a_package_of_layers_tables_facts_and_a_summary(scored):
     )
     assert not any("posterior" in column for column in areas.columns)
     assert len(gpd.read_file(folder / f"{STEM}.gpkg", layer="bodies")) >= 2
+    # Each model's areas and bodies take the model's own colour, the one every view and sheet
+    # draws it in, and barren ground its grey.
+    import sqlite3
+
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.qgis_project import qgis_rgba
+
+    with sqlite3.connect(folder / f"{STEM}.gpkg") as connection:
+        styles = dict(connection.execute("SELECT f_table_name, styleQML FROM layer_styles"))
+    for layer in ("areas", "bodies"):
+        assert qgis_rgba(color_ramps.deposit_colour("porphyry_cu_mo")) in styles[layer]
+        assert qgis_rgba(color_ramps.DEPOSIT_BARREN_COLOUR) in styles[layer]
     facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
     assert "owner's review" in facts["catalogue"]["status"]
     assert all(cut["basis"] for cuts in facts["cuts"].values() for cut in cuts.values())

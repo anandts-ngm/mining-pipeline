@@ -253,12 +253,27 @@ def _counted(frame: pd.DataFrame, keys: list[str]) -> dict[str, int]:
     }
 
 
-def _layers(collars: pd.DataFrame, verdicts: pd.DataFrame, labels: Mapping[str, str], epsg: int):
+def _layers(
+    collars: pd.DataFrame,
+    verdicts: pd.DataFrame,
+    labels: Mapping[str, str],
+    barren: str,
+    epsg: int,
+):
+    """The collars in the colour of the model each hole favours (``color_ramps.deposit_colour``)
+    and the traces in their campaign's hole colour (``color_ramps.hole_colour``)."""
+
     import geopandas as gpd
     import shapely
 
     from mining_pipeline.core.drilling.hole_database import trace_points
-    from mining_pipeline.products.qgis_project import categorized_qml, point_symbol
+    from mining_pipeline.products.drill_style import campaign_qml
+    from mining_pipeline.products.qgis_project import (
+        categorized_qml,
+        line_symbol,
+        point_symbol,
+        qgis_rgba,
+    )
 
     own = {
         str(row["hole_id"]): row
@@ -285,12 +300,19 @@ def _layers(collars: pd.DataFrame, verdicts: pd.DataFrame, labels: Mapping[str, 
         path = trace_points((east, north, elevation), azimuth, dip, [0.0, length])
         points.append(shapely.Point(east, north))
         lines.append(shapely.LineString(path[:, :2]))
-    keys = list(labels)
-    categories = []
-    for key, colour in zip(keys, color_ramps.categorical_colours(len(keys)), strict=True):
-        red, green, blue = (int(round(255 * part)) for part in color_ramps.hex_to_rgb(colour))
-        categories.append((key, labels[key], point_symbol(f"{red},{green},{blue},255", 3.0)))
-    style = categorized_qml("hole_top", categories, geometry_type=0)
+    style = categorized_qml(
+        "hole_top",
+        [
+            (
+                key,
+                label,
+                point_symbol(qgis_rgba(color_ramps.deposit_colour(key, barren=key == barren)), 3.0),
+            )
+            for key, label in labels.items()
+        ],
+        geometry_type=0,
+    )
+    trace_style = campaign_qml("campaign", lambda colour: line_symbol(colour, 0.5), geometry_type=1)
     crs = f"EPSG:{epsg}"
     return [
         package_outputs.Layer(
@@ -313,6 +335,7 @@ def _layers(collars: pd.DataFrame, verdicts: pd.DataFrame, labels: Mapping[str, 
             ),
             title="Hole traces",
             group="Deposit check",
+            style=trace_style,
         ),
     ]
 
@@ -480,7 +503,7 @@ def write_check(
         stem,
         title=f"{project}: deposit models against the drilled holes",
         epsg=epsg,
-        layers=_layers(collars, tables["hole_verdicts"], labels, epsg),
+        layers=_layers(collars, tables["hole_verdicts"], labels, compiled.barren, epsg),
         tables=[package_outputs.Table(name, frame) for name, frame in tables.items()],
         files=files,
     )

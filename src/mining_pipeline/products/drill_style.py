@@ -94,6 +94,35 @@ def _collar_post(hole: dict, post_m: float | None) -> dict | None:
     }
 
 
+def hole_color(style: dict, hole: dict) -> list[float]:
+    """The colour ``style`` (:func:`drillhole_style`) draws ``hole`` in: a proposed hole's, a
+    historical hole's (kind ``historical``) or a hole of the current drilling's."""
+
+    kind = hole.get("kind")
+    if kind == "proposed":
+        return style["planned_color"]
+    return style["historical_color" if kind == "historical" else "actual_color"]
+
+
+def campaign_qml(field: str, symbol, *, geometry_type: int) -> str:
+    """A QGIS style drawing each hole of a layer in its campaign's colour
+    (``color_ramps.hole_colour``): a hole whose ``field`` reads ``historical`` in the historical
+    holes' colour, every other (a drilling specification may name its recent role) in the current
+    holes'. ``symbol`` makes the symbol from a QGIS ``r,g,b,a`` colour."""
+
+    from mining_pipeline.products.qgis_project import categorized_qml, qgis_rgba
+
+    categories = [
+        (campaign, f"{campaign} drill hole", symbol(qgis_rgba(color_ramps.hole_colour(historical))))
+        for campaign, historical in (("current", False), ("historical", True))
+    ]
+    return categorized_qml(
+        f"if(\"{field}\" = 'historical', 'historical', 'current')",
+        categories,
+        geometry_type=geometry_type,
+    )
+
+
 def drillhole_style(scene: dict) -> dict:
     """Size symbols from drill support, independently of terrain or model extents."""
     lengths = []
@@ -123,8 +152,13 @@ def drillhole_style(scene: dict) -> dict:
         "trace_minimum_px": 3.0,
         "track_width_m": radius * 1.5,
         "track_minimum_px": 6.0,
-        "actual_color": list(color_ramps.hex_to_rgb(color_ramps.DRILL_TRACE_COLOUR)),
+        # A hole of the current drilling, and a hole of the historical campaigns (its kind
+        # ``historical``), traced or marked by its collar post (hole_color).
+        "actual_color": list(color_ramps.hex_to_rgb(color_ramps.hole_colour(False))),
+        "historical_color": list(color_ramps.hex_to_rgb(color_ramps.hole_colour(True))),
         "trace_halo_color": list(color_ramps.hex_to_rgb(color_ramps.DRILL_TRACE_HALO)),
+        # The rim of a trench channel cut into the ground, where its record names no other.
+        "trench_color": list(color_ramps.hex_to_rgb(color_ramps.TRENCH_COLOUR)),
         # A proposed hole no hole-value run classed; the native viewers draw every proposed hole
         # in it.
         "planned_color": list(

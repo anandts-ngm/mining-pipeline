@@ -31,6 +31,7 @@ from mining_pipeline.core.geochemistry.zonation import (
 )
 from mining_pipeline.products import color_ramps, map_sheets, package_outputs, sheet_package
 from mining_pipeline.products import zonation_sheets as drawing
+from mining_pipeline.products.drill_style import campaign_qml
 
 __all__ = [
     "GROUP",
@@ -271,13 +272,20 @@ def _step(lattice: pd.DataFrame, cell: float) -> int:
 
 
 def _traces(frame) -> pd.DataFrame:
-    columns = ["hole_id", "collar_easting", "collar_northing", "path"]
+    """Each hole's plan path with its ``role`` (``historical`` or the current drilling's), which
+    sets its colour; a run that recorded no role draws every hole as the current drilling's."""
+
+    columns = ["hole_id", "role", "collar_easting", "collar_northing", "path"]
     if frame is None or not len(frame):
         return pd.DataFrame(columns=columns)
     frame = frame[frame.geometry.notna()].drop_duplicates("hole_id")
     return pd.DataFrame(
         {
             "hole_id": frame.hole_id.astype(str).to_numpy(),
+            "role": (frame.role if "role" in frame else pd.Series("", index=frame.index))
+            .fillna("")
+            .astype(str)
+            .to_numpy(),
             "collar_easting": frame.collar_easting.to_numpy(float),
             "collar_northing": frame.collar_northing.to_numpy(float),
             "path": [[list(point[:2]) for point in g.coords] for g in frame.geometry],
@@ -974,8 +982,8 @@ def _drill_layers(run: ZonationRun, crs: str) -> list[package_outputs.Layer]:
                 frame=frame[frame.geometry.notna()],
                 title="Hole traces",
                 group=GROUP,
-                style=qgis_project.single_symbol_qml(
-                    qgis_project.line_symbol(_rgba(drawing.TRACE_COLOUR), 0.35), geometry_type=1
+                style=campaign_qml(
+                    "role", lambda colour: qgis_project.line_symbol(colour, 0.35), geometry_type=1
                 ),
                 visible=False,
                 label="hole_id",
@@ -1000,7 +1008,10 @@ def _drill_layers(run: ZonationRun, crs: str) -> list[package_outputs.Layer]:
                 title="Trenches",
                 group=GROUP,
                 style=qgis_project.single_symbol_qml(
-                    qgis_project.line_symbol(_rgba(drawing.TRACE_COLOUR), 0.9), geometry_type=1
+                    qgis_project.line_symbol(
+                        qgis_project.qgis_rgba(color_ramps.TRENCH_COLOUR), 0.9
+                    ),
+                    geometry_type=1,
                 ),
                 visible=False,
                 label="trench_id",

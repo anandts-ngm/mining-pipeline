@@ -1118,7 +1118,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
                 legs.push([f.line[i - 1][0] - O[0], f.line[i - 1][1] - O[1], f.line[i][0] - O[0], f.line[i][1] - O[1], f.half_width_m]);
             const ring = rimRibbon(footprintRing(f.line, f.half_width_m), RIM_HALF_M);
             if (ring)
-                rims.push(Object.assign(ring, { lift_px: RIM_LIFT_PX, col: (f.outline_rgb || [0.75, 0.45, 0.1]) }));
+                rims.push(Object.assign(ring, { lift_px: RIM_LIFT_PX, col: f.outline_rgb || drillStyle.trench_color }));
         }
         legs.splice(MAX_TEXTURE);
         if (!legs.length) {
@@ -1392,8 +1392,14 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         });
         return out;
     }
-    let histMesh = holeMesh(holes.filter(o => o.kind !== 'proposed'), drillStyle.actual_color), propMeshes = proposedMeshes();
-    const holeBuf = histMesh ? true : null;
+    // A drilled hole is drawn in its campaign's colour: a historical hole, traced or a post on its
+    // collar, in historical_color, a hole of the current drilling in actual_color.
+    function recordedMeshes() {
+        const shown = holes.filter((o, i) => o.kind !== 'proposed' && holeAreaShown(i));
+        return [holeMesh(shown.filter(o => o.kind !== 'historical'), drillStyle.actual_color), holeMesh(shown.filter(o => o.kind === 'historical'), drillStyle.historical_color)].filter((m) => !!m);
+    }
+    let histMeshes = recordedMeshes(), propMeshes = proposedMeshes();
+    const holeBuf = histMeshes.length ? true : null;
     let showHoles = true;
     const drillLogs = SceneDrillLogs.create(drillLogData, S, holeMesh, gl, pointMesh, drillStyle, holeAreaShown, ribbonMesh);
     // Each stretch of a hole inside a deposit-hypothesis body (scene_deposits.hole_crossings): a
@@ -1408,12 +1414,12 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
     // Where the camera was when the drill symbols were last drawn, which picking places them by.
     let drillView = null;
     function rebuildHoles() {
-        for (const mesh of [histMesh, ...propMeshes])
+        for (const mesh of [...histMeshes, ...propMeshes])
             if (mesh && !contextLost)
                 for (const buffer of [mesh.vb, mesh.nb, mesh.ib, mesh.uvb])
                     if (buffer)
                         gl.deleteBuffer(buffer);
-        histMesh = holeMesh(holes.filter((o, i) => o.kind !== 'proposed' && holeAreaShown(i)), drillStyle.actual_color);
+        histMeshes = recordedMeshes();
         propMeshes = proposedMeshes();
         drillLogs.refresh();
         if (inspector)
@@ -1682,8 +1688,8 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             const halo = drillStyle.trace_halo_color, stripes = drillStyle.hatch_color;
             gl.uniform3f(U.halo, halo[0], halo[1], halo[2]);
             gl.uniform3f(U.hatchCol, stripes[0], stripes[1], stripes[2]);
-            [histMesh, ...propMeshes, ...drillLogs.meshes].forEach(m => { if (!m)
-                return; gl.depthFunc(m === histMesh || propMeshes.includes(m) ? gl.LESS : gl.LEQUAL); SceneDrillLogs.applyMesh(gl, DRILL, m, drillStyle); gl.uniform1i(U.rim, m.drill === 1 ? 1 : 0); gl.uniform1i(U.unlit, m.drill ? 1 : 0); gl.uniform4f(U.col, m.colour[0], m.colour[1], m.colour[2], 1); drawDrill(m); });
+            [...histMeshes, ...propMeshes, ...drillLogs.meshes].forEach(m => { if (!m)
+                return; gl.depthFunc(histMeshes.includes(m) || propMeshes.includes(m) ? gl.LESS : gl.LEQUAL); SceneDrillLogs.applyMesh(gl, DRILL, m, drillStyle); gl.uniform1i(U.rim, m.drill === 1 ? 1 : 0); gl.uniform1i(U.unlit, m.drill ? 1 : 0); gl.uniform4f(U.col, m.colour[0], m.colour[1], m.colour[2], 1); drawDrill(m); });
             gl.depthFunc(gl.LEQUAL);
             gl.uniform1i(U.rim, 0);
             drillLogs.trackMeshes.forEach(m => { if (!m)
@@ -2938,7 +2944,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         textured.forEach(m => { if (texturedVisible[m.toggle])
             list.push(m); });
         if (showHoles)
-            [histMesh, ...propMeshes, ...drillLogs.meshes].forEach(m => { if (m)
+            [...histMeshes, ...propMeshes, ...drillLogs.meshes].forEach(m => { if (m)
                 list.push(m); });
         return list;
     }

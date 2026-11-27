@@ -260,6 +260,11 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
     function create(data: DrillLogData, scene: SceneDocument, holeMesh: HoleMeshBuilder, gl: WebGLRenderingContext, pointMesh: ((point: Vec3, colour: Colour) => DrillMesh | null) | null=null, style: DrillholeStyle, shown: (hole: number) => boolean=()=>true, ribbonMesh: RibbonMeshBuilder | null=null) {
         const available=(key: string)=>data.tracks.some(t=>t.channel===key)||(data.point_tracks||[]).some(t=>t.channel===key);
         const scales=data.element_scales||null,elementTracks=data.element_tracks||[];
+        // The legend's drilled holes, each campaign in its colour: the current drilling's, and the
+        // historical campaigns' (kind 'historical', or none recorded, as the page reads a hole).
+        const campaigns=new Set((scene.drillholes||[]).filter(h=>h.kind!=='proposed').map(h=>!h.kind||h.kind==='historical'?'historical':'current'));
+        const holeKey=()=>[...(campaigns.has('current')?[{colour:style.actual_color,text:say('Current drill hole')}]:[]),
+            ...(campaigns.has('historical')?[{colour:style.historical_color,text:say('Historical drill hole')}]:[])];
         const order=scales?scales.elements.map(item=>item.element).filter(element=>elementTracks.some(t=>t.element===element)):[];
         const maximum=scales?.maximum_tracks||4;
         let active: string=data.channels.find(c=>c.key===scene.drill_log_channel&&available(c.key))?.key || (order.length?'':data.channels.find(c=>c.label==='Cu (copper)'&&available(c.key))?.key || data.channels.find(c=>available(c.key))?.key || ''), meshes: (DrillMesh|null)[]=[], picks: DrillPick[]=[];
@@ -343,11 +348,11 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
             }
             return labels;
         }
-        // The legend's entries: the trace's colour, and the classes of the elements shown with
-        // each element's ranges, unit and scale.
+        // The legend's entries: the drilled holes' colours, and the classes of the elements shown
+        // with each element's ranges, unit and scale.
         function legendHTML(holesShown: boolean) {
             if(!holesShown)return '';
-            let html=`<div class="entry"><span class="sw" style="background:${css(style.actual_color)}"></span>${escape(say('Drill-hole trace'))}</div>`;
+            let html=holeKey().map(item=>`<div class="entry"><span class="sw" style="background:${css(item.colour)}"></span>${escape(item.text)}</div>`).join('');
             if(!scales||!ticked.length||!trackMeshes.length)return html;
             const elements=ticked.map(element=>scales.elements.find(item=>item.element===element)!);
             const hatch=`repeating-linear-gradient(135deg,${css(style.missing_color)} 0 3px,${css(style.hatch_color)} 3px 5px)`;
@@ -404,7 +409,7 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
                     const list=document.createElement('div');list.style.cssText='max-height:220px;overflow:auto';box.append(list);
                     c.categories!.forEach(v=>swatch(category(c,v,style),say(String(v)),list));legend.append(box);
                 }
-                swatch(c?style.missing_color:style.actual_color,say(c?'No value recorded / gap':'Actual / historical hole'));
+                if(c)swatch(style.missing_color,say('No value recorded / gap'));else holeKey().forEach(item=>swatch(item.colour,item.text));
                 if(c&&data.tracks.some(t=>t.channel===active&&t.spans.some(s=>s.status==='conflict')))swatch(style.conflict_color,say('Overlapping results — click for records'));
                 if(c&&data.tracks.some(t=>t.channel===active&&t.spans.some(s=>s.status==='qualified')))swatch(style.qualified_color,say('Qualified result — click for qualifier'));
                 const geometryNote=document.createElement('div');geometryNote.textContent=say('Tube width is a display symbol, not the physical borehole diameter.');legend.append(geometryNote);

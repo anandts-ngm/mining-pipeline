@@ -352,6 +352,12 @@ def test_a_programme_is_drawn_from_the_runs_own_tables(tmp_path):
     assert "0,191,255,255" in styles["traces"]
     assert "255,0,255,64" in styles["target_footprints"]
     assert 'attr="fence_ratio"' in styles["soil_stations"]
+    # A drilled hole takes its campaign's colour, as every view and sheet draws it.
+    from mining_pipeline.products.qgis_project import qgis_rgba
+
+    for role in set(drilled.role):
+        colour = color_ramps.hole_colour(role == "historical")
+        assert qgis_rgba(colour) in styles["historical_holes"], role
     # The QGIS project reads the GeoPackage beside it, grouped as the sheets are.
     project = read_qgz_layers(package / "Test_Area_Drill_Design_Package.qgz")
     assert all(
@@ -1285,11 +1291,12 @@ def test_the_key_names_drilled_holes_only_where_the_run_has_them():
     from mining_pipeline.products.drill_package_sections import _drilled_key
 
     drilled = SimpleNamespace(
-        holes=[{"hole_id": "DH-1"}],
+        holes=[{"hole_id": "DH-1", "role": "historical"}],
         spec={"holes": {"historical": {"analyses": {"composite_length_m": 4.0}}}},
     )
     (entry,) = _drilled_key(drilled, "with its {composites}")  # ty: ignore[invalid-argument-type]
-    assert entry.get_label() == "drilled hole, with its 4 m composites"
+    assert entry.get_label() == "historical drilled hole, with its 4 m composites"
+    assert entry.get_color() == color_ramps.HISTORICAL_HOLE_COLOUR
     undrilled = SimpleNamespace(holes=[], spec={})
     assert _drilled_key(undrilled, "vertical") == []  # ty: ignore[invalid-argument-type]
 

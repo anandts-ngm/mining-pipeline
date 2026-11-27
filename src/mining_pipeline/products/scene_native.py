@@ -11,7 +11,7 @@ import numpy as np
 
 from mining_pipeline.core.datasets.scientific_scene import ScientificScene, decode_display_surface
 from mining_pipeline.products import color_ramps
-from mining_pipeline.products.drill_style import drillhole_path, drillhole_style
+from mining_pipeline.products.drill_style import drillhole_path, drillhole_style, hole_color
 
 
 class NativeScene:
@@ -261,11 +261,7 @@ class NativeScene:
                     continue
                 tube = self._drill_tube(centerline, style)
                 hole = self._drill_record(node_id)
-                colour = (
-                    style["planned_color"]
-                    if hole.get("kind") == "proposed"
-                    else style["actual_color"]
-                )
+                colour = hole_color(style, hole)
                 collar_point = np.asarray(centerline.points[0]) - self.origin
                 tube.points = np.asarray(tube.points, dtype=float) - self.origin
                 plotter.add_mesh(
@@ -477,7 +473,8 @@ class NativeScene:
             )
             for index, (label, colour) in enumerate(
                 (
-                    ("Actual / current / historical", style["actual_color"]),
+                    ("Current", style["actual_color"]),
+                    ("Historical", style["historical_color"]),
                     ("Planned", style["planned_color"]),
                 )
             ):

@@ -196,20 +196,13 @@ def evidence_band(factor: float | None, barren_first: bool) -> str:
 
 
 def body_colour(model: str | None, barren_first: bool) -> tuple[float, float, float]:
-    """A body's colour: its leading deposit model's (``color_ramps.DEPOSIT_MODEL_COLOURS``), or
-    the dim grey of a body its run ranks barren ground first for. A model the colour standard
-    names no colour for is refused, so a new model of the catalogue is given one before a view
-    draws it."""
+    """A body's colour: its leading deposit model's, or the dim grey of a body its run ranks
+    barren ground first for (``color_ramps.deposit_colour``, which refuses a model with no
+    colour)."""
 
     from mining_pipeline.products import color_ramps
 
-    if barren_first:
-        return color_ramps.hex_to_rgb(color_ramps.DEPOSIT_BARREN_COLOUR)
-    if model not in color_ramps.DEPOSIT_MODEL_COLOURS:
-        raise ValueError(
-            f"deposit model {model!r} has no colour in color_ramps.DEPOSIT_MODEL_COLOURS"
-        )
-    return color_ramps.hex_to_rgb(color_ramps.DEPOSIT_MODEL_COLOURS[str(model)])
+    return color_ramps.hex_to_rgb(color_ramps.deposit_colour(model, barren=barren_first))
 
 
 def ranked_bodies(bodies) -> dict[str, dict[str, Any]]:

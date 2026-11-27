@@ -439,6 +439,17 @@ def test_the_maps_rasters_coverage_and_drilled_test_are_written(mapped):
         assert np.isfinite(data).any() and np.isnan(data).any()
         assert record["colour_scale"]["minimum"] == -2.0
     assert "against_others" not in summary["rasters"]["barren_lithology"]
+    # The model ranked first takes each model's own colour, as every view and sheet draws it.
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.deposit_maps import NO_EVIDENCE
+
+    classes = summary["rasters"]["coverage"]["leading_classes"]
+    leading = {code: colour for code, _label, colour in classes}
+    assert leading[0] == color_ramps.DEPOSIT_BARREN_COLOUR
+    drawn = {model for model in summary["rasters"] if model not in ("barren_lithology", "coverage")}
+    assert {colour for code, colour in leading.items() if 0 < code < NO_EVIDENCE} == {
+        color_ramps.deposit_colour(model) for model in drawn
+    }
     with rasterio.open(package / "rasters" / "coverage.tif") as dataset:
         assert dataset.count == len(maps.FAMILIES)
         assert list(dataset.descriptions) == list(maps.FAMILIES)

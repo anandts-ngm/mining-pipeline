@@ -156,12 +156,12 @@ def test_the_view_draws_the_programme_trenches_and_no_proposed_survey(tmp_path):
 
 
 def test_the_trench_colours_stand_apart_from_every_hole_colour_and_from_one_another():
-    """Each trench colour lies far (CIEDE2000) from the drilled traces' magenta, the proposed
-    holes' class colours, the historical trenches' brown and the other trench colours."""
+    """Each trench colour lies far (CIEDE2000) from the current holes' magenta, the historical
+    holes' sage, the proposed holes' class colours, the trench brown and the other trench
+    colours."""
 
     from skimage.color import deltaE_ciede2000, rgb2lab
 
-    from mining_pipeline.core.drilling.hole_support import TRENCH_COLOUR
     from mining_pipeline.products import color_ramps
 
     def lab(colour):
@@ -172,9 +172,12 @@ def test_the_trench_colours_stand_apart_from_every_hole_colour_and_from_one_anot
         color_ramps.hex_to_rgb(colour) for colour in color_ramps.PROPOSED_HOLE_COLOURS.values()
     ]
     drilled = color_ramps.hex_to_rgb(color_ramps.DRILL_TRACE_COLOUR)
+    historical = color_ramps.hex_to_rgb(color_ramps.HISTORICAL_HOLE_COLOUR)
+    brown = color_ramps.hex_to_rgb(color_ramps.TRENCH_COLOUR)
     for k, colour in enumerate(trenches):
         assert float(deltaE_ciede2000(lab(colour), lab(drilled))) > 30
+        assert float(deltaE_ciede2000(lab(colour), lab(historical))) > 25
         assert min(float(deltaE_ciede2000(lab(colour), lab(hole))) for hole in holes) > 15
-        assert float(deltaE_ciede2000(lab(colour), lab(TRENCH_COLOUR))) > 25
+        assert float(deltaE_ciede2000(lab(colour), lab(brown))) > 25
         others = [other for j, other in enumerate(trenches) if j != k]
         assert min(float(deltaE_ciede2000(lab(colour), lab(other))) for other in others) > 40

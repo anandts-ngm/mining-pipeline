@@ -145,7 +145,7 @@ const SceneI18n = (() => {
         'Click the second point.': 'Хоёр дахь цэгийг дарна уу.', 'Slope distance': 'Налуу зай', 'Horizontal distance': 'Хэвтээ зай',
         'Vertical difference': 'Өндрийн зөрүү', 'Plunge': 'Уналт', 'Clear': 'Цэвэрлэх', 'Nothing drawn under the cursor.': 'Курсорын доор зураг алга.',
         // Core pXRF tracks on the fixed element classes
-        'Drill-hole trace': 'Өрмийн цооногийн шугам', 'Core pXRF: fixed element classes': 'Кернийн pXRF: элементийн тогтмол ангилал',
+        'Core pXRF: fixed element classes': 'Кернийн pXRF: элементийн тогтмол ангилал',
         'Core pXRF tracks: up to {0} elements, on fixed classes': 'Кернийн pXRF зурвас: тогтмол ангиллаар, {0} хүртэлх элемент',
         'Not offered ({0})': 'Санал болгоогүй ({0})', 'palette {0}': 'өнгөний шкал {0}',
         'Below detection: class not known': 'Илрүүлэх хязгаараас доош: ангилал тодорхойгүй',
@@ -161,7 +161,7 @@ const SceneI18n = (() => {
         'None: not on the reference scale': 'Байхгүй: жишиг шкал дээр биш', '{0}% of the interval read': 'Интервалын {0}%-ийг уншсан',
         'Readings not on the reference scale': 'Жишиг шкал дээр биш уншилтууд', 'Fixed scale': 'Тогтмол шкал',
         'Value as read': 'Уншсан утга', 'Why not converted': 'Хөрвүүлээгүй шалтгаан', 'Range': 'Хүрээ', 'Basis': 'Үндэслэл',
-        'Drill-hole traces are neon magenta, a colour no data is drawn in. Core pXRF runs beside them as tracks of the database\'s composites, each in a class of its element\'s fixed scale (config/methodology/element_scales.json): the same classes and colours on every hole and every licence, from twice the element\'s crustal abundance to the low-end grade of a deposit type. Grey: below detection, its class not known. Hatched: read only by an instrument whose readings the database did not convert to the reference scale, shown as read and given no class. pXRF is screening grade; a class is not a grade.': 'Өрмийн цооногийн шугам нь ямар ч өгөгдөлд хэрэглэгддэггүй неон ягаан өнгөтэй. Кернийн pXRF-ийг мэдээллийн сангийн нийлмэл дээжийн зурвас болгон шугамын хажуугаар харуулна; нийлмэл дээж бүр элементийнхээ тогтмол шкалын (config/methodology/element_scales.json) нэг ангилалд орно: ангилал ба өнгө нь бүх цооног, бүх тусгай зөвшөөрөлд ижил бөгөөд элементийн царцдасын дундаж агуулгын хоёр дахин ихээс ордын төрлийн доод түвшний агуулга хүртэл үргэлжилнэ. Саарал: илрүүлэх хязгаараас доош, ангилал тодорхойгүй. Зураасан: мэдээллийн сан жишиг шкалд хөрвүүлээгүй багажаар л уншсан, уншсанаар нь харуулж ангилал өгөөгүй. pXRF нь шүүлтийн түвшний хэмжилт; ангилал нь агуулга биш.',
+        'Drilled holes are drawn in colours no data is drawn in: the current drilling\'s in neon magenta, the historical campaigns\' in sage green. Core pXRF runs beside them as tracks of the database\'s composites, each in a class of its element\'s fixed scale (config/methodology/element_scales.json): the same classes and colours on every hole and every licence, from twice the element\'s crustal abundance to the low-end grade of a deposit type. Grey: below detection, its class not known. Hatched: read only by an instrument whose readings the database did not convert to the reference scale, shown as read and given no class. pXRF is screening grade; a class is not a grade.': 'Өрмийн цооногийг ямар ч өгөгдөлд хэрэглэгддэггүй өнгөөр зурна: одоогийн өрөмдлөгийнхийг неон ягаан, түүхэн өрөмдлөгийнхийг саарал ногоон өнгөөр. Кернийн pXRF-ийг мэдээллийн сангийн нийлмэл дээжийн зурвас болгон шугамын хажуугаар харуулна; нийлмэл дээж бүр элементийнхээ тогтмол шкалын (config/methodology/element_scales.json) нэг ангилалд орно: ангилал ба өнгө нь бүх цооног, бүх тусгай зөвшөөрөлд ижил бөгөөд элементийн царцдасын дундаж агуулгын хоёр дахин ихээс ордын төрлийн доод түвшний агуулга хүртэл үргэлжилнэ. Саарал: илрүүлэх хязгаараас доош, ангилал тодорхойгүй. Зураасан: мэдээллийн сан жишиг шкалд хөрвүүлээгүй багажаар л уншсан, уншсанаар нь харуулж ангилал өгөөгүй. pXRF нь шүүлтийн түвшний хэмжилт; ангилал нь агуулга биш.',
         // Proposed drill holes
         'Proposed drill holes': 'Санал болгож буй өрмийн цооногууд', 'Proposed holes': 'Санал болгож буй цооног',
         'Proposed drill hole': 'Санал болгож буй өрмийн цооног', 'Resource hole': 'Нөөцийн цооног', 'Exploration hole': 'Хайгуулын цооног',
@@ -216,7 +216,7 @@ const SceneI18n = (() => {
         '{0}: no shell in this model': '{0}: энэ загварт ийм биет үүсээгүй',
         // Drill logs and details
         'Drillhole log channel': 'Цооногийн өгөгдлийн давхарга', 'Hole status': 'Цооногийн төлөв',
-        'No value recorded / gap': 'Утга бүртгэгдээгүй / завсар', 'Actual / historical hole': 'Бодит / түүхэн цооног',
+        'No value recorded / gap': 'Утга бүртгэгдээгүй / завсар',
         'recorded descriptions / categories': 'бүртгэгдсэн тодорхойлолт / ангилал', 'Current drill hole': 'Одоогийн өрмийн цооног', 'Historical drill hole': 'Түүхэн өрмийн цооног',
         'Inversion body': 'Урвуу бодлогын биет', 'Mapped feature': 'Зурагласан объект',
         'Tube width is a display symbol, not the physical borehole diameter.': 'Хоолойн өргөн нь зөвхөн тэмдэг бөгөөд цооногийн бодит диаметр биш.',

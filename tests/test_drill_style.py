@@ -113,3 +113,46 @@ def test_unlocated_path_cannot_place_a_log_on_an_invented_vertical_toe():
     assert data["point_tracks"][0]["points"][0]["point"] is None
     assert data["point_tracks"][0]["points"][0]["records"][0]["value"] == 12
     assert any(issue["reason"] == "unlocated_point" for issue in data["issues"])
+
+
+def test_a_drilled_hole_takes_its_campaigns_colour_in_the_view_the_sheets_and_qgis():
+    """One rule everywhere: a historical hole in the historical holes' sage, every other drilled
+    hole (a specification may name its recent role) in the current holes' magenta."""
+
+    from types import SimpleNamespace
+
+    import pandas as pd
+
+    from mining_pipeline.products import zonation_sheets
+    from mining_pipeline.products.drill_package_sections import drilled_campaigns
+    from mining_pipeline.products.drill_style import campaign_qml, hole_color
+    from mining_pipeline.products.qgis_project import line_symbol, qgis_rgba
+
+    current, historical = color_ramps.DRILL_TRACE_COLOUR, color_ramps.HISTORICAL_HOLE_COLOUR
+    style = drillhole_style({})
+    assert style["actual_color"] == list(color_ramps.hex_to_rgb(current))
+    assert style["historical_color"] == list(color_ramps.hex_to_rgb(historical))
+    assert style["trench_color"] == list(color_ramps.hex_to_rgb(color_ramps.TRENCH_COLOUR))
+    assert hole_color(style, {"kind": "historical"}) == style["historical_color"]
+    assert hole_color(style, {"kind": "current"}) == style["actual_color"]
+    assert hole_color(style, {"kind": "proposed"}) == style["planned_color"]
+
+    qml = campaign_qml("role", lambda colour: line_symbol(colour, 0.4), geometry_type=1)
+    assert qgis_rgba(current) in qml and qgis_rgba(historical) in qml
+    assert "= 'historical', 'historical', 'current')" in qml
+
+    traces = pd.DataFrame(
+        {"hole_id": ["A", "B", "C"], "role": ["historical", "recent", "2026 programme"]}
+    )
+    assert zonation_sheets.historical_traces(traces) == [True, False, False]
+    assert zonation_sheets.historical_traces(traces.drop(columns="role")) == [False] * 3
+    handles = zonation_sheets.legend_handles(surface=False, traces=traces, trenches=True)
+    colours = {handle.get_label(): handle.get_color() for handle in handles}
+    assert colours["Current drill hole"] == current
+    assert colours["Historical drill hole"] == historical
+    assert colours["Trench"] == color_ramps.TRENCH_COLOUR
+
+    package = SimpleNamespace(holes=[{"role": "historical"}, {"role": "recent"}])
+    drawn = drilled_campaigns(package)  # ty: ignore[invalid-argument-type]
+    assert drawn == [(current, "current"), (historical, "historical")]
+    assert drilled_campaigns(SimpleNamespace(holes=[])) == []  # ty: ignore[invalid-argument-type]

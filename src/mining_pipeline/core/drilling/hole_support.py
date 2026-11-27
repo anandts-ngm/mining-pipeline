@@ -49,9 +49,6 @@ COLLAR_LAYER = "collars"
 TRACE_LAYER = "traces"
 TRENCH_LAYER = "trenches"
 SOURCE_TABLE = "source_provenance"
-#: Display colours (RGB, 0-1) shared by the scene, the sheets and the QGIS project.
-ROLE_COLOURS = {"historical": (0.47, 0.04, 0.35), "recent": (0.05, 0.35, 0.75)}
-TRENCH_COLOUR = (0.75, 0.45, 0.10)
 ELEVATION_BASIS = "campaign terrain sampled at the collar; the drilling specification declares no collar elevation"
 #: Columns of :attr:`DrillHoleSupport.depthless`.
 DEPTHLESS_COLUMNS = (
@@ -63,10 +60,6 @@ DEPTHLESS_COLUMNS = (
     "position_basis",
     "elevation_basis",
 )
-
-
-def role_colour(role: str) -> tuple[float, float, float]:
-    return ROLE_COLOURS["historical" if role == "historical" else "recent"]
 
 
 @dataclass(frozen=True)

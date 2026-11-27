@@ -1260,8 +1260,8 @@ def _drill_hole_qgis_layers(project_path: Path, output_dir, prefix: str):
     if not package.is_file():
         return ()
     roles = (
-        ("Historical", "\"role\" = 'historical'", hole_support.ROLE_COLOURS["historical"]),
-        ("Recent", "\"role\" <> 'historical'", hole_support.ROLE_COLOURS["recent"]),
+        ("Historical", "\"role\" = 'historical'", color_ramps.hole_colour(True)),
+        ("Recent", "\"role\" <> 'historical'", color_ramps.hole_colour(False)),
     )
 
     def by_role(kind, symbol, tip):
@@ -1271,7 +1271,7 @@ def _drill_hole_qgis_layers(project_path: Path, output_dir, prefix: str):
                     entry,
                     name=f"{label} drill hole ({kind})",
                     subset_string=subset,
-                    symbol=symbol(f"{_rgb_text(colour)},255"),
+                    symbol=symbol(f"{_rgb_text(color_ramps.hex_to_rgb(colour))},255"),
                     map_tip=tip,
                     read_only=True,
                 )
@@ -1295,7 +1295,9 @@ def _drill_hole_qgis_layers(project_path: Path, output_dir, prefix: str):
         ),
         hole_support.TRENCH_LAYER: {
             "name": "Trench centre-line",
-            "symbol": qgis_project.line_symbol(f"{_rgb_text(hole_support.TRENCH_COLOUR)},255", 0.7),
+            "symbol": qgis_project.line_symbol(
+                f"{_rgb_text(color_ramps.hex_to_rgb(color_ramps.TRENCH_COLOUR))},255", 0.7
+            ),
             "map_tip": 'trench [% "trench_id" %] ([% "status" %]), [% round("length_m") %] m',
         },
         hole_support.SOURCE_TABLE: {"name": "Drill hole sources (table)", "visible": False},

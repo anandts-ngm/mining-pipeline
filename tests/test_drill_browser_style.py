@@ -154,8 +154,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
  try {
   showGround=showFloor=showDepths=showStrikes=false;draw();
-  check(histMesh.mode===gl.TRIANGLES&&propMeshes.length&&propMeshes.every(m=>m.mode===gl.TRIANGLES),'actual and planned drillholes are smooth capped tubes');
-  check(propMeshes.every(m=>JSON.stringify(histMesh.colour)!==JSON.stringify(m.colour)),'planned and actual holes retain distinct status colours');
+  check(histMeshes.length&&histMeshes.every(m=>m.mode===gl.TRIANGLES)&&propMeshes.length&&propMeshes.every(m=>m.mode===gl.TRIANGLES),'actual and planned drillholes are smooth capped tubes');
+  check(propMeshes.every(m=>histMeshes.every(h=>JSON.stringify(h.colour)!==JSON.stringify(m.colour))),'planned and actual holes retain distinct status colours');
   const constant={type:'numeric',support:'interval',unit:'ppm',minimum:7,maximum:7};
   check(JSON.stringify(SceneDrillLogs.colour(constant,{status:'value',value:7},drillStyle))===JSON.stringify(drillStyle.numeric_palette[drillStyle.numeric_palette.length>>1])&&JSON.stringify(SceneDrillLogs.colour(constant,{status:'value',value:7},drillStyle))!==JSON.stringify(drillStyle.actual_color),'constant values have no fabricated expanded colour range and never take the trace colour');
   const percentage={type:'numeric',support:'interval',unit:'%',minimum:20,maximum:80};

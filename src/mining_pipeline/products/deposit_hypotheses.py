@@ -242,12 +242,12 @@ def _features(compiled, results, kind: str, epsg: int):
     )
 
 
-def _style(keys: Sequence[str], labels: Mapping[str, str]) -> str:
+def _style(keys: Sequence[str], labels: Mapping[str, str], barren: str) -> str:
     from mining_pipeline.products.qgis_project import categorized_qml, polygon_fill
 
-    colours = color_ramps.categorical_colours(len(keys))
     categories = []
-    for key, colour in zip(keys, colours, strict=True):
+    for key in keys:
+        colour = color_ramps.deposit_colour(key, barren=key == barren)
         red, green, blue = (int(round(255 * part)) for part in color_ramps.hex_to_rgb(colour))
         categories.append(
             (
@@ -608,7 +608,7 @@ def write_results(
         "contributions": pd.DataFrame(rows["contributions"]),
     }
     labels = {key: model.hypotheses[key]["label"] for key in model.keys}
-    style = _style(list(model.keys), labels)
+    style = _style(list(model.keys), labels, compiled.barren)
     layers = [
         package_outputs.Layer(
             name=name,
