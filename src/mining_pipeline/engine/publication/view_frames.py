@@ -54,12 +54,12 @@ _COLLECTOR = r"""<script>window.__viewFrameErrors=[];
 addEventListener('error',e=>__viewFrameErrors.push('error: '+(e.message||e.type)));
 addEventListener('unhandledrejection',e=>__viewFrameErrors.push('rejection: '+((e.reason&&(e.reason.message||e.reason))||'unknown')));
 addEventListener('load',()=>setTimeout(()=>{if(document.getElementById('view-frames'))return;
- const pre=document.createElement('pre');pre.id='view-frames';pre.textContent=JSON.stringify({frames:{},cameras:{},errors:['the view did not finish drawing',...__viewFrameErrors]});document.body.append(pre);},__GIVE_UP__));
+ const pre=document.createElement('pre');pre.id='view-frames';pre.textContent=JSON.stringify({frames:{},cameras:{},notes:{},errors:['the view did not finish drawing',...__viewFrameErrors]});document.body.append(pre);},__GIVE_UP__));
 </script>"""
 
 _CAPTURE = r"""
 window.addEventListener('load',()=>{
- const out={frames:{},cameras:{},errors:window.__viewFrameErrors},AREA=__AREA__,pending=[...__VIEWS__];
+ const out={frames:{},cameras:{},notes:{},errors:window.__viewFrameErrors},AREA=__AREA__,pending=[...__VIEWS__];
  try{const x=gl.getExtension('WEBGL_debug_renderer_info');out.renderer=x?gl.getParameter(x.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER);}catch(e){out.renderer=null;}
  const loading=()=>meshes.some((m,i)=>visible[i]&&m.geometry==='loading')||textured.some(m=>texturedVisible[m.toggle]&&(m.geometry==='loading'||m.status==='loading'))
   ||surfaces.some(s=>s.status==='loading')||overlayStatus.includes('loading');
@@ -84,7 +84,8 @@ window.addEventListener('load',()=>{
   const name=pending.shift();
   if(name===undefined){const pre=document.createElement('pre');pre.id='view-frames';pre.textContent=JSON.stringify(out);document.body.append(pre);return;}
   try{if(VIEW[name]()===false){out.frames[name]=null;}else{draw();out.frames[name]=canvas.toDataURL('image/png');
-   out.cameras[name]={yaw:camera.yaw,pitch:camera.pitch,target:camera.target,distance:camera.distance,canvas:[canvas.width,canvas.height]};}}
+   out.cameras[name]={yaw:camera.yaw,pitch:camera.pitch,target:camera.target,distance:camera.distance,canvas:[canvas.width,canvas.height]};
+   out.notes[name]=window.__viewFrameNotes?JSON.parse(JSON.stringify(window.__viewFrameNotes)):null;}}
   catch(e){out.errors.push(name+': '+String(e&&e.stack||e));}
   calm=0;setTimeout(next,0);}
  setTimeout(next,0);
@@ -142,6 +143,7 @@ def capture(
     window: tuple[int, int] = (1280, 800),
     viewer: Path | None = None,
     splice: str = "",
+    early: str = "",
     budget_ms: int = 120_000,
     timeout: float = 600,
 ) -> dict[str, Any]:
@@ -151,7 +153,10 @@ def capture(
 
     ``area`` names the area the positions are framed in, as the page's Go to lists it. ``viewer``
     draws the view with another checkout's viewer scripts (:func:`with_viewer`). ``splice`` is
-    further script run before the page's first draw, inside the page, to set it up.
+    further script run before the page's first draw, inside the page, to set it up; what it
+    leaves in ``window.__viewFrameNotes`` is copied under ``notes`` once each position is drawn.
+    ``early`` is script run before any of the page's own, to change what the browser offers it
+    (an extension of WebGL hidden, say).
     """
 
     unknown = sorted(set(views) - set(VIEWS))
@@ -169,7 +174,8 @@ def capture(
     head = re.search(r"<head[^>]*>", text, re.IGNORECASE)
     at = head.end() if head else 0
     collector = _COLLECTOR.replace("__GIVE_UP__", str(int(budget_ms * 0.9)))
-    text = text[:at] + collector + text[at:]
+    first = f"<script>{early}</script>" if early else ""
+    text = text[:at] + collector + first + text[at:]
     flags = (
         ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
         if angle == "swiftshader"
