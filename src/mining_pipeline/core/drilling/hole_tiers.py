@@ -1,8 +1,8 @@
-"""The tier of every hole a drill calculation proposes: a target hole, a near-miss hole or a best
-exploration hole.
+"""The tier of every hole a drill calculation proposes: a target hole, a near-miss hole, a
+deposit-body hole or a best exploration hole.
 
 A calculation always proposes holes (the owner's decision of 24 November 2026), in the first of
-three tiers that gives one:
+the three tiers its own evidence ranks that gives one:
 
 - **target**: the holes designed into the target volumes, the cells whose persistence is decided
   at or above the bar. They are the programme the calculation has always chosen.
@@ -17,6 +17,11 @@ three tiers that gives one:
   at the ground closest to being a target, with the next options behind it. Closest is the highest persistence among the cells
   a hole can reach or, where none of them has any, the highest mean combined belief; a ground is
   the connected cells around a peak that stand at or above half its height over the background.
+
+Beside them, where the specification links its realisations to the deposit models, a
+deposit-body hole goes through each deposit-hypothesis body that glows in the 3-D view and that no
+hole proposed before it tests (``body_holes``, the owner's request of 30 November 2026): ranked
+after the target and near-miss holes and before the best exploration holes.
 
 What a target is changes in no tier: the bar, the target volumes, the hold-out and every chance
 of meeting target are the calculation's own. A hole's chance of meeting target is the share of
@@ -36,6 +41,7 @@ import numpy as np
 import pandas as pd
 
 __all__ = [
+    "DEPOSIT_BODY",
     "EXPLORATION",
     "GROUND_COLUMNS",
     "NEAR_MISS",
@@ -46,6 +52,7 @@ __all__ = [
     "HoleTiers",
     "aim_values",
     "exploration_grounds",
+    "ground_row",
     "named_near_misses",
     "near_miss_grounds",
     "path_aim",
@@ -55,11 +62,14 @@ __all__ = [
 ]
 
 TARGET, NEAR_MISS, EXPLORATION = "target", "near miss", "best exploration"
-#: The tiers in the order they are tried.
-TIERS = (TARGET, NEAR_MISS, EXPLORATION)
+DEPOSIT_BODY = "deposit body"
+#: The tiers in the order their holes are ranked in a programme.
+TIERS = (TARGET, NEAR_MISS, DEPOSIT_BODY, EXPLORATION)
 #: The code a tier's grounds and holes are named with (``NM01``, ``<prefix>-NM01``), so a hole's
-#: id says its tier wherever it is quoted.
-TIER_CODES = {NEAR_MISS: "NM", EXPLORATION: "EX"}
+#: id says its tier wherever it is quoted. ``DB`` (deposit body) is taken by no other id the
+#: calculation writes: target volumes are ``TV``, shared surface anomalies ``SA``, trenches
+#: ``TR``, and no licence's area or hole prefix holds it.
+TIER_CODES = {NEAR_MISS: "NM", DEPOSIT_BODY: "DB", EXPLORATION: "EX"}
 
 
 def tier_of(value) -> str:
@@ -211,7 +221,10 @@ def _centroid(model, cells: np.ndarray, weight: np.ndarray) -> np.ndarray:
     return (model.centres()[cells] * weight[:, None]).sum(axis=0) / weight.sum()
 
 
-def _ground_row(model, depth, cells, **values) -> dict[str, Any]:
+def ground_row(model, depth, cells, **values) -> dict[str, Any]:
+    """A row of ``Hole_Tier_Grounds.csv`` for the ground of ``cells``, its persistence, belief
+    and depths read from ``model``, with ``values`` set."""
+
     persistence = np.asarray(model.persistence, float)
     belief = np.asarray(model.belief_mean, float)
     cell = model.grid.cell
@@ -298,7 +311,7 @@ def near_miss_grounds(
     for region_id, f in named:
         deep = f.cells[depth[f.cells] >= minimum_depth_m]
         needed = min(int(minimum_cells), len(f.cells))
-        row = _ground_row(
+        row = ground_row(
             model,
             depth,
             f.cells,
@@ -424,7 +437,7 @@ def exploration_grounds(
         centroid = _centroid(model, cells, values[cells])
         persistence = np.asarray(model.persistence, float)
         rows.append(
-            _ground_row(
+            ground_row(
                 model,
                 depth,
                 cells,

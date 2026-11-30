@@ -11,8 +11,9 @@ scored. A body is contoured as a coincidence volume is (``scene_coincidence.cell
 model's value over the body's level, on a grid twice as fine as its cells interpolated linearly
 between their centres, neither the model nor the surface smoothed. Every body opens shown, in its
 leading deposit model's colour, glowing as strongly as the evidence for that model against barren
-ground is (``GLOW_RULE``). While a body is shown, the shells of the inversion it was found in are
-drawn translucent around it (``SHELL_RULE``).
+ground is (``GLOW_RULE``). The bands are ``core.interpretation.deposit_bands``', which the drill
+calculation reads too, proposing a hole through every body that glows. While a body is shown, the
+shells of the inversion it was found in are drawn translucent around it (``SHELL_RULE``).
 
 An ``interpretation.deposit-maps`` run's rasters lie on the ground as its package draws them: each
 deposit model's log10 Bayes factor against the other models and against barren ground and each
@@ -24,7 +25,6 @@ each cell in the package's class colours.
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -33,6 +33,11 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.drilling.deposit_check import TRACE_STEP_M
+from mining_pipeline.core.interpretation.deposit_bands import (
+    EVIDENCE_BANDS,
+    evidence_band,
+    ranked_bodies,
+)
 
 __all__ = [
     "CROSSING_NOTE",
@@ -62,15 +67,6 @@ OPENING_RULE = (
     "ground of their leading deposit model, the model the run ranks highest other than barren "
     "ground, highest first, equal factors sharing a rank. Every body is shown when the page opens."
 )
-#: The bands of evidence a Bayes factor falls in, by its lower bound, on the scale of Kass and
-#: Raftery (1995, Journal of the American Statistical Association 90: 773-795, section 3.2):
-#: below 3 not worth more than a bare mention, 3 to 20 positive, 20 to 150 strong, above 150 very
-#: strong. A factor at a bound up to rounding (``TIE``) is in the band above it.
-EVIDENCE_BANDS = ((150.0, "very strong"), (20.0, "strong"), (3.0, "positive"))
-#: A body whose run ranks barren ground first, whatever its leading deposit model's factor.
-BARREN_BAND = "barren"
-#: A body whose leading deposit model's factor is below every band, or not recorded.
-WEAK_BAND = "weak"
 #: How a body is drawn (the owner's request of 24 November 2026: "instead of white ... making the
 #: bodies glow"): in its leading deposit model's colour (``color_ramps.DEPOSIT_MODEL_COLOURS``),
 #: glowing by its evidence band, and dim grey where barren ground leads.
@@ -146,10 +142,6 @@ REASON_NOTES = {
     NO_SURFACE: "Deposit-hypothesis bodies not drawn, since their cells make no closed surface: "
     "{0}.",
 }
-#: Two Bayes factors within a part in a billion are one: bodies whose evidence the run read at
-#: the same levels score the same factor up to rounding, and share a rank; a factor recorded at
-#: a band's bound up to rounding reaches it.
-TIE = 1e-9
 #: The most a body's depths may differ from those the run recorded, in metres: they are measured
 #: from the same cells and terrain, so only a changed model moves them.
 DEPTH_TOLERANCE_M = 0.01
@@ -174,27 +166,6 @@ FAMILIES_MAP = "Families of evidence observing each cell"
 FAMILIES_NOTE = "How many families of evidence observe each cell's window."
 
 
-def _area(value) -> str | None:
-    if value is None or (isinstance(value, float) and math.isnan(value)) or str(value) == "":
-        return None
-    return str(value)
-
-
-def evidence_band(factor: float | None, barren_first: bool) -> str:
-    """The band of evidence (``EVIDENCE_BANDS``) a body's leading deposit model's Bayes factor
-    against barren ground falls in; ``barren`` where its run ranks barren ground first, ``weak``
-    below 3 or where no factor is recorded."""
-
-    if barren_first:
-        return BARREN_BAND
-    if factor is None or not math.isfinite(factor):
-        return WEAK_BAND
-    for bound, band in EVIDENCE_BANDS:
-        if factor >= bound or math.isclose(factor, bound, rel_tol=TIE):
-            return band
-    return WEAK_BAND
-
-
 def body_colour(model: str | None, barren_first: bool) -> tuple[float, float, float]:
     """A body's colour: its leading deposit model's, or the dim grey of a body its run ranks
     barren ground first for (``color_ramps.deposit_colour``, which refuses a model with no
@@ -203,30 +174,6 @@ def body_colour(model: str | None, barren_first: bool) -> tuple[float, float, fl
     from mining_pipeline.products import color_ramps
 
     return color_ramps.hex_to_rgb(color_ramps.deposit_colour(model, barren=barren_first))
-
-
-def ranked_bodies(bodies) -> dict[str, dict[str, Any]]:
-    """Each body of a deposit-hypotheses run (its ``bodies`` layer: ``target``, ``area``,
-    ``leading_bayes_factor``) with the area it is ranked in, its rank there and how many bodies
-    it is ranked among (``OPENING_RULE``)."""
-
-    from mining_pipeline.core.datasets.values import optional_finite
-
-    groups: dict[str | None, list[tuple[str, float]]] = {}
-    for row in bodies.itertuples():
-        factor = optional_finite(getattr(row, "leading_bayes_factor", None))
-        groups.setdefault(_area(row.area), []).append(
-            (str(row.target), -math.inf if factor is None else factor)
-        )
-    ranked = {}
-    for area, members in groups.items():
-        for target, factor in members:
-            rank = 1 + sum(
-                other > factor and not math.isclose(other, factor, rel_tol=TIE)
-                for _, other in members
-            )
-            ranked[target] = {"area": area, "rank": rank, "ranked": len(members)}
-    return ranked
 
 
 def _models(kind: str, run: Path):
@@ -287,39 +234,6 @@ def _same_ground(body, row) -> bool:
         and abs(target.depth_from_m - float(row.depth_from_m)) <= DEPTH_TOLERANCE_M
         and abs(target.depth_to_m - float(row.depth_to_m)) <= DEPTH_TOLERANCE_M
     )
-
-
-def _ranking(hypotheses, target: str, barren: str) -> dict[str, Any]:
-    """A body's ranking of the deposit models, as its run recorded it: every model by rank with
-    its Bayes factor against barren ground and relative weight, the leading deposit model, the
-    model ranked first and barren ground's weight."""
-
-    from mining_pipeline.products.deposit_hypotheses import factor_text
-
-    rows = hypotheses.rankings[
-        (hypotheses.rankings["target"] == target) & (hypotheses.rankings["kind"] == "body")
-    ].sort_values("rank")
-    weights = hypotheses.posteriors(target, "body")
-    factors = hypotheses.bayes_factors(target, barren)
-    models = [
-        {
-            "rank": int(row.rank),
-            "model": str(row.model),
-            "label": str(row.label),
-            "barren": str(row.model) == barren,
-            "bayes_factor_vs_barren": factors[str(row.model)],
-            "factor_text": factor_text(factors[str(row.model)]),
-            "relative_weight": weights[str(row.model)],
-        }
-        for row in rows.itertuples()
-    ]
-    leading = next((item for item in models if not item["barren"]), None)
-    return {
-        "leading": leading,
-        "top": models[0] if models else None,
-        "barren_weight": weights.get(barren),
-        "models": models,
-    }
 
 
 def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, areas) -> dict:
@@ -476,7 +390,7 @@ def deposit_bodies(
         if surface is None:
             not_drawn[target] = NO_SURFACE
             continue
-        ranking = _ranking(hypotheses, target, barren)
+        ranking = hypotheses.ranking(target, "body", barren)
         records.append(
             _record(hypotheses, row, lattice, body, ranks[target], ranking, surface, refine, areas)
         )

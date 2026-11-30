@@ -102,6 +102,7 @@ __all__ = [
     "drilling_order",
     "fences",
     "hole_evidence",
+    "in_cells",
     "judge_readings",
     "reference_check",
     "system_intervals",
@@ -484,7 +485,7 @@ CROSSING_COLUMNS = ("hole_id", "target", "from_m", "to_m", "read_by")
 TRACE_STEP_M = 2.0
 
 
-def _in_cells(points: np.ndarray, centres: np.ndarray, cell_m: float) -> np.ndarray:
+def in_cells(points: np.ndarray, centres: np.ndarray, cell_m: float) -> np.ndarray:
     """Which ``points`` lie in one of the cubes ``cell_m`` on a side centred at ``centres``,
     which stand on one lattice, as the body inventory paints a body's cells."""
 
@@ -569,7 +570,7 @@ def body_crossings(
         own = owned.get(name)
         if own is not None and len(own):
             centres = own[["easting", "northing", "elevation_m"]].to_numpy(float)
-            inside, read_by = _in_cells(xyz, centres, float(own["cell_m"].iloc[0])), READ_BY_CELLS
+            inside, read_by = in_cells(xyz, centres, float(own["cell_m"].iloc[0])), READ_BY_CELLS
         elif math.isfinite(top) and math.isfinite(base):
             inside = shapely.contains(shape, points) & (depth >= top) & (depth <= base)
             read_by = READ_BY_PRISM

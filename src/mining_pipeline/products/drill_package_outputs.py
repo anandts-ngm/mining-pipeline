@@ -235,8 +235,8 @@ def class_cell(S: PackageScene, r) -> str:
 
 def design_stage(d: dict) -> str:
     """A programme hole's stage in the run (INITIAL or RESERVE for a target hole, NEAR MISS for
-    a near-miss hole, BEST or ALTERNATIVE for a best exploration hole), 'option' for a
-    Pareto-optimal design option."""
+    a near-miss hole, DEPOSIT BODY for a deposit-body hole, BEST or ALTERNATIVE for a best
+    exploration hole), 'option' for a Pareto-optimal design option."""
 
     return str(d["row"].get("stage", "INITIAL")) if d["programme"] else "option"
 
@@ -1460,6 +1460,9 @@ def no_hole_methods(S: PackageScene) -> list[str]:
                    "run's own records (Search_Coverage.csv, Target_Summary.json, Target_Model.npz).")  # fmt: skip
     if S.tier_record.get("method") and any(d["tier"] != TARGET for d in S.designs):
         out.append(f"Hole tiers (Hole_Tier_Grounds.csv): {S.tier_record['method']}")
+    bodies = (S.tier_record.get("deposit_bodies") or {}).get("rule")
+    if bodies and any(d["tier"] == "deposit body" for d in S.designs):
+        out.append(f"Deposit-body holes (Deposit_Body_Holes.csv): {bodies}")
     return out
 
 

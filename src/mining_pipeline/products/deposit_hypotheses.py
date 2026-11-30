@@ -40,6 +40,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.interpretation.deposit_bands import factor_text
 from mining_pipeline.products import color_ramps, package_outputs, sheet_package
 
 __all__ = [
@@ -103,18 +104,6 @@ LAYER_FIELDS["body"] = (
 
 def _levels(levels) -> str:
     return " or ".join(levels) if levels else ""
-
-
-def factor_text(value: float) -> str:
-    """A Bayes factor for reading: two significant figures, never in scientific notation."""
-
-    if not math.isfinite(value):
-        return "unbounded" if value > 0 else "undefined"
-    if value >= 100:
-        return f"{value:,.0f}"
-    if value >= 0.01:
-        return f"{value:.2g}" if value < 10 else f"{value:.0f}"
-    return "<0.01"
 
 
 def _leading(compiled, scored) -> str | None:
@@ -442,6 +431,37 @@ class HypothesesRun:
             return dict(zip(models, rows[BAYES_FACTOR].to_numpy(float).tolist(), strict=True))
         weight = dict(zip(models, (rows["posterior"] / rows["prior"]).tolist(), strict=True))
         return {key: value / weight[barren] for key, value in weight.items()}
+
+    def ranking(self, target: str, kind: str, barren: str) -> dict[str, Any]:
+        """A target's ranking of the deposit models, as the run recorded it: every model by rank
+        with its Bayes factor against ``barren`` and relative weight, the leading deposit model
+        (the first that is not barren ground), the model ranked first and barren ground's
+        weight. The 3-D view glows a body and the drill calculation drills it by this ranking."""
+
+        rows = self.rankings[
+            (self.rankings["target"] == target) & (self.rankings["kind"] == kind)
+        ].sort_values("rank")
+        weights = self.posteriors(target, kind)
+        factors = self.bayes_factors(target, barren)
+        models = [
+            {
+                "rank": int(row["rank"]),
+                "model": str(row["model"]),
+                "label": str(row["label"]),
+                "barren": str(row["model"]) == barren,
+                "bayes_factor_vs_barren": factors[str(row["model"])],
+                "factor_text": factor_text(factors[str(row["model"])]),
+                "relative_weight": weights[str(row["model"])],
+            }
+            for row in rows.to_dict("records")
+        ]
+        leading = next((item for item in models if not item["barren"]), None)
+        return {
+            "leading": leading,
+            "top": models[0] if models else None,
+            "barren_weight": weights.get(barren),
+            "models": models,
+        }
 
     def evidence(self) -> pd.DataFrame:
         """Every kind of evidence of every target, observed or why not

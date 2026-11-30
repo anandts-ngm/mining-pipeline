@@ -124,20 +124,25 @@ QUALIFICATION_REALISED = (
     "and are never added. Nothing here is a resource or a reserve, and no tonnage comes from "
     "geophysics."
 )
-#: What the summary says above its holes where the drill calculation proposed near-miss or best
-#: exploration holes.
+#: What the summary says above its holes where the drill calculation proposed near-miss,
+#: deposit-body or best exploration holes.
 NOT_TARGETS = (
     "NOT TARGET HOLES: the drill calculation found no target a hole can reach and proposed "
-    "near-miss or best exploration holes instead (their tier). Their share meeting target is "
-    "their chance of meeting target, and their class is economic only: an exploration-class "
-    "hole here is not a target."
+    "near-miss, deposit-body or best exploration holes instead (their tier). A near-miss or best "
+    "exploration hole's share meeting target is its chance of meeting target; a deposit-body "
+    "hole's is the share of its paths through the deposit-hypothesis body it is aimed at, and "
+    "its value is of that body alone. Their class is economic only: an exploration-class hole "
+    "here is not a target."
 )
-#: What it says where near-miss holes stand beside the target holes.
+#: What it says where near-miss or deposit-body holes stand beside the target holes.
 BESIDE_TARGETS = (
     "NOT TARGET HOLES among them: beside its target holes the drill calculation proposed "
-    "near-miss holes (their tier), aimed at ground that came near a target without becoming one. "
-    "Their share meeting target is their chance of meeting target, and their class is economic "
-    "only: an exploration-class near-miss hole is not a target."
+    "near-miss holes, aimed at ground that came near a target without becoming one, or "
+    "deposit-body holes, aimed through deposit-hypothesis bodies that glow in the 3-D view "
+    "(their tier). A near-miss hole's share meeting target is its chance of meeting target; a "
+    "deposit-body hole's is the share of its paths through its body, and its value is of that "
+    "body alone. Their class is economic only: an exploration-class hole of either is not a "
+    "target."
 )
 
 

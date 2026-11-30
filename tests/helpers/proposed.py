@@ -117,6 +117,58 @@ def drill_run(folder: Path, e: float, n: float, *, epsg: int, prefix: str = "TH"
     return folder
 
 
+def with_body_hole(
+    drill: Path, e: float, n: float, *, prefix: str = "TH", body: str = "IP3D-01"
+) -> Path:
+    """``drill`` (a drill run's scientific folder) with a deposit-body hole ``<prefix>-DB01``
+    after its programme, collared at (``e``, ``n``) and aimed through the deposit-hypothesis body
+    ``body`` (a Cu skarn, Bayes factor 7.1, rank 1 of 4 in North), which its planned path runs
+    through from 60 to 180 m along the hole; it meets the calculation's target in no plausible
+    model and also crosses the body ``MAG-02`` from 190 to 204 m."""
+
+    designs = Path(drill) / "06_designs"
+    programme = pd.read_csv(designs / "Drill_Programme.csv")
+    row = _design("DB01-0001", e, n, rank=len(programme) + 1, hole=f"{prefix}-DB01", dip=-70.0,
+                  length=220.0, entry=float("nan"), exit_=float("nan"), hit=0.0, pareto=False)  # fmt: skip
+    row |= {
+        "deviated_hit_fraction": 0.0,
+        "expected_target_m": 0.0,
+        "tier": "deposit body",
+        "stage": "DEPOSIT BODY",
+        "ground_from_m": 60.0,
+        "ground_to_m": 180.0,
+        "body_target": f"joint-ranked {body}",
+        "body_id": body,
+        "body_area": "North",
+        "body_rank": 1,
+        "body_ranked": 4,
+        "body_model": "cu_au_skarn",
+        "body_model_label": "Cu(-Au-Mo) skarn",
+        "body_bayes_factor": 7.1,
+        "body_band": "positive",
+        "body_m": 120.0,
+        "body_from_m": 60.0,
+        "body_to_m": 180.0,
+        "body_crossing_share": 0.95,
+        "bodies_crossed": json.dumps(
+            [
+                {
+                    "target": "joint-ranked MAG-02",
+                    "body": "MAG-02",
+                    "model": "Cu(-Au-Mo) skarn",
+                    "band": "weak",
+                    "from_m": 190.0,
+                    "to_m": 204.0,
+                }
+            ]
+        ),  # fmt: skip
+    }
+    pd.concat([programme, pd.DataFrame([row])], ignore_index=True).to_csv(
+        designs / "Drill_Programme.csv", index=False
+    )
+    return Path(drill)
+
+
 def empty_drill_run(folder: Path, *, epsg: int) -> Path:
     """A finished drill calculation that designed no hole: no target reached its threshold."""
 

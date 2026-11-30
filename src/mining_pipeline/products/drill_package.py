@@ -35,7 +35,7 @@ import pandas as pd
 from shapely.geometry import Point
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
-from mining_pipeline.core.drilling.hole_tiers import TARGET
+from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, TARGET
 from mining_pipeline.core.drilling.package_models import num, vertical
 from mining_pipeline.core.drilling.package_scene import (
     LOG_WORDS,
@@ -47,11 +47,12 @@ from mining_pipeline.core.drilling.package_scene import (
     quantiles,
 )
 from mining_pipeline.core.drilling.package_tiers import (
-    BESIDE_PROGRAMME,
-    TIER_PROGRAMMES,
+    NOT_TARGET_NOTE,
+    programme_heading,
     targeted,
     tier_lines,
     tier_status,
+    tier_target,
 )
 from mining_pipeline.core.drilling.package_trenches import drill_view
 from mining_pipeline.products import (
@@ -385,6 +386,7 @@ def design_rows(S: PackageScene):
             "stage": design_stage(d),
             "status": status,
             "tier": d["tier"],
+            "body_id": d["row"].get("body_id") if d["tier"] == DEPOSIT_BODY else None,
             "pareto_optimal": d["pareto"],
             "target_volume": d["volume"]["name"] if d["volume"] else "",
             "region_id": d["region_id"],
@@ -529,14 +531,7 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
             {
                 "hole": (r["drill_hole_id"] + "\n" if r["drill_hole_id"] else "") + r["design_id"],
                 "status": r["status"],
-                "target": f"{r['target_volume']} ({r['region_id']})"
-                if r["tier"] == TARGET
-                else f"none: {r['tier']} ground {r['region_id']}"
-                + (
-                    f", {num(r['ground_from_m']):.0f}-{num(r['ground_to_m']):.0f} m along"
-                    if np.isfinite(num(r["ground_from_m"])) and np.isfinite(num(r["ground_to_m"]))
-                    else ""
-                ),
+                "target": tier_target(r),
                 "collar": f"E {r['easting']:.1f} N {r['northing']:.1f} RL {r['rl_m']:.1f}",
                 "azimuth": f"{r['azimuth_grid_deg']:.0f} grid / {r['azimuth_true_deg']:.1f} true / {r['azimuth_magnetic_deg']:.1f} mag",
                 "geometry": f"dip {r['dip_deg']:.0f}, {r['planned_depth_m']:.0f} m ({r['end_vertical_depth_m']:.0f} m vertical)",
@@ -580,12 +575,7 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
         )
         + "Entry and exit along the hole and in vertical depth below the collar; hit fraction = share of plausible "
         "realisations in which the hole meets the target. Full columns in the CSV."
-        + (
-            " NO TARGET: these are near-miss or best exploration holes, not target holes; the hit "
-            "fraction is each one's chance of meeting target."
-            if (table["tier"] != TARGET).any()
-            else ""
-        )
+        + (NOT_TARGET_NOTE if (table["tier"] != TARGET).any() else "")
         + (f"\n{drill_package_outputs.CLASS_NOTE}" if valued else "")
     )
     return table_pages(
@@ -796,12 +786,7 @@ def programme_lines(S: PackageScene) -> list[str]:
 
     out: list[str] = []
     declared = bool(S.settings.declared)
-    tiers = {d["tier"] for d in S.designs if d["programme"]} - {TARGET}
-    heading = (
-        BESIDE_PROGRAMME
-        if tiers and any(d["tier"] == TARGET and d["programme"] for d in S.designs)
-        else TIER_PROGRAMMES[tiers.pop() if tiers else TARGET]
-    )
+    heading = programme_heading(S)
     out += [
         "",
         "COMPARED HOLES (declared in the specification; each scored on its target volume exactly as the run's own "

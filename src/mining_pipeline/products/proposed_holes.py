@@ -8,11 +8,12 @@ run of the drill run then gives each its class and values as information and lea
 as the package draws them while the economic inputs are provisional; a hole classed otherwise
 than resource or exploration is drawn unclassed. A run without plans draws as before: the
 programme, then the Pareto-optimal options (``design_records.design_tables`` and
-``drawn_rows``), less those a hole-value run classes as not worth drilling. A near-miss or
-best exploration hole, which a run proposes beside or in place of its target holes
-(``hole_tiers``), is drawn
-whatever its class, unclassed where it is not worth drilling, and carries its ``tier``. A run
-that designed no hole, or none to draw, draws nothing and says so.
+``drawn_rows``), less those a hole-value run classes as not worth drilling. A near-miss,
+deposit-body or best exploration hole, which a run proposes beside or in place of its target
+holes (``hole_tiers``), is drawn whatever its class, unclassed where it is not worth drilling,
+and carries its ``tier``; a deposit-body hole also carries the deposit-hypothesis body it is
+aimed through (``deposit_body``) and its stretch through it as an interval. A run that designed
+no hole, or none to draw, draws nothing and says so.
 
 Nothing is recalculated. Each hole stands on its straight planned path from the run's collar
 (``package_models.straight_trace``); its entry, exit, hit fractions, predicted log and grade
@@ -47,9 +48,13 @@ PROPOSED_NOTE = (
     "intervals are predictions over the calculation's plausible models. Each hole carries its "
     "tier: a target hole is aimed at a target volume; a near-miss hole (its id carries NM) at "
     "ground whose persistence came near the bar without clearing it, proposed beside the target "
-    "holes or in their place; a best exploration hole (EX) at the ground closest to being a "
-    "target where neither gave a hole. Near-miss and best exploration holes are not target "
-    "holes, and their details say so."
+    "holes or in their place; a deposit-body hole (DB) through a deposit-hypothesis body that "
+    "glows, its leading deposit model's Bayes factor against barren ground at least 3, brightest "
+    "body first, where no hole proposed before it already runs through the body, drawn solid "
+    "over its stretch through the body, and its details name the body; a best exploration hole "
+    "(EX) at the ground closest to being a target where neither target volumes nor near misses "
+    "gave a hole. Near-miss, deposit-body and best exploration holes are not target holes, and "
+    "their details say so."
 )
 CLASSES = ("resource", "exploration")
 
@@ -236,7 +241,7 @@ def _hole(
 ) -> dict:
     """One drawn design as the view's proposed hole record."""
 
-    from mining_pipeline.core.drilling.hole_tiers import tier_of
+    from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, tier_of
     from mining_pipeline.core.drilling.package_models import straight_trace
 
     name = _name(row, programme)
@@ -264,8 +269,9 @@ def _hole(
         "design_id": str(row["design_id"]),
         "region_id": str(row.get("region_id", "")),
         "candidate": "programme" if programme else "option",
-        # target, near miss or best exploration: a hole of the last two tiers is not a target.
+        # target, near miss, deposit body or best exploration: only the first is a target.
         "tier": tier_of(row.get("tier")),
+        "deposit_body": _deposit_body(row) if tier_of(row.get("tier")) == DEPOSIT_BODY else None,
         "programme_rank": _number(row.get("programme_rank")) if programme else None,
         "rank": rank,
         "drawn": drawn,
@@ -311,15 +317,42 @@ def _hole(
     }
 
 
+def _deposit_body(row: dict) -> dict[str, Any]:
+    """The deposit-hypothesis body a deposit-body hole is aimed through, as its run records it:
+    its key and id, its area and rank there, its leading deposit model and that model's Bayes
+    factor against barren ground and band, the stretch of the planned path through its own cells,
+    the share of the hole's deviated paths running the minimum target metres through it, and the
+    other bodies the planned path crosses."""
+
+    crossed = row.get("bodies_crossed")
+    return {
+        "target": _text(row.get("body_target")),
+        "body": _text(row.get("body_id")),
+        "area": _text(row.get("body_area")),
+        "rank": _number(row.get("body_rank")),
+        "ranked": _number(row.get("body_ranked")),
+        "model": _text(row.get("body_model")),
+        "model_label": _text(row.get("body_model_label")),
+        "bayes_factor": _number(row.get("body_bayes_factor")),
+        "band": _text(row.get("body_band")),
+        "from_m": _number(row.get("body_from_m")),
+        "to_m": _number(row.get("body_to_m")),
+        "metres": _number(row.get("body_m")),
+        "crossing_share": _number(row.get("body_crossing_share")),
+        "crossed": json.loads(crossed) if isinstance(crossed, str) and crossed else [],
+    }
+
+
 def _rows(table: pd.DataFrame, key: str, value: str) -> pd.DataFrame:
     return table[table[key].astype(str) == value] if len(table) and key in table else pd.DataFrame()
 
 
 def _intervals(row: dict, logs: pd.DataFrame, grades: pd.DataFrame, dip: float, minerals):
-    """A design's predicted intervals, as its package states them from the run's records: the
-    target zone (the median entry to the median exit, with their 10th and 90th percentiles), the
-    target ground and rock of a programme hole's predicted log, and the run's grade intervals.
-    Each carries its depths along the hole and below the collar."""
+    """A design's predicted intervals, as its package states them from the run's records: a
+    deposit-body hole's stretch through its body, the target zone (the median entry to the
+    median exit, with their 10th and 90th percentiles), the target ground and rock of a
+    programme hole's predicted log, and the run's grade intervals. Each carries its depths along
+    the hole and below the collar."""
 
     from mining_pipeline.core.drilling.design_records import merged_rocks, predicted_log
     from mining_pipeline.core.drilling.package_models import vertical
@@ -335,6 +368,21 @@ def _intervals(row: dict, logs: pd.DataFrame, grades: pd.DataFrame, dip: float, 
         }
 
     found = []
+    start, end = _number(row.get("body_from_m")), _number(row.get("body_to_m"))
+    if _text(row.get("body_id")) and start is not None and end is not None and end > start:
+        # A deposit-body hole's stretch through the body it is aimed at, drawn solid as a target
+        # zone is.
+        found.append(
+            span(
+                "deposit body",
+                start,
+                end,
+                body=_text(row.get("body_id")),
+                model=_text(row.get("body_model_label")),
+                bayes_factor=_number(row.get("body_bayes_factor")),
+                band=_text(row.get("body_band")),
+            )
+        )
     entry = [_number(row.get(f"entry_m_p{q}")) for q in (10, 50, 90)]
     exit_ = [_number(row.get(f"exit_m_p{q}")) for q in (10, 50, 90)]
     if entry[1] is not None and exit_[1] is not None and exit_[1] > entry[1]:

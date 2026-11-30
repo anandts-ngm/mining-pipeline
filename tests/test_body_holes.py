@@ -1,0 +1,332 @@
+"""A drill calculation proposes a hole through each deposit-hypothesis body that glows in the 3-D
+view and lies in the area its deposit-type link reads, brightest first, designed by the hole
+search every hole is designed with; a body that glows and gets no hole is recorded with why, and
+a deposit-body hole is never a target hole (``body_holes``, ``drill_body_holes``)."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import pytest
+from shapely.geometry import box
+
+from mining_pipeline.core.datasets.values import as_float
+from mining_pipeline.core.drilling.body_holes import (
+    NO_COLLAR,
+    NOT_GLOWING,
+    NOT_IN_GROUND,
+    PROPOSED,
+    TESTED,
+    TOO_SHALLOW,
+    DepositBody,
+    brightest_first,
+    rank_body_designs,
+)
+from mining_pipeline.core.drilling.hole_tiers import (
+    DEPOSIT_BODY,
+    EXPLORATION,
+    TARGET,
+    TIER_CODES,
+    TIERS,
+    tier_of,
+)
+from mining_pipeline.core.interpretation.deposit_bands import evidence_band, glows
+from mining_pipeline.core.interpretation.target_model import target_regions
+from tests.helpers import deposit_runs
+from tests.test_hole_tiers import GRID, GROUND, SPEC, _model, _terrain
+
+#: Levels whose leading deposit model (Cu skarn under these priors) scores a Bayes factor against
+#: barren ground of 15 (bright), 7.1 (faint), 2.5 (below the glow), and barren ground first.
+BRIGHT = {
+    "host_rock": ["carbonate"],
+    "magnetic": ["direct"],
+    "ip": ["chargeable_conductive"],
+    "resistivity": ["conductive"],
+}
+FAINT = {"host_rock": ["carbonate"], "magnetic": ["direct"]}
+WEAK = {"ip": ["chargeable_conductive"]}
+BARREN = {"ip": ["not_chargeable"], "magnetic": ["absent"]}
+PRIORS = {"porphyry_cu_mo": 0.25, "cu_au_skarn": 0.25, "barren_lithology": 0.5}
+
+
+def _cells(x0, x1, y0, y1, z0, z1, cell=25.0):
+    """The centres of a body's own cells, a block on the 25 m lattice the grid shares."""
+
+    xs, ys, zs = (np.arange(a + cell / 2, b, cell) for a, b in ((x0, x1), (y0, y1), (z0, z1)))
+    return np.stack(np.meshgrid(xs, ys, zs, indexing="ij"), axis=-1).reshape(-1, 3)
+
+
+#: The bodies: (id, area, levels, block). The grid's ground is at 500 m, so z is 500 less the
+#: depth. A and B glow in North; H glows below A, where A's hole meets it; DEEP glows beyond the
+#: holes' reach; OUT glows beyond the grid; SHALLOW glows above the minimum target depth; WEAK
+#: and BARREN do not glow; SOUTH glows in another area.
+BODIES = {
+    "IP3D-01": ("North", BRIGHT, (400, 500, 400, 500, 300, 400)),
+    "IP3D-02": ("North", FAINT, (700, 775, 700, 775, 350, 425)),
+    "IP3D-03": ("North", FAINT, (350, 550, 350, 550, 225, 300)),
+    "IP3D-04": ("North", FAINT, (150, 225, 700, 775, 0, 75)),
+    "IP3D-05": ("North", FAINT, (1100, 1175, 400, 475, 300, 375)),
+    "IP3D-06": ("North", FAINT, (700, 775, 150, 225, 475, 500)),
+    "IP3D-07": ("North", WEAK, (150, 225, 150, 225, 300, 375)),
+    "IP3D-08": ("North", BARREN, (850, 925, 450, 525, 300, 375)),
+    "IP3D-09": ("South", BRIGHT, (450, 525, 850, 925, 300, 375)),
+}
+
+
+def _hypotheses(tmp_path):
+    """A deposit-hypotheses run of the areas North and South and the bodies above, each with its
+    own cells, as the operation writes it."""
+
+    licence = deposit_runs.licence(tmp_path, PRIORS)
+    targets = [
+        ("area", "North", "North", box(0, 0, 1200, 800), 0.0, 200.0, FAINT),
+        ("area", "South", "South", box(0, 800, 1200, 1000), 0.0, 200.0, WEAK),
+    ]
+    cells = {}
+    for body, (area, levels, (x0, x1, y0, y1, z0, z1)) in BODIES.items():
+        name = f"run1 {body}"
+        targets.append(("body", name, area, box(x0, y0, x1, y1), 500.0 - z1, 500.0 - z0, levels))
+        cells[name] = (_cells(x0, x1, y0, y1, z0, z1), 25.0)
+    run = deposit_runs.hypotheses_run(tmp_path / "hypotheses", licence, targets, cells=cells)
+    return licence, run
+
+
+def _spec(licence, run, *, linked: bool = True) -> dict[str, Any]:
+    spec = json.loads(json.dumps(SPEC))
+    spec["designs"]["search"]["maximum_length_m"] = 400.0
+    if linked:
+        spec["targets"]["sources"] = {"ip": {}}
+        spec["targets"]["deposit_types"] = {
+            "hypotheses": str(licence),
+            "hypotheses_run": str(run),
+            "value_run": "not read with economics off",
+            "target": {"kind": "area", "name": "North"},
+            "include_barren": False,
+            "sources": {
+                "ip": {
+                    "kind": "ip",
+                    "groups": {
+                        "chargeable": ["chargeable_conductive", "chargeable_resistive"],
+                        "quiet": ["adjacent_chargeable", "not_chargeable"],
+                    },
+                    "basis": "test",
+                }
+            },
+            "economics": "off",
+            "basis": "test",
+        }
+    return spec
+
+
+def _run(tmp_path, model, spec, name="run"):
+    """The designs stage and the tiers over ``model`` under ``spec``, as the calculation runs
+    them; returns the tiers' record and the designs folder."""
+
+    import geopandas as gpd
+
+    from mining_pipeline.engine.workflows.drill_targeting import Context, design_programme
+    from mining_pipeline.engine.workflows.drill_tiers import hole_tiers
+
+    rigs = {"rigs": [{"name": "C1300", "capacities_m": {"HQ": 800}, "wireline_rope_m": 1200}]}
+    (tmp_path / "rigs.json").write_text(json.dumps(rigs), encoding="utf-8")
+    if not (tmp_path / "boundary.gpkg").exists():
+        gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            geometry=[box(0, 0, 1000, 1000)], crs="EPSG:32649"
+        ).to_file(tmp_path / "boundary.gpkg")
+    ctx = Context(
+        spec=spec,
+        spec_dir=tmp_path,
+        output=tmp_path / name,
+        rng=np.random.default_rng(0),
+        terrain=_terrain,
+        extent=box(0, 0, 1000, 1000),
+        ground=np.full(GRID.shape[:2], GROUND),
+    )
+    regions, _ = target_regions(model, persistence_threshold=0.5, minimum_cells=4)
+    targets = {"model": model, "regions": [dict(region) for region in regions]}
+    holes: Any = SimpleNamespace(records=[])
+    designs = design_programme(ctx, holes, targets)
+    found = hole_tiers(ctx, targets, designs)
+    return designs, found["hole_tiers"], tmp_path / name / "06_designs"
+
+
+@pytest.fixture(scope="module")
+def explored(tmp_path_factory):
+    """No target and no near miss: deposit-body holes, then the best exploration holes."""
+
+    tmp_path = tmp_path_factory.mktemp("bodies")
+    licence, run = _hypotheses(tmp_path)
+    _, record, folder = _run(tmp_path, _model(host=0.3, reliability=0.15), _spec(licence, run))
+    return record, folder
+
+
+def test_the_glowing_bodies_of_the_area_get_holes_brightest_first(explored):
+    record, folder = explored
+    programme = pd.read_csv(folder / "Drill_Programme.csv")
+    bodies = programme[programme.tier == DEPOSIT_BODY]
+    # IP3D-01 (Bayes factor 15) before IP3D-02 (7.1), each through its own body, named by the
+    # ground it is aimed at.
+    assert bodies.body_id.tolist() == ["IP3D-01", "IP3D-02"]
+    assert bodies.drill_hole_id.tolist() == ["TT-DB01", "TT-DB02"]
+    assert bodies.region_id.tolist() == ["DB01", "DB02"]
+    assert bodies.body_bayes_factor.iloc[0] > bodies.body_bayes_factor.iloc[1] >= 3.0
+    assert bodies.body_band.tolist() == ["positive", "positive"]
+    assert set(bodies.body_area) == {"North"} and set(bodies.body_model) == {"cu_au_skarn"}
+    # Each runs at least the minimum target metres through its body's own cells, and says where.
+    assert (bodies.body_m >= 10.0).all()
+    assert (bodies.body_to_m > bodies.body_from_m).all()
+    assert (bodies.ground_from_m == bodies.body_from_m).all()
+    assert bodies.body_crossing_share.between(0.0, 1.0).all()
+    # Every deposit-body hole is ranked before the best exploration holes, which follow it.
+    tiers = programme.tier.tolist()
+    assert tiers == [DEPOSIT_BODY, DEPOSIT_BODY, EXPLORATION, EXPLORATION, EXPLORATION]
+    assert programme.programme_rank.tolist() == [1, 2, 3, 4, 5]
+    assert programme.drill_hole_id.tolist()[2:] == ["TT-EX01", "TT-EX02", "TT-EX03"]
+    assert record["tiers"] == [DEPOSIT_BODY, EXPLORATION]
+    assert record["holes_by_tier"][DEPOSIT_BODY] == ["TT-DB01", "TT-DB02"]
+
+
+def test_every_body_of_the_area_is_recorded_with_what_became_of_it(explored):
+    record, folder = explored
+    table = pd.read_csv(folder / "Deposit_Body_Holes.csv").set_index("body")
+    # Only the linked area's bodies: IP3D-09 lies in South.
+    assert "IP3D-09" not in table.index and set(table.area) == {"North"}
+    status = table.status.to_dict()
+    assert status["IP3D-01"] == status["IP3D-02"] == PROPOSED
+    assert table.loc["IP3D-01", "hole"] == "TT-DB01"
+    # Below IP3D-01, IP3D-03 is crossed by its hole and gets none of its own.
+    assert status["IP3D-03"] == TESTED and table.loc["IP3D-03", "tested_by"] == "TT-DB01"
+    assert as_float(table.loc["IP3D-03", "metres"]) >= 10.0
+    # A body no hole can reach is reported, not dropped: beyond the declared 400 m, beyond the
+    # grid, and above the minimum target depth.
+    assert status["IP3D-04"] == NO_COLLAR and table.loc["IP3D-04", "region_id"] == "DB03"
+    assert status["IP3D-05"] == NOT_IN_GROUND
+    assert status["IP3D-06"] == TOO_SHALLOW
+    # Bodies that do not glow get no hole: one below 3, one barren ground leads.
+    assert status["IP3D-07"] == status["IP3D-08"] == NOT_GLOWING
+    assert "below 3" in str(table.loc["IP3D-07", "reason"])
+    assert table.loc["IP3D-08", "band"] == "barren"
+    assert not table.loc["IP3D-07", "glows"] and table.loc["IP3D-01", "glows"]
+    bodies = record["deposit_bodies"]
+    assert bodies["holes"] == ["TT-DB01", "TT-DB02"]
+    assert bodies["tested_by_other_holes"] == {"run1 IP3D-03": "TT-DB01"}
+    assert set(bodies["not_drilled"]) == {"run1 IP3D-04", "run1 IP3D-05", "run1 IP3D-06"}
+    grounds = pd.read_csv(folder / "Hole_Tier_Grounds.csv")
+    db = grounds[grounds.tier == DEPOSIT_BODY].set_index("region_id")
+    assert db.loc["DB01", "holes"] == "TT-DB01" and db.loc["DB03", "status"] == NO_COLLAR
+
+
+def test_deposit_body_holes_keep_the_rigs_rules_and_their_separation(explored):
+    from mining_pipeline.core.drilling.contracts import TrajectorySearch
+    from mining_pipeline.core.drilling.planning import design_path, paths_apart
+
+    _, folder = explored
+    programme = pd.read_csv(folder / "Drill_Programme.csv")
+    # No flatter than 60 degrees below horizontal, within the declared 400 m.
+    assert programme.dip_deg.between(-90.0, -60.0).all()
+    assert (programme.planned_depth_m <= 400.0).all()
+    search = TrajectorySearch(minimum_separation_m=50.0)
+    paths = {row["drill_hole_id"]: design_path(row, search) for row in programme.to_dict("records")}
+    # The best exploration holes keep clear of the deposit-body holes as programme holes do.
+    for hole in ("TT-EX01", "TT-EX02", "TT-EX03"):
+        assert all(paths_apart(paths[hole], paths[db], 50.0) for db in ("TT-DB01", "TT-DB02"))
+    options = pd.read_csv(folder / "Design_Options.csv")
+    body_options = options[options.tier == DEPOSIT_BODY]
+    assert (body_options.body_m >= 10.0).all() and set(body_options.region_id) == {"DB01", "DB02"}
+
+
+def test_a_deposit_body_hole_is_never_called_a_target_hole(explored):
+    record, folder = explored
+    programme = pd.read_csv(folder / "Drill_Programme.csv")
+    bodies = programme[programme.tier == DEPOSIT_BODY]
+    assert set(bodies.stage) == {"DEPOSIT BODY"}
+    assert all(tier_of(tier) != TARGET for tier in bodies.tier)
+    assert TIER_CODES[DEPOSIT_BODY] == "DB" and len(set(TIER_CODES.values())) == len(TIER_CODES)
+    assert TIERS.index(DEPOSIT_BODY) < TIERS.index(EXPLORATION)
+    assert record["why"].startswith("NOT TARGET HOLES")
+    assert "DEPOSIT-BODY HOLES, NOT TARGET HOLES" in record["why"]
+    assert "TT-DB01 through IP3D-01" in record["why"]
+    summary = json.loads((folder / "Designs_Summary.json").read_text(encoding="utf-8"))
+    assert summary["target_holes"] == 0 and summary["programme_holes"] == 5
+    assert summary["hole_tiers"]["deposit_bodies"]["hypotheses_run"]
+
+
+def test_a_run_without_a_deposit_type_link_proposes_none_and_says_why(tmp_path):
+    licence, run = _hypotheses(tmp_path)
+    _, record, folder = _run(
+        tmp_path, _model(host=0.3, reliability=0.15), _spec(licence, run, linked=False)
+    )
+    assert pd.read_csv(folder / "Deposit_Body_Holes.csv").empty
+    programme = pd.read_csv(folder / "Drill_Programme.csv")
+    assert set(programme.tier) == {EXPLORATION}
+    assert programme.programme_rank.tolist() == [1, 2, 3]
+    assert record["deposit_bodies"]["why"].startswith("No deposit-body hole")
+    assert "targets.deposit_types" in record["deposit_bodies"]["why"]
+
+
+def test_beside_target_holes_the_deposit_body_holes_follow_them(tmp_path):
+    licence, run = _hypotheses(tmp_path)
+    designs, record, folder = _run(tmp_path, _model(), _spec(licence, run))
+    targeted = designs["programme"].drill_hole_id.tolist()
+    assert targeted
+    programme = pd.read_csv(folder / "Drill_Programme.csv")
+    assert programme.drill_hole_id.tolist()[: len(targeted)] == targeted
+    bodies = programme[programme.tier == DEPOSIT_BODY]
+    assert len(bodies) and bodies.programme_rank.min() == len(targeted) + 1
+    # With a target hole no best exploration hole is proposed.
+    assert EXPLORATION not in set(programme.tier)
+    assert record["tiers"][0] == TARGET and DEPOSIT_BODY in record["tiers"]
+
+
+def _body(target, factor, band, rank=1):
+    return DepositBody(
+        target=target,
+        body=target,
+        area="North",
+        rank=rank,
+        ranked=3,
+        model="m",
+        label="m",
+        factor=factor,
+        band=band,
+        depth_from_m=0.0,
+        depth_to_m=10.0,
+        footprint=box(0, 0, 1, 1),
+    )
+
+
+def test_the_view_and_the_calculation_read_one_glow_rule():
+    assert [evidence_band(f, False) for f in (2.99, 3.0, 19.9, 20.0, 150.0)] == [
+        "weak",
+        "positive",
+        "positive",
+        "strong",
+        "very strong",
+    ]
+    assert not glows(evidence_band(58.0, True)) and not glows(evidence_band(2.0, False))
+    ordered = brightest_first(
+        [
+            _body("a", 4.0, "positive", 2),
+            _body("b", 2.0, "weak"),
+            _body("c", 47.0, "strong"),
+            _body("d", 4.0, "positive", 1),
+        ]
+    )
+    assert [body.target for body in ordered] == ["c", "d", "a", "b"]
+
+
+def test_a_body_is_tested_best_by_the_design_running_furthest_through_it():
+    table = pd.DataFrame(
+        {
+            "design_id": ["x", "y", "z", "w"],
+            "body_m": [80.0, 120.0, 120.0, 120.0],
+            "body_core_distance_m": [0.0, 30.0, 10.0, 10.0],
+            "planned_depth_m": [200.0, 250.0, 260.0, 240.0],
+            "information_gain_nats": [0.1, 0.1, 0.1, 0.1],
+        }
+    )
+    assert rank_body_designs(table).design_id.tolist() == ["w", "z", "y", "x"]

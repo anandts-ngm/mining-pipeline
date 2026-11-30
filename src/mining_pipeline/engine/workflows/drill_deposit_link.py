@@ -130,7 +130,8 @@ def deposit_link_source_paths(spec: dict[str, Any], resolve) -> list[Path]:
     """The files the deposit-type link reads, in the run and in every sensitivity variant that
     declares another: the licence's hypotheses with the catalogue and mineral-systems library
     behind them, and what the two runs' packages are read back from (the value run's only where
-    the link's economics is on)."""
+    the link's economics is on), the deposit-hypotheses run's body cells among them, through
+    which the deposit-body holes are drilled."""
 
     from mining_pipeline.engine.workflows import deposit_hypotheses
     from mining_pipeline.products.deposit_hypotheses import FOLDER
@@ -156,6 +157,8 @@ def deposit_link_source_paths(spec: dict[str, Any], resolve) -> list[Path]:
                     "*_Deposit_Hypotheses.gpkg",
                     "tables/area_rankings.csv",
                     "tables/body_rankings.csv",
+                    # The bodies' own cells, which the deposit-body holes are drilled through.
+                    "*_Body_Cells.parquet",
                 ),
             ),
             (

@@ -13,6 +13,7 @@ import pandas as pd
 import pytest
 from shapely.geometry import box
 
+from mining_pipeline.core.datasets.values import as_float
 from mining_pipeline.core.economics import information_value as iv
 from mining_pipeline.core.economics.deposit_value import Decision
 from mining_pipeline.core.economics.mine_economics import MineEconomics
@@ -1220,3 +1221,92 @@ def test_a_near_miss_hole_carries_its_tier_and_is_never_a_resource_hole(tmp_path
     assert "| TH-01 | programme | NEAR MISS (NOT A TARGET) |" in summary
     facts = json.loads((tmp_path / "out" / "Hole_Value_Facts.json").read_text(encoding="utf-8"))
     assert {hole["hole_id"]: hole["tier"] for hole in facts["holes"]}["TH-01"] == "near miss"
+
+
+def _with_body_hole(drill: Path, body: str = "open body") -> None:
+    """``drill`` with a deposit-body hole TH-DB01 aimed through ``body``: vertical through the
+    open body's prism from 50 to 250 m, meeting the calculation's target in no plausible model,
+    and nine in ten of its deviated paths running the minimum target metres through the body."""
+
+    designs = drill / "06_designs"
+    programme = pd.read_csv(designs / "Drill_Programme.csv", dtype={"design_id": str})
+    hole = _design(
+        "DB01-0001",
+        2500.0,
+        500.0,
+        length=300.0,
+        entry=np.nan,
+        exit_=np.nan,
+        hit=0.0,
+        drill_hole_id="TH-DB01",
+        deviated_hit_fraction=0.0,
+        tier="deposit body",
+        stage="DEPOSIT BODY",
+        programme_rank=4,
+        body_target=body,
+        body_id=body,
+        body_m=200.0,
+        body_from_m=50.0,
+        body_to_m=250.0,
+        body_crossing_share=0.9,
+    )
+    pd.concat([programme, pd.DataFrame([hole])], ignore_index=True).to_csv(
+        designs / "Drill_Programme.csv", index=False
+    )
+
+
+def test_a_deposit_body_hole_is_valued_by_the_body_it_is_aimed_at(tmp_path):
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    spec, inputs = _inputs(tmp_path)
+    _with_body_hole(inputs["drill_run"])
+    execute(spec, tmp_path / "out", **inputs)
+    holes = pd.read_csv(tmp_path / "out" / "Hole_Values.csv").set_index("hole_id")
+    hole = holes.loc["TH-DB01"]
+    assert hole["tier"] == "deposit body"
+    # It tests the body it is aimed at alone, though the calculation's target is met in no
+    # plausible model along it; its share is that of its paths through the body.
+    assert hole["targets_tested"] == "body:open body"
+    assert (hole["information_target"], hole["information_target_kind"]) == ("open body", "body")
+    assert hole["crossing_share"] == pytest.approx(0.9)
+    assert hole["crossing_basis"] == "deviated paths through the body's own cells"
+    assert hole["information_basis"].startswith("deposit body")
+    targets = pd.read_csv(tmp_path / "out" / "Target_Information.csv").set_index("target")
+    given = targets.loc["open body", "value_of_information_given_crossing_usd"]
+    assert hole["value_of_information_usd"] == pytest.approx(0.9 * as_float(given))
+    # Aimed at no target volume, it is at most an exploration hole.
+    assert hole["hole_class"] in ("exploration", "not worth drilling")
+    assert not hole["region_decided"]
+    facts = json.loads((tmp_path / "out" / "Hole_Value_Facts.json").read_text(encoding="utf-8"))
+    assert facts["deposit_body_holes"]["holes"] == ["TH-DB01"]
+    assert any(line.startswith("A deposit-body hole") for line in facts["method"])
+    summary = (tmp_path / "out" / "Hole_Value_Summary.md").read_text(encoding="utf-8")
+    assert "| TH-DB01 | programme | DEPOSIT BODY (NOT A TARGET) |" in summary
+    assert "deposit-body holes" in summary
+
+
+def test_on_the_realisations_basis_a_deposit_body_hole_is_still_valued_by_its_body(tmp_path):
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    spec, inputs = _inputs(tmp_path)
+    _with_body_hole(inputs["drill_run"])
+    _realised(inputs["drill_run"], GAINS)
+    execute(spec, tmp_path / "out", **inputs)
+    holes = pd.read_csv(tmp_path / "out" / "Hole_Values.csv").set_index("hole_id")
+    assert str(holes.loc["TH-DB01", "information_basis"]).startswith("deposit body")
+    assert holes.loc["TH-DB01", "information_target"] == "open body"
+    assert str(holes.loc["TH-01", "information_basis"]).startswith("realisations")
+    # One ranking over both, each rank once.
+    assert sorted(holes["rank"]) == list(range(1, len(holes) + 1))
+    targets = pd.read_csv(tmp_path / "out" / "Target_Information.csv")
+    assert set(targets["target"]) == {"Porphyry ground", "open body"}
+    assert targets.set_index("target").loc["open body", "best_hole"] == "TH-DB01"
+
+
+def test_a_deposit_body_hole_through_a_body_the_value_run_does_not_value_is_refused(tmp_path):
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    spec, inputs = _inputs(tmp_path)
+    _with_body_hole(inputs["drill_run"], body="a body of another run")
+    with pytest.raises(ValueError, match="does not value the body a body of another run"):
+        execute(spec, tmp_path / "out", **inputs)

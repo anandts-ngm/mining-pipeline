@@ -408,3 +408,110 @@ def test_a_best_exploration_hole_is_drawn_with_its_tier_whatever_its_class(tmp_p
     # A run made before the tiers designed target holes.
     target, _ = _holes(tmp_path / "earlier")
     assert {hole["proposal"]["tier"] for hole in target} == {"target"}
+
+
+def _body_holes(tmp_path):
+    from mining_pipeline.products.proposed_holes import proposed_holes
+    from tests.helpers.proposed import with_body_hole
+
+    drill = with_body_hole(drill_run(tmp_path / "drill", E0, N0, epsg=EPSG), E0 - 100.0, N0)
+    valued = hole_value_run(
+        tmp_path / "value",
+        drill,
+        {"TV01-0001": ("exploration", 1), "DB01-0001": ("not worth drilling", 2)},
+    )
+    return proposed_holes([drill], [valued], epsg=EPSG, areas=AREAS)
+
+
+def test_a_deposit_body_hole_is_drawn_with_its_tier_and_names_its_body(tmp_path):
+    holes, runs = _body_holes(tmp_path)
+    hole = next(hole for hole in holes if hole["id"] == "TH-DB01")
+    proposal = hole["proposal"]
+    # The run proposes it whatever it is worth: drawn unclassed, with its tier and its body.
+    assert proposal["tier"] == "deposit body" and proposal["hole_class"] is None
+    body = proposal["deposit_body"]
+    assert (body["body"], body["area"], body["rank"], body["ranked"]) == ("IP3D-01", "North", 1, 4)
+    assert (body["model_label"], body["bayes_factor"], body["band"]) == (
+        "Cu(-Au-Mo) skarn",
+        7.1,
+        "positive",
+    )
+    assert (body["from_m"], body["to_m"], body["metres"]) == (60.0, 180.0, 120.0)
+    assert body["crossing_share"] == 0.95 and body["crossed"][0]["body"] == "MAG-02"
+    # Its stretch through the body is its first interval, drawn solid as a target zone is; it
+    # meets no target, so it has no target zone.
+    first = proposal["intervals"][0]
+    assert first["kind"] == "deposit body" and (first["from_m"], first["to_m"]) == (60.0, 180.0)
+    assert first["body"] == "IP3D-01" and first["vertical_to_m"] == pytest.approx(
+        180.0 * math.sin(math.radians(70.0)), abs=0.1
+    )
+    assert not any(item["kind"] == "target zone" for item in proposal["intervals"])
+    assert "TH-DB01" not in runs[0]["not_worth_drilling"]
+    # A hole of another tier carries no body.
+    assert all(h["proposal"]["deposit_body"] is None for h in holes if h["id"] != "TH-DB01")
+
+
+BODY_CHECKS = r"""
+setTimeout(()=>{
+ const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
+ try{
+  SceneI18n.set('en');showGround=showFloor=false;draw();
+  check(propMeshes.some(m=>m.radius===drillStyle.proposed_target_radius_m),'the stretch through the body is a wider sleeve');
+  const group=document.getElementById('layers-proposed').textContent;
+  check(group.includes('TH-DB01')&&group.includes('deposit body, not a target'),'the hole is listed with its tier: '+group);
+  const legend=document.getElementById('legend-layers').textContent;
+  check(legend.includes('DB: deposit-body hole, through a deposit-hypothesis body that glows; not a target'),'the legend names the tier: '+legend);
+  check(legend.includes("or a deposit-body hole's stretch through its body"),'the legend says what is solid: '+legend);
+  inspector.inspect('hole:'+holes.findIndex(o=>o.h.id==='TH-DB01'));
+  for(const details of document.querySelectorAll('#feature-inspector details'))details.open=true;
+  const text=document.getElementById('feature-inspector').textContent;
+  for(const word of ['Proposed drill hole: not a target','Deposit-body hole: not a target','Deposit body tested','IP3D-01','1 of 4 in its area','Cu(-Au-Mo) skarn','7.1','positive, a Bayes factor of 3 to 20: faint glow','60–180 m along the hole, 120 m inside','0.95','Other bodies crossed','MAG-02','Deposit body','IP3D-01: Cu(-Au-Mo) skarn, Bayes factor 7.1 against barren ground'])check(text.includes(word),'the details name '+word+': '+text);
+  check(document.getElementById('about').textContent.includes('a deposit-body hole (DB) through a deposit-hypothesis body that glows'),'About says what the tier is');
+  check(gl.getError()===0,'leaves WebGL clean');result.passed=true;
+ }catch(error){result.error=String(error&&error.stack||error);}
+ const output=document.createElement('pre');output.id='body-result';output.textContent=JSON.stringify(result);document.body.append(output);
+},80);
+"""
+
+
+def test_the_view_shows_a_deposit_body_hole_distinctly_with_its_body(tmp_path):
+    """The deposit-body tier in the view: its hole listed with its tier, a legend line for the
+    tier by the code its ids carry, solid over its stretch through its body, details naming the
+    body, its rank, model, Bayes factor and band, and About saying what the tier is."""
+
+    from mining_pipeline.products.proposed_holes import PROPOSED_NOTE
+    from mining_pipeline.products.scene_browser import render_scene_html
+    from tests.helpers.browser import before_first_draw, browser_result, require_browser
+
+    browser = require_browser("a deposit-body hole in the 3-D view")
+    holes, _ = _body_holes(tmp_path)
+    scene = {
+        "project": "Deposit-body hole",
+        "method": "licence",
+        "epsg": EPSG,
+        "origin": [E0, N0, 900.0],
+        "bounds": {
+            "emin": E0 - 250,
+            "emax": E0 + 250,
+            "nmin": N0 - 250,
+            "nmax": N0 + 250,
+            "zmin": 750,
+            "zmax": 1010,
+        },  # fmt: skip
+        "view_span_m": 600,
+        "surface_elevation_m": 1000.0,
+        "bodies": [],
+        "surfaces": [],
+        "overlays": [],
+        "boundary": [],
+        "terrain": None,
+        "run_id": "scene-test",
+        "status": "test",
+        "scene_notes": [PROPOSED_NOTE],
+        "drillholes": [hole for hole in holes if hole["id"] == "TH-DB01"],
+    }
+    page = before_first_draw(render_scene_html(scene), BODY_CHECKS)
+    report = browser_result(
+        browser, tmp_path, page, "body-result", window="1300,900", budget_ms=4000, timeout=90
+    )
+    assert report == {"passed": True}, report

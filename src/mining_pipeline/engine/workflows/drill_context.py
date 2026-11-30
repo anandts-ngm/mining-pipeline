@@ -1,6 +1,7 @@
-"""What every stage of a drill calculation shares (``Context``) and how a specification takes a
-sensitivity variant's overrides (``_with_overrides``), apart from the stages so the modules
-that run them can import both without importing each other.
+"""What every stage of a drill calculation shares (``Context``), how a specification takes a
+sensitivity variant's overrides (``_with_overrides``) and how the tiers search a ground for holes
+and keep clear of the holes proposed before (``search_ground``, ``kept_apart``), apart from the
+stages so the modules that run them can import these without importing each other.
 """
 
 from __future__ import annotations
@@ -76,3 +77,39 @@ def _with_overrides(spec: dict[str, Any], overrides: dict[str, Any]) -> dict[str
             raise KeyError(f"sensitivity override names an undeclared setting: {dotted}")
         node[leaf] = value
     return out
+
+
+def search_ground(ctx: Context, model, ground: dict[str, Any], designs: dict[str, Any], existing,
+                  screen=None):  # fmt: skip
+    """Every feasible design aimed at ``ground`` by the hole search every hole is designed with
+    (``planning.search_region``), with the designs stage's search, rigs, boundary, cells in reach
+    and logging channel (``designs``), keeping clear of ``existing``; ``screen`` ranks the paths
+    where persistence cannot."""
+
+    from mining_pipeline.core.drilling.planning import search_region
+
+    return search_region(
+        model,
+        ground,
+        eligible=designs["eligible"],
+        terrain=ctx.terrain,
+        boundary=designs["boundary"],
+        rigs=designs["rigs"],
+        search=designs["search"],
+        existing=existing,
+        seed=ctx.information_seed,
+        channel=designs["channel"],
+        screen=screen,
+    )
+
+
+def kept_apart(existing, chosen, search):
+    """``existing`` (sampled points of the paths a design keeps clear of) with the planned paths
+    of ``chosen`` added, so the next ground's search keeps clear of the holes already proposed."""
+
+    from mining_pipeline.core.drilling.planning import design_path
+
+    paths = [design_path(row, search) for row in chosen.to_dict("records")]
+    if not paths:
+        return existing
+    return np.concatenate([*([existing] if existing is not None else []), *paths])

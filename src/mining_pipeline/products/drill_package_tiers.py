@@ -1,7 +1,7 @@
-"""What a drill package says of near-miss and best exploration holes: the summary's opening,
-saying what they are, each one's chance of meeting target and why no target hole was designed,
-and each hole's line in the summary (``core.drilling.package_tiers`` holds their labels,
-purposes and design-page openings)."""
+"""What a drill package says of near-miss, deposit-body and best exploration holes: the
+summary's opening, saying what they are, each one's chance of meeting target (and a deposit-body
+hole's body) and why no target hole was designed, and each hole's line in the summary
+(``core.drilling.package_tiers`` holds their labels, purposes and design-page openings)."""
 
 from __future__ import annotations
 
@@ -9,12 +9,18 @@ import textwrap
 
 import numpy as np
 
-from mining_pipeline.core.drilling.hole_tiers import EXPLORATION, NEAR_MISS
+from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, EXPLORATION, NEAR_MISS
 from mining_pipeline.core.drilling.package_models import num, vertical
 from mining_pipeline.core.drilling.package_scene import PackageScene
-from mining_pipeline.core.drilling.package_tiers import chance, targeted
+from mining_pipeline.core.drilling.package_tiers import body_words, chance, targeted
 
-__all__ = ["BESIDE_SUMMARY", "TIER_SUMMARIES", "tier_hole_line", "tier_summary_lines"]
+__all__ = [
+    "BESIDE_SUMMARY",
+    "BODY_SUMMARY",
+    "TIER_SUMMARIES",
+    "tier_hole_line",
+    "tier_summary_lines",
+]
 
 
 def _wrap(text: str, indent: str = "  ") -> list[str]:
@@ -51,26 +57,79 @@ BESIDE_SUMMARY = (
 )
 
 
+#: What a package says of the deposit-body holes it draws.
+BODY_SUMMARY = (
+    "DEPOSIT-BODY HOLES - NOT TARGETS",
+    "Through each deposit-hypothesis body of {run} in {area} that glows in the 3-D view (its "
+    "leading deposit model's Bayes factor against barren ground at least 3, positive evidence "
+    "on the scale of Kass and Raftery, 1995), brightest first, the run proposes one hole, unless "
+    "a hole proposed before it already runs the minimum target metres through the body. Each is "
+    "designed by the hole search every hole is designed with, ranked after the target and "
+    "near-miss holes and before the best exploration holes, and aimed at a deposit model's "
+    "evidence, not at a target: {holes}.",
+)
+
+
+def body_summary_lines(S: PackageScene) -> list[str]:
+    """What the summary says of the deposit-body holes drawn: what they are, each one's body
+    and chance of meeting target, and the glowing bodies that got no hole of their own."""
+
+    drawn = [d for d in S.designs if d["programme"] and d["tier"] == DEPOSIT_BODY]
+    if not drawn:
+        return []
+    record = S.tier_record.get("deposit_bodies") or {}
+    heading, words = BODY_SUMMARY
+    holes = "; ".join(
+        f"{d['name']} through {body_words(d['row'])}, chance of meeting target "
+        f"{chance(d['row']):.2f}"
+        for d in drawn
+    )
+    left = [
+        f"{target.rpartition(' ')[2]} (tested by {hole})"
+        for target, hole in (record.get("tested_by_other_holes") or {}).items()
+    ] + [
+        f"{target.rpartition(' ')[2]} ({why})"
+        for target, why in (record.get("not_drilled") or {}).items()
+    ]
+    text = words.format(
+        run=record.get("hypotheses_run") or "the deposit-hypotheses run",
+        area=record.get("area") or "no area",
+        holes=holes,
+    )
+    rest = "Bodies that glow and get no hole of their own: " + "; ".join(left) + "."
+    return ["", heading, *_wrap(text), *(_wrap(rest) if left else [])]
+
+
 def tier_summary_lines(S: PackageScene) -> list[str]:
-    """The summary's opening where some drawn holes are near-miss or best exploration holes:
-    what they are and each one's chance of meeting target, and where the run designed no target
-    hole, why."""
+    """The summary's opening where some drawn holes are near-miss, deposit-body or best
+    exploration holes: what they are and each one's chance of meeting target, and where the run
+    designed no target hole, why."""
 
     tiers = {d["tier"] for d in S.designs if d["programme"]}
     tier = next((t for t in (NEAR_MISS, EXPLORATION) if t in tiers), None)
-    if tier is None:
+    bodies = body_summary_lines(S)
+    if tier is None and not bodies:
         return []
     bar = num(S.spec.get("targets", {}).get("persistence_threshold"))
     if targeted(S):
+        if tier is None:
+            return bodies
         heading, words = BESIDE_SUMMARY
         chances = "; ".join(
             f"{d['name']} {chance(d['row']):.2f}"
             for d in S.designs
             if d["programme"] and d["tier"] == NEAR_MISS
         )
-        return ["", heading, *_wrap(words.format(bar=bar, chances=chances))]
+        return ["", heading, *_wrap(words.format(bar=bar, chances=chances)), *bodies]
+    why = ["", "WHY NO TARGET HOLE WAS DESIGNED", *_wrap(S.no_hole["statement"])]
+    if tier is None:
+        return [*bodies, *why]
     heading, words = TIER_SUMMARIES[tier]
-    chances = "; ".join(f"{d['name']} {chance(d['row']):.2f}" for d in S.designs if d["programme"])
+    chances = "; ".join(
+        f"{d['name']} {chance(d['row']):.2f}"
+        for d in S.designs
+        if d["programme"] and d["tier"] == tier
+    )
     # The near misses that gave no hole, and why (too shallow, no feasible collar), so a reader
     # sees why the tier passed on to the best exploration hole.
     passed = [
@@ -84,19 +143,19 @@ def tier_summary_lines(S: PackageScene) -> list[str]:
         heading,
         *_wrap(words.format(bar=bar, chances=chances)),
         *(_wrap("Near misses that gave no hole: " + "; ".join(passed) + ".") if passed else []),
-        "",
-        "WHY NO TARGET HOLE WAS DESIGNED",
-        *_wrap(S.no_hole["statement"]),
+        *bodies,
+        *why,
     ]
 
 
 def tier_hole_line(d: dict) -> str:
-    """A near-miss or best exploration hole as the summary lists it."""
+    """A near-miss, deposit-body or best exploration hole as the summary lists it."""
 
     row, dip = d["row"], d["dip"]
     start, end = num(row.get("ground_from_m")), num(row.get("ground_to_m"))
+    ground = f"body {row.get('body_id')}" if d["tier"] == DEPOSIT_BODY else d["region_id"]
     through = (
-        f"; through {d['region_id']} {start:.0f}-{end:.0f} m along the hole "
+        f"; through {ground} {start:.0f}-{end:.0f} m along the hole "
         f"({vertical(start, dip):.0f}-{vertical(end, dip):.0f} m vertical)"
         if np.isfinite(start) and np.isfinite(end)
         else ""
