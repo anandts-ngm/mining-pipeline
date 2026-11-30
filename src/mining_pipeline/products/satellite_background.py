@@ -137,7 +137,8 @@ def natural_colour_scene(run: Path, within=None) -> NaturalColourScene | None:
         path=run / layer["path"],
         file=str(layer["path"]),
         usable_share={item[0]: item[2] for item in scenes},
-        basis="the scene whose usable-pixel mask (cloud and shadow screened) is clearest "
+        basis="the scene whose usable-pixel mask (bare ground: cloud, shadow, snow, water and green "
+        "vegetation screened out) is clearest "
         + ("over the licence" if within is not None else "over the scene"),
     )
 
