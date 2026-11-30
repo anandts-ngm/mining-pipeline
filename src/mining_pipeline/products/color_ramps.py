@@ -141,8 +141,7 @@ DRILL_TRACE_COLOUR = "#ff00ff"
 #: vanish there. It lies 58 from the current holes' magenta; 18 from the nearest deposit-model
 #: colour (greisen's sand; a hole's stretch inside a deposit body is drawn in that body's colour)
 #: and 21 from the barren grey; 27, 38 and 30 from the resource, exploration and unclassed
-#: proposed holes; 50, 54 and 27 from the three proposed trench colours; 31 from the coincidence
-#: blue, 32 from the trench brown, 50 from the licence boundary's red and 30 from the areas'
+#: proposed holes; 50 from the proposed trenches' blue; 31 from the coincidence blue, 32 from the trench brown, 50 from the licence boundary's red and 30 from the areas'
 #: green; and 27 from YlOrRd, 14 from viridis, 32 from plasma, 15 from the geophysics rainbow, 23
 #: from RdBu_r, 18 from the terrain palette and 14 from the hillshade greys and the nearest
 #: geology unit colour (tab20c's grey). Every bright colour lies 11 or less from some palette
@@ -172,19 +171,26 @@ TRENCH_COLOUR = "#bf731a"
 #: kept here: green lies 12 from viridis; a view draws the best hole of each drill calculation
 #: wider instead.
 PROPOSED_HOLE_COLOURS = {"resource": "#00ffea", "exploration": "#8087ff", "unclassed": "#b27700"}
-#: The trenches a drill calculation proposes (``06_designs/Trench_Designs.csv``), in its drill
-#: package and every 3-D view: each programme trench in one colour of its own, taken in
-#: programme order and round again past the third. They lie on the ground, where no hole does,
-#: and are kept far (CIEDE2000) from every hole colour. Crimson: 34 from the drilled traces'
-#: magenta, 43 from periwinkle (exploration hole), 79 from aquamarine (resource hole), 36 from
-#: amber (unclassed), 30 from the trench brown, 92 from the packages' green best hole and 50
-#: from the historical holes' sage. Ultramarine: 35, 32, 72, 67, 63, 85 and 54. Spring green:
-#: 62, 55, 16, 51, 56, 14 and 27.
-#: The three lie at least 48 from one another. Every bright colour lies near some palette:
-#: crimson 8-9 from the reds of YlOrRd, plasma, RdBu_r and the geophysics rainbow, ultramarine 9
-#: from plasma's blue end, spring green 9 from the terrain palette; a trench is labelled with
-#: its id wherever it is drawn, so it is never read as a value.
-PROPOSED_TRENCH_COLOURS = ("#ff003c", "#000fe1", "#00ffa5")
+#: The trenches a drill calculation proposes (``06_designs/Trench_Designs.csv``), in its trench
+#: package and every 3-D view, where each is cut into the ground as a channel: every programme
+#: trench one electric blue (the owner's request of 30 November 2026; each trench is labelled
+#: with its id, so no colour of its own is needed). Searched over the sRGB cube among saturated
+#: colours (CIELAB chroma 60 and more, every 8 levels, then every 3 about the best), it lies
+#: farthest (CIEDE2000) from everything else a view or sheet draws: 30 from the current holes'
+#: magenta and 50 from the historical holes' sage; 65, 27 and 66 from the resource, exploration
+#: and unclassed proposed holes; 61 from the trench brown that rims a dug trench and 40 from a
+#: dug trench's unlogged walls and floor, so a planned trench never reads as a dug one; 32 from
+#: the nearest deposit-model colour, 25 from the barren grey and 60 from the white glow; 46 from
+#: the coincidence blue; 40, 54 and 55 from the maroon, jade and salmon surveys; 46 from the
+#: licence boundary's red and 47 from the areas' green; 37 from YlOrRd, 16 from viridis, 13
+#: from plasma and the geophysics rainbow (their blue ends), 18 from RdBu_r, 20 from cividis, 33
+#: from the hillshade greys, 37 from the terrain palette, 15 from the nearest geology unit colour
+#: and 13 from the nearest 3-D shell colour; 13 from the drill packages' slate blue, their
+#: seventh programme hole. Every saturated colour lies 14 or less from something (crimson, drawn
+#: before, 8 from YlOrRd, the rainbow, RdBu_r and the geology colours, and for a deuteranope 2 in
+#: OKLab x 100 from the trench brown); a trench is labelled with its id wherever it is drawn, so
+#: it is never read as a value.
+PROPOSED_TRENCH_COLOUR = "#3028ff"
 #: The surveys a drill calculation values over the ground that came close to a target
 #: (``06_designs/Survey_Options.csv``), in its drill package (the 3-D view proposes no survey),
 #: by kind: an IP line maroon, magnetic infill jade and soil infill salmon. They are drawn over
@@ -192,39 +198,51 @@ PROPOSED_TRENCH_COLOURS = ("#ff003c", "#000fe1", "#00ffa5")
 #: packages' programme and drilled holes, area outline and historical trenches, so they are
 #: kept far (CIEDE2000) from all of these. Maroon: 49 from the current holes' magenta and 57
 #: from the historical holes' sage, 94, 52 and 44 from the resource, exploration and unclassed
-#: holes, 34, 38 and 99 from the three trench colours, 42 from the trench brown, 78 from the
+#: holes, 40 from the proposed trenches' blue, 42 from the trench brown, 78 from the
 #: coincidence blue, at least 27 from every other package hole, option, volume and outline
 #: colour, 31 from the persistence palette and 23 from the greys. Jade: 52 and 16; 29, 46 and
-#: 40; 74, 56 and 26; 44; 39; 22 (the area's dark green outline); 23 and 25. Salmon: 37 and 38;
-#: 54, 39 and 30; 25, 62 and 60; 26; 48; 23 (chocolate); 27 and 22. The three lie at least 54
+#: 40; 54; 44; 39; 22 (the area's dark green outline); 23 and 25. Salmon: 37 and 38;
+#: 54, 39 and 30; 55; 26; 48; 23 (chocolate); 27 and 22. The three lie at least 54
 #: from one another; a recommended survey is labelled with its id, so none is read as a value.
 PROPOSED_SURVEY_COLOURS = {"ip": "#550011", "magnetics": "#119966", "soil": "#ffaa99"}
 #: The ground a magnetic body and a chargeable body both hold, in every 3-D view: sky blue, far
 #: (CIEDE2000) from both kinds of body it joins and from every hole and trench colour: 65 from
-#: the susceptibility shells' red, 61 from the magnetisation amplitude's magenta, 51 from the
-#: chargeability shells' yellow and orange, 61 and 60 from the chargeable ground's violet and
+#: the susceptibility shells' red, 61 from the magnetisation amplitude's magenta, 59 from the
+#: chargeability shells' yellow, 61 and 60 from the chargeable ground's violet and
 #: rose, 35 from the conductors' blues and 42 from the resistors' greens; 55 from the current
 #: holes' magenta, 31 from the historical holes' sage, 27 from the resource holes' aquamarine,
-#: 26 from the exploration holes' periwinkle and 54 from the unclassed amber; 66, 55 and 42 from
-#: the programme trenches, 53 from the trench brown and 63 from the licence boundary's red. It
+#: 26 from the exploration holes' periwinkle and 54 from the unclassed amber; 46 from the
+#: proposed trenches' blue, 53 from the trench brown and 63 from the licence boundary's red. It
 #: lies nearer the ground images' palettes (8 from RdBu_r's blues, 14 from the geophysics
 #: rainbow), which are drawn on the ground and not as solids.
 COINCIDENCE_COLOUR = "#40c8ff"
 #: Each deposit model's colour on every view, sheet and QGIS project (:func:`deposit_colour`):
 #: the bodies a deposit-hypotheses run ranks, in every 3-D view, each in the colour of its
-#: leading deposit model, glowing by its evidence (``scene_deposits.GLOW_RULE``; the owner's
-#: request of 24 November 2026, in place of one lavender white for all), and the model ranked
-#: first, favoured or top on the deposit maps, hypotheses and checks. Eleven of Kelly's (1965,
-#: Color Engineering 3(6): 26-27) twenty-two colours of maximum contrast, the light ones (CIELAB L*
-#: 45 and above) so that each glows, at least 15.0 CIEDE2000 apart. Intrusion-related gold takes
-#: Kelly's white, not his orange yellow, which lay 11.8 from the porphyry's orange and read as the
-#: same colour in a view (owner, 27 November 2026); the white is 18.4 or more from every other
-#: model colour and 36.4 from the barren grey. No hue is left that no shell, hole, trench
-#: or line of the view takes, so several lie close to a shell colour (cu_zn_vms 2.9 and the
-#: replacement 3.2 from the susceptibility shells' reds, the epithermal 4.9 from chargeability's
-#: yellow, the porphyry 5.1 from the IP lines' orange): a deposit body is told from a shell by its
-#: glow, its unlit colour and halo against the shells' matte light, by its label, and by its
-#: inversion's shells drawn translucent around it while it is shown.
+#: leading deposit model whatever its evidence (the owner's requests of 24 and 30 November 2026:
+#: the colour says the deposit type, a white glow how strong the evidence is,
+#: ``scene_deposits.GLOW_RULE``), and the model ranked first, favoured or top on the deposit
+#: maps, hypotheses and checks. Nine of Kelly's (1965, Color Engineering 3(6): 26-27) twenty-two
+#: colours of maximum contrast, the light ones (CIELAB L* 45 and above) so that each glows, and
+#: two found by search, at least 15.0 CIEDE2000 apart. Intrusion-related gold is a pale yellow
+#: (the owner, 30 November 2026): Kelly's white, which it took from 27 November, lay 2.5 from the
+#: white glow and vanished in it, and his orange yellow 11.8 from the porphyry's orange. Searched
+#: over the sRGB cube (every 2 levels) among light yellows (L* 85 and above, hue no greener than
+#: the sRGB yellow primary's), it lies farthest from everything a deposit body is drawn beside:
+#: 15.9 from greisen's sand and 24.3 or more from every other model colour, 18.1 from the white
+#: glow, 16.3 or more from the chargeability shells' yellows, 42.3 from the barren grey, 67.4
+#: from the current holes' magenta, 26.6 from the historical holes' sage, 36.2 from the trench
+#: brown and 59 from the proposed trenches' blue. The epithermal's colour is a dark mustard, not
+#: Kelly's greenish yellow (#dcd300), which lay 6 to 9 from the chargeability shells' yellows
+#: once those took the IP sections' anomalous yellows on 30 November 2026: searched every 3
+#: levels among yellows (hue 70 to 115, L* 45 and above), the smallest move (17.7) that keeps it
+#: 15.0 from every model colour (15.4 from greisen, 16.2 from the Fe-Zn skarn) and puts it 15.0
+#: or more from each of those yellows (18.0 from the nearest, plasma's 0.88). No hue is left that
+#: no shell, hole, trench or line of the view takes, so several lie close to a shell colour
+#: (cu_zn_vms 2.9 and the replacement 3.2 from the susceptibility shells' reds, the porphyry 5.1
+#: from the IP lines' orange), and the gold lies 0.6 from YlOrRd's pale end, the faintest
+#: samples on the ground: a deposit body is told from a shell by its glow, its unlit colour and
+#: halo against the shells' matte light, by its label, and by its inversion's shells drawn
+#: translucent around it while it is shown.
 DEPOSIT_MODEL_COLOURS = {
     "porphyry_cu_mo": "#f38400",
     "porphyry_mo": "#a1caf1",
@@ -232,18 +250,24 @@ DEPOSIT_MODEL_COLOURS = {
     "cu_au_skarn": "#008856",
     "fe_zn_skarn": "#8db600",
     "polymetallic_vein": "#b3446c",
-    "epithermal_ag_au": "#dcd300",
+    "epithermal_ag_au": "#a89300",
     "greisen": "#c2b280",
-    "intrusion_related_gold": "#f2f3f4",
+    "intrusion_related_gold": "#fef6bc",
     "cu_zn_vms": "#e25822",
     "pyritic_silicified_replacement": "#f99379",
 }
-#: Barren ground wherever a deposit model's colour is drawn: a deposit-hypothesis body its run
-#: ranks barren ground first for, drawn matte and without glow, and barren ground ranked first,
-#: favoured or top on the maps and checks. A dim, cool grey, so it never reads as a target; 25.5
-#: CIEDE2000 from every model colour and 12.5 from the terrain's relief grey, which lies on the
-#: ground and not as a solid.
+#: Barren ground wherever a deposit model's colour is drawn on the maps and checks: barren
+#: ground ranked first, favoured or top on the deposit maps, the hypotheses package's areas and
+#: bodies and the deposit check's collars. A dim, cool grey, so it never reads as a target; 25.5
+#: CIEDE2000 from every model colour and 12.5 from the terrain's relief grey. The 3-D view draws
+#: no body in it: a body its run ranks barren ground first for keeps its leading deposit model's
+#: colour and is drawn faint (``scene_deposits.GLOW_RULE``).
 DEPOSIT_BARREN_COLOUR = "#6e7276"
+#: The glow of a deposit-hypothesis body in the 3-D view, one for every body whatever its colour
+#: (the owner's request of 30 November 2026), so the glow says only how strong the evidence is:
+#: white, lightening the body toward its silhouette and in a halo around it, as strongly as its
+#: band of evidence. The page draws it (``scene_page.ts``, ``GLOW_RGB``).
+DEPOSIT_GLOW_COLOUR = "#ffffff"
 
 
 def deposit_colour(model: str | None, *, barren: bool = False) -> str:

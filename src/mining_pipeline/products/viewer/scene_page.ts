@@ -106,16 +106,19 @@ const GROUND_RELIEF=[0.56,0.54,0.5],GROUND_SHADOW=0.3,GROUND_SUN: Vec3=[-0.5,0.5
 // again.
 const DOTTED_GLSL=`float dotted(float s){float px=max(vd*dots.z,1e-6),level=log2(px*dots.y),top=ceil(level),period=exp2(top),k=floor(s/period+.5);
  if(abs(s-k*period)>.5*dots.x*px)return 0.;return mod(k,2.)>.5?smoothstep(0.,.3,top-level):1.;}`;
-// A deposit-hypothesis body glows (glow.x, its strength) in its leading deposit model's colour:
-// drawn unlit, its legend's colour where it faces the eye and lighter toward its silhouette, the
+// A deposit-hypothesis body glows (glow.x, its strength) in one white whatever its colour
+// (GLOW_RGB, color_ramps.DEPOSIT_GLOW_COLOUR), so the glow says only how strong its evidence is:
+// drawn unlit, its legend's colour where it faces the eye and whiter toward its silhouette, the
 // more so the stronger it glows, where a surface turns from the eye (toward, the cosine between
 // its normal and the line of sight; glow.z turns the normals out where a body's faces wind the
 // other way). Its halo (glow.y 1) is the body again, pushed out along its normals by HALO_PX
-// pixels (inflate) and added to the picture, its front faces only, fading out toward the halo's
-// own silhouette.
+// pixels (inflate) and added to the picture in the same white, its front faces only, fading out
+// toward the halo's own silhouette.
+const GLOW_RGB: Colour=[1,1,1];
+const GLOW_VEC=`vec3(${GLOW_RGB.map(v=>v.toFixed(3)).join(',')})`;
 const GLOW_GLSL=`if(glow.x>0.){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;
- if(glow.y>0.){if(toward<=0.)discard;a=clamp(alpha*glow.x*pow(toward,.8),0.,1.);}
- else rgb=mix(rgb,min(rgb*1.35+vec3(.38),vec3(1.)),glow.x*pow(1.-abs(toward),2.));}`;
+ if(glow.y>0.){if(toward<=0.)discard;a=clamp(alpha*glow.x*pow(toward,.8),0.,1.);rgb=${GLOW_VEC};}
+ else rgb=mix(rgb,${GLOW_VEC},glow.x*pow(1.-abs(toward),2.));}`;
 // A sample marker (marker.x its layer's smallest circumradius in metres, 0 for any other mesh)
 // carries its offset from its own centre as its normal, so its length is the marker's circumradius
 // and the marker's ground point lies a third of it below the centre. Far off, the marker grows
@@ -207,14 +210,26 @@ let showCertainty=false;
 function syncCertainty(){certaintyOf.forEach((shell,i)=>{if(shell>=0)visible[i]=showCertainty&&!!visible[shell];});}
 const isCoincidence=(i: number)=>S.bodies[i].quantity==='coincidence';
 const isDeposit=(i: number)=>!!S.bodies[i].deposit;
-// How strongly a deposit-hypothesis body glows, by the band of evidence its leading deposit model's
-// Bayes factor against barren ground falls in (scene_deposits.GLOW_RULE, after Kass and Raftery,
-// 1995): faint for positive evidence, bright for strong, brightest for very strong. Below 3, and
-// where the run ranks barren ground first (drawn dim grey), a body is drawn matte, as a shell is.
+// The evidence row of the bodies that do not glow, their factor below 3.
+const EVIDENCE_NONE='below 3: no glow';
+// How strongly a deposit-hypothesis body glows, by the band its leading deposit model's Bayes
+// factor against barren ground falls in whatever its run ranks first (scene_deposits.GLOW_RULE,
+// deposit_bands.glow_band, after Kass and Raftery, 1995): faint for positive evidence, bright for
+// strong, brightest for very strong. Below 3 a body is drawn matte, as a shell is. A page written
+// before 30 November 2026 records no glow band, and glows by its evidence, barren ground first
+// not at all.
 const GLOW: Record<string, number>={positive:0.35,strong:0.7,'very strong':1};
-// The halo's width on the screen, and how much of its colour it adds at its strongest.
+// The halo's width on the screen, and how much of its white it adds at its strongest.
 const HALO_PX=12,HALO_ALPHA=0.9;
-function glowOf(i: number){const deposit=S.bodies[i].deposit;return deposit&&!ghostBody(i)?GLOW[deposit.evidence||'']??0:0;}
+function glowOf(i: number){const deposit=S.bodies[i].deposit;return deposit&&!ghostBody(i)?GLOW[deposit.glow??deposit.evidence??'']??0:0;}
+// A body whose run ranks barren ground above every deposit model is drawn faint, in its deposit
+// model's colour (scene_deposits.FAINT_ALPHA), until its group's switch draws its faint bodies
+// solid (barrenSolid, by the group's area: '' the licence-wide group, '*' a tree without areas).
+const barrenFirst=(i: number)=>{const d=S.bodies[i].deposit;return !!d&&(d.barren_first??d.evidence==='barren');};
+const barrenSolid: Record<string, boolean>={};
+const faintBody=(i: number)=>barrenFirst(i)&&!barrenSolid['*']&&!barrenSolid[layerArea(S.bodies[i])||''];
+const FAINT_ALPHA=0.3;
+const faintAlpha=(i: number)=>S.bodies[i].deposit?.faint_alpha??FAINT_ALPHA;
 // The deposit-hypothesis bodies found in each shell's inversion. Such a body lies at its model's
 // 90th percentile, almost the surface of that model's own shells, so the two are never drawn
 // opaque together: the shells go translucent while one of the bodies is shown.
@@ -253,7 +268,7 @@ const GROUND_RANK=Math.max(0,...BODY_RANK)+1;
 // Draws what follows ``steps`` steps farther from the camera (none at 0): the depth slope's
 // share covers a face seen at a slant, the constant one a face seen square on.
 function behind(steps: number){if(steps>0){gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(steps,steps);}else gl.disable(gl.POLYGON_OFFSET_FILL);}
-function bodyOpacity(i: number){const kind=S.bodies[i].certainty;if(isCoincidence(i)||isDeposit(i)||kind==='core')return 1;if(kind==='widest')return WIDEST_ALPHA*bodyAlpha;return (showCertainty&&certainShells.has(i))||aroundDeposit(i)?ENCLOSING_SHELL_ALPHA*bodyAlpha:bodyAlpha;}
+function bodyOpacity(i: number){const kind=S.bodies[i].certainty;if(isDeposit(i))return faintBody(i)?faintAlpha(i):1;if(isCoincidence(i)||kind==='core')return 1;if(kind==='widest')return WIDEST_ALPHA*bodyAlpha;return (showCertainty&&certainShells.has(i))||aroundDeposit(i)?ENCLOSING_SHELL_ALPHA*bodyAlpha:bodyAlpha;}
 // Isolating a shell (its certainty shells with it) or a geological surface draws every other
 // shell and surface shown as a faint ghost, GHOST_ALPHA opaque: with the translucent surfaces,
 // after the solid ones and writing no depth, so it never hides the one isolated, and never
@@ -466,6 +481,9 @@ const textured=(S.textured||[]).map((td,i)=>{const group=td.group||td.name,area=
  if(!td.geometry)installTextured(m,td as SceneTextured & SceneMeshRecord & {uv: string});
  (texturedGroups[m.group]=texturedGroups[m.group]||[]).push(i);(texturedToggles[m.toggle]=texturedToggles[m.toggle]||[]).push(i);return m;});
 const isTrench=(m: TexturedMesh)=>!!S.textured![m.index].trench;
+// A trench a drill calculation proposes: a channel at its design's dimensions in one colour, lit so
+// its walls and floor read apart, never a dug and logged one (proposed_trenches.trench_channels).
+const isProposedTrench=(m: TexturedMesh)=>!!S.textured![m.index].trench?.proposed;
 function ensureTexturedGeometry(m: TexturedMesh){const record=S.textured![m.index];if(m.geometry!=='idle'||!record.geometry||contextLost)return;
  const generation=textureGeneration;m.geometry='loading';
  SceneAssets.load<SceneLayerGeometry>(record.geometry).then(geometry=>{if(contextLost||generation!==textureGeneration)return;installTextured(m,{...record,...geometry} as SceneTextured & SceneMeshRecord & {uv: string});layerLoadStatus();draw();})
@@ -600,6 +618,11 @@ function rimRibbon(pts: number[][],half: number){const d=groundSplit(pts),v: num
 // trench a few metres across shows at licence scale while its channel shows open close up. Both
 // follow the trenches shown, rebuilt when that changes (trenchCut).
 const RIM_PX=3,RIM_LIFT_PX=2,RIM_HALF_M=0.05;
+// A proposed trench's stretch dug neither as trench nor by a pit is a dashed line on the ground,
+// DASH_M metres on and DASH_GAP_M off, UNDUG_HALF_M either side of its line.
+const DASH_M=2,DASH_GAP_M=2,UNDUG_HALF_M=0.1;
+function groundDashes(line: number[][]){const out: number[][][]=[];if(line.length<2)return out;const [a,b]=[line[0],line[line.length-1]],L=Math.hypot(b[0]-a[0],b[1]-a[1]);
+ for(let s=0;s<L;s+=DASH_M+DASH_GAP_M){const e=Math.min(L,s+DASH_M),at=(d: number)=>[a[0]+(b[0]-a[0])*d/L,a[1]+(b[1]-a[1])*d/L];out.push([at(s),at(e)]);}return out;}
 const cutTextures={cells:gl.createTexture(),list:gl.createTexture(),segs:gl.createTexture()};
 let cutKey: string | null=null,cutGrid=[0,0,1,0],cutSize=[1,1,1,1],cutRows=1,rims: (DrawableMesh & {col: Colour})[]=[];
 function byteTexture(texture: WebGLTexture | null,width: number,height: number,data: Uint8Array){gl.bindTexture(gl.TEXTURE_2D,texture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,0);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,0);
@@ -620,10 +643,13 @@ function trenchCut(){if(contextLost)return;
  const shown=textured.filter(m=>isTrench(m)&&texturedVisible[m.toggle]&&m.count>0),key=shown.map(m=>m.index).join(',');if(key===cutKey)return;cutKey=key;
  for(const rim of rims)for(const buffer of [rim.vb,rim.nb,rim.uvb])if(buffer)gl.deleteBuffer(buffer);rims=[];
  const legs: number[][]=[];
- for(const m of shown){const f=S.textured![m.index].trench!.footprint;if(!f||!(f.half_width_m>0)||f.line.length<2)continue;
-  for(let i=1;i<f.line.length;i++)legs.push([f.line[i-1][0]-O[0],f.line[i-1][1]-O[1],f.line[i][0]-O[0],f.line[i][1]-O[1],f.half_width_m]);
-  const ring=rimRibbon(footprintRing(f.line,f.half_width_m),RIM_HALF_M);
-  if(ring)rims.push(Object.assign(ring,{lift_px:RIM_LIFT_PX,col:f.outline_rgb||drillStyle.trench_color}));}
+ for(const m of shown){const trench=S.textured![m.index].trench!,col=trench.outline_rgb||trench.footprint?.outline_rgb||drillStyle.trench_color;
+  for(const f of trench.openings??(trench.footprint?[trench.footprint]:[])){if(!(f.half_width_m>0)||f.line.length<2)continue;
+   for(let i=1;i<f.line.length;i++)legs.push([f.line[i-1][0]-O[0],f.line[i-1][1]-O[1],f.line[i][0]-O[0],f.line[i][1]-O[1],f.half_width_m]);
+   const ring=rimRibbon(footprintRing(f.line,f.half_width_m),RIM_HALF_M);
+   if(ring)rims.push(Object.assign(ring,{lift_px:RIM_LIFT_PX,col}));}
+  // The stretches of a proposed trench's line dug neither way, dashed on the ground.
+  for(const line of trench.undug||[])for(const dash of groundDashes(line)){const ribbon=rimRibbon(dash,UNDUG_HALF_M);if(ribbon)rims.push(Object.assign(ribbon,{lift_px:RIM_LIFT_PX,col}));}}
  legs.splice(MAX_TEXTURE);
  if(!legs.length){cutGrid=[0,0,1,0];return;}
  let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
@@ -884,18 +910,25 @@ function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestored
  // Bodies and geological surfaces take the shaded light (SceneShading: key, sky and ground in
  // linear colour), bodies alone a faint highlight, so a shell's dents and bulges read from any
  // side, and their quantity's stripes; outlines and grid lines keep the plain light.
- // A glowing deposit body is drawn unlit in its glow, its pixels marked GLOWING too.
- const drawBody=(m: BodyMesh,alpha: number,i: number)=>{behind(GROUND_RANK-BODY_RANK[i]);const g=alpha>=1?glowOf(i):0;
-  if(g>0){gl.uniform1i(U.unlit,1);gl.uniform3f(U.glow,g,0,m.outward??1);if(stencil){gl.stencilFunc(gl.ALWAYS,MARKED|GLOWING,0xff);gl.stencilMask(MARKED|GLOWING);}}
+ // A glowing deposit body is drawn unlit in its glow, its pixels marked GLOWING too; a faint
+ // one glows the same in the see-through pass, which leaves the stencil to the opaque one.
+ const drawBody=(m: BodyMesh,alpha: number,i: number)=>{behind(GROUND_RANK-BODY_RANK[i]);const g=alpha>=1||faintBody(i)?glowOf(i):0,opaque=alpha>=1;
+  if(g>0){gl.uniform1i(U.unlit,1);gl.uniform3f(U.glow,g,0,m.outward??1);if(stencil&&opaque){gl.stencilFunc(gl.ALWAYS,MARKED|GLOWING,0xff);gl.stencilMask(MARKED|GLOWING);}}
   else{gl.uniform1i(U.lit,1);gl.uniform1f(U.gloss,SceneShading.BODY_GLOSS);}
   gl.uniform1i(U.stripes,m.stripes?1:0);drawMesh(m,alpha,solid(m));gl.uniform1f(U.gloss,0);gl.uniform1i(U.stripes,0);gl.uniform1i(U.lit,0);
-  if(g>0){gl.uniform1i(U.unlit,0);gl.uniform3f(U.glow,0,0,0);mark();}behind(0);};
- // The halos of the glowing bodies shown, drawn where the stencil allows (the glow pass below).
- const halos=stencil?meshes.map((m,i)=>({m,i,g:visible[i]&&bodyOpacity(i)>=1?glowOf(i):0})).filter(h=>h.g>0&&h.m.count):[];
+  if(g>0){gl.uniform1i(U.unlit,0);gl.uniform3f(U.glow,0,0,0);if(opaque)mark();}behind(0);};
+ // The halos of the glowing bodies shown, solid or faint, drawn where the stencil allows (the
+ // glow pass below).
+ const halos=stencil?meshes.map((m,i)=>({m,i,g:visible[i]&&(bodyOpacity(i)>=1||faintBody(i))?glowOf(i):0})).filter(h=>h.g>0&&h.m.count):[];
  const drawHalo=(h: {m: BodyMesh; g: number},alpha: number)=>{const out=h.m.outward??1;gl.uniform1f(U.inflate,HALO_PX*out);gl.uniform3f(U.glow,h.g,1,out);gl.uniform1i(U.unlit,1);
   drawMesh(h.m,alpha,solid(h.m));gl.uniform1f(U.inflate,0);gl.uniform3f(U.glow,0,0,0);gl.uniform1i(U.unlit,0);};
  gl.uniform1i(transparencyPass,0);gl.disable(gl.BLEND);gl.depthMask(true);mark();
  meshes.forEach((m,i)=>{if(visible[i]&&bodyOpacity(i)>=1&&!ghostBody(i))drawBody(m,1,i);});
+ // A faint glowing body is drawn in the see-through pass; here its pixels unhidden by a solid
+ // are marked GLOWING alone, so its halo lies around it and not over it.
+ const faintGlowing=halos.filter(h=>faintBody(h.i));
+ if(faintGlowing.length){gl.colorMask(false,false,false,false);gl.depthMask(false);gl.enable(gl.STENCIL_TEST);gl.stencilFunc(gl.ALWAYS,GLOWING,0xff);gl.stencilOp(gl.KEEP,gl.KEEP,gl.REPLACE);gl.stencilMask(GLOWING);
+  faintGlowing.forEach(h=>{behind(GROUND_RANK-BODY_RANK[h.i]);drawMesh(h.m,1,solid(h.m));});behind(0);gl.colorMask(true,true,true,true);gl.depthMask(true);mark();}
  // Where each halo faces the eye with no solid in front of it, the stencil is marked HALO; the
  // halo is drawn there after the ground, so it lies over the ground around a body beneath it as
  // the body shows through the ground, and never over a solid nearer the eye.
@@ -907,7 +940,7 @@ function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestored
  // and blended with the far wall each pixel would take a colour no logged rock has. It marks no
  // pixel for the see-through ground: the ground is cut open over it, and where the ground in
  // front hides part of it, as the near lip hides the foot of the far wall, that ground is opaque.
- if(textured.some(m=>isTrench(m)&&texturedVisible[m.toggle])){gl.stencilMask(0);gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.uniform1i(U.unlit,1);textured.forEach(m=>{if(isTrench(m))drawTextured(m);});
+ if(textured.some(m=>isTrench(m)&&texturedVisible[m.toggle])){gl.stencilMask(0);gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);textured.forEach(m=>{if(isTrench(m)){gl.uniform1i(U.unlit,isProposedTrench(m)?0:1);drawTextured(m);}});
   gl.uniform1i(U.unlit,0);gl.disable(gl.CULL_FACE);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.stencilMask(stencil?MARKED:0xff);}
  if(showOutlines)OUTLINES.draw(meshes.filter((m,i)=>visible[i]&&!ghostBody(i)&&m.geometry==='ready').map(outlineOf),{proj,mv:view,vexag,clip});
  // The blend composes its passes over the opaque ones untested, so the stencil is on only
@@ -1000,6 +1033,13 @@ function labelObstacles(){const out: {x0: number; y0: number; x1: number; y1: nu
 function outlineReach(points: number[][]){let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
  for(const p of points){const q=project(p[0],p[1],GZ(p[0],p[1]));if(!q)continue;x0=Math.min(x0,q.x);y0=Math.min(y0,q.y);x1=Math.max(x1,q.x);y1=Math.max(y1,q.y);}
  return x1>=x0?Math.hypot(x1-x0,y1-y0):0;}
+// The faint deposit body the pointer rests on (hoverFaint), and the feature whose details are
+// open: a faint body's label shows for either.
+let hoveredBody=-1,faintPicked=false;
+// Opening or closing details redraws the labels only where a faint body's label comes or goes,
+// so the labels the reader is pointing at are not rebuilt under the pointer otherwise.
+function pickedFaint(){const key=pickedKey(),now=key.startsWith('body:')&&faintBody(+key.slice(5));if(now||faintPicked){faintPicked=now;draw();}}
+function pickedKey(){const panel=document.getElementById('feature-inspector');return panel&&!panel.hidden?panel.dataset.feature||'':'';}
 function drawLabels(){const host=document.getElementById('labels')!;const candidates: LabelCandidate[]=[];
  const at=(e: number,n: number,z: number)=>SceneTools.kept(clip,e-O[0],n-O[1],z-O[2])?project(e,n,z):null;
  const eye=(e: number,n: number,z: number)=>{if(!currentMvp)return 0;const c=mulVec(currentMvp,[e-O[0],n-O[1],(z-O[2])*vexag,1]);return c[3];};
@@ -1034,10 +1074,12 @@ function drawLabels(){const host=document.getElementById('labels')!;const candid
   const a=q.strike_azimuth_deg!*Math.PI/180,r=q.strike_length_m!/2;
   put('part','strike',`${fmt(q.strike_azimuth_deg)}°`,null,
       project(q.centroid_easting_m+Math.sin(a)*r,q.centroid_northing_m+Math.cos(a)*r,q.centroid_elevation_m!),{order:i});});
- // A body a deposit-hypotheses run ranked is named, while shown, above its top by its rank and
- // its leading deposit model's short name; its full name, with the model's weight, is the
- // label's hover and heads its details.
- meshes.forEach((m,i)=>{const deposit=S.bodies[i].deposit;if(!deposit||!visible[i]||ghostBody(i)||!m.bounds)return;const b=m.bounds,top: [number, number, number]=[(b[0]+b[3])/2,(b[1]+b[4])/2,b[5]+10];
+ // A body a deposit-hypotheses run ranked is named, while shown, above its top by its rank, its
+ // leading deposit model's short name and weight (barren ground's first where the run ranks it
+ // first); its full name is the label's hover and heads its details. A faint body is named only
+ // while the pointer rests on it or it is picked, or once its group draws it solid.
+ const picked=pickedKey();
+ meshes.forEach((m,i)=>{const deposit=S.bodies[i].deposit;if(!deposit||!visible[i]||ghostBody(i)||!m.bounds)return;if(faintBody(i)&&hoveredBody!==i&&picked!==`body:${i}`)return;const b=m.bounds,top: [number, number, number]=[(b[0]+b[3])/2,(b[1]+b[4])/2,b[5]+10];
   put('deposit','deposit',SceneInspection.depositLabel(deposit),top,at(...top),{key:`body:${i}`,title:SceneInspection.shellName(S.bodies[i]),order:deposit.rank,beside:true,swatch:`rgb(${m.colour.map(v=>Math.round(v*255)).join(',')})`});});
  // A best-ranked proposed hole is named before the other designs collared beside it, which
  // stand beside it or give way, and the designs by their rank.
@@ -1112,7 +1154,7 @@ const GEOPHYSICS: [string, string][]=[['magnetics','Magnetics'],['ip','IP'],['co
 // its own stretch says so instead of quoting the first member's numbers for all.
 function legendHTML(members: number[]){const legends=members.map((i): TexturedLegend=>S.textured![i].legend||{}),legend=legends[0];if(!legend)return '';const colours=(legend.colours||[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c));let out='';
  if(legend.classes){const trench=S.textured![members[0]].trench;out+=legend.classes.filter(c=>/^#[0-9a-f]{6}$/i.test(c.colour)).map(c=>`<div><span class="sw" style="background:${c.colour}"></span>${escapeHTML(say(c.label))}</div>`).join('');
-  if(trench)out+=`<div><small>${escapeHTML(say('Depth'))}: ${escapeHTML(SceneInspection.trenchDimension(trench.depth))}; ${escapeHTML(say('Width'))}: ${escapeHTML(SceneInspection.trenchDimension(trench.width))}</small></div>`;return out;}
+  if(trench&&!trench.proposed)out+=`<div><small>${escapeHTML(say('Depth'))}: ${escapeHTML(SceneInspection.trenchDimension(trench.depth))}; ${escapeHTML(say('Width'))}: ${escapeHTML(SceneInspection.trenchDimension(trench.width))}</small></div>`;return out;}
  if(colours.length>1)out+=`<div class="ramp" style="background:linear-gradient(to right,${colours.join(',')})"></div>`;
  const shared=legends.every(l=>l.minimum===legend.minimum&&l.maximum===legend.maximum);
  const limits=shared&&legend.minimum!=null?format('{0} to {1} {2}',Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:3}),Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:3}),say(legend.units||'')):say('low to high, each on its own stretch');
@@ -1145,12 +1187,13 @@ function syncDrapeLists(){const list=surfaceIndex>=0?drapeList(surfaceIndex):nul
 // A category's rows, all of them (area null) or those of one area ('' the licence-wide ones).
 function inArea(record: Parameters<typeof layerArea>[0],area: string | null){return area===null||layerArea(record)===area;}
 function overlayRows(category: string,area: string | null=null){return (S.overlays||[]).map((ov,oi): [SceneOverlay, number]=>[ov,oi]).filter(([ov])=>categoryOf(ov,'overlay')===category&&inArea(ov,area)).map(([ov,oi])=>`<div class="row"><label><input type="checkbox" data-ov="${oi}" ${overlayVisible[oi]?'checked':''}> ${escapeHTML(say(ov.name||ov.title))}</label></div><div id="overlay-status-${oi}" class="grpnote" role="status"></div>`).join('');}
-// Each trench a row of its own: its tick and a button to its details, the dug trenches under
-// their heading and the historical ones under theirs.
+// Each trench a row of its own: its tick and a button to its details, the proposed trenches,
+// the dug trenches and the historical ones each under their heading.
+function trenchKind(m: TexturedMesh){const trench=S.textured![m.index].trench!;return trench.proposed?'proposed':trench.historical?'historical':'dug';}
 function trenchRows(area: string | null){const own=textured.filter(m=>isTrench(m)&&(area===null||m.area===area));
  const row=(m: TexturedMesh)=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(m.toggle)}" aria-label="${escapeHTML(m.name)}" ${texturedVisible[m.toggle]?'checked':''}></label> <button type="button" data-inspect="trench:${m.index}">${escapeHTML(m.name)}</button></div>`;
- return ([['Dug trenches',false],['Historical trenches',true]] as const).map(([heading,historical])=>{const kind=own.filter(m=>!!S.textured![m.index].trench!.historical===historical);
-  return kind.length?`<div class="grp">${escapeHTML(say(heading))}</div>`+kind.map(row).join(''):'';}).join('');}
+ return ([['Proposed trenches','proposed'],['Dug trenches','dug'],['Historical trenches','historical']] as const).map(([heading,kind])=>{const members=own.filter(m=>trenchKind(m)===kind);
+  return members.length?`<div class="grp">${escapeHTML(say(heading))}</div>`+members.map(row).join(''):'';}).join('');}
 function texturedRows(category: string,area: string | null=null){return (texturedByCategory[category]||[]).filter(t=>area===null||textured[texturedToggles[t][0]].area===area).map(t=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(t)}" ${texturedVisible[t]?'checked':''}> ${escapeHTML(say(textured[texturedToggles[t][0]].group))} (${texturedToggles[t].length})</label></div>`).join('');}
 // Every group, sub-group and list of further thresholds opens closed (the owner's request of 23
 // November 2026); one the reader opens or closes stays so while the page is in use, through a
@@ -1212,7 +1255,7 @@ function displayNotes(note: (text: string)=>string){let html='';
  html+=note(say("Presentation only: with Depth fog on, whatever lies beyond the point the view turns about fades toward the background, by at most 60 %, so its colours leave their legends; nothing nearer is tinted. It is off when the page opens."));
  if(S.bodies.some(bd=>bd.display_cell_m))html+=note(format("Presentation only: with Hide pieces smaller than {0} model cells on, every separate piece of a shell whose volume is less than {0} of its model's display cells is left out of the view, so a licence-wide view shows the bodies rather than flecks of single cells. The shell's details, volumes and records keep every piece. It is off when the page opens.",MIN_PIECE_CELLS));
  if(S.bodies.length)html+=note(format("Presentation only: with Outline the bodies on, each body's silhouette and its edges sharper than {0}° are drawn as thin dark lines. They are off when the page opens, since on the many small shells of a licence-wide view they darken the shells' colours.",SceneShading.CREASE_DEGREES));
- html+=note(say("Presentation only: the labels give way to one another so that none covers another: the areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank and its leading deposit model's short name; the full name and the model's weight are on the label's hover and in the body's details."));
+ html+=note(say("Presentation only: the labels give way to one another so that none covers another: the areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank, its leading deposit model's short name and that model's weight as a percentage, or, where its run ranks barren ground first, barren ground's weight and the deposit model next; the full name is on the label's hover and in the body's details. A faint body's label shows only while the pointer rests on the body or it is picked, or once its group draws it solid."));
  if(TER&&(S.surfaces||[]).length)html+=note(format("Presentation only: the ground is the terrain over its whole extent: where the ground image has no pixel, beyond its extent or where it is clear, and all over when the image list says None, the terrain is drawn in grey, lit from the north-west as a hillshade is, and the image lies over it in its own colours. The ground opacity fades the whole ground, the image and the grey relief alike: at 100 % the ground is opaque where nothing else is drawn on the same line of sight, lower down it is drawn see-through at that opacity, and at 0 it is not drawn at all, so whatever lies beneath it shows whole. Over the shells, sections, surfaces and holes beneath or above it the ground is drawn at {0} % of the ground opacity, so they show through it even at 100 %.",Math.round(100*groundOverSolids)));
  if(textured.some(m=>m.marker))html+=note(format("Presentation only: far off, the sample markers grow about their ground points until the smallest is {0} pixels across, those above a population's fence growing as much and staying the larger, so that a licence-wide view shows every sample; close up each is drawn at its own size.",MARKER_PX));
  if(textured.some(m=>!isTrench(m)))html+=note(say("Presentation only: far off, a section's picture is drawn from levels each the average of the one above (a class picture's by its commonest class), as the ground images are, so that a licence-wide view does not show one cell in many for each pixel of the screen; close up every cell is drawn whole."));
@@ -1231,9 +1274,12 @@ function buildHud(){
  if(holes.some(o=>o.kind==='proposed'))html+=group('layers-proposed','Proposed drill holes',areaGroups('layers-proposed',proposedRows));
  // The bodies a deposit-hypotheses run ranked follow, each area's in their rank order, every one
  // a tick of its own, every one shown when the page opens (scene_deposits.OPENING_RULE).
- const depositRows=(area: string | null)=>S.bodies.map((bd,i)=>({bd,i})).filter(({bd})=>bd.deposit&&inArea(bd,area))
-  .sort((a,b)=>a.bd.deposit!.rank-b.bd.deposit!.rank||a.i-b.i).map(({bd,i})=>{const c=bd.colour.map(v=>Math.round(v*255));
-   return `<label class="shell"><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c.join(',')})"></span>${escapeHTML(shellName(bd))} <small>${escapeHTML(SceneInspection.depositSource(bd.deposit!))}</small></label>`;}).join('');
+ // A group holding bodies whose run ranks barren ground first opens with one switch drawing them
+ // solid (barrenSolid); they open faint.
+ const depositRows=(area: string | null)=>{const own=S.bodies.map((bd,i)=>({bd,i})).filter(({bd})=>bd.deposit&&inArea(bd,area)),key=area===null?'*':area,faint=own.filter(({i})=>barrenFirst(i)).length;
+  return (faint?`<div class="row"><label><input type="checkbox" data-barren-solid="${escapeHTML(key)}" ${barrenSolid[key]?'checked':''}> ${escapeHTML(say('Draw the faint bodies solid'))} (${faint})</label></div>`:'')
+   +own.sort((a,b)=>a.bd.deposit!.rank-b.bd.deposit!.rank||a.i-b.i).map(({bd,i})=>{const c=bd.colour.map(v=>Math.round(v*255));
+   return `<label class="shell"><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw${barrenFirst(i)?' faint':''}" style="background:rgb(${c.join(',')})"></span>${escapeHTML(shellName(bd))} <small>${escapeHTML(SceneInspection.depositSource(bd.deposit!))}</small></label>`;}).join('');};
  if(S.bodies.some(bd=>bd.deposit))html+=group('layers-deposits','Deposit hypotheses',areaGroups('layers-deposits',depositRows));
  const nhist=holes.filter(o=>o.kind==='historical').length;
  let drilling=localHole?`<div class="grpnote"><b>${escapeHTML(say('LOCAL metres · no geospatial alignment'))}</b></div>`:'';
@@ -1309,6 +1355,7 @@ function buildHud(){
  hud.querySelectorAll<HTMLInputElement>('input[data-ov]').forEach(cb=>cb.addEventListener('change',e=>{const oi=+(e.target as HTMLInputElement).dataset.ov!;overlayVisible[oi]=(e.target as HTMLInputElement).checked;if(overlayVisible[oi])ensureOverlay(oi);else releaseOverlay(oi);updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-g]').forEach(cb=>cb.addEventListener('change',e=>{geoVisible[parseInt((e.target as HTMLInputElement).dataset.g!,10)]=(e.target as HTMLInputElement).checked;draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-tx]').forEach(cb=>cb.addEventListener('change',e=>{texturedVisible[(e.target as HTMLInputElement).dataset.tx!]=(e.target as HTMLInputElement).checked;updateLegend();draw();}));
+ hud.querySelectorAll<HTMLInputElement>('input[data-barren-solid]').forEach(cb=>cb.addEventListener('change',e=>{barrenSolid[(e.target as HTMLInputElement).dataset.barrenSolid!]=(e.target as HTMLInputElement).checked;updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-proposed]').forEach(cb=>cb.addEventListener('change',e=>{proposedAreaOn[(e.target as HTMLInputElement).dataset.proposed!]=(e.target as HTMLInputElement).checked;rebuildHoles();updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-holes]').forEach(cb=>cb.addEventListener('change',e=>{holeAreaOn[(e.target as HTMLInputElement).dataset.holes!]=(e.target as HTMLInputElement).checked;rebuildHoles();updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-i]').forEach(cb=>cb.addEventListener('change',e=>{visible[+(e.target as HTMLInputElement).dataset.i!]=(e.target as HTMLInputElement).checked;updateLegend();if(tableOn)renderPartsTable();draw();}));
@@ -1362,24 +1409,34 @@ function updateLegend(){const body=document.getElementById('legend-body');if(!bo
  // the first shell it is shown for.
  const coincident=meshes.filter((_,i)=>visible[i]&&isCoincidence(i));
  if(coincident.length)html+=`<div class="entry"><span class="sw" style="background:rgb(${rgb(coincident[0].colour).join(',')})"></span>${escapeHTML(say('Magnetic and chargeable coincidence'))} (${coincident.length})<div><small>${escapeHTML(say('Drawn solid: lower Shell opacity, under Display, to see them inside the shells.'))}</small></div></div>`;
- // The deposit bodies shown share one entry, a row for each leading deposit model among them in
- // its colour and glowing, and one for those barren ground leads, dim grey; each body is named by
+ // The deposit bodies shown share one entry in three groups: the deposit type, a row for each
+ // leading deposit model among them in its colour; the evidence, a row for each band of white
+ // glow; and the bodies whose run ranks barren ground first, drawn faint. Each body is named by
  // its label above it.
  const deposits=meshes.map((m,i)=>({m,i})).filter(({i})=>visible[i]&&isDeposit(i));
- if(deposits.length){const css=(colour: Colour)=>`rgb(${rgb(colour).join(',')})`,models=new Map<string, {colour: Colour; label: string; count: number; glows: boolean}>(),barren={colour:null as Colour | null,count:0};
-  deposits.forEach(({m,i})=>{const deposit=S.bodies[i].deposit!;if(deposit.evidence==='barren'){barren.colour=m.colour;barren.count++;return;}
-   const key=deposit.leading?.model||'',row=models.get(key)||{colour:m.colour,label:deposit.leading?.label||'no deposit model ranked',count:0,glows:false};row.count++;row.glows||=glowOf(i)>0;models.set(key,row);});
+ if(deposits.length){const css=(colour: Colour)=>`rgb(${rgb(colour).join(',')})`,models=new Map<string, {colour: Colour; label: string; count: number}>(),bands=new Map<string, number>();let faint=0,faintGlowing=0;
+  deposits.forEach(({m,i})=>{const deposit=S.bodies[i].deposit!,key=deposit.leading?.model||'',row=models.get(key)||{colour:m.colour,label:deposit.leading?.label||'no deposit model ranked',count:0};row.count++;models.set(key,row);
+   const band=glowOf(i)>0?deposit.glow??deposit.evidence??'':'none';bands.set(band,(bands.get(band)||0)+1);if(faintBody(i)){faint++;if(glowOf(i)>0)faintGlowing++;}});
+  const glowSwatch=(band: string)=>`<span class="sw${band==='none'?'':' glow'}" style="background:#3a3d42;--glow:rgba(${rgb(GLOW_RGB).join(',')},${band==='none'?0:GLOW[band]})"></span>`;
   html+=`<div class="entry"><b>${escapeHTML(say('Deposit-hypothesis bodies'))} (${deposits.length})</b>`
-   +[...models.values()].map(row=>`<div><span class="sw${row.glows?' glow':''}" style="background:${css(row.colour)};--glow:${css(row.colour)}"></span>${escapeHTML(say(row.label))} (${row.count})</div>`).join('')
-   +(barren.colour?`<div><span class="sw" style="background:${css(barren.colour)}"></span>${escapeHTML(say('Barren ground ranked first: dim grey, no glow'))} (${barren.count})</div>`:'')
-   +`<div><small>${escapeHTML(say("Glow by the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995): none below 3, faint from 3 to 20 (positive), bright from 20 to 150 (strong), brightest above 150 (very strong)."))}</small></div>`
-   +`<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model and that model's relative weight. Drawn solid, the shells of their inversions translucent around them."))}</small></div></div>`;}
+   +`<div class="grp">${escapeHTML(say('Deposit type (colour)'))}</div>`
+   +[...models.values()].map(row=>`<div><span class="sw" style="background:${css(row.colour)}"></span>${escapeHTML(say(row.label))} (${row.count})</div>`).join('')
+   +`<div class="grp">${escapeHTML(say('Evidence (white glow)'))}</div>`
+   +(['very strong','strong','positive','none'] as const).filter(band=>bands.has(band)).map(band=>`<div>${glowSwatch(band)}${escapeHTML(say(band==='none'?EVIDENCE_NONE:SceneInspection.EVIDENCE_WORDS[band]))} (${bands.get(band)})</div>`).join('')
+   +`<div><small>${escapeHTML(say("The white glow is the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995), whatever the colour."))}</small></div>`
+   +(faint?`<div class="grp">${escapeHTML(say('Barren more likely (faint)'))}</div><div><span class="sw faint" style="background:${css(deposits.find(({i})=>faintBody(i))!.m.colour)}"></span>${escapeHTML(format('Barren ground ranked first, drawn faint: {0}, {1} of them glowing',faint,faintGlowing))}</div>`
+    +`<div><small>${escapeHTML(say("Faint and glowing: second-tier candidates. Faint without glow: little in their favour. Draw the faint bodies solid, in the tree, shows them as the others."))}</small></div>`:'')
+   +`<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model and that model's relative weight; barren ground's weight first where the run ranks it first, the faint bodies only on hover or when picked. Drawn solid, the shells of their inversions translucent around them."))}</small></div></div>`;}
  const certain=(kind: string)=>meshes.find((_,i)=>visible[i]&&S.bodies[i].certainty===kind);
  if(certain('core')||certain('widest')){const swatch=(m: BodyMesh | undefined)=>m?`<span class="sw" style="background:rgb(${rgb(m.colour).join(',')})"></span>`:'';
   html+=`<div class="entry"><b>${escapeHTML(say('How certain each body is'))}</b><div>${swatch(certain('core'))}${escapeHTML(say('Solid: every member of the ensemble draws it'))}</div><div>${escapeHTML(say('Translucent: the model'))}</div><div>${swatch(certain('widest'))}${escapeHTML(say('Faint and paler: any member draws it'))}</div></div>`;}
  // A group the tree lists under several areas, and an outline layer listed once per area under
  // one name, keep one legend entry each, over the members shown.
- Object.keys(texturedGroups).forEach(g=>{const shown=texturedGroups[g].filter(i=>texturedVisible[textured[i].toggle]);if(shown.length)html+=`<div class="entry"><b>${escapeHTML(say(g))}</b>${legendHTML(shown)}</div>`;});
+ Object.keys(texturedGroups).forEach(g=>{const shown=texturedGroups[g].filter(i=>texturedVisible[textured[i].toggle]&&!isProposedTrench(textured[i]));if(shown.length)html+=`<div class="entry"><b>${escapeHTML(say(g))}</b>${legendHTML(shown)}</div>`;});
+ // The proposed trenches shown share one entry: one colour, planned and not dug.
+ const planned=textured.filter(m=>isProposedTrench(m)&&texturedVisible[m.toggle]);
+ if(planned.length){const c=S.textured![planned[0].index].trench!.outline_rgb||[0.19,0.16,1];
+  html+=`<div class="entry"><b>${escapeHTML(say('Proposed trenches'))} (${planned.length})</b><div><span class="sw" style="background:rgb(${c.map(v=>Math.round(v*255)).join(',')})"></span>${escapeHTML(say('Proposed trench: planned, not dug'))}</div><div><small>${escapeHTML(say("Cut into the ground at the design's depth and width, pits as square pits; a dashed line where nothing is dug. Labelled with its id."))}</small></div></div>`;}
  // A dotted outline's swatch is a row of its dots on a chip of light ground, as it is drawn on the
  // ground image; the panel's own dark ground would hide black dots.
  const outlines=new Map<string, {classes: SceneOverlay['classes']; dotted: boolean}>();
@@ -1599,7 +1656,13 @@ buildToolbar();buildHud();buildAbout();updateLegend();
 SceneI18n.onChange(()=>{rebuildAll();draw();});
 SceneSite.install(window.location.href);
 inspector=SceneInspection.install({canvas,gl,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,intervals:drillLogs.picks,trenches:textured.filter(isTrench).map(m=>({index:m.index,mesh:m,shown:()=>!!texturedVisible[m.toggle]})),state:()=>({mvp:currentMvp,vexag,revision:sceneRevision,gpuLocal:true,visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,clip,drill:drillView,drillStyle,
- ghost:key=>key.startsWith('body:')?ghostBody(+key.slice(5)):key.startsWith('geology:')&&ghostGeology(+key.slice(8))}),sidebar:panel,active:()=>!measuring,actions:isolationActions,onOpen:()=>{inspecting=true;panelsOn=true;applyPanels();},onClose:()=>{inspecting=false;applyPanels();}});
+ ghost:key=>key.startsWith('body:')?ghostBody(+key.slice(5)):key.startsWith('geology:')&&ghostGeology(+key.slice(8))}),sidebar:panel,active:()=>!measuring,actions:isolationActions,onOpen:()=>{inspecting=true;panelsOn=true;applyPanels();pickedFaint();},onClose:()=>{inspecting=false;applyPanels();pickedFaint();}});
+// The pointer resting on a faint deposit body names it (hoveredBody), checked at most every
+// HOVER_MS while no button is held.
+const HOVER_MS=150;let hoverTimer: number | null=null;
+if(S.bodies.some((_,i)=>barrenFirst(i)))canvas.addEventListener('pointermove',e=>{if(e.buttons||hoverTimer!==null||!inspector)return;const x=e.clientX,y=e.clientY;
+ hoverTimer=setTimeout(()=>{hoverTimer=null;if(!inspector||!currentMvp||contextLost)return;const entry=inspector.pick(x,y,key=>key.startsWith('body:')&&faintBody(+key.slice(5)));
+  const index=entry?+entry.key.slice(5):-1;if(index!==hoveredBody){hoveredBody=index;draw();}},HOVER_MS);});
 renderPartsTable();applyPanels();
 openingView();
 // A recorded turn, pan or zoom is replayed with the numbers and points it was made with.

@@ -1,24 +1,37 @@
-"""The deposit-hypothesis bodies glow (the owner's request of 24 November 2026): every body shown
-when the page opens, each in its leading deposit model's colour, the stronger its evidence the
-brighter its glow and halo, none for evidence below 3 or for a body barren ground leads."""
+"""The deposit-hypothesis bodies glow (the owner's requests of 24 and 30 November 2026): every body
+shown when the page opens, each in its leading deposit model's colour, glowing in one white as
+strongly as that model's Bayes factor against barren ground, none below 3; a body whose run
+ranks barren ground first is drawn faint in its model's colour and glows by the same rule."""
 
 from __future__ import annotations
 
 import numpy as np
 
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
+from mining_pipeline.core.interpretation.deposit_bands import evidence_band, glow_band
 from mining_pipeline.products import color_ramps
 from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import ground_image
-from mining_pipeline.products.scene_deposits import body_colour, evidence_band
+from mining_pipeline.products.scene_deposits import FAINT_ALPHA, body_colour
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
-from tests.test_scene_opening import _licence, _terrain
 
-#: Each body's leading deposit model's Bayes factor against barren ground, whether its run ranks
-#: barren ground first, and where it lies, one beside the other under flat ground.
-BODIES = [(180.0, False), (58.0, False), (9.5, False), (1.8, False), (40.0, True)]
-RADIUS = 70.0
+#: Each body's leading deposit model, its Bayes factor against barren ground and whether its run
+#: ranks barren ground first, one beside the other under flat ground: very strong, strong,
+#: positive and weak evidence drawn solid; positive and weak evidence drawn faint, barren ground
+#: first; and intrusion-related gold's pale yellow with very strong evidence.
+BODIES = [
+    ("porphyry_cu_mo", 180.0, False),
+    ("porphyry_cu_mo", 58.0, False),
+    ("porphyry_cu_mo", 9.5, False),
+    ("porphyry_cu_mo", 1.8, False),
+    ("porphyry_cu_mo", 9.5, True),
+    ("porphyry_cu_mo", 1.8, True),
+    ("intrusion_related_gold", 180.0, False),
+]
+RADIUS = 60.0
+SPACING = 240.0
+FIRST = -720.0
 DEPTH = -120.0
 
 
@@ -35,19 +48,22 @@ def _sphere(centre, radius, n=24):
     return np.asarray(centre) + radius * points, np.array(faces)
 
 
-def _model(factor: float, barren: bool) -> dict:
+def _model(model: str, factor: float, barren: bool) -> dict:
     return {
         "rank": 2 if barren else 1,
-        "model": "porphyry_cu_mo",
-        "label": "Porphyry Cu-Mo(-Au) stockwork",
+        "model": model,
+        "label": "Intrusion-related gold (reduced)" if model == "intrusion_related_gold" else
+        "Porphyry Cu-Mo(-Au) stockwork",
         "barren": False,
         "bayes_factor_vs_barren": factor,
         "factor_text": f"{factor:g}",
         "relative_weight": 0.2 if barren else 0.7,
-    }
+    }  # fmt: skip
 
 
 def _scene() -> dict:
+    from tests.test_scene_opening import _licence, _terrain
+
     scene = _licence()
     _terrain(scene)
     rgba = np.zeros((10, 20, 4), np.uint8)
@@ -55,23 +71,24 @@ def _scene() -> dict:
     scene["surfaces"] = [{"name": "Ground", "extent": [-1000, -500, 1000, 500], **ground_image(rgba, (-1000, -500, 1000, 500), kind=ImageKind.PICTURE)}]  # fmt: skip
     scene["ground_opacity_over_solids"] = 0.3
     base, bodies = scene["bodies"][0], []
-    for k, (factor, barren) in enumerate(BODIES):
-        barren_model = {**_model(1.0, False), "model": "barren_lithology", "label": "Barren rock unit", "barren": True, "rank": 1 if barren else 2}  # fmt: skip
-        leading = _model(factor, barren)
+    for k, (model, factor, barren) in enumerate(BODIES):
+        barren_model = {**_model(model, 1.0, False), "model": "barren_lithology", "label": "Barren rock unit", "barren": True, "rank": 1 if barren else 2}  # fmt: skip
+        leading = _model(model, factor, barren)
         deposit = {
             "run": "hypotheses", "target": f"mag B{k}", "body": f"B{k}", "area": None,
             "rank": k + 1, "ranked": len(BODIES), "method": "magnetic", "model": "mag: model",
             "level": 0.01, "unit": "SI", "level_basis": "P90", "cells": 10, "cell_m": 25.0,
             "volume_m3": 1.0e6, "depth_from_m": 50.0, "depth_to_m": 190.0,
-            "evidence": evidence_band(factor, barren), "leading": leading,
-            "top": barren_model if barren else leading, "barren_weight": 0.25,
-            "models": [leading, barren_model],
+            "evidence": evidence_band(factor, barren), "glow": glow_band(factor),
+            "barren_first": barren, **({"faint_alpha": FAINT_ALPHA} if barren else {}),
+            "leading": leading, "top": barren_model if barren else leading,
+            "barren_weight": 0.68 if barren else 0.25, "models": [leading, barren_model],
         }  # fmt: skip
-        points, faces = _sphere((-700.0 + 350.0 * k, 0.0, DEPTH), RADIUS)
+        points, faces = _sphere((FIRST + SPACING * k, 0.0, DEPTH), RADIUS)
         bodies.append({
             **{key: value for key, value in base.items() if key not in ("vertices", "faces")},
             "name": f"B{k}", "node_id": f"deposit:{k}", "quantity": "deposit_body",
-            "level_kind": "absolute", "colour": list(body_colour("porphyry_cu_mo", barren)),
+            "level_kind": "absolute", "colour": list(body_colour(model)),
             "visible_default": True, "leading": True, "scope": "Deposit hypotheses: hypotheses",
             "scope_method": "deposit hypotheses", "deposit": deposit,
             **encode_display_surface(points, faces),
@@ -85,53 +102,107 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  const done=()=>{const out=document.createElement('pre');out.id='glow';out.textContent=JSON.stringify(result);document.body.append(out);};
  const wait=()=>{try{const ground=surfaces[surfaceIndex];if(!ground||ground.status!=='ready'){draw();setTimeout(wait,20);return;}
-  showGround=showFloor=false;camera.orient(0,0);camera.frame([0-O[0],0-O[1],(__DEPTH__-O[2])*vexag],900);
-  result.opened=S.bodies.map((_,i)=>visible[i]);
+  showGround=showFloor=false;camera.orient(0,0);camera.frame([0-O[0],0-O[1],(__DEPTH__-O[2])*vexag],1000);
+  result.opened=S.bodies.map((_,i)=>visible[i]);result.opacity=S.bodies.map((_,i)=>bodyOpacity(i));
   result.ticks=[...document.querySelectorAll('#layers-deposits input[data-i]')].map(t=>t.checked);
-  // How much each body's halo brightens a ring of the screen just outside its silhouette (the
-  // picture with the bodies shown less the picture with them hidden), and how bright the body is
-  // drawn over its disc.
+  // How much each body's halo brightens a ring of the screen just outside its silhouette, per
+  // channel (the picture with the bodies shown less the picture with them hidden), and the
+  // body's colour at its centre and near its silhouette.
   const read=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
-   const at=(x,y)=>{const i=4*((canvas.height-1-Math.round(y))*canvas.width+Math.round(x));return data[i]+data[i+1]+data[i+2];};
-   const around=(c,r)=>{let sum=0;for(let k=0;k<12;k++){const a=k*Math.PI/6;sum+=at(c.x+r*Math.cos(a),c.y+r*Math.sin(a));}return sum/12;};
-   return S.bodies.map((_,i)=>{const x=-700+350*i,c=project(x,0,__DEPTH__),edge=project(x+__RADIUS__,0,__DEPTH__),r=Math.hypot(edge.x-c.x,edge.y-c.y);
-    return {ring:around(c,r+5),disc:(at(c.x,c.y)+around(c,0.35*r)+around(c,0.7*r)+around(c,0.9*r))/4};});};
+   const at=(x,y)=>{const i=4*((canvas.height-1-Math.round(y))*canvas.width+Math.round(x));return [data[i],data[i+1],data[i+2]];};
+   const mean=(points)=>[0,1,2].map(c=>points.reduce((s,p)=>s+p[c],0)/points.length);
+   const around=(c,r)=>mean([...Array(12).keys()].map(k=>{const a=k*Math.PI/6;return at(c.x+r*Math.cos(a),c.y+r*Math.sin(a));}));
+   return S.bodies.map((_,i)=>{const x=__FIRST__+__SPACING__*i,c=project(x,0,__DEPTH__),edge=project(x+__RADIUS__,0,__DEPTH__),r=Math.hypot(edge.x-c.x,edge.y-c.y);
+    return {ring:around(c,r+5),centre:mean([at(c.x,c.y),around(c,0.25*r)]),rim:around(c,0.93*r)};});};
   const shown=read();S.bodies.forEach((_,i)=>{visible[i]=false;});const hidden=read();S.bodies.forEach((_,i)=>{visible[i]=true;});
-  result.ring=shown.map((s,i)=>s.ring-hidden[i].ring);result.disc=shown.map(s=>s.disc);
+  result.ring=shown.map((s,i)=>s.ring.map((v,c)=>v-hidden[i].ring[c]));result.centre=shown.map(s=>s.centre);result.rim=shown.map(s=>s.rim);
   updateLegend();result.legend=document.getElementById('legend-layers').textContent;
-  result.swatches=[...document.querySelectorAll('#legend-layers .sw')].map(s=>s.className);
+  result.swatches=[...document.querySelectorAll('#legend-layers .sw')].map(s=>[s.className,s.style.getPropertyValue('--glow')]);
   result.glError=gl.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  done();};
  wait();
 },300));
-""".replace("__DEPTH__", str(DEPTH)).replace("__RADIUS__", str(RADIUS))
+"""
+for name, value in (("DEPTH", DEPTH), ("RADIUS", RADIUS), ("FIRST", FIRST), ("SPACING", SPACING)):
+    GLOW = GLOW.replace(f"__{name}__", str(value))
 
 
-def test_every_body_opens_shown_and_glows_by_its_evidence(tmp_path):
+def test_every_body_glows_one_white_by_its_evidence_in_its_own_colour(tmp_path):
     browser = require_browser("the deposit bodies' glow")
     page = before_first_draw(render_scene_html(_scene()), GLOW)
-    result = browser_result(browser, tmp_path, page, "glow", window="1200,800", budget_ms=6000)
-    assert "error" not in result and result["glError"] == 0, result
+    result = browser_result(browser, tmp_path, page, "glow", window="1400,800", budget_ms=6000)
+    assert "error" not in result, result
+    assert result["glError"] == 0
     assert all(result["opened"]) and result["ticks"] == [True] * len(BODIES), result
-    very_strong, strong, positive, weak, barren = result["ring"]
-    # The halo: brightest for very strong evidence, then strong, then positive; none below 3
-    # and none where barren ground leads.
-    assert very_strong > strong > positive > 30, result["ring"]
-    assert abs(weak) <= 6 and abs(barren) <= 6, result["ring"]
-    # The body itself: the stronger its evidence the brighter it is drawn, a body that glows
-    # brighter than one drawn matte; barren ground's the dimmest of all.
-    disc = result["disc"]
-    assert disc[0] > disc[1] > disc[2] > disc[3] > disc[4], disc
-    # The legend names the model shown, the bodies barren ground leads and the glow's bands, the
-    # model's swatch glowing.
+    # Solid bodies whose run ranks a deposit model first; faint ones barren ground leads.
+    assert result["opacity"] == [1, 1, 1, 1, FAINT_ALPHA, FAINT_ALPHA, 1]
+    ring = np.array(result["ring"])
+    very_strong, strong, positive, weak, faint_glowing, faint_matte, gold = ring.sum(axis=1)
+    # The halo: brightest for very strong evidence, then strong, then positive; none below 3;
+    # a faint body glows by its factor alone, the one below 3 not at all.
+    assert very_strong > strong > positive > 30, ring
+    assert abs(weak) <= 6 and abs(faint_matte) <= 6, ring
+    assert faint_glowing > 30, ring
+    # The halo is one neutral white on every body: its three channels rise alike, though the body
+    # is orange (whose own glow was orange before 30 November 2026).
+    for halo in ring[[0, 1, 2, 4, 6]]:
+        assert halo.min() > 0.8 * halo.max(), ring
+    # Intrusion-related gold's pale yellow body keeps a white halo outside it as strong as the
+    # porphyry's of the same band.
+    assert gold > 0.8 * very_strong, ring
+    # The body's fill stays its deposit model's colour where it faces the eye, seen through the
+    # ground's 30 %: the porphyry's orange (its green about half its red, its blue near none), as
+    # bright whatever its band, and gold's pale yellow (red and green over blue).
+    centre, rim = np.array(result["centre"]), np.array(result["rim"])
+    red, green, _ = color_ramps.hex_to_rgb(color_ramps.DEPOSIT_MODEL_COLOURS["porphyry_cu_mo"])
+    for k in (0, 1, 2):
+        r, g, b = centre[k]
+        assert r > g > b and b < 0.3 * r and abs(g / r - green / red) < 0.12, (k, centre[k])
+    assert np.ptp(centre[[0, 1, 2], 0]) < 8, centre
+    assert centre[6][2] < 0.85 * min(centre[6][0], centre[6][1]), centre[6]
+    # Toward its silhouette a glowing body turns whiter (its blue rises toward its red), the more
+    # so the stronger its evidence; a body below 3 keeps its colour.
+    whiter = rim[:, 2] - centre[:, 2]
+    assert whiter[0] > whiter[1] > whiter[2] > 20, whiter
+    # The legend: the deposit types, the white glow by band and the faint bodies.
     for words in (
-        "Deposit-hypothesis bodies (5)",
-        "Porphyry Cu-Mo(-Au) stockwork (4)",
-        "Barren ground ranked first: dim grey, no glow (1)",
+        "Deposit-hypothesis bodies (7)",
+        "Deposit type (colour)",
+        "Porphyry Cu-Mo(-Au) stockwork (6)",
+        "Intrusion-related gold (reduced) (1)",
+        "Evidence (white glow)",
+        "very strong, a Bayes factor above 150: brightest glow (2)",
+        "positive, a Bayes factor of 3 to 20: faint glow (2)",
+        "below 3: no glow (2)",
         "Kass and Raftery, 1995",
-        "brightest above 150 (very strong)",
+        "Barren more likely (faint)",
+        "Barren ground ranked first, drawn faint: 2, 1 of them glowing",
     ):
         assert words in result["legend"], (words, result["legend"])
-    assert "sw glow" in result["swatches"], result["swatches"]
-    assert color_ramps.DEPOSIT_MODEL_COLOURS["porphyry_cu_mo"]
+    glows = [glow for kind, glow in result["swatches"] if "glow" in kind.split()]
+    assert glows and all(glow.startswith("rgba(255, 255, 255,") or glow.startswith("rgba(255,255,255,") for glow in glows), result["swatches"]  # fmt: skip
+
+
+def test_the_bodies_their_legend_and_details_read_in_mongolian(tmp_path):
+    """Every word the page shows of the bodies, solid and faint, their legend's three groups, their
+    labels and their details has its Mongolian; only the data names stay as recorded."""
+
+    from tests.test_scene_language import _mongolian
+
+    scene = _scene()
+    page = tmp_path / "glow.html"
+    page.write_text(render_scene_html(scene), encoding="utf-8")
+    # The fixture's own names: its project, run, ground image, model and bodies.
+    data = {
+        scene["project"],
+        scene["run_id"],
+        scene["status"],
+        "Ground",
+        "hypotheses",
+        "mag: model",
+    }
+    data |= {f"B{k}" for k in range(len(BODIES))}
+    result = _mongolian(tmp_path, page, data)
+    assert "error" not in result, result
+    assert result["leftovers"] == [], result["leftovers"]

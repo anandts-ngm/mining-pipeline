@@ -17,11 +17,17 @@ const SceneInspection = (() => {
     const CLASS_NAMES: Record<string, string> = {chargeable_conductive:"Chargeable, conductive",chargeable_resistive:"Chargeable, resistive"};
     // A shell's certain core and widest extent are named by their shell and what they are.
     const CERTAINTY_NAMES: Record<string, string> = {core:"certain core, every member",widest:"widest extent, any member"};
+    // Whether a body's run ranks barren ground above every deposit model (a page written before
+    // 30 November 2026 says so by its evidence alone).
+    function barrenFirst(deposit: SceneDeposit): boolean { return deposit.barren_first ?? deposit.evidence === "barren"; }
+    const weightPercent = (weight: number | null | undefined) => finite(weight) ? `${Math.round(100 * weight)}%` : "?";
     // A body a deposit-hypotheses run ranked: its rank in its area, its id, its leading deposit
-    // model and that model's relative weight.
+    // model and that model's relative weight; barren ground and its weight first where the run
+    // ranks it first.
     function depositName(deposit: SceneDeposit): string {
-        const lead = deposit.leading;
-        return `#${deposit.rank} ${deposit.body} · ${lead ? `${say(lead.label)} · ${format("weight {0}", lead.relative_weight.toFixed(2))}` : say("no deposit model ranked")}`;
+        const lead = deposit.leading, model = lead ? `${say(lead.label)} · ${format("weight {0}", lead.relative_weight.toFixed(2))}` : say("no deposit model ranked");
+        if (barrenFirst(deposit) && finite(deposit.barren_weight)) return `#${deposit.rank} ${deposit.body} · ${format("barren ground first, weight {0}", deposit.barren_weight.toFixed(2))} · ${format("next {0}", model)}`;
+        return `#${deposit.rank} ${deposit.body} · ${model}`;
     }
     // The short name of each deposit model of the catalogue (config/methodology/deposit_models.json,
     // by its key), which a body's label in the scene carries: the catalogue's full name is a
@@ -33,10 +39,13 @@ const SceneInspection = (() => {
         epithermal_ag_au: "Epithermal Ag-Au", greisen: "Greisen Sn-W", intrusion_related_gold: "Intrusion-related Au",
         cu_zn_vms: "Cu-Zn VMS", pyritic_silicified_replacement: "Pyritic replacement", barren_lithology: "Barren rock",
     };
-    /** A body's label in the scene: its rank in its area and its leading deposit model's short name. */
+    /** A body's label in the scene: its rank in its area, its leading deposit model's short name
+        and that model's weight as a percentage; barren and barren ground's weight first, the
+        model next, where its run ranks barren ground first. */
     function depositLabel(deposit: SceneDeposit): string {
-        const lead = deposit.leading;
-        return `#${deposit.rank} ${lead ? say(SHORT_MODEL_NAMES[lead.model] ?? lead.label) : say("no deposit model ranked")}`;
+        const lead = deposit.leading, short = lead ? say(SHORT_MODEL_NAMES[lead.model] ?? lead.label) : say("no deposit model ranked");
+        if (barrenFirst(deposit)) return `#${deposit.rank} ${format("barren {0} ({1} next)", weightPercent(deposit.barren_weight), short)}`;
+        return `#${deposit.rank} ${short}${lead ? ` · ${weightPercent(lead.relative_weight)}` : ""}`;
     }
     function shellName(body: SceneBody): string {
         const key = String(body.quantity || "").toLowerCase();
@@ -207,7 +216,16 @@ const SceneInspection = (() => {
         rows.push(["Expected target", format("{0} m, P10–P90 {1}–{2} m", number(t.expected_target_m), number(t.target_m_p10, 0), number(t.target_m_p90, 0))],
             ["Share crossing target", fraction(t.crossing_fraction)], ["Steepest ground", number(t.slope_max_deg, 0, "°")]);
         const runs: DetailRow[] = [["Drill run", t.run], ["Design", t.design_id]];
-        return {title: t.id, subtitle: kind === "target" ? "Proposed trench" : "Proposed trench: not a target", rows, sections: [{title: "Runs", rows: runs}]};
+        // The channel the view cuts, as its design states it; a page written before 30 November
+        // 2026 drew the trench as a line and records none.
+        const drawn: DetailRow[] = [["Status", say("Planned, not dug")]];
+        if (finite(t.depth_m) && finite(t.floor_width_m) && finite(t.top_width_m)) {
+            drawn.push(["Trench and stepped trench", format("{0} m deep, {1} m wide at the floor and {2} m at the ground", number(t.depth_m, 2), number(t.floor_width_m, 2), number(t.top_width_m, 2))]);
+            if (finite(t.pit_width_m) && finite(t.pit_depth_m)) drawn.push(["Pits", format("{0} m square, {1} m deep", number(t.pit_width_m, 2), number(t.pit_depth_m, 2))]);
+            drawn.push(["Drawn", say("Cut into the ground at the design's dimensions, in one colour; a dashed line where nothing is dug")]);
+            if (t.source) drawn.push(["Dimensions from", say(t.source)]);
+        }
+        return {title: t.id, subtitle: kind === "target" ? "Proposed trench" : "Proposed trench: not a target", rows: [...drawn, ...rows], sections: [{title: "Runs", rows: runs}]};
     }
     function drillDetails(hole: SceneDrillhole, epsg: number | null | undefined): Details {
         if (hole.proposal) return proposalDetails(hole, epsg);
@@ -292,9 +310,10 @@ const SceneInspection = (() => {
         return {title: shellName(body), subtitle: "Magnetic and chargeable coincidence", rows,
             sections: [{title: "Magnetic body", open: true, rows: side(magnetic, 4)}, {title: "Chargeable body", open: true, rows: side(chargeable, 2)}, {title: "Location", rows: location}]};
     }
-    // What a deposit-hypothesis body's band of evidence says, and how the view draws it.
+    // What a deposit-hypothesis body's band of evidence says, and how the view glows it (barren
+    // ground ranked first is the band a page written before 30 November 2026 records).
     const EVIDENCE_WORDS: Record<string, string> = {
-        barren: "barren ground ranked first: dim grey, no glow",
+        barren: "barren ground ranked first: drawn faint",
         weak: "a Bayes factor below 3, not worth more than a bare mention: no glow",
         positive: "positive, a Bayes factor of 3 to 20: faint glow",
         strong: "strong, a Bayes factor of 20 to 150: bright glow",
@@ -312,7 +331,11 @@ const SceneInspection = (() => {
         if (lead) rows.push(["Bayes factor against barren ground", lead.factor_text], ["Relative weight", lead.relative_weight.toFixed(2)]);
         if (d.top) rows.push(["Ranked first", say(d.top.label)]);
         rows.push(["Barren ground's relative weight", finite(d.barren_weight) ? d.barren_weight.toFixed(2) : say("Unknown")]);
-        if (d.evidence) rows.push(["Evidence (Kass and Raftery, 1995)", say(EVIDENCE_WORDS[d.evidence])]);
+        const band = d.glow ?? d.evidence;
+        if (band) rows.push(["Evidence (Kass and Raftery, 1995)", say(EVIDENCE_WORDS[band])]);
+        rows.push(["Drawn", say(barrenFirst(d)
+            ? "Faint, in its leading deposit model's colour: its run ranks barren ground above every deposit model, so barren ground is the likelier; it glows by its Bayes factor all the same. Draw the faint bodies solid, in the tree, draws it solid."
+            : "Solid, in its leading deposit model's colour, which its run ranks above barren ground.")]);
         const ranking: DetailSection = {title: "Deposit models", open: true, table: {
             columns: [["rank", "Rank"], ["model", "Model"], ["factor", "Bayes factor against barren ground"], ["weight", "Relative weight"]],
             records: d.models.map(item => ({rank: item.rank, model: say(item.label), factor: item.barren ? say("reference (1)") : item.factor_text, weight: item.relative_weight.toFixed(2)}))}};
@@ -323,7 +346,8 @@ const SceneInspection = (() => {
         for (const [key, label] of [["decision_use", "Decision use"], ["decision_basis", "Decision basis"]] as const) if (body[key]) source.push([label, body[key]]);
         const location: DetailRow[] = [["CRS", `EPSG:${epsg}`]];
         if (bounds) for (let a = 0; a < 3; a++) location.push([["Easting", "Northing", "Elevation"][a], `${number(bounds[a], 1)}–${number(bounds[a + 3], 1)} m`]);
-        return {title: `${d.body} · ${lead ? say(lead.label) : say("no deposit model ranked")}`, subtitle: "Deposit-hypothesis body", rows,
+        const named = lead ? say(lead.label) : say("no deposit model ranked");
+        return {title: `${d.body} · ${barrenFirst(d) ? format("barren ({0} next)", named) : named}`, subtitle: "Deposit-hypothesis body", rows,
             sections: [ranking, {title: "Drawn from", open: true, rows: source}, {title: "Runs", rows: [["Deposit-hypotheses run", d.run], ["Target", d.target]]}, {title: "Location", rows: location}]};
     }
     function bodyDetails(body: SceneBody,epsg: number | null | undefined,part: SceneBodyPart | null=null,bounds: number[] | null=null): Details {
@@ -445,7 +469,10 @@ const SceneInspection = (() => {
         }, true));
         options.parts.forEach((part, i) => keys.set(`part:${i}`, {key: `part:${i}`, shown: () => state().visible[part.body], details: () => bodyDetails(scene.bodies[part.body], scene.epsg, part.p)}));
         // A dug trench is a few metres across, so it is picked before what lies around it.
-        for (const trench of options.trenches || []) add(`trench:${trench.index}`, trench.mesh, trench.shown, () => trenchDetails(scene.textured![trench.index].trench!, scene.epsg), true);
+        for (const trench of options.trenches || []) add(`trench:${trench.index}`, trench.mesh, trench.shown, () => {
+            const record = scene.textured![trench.index].trench!;
+            return record.proposed ? proposedTrenchDetails(record.proposed) : trenchDetails(record, scene.epsg);
+        }, true);
         const staticEntries=entries.slice(1),staticKeys=new Map(keys);
         let overlayMeshes=overlayBufs.slice(),intervalItems: DrillPick[]=[];
         function refreshEntries(){
@@ -657,5 +684,5 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit: SceneDeposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return {drillDetails, historicalDetails, bodyDetails, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, depositLabel, depositSource, SHORT_MODEL_NAMES, TIER_TAGS, TIER_KEYS, install};
+    return {drillDetails, historicalDetails, bodyDetails, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, TIER_TAGS, TIER_KEYS, install};
 })();

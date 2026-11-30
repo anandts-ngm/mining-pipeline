@@ -16,6 +16,7 @@ from shapely.geometry import box
 
 from mining_pipeline.core.datasets.values import as_float
 from mining_pipeline.core.drilling.body_holes import (
+    BARREN_LISTED,
     NO_COLLAR,
     NOT_GLOWING,
     NOT_IN_GROUND,
@@ -34,7 +35,7 @@ from mining_pipeline.core.drilling.hole_tiers import (
     TIERS,
     tier_of,
 )
-from mining_pipeline.core.interpretation.deposit_bands import evidence_band, glows
+from mining_pipeline.core.interpretation.deposit_bands import aimed_at, evidence_band, glows_in_view
 from mining_pipeline.core.interpretation.target_model import target_regions
 from tests.helpers import deposit_runs
 from tests.test_hole_tiers import GRID, GROUND, SPEC, _model, _terrain
@@ -377,16 +378,23 @@ def test_the_view_and_the_calculation_read_one_glow_rule():
         "strong",
         "very strong",
     ]
-    assert not glows(evidence_band(58.0, True)) and not glows(evidence_band(2.0, False))
+    # A hole aims only at a body whose run ranks a deposit model first, its factor 3 or more;
+    # the view glows a body by its factor alone, whatever its run ranks first.
+    assert not aimed_at(evidence_band(58.0, True)) and not aimed_at(evidence_band(2.0, False))
+    assert aimed_at(evidence_band(3.0, False)) and glows_in_view(58.0) and not glows_in_view(2.9)
     ordered = brightest_first(
         [
             _body("a", 4.0, "positive", 2),
             _body("b", 2.0, "weak"),
             _body("c", 47.0, "strong"),
             _body("d", 4.0, "positive", 1),
+            _body("e", 58.0, "barren"),
         ]
     )
-    assert [body.target for body in ordered] == ["c", "d", "a", "b"]
+    # A body barren ground leads glows faint in the view, but comes after every body a hole aims
+    # at, however strong its factor.
+    assert [body.target for body in ordered] == ["c", "d", "a", "e", "b"]
+    assert ordered[3].glows and not ordered[3].aimed
 
 
 def test_a_body_is_tested_best_by_the_design_running_furthest_through_it():
@@ -400,3 +408,23 @@ def test_a_body_is_tested_best_by_the_design_running_furthest_through_it():
         }
     )
     assert rank_body_designs(table).design_id.tolist() == ["w", "z", "y", "x"]
+
+
+def test_a_body_barren_ground_leads_is_listed_not_drilled_however_it_glows():
+    """A body whose run ranks barren ground first glows faint in the 3-D view where its leading
+    factor is 3 or more: the record says it glows and that no hole aims at it, and the run's note
+    lists it as not drilled; with no body a hole aims at, the note says no hole is proposed."""
+
+    import pandas as pd
+
+    from mining_pipeline.engine.workflows.drill_body_holes import _why
+
+    faint = _body("e", 9.5, "barren")
+    record = faint.record()
+    assert record["glows"] is True and record["aimed_at"] is False and record["band"] == "barren"
+    note = _why("run1", "North", [faint, _body("b", 2.0, "weak")], pd.DataFrame(), [record])
+    assert note.startswith("No deposit-body hole: no body of run1 in North is drawn solid")
+    assert note.endswith(
+        "Bodies that glow faint, their run ranking barren ground first, are listed, not drilled: e."
+    )
+    assert BARREN_LISTED == "barren ranked first: listed, not drilled"

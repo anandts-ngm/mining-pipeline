@@ -46,7 +46,9 @@ __all__ = [
     "NO_ZONE",
     "ONE_CHAINAGE_NOTE",
     "UNLOGGED_COLOUR",
+    "channel_layer",
     "channel_mesh",
+    "cut_channel",
     "footprint",
     "historical_layers",
     "lithology_colours",
@@ -218,16 +220,18 @@ def _frame(line):
     return at
 
 
-def _channel(name, line, terrain, *, span, marks, dimensions, wall, floor):
+def cut_channel(name, line, terrain, *, span, marks, dimensions, wall, floor, batter=0.0):
     """The walls, floor and end walls of a channel along ``line`` over the chainage ``span``
     (first, last), as points, triangles and each vertex's class index, with its segments
     (from, to, middle, depth, width), its stations and its frame (:func:`_frame`).
 
     Stations lie at every chainage of ``marks``, every bend of the line and at most
     ``STATION_STEP_M`` apart, so the walls follow the ground the page draws between its nodes.
-    ``dimensions(middle)`` gives a segment's depth and width, ``wall(middle, side)`` the class
-    of its ``left`` or ``right`` wall, and ``floor`` the class of the floor and the end walls. A
-    wall's top is the ground at the wall, its foot the depth below it; every face winds so that
+    ``dimensions(middle)`` gives a segment's depth and its width at the ground, ``wall(middle,
+    side)`` the class of its ``left`` or ``right`` wall, and ``floor`` the class of the floor and
+    the end walls. A wall's top is the ground at the wall, its foot the depth below it and
+    ``batter`` metres in toward the centre-line for each metre of depth (a sloped wall; the
+    floor is then the width less twice that), the end walls upright; every face winds so that
     its front faces into the channel, which the page draws alone."""
 
     from shapely.geometry import Point
@@ -265,6 +269,10 @@ def _channel(name, line, terrain, *, span, marks, dimensions, wall, floor):
         # Every bend is a station, so a segment lies on one leg and its middle gives its side.
         left = frame(middle)[1]
         feet = corners_3d[index] - np.array([0.0, 0.0, depth])
+        if batter:
+            inset = batter * depth * np.r_[left, 0.0]
+            feet[0] -= inset
+            feet[1] += inset
         for side_index, side, name_ in ((0, 1.0, "left"), (1, -1.0, "right")):
             top_a, top_b = corners_3d[index, side_index]
             _quad(
@@ -353,7 +361,7 @@ def channel_mesh(trench, terrain, *, depth_m: float, width_m: float, classes: di
         row = _covering(lithology, middle, side)
         return classes[str(row["code"])] if row is not None else classes["unlogged"]
 
-    channel = _channel(
+    channel = cut_channel(
         trench.trench_id,
         trench.line,
         terrain,
@@ -596,7 +604,7 @@ def trench_layers(
             if one_chainage
             else _record(trench, used, planes, **dimensions)
         )
-        layer = _layer(trench.trench_id, points, faces, swatch, table)
+        layer = channel_layer(trench.trench_id, points, faces, swatch, table)
         layer.update({"category": "drilling", "trench": record, **({"area": area} if area else {})})
         layers.append(layer)
         fact = {
@@ -677,7 +685,7 @@ def historical_layers(
             return index[str(row["code"])] if row is not None else index["unlogged"]
 
         try:
-            points, faces, swatch, *_ = _channel(
+            points, faces, swatch, *_ = cut_channel(
                 name,
                 line,
                 terrain,
@@ -736,7 +744,7 @@ def historical_layers(
             ],
             "footprint": footprint(line, (0.0, length), width / 2),
         }
-        layer = _layer(name, points, faces, np.asarray(swatch), table)
+        layer = channel_layer(name, points, faces, np.asarray(swatch), table)
         layer.update({"category": "drilling", "trench": record, **({"area": area} if area else {})})
         layers.append(layer)
         facts.append(
@@ -765,9 +773,12 @@ def _stated(value: float | None, default: float) -> dict[str, Any]:
     return {"recorded_m": None, "default_m": default, "defaulted_share": 1.0}
 
 
-def _layer(name: str, points, faces, swatch, table: list[dict[str, Any]]) -> dict:
+def channel_layer(
+    name: str, points, faces, swatch, table: list[dict[str, Any]], group: str | None = None
+) -> dict:
     """A trench's mesh as a textured mesh painted by its class ``table``, each class one
-    swatch of a one-pixel strip, drawn by nearest pixel so no class blends into another."""
+    swatch of a one-pixel strip, drawn by nearest pixel so no class blends into another; the
+    page lists it under ``group``, its own name where none is given."""
 
     from mining_pipeline.products.scene_compose import textured_mesh
 
@@ -783,7 +794,7 @@ def _layer(name: str, points, faces, swatch, table: list[dict[str, Any]]) -> dic
     uv = np.c_[(swatch + 0.5) / len(table), np.full(len(swatch), 0.5)]
     return textured_mesh(
         name,
-        name,
+        group or name,
         points,
         faces,
         uv,

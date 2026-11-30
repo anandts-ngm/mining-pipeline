@@ -424,12 +424,17 @@ def drawn_surface(body: dict) -> dict:
 #: red high it sits under on the TMI and RTP maps, and their sections and slices are drawn in the
 #: same rainbow. Susceptibility steps from vermilion (0.01 SI) to crimson (0.05 SI), 18.7 CIEDE2000
 #: apart, so nested shells read hotter inwards as a map's highs do (the owner's choice of 19 November
-#: 2026; red and a red 7.5 from it before). The rainbow's orange would read hotter still but lies
-#: 4-9 from the chargeability shells' orange, so a magnetic body would pass for a chargeable one;
-#: vermilion keeps 21.7 from them. Magnetisation amplitude takes the magenta side, so
+#: 2026; red and a red 7.5 from it before). Magnetisation amplitude takes the magenta side, so
 #: the two stay apart at the same level even where a reader cannot see the amplitude's stripes
-#: (``SHELL_PATTERNS``, QGIS). Chargeability keeps to the yellow end of its palette, away from
-#: both. A joint IP model's conductors are drawn
+#: (``SHELL_PATTERNS``, QGIS). Every chargeability shell is one of the anomalous yellows at the
+#: top of its palette, the yellows the IP sections draw their strongest chargeability in (the
+#: owner's request of 30 November 2026; orange to yellow by level before): the highest level, and
+#: a percentile pair's core, the palette's top (#f0f921), the next 0.94 (#f8e025, 8.2 CIEDE2000
+#: below it) and the lowest 0.88 (#fdc727, 9.3 below that). Plasma holds no paler yellow than its
+#: top: below it the yellows turn golden. Each lies 39.8 or more from the vermilion. A joint IP
+#: model's resistors' brightest cores (0.88 and 0.92 of viridis) lie 11 and 7 from the top, as
+#: they lay near the chargeability's bright end before; they are listed and named as resistors.
+#: A joint IP model's conductors are drawn
 #: on the resistivity palette (viridis), where low resistivity is dark: the more conductive core
 #: is the darker violet, its halo the blue above it, both well away from the yellow chargeability
 #: shells beside them. Its resistors mirror them at the bright end of the same palette: the more
@@ -437,7 +442,7 @@ def drawn_surface(body: dict) -> dict:
 SHELL_POSITIONS: dict[str, tuple[tuple[float, float], tuple[float, ...]]] = {
     "susceptibility": ((0.8, 0.9), (0.8, 0.9, 0.92)),
     "mvi_amplitude": ((0.95, 1.0), (0.95, 0.975, 1.0)),
-    "chargeability": ((0.8, 0.94), (0.88, 0.76, 0.98)),
+    "chargeability": ((0.94, 1.0), (0.88, 0.94, 1.0)),
     "conductivity": ((0.3, 0.12), (0.24, 0.16, 0.08)),
     "resistivity": ((0.7, 0.88), (0.76, 0.84, 0.92)),
     # The chargeable ground split by the resistivity is chargeable ground, so it is drawn on the

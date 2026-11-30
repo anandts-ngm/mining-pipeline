@@ -183,10 +183,17 @@ type SceneDeposit = {
     /** Its rank among the bodies of its area, by its leading deposit model's Bayes factor. */
     rank: number;
     ranked: number;
-    /** The band of evidence its leading deposit model's Bayes factor against barren ground falls
-        in (scene_deposits.evidence_band), which sets its glow: ``barren`` where the run ranks
-        barren ground first, ``weak`` below 3. */
+    /** Its band as the deposit-body holes read it (deposit_bands.evidence_band): ``barren`` where
+        the run ranks barren ground first, else the band of its leading deposit model's Bayes
+        factor against barren ground, ``weak`` below 3. */
     evidence?: 'barren' | 'weak' | 'positive' | 'strong' | 'very strong';
+    /** The band its leading deposit model's Bayes factor against barren ground falls in whatever
+        its run ranks first (deposit_bands.glow_band), which sets its white glow; a page written
+        before 30 November 2026 has none, and glows by ``evidence``. */
+    glow?: 'weak' | 'positive' | 'strong' | 'very strong';
+    /** Its run ranks barren ground above every deposit model: drawn faint, at ``faint_alpha``. */
+    barren_first?: boolean;
+    faint_alpha?: number;
     /** The kind of body the inventory drew: ``magnetic``, or ``electrical`` (chargeable). */
     method: string;
     model: string;
@@ -356,6 +363,15 @@ type SceneTrench = {
     /** The ground the channel opens: its centre-line and half its widest width, which the page
         leaves out of the ground and outlines in ``outline_rgb``. */
     footprint?: {line: number[][]; half_width_m: number; outline_rgb?: Colour};
+    /** A proposed trench (proposed_trenches.trench_channels) opens the ground at each stretch
+        dug and each pit, each a centre-line and half its width at the ground, outlined in
+        ``outline_rgb``; ``undug`` are the stretches of its line dug neither way, drawn dashed on
+        the ground; ``line`` is its line end to end; ``proposed`` its details. */
+    openings?: {line: number[][]; half_width_m: number}[];
+    undug?: number[][][];
+    outline_rgb?: Colour;
+    line?: number[][];
+    proposed?: SceneProposedTrench;
     /** Logged at one chainage only: no line runs through it, so a square pit marks its one
         logged panel, and it has no length, direction or end of its own. */
     one_chainage?: boolean;
@@ -444,6 +460,17 @@ type SceneProposedTrench = {
     /** The kinds of surface evidence that agree over a shared anomaly. */
     families: string[];
     persistence_max_in_reach: number | null;
+    /** The channel as its design states it (proposed_trenches.dimensions): dug to ``depth_m``,
+        its floor ``floor_width_m`` wide and its walls sloped ``wall_slope_h_per_v``, so
+        ``top_width_m`` at the ground; each pit ``pit_width_m`` square and ``pit_depth_m`` deep.
+        A page written before 30 November 2026 has none. */
+    depth_m?: number;
+    floor_width_m?: number;
+    wall_slope_h_per_v?: number;
+    top_width_m?: number;
+    pit_width_m?: number;
+    pit_depth_m?: number;
+    source?: string;
 };
 
 type SceneOverlay = EvidenceRecord & {
