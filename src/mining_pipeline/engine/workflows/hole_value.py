@@ -629,6 +629,7 @@ def execute(
     tested, crossings = tested_targets(
         found, hypotheses.areas, hypotheses.bodies, hypotheses.body_cells
     )
+    _check_body_run(drill, drill_id, found, hypotheses.run_id)
     aimed = _bodies_tested(found, targets[base_rate], values.run_id)
     tested |= aimed
     reading = _body_reading(hypotheses, crossings)
@@ -675,6 +676,25 @@ def execute(
         "body_crossings": reading,
     }
     return product.write_hole_values(Path(output), holes=holes, targets=target_rows, facts=facts)
+
+
+def _check_body_run(drill: Path, drill_id: str, found: pd.DataFrame, run_id: str) -> None:
+    """Refuse a deposit-hypotheses run other than the one the drill calculation drilled its
+    deposit-body holes through (``hole_tiers.deposit_bodies.hypotheses_run`` in its
+    ``Designs_Summary.json``, from its deposit-type link or from ``designs.tiers.deposit_bodies``):
+    each such hole was chosen by that run's ranking of its body, and is valued by that run's
+    valuation of it, which the value run of this run gives."""
+
+    if not found["tested_body"].notna().any():
+        return
+    path = Path(drill) / DESIGNS / "Designs_Summary.json"
+    summary = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    drilled = ((summary.get("hole_tiers") or {}).get("deposit_bodies") or {}).get("hypotheses_run")
+    if drilled and drilled != run_id:
+        raise ValueError(
+            f"{drill_id} drilled its deposit-body holes through the bodies of {drilled}, not "
+            f"{run_id}: value them against {drilled} and the deposit-value run that valued it"
+        )
 
 
 def _bodies_tested(found: pd.DataFrame, targets, value_run: str) -> dict[str, list]:

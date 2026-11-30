@@ -131,17 +131,32 @@ def deposit_link_source_paths(spec: dict[str, Any], resolve) -> list[Path]:
     declares another: the licence's hypotheses with the catalogue and mineral-systems library
     behind them, and what the two runs' packages are read back from (the value run's only where
     the link's economics is on), the deposit-hypotheses run's body cells among them, through
-    which the deposit-body holes are drilled."""
+    which the deposit-body holes are drilled; and, where no link names one, the
+    deposit-hypotheses run the deposit-body tier names for itself
+    (``drill_body_holes.body_source``)."""
 
     from mining_pipeline.engine.workflows import deposit_hypotheses
+    from mining_pipeline.engine.workflows.drill_body_holes import (
+        DECLARED,
+        HYPOTHESES_FILES,
+        body_source,
+    )
     from mining_pipeline.products.deposit_hypotheses import FOLDER
 
+    found: list[Path] = []
+    # A run the deposit-body tier reads for itself, where no link names one, is bound as the
+    # link's run is; naming two runs is refused here, at binding.
+    source = body_source(spec, resolve)
+    if source is not None and source["from"] == DECLARED:
+        folder = Path(source["folder"])
+        found.append(folder / "Operation_Facts.json")
+        for pattern in HYPOTHESES_FILES:
+            found += sorted((folder / FOLDER).glob(pattern))
     blocks = [spec.get("targets", {}).get("deposit_types")]
     for variant in spec.get("sensitivity", {}).get("variants", []):
         if any(_touches(dotted, "targets.deposit_types") for dotted in variant["overrides"]):
             changed = _with_overrides(spec, variant["overrides"])
             blocks.append(changed.get("targets", {}).get("deposit_types"))
-    found: list[Path] = []
     for block in blocks:
         if block is None:
             continue
@@ -150,17 +165,8 @@ def deposit_link_source_paths(spec: dict[str, Any], resolve) -> list[Path]:
             {"hypotheses": str(licence), "detail_areas": []}, licence.parent
         )
         runs = (
-            (
-                "hypotheses_run",
-                (
-                    "*_Deposit_Hypotheses_Facts.json",
-                    "*_Deposit_Hypotheses.gpkg",
-                    "tables/area_rankings.csv",
-                    "tables/body_rankings.csv",
-                    # The bodies' own cells, which the deposit-body holes are drilled through.
-                    "*_Body_Cells.parquet",
-                ),
-            ),
+            # With the bodies' own cells, which the deposit-body holes are drilled through.
+            ("hypotheses_run", HYPOTHESES_FILES),
             (
                 "value_run",
                 (

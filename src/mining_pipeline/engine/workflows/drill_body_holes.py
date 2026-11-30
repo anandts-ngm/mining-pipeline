@@ -4,14 +4,18 @@ deposit-type link reads, unless a hole proposed before it already tests it.
 
 The bodies, their rankings and their own cells are those of the deposit-hypotheses run the link
 names (``targets.deposit_types.hypotheses_run``), read back from its package as the 3-D view
-reads them, so a body that glows there is a body this tier drills. A run without a link reads
-no deposit-hypotheses run and proposes no deposit-body hole, and says so. Every body of the
-linked area is written to ``Deposit_Body_Holes.csv`` with what became of it.
+reads them, so a body that glows there is a body this tier drills. A specification that declares
+no link, as an area without a source a link can follow cannot, names the run and the area for the
+tier alone (``designs.tiers.deposit_bodies``, ``body_holes.DeclaredBodies``); one that declares
+both must name the same run (``body_source``). A run with neither proposes no deposit-body hole,
+and says so. Every body of the area is written to ``Deposit_Body_Holes.csv`` with what became of
+it.
 """
 
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -19,7 +23,16 @@ import pandas as pd
 
 from mining_pipeline.engine.workflows.drill_context import Context, kept_apart, search_ground
 
-__all__ = ["BODIES_FILE", "GRADE_STREAM", "STREAM", "deposit_body_holes", "linked_bodies"]
+__all__ = [
+    "BODIES_FILE",
+    "GRADE_STREAM",
+    "HYPOTHESES_FILES",
+    "STREAM",
+    "body_source",
+    "check_body_source",
+    "deposit_body_holes",
+    "linked_bodies",
+]
 
 #: Every body of the linked area with what became of it, beside the holes in ``06_designs``.
 BODIES_FILE = "Deposit_Body_Holes.csv"
@@ -40,18 +53,96 @@ BODY_FIELDS = (
 )
 
 
-def _linked_area(link, hypotheses) -> tuple[str | None, str | None]:
-    """The area whose bodies the tier reads, and the one body it reads alone where the link
-    names a body that lies in no area."""
+#: What a deposit-hypotheses run's package is read back from (``read_results``), which a run
+#: whose deposit-body holes read it binds.
+HYPOTHESES_FILES = (
+    "*_Deposit_Hypotheses_Facts.json",
+    "*_Deposit_Hypotheses.gpkg",
+    "tables/area_rankings.csv",
+    "tables/body_rankings.csv",
+    "*_Body_Cells.parquet",
+)
+LINKED, DECLARED = "targets.deposit_types", "designs.tiers.deposit_bodies"
+
+
+def body_source(spec: dict[str, Any], resolve) -> dict[str, Any] | None:
+    """The deposit-hypotheses run the deposit-body tier reads, and the target whose area it
+    reads: the deposit-type link's where one is declared, else the run and area
+    ``designs.tiers.deposit_bodies`` names for the tier alone; ``None`` where neither is
+    declared. ``resolve`` turns a specification's path into a file. Refused: a declared run that
+    is not the link's, a declared area that is not the link's target area, and a declared run
+    without an area and without a link to take one from."""
+
+    from mining_pipeline.core.drilling.body_holes import DeclaredBodies
+
+    link = (spec.get("targets") or {}).get("deposit_types")
+    block = ((spec.get("designs") or {}).get("tiers") or {}).get("deposit_bodies")
+    declared = DeclaredBodies.model_validate(block) if block is not None else None
+    if link is not None:
+        folder = resolve(link["hypotheses_run"])
+        target = dict(link["target"])
+        if declared is not None:
+            if Path(resolve(declared.hypotheses_run)).resolve() != Path(folder).resolve():
+                raise ValueError(
+                    f"{DECLARED} names {declared.hypotheses_run}, but the deposit-type link "
+                    f"({LINKED}) reads {link['hypotheses_run']}: a specification names one "
+                    "deposit-hypotheses run, which the link and the deposit-body holes share"
+                )
+            if declared.area is not None and target != {"kind": "area", "name": declared.area}:
+                raise ValueError(
+                    f"{DECLARED} names the area {declared.area}, but the deposit-type link's "
+                    f"target is the {target['kind']} {target['name']}"
+                )
+        return {"folder": folder, "target": target, "from": LINKED}
+    if declared is None:
+        return None
+    if declared.area is None:
+        raise ValueError(
+            f"{DECLARED} names no area, and the specification declares no deposit-type link to "
+            "take one from"
+        )
+    return {
+        "folder": resolve(declared.hypotheses_run),
+        "target": {"kind": "area", "name": declared.area},
+        "from": DECLARED,
+        "basis": declared.basis,
+    }
+
+
+def check_body_source(ctx: Context) -> None:
+    """Refuse, before the hours of geology, a deposit-body tier the run could not read: two
+    runs named, or a run declared for the tier alone that cannot be read or ranks no area of the
+    name declared (a link's run and target are checked by the link itself)."""
+
+    from mining_pipeline.products.deposit_hypotheses import read_results
+
+    source = body_source(ctx.spec, ctx.path)
+    if source is None or source["from"] == LINKED:
+        return
+    hypotheses = read_results(Path(source["folder"]))
+    areas = sorted(
+        hypotheses.rankings.loc[hypotheses.rankings["kind"] == "area", "target"]
+        .astype(str)
+        .unique()
+    )
+    if source["target"]["name"] not in areas:
+        raise ValueError(
+            f"{DECLARED} names the area {source['target']['name']}, which "
+            f"{hypotheses.run_id} does not rank; its areas are {areas}"
+        )
+
+
+def _target_area(target: dict[str, Any], hypotheses) -> tuple[str | None, str | None]:
+    """The area whose bodies the tier reads, and the one body it reads alone where the target
+    is a body that lies in no area."""
 
     from mining_pipeline.core.interpretation.deposit_bands import _area
 
-    target = link.block.target
-    if target.kind == "area":
-        return target.name, None
-    rows = hypotheses.bodies[hypotheses.bodies["target"].astype(str) == target.name]
+    if target["kind"] == "area":
+        return str(target["name"]), None
+    rows = hypotheses.bodies[hypotheses.bodies["target"].astype(str) == target["name"]]
     area = _area(rows["area"].iloc[0]) if len(rows) else None
-    return area, (target.name if area is None else None)
+    return area, (str(target["name"]) if area is None else None)
 
 
 def linked_bodies(hypotheses, area: str | None, only: str | None = None) -> list:
@@ -151,22 +242,23 @@ def deposit_body_holes(
     ``Hole_Tier_Grounds.csv`` and of ``Deposit_Body_Holes.csv``, and the tier's record."""
 
     from mining_pipeline.core.drilling.body_holes import BODY_BASES, BODY_RULE, brightest_first
-    from mining_pipeline.engine.workflows.drill_deposit_link import deposit_type_link
     from mining_pipeline.products.deposit_hypotheses import read_results
 
-    link = deposit_type_link(ctx)
-    if link is None:
+    source = body_source(ctx.spec, ctx.path)
+    if source is None:
         return _none(
             "No deposit-body hole: the specification declares no deposit-type link "
-            "(targets.deposit_types), so the calculation reads no deposit-hypotheses run and no "
-            "body that glows in the 3-D view.",
+            f"({LINKED}) and names no deposit-hypotheses run for the tier ({DECLARED}), so the "
+            "calculation reads no body that glows in the 3-D view.",
             hypotheses_run=None,
         )
-    hypotheses = read_results(ctx.path(link.block.hypotheses_run))
-    area, only = _linked_area(link, hypotheses)
+    hypotheses = read_results(Path(source["folder"]))
+    area, only = _target_area(source["target"], hypotheses)
     bodies = brightest_first(linked_bodies(hypotheses, area, only))
     record: dict[str, Any] = {
         "hypotheses_run": hypotheses.run_id,
+        "source": source["from"],
+        **({"declared_basis": source["basis"]} if "basis" in source else {}),
         "area": area,
         "rule": BODY_RULE,
         "bases": BODY_BASES,

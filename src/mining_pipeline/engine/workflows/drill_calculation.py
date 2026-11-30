@@ -25,6 +25,7 @@ import numpy as np
 
 from mining_pipeline.engine.workflows.drill_adaptive import adaptive_programme
 from mining_pipeline.engine.workflows.drill_backtest import check_backtest
+from mining_pipeline.engine.workflows.drill_body_holes import check_body_source
 from mining_pipeline.engine.workflows.drill_deposit_link import deposit_type_link
 from mining_pipeline.engine.workflows.drill_falsification import rejuvenate, target_model_test
 from mining_pipeline.engine.workflows.drill_holdout import (
@@ -70,6 +71,7 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
     # The deposit-type link reads two finished runs; one it cannot resolve is refused here,
     # before the hours of geology rather than after them.
     deposit_type_link(ctx)
+    check_body_source(ctx)
     check_backtest(spec)
     if "designs" in wanted:
         from mining_pipeline.core.drilling.survey_design import check_surveys
