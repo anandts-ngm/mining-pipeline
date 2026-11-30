@@ -155,6 +155,9 @@ def test_the_holes_of_one_area_count_as_one_observation_of_each_unit(compiled):
         expected += math.log(rows["magnetic"][key]["direct"])
         assert value == pytest.approx(expected)
     assert apart.added == {"geochemistry": 2, "magnetic": 1}
+    # The kinds are counted in one order whatever the process's string hashing, so a ranking's
+    # words list them alike in every run.
+    assert list(apart.added) == sorted(apart.added)
     # The kind weight scales every reading's share.
     half = drilled.area_holes(compiled, surface, {"A": strong, "B": absent}, 0.5)
     assert {reading.share for reading in half.readings} == {0.25, 0.5}

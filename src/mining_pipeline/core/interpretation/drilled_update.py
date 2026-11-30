@@ -214,7 +214,9 @@ def area_holes(
         if item.observed and unit in per_unit and unit in SUPERSEDES:
             replaced.setdefault(unit, {})[name] = tuple(item.levels or ())
     added = Counter(
-        kind for reading in readings for kind in {kind_of(name) for name in reading.observations}
+        kind
+        for reading in readings
+        for kind in sorted({kind_of(name) for name in reading.observations})
     )
     return AreaHoles(
         holes=tuple(holes),
