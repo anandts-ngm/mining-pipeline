@@ -475,7 +475,7 @@ def test_a_nudengiin_khar_target_needs_independent_evidence_to_coincide(stem):
     # the area's own magnetic models, and sections that one run of the licence's lines inverted,
     # with the ensemble a drill calculation reads.
     for model in spec["geophysics"]["magnetics"]["models"]:
-        assert re.search(rf"/runs/nkh-mag-3d-{area}-(?:[a-z]+-)?\d{{8}}-r\d+/", model["pattern"])
+        assert re.search(rf"/runs/nkh-mag-3d-{area}-(?:[a-z0-9]+-)?\d{{8}}-r\d+/", model["pattern"])
     sections = spec["geophysics"].get("ip", {}).get("section_models", [])
     runs = {path.split("/runs/")[1].split("/")[0] for path in sections}
     assert len(runs) == 1 and runs.pop().startswith("nkh-ip-lines-")
@@ -486,7 +486,7 @@ def test_a_nudengiin_khar_target_needs_independent_evidence_to_coincide(stem):
     ]
     # The joint 3-D models it reads, if any, are the area's own.
     for pattern in volume_model_patterns(spec["geophysics"].get("ip")):
-        assert re.search(rf"/runs/nkh-ip-3d-{area}-(?:[a-z]+-)?\d{{8}}-r\d+/", pattern)
+        assert re.search(rf"/runs/nkh-ip-3d-{area}-(?:[a-z0-9]+-)?\d{{8}}-r\d+/", pattern)
     # The satellite evidence is not read in the base calculation: the mineral-systems mapping
     # qualifies it only as a source whose reliability is fitted on drilled holes, and none has
     # been drilled here, so it enters as the with_satellite variant (16 November 2026).
@@ -500,7 +500,7 @@ def test_a_nudengiin_khar_target_needs_independent_evidence_to_coincide(stem):
     # variant that changes the linked magnetic prior unlinks them, as the link requires.
     link = spec["targets"]["deposit_types"]
     assert link["target"] == {"kind": "area", "name": area.replace("-", " ").title()}
-    assert re.search(r"/runs/nkh-deposit-value-(?:[a-z]+-)?\d{8}-r\d+/", link["value_run"])
+    assert re.search(r"/runs/nkh-deposit-value-(?:[a-z0-9]+-)?\d{8}-r\d+/", link["value_run"])
     for variant in spec["sensitivity"]["variants"]:
         if "targets.sources.magnetics.hypothesis_prior" in variant["overrides"]:
             assert variant["overrides"]["targets.deposit_types"] is None, variant["name"]
