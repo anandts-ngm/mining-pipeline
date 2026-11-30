@@ -411,7 +411,7 @@ def test_the_tabs_and_the_licence_projects_groups_come_from_one_table():
         OTHER,
     )
     assert set(MONGOLIAN) == set(GROUPS)
-    assert MONGOLIAN["Trenching"] == "Шуудуу"
+    assert MONGOLIAN["Trenching"] == "Суваг"
     # Trench packages have their own tab; the licence project files them with the drilling.
     assert PACKAGE_CATEGORIES["trench design"] == PACKAGE_CATEGORIES["drill design"] == "Drilling"
     kinds = [kind for subject in SUBJECTS for kind in subject.kinds]

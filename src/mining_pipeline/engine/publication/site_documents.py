@@ -91,7 +91,7 @@ MONGOLIAN = {
     "Remote sensing": "Зайнаас тандан судлал",
     "Targeting": "Хайгуулын зорилт",
     "Drilling": "Өрөмдлөг",
-    "Trenching": "Шуудуу",
+    "Trenching": "Суваг",
     OTHER: "Бусад",
 }
 #: The earliest time a zip can hold, given to every file of a project's zip.

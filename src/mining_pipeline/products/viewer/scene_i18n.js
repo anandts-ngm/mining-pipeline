@@ -22,7 +22,7 @@ const SceneI18n = (() => {
         // Documents panel names its tabs by; the others (QGIS project, Geology, Geochemistry, Remote
         // sensing, Drilling, Other) are words the view already has.
         'Magnetics': 'Соронзон хайгуул', 'IP': 'Өдөөгдсөн туйлшрал (ӨТ)', 'Targeting': 'Хайгуулын зорилт',
-        'Trenching': 'Шуудуу',
+        'Trenching': 'Суваг',
         'Plan view, north up': 'Дээрээс харах, хойд зүг дээш', 'Look north': 'Хойд зүг рүү харах',
         'Look south': 'Өмнөд зүг рүү харах', 'Look east': 'Зүүн зүг рүү харах', 'Look west': 'Баруун зүг рүү харах',
         'Oblique view': 'Ташуу харагдац', 'Reset': 'Анхны', 'Back to the opening view': 'Анхны харагдац руу буцах',
@@ -116,7 +116,7 @@ const SceneI18n = (() => {
         "Historical holes stand where their area's drilling specification places them, on the nominal straight path its calculation spreads their plausible positions around, collared on the view's terrain; their register analyses are shown in ppm.": 'Түүхэн цооногуудыг талбайн өрөмдлөгийн тодорхойлолтын байрлуулсан газарт, тооцооны боломжит байрлалуудыг тойруулан тараасан нэрлэсэн шулуун замаар, харагдацын газрын гадарга дээр амсарлан зурсан; бүртгэлийн шинжилгээг нь ppm-ээр харуулна.',
         "Historical trenches are cut into the ground along the centre-lines or end points that place them, as wide and deep as their drawings state, else at the view's default, their walls in the colours of the zones their logs place along them by chainage from the first point.": 'Түүхэн сувгуудыг байрлуулсан төвийн шугам эсвэл төгсгөлийн цэгүүдийн дагуу газарт ухсан байдлаар, зураг дээр нь бичсэн өргөн ба гүнээр, бичээгүй бол харагдацын анхдагч утгаар зурсан; хананууд нь бүртгэлд эхний цэгээс хэмжсэн зайгаар байрлуулсан бүсүүдийн өнгөтэй.',
         'Wall, no zone logged': 'Хана, бүс бүртгээгүй', 'Zone': 'Бүс',
-        'Historical trench': 'Түүхэн суваг', 'Placed by': 'Байршуулсан эх сурвалж', 'Not estimated': 'Тооцоогүй',
+        'Historical trench': 'Түүхэн суваг', 'Placed by': 'Байршлын эх сурвалж', 'Not estimated': 'Тооцоогүй',
         // The zones a historical trench's log names (trench_tables.ZONE_WORDS, HOUSE_ZONE_NAMES)
         'crush zone': 'бутлагдлын бүс', 'quartz vein': 'кварцын судал', 'kaolinisation': 'каолинжилт',
         'bleaching': 'цайралт', 'oxidation': 'исэлдэлт', 'iron staining': 'төмөржилт', 'crushing': 'бутлагдал',
@@ -392,7 +392,7 @@ const SceneI18n = (() => {
         'explained by the log': 'бүртгэлээр тайлбарлагдсан', 'not explained by the log': 'бүртгэлээр тайлбарлагдаагүй',
         'Historical log: class read from the description': 'Түүхэн бүртгэл: тодорхойлолтоос уншсан ангилал',
         'Historical log: rock unit read from the description': 'Түүхэн бүртгэл: тодорхойлолтоос уншсан чулуулгийн нэгж',
-        'Never recorded': 'Хэзээ ч бүртгэгдээгүй',
+        'Never recorded': 'Бүртгэгдээгүй',
         'Logged lithology (2026 log)': 'Бүртгэсэн чулуулаг (2026 оны бүртгэл)',
         'Rock class read from core pXRF chemistry (not a log)': 'Кернийн pXRF химиэс уншсан чулуулгийн ангилал (бүртгэл биш)',
         'projected onto plan': 'төлөвлөгөөнд проекцолсон',
