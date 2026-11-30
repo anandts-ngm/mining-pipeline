@@ -37,7 +37,9 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from pydantic import Field
 
+from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
 from mining_pipeline.core.interpretation.deposit_bands import glows
 
 __all__ = [
@@ -51,6 +53,7 @@ __all__ = [
     "PROPOSED",
     "TESTED",
     "TOO_SHALLOW",
+    "DeclaredBodies",
     "DepositBody",
     "body_metres",
     "brightest_first",
@@ -131,7 +134,10 @@ BODY_BASES = {
     "area": (
         "The bodies the deposit-hypotheses run assigns to the linked area (the area its "
         "footprint shares most), the ground the specification calculates; where the link names "
-        "a body, the bodies of that body's area, or that body alone where it lies in none."
+        "a body, the bodies of that body's area, or that body alone where it lies in none. A "
+        "specification without a link names the run and the area for the tier alone "
+        "(designs.tiers.deposit_bodies; the owner's decision of 30 November 2026, for areas such "
+        "as Buduunkhad BT-1 that can declare no link)."
     ),
     "order": (
         "Brightest first, by the leading Bayes factor, so where two bodies could share a hole "
@@ -162,6 +168,20 @@ BODY_BASES = {
         "own cells."
     ),
 }
+
+
+class DeclaredBodies(Contract):
+    """The deposit-hypotheses run whose glowing bodies a specification drills where it declares no
+    deposit-type link (``designs.tiers.deposit_bodies``): the run's scientific folder
+    (``hypotheses_run``), the area of it whose bodies are read (``area``, required without a link;
+    with one it must be the link's area where given) and why (``basis``). Where a link is also
+    declared it must name the same run, which the tier then reads as the link's: a specification
+    naming two different runs is refused, since the realisations and the deposit-body holes would
+    read two rankings of the same bodies."""
+
+    hypotheses_run: str = Field(min_length=1)
+    area: str | None = Field(default=None, min_length=1)
+    basis: str = Field(min_length=1)
 
 
 @dataclass(frozen=True)

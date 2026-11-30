@@ -266,6 +266,76 @@ def test_a_run_without_a_deposit_type_link_proposes_none_and_says_why(tmp_path):
     assert programme.programme_rank.tolist() == [1, 2, 3]
     assert record["deposit_bodies"]["why"].startswith("No deposit-body hole")
     assert "targets.deposit_types" in record["deposit_bodies"]["why"]
+    assert "designs.tiers.deposit_bodies" in record["deposit_bodies"]["why"]
+
+
+def _declared(run, area="North") -> dict[str, Any]:
+    return {"hypotheses_run": str(run), "area": area, "basis": "test"}
+
+
+def test_a_run_without_a_link_drills_the_bodies_of_the_run_its_tier_names(tmp_path):
+    """An area that can declare no deposit-type link (Buduunkhad's BT-1, the owner's decision of
+    30 November 2026) names the deposit-hypotheses run and area for the tier alone, and gets the
+    holes a link would give it."""
+
+    licence, run = _hypotheses(tmp_path)
+    spec = _spec(licence, run, linked=False)
+    spec["designs"]["tiers"] = {"deposit_bodies": _declared(run)}
+    _, record, folder = _run(tmp_path, _model(host=0.3, reliability=0.15), spec)
+    programme = pd.read_csv(folder / "Drill_Programme.csv")
+    bodies = programme[programme.tier == DEPOSIT_BODY]
+    assert bodies.drill_hole_id.tolist() == ["TT-DB01", "TT-DB02"]
+    assert bodies.body_id.tolist() == ["IP3D-01", "IP3D-02"]
+    assert record["deposit_bodies"]["source"] == "designs.tiers.deposit_bodies"
+    assert record["deposit_bodies"]["declared_basis"] == "test"
+    assert record["deposit_bodies"]["area"] == "North"
+    assert record["settings"]["deposit_bodies"]["area"] == "North"
+
+
+def test_the_tier_reads_one_run_and_refuses_two(tmp_path):
+    from mining_pipeline.engine.workflows.drill_body_holes import (
+        LINKED,
+        body_source,
+        check_body_source,
+    )
+    from mining_pipeline.engine.workflows.drill_deposit_link import deposit_link_source_paths
+    from mining_pipeline.engine.workflows.drill_targeting import Context
+
+    licence, run = _hypotheses(tmp_path)
+    resolve = tmp_path.joinpath
+    # Neither a link nor a declared run: no source.
+    assert body_source(_spec(licence, run, linked=False), resolve) is None
+    # A link alone, or a link and the same run declared: the link's run and target.
+    linked = _spec(licence, run)
+    linked["designs"]["tiers"] = {"deposit_bodies": _declared(run)}
+    source = body_source(linked, resolve)
+    assert source is not None and source["from"] == LINKED
+    assert source["target"] == {"kind": "area", "name": "North"}
+    # Two different runs, or the link's run in another area, are refused.
+    other = tmp_path / "another-run"
+    linked["designs"]["tiers"] = {"deposit_bodies": _declared(other)}
+    with pytest.raises(ValueError, match="a specification names one deposit-hypotheses run"):
+        body_source(linked, resolve)
+    linked["designs"]["tiers"] = {"deposit_bodies": _declared(run, area="South")}
+    with pytest.raises(ValueError, match="names the area South, but the deposit-type link"):
+        body_source(linked, resolve)
+    # A run declared without a link must say which area.
+    alone = _spec(licence, run, linked=False)
+    alone["designs"]["tiers"] = {"deposit_bodies": {"hypotheses_run": str(run), "basis": "x"}}
+    with pytest.raises(ValueError, match="names no area"):
+        body_source(alone, resolve)
+    with pytest.raises(ValueError, match="basis"):
+        body_source({"designs": {"tiers": {"deposit_bodies": {"hypotheses_run": "r"}}}}, resolve)
+    # An area the declared run does not rank is refused before the run starts.
+    alone["designs"]["tiers"] = {"deposit_bodies": _declared(run, area="Nowhere")}
+    ctx = Context(spec=alone, spec_dir=tmp_path, output=tmp_path / "out", rng=None)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValueError, match="does not rank; its areas are"):
+        check_body_source(ctx)
+    # A declared run is bound as a link's run is: its package and its bodies' cells.
+    alone["designs"]["tiers"] = {"deposit_bodies": _declared(run)}
+    bound = {path.name for path in deposit_link_source_paths(alone, resolve)}
+    assert "Operation_Facts.json" in bound and "body_rankings.csv" in bound
+    assert any(name.endswith("_Body_Cells.parquet") for name in bound)
 
 
 def test_beside_target_holes_the_deposit_body_holes_follow_them(tmp_path):

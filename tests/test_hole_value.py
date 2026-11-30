@@ -1310,3 +1310,24 @@ def test_a_deposit_body_hole_through_a_body_the_value_run_does_not_value_is_refu
     _with_body_hole(inputs["drill_run"], body="a body of another run")
     with pytest.raises(ValueError, match="does not value the body a body of another run"):
         execute(spec, tmp_path / "out", **inputs)
+
+
+def test_deposit_body_holes_are_valued_against_the_run_they_were_drilled_through(tmp_path):
+    """A drill calculation records the deposit-hypotheses run its deposit-body tier read, from its
+    link or from designs.tiers.deposit_bodies alone; its holes are valued against that run (and
+    the value run of it), and another run is refused."""
+
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    spec, inputs = _inputs(tmp_path)
+    _with_body_hole(inputs["drill_run"])
+    summary = Path(inputs["drill_run"]) / "06_designs" / "Designs_Summary.json"
+    record = {"hole_tiers": {"deposit_bodies": {"hypotheses_run": "hypotheses"}}}
+    summary.write_text(json.dumps(record), encoding="utf-8")
+    execute(spec, tmp_path / "out", **inputs)
+    holes = pd.read_csv(tmp_path / "out" / "Hole_Values.csv").set_index("hole_id")
+    assert holes.loc["TH-DB01", "information_target"] == "open body"
+    record["hole_tiers"]["deposit_bodies"]["hypotheses_run"] = "bkh-deposit-hypotheses-other"
+    summary.write_text(json.dumps(record), encoding="utf-8")
+    with pytest.raises(ValueError, match="through the bodies of bkh-deposit-hypotheses-other"):
+        execute(spec, tmp_path / "out2", **inputs)

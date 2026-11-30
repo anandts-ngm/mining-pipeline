@@ -85,12 +85,16 @@ class HoleTiers:
     default's basis is in :data:`TIER_BASES`. Where a near miss lies and how many grounds are
     near misses are the survey design's settings (``designs.surveys.persistence_floor`` and
     ``maximum_regions``, their defaults where the block is not declared), so the holes are aimed
-    at the grounds the calculation already calls near misses."""
+    at the grounds the calculation already calls near misses. ``deposit_bodies`` names the
+    deposit-hypotheses run and area whose glowing bodies the deposit-body holes go through where
+    the specification declares no deposit-type link (``body_holes.DeclaredBodies``); none by
+    default."""
 
     holes_per_near_miss: int = 1
     exploration_grounds: int = 3
     exploration_holes: int = 3
     half_maximum: float = 0.5
+    deposit_bodies: dict[str, Any] | None = None
     basis: str = field(default="", compare=False)
 
     def __post_init__(self) -> None:
@@ -99,6 +103,10 @@ class HoleTiers:
                 raise ValueError(f"designs.tiers.{name} must be at least one")
         if not 0.0 < float(self.half_maximum) < 1.0:
             raise ValueError("designs.tiers.half_maximum must lie strictly between 0 and 1")
+        if self.deposit_bodies is not None:
+            from mining_pipeline.core.drilling.body_holes import DeclaredBodies
+
+            DeclaredBodies.model_validate(self.deposit_bodies)
 
     @classmethod
     def declared(cls, block: dict[str, Any] | None) -> HoleTiers:
