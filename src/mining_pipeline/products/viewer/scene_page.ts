@@ -44,6 +44,9 @@ const canvas=document.getElementById('c') as HTMLCanvasElement;const gl=canvas.g
 let inspector: ReturnType<typeof SceneInspection.install> | null=null,sceneRevision=0;
 if(!gl){document.getElementById('warn')!.hidden=false;document.getElementById('warn')!.textContent=say('WebGL is not available in this viewer.');return;}
 let contextLost=false,applyingRestoredState=false,switchingArea=false,textureGeneration=0;
+// The share of its full resolution the view is drawn at while it moves (SceneResolution): full
+// unless the reader switches the lower resolution on under Display.
+const resolution=SceneResolution.create(()=>draw());
 const restoreKey='mining-pipeline.scene.restore:'+window.location.href;
 let restoredState: RestoredState | null=null;
 try{const saved=sessionStorage.getItem(restoreKey);sessionStorage.removeItem(restoreKey);if(saved){const state: RestoredState=JSON.parse(saved);if(state.run_id===S.run_id&&state.project===S.project)restoredState=state;}}catch{}
@@ -816,14 +819,14 @@ function mat4(){return new Float32Array(16);}
 // A perspective whose middle is drawn ``shift`` (normalised device coordinates) off the screen's.
 function persp(fov: number,asp: number,near: number,far: number,shift: [number, number]=[0,0]){const f=1/Math.tan(fov/2),m=mat4();m[0]=f/asp;m[5]=f;m[8]=-shift[0];m[9]=-shift[1];m[10]=(far+near)/(near-far);m[11]=-1;m[14]=2*far*near/(near-far);return m;}
 function mul(a: ArrayLike<number>,b: ArrayLike<number>){const o=mat4();for(let i=0;i<4;i++)for(let j=0;j<4;j++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+j]*b[i*4+k];o[i*4+j]=s;}return o;}
-function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestoredState||switchingArea||gl.isContextLost())return;syncSurfaceTexture();syncTexturedTextures();syncBodies();trenchCut();sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}gl.stencilMask(0xff);transparency.begin(w,h);backdrop.draw();gl.useProgram(prog);
+function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestoredState||switchingArea||gl.isContextLost())return;syncSurfaceTexture();syncTexturedTextures();syncBodies();trenchCut();sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const cssW=canvas.clientWidth,cssH=canvas.clientHeight,w=Math.round(cssW*resolution.scale),h=Math.round(cssH*resolution.scale);if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}gl.stencilMask(0xff);transparency.begin(w,h);backdrop.draw();gl.useProgram(prog);
  // The eye is the view's translation turned back by its rotation (the view is a rigid motion).
  const view=camera.view(),t=[view[12],view[13],view[14]],eye: Vec3=[0,1,2].map(j=>-(view[j*4]*t[0]+view[j*4+1]*t[1]+view[j*4+2]*t[2])) as Vec3;
  // Near and far span the drawn scene as seen from the eye (``SceneCamera.depthRange``).
  const {near,far}=SceneCamera.depthRange(eye,sceneCorners(),camera.distance);
- const proj=persp(camera.fov,w/h,near,far,camera.shift),mvp=mul(proj,view);
- currentMvp=mvp;viewW=w;viewH=h;
- drillView={eye,right:[view[0],view[4],view[8]],pxm:2*Math.tan(camera.fov/2)/Math.max(1,h),vexag};
+ const proj=persp(camera.fov,cssW/cssH,near,far,camera.shift),mvp=mul(proj,view);
+ currentMvp=mvp;viewW=cssW;viewH=cssH;
+ drillView={eye,right:[view[0],view[4],view[8]],pxm:2*Math.tan(camera.fov/2)/Math.max(1,cssH),vexag};
  SceneDrillLogs.applyView(gl,DRILL,drillView);gl.uniform1i(U.rim,0);gl.uniform1i(U.hatch,0);
  gl.uniformMatrix4fv(U.mvp,false,mvp);gl.uniformMatrix3fv(U.nm,false,new Float32Array([view[0],view[1],view[2],view[4],view[5],view[6],view[8],view[9],view[10]]));gl.uniform1f(U.vex,vexag);gl.uniform3f(U.org,0,0,0);gl.uniform1i(U.unlit,0);gl.uniform1i(U.lit,0);SceneTools.applyClip(gl,CLIP,clip);
  // The world's up in view space (the view's third column), which the sky and ground light by.
@@ -975,7 +978,7 @@ function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestored
  gl.depthFunc(gl.LESS);
  // The measured line stays visible through whatever lies in front of it.
  if(measureLine){gl.disable(gl.DEPTH_TEST);gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,0.84,1.0,0.35,1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,measureLine.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,measureLine.count);gl.enable(gl.DEPTH_TEST);}
- updateStatus();updateCompass();if(minimap&&!minimapHost.hidden)minimap.draw(minimapLines(),minimapCamera(view,w/h));
+ updateStatus();updateCompass();if(minimap&&!minimapHost.hidden)minimap.draw(minimapLines(),minimapCamera(view,cssW/cssH));
  transparency.present();document.getElementById('transparency-status')!.textContent=transparency.supported?'':say('Opaque surfaces: this device does not support blended transparency.');drawLabels();}
 // A shell's outline, its feature edges made the first time it is drawn outlined.
 function outlineOf(m: BodyMesh): OutlineMesh{if(hideSmallPieces&&m.large&&m.largeFaces){if(!m.largeOutline)m.largeOutline=OUTLINES.build(localPositions(surfaceVertices(m.outlineSource!)),m.largeFaces);return m.largeOutline;}
@@ -1080,7 +1083,9 @@ function labelRole(ov: SceneOverlay,ring: OverlayRing): 'area' | 'line' | 'trenc
  return (S.focus_areas||[]).some(a=>a.name===ring.label)?'area':'feature';}
 // The wheel zooms about the drawn point under the cursor; the picker gives true metres, the
 // camera works in displayed ones, so its height takes the vertical exaggeration.
-SceneCamera.install(camera,canvas,document.getElementById('labels')!,draw,(x,y)=>{if(!currentMvp||contextLost)return null;const p=depthPicker.pick(pickView(),x,y);return p&&[p[0],p[1],p[2]*vexag];});
+SceneCamera.install(camera,canvas,document.getElementById('labels')!,()=>{resolution.moved();draw();},(x,y)=>{if(!currentMvp||contextLost)return null;const p=depthPicker.pick(pickView(),x,y);return p&&[p[0],p[1],p[2]*vexag];});
+// Letting go of the view stops the camera: drawn at full resolution again at once.
+window.addEventListener('pointerup',()=>resolution.rest());
 // Which proposed hole tests which part, so a surface and a row can say so.
 const targets=holes.filter(o=>o.kind==='proposed'&&o.h.body);
 const targetsByBody: Record<string, string[]>={};const targetsByPart: Record<string, string>={};
@@ -1288,6 +1293,7 @@ function buildHud(){
  if(S.bodies.some(bd=>bd.display_cell_m))display+=`<div class="row"><label><input id="pieces" type="checkbox" ${hideSmallPieces?'checked':''}> ${escapeHTML(format('Hide pieces smaller than {0} model cells',MIN_PIECE_CELLS))}</label></div>`;
  if(S.bodies.length)display+=`<div class="row"><label><input id="outl" type="checkbox" ${showOutlines?'checked':''}> ${escapeHTML(say('Outline the bodies'))}</label></div>`;
  display+=`<div class="row"><label><input id="fog" type="checkbox" ${showFog?'checked':''}> ${escapeHTML(say('Depth fog'))}</label></div>`;
+ display+=`<div class="row"><label title="${escapeHTML(say('Where the view cannot be redrawn in time as it moves, it is drawn at three quarters of its resolution until it stops, then in full.'))}"><input id="lowres" type="checkbox" ${resolution.enabled?'checked':''}> ${escapeHTML(say('Lower resolution while moving'))}</label></div>`;
  display+=`<div class="row"><label><input id="grd" type="checkbox" ${showGround?'checked':''}> ${escapeHTML(say(localHole?'Relative origin grid (not ground)':'Ground grid and coordinates'))}</label></div>`;
  if(floorGrid)display+=`<div class="row"><label title="${escapeHTML(floorNote())}"><input id="flr" type="checkbox" ${showFloor?'checked':''}> ${escapeHTML(say('Floor'))}: ${escapeHTML(say('RL'))} ${FLOOR_RL.toFixed(0)}</label></div>`;
  display+=`<div class="row"><label><input id="dep" type="checkbox" ${showDepths?'checked':''}> ${escapeHTML(say('Depth-to-top droppers'))}</label></div>`;
@@ -1303,7 +1309,7 @@ function buildHud(){
  const toggleOf=(id: string,set: (checked: boolean)=>void)=>on(id,'change',e=>{set((e.target as HTMLInputElement).checked);updateLegend();draw();});
  on('vex','input',e=>{vexag=parseFloat((e.target as HTMLInputElement).value);draw();});
  on('body-alpha','input',e=>{bodyAlpha=parseFloat((e.target as HTMLInputElement).value);draw();});
- toggleOf('shd',v=>{shadeDrapes=v;});toggleOf('outl',v=>{showOutlines=v;});toggleOf('pieces',v=>{hideSmallPieces=v;syncPieces();if(inspector)inspector.refresh();});toggleOf('fog',v=>{showFog=v;});toggleOf('grd',v=>{showGround=v;});toggleOf('flr',v=>{showFloor=v;});toggleOf('dep',v=>{showDepths=v;});toggleOf('stk',v=>{showStrikes=v;});
+ toggleOf('shd',v=>{shadeDrapes=v;});toggleOf('outl',v=>{showOutlines=v;});toggleOf('pieces',v=>{hideSmallPieces=v;syncPieces();if(inspector)inspector.refresh();});toggleOf('fog',v=>{showFog=v;});toggleOf('lowres',v=>{resolution.enabled=v;});toggleOf('grd',v=>{showGround=v;});toggleOf('flr',v=>{showFloor=v;});toggleOf('dep',v=>{showDepths=v;});toggleOf('stk',v=>{showStrikes=v;});
  toggleOf('certainty',v=>{showCertainty=v;});toggleOf('arw',v=>{showArrows=v;});toggleOf('all',v=>{labelAll=v;});toggleOf('hol',v=>{showHoles=v;});toggleOf('hlab',v=>{labelHistorical=v;});toggleOf('bnd',v=>{showBoundary=v;});
  on('parts-table','click',()=>{tableOn=!tableOn;document.getElementById('parts-table')!.setAttribute('aria-pressed',String(tableOn));renderPartsTable();applyPanels();});
  hud.querySelectorAll<HTMLInputElement>('input[data-ov]').forEach(cb=>cb.addEventListener('change',e=>{const oi=+(e.target as HTMLInputElement).dataset.ov!;overlayVisible[oi]=(e.target as HTMLInputElement).checked;if(overlayVisible[oi])ensureOverlay(oi);else releaseOverlay(oi);updateLegend();draw();}));
