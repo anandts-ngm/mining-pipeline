@@ -1,5 +1,6 @@
 """``drilling.hole-value``: every candidate hole of a drill calculation classed as a resource,
-exploration or not-worth-drilling hole by the value of what it would learn less its cost."""
+exploration or not-worth-drilling hole by the value of what it would learn less its cost, and,
+given a drillhole database run, timed on each of the company's rigs from its shift reports."""
 
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         drill_run=operation.path("drill_run"),
         value_run=operation.path("value_run"),
         hypotheses_run=operation.path("hypotheses_run"),
+        database_run=operation.path("database_run", optional=True),
     )
 
 
@@ -41,10 +43,12 @@ OPERATION = ScientificOperation(
     id="drilling.hole-value",
     phase_id="11",
     run=_run,
-    input_keys=("drill_run", "value_run", "hypotheses_run"),
-    run_folder_inputs=("drill_run", "value_run", "hypotheses_run"),
+    input_keys=("drill_run", "value_run", "hypotheses_run", "database_run"),
+    run_folder_inputs=("drill_run", "value_run", "hypotheses_run", "database_run"),
     native_spec=True,
-    native_keys=frozenset({"project", "epsg", "hypotheses", "economics", "draws", "seed"}),
+    native_keys=frozenset(
+        {"project", "epsg", "hypotheses", "economics", "draws", "seed", "rig_time"}
+    ),
     native_sources=_sources,
     required_outputs=(
         "Hole_Values.csv",

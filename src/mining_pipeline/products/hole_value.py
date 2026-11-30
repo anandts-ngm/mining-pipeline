@@ -15,7 +15,10 @@ Written beside the operation's records, as the drill calculation writes its tabl
   calculation's realisations hold it, with the go rule's decision now and its value at
   programme level;
 - ``Hole_Value_Facts.json`` (everything above with every setting, cost and source) and
-  ``Hole_Value_Summary.md``.
+  ``Hole_Value_Summary.md``;
+- where the run timed its holes on the company's rigs (``rig_time`` in its facts):
+  ``Hole_Rig_Time.csv``, each hole's time on each rig, and ``Rig_Rates.csv``, each hole of the
+  drillhole database whose shift reports gave the rates, with its stretch and rate.
 
 These are the owner's tables. A drill package draws only the resource and exploration holes,
 from ``read_hole_values``; the holes not worth drilling are listed here alone. Nothing here
@@ -38,11 +41,16 @@ from mining_pipeline.core.datasets.atomic import atomic_bytes
 __all__ = [
     "FACTS",
     "HOLES",
+    "HOLE_RIG_TIME",
     "QUALIFICATION",
     "QUALIFICATION_REALISED",
+    "RIG_RATES",
     "TARGETS",
     "HoleValues",
     "read_hole_values",
+    "rig_days_brief",
+    "rig_time_statement",
+    "rig_time_words",
     "write_hole_values",
 ]
 
@@ -50,6 +58,17 @@ HOLES = "Hole_Values.csv"
 TARGETS = "Target_Information.csv"
 FACTS = "Hole_Value_Facts.json"
 SUMMARY = "Hole_Value_Summary.md"
+HOLE_RIG_TIME = "Hole_Rig_Time.csv"
+RIG_RATES = "Rig_Rates.csv"
+#: The columns of ``Hole_Rig_Time.csv``: a hole, a rig and the hole's time on it
+#: (``core.drilling.rig_time.hole_time``).
+RIG_TIME_COLUMNS = (
+    "hole_id", "candidate", "rank", "hole_class", "planned_depth_m", "dip_deg", "rig",
+    "core_size", "capacity_m", "capacity_basis", "drillable", "shifts", "shifts_low",
+    "shifts_high", "days", "days_low", "days_high", "move_days", "move_days_low",
+    "move_days_high", "total_days", "total_days_low", "total_days_high",
+    "beyond_measured_depth", "note",
+)  # fmt: skip
 #: The columns of ``Hole_Values.csv`` and ``Target_Information.csv`` valued by the targets each
 #: hole tests, which a run of no hole writes empty, so every reader finds its columns.
 HOLE_COLUMNS = (
@@ -218,7 +237,12 @@ def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFram
         *(_economics_lines(facts["economics"]) if realised else []),
         *(_no_hole_lines(facts["no_hole"]) if facts.get("no_hole") else []),
         f"Runs: drill calculation {facts['runs']['drill_run']}, deposit value "
-        f"{facts['runs']['value_run']}, deposit hypotheses {facts['runs']['hypotheses_run']}.",
+        f"{facts['runs']['value_run']}, deposit hypotheses {facts['runs']['hypotheses_run']}"
+        + (
+            f", drillhole database {facts['runs']['database_run']} (rig time)."
+            if facts["runs"].get("database_run")
+            else "."
+        ),
         "",
         "## Method",
         "",
@@ -306,6 +330,8 @@ def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFram
                 f"{row.holes_valued_on_it or 'none'} | "
                 f"{_millions(row.programme_value_of_information_usd)}{best} |"
             )
+    if facts.get("rig_time"):
+        lines += _rig_time_lines(facts["rig_time"], holes)
     return "\n".join(lines) + "\n"
 
 
@@ -384,6 +410,270 @@ def _economics_lines(economics: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def _by_rig(value: Any) -> dict[str, dict[str, Any]]:
+    """A hole's times by rig, as ``Hole_Values.csv`` writes them (JSON) or as a mapping; empty
+    where the run timed no hole."""
+
+    if isinstance(value, Mapping):
+        return {str(rig): dict(found) for rig, found in value.items()}
+    if isinstance(value, str) and value.strip():
+        return json.loads(value)
+    return {}
+
+
+def _range(found: Mapping[str, Any], name: str) -> str:
+    low, high = found.get(f"{name}_low"), found.get(f"{name}_high")
+    return f"{found[name]:.1f} ({low:.1f}-{high:.1f})"
+
+
+def rig_time_words(by_rig: Any) -> str:
+    """A hole's time on each rig in words: its days of drilling at the rig's pooled rate with
+    the range of the rig's slowest and fastest measured hole, its shifts, and the rig's mean move
+    with its measured range; or why the rig gives it no time."""
+
+    parts = []
+    for rig, found in _by_rig(by_rig).items():
+        if found.get("days") is not None:
+            moving = (
+                f", moving {_range(found, 'move_days')} days"
+                if found.get("move_days") is not None
+                else ", no move measured"
+            )
+            deeper = (
+                ", deeper than any shift measured on it" if found["beyond_measured_depth"] else ""
+            )
+            parts.append(
+                f"{rig}: {_range(found, 'days')} days drilling, {found['shifts']:.1f} shifts"
+                f"{moving}{deeper}"
+            )
+        elif not found.get("drillable"):
+            parts.append(f"{rig} cannot drill it: {found['note']}")
+        else:
+            parts.append(f"{rig}: {found['note']}")
+    return "; ".join(parts)
+
+
+def rig_days_brief(by_rig: Any) -> str:
+    """A hole's central days on each rig, drilling and moving, in a few words for a table cell;
+    empty where the run timed no hole."""
+
+    parts = []
+    for rig, found in _by_rig(by_rig).items():
+        total = found.get("total_days")
+        if total is not None:
+            parts.append(f"{rig} {total:.1f}")
+        else:
+            parts.append(f"{rig} {'cannot drill' if not found.get('drillable') else 'not timed'}")
+    return ", ".join(parts)
+
+
+def rig_time_statement(record: Mapping[str, Any]) -> str:
+    """How a run timed its holes on the company's rigs, in one paragraph: the database run, each
+    rig's pooled rate a day with its slowest and fastest hole, its deepest measured shift and
+    measured moves, and the rows not read."""
+
+    per_day = int(record["shifts_per_day"])
+    rates = []
+    for rig, rate in record["rates"].items():
+        moves = (
+            f"{rate['moves']} move{'s' if rate['moves'] != 1 else ''} measured, "
+            f"{rate['move_shifts']:.1f} whole shifts on average "
+            f"({rate['move_shifts_min']:.0f}-{rate['move_shifts_max']:.0f})"
+            if rate["moves"]
+            else "no move measured"
+        )
+        rates.append(
+            f"the {rig} advanced {rate['metres']:,.1f} m over {rate['shifts']} elapsed shifts on "
+            f"{rate['holes']} holes, {rate['metres_per_day']:.1f} m a day pooled "
+            f"({rate['slowest_metres_per_day']:.1f} on {rate['slowest_hole']} to "
+            f"{rate['fastest_metres_per_day']:.1f} on {rate['fastest_hole']}), its deepest shift "
+            f"reaching {rate['deepest_m']:,.1f} m in {rate['deepest_hole']}, {moves}"
+        )
+    rows = record["rows"]
+    reasons = "; ".join(f"{why} ({count})" for why, count in rows["left_out_by_reason"].items())
+    unmeasured = [
+        f"{row['hole_id']} on the {row['rig']} ({row['not_measured_because']})"
+        for row in record["holes_measured"]
+        if not row["measured"]
+    ]
+    size = record["core_size"]
+    return (
+        f"Time on the company's rigs is measured from the shift reports of drillhole database run "
+        f"{record['database_run']}, {per_day} shifts a day ({', '.join(record['shifts'])}): "
+        + ("; ".join(rates) if rates else "no rig of the equipment file was measured")
+        + f". Of its {rows['drilling_shifts']} drilling-shift rows {rows['read']} are read"
+        + (f" and {rows['left_out']} left out ({reasons})" if rows["left_out"] else "")
+        + "."
+        + (f" Not measured: {'; '.join(unmeasured)}." if unmeasured else "")
+        + (
+            f" Holes are drilled {size}, each rig to its {size} capacity."
+            if size
+            else " The drill calculation declares no core size, so each rig's most conservative "
+            "capacity stands."
+        )
+        + f" Which name is which rig: {record['names_basis'].rstrip('.')}."
+    )
+
+
+def _rig_time_lines(record: Mapping[str, Any], holes: pd.DataFrame) -> list[str]:
+    """The summary's account of the holes' time on the company's rigs: the rates measured and
+    the holes, rows and moves behind them, each hole's time on each rig and the programme's."""
+
+    rigs = [str(rig) for rig in record["rig_names"]]
+    lines = [
+        "",
+        "## Time on each rig",
+        "",
+        record["statement"],
+        "",
+        "| Rig | Names in the shift reports | Holes measured | Metres advanced | Shifts elapsed | "
+        "Metres a day, pooled | Slowest hole, m a day | Fastest hole, m a day | Deepest shift, m | "
+        "Moves measured, mean (range), whole shifts |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for rig in rigs:
+        rate = record["rates"].get(rig)
+        names = ", ".join(record["rig_names"][rig])
+        if rate is None:
+            lines.append(f"| {rig} | {names} | 0 | - | - | - | - | - | - | - |")
+            continue
+        moves = (
+            f"{rate['moves']}: {rate['move_shifts']:.1f} ({rate['move_shifts_min']:.0f}-"
+            f"{rate['move_shifts_max']:.0f})"
+            if rate["moves"]
+            else "none"
+        )
+        lines.append(
+            f"| {rig} | {names} | {rate['holes']} | {rate['metres']:,.1f} | {rate['shifts']} | "
+            f"{rate['metres_per_day']:.1f} | {rate['slowest_metres_per_day']:.1f} "
+            f"({rate['slowest_hole']}) | {rate['fastest_metres_per_day']:.1f} "
+            f"({rate['fastest_hole']}) | {rate['deepest_m']:,.1f} ({rate['deepest_hole']}) | "
+            f"{moves} |"
+        )
+    left = record["left_out"]
+    if left:
+        lines += ["", "Rows not read:", ""]
+        lines += [
+            f"- {row.get('hole_id')} {row.get('date')} {row.get('shift')}, rig "
+            f"{row.get('rig_written') or 'blank'}, {_number(row.get('from_m')):g}-"
+            f"{_number(row.get('to_m')):g} m: {row['reason']}"
+            for row in left
+        ]
+    other = record["rows"]["other_tables"]
+    if other:
+        lines += [
+            "",
+            "Rows of other tables, not drilling shifts and not read: "
+            + ", ".join(f"{name} {count}" for name, count in other.items())
+            + ".",
+        ]
+    lines += [
+        "",
+        "### Holes measured",
+        "",
+        "| Rig | Hole | First shift | Last shift | Stretch, m | Of it with no row, m | Before the "
+        "first shift, m | After the last shift, m | Shifts elapsed | Metres a day | Measured |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for row in record["holes_measured"]:
+        lines.append(
+            f"| {row['rig']} | {row['hole_id']} | {row['first_date']} {row['first_shift']} | "
+            f"{row['last_date']} {row['last_shift']} | {row['from_m']:g}-{row['to_m']:g} | "
+            f"{row['unrecorded_in_stretch_m']:.1f} | {row['before_first_shift_m']:.1f} | "
+            f"{_tenths(row['after_last_shift_m'])} | {row['elapsed_shifts']} | "
+            f"{row['metres_per_day']:.1f} | "
+            f"{'yes' if row['measured'] else 'no: ' + row['not_measured_because']} |"
+        )
+    if record["moves"]:
+        lines += [
+            "",
+            "### Moves between holes",
+            "",
+            "| Rig | From | To | Last shift | Next shift | Whole shifts between | Measured |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        lines += [
+            f"| {row['rig']} | {row['from_hole']} | {row['to_hole']} | {row['last_shift']} | "
+            f"{row['next_shift']} | {row['gap_shifts']} | "
+            f"{'yes' if row['measured'] else 'no: ' + row['not_measured_because']} |"
+            for row in record["moves"]
+        ]
+    if len(holes):
+        lines += [
+            "",
+            "### Each hole",
+            "",
+            "Days drilling at the rig's pooled rate (the range of its slowest and fastest hole) "
+            "and days moving onto the hole.",
+            "",
+            "| Rank | Hole | Candidate | Length, m | " + " | ".join(rigs) + " |",
+            "|---|---|---|---|" + "---|" * len(rigs),
+        ]
+        for row in holes.to_dict("records"):
+            by_rig = _by_rig(row.get("rig_time_by_rig"))
+            cells = [_hole_cell(by_rig.get(rig, {})) for rig in rigs]
+            lines.append(
+                f"| {row.get('rank')} | {row['hole_id']} | {row['candidate']} | "
+                f"{_number(row['planned_depth_m']):,.0f} | " + " | ".join(cells) + " |"
+            )
+    programme = record["programme"]
+    lines += ["", "### Programme", ""]
+    if programme["holes"]:
+        lines += [
+            f"The drill calculation's programme, {len(programme['holes'])} holes "
+            f"({', '.join(programme['holes'])}), on one rig, each hole with one move. The ranges "
+            "take every hole at the rate of the rig's fastest and slowest measured hole.",
+            "",
+            "| Rig | Holes timed | Drilling, days | Moving, days | Total, days | Cannot drill | "
+            "Deeper than measured |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        for rig, total in programme["by_rig"].items():
+            lines.append(
+                f"| {rig} | {total['holes_timed']} of {total['holes']} | "
+                f"{_total(total, 'days')} | {_total(total, 'move_days')} | "
+                f"{_total(total, 'total_days')} | {', '.join(total['not_drillable']) or 'none'} | "
+                f"{', '.join(total['beyond_measured_depth']) or 'none'} |"
+            )
+    else:
+        lines.append("The drill calculation has no programme hole to total.")
+    lines += ["", "Method:", "", *(f"- {item}" for item in record["method"])]
+    return lines
+
+
+def _tenths(value: Any) -> str:
+    number = _number(value)
+    return f"{number:.1f}" if math.isfinite(number) else "-"
+
+
+def _total(total: Mapping[str, Any], name: str) -> str:
+    if total.get(name) is None:
+        return "-"
+    return f"{total[name]:,.1f} ({total[f'{name}_low']:,.1f}-{total[f'{name}_high']:,.1f})"
+
+
+def _hole_cell(found: Mapping[str, Any]) -> str:
+    if found.get("days") is not None:
+        move = f" + {_range(found, 'move_days')}" if found.get("move_days") is not None else ""
+        deeper = " (deeper than measured)" if found.get("beyond_measured_depth") else ""
+        return f"{_range(found, 'days')}{move}{deeper}"
+    return "cannot drill" if not found.get("drillable") else "not timed"
+
+
+def _hole_rig_time(holes: pd.DataFrame) -> pd.DataFrame:
+    """``Hole_Rig_Time.csv``: one row for each hole and rig."""
+
+    rows = [
+        {
+            **{key: item.get(key) for key in RIG_TIME_COLUMNS[:6]},
+            **{key: found.get(key) for key in RIG_TIME_COLUMNS[6:]},
+        }
+        for item in holes.to_dict("records")
+        for found in _by_rig(item.get("rig_time_by_rig")).values()
+    ]
+    return pd.DataFrame(rows, columns=list(RIG_TIME_COLUMNS))
+
+
 def write_hole_values(
     output: Path, *, holes: pd.DataFrame, targets: pd.DataFrame, facts: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -393,7 +683,14 @@ def write_hole_values(
 
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
-    for name, frame in ((HOLES, holes), (TARGETS, targets)):
+    rig_time = facts.get("rig_time")
+    tables = [(HOLES, holes), (TARGETS, targets)]
+    if rig_time:
+        tables += [
+            (HOLE_RIG_TIME, _hole_rig_time(holes)),
+            (RIG_RATES, pd.DataFrame(rig_time["holes_measured"])),
+        ]
+    for name, frame in tables:
         atomic_bytes(output / name, frame.to_csv(index=False, lineterminator="\n").encode("utf-8"))
     record = {
         **facts,
@@ -429,9 +726,32 @@ def write_hole_values(
             for row in targets.to_dict("records")
             if isinstance(row["best_hole"], str)
         },
-        "outputs": [HOLES, TARGETS, FACTS, SUMMARY],
+        "outputs": [
+            HOLES,
+            TARGETS,
+            FACTS,
+            SUMMARY,
+            *([HOLE_RIG_TIME, RIG_RATES] if rig_time else []),
+        ],
         "basis": facts.get("basis"),
         "qualification": qualification(facts),
+        **({"rig_time": _rig_time_result(rig_time)} if rig_time else {}),
+    }
+
+
+def _rig_time_result(record: Mapping[str, Any]) -> dict[str, Any]:
+    """What the run records of its rig time: the database run, each rig's pooled metres a day
+    and the programme's total days on each rig."""
+
+    return {
+        "database_run": record["database_run"],
+        "metres_per_day": {
+            rig: round(rate["metres_per_day"], 1) for rig, rate in record["rates"].items()
+        },
+        "programme_total_days": {
+            rig: None if total["total_days"] is None else round(total["total_days"], 1)
+            for rig, total in record["programme"]["by_rig"].items()
+        },
     }
 
 
