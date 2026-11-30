@@ -161,21 +161,30 @@
     // rectangle with square ends; a fragment inside one is left out. At most CUT_LEGS legs reach a
     // cell; cutGrid.w is 0 where no trench is shown.
     const CUT_LEGS = 64;
+    // The cut reads its textures at their one level (cutTexel: texture2DLodEXT at level 0) where
+    // the device has EXT_shader_texture_lod. Read with texture2D inside the loop over the legs, a
+    // texel needs the screen derivatives of its coordinates, which a loop that may stop early cannot
+    // give, so Direct3D's shader compiler (under ANGLE, as Chrome and Edge draw on Windows) unrolls
+    // the loop and every ground fragment reads every leg's texels: on the Intel UHD of the owner's
+    // laptop that was two thirds of a frame at Zuun (65 ms, 23 ms with level 0). The textures are
+    // nearest-filtered with one level, so either read gives the same texel and the same picture.
+    const CUT_LOD = !!gl.getExtension('EXT_shader_texture_lod');
+    const CUT_READ = CUT_LOD ? '#extension GL_EXT_shader_texture_lod : enable\n#define cutTexel(t,p) texture2DLodEXT(t,p,0.)\n' : '#define cutTexel(t,p) texture2D(t,p)\n';
     const TRENCH_CUT_GLSL = `uniform sampler2D cutCells;uniform sampler2D cutList;uniform sampler2D cutSegs;uniform vec4 cutGrid;uniform vec4 cutSize;uniform float cutRows;
 float cutNumber(vec4 t){t=floor(t*255.+.5);return t.r*65536.+t.g*256.+t.b;}
 bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutGrid.z);
  if(c.x<0.||c.y<0.||c.x>=cutSize.x||c.y>=cutSize.y)return false;
- vec4 cell=texture2D(cutCells,(c+.5)/cutSize.xy);float count=floor(cell.a*255.+.5),first=cutNumber(cell);
+ vec4 cell=cutTexel(cutCells,(c+.5)/cutSize.xy);float count=floor(cell.a*255.+.5),first=cutNumber(cell);
  for(int k=0;k<${CUT_LEGS};k++){if(float(k)>=count)break;float i=first+float(k);
-  float s=cutNumber(texture2D(cutList,(vec2(mod(i,cutSize.z),floor(i/cutSize.z))+.5)/cutSize.zw)),row=(s+.5)/cutRows;
-  vec2 a=vec2(cutNumber(texture2D(cutSegs,vec2(.1,row))),cutNumber(texture2D(cutSegs,vec2(.3,row))))/100.+cutGrid.xy;
-  vec2 b=vec2(cutNumber(texture2D(cutSegs,vec2(.5,row))),cutNumber(texture2D(cutSegs,vec2(.7,row))))/100.+cutGrid.xy;
-  float h=cutNumber(texture2D(cutSegs,vec2(.9,row)))/100.;vec2 ab=b-a;float l2=dot(ab,ab),t=l2>0.?dot(w-a,ab)/l2:0.;
+  float s=cutNumber(cutTexel(cutList,(vec2(mod(i,cutSize.z),floor(i/cutSize.z))+.5)/cutSize.zw)),row=(s+.5)/cutRows;
+  vec2 a=vec2(cutNumber(cutTexel(cutSegs,vec2(.1,row))),cutNumber(cutTexel(cutSegs,vec2(.3,row))))/100.+cutGrid.xy;
+  vec2 b=vec2(cutNumber(cutTexel(cutSegs,vec2(.5,row))),cutNumber(cutTexel(cutSegs,vec2(.7,row))))/100.+cutGrid.xy;
+  float h=cutNumber(cutTexel(cutSegs,vec2(.9,row)))/100.;vec2 ab=b-a;float l2=dot(ab,ab),t=l2>0.?dot(w-a,ab)/l2:0.;
   if(t<0.||t>1.)continue;vec2 d=w-(a+ab*t);if(dot(d,d)<=h*h)return true;}
  return false;}`;
     const vsrc = `attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat4 mv;uniform mat3 nm;uniform float vex;uniform vec3 org;uniform vec4 box;varying vec3 vn;varying vec2 vuv;varying float vz;varying vec3 wp;varying float vd;varying vec3 vpos;uniform float inflate;${SceneDrillLogs.GLSL}${MARKER_GLSL}
 void main(){vec3 q=markerPlace(drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex),nrm,vex);if(inflate!=0.)q+=normalize(vec3(nrm.x,nrm.y,nrm.z/vex))*inflate*length(eye-q)*pxm;wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);vpos=(mv*vec4(q,1.0)).xyz;vd=length(vpos);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=box.z>box.x?vec2((q.x-box.x)/(box.z-box.x),1.0-(q.y-box.y)/(box.w-box.y)):uv;vz=p.z;}`;
-    const fsrc = `#ifdef GL_FRAGMENT_PRECISION_HIGH
+    const fsrc = `${CUT_READ}#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
 precision mediump float;
@@ -249,7 +258,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         const f = meshFaces(r), wide = v.length / 3 > 65535;
         if (wide)
             gl.getExtension('OES_element_index_uint');
-        return { vb: positionBuffer(v), nb: buf(normals(v, f)), ib: buf(wide ? f : new Uint16Array(f), gl.ELEMENT_ARRAY_BUFFER), count: f.length, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT };
+        return { vb: positionBuffer(v), nb: buf(normals(v, f)), ib: buf(wide ? f : new Uint16Array(f), gl.ELEMENT_ARRAY_BUFFER), count: f.length, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, cullBox: SceneInspection.vertexBounds(v) };
     }
     // A shell's buffers from its geometry: its surface and, where its model's depth of investigation
     // judged it, the solid inside it, drawn and picked in the shell's place. No part of a judged
@@ -938,7 +947,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
                 if (source && m.cell) {
                     const own = m.judged ? m.solid : m.full, faces = largePieceFaces(surfaceVertices(source), meshFaces(source), MIN_PIECE_CELLS * m.cell ** 3);
                     m.largeFaces = faces;
-                    m.large = { vb: own.vb, nb: own.nb, ib: buf(own.type === gl.UNSIGNED_INT ? faces : new Uint16Array(faces), gl.ELEMENT_ARRAY_BUFFER), count: faces.length, type: own.type };
+                    m.large = { vb: own.vb, nb: own.nb, ib: buf(own.type === gl.UNSIGNED_INT ? faces : new Uint16Array(faces), gl.ELEMENT_ARRAY_BUFFER), count: faces.length, type: own.type, cullBox: own.cullBox ?? null };
                 }
             }
             const drawn = drawnBody(m);
@@ -1574,6 +1583,23 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         viewW = cssW;
         viewH = cssH;
         drillView = { eye, right: [view[0], view[4], view[8]], pxm: 2 * Math.tan(camera.fov / 2) / Math.max(1, cssH), vexag };
+        // Whether a shell's surface lies wholly outside the view: every corner of its box beyond one
+        // side of the view, widened by a glow halo's width and two pixels, or beyond its near or far
+        // plane. The graphics card would clip every triangle of such a surface and draw no pixel of it,
+        // so it is not drawn, and the picture is the same.
+        const reach = [1 + 2 * (HALO_PX + 2) / Math.max(1, cssW), 1 + 2 * (HALO_PX + 2) / Math.max(1, cssH), 1];
+        const offScreen = (box) => {
+            if (!box)
+                return false;
+            const corners = [];
+            for (const x of [box[0], box[3]])
+                for (const y of [box[1], box[4]])
+                    for (const z of [box[2], box[5]]) {
+                        const p = [x - O[0], y - O[1], (z - O[2]) * vexag];
+                        corners.push([0, 1, 2, 3].map(r => mvp[r] * p[0] + mvp[4 + r] * p[1] + mvp[8 + r] * p[2] + mvp[12 + r]));
+                    }
+            return [0, 1, 2].some(k => corners.every(c => c[k] < -reach[k] * c[3]) || corners.every(c => c[k] > reach[k] * c[3]));
+        };
         SceneDrillLogs.applyView(gl, DRILL, drillView);
         gl.uniform1i(U.rim, 0);
         gl.uniform1i(U.hatch, 0);
@@ -1745,7 +1771,8 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             SceneDrillLogs.applyView(gl, DRILL, drillView);
         }
         function drawMesh(m, alpha, g = m) { if (!g.count)
-            return; gl.uniform1i(U.useTex, 0); gl.uniform4f(U.col, m.colour[0], m.colour[1], m.colour[2], 1); gl.uniform1f(U.alpha, alpha); gl.bindBuffer(gl.ARRAY_BUFFER, g.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, g.nb); gl.enableVertexAttribArray(A.n); gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0); gl.disableVertexAttribArray(A.uv); gl.vertexAttrib2f(A.uv, 0, 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, g.ib); gl.drawElements(gl.TRIANGLES, g.count, g.type, 0); }
+            return; gl.uniform1i(U.useTex, 0); gl.uniform4f(U.col, m.colour[0], m.colour[1], m.colour[2], 1); gl.uniform1f(U.alpha, alpha); gl.bindBuffer(gl.ARRAY_BUFFER, g.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, g.nb); gl.enableVertexAttribArray(A.n); gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0); gl.disableVertexAttribArray(A.uv); gl.vertexAttrib2f(A.uv, 0, 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, g.ib); if (!offScreen(g.cullBox))
+            gl.drawElements(gl.TRIANGLES, g.count, g.type, 0); }
         const solid = drawnBody;
         // Bodies and geological surfaces take the shaded light (SceneShading: key, sky and ground in
         // linear colour), bodies alone a faint highlight, so a shell's dents and bulges read from any

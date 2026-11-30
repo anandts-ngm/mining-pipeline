@@ -844,6 +844,9 @@ type MeshGeometry = {positions: number[]; normals: number[]; indices: number[]; 
 type DrawableMesh = {
     vb: WebGLBuffer | null;
     count: number;
+    /** The box a shell's drawn surface lies in (west, south, low, east, north, high; metres),
+        which the page leaves a surface out by while the box lies wholly outside the view. */
+    cullBox?: number[] | null;
     nb?: WebGLBuffer | null;
     ib?: WebGLBuffer | null;
     type?: number;
