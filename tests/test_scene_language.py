@@ -30,10 +30,11 @@ ELEMENTS = [
 #: probability of a predicted grade (P), the points of a measurement, the keys and file format the
 #: controls name, the satellite (Sentinel) and the colour space (sRGB) a natural-colour image names, the language buttons, acronyms and
 #: software the dictionary keeps, the palettes' names, and the codes proposed hole and trench ids
-#: carry for their tier (NM a near miss, EX a best exploration hole, SA a shared anomaly).
+#: carry for their tier (NM a near miss, DB a deposit-body hole, EX a best exploration hole, SA a
+#: shared anomaly).
 KEPT = [
     "m", "km", "m3", "mV", "V", "mS", "ohm", "SI", "nT", "ppm", "ha", "USD", "P", "A", "B", "R", "H", "Shift",
-    "NM", "EX", "SA",
+    "NM", "DB", "EX", "SA",
     "Esc", "PNG", "EN", "MN", "MVI", "pXRF", "EPSG", "RGB", "sRGB", "WebGL", "QGIS", "GemPy", "Sentinel", "inferno",
     "plasma", "viridis", "cividis", "magma", "twilight", "gray", "terrain", "RdBu_r", "BrBG",
     "YlOrRd", "lapaz",
@@ -196,7 +197,8 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
     """Switched to Mongolian, a view of every kind of layer - magnetic and joint 3-D IP shells
     (chargeability, conductors and resistors), how certain the magnetic bodies are and where a
     magnetic and a chargeable body coincide, IP sections and lines, samples, zonation,
-    historical holes with their logs, proposed holes classed and unclassed, trenches, a geological
+    historical holes with their logs, proposed holes classed and unclassed (a deposit-body hole
+    among them), trenches, a geological
     map, sub-areas, and the bodies and maps of the deposit hypotheses - shows no
     English but its data names, in its tree, legends, labels, details, notes, tools, status bar
     and snapshot; the licence's names reach every heading, list and title they appear in."""
@@ -210,6 +212,7 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
         drill_run,
         empty_drill_run,
         hole_value_run,
+        with_body_hole,
         with_surveys,
         with_trenches,
     )
@@ -230,6 +233,8 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
     # surveys that would settle its near miss, which the view leaves to the drill package.
     classed = drill_run(tmp_path / "drill-north", E0 + 150.0, N0 + 250.0, epsg=EPSG)
     unclassed = drill_run(tmp_path / "drill-east", E0 + 450.0, N0 + 250.0, epsg=EPSG, prefix="UH")
+    # Beside the unclassed run's holes, a deposit-body hole through the ranked chargeable body.
+    with_body_hole(unclassed, E0 + 380.0, N0 + 250.0, prefix="UH", body="IP3D-01")
     valued = hole_value_run(
         tmp_path / "hole-value",
         classed,

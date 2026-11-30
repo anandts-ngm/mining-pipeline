@@ -1365,8 +1365,9 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
     const proposedKey = (p) => p?.hole_class || 'unclassed';
     const proposedColour = (p) => drillStyle.proposed_colors[proposedKey(p)] || drillStyle.planned_color;
     // A proposed hole is drawn dashed along its planned path in its class's colour, solid and a
-    // sleeve wider over its predicted target interval, and wider where it is the best-ranked hole of
-    // its drill calculation, so a planned path never reads as a drilled one.
+    // sleeve wider over its predicted target interval (a deposit-body hole's over its stretch through
+    // its body), and wider where it is the best-ranked hole of its drill calculation, so a planned path
+    // never reads as a drilled one.
     function proposedMeshes() {
         const groups = new Map();
         holes.forEach((o, i) => {
@@ -1377,7 +1378,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             groups.set(colour, group);
             (p?.best ? group.best : group.dashes).push(...SceneDrillLogs.dashes(o.path, drillStyle.proposed_dash_m, drillStyle.proposed_gap_m));
             for (const zone of p?.intervals || [])
-                if (zone.kind === 'target zone') {
+                if (zone.kind === 'target zone' || zone.kind === 'deposit body') {
                     const piece = SceneDrillLogs.along(o.path, zone.from_m, zone.to_m);
                     if (piece)
                         group.zones.push(piece);
@@ -2763,7 +2764,12 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         if (!shownHoles.length)
             return '';
         const present = new Set(shownHoles.map(o => proposedKey(o.h.proposal)));
-        return `<div class="entry"><b>${escapeHTML(say('Proposed drill holes'))}</b>${Object.keys(PROPOSED_CLASSES).filter(k => present.has(k)).map(k => { const c = drillStyle.proposed_colors[k].map(v => Math.round(v * 255)); return `<div><span class="sw" style="background:rgb(${c.join(',')})"></span>${escapeHTML(say(PROPOSED_CLASSES[k]))}</div>`; }).join('')}<div><small>${escapeHTML(say('Dashed: the planned path. Solid: the predicted target interval. Wider: the best-ranked hole of each drill calculation.'))}</small></div></div>`;
+        return `<div class="entry"><b>${escapeHTML(say('Proposed drill holes'))}</b>${Object.keys(PROPOSED_CLASSES).filter(k => present.has(k)).map(k => { const c = drillStyle.proposed_colors[k].map(v => Math.round(v * 255)); return `<div><span class="sw" style="background:rgb(${c.join(',')})"></span>${escapeHTML(say(PROPOSED_CLASSES[k]))}</div>`; }).join('')}${tierLegend(shownHoles)}<div><small>${escapeHTML(say("Dashed: the planned path. Solid: the predicted target interval, or a deposit-body hole's stretch through its body. Wider: the best-ranked hole of each drill calculation."))}</small></div></div>`;
+    }
+    // The tiers of the proposed holes shown other than target holes, each by the code its ids carry.
+    function tierLegend(shown) {
+        const tiers = new Set(shown.map(o => o.h.proposal?.tier || 'target'));
+        return Object.keys(SceneInspection.TIER_KEYS).filter(t => tiers.has(t)).map(t => `<div><small>${escapeHTML(say(SceneInspection.TIER_KEYS[t]))}</small></div>`).join('');
     }
     // What the sleeves in the bodies' colours on the holes mean, while any is shown, with a swatch
     // of each colour shown.

@@ -1,0 +1,447 @@
+"""Holes through the deposit-hypothesis bodies that glow: the deposit-body tier of the holes a
+drill calculation proposes (the owner's request of 30 November 2026, "link the two").
+
+The 3-D view draws every body a deposit-hypotheses run ranks and glows it by its leading deposit
+model's Bayes factor against barren ground (``deposit_bands``): not below 3, faintly from 3,
+brightly from 20 and brightest above 150. The calculation's own tiers place holes where its
+sources make, or nearly make, a target, which no deposit model decides, so a body could glow with
+no hole through it. This tier proposes a hole through each body that glows in the area the
+calculation's deposit-type link reads, brightest first:
+
+- A body is tested already where a hole proposed before it (a target, near-miss or earlier
+  deposit-body hole) runs at least ``designs.search.minimum_target_m`` through its own cells; it
+  gets no hole of its own.
+- Otherwise its ground is the calculation's grid cells inside it that a hole can reach, searched
+  by the hole search every hole is designed with (``planning.search_region``: collars inside the
+  boundary and off steep ground, inclinations the rigs accept and the processing standard allows,
+  60 degrees below horizontal at the flattest, the rigs' depth limits and the terrain), its paths
+  screened on how far they run through those cells.
+- Of the feasible designs, those that run at least the minimum target metres through the body's
+  own cells, read as ``drilling.deposit-check`` and the 3-D view read a hole against a body
+  (``deposit_check.body_crossings``), are ranked by those metres, then by how near they pass the
+  body's centre, then by the shorter hole, and the first is proposed (:func:`rank_body_designs`).
+
+A body that glows and gets no hole is recorded with why: tested by another hole, outside the
+calculation's ground, too shallow for a hole, no feasible collar, or no design running through it.
+A deposit-body hole is not a target hole: it is aimed at a deposit model's evidence, not at the
+calculation's target, whose chance of being met it states as every hole does. Nothing here is
+drawn at random but the deviated paths, whose generator the caller gives.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from mining_pipeline.core.interpretation.deposit_bands import glows
+
+__all__ = [
+    "BODY_BASES",
+    "BODY_COLUMNS",
+    "BODY_RULE",
+    "NOT_GLOWING",
+    "NOT_IN_GROUND",
+    "NO_COLLAR",
+    "NO_CROSSING",
+    "PROPOSED",
+    "TESTED",
+    "TOO_SHALLOW",
+    "DepositBody",
+    "body_metres",
+    "brightest_first",
+    "crossing_frames",
+    "deviated_crossing",
+    "ground_cells",
+    "path_crossings",
+    "rank_body_designs",
+    "tested_by",
+]
+
+#: What became of a body of the linked area, as ``Deposit_Body_Holes.csv`` records it.
+PROPOSED = "hole proposed"
+NOT_GLOWING = "not glowing"
+TESTED = "tested by another hole"
+NOT_IN_GROUND = "outside the calculation's ground"
+TOO_SHALLOW = "too shallow for a hole"
+NO_COLLAR = "no feasible collar"
+NO_CROSSING = "no design runs through it"
+
+#: The columns of ``Deposit_Body_Holes.csv``: every body of the linked area, glowing or not.
+BODY_COLUMNS = (
+    "target",
+    "body",
+    "area",
+    "area_rank",
+    "area_ranked",
+    "leading_model",
+    "leading_label",
+    "bayes_factor",
+    "band",
+    "glows",
+    "read_by",
+    "depth_from_m",
+    "depth_to_m",
+    "status",
+    "reason",
+    "region_id",
+    "grid_cells",
+    "reachable_cells",
+    "feasible_designs",
+    "crossing_designs",
+    "hole",
+    "tested_by",
+    "from_m",
+    "to_m",
+    "metres",
+    "crossing_share",
+)
+
+#: The tier's rule in words, as the run records it.
+BODY_RULE = (
+    "Through each deposit-hypothesis body of the deposit-type link's deposit-hypotheses run that "
+    "lies in the linked area and glows in the 3-D view (its leading deposit model's Bayes factor "
+    "against barren ground at least 3, and barren ground not ranked first), brightest first, the "
+    "run proposes one deposit-body hole, unless a hole proposed before it already runs at least "
+    "the minimum target metres through the body's own cells. Each is designed by the hole search "
+    "every hole is designed with, under the same collar, boundary, slope, rig, inclination, "
+    "length and separation rules, and the design running furthest through the body's own cells "
+    "is proposed, then the one passing nearest its centre, then the shorter. A deposit-body hole "
+    "is not a target hole."
+)
+
+#: Why each rule has its value; the owner's request and the judgements behind it.
+BODY_BASES = {
+    "tier": (
+        "The owner's request of 30 November 2026 ('link the two'): the holes should test the "
+        "deposit-hypothesis bodies that glow in the 3-D view, which the calculation's own tiers "
+        "do not read."
+    ),
+    "glow": (
+        "A body glows where its leading deposit model's Bayes factor against barren ground is at "
+        "least 3, positive evidence on the scale of Kass and Raftery (1995, Journal of the "
+        "American Statistical Association 90, 773-795, section 3.2), and its run does not rank "
+        "barren ground first: the view's own rule (deposit_bands), so the bodies drilled are "
+        "the bodies that glow."
+    ),
+    "area": (
+        "The bodies the deposit-hypotheses run assigns to the linked area (the area its "
+        "footprint shares most), the ground the specification calculates; where the link names "
+        "a body, the bodies of that body's area, or that body alone where it lies in none."
+    ),
+    "order": (
+        "Brightest first, by the leading Bayes factor, so where two bodies could share a hole "
+        "the brighter one is drilled and the other is tested by its hole."
+    ),
+    "tested": (
+        "A body is tested by a hole proposed before it where that hole's planned path runs at "
+        "least designs.search.minimum_target_m through the body's own cells, the length the "
+        "calculation asks of a hole meeting target, and gets no hole of its own."
+    ),
+    "ranking": (
+        "Judgement: a hole tests a body best where it runs furthest through the body's own cells "
+        "and passes nearest its centre (the mean of its cells), the shorter hole breaking ties; "
+        "a design running less than the minimum target metres through it is not taken to test "
+        "it."
+    ),
+    "programme": (
+        "Judgement: deposit-body holes follow the target and near-miss holes, whose ground the "
+        "calculation's own evidence makes or nearly makes a target, and come before the best "
+        "exploration holes, whose ground no plausible model makes a target and no deposit "
+        "model's evidence singles out; their programme ranks continue in that order, and each "
+        "keeps the programme's separation from the holes proposed before it."
+    ),
+    "chance": (
+        "Each states its chance of meeting the calculation's target as every hole does, in the "
+        "ground of the body; its crossing share is the share of its plausible deviated paths "
+        "(the forecast's own) that run at least the minimum target metres through the body's "
+        "own cells."
+    ),
+}
+
+
+@dataclass(frozen=True)
+class DepositBody:
+    """A body of a deposit-hypotheses run as the tier reads it: its key in the run (``target``,
+    ``<run id> <body id>``) and id, the area the run assigns it to with its rank there by the
+    leading Bayes factor (``ranked`` bodies in all), its leading deposit model with that model's
+    Bayes factor against barren ground and band of evidence, its depths, plan footprint and its
+    own cells (``centres``, ``cell_m``; none for a run written before 20 November 2026, whose
+    bodies are read as the prism of their footprint between their top and base)."""
+
+    target: str
+    body: str
+    area: str | None
+    rank: int
+    ranked: int
+    model: str | None
+    label: str | None
+    factor: float | None
+    band: str
+    depth_from_m: float
+    depth_to_m: float
+    footprint: Any = None
+    centres: np.ndarray | None = None
+    cell_m: float = 0.0
+
+    @property
+    def glows(self) -> bool:
+        return glows(self.band)
+
+    @property
+    def has_cells(self) -> bool:
+        return self.centres is not None and len(self.centres) > 0
+
+    def centre(self) -> np.ndarray:
+        """The body's centre: the mean of its own cells, or, read as a prism, its footprint's
+        centroid with no height."""
+
+        if self.has_cells:
+            assert self.centres is not None
+            return np.asarray(self.centres, float).mean(axis=0)
+        point = self.footprint.centroid
+        return np.array([point.x, point.y, np.nan])
+
+    def record(self) -> dict[str, Any]:
+        """The body's columns of ``Deposit_Body_Holes.csv``."""
+
+        from mining_pipeline.core.drilling.deposit_check import READ_BY_CELLS, READ_BY_PRISM
+
+        return dict.fromkeys(BODY_COLUMNS) | {
+            "target": self.target,
+            "body": self.body,
+            "area": self.area,
+            "area_rank": self.rank,
+            "area_ranked": self.ranked,
+            "leading_model": self.model,
+            "leading_label": self.label,
+            "bayes_factor": self.factor,
+            "band": self.band,
+            "glows": self.glows,
+            "read_by": READ_BY_CELLS if self.has_cells else READ_BY_PRISM,
+            "depth_from_m": self.depth_from_m,
+            "depth_to_m": self.depth_to_m,
+        }
+
+
+def brightest_first(bodies: Sequence[DepositBody]) -> list[DepositBody]:
+    """``bodies``, those that glow first by their leading Bayes factor (highest first, then their
+    rank in their area, then their key), then the others in the same order."""
+
+    def key(body: DepositBody):
+        factor = body.factor if body.factor is not None and math.isfinite(body.factor) else -1.0
+        return (not body.glows, -factor, body.rank, body.target)
+
+    return sorted(bodies, key=key)
+
+
+def crossing_frames(bodies: Sequence[DepositBody]) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    """``bodies`` as ``deposit_check.body_crossings`` reads them: their footprints and depths,
+    and their own cells where any records some."""
+
+    frame = pd.DataFrame(
+        {
+            "target": [body.target for body in bodies],
+            "geometry": [body.footprint for body in bodies],
+            "depth_from_m": [body.depth_from_m for body in bodies],
+            "depth_to_m": [body.depth_to_m for body in bodies],
+        }
+    )
+    cells = [
+        pd.DataFrame(
+            np.asarray(body.centres, float), columns=["easting", "northing", "elevation_m"]
+        ).assign(target=body.target, cell_m=float(body.cell_m))
+        for body in bodies
+        if body.has_cells
+    ]
+    return frame, (pd.concat(cells, ignore_index=True) if cells else None)
+
+
+def _samples(rows: pd.DataFrame, step_m: float) -> tuple[pd.DataFrame, dict[str, float]]:
+    """Samples every ``step_m`` along each design's planned path (``rows``: ``design_id``,
+    collar ``easting``, ``northing``, ``rl_m``, ``azimuth_deg``, ``dip_deg`` negative down,
+    ``planned_depth_m``), keyed by design, and each design's collar elevation."""
+
+    from mining_pipeline.core.drilling.model_check import hole_samples
+
+    collars = pd.DataFrame(
+        {
+            "hole_id": rows["design_id"].astype(str).to_numpy(),
+            "easting": rows["easting"].to_numpy(float),
+            "northing": rows["northing"].to_numpy(float),
+            "elevation_m": rows["rl_m"].to_numpy(float),
+            "azimuth_deg": rows["azimuth_deg"].to_numpy(float),
+            "dip_deg": np.abs(rows["dip_deg"].to_numpy(float)),
+            "length_m": rows["planned_depth_m"].to_numpy(float),
+        }
+    )
+    ground = dict(zip(collars["hole_id"], collars["elevation_m"], strict=True))
+    return hole_samples(collars, step_m), ground
+
+
+def path_crossings(
+    rows: pd.DataFrame, bodies: Sequence[DepositBody], step_m: float
+) -> pd.DataFrame:
+    """Every stretch of each design's planned path (``rows``) inside one of ``bodies``, keyed by
+    ``design_id`` in ``hole_id`` (``deposit_check.CROSSING_COLUMNS``)."""
+
+    from mining_pipeline.core.drilling.deposit_check import CROSSING_COLUMNS, body_crossings
+
+    if not len(rows) or not len(bodies):
+        return pd.DataFrame(columns=list(CROSSING_COLUMNS))
+    samples, ground = _samples(rows, step_m)
+    frame, cells = crossing_frames(bodies)
+    return body_crossings(samples, ground, frame, cells)
+
+
+def body_metres(rows: pd.DataFrame, body: DepositBody, step_m: float) -> pd.DataFrame:
+    """For each design of ``rows``: how far its planned path runs through ``body``'s own cells
+    (``body_m``), from where to where along the hole (``body_from_m``, ``body_to_m``, the top of
+    its first stretch inside and the base of its last), and how near it passes the body's centre
+    (``body_core_distance_m``: in plan alone for a body read as a prism), sampled every
+    ``step_m``."""
+
+    from mining_pipeline.core.drilling.deposit_check import body_crossings
+
+    samples, ground = _samples(rows, step_m)
+    frame, cells = crossing_frames([body])
+    stretches = body_crossings(samples, ground, frame, cells)
+    centre = body.centre()
+    points = samples[["easting", "northing", "elevation_m"]].to_numpy(float)
+    reach = (
+        np.linalg.norm(points[:, :2] - centre[:2], axis=1)
+        if not math.isfinite(centre[2])
+        else np.linalg.norm(points - centre, axis=1)
+    )
+    nearest = pd.Series(reach, index=samples["hole_id"].to_numpy()).groupby(level=0).min()
+    found = stretches.assign(metres=stretches["to_m"] - stretches["from_m"]).groupby("hole_id")
+    designs = rows["design_id"].astype(str)
+    metres = found["metres"].sum()
+    return pd.DataFrame(
+        {
+            "design_id": designs.to_numpy(),
+            "body_m": designs.map(metres).fillna(0.0).to_numpy(float),
+            "body_from_m": designs.map(found["from_m"].min()).to_numpy(float),
+            "body_to_m": designs.map(found["to_m"].max()).to_numpy(float),
+            "body_core_distance_m": designs.map(nearest).to_numpy(float),
+        }
+    )
+
+
+def rank_body_designs(table: pd.DataFrame) -> pd.DataFrame:
+    """A body's designs, best first: furthest through the body's own cells (``body_m``), then
+    nearest its centre (``body_core_distance_m``), then shorter, then by id; with
+    ``pareto_optimal`` over those metres, the information gain and the length, as the other
+    tiers mark theirs."""
+
+    from mining_pipeline.core.drilling.planning import pareto_front
+
+    if table.empty:
+        return table
+    frame = table.assign(
+        pareto_optimal=pareto_front(table, maximise=("body_m", "information_gain_nats"))
+    )
+    return frame.sort_values(
+        ["body_m", "body_core_distance_m", "planned_depth_m", "design_id"],
+        ascending=[False, True, True, True],
+        kind="stable",
+    ).reset_index(drop=True)
+
+
+def ground_cells(
+    model, body: DepositBody, depth: np.ndarray, eligible: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """The calculation's grid cells inside ``body`` (flat indices), and those of them a hole can
+    reach: below ground and ``eligible`` (at or below the minimum target depth). A cell is inside
+    where its centre lies in one of the body's own cells or holds one of their centres, so a grid
+    finer or coarser than the body's lattice keeps all of it; a body read as a prism holds the
+    cells whose centres lie in its footprint between its top and base below the ground
+    (``depth``, each cell centre's depth below its column's ground)."""
+
+    from shapely import contains_xy
+
+    from mining_pipeline.core.drilling.deposit_check import in_cells
+
+    centres = model.centres()
+    if body.has_cells:
+        assert body.centres is not None
+        own = np.asarray(body.centres, float)
+        inside = in_cells(centres, own, float(body.cell_m))
+        held = np.asarray(model.cell_index(own))
+        inside[held[held >= 0]] = True
+    else:
+        inside = (
+            contains_xy(body.footprint, centres[:, 0], centres[:, 1])
+            & (depth >= body.depth_from_m)
+            & (depth <= body.depth_to_m)
+        )
+    cells = np.flatnonzero(inside)
+    below = np.asarray(model.below_ground, bool).reshape(-1)
+    reach = cells[below[cells] & np.asarray(eligible, bool)[cells]]
+    return cells, reach
+
+
+def tested_by(
+    holes: pd.DataFrame, body: DepositBody, step_m: float, minimum_m: float
+) -> dict[str, Any] | None:
+    """The first of ``holes`` (proposed before the body is searched, in programme order, with
+    ``drill_hole_id`` and their planned paths) whose planned path runs at least ``minimum_m``
+    through ``body``'s own cells, with how far and where; ``None`` where none does."""
+
+    if not len(holes):
+        return None
+    found = body_metres(holes.assign(design_id=holes["drill_hole_id"].astype(str)), body, step_m)
+    for row in found.to_dict("records"):
+        if row["body_m"] >= minimum_m:
+            return {
+                "hole": row["design_id"],
+                "metres": float(row["body_m"]),
+                "from_m": float(row["body_from_m"]),
+                "to_m": float(row["body_to_m"]),
+            }
+    return None
+
+
+def deviated_crossing(row: dict, body: DepositBody, search, *, rng, minimum_m: float) -> dict:
+    """How far ``row``'s plausible deviated paths (``planning.deviated_paths`` from ``rng``, the
+    generator the hole's forecast draws its paths from, so these are the forecast's own paths)
+    run through ``body``'s own cells: the share running at least ``minimum_m``
+    (``body_crossing_share``) and the 10th, 50th and 90th percentiles of the metres."""
+
+    from mining_pipeline.core.drilling.deposit_check import body_crossings
+    from mining_pipeline.core.drilling.planning import deviated_paths
+
+    depths, paths = deviated_paths(row, search, rng=rng)
+    draws = paths.shape[0]
+    step = float(search.step_m)
+    samples = pd.DataFrame(
+        {
+            "hole_id": np.repeat(np.arange(draws).astype(str), len(depths)),
+            "from_m": np.tile(depths - step / 2, draws),
+            "to_m": np.tile(depths + step / 2, draws),
+            "easting": paths[:, :, 0].ravel(),
+            "northing": paths[:, :, 1].ravel(),
+            "elevation_m": paths[:, :, 2].ravel(),
+        }
+    )
+    ground = {str(k): float(row["rl_m"]) for k in range(draws)}
+    frame, cells = crossing_frames([body])
+    stretches = body_crossings(samples, ground, frame, cells)
+    metres = (
+        (stretches["to_m"] - stretches["from_m"])
+        .groupby(stretches["hole_id"])
+        .sum()
+        .reindex([str(k) for k in range(draws)], fill_value=0.0)
+        .to_numpy(float)
+    )
+    p10, p50, p90 = np.percentile(metres, [10, 50, 90])
+    return {
+        "body_crossing_share": float(np.mean(metres >= minimum_m)),
+        "deviated_body_m_p10": float(p10),
+        "deviated_body_m_p50": float(p50),
+        "deviated_body_m_p90": float(p90),
+    }

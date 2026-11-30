@@ -1,18 +1,23 @@
-"""The near-miss and best exploration holes a drill calculation proposes beside or in place of
-its target holes (``core.drilling.hole_tiers``).
+"""The near-miss, deposit-body and best exploration holes a drill calculation proposes beside or
+in place of its target holes (``core.drilling.hole_tiers``).
 
 After the designs stage has searched the target volumes, the run designs, by the same search, a
 hole into each ground it calls a near miss (and each undecided volume), keeping clear of the
 target holes, and proposes them as near-miss holes: beside the target holes where there are
-any, in their place where there are none (the owner's decisions of 24 November 2026). Where
-neither gives a hole, it designs holes aimed at the ground closest to being a target and
-proposes the best of them with the next options behind it as best exploration holes. Their
-forecasts are made and written as the target programme's are (``drill_records``), into the same
-tables after the target holes, each row carrying its ``tier``, and ``Hole_Tier_Grounds.csv``
-lists every ground considered with what became of it. A near miss too shallow for a hole is
-handed to the trench design. The base run alone proposes them, as it alone draws the contingent
-plans: the hold-out, the back-test's plan and the sensitivity variants compare target holes. No
-tier hole enters a contingent plan or the economic layer.
+any, in their place where there are none (the owner's decisions of 24 November 2026). Where its
+specification links the realisations to the deposit models, it then designs a hole through each
+deposit-hypothesis body that glows in the 3-D view and that no hole proposed before it tests
+(``drill_body_holes``; the owner's request of 30 November 2026). Where neither the target
+volumes nor the near misses give a hole, it designs holes aimed at the ground closest to being a
+target, keeping clear of the deposit-body holes, and proposes the best of them with the next
+options behind it as best exploration holes. The programme ranks them in that order: target,
+near-miss, deposit-body and best exploration holes. Their forecasts are made and written as the
+target programme's are (``drill_records``), into the same tables after the target holes, each
+row carrying its ``tier``; ``Hole_Tier_Grounds.csv`` lists every ground considered with what
+became of it, and ``Deposit_Body_Holes.csv`` every body of the linked area. A near miss too
+shallow for a hole is handed to the trench design. The base run alone proposes them, as it alone
+draws the contingent plans: the hold-out, the back-test's plan and the sensitivity variants
+compare target holes. No tier hole enters a contingent plan or the economic layer.
 """
 
 from __future__ import annotations
@@ -24,8 +29,9 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.engine.workflows import drill_body_holes
 from mining_pipeline.engine.workflows.drill_adaptive import _finite
-from mining_pipeline.engine.workflows.drill_context import Context
+from mining_pipeline.engine.workflows.drill_context import Context, kept_apart, search_ground
 from mining_pipeline.engine.workflows.drill_records import (
     design_grades,
     programme_records,
@@ -70,11 +76,8 @@ def hole_tiers(ctx: Context, targets: dict[str, Any], designs: dict[str, Any]) -
     whose search, channel, rigs, boundary, cells in reach and existing paths (the drilled and
     context holes a design keeps clear of) the tier holes are searched with."""
 
-    from mining_pipeline.core.drilling.hole_tiers import (
-        TARGET,
-        TIER_BASES,
-        HoleTiers,
-    )
+    from mining_pipeline.core.drilling.body_holes import BODY_COLUMNS
+    from mining_pipeline.core.drilling.hole_tiers import TARGET, TIER_BASES, HoleTiers
 
     out = ctx.stage("06_designs")
     settings = HoleTiers.declared((ctx.spec.get("designs") or {}).get("tiers"))
@@ -86,32 +89,34 @@ def hole_tiers(ctx: Context, targets: dict[str, Any], designs: dict[str, Any]) -
     }
     programme = designs["programme"]
     targeted = programme["drill_hole_id"].astype(str).tolist() if len(programme) else []
-    found = _tier_holes(ctx, targets, designs, settings)
-    proposed, options, outcomes, regions, rows, aim, near, named = found
-    files = [GROUNDS_FILE]
+    blocks, rows, aim, near, named, bodies = _tier_holes(ctx, targets, designs, settings)
+    files = [GROUNDS_FILE, drill_body_holes.BODIES_FILE]
     pd.DataFrame(rows, columns=_ground_columns()).to_csv(out / GROUNDS_FILE, index=False)
-    tier = str(proposed["tier"].iloc[0]) if len(proposed) else None
-    if len(proposed):
+    pd.DataFrame(bodies["bodies"], columns=list(BODY_COLUMNS)).to_csv(
+        out / drill_body_holes.BODIES_FILE, index=False
+    )
+    by_tier: dict[str, list[str]] = {TARGET: targeted} if targeted else {}
+    for tier, proposed, options, outcomes, regions, streams in blocks:
+        if not len(proposed):
+            continue
         files += _write(
             ctx, out, targets, designs, proposed, options, outcomes, regions,
-            append=bool(targeted),
+            append=bool(by_tier), streams=streams,
         )  # fmt: skip
-    others = proposed["drill_hole_id"].astype(str).tolist() if len(proposed) else []
-    tiers = [TARGET] * bool(targeted) + [tier] * bool(others)
+        by_tier[tier] = proposed["drill_hole_id"].astype(str).tolist()
+    others = [hole for tier, holes in by_tier.items() if tier != TARGET for hole in holes]
     record = {
-        "tier": tiers[0] if tiers else None,
-        "tiers": tiers,
+        "tier": next(iter(by_tier), None),
+        "tiers": list(by_tier),
         "holes": targeted + others,
-        "holes_by_tier": {
-            **({TARGET: targeted} if targeted else {}),
-            **({tier: others} if others else {}),
-        },
-        "why": _why(ctx, tier, proposed, rows, aim, targeted),
+        "holes_by_tier": by_tier,
+        "why": _why(ctx, blocks, rows, aim, targeted, bodies["record"]),
         "near_miss": near,
         "aim": aim,
         "grounds": rows,
+        "deposit_bodies": bodies["record"],
         **base,
-        "files": files,
+        "files": list(dict.fromkeys(files)),
     }
     record = _finite(json.loads(json.dumps(record, default=_plain)))
     ctx.notes.append(record["why"])
@@ -138,12 +143,18 @@ def _plain(value):
 
 
 def _tier_holes(ctx: Context, targets, designs, settings):
-    """The near-miss holes, kept clear of the target programme's, else (where the run has no
-    target hole either) the best exploration holes, with their options, predicted outcomes and
-    grounds; every ground's row; the exploration aim's record; the near-miss settings; and the
-    named near misses with their cells (``hole_tiers.named_near_misses``)."""
+    """The tier holes in programme order, each tier a block of its proposed holes, options,
+    predicted outcomes, grounds and the streams its deviated paths and grades are drawn from:
+    the near-miss holes, kept clear of the target programme's; the deposit-body holes
+    (``drill_body_holes``), kept clear of both and of each other; and, where the run has neither
+    a target hole nor a near-miss hole, the best exploration holes, kept clear of the
+    deposit-body holes. Also every ground's row, the exploration aim's record, the near-miss
+    settings, the named near misses with their cells (``hole_tiers.named_near_misses``) and the
+    deposit-body tier's result."""
 
     from mining_pipeline.core.drilling.hole_tiers import (
+        DEPOSIT_BODY,
+        EXPLORATION,
         NEAR_MISS,
         exploration_grounds,
         named_near_misses,
@@ -188,13 +199,30 @@ def _tier_holes(ctx: Context, targets, designs, settings):
     named, _ = named_near_misses(model, designs["depth"], **common)
     programme = designs["programme"]
     # Near-miss holes keep clear of the target holes as the target holes keep clear of each other.
-    existing = _kept_apart(designs["existing"], programme, search) if len(programme) else None
     proposed, options, outcomes = _near_miss_holes(
         ctx, model, grounds, rows, designs, settings,
-        existing=designs["existing"] if existing is None else existing,
+        existing=kept_apart(designs["existing"], programme, search),
         first_rank=len(programme) + 1,
     )  # fmt: skip
-    regions = {g["region_id"]: g for g in grounds}
+    if len(proposed):
+        proposed = proposed.assign(tier=NEAR_MISS)
+    before = _concat([programme, proposed])
+    bodies = drill_body_holes.deposit_body_holes(
+        ctx,
+        targets,
+        designs,
+        before=before,
+        existing=kept_apart(designs["existing"], before, search),
+        first_rank=len(before) + 1,
+    )
+    body_holes = bodies["proposed"]
+    rows += bodies["grounds"]
+    blocks = [
+        (NEAR_MISS, proposed, options, outcomes, {g["region_id"]: g for g in grounds},
+         (STREAM, GRADE_STREAM)),
+        (DEPOSIT_BODY, body_holes, bodies["options"], bodies["outcomes"], bodies["regions"],
+         (drill_body_holes.STREAM, drill_body_holes.GRADE_STREAM)),
+    ]  # fmt: skip
     aim: dict[str, Any] = {}
     if proposed.empty and not len(programme):
         found, more, aim = exploration_grounds(
@@ -206,32 +234,22 @@ def _tier_holes(ctx: Context, targets, designs, settings):
             dilation=search.region_dilation_cells,
         )
         rows += more
-        proposed, options, outcomes = _exploration_holes(ctx, model, found, more, designs, settings)
-        regions = {g["region_id"]: g for g in found}
-    elif len(proposed):
-        proposed = proposed.assign(tier=NEAR_MISS)
+        explored, pooled, explored_outcomes = _exploration_holes(
+            ctx, model, found, more, designs, settings,
+            existing=kept_apart(designs["existing"], body_holes, search),
+            first_rank=len(body_holes) + 1,
+        )  # fmt: skip
+        blocks.append(
+            (EXPLORATION, explored, pooled, explored_outcomes,
+             {g["region_id"]: g for g in found}, (STREAM, GRADE_STREAM))
+        )  # fmt: skip
+    every = _concat([block[1] for block in blocks])
     for row in rows:
-        mine = proposed[proposed.region_id == row["region_id"]] if len(proposed) else proposed
+        if row["tier"] == DEPOSIT_BODY:
+            continue
+        mine = every[every.region_id == row["region_id"]] if len(every) else every
         row["holes"] = "; ".join(mine["drill_hole_id"].astype(str)) if len(mine) else ""
-    return proposed, options, outcomes, regions, rows, aim, near, named
-
-
-def _search(ctx: Context, model, ground, designs, existing, screen=None):
-    from mining_pipeline.core.drilling.planning import search_region
-
-    return search_region(
-        model,
-        ground,
-        eligible=designs["eligible"],
-        terrain=ctx.terrain,
-        boundary=designs["boundary"],
-        rigs=designs["rigs"],
-        search=designs["search"],
-        existing=existing,
-        seed=ctx.information_seed,
-        channel=designs["channel"],
-        screen=screen,
-    )
+    return blocks, rows, aim, near, named, bodies
 
 
 def _with_aim(model, table: pd.DataFrame, ground, values, search) -> pd.DataFrame:
@@ -247,18 +265,6 @@ def _with_aim(model, table: pd.DataFrame, ground, values, search) -> pd.DataFram
         for row in table.to_dict("records")
     ]
     return pd.concat([table.reset_index(drop=True), pd.DataFrame(along)], axis=1)
-
-
-def _kept_apart(existing, chosen: pd.DataFrame, search):
-    """``existing`` (sampled points of the paths a design keeps clear of) with the paths of
-    ``chosen`` added, so the next ground's search keeps clear of the holes already proposed."""
-
-    from mining_pipeline.core.drilling.planning import design_path
-
-    paths = [design_path(row, search) for row in chosen.to_dict("records")]
-    if not paths:
-        return existing
-    return np.concatenate([*([existing] if existing is not None else []), *paths])
 
 
 def _infeasible(row: dict) -> None:
@@ -287,7 +293,7 @@ def _near_miss_holes(ctx: Context, model, grounds, rows, designs, settings, *, e
     chosen, options, outcomes = [], [], {}
     persistence = np.asarray(model.persistence, float)
     for ground in grounds:
-        found, scored = _search(ctx, model, ground, designs, existing)
+        found, scored = search_ground(ctx, model, ground, designs, existing)
         row = by_id[ground["region_id"]]
         row["feasible_designs"] = int(len(found))
         if found.empty:
@@ -302,14 +308,17 @@ def _near_miss_holes(ctx: Context, model, grounds, rows, designs, settings, *, e
             ranked, scored, model, pick, seed=ctx.information_seed, channel=designs["channel"]
         )
         chosen.append(holes.assign(aim_measure="persistence"))
-        existing = _kept_apart(existing, holes, search)
+        existing = kept_apart(existing, holes, search)
     proposed = _named(chosen, search, TIER_CODES[NEAR_MISS], lambda _k: "NEAR MISS", first_rank)
     return proposed, _concat(options), outcomes
 
 
-def _exploration_holes(ctx: Context, model, grounds, rows, designs, settings):
-    """Every exploration ground searched with its paths screened on its aim, the designs pooled
-    and ranked by the aim along them, and the best ``exploration_holes`` kept apart."""
+def _exploration_holes(ctx: Context, model, grounds, rows, designs, settings, *, existing,
+                       first_rank: int = 1):  # fmt: skip
+    """Every exploration ground searched with its paths screened on its aim, keeping clear of
+    ``existing`` (the drilled and context holes and the deposit-body holes), the designs pooled
+    and ranked by the aim along them, and the best ``exploration_holes`` kept apart, ranked from
+    ``first_rank``."""
 
     from mining_pipeline.core.drilling.hole_tiers import (
         EXPLORATION,
@@ -323,7 +332,7 @@ def _exploration_holes(ctx: Context, model, grounds, rows, designs, settings):
     by_id = {row["region_id"]: row for row in rows}
     options, outcomes = [], {}
     for ground in grounds:
-        found, scored = _search(ctx, model, ground, designs, designs["existing"], ground["aim"])
+        found, scored = search_ground(ctx, model, ground, designs, existing, ground["aim"])
         row = by_id[ground["region_id"]]
         row["feasible_designs"] = int(len(found))
         if found.empty:
@@ -338,7 +347,11 @@ def _exploration_holes(ctx: Context, model, grounds, rows, designs, settings):
         return pd.DataFrame(), pd.DataFrame(), {}
     holes = pick_apart(pooled, settings.exploration_holes, search)
     proposed = _named(
-        [holes], search, TIER_CODES[EXPLORATION], lambda k: "BEST" if k == 1 else "ALTERNATIVE"
+        [holes],
+        search,
+        TIER_CODES[EXPLORATION],
+        lambda k: "BEST" if k == 1 else "ALTERNATIVE",
+        first_rank,
     )
     return proposed, pooled, outcomes
 
@@ -377,10 +390,11 @@ def _save(path, frame: pd.DataFrame, append: bool) -> None:
 
 
 def _write(ctx: Context, out, targets, designs, proposed, options, outcomes, regions, *,
-           append: bool = False) -> list:  # fmt: skip
-    """The proposed holes, their options and their forecasts in the tables the target programme
-    is written to, after its rows where ``append`` (the near-miss holes proposed beside target
-    holes); returns the files written."""
+           append: bool = False, streams=(STREAM, GRADE_STREAM)) -> list:  # fmt: skip
+    """One tier's proposed holes, their options and their forecasts in the tables the target
+    programme is written to, after the rows already there where ``append`` (the holes proposed
+    before them); their deviated paths and grades are drawn from the tier's ``streams``. Returns
+    the files written."""
 
     model, search = targets["model"], designs["search"]
     grade = targets.get("grade")
@@ -402,8 +416,8 @@ def _write(ctx: Context, out, targets, designs, proposed, options, outcomes, reg
     _save(out / "Design_Options.csv", options, append)
     programme, logs, grade_bins, grade_runs = programme_records(
         ctx, model, proposed.assign(tier=tier), regions, outcomes, search, grade,
-        deviation_rng=lambda k, _row: np.random.default_rng((ctx.seed, STREAM, k)),
-        grade_stream=GRADE_STREAM,
+        deviation_rng=lambda k, _row: np.random.default_rng((ctx.seed, streams[0], k)),
+        grade_stream=streams[1],
     )  # fmt: skip
     if ctx.target_test is not None:
         programme = programme.assign(
@@ -428,12 +442,23 @@ def _chance(row) -> float:
     return float(row.get("hit_fraction", float("nan")))
 
 
-def _why(ctx: Context, tier, proposed: pd.DataFrame, rows, aim, targeted=()) -> str:
-    """The run's note on its proposed holes' tiers, in plain words, each near-miss or best
-    exploration hole with its chance of meeting target."""
+def _why(ctx: Context, blocks, rows, aim, targeted, bodies: dict[str, Any]) -> str:
+    """The run's note on its proposed holes' tiers, in plain words: what the target volumes, the
+    near misses and the ground closest to a target gave, each near-miss or best exploration hole
+    with its chance of meeting target, then the deposit-body holes (``bodies``, their tier's
+    record), then every ground considered."""
 
-    from mining_pipeline.core.drilling.hole_tiers import EXPLORATION, NEAR_MISS
+    from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, EXPLORATION, NEAR_MISS
 
+    tier, proposed = next(
+        (
+            (tier, proposed)
+            for tier, proposed, *_ in blocks
+            if tier != DEPOSIT_BODY and len(proposed)
+        ),
+        (None, pd.DataFrame()),
+    )
+    drilled = any(tier == DEPOSIT_BODY and len(proposed) for tier, proposed, *_ in blocks)
     bar = float(ctx.spec["targets"]["persistence_threshold"])
     cutoff = float(ctx.spec["targets"]["belief_threshold"])
     chances = "; ".join(
@@ -445,7 +470,7 @@ def _why(ctx: Context, tier, proposed: pd.DataFrame, rows, aim, targeted=()) -> 
         + ")"
         for row in rows
     )
-    listed = f" Grounds (Hole_Tier_Grounds.csv): {grounds}." if rows else ""
+    tail = f" {bodies['why']}" + (f" Grounds (Hole_Tier_Grounds.csv): {grounds}." if rows else "")
     if targeted:
         holes = ", ".join(targeted)
         if tier == NEAR_MISS:
@@ -454,11 +479,11 @@ def _why(ctx: Context, tier, proposed: pd.DataFrame, rows, aim, targeted=()) -> 
                 f"target hole(s) ({holes}); beside them the run proposes {len(proposed)} "
                 f"near-miss hole(s), which are NOT TARGET HOLES: each is aimed at ground whose "
                 f"persistence came near the bar of {bar:g} without clearing it. Chance of meeting "
-                f"target (share of plausible models): {chances}.{listed}"
+                f"target (share of plausible models): {chances}.{tail}"
             )
         return (
             f"TARGET HOLES: the target volumes gave {len(targeted)} target hole(s) ({holes}); no "
-            f"near miss gave a hole beside them.{listed}"
+            f"near miss gave a hole beside them.{tail}"
         )
     if tier == NEAR_MISS:
         return (
@@ -466,7 +491,7 @@ def _why(ctx: Context, tier, proposed: pd.DataFrame, rows, aim, targeted=()) -> 
             f"clears the persistence bar of {bar:g}), so the run proposes {len(proposed)} "
             f"near-miss hole(s), aimed at ground whose persistence came near the bar without "
             f"clearing it. Chance of meeting target (share of plausible models): {chances}."
-            f"{listed}"
+            f"{tail}"
         )
     if tier == EXPLORATION:
         word = (
@@ -479,12 +504,13 @@ def _why(ctx: Context, tier, proposed: pd.DataFrame, rows, aim, targeted=()) -> 
             f"run proposes the best exploration hole {proposed['drill_hole_id'].iloc[0]} with "
             f"{len(proposed) - 1} option(s) behind it, aimed at the ground closest to being a "
             f"target by its {word}. Chance of meeting target (share of plausible models): "
-            f"{chances}.{listed}"
+            f"{chances}.{tail}"
         )
     why = aim.get("why") or "no ground gave a feasible hole"
+    opening = "NOT TARGET HOLES" if drilled else "NO HOLE PROPOSED"
     return (
-        "NO HOLE PROPOSED: no target hole was designed, no near miss gave a hole and no best "
-        f"exploration hole could be designed: {why}.{listed}"
+        f"{opening}: no target hole was designed, no near miss gave a hole and no best "
+        f"exploration hole could be designed: {why}.{tail}"
     )
 
 

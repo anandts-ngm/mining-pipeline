@@ -112,15 +112,23 @@ const SceneInspection = (() => {
     // A hole a drill calculation designed: how it ranks, what its hole-value run makes of it and
     // what the calculation predicts along it, each interval along the hole and below its collar.
     const PROPOSED_CLASSES = { resource: "Resource hole", exploration: "Exploration hole" };
-    // Every proposed hole names how the run chose it, so a near-miss or best exploration hole is
-    // never read as a target hole; TIER_TAGS are the sidebar's short forms.
-    const TIER_NAMES = { target: "Target hole", "near miss": "Near-miss hole: not a target", "best exploration": "Best exploration hole: not a target" };
-    const TIER_TAGS = { "near miss": "near miss, not a target", "best exploration": "best exploration, not a target" };
-    const INTERVAL_KINDS = { "target zone": "Target zone", "target ground": "Target ground", rock: "Predicted rock", grade: "Grade" };
+    // Every proposed hole names how the run chose it, so a near-miss, deposit-body or best
+    // exploration hole is never read as a target hole; TIER_TAGS are the sidebar's short forms and
+    // TIER_KEYS the legend's lines, each led by the code the tier's ids carry.
+    const TIER_NAMES = { target: "Target hole", "near miss": "Near-miss hole: not a target",
+        "deposit body": "Deposit-body hole: not a target", "best exploration": "Best exploration hole: not a target" };
+    const TIER_TAGS = { "near miss": "near miss, not a target", "deposit body": "deposit body, not a target",
+        "best exploration": "best exploration, not a target" };
+    const TIER_KEYS = { "near miss": "NM: near-miss hole, not a target",
+        "deposit body": "DB: deposit-body hole, through a deposit-hypothesis body that glows; not a target",
+        "best exploration": "EX: best exploration hole, not a target" };
+    const INTERVAL_KINDS = { "deposit body": "Deposit body", "target zone": "Target zone", "target ground": "Target ground", rock: "Predicted rock", grade: "Grade" };
     const usd = (amount) => finite(amount) ? `USD ${Math.round(amount).toLocaleString("en-US")}` : say("Unknown");
     const fraction = (share) => finite(share) ? share.toFixed(2) : say("Unknown");
     const percent = (range) => range && range.length === 2 ? `${Math.round(100 * range[0])}–${Math.round(100 * range[1])}%` : say("Unknown");
     function expected(row) {
+        if (row.kind === "deposit body")
+            return format("{0}: {1}, Bayes factor {2} against barren ground", row.body ?? "", say(row.model ?? "None"), number(row.bayes_factor, 1));
         if (row.kind === "target zone") {
             const parts = (row.minerals || []).map(mineral => say(mineral));
             parts.push(format("hit fraction {0}; expected {1} m inside", fraction(row.hit_fraction), number(row.expected_target_m)));
@@ -156,7 +164,33 @@ const SceneInspection = (() => {
         if (p.value_run)
             runs.push(["Hole-value run", p.value_run], ["Hole-value rank", format("{0} of {1} candidates", p.hole_value_rank, p.candidates)]);
         const collar = [["CRS", `EPSG:${epsg}`], ["Easting", number(hole.e, 2)], ["Northing", number(hole.n, 2)], ["Elevation", number(hole.z, 2, "m")], ...drillBasis(hole)];
-        return { title: hole.id, subtitle: tier === "target" ? "Proposed drill hole" : "Proposed drill hole: not a target", rows, sections: [intervals, ...crossingSections(hole), { title: "Runs", rows: runs }, { title: "Collar details", rows: collar }] };
+        return { title: hole.id, subtitle: tier === "target" ? "Proposed drill hole" : "Proposed drill hole: not a target", rows,
+            sections: [...bodySections(p), intervals, ...crossingSections(hole), { title: "Runs", rows: runs }, { title: "Collar details", rows: collar }] };
+    }
+    // The deposit-hypothesis body a deposit-body hole is aimed through: which body, how its run
+    // ranks it, how strongly its evidence favours its leading model, and where the hole runs
+    // through it and through other bodies.
+    function bodySections(p) {
+        const b = p.deposit_body;
+        if (!b)
+            return [];
+        const rows = [["Body", b.body ?? say("Unknown")], ["Area", b.area ? say(b.area) : say("Outside the detail areas")],
+            ["Rank", format("{0} of {1} in its area, by its leading deposit model's Bayes factor against barren ground", b.rank ?? "", b.ranked ?? "")],
+            ["Leading deposit model", b.model_label ? say(b.model_label) : say("None")],
+            ["Bayes factor against barren ground", number(b.bayes_factor, 1)]];
+        if (b.band)
+            rows.push(["Evidence (Kass and Raftery, 1995)", say(EVIDENCE_WORDS[b.band] ?? b.band)]);
+        rows.push(["Through the body", format("{0}–{1} m along the hole, {2} m inside", number(b.from_m), number(b.to_m), number(b.metres))]);
+        if (finite(b.crossing_share))
+            rows.push(["Share of its deviated paths through the body", fraction(b.crossing_share)]);
+        rows.push(["Deposit-hypothesis body", b.target ?? ""]);
+        const sections = [{ title: "Deposit body tested", open: true, rows }];
+        if (b.crossed.length)
+            sections.push({ title: "Other bodies crossed", open: true, table: {
+                    columns: [["interval", "Downhole depth"], ["body", "Body"], ["model", "Leading deposit model"], ["band", "Evidence (Kass and Raftery, 1995)"]],
+                    records: b.crossed.map(c => ({ interval: interval(c), body: c.body, model: c.model ? say(c.model) : say("None"), band: say(EVIDENCE_WORDS[c.band] ?? c.band) }))
+                } });
+        return sections;
     }
     // Where a hole passes through a deposit-hypothesis body, each stretch with its body and the
     // colour it is drawn in.
@@ -878,5 +912,5 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return { drillDetails, historicalDetails, bodyDetails, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, depositLabel, depositSource, SHORT_MODEL_NAMES, TIER_TAGS, install };
+    return { drillDetails, historicalDetails, bodyDetails, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, depositLabel, depositSource, SHORT_MODEL_NAMES, TIER_TAGS, TIER_KEYS, install };
 })();

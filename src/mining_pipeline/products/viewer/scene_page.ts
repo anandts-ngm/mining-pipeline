@@ -752,13 +752,14 @@ const PROPOSED_CLASSES: Record<string, string>={resource:'Resource hole',explora
 const proposedKey=(p: SceneProposal | undefined)=>p?.hole_class||'unclassed';
 const proposedColour=(p: SceneProposal | undefined)=>drillStyle.proposed_colors[proposedKey(p)]||drillStyle.planned_color;
 // A proposed hole is drawn dashed along its planned path in its class's colour, solid and a
-// sleeve wider over its predicted target interval, and wider where it is the best-ranked hole of
-// its drill calculation, so a planned path never reads as a drilled one.
+// sleeve wider over its predicted target interval (a deposit-body hole's over its stretch through
+// its body), and wider where it is the best-ranked hole of its drill calculation, so a planned path
+// never reads as a drilled one.
 function proposedMeshes(){const groups=new Map<Colour, {dashes: Vec3[][]; best: Vec3[][]; zones: Vec3[][]}>();
  holes.forEach((o,i)=>{if(o.kind!=='proposed'||!o.path||!holeAreaShown(i))return;const p=o.h.proposal,colour=proposedColour(p);
   const group=groups.get(colour)??{dashes:[],best:[],zones:[]};groups.set(colour,group);
   (p?.best?group.best:group.dashes).push(...SceneDrillLogs.dashes(o.path,drillStyle.proposed_dash_m,drillStyle.proposed_gap_m));
-  for(const zone of p?.intervals||[])if(zone.kind==='target zone'){const piece=SceneDrillLogs.along(o.path,zone.from_m,zone.to_m);if(piece)group.zones.push(piece);}});
+  for(const zone of p?.intervals||[])if(zone.kind==='target zone'||zone.kind==='deposit body'){const piece=SceneDrillLogs.along(o.path,zone.from_m,zone.to_m);if(piece)group.zones.push(piece);}});
  const out: DrillMesh[]=[];
  groups.forEach((group,colour)=>{for(const mesh of [holeMesh(group.dashes.map(path=>({path})),colour),holeMesh(group.best.map(path=>({path})),colour,drillStyle.proposed_best_radius_m),
   holeMesh(group.zones.map(path=>({path})),colour,drillStyle.proposed_target_radius_m,drillStyle.trace_minimum_px+4)])if(mesh)out.push(mesh);});
@@ -1340,7 +1341,10 @@ function updateSurfaceLegend(){
 // What a proposed hole's colour and drawing mean, for the classes of the holes shown.
 function proposedLegend(){if(!showHoles)return '';const shownHoles=holes.filter((o,i)=>o.kind==='proposed'&&o.path&&holeAreaShown(i));if(!shownHoles.length)return '';
  const present=new Set<string>(shownHoles.map(o=>proposedKey(o.h.proposal)));
- return `<div class="entry"><b>${escapeHTML(say('Proposed drill holes'))}</b>${Object.keys(PROPOSED_CLASSES).filter(k=>present.has(k)).map(k=>{const c=drillStyle.proposed_colors[k].map(v=>Math.round(v*255));return `<div><span class="sw" style="background:rgb(${c.join(',')})"></span>${escapeHTML(say(PROPOSED_CLASSES[k]))}</div>`;}).join('')}<div><small>${escapeHTML(say('Dashed: the planned path. Solid: the predicted target interval. Wider: the best-ranked hole of each drill calculation.'))}</small></div></div>`;}
+ return `<div class="entry"><b>${escapeHTML(say('Proposed drill holes'))}</b>${Object.keys(PROPOSED_CLASSES).filter(k=>present.has(k)).map(k=>{const c=drillStyle.proposed_colors[k].map(v=>Math.round(v*255));return `<div><span class="sw" style="background:rgb(${c.join(',')})"></span>${escapeHTML(say(PROPOSED_CLASSES[k]))}</div>`;}).join('')}${tierLegend(shownHoles)}<div><small>${escapeHTML(say("Dashed: the planned path. Solid: the predicted target interval, or a deposit-body hole's stretch through its body. Wider: the best-ranked hole of each drill calculation."))}</small></div></div>`;}
+// The tiers of the proposed holes shown other than target holes, each by the code its ids carry.
+function tierLegend(shown: typeof holes){const tiers=new Set<string>(shown.map(o=>o.h.proposal?.tier||'target'));
+ return Object.keys(SceneInspection.TIER_KEYS).filter(t=>tiers.has(t)).map(t=>`<div><small>${escapeHTML(say(SceneInspection.TIER_KEYS[t]))}</small></div>`).join('');}
 // What the sleeves in the bodies' colours on the holes mean, while any is shown, with a swatch
 // of each colour shown.
 function crossingLegend(){const colours=[...new Set(crossings.filter(crossingShown).map(x=>x.c.colour))];if(!colours.length)return '';

@@ -586,7 +586,7 @@ type SceneAbsentShell = {
 
 /** A predicted interval of a proposed hole, along the hole and below its collar. */
 type ProposedInterval = {
-    kind: "target zone" | "target ground" | "rock" | "grade";
+    kind: "deposit body" | "target zone" | "target ground" | "rock" | "grade";
     from_m: number;
     to_m: number;
     vertical_from_m: number;
@@ -604,6 +604,40 @@ type ProposedInterval = {
     unit?: string;
     probability?: number | null;
     expected_grade?: number | null;
+    /** A deposit-body hole's stretch through its body: the body's id, its leading deposit
+     * model, that model's Bayes factor against barren ground and its band of evidence. */
+    body?: string | null;
+    model?: string | null;
+    bayes_factor?: number | null;
+    band?: string | null;
+};
+
+/** Another deposit-hypothesis body a deposit-body hole's planned path crosses. */
+type ProposedBodyCrossed = {
+    target: string;
+    body: string;
+    model: string | null;
+    band: string;
+    from_m: number;
+    to_m: number;
+};
+
+/** The deposit-hypothesis body a deposit-body hole is aimed through, as its run records it. */
+type ProposedDepositBody = {
+    target: string | null;
+    body: string | null;
+    area: string | null;
+    rank: number | null;
+    ranked: number | null;
+    model: string | null;
+    model_label: string | null;
+    bayes_factor: number | null;
+    band: string | null;
+    from_m: number | null;
+    to_m: number | null;
+    metres: number | null;
+    crossing_share: number | null;
+    crossed: ProposedBodyCrossed[];
 };
 
 /** What a drill calculation and its hole-value run say of a proposed hole. */
@@ -613,8 +647,10 @@ type SceneProposal = {
     design_id: string;
     region_id: string;
     candidate: "programme" | "option";
-    /** How the run chose it: a target hole, or a near-miss or best exploration hole, neither a target. */
-    tier?: "target" | "near miss" | "best exploration";
+    /** How the run chose it: a target hole, or a near-miss, deposit-body or best exploration hole, none a target. */
+    tier?: "target" | "near miss" | "deposit body" | "best exploration";
+    /** The body a deposit-body hole is aimed through; null for a hole of another tier. */
+    deposit_body?: ProposedDepositBody | null;
     rank: number;
     drawn: number;
     rank_basis: "value" | "programme";

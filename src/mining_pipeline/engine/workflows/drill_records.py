@@ -2,8 +2,9 @@
 deviated paths, its predicted log and its predicted grades.
 
 The target programme (``drill_targeting.design_programme``), the declared holes and the
-near-miss and best exploration holes (``drill_tiers``) are each forecast the same way and
-written to the same tables, so a hole's records read the same whatever tier proposed it.
+near-miss, deposit-body and best exploration holes (``drill_tiers``) are each forecast the
+same way and written to the same tables, so a hole's records read the same whatever tier
+proposed it.
 """
 
 from __future__ import annotations
@@ -79,8 +80,8 @@ def design_grades(
 def programme_grades(ctx: Context, grade, row: dict, search, *, index: int, stream: int = 51):
     """Predicted grades per bin along a programme hole over its plausible deviated paths, and the
     runs where each cutoff is exceeded with the declared probability. ``stream`` keeps the
-    deviation draws of declared holes and of near-miss and best exploration holes apart from
-    those of programme holes."""
+    deviation draws of declared holes and of each tier's holes apart from those of programme
+    holes."""
 
     from mining_pipeline.core.drilling.grade_model import grade_intervals, path_grades
     from mining_pipeline.core.drilling.trajectories import (

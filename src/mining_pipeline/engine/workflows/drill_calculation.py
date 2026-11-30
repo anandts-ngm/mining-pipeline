@@ -4,8 +4,9 @@ The stages run in order: holes, geology, surface, then the targets (``drill_targ
 hold-out tests (``drill_holdout``) with the target model's test against the null and the renewal
 of its deposit types where the holes falsify the leading ones (``drill_falsification``), the
 designs, which read the hold-out and repeat the test's verdict, the near-miss holes beside
-the target holes or in their place and the best exploration holes where neither gives one
-(``drill_tiers``), the trenches over the target volumes, the near misses and the shared surface
+the target holes or in their place, the deposit-body holes through the deposit-hypothesis
+bodies that glow and the best exploration holes where neither target volumes nor near
+misses give one (``drill_tiers``), the trenches over the target volumes, the near misses and the shared surface
 anomalies that reach the ground (``drill_trenches``), the contingent plans over the target holes
 and the economic layer (``drill_adaptive``, ``drill_economics``) and the surveys that would
 settle the ground that came close (``drill_surveys``), and the sensitivity variants
@@ -158,9 +159,10 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
             )
             # A run always proposes holes, each labelled with its tier: the near misses are
             # drilled beside the target holes or in their place, and where neither gives a
-            # hole the ground closest to being a target (owner, 24 November 2026). The base
-            # run alone, so the hold-out, the back-test's plan and the variants compare target
-            # holes only.
+            # hole the ground closest to being a target (owner, 24 November 2026); beside any
+            # of them, the deposit-hypothesis bodies that glow (owner, 30 November 2026). The
+            # base run alone, so the hold-out, the back-test's plan and the variants compare
+            # target holes only.
             tiers = hole_tiers(ctx, targets, designs)
             result["hole_tiers"] = tiers["hole_tiers"]
             # The trenches follow the tiers, which hand them the near misses too shallow for a

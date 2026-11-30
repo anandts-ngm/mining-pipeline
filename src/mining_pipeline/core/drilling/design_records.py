@@ -17,7 +17,7 @@ from typing import Any
 
 import pandas as pd
 
-from mining_pipeline.core.drilling.hole_tiers import EXPLORATION
+from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, EXPLORATION
 from mining_pipeline.core.drilling.package_models import merged_spans
 
 __all__ = [
@@ -121,9 +121,10 @@ def design_tables(
     )
     # The best exploration tier proposes its best hole and the options behind it, all in the
     # programme (``hole_tiers``); its other designs, which meet target in no plausible model, are
-    # listed in the run's tables and not drawn.
+    # listed in the run's tables and not drawn. A deposit-body hole is its body's one best
+    # design, and its other designs are listed and not drawn either.
     if len(pareto) and "tier" in pareto:
-        pareto = pareto[pareto["tier"].astype(str) != EXPLORATION]
+        pareto = pareto[~pareto["tier"].astype(str).isin((EXPLORATION, DEPOSIT_BODY))]
     return DesignTables(
         programme,
         pareto,

@@ -18,6 +18,12 @@ over the same realisations (``CLASS_RULES_REALISED``). Without those values (no 
 run, or a value run that declared no drilling cost) the holes are valued by the targets they
 test (``CLASS_RULES``), as before. A run whose link's economics is off values no hole.
 
+A deposit-body hole, which the drill calculation aims through a deposit-hypothesis body that
+glows in the 3-D view (``body_holes``), is valued on either basis by that body alone, as the
+targets basis values a hole's information about a body: the calculation's realisations value its
+target volumes, which such a hole is not aimed at. Its share meeting the body is the share of its
+deviated paths that run the minimum target metres through the body's own cells.
+
 Every target is valued with the chance that it holds a deposit at all, at a low and a high
 published base rate (``mine_economics.BASE_RATES``): the holes are valued and classed at both,
 and the class, value and rank of record are those at the base rate the deposit-value run decides
@@ -134,13 +140,48 @@ def candidates(drill: Path) -> pd.DataFrame:
             strict=True,
         )
     ]
-    return found.assign(
+    found = found.assign(
         crossing_share=deviated.fillna(planned),
         crossing_basis=np.where(deviated.notna(), "deviated paths", "planned path"),
         crossing_share_by_type=pd.Series(by_type, index=found.index, dtype=object),
         entry_m=pd.to_numeric(found["entry_m_p50"], errors="coerce"),
         exit_m=pd.to_numeric(found["exit_m_p50"], errors="coerce"),
     )
+    return _body_crossing(found)
+
+
+#: How a deposit-body hole's share meeting the body it is aimed at was taken.
+BODY_CROSSING = {
+    True: "deviated paths through the body's own cells",
+    False: "planned path through the body's own cells",
+}
+
+
+def _body_crossing(found: pd.DataFrame) -> pd.DataFrame:
+    """``found`` with each deposit-body hole's share meeting the body it is aimed at in place of
+    its share meeting the calculation's target: the share of its deviated paths that run the
+    minimum target metres through the body's own cells (``body_crossing_share``, a programme
+    hole's), else one, since the calculation proposes only designs whose planned path does
+    (an option's). Meeting a body does not depend on the deposit type, so no share is by type."""
+
+    from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, tier_of
+
+    if "tier" not in found:
+        return found.assign(tested_body=None)
+    body = found["tier"].map(tier_of) == DEPOSIT_BODY
+    if not body.any():
+        return found.assign(tested_body=None)
+    deviated = pd.to_numeric(
+        found.get("body_crossing_share", pd.Series(np.nan, index=found.index)), errors="coerce"
+    )
+    found = found.copy()
+    found.loc[body, "crossing_share"] = deviated[body].fillna(1.0)
+    found.loc[body, "crossing_basis"] = np.where(
+        deviated[body].notna(), BODY_CROSSING[True], BODY_CROSSING[False]
+    )
+    found.loc[body, "crossing_share_by_type"] = None
+    found["tested_body"] = found["body_target"].astype(str).where(body, None)
+    return found
 
 
 def decided_regions(drill: Path) -> dict[str, bool]:
@@ -382,13 +423,15 @@ def _programme_value(group: pd.DataFrame | None) -> dict[str, Any]:
     }
 
 
-#: How a hole's value of information was taken: by whether its crossing shares are by type, or
-#: by the drill calculation's realisations.
+#: How a hole's value of information was taken: by whether its crossing shares are by type, by
+#: the drill calculation's realisations, or by the body a deposit-body hole is aimed at.
 INFORMATION_BASES = {
     False: "crossing share times the value of a crossing hole's information",
     True: "crossing shares by deposit type: a crossing and a miss both inform",
     "realisations": "realisations: the drill calculation's value of the hole drilled first and "
     "alone, its economic contingent plan's first step",
+    "deposit body": "deposit body: the share of its paths through the body it is aimed at "
+    "times the value of a crossing hole's information about that body",
 }
 
 
@@ -485,7 +528,9 @@ def _hole_row(
         "information_target_kind": best[0] if best else None,
         "value_of_information_usd": value,
         "value_of_information_se_usd": learnt[best]["se"] if best else 0.0,
-        "information_basis": INFORMATION_BASES[bool(by_type)],
+        "information_basis": INFORMATION_BASES[
+            "deposit body" if isinstance(item.get("tested_body"), str) else bool(by_type)
+        ],
         "value_of_information_on_miss_usd": learnt[best].get("on_miss") if best else None,
         "types_at_overall_crossing_share": "; ".join(learnt[best].get("at_overall_share", []))
         if best and by_type
@@ -584,7 +629,10 @@ def execute(
     tested, crossings = tested_targets(
         found, hypotheses.areas, hypotheses.bodies, hypotheses.body_cells
     )
+    aimed = _bodies_tested(found, targets[base_rate], values.run_id)
+    tested |= aimed
     reading = _body_reading(hypotheses, crossings)
+    body = found["tested_body"].notna()
     if realised is None:
         holes, target_rows, basis = _beside(
             {
@@ -597,17 +645,72 @@ def execute(
     else:
         _check_realised(realised, values.run_id, drilling, drill_id)
         holes, target_rows, basis = _by_realisations(
-            found, tested, targets[base_rate], realised, drilling, decided
+            found[~body], tested, targets[base_rate], realised, drilling, decided
         )
         basis["base_rate"] = base_rate
+        if body.any():
+            holes, target_rows = _with_body_holes(
+                holes,
+                target_rows,
+                _beside(
+                    {
+                        rate: _by_targets(
+                            compiled, spec, found[body], aimed, chosen, rule, drilling, decided
+                        )
+                        for rate, chosen in targets.items()
+                    },
+                    base_rate,
+                ),
+            )
+    if body.any():
+        basis["deposit_body_holes"] = {
+            "holes": found.loc[body, "hole_id"].astype(str).tolist(),
+            "rule": BODY_HOLES,
+        }
     facts = {
         **common,
         "not_worth_drilling": holes.loc[holes["hole_class"] == CLASSES[2], "hole_id"].tolist(),
         **basis,
-        "method": [*basis["method"], reading["statement"]],
+        "method": [*basis["method"], *([BODY_HOLES] if body.any() else []), reading["statement"]],
         "body_crossings": reading,
     }
     return product.write_hole_values(Path(output), holes=holes, targets=target_rows, facts=facts)
+
+
+def _bodies_tested(found: pd.DataFrame, targets, value_run: str) -> dict[str, list]:
+    """The one target each deposit-body hole tests: the body it is aimed at. Refused where the
+    value run does not value that body: the hole would be valued against another run's bodies
+    than the one its drill calculation drilled."""
+
+    tested = {}
+    for hole, body in zip(found["hole_id"], found["tested_body"], strict=True):
+        if not isinstance(body, str):
+            continue
+        if ("body", body) not in targets:
+            raise ValueError(
+                f"{value_run} does not value the body {body}, which the deposit-body hole {hole} "
+                "is aimed at: value the holes against the deposit-value run of the "
+                "deposit-hypotheses run the drill calculation's deposit-type link read"
+            )
+        tested[str(hole)] = [("body", body)]
+    return tested
+
+
+def _with_body_holes(holes: pd.DataFrame, target_rows: pd.DataFrame, valued) -> tuple:
+    """The holes valued over the drill calculation's realisations together with the deposit-body
+    holes valued by their bodies (``valued``, ``_beside``'s result), ranked together, each
+    hole's alternatives found again, and the bodies added to the targets."""
+
+    body_holes, body_targets, _ = valued
+    columns = ["rank", "holes_sharing_information_target"]
+    merged = _rank(
+        pd.concat(
+            [frame.drop(columns=columns, errors="ignore") for frame in (holes, body_holes)],
+            ignore_index=True,
+        )
+    )
+    merged = _with_alternatives(merged, _information_groups(merged))
+    return merged, pd.concat([target_rows, body_targets], ignore_index=True)
 
 
 def _body_reading(hypotheses, crossings: pd.DataFrame) -> dict[str, Any]:
@@ -1007,6 +1110,15 @@ METHOD_CROSSING = (
     "(types_at_overall_crossing_share) takes the hole's overall share, which says nothing about "
     "it. Where every type shares one share this is that share times the value given crossing."
 )
+#: How a deposit-body hole is valued, as the facts state it.
+BODY_HOLES = (
+    "A deposit-body hole (tier deposit body), aimed by the drill calculation through a "
+    "deposit-hypothesis body that glows in the 3-D view, is valued by that body alone and on "
+    "the targets basis whatever the basis of the other holes: the value of a crossing hole's "
+    "information about the body, times the share of its deviated paths that run the minimum "
+    "target metres through the body's own cells (on its planned path, which does, for a design "
+    "option). It is aimed at no target volume, so it is at most an exploration hole."
+)
 #: How a predicted interval is read against the deposit-hypotheses run's bodies.
 BODY_READING = (
     "a hole's predicted interval, sampled every 2 m along its planned path, crosses a body where "
@@ -1114,7 +1226,7 @@ METHOD_REALISED = (
 CLASS_RULES_REALISED = (
     "the go rule decides the linked target a go now over the drill calculation's realisations, "
     "the hole is aimed at a decided target volume, and it meets the target in at least one "
-    "plausible model.",
+    "plausible model; a deposit-body hole, valued by its body, is at most an exploration hole.",
     "is no resource hole, and the value of what it would learn drilled first and alone exceeds "
     "its cost, or it is the first hole of the calculation's economic contingent plan, which "
     "drills it where the plan is worth more than nothing.",
@@ -1124,7 +1236,8 @@ CLASS_RULES = (
     "tests a target whose deposit-value decision is go: its predicted target interval lies in "
     "the area or passes through the body valued as a go, and the drill calculation's target "
     "volume it is aimed at is decided (its cells' persistence reaches the bar at the lower end "
-    "of their interval); a hole aimed at an undecided volume is at most an exploration hole.",
+    "of their interval); a hole aimed at an undecided volume, or a deposit-body hole, aimed at "
+    "no target volume, is at most an exploration hole.",
     "tests no go target, and the value of what it would learn exceeds its cost.",
     "tests no go target, and the value of what it would learn does not exceed its cost; listed "
     "here only, never in a drill package.",

@@ -1,0 +1,484 @@
+"""The deposit-body holes a drill calculation proposes (``core.drilling.body_holes``): one through
+each deposit-hypothesis body that glows in the 3-D view and lies in the area the calculation's
+deposit-type link reads, unless a hole proposed before it already tests it.
+
+The bodies, their rankings and their own cells are those of the deposit-hypotheses run the link
+names (``targets.deposit_types.hypotheses_run``), read back from its package as the 3-D view
+reads them, so a body that glows there is a body this tier drills. A run without a link reads
+no deposit-hypotheses run and proposes no deposit-body hole, and says so. Every body of the
+linked area is written to ``Deposit_Body_Holes.csv`` with what became of it.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from mining_pipeline.engine.workflows.drill_context import Context, kept_apart, search_ground
+
+__all__ = ["BODIES_FILE", "GRADE_STREAM", "STREAM", "deposit_body_holes", "linked_bodies"]
+
+#: Every body of the linked area with what became of it, beside the holes in ``06_designs``.
+BODIES_FILE = "Deposit_Body_Holes.csv"
+#: The purpose numbers the deposit-body holes' deviated paths and grades are drawn with beside
+#: the run's seed, which no other stream of the run uses, so proposing them changes no other draw.
+STREAM, GRADE_STREAM = 77, 78
+#: The columns a deposit-body hole's rows carry beyond those of every design.
+BODY_FIELDS = (
+    "body_target",
+    "body_id",
+    "body_area",
+    "body_rank",
+    "body_ranked",
+    "body_model",
+    "body_model_label",
+    "body_bayes_factor",
+    "body_band",
+)
+
+
+def _linked_area(link, hypotheses) -> tuple[str | None, str | None]:
+    """The area whose bodies the tier reads, and the one body it reads alone where the link
+    names a body that lies in no area."""
+
+    from mining_pipeline.core.interpretation.deposit_bands import _area
+
+    target = link.block.target
+    if target.kind == "area":
+        return target.name, None
+    rows = hypotheses.bodies[hypotheses.bodies["target"].astype(str) == target.name]
+    area = _area(rows["area"].iloc[0]) if len(rows) else None
+    return area, (target.name if area is None else None)
+
+
+def linked_bodies(hypotheses, area: str | None, only: str | None = None) -> list:
+    """Every body of ``hypotheses`` (a ``HypothesesRun``) the run assigns to ``area`` (or the
+    body ``only``), as the tier reads it: its rank in its area, its leading deposit model with
+    that model's Bayes factor against barren ground and its band of evidence, read as the 3-D
+    view reads them (``HypothesesRun.ranking``, ``deposit_bands``), its depths, footprint and its
+    own cells."""
+
+    from mining_pipeline.core.drilling.body_holes import DepositBody
+    from mining_pipeline.core.interpretation.deposit_bands import (
+        _area,
+        evidence_band,
+        ranked_bodies,
+    )
+
+    barren = str(hypotheses.facts["licence"]["barren"])
+    frame = hypotheses.bodies
+    ranks = ranked_bodies(frame)
+    cells = hypotheses.body_cells
+    owned = (
+        {str(target): part for target, part in cells.groupby(cells["target"].astype(str))}
+        if cells is not None
+        else {}
+    )
+    found = []
+    for row in frame.itertuples():
+        target = str(row.target)
+        if (only is not None and target != only) or (only is None and _area(row.area) != area):
+            continue
+        ranking = hypotheses.ranking(target, "body", barren)
+        leading = ranking["leading"] or {}
+        barren_first = bool(ranking["top"] and ranking["top"]["barren"])
+        factor = leading.get("bayes_factor_vs_barren")
+        own = owned.get(target)
+        found.append(
+            DepositBody(
+                target=target,
+                body=target.rpartition(" ")[2],
+                area=_area(row.area),
+                rank=int(ranks[target]["rank"]),
+                ranked=int(ranks[target]["ranked"]),
+                model=leading.get("model"),
+                label=leading.get("label"),
+                factor=None if factor is None else float(factor),
+                band=evidence_band(factor, barren_first),
+                depth_from_m=float(row.depth_from_m),
+                depth_to_m=float(row.depth_to_m),
+                footprint=row.geometry,
+                centres=(
+                    own[["easting", "northing", "elevation_m"]].to_numpy(float)
+                    if own is not None and len(own)
+                    else None
+                ),
+                cell_m=float(own["cell_m"].iloc[0]) if own is not None and len(own) else 0.0,
+            )
+        )
+    return found
+
+
+def _every_body(hypotheses) -> list:
+    """Every body of the run, in any area, for the bodies a hole crosses beside the one it
+    tests."""
+
+    from mining_pipeline.core.interpretation.deposit_bands import _area
+
+    areas = {_area(value) for value in hypotheses.bodies["area"]} if len(hypotheses.bodies) else ()
+    return [body for area in areas for body in linked_bodies(hypotheses, area)]
+
+
+def _none(why: str, **record) -> dict[str, Any]:
+    return {
+        "proposed": pd.DataFrame(),
+        "options": pd.DataFrame(),
+        "outcomes": {},
+        "regions": {},
+        "grounds": [],
+        "bodies": [],
+        "record": {**record, "holes": [], "why": why},
+    }
+
+
+def deposit_body_holes(
+    ctx: Context,
+    targets: dict[str, Any],
+    designs: dict[str, Any],
+    *,
+    before: pd.DataFrame,
+    existing,
+    first_rank: int,
+) -> dict[str, Any]:
+    """The deposit-body holes, brightest body first, each searched keeping clear of
+    ``existing`` (the drilled and context holes and the holes proposed before it) and ranked
+    from ``first_rank``; ``before`` holds the holes proposed before the tier (target and
+    near-miss holes), which may already test a body. Returns the proposed holes, their options
+    and predicted outcomes, their grounds as regions (``DB01``, ...), the rows of
+    ``Hole_Tier_Grounds.csv`` and of ``Deposit_Body_Holes.csv``, and the tier's record."""
+
+    from mining_pipeline.core.drilling.body_holes import BODY_BASES, BODY_RULE, brightest_first
+    from mining_pipeline.engine.workflows.drill_deposit_link import deposit_type_link
+    from mining_pipeline.products.deposit_hypotheses import read_results
+
+    link = deposit_type_link(ctx)
+    if link is None:
+        return _none(
+            "No deposit-body hole: the specification declares no deposit-type link "
+            "(targets.deposit_types), so the calculation reads no deposit-hypotheses run and no "
+            "body that glows in the 3-D view.",
+            hypotheses_run=None,
+        )
+    hypotheses = read_results(ctx.path(link.block.hypotheses_run))
+    area, only = _linked_area(link, hypotheses)
+    bodies = brightest_first(linked_bodies(hypotheses, area, only))
+    record: dict[str, Any] = {
+        "hypotheses_run": hypotheses.run_id,
+        "area": area,
+        "rule": BODY_RULE,
+        "bases": BODY_BASES,
+        "bodies": len(bodies),
+        "glowing": [body.target for body in bodies if body.glows],
+        "file": BODIES_FILE,
+    }
+    found = _search_bodies(ctx, targets, designs, bodies, before, existing, first_rank)
+    proposed = _forecast_crossings(ctx, designs, found["proposed"], hypotheses, bodies)
+    record |= {
+        "holes": proposed["drill_hole_id"].astype(str).tolist() if len(proposed) else [],
+        "tested_by_other_holes": {
+            row["target"]: row["tested_by"] for row in found["rows"] if row["tested_by"]
+        },
+        "not_drilled": {
+            row["target"]: f"{row['status']}: {row['reason']}"
+            for row in found["rows"]
+            if row["glows"] and not row["hole"] and not row["tested_by"]
+        },
+    }
+    record["why"] = _why(hypotheses.run_id, area, bodies, proposed, found["rows"])
+    return {
+        "proposed": proposed,
+        "options": found["options"],
+        "outcomes": found["outcomes"],
+        "regions": found["regions"],
+        "grounds": found["grounds"],
+        "bodies": found["rows"],
+        "record": record,
+    }
+
+
+def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, first_rank):
+    """Each body in turn: not glowing, tested by a hole proposed before it, out of reach, or
+    searched for its hole, which every later body's search keeps clear of."""
+
+    from mining_pipeline.core.drilling import body_holes as rules
+    from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, TIER_CODES
+
+    model, search = targets["model"], designs["search"]
+    depth, eligible = designs["depth"], designs["eligible"]
+    minimum = float(search.minimum_target_m)
+    step = _trace_step()
+    per_region = int(ctx.spec["designs"]["designs_per_region"])
+    held = before.copy() if len(before) else pd.DataFrame()
+    rows, grounds, options, chosen = [], [], [], []
+    outcomes, regions = {}, {}
+    count = 0
+    for body in bodies:
+        row = body.record()
+        rows.append(row)
+        if not body.glows:
+            factor = "no deposit model ranked" if body.factor is None else f"{body.factor:.3g}"
+            row.update(
+                status=rules.NOT_GLOWING,
+                reason="its run ranks barren ground first"
+                if body.band == "barren"
+                else f"its leading Bayes factor against barren ground is {factor}, below 3",
+            )
+            continue
+        tested = rules.tested_by(held, body, step, minimum)
+        if tested is not None:
+            row.update(
+                status=rules.TESTED,
+                tested_by=tested["hole"],
+                from_m=tested["from_m"],
+                to_m=tested["to_m"],
+                metres=tested["metres"],
+                reason=f"{tested['hole']} runs {tested['metres']:.0f} m through its own cells "
+                f"({tested['from_m']:.0f}-{tested['to_m']:.0f} m along the hole)",
+            )
+            continue
+        cells, reach = rules.ground_cells(model, body, depth, eligible)
+        row.update(grid_cells=int(len(cells)), reachable_cells=int(len(reach)))
+        if not len(cells):
+            row.update(
+                status=rules.NOT_IN_GROUND,
+                reason="none of its cells lies in the calculation's grid, the ground its "
+                "declared evidence reaches",
+            )
+            continue
+        if not len(reach):
+            row.update(
+                status=rules.TOO_SHALLOW,
+                reason=f"none of its {len(cells)} grid cells lies below ground at or below the "
+                f"minimum target depth of {float(ctx.spec['designs']['minimum_target_depth_m']):g} "
+                "m",
+            )
+            continue
+        count += 1
+        region_id = f"{TIER_CODES[DEPOSIT_BODY]}{count:02d}"
+        ground = {
+            "region_id": region_id,
+            "cells": reach,
+            "centroid": model.centres()[reach].mean(axis=0),
+        }
+        screen = np.zeros(model.grid.count)
+        screen[reach] = 1.0
+        found, scored = search_ground(ctx, model, ground, designs, existing, screen)
+        grounds.append(_ground(model, depth, body, ground, region_id, len(found)))
+        row.update(region_id=region_id, feasible_designs=int(len(found)))
+        if found.empty:
+            row.update(
+                status=rules.NO_COLLAR,
+                reason="no collar and path satisfies the boundary, slope, rig and separation "
+                "limits",
+            )
+            grounds[-1].update(status=rules.NO_COLLAR, reason=row["reason"])
+            continue
+        crossing = found.merge(rules.body_metres(found, body, step), on="design_id")
+        crossing = crossing[crossing["body_m"] >= minimum]
+        row["crossing_designs"] = int(len(crossing))
+        if crossing.empty:
+            row.update(
+                status=rules.NO_CROSSING,
+                reason=f"none of its {len(found)} feasible designs runs {minimum:g} m through "
+                "the body's own cells",
+            )
+            grounds[-1].update(status=rules.NO_CROSSING, reason=row["reason"])
+            continue
+        ranked = rules.rank_body_designs(crossing).head(per_region).assign(**_fields(body))
+        outcomes.update({key: scored[key] for key in ranked.design_id})
+        options.append(ranked.assign(tier=DEPOSIT_BODY, aim_measure="deposit body"))
+        hole = ranked.iloc[[0]].assign(
+            drill_hole_id=f"{search.hole_id_prefix}-{region_id}",
+            programme_rank=first_rank + len(chosen),
+            stage="DEPOSIT BODY",
+            tier=DEPOSIT_BODY,
+            aim_measure="deposit body",
+            ground_from_m=ranked.iloc[0]["body_from_m"],
+            ground_to_m=ranked.iloc[0]["body_to_m"],
+        )
+        chosen.append(hole)
+        regions[region_id] = ground
+        existing = kept_apart(existing, hole, search)
+        held = pd.concat([frame for frame in (held, hole) if len(frame)], ignore_index=True)
+        name = str(hole["drill_hole_id"].iloc[0])
+        grounds[-1]["holes"] = name
+        row.update(
+            status=rules.PROPOSED,
+            reason="",
+            hole=name,
+            from_m=float(hole["body_from_m"].iloc[0]),
+            to_m=float(hole["body_to_m"].iloc[0]),
+            metres=float(hole["body_m"].iloc[0]),
+        )
+    return {
+        "proposed": pd.concat(chosen, ignore_index=True) if chosen else pd.DataFrame(),
+        "options": pd.concat(options, ignore_index=True) if options else pd.DataFrame(),
+        "outcomes": outcomes,
+        "regions": regions,
+        "grounds": grounds,
+        "rows": rows,
+    }
+
+
+def _trace_step() -> float:
+    from mining_pipeline.core.drilling.deposit_check import TRACE_STEP_M
+
+    return float(TRACE_STEP_M)
+
+
+def _fields(body) -> dict[str, Any]:
+    """The body a deposit-body design tests, on each of its rows."""
+
+    return dict(
+        zip(
+            BODY_FIELDS,
+            (
+                body.target,
+                body.body,
+                body.area,
+                body.rank,
+                body.ranked,
+                body.model,
+                body.label,
+                body.factor,
+                body.band,
+            ),
+            strict=True,
+        )
+    )
+
+
+def _ground(model, depth, body, ground, region_id: str, feasible: int) -> dict[str, Any]:
+    """The row of ``Hole_Tier_Grounds.csv`` of a body's ground."""
+
+    from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, ground_row
+
+    cells = ground["cells"]
+    persistence = np.asarray(model.persistence, float)
+    centroid = ground["centroid"]
+    return ground_row(
+        model,
+        depth,
+        cells,
+        region_id=region_id,
+        tier=DEPOSIT_BODY,
+        ground_status="glowing body",
+        focus_id="",
+        holds=body.target,
+        deep_cells=int(len(cells)),
+        expected_target_cells=float(persistence[cells].sum()),
+        aim_measure="deposit body",
+        aim_peak=body.factor,
+        aim_floor=3.0,
+        centroid_easting=float(centroid[0]),
+        centroid_northing=float(centroid[1]),
+        centroid_elevation_m=float(centroid[2]),
+        status="searched",
+        reason="",
+        feasible_designs=int(feasible),
+    )
+
+
+def _forecast_crossings(ctx: Context, designs, proposed: pd.DataFrame, hypotheses, bodies):
+    """``proposed`` with each hole's share of deviated paths through the body it tests, drawn
+    from the generator its forecast draws them from (``(seed, STREAM, k)``), and every other body
+    of the run its planned path crosses (``bodies_crossed``, JSON: each body's key, id, leading
+    model, band and stretch along the hole)."""
+
+    import json
+
+    from mining_pipeline.core.drilling.body_holes import deviated_crossing, path_crossings
+
+    if proposed.empty:
+        return proposed
+    search = designs["search"]
+    by_target = {body.target: body for body in bodies}
+    every = {body.target: body for body in _every_body(hypotheses)}
+    crossings = path_crossings(proposed, list(every.values()), _trace_step())
+    extra, crossed = [], []
+    for k, row in enumerate(proposed.to_dict("records")):
+        body = by_target[str(row["body_target"])]
+        extra.append(
+            deviated_crossing(
+                row,
+                body,
+                search,
+                rng=np.random.default_rng((ctx.seed, STREAM, k)),
+                minimum_m=float(search.minimum_target_m),
+            )
+        )
+        mine = crossings[
+            (crossings["hole_id"].astype(str) == str(row["design_id"]))
+            & (crossings["target"].astype(str) != body.target)
+        ]
+        crossed.append(
+            json.dumps(
+                [
+                    {
+                        "target": str(item["target"]),
+                        "body": every[str(item["target"])].body,
+                        "model": every[str(item["target"])].label,
+                        "band": every[str(item["target"])].band,
+                        "from_m": round(float(item["from_m"]), 1),
+                        "to_m": round(float(item["to_m"]), 1),
+                    }
+                    for item in mine.to_dict("records")
+                ]
+            )
+        )
+    return pd.concat([proposed, pd.DataFrame(extra)], axis=1).assign(bodies_crossed=crossed)
+
+
+def _hole_words(row: dict) -> str:
+    from mining_pipeline.core.datasets.values import as_float
+    from mining_pipeline.core.interpretation.deposit_bands import factor_text
+
+    factor = as_float(row["body_bayes_factor"])
+    chance = as_float(row.get("deviated_hit_fraction"))
+    if not math.isfinite(chance):
+        chance = as_float(row.get("hit_fraction"))
+    return (
+        f"{row['drill_hole_id']} through {row['body_id']} ({row['body_model_label']}, Bayes "
+        f"factor {factor_text(factor)}, {row['body_band']} evidence; "
+        f"{as_float(row['body_from_m']):.0f}-{as_float(row['body_to_m']):.0f} m along the hole; "
+        f"chance of meeting target {chance:.2f})"
+    )
+
+
+def _why(run_id: str, area, bodies, proposed: pd.DataFrame, rows) -> str:
+    """The run's note on its deposit-body holes, in plain words."""
+
+    where = f"{area}" if area else "no area"
+    glowing = [body for body in bodies if body.glows]
+    if not glowing:
+        best = max((body.factor for body in bodies if body.factor is not None), default=None)
+        strongest = f"; the strongest leading Bayes factor is {best:.3g}" if best else ""
+        return (
+            f"No deposit-body hole: no body of {run_id} in {where} glows in the 3-D view "
+            f"({len(bodies)} bodies; none has a leading deposit model with a Bayes factor of at "
+            f"least 3 against barren ground{strongest})."
+        )
+    left = [
+        f"{row['body']} ({row['status']}"
+        + (f" {row['tested_by']}" if row["tested_by"] else f": {row['reason']}")
+        + ")"
+        for row in rows
+        if row["glows"] and not row["hole"]
+    ]
+    rest = f" Bodies that glow and get no hole of their own: {'; '.join(left)}." if left else ""
+    if proposed.empty:
+        return (
+            f"No deposit-body hole: every body of {run_id} in {where} that glows in the 3-D view "
+            f"is tested by a hole proposed before it or cannot be drilled.{rest}"
+        )
+    holes = "; ".join(_hole_words(row) for row in proposed.to_dict("records"))
+    return (
+        "DEPOSIT-BODY HOLES, NOT TARGET HOLES: through the bodies of "
+        f"{run_id} in {where} that glow in the 3-D view (a leading deposit model with a Bayes "
+        "factor of at least 3 against barren ground), brightest first, the run proposes "
+        f"{len(proposed)} hole(s), ranked after the target and near-miss holes and before the "
+        f"best exploration holes: {holes}.{rest}"
+    )

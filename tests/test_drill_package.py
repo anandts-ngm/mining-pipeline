@@ -2232,3 +2232,128 @@ def test_near_miss_holes_beside_target_holes_are_named_after_them_as_no_target(t
     opening = tier_lines(scene, beside, lambda text: [text])
     assert opening[0] == "TIER: NEAR-MISS HOLE - NOT A TARGET"
     assert "It is proposed beside the run's target holes" in opening[1]
+
+
+#: The deposit-body tier's record as the run writes it into ``Designs_Summary.json``.
+BODY_RECORD = {
+    "hypotheses_run": "nkh-deposit-hypotheses-test",
+    "area": "Altan Jim",
+    "rule": "Through each deposit-hypothesis body that glows, one hole.",
+    "holes": ["AR-DB01"],
+    "tested_by_other_holes": {"nkh-ip-3d-test IP3D-03": "AR-DB01"},
+    "not_drilled": {"nkh-ip-3d-test IP3D-04": "no feasible collar: no collar and path fits"},
+}
+
+
+def _body_hole(rank: int) -> dict:
+    """A deposit-body hole through IP3D-01, the brightest body of Altan Jim, as the run writes it."""
+
+    hole = _design("DB01-0001", "AR-DB01", 600350.0, 5400350.0, 180.0, rank=rank, hit=0.0)
+    hole.update(
+        tier="deposit body", region_id="DB01", stage="DEPOSIT BODY", deviated_hit_fraction=0.0,
+        ground_from_m=40.0, ground_to_m=160.0, body_target="nkh-ip-3d-test IP3D-01",
+        body_id="IP3D-01", body_area="Altan Jim", body_rank=1, body_ranked=5,
+        body_model="polymetallic_vein", body_model_label="Polymetallic Ag-Pb-Zn(-Cu) vein",
+        body_bayes_factor=47.0, body_band="strong", body_m=120.0, body_from_m=40.0,
+        body_to_m=160.0, body_crossing_share=0.95,
+        bodies_crossed=json.dumps([{"target": "nkh-ip-3d-test IP3D-03", "body": "IP3D-03",
+                                    "model": "Cu skarn", "band": "positive", "from_m": 170.0,
+                                    "to_m": 190.0}]),
+    )  # fmt: skip
+    for key in ("entry", "exit", "target"):
+        hole.update({f"{key}_m_p{q}": np.nan for q in (10, 50, 90)})
+    return hole
+
+
+def _with_body_hole(run, rank: int) -> None:
+    designs = run / "06_designs"
+    programme = pd.read_csv(designs / "Drill_Programme.csv")
+    pd.concat([programme, pd.DataFrame([_body_hole(rank)])], ignore_index=True).to_csv(
+        designs / "Drill_Programme.csv", index=False
+    )
+    logs = pd.read_csv(designs / "Predicted_Logs.csv")
+    pd.concat([logs, _log("AR-DB01").assign(target_fraction=0.0)]).to_csv(
+        designs / "Predicted_Logs.csv", index=False
+    )
+    summary = json.loads((designs / "Designs_Summary.json").read_text(encoding="utf-8"))
+    summary["hole_tiers"] = {**summary.get("hole_tiers", {}), "deposit_bodies": BODY_RECORD}
+    (designs / "Designs_Summary.json").write_text(json.dumps(summary), encoding="utf-8")
+
+
+def test_a_deposit_body_hole_names_the_body_it_tests_and_is_no_target(tmp_path):
+    """A deposit-body hole beside the target holes (the owner's request of 30 November 2026):
+    labelled with its tier and body wherever it is named, its purpose and design page naming
+    the body, its rank in its area, its leading model's Bayes factor, band and where the hole
+    runs through it, and the summary heading the programme as both."""
+
+    from mining_pipeline.core.drilling.package_tiers import tier_lines
+    from mining_pipeline.products.drill_package import design_rows, summary_lines
+
+    spec, run = _synthetic_run(tmp_path)
+    designs = run / "06_designs"
+    pd.read_csv(designs / "Drill_Programme.csv").assign(tier="target").to_csv(
+        designs / "Drill_Programme.csv", index=False
+    )
+    if not (designs / "Designs_Summary.json").is_file():
+        (designs / "Designs_Summary.json").write_text("{}", encoding="utf-8")
+    _with_body_hole(run, 3)
+    settings = PackageSettings(area="Test Area", declination_date="2026-10-28")
+    scene = load_scene(spec, run, settings, tmp_path / "cache")
+    body = next(d for d in scene.designs if d["name"] == "AR-DB01")
+    assert body["tier"] == "deposit body"
+    assert body["label"] == (
+        "AR-DB01 (deposit-body hole 3 through IP3D-01, NOT A TARGET; design DB01-0001)"
+    )
+    assert body["purpose"].startswith(
+        "Deposit-body hole, NOT A TARGET: tests the deposit-hypothesis body IP3D-01, rank 1 of 5 "
+        "in Altan Jim (leading deposit model Polymetallic Ag-Pb-Zn(-Cu) vein, Bayes factor 47 "
+        "against barren ground, strong evidence)"
+    )
+    assert "runs 120 m through the body's own cells, entering at 40 m" in body["purpose"]
+    assert "it also crosses IP3D-03 (Cu skarn, positive) 170-190 m" in body["purpose"]
+    assert "0.95 of its plausible deviated paths" in body["purpose"]
+    assert body["intervals"][0]["kind"] == "deposit body"
+    opening = tier_lines(scene, body, lambda text: [text])
+    assert opening[0] == "TIER: DEPOSIT-BODY HOLE - NOT A TARGET"
+    assert "through the deposit-hypothesis body IP3D-01" in opening[1]
+    assert "to test a deposit-hypothesis body that glows" in opening[1]
+    lines = [" ".join(line.split()) for line in summary_lines(scene)]
+    assert (
+        "PROGRAMME HOLES: TARGET HOLES, THEN DEPOSIT-BODY HOLES BESIDE THEM - THESE ARE NOT "
+        "TARGETS" in lines
+    )
+    assert "DEPOSIT-BODY HOLES - NOT TARGETS" in lines
+    text = " ".join(lines)
+    assert "AR-DB01 through IP3D-01, rank 1 of 5 in Altan Jim" in text
+    assert "IP3D-03 (tested by AR-DB01); IP3D-04 (no feasible collar" in text
+    assert "WHY NO TARGET HOLE WAS DESIGNED" not in lines
+    table, _, _ = design_rows(scene)
+    row = table.set_index("drill_hole_id").loc["AR-DB01"]
+    assert row["status"] == "deposit-body hole 3 through IP3D-01 (NOT A TARGET)"
+    assert row["body_id"] == "IP3D-01"
+
+
+def test_deposit_body_holes_where_no_target_is_head_the_programme_before_exploration(tmp_path):
+    from mining_pipeline.core.drilling.package_tiers import programme_heading, tier_target
+    from mining_pipeline.products.drill_package import summary_lines
+
+    spec, run = _synthetic_run(tmp_path)
+    _exploration_holes(run)
+    designs = run / "06_designs"
+    programme = pd.read_csv(designs / "Drill_Programme.csv")
+    programme["programme_rank"] += 1
+    programme.to_csv(designs / "Drill_Programme.csv", index=False)
+    _with_body_hole(run, 1)
+    settings = PackageSettings(area="Test Area", declination_date="2026-10-28")
+    scene = load_scene(spec, run, settings, tmp_path / "cache")
+    assert [d["name"] for d in scene.designs if d["programme"]][0] == "AR-DB01"
+    assert programme_heading(scene) == (
+        "PROGRAMME HOLES: DEPOSIT-BODY HOLES, THEN BEST EXPLORATION HOLES - NOT TARGETS"
+    )
+    lines = [" ".join(line.split()) for line in summary_lines(scene)]
+    assert "DEPOSIT-BODY HOLES - NOT TARGETS" in lines
+    assert "WHY NO TARGET HOLE WAS DESIGNED" in lines
+    assert tier_target(
+        {"tier": "deposit body", "body_id": "IP3D-01", "region_id": "DB01",
+         "ground_from_m": 40.0, "ground_to_m": 160.0}
+    ) == "none: deposit body IP3D-01 (DB01), 40-160 m along"  # fmt: skip
