@@ -29,6 +29,11 @@ published base rate (``mine_economics.BASE_RATES``): the holes are valued and cl
 and the class, value and rank of record are those at the base rate the deposit-value run decides
 by (``ValueRun.base_rate``), the other's standing beside them.
 
+Where the specification declares ``rig_time`` and the invocation gives a drillhole database run
+(``database_run``), each hole also carries its time on each of the company's rigs, measured from
+that run's shift reports (``core.drilling.rig_time``), and the programme its total on each rig;
+without them nothing about rigs is written.
+
 It is an operation of its own rather than a stage of ``drilling.calculate`` because it weighs
 the calculation's finished designs against the economic inputs, which are proposals the owner
 will revise: a revised price or cost revalues the holes in seconds, where the calculation takes
@@ -41,14 +46,17 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.drilling.contracts import Rig
+from mining_pipeline.core.drilling.rig_time import Measured, RigTimeSpec
 
 __all__ = ["HoleValueSpec", "candidates", "execute", "source_paths"]
 
@@ -59,8 +67,10 @@ CANDIDATE_ORDER = ("programme", "declared", "option")
 
 class HoleValueSpec(BaseModel):
     """The native specification: the licence's hypotheses (the file both runs were scored and
-    valued with), the declared economic inputs (whose ``drilling`` block costs a hole), and how
-    many results of a crossing hole are drawn per target with the seed they are drawn from."""
+    valued with), the declared economic inputs (whose ``drilling`` block costs a hole), how
+    many results of a crossing hole are drawn per target with the seed they are drawn from and,
+    where declared, how each hole's time on the company's rigs is measured (``rig_time``, read
+    with the drillhole database run given as the ``database_run`` input)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -70,16 +80,19 @@ class HoleValueSpec(BaseModel):
     economics: str = Field(min_length=1)
     draws: int = Field(ge=1000)
     seed: int
+    rig_time: RigTimeSpec | None = None
 
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
-    """The licence's hypotheses with the catalogue and library behind them, and the economic
-    inputs."""
+    """The licence's hypotheses with the catalogue and library behind them, the economic
+    inputs and, where rig time is declared, the company's rig file."""
 
     from mining_pipeline.engine.workflows import deposit_hypotheses
 
     found = deposit_hypotheses.source_paths({**spec, "detail_areas": []}, base)
     found.append(beside(spec["economics"], base))
+    if isinstance(spec.get("rig_time"), Mapping) and spec["rig_time"].get("equipment"):
+        found.append(beside(spec["rig_time"]["equipment"], base))
     return [path for path in dict.fromkeys(found) if path.exists()]
 
 
@@ -567,12 +580,20 @@ def _crossing_record(drill: Path, hypotheses_run: str, found: pd.DataFrame) -> d
 
 
 def execute(
-    spec_path: Path, output: Path, *, drill_run: Path, value_run: Path, hypotheses_run: Path
+    spec_path: Path,
+    output: Path,
+    *,
+    drill_run: Path,
+    value_run: Path,
+    hypotheses_run: Path,
+    database_run: Path | None = None,
 ) -> dict[str, Any]:
     """Class and rank every candidate hole of ``drill_run`` and write the outputs into
     ``output``: by the drill calculation's own values of its designs where it recorded them (its
     deposit-type link's economics on), else by the targets each hole tests. A drill run that
-    designed no hole is valued as empty, its record saying why (``core.drilling.no_hole``)."""
+    designed no hole is valued as empty, its record saying why (``core.drilling.no_hole``).
+    Where the specification declares ``rig_time``, each hole's time on each company rig is
+    measured from the shift reports of ``database_run`` (``core.drilling.rig_time``)."""
 
     from mining_pipeline.core.economics.deposit_value import Decision
     from mining_pipeline.core.economics.information_value import CLASSES, tested_targets
@@ -587,6 +608,14 @@ def execute(
     spec_path = Path(spec_path).resolve()
     base = spec_path.parent
     spec = HoleValueSpec.model_validate(load_json(spec_path))
+    if (spec.rig_time is None) != (database_run is None):
+        raise ValueError(
+            "rig_time and the database_run input go together: the specification's rig_time "
+            "says how the shift reports of the database run are read"
+            if database_run is None
+            else "a database_run is read only for rig time, which the specification does not "
+            "declare (rig_time)"
+        )
     compiled = load_licence(beside(spec.hypotheses, base))
     economics = load_economics(beside(spec.economics, base))
     drilling = economics.require_drilling()
@@ -617,9 +646,16 @@ def execute(
         {*economics.unconfirmed(), *values.facts.get("economics", {}).get("unconfirmed", [])}
     )
     runs = {"drill_run": drill_id, "value_run": values.run_id, "hypotheses_run": hypotheses.run_id}
+    rigs = (
+        _rig_time(spec.rig_time, base, database_run, drill)
+        if spec.rig_time is not None and database_run is not None
+        else None
+    )
+    if rigs is not None:
+        runs["database_run"] = rigs.run_id
     if found.empty:
         return _no_hole(
-            Path(output), spec, drill, runs, values, compiled, drilling, decided, unconfirmed
+            Path(output), spec, drill, runs, values, compiled, drilling, decided, unconfirmed, rigs
         )
     common = _common_facts(spec, runs, values, compiled, drilling, decided, unconfirmed, drill)
     realised = realised_values(drill, drill_id)
@@ -675,6 +711,8 @@ def execute(
         "method": [*basis["method"], *([BODY_HOLES] if body.any() else []), reading["statement"]],
         "body_crossings": reading,
     }
+    if rigs is not None:
+        holes, facts["rig_time"] = rigs.timed(holes)
     return product.write_hole_values(Path(output), holes=holes, targets=target_rows, facts=facts)
 
 
@@ -800,10 +838,11 @@ def _common_facts(
     }
 
 
-def _no_hole(output, spec, drill, runs, values, compiled, drilling, decided, unconfirmed):
+def _no_hole(output, spec, drill, runs, values, compiled, drilling, decided, unconfirmed, rigs):
     """The valuation of a drill calculation that designed no hole: its tables empty with their
     columns, and its facts and summary saying why no hole was designed, so a chain that values
-    every area's holes goes on past an area without one."""
+    every area's holes goes on past an area without one. Measured rig rates are recorded all
+    the same."""
 
     from mining_pipeline.core.drilling.no_hole import why_no_hole
     from mining_pipeline.core.economics.information_value import CLASSES
@@ -821,11 +860,145 @@ def _no_hole(output, spec, drill, runs, values, compiled, drilling, decided, unc
         "classes": dict(zip(CLASSES, CLASS_RULES, strict=True)),
         "no_hole": {key: why[key] for key in ("statement", "reasons", "regions", "trenches")},
     }
+    holes = pd.DataFrame(columns=list(product.HOLE_COLUMNS))
+    if rigs is not None:
+        holes, facts["rig_time"] = rigs.timed(holes)
     return product.write_hole_values(
         output,
-        holes=pd.DataFrame(columns=list(product.HOLE_COLUMNS)),
+        holes=holes,
         targets=pd.DataFrame(columns=list(product.TARGET_COLUMNS)),
         facts=facts,
+    )
+
+
+@dataclass(frozen=True)
+class RigTime:
+    """What a hole-value run times its holes with: the drillhole database run its rates are
+    measured from, the company's rigs (``contracts.Rig``, from the equipment file), the core
+    size the drill calculation sized its holes for and the rates measured."""
+
+    spec: RigTimeSpec
+    run_id: str
+    equipment: Path
+    equipment_record: Mapping[str, Any]
+    rigs: tuple[Rig, ...]
+    core_size: str | None
+    measured: Measured
+
+    def timed(self, holes: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, Any]]:
+        """``holes`` with each one's time on each rig (``rig_time_by_rig``, JSON, and
+        ``rig_time``, in words), and the run's record of how they were timed, with the
+        programme's totals."""
+
+        from mining_pipeline.core.drilling.rig_time import METHOD, hole_time, programme_totals
+        from mining_pipeline.products import hole_value as product
+
+        measured = self.measured
+        times = []
+        for item in holes.to_dict("records"):
+            by_rig = {
+                rig.name: hole_time(
+                    float(item["planned_depth_m"]),
+                    -float(item["dip_deg"]),
+                    self.core_size,
+                    rig,
+                    measured.rates.get(rig.name),
+                    measured.shifts_per_day,
+                )
+                for rig in self.rigs
+            }
+            times.append((str(item["hole_id"]), by_rig))
+        programme = [
+            pair
+            for pair, candidate in zip(times, holes["candidate"], strict=True)
+            if candidate == "programme"
+        ]
+        names = [rig.name for rig in self.rigs]
+        holes = holes.assign(
+            rig_time=[product.rig_time_words(by_rig) for _, by_rig in times],
+            rig_time_by_rig=[json.dumps(by_rig, ensure_ascii=False) for _, by_rig in times],
+        )
+        record = {
+            "database_run": self.run_id,
+            "equipment": {"path": str(self.equipment), **self.equipment_record},
+            "shift_table": self.spec.shift_table,
+            "shifts": list(self.spec.shifts),
+            "shifts_per_day": measured.shifts_per_day,
+            "rig_names": {rig: list(found) for rig, found in self.spec.rigs.items()},
+            "left_out_names": dict(self.spec.left_out),
+            "names_basis": self.spec.basis,
+            "core_size": self.core_size,
+            "core_size_basis": (
+                "the drill calculation's designs.search.core_size"
+                if self.core_size
+                else "the drill calculation declares no core size, so each rig's most "
+                "conservative capacity stands"
+            ),
+            "rows": {
+                "drilling_shifts": measured.rows,
+                "read": measured.rows - len(measured.left_out),
+                "left_out": len(measured.left_out),
+                "left_out_by_reason": measured.left_out_by_reason(),
+                "other_tables": measured.other_tables,
+            },
+            "left_out": measured.left_out.to_dict("records"),
+            "rates": {
+                rig: rate.record(measured.shifts_per_day) for rig, rate in measured.rates.items()
+            },
+            "holes_measured": measured.holes.drop(columns=["first_slot", "last_slot"]).to_dict(
+                "records"
+            ),
+            "moves": measured.moves.to_dict("records"),
+            "programme": {
+                "holes": [hole for hole, _ in programme],
+                "by_rig": programme_totals(programme, names),
+            },
+            "method": list(METHOD),
+        }
+        record["statement"] = product.rig_time_statement(record)
+        return holes, record
+
+
+def _rig_time(spec: RigTimeSpec, base: Path, database_run: Path, drill: Path) -> RigTime:
+    """The rates measured from ``database_run``'s shift reports as ``spec`` reads them, with the
+    company's rigs from its equipment file and the drill calculation's core size. A rig the
+    specification names that the equipment file does not hold is refused."""
+
+    from mining_pipeline.core.drilling.rig_time import measure
+    from mining_pipeline.products import sheet_package
+    from mining_pipeline.strict_json import load_json
+
+    folder, run_id = sheet_package.run_folder(
+        Path(database_run), "drilling.database", "Drillhole_Database.json"
+    )
+    table = folder / "csv" / "Shift_Reports.csv"
+    if not table.is_file():
+        raise ValueError(f"{run_id} records no shift reports (csv/Shift_Reports.csv)")
+    collars = pd.read_csv(folder / "csv" / "Collars.csv", dtype={"hole_id": str})
+    lengths = dict(
+        zip(collars["hole_id"], pd.to_numeric(collars["length_m"], errors="coerce"), strict=True)
+    )
+    equipment = beside(spec.equipment, base)
+    loaded = load_json(equipment)
+    if not isinstance(loaded, dict) or not isinstance(loaded.get("rigs"), list):
+        raise ValueError(f"{equipment} is not a rig file: it lists no rigs")
+    document = cast(dict[str, Any], loaded)
+    rigs = tuple(Rig(**item) for item in document["rigs"])
+    unknown = sorted(set(spec.rigs) - {rig.name for rig in rigs})
+    if unknown:
+        raise ValueError(f"rig_time names the rigs {unknown}, which {equipment.name} does not hold")
+    native = json.loads((Path(drill) / "Operation_Native_Spec.json").read_text(encoding="utf-8"))
+    core_size = ((native.get("designs") or {}).get("search") or {}).get("core_size")
+    return RigTime(
+        spec=spec,
+        run_id=run_id,
+        equipment=equipment,
+        equipment_record={
+            key: document[key] for key in ("source", "capacity_basis") if key in document
+        },
+        rigs=rigs,
+        core_size=str(core_size) if core_size else None,
+        measured=measure(pd.read_csv(table, low_memory=False), spec, lengths),
     )
 
 

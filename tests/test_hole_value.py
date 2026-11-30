@@ -19,6 +19,7 @@ from mining_pipeline.core.economics.deposit_value import Decision
 from mining_pipeline.core.economics.mine_economics import MineEconomics
 from mining_pipeline.core.interpretation.deposit_models import load_licence
 from tests.helpers import deposit_runs
+from tests.helpers import rig_time as rig_reports
 from tests.test_deposit_value import PRIORS, _sourced, certain, economics_document
 
 #: The go rule's minimum value: the porphyry ground is worth more, the open ground and its body
@@ -1331,3 +1332,148 @@ def test_deposit_body_holes_are_valued_against_the_run_they_were_drilled_through
     summary.write_text(json.dumps(record), encoding="utf-8")
     with pytest.raises(ValueError, match="through the bodies of bkh-deposit-hypotheses-other"):
         execute(spec, tmp_path / "out2", **inputs)
+
+
+def _timed(tmp_path, *, drill_spec: dict | None = None):
+    """The test's specification with rig time declared, its inputs with the synthetic drillhole
+    database run (``tests.helpers.rig_time``), and the drill run's recorded specification
+    extended by ``drill_spec`` where given."""
+
+    spec, inputs = _inputs(tmp_path)
+    rig_reports.equipment(tmp_path / "rigs.json")
+    document = json.loads(spec.read_text(encoding="utf-8"))
+    document["rig_time"] = rig_reports.rig_time_spec()
+    spec.write_text(json.dumps(document), encoding="utf-8")
+    if drill_spec is not None:
+        native = Path(inputs["drill_run"]) / "Operation_Native_Spec.json"
+        recorded = json.loads(native.read_text(encoding="utf-8"))
+        native.write_text(json.dumps({**recorded, **drill_spec}), encoding="utf-8")
+    return spec, {**inputs, "database_run": rig_reports.database_run(tmp_path / "database")}
+
+
+def test_each_hole_is_timed_on_each_rig_from_a_database_run_s_shift_reports(tmp_path):
+    from mining_pipeline.engine.workflows.hole_value import execute, source_paths
+
+    spec, inputs = _timed(tmp_path)
+    out = tmp_path / "out"
+    result = execute(spec, out, **inputs)
+    holes = pd.read_csv(out / "Hole_Values.csv").set_index("hole_id")
+    words = {str(hole): str(text) for hole, text in holes["rig_time"].items()}
+    times = {str(hole): json.loads(str(text)) for hole, text in holes["rig_time_by_rig"].items()}
+    by_rig = times["TH-01"]
+    # The drill run declares no core size, so each rig's most conservative capacity stands.
+    assert by_rig["Small"]["capacity_m"] == 250.0 and by_rig["Large"]["capacity_m"] == 900.0
+    # 200 m at the Small's pooled 26 m a shift, two shifts a day; the range is that of its
+    # fastest (40 m a shift) and slowest (15 m a shift) measured hole.
+    assert by_rig["Small"]["days"] == pytest.approx(200 / 26 / 2, abs=0.01)
+    assert (by_rig["Small"]["days_low"], by_rig["Small"]["days_high"]) == pytest.approx(
+        (2.5, 200 / 15 / 2), abs=0.01
+    )
+    assert by_rig["Large"]["total_days"] == pytest.approx((200 / 31 + 2) / 2, abs=0.01)
+    assert by_rig["Small"]["beyond_measured_depth"] and by_rig["Small"]["move_days"] == 0.0
+    assert words["TH-01"].startswith(
+        "Small: 3.8 (2.5-6.7) days drilling, 7.7 shifts, moving 0.0 (0.0-0.0) days, deeper than "
+        "any shift measured on it; Large: 3.2 (2.5-4.0) days drilling"
+    )
+    # The 300 m option is beyond the Small's most conservative capacity and says so.
+    option = times["TV02-0002"]["Small"]
+    assert not option["drillable"] and "beyond the Small's 250 m" in option["note"]
+    assert "Small cannot drill it" in words["TV02-0002"]
+    timed = pd.read_csv(out / "Hole_Rig_Time.csv")
+    assert len(timed) == 2 * len(holes) and set(timed["rig"]) == {"Small", "Large"}
+    rates = pd.read_csv(out / "Rig_Rates.csv")
+    assert set(rates["hole_id"]) == {"H1", "H2", "H3", "L1", "L2", "L3"}
+    facts = json.loads((out / "Hole_Value_Facts.json").read_text(encoding="utf-8"))
+    assert facts["runs"]["database_run"] == "database"
+    record = facts["rig_time"]
+    assert record["rows"] == {
+        "drilling_shifts": 17,
+        "read": 14,
+        "left_out": 3,
+        "left_out_by_reason": {
+            "rig written as Unsure: the report marks the rig unverified": 1,
+            "no rig written": 1,
+            "rig written as L-9: no company rig": 1,
+        },
+        "other_tables": {"casing": 1},
+    }
+    assert record["core_size"] is None and record["rates"]["Small"]["metres_per_day"] == 52.0
+    # The programme is the drill calculation's three programme holes, each with one move.
+    programme = record["programme"]
+    assert programme["holes"] == ["TH-01", "TH-02", "TH-03"]
+    assert programme["by_rig"]["Small"]["days"] == pytest.approx(650 / 26 / 2)
+    assert programme["by_rig"]["Large"]["move_days"] == 3.0
+    assert result["rig_time"]["programme_total_days"]["Small"] == round(650 / 26 / 2, 1)
+    assert {"Hole_Rig_Time.csv", "Rig_Rates.csv"} <= set(result["outputs"])
+    summary = (out / "Hole_Value_Summary.md").read_text(encoding="utf-8")
+    assert "## Time on each rig" in summary and "| Small | S-1, S1 | 3 |" in summary
+    assert "drillhole database database (rig time)" in summary
+    assert "L3 on the Large (its stretch holds rows not of the Large" in record["statement"]
+    # The rig file is bound as an input of the operation.
+    bound = source_paths(json.loads(spec.read_text(encoding="utf-8")), spec.parent)
+    assert (tmp_path / "rigs.json").resolve() in bound
+
+
+def test_the_operation_times_its_holes_from_the_database_run_it_is_given(project, tmp_path):
+    from mining_pipeline.engine.run_context import RunContext
+    from mining_pipeline.engine.workflows.operations import resolve_operation
+
+    cfg, register, work = project
+    spec, inputs = _timed(tmp_path)
+    invocation = work / "operation.json"
+    invocation.write_text(
+        json.dumps({"source_spec": str(spec), "inputs": {k: str(v) for k, v in inputs.items()}}),
+        encoding="utf-8",
+    )
+    operation = resolve_operation("drilling.hole-value", invocation)
+    operation.bind_context(cfg, register)
+    bound = {Path(item.path).resolve() for item in operation.input_candidates() if item.path}
+    assert (tmp_path / "rigs.json").resolve() in bound
+    ctx = RunContext(cfg, register, run_id="operation-rig-test")
+    operation.run(ctx)
+    output = ctx.phase_dir(operation.id) / "scientific"
+    facts = json.loads((output / "Operation_Facts.json").read_text(encoding="utf-8"))
+    assert facts["result"]["rig_time"]["metres_per_day"] == {"Small": 52.0, "Large": 62.0}
+
+
+def test_holes_are_timed_at_the_drill_calculation_s_core_size(tmp_path):
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    spec, inputs = _timed(tmp_path, drill_spec={"designs": {"search": {"core_size": "HQ"}}})
+    execute(spec, tmp_path / "out", **inputs)
+    holes = pd.read_csv(tmp_path / "out" / "Hole_Values.csv").set_index("hole_id")
+    option = json.loads(str(holes.at["TV02-0002", "rig_time_by_rig"]))
+    assert option["Small"]["capacity_m"] == 400.0 and option["Small"]["drillable"]
+    facts = json.loads((tmp_path / "out" / "Hole_Value_Facts.json").read_text(encoding="utf-8"))
+    assert facts["rig_time"]["core_size"] == "HQ"
+
+
+def test_rig_time_and_a_database_run_go_together(tmp_path):
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    spec, inputs = _timed(tmp_path)
+    alone = {key: value for key, value in inputs.items() if key != "database_run"}
+    with pytest.raises(ValueError, match="go together"):
+        execute(spec, tmp_path / "out", **alone)
+    document = json.loads(spec.read_text(encoding="utf-8"))
+    declared = document.pop("rig_time")
+    spec.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ValueError, match="does not declare"):
+        execute(spec, tmp_path / "out", **inputs)
+    # A rig the equipment file does not hold is refused.
+    document["rig_time"] = {**declared, "rigs": {"Small": ["S-1", "S1"], "Huge": ["L-1"]}}
+    spec.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"\['Huge'\], which rigs.json does not hold"):
+        execute(spec, tmp_path / "out", **inputs)
+
+
+def test_a_run_that_designed_no_hole_still_records_the_rates_it_measured(tmp_path):
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    spec, inputs = _timed(tmp_path)
+    _no_hole(inputs["drill_run"])
+    execute(spec, tmp_path / "out", **inputs)
+    facts = json.loads((tmp_path / "out" / "Hole_Value_Facts.json").read_text(encoding="utf-8"))
+    assert facts["rig_time"]["rates"]["Large"]["metres_per_shift"] == pytest.approx(31.0)
+    assert facts["rig_time"]["programme"]["holes"] == []
+    assert pd.read_csv(tmp_path / "out" / "Hole_Rig_Time.csv").empty

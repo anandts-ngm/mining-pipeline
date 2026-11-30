@@ -551,19 +551,52 @@ def test_declared_holes_are_drawn_in_the_order_given_and_the_first_is_the_best(t
         )
 
 
-def _hole_values(folder, classes: dict[str, str], drill_run: str = "test-run"):
-    """A finished drilling.hole-value run classing the synthetic run's designs."""
+#: A hole's time on two rigs as a timed drilling.hole-value run gives it
+#: (``core.drilling.rig_time.hole_time``): 3.85 days drilling on the Small, 3.23 and a day's move
+#: on the Large.
+RIG_TIMES = {
+    "Small": {
+        "rig": "Small", "core_size": "HQ", "capacity_m": 400.0, "drillable": True,
+        "beyond_measured_depth": False, "shifts": 7.7, "shifts_low": 5.0, "shifts_high": 13.3,
+        "days": 3.85, "days_low": 2.5, "days_high": 6.67, "move_days": 0.0,
+        "move_days_low": 0.0, "move_days_high": 0.0, "total_days": 3.85, "total_days_low": 2.5,
+        "total_days_high": 6.67, "note": "",
+    },
+    "Large": {
+        "rig": "Large", "core_size": "HQ", "capacity_m": 900.0, "drillable": True,
+        "beyond_measured_depth": True, "shifts": 6.45, "shifts_low": 5.0, "shifts_high": 8.0,
+        "days": 3.23, "days_low": 2.5, "days_high": 4.0, "move_days": 1.0, "move_days_low": 1.0,
+        "move_days_high": 1.0, "total_days": 4.23, "total_days_low": 3.5,
+        "total_days_high": 5.0, "note": "deeper than the deepest shift measured on the Large",
+    },
+}  # fmt: skip
+
+
+def _hole_values(
+    folder, classes: dict[str, str], drill_run: str = "test-run", *, timed: bool = False
+):
+    """A finished drilling.hole-value run classing the synthetic run's designs; ``timed``, with
+    each hole's time on the rigs (``RIG_TIMES``)."""
+
+    from mining_pipeline.products.hole_value import rig_time_words
 
     folder.mkdir(parents=True)
     (folder / "Operation_Facts.json").write_text(
         json.dumps({"operation": "drilling.hole-value"}), encoding="utf-8"
     )
-    facts = {
+    facts: dict[str, Any] = {
         "runs": {"drill_run": drill_run},
         "basis": "realisations",
         "status": "PROVISIONAL: 3 economic inputs await the owner's confirmation",
     }
+    if timed:
+        facts["rig_time"] = {"statement": "Time on the company's rigs is measured from test."}
     (folder / "Hole_Value_Facts.json").write_text(json.dumps(facts), encoding="utf-8")
+    rigs = (
+        {"rig_time": rig_time_words(RIG_TIMES), "rig_time_by_rig": json.dumps(RIG_TIMES)}
+        if timed
+        else {}
+    )
     pd.DataFrame(
         [
             {
@@ -578,6 +611,7 @@ def _hole_values(folder, classes: dict[str, str], drill_run: str = "test-run"):
                 "information_target": "Test area",
                 "information_target_kind": "area",
                 "hole_cost_usd": 55_000.0,
+                **rigs,
             }
             for design, hole_class in classes.items()
         ]
@@ -604,6 +638,8 @@ def test_with_the_economics_filter_a_package_draws_only_the_holes_worth_drilling
     # by the name the package draws it with.
     assert list(table.information_target) == ["Test area", "Test area"]
     assert list(table.value_alternatives) == ["D-0003", "AR-01"]
+    # Hole values that timed no hole on the rigs add no rig column.
+    assert not {"rig_time", "rig_time_by_rig"} & set(table.columns)
     facts = json.loads(
         (out / "package" / "Test_Drill_Design_Package_Facts.json").read_text(encoding="utf-8")
     )
@@ -653,6 +689,49 @@ def test_with_the_economics_filter_a_package_draws_only_the_holes_worth_drilling
             ),
             **filtered,
         )
+
+
+def test_a_package_carries_each_drawn_hole_s_time_on_the_rigs_beside_its_cost(tmp_path):
+    from mining_pipeline.products.drill_package import design_lines
+    from mining_pipeline.products.drill_package_outputs import class_cell
+
+    spec, run = _synthetic_run(tmp_path)
+    classes = {"D-0001": "resource", "D-0002": "exploration", "D-0003": "exploration"}
+    values = _hole_values(tmp_path / "values", classes, timed=True)
+    out = tmp_path / "package"
+    execute(spec, run, out, area="Test", declination_date="2026-10-28", dpi=30, value_run=values)
+    table = pd.read_csv(out / "package" / "tables" / "Test_Design_Table.csv")
+    words = (
+        "Small: 3.9 (2.5-6.7) days drilling, 7.7 shifts, moving 0.0 (0.0-0.0) days; Large: 3.2 "
+        "(2.5-4.0) days drilling, 6.5 shifts, moving 1.0 (1.0-1.0) days, deeper than any shift "
+        "measured on it"
+    )
+    assert set(table.rig_time) == {words}
+    assert json.loads(table.rig_time_by_rig[0]) == RIG_TIMES
+    facts = json.loads(
+        (out / "package" / "Test_Drill_Design_Package_Facts.json").read_text(encoding="utf-8")
+    )
+    assert facts["designs"][0]["value"]["rig_time"] == words
+    assert any(
+        s.startswith("Time on the rigs:") and "measured from test." in s for s in facts["methods"]
+    )
+    # The design table page's class column gives each rig's days, drilling and moving, after
+    # the cost.
+    scene = load_scene(
+        spec,
+        run,
+        PackageSettings(area="Test", declination_date="2026-10-28"),
+        tmp_path / "cache",
+        hole_values=pd.read_csv(values / "Hole_Values.csv"),
+    )
+    assert class_cell(scene, table.iloc[0].to_dict()).endswith(
+        "; cost 0.06; days Small 3.9, Large 4.2"
+    )
+    text = " ".join(" ".join(design_lines(scene, scene.designs[0])).split())
+    assert (
+        f"Time on the company's rigs, at their rates measured from the shift reports: {words}."
+        in text
+    )
 
 
 def _plan_rows(first: str, then: str, unit: str) -> pd.DataFrame:

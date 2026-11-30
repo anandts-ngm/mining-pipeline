@@ -557,7 +557,14 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
         ("Expected minerals", 0.085 if valued else 0.13, "minerals"),
         ("Expected values (target zone; soil over it)", 0.12 if valued else 0.175, "values"),
         *(
-            [("Class; target, mean (P10-P90); information; cost, USD M", 0.09, "class")]
+            [
+                (
+                    "Class; target, mean (P10-P90); information; cost, USD M"
+                    + ("; days on each rig" if "rig_time_by_rig" in table else ""),
+                    0.09,
+                    "class",
+                )
+            ]
             if valued
             else []
         ),
@@ -577,6 +584,7 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
         "realisations in which the hole meets the target. Full columns in the CSV."
         + (NOT_TARGET_NOTE if (table["tier"] != TARGET).any() else "")
         + (f"\n{drill_package_outputs.CLASS_NOTE}" if valued else "")
+        + (f" {drill_package_outputs.RIG_DAYS_NOTE}" if "rig_time_by_rig" in table else "")
     )
     return table_pages(
         f"{S.title}: design table (run {S.run_id}{', ' + S.variant_label if S.variant else ''})",

@@ -49,9 +49,12 @@ from mining_pipeline.products.drill_package_structure import (
     LINE_STYLES,
     LOGGED_COLOUR,
 )
+from mining_pipeline.products.hole_value import rig_days_brief
 
 __all__ = [
     "CLASS_NOTE",
+    "RIG_DAYS_NOTE",
+    "RIG_TIME_COLUMNS",
     "SourceSettings",
     "class_cell",
     "closing_sheets",
@@ -106,9 +109,13 @@ VALUE_COLUMNS = {
     "information_target": "information_target",
     "hole_cost_usd": "hole_cost_usd",
 }
-#: ``VALUE_COLUMNS`` and the other drawn holes whose value of information is of the same target
-#: (``package_scene.value_alternatives``).
-VALUE_FIELDS = (*VALUE_COLUMNS, "value_alternatives")
+#: A drawn hole's time on each of the company's rigs, in words and by rig (JSON), where the
+#: hole-value run timed its holes from a drillhole database's shift reports; a package given a run
+#: that timed none carries neither column.
+RIG_TIME_COLUMNS = ("rig_time", "rig_time_by_rig")
+#: ``VALUE_COLUMNS``, the rig times and the other drawn holes whose value of information is of
+#: the same target (``package_scene.value_alternatives``).
+VALUE_FIELDS = (*VALUE_COLUMNS, *RIG_TIME_COLUMNS, "value_alternatives")
 
 
 #: The classes a package names; a hole the hole values class otherwise carries its value with no
@@ -121,6 +128,11 @@ CLASS_NOTE = (
     "the value of the hole's information with the target it is about and its cost, in USD M. The "
     "values of holes about the same target are alternatives, not a sum."
 )
+#: What the class column's days on each rig are, under the table, where the holes were timed.
+RIG_DAYS_NOTE = (
+    "Days on each rig: drilling at the rig's pooled rate measured from the company's shift "
+    "reports, and moving onto the hole (Methods; the CSV gives the measured range)."
+)
 
 
 def value_of(d: dict) -> dict[str, Any]:
@@ -131,6 +143,7 @@ def value_of(d: dict) -> dict[str, Any]:
     if not isinstance(value, dict):
         return {}
     found = {name: value.get(key) for name, key in VALUE_COLUMNS.items()}
+    found |= {key: value[key] for key in RIG_TIME_COLUMNS if key in value}
     if found["hole_class"] not in NAMED_CLASSES:
         found["hole_class"] = ""
     return {**found, "value_alternatives": "; ".join(d.get("value_alternatives", ()))}
@@ -185,7 +198,13 @@ def value_words(value: dict[str, Any]) -> str:
         str(value.get("hole_class") or ""), ""
     )
     sentence = f"{target}; {learn}."
-    return (label + sentence if label else sentence[0].upper() + sentence[1:]) + alternatives
+    rigs = (
+        f" Time on the company's rigs, at their rates measured from the shift reports: "
+        f"{value['rig_time']}."
+        if _text(value.get("rig_time"))
+        else ""
+    )
+    return (label + sentence if label else sentence[0].upper() + sentence[1:]) + alternatives + rigs
 
 
 def value_brief(value: dict[str, Any]) -> str:
@@ -226,10 +245,12 @@ def class_cell(S: PackageScene, r) -> str:
         if others
         else ""
     )
+    rigs = rig_days_brief(r.get("rig_time_by_rig"))
     return (
         (f"{r['hole_class']}; " if _text(r.get("hole_class")) else "")
         + f"{tested}information {usd_m(r['value_of_information_usd'])}{about(r)}{alternatives}"
         + f"; cost {num(r['hole_cost_usd']) / 1e6:,.2f}"
+        + (f"; days {rigs}" if rigs else "")
     )
 
 
@@ -1217,6 +1238,14 @@ def _value_methods(S: PackageScene) -> list[str]:
             "hole, Pareto-optimal option and design of a contingent plan is drawn whatever its "
             "value, and a hole whose value does not exceed its cost carries its value with no "
             f"class. The values are shown and not acted on because {why}."
+        )
+    rigs = (getattr(S, "hole_value_facts", None) or {}).get("rig_time")
+    if rigs:
+        found.append(
+            "Time on the rigs: each drawn hole's days on each of the company's rigs are the "
+            f"hole-value run's. {rigs['statement']} The days drilling are at the rig's pooled "
+            "rate with the range of its slowest and fastest measured hole, and each hole adds "
+            "the rig's mean move; the hole-value run's facts give the method in full."
         )
     return found
 
