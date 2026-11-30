@@ -27,6 +27,9 @@
         return;
     }
     let contextLost = false, applyingRestoredState = false, switchingArea = false, textureGeneration = 0;
+    // The share of its full resolution the view is drawn at while it moves (SceneResolution): full
+    // unless the reader switches the lower resolution on under Display.
+    const resolution = SceneResolution.create(() => draw());
     const restoreKey = 'mining-pipeline.scene.restore:' + window.location.href;
     let restoredState = null;
     try {
@@ -1553,7 +1556,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             inspector.changed();
         gl.useProgram(prog);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        const w = canvas.clientWidth, h = canvas.clientHeight;
+        const cssW = canvas.clientWidth, cssH = canvas.clientHeight, w = Math.round(cssW * resolution.scale), h = Math.round(cssH * resolution.scale);
         if (canvas.width !== w || canvas.height !== h) {
             canvas.width = w;
             canvas.height = h;
@@ -1566,11 +1569,11 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         const view = camera.view(), t = [view[12], view[13], view[14]], eye = [0, 1, 2].map(j => -(view[j * 4] * t[0] + view[j * 4 + 1] * t[1] + view[j * 4 + 2] * t[2]));
         // Near and far span the drawn scene as seen from the eye (``SceneCamera.depthRange``).
         const { near, far } = SceneCamera.depthRange(eye, sceneCorners(), camera.distance);
-        const proj = persp(camera.fov, w / h, near, far, camera.shift), mvp = mul(proj, view);
+        const proj = persp(camera.fov, cssW / cssH, near, far, camera.shift), mvp = mul(proj, view);
         currentMvp = mvp;
-        viewW = w;
-        viewH = h;
-        drillView = { eye, right: [view[0], view[4], view[8]], pxm: 2 * Math.tan(camera.fov / 2) / Math.max(1, h), vexag };
+        viewW = cssW;
+        viewH = cssH;
+        drillView = { eye, right: [view[0], view[4], view[8]], pxm: 2 * Math.tan(camera.fov / 2) / Math.max(1, cssH), vexag };
         SceneDrillLogs.applyView(gl, DRILL, drillView);
         gl.uniform1i(U.rim, 0);
         gl.uniform1i(U.hatch, 0);
@@ -2095,7 +2098,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         updateStatus();
         updateCompass();
         if (minimap && !minimapHost.hidden)
-            minimap.draw(minimapLines(), minimapCamera(view, w / h));
+            minimap.draw(minimapLines(), minimapCamera(view, cssW / cssH));
         transparency.present();
         document.getElementById('transparency-status').textContent = transparency.supported ? '' : say('Opaque surfaces: this device does not support blended transparency.');
         drawLabels();
@@ -2331,8 +2334,10 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
     }
     // The wheel zooms about the drawn point under the cursor; the picker gives true metres, the
     // camera works in displayed ones, so its height takes the vertical exaggeration.
-    SceneCamera.install(camera, canvas, document.getElementById('labels'), draw, (x, y) => { if (!currentMvp || contextLost)
+    SceneCamera.install(camera, canvas, document.getElementById('labels'), () => { resolution.moved(); draw(); }, (x, y) => { if (!currentMvp || contextLost)
         return null; const p = depthPicker.pick(pickView(), x, y); return p && [p[0], p[1], p[2] * vexag]; });
+    // Letting go of the view stops the camera: drawn at full resolution again at once.
+    window.addEventListener('pointerup', () => resolution.rest());
     // Which proposed hole tests which part, so a surface and a row can say so.
     const targets = holes.filter(o => o.kind === 'proposed' && o.h.body);
     const targetsByBody = {};
@@ -2703,6 +2708,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         if (S.bodies.length)
             display += `<div class="row"><label><input id="outl" type="checkbox" ${showOutlines ? 'checked' : ''}> ${escapeHTML(say('Outline the bodies'))}</label></div>`;
         display += `<div class="row"><label><input id="fog" type="checkbox" ${showFog ? 'checked' : ''}> ${escapeHTML(say('Depth fog'))}</label></div>`;
+        display += `<div class="row"><label title="${escapeHTML(say('Where the view cannot be redrawn in time as it moves, it is drawn at three quarters of its resolution until it stops, then in full.'))}"><input id="lowres" type="checkbox" ${resolution.enabled ? 'checked' : ''}> ${escapeHTML(say('Lower resolution while moving'))}</label></div>`;
         display += `<div class="row"><label><input id="grd" type="checkbox" ${showGround ? 'checked' : ''}> ${escapeHTML(say(localHole ? 'Relative origin grid (not ground)' : 'Ground grid and coordinates'))}</label></div>`;
         if (floorGrid)
             display += `<div class="row"><label title="${escapeHTML(floorNote())}"><input id="flr" type="checkbox" ${showFloor ? 'checked' : ''}> ${escapeHTML(say('Floor'))}: ${escapeHTML(say('RL'))} ${FLOOR_RL.toFixed(0)}</label></div>`;
@@ -2726,6 +2732,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         toggleOf('pieces', v => { hideSmallPieces = v; syncPieces(); if (inspector)
             inspector.refresh(); });
         toggleOf('fog', v => { showFog = v; });
+        toggleOf('lowres', v => { resolution.enabled = v; });
         toggleOf('grd', v => { showGround = v; });
         toggleOf('flr', v => { showFloor = v; });
         toggleOf('dep', v => { showDepths = v; });
