@@ -1,28 +1,41 @@
-"""The trenches finished drill calculations designed, drawn on the ground of a licence's 3-D view.
+"""The trenches finished drill calculations designed, cut into the ground of a licence's 3-D view.
 
 ``interpretation.scene`` draws each ``drilling.calculate`` run's programme trenches, the best
 trench of each ground that reaches the surface (``06_designs/Trench_Designs.csv``, rows with
-``programme`` true, written by ``engine.workflows.drill_trenches``), as ground ribbons draped on
-the view's terrain: one outline layer per area holding the trenches' first points, each trench a
-class of its own in one colour of ``color_ramps.PROPOSED_TRENCH_COLOURS``, taken in its run's
-programme order. Each carries its record (``proposed_trench``): the ground it tests and its kind
-(a target volume, a near miss or a shared surface anomaly, the last two not targets), how it is
-dug, its volume, samples, cost and what it would settle, which its details show. A run that
+``programme`` true, written by ``engine.workflows.drill_trenches``), as channels cut into the
+ground the page draws, as a dug trench is (``dug_trenches.cut_channel``), at the dimensions its
+design states (:func:`trench_channels`): each stretch dug as a trench or a stepped trench to the
+run's reach, its floor the run's width and its walls sloped as the run's volume takes them, each
+pit a square pit of the run's pit size, and the stretches of the line dug neither way (too steep
+for a pit, or between pits) a dashed line on the ground. Walls and floor are one colour,
+``color_ramps.PROPOSED_TRENCH_COLOUR``, rimmed in it, so a planned trench never reads as a dug and
+logged one. Each carries its record (``proposed``): the ground it tests and its kind (a target
+volume, a near miss or a shared surface anomaly, the last two not targets), how it is dug, its
+dimensions, volume, samples, cost and what it would settle, which its details show. A run that
 designed no hole still draws its trenches. Nothing is recalculated: every value is the run's.
 """
 
 from __future__ import annotations
 
+import json
+import math
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
-__all__ = ["PROPOSED_TRENCH_NOTE", "TRENCH_LAYER", "proposed_trenches", "trench_layers"]
+__all__ = [
+    "PROPOSED_TRENCH_NOTE",
+    "TRENCH_LAYER",
+    "dimensions",
+    "proposed_trenches",
+    "trench_channels",
+]
 
-#: The name of the view's layer of proposed trenches, in its tree and legend.
+#: The heading the view's tree and legend list the proposed trenches under.
 TRENCH_LAYER = "Proposed trenches"
 #: The note behind About where the view draws proposed trenches.
 PROPOSED_TRENCH_NOTE = (
@@ -30,15 +43,20 @@ PROPOSED_TRENCH_NOTE = (
     "ground that reaches the surface: a target volume, a near miss (its id carries NM; ground "
     "that came near a target without becoming one, a near miss too shallow for a hole among "
     "them) or a shared surface anomaly (SA; shallow ground where at least two kinds of surface "
-    "evidence argue for a target). Near misses and shared anomalies are not targets. Each is a "
-    "straight planned line on the ground from end to end, in one colour of its own and labelled "
-    "with its id, laid across the strike of the structure near it where one is known, and dug "
+    "evidence argue for a target). Near misses and shared anomalies are not targets. Each is laid "
+    "as a straight line across the strike of the structure near it where one is known, and dug "
     "as the terrain allows: a trench on gentle ground, a stepped trench on steeper ground, pits "
-    "where it is too steep for a trench, nothing where it is too steep for pits. The calculation "
-    "ranks the trenches by what they would settle, the information their channel samples would "
-    "give about its competing interpretations, and its details give each one's volume to dig, "
-    "channel samples and, where prices are declared, cost. A planned trench is not a dug one, "
-    "and its target metres are predictions over the calculation's plausible models."
+    "where it is too steep for a trench, nothing where it is too steep for pits. The view cuts "
+    "each into the ground as its design states it, in one blue, labelled with its id: every "
+    "stretch dug as a trench or a stepped trench a channel to the design's depth, its floor the "
+    "design's width and its walls sloped where the design slopes them, every pit a square pit of "
+    "the design's size, and the stretches dug neither way a dashed blue line on the ground. "
+    "Hiding a trench gives the ground back. The calculation ranks the trenches by what they "
+    "would settle, the information their channel samples would give about its competing "
+    "interpretations, and its details give each one's dimensions, volume to dig, channel "
+    "samples and, where prices are declared, cost. A planned trench is not a dug one: the blue "
+    "channel is a plan, not a logged wall, and its target metres are predictions over the "
+    "calculation's plausible models."
 )
 #: What a trench's details show, as its run records it.
 RECORD_COLUMNS = (
@@ -48,20 +66,9 @@ RECORD_COLUMNS = (
     "information_gain_se_nats", "expected_target_m", "target_m_p10", "target_m_p90",
     "crossing_fraction", "slope_max_deg",
 )  # fmt: skip
-#: The values of a trench its details show, as its run records them.
-DETAIL_COLUMNS = (
-    "trench_id",
-    "region_id",
-    "length_m",
-    "azimuth_deg",
-    "expected_target_m",
-    "target_m_p10",
-    "target_m_p50",
-    "target_m_p90",
-    "expected_target_m_per_m",
-    "regions_crossed",
-    "slope_max_deg",
-)
+#: The stretches of a trench's line dug neither as trench nor by a pit shorter than this are
+#: not drawn dashed: a gap of a few centimetres between a pit and a trench is no stretch.
+UNDUG_MINIMUM_M = 0.5
 
 
 def _programme(designs: Path) -> pd.DataFrame:
@@ -76,12 +83,6 @@ def _programme(designs: Path) -> pd.DataFrame:
         return table
     chosen = table[table["programme"].astype(str).str.lower().eq("true")]
     return chosen.sort_values("programme_rank", kind="stable").reset_index(drop=True)
-
-
-def _value(value: Any) -> Any:
-    if isinstance(value, float):
-        return round(value, 1)
-    return value.item() if hasattr(value, "item") else value
 
 
 def _grounds(designs: Path) -> dict[str, dict[str, Any]]:
@@ -101,9 +102,66 @@ def _grounds(designs: Path) -> dict[str, dict[str, Any]]:
     }
 
 
-def _record(row: dict, ground: dict[str, Any], run_id: str, drawn: int) -> dict:
+def _settings(designs: Path) -> tuple[dict[str, float], str]:
+    """The trench search's dimensions the run recorded (``Designs_Summary.json``, ``trenches``
+    ``settings``) and where they came from; the standard's defaults (``TrenchSearch``) where it
+    recorded none."""
+
+    from mining_pipeline.core.drilling.trench_design import TrenchSearch
+
+    keys = ("reach_m", "width_m", "wall_slope_h_per_v", "pit_width_m", "pit_depth_m")
+    default = TrenchSearch()
+    path = designs / "Designs_Summary.json"
+    recorded: dict[str, Any] = {}
+    if path.is_file():
+        recorded = (json.loads(path.read_text(encoding="utf-8")).get("trenches") or {}).get(
+            "settings"
+        ) or {}
+    values = {key: _finite(recorded.get(key)) for key in keys}
+    if all(value is not None for value in values.values()):
+        return {key: float(value) for key, value in values.items() if value is not None}, (
+            "the run's trench settings"
+        )
+    return {key: float(getattr(default, key)) for key in keys}, (
+        "the standard's trench defaults: the run recorded no trench settings"
+    )
+
+
+def _finite(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except TypeError, ValueError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def dimensions(row: dict, settings: dict[str, float], source: str) -> dict[str, Any]:
+    """A programme trench's channel as its design states it: dug to its ``reach_m`` (the row's,
+    else the run's), its floor the run's ``width_m`` wide and its walls sloped
+    ``wall_slope_h_per_v`` where the reach needs a protective system, as its volume is taken
+    (``TrenchSearch.section_m2``), so it is that much wider at the ground; each pit
+    ``pit_width_m`` square and ``pit_depth_m`` deep."""
+
+    from mining_pipeline.core.drilling.trench_design import PROTECTIVE_DEPTH_M
+
+    depth = _finite(row.get("reach_m")) or settings["reach_m"]
+    slope = settings["wall_slope_h_per_v"] if depth > PROTECTIVE_DEPTH_M else 0.0
+    floor = settings["width_m"]
+    return {
+        "depth_m": depth,
+        "floor_width_m": floor,
+        "wall_slope_h_per_v": slope,
+        "top_width_m": floor + 2.0 * slope * depth,
+        "pit_width_m": settings["pit_width_m"],
+        "pit_depth_m": settings["pit_depth_m"],
+        "source": source,
+    }
+
+
+def _record(row: dict, ground: dict[str, Any], run_id: str, drawn: int, size: dict) -> dict:
     """A trench's details as the view shows them: its run's values, NaN as null, the agreeing
-    evidence of a shared anomaly and the persistence of its ground within reach."""
+    evidence of a shared anomaly, the persistence of its ground within reach and its channel's
+    dimensions."""
 
     def plain(value):
         if value is None or (isinstance(value, float) and value != value):
@@ -122,14 +180,28 @@ def _record(row: dict, ground: dict[str, Any], run_id: str, drawn: int) -> dict:
         if isinstance(families, str)
         else [],
         "persistence_max_in_reach": plain(ground.get("persistence_max_in_reach")),
+        **{
+            key: (round(value, 3) if isinstance(value, float) else value)
+            for key, value in size.items()
+        },
     }
+
+
+def _chainages(value: Any) -> list | None:
+    """A JSON list the run recorded (``pieces``, ``pit_chainages_m``); None where it recorded
+    none."""
+
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return json.loads(value)
 
 
 def proposed_trenches(
     drill_runs: Sequence[Path],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The programme trenches of every run in ``drill_runs`` (scientific folders of
-    ``drilling.calculate`` runs), each with its line, colour and values, and what each run drew.
+    ``drilling.calculate`` runs), each with its line, colour, dug pieces, pits, dimensions and
+    values, and what each run drew.
 
     Two runs whose trenches share an id are told apart by their run's id beside it."""
 
@@ -138,33 +210,40 @@ def proposed_trenches(
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.sheet_package import run_folder
 
+    colour = list(color_ramps.hex_to_rgb(color_ramps.PROPOSED_TRENCH_COLOUR))
     trenches: list[dict[str, Any]] = []
     runs: list[dict[str, Any]] = []
     for path in drill_runs:
         folder, run_id = run_folder(Path(path), "drilling.calculate", "Operation_Native_Spec.json")
         programme = _programme(folder / "06_designs")
         grounds = _grounds(folder / "06_designs")
+        settings, source = _settings(folder / "06_designs")
         runs.append(
             {"run": run_id, "drawn": programme["trench_id"].tolist() if len(programme) else []}
         )
-        for rank, row in enumerate(programme.to_dict("records")):
-            colour = color_ramps.PROPOSED_TRENCH_COLOURS[
-                rank % len(color_ramps.PROPOSED_TRENCH_COLOURS)
-            ]
+        for row in programme.to_dict("records"):
+            line = LineString(
+                [
+                    (float(row["start_easting"]), float(row["start_northing"])),
+                    (float(row["end_easting"]), float(row["end_northing"])),
+                ]
+            )
+            size = dimensions(row, settings, source)
+            pieces = _chainages(row.get("pieces"))
             trenches.append(
                 {
                     "id": str(row["trench_id"]),
                     "run": run_id,
-                    "geometry": LineString(
-                        [
-                            (float(row["start_easting"]), float(row["start_northing"])),
-                            (float(row["end_easting"]), float(row["end_northing"])),
-                        ]
-                    ),
-                    "colour": list(color_ramps.hex_to_rgb(colour)),
+                    "geometry": line,
+                    "colour": colour,
                     "row": row,
+                    "pieces": [(float(a), float(b), str(kind)) for a, b, kind in pieces]
+                    if pieces is not None
+                    else [(0.0, float(line.length), "trench")],
+                    "pits": [float(at) for at in _chainages(row.get("pit_chainages_m")) or []],
+                    "dimensions": size,
                     "record": _record(
-                        row, grounds.get(str(row["region_id"]), {}), run_id, len(programme)
+                        row, grounds.get(str(row["region_id"]), {}), run_id, len(programme), size
                     ),
                 }
             )
@@ -176,58 +255,152 @@ def proposed_trenches(
     return trenches, runs
 
 
-def trench_layers(trenches: Sequence[dict[str, Any]], areas) -> list[dict[str, Any]]:
-    """The trenches as one ground layer per area holding their first points (the trenches no
-    area holds share one), each trench a class of its own in its colour, opened shown and named
-    at its first point whatever its size on the screen (``label_role``)."""
+def _undug(length: float, dug: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+    """The stretches of a line ``length`` metres long that no ``dug`` stretch covers, each at
+    least ``UNDUG_MINIMUM_M`` long."""
+
+    stretches, at = [], 0.0
+    for a, b in sorted(dug):
+        if a - at >= UNDUG_MINIMUM_M:
+            stretches.append((at, a))
+        at = max(at, b)
+    if length - at >= UNDUG_MINIMUM_M:
+        stretches.append((at, length))
+    return stretches
+
+
+def _coords(line) -> list[list[float]]:
+    return [[round(float(x), 3), round(float(y), 3)] for x, y, *_ in line.coords]
+
+
+def _channel(trench: dict[str, Any], terrain):
+    """A trench's channels and pits as one mesh (points, triangles and each vertex's class,
+    all of one class), its openings in the ground (each a centre-line and half its width at the
+    ground, the page's ground cut) and the stretches of its line dug neither way."""
+
+    from shapely.geometry import LineString
+    from shapely.ops import substring
+
+    from mining_pipeline.products.dug_trenches import cut_channel
+
+    line, size, name = trench["geometry"], trench["dimensions"], trench["label"]
+    length = float(line.length)
+    points: list[np.ndarray] = []
+    faces: list[np.ndarray] = []
+    openings: list[dict[str, Any]] = []
+    dug: list[tuple[float, float]] = []
+
+    def add(mesh) -> None:
+        base = sum(len(block) for block in points)
+        points.append(np.asarray(mesh[0], float))
+        faces.append(np.asarray(mesh[1], np.int64) + base)
+
+    for a, b, _ in trench["pieces"]:
+        a, b = max(0.0, a), min(length, b)
+        if b - a <= 0:
+            continue
+        add(
+            cut_channel(
+                name, line, terrain, span=(a, b), marks=[],
+                dimensions=lambda _m: (size["depth_m"], size["top_width_m"]),
+                wall=lambda _m, _side: 0, floor=0, batter=size["wall_slope_h_per_v"],
+            )
+        )  # fmt: skip
+        openings.append(
+            {"line": _coords(substring(line, a, b)), "half_width_m": size["top_width_m"] / 2}
+        )
+        dug.append((a, b))
+    (x0, y0), (x1, y1) = line.coords[0][:2], line.coords[-1][:2]
+    along = np.array([x1 - x0, y1 - y0]) / length
+    half = size["pit_width_m"] / 2
+    for at in trench["pits"]:
+        centre = np.asarray(line.interpolate(float(np.clip(at, 0.0, length))).coords[0][:2])
+        pit = LineString([centre - along * half, centre + along * half])
+        add(
+            cut_channel(
+                name, pit, terrain, span=(0.0, 2 * half), marks=[],
+                dimensions=lambda _m: (size["pit_depth_m"], size["pit_width_m"]),
+                wall=lambda _m, _side: 0, floor=0,
+            )
+        )  # fmt: skip
+        openings.append({"line": _coords(pit), "half_width_m": half})
+        dug.append((at - half, at + half))
+    undug = [_coords(substring(line, a, b)) for a, b in _undug(length, dug)]
+    if not points:
+        raise ValueError(f"{name} has no stretch dug as trench and no pit")
+    mesh = np.vstack(points), np.vstack(faces)
+    return mesh, openings, undug
+
+
+def trench_channels(
+    trenches: Sequence[dict[str, Any]], terrain, areas
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Every programme trench (:func:`proposed_trenches`) as a channel cut into ``terrain`` (the
+    ground the page draws), a textured mesh in the drilling category under the area holding its
+    first point, shown when the page opens, carrying its trench record (``trench``: its id,
+    start, openings, undug stretches, colour and details, ``proposed``); and what the facts
+    record of each. A trench off the view's terrain is recorded with the reason and not drawn."""
 
     from shapely.geometry import Point
 
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.dug_trenches import channel_layer
     from mining_pipeline.products.licence_scene import layer_area
 
-    groups: dict[str | None, list[dict[str, Any]]] = {}
+    colour = color_ramps.PROPOSED_TRENCH_COLOUR
+    table = [{"key": "planned", "label": "Proposed trench: planned, not dug", "colour": colour}]
+    layers, facts = [], []
     for trench in trenches:
-        start = Point(trench["geometry"].coords[0])
-        groups.setdefault(layer_area(areas, start=start), []).append(trench)
-    layers = []
-    for area, group in groups.items():
-        layer: dict[str, Any] = {
-            "name": TRENCH_LAYER,
-            "title": TRENCH_LAYER,
-            "role": "interpretation",
-            "category": "drilling",
-            "label_role": "trench",
-            "classes": [],
-            "rings": [],
-            "visible_default": True,
-        }
-        for trench in group:
-            key = f"{trench['run']}:{trench['id']}"
-            row = trench["row"]
-            layer["classes"].append(
-                {"key": key, "label": trench["label"], "colour": trench["colour"], "count": 1}
-            )
-            layer["rings"].append(
-                {
-                    "pts": [[float(x), float(y)] for x, y in trench["geometry"].coords],
-                    "cls": key,
-                    "label": trench["label"],
-                    "title": (
-                        f"{trench['id']}, {float(row['length_m']):.0f} m at azimuth "
-                        f"{float(row['azimuth_deg']):.0f}; run {trench['run']}"
-                    ),
-                    "proposed_trench": trench["record"],
-                    "attributes": {
-                        "drill_run": trench["run"],
-                        **{
-                            name: _value(row[name])
-                            for name in DETAIL_COLUMNS
-                            if name in row and not pd.isna(row[name])
-                        },
-                    },
-                }
-            )
-        if area is not None:
-            layer["area"] = area
+        size, line = trench["dimensions"], trench["geometry"]
+        fact = {"id": trench["id"], "run": trench["run"], "dimensions": size}
+        try:
+            (points, faces), openings, undug = _channel(trench, terrain)
+        except ValueError as exc:
+            facts.append({**fact, "drawn": False, "reason": str(exc)})
+            continue
+        (x0, y0), (x1, y1) = line.coords[0][:2], line.coords[-1][:2]
+        start_z = float(np.asarray(terrain(np.array([x0]), np.array([y0])), float)[0])
+        area = layer_area(areas, start=Point(x0, y0))
+        layer = channel_layer(
+            trench["label"],
+            points,
+            faces,
+            np.zeros(len(points), int),
+            table,
+            group=f"{TRENCH_LAYER}: {trench['label']}",
+        )
+        layer["legend"] = {"palette": "proposed trench", "classes": table}
+        layer.update(
+            {
+                "category": "drilling",
+                "trench": {
+                    "id": trench["label"],
+                    "start": [round(x0, 2), round(y0, 2), round(start_z, 2)],
+                    "end": [round(x1, 2), round(y1, 2)],
+                    "line": _coords(line),
+                    "openings": openings,
+                    "undug": undug,
+                    "outline_rgb": trench["colour"],
+                    "proposed": trench["record"],
+                },
+                **({"area": area} if area else {}),
+            }
+        )
         layers.append(layer)
-    return layers
+        facts.append(
+            {
+                **fact,
+                "drawn": True,
+                "area": area,
+                "pieces": len(trench["pieces"]),
+                "pits": len(trench["pits"]),
+                "undug_drawn_dashed_m": round(sum(_length(u) for u in undug), 1),
+            }
+        )
+    return layers, facts
+
+
+def _length(coords: list[list[float]]) -> float:
+    """The length of a polyline of plan points."""
+
+    return float(np.hypot(*np.diff(np.asarray(coords, float), axis=0).T).sum())

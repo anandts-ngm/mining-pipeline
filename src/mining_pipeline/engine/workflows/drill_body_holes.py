@@ -1,10 +1,12 @@
 """The deposit-body holes a drill calculation proposes (``core.drilling.body_holes``): one through
-each deposit-hypothesis body that glows in the 3-D view and lies in the area the calculation's
-deposit-type link reads, unless a hole proposed before it already tests it.
+each deposit-hypothesis body the 3-D view draws solid and glowing (``deposit_bands.aimed_at``)
+that lies in the area the calculation's deposit-type link reads, unless a hole proposed before it
+already tests it. A body that glows faint, its run ranking barren ground first, is listed and
+not drilled.
 
 The bodies, their rankings and their own cells are those of the deposit-hypotheses run the link
 names (``targets.deposit_types.hypotheses_run``), read back from its package as the 3-D view
-reads them, so a body that glows there is a body this tier drills. A specification that declares
+reads them, so a body drawn solid and glowing there is a body this tier drills. A specification that declares
 no link, as an area without a source a link can follow cannot, names the run and the area for the
 tier alone (``designs.tiers.deposit_bodies``, ``body_holes.DeclaredBodies``); one that declares
 both must name the same run (``body_source``). A run with neither proposes no deposit-body hole,
@@ -249,7 +251,7 @@ def deposit_body_holes(
         return _none(
             "No deposit-body hole: the specification declares no deposit-type link "
             f"({LINKED}) and names no deposit-hypotheses run for the tier ({DECLARED}), so the "
-            "calculation reads no body that glows in the 3-D view.",
+            "calculation reads no body the 3-D view draws solid and glowing.",
             hypotheses_run=None,
         )
     hypotheses = read_results(Path(source["folder"]))
@@ -264,6 +266,8 @@ def deposit_body_holes(
         "bases": BODY_BASES,
         "bodies": len(bodies),
         "glowing": [body.target for body in bodies if body.glows],
+        "aimed_at": [body.target for body in bodies if body.aimed],
+        "listed_not_drilled": [body.target for body in bodies if body.glows and not body.aimed],
         "file": BODIES_FILE,
     }
     found = _search_bodies(ctx, targets, designs, bodies, before, existing, first_rank)
@@ -276,7 +280,7 @@ def deposit_body_holes(
         "not_drilled": {
             row["target"]: f"{row['status']}: {row['reason']}"
             for row in found["rows"]
-            if row["glows"] and not row["hole"] and not row["tested_by"]
+            if row["aimed_at"] and not row["hole"] and not row["tested_by"]
         },
     }
     record["why"] = _why(hypotheses.run_id, area, bodies, proposed, found["rows"])
@@ -292,7 +296,8 @@ def deposit_body_holes(
 
 
 def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, first_rank):
-    """Each body in turn: not glowing, tested by a hole proposed before it, out of reach, or
+    """Each body in turn: not glowing, glowing faint with barren ground ranked first (listed, not
+    drilled), tested by a hole proposed before it, out of reach, or
     searched for its hole, which every later body's search keeps clear of."""
 
     from mining_pipeline.core.drilling import body_holes as rules
@@ -310,14 +315,24 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
     for body in bodies:
         row = body.record()
         rows.append(row)
-        if not body.glows:
+        if not body.aimed:
             factor = "no deposit model ranked" if body.factor is None else f"{body.factor:.3g}"
-            row.update(
-                status=rules.NOT_GLOWING,
-                reason="its run ranks barren ground first"
-                if body.band == "barren"
-                else f"its leading Bayes factor against barren ground is {factor}, below 3",
-            )
+            barren = body.band == "barren"
+            if barren and body.glows:
+                row.update(
+                    status=rules.BARREN_LISTED,
+                    reason="its run ranks barren ground above every deposit model; its leading "
+                    f"Bayes factor against barren ground is {factor}, so it glows faint in the "
+                    "3-D view as a second-tier candidate",
+                )
+            else:
+                row.update(
+                    status=rules.NOT_GLOWING,
+                    reason=f"its run ranks barren ground first and its leading Bayes factor "
+                    f"against barren ground is {factor}, below 3"
+                    if barren
+                    else f"its leading Bayes factor against barren ground is {factor}, below 3",
+                )
             continue
         tested = rules.tested_by(held, body, step, minimum)
         if tested is not None:
@@ -544,33 +559,46 @@ def _why(run_id: str, area, bodies, proposed: pd.DataFrame, rows) -> str:
     """The run's note on its deposit-body holes, in plain words."""
 
     where = f"{area}" if area else "no area"
-    glowing = [body for body in bodies if body.glows]
-    if not glowing:
+    aimed = [body for body in bodies if body.aimed]
+    listed = [body.body for body in bodies if body.glows and not body.aimed]
+    faint = (
+        f" Bodies that glow faint, their run ranking barren ground first, are listed, not "
+        f"drilled: {', '.join(listed)}."
+        if listed
+        else ""
+    )
+    if not aimed:
         best = max((body.factor for body in bodies if body.factor is not None), default=None)
         strongest = f"; the strongest leading Bayes factor is {best:.3g}" if best else ""
         return (
-            f"No deposit-body hole: no body of {run_id} in {where} glows in the 3-D view "
-            f"({len(bodies)} bodies; none has a leading deposit model with a Bayes factor of at "
-            f"least 3 against barren ground{strongest})."
+            f"No deposit-body hole: no body of {run_id} in {where} is drawn solid and glowing "
+            f"in the 3-D view ({len(bodies)} bodies; none has a leading deposit model ranked above "
+            f"barren ground with a Bayes factor of at least 3 against it{strongest}).{faint}"
         )
     left = [
         f"{row['body']} ({row['status']}"
         + (f" {row['tested_by']}" if row["tested_by"] else f": {row['reason']}")
         + ")"
         for row in rows
-        if row["glows"] and not row["hole"]
+        if row["aimed_at"] and not row["hole"]
     ]
-    rest = f" Bodies that glow and get no hole of their own: {'; '.join(left)}." if left else ""
+    rest = (
+        f" Bodies drawn solid and glowing that get no hole of their own: {'; '.join(left)}."
+        if left
+        else ""
+    )
+    rest += faint
     if proposed.empty:
         return (
-            f"No deposit-body hole: every body of {run_id} in {where} that glows in the 3-D view "
-            f"is tested by a hole proposed before it or cannot be drilled.{rest}"
+            f"No deposit-body hole: every body of {run_id} in {where} drawn solid and glowing in "
+            f"the 3-D view is tested by a hole proposed before it or cannot be drilled.{rest}"
         )
     holes = "; ".join(_hole_words(row) for row in proposed.to_dict("records"))
     return (
         "DEPOSIT-BODY HOLES, NOT TARGET HOLES: through the bodies of "
-        f"{run_id} in {where} that glow in the 3-D view (a leading deposit model with a Bayes "
-        "factor of at least 3 against barren ground), brightest first, the run proposes "
+        f"{run_id} in {where} drawn solid and glowing in the 3-D view (a leading deposit model "
+        "ranked above barren ground with a Bayes factor of at least 3 against it), brightest "
+        "first, the run proposes "
         f"{len(proposed)} hole(s), ranked after the target and near-miss holes and before the "
         f"best exploration holes: {holes}.{rest}"
     )

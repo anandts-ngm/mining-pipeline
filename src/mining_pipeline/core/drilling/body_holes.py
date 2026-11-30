@@ -1,12 +1,16 @@
-"""Holes through the deposit-hypothesis bodies that glow: the deposit-body tier of the holes a
-drill calculation proposes (the owner's request of 30 November 2026, "link the two").
+"""Holes through the deposit-hypothesis bodies the 3-D view draws solid and glowing: the
+deposit-body tier of the holes a drill calculation proposes (the owner's request of 30 November
+2026, "link the two").
 
 The 3-D view draws every body a deposit-hypotheses run ranks and glows it by its leading deposit
 model's Bayes factor against barren ground (``deposit_bands``): not below 3, faintly from 3,
-brightly from 20 and brightest above 150. The calculation's own tiers place holes where its
-sources make, or nearly make, a target, which no deposit model decides, so a body could glow with
-no hole through it. This tier proposes a hole through each body that glows in the area the
-calculation's deposit-type link reads, brightest first:
+brightly from 20 and brightest above 150; a body whose run ranks barren ground first is drawn
+faint, glowing or not. The calculation's own tiers place holes where its sources make, or nearly
+make, a target, which no deposit model decides, so a body could glow with no hole through it.
+This tier proposes a hole through each body a hole aims at (``deposit_bands.aimed_at``: its run
+ranks a deposit model above barren ground and that model's factor is 3 or more) in the area the
+calculation's deposit-type link reads, brightest first; a body that glows faint, its run ranking
+barren ground first, is listed and not drilled:
 
 - A body is tested already where a hole proposed before it (a target, near-miss or earlier
   deposit-body hole) runs at least ``designs.search.minimum_target_m`` through its own cells; it
@@ -21,7 +25,7 @@ calculation's deposit-type link reads, brightest first:
   (``deposit_check.body_crossings``), are ranked by those metres, then by how near they pass the
   body's centre, then by the shorter hole, and the first is proposed (:func:`rank_body_designs`).
 
-A body that glows and gets no hole is recorded with why: tested by another hole, outside the
+A body a hole aims at and that gets no hole is recorded with why: tested by another hole, outside the
 calculation's ground, too shallow for a hole, no feasible collar, or no design running through it.
 A deposit-body hole is not a target hole: it is aimed at a deposit model's evidence, not at the
 calculation's target, whose chance of being met it states as every hole does. Nothing here is
@@ -40,11 +44,12 @@ import pandas as pd
 from pydantic import Field
 
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
-from mining_pipeline.core.interpretation.deposit_bands import glows
+from mining_pipeline.core.interpretation.deposit_bands import aimed_at, glows_in_view
 
 __all__ = [
     "BODY_BASES",
     "BODY_COLUMNS",
+    "BARREN_LISTED",
     "BODY_RULE",
     "NOT_GLOWING",
     "NOT_IN_GROUND",
@@ -68,6 +73,9 @@ __all__ = [
 #: What became of a body of the linked area, as ``Deposit_Body_Holes.csv`` records it.
 PROPOSED = "hole proposed"
 NOT_GLOWING = "not glowing"
+#: A body that glows faint in the 3-D view, its run ranking barren ground above every deposit
+#: model though its leading model's factor is 3 or more: a second-tier candidate, not drilled.
+BARREN_LISTED = "barren ranked first: listed, not drilled"
 TESTED = "tested by another hole"
 NOT_IN_GROUND = "outside the calculation's ground"
 TOO_SHALLOW = "too shallow for a hole"
@@ -86,6 +94,7 @@ BODY_COLUMNS = (
     "bayes_factor",
     "band",
     "glows",
+    "aimed_at",
     "read_by",
     "depth_from_m",
     "depth_to_m",
@@ -107,14 +116,16 @@ BODY_COLUMNS = (
 #: The tier's rule in words, as the run records it.
 BODY_RULE = (
     "Through each deposit-hypothesis body of the deposit-type link's deposit-hypotheses run that "
-    "lies in the linked area and glows in the 3-D view (its leading deposit model's Bayes factor "
-    "against barren ground at least 3, and barren ground not ranked first), brightest first, the "
+    "lies in the linked area and that the 3-D view draws solid and glowing (its run ranks a "
+    "deposit model above barren ground, and that model's Bayes factor against barren ground is at "
+    "least 3), brightest first, the "
     "run proposes one deposit-body hole, unless a hole proposed before it already runs at least "
     "the minimum target metres through the body's own cells. Each is designed by the hole search "
     "every hole is designed with, under the same collar, boundary, slope, rig, inclination, "
     "length and separation rules, and the design running furthest through the body's own cells "
     "is proposed, then the one passing nearest its centre, then the shorter. A deposit-body hole "
-    "is not a target hole."
+    "is not a target hole. A body whose run ranks barren ground first glows faint in the view "
+    "where its leading deposit model's factor is 3 or more; it is listed, not drilled."
 )
 
 #: Why each rule has its value; the owner's request and the judgements behind it.
@@ -125,11 +136,13 @@ BODY_BASES = {
         "do not read."
     ),
     "glow": (
-        "A body glows where its leading deposit model's Bayes factor against barren ground is at "
-        "least 3, positive evidence on the scale of Kass and Raftery (1995, Journal of the "
-        "American Statistical Association 90, 773-795, section 3.2), and its run does not rank "
-        "barren ground first: the view's own rule (deposit_bands), so the bodies drilled are "
-        "the bodies that glow."
+        "A hole aims at a body whose run ranks a deposit model above barren ground and whose "
+        "leading deposit model's Bayes factor against barren ground is at least 3, positive "
+        "evidence on the scale of Kass and Raftery (1995, Journal of the American Statistical "
+        "Association 90, 773-795, section 3.2): the bodies the 3-D view draws solid and glowing "
+        "(deposit_bands.aimed_at). The view glows a body by its factor alone, so a body whose "
+        "run ranks barren ground first glows faint where its factor is 3 or more; the owner's "
+        "decision of 30 November 2026 keeps those second-tier candidates listed, not drilled."
     ),
     "area": (
         "The bodies the deposit-hypotheses run assigns to the linked area (the area its "
@@ -171,7 +184,7 @@ BODY_BASES = {
 
 
 class DeclaredBodies(Contract):
-    """The deposit-hypotheses run whose glowing bodies a specification drills where it declares no
+    """The deposit-hypotheses run whose solid glowing bodies a specification drills where it declares no
     deposit-type link (``designs.tiers.deposit_bodies``): the run's scientific folder
     (``hypotheses_run``), the area of it whose bodies are read (``area``, required without a link;
     with one it must be the link's area where given) and why (``basis``). Where a link is also
@@ -210,7 +223,15 @@ class DepositBody:
 
     @property
     def glows(self) -> bool:
-        return glows(self.band)
+        """Whether the 3-D view glows it: its leading factor alone (``glows_in_view``)."""
+
+        return glows_in_view(self.factor)
+
+    @property
+    def aimed(self) -> bool:
+        """Whether a deposit-body hole aims at it (``aimed_at``)."""
+
+        return aimed_at(self.band)
 
     @property
     def has_cells(self) -> bool:
@@ -242,6 +263,7 @@ class DepositBody:
             "bayes_factor": self.factor,
             "band": self.band,
             "glows": self.glows,
+            "aimed_at": self.aimed,
             "read_by": READ_BY_CELLS if self.has_cells else READ_BY_PRISM,
             "depth_from_m": self.depth_from_m,
             "depth_to_m": self.depth_to_m,
@@ -249,12 +271,12 @@ class DepositBody:
 
 
 def brightest_first(bodies: Sequence[DepositBody]) -> list[DepositBody]:
-    """``bodies``, those that glow first by their leading Bayes factor (highest first, then their
+    """``bodies``, those a hole aims at first by their leading Bayes factor (highest first, then their
     rank in their area, then their key), then the others in the same order."""
 
     def key(body: DepositBody):
         factor = body.factor if body.factor is not None and math.isfinite(body.factor) else -1.0
-        return (not body.glows, -factor, body.rank, body.target)
+        return (not body.aimed, -factor, body.rank, body.target)
 
     return sorted(bodies, key=key)
 

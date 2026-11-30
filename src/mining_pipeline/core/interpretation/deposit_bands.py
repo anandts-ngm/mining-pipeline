@@ -1,9 +1,16 @@
 """How strongly a deposit-hypothesis body's evidence favours its leading deposit model over barren
-ground, in the bands every reader of the bodies uses.
+ground, in the bands every reader of the bodies uses, and the two rules read from them.
 
-The 3-D view glows a body by its band (``products.scene_deposits``), and the drill calculation
-proposes a hole through every body that glows (``core.drilling.body_holes``), so a body that
-glows in the view and a body the calculation drills are one rule, held here once.
+The rule has two named parts, held here once (the owner's decisions of 30 November 2026):
+
+- A body glows in the 3-D view by its leading deposit model's Bayes factor against barren ground
+  alone (:func:`glow_band`, :func:`glows_in_view`), whatever its run ranks first, so a body whose
+  run ranks barren ground first and whose factor is 3 or more glows too, drawn faint as a
+  second-tier candidate (``products.scene_deposits``).
+- A deposit-body hole aims at a body only where its run ranks a deposit model above barren ground
+  and that model's factor is 3 or more (:func:`aimed_at`, on :func:`evidence_band`), the bodies
+  the view draws solid and glowing (``core.drilling.body_holes``); the faint glowing bodies are
+  listed, not drilled.
 """
 
 from __future__ import annotations
@@ -17,9 +24,11 @@ __all__ = [
     "GLOWING_BANDS",
     "TIE",
     "WEAK_BAND",
+    "aimed_at",
     "evidence_band",
     "factor_text",
-    "glows",
+    "glow_band",
+    "glows_in_view",
     "ranked_bodies",
 ]
 
@@ -46,19 +55,31 @@ def _area(value) -> str | None:
     return str(value)
 
 
-def evidence_band(factor: float | None, barren_first: bool) -> str:
+def glow_band(factor: float | None) -> str:
     """The band of evidence (``EVIDENCE_BANDS``) a body's leading deposit model's Bayes factor
-    against barren ground falls in; ``barren`` where its run ranks barren ground first, ``weak``
-    below 3 or where no factor is recorded."""
+    against barren ground falls in, whatever its run ranks first: the band the 3-D view glows it
+    by; ``weak`` below 3 or where no factor is recorded."""
 
-    if barren_first:
-        return BARREN_BAND
     if factor is None or not math.isfinite(factor):
         return WEAK_BAND
     for bound, band in EVIDENCE_BANDS:
         if factor >= bound or math.isclose(factor, bound, rel_tol=TIE):
             return band
     return WEAK_BAND
+
+
+def glows_in_view(factor: float | None) -> bool:
+    """Whether a body glows in the 3-D view: its leading deposit model's Bayes factor against
+    barren ground is at least 3, whatever its run ranks first."""
+
+    return glow_band(factor) in GLOWING_BANDS
+
+
+def evidence_band(factor: float | None, barren_first: bool) -> str:
+    """A body's band as the deposit-body holes read it: ``barren`` where its run ranks barren
+    ground first, else the band its leading deposit model's factor falls in (:func:`glow_band`)."""
+
+    return BARREN_BAND if barren_first else glow_band(factor)
 
 
 def factor_text(value: float) -> str:
@@ -73,9 +94,10 @@ def factor_text(value: float) -> str:
     return "<0.01"
 
 
-def glows(band: str) -> bool:
-    """Whether a body of ``band`` glows: its leading deposit model's Bayes factor against barren
-    ground is at least 3 and its run does not rank barren ground first."""
+def aimed_at(band: str) -> bool:
+    """Whether a deposit-body hole aims at a body of ``band`` (:func:`evidence_band`): its run
+    ranks a deposit model above barren ground and that model's Bayes factor against barren ground
+    is at least 3, a body the 3-D view draws solid and glowing."""
 
     return band in GLOWING_BANDS
 

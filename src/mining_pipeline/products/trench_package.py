@@ -460,11 +460,11 @@ def methods(D: PackageDrawing, why: dict[str, Any] | None) -> list[str]:
         "information its channel samples would give about the competing interpretations, then "
         "by its expected target metres; a ground whose best trench is one already chosen shares "
         "it. Only target volumes are targets.",
-        "Trenches drawn: each programme trench in a colour of its own from the shared standard "
-        f"({', '.join(color_ramps.PROPOSED_TRENCH_COLOURS)}), its volume's other options dashed in "
-        "that colour. A trench's profile draws the run's persistence cell for cell along it, each "
-        "column's uppermost ground cell drawn up to the ground as the calculation reads it, at "
-        "true scale.",
+        "Trenches drawn: every programme trench in the shared standard's one proposed-trench "
+        f"colour ({color_ramps.PROPOSED_TRENCH_COLOUR}), labelled with its id, its volume's other "
+        "options dashed in that colour. A trench's profile draws the run's persistence cell for "
+        "cell along it, each column's uppermost ground cell drawn up to the ground as the "
+        "calculation reads it, at true scale.",
         drill_package_outputs.volume_method(S),
         "Azimuths: grid from the run; true = grid + convergence; magnetic = true - IGRF-14 "
         f"declination at the trench's start on {S.settings.declination_date.isoformat()}. The ends "

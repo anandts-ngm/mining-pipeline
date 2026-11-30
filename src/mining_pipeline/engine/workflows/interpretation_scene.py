@@ -169,7 +169,7 @@ def execute(
     trench interval tables their logged zones are read from. ``drill_runs`` are finished drill
     calculations whose designed holes are drawn as proposed holes, and ``hole_value_runs`` the
     hole-value runs that class and rank them (``products.proposed_holes``); their programme
-    trenches lie on the ground (``proposed_trenches``). The surveys a drill run valued are left
+    trenches are cut into the ground at their designs' dimensions (``proposed_trenches``). The surveys a drill run valued are left
     to its drill package: the view proposes no survey (the owner's decision of 24 November
     2026).
     ``deposit_hypotheses_run`` draws the bodies a deposit-hypotheses run ranked and
@@ -184,9 +184,9 @@ def execute(
     from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
     from mining_pipeline.engine.workflows import drill_logs
     from mining_pipeline.products import color_ramps, licence_scene, scene_compose, scene_omf
+    from mining_pipeline.products import proposed_trenches as planned_trenches
     from mining_pipeline.products.historical_holes import drilled_history
     from mining_pipeline.products.proposed_holes import proposed_holes
-    from mining_pipeline.products.proposed_trenches import proposed_trenches
     from mining_pipeline.products.scene_deposits import CROSSING_NOTE
     from mining_pipeline.products.sheet_package import safe_name
 
@@ -249,12 +249,14 @@ def execute(
     proposed, proposals = proposed_holes(
         drill_runs, hole_value_runs, epsg=spec.epsg, areas=areas, terrain=terrain
     )
-    planned, planned_runs = proposed_trenches(drill_runs)
+    planned, planned_runs = planned_trenches.proposed_trenches(drill_runs)
+    planned_channels, planned_facts = planned_trenches.trench_channels(planned, drawn_ground, areas)
+    textured += planned_channels
     trench_channels, channel_facts = _historical_trenches(
         spec, history["supports"], trenches, trench_tables, drawn_ground, areas, extent
     )
     textured += trench_channels
-    overlays = _overlays(areas, lines, planned, images["overlays"])
+    overlays = _overlays(areas, lines, images["overlays"])
     focus_areas = _focus_areas(spec, extent, areas, terrain)
     stem = safe_name(spec.project, "Licence")
     html = output / f"{stem}_3D_View.html"
@@ -370,6 +372,7 @@ def execute(
         },
         "proposed_holes": proposals,
         "proposed_trenches": planned_runs,
+        "proposed_trench_channels": planned_facts,
         "dug_trenches": dug["facts"],
         "deposit_crossings": crossings,
         "hidden_runs": _hidden_runs(spec, shells),
@@ -393,7 +396,7 @@ def execute(
             "historical_holes": len(historical) - len(collars_only),
             "historical_collars_without_depth": len(collars_only),
             "proposed_holes": len(proposed),
-            "proposed_trenches": len(planned),
+            "proposed_trenches": len(planned_channels),
             "trenches": len(trench_channels),
             "dug_trenches": len(dug["layers"]) - len((dug["facts"] or {}).get("one_chainage", [])),
             "dug_trenches_one_chainage": len((dug["facts"] or {}).get("one_chainage", [])),
@@ -521,13 +524,11 @@ def _historical_trenches(
     )
 
 
-def _overlays(areas, lines, planned, extra: Sequence[dict]) -> list[dict]:
-    """The outlines the page draws over the ground: the named areas and the IP lines, the drill
-    runs' programme trenches (``proposed_trenches.trench_layers``) and the ``extra`` outlines
-    of the runs drawn, each tagged with its part of the layer list."""
+def _overlays(areas, lines, extra: Sequence[dict]) -> list[dict]:
+    """The outlines the page draws over the ground: the named areas and the IP lines and the
+    ``extra`` outlines of the runs drawn, each tagged with its part of the layer list."""
 
     from mining_pipeline.products import licence_scene
-    from mining_pipeline.products.proposed_trenches import trench_layers
 
     return [
         layer
@@ -539,7 +540,6 @@ def _overlays(areas, lines, planned, extra: Sequence[dict]) -> list[dict]:
                 ],
                 "context",
             ),
-            *trench_layers(planned, areas),
             *extra,
         )
         if layer is not None

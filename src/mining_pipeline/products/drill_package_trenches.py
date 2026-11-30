@@ -1,9 +1,10 @@
 """The trenches a drill calculation designed, drawn for its trench package, and what its drill
 package says where the run designed no hole.
 
-The run's trench designs (``core.drilling.package_trenches``) are drawn on the plan, each
-programme trench in a colour of its own from the shared standard
-(``color_ramps.PROPOSED_TRENCH_COLOURS``) and its other options dashed in their region's colour;
+The run's trench designs (``core.drilling.package_trenches``) are drawn on the plan, every
+programme trench in the shared standard's one proposed-trench colour
+(``color_ramps.PROPOSED_TRENCH_COLOUR``) and labelled with its id, and its other options dashed
+in it;
 listed in a trench table and a table of trench ends for the field; and given a profile each
 along the programme trench, through the run's cells and the terrain at true scale. The trench
 package (``products.trench_package``) draws them, and the drill package names it in one line.
@@ -65,16 +66,14 @@ def _persistence_colours():
 
 
 def trench_colour(S: PackageScene, t: dict) -> str:
-    """A programme trench's own colour, in programme order; an option takes its region's
-    programme trench's colour."""
+    """A trench's colour: every programme trench the one proposed-trench colour, as an option of
+    a region with a programme trench is (drawn dashed); an option of a region without one grey."""
 
-    colours = color_ramps.PROPOSED_TRENCH_COLOURS
-    if t["programme"]:
-        return colours[(int(t["rank"]) - 1) % len(colours)]
-    own = next(
-        (p for p in S.trench_designs if p["programme"] and p["region_id"] == t["region_id"]), None
-    )
-    return trench_colour(S, own) if own is not None else OTHER_OPTION_COLOUR
+    if t["programme"] or any(
+        p["programme"] and p["region_id"] == t["region_id"] for p in S.trench_designs
+    ):
+        return color_ramps.PROPOSED_TRENCH_COLOUR
+    return OTHER_OPTION_COLOUR
 
 
 def _bar(S: PackageScene) -> float:
@@ -162,8 +161,8 @@ def draw_near_miss(ax, D: PackageDrawing, labels: list) -> None:
 
 
 def draw_trenches(ax, D: PackageDrawing, view, detail: bool, labels: list) -> None:
-    """The run's trench designs: the options dashed beneath, each programme trench in its own
-    colour over them, labelled by its id."""
+    """The run's trench designs: the options dashed beneath, each programme trench in the
+    proposed-trench colour over them, labelled by its id."""
 
     S = D.scene
     for t in sorted(S.trench_designs, key=lambda t: t["programme"]):
@@ -261,7 +260,12 @@ def trench_handles(D: PackageDrawing) -> list[Any]:
     if any(not t["programme"] for t in S.trench_designs):
         handles.append(
             plt.Line2D(
-                [], [], color="black", lw=0.8, ls="--", label="trench option (its region's colour)"
+                [],
+                [],
+                color=color_ramps.PROPOSED_TRENCH_COLOUR,
+                lw=0.8,
+                ls="--",
+                label="trench option, not in the programme",
             )
         )
     return handles

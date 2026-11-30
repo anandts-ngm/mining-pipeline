@@ -380,7 +380,7 @@ def test_the_historical_holes_sage_stands_apart_from_everything_a_view_or_sheet_
     assert _nearest(sage, [hex_rgb(c) for c in color_ramps.DEPOSIT_MODEL_COLOURS.values()]) > 17
     assert _nearest(sage, [hex_rgb(color_ramps.DEPOSIT_BARREN_COLOUR)]) > 20
     assert _nearest(sage, [hex_rgb(c) for c in color_ramps.PROPOSED_HOLE_COLOURS.values()]) > 25
-    assert _nearest(sage, [hex_rgb(c) for c in color_ramps.PROPOSED_TRENCH_COLOURS]) > 25
+    assert _nearest(sage, [hex_rgb(color_ramps.PROPOSED_TRENCH_COLOUR)]) > 25
     for colour in (
         color_ramps.COINCIDENCE_COLOUR,
         color_ramps.TRENCH_COLOUR,
@@ -402,3 +402,37 @@ def test_a_deposit_model_has_one_colour_and_a_model_without_one_is_refused():
     assert color_ramps.deposit_colour(None, barren=True) == color_ramps.DEPOSIT_BARREN_COLOUR
     with pytest.raises(ValueError, match="no colour"):
         color_ramps.deposit_colour("unknown_model")
+
+
+def test_gold_is_a_pale_yellow_apart_from_the_white_glow_and_the_ip_yellows():
+    """Intrusion-related gold is a light pale yellow (the owner, 30 November 2026) 15.9 or more
+    from every other deposit colour and 18.1 from the white glow its body glows in; the
+    epithermal's mustard keeps 15 from every model colour and 18 from the chargeability shells'
+    yellows, the IP sections' anomalous yellows; every pair of model colours is 15 or more apart;
+    and the yellows lie where the colour comments say."""
+
+    from itertools import combinations
+
+    from mining_pipeline.products.scene_compose import SHELL_POSITIONS
+
+    hex_rgb = color_ramps.hex_to_rgb
+    models = {key: hex_rgb(value) for key, value in color_ramps.DEPOSIT_MODEL_COLOURS.items()}
+    gold, epithermal = models["intrusion_related_gold"], models["epithermal_ag_au"]
+    pairs = [_nearest(a, [b]) for a, b in combinations(models.values(), 2)]
+    assert min(pairs) >= 15.0
+    others = [colour for key, colour in models.items() if key != "intrusion_related_gold"]
+    assert _nearest(gold, others) == pytest.approx(15.9, abs=0.06)
+    assert _nearest(gold, [hex_rgb(color_ramps.DEPOSIT_GLOW_COLOUR)]) == pytest.approx(
+        18.1, abs=0.06
+    )
+    lightness, a, b = _lab([gold])[0]
+    assert lightness > 85 and 80 < np.degrees(np.arctan2(b, a)) < 103
+    pair, levels = SHELL_POSITIONS["chargeability"]
+    yellows = [color_ramps.sample("chargeability", p) for p in {*pair, *levels}]
+    assert [
+        matplotlib.colors.to_hex(color_ramps.sample("chargeability", p))
+        for p in sorted({*pair, *levels})
+    ] == ["#fdc727", "#f8e025", "#f0f921"]
+    assert _nearest(epithermal, yellows) == pytest.approx(18.0, abs=0.06)
+    assert _nearest(gold, yellows) == pytest.approx(16.3, abs=0.06)
+    assert _nearest(epithermal, [c for k, c in models.items() if k != "epithermal_ag_au"]) > 15.0

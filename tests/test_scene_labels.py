@@ -188,15 +188,16 @@ def test_the_opening_labels_never_overlap_and_name_bodies_briefly(tmp_path):
     assert result["overlaps"] == [], result
     assert result["area"] == ["Altan Jim"]
     full = "#1 IP3D-01 · Polymetallic Ag-Pb-Zn(-Cu) vein or replacement · weight 0.37"
-    assert ["#1 Polymetallic vein", full] in result["deposits"], result
-    assert all(text.startswith("#") and len(text) < 24 for text, _ in result["deposits"])
+    # Its rank, its leading model's short name and that model's weight.
+    assert ["#1 Polymetallic vein · 37%", full] in result["deposits"], result
+    assert all(text.startswith("#") and len(text) < 30 for text, _ in result["deposits"])
     family, background, border, halo = result["font"]
     assert "monospace" not in family.casefold() and "consolas" not in family.casefold()
     assert background == "rgba(0, 0, 0, 0)" and border == "none" and halo
     # Far off the twenty lines are too short to carry their names; close in some come in, and
     # still none overlaps another.
     assert result["lines"] == 0 and result["linesNear"] > 0 and not result["overlapsNear"], result
-    assert "#1 Олон металлын судал" in result["mongolian"], result
+    assert "#1 Олон металлын судал · 37%" in result["mongolian"], result
 
 
 TICK_CHECKS = r"""

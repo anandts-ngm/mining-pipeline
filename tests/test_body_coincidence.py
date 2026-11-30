@@ -402,7 +402,7 @@ def test_the_coincidence_colour_stands_apart_from_both_bodies_and_every_hole_and
         color_ramps.DRILL_TRACE_COLOUR,
         color_ramps.HISTORICAL_HOLE_COLOUR,
         *color_ramps.PROPOSED_HOLE_COLOURS.values(),
-        *color_ramps.PROPOSED_TRENCH_COLOURS,
+        color_ramps.PROPOSED_TRENCH_COLOUR,
         color_ramps.TRENCH_COLOUR,
     ]
     for colour in others:

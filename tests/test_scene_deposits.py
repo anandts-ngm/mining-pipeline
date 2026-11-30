@@ -83,13 +83,17 @@ def _view(tmp_path: Path, **runs) -> tuple[dict, Path]:
     return facts, tmp_path / "out"
 
 
+def deposit_of(body: dict) -> dict:
+    return body["deposit"]
+
+
 def test_the_view_draws_every_ranked_body_shown_in_its_leading_models_colour(tmp_path):
     """Each body the run ranked is drawn from the view's own model, solid, with its rank in its
     area, the run's ranking of the deposit models and its source, and every one opens shown: the
     chargeable body in its leading model's (the porphyry's) colour with positive evidence (a
-    Bayes factor of 4.2), the magnetic body, which the run ranks barren ground first for, dim
-    grey; the view records the opening and glow rules, the ranks, each body's band and what it
-    drew."""
+    Bayes factor of 4.2), the magnetic body, which the run ranks barren ground first for, in its
+    leading deposit model's (the skarn's) colour and faint; the view records the opening and glow
+    rules, the ranks, each body's bands, the faint bodies and what it drew."""
 
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from mining_pipeline.core.datasets.scientific_scene import decode_display_surface
@@ -97,6 +101,7 @@ def test_the_view_draws_every_ranked_body_shown_in_its_leading_models_colour(tmp
     from mining_pipeline.products.scene_deposits import (
         DEPOSIT_METHOD,
         DEPOSIT_NOTE,
+        FAINT_ALPHA,
         GLOW_RULE,
         OPENING_RULE,
         SHELL_RULE,
@@ -111,6 +116,9 @@ def test_the_view_draws_every_ranked_body_shown_in_its_leading_models_colour(tmp
     assert sorted(record["drawn"]) == sorted(record["shown"]) == ["ip IP3D-01", "mag G01-SCALAR-01"]
     assert record["not_drawn"] == {}
     assert record["evidence"] == {"ip IP3D-01": "positive", "mag G01-SCALAR-01": "barren"}
+    # The glow is the leading model's factor alone; the barren-first body is faint.
+    assert record["glow"]["ip IP3D-01"] == "positive"
+    assert record["faint"] == ["mag G01-SCALAR-01"] and record["faint_alpha"] == FAINT_ALPHA
     ranks = {item["target"]: item for item in record["ranks"]}
     assert ranks["ip IP3D-01"] == {"target": "ip IP3D-01", "area": "Block", "rank": 1, "ranked": 2}
     assert ranks["mag G01-SCALAR-01"]["rank"] == 2
@@ -121,9 +129,15 @@ def test_the_view_draws_every_ranked_body_shown_in_its_leading_models_colour(tmp
     chargeable, magnetic = bodies["ip IP3D-01"], bodies["mag G01-SCALAR-01"]
     porphyry = color_ramps.hex_to_rgb(color_ramps.DEPOSIT_MODEL_COLOURS["porphyry_cu_mo"])
     assert chargeable["colour"] == pytest.approx(porphyry)
+    # Barren ground first, the body keeps its leading deposit model's colour, drawn faint.
     assert magnetic["colour"] == pytest.approx(
-        color_ramps.hex_to_rgb(color_ramps.DEPOSIT_BARREN_COLOUR)
+        color_ramps.hex_to_rgb(color_ramps.DEPOSIT_MODEL_COLOURS["cu_au_skarn"])
     )
+    assert (
+        magnetic["deposit"]["barren_first"] is True and not deposit_of(chargeable)["barren_first"]
+    )
+    assert magnetic["deposit"]["faint_alpha"] == FAINT_ALPHA
+    assert "faint_alpha" not in chargeable["deposit"]
     for body in bodies.values():
         assert body["visible_default"] is True
         assert body["scope_area"] == "Block" and body["scope_method"] == DEPOSIT_METHOD
@@ -389,9 +403,10 @@ def test_the_operation_takes_both_runs_as_run_folders_and_passes_its_run_id(tmp_
 
 def test_every_deposit_model_has_a_colour_of_its_own():
     """Every deposit model of the catalogue but barren ground has a colour, Kelly's colours of
-    maximum contrast, at least 15 CIEDE2000 from one another (intrusion-related gold's white no
-    longer the porphyry's near twin); the dim grey of a body barren
-    ground leads lies far from them all. A model without a colour is refused."""
+    maximum contrast and two found by search, at least 15 CIEDE2000 from one another
+    (intrusion-related gold's pale yellow, the epithermal's mustard); barren ground's grey, which
+    the maps draw, lies far from them all. A body keeps its leading model's colour whatever its run
+    ranks first. A model without a colour is refused."""
 
     from itertools import combinations
 
@@ -411,9 +426,10 @@ def test_every_deposit_model_has_a_colour_of_its_own():
     assert min(_distance(a, b) for a, b in combinations(colours, 2)) > 14.9
     grey = color_ramps.hex_to_rgb(color_ramps.DEPOSIT_BARREN_COLOUR)
     assert min(_distance(grey, colour) for colour in colours) > 25
-    assert body_colour("porphyry_cu_mo", True) == grey
+    assert body_colour("porphyry_cu_mo") == color_ramps.hex_to_rgb("#f38400")
+    assert body_colour(None) == grey
     with pytest.raises(ValueError, match="no colour"):
-        body_colour("unknown_model", False)
+        body_colour("unknown_model")
 
 
 def _distance(first, second) -> float:
@@ -441,9 +457,20 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const chargeable=around(top),magnetic=around(other);
   result.opening=[chargeable.map(i=>visible[i]),chargeable.map(bodyOpacity),magnetic.map(bodyOpacity)];
   result.labels=[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent,l.title]);
+  result.faint=[bodyOpacity(other),faintBody(other),faintBody(top)];
   result.legend=document.getElementById('legend-layers').textContent;
+  // The pointer resting on the faint body names it (the solid body hidden, so its label leaves
+  // the faint one room); picking it opens its details, which name it too.
+  visible[top]=false;hoveredBody=other;draw();
+  result.pickedLabels=[...document.querySelectorAll('#labels .deposit')].map(l=>l.textContent);hoveredBody=-1;visible[top]=true;draw();
+  result.unhovered=[...document.querySelectorAll('#labels .deposit')].length;
+  inspector.inspect('body:'+other);result.pk=pickedKey();
+  result.faintDetails=document.getElementById('feature-inspector').textContent;
   inspector.inspect('body:'+top);
   result.details=document.getElementById('feature-inspector').textContent;
+  const solid=document.querySelector('#layers-deposits input[data-barren-solid]');
+  result.switch=solid?solid.parentElement.textContent.trim():null;window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));solid.click();draw();
+  result.solid=[bodyOpacity(other),faintBody(other),[...document.querySelectorAll('#labels .deposit')].length];solid.click();
   document.querySelector(`#layers-deposits input[data-i="${other}"]`).click();
   result.after=visible[other];result.magneticAfter=magnetic.map(bodyOpacity);
   document.querySelector(`#layers-deposits input[data-i="${top}"]`).click();
@@ -457,12 +484,13 @@ window.addEventListener('load',()=>setTimeout(()=>{
 
 def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp_path):
     """In the page the bodies are listed under Deposit hypotheses, not among the inversions, by
-    rank with their leading model and weight; every body is shown when the page opens, solid and
-    labelled by its rank and its leading model's short name (the full name and weight its label's
-    hover), inside its inversion's translucent shells; the legend names the leading models shown,
-    the bodies barren ground leads and the glow's bands, and a body's details give its rank, its
-    band of evidence, the run's ranking with Bayes factors and weights, and the model it was drawn
-    from."""
+    rank with their leading model and weight; every body is shown when the page opens, inside its
+    inversion's translucent shells: the one whose run ranks a deposit model first solid and
+    labelled by its rank, its leading model's short name and weight (the full name its label's
+    hover), the barren-first one faint and labelled only once picked, barren first; one click in
+    the group draws it solid. The legend names the deposit types shown, the glow's bands and the
+    faint bodies; a body's details give its rank, its band of evidence, how it is drawn and why,
+    the run's ranking with Bayes factors and weights, and the model it was drawn from."""
 
     from tests.helpers.browser import before_first_draw, browser_result, require_browser
 
@@ -476,7 +504,8 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert result["glError"] == 0
     assert result["group"] == "Deposit hypotheses"
     assert result["rows"][0].startswith("#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68")
-    assert result["rows"][1].startswith("#2 G01-SCALAR-01 · Cu(-Au-Mo) skarn · weight 0.03")
+    assert result["rows"][1].startswith("#2 G01-SCALAR-01 · barren ground first, weight 0.")
+    assert "· next Cu(-Au-Mo) skarn · weight 0.03" in result["rows"][1]
     assert [checked for _, checked in result["ticks"]] == [True, True]
     assert result["inGeophysics"] == []
     assert result["visible"] == [True, True] and result["opacity"] == 1
@@ -488,17 +517,35 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert magnetic == [pytest.approx(0.4)] * len(magnetic)
     assert result["after"] is False and result["magneticAfter"] == [1] * len(magnetic)
     assert result["chargeableAfter"] == [False, [1] * len(chargeable)]
-    assert sorted(result["labels"]) == [
-        ["#1 Porphyry Cu-Mo", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68"],
-        ["#2 Cu skarn", "#2 G01-SCALAR-01 · Cu(-Au-Mo) skarn · weight 0.03"],
+    # Only the solid body carries its label at opening; the faint one's shows once it is picked,
+    # barren ground's weight first and its leading deposit model next.
+    assert result["labels"] == [
+        ["#1 Porphyry Cu-Mo · 68%", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68"]
     ]
+    faint = [label for label in result["pickedLabels"] if label.startswith("#2")]
+    assert (
+        len(faint) == 1
+        and faint[0].startswith("#2 barren ")
+        and faint[0].endswith("% (Cu skarn next)")
+    ), result["pickedLabels"]
+    assert result["unhovered"] == 1 and result["pk"] == f"body:{result['ticks'][1][0]}"
+    # The barren-first body opens faint, the switch of its group draws it solid and labelled.
+    assert result["faint"] == [pytest.approx(0.3), True, False]
+    assert result["switch"] == "Draw the faint bodies solid (1)"
+    assert result["solid"] == [1, False, 2]
     for words in (
         "Deposit-hypothesis bodies (2)",
+        "Deposit type (colour)",
         "Porphyry Cu-Mo(-Au) stockwork (1)",
-        "Barren ground ranked first: dim grey, no glow (1)",
-        "none below 3, faint from 3 to 20 (positive), bright from 20 to 150 (strong)",
+        "Cu(-Au-Mo) skarn (1)",
+        "Evidence (white glow)",
+        "positive, a Bayes factor of 3 to 20: faint glow (1)",
+        "Barren more likely (faint)",
+        "Barren ground ranked first, drawn faint: 1,",
+        "Faint and glowing: second-tier candidates.",
     ):
         assert words in result["legend"], (words, result["legend"])
+    assert "Faint, in its leading deposit model's colour" in result["faintDetails"]
     for words in (
         "Deposit-hypothesis body",
         "1 of 2 in its area",
@@ -506,6 +553,7 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
         "5.4",
         "0.68",
         "positive, a Bayes factor of 3 to 20: faint glow",
+        "Solid, in its leading deposit model's colour",
         "reference (1)",
         "ip: IP_3D:IP3D",
         "hypotheses",
