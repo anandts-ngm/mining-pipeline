@@ -11,13 +11,17 @@ made once the hole's result is known than now, averaged over the results the hol
   of the type given that the type explains it (``TargetEconomics``, at one base rate). A
   target's value is the weighted mean of each type's value times that chance, and the owner's go
   rule (``deposit_value.Decision``) decides it on that value and the weighted share paying
-  (``deposit_value.decision_row``). A hole reads which type explains the target, not whether a
-  deposit is there, so the chance moves with no result: what a hole can change is the mix of
-  types, and through it the value.
+  (``deposit_value.decision_row``).
+- **The hidden state.** What a hole tests is a pair: the deposit type that explains the target,
+  by its relative weight, and whether the target holds a deposit of it, by the type's chance
+  (none for a worthless type). A result moves both.
 - **What a hole would show.** A hole that crosses a target logs the kinds of evidence a drilled
   hole shows, as ``drilling.deposit-check`` reads them (``hole_readings``): host rock, whether it
   is inside an intrusion, logged magnetite and sulphides, the alteration of each mineral system
-  and each model's pathfinder suite in the core.
+  and each model's pathfinder suite in the core. It also logs whether the target is mineralised
+  (``MineralisedLog``): an intersection of at least the minimum target length at the follow-up
+  level, with one chance where the target holds a deposit and another where it holds none.
+  Mineralisation without a deposit worth valuing is common, so the second chance is not small.
 - **What it adds.** Of these a hole counts only what the target's relative weights do not
   already hold (``new_readings``). A kind the deposit-hypotheses run observed at the target is
   in its weights, so a hole reading it again would count it twice; the suites, and the systems,
@@ -28,14 +32,21 @@ made once the hole's result is known than now, averaged over the results the hol
 - **Results.** The hole's possible results are drawn from the catalogue's own likelihood rows:
   a type by its relative weight, then a level of each kind it reads from that type's row. Each
   result updates the weights as the scorer does (``deposit_hypotheses.posterior`` with the
-  family weights), and the target's value and decision are recomputed with the updated weights.
+  family weights). Its log of mineralisation is not drawn but taken both ways, mineralised and
+  not, each with its chance under the draw's type (``MineralisedLog.chance``), so a deposit too
+  rare to turn up in the draws still counts. Each log updates the weights and each type's chance
+  of a deposit together by Bayes' rule over the hidden state: a mineralised log raises the
+  chance and an unmineralised one lowers it, and both move the weight towards the types whose
+  chance of a deposit makes the log likelier. The target's value and decision are recomputed
+  after each, and the result's gain is the mean of the two gains by their chances.
 - **An approximation.** The results are drawn with every suite and every system independent
   given the type, and then applied with each weighted one over the members of its family (the
   scorer's rule, which keeps members read from the same samples from counting several times).
   No one probability model both draws and scores them, so the updated weights do not average
   back to the weights now, as they would under an exact Bayes update. The largest difference
   over the types is recorded with every target (``largest_weight_drift``), and the gain is
-  measured so that this drift cannot change it (``decision_gains``).
+  measured so that this drift cannot change it (``decision_gains``). The log of mineralisation
+  is taken and scored by one model, so it adds no drift of its own.
 - **The gain.** The go rule's minimum value is read as what pursuing a target costs, so a go
   pays the target's value less that minimum and an undecided or no-go pays nothing. A result
   gains what the rule's decision after it pays less what the rule's decision now pays, both
@@ -59,10 +70,11 @@ made once the hole's result is known than now, averaged over the results the hol
   under one type than another: the gain is taken times the weighted share of its plausible
   models in which the hole meets its target (its hit fraction, over the drilling deviation
   where the run forecast one), and a miss, logging ground beside the target, leaves the weights
-  as they are. Where they carry types (``crossing_value_by_type``), the hole meets the target
-  with its true type's share: a crossing reads the evidence and that it crossed, a miss reads
-  that it missed, and both update the weights over the types. The shares are frequencies over
-  the stated plausible models, not probabilities of mineralisation.
+  and the chances of a deposit as they are. Where they carry types (``crossing_value_by_type``),
+  the hole meets the target with its true type's share: a crossing reads the evidence, its log
+  of mineralisation and that it crossed, a miss reads that it missed, and both update the
+  weights over the types. The shares are frequencies over the stated plausible models, not
+  probabilities of mineralisation.
 
 Nothing here invents a tonnage or a grade: the values are the deposit-value run's, drawn from
 the published grade-tonnage models of each type.
@@ -84,6 +96,7 @@ __all__ = [
     "CLASSES",
     "HOLE_PARTITIONS",
     "CrossingResults",
+    "MineralisedLog",
     "TargetEconomics",
     "classify",
     "crossing_results",
@@ -99,6 +112,9 @@ __all__ = [
 
 #: The classes a candidate hole falls in, in the order they are ranked.
 CLASSES = ("resource", "exploration", "not worth drilling")
+#: The two logs a crossing hole reads of whether its target is mineralised, in the order of
+#: ``MineralisedLog.ratios``.
+LOGS = ("mineralised", "unmineralised")
 
 #: The levels a hole that logs no intrusive rock cannot tell apart: its distance along the hole
 #: to intrusive core can only overstate the distance to the intrusion (``drilling.deposit-check``
@@ -132,6 +148,43 @@ def hole_readings(compiled) -> dict[str, tuple[tuple[str, ...], ...]]:
 
 
 @dataclass(frozen=True)
+class MineralisedLog:
+    """How a hole that crosses a target logs whether the target is mineralised: an intersection
+    of at least the minimum target length at the follow-up level, logged with the chance
+    ``given_deposit`` where the target holds a deposit of the type that explains it and
+    ``given_no_deposit`` where it holds none. Where the two are equal the log says nothing about
+    a deposit, and every value is what it is without it."""
+
+    given_deposit: float
+    given_no_deposit: float
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.given_deposit <= 1.0:
+            raise ValueError("the chance of a mineralised log given a deposit must lie in [0, 1]")
+        if not 0.0 < self.given_no_deposit < 1.0:
+            raise ValueError(
+                "the chance of a mineralised log given no deposit must lie strictly between 0 "
+                "and 1: a target without a deposit can log either way"
+            )
+
+    @property
+    def ratios(self) -> tuple[float, float]:
+        """How many times likelier each log, mineralised and then not, is where the target
+        holds a deposit than where it holds none."""
+
+        return (
+            self.given_deposit / self.given_no_deposit,
+            (1.0 - self.given_deposit) / (1.0 - self.given_no_deposit),
+        )
+
+    def chance(self, held: np.ndarray) -> np.ndarray:
+        """The chance of a mineralised log under each type whose chance of a deposit is
+        ``held``."""
+
+        return held * self.given_deposit + (1.0 - held) * self.given_no_deposit
+
+
+@dataclass(frozen=True)
 class TargetEconomics:
     """One valued target of a deposit-value run: each type's relative weight, the mean value of a
     deposit of the type at this target (USD; zero for a type worth nothing or not valued) and the
@@ -155,22 +208,41 @@ class TargetEconomics:
     selected: Mapping[str, tuple[str, ...]]
     existence: Mapping[str, float] = field(default_factory=dict)
 
-    def row(self, weights: np.ndarray, keys: Sequence[str]) -> dict[str, np.ndarray]:
+    def row(
+        self, weights: np.ndarray, keys: Sequence[str], scale: np.ndarray | None = None
+    ) -> dict[str, np.ndarray]:
         """The target's value with the chance of a deposit, its lower probability of being
         economic and the weight of the types not valued under ``weights`` (one row of relative
         weights per result, over ``keys``), as ``deposit_value.target_value`` computes them and
-        ``deposit_value.decision_row`` hands them to the go rule."""
+        ``deposit_value.decision_row`` hands them to the go rule. ``scale`` multiplies each
+        type's chance of a deposit, as a result moves it (one factor per type over ``keys``, or
+        one row of them per result); the lower P(economic) reads the mix of types alone."""
 
         value = np.array(
             [self.value_given_type.get(key, 0.0) * self.existence.get(key, 1.0) for key in keys]
         )
         paying = np.array([self.paying_given_type.get(key, 0.0) for key in keys])
         open_ = np.array([key in self.not_valued for key in keys], dtype=float)
+        held = weights if scale is None else weights * scale
         return {
-            "value_mean_usd": weights @ value,
+            "value_mean_usd": held @ value,
             "p_economic_low": weights @ paying,
             "weight_not_valued": weights @ open_,
         }
+
+    def deposit_chances(self, keys: Sequence[str]) -> np.ndarray:
+        """Each type's chance of holding a deposit at the target given that it explains it,
+        over ``keys``: none for a worthless type (neither valued nor not valued: it has no
+        commodities), else its ``existence``, a whole deposit for a type it does not name."""
+
+        return np.array(
+            [
+                float(self.existence.get(key, 1.0))
+                if key in self.value_given_type or key in self.not_valued
+                else 0.0
+                for key in keys
+            ]
+        )
 
 
 def new_readings(compiled, target: TargetEconomics) -> dict[str, tuple[tuple[str, ...], ...]]:
@@ -258,13 +330,18 @@ class CrossingResults:
     target's relative weights over them (``prior``), the evidence the hole reads (``readings``,
     from ``new_readings``), each draw's true type (``truth``, indexing ``keys``) and its
     log-score under every type (``score``, draws by types): the log prior plus each reading's
-    family-weighted log likelihood, as the scorer adds them."""
+    family-weighted log likelihood, as the scorer adds them. ``log`` is how the hole logs
+    whether the target is mineralised, and ``logged`` the log drawn with each result, which
+    only the spread of the values after a result reads: every value takes both logs by their
+    chances."""
 
     keys: tuple[str, ...]
     prior: np.ndarray
     readings: Mapping[str, tuple[tuple[str, ...], ...]]
     truth: np.ndarray
     score: np.ndarray
+    log: MineralisedLog
+    logged: np.ndarray
 
     @property
     def draws(self) -> int:
@@ -272,12 +349,14 @@ class CrossingResults:
 
 
 def crossing_results(
-    compiled, target: TargetEconomics, *, draws: int, seed: int
+    compiled, target: TargetEconomics, *, draws: int, seed: int, log: MineralisedLog
 ) -> CrossingResults:
     """``draws`` results of a hole crossing ``target``, drawn from a generator seeded by
     ``seed`` and the target's key, so a target's results do not depend on which others are
     valued beside it: a type by the target's relative weight, then a level of each reading from
-    that type's row (``reading_likelihoods``)."""
+    that type's row (``reading_likelihoods``), then the log of mineralisation by its chance
+    under the type (``MineralisedLog.chance``), drawn last so that the draws before it are the
+    same whatever ``log`` is."""
 
     from mining_pipeline.core.interpretation.deposit_evidence import Observation, family_weights
 
@@ -299,7 +378,9 @@ def crossing_results(
             pick = rng.random(int(draws))[:, None] * cumulative[:, -1:]
             shown = np.minimum((pick > cumulative).sum(axis=1), len(sets) - 1)
             score += weights.get(name, 1.0) * np.log(table[:, shown].T)
-    return CrossingResults(tuple(keys), prior, readings, truth, score)
+    chance = log.chance(target.deposit_chances(keys))
+    logged = rng.random(int(draws)) < chance[truth]
+    return CrossingResults(tuple(keys), prior, readings, truth, score, log, logged)
 
 
 def _weights_from(score: np.ndarray) -> np.ndarray:
@@ -310,6 +391,93 @@ def _weights_from(score: np.ndarray) -> np.ndarray:
     return updated / updated.sum(axis=1, keepdims=True)
 
 
+@dataclass(frozen=True)
+class _Log:
+    """One log of whether a crossed target is mineralised, as it updates the target: its chance
+    under each type (``chance``), the log-score it adds to each type's weight (``added``) and
+    the factor by which it multiplies each type's chance of a deposit (``scale``).
+
+    With ``h`` a type's chance of a deposit and ``r`` the log's likelihood ratio, deposit
+    against none (``MineralisedLog.ratios``), the log is ``1 + h (r - 1)`` times as likely
+    under the type as where no deposit lies there, and leaves the type's chance at
+    ``h r / (1 + h (r - 1))``. Written relative to no deposit, a log that tells nothing
+    (``r`` one) adds exactly nothing and scales by exactly one, so every value after it is
+    the value without it to the last digit."""
+
+    chance: np.ndarray
+    added: np.ndarray
+    scale: np.ndarray
+
+
+def _logs(results: CrossingResults, target: TargetEconomics) -> tuple[_Log, _Log]:
+    """The two logs a crossing hole can read of ``target``, mineralised and then not."""
+
+    held = target.deposit_chances(results.keys)
+    log = results.log
+    mineralised = log.chance(held)
+    found = []
+    for ratio, chance in zip(log.ratios, (mineralised, 1.0 - mineralised), strict=True):
+        moved = held * (ratio - 1.0)
+        relative = 1.0 + moved
+        with np.errstate(divide="ignore"):
+            added = np.log1p(moved)
+        scale = np.divide(ratio, relative, out=np.zeros_like(relative), where=relative > 0)
+        found.append(_Log(chance, added, scale))
+    return found[0], found[1]
+
+
+def _expected(chance: np.ndarray, mineralised: np.ndarray, unmineralised: np.ndarray):
+    """The mean over the two logs of what follows each, ``chance`` that of the mineralised
+    one. Written as a step from the unmineralised log so that where both logs leave the same
+    thing, it is that thing exactly."""
+
+    return unmineralised + chance * (mineralised - unmineralised)
+
+
+def _log_alone(results: CrossingResults, target: TargetEconomics) -> dict[str, float]:
+    """What the log of mineralisation alone would do to ``target``, read without the hole's
+    other evidence: the target's chance of holding a deposit now, the chance that a crossing
+    hole logs it mineralised, and the chance of a deposit and the mean value after each log."""
+
+    keys, prior = list(results.keys), results.prior
+    held = target.deposit_chances(keys)
+    with np.errstate(divide="ignore"):
+        score = np.log(prior)[None, :]
+    found = {
+        "p_deposit_now": float(prior @ held),
+        "p_mineralised_log": float(prior @ results.log.chance(held)),
+    }
+    for name, step in zip(LOGS, _logs(results, target), strict=True):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            weights = np.nan_to_num(_weights_from(score + step.added[None, :]))
+        found[f"p_deposit_after_{name}_log"] = float(((weights * step.scale) @ held)[0])
+        found[f"value_mean_after_{name}_log_usd"] = float(
+            target.row(weights, keys, step.scale)["value_mean_usd"][0]
+        )
+    return found
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    """What one result's draws leave after one log of mineralisation: the weights, the target's
+    row, the gain and whether the rule then says go."""
+
+    weights: np.ndarray
+    after: dict[str, np.ndarray]
+    gain: np.ndarray
+    go: np.ndarray
+
+
+def _outcome(target, rule, before, keys, weights, scale) -> _Outcome:
+    after = target.row(weights, keys, scale)
+    return _Outcome(
+        weights,
+        after,
+        decision_gains(rule, before, after),
+        rule.is_go(after["p_economic_low"], after["value_mean_usd"]),
+    )
+
+
 def information_value(
     compiled,
     target: TargetEconomics,
@@ -317,41 +485,68 @@ def information_value(
     *,
     draws: int,
     seed: int,
+    log: MineralisedLog,
     results: CrossingResults | None = None,
 ) -> dict[str, Any]:
     """The value of a crossing hole's information about ``target`` (USD; below zero where the
     payoff the floor on P(economic) turns away outweighs the rest), with the part of it the
     floor turns away, how often its result would change the decision, the spread of the value
-    after it, the evidence the hole reads and how far the family-weighted update drifts from an
-    exact one.
+    after it, the evidence the hole reads, how far the family-weighted update drifts from an
+    exact one and what its log of mineralisation alone would do (``_log_alone``).
 
-    ``compiled`` is the licence's compiled hypotheses (the catalogue's rows and levels) and
-    ``rule`` the deposit-value run's go rule. The results are those of ``crossing_results``,
-    drawn here unless they are given.
+    ``compiled`` is the licence's compiled hypotheses (the catalogue's rows and levels),
+    ``rule`` the deposit-value run's go rule and ``log`` how a crossing hole logs whether the
+    target is mineralised. The results are those of ``crossing_results``, drawn here unless
+    they are given. Each draw's gain is the gain after a mineralised log times that log's
+    chance under the draw's type plus the gain after an unmineralised one times the rest.
     """
 
     if results is None:
-        results = crossing_results(compiled, target, draws=draws, seed=seed)
+        results = crossing_results(compiled, target, draws=draws, seed=seed, log=log)
     keys, prior = list(results.keys), results.prior
-    updated = _weights_from(results.score)
-    after = target.row(updated, keys)
     before = target.row(prior[None, :], keys)
     value_now = float(before["value_mean_usd"][0])
     go_now = bool(rule.is_go(before["p_economic_low"][0], value_now))
-    go_after = rule.is_go(after["p_economic_low"], after["value_mean_usd"])
-    value = after["value_mean_usd"]
-    gain = decision_gains(rule, before, after)
+    steps = _logs(results, target)
+    mineralised, unmineralised = (
+        _outcome(
+            target,
+            rule,
+            before,
+            keys,
+            _weights_from(results.score + step.added[None, :]),
+            step.scale,
+        )
+        for step in steps
+    )
+    chance = steps[0].chance[results.truth]
+    gain = _expected(chance, mineralised.gain, unmineralised.gain)
+    lost = _expected(
+        chance, np.maximum(-mineralised.gain, 0.0), np.maximum(-unmineralised.gain, 0.0)
+    )
+    changed = _expected(
+        chance,
+        (mineralised.go != go_now).astype(float),
+        (unmineralised.go != go_now).astype(float),
+    )
+    updated = _expected(chance[:, None], mineralised.weights, unmineralised.weights)
+    value = np.where(
+        results.logged,
+        mineralised.after["value_mean_usd"],
+        unmineralised.after["value_mean_usd"],
+    )
     return {
         "value_of_information_given_crossing_usd": float(gain.mean()),
         "value_of_information_se_usd": float(gain.std(ddof=1) / math.sqrt(len(gain))),
-        "payoff_lost_to_floor_usd": float(np.maximum(-gain, 0.0).mean()),
-        "share_changing_decision": float((go_after != go_now).mean()),
+        "payoff_lost_to_floor_usd": float(lost.mean()),
+        "share_changing_decision": float(changed.mean()),
         "held_back_by_probability_floor_alone": value_now >= rule.minimum_value_usd and not go_now,
         "value_mean_now_usd": value_now,
         "value_mean_after_p10_usd": float(np.quantile(value, 0.1)),
         "value_mean_after_p50_usd": float(np.quantile(value, 0.5)),
         "value_mean_after_p90_usd": float(np.quantile(value, 0.9)),
         "largest_weight_drift": float(np.abs(updated.mean(axis=0) - prior).max()),
+        **_log_alone(results, target),
         "kinds_read": len(results.readings),
         "evidence_read": "; ".join(results.readings),
         "draws": results.draws,
@@ -369,13 +564,15 @@ def crossing_value_by_type(
     share of the drill calculation's realisations of that type in which the hole meets it.
 
     In each drawn result the true type is drawn by the target's relative weight; the hole meets
-    the target with that type's share, and then reads the evidence as a crossing hole does,
-    or misses it and reads only that it missed. The weights after a crossing are updated by
-    both the readings and the share of each type (``share_t``), after a miss by ``1 - share_t``
-    alone. Each draw's gain is its crossing result's gain times its true type's share plus the
-    miss's gain times the rest, the expectation over whether it meets the target taken exactly
-    rather than drawn, so where every type shares one share the value is that share times the
-    value given crossing (``information_value``) on the same draws. Gains are
+    the target with that type's share, and then reads the evidence and its log of
+    mineralisation as a crossing hole does, or misses it and reads only that it missed. The
+    weights after a crossing are updated by the readings, the log and the share of each type
+    (``share_t``), after a miss by ``1 - share_t`` alone, which leaves every chance of a deposit
+    as it is: a hole beside the target does not log it. Each draw's gain is its crossing
+    result's gain (both logs by their chances, as ``information_value`` takes them) times its
+    true type's share plus the miss's gain times the rest, the expectation over whether it meets
+    the target taken exactly rather than drawn, so where every type shares one share the value
+    is that share times the value given crossing on the same draws. Gains are
     ``decision_gains``': the payoff of the rule's decision after the result less its payoff now.
     """
 
@@ -391,16 +588,39 @@ def crossing_value_by_type(
     before = target.row(results.prior[None, :], keys)
     value_now = float(before["value_mean_usd"][0])
     go_now = bool(rule.is_go(before["p_economic_low"][0], value_now))
-    # A draw whose every type is ruled out by a share of nothing cannot have met the target:
-    # its weights after a crossing are undefined, and its crossing counts for nothing below.
-    with np.errstate(divide="ignore", invalid="ignore"):
-        crossed = np.nan_to_num(_weights_from(results.score + np.log(share)[None, :]))
+    steps = _logs(results, target)
+    outcomes = []
+    for step in steps:
+        # A draw whose every type is ruled out by a share of nothing cannot have met the target:
+        # its weights after a crossing are undefined, and its crossing counts for nothing below.
+        with np.errstate(divide="ignore", invalid="ignore"):
+            crossed = np.nan_to_num(
+                _weights_from(results.score + np.log(share)[None, :] + step.added[None, :])
+            )
+        outcomes.append(_outcome(target, rule, before, keys, crossed, step.scale))
+    with np.errstate(divide="ignore"):
         missed_score = np.log(results.prior) + np.log1p(-share)
     crossing = float(results.prior @ share)
     met = share[results.truth]
-    after = target.row(crossed, keys)
-    gain_met = np.where(met > 0, decision_gains(rule, before, after), 0.0)
-    go_met = rule.is_go(after["p_economic_low"], after["value_mean_usd"])
+    chance = steps[0].chance[results.truth]
+    mineralised, unmineralised = outcomes
+    gain_met = np.where(met > 0, _expected(chance, mineralised.gain, unmineralised.gain), 0.0)
+    lost_met = np.where(
+        met > 0,
+        _expected(chance, np.maximum(-mineralised.gain, 0.0), np.maximum(-unmineralised.gain, 0.0)),
+        0.0,
+    )
+    changed_met = _expected(
+        chance,
+        (mineralised.go != go_now).astype(float),
+        (unmineralised.go != go_now).astype(float),
+    )
+    crossed = _expected(chance[:, None], mineralised.weights, unmineralised.weights)
+    value_met = np.where(
+        results.logged,
+        mineralised.after["value_mean_usd"],
+        unmineralised.after["value_mean_usd"],
+    )
     if np.isfinite(missed_score).any():
         missed = _weights_from(missed_score[None, :])
         after_miss = target.row(missed, keys)
@@ -412,10 +632,10 @@ def crossing_value_by_type(
         missed = results.prior[None, :]
         gain_missed, go_missed, value_missed = 0.0, go_now, value_now
     gain = met * gain_met + (1.0 - met) * gain_missed
-    lost = met * np.maximum(-gain_met, 0.0) + (1.0 - met) * max(-gain_missed, 0.0)
-    changed = met * (go_met != go_now) + (1.0 - met) * (go_missed != go_now)
+    lost = met * lost_met + (1.0 - met) * max(-gain_missed, 0.0)
+    changed = met * changed_met + (1.0 - met) * (go_missed != go_now)
     drift = (met[:, None] * crossed + (1.0 - met)[:, None] * missed).mean(axis=0)
-    values = np.concatenate([after["value_mean_usd"], [value_missed]])
+    values = np.concatenate([value_met, [value_missed]])
     masses = np.concatenate([met, [float((1.0 - met).sum())]])
     return {
         "value_of_information_usd": float(gain.mean()),

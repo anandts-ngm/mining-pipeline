@@ -27,7 +27,10 @@ deviated paths that run the minimum target metres through the body's own cells.
 Every target is valued with the chance that it holds a deposit at all, at a low and a high
 published base rate (``mine_economics.BASE_RATES``): the holes are valued and classed at both,
 and the class, value and rank of record are those at the base rate the deposit-value run decides
-by (``ValueRun.base_rate``), the other's standing beside them.
+by (``ValueRun.base_rate``), the other's standing beside them. A crossing hole valued by the
+targets it tests also logs whether its target is mineralised, which moves that chance as well as
+the mix of types (``mineralised_log``: the chances of a mineralised log given a deposit and given
+none, which the processing standard declares with their reasons; ``_log_record``).
 
 Where the specification declares ``rig_time`` and the invocation gives a drillhole database run
 (``database_run``), each hole also carries its time on each of the company's rigs, measured from
@@ -60,17 +63,33 @@ from mining_pipeline.core.drilling.rig_time import Measured, RigTimeSpec
 
 __all__ = ["HoleValueSpec", "candidates", "execute", "source_paths"]
 
+OPERATION = "drilling.hole-value"
 DESIGNS = "06_designs"
 #: How candidates of the same class and net value are ordered.
 CANDIDATE_ORDER = ("programme", "declared", "option")
 
 
+class MineralisedLogSpec(BaseModel):
+    """How a crossing hole logs whether its target is mineralised
+    (``information_value.MineralisedLog``): the chance of a mineralised log where the target
+    holds a deposit and where it holds none. The processing standard declares both with their
+    reasons; a specification changes one only under ``standard_exceptions``, with its own."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    given_deposit: float = Field(ge=0, le=1)
+    given_no_deposit: float = Field(gt=0, lt=1)
+
+
 class HoleValueSpec(BaseModel):
-    """The native specification: the licence's hypotheses (the file both runs were scored and
+    """The native specification, read over the processing standard's section for the operation
+    (``core.processing_standard``): the licence's hypotheses (the file both runs were scored and
     valued with), the declared economic inputs (whose ``drilling`` block costs a hole), how
-    many results of a crossing hole are drawn per target with the seed they are drawn from and,
-    where declared, how each hole's time on the company's rigs is measured (``rig_time``, read
-    with the drillhole database run given as the ``database_run`` input)."""
+    many results of a crossing hole are drawn per target with the seed they are drawn from, how
+    a crossing hole logs whether its target is mineralised (``mineralised_log``, the standard's
+    unless changed under ``standard_exceptions``) and, where declared, how each hole's time on
+    the company's rigs is measured (``rig_time``, read with the drillhole database run given as
+    the ``database_run`` input)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -80,7 +99,9 @@ class HoleValueSpec(BaseModel):
     economics: str = Field(min_length=1)
     draws: int = Field(ge=1000)
     seed: int
+    mineralised_log: MineralisedLogSpec
     rig_time: RigTimeSpec | None = None
+    standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
@@ -599,15 +620,15 @@ def execute(
     from mining_pipeline.core.economics.information_value import CLASSES, tested_targets
     from mining_pipeline.core.economics.mine_economics import BASE_RATES, load_economics
     from mining_pipeline.core.interpretation.deposit_models import load_licence
+    from mining_pipeline.core.processing_standard import read_specification
     from mining_pipeline.products import hole_value as product
     from mining_pipeline.products import sheet_package
     from mining_pipeline.products.deposit_hypotheses import read_results as read_hypotheses
     from mining_pipeline.products.deposit_value import read_results as read_values
-    from mining_pipeline.strict_json import load_json
 
     spec_path = Path(spec_path).resolve()
     base = spec_path.parent
-    spec = HoleValueSpec.model_validate(load_json(spec_path))
+    spec = HoleValueSpec.model_validate(read_specification(spec_path, OPERATION))
     if (spec.rig_time is None) != (database_run is None):
         raise ValueError(
             "rig_time and the database_run input go together: the specification's rig_time "
@@ -704,12 +725,21 @@ def execute(
             "holes": found.loc[body, "hole_id"].astype(str).tolist(),
             "rule": BODY_HOLES,
         }
+    # On the realisations basis the drill calculation's own values are taken, and its logs do
+    # not read the deposit: the log of mineralisation enters only where holes are valued here.
+    logged = _log_record(spec, drill) if realised is None or body.any() else None
     facts = {
         **common,
         "not_worth_drilling": holes.loc[holes["hole_class"] == CLASSES[2], "hole_id"].tolist(),
         **basis,
-        "method": [*basis["method"], *([BODY_HOLES] if body.any() else []), reading["statement"]],
+        "method": [
+            *basis["method"],
+            *([BODY_HOLES] if body.any() else []),
+            *([logged["statement"]] if logged else []),
+            reading["statement"],
+        ],
         "body_crossings": reading,
+        **({"mineralised_log": logged} if logged else {}),
     }
     if rigs is not None:
         holes, facts["rig_time"] = rigs.timed(holes)
@@ -1014,10 +1044,11 @@ def _by_targets(compiled, spec, found, tested, targets, rule, drilling, decided)
     )
 
     wanted = sorted({key for keys in tested.values() for key in keys if key in targets})
+    log = _mineralised_log(spec)
     # Each target's results are drawn once and read by every hole into it, whether the hole's
     # value is taken by its crossing shares by type or by one share.
     results = {
-        key: crossing_results(compiled, targets[key][0], draws=spec.draws, seed=spec.seed)
+        key: crossing_results(compiled, targets[key][0], draws=spec.draws, seed=spec.seed, log=log)
         for key in wanted
     }
     information = {
@@ -1027,6 +1058,7 @@ def _by_targets(compiled, spec, found, tested, targets, rule, drilling, decided)
             rule,
             draws=spec.draws,
             seed=spec.seed,
+            log=log,
             results=results[key],
         )
         for key in wanted
@@ -1083,6 +1115,93 @@ def _by_targets(compiled, spec, found, tested, targets, rule, drilling, decided)
 #: What a run's values rest on: the targets each hole tests, or the drill calculation's
 #: realisations.
 BASES = ("targets", "realisations")
+
+
+def _mineralised_log(spec: HoleValueSpec):
+    from mining_pipeline.core.economics.information_value import MineralisedLog
+
+    return MineralisedLog(spec.mineralised_log.given_deposit, spec.mineralised_log.given_no_deposit)
+
+
+#: Why the drill calculation's logging channel is not the log of mineralisation, as the facts
+#: and the method state it.
+DRILL_CHANNEL = (
+    "The drill calculation's logging channel (designs.search) is a different quantity and is "
+    "not read: it gives the chance that one 10 m bin is logged mineralised where a "
+    "realisation's modelled target is in the bin (on_target) and where it is not (off_target), "
+    "whether or not the realisation holds a deposit, while this log is a whole intersection "
+    "through a target and turns on whether the target holds a deposit. The body or area a hole "
+    "tests is a target whether it holds a deposit or not, so the calculation's chance on target, "
+    "most targets holding none, lies nearer the chance given no deposit, and its chance off "
+    "target is that of ground no target holds, which this log does not read."
+)
+
+
+def _log_record(spec: HoleValueSpec, drill: Path) -> dict[str, Any]:
+    """How the run reads a crossing hole's log of mineralisation, for the facts: the two
+    chances, each with its basis (the processing standard's reason, or the specification's own
+    where it changes the value under ``standard_exceptions``), their likelihood ratios, what
+    counts as mineralised by the drill calculation's own minimum target length and follow-up
+    level, the drill calculation's logging channel beside them with why it is not read
+    (``DRILL_CHANNEL``), and a statement of it all."""
+
+    from mining_pipeline.core.drilling.contracts import TrajectorySearch
+    from mining_pipeline.core.interpretation.evidence_sources import outcome_level
+    from mining_pipeline.core.processing_standard import processing_standard
+
+    reasons = processing_standard()["operations"][OPERATION]["basis"]
+    log = _mineralised_log(spec)
+    basis = {
+        name: spec.standard_exceptions.get(f"mineralised_log.{name}")
+        or reasons[f"mineralised_log.{name}"]
+        for name in ("given_deposit", "given_no_deposit")
+    }
+    native = json.loads((Path(drill) / "Operation_Native_Spec.json").read_text(encoding="utf-8"))
+    search = (native.get("designs") or {}).get("search") or {}
+    length = float(search.get("minimum_target_m", TrajectorySearch().minimum_target_m))
+    level = outcome_level(native.get("targets") or {})
+    summary = Path(drill) / DESIGNS / "Designs_Summary.json"
+    recorded = json.loads(summary.read_text(encoding="utf-8")) if summary.is_file() else {}
+    channel = (recorded.get("information") or {}).get("logging_channel")
+    mineralised, unmineralised = log.ratios
+    drill_channel = (
+        {key: channel.get(key) for key in ("on_target", "off_target", "target_reading", "basis")}
+        if channel
+        else None
+    )
+    beside = (
+        f" ({drill_channel['on_target']:.3f} on target and {drill_channel['off_target']:.3f} off "
+        f"it in this drill calculation, {drill_channel['target_reading']})"
+        if drill_channel
+        else ""
+    )
+    statement = (
+        f"A crossing hole also logs whether its target is mineralised: an intersection of at "
+        f"least {length:g} m (the drill calculation's minimum target length) at its follow-up "
+        f"level (favour {level:g} of the strongest target metal). It logs one with probability "
+        f"{log.given_deposit:g} where the target holds a deposit of the type that explains it "
+        f"and {log.given_no_deposit:g} where it holds none, so a mineralised log is "
+        f"{mineralised:.2f} times and an unmineralised one {unmineralised:.2f} times as likely "
+        "where a deposit lies there. The hidden state is the deposit type and whether the "
+        "target holds a deposit of it, and each result updates the type weights and each "
+        "type's chance of a deposit together by Bayes' rule: a mineralised log raises the "
+        "chance, an unmineralised one lowers it, and a hole's other evidence depends on the "
+        "type alone. Given a deposit: "
+        f"{basis['given_deposit']} Given none: {basis['given_no_deposit']} "
+        f"{DRILL_CHANNEL.removesuffix('.')}{beside}."
+    )
+    return {
+        "given_deposit": log.given_deposit,
+        "given_no_deposit": log.given_no_deposit,
+        "likelihood_ratio_mineralised": mineralised,
+        "likelihood_ratio_unmineralised": unmineralised,
+        "basis": basis,
+        "minimum_intersection_m": length,
+        "follow_up_favour": level,
+        "drill_logging_channel": drill_channel,
+        "drill_channel_not_read": DRILL_CHANNEL,
+        "statement": statement,
+    }
 
 
 def realised_values(drill: Path, drill_id: str) -> dict[str, Any] | None:
@@ -1293,13 +1412,15 @@ METHOD_CROSSING = (
     "calculation's realisations carry no deposit type, meeting it is no likelier under one type "
     "than another: the value is the mean gain given crossing times the share of the plausible "
     "models in which the hole meets its target (over its deviated paths where the run forecast "
-    "them), and a miss, logging ground beside the target, leaves the weights as they are. Where "
+    "them), and a miss, logging ground beside the target, leaves the weights and the chances of "
+    "a deposit as they are. Where "
     "they carry types, the hole meets the target with the share of its true type's "
     "realisations (crossing_share_by_type): in each drawn result the type is drawn by the "
-    "target's relative weight, a crossing hole reads the evidence and that it crossed, a hole "
-    "that misses reads that it missed, and the weights over the types are updated by both, the "
-    "crossing by each type's share and the miss by one less it; the expectation over crossing "
-    "and missing is taken exactly in each draw. A type the calculation drew no realisation of "
+    "target's relative weight, a crossing hole reads the evidence, its log of mineralisation "
+    "and that it crossed, a hole that misses reads that it missed, and the weights over the "
+    "types are updated by both, the crossing by each type's share and the miss by one less it; "
+    "the expectation over crossing and missing is taken exactly in each draw. A type the "
+    "calculation drew no realisation of "
     "(types_at_overall_crossing_share) takes the hole's overall share, which says nothing about "
     "it. Where every type shares one share this is that share times the value given crossing."
 )
@@ -1332,7 +1453,11 @@ METHOD = (
     "evidence a drilled hole shows (host rock, inside an intrusion or not, logged magnetite and "
     "sulphides, the alteration of each mineral system, each model's suite in the core), under a "
     "deposit type drawn by the target's relative weight; each result updates the weights as the "
-    "deposit-hypotheses scorer does.",
+    "deposit-hypotheses scorer does. Each result also holds the hole's log of whether the "
+    "target is mineralised, taken both ways, mineralised and not, each with its chance under "
+    "the drawn type (the type's chance of a deposit times the chance of a mineralised log given "
+    "a deposit, plus the rest times the chance given none), rather than drawn, so a deposit too "
+    "rare to turn up in the draws still counts (mineralised_log).",
     "A hole counts only the evidence its target's relative weights do not already hold: a kind "
     "the deposit-hypotheses run observed at the target is not read again (nor any suite or "
     "system once one of them was observed, since each family counts as one kind), and a body's "
@@ -1342,21 +1467,28 @@ METHOD = (
     "The results are drawn with every suite and system independent and applied with each "
     "weighted one over its family, so the updated weights do not average back to the weights "
     "now as an exact Bayes update's would; the largest difference over the deposit types is "
-    "recorded with each target (largest_weight_drift).",
-    "The target's value and decision are recomputed from the updated weights with the deposit-"
-    "value run's mean value, share paying and chance of a deposit of each type and its go rule, "
-    "at each base rate (the low and the high published deposit density): each type is worth its "
+    "recorded with each target (largest_weight_drift). The log of mineralisation is taken and "
+    "scored by one model and adds no drift of its own.",
+    "The target's value and decision are recomputed after each result with the deposit-value "
+    "run's mean value, share paying and chance of a deposit of each type and its go rule, at "
+    "each base rate (the low and the high published deposit density): each type is worth its "
     "mean value times its chance of holding a deposit given that it explains the target, and "
-    "the rule's floors read the share paying over the weights. A hole reads which type explains "
-    "the target, not whether a deposit is there, so no result moves that chance; the decision "
-    "of record, the class and the rank are those at the base rate the deposit-value run decides "
-    "by, and the other base rate's value of information and class stand beside them "
-    "(value_of_information_usd_<rate>, hole_class_<rate>). The rule's minimum "
+    "the rule's floors read the share paying over the weights. The hidden state is the deposit "
+    "type and whether the target holds a deposit of it (a worthless type never does), so a "
+    "result updates the type weights and each type's chance of a deposit together: the log of "
+    "mineralisation raises the chance where mineralised and lowers it where not, and moves the "
+    "weights towards the types whose chance of a deposit makes the log likelier. Each target "
+    "records its chance of a deposit now and after either log alone, with its mean value after "
+    "a mineralised log (p_deposit_now, p_deposit_after_mineralised_log, "
+    "value_mean_after_mineralised_log_usd). The decision of record, the class and the rank are "
+    "those at the base rate the deposit-value run decides by, and the other base rate's value "
+    "of information and class stand beside them (value_of_information_usd_<rate>, "
+    "hole_class_<rate>). The rule's minimum "
     "value is read as the cost of pursuing a target, so a go pays the target's value less that "
     "minimum and an undecided or no-go pays nothing. A result gains what the rule's decision "
     "after it pays less what the rule's decision now pays, both at the value the result leaves, "
-    "and a crossing hole's value of information is the mean gain over the drawn results, with "
-    "its standard error.",
+    "and a crossing hole's value of information is the mean gain over the drawn results, each "
+    "the gains after its two logs by their chances, with its standard error.",
     "The rule's decisions are taken as they are, now and after a result, though its floor on "
     "P(economic) makes it more than a rule of expected value. A target the floor alone holds "
     "back now (held_back_by_probability_floor_alone) is not pursued, and gains the payoff of "
@@ -1378,7 +1510,8 @@ METHOD = (
     "(holes_sharing_information_target), and each target has one value at programme level, its "
     "best hole's (best_hole, programme_value_of_information_usd); nothing adds the values of "
     "holes. What a second hole adds by meeting a target the first misses is not valued, since "
-    "the crossing shares of two holes are not known together.",
+    "the crossing shares of two holes are not known together, and neither is what its own log "
+    "of mineralisation adds to the first's about whether a deposit is there.",
     "A hole costs its mobilisation plus its planned length at the cost per metre.",
 )
 #: The linked target's row of the targets table on the realisations basis, in words.
@@ -1407,7 +1540,10 @@ METHOD_REALISED = (
     "drawn by its weight and the log the hole reads there through the logging channel the "
     "designs were scored with; the log re-weights the realisations by Bayes' rule, and the gain "
     "is what the go rule's decision pays after the log less what it pays now, both at the value "
-    "the log leaves (information_value.decision_gains).",
+    "the log leaves (information_value.decision_gains). The calculation's logs read a bin "
+    "mineralised by whether the realisation's target is there, not by whether it holds a "
+    "deposit, so on this basis no log moves the chance of a deposit; a deposit-body hole, "
+    "valued here by its body, reads it (mineralised_log).",
     "The go rule's decision now is taken on the linked target over the same realisations, and "
     "classes the holes. The targets each hole's predicted interval lies in, with their values "
     "from the deposit-value run, are given for context and decide nothing.",

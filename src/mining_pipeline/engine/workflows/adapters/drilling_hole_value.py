@@ -47,7 +47,17 @@ OPERATION = ScientificOperation(
     run_folder_inputs=("drill_run", "value_run", "hypotheses_run", "database_run"),
     native_spec=True,
     native_keys=frozenset(
-        {"project", "epsg", "hypotheses", "economics", "draws", "seed", "rig_time"}
+        {
+            "standard_exceptions",
+            "project",
+            "epsg",
+            "hypotheses",
+            "economics",
+            "draws",
+            "seed",
+            "mineralised_log",
+            "rig_time",
+        }
     ),
     native_sources=_sources,
     required_outputs=(
