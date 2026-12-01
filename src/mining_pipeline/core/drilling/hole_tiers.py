@@ -18,6 +18,11 @@ the three tiers its own evidence ranks that gives one:
   a hole can reach or, where none of them has any, the highest mean combined belief; a ground is
   the connected cells around a peak that stand at or above half its height over the background.
 
+A near-miss or best exploration hole is aimed only at ground at least two kinds of evidence read
+(``designs.tiers.minimum_kinds``, the owner's decision of 1 December 2026, as a trench needs two
+kinds of surface evidence); ground one kind of data alone reads gets no hole and waits for a
+second kind.
+
 Beside them, where the specification links its realisations to the deposit models, a
 deposit-body hole goes through each deposit-hypothesis body that glows in the 3-D view and that no
 hole proposed before it tests (``body_holes``, the owner's request of 30 November 2026): ranked
@@ -51,8 +56,11 @@ __all__ = [
     "TIER_CODES",
     "HoleTiers",
     "aim_values",
+    "evidence_kinds",
     "exploration_grounds",
     "ground_row",
+    "kinds_agreeing",
+    "kinds_in",
     "named_near_misses",
     "near_miss_grounds",
     "path_aim",
@@ -94,11 +102,14 @@ class HoleTiers:
     exploration_grounds: int = 3
     exploration_holes: int = 3
     half_maximum: float = 0.5
+    minimum_kinds: int = 2
     deposit_bodies: dict[str, Any] | None = None
     basis: str = field(default="", compare=False)
 
     def __post_init__(self) -> None:
-        for name in ("holes_per_near_miss", "exploration_grounds", "exploration_holes"):
+        for name in (
+            "holes_per_near_miss", "exploration_grounds", "exploration_holes", "minimum_kinds",
+        ):  # fmt: skip
             if int(getattr(self, name)) < 1:
                 raise ValueError(f"designs.tiers.{name} must be at least one")
         if not 0.0 < float(self.half_maximum) < 1.0:
@@ -169,6 +180,19 @@ TIER_BASES = {
         "the background being the median of the aim over the cells a hole can reach, and its "
         "holes count it grown by designs.search.region_dilation_cells, as every region and focus "
         "region is grown."
+    ),
+    "minimum_kinds": (
+        "The owner's decision of 1 December 2026: a near-miss or best exploration hole is aimed "
+        "only at ground at least two kinds of evidence read, so a hole is never chosen on one "
+        "kind of data alone, as a trench needs two kinds of surface evidence (the owner's "
+        "decision of 27 November 2026). A kind reads a cell where it commits any mass there, to "
+        "target or against it (ground a survey cannot see is uncommitted); a group of dependent "
+        "sources (targets.dependent_sources) counts once, as it counts once in the combination. "
+        "Whether the kinds agree is weighed by the combined belief that picks the ground. A near "
+        "miss is drilled only where as many of its deep cells as it needs for a hole are read by "
+        "that many kinds; the best exploration ground is sought only among such cells. Ground "
+        "one kind alone reads waits for a second; target and deposit-body holes are chosen by "
+        "their own tests."
     ),
     "exploration_grounds": (
         "Judgement: the three highest distinct peaks are searched, each ground taken out with "
@@ -250,6 +274,55 @@ def ground_row(model, depth, cells, **values) -> dict[str, Any]:
     return found
 
 
+def evidence_kinds(model) -> tuple[list[str], list[np.ndarray]]:
+    """Each kind of evidence the target model reads and the cells it reads: every source, a
+    group of dependent sources counted once, as the cautious rule counts it once in the
+    combination.
+
+    A source reads a cell where it commits any mass there, to target or against it, in any
+    realisation (its mean target or against mass is above nothing). Ground a survey cannot see is
+    uncommitted, so a cell no IP line or magnetic model reaches is not read by IP or magnetics,
+    and a source declared with no trust (reliability 0) reads nothing. Whether the kinds that
+    read a cell agree is the combined belief's to weigh, which picks the ground."""
+
+    target = model.source_target_mean
+    against = model.source_against_mean
+    grouped = {name: group for group in getattr(model, "dependent", ()) for name in group}
+    names, masks, seen = [], [], set()
+    for name in target:
+        if name in seen:
+            continue
+        members = [m for m in grouped.get(name, (name,)) if m in target]
+        seen.update(members)
+        names.append(" + ".join(members))
+        masks.append(
+            np.logical_or.reduce(
+                [
+                    (np.asarray(target[m], float) > 0)
+                    | (np.asarray(against.get(m, 0.0), float) > 0)
+                    for m in members
+                ]
+            )
+        )
+    return names, masks
+
+
+def kinds_agreeing(model) -> np.ndarray:
+    """How many kinds of evidence (:func:`evidence_kinds`) read each cell."""
+
+    _names, masks = evidence_kinds(model)
+    if not masks:
+        return np.zeros(model.grid.count, np.int16)
+    return np.sum(masks, axis=0, dtype=np.int16)
+
+
+def kinds_in(model, cells: np.ndarray) -> list[str]:
+    """The kinds of evidence that read any of ``cells``."""
+
+    names, masks = evidence_kinds(model)
+    return [name for name, mask in zip(names, masks, strict=True) if mask[cells].any()]
+
+
 def named_near_misses(
     model,
     depth: np.ndarray,
@@ -295,6 +368,7 @@ def near_miss_grounds(
     maximum: int,
     minimum_depth_m: float,
     minimum_cells: int,
+    minimum_kinds: int = 1,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The near misses and undecided volumes to drill, most expected target cells first, and a
     row of ``Hole_Tier_Grounds.csv`` for every one of them, drilled or not.
@@ -302,8 +376,10 @@ def near_miss_grounds(
     The grounds are :func:`named_near_misses`'. A ground is drilled at its cells whose centre
     lies at or below ``minimum_depth_m`` (``depth`` is each cell centre's depth below its
     column's ground) and needs ``minimum_cells`` of them or, where it has fewer cells, all of
-    them. Each drilled ground is a region as ``planning.search_region`` takes one (``region_id``
-    ``NM01``, ..., its deep cells and their persistence-weighted ``centroid``)."""
+    them, and as many of them read by at least ``minimum_kinds`` kinds of evidence
+    (:func:`kinds_agreeing`). Each drilled ground is a region as
+    ``planning.search_region`` takes one (``region_id`` ``NM01``, ..., its deep cells and their
+    persistence-weighted ``centroid``)."""
 
     named, left = named_near_misses(
         model,
@@ -315,10 +391,12 @@ def near_miss_grounds(
         maximum=maximum,
     )
     persistence = np.asarray(model.persistence, float)
+    kinds = kinds_agreeing(model)
     grounds, rows = [], []
     for region_id, f in named:
         deep = f.cells[depth[f.cells] >= minimum_depth_m]
         needed = min(int(minimum_cells), len(f.cells))
+        agreeing = int((kinds[deep] >= int(minimum_kinds)).sum())
         row = ground_row(
             model,
             depth,
@@ -341,6 +419,15 @@ def near_miss_grounds(
                     f"{len(deep)} of its {len(f.cells)} cell{'s' if len(f.cells) != 1 else ''} "
                     f"lie at or below the minimum target depth of {minimum_depth_m:g} m and a hole "
                     f"needs {needed}: ground for a trench, not a hole"
+                ),
+            )
+        elif agreeing < needed:
+            row.update(
+                status="one kind of evidence",
+                reason=(
+                    f"{agreeing} of its deep cells are read by {int(minimum_kinds)} or more kinds "
+                    f"of evidence and a hole needs {needed} (designs.tiers.minimum_kinds); read "
+                    f"by {', '.join(kinds_in(model, deep)) or 'nothing'}"
                 ),
             )
         else:
@@ -395,19 +482,20 @@ def exploration_grounds(
     count: int,
     half_maximum: float,
     dilation: int,
+    minimum_kinds: int = 1,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """The grounds closest to being a target, highest peak first, at most ``count``; a row of
     ``Hole_Tier_Grounds.csv`` for each; and what they were found by (``aim_measure``, the
     ``background`` and why none was found where none was).
 
     ``reach`` (flat) holds the cells a hole can reach. Each ground is the 26-connected cells in
-    reach around the highest remaining peak of the aim (:func:`aim_values`) at or above the
-    background plus ``half_maximum`` of the peak's height above it, the background being the
-    median of the aim over the cells in reach. The ground and the cells its growth by
-    ``dilation`` reaches are taken out before the next peak is sought, so the grounds are
-    distinct; a peak no higher than the background ends the search. Each ground is a region as
-    ``planning.search_region`` takes one (``EX01``, ..., with its cells, its aim-weighted
-    ``centroid`` and ``aim`` the values its designs are screened and ranked on)."""
+    reach that at least ``minimum_kinds`` kinds of evidence read (:func:`kinds_agreeing`), around the highest remaining peak of the aim (:func:`aim_values`)
+    at or above the background plus ``half_maximum`` of the peak's height above it, the
+    background being the median of the aim over every cell in reach. The ground and the cells
+    its growth by ``dilation`` reaches are taken out before the next peak is sought, so the
+    grounds are distinct; a peak no higher than the background ends the search. Each ground is a
+    region as ``planning.search_region`` takes one (``EX01``, ..., with its cells, its
+    aim-weighted ``centroid`` and ``aim`` the values its designs are screened and ranked on)."""
 
     from mining_pipeline.core.drilling.planning import _dilate
     from mining_pipeline.core.interpretation.volume_stack import target_components
@@ -424,7 +512,17 @@ def exploration_grounds(
         return [], [], record
     background = float(np.median(values[reach]))
     record["background"] = background
-    free = reach.copy()
+    free = reach & (kinds_agreeing(model) >= int(minimum_kinds))
+    if not free.any():
+        read = kinds_in(model, np.flatnonzero(reach))
+        record["why"] = (
+            f"no ground a hole can reach is read by {int(minimum_kinds)} or more kinds of "
+            f"evidence (designs.tiers.minimum_kinds): "
+            + (f"{read[0]} alone reads it" if len(read) == 1 else
+               f"{', '.join(read)} read it, never the same ground" if read else "nothing reads it")
+            + ", so it waits for a second kind of evidence"
+        )  # fmt: skip
+        return [], [], record
     grounds, rows = [], []
     for k in range(1, int(count) + 1):
         if not free.any():

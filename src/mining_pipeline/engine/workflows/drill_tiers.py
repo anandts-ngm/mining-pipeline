@@ -195,6 +195,7 @@ def _tier_holes(ctx: Context, targets, designs, settings):
         **common,
         minimum_depth_m=float(ctx.spec["designs"]["minimum_target_depth_m"]),
         minimum_cells=minimum,
+        minimum_kinds=settings.minimum_kinds,
     )
     named, _ = named_near_misses(model, designs["depth"], **common)
     programme = designs["programme"]
@@ -232,6 +233,7 @@ def _tier_holes(ctx: Context, targets, designs, settings):
             count=settings.exploration_grounds,
             half_maximum=settings.half_maximum,
             dilation=search.region_dilation_cells,
+            minimum_kinds=settings.minimum_kinds,
         )
         rows += more
         explored, pooled, explored_outcomes = _exploration_holes(

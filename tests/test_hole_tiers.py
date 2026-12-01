@@ -50,11 +50,15 @@ def _block(x0, x1, y0, y1, z0, z1):
     return (east >= x0) & (east < x1) & (north >= y0) & (north < y1) & (up >= z0) & (up < z1)
 
 
-def _model(factors=(0.9, 1.0, 1.1), *, host=0.6, reliability=0.7, count=64, second=0.0):
+def _model(
+    factors=(0.9, 1.0, 1.1), *, host=0.6, reliability=0.7, count=64, second=0.0, outside=0.1
+):
     """Two competing intrusions and a chargeable block. Every IP option above its threshold
     makes a target where it meets the intrusion (``factors`` near one); one strong option in
     five makes a near miss; a weak host and a weak IP make no target anywhere. ``second`` is
-    the chargeability of a second block below the first, apart from it by a cell."""
+    the chargeability of a second block below the first, apart from it by a cell. ``outside``
+    is what the geology commits against a target outside the intrusions; with ``host`` 0 and
+    ``outside`` 0 the geology reads nothing, as a source declared with no trust."""
 
     _, _, z = GRID.centres()
     below = np.broadcast_to(z[None, None, :] < GROUND, GRID.shape)
@@ -68,7 +72,7 @@ def _model(factors=(0.9, 1.0, 1.1), *, host=0.6, reliability=0.7, count=64, seco
                 "geology",
                 "volume",
                 np.where(body & below, host, 0.0),
-                np.where(below & ~body, 0.1, 0.0),
+                np.where(below & ~body, outside, 0.0),
             )
             for i, body in enumerate(intrusions)
         ],
@@ -285,7 +289,9 @@ def test_neither_gives_the_best_exploration_hole_and_two_options(tmp_path):
 def test_a_near_miss_is_drilled_at_its_deep_cells_and_a_shallow_one_is_left_to_trenching():
     model = _model((0.3, 0.3, 0.3, 0.3, 1.0))
     depth = _depth(model)
-    floor_args = {"floor": 0.1, "dilation": 1, "regions": [], "undecided": [], "maximum": 6}
+    floor_args: dict[str, Any] = {
+        "floor": 0.1, "dilation": 1, "regions": [], "undecided": [], "maximum": 6
+    }  # fmt: skip
     grounds, rows = near_miss_grounds(
         model, depth, **floor_args, minimum_depth_m=30.0, minimum_cells=4
     )
@@ -347,8 +353,77 @@ def test_exploration_designs_rank_by_their_aim_and_keep_apart():
     assert list(picked.design_id) == ["B", "C", "D"]
 
 
+def test_ground_one_kind_of_evidence_alone_reads_gets_no_hole(tmp_path):
+    """Where only one kind of evidence reads the ground, no best exploration hole is aimed there
+    (``designs.tiers.minimum_kinds``, two by default, the owner's decision of 1 December 2026):
+    the run proposes no hole and says the ground waits for a second kind."""
+
+    model = _model(host=0.0, outside=0.0, reliability=0.15)
+    depth = _depth(model)
+    reach = depth >= 30.0
+    assert model.belief_mean.max() > 0.0
+    settings = {"count": 3, "half_maximum": 0.5, "dilation": 1}
+    grounds, rows, record = exploration_grounds(model, depth, reach, **settings, minimum_kinds=2)
+    assert grounds == [] and rows == []
+    assert "ip alone reads it" in record["why"] and "second kind" in record["why"]
+    assert exploration_grounds(model, depth, reach, **settings, minimum_kinds=1)[0]
+    designs, tiers, folder, _, _ = _run(tmp_path, model)
+    assert designs["programme"].empty
+    programme = folder / "Drill_Programme.csv"
+    assert not programme.exists() or pd.read_csv(programme).empty
+    assert tiers["why"].startswith("NO HOLE PROPOSED") and "ip alone reads it" in tiers["why"]
+
+
+def test_a_near_miss_one_kind_of_evidence_alone_reads_is_not_drilled():
+    model = _model((0.3, 0.3, 0.3, 0.3, 1.0), host=0.0, outside=0.0)
+    floor_args: dict[str, Any] = {
+        "floor": 0.1, "dilation": 1, "regions": [], "undecided": [], "maximum": 6
+    }  # fmt: skip
+    grounds, rows = near_miss_grounds(
+        model, _depth(model), **floor_args, minimum_depth_m=30.0, minimum_cells=4,
+        minimum_kinds=2,
+    )  # fmt: skip
+    assert grounds == [] and rows[0]["status"] == "one kind of evidence"
+    assert rows[0]["reason"].endswith("read by ip")
+    # Where the geology reads the ground too, the near miss is drilled.
+    grounds, rows = near_miss_grounds(
+        _model((0.3, 0.3, 0.3, 0.3, 1.0)), _depth(model), **floor_args, minimum_depth_m=30.0,
+        minimum_cells=4, minimum_kinds=2,
+    )  # fmt: skip
+    assert [g["region_id"] for g in grounds] == ["NM01"] and rows[0]["status"] == "searched"
+
+
+def test_dependent_sources_count_as_one_kind_and_unseen_ground_is_not_read():
+    """A kind reads a cell where it commits any mass there, to target or against it; two
+    dependent sources are one kind."""
+
+    from mining_pipeline.core.drilling.hole_tiers import kinds_agreeing, kinds_in
+
+    none = np.zeros(3)
+    model = SimpleNamespace(
+        grid=SimpleNamespace(count=3),
+        source_target_mean={
+            "ip2d": np.array([0.3, 0.0, 0.0]),
+            "ip3d": np.array([0.3, 0.0, 0.0]),
+            "soil": np.array([0.2, 0.0, 0.0]),
+        },
+        source_against_mean={
+            "ip2d": np.array([0.0, 0.2, 0.0]),
+            "ip3d": none,
+            "soil": np.array([0.0, 0.1, 0.0]),
+        },  # fmt: skip
+        dependent=(("ip2d", "ip3d"),),
+    )
+    assert list(kinds_agreeing(model)) == [2, 2, 0]
+    assert kinds_in(model, np.array([0])) == ["ip2d + ip3d", "soil"]
+    assert kinds_in(model, np.array([2])) == []
+
+
 def test_the_tier_settings_refuse_what_cannot_be_drawn_and_a_row_without_one_is_a_target():
     assert HoleTiers.declared(None) == HoleTiers()
+    assert HoleTiers().minimum_kinds == 2
+    with pytest.raises(ValueError, match="minimum_kinds"):
+        HoleTiers(minimum_kinds=0)
     with pytest.raises(ValueError, match="exploration_holes"):
         HoleTiers(exploration_holes=0)
     with pytest.raises(ValueError, match="half_maximum"):
