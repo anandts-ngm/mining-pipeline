@@ -172,9 +172,11 @@ def test_the_view_binds_drill_and_hole_value_runs_as_run_folders():
         assert key in OPERATION.run_folder_inputs
 
 
-def test_the_proposed_hole_colours_are_far_from_the_traces_and_every_data_palette():
-    """The class colours lie far (CIEDE2000) from the drilled traces' magenta, from the palettes
-    the view draws data in and the geology units, and from one another."""
+def test_the_proposed_hole_colour_is_far_from_the_traces_and_every_data_palette():
+    """Every proposed hole takes one colour, whatever its class. Drawn as a continuous line, its
+    colour alone tells it from a drilled hole, so it lies far (CIEDE2000) from the drilled
+    traces' magenta and sage and from the trench brown, and from the palettes the view draws
+    data in, the terrain and the geology units."""
 
     import matplotlib
     from skimage.color import deltaE_ciede2000, rgb2lab
@@ -199,25 +201,20 @@ def test_the_proposed_hole_colours_are_far_from_the_traces_and_every_data_palett
         for i in range(matplotlib.colormaps[name].N)
     ]
     terrain = [matplotlib.colormaps["terrain"](0.25 + 0.75 * t)[:3] for t in np.linspace(0, 1, 65)]
-    colours = {
-        name: color_ramps.hex_to_rgb(colour)
-        for name, colour in color_ramps.PROPOSED_HOLE_COLOURS.items()
-    }
-    trace = color_ramps.hex_to_rgb(color_ramps.DRILL_TRACE_COLOUR)
-    for name, colour in colours.items():
-        assert nearest(colour, [trace]) > 25, name
-        for palette in (
-            "resistivity", "chargeability", "susceptibility", "magnetic_field",
-            "signed_geophysics", "geochemistry", "hillshade",
-        ):  # fmt: skip
-            assert nearest(colour, ramp(palette)) > 12, (name, palette)
-        assert nearest(colour, terrain) > 12, name
-        assert nearest(colour, geology) > 10, name
-        others = [other for key, other in colours.items() if key != name]
-        assert nearest(colour, others) > 40, name
+    colour = color_ramps.hex_to_rgb(color_ramps.PROPOSED_HOLE_COLOUR)
+    assert nearest(colour, [color_ramps.hex_to_rgb(color_ramps.DRILL_TRACE_COLOUR)]) > 50
+    assert nearest(colour, [color_ramps.hex_to_rgb(color_ramps.HISTORICAL_HOLE_COLOUR)]) > 25
+    assert nearest(colour, [color_ramps.hex_to_rgb(color_ramps.TRENCH_COLOUR)]) > 50
+    for palette in (
+        "resistivity", "chargeability", "susceptibility", "magnetic_field",
+        "signed_geophysics", "geochemistry", "magnitude", "hillshade",
+    ):  # fmt: skip
+        assert nearest(colour, ramp(palette)) > 15, palette
+    assert nearest(colour, terrain) > 15
+    assert nearest(colour, geology) > 15
     style = drillhole_style({})
-    assert style["proposed_colors"] == {name: list(rgb) for name, rgb in colours.items()}
-    assert style["planned_color"] == list(colours["unclassed"])
+    assert style["planned_color"] == list(colour)
+    assert not {"proposed_colors", "proposed_dash_m", "proposed_gap_m"} & style.keys()
     assert style["proposed_best_radius_m"] > style["radius_m"]
     assert style["proposed_target_radius_m"] > style["proposed_best_radius_m"]
 
@@ -248,15 +245,22 @@ setTimeout(()=>{
  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
  try{
   SceneI18n.set('en');showGround=showFloor=false;draw();
-  const colours=drillStyle.proposed_colors;
   check(histMeshes.length===1&&same(histMeshes[0].colour,[1,0,1]),'the current drilled hole stays neon magenta');
-  check(propMeshes.length&&propMeshes.every(m=>[colours.resource,colours.exploration].some(c=>same(c,m.colour))),'proposed holes take their class colours');
-  check(propMeshes.some(m=>m.radius===drillStyle.proposed_best_radius_m),'the best hole of its drill calculation is drawn wider');
+  const proposed=holes.filter(o=>o.kind==='proposed'&&o.path);
+  check(new Set(proposed.map(o=>o.h.proposal.hole_class)).size===2,'the holes drawn are of both classes');
+  check(propMeshes.length===3&&propMeshes.every(m=>same(m.colour,drillStyle.planned_color)),'every proposed hole, resource or exploration, takes the one proposed colour');
+  check(same(drillStyle.planned_color.map(v=>Math.round(v*255)),[0,255,234]),'the proposed colour is aquamarine');
+  // Each is one tube along its whole planned path, so it is a continuous line, not dashes.
+  const tube=(list,radius)=>SceneDrillLogs.tubeGeometry(list.map(o=>o.path),radius,drillStyle.tube_sides).indices.length;
+  const line=propMeshes.find(m=>m.radius===drillStyle.radius_m),wider=propMeshes.find(m=>m.radius===drillStyle.proposed_best_radius_m);
+  check(line&&line.count===tube(proposed.filter(o=>!o.h.proposal.best),drillStyle.radius_m),'each proposed hole is a continuous line along its planned path');
+  check(wider&&wider.count===tube(proposed.filter(o=>o.h.proposal.best),drillStyle.proposed_best_radius_m),'the best hole of its drill calculation is drawn wider, as a continuous line');
   check(propMeshes.some(m=>m.radius===drillStyle.proposed_target_radius_m),'each predicted target interval is a wider sleeve');
   check(propMeshes.every(m=>!same(m.colour,[1,0,1])),'no proposed hole is drawn in the trace colour');
   const first=document.querySelector('#hud details.layer-group');
   check(first&&first.id==='layers-proposed'&&!first.open,'the proposed holes head the layer tree, closed as every group opens');
   check(first.textContent.includes('Proposed drill holes')&&first.textContent.includes('Resource hole')&&first.textContent.includes('#1'),'the group lists each hole with its rank and class: '+first.textContent);
+  check(first.querySelectorAll('.proposed-hole .sw').length===proposed.length,'each hole row keeps its swatch');
   const best=holes.findIndex(o=>o.h.proposal&&o.h.proposal.best);
   check(document.querySelector('#labels .hole.proposed.best').textContent.includes('TH-01 · #1'),'the best hole is labelled with its id and rank');
   // The best hole is named first; the designs collared beside it stand beside it or give way,
@@ -266,7 +270,10 @@ setTimeout(()=>{
   const boxes=proposedLabels.map(l=>l.getBoundingClientRect());
   check(boxes.every((a,i)=>boxes.every((b,j)=>j<=i||a.right<=b.left||b.right<=a.left||a.bottom<=b.top||b.bottom<=a.top)),'no two hole names overlap');
   const legend=document.getElementById('legend-layers').textContent;
-  check(legend.includes('Proposed drill holes')&&legend.includes('Resource hole')&&legend.includes('Exploration hole')&&legend.includes('Dashed: the planned path')&&legend.includes('Wider: the best-ranked hole of each drill calculation.'),'the legend explains the classes and the drawing: '+legend);
+  check(legend.includes('Proposed drill holes')&&legend.includes('Proposed drill hole: planned, not drilled')&&legend.includes('Resource hole (1)')&&legend.includes('Exploration hole (2)')&&legend.includes('Line: the planned path. Sleeve: the predicted target interval')&&legend.includes('Wider: the best-ranked hole of each drill calculation.'),'the legend names the one colour, counts the classes and explains the drawing: '+legend);
+  const entry=[...document.querySelectorAll('#legend-layers .entry')].find(e=>e.textContent.includes('Proposed drill holes'));
+  check(entry.querySelectorAll('.sw').length===1,'the proposed holes have one swatch in the legend');
+  check(!legend.includes('Dashed'),'nothing in the legend is dashed');
   // Picked on its path, half way down.
   const o=holes[best],a=o.path[0],b=o.path[o.path.length-1],at=project((a[0]+b[0])/2,(a[1]+b[1])/2,(a[2]+b[2])/2);
   check(inspector.pick(at.x,at.y)?.key==='hole:'+best,'a proposed hole is picked on its path');
@@ -286,12 +293,13 @@ setTimeout(()=>{
 
 
 def test_the_view_draws_proposed_holes_apart_from_drilled_ones_and_explains_them(tmp_path):
-    """Proposed holes head the layer tree, each area's with a switch; each is drawn in its
-    class's colour (never the drilled traces' magenta), the best of its drill calculation wider,
-    its predicted target interval a wider sleeve, labelled with its id and rank, and picked on
-    its path; its details give its rank, class, value of information with its standard error,
-    cost, net value, hit fractions, predicted intervals along the hole and below the collar, and
-    its runs."""
+    """Proposed holes head the layer tree, each area's with a switch; each is drawn as a
+    continuous line in the one proposed colour whatever its class (never the drilled traces'
+    magenta), the best of its drill calculation wider, its predicted target interval a wider
+    sleeve, labelled with its id and rank, and picked on its path; the legend gives the one
+    colour and counts the classes in words; its details give its rank, class, value of
+    information with its standard error, cost, net value, hit fractions, predicted intervals
+    along the hole and below the collar, and its runs."""
 
     from mining_pipeline.products.proposed_holes import proposed_holes
     from mining_pipeline.products.scene_browser import render_scene_html
@@ -438,7 +446,7 @@ def test_a_deposit_body_hole_is_drawn_with_its_tier_and_names_its_body(tmp_path)
     )
     assert (body["from_m"], body["to_m"], body["metres"]) == (60.0, 180.0, 120.0)
     assert body["crossing_share"] == 0.95 and body["crossed"][0]["body"] == "MAG-02"
-    # Its stretch through the body is its first interval, drawn solid as a target zone is; it
+    # Its stretch through the body is its first interval, drawn a sleeve as a target zone is; it
     # meets no target, so it has no target zone.
     first = proposal["intervals"][0]
     assert first["kind"] == "deposit body" and (first["from_m"], first["to_m"]) == (60.0, 180.0)
@@ -461,7 +469,7 @@ setTimeout(()=>{
   check(group.includes('TH-DB01')&&group.includes('deposit body, not a target'),'the hole is listed with its tier: '+group);
   const legend=document.getElementById('legend-layers').textContent;
   check(legend.includes('DB: deposit-body hole, through a deposit-hypothesis body that glows; not a target'),'the legend names the tier: '+legend);
-  check(legend.includes("or a deposit-body hole's stretch through its body"),'the legend says what is solid: '+legend);
+  check(legend.includes("Sleeve: the predicted target interval, or a deposit-body hole's stretch through its body"),'the legend says what the sleeve is: '+legend);
   inspector.inspect('hole:'+holes.findIndex(o=>o.h.id==='TH-DB01'));
   for(const details of document.querySelectorAll('#feature-inspector details'))details.open=true;
   const text=document.getElementById('feature-inspector').textContent;

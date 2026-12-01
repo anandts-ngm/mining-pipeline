@@ -293,9 +293,7 @@ def test_the_trench_colour_stands_apart_from_everything_a_view_or_sheet_draws():
     expected = {
         "current holes": ([color_ramps.DRILL_TRACE_COLOUR], 29.9),
         "historical holes": ([color_ramps.HISTORICAL_HOLE_COLOUR], 49.8),
-        "resource holes": ([color_ramps.PROPOSED_HOLE_COLOURS["resource"]], 64.8),
-        "exploration holes": ([color_ramps.PROPOSED_HOLE_COLOURS["exploration"]], 26.5),
-        "unclassed holes": ([color_ramps.PROPOSED_HOLE_COLOURS["unclassed"]], 65.5),
+        "proposed holes": ([color_ramps.PROPOSED_HOLE_COLOUR], 64.8),
         "trench brown": ([color_ramps.TRENCH_COLOUR], 60.8),
         "dug walls": ([dug_trenches.FLOOR_COLOUR, dug_trenches.UNLOGGED_COLOUR], 39.5),
         "deposit models": (list(color_ramps.DEPOSIT_MODEL_COLOURS.values()), 31.8),

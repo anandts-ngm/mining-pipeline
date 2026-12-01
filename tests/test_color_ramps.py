@@ -379,7 +379,7 @@ def test_the_historical_holes_sage_stands_apart_from_everything_a_view_or_sheet_
     assert _nearest(sage, [hex_rgb(color_ramps.DRILL_TRACE_COLOUR)]) > 55
     assert _nearest(sage, [hex_rgb(c) for c in color_ramps.DEPOSIT_MODEL_COLOURS.values()]) > 17
     assert _nearest(sage, [hex_rgb(color_ramps.DEPOSIT_BARREN_COLOUR)]) > 20
-    assert _nearest(sage, [hex_rgb(c) for c in color_ramps.PROPOSED_HOLE_COLOURS.values()]) > 25
+    assert _nearest(sage, [hex_rgb(color_ramps.PROPOSED_HOLE_COLOUR)]) > 25
     assert _nearest(sage, [hex_rgb(color_ramps.PROPOSED_TRENCH_COLOUR)]) > 25
     for colour in (
         color_ramps.COINCIDENCE_COLOUR,

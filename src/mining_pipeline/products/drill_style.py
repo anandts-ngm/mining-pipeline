@@ -159,20 +159,10 @@ def drillhole_style(scene: dict) -> dict:
         "trace_halo_color": list(color_ramps.hex_to_rgb(color_ramps.DRILL_TRACE_HALO)),
         # The rim of a trench channel cut into the ground, where its record names no other.
         "trench_color": list(color_ramps.hex_to_rgb(color_ramps.TRENCH_COLOUR)),
-        # A proposed hole no hole-value run classed; the native viewers draw every proposed hole
-        # in it.
-        "planned_color": list(
-            color_ramps.hex_to_rgb(color_ramps.PROPOSED_HOLE_COLOURS["unclassed"])
-        ),
-        # A proposed hole by its class (resource, exploration, unclassed), drawn dashed along
-        # its planned path and solid, a sleeve wider, over its predicted target interval; the
-        # best-ranked hole of each drill calculation is drawn wider still.
-        "proposed_colors": {
-            name: list(color_ramps.hex_to_rgb(colour))
-            for name, colour in color_ramps.PROPOSED_HOLE_COLOURS.items()
-        },
-        "proposed_dash_m": radius * 4.0,
-        "proposed_gap_m": radius * 2.5,
+        # Every proposed hole, whatever its class, drawn as a continuous line along its planned
+        # path and a sleeve wider over its predicted target interval; the best-ranked hole of
+        # each drill calculation is drawn wider.
+        "planned_color": list(color_ramps.hex_to_rgb(color_ramps.PROPOSED_HOLE_COLOUR)),
         "proposed_best_radius_m": radius * 1.6,
         "proposed_target_radius_m": radius * 2.2,
         "inactive_color": [107 / 255, 123 / 255, 141 / 255],

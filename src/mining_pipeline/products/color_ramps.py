@@ -140,11 +140,11 @@ DRILL_TRACE_COLOUR = "#ff00ff"
 #: against the view's dark backdrop: dark olives and browns lie up to 20 from everything but
 #: vanish there. It lies 58 from the current holes' magenta; 18 from the nearest deposit-model
 #: colour (greisen's sand; a hole's stretch inside a deposit body is drawn in that body's colour)
-#: and 21 from the barren grey; 27, 38 and 30 from the resource, exploration and unclassed
-#: proposed holes; 50 from the proposed trenches' blue; 31 from the coincidence blue, 32 from the trench brown, 50 from the licence boundary's red and 30 from the areas'
-#: green; and 27 from YlOrRd, 14 from viridis, 32 from plasma, 15 from the geophysics rainbow, 23
-#: from RdBu_r, 18 from the terrain palette and 14 from the hillshade greys and the nearest
-#: geology unit colour (tab20c's grey). Every bright colour lies 11 or less from some palette
+#: and 21 from the barren grey; 27 from the proposed holes' aquamarine; 50 from the proposed
+#: trenches' blue; 31 from the coincidence blue, 32 from the trench brown, 50 from the licence
+#: boundary's red and 30 from the areas' green; and 27 from YlOrRd, 14 from viridis, 32 from
+#: plasma, 15 from the geophysics rainbow, 23 from RdBu_r, 18 from the terrain palette and 14
+#: from the hillshade greys and the nearest geology unit colour (tab20c's grey). Every bright colour lies 11 or less from some palette
 #: (neon green 10 from viridis and the rainbow's green); the sage gives up saturation for 14 from
 #: everything, so it reads quieter than the current holes and is never read as a value.
 HISTORICAL_HOLE_COLOUR = "#88a08a"
@@ -155,31 +155,34 @@ DRILL_TRACE_HALO = "#1a0420"
 #: a burnt orange-brown, 32 CIEDE2000 from the historical holes' sage. A trench's logged zones
 #: and lithologies keep their own colours.
 TRENCH_COLOUR = "#bf731a"
-#: The holes a drill calculation proposes, in every 3-D view, by the class a hole-value run gives
-#: them: a resource hole neon aquamarine, an exploration hole periwinkle, and a hole no
-#: hole-value run has classed amber. They are drawn dashed, so a planned path never reads as a
-#: drilled one, and each lies far (CIEDE2000) from the drilled holes' colours and from every
-#: palette a view draws data in; from the historical holes' sage, aquamarine lies 27, periwinkle
-#: 38 and amber 30. Aquamarine: 58 from magenta, 22 from viridis (resistivity),
-#: 37 from plasma (chargeability), 18 from the geophysics rainbow (magnetic drapes and
-#: susceptibility), 23 from RdBu_r (magnetic derivatives), 28 from YlOrRd (samples
-#: and pXRF classes), 25 from the hillshade greys, 21 from the terrain palette and 18 from the
-#: nearest geology unit colour. Periwinkle: 25, 22, 31, 17, 15, 46, 27, 30 and 10. Amber: 63,
-#: 32, 17, 14, 23, 17, 26, 15 and 11. The three lie at least 46 from one another. The
-#: rainbow spans nearly every hue, so these are the bright colours left farthest from it; the
-#: electric blue used before lay 11 from its blues. The drill packages' green best hole is not
-#: kept here: green lies 12 from viridis; a view draws the best hole of each drill calculation
-#: wider instead.
-PROPOSED_HOLE_COLOURS = {"resource": "#00ffea", "exploration": "#8087ff", "unclassed": "#b27700"}
+#: Every hole a drill calculation proposes, in every 3-D view, whatever class a hole-value run
+#: gives it (resource, exploration or none), which the view names in words: neon aquamarine
+#: (the owner's request of 1 December 2026). A proposed hole is drawn as a continuous line, not
+#: dashed, so its colour alone tells a planned hole from a drilled one. A search over the sRGB
+#: cube on 1 December 2026, against everything a view draws, found it the bright colour farthest
+#: (CIEDE2000) from all of it: 58 from the current holes' magenta and 27 from the historical
+#: holes' sage; 55 from the trench brown and 66 from a dug trench's unlogged walls and floor; 65
+#: from the proposed trenches' blue; 27 from the coincidence blue, 27 from the nearest
+#: deposit-model colour, 42 from the barren grey and 26 from the white glow; 78 from the licence
+#: boundary's red and 50 from the areas' green; 22 from viridis (resistivity), 37 from plasma
+#: (chargeability), 17 from the geophysics rainbow (magnetic drapes and susceptibility), 22 from
+#: RdBu_r (magnetic derivatives), 28 from YlOrRd (samples and pXRF classes), 35 from cividis, 25
+#: from the hillshade greys, 21 from the terrain palette, 18 from the nearest geology unit colour
+#: and 23 from the nearest 3-D shell colour; the rainbow, which spans nearly every hue, and the
+#: geology colours are its nearest. The amber an unclassed hole took before lay 6 from the
+#: trench brown, and the periwinkle of an exploration hole 10 from the geology colours. The
+#: drill packages' green best hole is not kept here: green lies 12 from viridis; a view draws
+#: the best hole of each drill calculation wider instead.
+PROPOSED_HOLE_COLOUR = "#00ffea"
 #: The trenches a drill calculation proposes (``06_designs/Trench_Designs.csv``), in its trench
 #: package and every 3-D view, where each is cut into the ground as a channel: every programme
 #: trench one electric blue (the owner's request of 30 November 2026; each trench is labelled
 #: with its id, so no colour of its own is needed). Searched over the sRGB cube among saturated
 #: colours (CIELAB chroma 60 and more, every 8 levels, then every 3 about the best), it lies
 #: farthest (CIEDE2000) from everything else a view or sheet draws: 30 from the current holes'
-#: magenta and 50 from the historical holes' sage; 65, 27 and 66 from the resource, exploration
-#: and unclassed proposed holes; 61 from the trench brown that rims a dug trench and 40 from a
-#: dug trench's unlogged walls and floor, so a planned trench never reads as a dug one; 32 from
+#: magenta and 50 from the historical holes' sage; 65 from the proposed holes' aquamarine; 61
+#: from the trench brown that rims a dug trench and 40 from a dug trench's unlogged walls and
+#: floor, so a planned trench never reads as a dug one; 32 from
 #: the nearest deposit-model colour, 25 from the barren grey and 60 from the white glow; 46 from
 #: the coincidence blue; 40, 54 and 55 from the maroon, jade and salmon surveys; 46 from the
 #: licence boundary's red and 47 from the areas' green; 37 from YlOrRd, 16 from viridis, 13
@@ -197,12 +200,11 @@ PROPOSED_TRENCH_COLOUR = "#3028ff"
 #: the near-miss shading in the persistence palette and the hillshade greys, beside the
 #: packages' programme and drilled holes, area outline and historical trenches, so they are
 #: kept far (CIEDE2000) from all of these. Maroon: 49 from the current holes' magenta and 57
-#: from the historical holes' sage, 94, 52 and 44 from the resource, exploration and unclassed
-#: holes, 40 from the proposed trenches' blue, 42 from the trench brown, 78 from the
-#: coincidence blue, at least 27 from every other package hole, option, volume and outline
-#: colour, 31 from the persistence palette and 23 from the greys. Jade: 52 and 16; 29, 46 and
-#: 40; 54; 44; 39; 22 (the area's dark green outline); 23 and 25. Salmon: 37 and 38;
-#: 54, 39 and 30; 55; 26; 48; 23 (chocolate); 27 and 22. The three lie at least 54
+#: from the historical holes' sage, 94 from the proposed holes' aquamarine, 40 from the proposed
+#: trenches' blue, 42 from the trench brown, 78 from the coincidence blue, at least 27 from every
+#: other package hole, option, volume and outline colour, 31 from the persistence palette and 23
+#: from the greys. Jade: 52 and 16; 29; 54; 44; 39; 22 (the area's dark green outline); 23 and
+#: 25. Salmon: 37 and 38; 54; 55; 26; 48; 23 (chocolate); 27 and 22. The three lie at least 54
 #: from one another; a recommended survey is labelled with its id, so none is read as a value.
 PROPOSED_SURVEY_COLOURS = {"ip": "#550011", "magnetics": "#119966", "soil": "#ffaa99"}
 #: The ground a magnetic body and a chargeable body both hold, in every 3-D view: sky blue, far
@@ -210,11 +212,10 @@ PROPOSED_SURVEY_COLOURS = {"ip": "#550011", "magnetics": "#119966", "soil": "#ff
 #: the susceptibility shells' red, 61 from the magnetisation amplitude's magenta, 59 from the
 #: chargeability shells' yellow, 61 and 60 from the chargeable ground's violet and
 #: rose, 35 from the conductors' blues and 42 from the resistors' greens; 55 from the current
-#: holes' magenta, 31 from the historical holes' sage, 27 from the resource holes' aquamarine,
-#: 26 from the exploration holes' periwinkle and 54 from the unclassed amber; 46 from the
-#: proposed trenches' blue, 53 from the trench brown and 63 from the licence boundary's red. It
-#: lies nearer the ground images' palettes (8 from RdBu_r's blues, 14 from the geophysics
-#: rainbow), which are drawn on the ground and not as solids.
+#: holes' magenta, 31 from the historical holes' sage and 27 from the proposed holes'
+#: aquamarine; 46 from the proposed trenches' blue, 53 from the trench brown and 63 from the
+#: licence boundary's red. It lies nearer the ground images' palettes (8 from RdBu_r's blues, 14
+#: from the geophysics rainbow), which are drawn on the ground and not as solids.
 COINCIDENCE_COLOUR = "#40c8ff"
 #: Each deposit model's colour on every view, sheet and QGIS project (:func:`deposit_colour`):
 #: the bodies a deposit-hypotheses run ranks, in every 3-D view, each in the colour of its
