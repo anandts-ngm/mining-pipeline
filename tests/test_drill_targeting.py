@@ -313,6 +313,23 @@ def test_a_declared_azimuth_correction_turns_every_drawn_trench_bearing_to_grid(
         rotated_bearings(logs, float("nan"))
 
 
+def test_a_specification_reading_neither_ip_nor_magnetics_is_refused():
+    """No drill hole is calculated where there are no magnetics or IP (the owner's decision of
+    1 December 2026): a specification whose geophysical sources are absent or null is refused,
+    and one that reads either is not."""
+
+    from mining_pipeline.engine.workflows.drill_targeting import check_geophysical_evidence
+
+    for sources in (
+        {"surface": {"reliability": 0.35}},
+        {"surface": {"reliability": 0.35}, "magnetics": None, "geology": {"reliability": 0.0}},
+    ):
+        with pytest.raises(ValueError, match="neither IP nor magnetics"):
+            check_geophysical_evidence({"targets": {"sources": sources}})
+    check_geophysical_evidence({"targets": {"sources": {"ip": {"reliability": 0.4}}}})
+    check_geophysical_evidence({"targets": {"sources": {"magnetics": {"reliability": 0.3}}}})
+
+
 def test_missing_inputs_stop_the_calculation_before_it_starts(tmp_path):
     spec = {
         "terrain": str(tmp_path / "absent.tif"),
@@ -325,7 +342,7 @@ def test_missing_inputs_stop_the_calculation_before_it_starts(tmp_path):
             }
         },
         "geology": {"map": {"path": str(tmp_path / "map.gpkg")}},
-        "targets": {"sources": {"downhole": {}}},
+        "targets": {"sources": {"downhole": {}, "ip": {"reliability": 0.6}}},
     }
     (tmp_path / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
     with pytest.raises(FileNotFoundError, match="absent.tif"):
@@ -346,7 +363,7 @@ def test_a_section_binds_the_readings_that_place_its_electrodes(tmp_path):
             }
         },
         "geology": {"map": {"path": str(tmp_path / "map.gpkg")}},
-        "targets": {"sources": {"downhole": {}}},
+        "targets": {"sources": {"downhole": {}, "ip": {"reliability": 0.6}}},
         "geophysics": {"ip": {"section_models": [str(tmp_path / "*_Model_v01.parquet")]}},
     }
     with pytest.raises(FileNotFoundError, match="L1_Data_v01.parquet"):

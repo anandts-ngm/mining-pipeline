@@ -162,6 +162,28 @@ def check_drilled_evidence(spec: dict[str, Any]) -> None:
         )
 
 
+#: The geophysical sources a drill calculation needs one of (``check_geophysical_evidence``).
+GEOPHYSICAL_SOURCES = ("ip", "magnetics")
+
+
+def check_geophysical_evidence(spec: dict[str, Any]) -> None:
+    """Refuse a specification that reads neither IP nor magnetics.
+
+    The owner's decision of 1 December 2026: no drill hole is calculated where there are no
+    magnetics or IP, so an area with surface evidence alone (Buduunkhad's BT-2 and BT-5, soil
+    only) waits for its geophysics. A source counts where its block under ``targets.sources`` is
+    declared and not null; a null block (``"magnetics": null``) is a survey the area lacks.
+    """
+
+    sources = spec.get("targets", {}).get("sources", {}) or {}
+    if not any(sources.get(name) for name in GEOPHYSICAL_SOURCES):
+        raise ValueError(
+            "the specification reads neither IP nor magnetics (targets.sources.ip, "
+            "targets.sources.magnetics), and no drill hole is calculated without either (the "
+            "owner's decision of 1 December 2026): the area waits for its geophysics"
+        )
+
+
 def prepare_holes(ctx: Context) -> HoleEvidence:
     """Collar alignment, classified logs and composited analyses for every relevant hole.
 
@@ -1333,8 +1355,9 @@ def extent_source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     """Every file the specification reads, so a sealed run binds and hashes its real inputs.
 
-    The invocation is bound through this, so a specification whose holes and drilled evidence
-    disagree (:func:`check_drilled_evidence`), or whose surveys cannot be valued
+    The invocation is bound through this, so a specification that reads neither IP nor
+    magnetics (:func:`check_geophysical_evidence`), whose holes and drilled evidence disagree
+    (:func:`check_drilled_evidence`), or whose surveys cannot be valued
     (``survey_design.check_surveys``), is refused before a run exists.
     """
 
@@ -1346,6 +1369,7 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     def resolve(value) -> Path:
         return beside(value, base)
 
+    check_geophysical_evidence(spec)
     check_drilled_evidence(spec)
     check_surveys(spec)
     check_dependent_sources(spec, resolve)
