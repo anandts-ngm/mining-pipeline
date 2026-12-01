@@ -9,8 +9,10 @@ Written beside the operation's records, as the drill calculation writes its tabl
 - ``Target_Information.csv``: by the targets basis, every target a candidate tests, with its
   value and decision, the value of a crossing hole's information about it and the part of it
   the floor on P(economic) turns away, the evidence a hole reads that the target has not already
-  shown, whether the floor alone holds it back, how far the family-weighted update drifts from
-  an exact one, and its one value at programme level: that of the best of the holes whose value
+  shown, its chance of a deposit now and after a crossing hole's log of mineralisation alone
+  (mineralised or not) with its mean value after either, whether the floor alone holds it back,
+  how far the family-weighted update drifts from an exact one, and its one value at programme
+  level: that of the best of the holes whose value
   is of it, which are alternatives; by the realisations basis, the linked target as the drill
   calculation's realisations hold it, with the go rule's decision now and its value at
   programme level;
@@ -93,7 +95,10 @@ TARGET_COLUMNS = (
     "p_economic_low", "p_economic_high", "value_of_information_given_crossing_usd",
     "value_of_information_se_usd", "payoff_lost_to_floor_usd", "share_changing_decision",
     "held_back_by_probability_floor_alone", "value_mean_now_usd", "value_mean_after_p10_usd",
-    "value_mean_after_p50_usd", "value_mean_after_p90_usd", "largest_weight_drift", "kinds_read",
+    "value_mean_after_p50_usd", "value_mean_after_p90_usd", "largest_weight_drift",
+    "p_deposit_now", "p_mineralised_log", "p_deposit_after_mineralised_log",
+    "value_mean_after_mineralised_log_usd", "p_deposit_after_unmineralised_log",
+    "value_mean_after_unmineralised_log_usd", "kinds_read",
     "evidence_read", "draws", "holes_valued_on_it", "best_hole",
     "programme_value_of_information_usd", "programme_value_of_information_se_usd",
     "decision_low", "value_mean_usd_low", "value_of_information_given_crossing_usd_low",
@@ -111,10 +116,12 @@ QUALIFICATION = (
     "(initial and sustaining capital, operating costs, royalty and income tax, discounted at a "
     "real rate; nothing where that value is not positive), the types mixed by the run's relative "
     "weights (its posterior under the catalogue's drafted likelihoods and the licence's priors), "
-    "which are not probabilities of discovery. A hole reads which type explains its target, not "
-    "whether a deposit is there. What a hole would learn is drawn from the same drafted "
-    "likelihoods for the kinds of evidence a drilled hole shows and its target has not already "
-    "shown, and the share of plausible models in which the hole meets its target is the drill "
+    "which are not probabilities of discovery. What a hole would learn is drawn from the same "
+    "drafted likelihoods for the kinds of evidence a drilled hole shows and its target has not "
+    "already shown, which read which type explains the target, and from its log of whether the "
+    "target is mineralised, which reads whether a deposit is there through two chances that "
+    "are judgements for the owner's review (Method). The share of plausible models in which "
+    "the hole meets its target is the drill "
     "calculation's hit fraction (by deposit type where its realisations carry one), a "
     "frequency over the stated models. The go rule's minimum "
     "value is read as the cost of pursuing a target, and a value of information below zero "
@@ -136,7 +143,9 @@ QUALIFICATION_REALISED = (
     "value at the decision to pursue the target, nothing where that is not positive); types "
     "the deposit-value run does not value count as worth nothing, so the values are lower "
     "bounds by their share. What a hole would log is its predicted log in each realisation "
-    "read through the logging channel the designs were scored with. The go rule's minimum "
+    "read through the logging channel the designs were scored with, which does not depend on "
+    "whether the realisation holds a deposit, so no log moves the chance of one. The go rule's "
+    "minimum "
     "value is read as the cost of pursuing a target, and a value of information below zero "
     "means that following the rule after the hole is expected to pay less than following it "
     "now. Every hole's value is of the one linked target; the values of holes are alternatives "
@@ -178,8 +187,9 @@ ALTERNATIVES = (
     "A hole's value of information is of the one target named with it. The values of holes "
     "whose value is of the same target are alternatives, not a sum: a second hole into a target "
     "reads the same kinds of evidence as the first, so once one of them meets the target the "
-    "other learns nothing more about its deposit type. Each target's one value at programme "
-    "level is its best hole's (Targets tested)."
+    "other learns nothing more about its deposit type; what a second log of mineralisation "
+    "would add about whether a deposit is there is not valued. Each target's one value at "
+    "programme level is its best hole's (Targets tested)."
 )
 
 
@@ -198,6 +208,22 @@ def _millions(value: Any) -> str:
 def _thousands(value: Any) -> str:
     number = _number(value)
     return f"{number / 1e3:,.0f}" if math.isfinite(number) else "-"
+
+
+def _chances(row: Any) -> str:
+    """A target's chance of a deposit now and after either log of mineralisation alone."""
+
+    found = [
+        _number(getattr(row, name, None))
+        for name in (
+            "p_deposit_now",
+            "p_deposit_after_mineralised_log",
+            "p_deposit_after_unmineralised_log",
+        )
+    ]
+    if not all(math.isfinite(value) for value in found):
+        return "-"
+    return ", ".join(f"{value:.2%}" for value in found)
 
 
 def qualification(facts: Mapping[str, Any]) -> str:
@@ -312,18 +338,21 @@ def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFram
             "",
             "## Targets tested",
             "",
-            "| Target | Kind | Decision | Mean value, USD M | Value of a crossing hole's "
+            "| Target | Kind | Decision | Mean value, USD M | Chance of a deposit now, after a "
+            "mineralised log alone and after an unmineralised one | Mean value after a "
+            "mineralised log alone, USD M | Value of a crossing hole's "
             "information, USD M | Of it, payoff the floor turns away, USD M | Share of results "
             "changing the decision | Evidence a hole reads that the target has not shown | "
             "Holes whose value is of it (alternatives) | Value at programme level (best hole), "
             "USD M |",
-            "|---|---|---|---|---|---|---|---|---|---|",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|",
         ]
         for row in targets.itertuples():
             best = f" ({row.best_hole})" if isinstance(row.best_hole, str) else ""
             lines.append(
                 f"| {row.target} | {row.kind} | {row.decision} | "
-                f"{_millions(row.value_mean_usd)} | "
+                f"{_millions(row.value_mean_usd)} | {_chances(row)} | "
+                f"{_millions(getattr(row, 'value_mean_after_mineralised_log_usd', None))} | "
                 f"{_millions(row.value_of_information_given_crossing_usd)} | "
                 f"{_millions(row.payoff_lost_to_floor_usd)} | "
                 f"{row.share_changing_decision:.3f} | {row.evidence_read or 'none'} | "

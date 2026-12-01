@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -205,9 +206,15 @@ def _inputs(
     minimum_value: float = MINIMUM_VALUE,
     selected=None,
     sure: bool = True,
+    log: tuple[float, float] | None = (0.3, 0.3),
 ):
     """A deposit-hypotheses run, its valuation, a drill calculation and a hole-value
-    specification (``sure``: every target holds a deposit of each type that explains it)."""
+    specification (``sure``: every target holds a deposit of each type that explains it).
+
+    ``log`` gives the chances of a mineralised log given a deposit and given none, declared as
+    exceptions to the processing standard; by default they are equal, a log that tells nothing,
+    so the tests of everything else a hole learns read as they did before the log was read.
+    ``None`` leaves them to the standard."""
 
     from mining_pipeline.engine.workflows.deposit_value import execute as value
 
@@ -232,20 +239,30 @@ def _inputs(
     )
     drill = _drill_run(tmp_path / "drill")
     path = tmp_path / "hole_value.json"
-    path.write_text(
-        json.dumps(
-            {
-                "project": "Test licence",
-                "epsg": deposit_runs.EPSG,
-                "hypotheses": licence.name,
-                "economics": economics.name,
-                "draws": 4_000,
-                "seed": 11,
-            }
-        ),
-        encoding="utf-8",
-    )
+    document = {
+        "project": "Test licence",
+        "epsg": deposit_runs.EPSG,
+        "hypotheses": licence.name,
+        "economics": economics.name,
+        "draws": 4_000,
+        "seed": 11,
+    }
+    if log is not None:
+        document |= _declared_log(*log)
+    path.write_text(json.dumps(document), encoding="utf-8")
     return path, {"drill_run": drill, "value_run": valued, "hypotheses_run": hypotheses}
+
+
+def _declared_log(given_deposit: float, given_no_deposit: float) -> dict:
+    """A specification's own chances of a mineralised log, each with its reason."""
+
+    return {
+        "mineralised_log": {"given_deposit": given_deposit, "given_no_deposit": given_no_deposit},
+        "standard_exceptions": {
+            "mineralised_log.given_deposit": f"The test's own chance, {given_deposit}.",
+            "mineralised_log.given_no_deposit": f"The test's own chance, {given_no_deposit}.",
+        },
+    }
 
 
 def test_a_hole_reads_what_deposit_check_reads_and_no_more(tmp_path):
@@ -274,12 +291,18 @@ def compiled(tmp_path):
 
 VOI = "value_of_information_given_crossing_usd"
 FLOOR_ALONE = "held_back_by_probability_floor_alone"
+#: A log of mineralisation that tells nothing about a deposit: the tests of what a hole learns
+#: from its other evidence read it, so their values are those without the log.
+SILENT = iv.MineralisedLog(0.3, 0.3)
 
 
-def _target(decision: str = "go", *, observed=(), selected=None) -> iv.TargetEconomics:
+def _target(
+    decision: str = "go", *, observed=(), selected=None, existence=None
+) -> iv.TargetEconomics:
     """A target worth USD 2.83 billion whose lower P(economic) is 0.48, which has shown the
     evidence ``observed`` and was drawn for ``selected``. Every such target has one key, so the
-    same seed draws it the same results whatever the rule."""
+    same seed draws it the same results whatever the rule. With ``existence`` each type holds a
+    deposit only with its chance, and the target is worth less."""
 
     return iv.TargetEconomics(
         key="area:A",
@@ -296,28 +319,36 @@ def _target(decision: str = "go", *, observed=(), selected=None) -> iv.TargetEco
         decision=decision,
         observed=frozenset(observed),
         selected=selected or {},
+        existence=existence or {},
     )
+
+
+#: Each type's chance of holding a deposit at ``_target``'s ground, as a published density would
+#: give it: the target holds one with a chance of 0.07.
+HELD = {"porphyry_cu_mo": 0.05, "polymetallic_vein": 0.2, "intrusion_related_gold": 0.1}
+#: The processing standard's log of mineralisation, at the time of writing.
+LOGGED = iv.MineralisedLog(0.8, 0.24)
 
 
 def test_a_result_that_cannot_change_the_decision_is_worth_nothing(compiled):
     # No result takes every weight off the porphyry, so the value never falls to a dollar.
     certain = iv.information_value(
-        compiled, _target("go"), Decision(0.0, 0.0, 0.0, 1.0), draws=2_000, seed=1
+        compiled, _target("go"), Decision(0.0, 0.0, 0.0, 1.0), draws=2_000, seed=1, log=SILENT
     )
     assert certain[VOI] == 0.0
     assert certain["share_changing_decision"] == 0.0
     # Just below the minimum, the results that raise the porphyry's weight make it a go.
     rule = Decision(0.2, 0.05, 0.1, 3.2e9)
-    near = iv.information_value(compiled, _target("no-go"), rule, draws=4_000, seed=1)
+    near = iv.information_value(compiled, _target("no-go"), rule, draws=4_000, seed=1, log=SILENT)
     assert near["value_mean_now_usd"] < 3.2e9
     assert 0.0 < near["share_changing_decision"] < 1.0
     assert near[VOI] > 0.0 and not near[FLOOR_ALONE]
     # The same target from the same seed gives the same value.
-    again = iv.information_value(compiled, _target("no-go"), rule, draws=4_000, seed=1)
+    again = iv.information_value(compiled, _target("no-go"), rule, draws=4_000, seed=1, log=SILENT)
     assert again == near
     # A go target the same results could turn away saves the shortfall below the minimum.
     turned = iv.information_value(
-        compiled, _target("go"), Decision(0.2, 0.05, 0.1, 2.6e9), draws=4_000, seed=1
+        compiled, _target("go"), Decision(0.2, 0.05, 0.1, 2.6e9), draws=4_000, seed=1, log=SILENT
     )
     assert turned[VOI] > 0.0
 
@@ -389,7 +420,12 @@ def test_a_target_the_floor_alone_holds_back_gains_from_results_that_lift_it(com
     # above its 0.48, holds it back, so it is not pursued now. Results that lift it over the
     # floor make it a go and gain its payoff; none takes it under a dollar or loses anything.
     held = iv.information_value(
-        compiled, _target("undecided"), Decision(0.5, 0.05, 0.1, 1.0), draws=4_000, seed=1
+        compiled,
+        _target("undecided"),
+        Decision(0.5, 0.05, 0.1, 1.0),
+        draws=4_000,
+        seed=1,
+        log=SILENT,
     )
     assert held[FLOOR_ALONE]
     assert held["share_changing_decision"] > 0.0
@@ -401,7 +437,7 @@ def test_a_go_target_the_floor_can_turn_away_has_a_negative_value_of_information
     # result can show worth less than a dollar: a hole can only turn it away by the floor, its
     # value still above the minimum, so following the rule after the hole pays less than now.
     turned = iv.information_value(
-        compiled, _target("go"), Decision(0.2, 0.05, 0.1, 1.0), draws=4_000, seed=1
+        compiled, _target("go"), Decision(0.2, 0.05, 0.1, 1.0), draws=4_000, seed=1, log=SILENT
     )
     assert not turned[FLOOR_ALONE] and turned["share_changing_decision"] > 0.0
     assert turned[LOST] > 0.0
@@ -414,7 +450,7 @@ def test_a_go_target_the_floor_can_turn_away_has_a_negative_value_of_information
 def test_only_the_floor_turning_a_go_target_away_makes_a_gain_negative(compiled, floors, minimum):
     resource, margin, exploration = floors
     rule = Decision(resource, margin, exploration, minimum)
-    found = iv.information_value(compiled, _target(), rule, draws=2_000, seed=3)
+    found = iv.information_value(compiled, _target(), rule, draws=2_000, seed=3, log=SILENT)
     go_now = bool(rule.is_go(0.484, found["value_mean_now_usd"]))
     assert found[LOST] >= 0.0 and found["value_of_information_se_usd"] >= 0.0
     if not go_now or rule.go_floor == 0.0:
@@ -453,14 +489,14 @@ def test_a_hole_counts_only_what_its_target_has_not_already_shown(compiled):
     }
 
     rule = Decision(0.2, 0.05, 0.1, 3.2e9)
-    fresh = iv.information_value(compiled, _target("no-go"), rule, draws=4_000, seed=1)
+    fresh = iv.information_value(compiled, _target("no-go"), rule, draws=4_000, seed=1, log=SILENT)
     assert fresh["kinds_read"] == len(everything) - 1 and fresh[VOI] > 0.0
-    fewer = iv.information_value(compiled, mapped, rule, draws=4_000, seed=1)
+    fewer = iv.information_value(compiled, mapped, rule, draws=4_000, seed=1, log=SILENT)
     assert fewer["kinds_read"] == len(everything) - 2
     assert "host_rock" not in fewer["evidence_read"].split("; ")
     # A target that has shown every kind a hole reads learns nothing from one.
     shown = iv.information_value(
-        compiled, _target("no-go", observed=everything), rule, draws=4_000, seed=1
+        compiled, _target("no-go", observed=everything), rule, draws=4_000, seed=1, log=SILENT
     )
     assert shown[VOI] == 0.0 and shown["share_changing_decision"] == 0.0
     assert (shown["kinds_read"], shown["evidence_read"]) == (0, "")
@@ -489,12 +525,12 @@ def test_the_drift_of_the_family_weighted_update_is_recorded(compiled):
     # With the suites and systems already shown, a hole reads kinds that each count once: the
     # update is an exact Bayes update, and the updated weights average back to the weights now.
     exact = iv.information_value(
-        compiled, _target("no-go", observed=families), rule, draws=20_000, seed=1
+        compiled, _target("no-go", observed=families), rule, draws=20_000, seed=1, log=SILENT
     )
     assert exact["largest_weight_drift"] < 0.005
     # Reading the suites and systems, drawn one by one and applied as shares of one kind each,
     # the updated weights no longer average back; how far they move is recorded.
-    drawn = iv.information_value(compiled, _target("no-go"), rule, draws=20_000, seed=1)
+    drawn = iv.information_value(compiled, _target("no-go"), rule, draws=20_000, seed=1, log=SILENT)
     assert 0.005 < drawn["largest_weight_drift"] < 0.5
 
 
@@ -513,9 +549,11 @@ def test_one_crossing_share_for_every_type_is_that_share_times_the_value_given_c
     compiled, rule
 ):
     target = _target("go" if rule.minimum_value_usd < 2.83e9 else "no-go")
-    results = iv.crossing_results(compiled, target, draws=4_000, seed=1)
-    given = iv.information_value(compiled, target, rule, draws=4_000, seed=1, results=results)
-    assert given == iv.information_value(compiled, target, rule, draws=4_000, seed=1)
+    results = iv.crossing_results(compiled, target, draws=4_000, seed=1, log=SILENT)
+    given = iv.information_value(
+        compiled, target, rule, draws=4_000, seed=1, log=SILENT, results=results
+    )
+    assert given == iv.information_value(compiled, target, rule, draws=4_000, seed=1, log=SILENT)
     assert given[VOI] != 0.0
     for share in (0.0, 0.3, 0.75, 1.0):
         found = iv.crossing_value_by_type(
@@ -537,7 +575,7 @@ def test_a_miss_moves_the_weights_towards_the_types_the_hole_would_miss(compiled
     keys = list(compiled.model.keys)
     weights = np.array([target.weights.get(key, 0.0) for key in keys])
     values = np.array([target.value_given_type.get(key, 0.0) for key in keys])
-    results = iv.crossing_results(compiled, target, draws=4_000, seed=1)
+    results = iv.crossing_results(compiled, target, draws=4_000, seed=1, log=SILENT)
     # The hole meets the target in nine of ten of the porphyry's realisations and in one of ten
     # of every other type's: missing it says the porphyry is unlikely.
     shares = {key: 0.9 if key == "porphyry_cu_mo" else 0.1 for key in target.weights}
@@ -562,6 +600,185 @@ def test_a_miss_moves_the_weights_towards_the_types_the_hole_would_miss(compiled
     assert raised["value_mean_after_miss_usd"] > value_now
     with pytest.raises(ValueError, match="no crossing share"):
         iv.crossing_value_by_type(results, target, rule, {"porphyry_cu_mo": 0.5})
+
+
+def _weights(score: np.ndarray) -> np.ndarray:
+    score = score - score.max(axis=1, keepdims=True)
+    updated = np.exp(score)
+    return updated / updated.sum(axis=1, keepdims=True)
+
+
+def _without_log(results, target, rule) -> dict:
+    """A crossing hole's value of information about ``target`` as it was taken before the hole
+    logged whether its target is mineralised: the weights moved by its other evidence alone and
+    every type's chance of a deposit left as it is."""
+
+    keys, prior = list(results.keys), results.prior
+    updated = _weights(results.score)
+    after = target.row(updated, keys)
+    before = target.row(prior[None, :], keys)
+    value_now = float(before["value_mean_usd"][0])
+    go_now = bool(rule.is_go(before["p_economic_low"][0], value_now))
+    go_after = rule.is_go(after["p_economic_low"], after["value_mean_usd"])
+    gain = iv.decision_gains(rule, before, after)
+    return {
+        VOI: float(gain.mean()),
+        GIVEN_SE: float(gain.std(ddof=1) / math.sqrt(len(gain))),
+        LOST: float(np.maximum(-gain, 0.0).mean()),
+        "share_changing_decision": float((go_after != go_now).mean()),
+        "value_mean_now_usd": value_now,
+        **{
+            f"value_mean_after_p{int(100 * q)}_usd": float(np.quantile(after["value_mean_usd"], q))
+            for q in (0.1, 0.5, 0.9)
+        },
+        "largest_weight_drift": float(np.abs(updated.mean(axis=0) - prior).max()),
+    }
+
+
+def _without_log_by_type(results, target, rule, shares) -> dict:
+    """``crossing_value_by_type`` as it was before the hole logged whether its target is
+    mineralised."""
+
+    keys = list(results.keys)
+    share = np.array([float(shares.get(key, 0.0)) for key in keys])
+    before = target.row(results.prior[None, :], keys)
+    value_now = float(before["value_mean_usd"][0])
+    go_now = bool(rule.is_go(before["p_economic_low"][0], value_now))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        crossed = np.nan_to_num(_weights(results.score + np.log(share)[None, :]))
+        missed_score = np.log(results.prior) + np.log1p(-share)
+    met = share[results.truth]
+    after = target.row(crossed, keys)
+    gain_met = np.where(met > 0, iv.decision_gains(rule, before, after), 0.0)
+    go_met = rule.is_go(after["p_economic_low"], after["value_mean_usd"])
+    missed = _weights(missed_score[None, :])
+    after_miss = target.row(missed, keys)
+    gain_missed = float(iv.decision_gains(rule, before, after_miss)[0])
+    go_missed = bool(rule.is_go(after_miss["p_economic_low"][0], after_miss["value_mean_usd"][0]))
+    gain = met * gain_met + (1.0 - met) * gain_missed
+    lost = met * np.maximum(-gain_met, 0.0) + (1.0 - met) * max(-gain_missed, 0.0)
+    changed = met * (go_met != go_now) + (1.0 - met) * (go_missed != go_now)
+    drift = (met[:, None] * crossed + (1.0 - met)[:, None] * missed).mean(axis=0)
+    return {
+        "value_of_information_usd": float(gain.mean()),
+        GIVEN_SE: float(gain.std(ddof=1) / math.sqrt(len(gain))),
+        LOST: float(lost.mean()),
+        "share_changing_decision": float(changed.mean()),
+        "value_of_information_on_miss_usd": gain_missed,
+        "largest_weight_drift": float(np.abs(drift - results.prior).max()),
+    }
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        Decision(0.2, 0.05, 0.1, 3.2e9),  # a no-go the results can lift
+        Decision(0.2, 0.05, 0.1, 2.6e9),  # a go the results can show worth less
+        Decision(0.2, 0.05, 0.1, 1.0),  # a go only the floor can turn away
+        Decision(0.2, 0.05, 0.1, 1.5e8),  # with a chance of a deposit, a go to be turned away
+    ],
+)
+@pytest.mark.parametrize("existence", [None, HELD])
+def test_a_log_that_tells_nothing_about_a_deposit_leaves_every_value_exactly_as_it_was(
+    compiled, rule, existence
+):
+    target = _target("go", existence=existence)
+    informative = iv.crossing_results(compiled, target, draws=4_000, seed=1, log=LOGGED)
+    shares = {"porphyry_cu_mo": 0.9, "polymetallic_vein": 0.4, "intrusion_related_gold": 0.6}
+    shares |= {"barren_lithology": 0.2}
+    for chance in (0.05, 0.3, 0.9):
+        log = iv.MineralisedLog(chance, chance)
+        results = iv.crossing_results(compiled, target, draws=4_000, seed=1, log=log)
+        # The log is drawn last: every draw before it is the same whatever the log.
+        assert np.array_equal(results.truth, informative.truth)
+        assert np.array_equal(results.score, informative.score)
+        found = iv.information_value(
+            compiled, target, rule, draws=4_000, seed=1, log=log, results=results
+        )
+        without = _without_log(results, target, rule)
+        assert {key: found[key] for key in without} == without
+        assert found["p_deposit_after_mineralised_log"] == pytest.approx(found["p_deposit_now"])
+        assert found["p_deposit_after_unmineralised_log"] == pytest.approx(found["p_deposit_now"])
+        by_type = iv.crossing_value_by_type(results, target, rule, shares)
+        before = _without_log_by_type(results, target, rule, shares)
+        assert {key: by_type[key] for key in before} == before
+
+
+def test_a_mineralised_log_raises_the_chance_of_a_deposit_and_an_unmineralised_one_lowers_it(
+    compiled,
+):
+    target = _target("no-go", existence=HELD)
+    found = iv.information_value(
+        compiled, target, Decision(0.2, 0.05, 0.1, 3.2e9), draws=2_000, seed=1, log=LOGGED
+    )
+    now = found["p_deposit_now"]
+    # The porphyry, the vein and intrusion-related gold each by its weight and its chance; barren
+    # rock never holds a deposit.
+    assert now == pytest.approx(0.4 * 0.05 + 0.2 * 0.2 + 0.1 * 0.1)
+    hit = found["p_deposit_after_mineralised_log"]
+    miss = found["p_deposit_after_unmineralised_log"]
+    assert miss < now < hit
+    # Bayes' rule over the deposit type and whether a deposit lies there.
+    mineralised = now * 0.8 + (1.0 - now) * 0.24
+    assert found["p_mineralised_log"] == pytest.approx(mineralised)
+    assert hit == pytest.approx(now * 0.8 / mineralised)
+    assert miss == pytest.approx(now * 0.2 / (1.0 - mineralised))
+    assert mineralised * hit + (1.0 - mineralised) * miss == pytest.approx(now)
+    # Each type is worth its weight and its chance of a deposit together, which a log moves as
+    # it moves the chance of a deposit as a whole.
+    value = found["value_mean_now_usd"]
+    assert found["value_mean_after_mineralised_log_usd"] == pytest.approx(value * 0.8 / mineralised)
+    assert found["value_mean_after_unmineralised_log_usd"] == pytest.approx(
+        value * 0.2 / (1.0 - mineralised)
+    )
+
+
+def test_a_hole_that_reads_nothing_else_new_is_valued_by_its_log_of_mineralisation(compiled):
+    """A target that has shown every kind of evidence a hole reads, as Nudengiin Khar's deposit
+    bodies have: before the log, no result could change its decision and a crossing hole was
+    worth nothing. Whether the hole logs the target mineralised still moves its chance of a
+    deposit, and that is what a hole into it is worth."""
+
+    everything = iv.hole_readings(compiled)
+    target = _target("undecided", observed=everything, existence=HELD)
+    probe = iv.information_value(
+        compiled, target, Decision(0.2, 0.05, 0.1, 1e30), draws=2_000, seed=1, log=LOGGED
+    )
+    now = probe["value_mean_now_usd"]
+    hit = probe["value_mean_after_mineralised_log_usd"]
+    miss = probe["value_mean_after_unmineralised_log_usd"]
+    assert miss < now < hit
+    # A minimum between the value now and after a mineralised log: not pursued now, a go after
+    # a mineralised log.
+    rule = Decision(0.2, 0.05, 0.1, (now + hit) / 2)
+    silent = iv.information_value(compiled, target, rule, draws=4_000, seed=1, log=SILENT)
+    assert silent["kinds_read"] == 0 and silent[VOI] == 0.0
+    found = iv.information_value(compiled, target, rule, draws=4_000, seed=1, log=LOGGED)
+    assert found[VOI] == pytest.approx(
+        found["p_mineralised_log"] * (hit - rule.minimum_value_usd), rel=0.02
+    )
+    assert found["share_changing_decision"] == pytest.approx(found["p_mineralised_log"], rel=0.02)
+    assert found[LOST] == 0.0
+    # A go now that an unmineralised log takes below the minimum saves that shortfall.
+    rule = Decision(0.2, 0.05, 0.1, (now + miss) / 2)
+    saved = iv.information_value(compiled, target, rule, draws=4_000, seed=1, log=LOGGED)
+    assert saved[VOI] == pytest.approx(
+        (1.0 - saved["p_mineralised_log"]) * (rule.minimum_value_usd - miss), rel=0.02
+    )
+    # A hole that misses the target does not log it: only a crossing informs.
+    results = iv.crossing_results(compiled, target, draws=4_000, seed=1, log=LOGGED)
+    half = iv.crossing_value_by_type(results, target, rule, dict.fromkeys(target.weights, 0.5))
+    assert half["value_of_information_on_miss_usd"] == 0.0
+    assert half["value_of_information_usd"] == pytest.approx(0.5 * saved[VOI])
+
+
+def test_a_mineralised_log_needs_chances_a_target_without_a_deposit_can_meet():
+    with pytest.raises(ValueError, match="strictly between 0 and 1"):
+        iv.MineralisedLog(0.8, 0.0)
+    with pytest.raises(ValueError, match="given a deposit"):
+        iv.MineralisedLog(1.2, 0.2)
+    assert iv.MineralisedLog(0.8, 0.24).ratios == pytest.approx((0.8 / 0.24, 0.2 / 0.76))
+    assert iv.MineralisedLog(0.3, 0.3).ratios == (1.0, 1.0)
 
 
 def _with_shares(drill: Path, shares) -> None:
@@ -733,7 +950,7 @@ def test_holes_are_valued_and_classed_at_each_base_rate_with_the_chance_of_a_dep
     assert facts["base_rate"] == "low" and facts["existence"]["decided_by"]["value"] == "low"
     summary = (folder / "Hole_Value_Summary.md").read_text(encoding="utf-8")
     assert "Classes, values and ranks of record are at the low base rate" in summary
-    assert "not whether a deposit is there" in facts["qualification"]
+    assert "whether a deposit is there through two chances" in facts["qualification"]
 
 
 def test_a_value_run_made_before_the_chance_of_a_deposit_is_refused(tmp_path):
@@ -1332,6 +1549,59 @@ def test_deposit_body_holes_are_valued_against_the_run_they_were_drilled_through
     summary.write_text(json.dumps(record), encoding="utf-8")
     with pytest.raises(ValueError, match="through the bodies of bkh-deposit-hypotheses-other"):
         execute(spec, tmp_path / "out2", **inputs)
+
+
+def test_a_crossing_hole_logs_mineralisation_by_the_processing_standard_s_chances(tmp_path):
+    from mining_pipeline.core.processing_standard import processing_standard
+
+    section = processing_standard()["operations"]["drilling.hole-value"]
+    declared = section["specification"]["mineralised_log"]
+    assert 0.0 < declared["given_no_deposit"] < declared["given_deposit"] <= 1.0
+    for reason in section["basis"].values():
+        assert reason.startswith("Judgement: ") and "owner's review" in reason
+
+    (tmp_path / "standard").mkdir()
+    _run(tmp_path / "standard", sure=False, log=None)
+    folder = tmp_path / "standard" / "out"
+    facts = json.loads((folder / "Hole_Value_Facts.json").read_text(encoding="utf-8"))
+    logged = facts["mineralised_log"]
+    assert logged["given_deposit"] == declared["given_deposit"]
+    assert logged["given_no_deposit"] == declared["given_no_deposit"]
+    assert logged["basis"] == {
+        "given_deposit": section["basis"]["mineralised_log.given_deposit"],
+        "given_no_deposit": section["basis"]["mineralised_log.given_no_deposit"],
+    }
+    # What counts as mineralised is the drill calculation's own: its minimum target length and
+    # follow-up level, here their defaults.
+    assert (logged["minimum_intersection_m"], logged["follow_up_favour"]) == (10.0, 0.5)
+    assert logged["statement"] in facts["method"]
+    assert logged["drill_channel_not_read"] in logged["statement"]
+    assert logged["drill_logging_channel"] is None
+    targets = pd.read_csv(folder / "Target_Information.csv")
+    assert (targets["p_deposit_after_mineralised_log"] > targets["p_deposit_now"]).all()
+    assert (targets["p_deposit_now"] > targets["p_deposit_after_unmineralised_log"]).all()
+    assert (targets["value_mean_after_mineralised_log_usd"] > targets["value_mean_usd"]).all()
+    summary = (folder / "Hole_Value_Summary.md").read_text(encoding="utf-8")
+    assert "Chance of a deposit now, after a mineralised log alone" in summary
+    assert logged["statement"] in summary
+
+    # A specification's own chances carry its own reasons, and the drill calculation's logging
+    # channel is set beside them where it recorded one.
+    (tmp_path / "own").mkdir()
+    spec, inputs = _inputs(tmp_path / "own", sure=False, log=(0.9, 0.3))
+    summary_path = inputs["drill_run"] / "06_designs" / "Designs_Summary.json"
+    channel = {"on_target": 0.24, "off_target": 0.05, "target_reading": "declared", "basis": "b"}
+    summary_path.write_text(
+        json.dumps({"information": {"logging_channel": channel}}), encoding="utf-8"
+    )
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    execute(spec, tmp_path / "own" / "out", **inputs)
+    own = json.loads((tmp_path / "own" / "out" / "Hole_Value_Facts.json").read_text("utf-8"))
+    assert own["mineralised_log"]["basis"]["given_deposit"] == "The test's own chance, 0.9."
+    assert own["mineralised_log"]["likelihood_ratio_mineralised"] == pytest.approx(3.0)
+    assert own["mineralised_log"]["drill_logging_channel"] == channel
+    assert "0.240 on target and 0.050 off it" in own["mineralised_log"]["statement"]
 
 
 def _timed(tmp_path, *, drill_spec: dict | None = None):

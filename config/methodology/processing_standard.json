@@ -400,6 +400,18 @@
         "geology?.magnetic_likelihood?.susceptibility_si.jurassic_intrusive": "Telford, Geldart and Sheriff 1990, Applied Geophysics, 2nd edition, Cambridge University Press, Table 3.3 (magnetic susceptibilities of rocks, 10^-3 SI): porphyry, 0.3-200, average 60, and the average of acidic igneous rocks, 0-80, average 8, in even shares. Judgement: the class holds porphyries, syenite and granosyenite; the table's augite-syenite row gives no average."
       }
     },
+    "drilling.hole-value": {
+      "specification": {
+        "mineralised_log": {
+          "given_deposit": 0.8,
+          "given_no_deposit": 0.24
+        }
+      },
+      "basis": {
+        "mineralised_log.given_deposit": "Judgement: no published or measured chance was found that one hole through a target holding a deposit logs it. The log counts an intersection of at least the drill calculation's minimum target length (10 m) at its follow-up level (favour 0.5 of the strongest target metal), the level at which an interval is worth following up, well below an ore grade, which a deposit's alteration and halo carry over more ground than the deposit itself. But a target holds a deposit where the deposit lies within the type's reach of its outline (0.25 km, 1 km for the porphyry types; deposit_value.reach_area_km2), so one hole through the target can pass beside it, most easily beside a vein. One hole in five passing beside a deposit is taken, for the owner's review.",
+        "mineralised_log.given_no_deposit": "Judgement: anchored on the company's own drilling. Of the 21 holes of Nergui Undur's Zuun prospect with a known result in the back-test zuun-backtest-laptop-20261130-r1 (30 November 2026), 5 logged an intersection of at least 10 m at the follow-up level, counted as this log counts it (0.24; 95 % Clopper-Pearson interval 0.08-0.47; 16 of the 21 at any length). No deposit has been shown at Zuun, so the share is mostly that of a drilled target without one; it is one prospect of another licence, and where Zuun does hold a deposit the share overstates the chance without one. It equals the drill calculation's declared chance that a 10 m bin inside a modelled target is logged mineralised (designs?.search: 0.05 + 0.2 x 0.95 = 0.24), itself a judgement. Mineralisation without a deposit worth valuing is common, so the chance is not small. For the owner's review."
+      }
+    },
     "pxrf.process": {
       "specification": {
         "duplicate_good_pct": 30.0,
