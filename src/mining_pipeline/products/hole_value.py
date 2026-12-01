@@ -62,6 +62,9 @@ FACTS = "Hole_Value_Facts.json"
 SUMMARY = "Hole_Value_Summary.md"
 HOLE_RIG_TIME = "Hole_Rig_Time.csv"
 RIG_RATES = "Rig_Rates.csv"
+#: The deposit-body trenches valued by their bodies (``hole_value_trenches``); written only where
+#: the drill calculation proposed one.
+TRENCHES = "Trench_Values.csv"
 #: The columns of ``Hole_Rig_Time.csv``: a hole, a rig and the hole's time on it
 #: (``core.drilling.rig_time.hole_time``).
 RIG_TIME_COLUMNS = (
@@ -232,7 +235,12 @@ def qualification(facts: Mapping[str, Any]) -> str:
     return QUALIFICATION_REALISED if facts.get("basis") == "realisations" else QUALIFICATION
 
 
-def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFrame) -> str:
+def _summary(
+    facts: Mapping[str, Any],
+    holes: pd.DataFrame,
+    targets: pd.DataFrame,
+    trenches: pd.DataFrame | None = None,
+) -> str:
     drilling = facts["drilling"]
     realised = facts.get("basis") == "realisations"
     tested = facts.get("target_model_test")
@@ -361,7 +369,35 @@ def _summary(facts: Mapping[str, Any], holes: pd.DataFrame, targets: pd.DataFram
             )
     if facts.get("rig_time"):
         lines += _rig_time_lines(facts["rig_time"], holes)
+    if trenches is not None and len(trenches):
+        lines += _trench_lines(facts["body_trenches"], trenches)
     return "\n".join(lines) + "\n"
+
+
+def _trench_lines(record: Mapping[str, Any], trenches: pd.DataFrame) -> list[str]:
+    """The summary's section on the deposit-body trenches."""
+
+    lines = [
+        "",
+        "## Deposit-body trenches (NOT TARGETS)",
+        "",
+        record["rule"],
+        "",
+        *(f"- **{name}**: {rule}" for name, rule in record["classes"].items()),
+        "",
+        "| Trench | Body (leading model, Bayes factor) | Hole through it | Metres across the body "
+        "| Value of information, USD M | Cost, USD k | Class |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for row in trenches.itertuples():
+        hole = row.body_hole if isinstance(row.body_hole, str) and row.body_hole else "none"
+        lines.append(
+            f"| {row.trench_id} | {row.body_id} ({row.body_model_label}, "
+            f"{_number(row.body_bayes_factor):.3g}) | {hole} | {_number(row.body_m):.0f} | "
+            f"{_millions(row.value_of_information_usd)} | {_thousands(row.trench_cost_usd)} | "
+            f"{row.trench_class} |"
+        )
+    return lines
 
 
 def _rate_lines(facts: Mapping[str, Any], holes: pd.DataFrame) -> list[str]:
@@ -704,9 +740,16 @@ def _hole_rig_time(holes: pd.DataFrame) -> pd.DataFrame:
 
 
 def write_hole_values(
-    output: Path, *, holes: pd.DataFrame, targets: pd.DataFrame, facts: Mapping[str, Any]
+    output: Path,
+    *,
+    holes: pd.DataFrame,
+    targets: pd.DataFrame,
+    facts: Mapping[str, Any],
+    trenches: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
-    """Write the tables, facts and summary into ``output``; return what the run records."""
+    """Write the tables, facts and summary into ``output``; return what the run records.
+    ``trenches`` are the deposit-body trenches valued by their bodies, None where the drill
+    calculation proposed none."""
 
     from mining_pipeline.strict_json import dump_json, finite_or_none
 
@@ -719,12 +762,15 @@ def write_hole_values(
             (HOLE_RIG_TIME, _hole_rig_time(holes)),
             (RIG_RATES, pd.DataFrame(rig_time["holes_measured"])),
         ]
+    if trenches is not None:
+        tables.append((TRENCHES, trenches))
     for name, frame in tables:
         atomic_bytes(output / name, frame.to_csv(index=False, lineterminator="\n").encode("utf-8"))
     record = {
         **facts,
         "holes": holes.to_dict("records"),
         "targets": targets.to_dict("records"),
+        **({"trenches": trenches.to_dict("records")} if trenches is not None else {}),
         "alternatives": ALTERNATIVES,
         "qualification": qualification(facts),
     }
@@ -732,7 +778,7 @@ def write_hole_values(
         output / FACTS,
         dump_json(finite_or_none(json.loads(json.dumps(record, default=_plain)))).encode("utf-8"),
     )
-    atomic_bytes(output / SUMMARY, _summary(facts, holes, targets).encode("utf-8"))
+    atomic_bytes(output / SUMMARY, _summary(facts, holes, targets, trenches).encode("utf-8"))
     counts = holes["hole_class"].value_counts().to_dict() if len(holes) else {}
     return {
         "status": facts["status"],
@@ -761,10 +807,28 @@ def write_hole_values(
             FACTS,
             SUMMARY,
             *([HOLE_RIG_TIME, RIG_RATES] if rig_time else []),
+            *([TRENCHES] if trenches is not None else []),
         ],
         "basis": facts.get("basis"),
         "qualification": qualification(facts),
         **({"rig_time": _rig_time_result(rig_time)} if rig_time else {}),
+        **(
+            {
+                "trenches": [
+                    {
+                        "trench": row["trench_id"],
+                        "body": row["body_id"],
+                        "class": row["trench_class"],
+                        "value_of_information_usd_m": round(
+                            row["value_of_information_usd"] / 1e6, 3
+                        ),
+                    }
+                    for row in trenches.to_dict("records")
+                ]
+            }
+            if trenches is not None
+            else {}
+        ),
     }
 
 
@@ -797,12 +861,14 @@ class HoleValues:
     """A finished ``drilling.hole-value`` run: its id, the drill run it valued, every candidate
     hole's row (``Hole_Values.csv``) and its facts (``Hole_Value_Facts.json``), whose ``basis``
     says what the values rest on and whose ``status`` whether the economic inputs are
-    confirmed."""
+    confirmed; ``trenches`` its deposit-body trenches valued by their bodies
+    (``Trench_Values.csv``), None where it valued none."""
 
     run_id: str
     drill_run: str
     holes: pd.DataFrame
     facts: Mapping[str, Any] = field(default_factory=dict)
+    trenches: pd.DataFrame | None = None
 
     def drawn(self, design_ids: Sequence[str]) -> list[str]:
         """Those of ``design_ids`` worth putting in a package: the resource and exploration
@@ -820,4 +886,9 @@ def read_hole_values(folder: Path) -> HoleValues:
     folder, run_id = sheet_package.run_folder(Path(folder), "drilling.hole-value", FACTS)
     facts = json.loads((folder / FACTS).read_text(encoding="utf-8"))
     holes = pd.read_csv(folder / HOLES, dtype={"design_id": str, "hole_id": str})
-    return HoleValues(run_id, str(facts["runs"]["drill_run"]), holes, facts)
+    trenches = (
+        pd.read_csv(folder / TRENCHES, dtype={"trench_id": str, "design_id": str})
+        if (folder / TRENCHES).is_file()
+        else None
+    )
+    return HoleValues(run_id, str(facts["runs"]["drill_run"]), holes, facts, trenches)

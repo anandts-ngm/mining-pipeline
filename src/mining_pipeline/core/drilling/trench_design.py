@@ -10,12 +10,13 @@ plan layer, one value per column (:class:`TrenchLayer`), and the layer is all a 
 needs of the realisations, so it is stored with the run and a finished run can be trenched
 again from it.
 
-Trenches are aimed at three kinds of ground (:class:`TrenchGround`): the target volumes that
+Trenches are aimed at four kinds of ground (:class:`TrenchGround`): the target volumes that
 reach the ground; the near misses and undecided volumes that do (a near miss too shallow for a
-hole is tested here, the owner's decision of 24 November 2026); and the shallow ground that the
-declared surface evidence shares (IP sections, soil anomalies and mapped veins by default),
-where at least two kinds of it argue for a target, whether or not any realisation makes one
-there.
+hole is tested here, the owner's decision of 24 November 2026); the glowing deposit-hypothesis
+bodies that come within reach (``body_trenches``, the owner's request of 1 December 2026); and
+the shallow ground that the declared surface evidence shares (IP sections, soil anomalies and
+mapped veins by default), where at least two kinds of it argue for a target, whether or not any
+realisation makes one there.
 
 Each ground is crossed by lines over a half-turn of azimuths with the directions its own shape
 names added; where its strike is known, from the declared plane, the measured and logged
@@ -34,9 +35,11 @@ would give about the competing interpretations (``information.expected_informati
 measure the holes are chosen on), which is what it would settle. A ground whose best trench
 would settle nothing (an information gain below ``minimum_information_nats``) is considered and
 not proposed, its lines kept in the tables with the reason (the owner's decision of 25 November
-2026). The volume to dig, the channel samples and, where the specification declares prices,
-the cost follow from the plan. Nothing here is drawn at random except the readings the
-information gain samples, from the run's fixed information stream.
+2026); a deposit body's trench is not held to it, since its samples read the body its deposit
+models are about, and only its lines that read the body's own columns are kept. The volume to
+dig, the channel samples and, where the specification declares prices, the cost follow from the
+plan. Nothing here is drawn at random except the readings the information gain samples, from the
+run's fixed information stream.
 """
 
 from __future__ import annotations
@@ -53,6 +56,7 @@ import pandas as pd
 from mining_pipeline.core.drilling.contracts import is_file_safe_hole_id
 from mining_pipeline.core.drilling.planning import _weighted_quantiles, collar_slopes
 from mining_pipeline.core.drilling.trench_grounds import (
+    DEPOSIT_BODY_GROUND,
     GROUND_KINDS,
     NEAR_MISS_GROUND,
     TARGET_GROUND,
@@ -73,8 +77,10 @@ __all__ = [
     "TrenchSearch",
     "design_trenches",
     "dig_plan",
+    "ground_columns",
     "ground_strike",
     "reach_cells",
+    "trench_columns",
 ]
 
 #: Below this depth (1.52 m, 5 ft) a trench a person enters needs no protective system (US OSHA
@@ -403,9 +409,9 @@ TRENCH_BASES = {
     "trench_id_prefix": (
         "The programme trenches across target volumes are named <prefix>-01, -02, ... in "
         "programme order, as designs.search.hole_id_prefix names the holes; a trench across a "
-        "near miss, undecided volume or shared anomaly is named after its ground "
-        "(<prefix>-NM01 tests NM01, <prefix>-SA02 tests SA02), so its id says what kind of "
-        "ground it tests and which."
+        "near miss, undecided volume, deposit-hypothesis body or shared anomaly is named after "
+        "its ground (<prefix>-NM01 tests NM01, <prefix>-DB01 the body of DB01, <prefix>-SA02 "
+        "tests SA02), so its id says what kind of ground it tests and which."
     ),
     "width_m": (
         "Judgement: a trench 1.0 m wide at its floor, wide enough to enter and to log and "
@@ -838,6 +844,8 @@ class _Scorer:
         self.columns_target = layer.targets(np.arange(len(layer.columns))).astype(float)
         self.member = {name: np.isin(np.arange(len(layer.columns)), f.grown)
                        for name, f in footprints.items()}  # fmt: skip
+        #: Each deposit body's own columns, ungrown: a line tests a body only where it reads one.
+        self.own: dict[str, np.ndarray] = {}
 
     def _positions(self, xy: np.ndarray) -> np.ndarray:
         layer = self.layer
@@ -976,6 +984,11 @@ class _Scorer:
             "_line": LineString([dug_start, dug_end]),
             "_bins": _bins(positions, dug, pits),
             "_dug_in_ground": float((exposed * in_ground).sum()),
+            **(
+                {"body_m": float(counts[self.own[ground_id]].sum())}
+                if ground_id in self.own
+                else {}
+            ),
         }
 
     def information(self, bins: list[int]):
@@ -1050,7 +1063,8 @@ def _handling(*, dug: float, stepped: float, pits: int, undug: float, shortened:
 
 
 def _record(ground: TrenchGround, footprint: _Footprint | None, depth_top) -> dict:
-    record = dict.fromkeys(GROUND_COLUMNS)
+    columns = ground_columns([ground])
+    record = dict.fromkeys(columns)
     record.update(
         {
             "ground_id": ground.ground_id,
@@ -1066,7 +1080,7 @@ def _record(ground: TrenchGround, footprint: _Footprint | None, depth_top) -> di
             "depth_top_m": depth_top,
         }
     )
-    record.update({k: v for k, v in ground.record.items() if k in GROUND_COLUMNS})
+    record.update({k: v for k, v in ground.record.items() if k in columns})
     if footprint is not None and record.get("centroid_easting") is None:
         record["centroid_easting"] = float(footprint.centroid[0])
         record["centroid_northing"] = float(footprint.centroid[1])
@@ -1116,6 +1130,12 @@ def design_trenches(
         information_seed,
         information_samples,
     )
+    every = np.arange(len(layer.columns))
+    scorer.own = {
+        g.ground_id: np.isin(every, g.columns)
+        for g in grounds
+        if g.kind == DEPOSIT_BODY_GROUND and len(g.columns)
+    }
     rows, records = [], []
     for ground in grounds:
         footprint = footprints.get(ground.ground_id)
@@ -1136,7 +1156,7 @@ def design_trenches(
         record["strike_source"] = source
         record["strike_record"] = json.dumps(strike_record, default=_plain) if strike_record else ""
         azimuths = _azimuths(ground, footprint, layer, strike, search)
-        found = []
+        found: list[dict[str, Any]] = []
         for azimuth, words, start, end, inside, offset in _lines(footprint, azimuths, search, cell):
             record["candidates"] += 1
             scored = scorer.score(start, end, ground.ground_id)
@@ -1158,10 +1178,13 @@ def design_trenches(
                     "footprint_m": inside,
                     "_offset": offset,
                     **scored,
+                    **_body_fields(ground, scored),
                 }
             )
-        record["feasible"] = len(found)
-        kept = _options(found, search, cell, scorer)
+        body = ground.kind == DEPOSIT_BODY_GROUND
+        reads = [row for row in found if row["body_m"] > 0] if body else found
+        record["feasible"] = len(reads)
+        kept = _options(reads, search, cell, scorer, body=body)
         for rank, row in enumerate(kept, start=1):
             row["option_rank"] = rank
             row["design_id"] = f"{ground.ground_id}-TR{rank:02d}"
@@ -1170,7 +1193,11 @@ def design_trenches(
             record["status"] = "trenched"
         elif found:
             record["status"] = "no feasible trench"
-            record["reason"] = "no feasible line exposes the ground"
+            record["reason"] = (
+                "no feasible line reads the body's own columns"
+                if body
+                else "no feasible line exposes the ground"
+            )
         else:
             record["status"] = "no feasible trench"
             record["reason"] = _infeasible_reason(record, search)
@@ -1192,20 +1219,66 @@ def _rank_key(row: dict):
     return (-round(row["information_gain_nats"], 4), *_screen_key(row))
 
 
-def _options(found: list[dict], search: TrenchSearch, cell: float, scorer: _Scorer) -> list[dict]:
+def _body_screen_key(row: dict):
+    return (-round(row["body_m"], 1), *_screen_key(row))
+
+
+def _body_rank_key(row: dict):
+    return (-round(row["information_gain_nats"], 4), *_body_screen_key(row))
+
+
+def _body_fields(ground: TrenchGround, scored: dict) -> dict:
+    """A deposit-body line's body columns: the body its ground is, and whether it reads it."""
+
+    if ground.kind != DEPOSIT_BODY_GROUND:
+        return {}
+    from mining_pipeline.core.drilling.body_trenches import BODY_TRENCH_FIELDS
+
+    fields = {key: ground.record.get(key) for key in BODY_TRENCH_FIELDS}
+    return fields | {
+        "body_m": scored["body_m"],
+        "body_crossing_share": 1.0 if scored["body_m"] > 0 else 0.0,
+    }
+
+
+def trench_columns(rows) -> list[str]:
+    """The columns of ``Trench_Designs.csv``: every trench's, and the body columns where a
+    deposit-body trench is among ``rows``."""
+
+    from mining_pipeline.core.drilling.body_trenches import BODY_TRENCH_FIELDS
+
+    body = any(row.get("ground_kind") == DEPOSIT_BODY_GROUND for row in rows)
+    return [*TRENCH_COLUMNS, *(BODY_TRENCH_FIELDS if body else ())]
+
+
+def ground_columns(grounds) -> list[str]:
+    """The columns of ``Trench_Grounds.csv``: every ground's, and the body columns where a
+    deposit-body ground is among ``grounds``."""
+
+    from mining_pipeline.core.drilling.body_trenches import BODY_GROUND_FIELDS
+
+    body = any(g.kind == DEPOSIT_BODY_GROUND for g in grounds)
+    return [*GROUND_COLUMNS, *(BODY_GROUND_FIELDS if body else ())]
+
+
+def _options(found: list[dict], search: TrenchSearch, cell: float, scorer: _Scorer, *,
+             body: bool = False) -> list[dict]:  # fmt: skip
     """The best distinct lines of a ground: the ``screen_lines`` that cross the most target and
     then the most mean belief scored for the information their samples would give, ranked by
     it, then by expected target metres, mean belief crossed, metres per metre dug and the
     shorter; two lines are one option where they lie within a grid cell of each other
-    everywhere (their Hausdorff distance), since they read the same cells."""
+    everywhere (their Hausdorff distance), since they read the same cells. A deposit body's
+    lines (``body``) are screened first by the metres they expose across its own columns, and
+    ranked by them after the information."""
 
-    screened = sorted(found, key=_screen_key)[: search.screen_lines]
+    screen, rank = (_body_screen_key, _body_rank_key) if body else (_screen_key, _rank_key)
+    screened = sorted(found, key=screen)[: search.screen_lines]
     for row in screened:
         gain = scorer.information(row["_bins"])
         row["information_gain_nats"] = float(gain.nats)
         row["information_gain_se_nats"] = float(gain.standard_error)
     kept: list[dict] = []
-    for row in sorted(screened, key=_rank_key):
+    for row in sorted(screened, key=rank):
         if len(kept) >= search.options_per_region:
             break
         if all(row["_line"].hausdorff_distance(k["_line"]) >= cell for k in kept):
@@ -1229,7 +1302,9 @@ def _programme(rows: list[dict], records: list[dict], grounds, search: TrenchSea
     """The options with the programme marked: the best option of each ground, a ground whose
     best trench is one already chosen sharing it, ranked by the information it would give, then
     expected target metres, and named by the kind of ground it tests. A ground whose best trench
-    would settle nothing (``minimum_information_nats``) is considered and not proposed."""
+    would settle nothing (``minimum_information_nats``) is considered and not proposed, except a
+    deposit body's, whose samples read the body its deposit models are about
+    (``body_trenches.BODY_TRENCH_BASES``)."""
 
     kind_order = {kind: k for k, kind in enumerate(GROUND_KINDS)}
     kinds = {g.ground_id: g.kind for g in grounds}
@@ -1247,7 +1322,8 @@ def _programme(rows: list[dict], records: list[dict], grounds, search: TrenchSea
         if same is not None:
             shared[record["ground_id"]] = same
             continue
-        if row["information_gain_nats"] < search.minimum_information_nats:
+        body = record["ground_kind"] == DEPOSIT_BODY_GROUND
+        if not body and row["information_gain_nats"] < search.minimum_information_nats:
             record["status"] = CONSIDERED
             record["reason"] = _settles_nothing(row, search)
             continue
@@ -1258,7 +1334,8 @@ def _programme(rows: list[dict], records: list[dict], grounds, search: TrenchSea
     for rank, row in enumerate(chosen, start=1):
         row["programme"] = True
         row["programme_rank"] = rank
-        # A near miss or shared anomaly's id already carries its kind's code (NM01, SA01).
+        # A near miss, deposit body or shared anomaly's id already carries its kind's code (NM01,
+        # DB01, SA01).
         if kinds[row["region_id"]] == TARGET_GROUND:
             numbered += 1
             row["trench_id"] = f"{search.trench_id_prefix}-{numbered:02d}"
@@ -1283,10 +1360,8 @@ def _programme(rows: list[dict], records: list[dict], grounds, search: TrenchSea
             if considered
             else _purpose(row, record)
         )
-    table = pd.DataFrame(
-        [{key: row.get(key) for key in TRENCH_COLUMNS} for row in rows],
-        columns=list(TRENCH_COLUMNS),
-    )
+    columns = trench_columns(rows)
+    table = pd.DataFrame([{key: row.get(key) for key in columns} for row in rows], columns=columns)
     if not len(table):
         return table
     rank = pd.to_numeric(table.programme_rank, errors="coerce").fillna(np.inf)
@@ -1344,6 +1419,10 @@ def _purpose(row: dict, record: dict) -> str:
         if strike is not None and np.isfinite(float(strike))
         else f"laid at azimuth {row['azimuth_deg']:.0f} ({row['orientation']}; no strike is known)"
     )
+    if kind == DEPOSIT_BODY_GROUND:
+        from mining_pipeline.core.drilling.body_trenches import body_purpose
+
+        return body_purpose(row, record, across)
     settle = (
         f"it crosses target in {row['crossing_fraction']:.2f} of the plausible models (expected "
         f"{row['expected_target_m']:.1f} m of target) and its channel samples are expected to "

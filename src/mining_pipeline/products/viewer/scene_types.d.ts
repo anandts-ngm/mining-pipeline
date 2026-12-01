@@ -434,8 +434,9 @@ type SceneProposedTrench = {
     drawn: number;
     design_id: string;
     region_id: string;
-    /** What it tests: a target volume, or a near miss or shared surface anomaly, neither a target. */
-    ground_kind: "target" | "near miss" | "shared anomaly";
+    /** What it tests: a target volume, or a near miss, shared surface anomaly or glowing
+        deposit-hypothesis body, none of them a target. */
+    ground_kind: "target" | "near miss" | "shared anomaly" | "deposit body";
     programme_rank: number | null;
     length_m: number | null;
     azimuth_deg: number | null;
@@ -460,6 +461,26 @@ type SceneProposedTrench = {
     /** The kinds of surface evidence that agree over a shared anomaly. */
     families: string[];
     persistence_max_in_reach: number | null;
+    /** A deposit-body trench's body: its id and key in its deposit-hypotheses run, its leading
+        deposit model with that model's Bayes factor against barren ground and band of evidence,
+        its rank in its area, the metres the trench exposes across its own cells, and the
+        deposit-body hole also drilled through it. None on trenches of other grounds. */
+    body_id?: string | null;
+    body_target?: string | null;
+    body_model_label?: string | null;
+    body_bayes_factor?: number | null;
+    body_band?: string | null;
+    body_area_rank?: number | null;
+    body_area_ranked?: number | null;
+    body_m?: number | null;
+    body_hole?: string | null;
+    /** How a hole-value run classes a deposit-body trench by what it would tell about its body
+        against its cost; null where none valued it. */
+    trench_class?: "exploration trench" | "not worth digging" | "not costed" | null;
+    value_of_information_usd?: number | null;
+    net_value_of_information_usd?: number | null;
+    value_run?: string | null;
+    base_rate?: "low" | "high" | null;
     /** The channel as its design states it (proposed_trenches.dimensions): dug to ``depth_m``,
         its floor ``floor_width_m`` wide and its walls sloped ``wall_slope_h_per_v``, so
         ``top_width_m`` at the ground; each pit ``pit_width_m`` square and ``pit_depth_m`` deep.

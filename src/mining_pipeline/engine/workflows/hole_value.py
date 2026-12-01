@@ -22,7 +22,9 @@ A deposit-body hole, which the drill calculation aims through a deposit-hypothes
 glows in the 3-D view (``body_holes``), is valued on either basis by that body alone, as the
 targets basis values a hole's information about a body: the calculation's realisations value its
 target volumes, which such a hole is not aimed at. Its share meeting the body is the share of its
-deviated paths that run the minimum target metres through the body's own cells.
+deviated paths that run the minimum target metres through the body's own cells. A deposit-body
+trench the calculation proposes across such a body is valued the same way, by its body, against
+its own cost, and classed as a trench (``hole_value_trenches``, ``Trench_Values.csv``).
 
 Every target is valued with the chance that it holds a deposit at all, at a low and a high
 published base rate (``mine_economics.BASE_RATES``): the holes are valued and classed at both,
@@ -59,6 +61,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.drilling.rig_time import RigTimeSpec
 from mining_pipeline.engine.workflows.hole_value_rig_time import rig_time
+from mining_pipeline.engine.workflows.hole_value_trenches import value_body_trenches
 
 __all__ = ["HoleValueSpec", "candidates", "execute", "source_paths"]
 
@@ -673,13 +676,19 @@ def execute(
     )
     if rigs is not None:
         runs["database_run"] = rigs.run_id
+    rule = Decision(**values.decision_rule())
+    trenches = value_body_trenches(
+        drill, drill_id, compiled=compiled, spec=spec, values=values,
+        hypotheses_run=hypotheses.run_id, rule=rule, log=_mineralised_log(spec),
+        targets_at=lambda rate: _targets(values, rule, _evidence_held(hypotheses), rate),
+    )  # fmt: skip
     if found.empty:
         return _no_hole(
-            Path(output), spec, drill, runs, values, compiled, drilling, decided, unconfirmed, rigs
-        )
+            Path(output), spec, drill, runs, values, compiled, drilling, decided, unconfirmed, rigs,
+            trenches,
+        )  # fmt: skip
     common = _common_facts(spec, runs, values, compiled, drilling, decided, unconfirmed, drill)
     realised = realised_values(drill, drill_id)
-    rule = Decision(**values.decision_rule())
     held = _evidence_held(hypotheses)
     targets = {rate: _targets(values, rule, held, rate) for rate in BASE_RATES}
     tested, crossings = tested_targets(
@@ -739,10 +748,13 @@ def execute(
         ],
         "body_crossings": reading,
         **({"mineralised_log": logged} if logged else {}),
+        **({"body_trenches": trenches[1]} if trenches[1] else {}),
     }
     if rigs is not None:
         holes, facts["rig_time"] = rigs.timed(holes)
-    return product.write_hole_values(Path(output), holes=holes, targets=target_rows, facts=facts)
+    return product.write_hole_values(
+        Path(output), holes=holes, targets=target_rows, facts=facts, trenches=trenches[0]
+    )
 
 
 def _check_body_run(drill: Path, drill_id: str, found: pd.DataFrame, run_id: str) -> None:
@@ -867,11 +879,12 @@ def _common_facts(
     }
 
 
-def _no_hole(output, spec, drill, runs, values, compiled, drilling, decided, unconfirmed, rigs):
+def _no_hole(output, spec, drill, runs, values, compiled, drilling, decided, unconfirmed, rigs,
+             trenches=(None, None)):  # fmt: skip
     """The valuation of a drill calculation that designed no hole: its tables empty with their
     columns, and its facts and summary saying why no hole was designed, so a chain that values
-    every area's holes goes on past an area without one. Measured rig rates are recorded all
-    the same."""
+    every area's holes goes on past an area without one. Measured rig rates and its deposit-body
+    trenches (``trenches``, ``value_body_trenches``'s) are recorded all the same."""
 
     from mining_pipeline.core.drilling.no_hole import why_no_hole
     from mining_pipeline.core.economics.information_value import CLASSES
@@ -888,6 +901,7 @@ def _no_hole(output, spec, drill, runs, values, compiled, drilling, decided, unc
         ],
         "classes": dict(zip(CLASSES, CLASS_RULES, strict=True)),
         "no_hole": {key: why[key] for key in ("statement", "reasons", "regions", "trenches")},
+        **({"body_trenches": trenches[1]} if trenches[1] else {}),
     }
     holes = pd.DataFrame(columns=list(product.HOLE_COLUMNS))
     if rigs is not None:
@@ -897,6 +911,7 @@ def _no_hole(output, spec, drill, runs, values, compiled, drilling, decided, unc
         holes=holes,
         targets=pd.DataFrame(columns=list(product.TARGET_COLUMNS)),
         facts=facts,
+        trenches=trenches[0],
     )
 
 

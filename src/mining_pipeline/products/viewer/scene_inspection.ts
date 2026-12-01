@@ -189,7 +189,13 @@ const SceneInspection = (() => {
 
     // A trench a drill calculation designed: what it tests, how it is laid and dug on the terrain,
     // what it would cost to dig and sample, and what it would settle.
-    const TRENCH_GROUNDS: Record<string, string> = {target: "Target volume {0}", "near miss": "Near miss {0}: not a target", "shared anomaly": "Shared surface anomaly {0}: not a target"};
+    const TRENCH_GROUNDS: Record<string, string> = {target: "Target volume {0}", "near miss": "Near miss {0}: not a target", "shared anomaly": "Shared surface anomaly {0}: not a target",
+        "deposit body": "Deposit body {0}: not a target"};
+    // A deposit-body trench's class, as a hole-value run gives it by what the trench would tell
+    // about its body against its cost; one without a declared trench price cannot be classed.
+    const TRENCH_CLASSES: Record<string, string> = {"exploration trench": "Exploration trench", "not worth digging": "Not worth digging",
+        "not costed": "Not costed: no trench price declared"};
+    const BASE_RATES: Record<string, string> = {low: "The low published base rate", high: "The high published base rate"};
     const STRIKE_SOURCES: Record<string, string> = {"declared plane": "the declared plane", "measured attitudes": "the measured attitudes", "mapped traces": "the mapped traces", "the ground's tabular shape": "the ground's own shape"};
     const EVIDENCE_FAMILIES: Record<string, string> = {"IP sections": "IP sections", "soil anomalies": "Soil anomalies", "mapped veins": "Mapped veins"};
     function trenchDug(t: SceneProposedTrench) {
@@ -202,8 +208,13 @@ const SceneInspection = (() => {
         return parts.join("; ") || say("Unknown");
     }
     function proposedTrenchDetails(t: SceneProposedTrench): Details {
-        const kind = t.ground_kind || "target";
-        const rows: DetailRow[] = [["Tests", format(TRENCH_GROUNDS[kind] || "{0}", t.region_id)]];
+        const kind = t.ground_kind || "target", body = kind === "deposit body";
+        const rows: DetailRow[] = [["Tests", format(TRENCH_GROUNDS[kind] || "{0}", body ? t.body_id ?? t.region_id : t.region_id)]];
+        if (body) {
+            rows.push(["Class", t.trench_class ? say(TRENCH_CLASSES[t.trench_class] ?? t.trench_class) : say("Not classed: no hole-value run")]);
+            if (t.value_run) rows.push(["Value of information", usd(t.value_of_information_usd)], ["Net value", usd(t.net_value_of_information_usd)]);
+            if (t.value_run && t.base_rate) rows.push(["Valued at", say(BASE_RATES[t.base_rate] ?? t.base_rate)]);
+        }
         if (finite(t.programme_rank)) rows.push(["Rank", format("{0} of {1}, by what it would settle", t.programme_rank, t.drawn)]);
         if (t.families?.length) rows.push(["Evidence agreeing", t.families.map(family => say(EVIDENCE_FAMILIES[family] || family)).join("; ")]);
         rows.push(["Length", number(t.length_m, 0, "m")], ["Azimuth", number(t.azimuth_deg, 0, "°")]);
@@ -216,6 +227,7 @@ const SceneInspection = (() => {
         rows.push(["Expected target", format("{0} m, P10–P90 {1}–{2} m", number(t.expected_target_m), number(t.target_m_p10, 0), number(t.target_m_p90, 0))],
             ["Share crossing target", fraction(t.crossing_fraction)], ["Steepest ground", number(t.slope_max_deg, 0, "°")]);
         const runs: DetailRow[] = [["Drill run", t.run], ["Design", t.design_id]];
+        if (body && t.value_run) runs.push(["Hole-value run", t.value_run]);
         // The channel the view cuts, as its design states it; a page written before 30 November
         // 2026 drew the trench as a line and records none.
         const drawn: DetailRow[] = [["Status", say("Planned, not dug")]];
@@ -225,7 +237,22 @@ const SceneInspection = (() => {
             drawn.push(["Drawn", say("Cut into the ground at the design's dimensions, in one colour; a dashed line where nothing is dug")]);
             if (t.source) drawn.push(["Dimensions from", say(t.source)]);
         }
-        return {title: t.id, subtitle: kind === "target" ? "Proposed trench" : "Proposed trench: not a target", rows: [...drawn, ...rows], sections: [{title: "Runs", rows: runs}]};
+        const subtitle = kind === "target" ? "Proposed trench" : body ? "Proposed trench: deposit body, not a target" : "Proposed trench: not a target";
+        return {title: t.id, subtitle, rows: [...drawn, ...rows], sections: [...trenchBodySections(t), {title: "Runs", rows: runs}]};
+    }
+    // The deposit-hypothesis body a deposit-body trench is laid across, named as a deposit-body
+    // hole's details name the body it is aimed through.
+    function trenchBodySections(t: SceneProposedTrench): DetailSection[] {
+        if (t.ground_kind !== "deposit body") return [];
+        const rows: DetailRow[] = [["Body", t.body_id ?? say("Unknown")]];
+        if (finite(t.body_area_rank)) rows.push(["Rank", format("{0} of {1} in its area, by its leading deposit model's Bayes factor against barren ground", t.body_area_rank, t.body_area_ranked ?? "")]);
+        rows.push(["Leading deposit model", t.body_model_label ? say(t.body_model_label) : say("None")],
+            ["Bayes factor against barren ground", number(t.body_bayes_factor, 1)]);
+        if (t.body_band) rows.push(["Evidence (Kass and Raftery, 1995)", say(EVIDENCE_WORDS[t.body_band] ?? t.body_band)]);
+        rows.push(["Across the body", format("{0} m dug or pitted across its own cells", number(t.body_m, 0))]);
+        if (t.body_hole) rows.push(["Deposit-body hole through it", t.body_hole]);
+        rows.push(["Deposit-hypothesis body", t.body_target ?? ""]);
+        return [{title: "Deposit body tested", open: true, rows}];
     }
     function drillDetails(hole: SceneDrillhole, epsg: number | null | undefined): Details {
         if (hole.proposal) return proposalDetails(hole, epsg);
@@ -684,5 +711,5 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit: SceneDeposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return {drillDetails, historicalDetails, bodyDetails, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, TIER_TAGS, TIER_KEYS, install};
+    return {drillDetails, historicalDetails, bodyDetails, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, install};
 })();

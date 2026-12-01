@@ -15,7 +15,8 @@ near-miss, deposit-body and best exploration holes. Their forecasts are made and
 target programme's are (``drill_records``), into the same tables after the target holes, each
 row carrying its ``tier``; ``Hole_Tier_Grounds.csv`` lists every ground considered with what
 became of it, and ``Deposit_Body_Holes.csv`` every body of the linked area. A near miss too
-shallow for a hole is handed to the trench design. The base run alone proposes them, as it alone
+shallow for a hole is handed to the trench design, as is every body the deposit-body holes aim
+at, which it trenches where it comes within reach. The base run alone proposes them, as it alone
 draws the contingent plans: the hold-out, the back-test's plan and the sensitivity variants
 compare target holes. No tier hole enters a contingent plan or the economic layer.
 """
@@ -71,8 +72,9 @@ def hole_tiers(ctx: Context, targets: dict[str, Any], designs: dict[str, Any]) -
     where neither gives one its best exploration holes, written into ``06_designs`` after the
     target programme; returns the run's record of every proposed hole's tier (``hole_tiers``,
     which ``Designs_Summary.json`` and ``Targeting_Run.json`` hold) and the near misses with
-    their cells (``near_misses``, each with ``region_id``, ``cells``, ``status`` and ``holds``),
-    which the trench design takes. ``designs`` is ``drill_targeting.design_programme``'s result,
+    their cells (``near_misses``, each with ``region_id``, ``cells``, ``status`` and ``holds``)
+    and the deposit-hypothesis bodies the deposit-body tier read, each with its row of
+    ``Deposit_Body_Holes.csv`` (``deposit_bodies``), which the trench design takes. ``designs`` is ``drill_targeting.design_programme``'s result,
     whose search, channel, rigs, boundary, cells in reach and existing paths (the drilled and
     context holes a design keeps clear of) the tier holes are searched with."""
 
@@ -125,7 +127,7 @@ def hole_tiers(ctx: Context, targets: dict[str, Any], designs: dict[str, Any]) -
         {"region_id": region_id, "cells": f.cells, "status": f.status, "holds": f.holds}
         for region_id, f in named
     ]
-    return {"hole_tiers": record, "near_misses": near_misses}
+    return {"hole_tiers": record, "near_misses": near_misses, "deposit_bodies": bodies["read"]}
 
 
 def _ground_columns() -> list[str]:

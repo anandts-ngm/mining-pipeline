@@ -227,11 +227,18 @@ def why_no_trench(S: PackageScene) -> dict[str, Any] | None:
             + "."
         )
     elif not regions:
+        aimed = (S.trench_record.get("deposit_bodies") or {}).get("aimed_at") or []
+        bodies = (
+            f", none of the {len(aimed)} glowing deposit-hypothesis bodies a hole aims at comes "
+            "within the trench's reach"
+            if aimed
+            else ""
+        )
         statement = (
             "No trench was designed because the evidence outlines no ground to trench: no group "
             f"of {S.no_hole['minimum_cells']} or more cells reached the persistence bar of "
-            f"{S.no_hole['persistence_threshold']:g}, no near miss reaches the ground and no "
-            "shared surface anomaly was found."
+            f"{S.no_hole['persistence_threshold']:g}, no near miss reaches the ground{bodies} and "
+            "no shared surface anomaly was found."
         )
     else:
         statement = (

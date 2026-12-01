@@ -249,7 +249,7 @@ def execute(
     proposed, proposals = proposed_holes(
         drill_runs, hole_value_runs, epsg=spec.epsg, areas=areas, terrain=terrain
     )
-    planned, planned_runs = planned_trenches.proposed_trenches(drill_runs)
+    planned, planned_runs = planned_trenches.proposed_trenches(drill_runs, hole_value_runs)
     planned_channels, planned_facts = planned_trenches.trench_channels(planned, drawn_ground, areas)
     textured += planned_channels
     trench_channels, channel_facts = _historical_trenches(
