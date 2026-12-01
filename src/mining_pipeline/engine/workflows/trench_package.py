@@ -25,6 +25,7 @@ def execute(
     terrain_run: Path | None = None,
     geology_run: Path | None = None,
     satellite_run: Path | None = None,
+    value_run: Path | None = None,
     settings_base: Path | None = None,
     **parameters: Any,
 ) -> dict[str, Any]:
@@ -36,7 +37,8 @@ def execute(
     serves both packages. ``trenches`` and ``trench_tables`` draw the trenches already dug;
     ``magnetics_run``, ``terrain_run`` and ``geology_run``, sealed runs of the area, add a
     structure sheet around the trenches; ``satellite_run``, a ``remote-sensing.process`` run, lies
-    faded under the plan.
+    faded under the plan; ``value_run``, a ``drilling.hole-value`` run of this run, gives each
+    deposit-body trench its value and class.
     """
 
     from mining_pipeline.engine.workflows.drill_package import draw
@@ -56,6 +58,7 @@ def execute(
         terrain_run=terrain_run,
         geology_run=geology_run,
         satellite_run=satellite_run,
+        value_run=value_run,
         settings_base=settings_base,
         parameters=parameters,
     )

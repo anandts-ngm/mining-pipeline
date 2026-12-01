@@ -206,8 +206,43 @@ def _dug(t: dict) -> list[tuple[float, float]]:
 KIND_WORDS = {
     "target": "target volume",
     "near miss": "near miss, NOT A TARGET",
+    "deposit body": "deposit-hypothesis body, NOT A TARGET",
     "shared anomaly": "shared surface anomaly, NOT A TARGET",
 }
+
+
+def body_words(S: PackageScene, t: dict) -> str:
+    """A deposit-body trench's body, whether a hole tests it too, and its value and class where
+    the package was given the hole-value run that valued it; nothing for another kind."""
+
+    if t["kind"] != "deposit body":
+        return ""
+    row = t["row"]
+    hole = row.get("body_hole")
+    beside = f"also drilled by {hole}" if isinstance(hole, str) and hole else "no hole tests it"
+    text = (
+        f"deposit-hypothesis body {row.get('body_id')} ({row.get('body_model_label')}, Bayes "
+        f"factor {_fmt(row.get('body_bayes_factor'), '.3g')} against barren ground, "
+        f"{row.get('body_band')} evidence; {_fmt(row.get('body_area_rank'), '.0f')} of "
+        f"{_fmt(row.get('body_area_ranked'), '.0f')} in its area), NOT A TARGET; it exposes "
+        f"{_fmt(row.get('body_m'), '.0f')} m across the body; {beside}"
+    )
+    values = getattr(S, "trench_values", None)
+    valued = (
+        values[values["trench_id"].astype(str) == str(row.get("trench_id"))]
+        if values is not None
+        else None
+    )
+    if valued is None or valued.empty:
+        return text + "; not valued: the package was given no hole-value run that valued it"
+    found = valued.iloc[0]
+    cost = _number(found, "trench_cost_usd")
+    return text + (
+        f"; its channel samples' information about the body is worth USD "
+        f"{_number(found, 'value_of_information_usd'):,.0f}"
+        + (f" against a cost of USD {cost:,.0f}" if math.isfinite(cost) else "")
+        + f": {found['trench_class']}"
+    )
 
 
 def plan_handles(D: PackageDrawing) -> list[Any]:
@@ -356,9 +391,15 @@ def trench_package_line(S: PackageScene, wrap) -> list[str]:
         return []
     one = len(names) == 1
     listed = names[0] if one else f"{', '.join(names[:-1])} and {names[-1]}"
+    bodies = [
+        f"{t['name']} across {body_words(S, t)}"
+        for t in S.trench_designs
+        if t["programme"] and t["kind"] == "deposit body"
+    ]
     return [""] + wrap(
         f"TRENCHES: the run's proposed {'trench' if one else 'trenches'} {listed} "
-        f"{'is' if one else 'are'} in the area's trench package, {trench_package_name(S)}.",
+        f"{'is' if one else 'are'} in the area's trench package, {trench_package_name(S)}."
+        + (f" Deposit-body trenches: {'; '.join(bodies)}." if bodies else ""),
         "",
     )
 
@@ -429,8 +470,9 @@ def _wrapper(width: int):
 TRENCH_TABLE_NOTE = (
     "Every trench the drill calculation designed, its programme first, ranked by the information "
     "its channel samples would give; each crosses the near-surface footprint of the ground it "
-    "tests (a target volume, a near miss or a shared surface anomaly; the last two are NOT "
-    "TARGETS) and runs into background at both ends where the ground allows. Expected target "
+    "tests (a target volume, a near miss, a glowing deposit-hypothesis body or a shared surface "
+    "anomaly; all but the first are NOT TARGETS) and runs into background at both ends where the "
+    "ground allows. Expected target "
     "metres are over the calculation's plausible models, with their P10/P50/P90. Volumes are "
     "dug to the trench's reach with sloped walls (an upper bound); a cost is given only where "
     "the specification declares prices. Ends with WGS 84 longitude and latitude in "
@@ -450,8 +492,9 @@ def trench_table(S: PackageScene, stem: str) -> tuple[str, list, list[dict], str
         rows.append(
             {
                 "trench": t["name"] + ("" if t["programme"] else " (option)"),
-                "region": f"{t['region_id']} ({KIND_WORDS.get(t['kind'], t['kind'])}); crosses "
-                f"{_crossed(row)}",
+                "region": f"{t['region_id']} ({KIND_WORDS.get(t['kind'], t['kind'])}"
+                + (f" {row.get('body_id')}" if t["kind"] == "deposit body" else "")
+                + f"); crosses {_crossed(row)}",
                 "azimuth": f"{t['azimuth_grid']:.0f} grid / {t['azimuth_true']:.1f} true / "
                 f"{t['azimuth_magnetic']:.1f} mag; {row['orientation']}"
                 + (f"; strike {strike:.0f} ({row.get('strike_source')})" if math.isfinite(strike) else ""),

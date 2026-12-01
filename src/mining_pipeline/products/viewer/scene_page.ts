@@ -1212,8 +1212,13 @@ function overlayRows(category: string,area: string | null=null){return (S.overla
 // Each trench a row of its own: its tick and a button to its details, the proposed trenches,
 // the dug trenches and the historical ones each under their heading.
 function trenchKind(m: TexturedMesh){const trench=S.textured![m.index].trench!;return trench.proposed?'proposed':trench.historical?'historical':'dug';}
+// A deposit-body trench is named with its tier, and its class where a hole-value run gave one,
+// as a deposit-body hole is, so it is never read as a target trench.
+function trenchTags(p: SceneProposedTrench | undefined){if(p?.ground_kind!=='deposit body')return '';
+ const tier=` <small>${escapeHTML(say(SceneInspection.TIER_TAGS['deposit body']))}</small>`;
+ return p.trench_class?`${tier} <small>${escapeHTML(say(SceneInspection.TRENCH_CLASSES[p.trench_class]??p.trench_class))}</small>`:tier;}
 function trenchRows(area: string | null){const own=textured.filter(m=>isTrench(m)&&(area===null||m.area===area));
- const row=(m: TexturedMesh)=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(m.toggle)}" aria-label="${escapeHTML(m.name)}" ${texturedVisible[m.toggle]?'checked':''}></label> <button type="button" data-inspect="trench:${m.index}">${escapeHTML(m.name)}</button></div>`;
+ const row=(m: TexturedMesh)=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(m.toggle)}" aria-label="${escapeHTML(m.name)}" ${texturedVisible[m.toggle]?'checked':''}></label> <button type="button" data-inspect="trench:${m.index}">${escapeHTML(m.name)}</button>${trenchTags(S.textured![m.index].trench!.proposed)}</div>`;
  return ([['Proposed trenches','proposed'],['Dug trenches','dug'],['Historical trenches','historical']] as const).map(([heading,kind])=>{const members=own.filter(m=>trenchKind(m)===kind);
   return members.length?`<div class="grp">${escapeHTML(say(heading))}</div>`+members.map(row).join(''):'';}).join('');}
 function texturedRows(category: string,area: string | null=null){return (texturedByCategory[category]||[]).filter(t=>area===null||textured[texturedToggles[t][0]].area===area).map(t=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(t)}" ${texturedVisible[t]?'checked':''}> ${escapeHTML(say(textured[texturedToggles[t][0]].group))} (${texturedToggles[t].length})</label></div>`).join('');}

@@ -366,6 +366,75 @@ assert.equal(SceneInspection.shellName({name:'b',deposit:{...body,evidence:'barr
     )
 
 
+def test_a_deposit_body_trench_names_its_body_tier_and_class_in_both_languages(tmp_path):
+    """A trench laid across a glowing deposit-hypothesis body says it is not a target, names the
+    body as a deposit-body hole's details do, and gives the class and value a hole-value run
+    gave it, or that none classed it; switched to Mongolian, every word it shows but its data
+    is translated, and the note on proposed trenches has its entry."""
+
+    from mining_pipeline.products.proposed_trenches import PROPOSED_TRENCH_NOTE
+
+    node = require_node("a deposit-body trench names its body, tier and class")
+    viewer = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer"
+    checks = r"""
+const assert=require('node:assert/strict');
+const trench={id:'BT1TR-DB03',run:'run',drawn:3,design_id:'DB03-TR01',region_id:'DB03',ground_kind:'deposit body',programme_rank:3,
+ length_m:61,azimuth_deg:120,strike_deg:null,strike_source:null,angle_to_strike_deg:null,trench_m:61,stepped_m:0,pits:0,undug_m:0,shortened_m:0,
+ volume_m3:732,samples:41,cost_usd:3050,information_gain_nats:0,information_gain_se_nats:0,expected_target_m:0,target_m_p10:0,target_m_p90:0,
+ crossing_fraction:0,slope_max_deg:9,families:[],persistence_max_in_reach:0,
+ body_id:'IP3D-04',body_target:'bkh-ip-3d-bt-1a-r1 IP3D-04',body_model_label:'Greisen Sn-W',body_bayes_factor:22.503,body_band:'strong',
+ body_area_rank:1,body_area_ranked:20,body_m:25,body_hole:null,
+ trench_class:'exploration trench',value_of_information_usd:41250.4,net_value_of_information_usd:38200.4,value_run:'values',base_rate:'low'};
+const details=SceneInspection.proposedTrenchDetails(trench),rows=Object.fromEntries(details.rows);
+assert.equal(details.subtitle,'Proposed trench: deposit body, not a target');
+assert.equal(rows.Tests,'Deposit body IP3D-04: not a target');
+assert.equal(rows.Class,'Exploration trench');
+assert.equal(rows['Value of information'],'USD 41,250');
+assert.equal(rows['Net value'],'USD 38,200');
+assert.equal(rows['Valued at'],'The low published base rate');
+const body=Object.fromEntries(details.sections.find(s=>s.title==='Deposit body tested').rows);
+assert.equal(body.Body,'IP3D-04');
+assert.equal(body['Leading deposit model'],'Greisen Sn-W');
+assert.equal(body['Bayes factor against barren ground'],'22.5');
+assert.equal(body.Rank,"1 of 20 in its area, by its leading deposit model's Bayes factor against barren ground");
+assert.equal(body['Across the body'],'25 m dug or pitted across its own cells');
+assert.ok(!Object.hasOwn(body,'Deposit-body hole through it'));
+assert.equal(Object.fromEntries(details.sections.find(s=>s.title==='Runs').rows)['Hole-value run'],'values');
+// Unvalued, it says no hole-value run classed it; drilled too, it names the hole.
+const plain=SceneInspection.proposedTrenchDetails({...trench,trench_class:null,value_run:null,body_hole:'BT1DH-DB01'});
+assert.equal(Object.fromEntries(plain.rows).Class,'Not classed: no hole-value run');
+assert.ok(!Object.hasOwn(Object.fromEntries(plain.rows),'Value of information'));
+assert.equal(Object.fromEntries(plain.sections[0].rows)['Deposit-body hole through it'],'BT1DH-DB01');
+assert.equal(SceneInspection.TRENCH_CLASSES['not costed'],'Not costed: no trench price declared');
+// A trench of any other ground keeps its details as before.
+assert.equal(SceneInspection.proposedTrenchDetails({...trench,ground_kind:'near miss',region_id:'NM01'}).sections.length,1);
+// In Mongolian only the data stay as recorded.
+SceneI18n.set('mn');
+const data=new Set(['BT1TR-DB03','DB03-TR01','run','values','IP3D-04','BT1DH-DB01','bkh-ip-3d-bt-1a-r1 IP3D-04','Greisen Sn-W']);
+const english=/[A-Za-z]{3,}/;
+// The inspector says a details' title, subtitle, section titles and row labels as it draws them;
+// the values come already said.
+const said=rows=>rows.flatMap(([label,text])=>[SceneI18n.t(label),text]);
+const shown=d=>[d.title,SceneI18n.t(d.subtitle),...said(d.rows),...d.sections.flatMap(s=>[SceneI18n.t(s.title),...said(s.rows)])];
+for(const item of [SceneInspection.proposedTrenchDetails(trench),SceneInspection.proposedTrenchDetails({...trench,trench_class:'not worth digging',base_rate:'high'}),
+ SceneInspection.proposedTrenchDetails({...trench,trench_class:'not costed'}),SceneInspection.proposedTrenchDetails({...trench,trench_class:null,value_run:null,body_hole:'BT1DH-DB01'})])
+ for(const text of shown(item)){const rest=String(text).split(/(BT1TR-DB03|DB03-TR01|bkh-ip-3d-bt-1a-r1 IP3D-04|IP3D-04|BT1DH-DB01|Greisen Sn-W|USD)/).filter(part=>!data.has(part)&&part!=='USD').join(' ');
+  assert.ok(!english.test(rest),`left in English: ${text}`);}
+assert.notEqual(SceneI18n.t(NOTE),NOTE,'the note on proposed trenches has no Mongolian');
+"""
+    note = f"const NOTE={json.dumps(PROPOSED_TRENCH_NOTE)};\n"
+    run_node(
+        node,
+        tmp_path,
+        (viewer / "scene_i18n.js").read_text(encoding="utf8")
+        + (viewer / "scene_inspection.js").read_text(encoding="utf8")
+        + note
+        + checks,
+        name="body_trench.cjs",
+        timeout=20,
+    )
+
+
 def test_feature_details_preserve_nondetects_and_detected_zero(tmp_path):
     node = require_node("feature details preserve nondetects and detected zero")
     source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_inspection.js"

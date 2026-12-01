@@ -6,8 +6,9 @@ of its deposit types where the holes falsify the leading ones (``drill_falsifica
 designs, which read the hold-out and repeat the test's verdict, the near-miss holes beside
 the target holes or in their place, the deposit-body holes through the deposit-hypothesis
 bodies that glow and the best exploration holes where neither target volumes nor near
-misses give one (``drill_tiers``), the trenches over the target volumes, the near misses and the shared surface
-anomalies that reach the ground (``drill_trenches``), the contingent plans over the target holes
+misses give one (``drill_tiers``), the trenches over the target volumes, the near misses, the
+glowing deposit-hypothesis bodies and the shared surface anomalies that reach the ground
+(``drill_trenches``), the contingent plans over the target holes
 and the economic layer (``drill_adaptive``, ``drill_economics``) and the surveys that would
 settle the ground that came close (``drill_surveys``), and the sensitivity variants
 (``drill_holdout``). A run asks for some of them (``stages``); a run without designs designs
@@ -168,8 +169,10 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
             tiers = hole_tiers(ctx, targets, designs)
             result["hole_tiers"] = tiers["hole_tiers"]
             # The trenches follow the tiers, which hand them the near misses too shallow for a
-            # hole; on the base run alone.
-            trenches = trench_programme(ctx, targets, designs, tiers["near_misses"])
+            # hole and the glowing deposit-hypothesis bodies; on the base run alone.
+            trenches = trench_programme(
+                ctx, targets, designs, tiers["near_misses"], tiers["deposit_bodies"]
+            )
             result["trenches"] = trenches["programme"].to_dict("records")
             result["trench_record"] = trenches["trenches"]
             # The contingent plans re-weight the base run's realisations; a sensitivity

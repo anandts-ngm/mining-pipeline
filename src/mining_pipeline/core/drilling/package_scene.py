@@ -240,8 +240,10 @@ class PackageScene:
     near_miss: dict[str, Any]
     undecided: list[dict[str, Any]]
     hole_values: pd.DataFrame | None
-    #: The facts of the hole-value run (``Hole_Value_Facts.json``), where one was given.
+    #: The facts of the hole-value run (``Hole_Value_Facts.json``), where one was given, and its
+    #: deposit-body trenches valued by their bodies (``Trench_Values.csv``), where it valued any.
     hole_value_facts: dict[str, Any] | None
+    trench_values: pd.DataFrame | None = None
     #: The run's contingent plans and economics record (``package_plans.read_plans``).
     plans: RunPlans
 

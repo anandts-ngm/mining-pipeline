@@ -341,8 +341,9 @@ def test_the_trench_package_is_an_operation_beside_the_drill_package():
 
     drill, trench = operation_spec("drilling.package"), operation_spec("drilling.trench-package")
     assert OPERATION_IDS.index(trench.id) == OPERATION_IDS.index(drill.id) + 1
-    # One invocation serves both packages, less the runs only holes read.
-    assert set(trench.input_keys) == set(drill.input_keys) - {"compare_run", "value_run"}
+    # One invocation serves both packages, less the run only holes read; the hole-value run gives
+    # the deposit-body trenches their value and class.
+    assert set(trench.input_keys) == set(drill.input_keys) - {"compare_run"}
     assert trench.native_keys == drill.native_keys
     seeds = ["mining_pipeline.engine.workflows.operations", trench.module]
     covered = {record.module for record in static_dependency_records(seeds)}

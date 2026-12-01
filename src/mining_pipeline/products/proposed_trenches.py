@@ -42,8 +42,11 @@ PROPOSED_TRENCH_NOTE = (
     "Proposed trenches are the programme trenches the drill calculations designed, one for each "
     "ground that reaches the surface: a target volume, a near miss (its id carries NM; ground "
     "that came near a target without becoming one, a near miss too shallow for a hole among "
-    "them) or a shared surface anomaly (SA; shallow ground where at least two kinds of surface "
-    "evidence argue for a target). Near misses and shared anomalies are not targets. Each is laid "
+    "them), a shared surface anomaly (SA; shallow ground where at least two kinds of surface "
+    "evidence argue for a target) or a deposit-hypothesis body that glows and comes within a "
+    "trench's depth of the ground (DB; its leading deposit model's Bayes factor against barren "
+    "ground at least 3, trenched whether or not a hole is also proposed through it). Near "
+    "misses, shared anomalies and deposit bodies are not targets. Each is laid "
     "as a straight line across the strike of the structure near it where one is known, and dug "
     "as the terrain allows: a trench on gentle ground, a stepped trench on steeper ground, pits "
     "where it is too steep for a trench, nothing where it is too steep for pits. The view cuts "
@@ -54,7 +57,10 @@ PROPOSED_TRENCH_NOTE = (
     "Hiding a trench gives the ground back. The calculation ranks the trenches by what they "
     "would settle, the information their channel samples would give about its competing "
     "interpretations, and its details give each one's dimensions, volume to dig, channel "
-    "samples and, where prices are declared, cost. A planned trench is not a dug one: the blue "
+    "samples and, where prices are declared, cost. A deposit-body trench is proposed for what its "
+    "channel samples would tell about its body's deposit models; where a hole-value run has "
+    "valued it, its details give that value, its cost and its class, as a deposit-body hole's "
+    "do. A planned trench is not a dug one: the blue "
     "channel is a plan, not a logged wall, and its target metres are predictions over the "
     "calculation's plausible models."
 )
@@ -66,6 +72,13 @@ RECORD_COLUMNS = (
     "information_gain_se_nats", "expected_target_m", "target_m_p10", "target_m_p90",
     "crossing_fraction", "slope_max_deg",
 )  # fmt: skip
+#: What a deposit-body trench's details show beside them: its body, from its run, and where a
+#: hole-value run valued it, its value, class and the base rate they are taken at.
+BODY_COLUMNS = (
+    "body_target", "body_id", "body_model_label", "body_bayes_factor", "body_band",
+    "body_area_rank", "body_area_ranked", "body_m", "body_hole",
+)  # fmt: skip
+VALUE_COLUMNS = ("trench_class", "value_of_information_usd", "net_value_of_information_usd")
 #: The stretches of a trench's line dug neither as trench nor by a pit shorter than this are
 #: not drawn dashed: a gap of a few centimetres between a pit and a trench is no stretch.
 UNDUG_MINIMUM_M = 0.5
@@ -158,17 +171,36 @@ def dimensions(row: dict, settings: dict[str, float], source: str) -> dict[str, 
     }
 
 
-def _record(row: dict, ground: dict[str, Any], run_id: str, drawn: int, size: dict) -> dict:
+def _plain(value):
+    if value is None or (isinstance(value, float) and value != value):
+        return None
+    return value.item() if hasattr(value, "item") else value
+
+
+def _body(row: dict, valued: dict | None, values) -> dict[str, Any]:
+    """A deposit-body trench's body and, where a hole-value run valued it (``valued``, its row of
+    ``Trench_Values.csv``, ``values`` the run), its value and class; nothing for another kind."""
+
+    if row.get("ground_kind") != "deposit body":
+        return {}
+    found = {name: _plain(row.get(name)) for name in BODY_COLUMNS}
+    found["body_hole"] = found["body_hole"] or None
+    if valued is None:
+        return found | dict.fromkeys(VALUE_COLUMNS) | {"value_run": None, "base_rate": None}
+    return (
+        found
+        | {name: _plain(valued.get(name)) for name in VALUE_COLUMNS}
+        | {"value_run": values.run_id, "base_rate": values.facts.get("base_rate")}
+    )
+
+
+def _record(row: dict, ground: dict[str, Any], run_id: str, drawn: int, size: dict,
+            body: dict | None = None) -> dict:  # fmt: skip
     """A trench's details as the view shows them: its run's values, NaN as null, the agreeing
-    evidence of a shared anomaly, the persistence of its ground within reach and its channel's
-    dimensions."""
+    evidence of a shared anomaly, the persistence of its ground within reach, its channel's
+    dimensions and, for a deposit-body trench, its body, value and class (``body``)."""
 
-    def plain(value):
-        if value is None or (isinstance(value, float) and value != value):
-            return None
-        return value.item() if hasattr(value, "item") else value
-
-    record = {name: plain(row.get(name)) for name in RECORD_COLUMNS}
+    record = {name: _plain(row.get(name)) for name in RECORD_COLUMNS}
     record["ground_kind"] = record["ground_kind"] or "target"
     families = ground.get("families")
     return {
@@ -176,10 +208,11 @@ def _record(row: dict, ground: dict[str, Any], run_id: str, drawn: int, size: di
         "run": run_id,
         "drawn": drawn,
         **record,
+        **(body or {}),
         "families": [f for f in str(families).split("; ") if f]
         if isinstance(families, str)
         else [],
-        "persistence_max_in_reach": plain(ground.get("persistence_max_in_reach")),
+        "persistence_max_in_reach": _plain(ground.get("persistence_max_in_reach")),
         **{
             key: (round(value, 3) if isinstance(value, float) else value)
             for key, value in size.items()
@@ -197,24 +230,38 @@ def _chainages(value: Any) -> list | None:
 
 
 def proposed_trenches(
-    drill_runs: Sequence[Path],
+    drill_runs: Sequence[Path], hole_value_runs: Sequence[Path] = ()
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The programme trenches of every run in ``drill_runs`` (scientific folders of
     ``drilling.calculate`` runs), each with its line, colour, dug pieces, pits, dimensions and
-    values, and what each run drew.
+    values, and what each run drew. A deposit-body trench carries its body and, where one of
+    ``hole_value_runs`` values its drill run's trenches (``Trench_Values.csv``), its value and
+    class.
 
     Two runs whose trenches share an id are told apart by their run's id beside it."""
 
     from shapely.geometry import LineString
 
     from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.hole_value import read_hole_values
     from mining_pipeline.products.sheet_package import run_folder
 
     colour = list(color_ramps.hex_to_rgb(color_ramps.PROPOSED_TRENCH_COLOUR))
+    valued = {}
+    for item in hole_value_runs:
+        values = read_hole_values(Path(item))
+        if values.trenches is not None:
+            valued[values.drill_run] = values
     trenches: list[dict[str, Any]] = []
     runs: list[dict[str, Any]] = []
     for path in drill_runs:
         folder, run_id = run_folder(Path(path), "drilling.calculate", "Operation_Native_Spec.json")
+        values = valued.get(run_id)
+        rows = (
+            {str(r["trench_id"]): r for r in values.trenches.to_dict("records")}
+            if values is not None and values.trenches is not None
+            else {}
+        )
         programme = _programme(folder / "06_designs")
         grounds = _grounds(folder / "06_designs")
         settings, source = _settings(folder / "06_designs")
@@ -243,8 +290,13 @@ def proposed_trenches(
                     "pits": [float(at) for at in _chainages(row.get("pit_chainages_m")) or []],
                     "dimensions": size,
                     "record": _record(
-                        row, grounds.get(str(row["region_id"]), {}), run_id, len(programme), size
-                    ),
+                        row,
+                        grounds.get(str(row["region_id"]), {}),
+                        run_id,
+                        len(programme),
+                        size,
+                        _body(row, rows.get(str(row["trench_id"])), values),
+                    ),  # fmt: skip
                 }
             )
     ids = Counter(trench["id"] for trench in trenches)

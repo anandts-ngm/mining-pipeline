@@ -9,9 +9,10 @@ trench design needs of them, so the designs stage stores it with the run
 targets stage.
 
 The grounds a trench is aimed at (:class:`TrenchGround`) are the target volumes and the near
-misses and undecided volumes that reach the ground (:func:`cell_grounds`), and the shallow
-ground the declared surface evidence shares (:func:`shared_grounds`). Nothing here is drawn at
-random.
+misses and undecided volumes that reach the ground (:func:`cell_grounds`), the glowing
+deposit-hypothesis bodies that come within reach (``body_trenches.body_grounds``, which reads
+their cells as :func:`cell_grounds` does) and the shallow ground the declared surface evidence
+shares (:func:`shared_grounds`). Nothing here is drawn at random.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from typing import Any
 import numpy as np
 
 __all__ = [
+    "DEPOSIT_BODY_GROUND",
     "GROUND_CODES",
     "GROUND_KINDS",
     "NEAR_MISS_GROUND",
@@ -44,11 +46,17 @@ __all__ = [
 ]
 
 TARGET_GROUND, NEAR_MISS_GROUND, SHARED_GROUND = "target", "near miss", "shared anomaly"
+DEPOSIT_BODY_GROUND = "deposit body"
 #: The kinds of ground a trench is aimed at, in the order they are taken.
-GROUND_KINDS = (TARGET_GROUND, NEAR_MISS_GROUND, SHARED_GROUND)
+GROUND_KINDS = (TARGET_GROUND, NEAR_MISS_GROUND, DEPOSIT_BODY_GROUND, SHARED_GROUND)
 #: The code a programme trench of each kind carries in its id (``<prefix>-NM01``), so a trench's
 #: id says what it tests wherever it is quoted; a target volume's trench is ``<prefix>-01``.
-GROUND_CODES = {TARGET_GROUND: "", NEAR_MISS_GROUND: "NM", SHARED_GROUND: "SA"}
+GROUND_CODES = {
+    TARGET_GROUND: "",
+    NEAR_MISS_GROUND: "NM",
+    DEPOSIT_BODY_GROUND: "DB",
+    SHARED_GROUND: "SA",
+}
 #: The format of the stored layer (``Trench_Layer.npz``).
 LAYER_FORMAT = "1.0.0"
 

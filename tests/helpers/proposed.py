@@ -200,12 +200,13 @@ def with_trenches(
     import json
 
     from mining_pipeline.core.drilling.trench_design import GROUND_COLUMNS, TRENCH_COLUMNS
+    from mining_pipeline.core.drilling.trench_grounds import GROUND_CODES
 
     rows, grounds = [], []
     for rank, trench in enumerate([*ids, ""], start=1):
         programme = bool(trench)
         kind = kinds[rank - 1] if programme and rank <= len(kinds) else "target"
-        region = {"target": "TV", "near miss": "NM", "shared anomaly": "SA"}[kind] + f"{rank:02d}"
+        region = (GROUND_CODES[kind] or "TV") + f"{rank:02d}"
         north = n + 60.0 * (rank - 1) if programme else n + 30.0
         rows.append(
             {

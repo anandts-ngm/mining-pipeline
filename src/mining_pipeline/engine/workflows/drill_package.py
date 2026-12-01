@@ -161,6 +161,7 @@ def draw(
             hole_values=values.holes if values is not None else None,
             hole_value_facts=dict(values.facts) if values is not None else None,
         )
+        scene.trench_values = values.trenches if values is not None else None
         # A file the package read inside another run is that run's output, so the lineage
         # follows the run; the files outside any run are the package's own.
         read = read_files(scene)

@@ -198,6 +198,13 @@ def why_trenched(S: PackageScene, t: dict) -> str:
             parts.append(f"it is too shallow for a hole ({ground.get('reason')})")
         elif isinstance(ground.get("holes"), str) and ground.get("holes"):
             parts.append(f"it is drilled by the near-miss hole {ground['holes']} too")
+    elif t["kind"] == "deposit body":
+        parts.append(
+            f"{region} is the {drill_package_trenches.body_words(S, t)}; "
+            f"{int(_number(record.get('cells_in_reach')))} of its grid cells lie within the "
+            "trench's reach, and the trench is proposed for what its channel samples would tell "
+            "about the body, whatever they tell the calculation's own models"
+        )
     elif t["kind"] == "shared anomaly":
         top = _number(record.get("persistence_max_in_reach"))
         columns = int(_number(record.get("cells_in_reach")))
@@ -267,6 +274,7 @@ def why_trenched(S: PackageScene, t: dict) -> str:
 KINDS = {
     "target": "",
     "near miss": "near miss, NOT A TARGET: ",
+    "deposit body": "deposit-hypothesis body, NOT A TARGET: ",
     "shared anomaly": "shared surface anomaly, NOT A TARGET: ",
 }
 
@@ -311,9 +319,10 @@ def programme_lines(S: PackageScene) -> list[str]:
         "",
         *_wrap(
             "TRENCH PROGRAMME (the drill calculation's trench designs: the best trench across each "
-            "ground that reaches the surface - a target volume, a near miss or a shared surface "
-            "anomaly - ranked by what each would settle, the information its channel samples "
-            "would give about the competing interpretations)",
+            "ground that reaches the surface - a target volume, a near miss, a glowing "
+            "deposit-hypothesis body or a shared surface anomaly - ranked by what each would "
+            "settle, the information its channel samples would give about the competing "
+            "interpretations)",
             "",
         ),
     ]

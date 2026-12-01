@@ -2,7 +2,9 @@
 
 The trenches are designed after the holes and their tiers, on the base run's realisations: the
 target volumes that reach the ground, the near misses and undecided volumes that do (a near miss
-too shallow for a hole is trenched, the owner's decision of 24 November 2026), and the shallow
+too shallow for a hole is trenched, the owner's decision of 24 November 2026), the
+deposit-hypothesis bodies the deposit-body holes aim at that come within reach
+(``core.drilling.body_trenches``, the owner's request of 1 December 2026), and the shallow
 ground the declared surface evidence shares. What a trench reads of the realisations is a plan
 layer, which is written with the run (``Trench_Layer.npz``, with the cell grounds and the run's
 logging channel), so a finished run can be trenched again from it without its targets stage
@@ -88,12 +90,16 @@ def trench_programme(
     targets: dict[str, Any],
     designs: dict[str, Any],
     near_misses: list[dict[str, Any]],
+    bodies=(),
 ) -> dict[str, Any]:
-    """Design the base run's trenches over its target ``regions`` and ``near_misses`` (from
-    ``drill_tiers.hole_tiers``) and the shared surface anomalies, write them and the layer they
-    were designed on into ``06_designs``, and return the summary ``Designs_Summary.json`` and
-    ``Targeting_Run.json`` record under ``trenches`` with the programme."""
+    """Design the base run's trenches over its target ``regions``, ``near_misses`` and the
+    deposit-hypothesis ``bodies`` the deposit-body holes aim at (from ``drill_tiers.hole_tiers``,
+    each with its row of ``Deposit_Body_Holes.csv``) and the shared surface anomalies, write them
+    and the layer they were designed on into ``06_designs``, and return the summary
+    ``Designs_Summary.json`` and ``Targeting_Run.json`` record under ``trenches`` with the
+    programme."""
 
+    from mining_pipeline.core.drilling.body_trenches import body_grounds
     from mining_pipeline.core.drilling.measured_plane import specified_plane
     from mining_pipeline.core.drilling.planning import region_geometry
     from mining_pipeline.core.drilling.trench_design import TrenchSearch
@@ -124,9 +130,14 @@ def trench_programme(
         kind=TARGET_GROUND,
     )  # fmt: skip
     grounds += cell_grounds(model, layer, designs["depth"], near_misses, kind=NEAR_MISS_GROUND)
+    found, bodies_record = body_grounds(model, layer, designs["depth"], bodies)
+    grounds += found
     channel = designs["channel"]
     save_trench_inputs(out / LAYER_FILE, layer, grounds, channel)
-    return _design(ctx, layer, grounds, channel, search, designs["boundary"], out)
+    return _design(
+        ctx, layer, grounds, channel, search, designs["boundary"], out,
+        bodies=bodies_record if bodies_record["aimed_at"] else None,
+    )  # fmt: skip
 
 
 def retrench(ctx: Context) -> dict[str, Any]:
@@ -136,7 +147,7 @@ def retrench(ctx: Context) -> dict[str, Any]:
     targets stage."""
 
     from mining_pipeline.core.drilling.trench_design import TrenchSearch
-    from mining_pipeline.core.drilling.trench_grounds import load_trench_inputs
+    from mining_pipeline.core.drilling.trench_grounds import DEPOSIT_BODY_GROUND, load_trench_inputs
 
     out = ctx.stage("06_designs")
     path = out / LAYER_FILE
@@ -146,6 +157,9 @@ def retrench(ctx: Context) -> dict[str, Any]:
             "made with this code, given as previous, which stored the layer its trenches read"
         )
     layer, grounds, channel = load_trench_inputs(path)
+    trenched = {
+        g.ground_id: g.record["body_target"] for g in grounds if g.kind == DEPOSIT_BODY_GROUND
+    }
     assert ctx.grid is not None
     if tuple(ctx.grid.shape) != tuple(layer.shape) or not np.allclose(
         np.asarray(ctx.grid.origin, float), layer.origin
@@ -160,7 +174,10 @@ def retrench(ctx: Context) -> dict[str, Any]:
             f"designs.trenches.reach_m is {search.reach_m:g} m: a new reach needs the targets "
             "stage"
         )
-    summary = _design(ctx, layer, grounds, channel, search, _boundary(ctx), out)
+    summary = _design(
+        ctx, layer, grounds, channel, search, _boundary(ctx), out,
+        bodies={"grounds": trenched, "from": "the stored trench layer"} if trenched else None,
+    )  # fmt: skip
     ctx.notes.append(
         "Trenches designed again from the stored trench layer of the earlier run (no targets "
         "stage was run)."
@@ -168,17 +185,29 @@ def retrench(ctx: Context) -> dict[str, Any]:
     return summary
 
 
-def _design(ctx: Context, layer, grounds, channel, search, boundary, out: Path) -> dict:
+def _design(ctx: Context, layer, grounds, channel, search, boundary, out: Path, *,
+            bodies: dict[str, Any] | None = None) -> dict:  # fmt: skip
+    """Design the trenches of ``grounds`` and the shared anomalies, write them and return the
+    summary; ``bodies`` is the deposit-body tier's record, None where no body was aimed at."""
+
+    from mining_pipeline.core.drilling.body_trenches import (
+        BODY_TRENCH_FIELDS,
+        BODY_TRENCH_METHOD,
+    )
     from mining_pipeline.core.drilling.contracts import TrajectorySearch
     from mining_pipeline.core.drilling.trench_design import (
-        GROUND_COLUMNS,
         TRENCH_BASES,
         design_trenches,
+        ground_columns,
     )
-    from mining_pipeline.core.drilling.trench_grounds import shared_grounds
+    from mining_pipeline.core.drilling.trench_grounds import DEPOSIT_BODY_GROUND, shared_grounds
 
     measured, traces = _structures(ctx)
-    taken = np.concatenate([g.columns for g in grounds] + [np.zeros(0, np.int64)])
+    # A body is a deposit model's ground, not the calculation's: a shared anomaly over it is found
+    # as before, and where its best trench is the body's it shares it.
+    taken = np.concatenate(
+        [g.columns for g in grounds if g.kind != DEPOSIT_BODY_GROUND] + [np.zeros(0, np.int64)]
+    )
     shared, shared_record = shared_grounds(
         layer,
         search.shared_evidence,
@@ -208,7 +237,7 @@ def _design(ctx: Context, layer, grounds, channel, search, boundary, out: Path) 
         traces=traces,
     )
     table.to_csv(out / TRENCH_FILES[0], index=False)
-    pd.DataFrame(records, columns=list(GROUND_COLUMNS)).to_csv(out / TRENCH_FILES[2], index=False)
+    pd.DataFrame(records, columns=ground_columns(every)).to_csv(out / TRENCH_FILES[2], index=False)
     files = [TRENCH_FILES[0], TRENCH_FILES[2], LAYER_FILE]
     stale = out / TRENCH_FILES[1]
     if stale.exists():
@@ -239,6 +268,7 @@ def _design(ctx: Context, layer, grounds, channel, search, boundary, out: Path) 
                 "target_m_p90",
                 "expected_target_m_per_m",
                 "regions_crossed",
+                *(field for field in BODY_TRENCH_FIELDS if field in programme),
             ]
         ].to_dict("records"),  # fmt: skip
         "options": int(len(table)),
@@ -250,8 +280,9 @@ def _design(ctx: Context, layer, grounds, channel, search, boundary, out: Path) 
         "region_dilation_cells": dilation,
         "declared_basis": search.basis,
         "basis": TRENCH_BASES,
-        "method": METHOD,
+        "method": METHOD + (BODY_TRENCH_METHOD if bodies is not None else ""),
         "files": files,
+        **({"deposit_bodies": bodies} if bodies is not None else {}),
     }
     summary = _finite(json.loads(json.dumps(summary, default=_plain)))
     _record(ctx, summary)
@@ -329,9 +360,16 @@ def _note(programme: pd.DataFrame, records: list[dict], search) -> str:
             if isinstance(price, int | float) and np.isfinite(price)
             else ", no cost declared"
         )
+        body = (
+            f" (body {row.body_id}, {row.body_model_label}, Bayes factor "
+            f"{row.body_bayes_factor:.3g} against barren ground; NOT A TARGET; it exposes "
+            f"{row.body_m:.0f} m across the body)"
+            if row.ground_kind == "deposit body"
+            else ""
+        )
         parts.append(
-            f"{row.trench_id} across {row.ground_kind} {row.region_id} ({row.length_m:.0f} m at "
-            f"azimuth {row.azimuth_deg:.0f}, {row.slope_handling}; {row.volume_m3:.0f} m3, "
+            f"{row.trench_id} across {row.ground_kind} {row.region_id}{body} ({row.length_m:.0f} "
+            f"m at azimuth {row.azimuth_deg:.0f}, {row.slope_handling}; {row.volume_m3:.0f} m3, "
             f"{row.samples} samples{cost}; {row.information_gain_nats:.3f} nats, expected "
             f"{row.expected_target_m:.1f} m of target, P10-P90 {row.target_m_p10:.0f}-"
             f"{row.target_m_p90:.0f} m)"

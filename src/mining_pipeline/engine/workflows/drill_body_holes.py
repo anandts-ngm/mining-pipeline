@@ -223,6 +223,7 @@ def _none(why: str, **record) -> dict[str, Any]:
         "regions": {},
         "grounds": [],
         "bodies": [],
+        "read": [],
         "record": {**record, "holes": [], "why": why},
     }
 
@@ -241,7 +242,8 @@ def deposit_body_holes(
     from ``first_rank``; ``before`` holds the holes proposed before the tier (target and
     near-miss holes), which may already test a body. Returns the proposed holes, their options
     and predicted outcomes, their grounds as regions (``DB01``, ...), the rows of
-    ``Hole_Tier_Grounds.csv`` and of ``Deposit_Body_Holes.csv``, and the tier's record."""
+    ``Hole_Tier_Grounds.csv`` and of ``Deposit_Body_Holes.csv``, each body read with its row
+    (``read``, which the trench design's deposit-body tier takes), and the tier's record."""
 
     from mining_pipeline.core.drilling.body_holes import BODY_BASES, BODY_RULE, brightest_first
     from mining_pipeline.products.deposit_hypotheses import read_results
@@ -291,6 +293,7 @@ def deposit_body_holes(
         "regions": found["regions"],
         "grounds": found["grounds"],
         "bodies": found["rows"],
+        "read": list(zip(bodies, found["rows"], strict=True)),
         "record": record,
     }
 
