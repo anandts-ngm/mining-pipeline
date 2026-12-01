@@ -21,7 +21,13 @@ import pandas as pd
 from mining_pipeline.core.drilling.backtest import HolePath
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
 from mining_pipeline.core.drilling.positions import HolePosition, position_draws
+from mining_pipeline.core.drilling.source_skill import (
+    source_evidence,
+    source_readings,
+    source_skill,
+)
 from mining_pipeline.core.drilling.target_test import HeldOutHole
+from mining_pipeline.core.interpretation.target_model import SourceReading
 from mining_pipeline.engine.workflows.drill_backtest import backtest, plans_from_blind_model
 from mining_pipeline.engine.workflows.drill_dependence import check_dependent_sources
 from mining_pipeline.engine.workflows.drill_deposit_link import (
@@ -44,6 +50,8 @@ from mining_pipeline.engine.workflows.drill_targeting import (
 )
 
 __all__ = [
+    "BLIND_SKILL_FILE",
+    "HOLDOUT_SKILL_FILE",
     "blind_tests",
     "check_variants",
     "historical_holdout",
@@ -51,6 +59,11 @@ __all__ = [
     "sensitivity_runs",
     "variant_context",
 ]
+
+#: Each source's skill on its own in the historical hold-out and the blind tests
+#: (``core.drilling.source_skill``), beside their summaries in ``07_holdout``.
+HOLDOUT_SKILL_FILE = "Historical_Holdout_Source_Skill.csv"
+BLIND_SKILL_FILE = "Blind_Test_Source_Skill.csv"
 
 
 def _path_cells(ctx: Context, position: HolePosition, depths, draws: int, rng):
@@ -74,9 +87,11 @@ def blind_tests(ctx, holes: HoleEvidence, shared: SharedEvidence) -> dict[str, A
     then all of them are predicted from one model built without any of them, as if none had
     been drilled, which asks whether a campaign's results could have been foreseen from what
     was known before it. The pooled skill ranks every measured bin of every blind hole by its
-    forecast target fraction (``validation.holdout_metrics``). A declared ``holdout.backtest``
-    then orders the holes predicted together as that model would have drilled them
-    (``drill_backtest``), on the model and the paths their forecasts were frozen on.
+    forecast target fraction (``validation.holdout_metrics``), and each source's own evidence in
+    those bins alone (``source_skill``; ``Blind_Test_Source_Skill.csv`` and ``source_skill`` in
+    the summary). A declared ``holdout.backtest`` then orders the holes predicted together as
+    that model would have drilled them (``drill_backtest``), on the model and the paths their
+    forecasts were frozen on.
     """
 
     from mining_pipeline.core.drilling.validation import holdout_metrics
@@ -86,6 +101,7 @@ def blind_tests(ctx, holes: HoleEvidence, shared: SharedEvidence) -> dict[str, A
     together = bool(spec.get("blind_together", False))
     out = ctx.stage("07_holdout")
     scored = []
+    readings: dict[str, SourceReading | None] = {}
     together_model = None
     if together and names:
         # A back-test that designs the plan reads the blind model's target volumes, so they are
@@ -99,6 +115,7 @@ def blind_tests(ctx, holes: HoleEvidence, shared: SharedEvidence) -> dict[str, A
             label="_blind",
             realisations=None if plans_from_blind_model(ctx.spec) else int(spec["realisations"]),
         )
+        _gather_readings(readings, source_readings(together_model["sources"]))
         for index, hole in enumerate(names):
             scored.append(
                 _score_blind_hole(
@@ -118,6 +135,7 @@ def blind_tests(ctx, holes: HoleEvidence, shared: SharedEvidence) -> dict[str, A
                 label=f"_blind_{hole}",
                 realisations=int(spec["realisations"]),
             )
+            _gather_readings(readings, source_readings(model["sources"]))
             scored.append(_score_blind_hole(ctx, holes, model, hole, rng=rng, out=out))
     bins = pd.concat([table for _, table, _, _ in scored], ignore_index=True) if scored else None
     summary: dict[str, Any] = {
@@ -146,6 +164,13 @@ def blind_tests(ctx, holes: HoleEvidence, shared: SharedEvidence) -> dict[str, A
             )
             summary.update(metrics)
             summary["roc_auc"] = metrics["roc_auc_pooled"]
+            summary["source_skill"] = _source_skill(
+                ctx,
+                measured,
+                measured.observed_target == 1,
+                readings,
+                out=out / BLIND_SKILL_FILE,
+            )
     if spec.get("backtest") is not None:
         found = backtest(
             ctx,
@@ -216,6 +241,32 @@ def _blind_model(
     )
 
 
+def _gather_readings(
+    readings: dict[str, SourceReading | None], found: dict[str, SourceReading | None]
+) -> None:
+    """Add the sources of ``found`` not yet in ``readings``, so a source one model lacks
+    (structure where its only zones were withheld) still has a row in the skill table."""
+
+    for name, reading in found.items():
+        readings.setdefault(name, reading)
+
+
+def _source_skill(ctx, table: pd.DataFrame, mineralised, readings, *, out: Path):
+    """Each source's skill on the scored intervals of ``table``, written to ``out`` and returned
+    as the summary's ``source_skill`` block, with the bootstrap the combined score's has."""
+
+    skill = source_skill(
+        table,
+        mineralised,
+        table.hole_id,
+        readings,
+        draws=int(ctx.spec["holdout"].get("bootstrap_draws", 2000)),
+        seed=ctx.seed,
+    )
+    skill.table.to_csv(out, index=False)
+    return {"file": out.name, **skill.summary}
+
+
 def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out: Path):
     """Freeze a blind model's forecast along a hole, then score it against the hole's record.
 
@@ -226,6 +277,9 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
     the realisations' prediction of its measured bins (``target_test.HeldOutHole``). A
     bin's observed target is whether its analyses reach the specification's outcome level
     (``evidence_sources.outcome_level``), as the calibration counts a mineralised interval.
+    Each bin also carries every source's own evidence there, read with the forecast
+    (``source_skill.source_evidence``; a draw outside the grid commits nothing, as the target
+    fraction counts it).
     """
 
     from mining_pipeline.core.drilling.validation import (
@@ -275,6 +329,7 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
         grades = path_grades(grade.models, path[None], edges)
         forecast = pd.concat([forecast, grades.drop(columns=["from_m", "to_m"])], axis=1)
     forecast.to_csv(out / f"Model_Prognosis_{hole_id}.csv", index=False)
+    evidence = source_evidence(model, blind["sources"], cells, outside_commits_nothing=True)
 
     # Only now the hole's own record: logged class and screened target per bin.
     logged = holes.classes
@@ -340,8 +395,14 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
         scores["observed_target_bins"] = int(np.nansum(observed_target))
     scores["reliability_fits"] = [fit.as_record() for fit in blind["fits"]]
     _json(out / f"Blind_Test_{hole_id}.json", scores)
-    bins = forecast[["hole_id", "from_m", "to_m", "target_fraction"]].assign(
-        observed_target=observed_target
+    bins = pd.concat(
+        [
+            forecast[["hole_id", "from_m", "to_m", "target_fraction"]].assign(
+                observed_target=observed_target
+            ),
+            evidence,
+        ],
+        axis=1,
     )
     held = HeldOutHole.predicted(
         model, cells, observed_target, hole_id=hole_id, test="blind", outside_is_barren=True
@@ -351,7 +412,11 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
 
 
 def holdout_predictions(
-    ctx, holes: HoleEvidence, shared: SharedEvidence, held: list[HeldOutHole] | None = None
+    ctx,
+    holes: HoleEvidence,
+    shared: SharedEvidence,
+    held: list[HeldOutHole] | None = None,
+    readings: dict[str, SourceReading | None] | None = None,
 ) -> pd.DataFrame:
     """Each historical hole's withheld intervals, scored by a model built without that hole.
 
@@ -368,6 +433,12 @@ def holdout_predictions(
     result does not depend on the number of workers. Given ``held``, each fold's realisations'
     prediction of its hole is added to it in hole order (``target_test.HeldOutHole``), for the
     test of the target model against the null.
+
+    Beside the combined score, every source's own evidence at the interval is read from the
+    fold's realisations at the same draws (``source_skill.source_evidence``): its target mass's
+    median and mean over the realisations (``<source>_target_mass_median`` and ``_mean``) and,
+    where it has one, its reading (``<source>_reading``). Given ``readings``, each source's
+    reading is added to it by name, for the skill table.
     """
 
     from concurrent.futures import ThreadPoolExecutor
@@ -408,7 +479,7 @@ def holdout_predictions(
             test="left out",
             outside_is_barren=False,
         )
-        return prediction, pd.DataFrame(
+        scores = pd.DataFrame(
             {
                 "hole_id": hole_id,
                 "from_m": withheld.from_m.to_numpy(float),
@@ -424,6 +495,12 @@ def holdout_predictions(
                 **{f"absence_reliability_{name}": value for name, value in absences.items()},
             }
         )
+        evidence = source_evidence(
+            model["model"], model["sources"], cells, outside_commits_nothing=False
+        )
+        # Only the readings leave the fold: its sources hold their layers, which a fold's
+        # model must not keep alive after it is scored.
+        return prediction, pd.concat([scores, evidence], axis=1), source_readings(model["sources"])
 
     workers = max(1, int(spec.get("workers", 1)))
     jobs = list(enumerate(historical))
@@ -433,8 +510,11 @@ def holdout_predictions(
         with ThreadPoolExecutor(max_workers=workers) as pool:
             found = list(pool.map(fold, jobs))
     if held is not None:
-        held.extend(prediction for prediction, _ in found if prediction is not None)
-    tables = [table for _, table in found]
+        held.extend(prediction for prediction, _, _ in found if prediction is not None)
+    if readings is not None:
+        for _, _, read in found:
+            _gather_readings(readings, read)
+    tables = [table for _, table, _ in found]
     return pd.concat(tables, ignore_index=True) if tables else pd.DataFrame()
 
 
@@ -444,13 +524,16 @@ def historical_holdout(ctx, holes: HoleEvidence, shared: SharedEvidence, *, out:
     ``composites`` counts every withheld interval and ``intervals`` those scored. The
     difference is ``intervals_dropped_outside_grid``, the intervals none of whose position
     draws landed in the grid; ``intervals_with_draws_outside_grid`` counts those with any draw
-    outside it, the dropped ones included.
+    outside it, the dropped ones included. Each source's skill on its own over the same
+    intervals is in ``Historical_Holdout_Source_Skill.csv`` and ``source_skill``
+    (``core.drilling.source_skill``).
     """
 
     from mining_pipeline.core.drilling.validation import holdout_metrics
 
     held: list[HeldOutHole] = []
-    table = holdout_predictions(ctx, holes, shared, held)
+    readings: dict[str, SourceReading | None] = {}
+    table = holdout_predictions(ctx, holes, shared, held, readings)
     table.to_csv(out / "Historical_Holdout.csv", index=False)
     spec = ctx.spec["holdout"]
     inside = table.draws_inside_grid if len(table) else pd.Series(dtype=float)
@@ -480,6 +563,9 @@ def historical_holdout(ctx, holes: HoleEvidence, shared: SharedEvidence, *, out:
         summary.update(metrics)
         summary["roc_auc"] = metrics["roc_auc_pooled"]
         summary["fold_reliabilities"] = fold_reliabilities(table, ctx.spec["targets"]["sources"])
+        summary["source_skill"] = _source_skill(
+            ctx, table, table.mineralised, readings, out=out / HOLDOUT_SKILL_FILE
+        )
     _json(out / "Historical_Holdout_Summary.json", summary)
     return {"summary": summary, "table": table, "held_out": held}
 

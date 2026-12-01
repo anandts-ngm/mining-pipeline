@@ -52,8 +52,10 @@ __all__ = [
     "DepositTypes",
     "PackedTargets",
     "PersistenceRule",
+    "READING_ENDS",
     "RealisationSet",
     "SourceModel",
+    "SourceReading",
     "build_realisations",
     "draw_options",
     "grid_cell_index",
@@ -166,6 +168,42 @@ class ActiveCells:
         return cls(index, (index.size, digest))
 
 
+#: Which end of a source's reading the source takes as favourable to the target; ``either`` for
+#: a source whose options read it both ways (the magnetics' magnetite-bearing core and its
+#: magnetite-destructive halo).
+READING_ENDS = ("higher", "lower", "either")
+
+
+@dataclass(frozen=True, eq=False)
+class SourceReading:
+    """What a source reads at a cell before it turns it into belief, option by option.
+
+    ``options`` holds one entry per option of the source, in its order: a function from flat
+    cell indices to the reading there (NaN where the option reads nothing), or ``None`` for an
+    option that reads nothing anywhere (the magnetics' non-magnetic reading). ``favours`` says
+    which end the source takes as favourable (:data:`READING_ENDS`). A reading is only measured
+    against the drilled intervals (``core.drilling.source_skill``); no belief is built from it.
+    """
+
+    description: str
+    favours: str
+    options: tuple[Callable[[np.ndarray], np.ndarray] | None, ...]
+
+    def __post_init__(self) -> None:
+        if self.favours not in READING_ENDS:
+            raise ValueError(f"a reading favours one of {READING_ENDS}, not {self.favours!r}")
+        object.__setattr__(self, "options", tuple(self.options))
+
+    def at(self, option: int, cells: np.ndarray) -> np.ndarray:
+        """Option ``option``'s reading at the flat ``cells``, as floats, NaN where it has none."""
+
+        cells = np.asarray(cells)
+        read = self.options[option]
+        if read is None:
+            return np.full(cells.shape, np.nan)
+        return np.asarray(read(cells), dtype=float).reshape(cells.shape)
+
+
 @dataclass
 class SourceModel:
     """One independent source and its mutually exclusive plausible options.
@@ -195,6 +233,9 @@ class SourceModel:
     #: a realisation takes the option of the leader's draw in the block its own draw falls in.
     #: The geology's modelled structure follows the geology, so both read one geological model.
     follows: str | None = None
+    #: What each option reads at a cell (:class:`SourceReading`), for measuring the source's
+    #: skill on its own; ``None`` for a source with no reading but its masses.
+    reading: SourceReading | None = None
     _cache: dict[int, BeliefLayer] = field(default_factory=dict, repr=False)
     cache_limit: int = 64
     #: Compact layers by (cell set, option); see :meth:`_hold`.
@@ -214,6 +255,8 @@ class SourceModel:
             raise ValueError(f"{self.name}: one interpretation group per option")
         if not (self.scale >= 0.0 and self.against_scale >= 0.0):
             raise ValueError(f"{self.name}: the discounting scale cannot be negative")
+        if self.reading is not None and len(self.reading.options) != len(self.options):
+            raise ValueError(f"{self.name}: one reading per option")
 
     def layer(self, index: int) -> BeliefLayer:
         option = self.options[index]
