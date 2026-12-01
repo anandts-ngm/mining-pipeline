@@ -57,12 +57,14 @@ from mining_pipeline.core.drilling.package_tiers import (
 from mining_pipeline.core.drilling.package_trenches import drill_view
 from mining_pipeline.products import (
     drill_model_test,
+    drill_package_contingent,
     drill_package_outputs,
     drill_package_trenches,
     package_outputs,
     sheet_package,
 )
 from mining_pipeline.products.drill_backtest_page import backtest_figure, read_backtest
+from mining_pipeline.products.drill_package_contingent import design_stage
 from mining_pipeline.products.drill_package_ip import (
     ip_reading_facts,
     quote_joint_models,
@@ -70,7 +72,6 @@ from mining_pipeline.products.drill_package_ip import (
 )
 from mining_pipeline.products.drill_package_joint import joint_facts, take_joint_models
 from mining_pipeline.products.drill_package_long import long_section_sheets, long_sections
-from mining_pipeline.products.drill_package_outputs import design_stage
 from mining_pipeline.products.drill_package_plan import plan_figure
 from mining_pipeline.products.drill_package_sections import (
     A4L,
@@ -250,7 +251,7 @@ def write_package(
                 "utf-8-sig",
             ),
         }
-    tables.update(drill_package_outputs.plan_tables(S))
+    tables.update(drill_package_contingent.plan_tables(S))
     near = logged_near(S)
     comparison = compare_runs(S, compare_run) if compare_run is not None else None
 
@@ -516,7 +517,7 @@ def _paged(S: PackageScene, d: dict) -> bool:
     trace on the plan and long sections, as the owner asked that a package draw no figure a
     proposed hole does not need (17 November 2026)."""
 
-    return bool(d["programme"] or drill_package_outputs.contingent_role(S, d))
+    return bool(d["programme"] or drill_package_contingent.contingent_role(S, d))
 
 
 def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
@@ -610,7 +611,7 @@ def design_lines(S: PackageScene, d: dict) -> list[str]:
     row, dip = d["row"], d["dip"]
     entry, exit_, metres = d["entry"], d["exit"], d["target_m"]
     value = drill_package_outputs.value_of(d)
-    role = drill_package_outputs.contingent_role(S, d)
+    role = drill_package_contingent.contingent_role(S, d)
     out = [
         "PURPOSE",
         *_wrap(d["purpose"]),
@@ -853,7 +854,7 @@ def programme_lines(S: PackageScene) -> list[str]:
             f"{fmt_q(d['entry'][1:2], '.1f')} m, exit p50 {fmt_q(d['exit'][1:2], '.1f')} m"
             + (f"; {drill_package_outputs.value_brief(value)}" if value else "")
         )
-    out += drill_package_outputs.contingent_plan_lines(S)
+    out += drill_package_contingent.contingent_plan_lines(S)
     out += ["", "PAGES"]
     out += _wrap(
         "Design page for each programme hole; design table; plan; long sections along the IP lines the holes lie by, "

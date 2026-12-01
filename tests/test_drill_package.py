@@ -2005,7 +2005,7 @@ def test_the_package_settings_hold_no_display_smoothing():
 
 
 def test_a_plan_amount_in_the_search_s_units_carries_its_standard_error():
-    from mining_pipeline.products.drill_package_outputs import _plan_amount
+    from mining_pipeline.products.drill_package_contingent import _plan_amount
 
     assert _plan_amount(-0.194, "utility", 0.127) == "-0.19 ± 0.13"
     assert _plan_amount(1.696, "utility") == "1.70"
