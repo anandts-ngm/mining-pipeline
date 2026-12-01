@@ -33,8 +33,10 @@ from mining_pipeline.core.interpretation.volume_stack import BeliefLayer, VoxelG
 __all__ = [
     "ABSENCE_BASIS",
     "ABSENCE_SOURCES",
+    "IP_READING",
     "MAGNETIC_GROUPS",
     "MAGNETIC_HYPOTHESES",
+    "MAGNETIC_READING",
     "GradeEvidence",
     "absence_share",
     "calibrated_sources",
@@ -278,6 +280,19 @@ MAGNETIC_GROUPS = {
 }
 
 
+#: What the IP and magnetic sources read at a cell, as their skill tables name it
+#: (``core.drilling.source_skill``). The IP members hold chargeability ranked within its own line
+#: or chargeability fit (``geophysical_members.within_line_ranks``), not chargeability itself.
+IP_READING = (
+    "chargeability ranked within its own line or chargeability fit (by section area or model "
+    "volume), in (0, 1]"
+)
+MAGNETIC_READING = (
+    "the magnetic model's value: a scalar model's susceptibility or a vector model's "
+    "magnetisation amplitude (SI)"
+)
+
+
 def magnetic_groups(declared: dict[str, Any]) -> tuple[str, ...]:
     """The groups the magnetic source has under the declared prior: the non-magnetic reading's
     only where its prior is above zero (:func:`fixed_sources`)."""
@@ -312,15 +327,31 @@ def magnetic_hypothesis_prior(declared: dict[str, Any]) -> dict[str, float]:
 
 
 def merged_source(name, parts) -> SourceModel:
-    """One source from several groups of options, each group given a share of the prior."""
+    """One source from several groups of options, each group given a share of the prior.
 
-    options, weights, labels, groups = [], [], [], []
+    The groups' readings are one reading: a group without one reads nothing, and groups that
+    take opposite ends as favourable make a reading favouring ``either``."""
+
+    from mining_pipeline.core.interpretation.target_model import SourceReading
+
+    options, weights, labels, groups, readings = [], [], [], [], []
     for source, share, group in parts:
         options.extend(source.options)
         weights.extend(np.asarray(source.option_weights) * share)
         labels.extend(source.option_labels)
         groups.extend([group] * len(source.options))
-    return SourceModel(name, options, np.asarray(weights), labels, option_groups=groups)
+        readings.extend(
+            source.reading.options if source.reading is not None else [None] * len(source.options)
+        )
+    read = [source.reading for source, _, _ in parts if source.reading is not None]
+    reading = None
+    if read:
+        favours = {part.favours for part in read}
+        end = favours.pop() if len(favours) == 1 else "either"
+        reading = SourceReading(read[0].description, end, tuple(readings))
+    return SourceModel(
+        name, options, np.asarray(weights), labels, option_groups=groups, reading=reading
+    )
 
 
 #: Columns of :func:`downhole_favour`'s table, one row per composited interval.
@@ -464,6 +495,7 @@ def fixed_sources(
         geophysical_source,
         halo_values,
         indicator_source,
+        member_readings,
         satellite_source,
         surface_source,
     )
@@ -481,6 +513,7 @@ def fixed_sources(
                 width_fraction=float(ip_spec["width_fraction"]),
                 ranked=True,
                 member_weights=geophysics["ip"].get("member_weights"),
+                reading=IP_READING,
             )
         )
     mag_spec = sources_spec["magnetics"]
@@ -494,6 +527,7 @@ def fixed_sources(
             threshold_percentiles=mag_spec["threshold_percentiles"],
             reliability=float(mag_spec["reliability"]),
             width_fraction=float(mag_spec["width_fraction"]),
+            reading=MAGNETIC_READING,
         )
         halo_spec = mag_spec["halo"]
         halos = [
@@ -506,7 +540,13 @@ def fixed_sources(
             )
             for member in magnetic_members
         ]
-        halo = indicator_source("magnetics", halos, reliability=float(mag_spec["reliability"]))
+        # A halo option reads the magnetic model its halo was drawn from, where low is favourable.
+        halo = indicator_source(
+            "magnetics",
+            halos,
+            reliability=float(mag_spec["reliability"]),
+            reading=member_readings(MAGNETIC_READING, magnetic_members, favours="lower"),
+        )
         prior = magnetic_hypothesis_prior(mag_spec["hypothesis_prior"])
         parts = [
             (direct, prior["direct"], MAGNETIC_GROUPS["direct"]),

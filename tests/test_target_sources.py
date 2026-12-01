@@ -572,3 +572,75 @@ def test_downhole_samples_share_their_mass_between_the_cells_their_draws_reach()
     assert layer.against[first] == pytest.approx(0.8 * (1.0 * 1.0) / 1.5)
     assert layer.target[second] == pytest.approx(0.5 * 0.8)
     assert layer.against[second] == 0.0
+
+
+def test_each_geophysical_option_reads_its_own_member_where_the_member_is_supported():
+    values = np.arange(GRID.count, dtype=float)
+    every = np.ones(GRID.count, bool)
+    members = [
+        GridMember("m1", values, every),
+        GridMember("m2", values * 2, np.arange(GRID.count) % 2 == 0),
+    ]
+    source = geophysical_source(
+        "ip", members, threshold_percentiles=(80, 90), reliability=0.8, width_fraction=0.25,
+        reading="rank",
+    )  # fmt: skip
+    reading = source.reading
+    assert reading is not None and reading.favours == "higher" and len(reading.options) == 4
+    cells = np.array([[3, 4]])
+    # Two brackets of the first member, then two of the second, which does not see cell 3.
+    assert reading.at(1, cells).tolist() == [[3.0, 4.0]]
+    assert np.isnan(reading.at(3, cells)[0, 0]) and reading.at(3, cells)[0, 1] == 8.0
+    unread = geophysical_source(
+        "ip", members, threshold_percentiles=(80,), reliability=0.8, width_fraction=0.25
+    )
+    assert unread.reading is None
+
+
+def test_the_magnetics_read_their_model_under_either_reading_and_favour_either_end():
+    source = _magnetic_source({"direct": 0.25, "halo": 0.25, "non_magnetic": 0.5})
+    reading = source.reading
+    assert reading is not None and reading.favours == "either"
+    values = _magnetic_member().values
+    cells = np.array([0, 500, 999])
+    for index, group in enumerate(source.option_groups or []):
+        found = reading.at(index, cells)
+        if group == "sulphides with no magnetic expression":
+            assert np.isnan(found).all()
+        else:
+            # A halo option reads the susceptibility its halo was drawn from, as a direct one.
+            assert found.tolist() == values[cells].tolist()
+
+
+def test_the_soil_reading_is_its_column_s_chance_at_every_depth_below_ground():
+    ground = np.full((10, 10), 75.0)
+    probability = np.full((10, 10), 0.8)
+    probability[3, 3] = 0.3
+    supported = np.zeros((10, 10), bool)
+    supported[2, 2] = supported[3, 3] = True
+    source = surface_source(
+        "soil", GRID, depth=depth_below_ground(GRID, ground), probability=probability,
+        supported=supported, reliability=0.5, decay_lengths_m=(0, 50),
+    )  # fmt: skip
+    reading = source.reading
+    assert reading is not None and reading.favours == "higher"
+    # The cell centred at 75 m is not below the 75 m ground; column (4, 4) has no estimate.
+    cells = np.ravel_multi_index(([2, 2, 2, 3, 4], [2, 2, 2, 3, 4], [0, 6, 7, 3, 3]), GRID.shape)
+    for option in (0, 1):
+        found = reading.at(option, cells)
+        assert found[[0, 1, 3]] == pytest.approx([0.8, 0.8, 0.3])
+        assert np.isnan(found[[2, 4]]).all()
+
+
+def test_the_structure_reads_the_distance_to_the_nearest_zone_s_plane_out_to_its_reach():
+    zone = _zone([(53, 55, 55), (57, 55, 55)], "trench K-1", attitude=NORTH_SOUTH_VERTICAL)
+    source = structural_source(
+        "structure", GRID, [zone], attitudes=np.zeros((0, 2)), attitude_sd_deg=0.0,
+        reach_m=[30.0], draws=1, reliability=0.5, minimum_half_width_m=5.0,
+    )  # fmt: skip
+    reading = source.reading
+    assert reading is not None and reading.favours == "lower"
+    # The plane runs north through (55, 55, 55): a cell on it, one 10 m across it, one 20 m
+    # along it (within the 30 m reach) and one 40 m along it (10 m beyond the reach).
+    cells = np.ravel_multi_index(([5, 6, 5, 5], [5, 5, 7, 9], [5, 5, 5, 5]), GRID.shape)
+    assert reading.at(0, cells) == pytest.approx([0.0, 10.0, 0.0, 10.0])

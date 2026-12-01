@@ -85,8 +85,11 @@ def test_a_variant_is_scored_on_the_blind_holes_beside_the_base_run():
     assert set(_paired_blind(ctx, None, variant)) == {"blind_roc_auc", "blind_roc_auc_within_hole"}
 
 
-def test_a_held_out_interval_is_scored_on_its_position_draws_inside_the_grid(monkeypatch, tmp_path):
-    import json
+def _one_hole_near_the_edge(monkeypatch, tmp_path, sources=()):
+    """A hold-out of one hole near the grid's edge, its fold's model a stand-in of two
+    realisations over three cells whose sources are ``sources``, each drawing its first option
+    in the first realisation and its last in the second."""
+
     from types import SimpleNamespace
     from typing import Any
 
@@ -95,9 +98,8 @@ def test_a_held_out_interval_is_scored_on_its_position_draws_inside_the_grid(mon
     from mining_pipeline.engine.workflows import drill_holdout
     from mining_pipeline.engine.workflows.drill_targeting import Context
 
-    # One hole near the grid's edge, four position draws per interval: the first interval
-    # always lands in the grid, the second and third in three and one draws of four, and the
-    # last never.
+    # Four position draws per interval: the first interval always lands in the grid, the second
+    # and third in three and one draws of four, and the last never.
     intervals = pd.DataFrame(
         {
             "hole_id": "H1",
@@ -121,8 +123,11 @@ def test_a_held_out_interval_is_scored_on_its_position_draws_inside_the_grid(mon
                 persistence=persistence,
                 target=target,
                 weights=np.array([0.5, 0.5]),
+                below_ground=np.ones(3, bool),
+                draws={source.name: np.array([0, len(source.options) - 1]) for source in sources},
             ),
             "fits": [],
+            "sources": list(sources),
         },
     )
     monkeypatch.setattr(drill_holdout, "_path_cells", lambda *_: cells)
@@ -139,6 +144,15 @@ def test_a_held_out_interval_is_scored_on_its_position_draws_inside_the_grid(mon
     # Stand-ins holding only what the hold-out reads of the holes and the shared evidence.
     holes: Any = SimpleNamespace(positions=lambda: {"H1": None})
     shared: Any = SimpleNamespace(intervals=intervals)
+    return ctx, holes, shared
+
+
+def test_a_held_out_interval_is_scored_on_its_position_draws_inside_the_grid(monkeypatch, tmp_path):
+    import json
+
+    from mining_pipeline.engine.workflows import drill_holdout
+
+    ctx, holes, shared = _one_hole_near_the_edge(monkeypatch, tmp_path)
     table = drill_holdout.holdout_predictions(ctx, holes, shared)
     # A draw outside the grid has no belief: it neither lowers the score nor voids it.
     assert table.belief_without_hole.tolist() == pytest.approx(
@@ -172,3 +186,68 @@ def test_a_held_out_interval_is_scored_on_its_position_draws_inside_the_grid(mon
         "Historical hold-out: 3 of 4 withheld intervals had position draws outside the grid "
         "and are scored on the draws inside it; 1 of them had none inside and is not scored."
     ]
+
+
+def test_each_source_s_own_evidence_is_read_at_the_same_draws_and_ranked_alone(
+    monkeypatch, tmp_path
+):
+    import dataclasses
+    import json
+
+    import pandas as pd
+
+    from mining_pipeline.core.interpretation.target_model import SourceModel, SourceReading
+    from mining_pipeline.core.interpretation.volume_stack import BeliefLayer
+    from mining_pipeline.engine.workflows import drill_holdout
+
+    none = np.zeros(3)
+    # The first option commits 0.2, 0.4 and 0.6 to the three cells and reads 0.1, nothing and
+    # 0.9 there; the second commits and reads nothing. The fold discounts the source by half.
+    source = SourceModel(
+        "ip",
+        [
+            BeliefLayer("a", "ip", "volume", np.array([0.2, 0.4, 0.6]), none),
+            BeliefLayer("b", "ip", "volume", none, none),
+        ],
+        np.ones(2),
+        ["a", "b"],
+        reading=SourceReading(
+            "rank", "higher", (lambda cells: np.array([0.1, np.nan, 0.9])[cells], None)
+        ),
+    )
+    ctx, holes, shared = _one_hole_near_the_edge(
+        monkeypatch, tmp_path, [dataclasses.replace(source, scale=0.5)]
+    )
+    found = drill_holdout.historical_holdout(ctx, holes, shared, out=tmp_path)
+    table = found["table"]
+    # The first realisation's mass over the draws inside the grid, as the belief is read, the
+    # second's nothing; with two realisations the median is their mean.
+    first = 0.5 * np.array([0.2, (0.4 + 0.6 + 0.6) / 3, 0.6, np.nan])
+    for column in ("ip_target_mass_mean", "ip_target_mass_median"):
+        assert table[column].tolist() == pytest.approx(first / 2, nan_ok=True)
+    # Only the first option reads, and only where its draws read something.
+    assert table.ip_reading.tolist() == pytest.approx([0.1, 0.9, 0.9, np.nan], nan_ok=True)
+    written = pd.read_csv(tmp_path / "Historical_Holdout_Source_Skill.csv")
+    (row,) = written.to_dict("records")
+    assert row["source"] == "ip" and row["reading"] == "rank"
+    assert row["intervals"] == 3 and row["mineralised"] == 2
+    assert row["intervals_with_evidence"] == 3 and row["mineralised_with_evidence"] == 2
+    # The mineralised intervals hold 0.05 and 0.15 against the barren one's 0.133; their
+    # readings 0.1 and 0.9 against its 0.9, a tie counting half.
+    assert row["target_mass_roc_auc_pooled"] == pytest.approx(0.5)
+    assert row["reading_roc_auc_pooled"] == pytest.approx(0.25)
+    assert row["reading_ranks_first"] == "higher" and row["intervals_with_reading"] == 3
+    summary = json.loads((tmp_path / "Historical_Holdout_Summary.json").read_text("utf-8"))
+    skill = summary["source_skill"]
+    assert skill["file"] == "Historical_Holdout_Source_Skill.csv"
+    assert skill["bootstrap_seed"] == 1 and skill["bootstrap_draws"] == 20
+    assert set(skill["basis"]) == {
+        "target_mass",
+        "reading",
+        "roc_auc_pooled",
+        "roc_auc_within_hole",
+        "intervals_with_evidence",
+    }
+    (record,) = skill["sources"]
+    assert record["target_mass"]["roc_auc_pooled"] == pytest.approx(0.5)
+    assert record["reading"]["roc_auc_within_hole"] == pytest.approx(0.25)

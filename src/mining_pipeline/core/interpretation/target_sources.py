@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from mining_pipeline.core.interpretation.body_detection import BodyBound
-from mining_pipeline.core.interpretation.target_model import SourceModel
+from mining_pipeline.core.interpretation.target_model import SourceModel, SourceReading
 from mining_pipeline.core.interpretation.volume_stack import (
     BeliefLayer,
     VoxelGrid,
@@ -30,6 +30,7 @@ __all__ = [
     "halo_values",
     "host_rock_source",
     "indicator_source",
+    "member_readings",
     "plane_normal",
     "satellite_source",
     "structural_source",
@@ -74,6 +75,26 @@ def depth_below_ground(grid: VoxelGrid, ground: np.ndarray) -> np.ndarray:
     return (surface[:, :, None] - z[None, None, :]).ravel()
 
 
+def member_readings(
+    description: str, members: Sequence[GridMember], *, favours: str, repeat: int = 1
+) -> SourceReading:
+    """A source's reading when its options read grid members: each member's own values where it
+    is supported, NaN elsewhere, ``repeat`` options in a row reading one member (one per
+    threshold bracket, say)."""
+
+    def read(member: GridMember):
+        def at(cells: np.ndarray) -> np.ndarray:
+            # Indexed before converting, so a member held in single precision is not copied whole.
+            values = np.asarray(member.values).reshape(-1)[cells].astype(float)
+            return np.where(np.asarray(member.supported).reshape(-1)[cells], values, np.nan)
+
+        return at
+
+    return SourceReading(
+        description, favours, tuple(read(member) for member in members for _ in range(repeat))
+    )
+
+
 def _percentile(values, supported, q):
     chosen = np.asarray(values, float)[np.asarray(supported, bool)]
     chosen = chosen[np.isfinite(chosen)]
@@ -93,10 +114,13 @@ def geophysical_source(
     groups: Sequence[str] | None = None,
     ranked: bool = False,
     member_weights: Sequence[float] | None = None,
+    reading: str | None = None,
 ) -> SourceModel:
     """Options are every accepted member at every threshold bracket, equally weighted unless
     ``member_weights`` gives each member's share of the source's prior, which its brackets then
     divide equally (the IP source's two inversions, ``geophysical_members.reading_shares``).
+    Given ``reading``, the members' values are the source's reading under that description
+    (:func:`member_readings`).
 
     The threshold is that member's own percentile of its supported cells, so a member that is
     smoother or rougher is judged against its own distribution. The logistic width is
@@ -170,11 +194,23 @@ def geophysical_source(
         np.asarray(weights),
         labels,
         option_groups=option_groups if groups is not None else None,
+        reading=None
+        if reading is None
+        else member_readings(
+            reading,
+            members,
+            favours="higher" if increasing else "lower",
+            repeat=len(threshold_percentiles),
+        ),
     )
 
 
 def indicator_source(
-    name: str, members: Sequence[GridMember], *, reliability: float
+    name: str,
+    members: Sequence[GridMember],
+    *,
+    reliability: float,
+    reading: SourceReading | None = None,
 ) -> SourceModel:
     """Options are every member whose values already say whether a cell is the target.
 
@@ -189,6 +225,9 @@ def indicator_source(
     then sits exactly on the step and commits half the reliability for the target.
 
     A member with a ``weight`` commits ``reliability * weight`` in each cell instead.
+
+    An indicator is already an interpretation, so the source's ``reading``, one per member, is
+    given by the caller: the values the indicators were made from (a halo's magnetic model).
     """
 
     if not members:
@@ -220,6 +259,7 @@ def indicator_source(
         [make(member) for member in members],
         np.ones(len(members)),
         [member.label for member in members],
+        reading=reading,
     )
 
 
@@ -313,7 +353,8 @@ def surface_source(
     declared element is known below its fence, so an element that does not reach the column
     leaves it open. Whether a surface anomaly says anything about depth is itself uncertain, so
     each decay length is a competing assumption; a length of zero keeps the evidence in the
-    uppermost ground cell only.
+    uppermost ground cell only. The source's reading is that largest chance, the same at every
+    depth of its column.
     """
 
     columns = (-1, grid.shape[0], grid.shape[1])
@@ -331,6 +372,11 @@ def surface_source(
         against=known_below,
         reliability=reliability,
         decay_lengths_m=decay_lengths_m,
+        reading=(
+            "the column's largest chance among the soil elements of exceeding its anomaly "
+            "threshold, carried down the column",
+            np.where(ok, p, np.nan),
+        ),
     )
 
 
@@ -355,7 +401,7 @@ def satellite_source(
     weaker than the area's strongest response rather than absent; a group no sensor observed is
     unknown; and cover or weathering can hide an assemblage over mineralisation. None of these
     says the target is not there, so ground without an anomalous group, observed or not, stays
-    uncommitted.
+    uncommitted. The source's reading is the column's share, NaN where no group is observed.
     """
 
     values = np.asarray(support, float).reshape(grid.shape[0], grid.shape[1])
@@ -368,6 +414,11 @@ def satellite_source(
         against=np.zeros_like(lent),
         reliability=reliability,
         decay_lengths_m=decay_lengths_m,
+        reading=(
+            "the share of the assemblage's mineral groups anomalous at the surface above the "
+            "column, carried down the column",
+            np.where(np.isfinite(values), np.clip(values, 0.0, 1.0), np.nan),
+        ),
     )
 
 
@@ -380,15 +431,27 @@ def _column_source(
     against: np.ndarray,
     reliability: float,
     decay_lengths_m: Sequence[float],
+    reading: tuple[str, np.ndarray],
 ) -> SourceModel:
     """Per-column (nx, ny) masses at the surface, carried down each column with an exponential
-    decay, one option per length; a length of zero keeps them in the uppermost ground cell."""
+    decay, one option per length; a length of zero keeps them in the uppermost ground cell.
+
+    ``reading`` describes and gives the per-column (nx, ny) value the masses were made from
+    (NaN where none was), which every option reads at every cell below ground of the column."""
 
     column_target = np.asarray(target, float)[:, :, None]
     column_against = np.asarray(against, float)[:, :, None]
     d = np.asarray(depth, float).reshape(grid.shape)
     below = d > 0
     top = below & ~np.concatenate((below[:, :, 1:], np.zeros_like(below[:, :, :1])), axis=2)
+    description, column_reading = reading
+    column_values = np.asarray(column_reading, float).reshape(-1)
+
+    def read(cells: np.ndarray) -> np.ndarray:
+        # Flat cells run up one column before the next, so a cell's column is its flat index
+        # divided by the number of cells in a column.
+        cells = np.asarray(cells)
+        return np.where(below.reshape(-1)[cells], column_values[cells // grid.shape[2]], np.nan)
 
     def make(length: float):
         def build():
@@ -412,6 +475,7 @@ def _column_source(
         [make(float(length)) for length in decay_lengths_m],
         np.ones(len(decay_lengths_m)),
         [f"decay {float(length):g} m" for length in decay_lengths_m],
+        reading=SourceReading(description, "higher", tuple(read for _ in decay_lengths_m)),
     )
 
 
@@ -637,7 +701,9 @@ def structural_source(
     the plane, with half the true thickness (at least ``minimum_half_width_m``) plus the zone's
     position uncertainty as the width, tapered to zero at the reach beyond the observed span
     along the plane. A crush zone only ever argues for the target: ground with no mapped zone
-    is uncommitted, not evidence against.
+    is uncommitted, not evidence against. The source's reading is a cell's distance from the
+    nearest zone's plane, the plane ending at the option's reach beyond the observed span (NaN
+    in a draw of no zone).
     """
 
     from mining_pipeline.core.geostatistics import wendland
@@ -686,18 +752,26 @@ def structural_source(
             segments.append(zone.at([first, last]))
         return normals, segments
 
+    def planes(draw: int):
+        """Each zone of this draw with its plane's normal, the centre of its crushed segment,
+        how far that segment runs along the plane either side of the centre, and the zone's
+        half-width across the plane."""
+
+        normals, segments = realised(draw)
+        for zone, normal, (start, end) in zip(present(draw), normals, segments, strict=True):
+            centre = (start + end) / 2.0
+            span = end - start
+            across_span = float(span @ normal)
+            width = max(abs(across_span) / 2.0, minimum_half_width_m) + zone.position_sd_m
+            # How far the observed span itself runs along the plane: the zone is known
+            # there, and the reach is counted beyond it.
+            in_plane = float(np.linalg.norm(span - across_span * normal)) / 2.0
+            yield zone, normal, centre, in_plane, width
+
     def make(reach: float, draw: int):
         def build():
-            normals, segments = realised(draw)
             support = np.zeros(grid.count)
-            for zone, normal, (start, end) in zip(present(draw), normals, segments, strict=True):
-                centre = (start + end) / 2.0
-                span = end - start
-                across_span = float(span @ normal)
-                width = max(abs(across_span) / 2.0, minimum_half_width_m) + zone.position_sd_m
-                # How far the observed span itself runs along the plane: the zone is known
-                # there, and the reach is counted beyond it.
-                in_plane = float(np.linalg.norm(span - across_span * normal)) / 2.0
+            for zone, normal, centre, in_plane, width in planes(draw):
                 near, offset = _box_cells(axes, grid.shape, centre, reach + in_plane + 3.0 * width)
                 if not near.size:
                     continue
@@ -718,10 +792,27 @@ def structural_source(
 
         return build
 
-    options, labels, groups = [], [], []
+    def distance(reach: float, draw: int):
+        def read(cells: np.ndarray) -> np.ndarray:
+            cells = np.asarray(cells)
+            index = np.unravel_index(cells.reshape(-1), grid.shape)
+            points = np.column_stack([axis[i] for axis, i in zip(axes, index, strict=True)])
+            nearest = np.full(len(points), np.inf)
+            for _, normal, centre, in_plane, _ in planes(draw):
+                offset = points - centre
+                across = offset @ normal
+                along = np.linalg.norm(offset - np.outer(across, normal), axis=1)
+                beyond = np.maximum(along - in_plane - reach, 0.0)
+                nearest = np.minimum(nearest, np.hypot(across, beyond))
+            return np.where(np.isfinite(nearest), nearest, np.nan).reshape(cells.shape)
+
+        return read
+
+    options, labels, groups, readings = [], [], [], []
     for reach in reach_m:
         for draw in range(int(draws)):
             options.append(make(float(reach), draw))
+            readings.append(distance(float(reach), draw))
             labels.append(f"reach {float(reach):g} m, attitudes {draw}")
             groups.append(f"reach {float(reach):g} m")
     return SourceModel(
@@ -730,4 +821,10 @@ def structural_source(
         np.full(len(options), 1.0 / len(options)),
         labels,
         option_groups=groups,
+        reading=SourceReading(
+            "distance (m) from the cell centre to the nearest zone's plane, the plane carried "
+            "along itself as far as the option's reach beyond where the zone was seen",
+            "lower",
+            tuple(readings),
+        ),
     )
