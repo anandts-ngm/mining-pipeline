@@ -2,7 +2,8 @@
 
 Without the link a drill calculation draws every source's option on its own, and a source whose
 readings stand for deposit models (the magnetic field's magnetite core, magnetite-destructive
-halo or silence) weighs them by one declared prior: the deposit models' mixture over the area.
+halo or silence; the IP's chargeable ground at the target, beside it or nowhere) weighs them by
+one declared prior: the deposit models' mixture over the area.
 No realisation then carries a deposit type, and meeting the target is no likelier under one type
 than under another.
 
@@ -96,8 +97,9 @@ class LinkedTarget(Contract):
 
 class LinkedSource(Contract):
     """One source whose options follow the deposit type: the catalogue's kind of evidence its
-    option groups read (``magnetic``, say) and, for each of its option groups by name, the
-    catalogue levels that group stands for. Every level of the kind is named once."""
+    option groups read (``magnetic`` for the magnetic source, ``ip`` for the IP source) and, for
+    each of its option groups by name, the catalogue levels that group stands for. Every level
+    of the kind is named once."""
 
     kind: str = Field(min_length=1)
     groups: dict[str, tuple[str, ...]] = Field(min_length=1)

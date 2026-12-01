@@ -30,26 +30,39 @@ def deposit_type_link(ctx: Context):
 
 
 def _check_linked_sources(block, sources_spec: dict[str, Any]) -> None:
-    """Refuse a linked source the specification does not declare, and linked magnetic groups
-    other than those its declared readings give the source; any other source's groups are
-    known only once it is built, and are checked then (``DepositTypes.option_weights``)."""
+    """Refuse a linked source the specification does not declare (or declares null), and for a
+    source whose groups are its declared readings (the magnetics and the IP) a linked source
+    that declares no ``hypothesis_prior`` or names groups other than those its readings give
+    it. Any other source's groups are known only once it is built, and are checked then
+    (``DepositTypes.option_weights``)."""
 
-    from mining_pipeline.core.interpretation.evidence_sources import magnetic_groups
+    from mining_pipeline.core.interpretation.evidence_sources import ip_groups, magnetic_groups
 
+    readings = {"magnetics": magnetic_groups, "ip": ip_groups}
     for name, source in block.sources.items():
-        if name not in sources_spec:
+        declared = sources_spec.get(name)
+        if declared is None:
             raise ValueError(
                 f"targets.deposit_types.sources names {name}, which targets.sources does not "
                 "declare"
             )
-        if name == "magnetics":
-            groups = magnetic_groups(sources_spec[name]["hypothesis_prior"])
-            if set(source.groups) != set(groups):
-                raise ValueError(
-                    f"targets.deposit_types.sources.magnetics names the groups "
-                    f"{sorted(source.groups)}; under its hypothesis_prior the magnetic source "
-                    f"has {list(groups)}"
-                )
+        groups_of = readings.get(name)
+        if groups_of is None:
+            continue
+        prior = declared.get("hypothesis_prior")
+        if prior is None:
+            raise ValueError(
+                f"targets.deposit_types.sources names {name}, but targets.sources.{name} "
+                "declares no hypothesis_prior: without one the source reads its survey one way "
+                "and has no option groups for the deposit types to draw"
+            )
+        groups = groups_of(prior)
+        if set(source.groups) != set(groups):
+            raise ValueError(
+                f"targets.deposit_types.sources.{name} names the groups "
+                f"{sorted(source.groups)}; under its hypothesis_prior the {name} source has "
+                f"{list(groups)}"
+            )
 
 
 def _resolve_link(block: dict[str, Any], resolve):

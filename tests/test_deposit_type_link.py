@@ -16,7 +16,7 @@ from shapely.geometry import box
 from mining_pipeline.core.drilling.hole_evidence import no_hole_evidence
 from mining_pipeline.core.interpretation import evidence_sources
 from mining_pipeline.core.interpretation.deposit_models import load_licence
-from mining_pipeline.core.interpretation.evidence_sources import MAGNETIC_GROUPS
+from mining_pipeline.core.interpretation.evidence_sources import IP_GROUPS, MAGNETIC_GROUPS
 from mining_pipeline.core.interpretation.target_model import SourceModel
 from mining_pipeline.core.interpretation.target_sources import depth_below_ground
 from mining_pipeline.core.interpretation.volume_stack import BeliefLayer
@@ -116,8 +116,12 @@ def _link(runs, **changes) -> dict:
     }
 
 
-def _context(tmp_path: Path, runs, *, link=None, prior=None) -> drill_targeting.Context:
-    sources = {"magnetics": {"hypothesis_prior": prior or _mixture(runs), "reliability": 0.7}}
+def _context(
+    tmp_path: Path, runs, *, link=None, prior=None, sources=None
+) -> drill_targeting.Context:
+    sources = sources or {
+        "magnetics": {"hypothesis_prior": prior or _mixture(runs), "reliability": 0.7}
+    }
     targets = {
         "realisations": 600,
         "belief_threshold": 0.5,
@@ -147,14 +151,17 @@ BLOCK = (
 ).ravel()
 
 
-def _shared(ctx) -> drill_targeting.SharedEvidence:
+def _shared(ctx, fixed=None) -> drill_targeting.SharedEvidence:
     """The magnetic source as ``evidence_sources.fixed_sources`` merges it: two options of each
-    reading that marks the target, both over one block, and the silent reading."""
+    reading that marks the target, both over one block, and the silent reading; or the fixed
+    sources ``fixed`` builds from the ground's depth below the surface."""
 
     nx, ny = GRID.shape[:2]
     depth = depth_below_ground(GRID, np.full((nx, ny), GROUND))
     below = depth > 0
     empty = np.zeros(GRID.count)
+    if fixed is not None:
+        return _evidence(ctx, fixed(depth), depth, below)
     prior = evidence_sources.magnetic_hypothesis_prior(
         ctx.spec["targets"]["sources"]["magnetics"]["hypothesis_prior"]
     )
@@ -179,6 +186,11 @@ def _shared(ctx) -> drill_targeting.SharedEvidence:
     ]
     if prior["non_magnetic"] > 0:
         parts.append((silent, prior["non_magnetic"], MAGNETIC_GROUPS["non_magnetic"]))
+    return _evidence(ctx, [evidence_sources.merged_source("magnetics", parts)], depth, below)
+
+
+def _evidence(ctx, fixed, depth, below) -> drill_targeting.SharedEvidence:
+    empty = np.zeros(GRID.count)
     evidence = no_hole_evidence(())
     targets = ctx.spec["targets"]
     intervals = evidence_sources.outcome_intervals(evidence, targets)
@@ -190,7 +202,7 @@ def _shared(ctx) -> drill_targeting.SharedEvidence:
         geology_layer=SourceModel(
             "geology", [BeliefLayer("g", "geology", "volume", empty, empty)], np.ones(1), ["g"]
         ),
-        fixed=[evidence_sources.merged_source("magnetics", parts)],
+        fixed=fixed,
         depth=depth,
         below=below,
         intervals=intervals,
@@ -198,9 +210,11 @@ def _shared(ctx) -> drill_targeting.SharedEvidence:
     )
 
 
-def _targets(ctx):
+def _targets(ctx, fixed=None):
     evidence = no_hole_evidence(())
-    return drill_targeting.target_model(ctx, evidence, _shared(ctx), rng=np.random.default_rng(5))
+    return drill_targeting.target_model(
+        ctx, evidence, _shared(ctx, fixed), rng=np.random.default_rng(5)
+    )
 
 
 def test_every_realisation_holds_a_deposit_type_and_a_deposit_of_it(tmp_path):
@@ -269,6 +283,90 @@ def test_every_realisation_holds_a_deposit_type_and_a_deposit_of_it(tmp_path):
     assert porphyry[MAGNETIC_GROUPS["halo"]] == pytest.approx(
         rows["porphyry_cu_mo"]["halo"] + rows["porphyry_cu_mo"]["adjacent"]
     )
+
+
+#: The catalogue's IP levels each IP reading stands for: chargeable ground at the target is
+#: either chargeable level, since the drill calculation reads no resistivity to tell them apart.
+IP_LEVELS = {
+    IP_GROUPS["direct"]: ["chargeable_conductive", "chargeable_resistive"],
+    IP_GROUPS["adjacent"]: ["adjacent_chargeable"],
+    IP_GROUPS["not_chargeable"]: ["not_chargeable"],
+}
+
+
+def _ip_mixture(runs) -> dict[str, float]:
+    """The IP readings' prior as the catalogue's IP rows weighted by the area's relative
+    weights over the deposit models."""
+
+    rows = load_licence(runs["licence"]).model.likelihoods["ip"]
+    weights = _deposit_weights(runs)
+    direct = sum(
+        w * (rows[k]["chargeable_conductive"] + rows[k]["chargeable_resistive"])
+        for k, w in weights.items()
+    )
+    adjacent = sum(w * rows[k]["adjacent_chargeable"] for k, w in weights.items())
+    return {"direct": direct, "adjacent": adjacent, "not_chargeable": 1.0 - direct - adjacent}
+
+
+def test_an_area_surveyed_by_ip_alone_links_its_realisations_to_the_deposit_types(tmp_path):
+    """An area with IP and no magnetic survey (Buduunkhad's BT-1) links its realisations by
+    the IP readings: each type draws them by its catalogue IP row, and each realisation holds a
+    deposit of its type."""
+
+    from mining_pipeline.core.interpretation.target_sources import GridMember
+
+    runs = _runs(tmp_path)
+    ip = {
+        "reliability": 0.7,
+        "threshold_percentiles": [85.0, 90.0, 95.0],
+        "width_fraction": 0.25,
+        "hypothesis_prior": _ip_mixture(runs),
+        "adjacent": {"high_percentile": 90.0, "low_percentile": 90.0, "distance_m": 50.0},
+    }
+    sources = {"ip": ip, "magnetics": None}
+    link = _link(runs, sources={"ip": {"kind": "ip", "groups": IP_LEVELS, "basis": "test"}})
+    ctx = _context(tmp_path, runs, link=link, sources=sources)
+
+    def fixed(depth):
+        # One section's within-line ranks: the block ranks highest in the line.
+        below = depth > 0
+        ranks = np.where(BLOCK, 1.0, 0.3)
+        member = GridMember("ip-01", np.where(below, ranks, np.nan), below)
+        return evidence_sources.fixed_sources(
+            sources,
+            GRID,
+            depth=depth,
+            geophysics={
+                "ip": {"members": [member]},
+                "magnetics": {"members": {"scalar": [], "mvi": []}},
+            },
+            surface={"results": {}},
+        )
+
+    found = _targets(ctx, fixed)
+    model = found["model"]
+    assert model.deposit_types == tuple(_deposit_weights(runs))
+    table = pd.read_csv(ctx.output / "05_targets" / "Realisations.csv")
+    assert set(table["option_ip"]) >= {"ip-01@P90", "ip-01:adjacent", "not-chargeable"}
+    assert table["valued"].isin(["valued", "not valued"]).all()
+    summary = json.loads((ctx.output / "05_targets" / "Target_Summary.json").read_text())
+    block = summary["deposit_types"]
+    record = block["sources"]["ip"]
+    rows = load_licence(runs["licence"]).model.likelihoods["ip"]
+    for kind, given in record["given_type"].items():
+        for group, levels in IP_LEVELS.items():
+            assert given[group] == pytest.approx(sum(rows[kind][level] for level in levels))
+    # The declared shares are the types' mixture of the catalogue's rows, so over all
+    # realisations the readings are drawn as the shares draw them.
+    assert record["marginal"] == pytest.approx(record["declared_shares"])
+    assert not any("declared shares are not read" in note for note in ctx.notes)
+    # The block is the target wherever a realisation reads chargeable ground at it, and
+    # nowhere where it reads the IP as silent.
+    held = table[[column for column in table.columns if str(column).startswith("target_in_")]]
+    direct = table["option_ip"].str.startswith("ip-01@")
+    silent = table["option_ip"] == "not-chargeable"
+    assert held.shape[1] and held[direct].all(axis=None)
+    assert silent.any() and not held[silent].any(axis=None)
 
 
 def test_every_nudengiin_khar_type_but_intrusion_related_gold_holds_a_valued_deposit(tmp_path):

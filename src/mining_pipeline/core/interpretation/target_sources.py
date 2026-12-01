@@ -103,6 +103,23 @@ def _percentile(values, supported, q):
     return float(np.percentile(chosen, q))
 
 
+def _level(values, supported, q: float, *, ranked: bool) -> float:
+    """A member's value at its q-th percentile: the rank q/100 itself for a ``ranked`` member
+    (see :func:`geophysical_source`), else the percentile of its supported values."""
+
+    return q / 100.0 if ranked else _percentile(values, supported, q)
+
+
+def _member_weights(name: str, members: Sequence[GridMember], weights) -> np.ndarray:
+    """Each member's share of a source's prior: ``weights`` where given, else equal."""
+
+    if weights is None:
+        return np.ones(len(members))
+    if len(weights) != len(members):
+        raise ValueError(f"{name}: one weight per member")
+    return np.asarray(weights, dtype=float)
+
+
 def geophysical_source(
     name: str,
     members: Sequence[GridMember],
@@ -142,13 +159,12 @@ def geophysical_source(
 
     if not members or not threshold_percentiles:
         raise ValueError(f"{name}: at least one member and one threshold bracket are needed")
-    if member_weights is not None and len(member_weights) != len(members):
-        raise ValueError(f"{name}: one weight per member")
+    shares = _member_weights(name, members, member_weights)
     options, labels, option_groups, weights = [], [], [], []
     low, high = min(threshold_percentiles), max(threshold_percentiles)
 
     def level(member: GridMember, q: float) -> float:
-        return q / 100.0 if ranked else _percentile(member.values, member.supported, q)
+        return _level(member.values, member.supported, q, ranked=ranked)
 
     for index, member in enumerate(members):
         bound = member.bound
@@ -187,7 +203,7 @@ def geophysical_source(
             options.append(build)
             labels.append(f"{member.label}@P{q:g}")
             option_groups.append(groups[index] if groups is not None else "all")
-            weights.append(1.0 if member_weights is None else float(member_weights[index]))
+            weights.append(float(shares[index]))
     return SourceModel(
         name,
         options,
@@ -211,8 +227,11 @@ def indicator_source(
     *,
     reliability: float,
     reading: SourceReading | None = None,
+    member_weights: Sequence[float] | None = None,
 ) -> SourceModel:
-    """Options are every member whose values already say whether a cell is the target.
+    """Options are every member whose values already say whether a cell is the target, equally
+    weighted unless ``member_weights`` gives each member's share of the source's prior (as
+    :func:`geophysical_source` takes it).
 
     Each member's values are an indicator between 0 and 1 (:func:`halo_values`: 1 in halo
     ground, 0 elsewhere). On its supported cells the target takes ``reliability * indicator``
@@ -234,6 +253,7 @@ def indicator_source(
         raise ValueError(f"{name}: at least one member is needed")
     if not 0.0 <= reliability <= 1.0:
         raise ValueError(f"{name}: reliability must lie in [0, 1]")
+    shares = _member_weights(name, members, member_weights)
 
     def make(member: GridMember):
         weight = _checked_weight(name, member)
@@ -257,7 +277,7 @@ def indicator_source(
     return SourceModel(
         name,
         [make(member) for member in members],
-        np.ones(len(members)),
+        shares,
         [member.label for member in members],
         reading=reading,
     )
@@ -270,26 +290,32 @@ def halo_values(
     high_percentile: float,
     low_percentile: float,
     distance_m: float,
+    ranked: bool = False,
+    label: str = "halo",
 ) -> GridMember:
     """A competing reading of the same model: low values lying close to high ones.
 
     For a magnetite-destructive alteration halo around a magnetic core, the favourable ground
-    is not the high itself but the low-susceptibility shell within ``distance_m`` of it. The
-    result is an indicator (1 favourable, 0 not) on the member's own support, read by
-    :func:`indicator_source`, with the member's own ``weight``: a cell's halo reading is as well
-    known as its own low value (judgement: how well the readings fix the nearby high is not
-    carried over).
+    is not the high itself but the low-susceptibility shell within ``distance_m`` of it; for
+    the IP's reading beside the target, ground that is not chargeable within ``distance_m`` of
+    chargeable ground. High is at or above the member's ``high_percentile``-th percentile and
+    low at or below its ``low_percentile``-th, each taken as :func:`geophysical_source` takes a
+    threshold: the rank q/100 itself for a ``ranked`` member, so every line is judged by its own
+    percentile. The result, labelled ``<member>:<label>``, is an indicator (1 favourable, 0 not)
+    on the member's own support, read by :func:`indicator_source`, with the member's own
+    ``weight``: a cell's reading is as well known as its own low value (judgement: how well the
+    readings fix the nearby high is not carried over).
     """
 
     from scipy import ndimage
 
     values = np.asarray(member.values, float)
     supported = np.asarray(member.supported, bool) & np.isfinite(values)
-    high = supported & (values >= _percentile(values, supported, high_percentile))
-    low = supported & (values <= _percentile(values, supported, low_percentile))
+    high = supported & (values >= _level(values, supported, high_percentile, ranked=ranked))
+    low = supported & (values <= _level(values, supported, low_percentile, ranked=ranked))
     distance = ndimage.distance_transform_edt(~high.reshape(grid.shape)) * grid.cell
     indicator = (low & (distance.ravel() <= distance_m)).astype(float)
-    return GridMember(f"{member.label}:halo", indicator, supported, weight=member.weight)
+    return GridMember(f"{member.label}:{label}", indicator, supported, weight=member.weight)
 
 
 def host_rock_source(

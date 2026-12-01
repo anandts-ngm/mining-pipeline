@@ -15,7 +15,10 @@ from mining_pipeline.core.drilling.contracts import TrajectorySearch
 from mining_pipeline.core.drilling.hole_evidence import method_precedence
 from mining_pipeline.core.geochemistry.surface_indicators import SurfaceSpec
 from mining_pipeline.core.geostatistics import Anisotropy
-from mining_pipeline.core.interpretation.evidence_sources import magnetic_hypothesis_prior
+from mining_pipeline.core.interpretation.evidence_sources import (
+    ip_hypothesis_prior,
+    magnetic_hypothesis_prior,
+)
 from mining_pipeline.core.interpretation.geophysical_members import (
     MEMBER_DOI_CHOICES,
     volume_model_patterns,
@@ -90,6 +93,7 @@ def test_a_drill_specification_is_consistent(path):
     )
     if sources["magnetics"] is not None:
         magnetic_hypothesis_prior(sources["magnetics"]["hypothesis_prior"])
+    _check_ip_readings(sources.get("ip"))
     variants = spec.get("sensitivity", {}).get("variants", [])
     if volume_model_patterns(spec["geophysics"].get("ip")):
         # What the joint 3-D IP models change is measured against the sections alone.
@@ -106,6 +110,7 @@ def test_a_drill_specification_is_consistent(path):
         magnetics = changed["targets"]["sources"]["magnetics"]
         if magnetics is not None:
             magnetic_hypothesis_prior(magnetics["hypothesis_prior"])
+        _check_ip_readings(changed["targets"]["sources"].get("ip"))
         satellite = changed["targets"]["sources"].get("satellite")
         if satellite is not None:
             SatelliteSource.model_validate(satellite)
@@ -230,6 +235,19 @@ def test_the_zn_l5_study_reads_the_master_map_alone():
     names = [rule.name for rule in rules]
     for code, expected in MASTER_MAP_UNITS.items():
         assert names[classify_map_code(code, rules)] == expected, code
+
+
+def _check_ip_readings(ip: dict | None) -> None:
+    """An IP source that weighs its readings declares valid shares, and the settings of the
+    adjacent reading wherever it gives that reading a share."""
+
+    if not ip or ip.get("hypothesis_prior") is None:
+        return
+    if ip_hypothesis_prior(ip["hypothesis_prior"])["adjacent"] > 0:
+        adjacent = ip["adjacent"]
+        assert {"high_percentile", "low_percentile", "distance_m", "basis"} <= set(adjacent)
+        assert 0.0 <= adjacent["low_percentile"] <= adjacent["high_percentile"] <= 100.0
+        assert adjacent["distance_m"] > 0
 
 
 def _varied(spec: dict, overrides: dict) -> dict:

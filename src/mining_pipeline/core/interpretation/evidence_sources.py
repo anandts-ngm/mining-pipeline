@@ -15,7 +15,7 @@ import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -30,9 +30,14 @@ from mining_pipeline.core.interpretation.target_model import (
 )
 from mining_pipeline.core.interpretation.volume_stack import BeliefLayer, VoxelGrid
 
+if TYPE_CHECKING:
+    from mining_pipeline.core.interpretation.target_sources import GridMember
+
 __all__ = [
     "ABSENCE_BASIS",
     "ABSENCE_SOURCES",
+    "IP_GROUPS",
+    "IP_HYPOTHESES",
     "IP_READING",
     "MAGNETIC_GROUPS",
     "MAGNETIC_HYPOTHESES",
@@ -45,6 +50,8 @@ __all__ = [
     "fixed_sources",
     "geology_source",
     "grade_evidence",
+    "ip_groups",
+    "ip_hypothesis_prior",
     "magnetic_groups",
     "magnetic_hypothesis_prior",
     "measured_masses",
@@ -90,7 +97,8 @@ def outcome_level(spec: dict[str, Any]) -> float:
 
 
 #: The sources whose mass against the target comes from a reading that is not anomalous (an
-#: IP or magnetic member below its threshold, or outside the halo; soil below its anomaly), and
+#: IP or magnetic member below its threshold, or outside the magnetic halo or the IP's ground
+#: beside chargeable ground; soil below its anomaly), and
 #: so carries the reliability of an absence: the source's reliability times its
 #: ``absence_share``, which the processing standard lays under each. The geology declares its
 #: absence reliability outright (``absence_reliability``); drilled analyses and the grade model
@@ -308,21 +316,58 @@ def magnetic_groups(declared: dict[str, Any]) -> tuple[str, ...]:
 def magnetic_hypothesis_prior(declared: dict[str, Any]) -> dict[str, float]:
     """The declared prior of every magnetic reading, ``non_magnetic`` 0 where undeclared."""
 
-    unknown = set(declared) - set(MAGNETIC_HYPOTHESES)
+    return _hypothesis_prior("magnetics", declared, MAGNETIC_HYPOTHESES, ("direct", "halo"))
+
+
+#: The readings of the IP a specification may weigh (``targets.sources.ip.hypothesis_prior``),
+#: the catalogue's IP levels (``ip`` in ``deposit_models.json``) as the drill calculation can
+#: read them: the target is chargeable itself (``direct``: chargeable_conductive and
+#: chargeable_resistive, which the calculation cannot tell apart, since it reads no
+#: resistivity), it is not chargeable but lies beside chargeable ground (``adjacent``:
+#: adjacent_chargeable), or it is not chargeable at all (``not_chargeable``), so that the IP
+#: says nothing about it either way.
+IP_HYPOTHESES = ("direct", "adjacent", "not_chargeable")
+#: The interpretation group each IP reading's options belong to, as a realisation names it.
+IP_GROUPS = {
+    "direct": "chargeable at the target",
+    "adjacent": "chargeable beside the target",
+    "not_chargeable": "not chargeable",
+}
+
+
+def ip_groups(declared: dict[str, Any]) -> tuple[str, ...]:
+    """The groups the IP source has under the declared prior: the direct reading's always and
+    each other reading's only where its prior is above zero (:func:`fixed_sources`)."""
+
+    prior = ip_hypothesis_prior(declared)
+    return tuple(IP_GROUPS[name] for name in IP_HYPOTHESES if name == "direct" or prior[name] > 0)
+
+
+def ip_hypothesis_prior(declared: dict[str, Any]) -> dict[str, float]:
+    """The declared prior of every IP reading, ``adjacent`` and ``not_chargeable`` 0 where
+    undeclared."""
+
+    return _hypothesis_prior("ip", declared, IP_HYPOTHESES, ("direct",))
+
+
+def _hypothesis_prior(
+    source: str, declared: dict[str, Any], readings: tuple[str, ...], required: tuple[str, ...]
+) -> dict[str, float]:
+    """The declared prior of each of a source's ``readings``, 0 for an undeclared one that is
+    not ``required``; refused unless every share is finite and nonnegative and they sum to one."""
+
+    where = f"targets.sources.{source}.hypothesis_prior"
+    unknown = set(declared) - set(readings)
     if unknown:
-        raise ValueError(
-            f"targets.sources.magnetics.hypothesis_prior names {sorted(unknown)}; "
-            f"the readings are {MAGNETIC_HYPOTHESES}"
-        )
-    prior = {
-        "direct": float(declared["direct"]),
-        "halo": float(declared["halo"]),
-        "non_magnetic": float(declared.get("non_magnetic", 0.0)),
-    }
+        raise ValueError(f"{where} names {sorted(unknown)}; the readings are {readings}")
+    missing = [name for name in required if name not in declared]
+    if missing:
+        raise ValueError(f"{where} must declare {missing}")
+    prior = {name: float(declared.get(name, 0.0)) for name in readings}
     if any(not math.isfinite(share) or share < 0 for share in prior.values()):
-        raise ValueError(f"magnetic hypothesis priors must be finite and nonnegative: {prior}")
+        raise ValueError(f"{where} shares must be finite and nonnegative: {prior}")
     if not math.isclose(sum(prior.values()), 1.0, abs_tol=1e-9):
-        raise ValueError(f"magnetic hypothesis priors must sum to one: {prior}")
+        raise ValueError(f"{where} shares must sum to one: {prior}")
     return prior
 
 
@@ -474,6 +519,160 @@ def geology_source(
     )
 
 
+def _silent(name: str, label: str, count: int) -> SourceModel:
+    """A reading under which the source says nothing about the target either way: one option
+    that commits nothing on any of the ``count`` cells and reads nothing."""
+
+    silent = np.zeros(count)
+    return SourceModel(
+        name, [BeliefLayer(label, name, "volume", silent, silent)], np.ones(1), [label]
+    )
+
+
+def _ip_source(spec: dict[str, Any], ip: dict[str, Any], grid: VoxelGrid) -> SourceModel:
+    """The IP source from its members (``ip``: ``members`` and, where both inversions are read,
+    ``member_weights``) under ``targets.sources.ip`` (``spec``).
+
+    Without ``hypothesis_prior`` the source reads chargeability one way: high ranks favour the
+    target. With it, the source weighs the IP readings of :data:`IP_HYPOTHESES` as the magnetic
+    source weighs its own, each a group of options (:data:`IP_GROUPS`) with its share of the
+    prior: the direct reading's options are those of the source without the prior; the adjacent
+    reading's (where its share is above zero) mark each member's cells at or below
+    ``adjacent.low_percentile`` within ``adjacent.distance_m`` of a cell at or above
+    ``adjacent.high_percentile``, read as the direct reading reads a rank, and its members weigh
+    as the direct reading's do; and the not-chargeable reading (where its share is above zero)
+    commits nothing anywhere.
+    """
+
+    from mining_pipeline.core.interpretation.target_sources import (
+        geophysical_source,
+        halo_values,
+        indicator_source,
+        member_readings,
+    )
+
+    members, weights = ip["members"], ip.get("member_weights")
+    reliability = float(spec["reliability"])
+    direct = geophysical_source(
+        "ip",
+        members,
+        threshold_percentiles=spec["threshold_percentiles"],
+        reliability=reliability,
+        width_fraction=float(spec["width_fraction"]),
+        ranked=True,
+        member_weights=weights,
+        reading=IP_READING,
+    )
+    declared = spec.get("hypothesis_prior")
+    # Built exactly as before the readings existed wherever a specification weighs none.
+    if declared is None:
+        return direct
+    prior = ip_hypothesis_prior(declared)
+    parts = [(direct, prior["direct"], IP_GROUPS["direct"])]
+    if prior["adjacent"] > 0:
+        adjacent = spec.get("adjacent")
+        if adjacent is None:
+            raise ValueError(
+                "targets.sources.ip.hypothesis_prior gives the adjacent reading a share, so "
+                "targets.sources.ip.adjacent must declare its high_percentile, low_percentile "
+                "and distance_m"
+            )
+        beside = [
+            halo_values(
+                member,
+                grid,
+                high_percentile=float(adjacent["high_percentile"]),
+                low_percentile=float(adjacent["low_percentile"]),
+                distance_m=float(adjacent["distance_m"]),
+                ranked=True,
+                label="adjacent",
+            )
+            for member in members
+        ]
+        # An adjacent option reads the ranks its indicator was drawn from, where low ranks
+        # beside chargeable ground are favourable.
+        parts.append(
+            (
+                indicator_source(
+                    "ip",
+                    beside,
+                    reliability=reliability,
+                    reading=member_readings(IP_READING, members, favours="lower"),
+                    member_weights=weights,
+                ),
+                prior["adjacent"],
+                IP_GROUPS["adjacent"],
+            )
+        )
+    if prior["not_chargeable"] > 0:
+        parts.append(
+            (
+                _silent("ip", "not-chargeable", grid.count),
+                prior["not_chargeable"],
+                IP_GROUPS["not_chargeable"],
+            )
+        )
+    return merged_source("ip", parts)
+
+
+def _magnetic_source(
+    spec: dict[str, Any], members: list[GridMember], grid: VoxelGrid
+) -> SourceModel:
+    """The magnetic source from its scalar and vector members under ``targets.sources.
+    magnetics`` (``spec``): the readings of :data:`MAGNETIC_HYPOTHESES`, each a group of
+    options with its share of ``hypothesis_prior``."""
+
+    from mining_pipeline.core.interpretation.target_sources import (
+        geophysical_source,
+        halo_values,
+        indicator_source,
+        member_readings,
+    )
+
+    direct = geophysical_source(
+        "magnetics",
+        members,
+        threshold_percentiles=spec["threshold_percentiles"],
+        reliability=float(spec["reliability"]),
+        width_fraction=float(spec["width_fraction"]),
+        reading=MAGNETIC_READING,
+    )
+    halo_spec = spec["halo"]
+    halos = [
+        halo_values(
+            member,
+            grid,
+            high_percentile=float(halo_spec["high_percentile"]),
+            low_percentile=float(halo_spec["low_percentile"]),
+            distance_m=float(halo_spec["distance_m"]),
+        )
+        for member in members
+    ]
+    # A halo option reads the magnetic model its halo was drawn from, where low is favourable.
+    halo = indicator_source(
+        "magnetics",
+        halos,
+        reliability=float(spec["reliability"]),
+        reading=member_readings(MAGNETIC_READING, members, favours="lower"),
+    )
+    prior = magnetic_hypothesis_prior(spec["hypothesis_prior"])
+    parts = [
+        (direct, prior["direct"], MAGNETIC_GROUPS["direct"]),
+        (halo, prior["halo"], MAGNETIC_GROUPS["halo"]),
+    ]
+    # Left out at a zero prior, so a specification that declares no such reading builds
+    # exactly the source it built before the reading existed.
+    if prior["non_magnetic"] > 0:
+        parts.append(
+            (
+                _silent("magnetics", "non-magnetic", grid.count),
+                prior["non_magnetic"],
+                MAGNETIC_GROUPS["non_magnetic"],
+            )
+        )
+    return merged_source("magnetics", parts)
+
+
 def fixed_sources(
     sources_spec: dict[str, Any],
     grid: VoxelGrid,
@@ -492,10 +691,6 @@ def fixed_sources(
     """
 
     from mining_pipeline.core.interpretation.target_sources import (
-        geophysical_source,
-        halo_values,
-        indicator_source,
-        member_readings,
         satellite_source,
         surface_source,
     )
@@ -503,72 +698,12 @@ def fixed_sources(
     sources = []
     if geophysics["ip"]["members"]:
         # An area no IP line crosses has no member, and declares no IP source to read here.
-        ip_spec = sources_spec["ip"]
-        sources.append(
-            geophysical_source(
-                "ip",
-                geophysics["ip"]["members"],
-                threshold_percentiles=ip_spec["threshold_percentiles"],
-                reliability=float(ip_spec["reliability"]),
-                width_fraction=float(ip_spec["width_fraction"]),
-                ranked=True,
-                member_weights=geophysics["ip"].get("member_weights"),
-                reading=IP_READING,
-            )
-        )
-    mag_spec = sources_spec["magnetics"]
+        sources.append(_ip_source(sources_spec["ip"], geophysics["ip"], grid))
     magnetic_members = [
         m for kind in ("scalar", "mvi") for m in geophysics["magnetics"]["members"][kind]
     ]
     if magnetic_members:
-        direct = geophysical_source(
-            "magnetics",
-            magnetic_members,
-            threshold_percentiles=mag_spec["threshold_percentiles"],
-            reliability=float(mag_spec["reliability"]),
-            width_fraction=float(mag_spec["width_fraction"]),
-            reading=MAGNETIC_READING,
-        )
-        halo_spec = mag_spec["halo"]
-        halos = [
-            halo_values(
-                member,
-                grid,
-                high_percentile=float(halo_spec["high_percentile"]),
-                low_percentile=float(halo_spec["low_percentile"]),
-                distance_m=float(halo_spec["distance_m"]),
-            )
-            for member in magnetic_members
-        ]
-        # A halo option reads the magnetic model its halo was drawn from, where low is favourable.
-        halo = indicator_source(
-            "magnetics",
-            halos,
-            reliability=float(mag_spec["reliability"]),
-            reading=member_readings(MAGNETIC_READING, magnetic_members, favours="lower"),
-        )
-        prior = magnetic_hypothesis_prior(mag_spec["hypothesis_prior"])
-        parts = [
-            (direct, prior["direct"], MAGNETIC_GROUPS["direct"]),
-            (halo, prior["halo"], MAGNETIC_GROUPS["halo"]),
-        ]
-        # Left out at a zero prior, so a specification that declares no such reading builds
-        # exactly the source it built before the reading existed.
-        if prior["non_magnetic"] > 0:
-            silent = np.zeros(grid.count)
-            parts.append(
-                (
-                    SourceModel(
-                        "magnetics",
-                        [BeliefLayer("non-magnetic", "magnetics", "volume", silent, silent)],
-                        np.ones(1),
-                        ["non-magnetic"],
-                    ),
-                    prior["non_magnetic"],
-                    MAGNETIC_GROUPS["non_magnetic"],
-                )
-            )
-        sources.append(merged_source("magnetics", parts))
+        sources.append(_magnetic_source(sources_spec["magnetics"], magnetic_members, grid))
     estimated = surface["results"]
     if estimated:
         surface_spec = sources_spec["surface"]
