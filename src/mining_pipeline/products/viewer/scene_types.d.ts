@@ -813,6 +813,7 @@ type DrillholeStyle = {
     actual_color: Colour;
     historical_color: Colour;
     trench_color: Colour;
+    /** Every proposed hole's colour, whatever its class. */
     planned_color: Colour;
     inactive_color: Colour;
     missing_color: Colour;
@@ -827,10 +828,6 @@ type DrillholeStyle = {
     track_minimum_px: number;
     trace_halo_color: Colour;
     hatch_color: Colour;
-    /** A proposed hole's colour by its class: resource, exploration or unclassed. */
-    proposed_colors: Record<string, Colour>;
-    proposed_dash_m: number;
-    proposed_gap_m: number;
     proposed_best_radius_m: number;
     proposed_target_radius_m: number;
 };

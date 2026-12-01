@@ -172,18 +172,6 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
             i++; const span = at[i] - at[i - 1], t = span > 0 ? (d - at[i - 1]) / span : 0; return path[i - 1].map((v, k) => v + (path[i][k] - v) * t); };
         return [point(start), ...path.filter((_, i) => at[i] > start && at[i] < end), point(end)];
     }
-    // A path cut into dashes ``dash`` metres long with ``gap`` metres between them, from its start.
-    function dashes(path, dash, gap) {
-        const total = chainage(path).at(-1), out = [];
-        if (!(dash > 0) || !(total > 0))
-            return out;
-        for (let start = 0; start < total; start += dash + Math.max(0, gap)) {
-            const piece = along(path, start, Math.min(total, start + dash));
-            if (piece)
-                out.push(piece);
-        }
-        return out;
-    }
     function pointGeometry(point, radius, thetaResolution, phiResolution) {
         if (!Array.isArray(point) || point.length !== 3 || !point.every(Number.isFinite) || !Number.isFinite(radius) || radius <= 0 || !Number.isInteger(thetaResolution) || thetaResolution < 3 || !Number.isInteger(phiResolution) || phiResolution < 3)
             throw Error('Invalid drill point display dimensions');
@@ -655,5 +643,5 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         }
         return merged;
     }
-    return { create, colour, scale, details, pointDetails, trackDetails, trackColour, classRange, pieces, tubeGeometry, pointGeometry, ribbonGeometry, trackPlace, along, dashes, GLSL, drillLocations, applyView, applyMesh };
+    return { create, colour, scale, details, pointDetails, trackDetails, trackColour, classRange, pieces, tubeGeometry, pointGeometry, ribbonGeometry, trackPlace, along, GLSL, drillLocations, applyView, applyMesh };
 })();

@@ -36,25 +36,27 @@ __all__ = ["PROPOSED_NOTE", "proposed_holes"]
 #: The note behind About where the view draws proposed holes.
 PROPOSED_NOTE = (
     "Proposed drill holes are the holes the drill calculations designed, as their drill packages "
-    "draw them: each drawn dashed along its planned straight path in the colour of its class "
-    "(aquamarine a resource hole, blue an exploration hole, amber a hole no hole-value run has "
-    "classed) and solid, a sleeve wider, over its predicted target interval, from the run's "
-    "median entry to its median exit. The best-ranked hole of each drill calculation is drawn "
-    "wider. Where a calculation drew contingent plans, its programme holes and the holes the "
-    "plans name are drawn, whatever their class; otherwise its programme and Pareto-optimal "
-    "options, less those a hole-value run classes as not worth drilling. A hole's value of "
-    "information is about the target its details name as tested; the values of holes about the "
-    "same target are alternatives, not a sum. A planned path is not a drilled one, and its "
-    "intervals are predictions over the calculation's plausible models. Each hole carries its "
-    "tier: a target hole is aimed at a target volume; a near-miss hole (its id carries NM) at "
-    "ground whose persistence came near the bar without clearing it, proposed beside the target "
-    "holes or in their place; a deposit-body hole (DB) through a deposit-hypothesis body that "
-    "glows, its leading deposit model's Bayes factor against barren ground at least 3, brightest "
-    "body first, where no hole proposed before it already runs through the body, drawn solid "
-    "over its stretch through the body, and its details name the body; a best exploration hole "
-    "(EX) at the ground closest to being a target where neither target volumes nor near misses "
-    "gave a hole. Near-miss, deposit-body and best exploration holes are not target holes, and "
-    "their details say so."
+    "draw them: each drawn in one aquamarine, a continuous line along its planned straight path "
+    "and a sleeve wider over its predicted target interval, from the run's median entry to its "
+    "median exit, where the drilled holes are neon magenta and the historical holes sage green. "
+    "A hole's class (a resource hole, an exploration hole, or not classed where no hole-value "
+    "run has classed it) is not its colour: its row in the list and its details name it. The "
+    "best-ranked hole of each drill calculation is drawn wider. Where a calculation drew "
+    "contingent plans, its programme holes and the holes the plans name are drawn, whatever "
+    "their class; otherwise its programme and Pareto-optimal options, less those a hole-value "
+    "run classes as not worth drilling. A hole's value of information is about the target its "
+    "details name as tested; the values of holes about the same target are alternatives, not a "
+    "sum. A planned path is not a drilled one, and its intervals are predictions over the "
+    "calculation's plausible models. Each hole carries its tier: a target hole is aimed at a "
+    "target volume; a near-miss hole (its id carries NM) at ground whose persistence came near "
+    "the bar without clearing it, proposed beside the target holes or in their place; a "
+    "deposit-body hole (DB) through a deposit-hypothesis body that glows, its leading deposit "
+    "model's Bayes factor against barren ground at least 3, brightest body first, where no hole "
+    "proposed before it already runs through the body, drawn a sleeve wider over its stretch "
+    "through the body, and its details name the body; a best exploration hole (EX) at the "
+    "ground closest to being a target where neither target volumes nor near misses gave a hole. "
+    "Near-miss, deposit-body and best exploration holes are not target holes, and their details "
+    "say so."
 )
 CLASSES = ("resource", "exploration")
 
@@ -370,8 +372,8 @@ def _intervals(row: dict, logs: pd.DataFrame, grades: pd.DataFrame, dip: float, 
     found = []
     start, end = _number(row.get("body_from_m")), _number(row.get("body_to_m"))
     if _text(row.get("body_id")) and start is not None and end is not None and end > start:
-        # A deposit-body hole's stretch through the body it is aimed at, drawn solid as a target
-        # zone is.
+        # A deposit-body hole's stretch through the body it is aimed at, drawn as a sleeve as a
+        # target zone is.
         found.append(
             span(
                 "deposit body",

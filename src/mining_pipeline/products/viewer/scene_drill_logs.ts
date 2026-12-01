@@ -137,13 +137,6 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         const point=(d: number): Vec3=>{let i=1;while(i<path.length-1&&at[i]<d)i++;const span=at[i]-at[i-1],t=span>0?(d-at[i-1])/span:0;return path[i-1].map((v,k)=>v+(path[i][k]-v)*t) as Vec3;};
         return [point(start),...path.filter((_,i)=>at[i]>start&&at[i]<end),point(end)];
     }
-    // A path cut into dashes ``dash`` metres long with ``gap`` metres between them, from its start.
-    function dashes(path: Vec3[], dash: number, gap: number): Vec3[][] {
-        const total=chainage(path).at(-1)!,out: Vec3[][]=[];
-        if(!(dash>0)||!(total>0))return out;
-        for(let start=0;start<total;start+=dash+Math.max(0,gap)){const piece=along(path,start,Math.min(total,start+dash));if(piece)out.push(piece);}
-        return out;
-    }
     function pointGeometry(point: number[], radius: number, thetaResolution: number, phiResolution: number): MeshGeometry {
         if(!Array.isArray(point)||point.length!==3||!point.every(Number.isFinite)||!Number.isFinite(radius)||radius<=0||!Number.isInteger(thetaResolution)||thetaResolution<3||!Number.isInteger(phiResolution)||phiResolution<3)throw Error('Invalid drill point display dimensions');
         const positions: number[]=[],normals: number[]=[],indices: number[]=[];
@@ -451,5 +444,5 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         }
         return merged;
     }
-    return {create,colour,scale,details,pointDetails,trackDetails,trackColour,classRange,pieces,tubeGeometry,pointGeometry,ribbonGeometry,trackPlace,along,dashes,GLSL,drillLocations,applyView,applyMesh};
+    return {create,colour,scale,details,pointDetails,trackDetails,trackColour,classRange,pieces,tubeGeometry,pointGeometry,ribbonGeometry,trackPlace,along,GLSL,drillLocations,applyView,applyMesh};
 })();

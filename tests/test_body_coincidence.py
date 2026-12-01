@@ -379,7 +379,7 @@ def test_the_page_shows_certainty_on_its_switch_and_picks_a_coincidence(tmp_path
 def test_the_coincidence_colour_stands_apart_from_both_bodies_and_every_hole_and_trench():
     """Sky blue lies far (CIEDE2000) from the magnetic shells' red and magenta and the
     chargeability shells' yellow and orange it joins, from every other shell colour, and from the
-    drilled holes of both campaigns, the proposed holes' classes and every trench colour."""
+    drilled holes of both campaigns, the proposed holes' colour and every trench colour."""
 
     from skimage.color import deltaE_ciede2000, rgb2lab
 
@@ -401,7 +401,7 @@ def test_the_coincidence_colour_stands_apart_from_both_bodies_and_every_hole_and
     others = [
         color_ramps.DRILL_TRACE_COLOUR,
         color_ramps.HISTORICAL_HOLE_COLOUR,
-        *color_ramps.PROPOSED_HOLE_COLOURS.values(),
+        color_ramps.PROPOSED_HOLE_COLOUR,
         color_ramps.PROPOSED_TRENCH_COLOUR,
         color_ramps.TRENCH_COLOUR,
     ]
