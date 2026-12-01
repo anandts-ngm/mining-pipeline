@@ -29,13 +29,15 @@ ELEMENTS = [
 #: Latin words the page keeps on purpose: the units and the currency stated with a number, the
 #: probability of a predicted grade (P), the points of a measurement, the keys and file format the
 #: controls name, the satellite (Sentinel) and the colour space (sRGB) a natural-colour image names, the language buttons, acronyms and
-#: software the dictionary keeps, the palettes' names, and the codes proposed hole and trench ids
+#: software the dictionary keeps, the design system the controls follow, its maker and its licence
+#: as About credits them, the palettes' names, and the codes proposed hole and trench ids
 #: carry for their tier (NM a near miss, DB a deposit-body hole, EX a best exploration hole, SA a
 #: shared anomaly).
 KEPT = [
     "m", "km", "m3", "mV", "V", "mS", "ohm", "SI", "nT", "ppm", "ha", "USD", "P", "A", "B", "R", "H", "Shift",
     "NM", "DB", "EX", "SA",
     "Esc", "PNG", "EN", "MN", "MVI", "pXRF", "EPSG", "RGB", "sRGB", "WebGL", "QGIS", "GemPy", "Sentinel", "inferno",
+    "Blueprint", "Palantir", "Technologies", "Apache",
     "plasma", "viridis", "cividis", "magma", "twilight", "gray", "terrain", "RdBu_r", "BrBG",
     "YlOrRd", "lapaz",
 ]  # fmt: skip

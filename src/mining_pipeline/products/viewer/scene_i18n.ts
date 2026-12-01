@@ -37,6 +37,8 @@ const SceneI18n = (() => {
         'Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels':
             'Зүүн товч чирэх: эргүүлэх | Баруун товч / Shift / дунд товч чирэх: шилжүүлэх | Дугуй: томруулах | R: анхны харагдац | H: самбар',
         'Click a feature for its details. Esc returns to the overview.': 'Дэлгэрэнгүйг харахын тулд объект дээр дарна уу. Esc товч тоймд буцаана.',
+        'Icons and interface colours: Blueprint, by Palantir Technologies, under the Apache License 2.0.':
+            'Дүрс тэмдэг ба интерфейсийн өнгө: Palantir Technologies-ийн Blueprint, Apache 2.0 лицензээр.',
         'Run': 'Ажиллагаа', 'Illustrative local hole log': 'Цооногийн бүртгэлийн жишээ (дотоод координат)',
         'DC/IP inversion 3-D scene': 'ӨТ урвуу бодлогын 3D харагдац', 'Magnetic inversion 3-D scene': 'Соронзон урвуу бодлогын 3D харагдац',
         'WebGL is not available in this viewer.': 'Энэ хөтөч WebGL дэмждэггүй.',
