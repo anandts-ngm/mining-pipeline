@@ -135,7 +135,8 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
         "Hide panels",
     ]
     assert result["tips"] is True
-    assert result["sizes"] == [28] and result["iconWidths"] == [28]
+    # Blueprint's small controls: 24 px high, an icon or compass letter as wide.
+    assert result["sizes"] == [24] and result["iconWidths"] == [24]
     assert result["lead"] == ["Inspection test", True]
     assert result["shortcuts"] == ["R", "H"]
     assert result["views"] == {

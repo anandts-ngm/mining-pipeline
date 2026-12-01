@@ -12,7 +12,7 @@ import pytest
 from mining_pipeline.core.datasets.code_identity import asset_path, static_dependency_records
 from mining_pipeline.engine.workflows import drill_logs
 from mining_pipeline.products import scene_browser
-from mining_pipeline.products.scene_browser import EARLY_SCRIPTS, VIEWER, VIEWER_SCRIPTS
+from mining_pipeline.products.scene_browser import CREDITS, EARLY_SCRIPTS, VIEWER, VIEWER_SCRIPTS
 from tests.helpers.browser import REPOSITORY_ROOT, require_node, require_typescript
 
 SRC = REPOSITORY_ROOT / "src" / "mining_pipeline"
@@ -22,8 +22,10 @@ INLINED = (*EARLY_SCRIPTS, *VIEWER_SCRIPTS)
 
 def test_the_code_identity_of_a_scene_run_binds_every_inlined_script() -> None:
     # PROVENANCE_ASSETS is a literal the identity scan reads from source, so it repeats the files
-    # EARLY_SCRIPTS and VIEWER_SCRIPTS order; they must not drift apart.
-    assert sorted(scene_browser.PROVENANCE_ASSETS) == sorted(f"viewer/{name}" for name in INLINED)
+    # EARLY_SCRIPTS, VIEWER_SCRIPTS and CREDITS order; they must not drift apart.
+    assert sorted(scene_browser.PROVENANCE_ASSETS) == sorted(
+        f"viewer/{name}" for name in (*INLINED, *CREDITS)
+    )
     owner = Path(drill_logs.__file__)
     assert {asset_path(owner, asset) for asset in drill_logs.PROVENANCE_ASSETS} <= {
         asset_path(Path(scene_browser.__file__), asset) for asset in scene_browser.PROVENANCE_ASSETS
@@ -34,7 +36,7 @@ def test_the_code_identity_of_a_scene_run_binds_every_inlined_script() -> None:
             ("mining_pipeline.engine.workflows.adapters.interpretation_scene",)
         )
     }
-    assert {f"mining_pipeline/products/viewer/{name}" for name in INLINED} <= bound
+    assert {f"mining_pipeline/products/viewer/{name}" for name in (*INLINED, *CREDITS)} <= bound
 
 
 @pytest.mark.parametrize("marker", ["</script>", "</SCRIPT ", "<!--"])
@@ -43,7 +45,7 @@ def test_a_viewer_script_that_would_cut_its_page_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: str, cut: str
 ) -> None:
     # Whether it runs before the page's data or after it.
-    for name in INLINED:
+    for name in (*INLINED, *CREDITS):
         shutil.copyfile(VIEWER / name, tmp_path / name)
     assert "<script" in scene_browser.render_scene_html({})
     with (tmp_path / cut).open("a", encoding="utf-8") as script:
