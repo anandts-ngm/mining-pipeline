@@ -493,7 +493,7 @@ def test_a_calculation_binds_a_joint_model_s_files_and_refuses_a_missing_one(tmp
         "terrain": str(volume),
         "grid": {"extent": str(volume)},
         "geology": {"map": {"path": str(volume)}},
-        "targets": {"sources": {}},
+        "targets": {"sources": {"ip": {"reliability": 0.6}}},
         "geophysics": {"ip": {"section_models": [], "volume_models": [str(volume)]}},
     }
     found = source_paths(spec, tmp_path)
