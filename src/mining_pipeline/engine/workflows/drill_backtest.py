@@ -155,9 +155,7 @@ def backtest(
             "together, so they are not back-tested (holdout.blind_together)."
         )
         return None
-    search = TrajectorySearch(
-        **{k: v for k, v in ctx.spec.get("designs", {}).get("search", {}).items() if k != "basis"}
-    )
+    search = TrajectorySearch.declared(ctx.spec.get("designs", {}).get("search"))
     channel = search.declared_channel()
     level = outcome_level(ctx.spec["targets"])
     names = [path.hole_id for path in paths]
@@ -326,7 +324,7 @@ def plan_backtest(
         holes, records=[r for r in holes.records if r["position"].hole_id not in hidden]
     )
     plan = design_programme(own, kept, blind, label="_blind")["programme"]
-    search = TrajectorySearch(**{k: v for k, v in designs["search"].items() if k != "basis"})
+    search = TrajectorySearch.declared(designs["search"])
     draws = int(search.deviation_draws)
     grid = ctx.grid
     rng = np.random.default_rng((ctx.seed, STREAM, 4))

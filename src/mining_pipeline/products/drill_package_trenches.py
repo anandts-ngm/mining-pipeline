@@ -360,6 +360,9 @@ def trench_words(t: dict) -> str:
 
     row = t["row"]
     dug = dig_words(t)
+    track = _number(row, "track_distance_m")
+    if np.isfinite(track):
+        dug = "; ".join(part for part in (dug, f"{track:,.0f} m from the nearest track") if part)
     return (
         f"{float(row['length_m']):.0f} m (along the ground {float(row['ground_length_m']):.0f} m) "
         f"at azimuth {t['azimuth_grid']:.0f} grid ({t['azimuth_true']:.1f} true, "

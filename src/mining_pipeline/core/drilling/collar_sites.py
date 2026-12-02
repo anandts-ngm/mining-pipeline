@@ -1,0 +1,647 @@
+"""Where a proposed collar or trench may stand: ground a rig or an excavator can reach and stand on.
+
+The hole search keeps a collar only inside the licence within the analysis extent, on ground the
+terrain has an elevation for and no steeper than ``designs.search.maximum_terrain_slope_deg``
+across the slope baseline (``planning.collar_slopes``), and keeps a path only where it stays below
+the ground; a trench is laid on the same terrain. Two optional declarations in ``designs.search``
+add what the terrain alone cannot tell (the owner's request of 2 December 2026). Neither is
+declared by default, and a specification without them designs exactly as before.
+
+``access`` (:class:`SiteAccess`): no-go areas (polygon layers) inside which no collar may stand
+and no trench may be dug, and a tracks layer (lines) with ``max_distance_m``, farther than which
+from every track no collar may stand and no trench may lie. A declared hole is never moved: it is
+scored as declared and its row says how it breaks the access.
+
+``site_terrain`` (:func:`read_site_terrain`): a finer elevation raster (a drone DTM, for example)
+that collars and trenches stand on wherever it covers, the extent's terrain elsewhere: the collar
+elevation, the slope and the check that a path stays below the ground read it. The raster must
+state its coordinate reference system and its elevation unit, and its vertical datum is declared
+and must match the extent terrain's or be shifted onto it by a declared ``vertical_offset_m``.
+
+What each rule removed is counted per searched ground (``Collar_Sites.csv``, :class:`Sites`).
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+__all__ = [
+    "SITE_COLUMNS",
+    "SITES_FILE",
+    "SiteAccess",
+    "Sites",
+    "declared_sites",
+    "read_access",
+    "read_site_terrain",
+    "site_paths",
+]
+
+#: The table of what each collar rule removed, per searched ground, in ``06_designs``.
+SITES_FILE = "Collar_Sites.csv"
+#: Its columns: the candidate collar sites within reach of a ground, then how many each rule
+#: removed in the order the rules are applied, then how many remained.
+SITE_COLUMNS = (
+    "tier",
+    "region_id",
+    "sites",
+    "outside_boundary",
+    "off_terrain",
+    "too_steep",
+    "in_no_go",
+    "beyond_track",
+    "kept",
+    "kept_on_site_terrain",
+)
+#: The access fields a design or trench row carries where access is declared.
+ACCESS_FIELDS = ("access_status", "track_distance_m")
+#: The fields a design row carries where a site terrain is declared: which surface gave its
+#: collar elevation and which its slope.
+TERRAIN_FIELDS = ("collar_terrain", "slope_terrain")
+#: Every site field a design row may carry, as packages copy them.
+SITE_FIELDS = (*ACCESS_FIELDS, *TERRAIN_FIELDS)
+MEETS = "meets the declared access"
+
+_ACCESS_KEYS = frozenset({"no_go", "tracks", "basis"})
+_NO_GO_KEYS = frozenset({"path", "layer", "name"})
+_TRACK_KEYS = frozenset({"path", "layer", "name", "max_distance_m"})
+_TERRAIN_KEYS = frozenset({"path", "vertical_datum", "vertical_offset_m", "basis"})
+_POLYGONS = frozenset({"Polygon", "MultiPolygon"})
+_LINES = frozenset({"LineString", "MultiLineString"})
+
+
+def _object(block, label: str, keys: frozenset[str]) -> dict[str, Any]:
+    if not isinstance(block, dict):
+        raise ValueError(f"{label} must be an object, not {type(block).__name__}")
+    unknown = sorted(str(key) for key in block if key not in keys)
+    if unknown:
+        raise ValueError(f"{label} has unknown keys {unknown}; it takes {sorted(keys)}")
+    return block
+
+
+def _basis(block: dict[str, Any], label: str, what: str) -> str:
+    basis = block.get("basis")
+    if not isinstance(basis, str) or not basis.strip():
+        raise ValueError(f"{label} needs a basis: {what}")
+    return basis
+
+
+def _number(value, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        raise ValueError(f"{label} must be a finite number, not {value!r}")
+    return float(value)
+
+
+def _layer(item, label: str, keys: frozenset[str], *, epsg: int, resolve, kinds: frozenset[str],
+           kind: str):  # fmt: skip
+    """One declared vector layer read in ``epsg``: its label, its features' geometries and its
+    record."""
+
+    import shapely
+
+    from mining_pipeline.core.spatial.vector_io import read_layer_in
+
+    item = _object(item, label, keys)
+    if not isinstance(item.get("path"), str) or not item["path"].strip():
+        raise ValueError(f"{label} needs a path to a vector layer")
+    path = Path(resolve(item["path"]))
+    if not path.exists():
+        raise FileNotFoundError(f"{label}: {path} does not exist")
+    layer = item.get("layer")
+    if layer is not None and not isinstance(layer, str):
+        raise ValueError(f"{label}.layer must be a layer name")
+    where = f"{label} ({path.name}{f', layer {layer}' if layer else ''})"
+    frame = read_layer_in(path, layer, epsg)
+    geometries = np.array(
+        [g for g in frame.geometry if g is not None and not g.is_empty], dtype=object
+    )
+    if not len(geometries):
+        raise ValueError(f"{where} holds no feature")
+    found = sorted({g.geom_type for g in geometries} - kinds)
+    if found:
+        raise ValueError(f"{where} holds {', '.join(found)} features; {kind} must be "
+                         f"{' or '.join(sorted(kinds))}")  # fmt: skip
+    if kinds == _POLYGONS:
+        # A self-crossing ring drawn by hand is repaired rather than refused; what is left of a
+        # polygon with no area (a sliver collapsing to a line) is not a place.
+        parts = shapely.get_parts(shapely.make_valid(geometries))
+        geometries = parts[shapely.get_type_id(parts) == 3]
+        if not len(geometries):
+            raise ValueError(f"{where} holds no polygon with an area")
+    name = item.get("name") or f"{path.name}{f' ({layer})' if layer else ''}"
+    record = {
+        "name": str(name),
+        "path": str(item["path"]),
+        "layer": layer,
+        "features": len(frame),
+    }
+    return str(name), geometries, record
+
+
+class SiteAccess:
+    """The declared access (``designs.search.access``): no-go areas no collar may stand in and
+    no trench may cross, and tracks no collar or trench may lie farther than ``max_distance_m``
+    from. Points on a no-go area's edge count as inside it."""
+
+    def __init__(self, *, no_go, tracks, max_distance_m: float | None, basis: str,
+                 record: dict[str, Any]):  # fmt: skip
+        import shapely
+
+        #: (name, the union of its polygons) per declared no-go layer.
+        self.no_go = [(name, shapely.union_all(parts)) for name, parts in no_go]
+        for _, area in self.no_go:
+            shapely.prepare(area)
+        self.tracks = None
+        if tracks is not None:
+            self.tracks = shapely.STRtree(shapely.get_parts(tracks))
+        self.max_distance_m = max_distance_m
+        self.basis = basis
+        self._record = record
+
+    def inside(self, eastings, northings) -> list[str]:
+        """The name of the no-go area each point stands in, empty where none."""
+
+        import shapely
+
+        x, y = np.asarray(eastings, float).ravel(), np.asarray(northings, float).ravel()
+        names = np.full(len(x), "", dtype=object)
+        for name, area in self.no_go:
+            hit = shapely.intersects_xy(area, x, y) & (names == "")
+            names[hit] = name
+        return list(names)
+
+    def track_distance(self, geometries) -> np.ndarray:
+        """Each geometry's distance to the nearest track in metres; NaN where no track is
+        declared."""
+
+        geometries = np.atleast_1d(np.asarray(geometries, dtype=object))
+        out = np.full(len(geometries), np.nan)
+        if self.tracks is None or not len(geometries):
+            return out
+        index, distance = self.tracks.query_nearest(
+            geometries, return_distance=True, all_matches=False
+        )
+        out[index[0]] = distance
+        return out
+
+    def _points(self, eastings, northings):
+        import shapely
+
+        return shapely.points(np.asarray(eastings, float), np.asarray(northings, float))
+
+    def screen(self, eastings, northings, keep: np.ndarray) -> tuple[np.ndarray, dict[str, int]]:
+        """``keep`` with the sites the access refuses removed, in turn: inside a no-go area, then
+        beyond the declared distance of every track; and how many each removed."""
+
+        keep = np.asarray(keep, bool).copy()
+        counts = {"in_no_go": 0, "beyond_track": 0}
+        if self.no_go and keep.any():
+            where = np.flatnonzero(keep)
+            names = self.inside(np.asarray(eastings)[where], np.asarray(northings)[where])
+            refused = where[np.asarray([bool(name) for name in names], bool)]
+            keep[refused] = False
+            counts["in_no_go"] = int(len(refused))
+        if self.tracks is not None and keep.any():
+            where = np.flatnonzero(keep)
+            points = self._points(np.asarray(eastings)[where], np.asarray(northings)[where])
+            assert self.max_distance_m is not None
+            refused = where[self.track_distance(points) > self.max_distance_m]
+            keep[refused] = False
+            counts["beyond_track"] = int(len(refused))
+        return keep, counts
+
+    def _status(self, no_go: str, distance: float) -> str:
+        broken = []
+        if no_go:
+            broken.append(f"inside no-go area {no_go}")
+        if self.max_distance_m is not None and distance > self.max_distance_m:
+            broken.append(
+                f"{distance:,.0f} m from the nearest track, beyond the {self.max_distance_m:g} m "
+                "declared"
+            )
+        return "; ".join(broken) or MEETS
+
+    def fields(self, eastings, northings) -> list[dict[str, Any]]:
+        """Each point's ``access_status`` (``MEETS``, or how it breaks the access) and, where
+        tracks are declared, its ``track_distance_m``."""
+
+        names = self.inside(eastings, northings)
+        distance = self.track_distance(self._points(eastings, northings).ravel())
+        rows = []
+        for name, metres in zip(names, distance, strict=True):
+            row: dict[str, Any] = {"access_status": self._status(name, float(metres))}
+            if self.tracks is not None:
+                row["track_distance_m"] = round(float(metres), 1)
+            rows.append(row)
+        return rows
+
+    def line_refusal(self, line) -> str | None:
+        """Why the access refuses a trench along ``line`` (``in_no_go`` where it touches a no-go
+        area, ``beyond_track`` where no point of it lies within the distance of a track), else
+        None."""
+
+        import shapely
+
+        if any(shapely.intersects(area, line) for _, area in self.no_go):
+            return "in_no_go"
+        if self.tracks is not None:
+            assert self.max_distance_m is not None
+            if float(self.track_distance([line])[0]) > self.max_distance_m:
+                return "beyond_track"
+        return None
+
+    def line_fields(self, line) -> dict[str, Any]:
+        """A trench's access fields, as :meth:`fields` gives a collar's; the distance is the
+        nearest point of the trench to a track."""
+
+        row: dict[str, Any] = {"access_status": MEETS}
+        if self.tracks is not None:
+            row["track_distance_m"] = round(float(self.track_distance([line])[0]), 1)
+        return row
+
+    def record(self) -> dict[str, Any]:
+        return dict(self._record)
+
+    def words(self) -> str:
+        """The rules in plain words: 'outside the no-go areas of A and within 300 m of a track of
+        B'."""
+
+        parts = []
+        if self.no_go:
+            parts.append("outside the no-go areas of " + ", ".join(name for name, _ in self.no_go))
+        if self.tracks is not None:
+            parts.append(
+                f"within {self.max_distance_m:g} m of a track of {self._record['tracks']['name']}"
+            )
+        return " and ".join(parts)
+
+
+def read_access(block, *, epsg: int, resolve) -> SiteAccess | None:
+    """The declared access (``designs.search.access``) read in ``epsg``, or None where the
+    specification declares none. Refuses, naming the problem, a declaration without a basis or
+    without either rule, an unknown key, a layer that is missing, empty, declares no CRS or
+    holds the wrong kind of feature, and a distance that is not positive."""
+
+    if block is None:
+        return None
+    label = "designs.search.access"
+    block = _object(block, label, _ACCESS_KEYS)
+    basis = _basis(block, label, "who drew the layers, from what, and why the distance")
+    if block.get("no_go") is None and block.get("tracks") is None:
+        raise ValueError(f"{label} declares neither no_go areas nor tracks")
+    declared = block.get("no_go") or []
+    items = [declared] if isinstance(declared, dict) else declared
+    if not isinstance(items, list):
+        raise ValueError(f"{label}.no_go must be a layer or a list of layers")
+    no_go, layers = [], []
+    for index, item in enumerate(items):
+        name, parts, record = _layer(
+            item, f"{label}.no_go[{index}]", _NO_GO_KEYS, epsg=epsg, resolve=resolve,
+            kinds=_POLYGONS, kind="a no-go area",
+        )  # fmt: skip
+        no_go.append((name, parts))
+        layers.append(record)
+    tracks = distance = None
+    track_record = None
+    if block.get("tracks") is not None:
+        where = f"{label}.tracks"
+        item = _object(block["tracks"], where, _TRACK_KEYS)
+        if "max_distance_m" not in item:
+            raise ValueError(f"{where} needs max_distance_m, the farthest a collar may stand from "
+                             "a track")  # fmt: skip
+        distance = _number(item["max_distance_m"], f"{where}.max_distance_m")
+        if distance <= 0:
+            raise ValueError(f"{where}.max_distance_m must be positive, not {distance:g}")
+        _, tracks, track_record = _layer(
+            item, where, _TRACK_KEYS, epsg=epsg, resolve=resolve, kinds=_LINES, kind="a track"
+        )
+        track_record = {**track_record, "max_distance_m": distance}
+    record = {"no_go": layers, "tracks": track_record, "basis": basis}
+    return SiteAccess(no_go=no_go, tracks=tracks, max_distance_m=distance, basis=basis,
+                      record=record)  # fmt: skip
+
+
+def extent_vertical_datum(spec: dict[str, Any], resolve) -> str | None:
+    """The vertical datum of the extent's terrain: its source declaration's
+    (``.terrain-source.json``), else the specification's ``vertical_datum`` label up to any
+    bracket ('EGM2008 (GEDTM30 v1.1)' is EGM2008), else None."""
+
+    from mining_pipeline.core.terrain.global_dem import (
+        canonical_vertical_datum,
+        declared_vertical_datum,
+    )
+
+    if "terrain" in spec:
+        declared = declared_vertical_datum(Path(resolve(spec["terrain"])))
+        if declared:
+            return declared
+    label = str(spec.get("vertical_datum") or "").split("(")[0].strip()
+    return canonical_vertical_datum(label) if label else None
+
+
+def read_site_terrain(block, *, epsg: int, resolve, base, extent_datum: str | None):
+    """The declared finer terrain (``designs.search.site_terrain``) laid over ``base``, the
+    extent's terrain, as an ``InsetTerrain``, with its record; None where none is declared.
+
+    Refuses, naming the problem, a declaration without a basis, a path or a vertical datum, an
+    unknown key, a raster that is missing, declares no CRS or whose elevation unit cannot be
+    read, a raster whose own source declaration names another datum, and a datum that is not
+    the extent terrain's (``extent_datum``) unless ``vertical_offset_m``, the metres added to its
+    elevations to put them on the extent terrain's datum, is declared.
+    """
+
+    if block is None:
+        return None
+    import rasterio
+    from pyproj import CRS
+
+    from mining_pipeline.core.spatial.raster_writers import elevation_unit_factor
+    from mining_pipeline.core.terrain.global_dem import (
+        canonical_vertical_datum,
+        declared_vertical_datum,
+        validate_terrain_source,
+    )
+    from mining_pipeline.core.terrain.terrain_sampling import InsetTerrain, RasterTerrain
+
+    label = "designs.search.site_terrain"
+    block = _object(block, label, _TERRAIN_KEYS)
+    basis = _basis(block, label, "who made the raster, from what survey, and when")
+    if not isinstance(block.get("path"), str) or not block["path"].strip():
+        raise ValueError(f"{label} needs a path to an elevation raster")
+    datum = block.get("vertical_datum")
+    if not isinstance(datum, str) or not datum.strip():
+        raise ValueError(f"{label} needs vertical_datum, the datum its elevations are heights on")
+    datum = canonical_vertical_datum(datum)
+    path = Path(resolve(block["path"]))
+    if not path.is_file():
+        raise FileNotFoundError(f"{label}: {path} does not exist")
+    with rasterio.open(path) as dataset:
+        if dataset.crs is None:
+            raise ValueError(f"{label} {path.name} declares no coordinate reference system, so "
+                             "its cells cannot be placed")  # fmt: skip
+        vertical = any(c.is_vertical for c in CRS(dataset.crs).sub_crs_list)
+        if not dataset.units[0] and not vertical:
+            raise ValueError(
+                f"{label} {path.name}: its elevation unit cannot be read (the band declares no "
+                "unit and its CRS has no vertical axis); set the band's unit, metre for example, "
+                "before declaring it"
+            )
+        try:
+            factor = elevation_unit_factor(dataset)
+        except ValueError as error:
+            raise ValueError(f"{label} {path.name}: {error}") from error
+        validate_terrain_source(dataset)
+        resolution = (abs(dataset.transform.a), abs(dataset.transform.e))
+        crs = dataset.crs.to_string()
+    own = declared_vertical_datum(path)
+    if own and own != datum:
+        raise ValueError(f"{label} {path.name}: its own source declaration says {own}, the "
+                         f"specification {datum}")  # fmt: skip
+    offset = block.get("vertical_offset_m")
+    if offset is None:
+        if extent_datum is None:
+            raise ValueError(
+                f"{label} is on {datum} and the extent's terrain states no vertical datum (no "
+                ".terrain-source.json beside it and no vertical_datum in the specification), so "
+                "the two cannot be matched: declare vertical_offset_m, the metres added to its "
+                "elevations to put them on the extent terrain's datum"
+            )
+        if extent_datum != datum:
+            raise ValueError(
+                f"{label} is on {datum} and the extent's terrain on {extent_datum}: declare "
+                f"vertical_offset_m, the metres added to its elevations to put them on "
+                f"{extent_datum}"
+            )
+        offset = 0.0
+    offset = _number(offset, f"{label}.vertical_offset_m")
+    inset = RasterTerrain(path, epsg=epsg, fallback=float("nan"), offset=offset)
+    record = {
+        "path": str(block["path"]),
+        "crs": crs,
+        "cell": [float(v) for v in resolution],
+        "resolution_m": float(inset.resolution_m),
+        "elevation_unit_factor": float(factor),
+        "vertical_datum": datum,
+        "extent_vertical_datum": extent_datum,
+        "vertical_offset_m": offset,
+        "basis": basis,
+    }
+    return InsetTerrain(inset, base), record
+
+
+def site_paths(spec: dict[str, Any], resolve) -> list[Path]:
+    """The files the site declarations read, each checked as the run will read it, so a
+    declaration that cannot be read is refused before a run exists."""
+
+    search = (spec.get("designs") or {}).get("search") or {}
+    found: list[Path] = []
+    access, terrain = search.get("access"), search.get("site_terrain")
+    if access is None and terrain is None:
+        return found
+    epsg = int(spec["epsg"])
+    if access is not None:
+        read_access(access, epsg=epsg, resolve=resolve)
+        items = access.get("no_go") or []
+        for item in [items] if isinstance(items, dict) else items:
+            found.append(Path(resolve(item["path"])))
+        if access.get("tracks") is not None:
+            found.append(Path(resolve(access["tracks"]["path"])))
+    if terrain is not None:
+
+        def flat(x, y):
+            return np.zeros(np.broadcast_shapes(np.shape(x), np.shape(y)))
+
+        read_site_terrain(
+            terrain, epsg=epsg, resolve=resolve, base=flat,
+            extent_datum=extent_vertical_datum(spec, resolve),
+        )  # fmt: skip
+        found.append(Path(resolve(terrain["path"])))
+    return found
+
+
+@dataclass
+class Sites:
+    """What proposed collars and trenches stand on (``terrain``: the extent's terrain, or the
+    declared finer terrain laid over it) and the declared ``access``, with what each collar rule
+    removed per searched ground (``tally``, rows of :data:`SITE_COLUMNS`)."""
+
+    terrain: Any
+    access: SiteAccess | None = None
+    #: The declared finer terrain's record, with its coverage of the analysis grid.
+    site_terrain: dict[str, Any] | None = None
+    tally: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def declared(self) -> bool:
+        return self.access is not None or self.site_terrain is not None
+
+    def count(self, tier: str, region: dict[str, Any]) -> None:
+        """Add a searched ground's counts (``planning.search_region`` leaves them on it)."""
+
+        self.tally.append({"tier": tier, "region_id": region["region_id"],
+                           **region.get("collar_sites", {})})  # fmt: skip
+
+    def table(self) -> pd.DataFrame:
+        rows = [{key: row.get(key, 0) for key in SITE_COLUMNS} for row in self.tally]
+        return pd.DataFrame(rows, columns=list(SITE_COLUMNS))
+
+    def totals(self) -> dict[str, int]:
+        table = self.table()
+        return {key: int(table[key].sum()) for key in SITE_COLUMNS[2:]}
+
+    def rules(self, search) -> str:
+        """The collar rules in the order they are applied, in plain words."""
+
+        from mining_pipeline.core.drilling.planning import SLOPE_BASELINE_M
+
+        surface = (
+            "the declared site terrain where it covers and the extent's terrain elsewhere"
+            if self.site_terrain is not None
+            else "the extent's terrain"
+        )
+        rules = [
+            "inside the licence within the analysis extent",
+            f"where {surface} has an elevation",
+            f"no steeper than {search.maximum_terrain_slope_deg:g} degrees across "
+            f"{SLOPE_BASELINE_M:g} m (designs.search.maximum_terrain_slope_deg)",
+        ]
+        if self.access is not None:
+            if self.access.no_go:
+                rules.append("outside the declared no-go areas")
+            if self.access.tracks is not None:
+                rules.append(f"within {self.access.max_distance_m:g} m of a declared track")
+        return "; ".join(rules)
+
+    def record(self, search) -> dict[str, Any]:
+        """``Designs_Summary.json``'s ``collar_sites``: the rules, the totals and what was
+        declared."""
+
+        from mining_pipeline.core.drilling.planning import SLOPE_BASELINE_M
+
+        return {
+            "file": SITES_FILE,
+            "rules": self.rules(search),
+            "slope_baseline_m": SLOPE_BASELINE_M,
+            "maximum_terrain_slope_deg": float(search.maximum_terrain_slope_deg),
+            "grounds_searched": len(self.tally),
+            "totals": self.totals(),
+            "access": None if self.access is None else self.access.record(),
+            "site_terrain": self.site_terrain,
+        }
+
+    def note(self, search) -> str | None:
+        """The run's note on its collar sites, where an access or a site terrain is declared."""
+
+        if not self.declared:
+            return None
+        t = self.totals()
+        parts = [
+            f"{t['outside_boundary']} lay outside the licence or the analysis extent",
+            f"{t['off_terrain']} where the terrain has no elevation",
+            f"{t['too_steep']} on ground steeper than {search.maximum_terrain_slope_deg:g} degrees",
+        ]
+        if self.access is not None:
+            if self.access.no_go:
+                parts.append(f"{t['in_no_go']} inside the declared no-go areas")
+            if self.access.tracks is not None:
+                parts.append(f"{t['beyond_track']} farther than {self.access.max_distance_m:g} m "
+                             "from a declared track")  # fmt: skip
+        kept = f"{t['kept']} remained"
+        if self.site_terrain is not None:
+            kept += f", {t['kept_on_site_terrain']} of them on the site terrain"
+        return (
+            f"Collar sites ({SITES_FILE}): of {t['sites']} candidate collar sites within reach of "
+            f"the {len(self.tally)} grounds searched, " + ", ".join(parts) + f"; {kept}."
+        )
+
+    def no_collar_reason(self) -> str:
+        access = "access, " if self.access is not None else ""
+        return (
+            f"no collar and path satisfies the boundary, slope, {access}rig and separation limits"
+        )
+
+
+def site_words(row: dict[str, Any]) -> str | None:
+    """A design row's site fields in plain words ('access: meets the declared access; 120 m from
+    the nearest track; collar and slope on the site terrain'), None where it carries none."""
+
+    parts = []
+    status = row.get("access_status")
+    if isinstance(status, str) and status:
+        parts.append(f"access: {status}")
+    distance = row.get("track_distance_m")
+    if isinstance(distance, int | float) and math.isfinite(distance):
+        parts.append(f"{distance:,.0f} m from the nearest track")
+    collar, slope = row.get("collar_terrain"), row.get("slope_terrain")
+    if isinstance(collar, str) and collar:
+        parts.append(
+            f"collar and slope on the {collar} terrain"
+            if slope == collar
+            else f"collar on the {collar} terrain, slope on the {slope} terrain"
+        )
+    return "; ".join(parts) or None
+
+
+def declared_sites(spec: dict[str, Any], *, resolve, base, extent=None, grid=None) -> Sites:
+    """The sites a drill calculation's specification declares, on ``base`` (the extent's
+    terrain). With ``extent`` and ``grid`` (the analysis extent and its voxel grid) the declared
+    site terrain's coverage of the grid's columns inside the extent is recorded, with how far it
+    lies above the extent's terrain there; one that covers none of them is refused."""
+
+    search = (spec.get("designs") or {}).get("search") or {}
+    if search.get("access") is None and search.get("site_terrain") is None:
+        return Sites(terrain=base)
+    epsg = int(spec["epsg"])
+    access = read_access(search.get("access"), epsg=epsg, resolve=resolve)
+    if search.get("site_terrain") is None:
+        return Sites(terrain=base, access=access)
+    terrain, record = read_site_terrain(
+        search["site_terrain"], epsg=epsg, resolve=resolve, base=base,
+        extent_datum=extent_vertical_datum(spec, resolve),
+    )  # fmt: skip
+    if extent is not None and grid is not None:
+        record["coverage"] = _coverage(terrain, extent, grid)
+    return Sites(terrain=terrain, access=access, site_terrain=record)
+
+
+def _coverage(terrain, extent, grid) -> dict[str, Any]:
+    """How many of the grid's column centres inside the extent the site terrain covers, and
+    the site terrain less the extent's terrain at them (a datum mismatch shows as a large
+    steady difference; a surface model against a ground model as a positive one)."""
+
+    import shapely
+
+    x0, y0, _ = grid.origin
+    nx, ny = grid.shape[:2]
+    xs = x0 + (np.arange(nx) + 0.5) * grid.cell
+    ys = y0 + (np.arange(ny) + 0.5) * grid.cell
+    gx, gy = (a.ravel() for a in np.meshgrid(xs, ys, indexing="ij"))
+    inside = shapely.contains_xy(extent, gx, gy)
+    gx, gy = gx[inside], gy[inside]
+    fine = np.asarray(terrain.inset(gx, gy), float)
+    covered = np.isfinite(fine)
+    if not covered.any():
+        raise ValueError(
+            "designs.search.site_terrain covers none of the analysis grid's column centres inside "
+            "the analysis extent"
+        )
+    difference = fine[covered] - np.asarray(terrain.base(gx[covered], gy[covered]), float)
+    difference = difference[np.isfinite(difference)]
+    record: dict[str, Any] = {
+        "grid_columns_in_extent": int(len(gx)),
+        "grid_columns_covered": int(covered.sum()),
+        "share_covered": float(covered.mean()),
+    }
+    if len(difference):
+        p5, p50, p95 = np.percentile(difference, (5, 50, 95))
+        record["minus_extent_terrain_m"] = {
+            "p05": round(float(p5), 2),
+            "median": round(float(p50), 2),
+            "p95": round(float(p95), 2),
+        }
+    return record

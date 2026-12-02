@@ -23,6 +23,7 @@ import pandas as pd
 
 from mining_pipeline.core.drilling.contracts import Rig
 from mining_pipeline.core.interpretation import target_geometry
+from mining_pipeline.core.terrain.terrain_sampling import InsetTerrain
 
 
 def directions(azimuth, inclination):
@@ -30,12 +31,59 @@ def directions(azimuth, inclination):
     return np.stack((np.sin(a) * np.cos(d), np.cos(a) * np.cos(d), -np.sin(d)), axis=-1)
 
 
-def collar_slopes(terrain, easting, northing):
-    """DEM slope in degrees using the same 25 m baseline for every drill design."""
-    easting, northing = np.asarray(easting), np.asarray(northing)
-    dx = (terrain(easting + 12.5, northing) - terrain(easting - 12.5, northing)) / 25
-    dy = (terrain(easting, northing + 12.5) - terrain(easting, northing - 12.5)) / 25
+#: Judgement: the slope a collar or a trench stands on is read across 25 m, about the footprint
+#: of a diamond-drill pad and the search's collar spacing, and about one cell of the global
+#: terrain models (GEDTM30, about 25-30 m), so a shorter baseline would read within one cell.
+#: It stays 25 m on a finer declared terrain (``designs.search.site_terrain``), so a slope means
+#: the same pad-sized tilt on either surface; no published pad size was found to set it by.
+SLOPE_BASELINE_M = 25.0
+
+
+def _baseline_slopes(terrain, easting, northing):
+    half = SLOPE_BASELINE_M / 2
+    dx = (terrain(easting + half, northing) - terrain(easting - half, northing)) / SLOPE_BASELINE_M
+    dy = (terrain(easting, northing + half) - terrain(easting, northing - half)) / SLOPE_BASELINE_M
     return np.degrees(np.arctan(np.hypot(dx, dy)))
+
+
+def collar_slopes(terrain, easting, northing):
+    """Terrain slope in degrees across the same baseline (:data:`SLOPE_BASELINE_M`) for every
+    drill design and trench.
+
+    On a finer terrain laid over the extent's (``InsetTerrain``) a site whose whole baseline lies
+    on the finer terrain is sloped on it alone, and any other site on the extent's terrain alone:
+    a baseline across the finer terrain's edge would read the step between the two surfaces,
+    which can be metres, as slope.
+    """
+    easting, northing = np.asarray(easting), np.asarray(northing)
+    if isinstance(terrain, InsetTerrain):
+        fine = _baseline_slopes(terrain.inset, easting, northing)
+        return np.where(np.isfinite(fine), fine, _baseline_slopes(terrain.base, easting, northing))
+    return _baseline_slopes(terrain, easting, northing)
+
+
+def slopes_on_inset(terrain, easting, northing) -> np.ndarray:
+    """Whether :func:`collar_slopes` reads each site's slope on the finer terrain of an
+    ``InsetTerrain`` (its whole baseline lies on it); False everywhere on any other terrain."""
+
+    easting, northing = np.asarray(easting, float), np.asarray(northing, float)
+    if not isinstance(terrain, InsetTerrain):
+        return np.zeros(np.broadcast_shapes(easting.shape, northing.shape), bool)
+    return np.isfinite(_baseline_slopes(terrain.inset, easting, northing))
+
+
+def site_fields(terrain, access, collar) -> dict:
+    """What a design's row records of where its collar stands beyond its slope: where ``access``
+    (``collar_sites.SiteAccess``) is declared, its access status and distance to a track; on a
+    finer terrain laid over the extent's, which surface gave its elevation and which its slope.
+    Empty where neither is declared, so such a run's tables keep the columns they had."""
+
+    x, y = np.array([collar[0]], float), np.array([collar[1]], float)
+    fields = {} if access is None else access.fields(x, y)[0]
+    if isinstance(terrain, InsetTerrain):
+        fields["collar_terrain"] = "site" if terrain.covers(x, y)[0] else "extent"
+        fields["slope_terrain"] = "site" if slopes_on_inset(terrain, x, y)[0] else "extent"
+    return fields
 
 
 def trajectories_below_terrain(collars, vectors, lengths, terrain, *, step):
@@ -603,8 +651,16 @@ def search_region(
     seed,
     channel=None,
     screen=None,
+    access=None,
 ):
     """Every feasible complete design aimed at one target region, screened then fully scored.
+
+    Collars are laid on a square grid of ``collar_spacing_m`` within reach of the region and
+    kept where the rules allow, applied in turn: inside ``boundary``, on ``terrain`` (which may
+    be a finer surface laid over the extent's, ``InsetTerrain``), no steeper than
+    ``maximum_terrain_slope_deg`` across :data:`SLOPE_BASELINE_M`, and, where ``access`` (a
+    ``collar_sites.SiteAccess``) is declared, outside its no-go areas and within its distance of a
+    track. How many sites each rule removed is kept on ``region`` (``collar_sites``).
 
     Screening uses persistence along the path, which is the exact expected target length over
     the realisations, so no design is dropped for a reason the full evaluation would reverse.
@@ -650,10 +706,21 @@ def search_region(
     from shapely import contains_xy
 
     keep = contains_xy(boundary, gx, gy)
+    counts = {"sites": int(len(gx)), "outside_boundary": int((~keep).sum())}
     gx, gy = gx[keep], gy[keep]
     gz = np.asarray(terrain(gx, gy), dtype=float)
     slope = collar_slopes(terrain, gx, gy)
-    keep = np.isfinite(gz) & np.isfinite(slope) & (slope <= search.maximum_terrain_slope_deg)
+    finite = np.isfinite(gz) & np.isfinite(slope)
+    keep = finite & (slope <= search.maximum_terrain_slope_deg)
+    counts["off_terrain"] = int((~finite).sum())
+    counts["too_steep"] = int((finite & ~keep).sum())
+    if access is not None:
+        keep, refused = access.screen(gx, gy, keep)
+        counts.update(refused)
+    counts["kept"] = int(keep.sum())
+    if isinstance(terrain, InsetTerrain):
+        counts["kept_on_site_terrain"] = int((keep & terrain.covers(gx, gy)).sum())
+    region["collar_sites"] = counts
     collars = np.column_stack((gx[keep], gy[keep], gz[keep]))
     if not len(collars):
         return pd.DataFrame(), {}
@@ -746,6 +813,7 @@ def search_region(
                 "terrain_slope_deg": float(
                     collar_slopes(terrain, collar[None, 0], collar[None, 1])[0]
                 ),
+                **site_fields(terrain, access, collar),
                 "rig": suitable[0].name,
                 "screen_expected_target_m": float(expected[k]),
                 **scored,
@@ -767,6 +835,7 @@ def declared_design(
     search,
     seed,
     channel=None,
+    access=None,
 ):
     """A hole someone proposes, scored exactly as a searched design aimed at ``region`` is.
 
@@ -774,9 +843,10 @@ def declared_design(
     (grid), ``dip_deg`` (negative down) and ``length_m``; the collar stands on ``terrain``. The
     hole is scored on the region's :func:`scoring_mask` and the realisations' normals within it,
     the same as :func:`search_region` leaves on ``region`` (they are made here when the region
-    was not searched). A searched design must pass the boundary, terrain, rig and separation
-    limits to be kept; a declared one is scored whatever it fails, and says what it fails in
-    ``below_terrain``, ``inside_boundary`` and ``rig`` (empty when no rig takes it). Its
+    was not searched). A searched design must pass the boundary, terrain, access, rig and
+    separation limits to be kept; a declared one is scored whatever it fails and is never moved,
+    and says what it fails in ``below_terrain``, ``inside_boundary``, ``rig`` (empty when no rig
+    takes it) and, where ``access`` is declared, ``access_status``. Its
     information gain is estimated on the stream ``seed`` fixes: given the searched designs'
     seed and ``channel``, a declared hole on a searched design's path gets that design's gain.
     Returns the scored row and the predicted outcome per realisation and bin.
@@ -827,6 +897,7 @@ def declared_design(
         "dip_deg": dip,
         "planned_depth_m": length,
         "terrain_slope_deg": float(collar_slopes(terrain, collar[None, 0], collar[None, 1])[0]),
+        **site_fields(terrain, access, collar),
         "rig": suitable[0].name if suitable else "",
         "below_terrain": bool(
             trajectories_below_terrain(collar, vector, length, terrain, step=search.step_m)[0]

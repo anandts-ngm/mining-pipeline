@@ -122,12 +122,31 @@ def hole_tiers(ctx: Context, targets: dict[str, Any], designs: dict[str, Any]) -
     }
     record = _finite(json.loads(json.dumps(record, default=_plain)))
     ctx.notes.append(record["why"])
-    _record(ctx, record, programme_holes=len(targeted) + len(others), target_holes=len(targeted))
+    sites = _sites(ctx, out, designs)
+    _record(
+        ctx, record, programme_holes=len(targeted) + len(others), target_holes=len(targeted),
+        sites=sites,
+    )  # fmt: skip
     near_misses = [
         {"region_id": region_id, "cells": f.cells, "status": f.status, "holds": f.holds}
         for region_id, f in named
     ]
     return {"hole_tiers": record, "near_misses": near_misses, "deposit_bodies": bodies["read"]}
+
+
+def _sites(ctx: Context, out, designs: dict[str, Any]) -> dict[str, Any]:
+    """What each collar rule removed at every ground the target holes and the tiers searched
+    (``Collar_Sites.csv``), with the record ``Designs_Summary.json`` keeps of it; where an access
+    or a site terrain is declared, the run's note on it."""
+
+    from mining_pipeline.core.drilling.collar_sites import SITES_FILE
+
+    sites = designs["sites"]
+    sites.table().to_csv(out / SITES_FILE, index=False)
+    note = sites.note(designs["search"])
+    if note:
+        ctx.notes.append(note)
+    return _finite(json.loads(json.dumps(sites.record(designs["search"]), default=_plain)))
 
 
 def _ground_columns() -> list[str]:
@@ -271,11 +290,8 @@ def _with_aim(model, table: pd.DataFrame, ground, values, search) -> pd.DataFram
     return pd.concat([table.reset_index(drop=True), pd.DataFrame(along)], axis=1)
 
 
-def _infeasible(row: dict) -> None:
-    row.update(
-        status="no feasible collar",
-        reason="no collar and path satisfies the boundary, slope, rig and separation limits",
-    )
+def _infeasible(row: dict, designs: dict[str, Any]) -> None:
+    row.update(status="no feasible collar", reason=designs["sites"].no_collar_reason())
 
 
 def _near_miss_holes(ctx: Context, model, grounds, rows, designs, settings, *, existing,
@@ -297,11 +313,11 @@ def _near_miss_holes(ctx: Context, model, grounds, rows, designs, settings, *, e
     chosen, options, outcomes = [], [], {}
     persistence = np.asarray(model.persistence, float)
     for ground in grounds:
-        found, scored = search_ground(ctx, model, ground, designs, existing)
+        found, scored = search_ground(ctx, model, ground, designs, existing, tier=NEAR_MISS)
         row = by_id[ground["region_id"]]
         row["feasible_designs"] = int(len(found))
         if found.empty:
-            _infeasible(row)
+            _infeasible(row, designs)
             continue
         ranked = _with_aim(
             model, rank_designs(found, search).head(per_region), ground, persistence, search
@@ -336,11 +352,13 @@ def _exploration_holes(ctx: Context, model, grounds, rows, designs, settings, *,
     by_id = {row["region_id"]: row for row in rows}
     options, outcomes = [], {}
     for ground in grounds:
-        found, scored = search_ground(ctx, model, ground, designs, existing, ground["aim"])
+        found, scored = search_ground(
+            ctx, model, ground, designs, existing, ground["aim"], tier=EXPLORATION
+        )
         row = by_id[ground["region_id"]]
         row["feasible_designs"] = int(len(found))
         if found.empty:
-            _infeasible(row)
+            _infeasible(row, designs)
             continue
         ranked = rank_exploration(_with_aim(model, found, ground, ground["aim"], search))
         ranked = ranked.head(per_region)
@@ -519,16 +537,17 @@ def _why(ctx: Context, blocks, rows, aim, targeted, bodies: dict[str, Any]) -> s
 
 
 def _record(ctx: Context, record: dict[str, Any], *, programme_holes: int,
-            target_holes: int) -> None:  # fmt: skip
-    """Add the tiers to the designs stage's summary (``Designs_Summary.json``), with the run's
-    notes as they now stand; ``programme_holes`` counts every proposed hole, ``target_holes``
-    the target holes among them."""
+            target_holes: int, sites: dict[str, Any]) -> None:  # fmt: skip
+    """Add the tiers and the collar sites to the designs stage's summary
+    (``Designs_Summary.json``), with the run's notes as they now stand; ``programme_holes``
+    counts every proposed hole, ``target_holes`` the target holes among them."""
 
     from mining_pipeline.engine.workflows.drill_targeting import _json
 
     path = ctx.output / "06_designs" / "Designs_Summary.json"
     summary = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     summary["hole_tiers"] = record
+    summary["collar_sites"] = sites
     summary["programme_holes"] = int(programme_holes)
     summary["target_holes"] = int(target_holes)
     summary["notes"] = ctx.notes

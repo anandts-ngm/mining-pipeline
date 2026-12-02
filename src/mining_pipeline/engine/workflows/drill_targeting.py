@@ -42,7 +42,11 @@ from mining_pipeline.core.drilling.positions import (
     require_terrain_margin,
 )
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
-from mining_pipeline.engine.workflows.drill_context import Context, _with_overrides
+from mining_pipeline.engine.workflows.drill_context import (
+    Context,
+    _with_overrides,
+    declared_sites,
+)
 from mining_pipeline.engine.workflows.drill_deposit_link import (
     _realisation_types,
     deposit_link_source_paths,
@@ -884,6 +888,7 @@ def declared_designs(
     rigs,
     search,
     channel,
+    sites,
     out: Path,
 ) -> tuple[pd.DataFrame, dict[str, np.ndarray]]:
     """Holes proposed outside the search (``designs.declared``), forecast as programme holes are.
@@ -891,7 +896,10 @@ def declared_designs(
     Each declared hole names the target region it is aimed at (``region_id``) and is scored on
     it as a searched design would be (:func:`planning.declared_design`), then over its plausible
     deviated paths, its predicted log and, with a grade model, its predicted grades. A hole whose
-    region the run did not make is recorded with that reason instead. A declared hole's
+    region the run did not make is recorded with that reason instead. Its collar stands where it
+    is declared, on the run's ``sites`` terrain; where an access is declared a hole that breaks
+    it is not moved but says how in its ``access_status``, and the run's notes name it. A declared
+    hole's
     information gain is that of its log read through the run's ``channel``, estimated on the
     run's one stream, which no estimate uses up, and its deviated paths and grades are drawn
     from generators of its own, so declaring holes changes no other result of the run. Returns
@@ -931,12 +939,13 @@ def declared_designs(
             region,
             item,
             eligible=eligible,
-            terrain=ctx.terrain,
+            terrain=sites.terrain,
             boundary=boundary,
             rigs=rigs,
             search=search,
             seed=ctx.information_seed,
             channel=channel,
+            access=sites.access,
         )
         row["drill_hole_id"] = row["design_id"]
         row.update(
@@ -952,6 +961,19 @@ def declared_designs(
             grade_bins.append(bins)
             grade_runs.append(runs)
         logs += log_rows(model, row["drill_hole_id"], outcome, search)
+    if sites.access is not None:
+        from mining_pipeline.core.drilling.collar_sites import MEETS
+
+        broken = [
+            f"{row['design_id']} ({row['access_status']})"
+            for row in rows
+            if row.get("access_status", MEETS) != MEETS
+        ]
+        if broken:
+            ctx.notes.append(
+                "Declared holes that break the declared access (designs.search.access), scored "
+                "where they are declared and not moved: " + "; ".join(broken) + "."
+            )
     table = pd.DataFrame(rows)
     table.to_csv(out / "Declared_Designs.csv", index=False)
     pd.DataFrame(logs).to_csv(out / "Declared_Predicted_Logs.csv", index=False)
@@ -975,6 +997,10 @@ def design_programme(
 ):
     """Complete trajectories searched per target region, ranked, and assembled into a programme.
     The trenches are designed after the holes and their tiers (``drill_trenches``).
+
+    Collars stand where the run's sites allow (``drill_context.declared_sites``: the terrain they
+    stand on and any declared access), which are returned with the designs under ``sites`` for the
+    tiers and the trenches, with what each collar rule removed per searched ground.
 
     Every searched region's shape is recorded (``Target_Geometry.csv``): tabular regions carry
     a best-fit plane, from the realisations or declared by ``designs.geometry.plane``, and each
@@ -1015,7 +1041,7 @@ def design_programme(
     out = ctx.stage(f"06_designs{label}")
     epsg = int(ctx.spec["epsg"])
     spec = ctx.spec["designs"]
-    search = TrajectorySearch(**{k: v for k, v in spec["search"].items() if k != "basis"})
+    search = TrajectorySearch.declared(spec["search"])
     fraction = mineralised = None
     if holdout is not None and len(holdout):
         fraction = holdout["target_fraction_without_hole"].to_numpy(float)
@@ -1026,6 +1052,7 @@ def design_programme(
     rigs = [Rig(**item) for item in equipment["rigs"]]
     licence = gpd.read_file(ctx.path(ctx.spec["boundary"])).to_crs(epsg).geometry.union_all()
     boundary = licence.intersection(ctx.extent)
+    sites = declared_sites(ctx)
     planned_holes = [
         HolePosition(
             planned["hole_id"],
@@ -1075,6 +1102,7 @@ def design_programme(
         "channel": channel,
         "rigs": rigs,
         "boundary": boundary,
+        "sites": sites,
         "eligible": eligible,
         "depth": depth,
         "existing": existing_points,
@@ -1092,14 +1120,16 @@ def design_programme(
             model,
             region,
             eligible=eligible,
-            terrain=ctx.terrain,
+            terrain=sites.terrain,
             boundary=boundary,
             rigs=rigs,
             search=search,
             existing=existing_points,
             seed=ctx.information_seed,
             channel=channel,
+            access=sites.access,
         )
+        sites.count(TARGET, region)
         searched = coverage.region_id == region["region_id"]
         coverage.loc[searched, "feasible_designs"] = len(designs)
         if len(designs):
@@ -1107,9 +1137,7 @@ def design_programme(
             all_designs.append(ranked)
             all_outcomes.update({k: outcomes[k] for k in ranked.design_id})
         else:
-            coverage.loc[searched, "reason"] = (
-                "no collar and path satisfies the boundary, slope, rig and separation limits"
-            )
+            coverage.loc[searched, "reason"] = sites.no_collar_reason()
     coverage.to_csv(out / "Search_Coverage.csv", index=False)
     pd.DataFrame(
         [
@@ -1145,6 +1173,7 @@ def design_programme(
             rigs=rigs,
             search=search,
             channel=channel,
+            sites=sites,
             out=out,
         )
     if not all_designs:
@@ -1246,14 +1275,24 @@ def variant_rebuilds(overrides: dict[str, Any]) -> set[str]:
     for its overrides.
 
     Targets, designs, the grade model, structure and the hold-out are rebuilt by every variant
-    anyway. Overriding a block every variant shares (the grid, holes or geology) is an error.
+    anyway. Overriding a block every variant shares (the grid, holes or geology) is an error, and
+    so is overriding where collars may stand (``designs.search.access`` and ``site_terrain``),
+    whose files are bound with the run's own.
     """
+
+    from mining_pipeline.core.drilling.contracts import SITE_DECLARATIONS
 
     blocks = {dotted.split(".", 1)[0] for dotted in overrides}
     shared = sorted(blocks.intersection(_SHARED_BLOCKS))
-    if shared:
+    sited = sorted(
+        dotted
+        for dotted in overrides
+        for name in SITE_DECLARATIONS
+        if dotted == f"designs.search.{name}" or dotted.startswith(f"designs.search.{name}.")
+    )
+    if shared or sited:
         raise ValueError(
-            f"sensitivity variants cannot override {shared}: they are built once and shared"
+            f"sensitivity variants cannot override {shared + sited}: they are built once and shared"
         )
     rebuilt = blocks.intersection(_REBUILT_BLOCKS)
     # Replacing an enclosing block (``targets`` or ``targets.sources``) can replace the satellite
@@ -1357,8 +1396,9 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
 
     The invocation is bound through this, so a specification that reads neither IP nor
     magnetics (:func:`check_geophysical_evidence`), whose holes and drilled evidence disagree
-    (:func:`check_drilled_evidence`), or whose surveys cannot be valued
-    (``survey_design.check_surveys``), is refused before a run exists.
+    (:func:`check_drilled_evidence`), whose surveys cannot be valued
+    (``survey_design.check_surveys``), or whose access or site terrain cannot be read
+    (``collar_sites.site_paths``), is refused before a run exists.
     """
 
     import glob
@@ -1376,6 +1416,9 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     found: list[Path] = [
         resolve(spec[key]) for key in ("terrain", "boundary", "equipment") if key in spec
     ]
+    from mining_pipeline.core.drilling.collar_sites import site_paths
+
+    found.extend(site_paths(spec, resolve))
     found.extend(extent_source_paths(spec, base))
     found.extend(hole_source_paths(spec, base))
     from mining_pipeline.core.geology.drill_ensemble import map_sources

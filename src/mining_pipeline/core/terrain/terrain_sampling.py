@@ -163,6 +163,33 @@ class SceneRasterTerrain:
         }
 
 
+class InsetTerrain:
+    """A finer elevation raster laid over a base terrain: the inset's elevation wherever it holds
+    one, the base terrain's elsewhere.
+
+    ``inset`` is a :class:`RasterTerrain` read with a NaN fallback, so a point it does not cover
+    reads NaN from it alone. ``resolution_m`` is the finer of the two surfaces', so a path
+    checked against the ground is sampled at the inset's spacing.
+    """
+
+    def __init__(self, inset: RasterTerrain, base):
+        self.inset, self.base = inset, base
+        self.resolution_m = min(
+            float(inset.resolution_m), float(getattr(base, "resolution_m", math.inf))
+        )
+
+    def covers(self, eastings, northings) -> np.ndarray:
+        return np.isfinite(self.inset(eastings, northings))
+
+    def __call__(self, eastings, northings):
+        x, y = np.broadcast_arrays(np.asarray(eastings, float), np.asarray(northings, float))
+        values = np.asarray(self.inset(x, y), float)
+        missing = ~np.isfinite(values)
+        if missing.any():
+            values[missing] = np.asarray(self.base(x[missing], y[missing]), float)
+        return values
+
+
 def terrain_cells(path, extent, epsg: int, *, bilinear: bool = False):
     """A terrain raster's own cells over ``extent`` (west, south, east, north): every cell the
     extent touches, whole, as elevations in metres (north row first, NaN where the raster holds

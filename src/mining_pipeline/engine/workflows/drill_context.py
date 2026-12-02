@@ -1,7 +1,8 @@
 """What every stage of a drill calculation shares (``Context``), how a specification takes a
-sensitivity variant's overrides (``_with_overrides``) and how the tiers search a ground for holes
-and keep clear of the holes proposed before (``search_ground``, ``kept_apart``), apart from the
-stages so the modules that run them can import these without importing each other.
+sensitivity variant's overrides (``_with_overrides``), where its collars and trenches may stand
+(``declared_sites``) and how the tiers search a ground for holes and keep clear of the holes
+proposed before (``search_ground``, ``kept_apart``), apart from the stages so the modules that run
+them can import these without importing each other.
 """
 
 from __future__ import annotations
@@ -79,20 +80,32 @@ def _with_overrides(spec: dict[str, Any], overrides: dict[str, Any]) -> dict[str
     return out
 
 
+def declared_sites(ctx: Context):
+    """Where this run's collars and trenches may stand (``collar_sites.Sites``): on the extent's
+    terrain, or the specification's finer site terrain laid over it, under its declared access.
+    Read afresh for every designs stage, so a back-test's or a variant's count of what each rule
+    removed is its own."""
+
+    from mining_pipeline.core.drilling.collar_sites import declared_sites as read
+
+    return read(ctx.spec, resolve=ctx.path, base=ctx.terrain, extent=ctx.extent, grid=ctx.grid)
+
+
 def search_ground(ctx: Context, model, ground: dict[str, Any], designs: dict[str, Any], existing,
-                  screen=None):  # fmt: skip
+                  screen=None, *, tier: str):  # fmt: skip
     """Every feasible design aimed at ``ground`` by the hole search every hole is designed with
-    (``planning.search_region``), with the designs stage's search, rigs, boundary, cells in reach
-    and logging channel (``designs``), keeping clear of ``existing``; ``screen`` ranks the paths
-    where persistence cannot."""
+    (``planning.search_region``), with the designs stage's search, rigs, boundary, sites, cells in
+    reach and logging channel (``designs``), keeping clear of ``existing``; ``screen`` ranks the
+    paths where persistence cannot. What each collar rule removed is counted under ``tier``."""
 
     from mining_pipeline.core.drilling.planning import search_region
 
-    return search_region(
+    sites = designs["sites"]
+    found = search_region(
         model,
         ground,
         eligible=designs["eligible"],
-        terrain=ctx.terrain,
+        terrain=sites.terrain,
         boundary=designs["boundary"],
         rigs=designs["rigs"],
         search=designs["search"],
@@ -100,7 +113,10 @@ def search_ground(ctx: Context, model, ground: dict[str, Any], designs: dict[str
         seed=ctx.information_seed,
         channel=designs["channel"],
         screen=screen,
+        access=sites.access,
     )
+    sites.count(tier, ground)
+    return found
 
 
 def kept_apart(existing, chosen, search):

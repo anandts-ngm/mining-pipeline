@@ -35,6 +35,7 @@ import pandas as pd
 from shapely.geometry import Point
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.drilling.collar_sites import SITE_FIELDS, site_words
 from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, TARGET
 from mining_pipeline.core.drilling.package_models import num, vertical
 from mining_pipeline.core.drilling.package_scene import (
@@ -440,6 +441,7 @@ def design_rows(S: PackageScene):
             "utility_median",
             "top_k_share",
             "terrain_slope_deg",
+            *SITE_FIELDS,
         ]
         for key in extra:
             if key in row:
@@ -630,6 +632,7 @@ def design_lines(S: PackageScene, d: dict) -> list[str]:
         f"  dip {dip:.0f}   length {d['length']:.0f} m   end of hole E {d['e'][-1]:.0f} N {d['n'][-1]:.0f} RL {d['z'][-1]:.0f} "
         f"({vertical(d['length'], dip):.0f} m vertical)   core {S.spec['designs']['search'].get('core_size', '')}   "
         f"rig {row.get('rig', '')}   terrain slope {num(row.get('terrain_slope_deg')):.1f} deg",
+        *(_wrap(sited) if (sited := site_words(row)) else []),
         "",
         "PREDICTED TARGET INTERVAL           p10      p50      p90",
         f"  entry, along the hole (m)     {_cells(entry)}",

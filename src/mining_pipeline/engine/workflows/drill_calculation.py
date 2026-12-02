@@ -27,6 +27,7 @@ import numpy as np
 from mining_pipeline.engine.workflows.drill_adaptive import adaptive_programme
 from mining_pipeline.engine.workflows.drill_backtest import check_backtest
 from mining_pipeline.engine.workflows.drill_body_holes import check_body_source
+from mining_pipeline.engine.workflows.drill_context import declared_sites
 from mining_pipeline.engine.workflows.drill_deposit_link import deposit_type_link
 from mining_pipeline.engine.workflows.drill_falsification import rejuvenate, target_model_test
 from mining_pipeline.engine.workflows.drill_holdout import (
@@ -81,6 +82,10 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
     if "sensitivity" in wanted:
         check_variants(ctx)
     build_grid(ctx)
+    if wanted & {"designs", "trenches"}:
+        # A site terrain that covers none of the grid is refused here, before the hours of
+        # geology rather than at the designs.
+        declared_sites(ctx)
     holes = prepare_holes(ctx)
     result: dict[str, Any] = {"holes": holes.summary}
     if "trenches" in wanted and "designs" not in wanted:

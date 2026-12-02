@@ -375,15 +375,13 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
         }
         screen = np.zeros(model.grid.count)
         screen[reach] = 1.0
-        found, scored = search_ground(ctx, model, ground, designs, existing, screen)
+        found, scored = search_ground(
+            ctx, model, ground, designs, existing, screen, tier=DEPOSIT_BODY
+        )
         grounds.append(_ground(model, depth, body, ground, region_id, len(found)))
         row.update(region_id=region_id, feasible_designs=int(len(found)))
         if found.empty:
-            row.update(
-                status=rules.NO_COLLAR,
-                reason="no collar and path satisfies the boundary, slope, rig and separation "
-                "limits",
-            )
+            row.update(status=rules.NO_COLLAR, reason=designs["sites"].no_collar_reason())
             grounds[-1].update(status=rules.NO_COLLAR, reason=row["reason"])
             continue
         crossing = found.merge(rules.body_metres(found, body, step), on="design_id")
