@@ -786,10 +786,11 @@ def _grid_line():
     return line, cells
 
 
-def test_a_section_is_run_flush_to_its_panels_foot_with_its_model_base_kept():
+def test_a_section_reaches_its_panels_foot_unmodelled_below_its_model_base():
     """A panel at true scale reaches below the model's last cells: the section is drawn down to
-    the panel's foot, each column's deepest cell carried on below it, nothing above the ground,
-    the cells under the added rows none, and the model's base kept for the page's dashed line."""
+    the panel's foot, the added rows blank and marked unmodelled for the page to hatch, the
+    model's own drawing and the colour stretches as they were, nothing above the ground, the
+    cells under the added rows none, and the model's base kept for the page's dashed line."""
 
     from mining_pipeline.products.ip_section_display import flush, line_section
 
@@ -800,18 +801,84 @@ def test_a_section_is_run_flush_to_its_panels_foot_with_its_model_base_kept():
     assert out.z.min() <= low + 2.5 and np.all(np.diff(out.z) > 0)
     below = out.z[:, None] <= out.ground[None, :]
     added = out.z < s.z.min()
+    kept = ~added
+    order = np.argsort(s.z)
+    # The colour stretches and DOI lines are the cells', which the hatch does not touch.
+    assert out.scales is s.scales and out.doi is s.doi
+    assert out.base is not None and out.unmodelled is not None
     for name in ("chargeability", "resistivity"):
         drawn = out.fields[name]
-        assert np.isfinite(drawn[below]).all() and np.isnan(drawn[~below]).all()
-        # Each added row repeats the column's deepest drawn value; a column no cell reaches (past
-        # the last electrode) takes its row's nearest drawn one.
-        deepest = s.fields[name][int(np.argmin(s.z))]
-        reached = np.isfinite(deepest)
-        assert reached.any() and np.allclose(drawn[added][:, reached], deepest[None, reached])
+        # The model's rows are drawn as before; the added rows are blank and unmodelled.
+        assert np.array_equal(drawn[kept], s.fields[name][order], equal_nan=True)
+        assert np.isnan(drawn[added]).all() and out.unmodelled[name][added].all()
+        # Every pixel under the ground is drawn from the model or hatched, never both.
+        model = np.isfinite(drawn)
+        assert np.array_equal(model | out.unmodelled[name], below)
+        assert not (model & out.unmodelled[name]).any() and np.isnan(drawn[~below]).all()
         assert np.isnan(out.cell_fields[name][added]).all()
-        assert out.base is not None
+        reached = np.isfinite(s.fields[name][int(np.argmin(s.z))])
+        assert reached.any()
         assert np.allclose(out.base[name][reached], s.z.min() - 1.25)
         assert np.isnan(out.base[name][~reached]).all()
+
+
+def test_a_panel_hatches_the_ground_it_holds_no_model_in_and_colours_none_of_it():
+    """Below the model's base the panel draws no colour but a light grey diagonal hatch over
+    exactly the pixels that hold no model, cut at the ground line like the drawing; the model's
+    pixels keep their colours, and the dashed base line is drawn at the hatch's top."""
+
+    from matplotlib.colors import to_rgba
+    from matplotlib.patches import PathPatch
+
+    from mining_pipeline.products import map_sheets
+    from mining_pipeline.products.ip_package import _draw_section
+    from mining_pipeline.products.ip_section_display import (
+        BASE_LINE,
+        NO_MODEL_HATCH,
+        flush,
+        line_section,
+    )
+
+    line, _cells = _grid_line()
+    line.chargeable_mv_v = float("nan")
+    s = line_section(line)
+    out = flush(s, float(s.z.min()) - 40.0)
+    assert out.unmodelled is not None
+    unmodelled = out.unmodelled["chargeability"]
+    figure = map_sheets.new_sheet()
+    half = 1.25
+    limits = ((out.x[0] - half, out.x[-1] + half), (out.z[0] - half, GROUND + 5.0))
+    _draw_section(
+        figure, (0.1, 0.1, 0.8, 0.8), out, "chargeability", limits=limits, title="L1", bar=False,
+    )  # fmt: skip
+    axes = figure.axes[0]
+    image = np.asarray(axes.images[0].get_array())
+    # The model's pixels keep their colours; the unmodelled ones are drawn in none.
+    assert np.array_equal(
+        image, color_ramps.colourize(out.fields["chargeability"], out.scales["chargeability"])
+    )
+    assert (image[unmodelled, 3] == 0).all()
+    assert (image[np.isfinite(out.fields["chargeability"]), 3] == 255).all()
+    (hatch,) = [patch for patch in axes.patches if isinstance(patch, PathPatch)]
+    assert hatch.get_hatch() == NO_MODEL_HATCH["hatch"]
+    assert hatch.get_facecolor()[3] == 0.0 and hatch.get_linewidth() == 0.0
+    assert to_rgba(hatch.get_hatchcolor()) == to_rgba(NO_MODEL_HATCH["colour"])
+    # The hatch covers every unmodelled pixel's centre and no modelled pixel's.
+    path = hatch.get_path()
+    X, Z = np.meshgrid(out.x, out.z)
+    inside = path.contains_points(np.c_[X.ravel(), Z.ravel()]).reshape(X.shape)
+    assert np.array_equal(inside, unmodelled)
+    # It is cut at the ground line as the drawing is.
+    assert hatch.get_clip_path() is not None
+    # The dashed line at the model's base runs along the hatch's top.
+    assert out.base is not None
+    model_base = out.base["chargeability"]
+    (base,) = [item for item in axes.lines if item.get_color() == BASE_LINE["color"]]
+    assert np.allclose(base.get_ydata(), model_base, equal_nan=True)
+    # The last column, at the model's far edge, holds no cell, so it is hatched whole under the
+    # ground, as past a line's end electrodes.
+    below = out.z <= GROUND
+    assert np.isnan(model_base[-1]) and inside[below, -1].all()
 
 
 def test_a_section_is_drawn_through_every_cell_centre_and_linear_between_them():

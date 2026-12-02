@@ -481,9 +481,33 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
     # threshold its panel contours.
     assert all("depth of investigation" in keys[page] for page in longs)
     assert ["chargeable threshold" in keys[page] for page in longs] == [True, False, False]
-    # The IP pages key the dashed line where their model ends and the panel is carried on.
-    base = [any(key.startswith("model base") for key in keys[page]) for page in longs]
-    assert base == [True, True, False]
+    # No model reaches this section, so no page draws a model's base or hatches ground that no
+    # model reaches, and none keys them (the key follows the panel: see the test below).
+    assert not any(
+        key.startswith(("model base", "no model")) for page in longs for key in keys[page]
+    )
+
+
+def test_a_long_section_keys_the_model_base_and_the_hatch_where_its_panel_draws_them():
+    """A long section's key names the dashed line at a model's base and the hatch over ground no
+    model reaches only where its panel draws them, on any quantity's page."""
+
+    from mining_pipeline.products.drill_package_long import _key
+    from mining_pipeline.products.ip_section_display import BASE_LINE, NO_MODEL_HATCH
+
+    scene = SimpleNamespace(holes=[], spec={}, volumes=[], designs=[])
+
+    def labels(kind, **drawn):
+        return {item.get_label(): item for item in _key(scene, kind, **drawn)}  # ty: ignore[invalid-argument-type]
+
+    base, hatch = "model base: no model below it", "no model: hatched, drawn in no colour"
+    for kind in ("charge", "rho", "chi"):
+        assert not {base, hatch} & set(labels(kind))
+        assert set(labels(kind, hatched=True)) - set(labels(kind)) == {hatch}
+        both = labels(kind, based=True, hatched=True)
+        assert both[base].get_color() == BASE_LINE["color"]
+        assert both[hatch].get_hatch() == NO_MODEL_HATCH["hatch"] * 2
+        assert both[hatch].get_facecolor()[3] == 0.0
 
 
 def test_declared_holes_are_drawn_in_the_order_given_and_the_first_is_the_best(tmp_path):
@@ -1782,7 +1806,8 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
     monkeypatch,
 ):
     """Every geophysical panel hands the image its field interpolated between cell centres as it
-    is: chargeability within its line's columns and susceptibility alike, never smoothed."""
+    is: chargeability within its line's columns and susceptibility alike, never smoothed. Past
+    the line's end electrodes the panel holds no model: it is drawn in no colour and hatched."""
 
     from matplotlib.colors import LogNorm, Normalize
     from matplotlib.figure import Figure
@@ -1830,13 +1855,21 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
     )
     # A figure of its own, drawn by no window backend.
     axes = Figure().add_subplot()
-    sections.draw_panel(axes, None, drawing, sec, "chi")  # ty: ignore[invalid-argument-type]
-    sections.draw_panel(axes, None, drawing, sec, "charge")  # ty: ignore[invalid-argument-type]
+    chi_past = sections.draw_panel(axes, None, drawing, sec, "chi")  # ty: ignore[invalid-argument-type]
+    charge_past = sections.draw_panel(axes, None, drawing, sec, "charge")  # ty: ignore[invalid-argument-type]
     chi, line_charge = drawn
     assert np.array_equal(chi, shown)
     assert np.array_equal(line_charge[:, :12], charge[:, :12])
-    # Past the line's end electrodes the panel is carried on, flush, in the line's own colours.
-    assert np.array_equal(line_charge[:, 12:], np.repeat(charge[:, 11:12], 4, axis=1))
+    # Past the line's end electrodes the panel draws no colour; it hatches exactly those pixels,
+    # and the susceptibility, which its model fills, is not hatched.
+    assert np.isnan(line_charge[:, 12:]).all()
+    (hatch,) = axes.patches
+    centres = np.array([[x, z] for z in sec.fzs for x in sec.fxs])
+    inside = hatch.get_path().contains_points(centres).reshape(charge.shape)
+    assert np.array_equal(inside, np.isnan(charge))
+    # Neither model ends above the panel's foot, so neither draws a base; only the chargeability
+    # hatches, which its page's key then names.
+    assert chi_past == (False, False) and charge_past == (False, True)
     # The chargeable contour shows only below the ground line, at 12 m.
     from matplotlib.transforms import TransformedPath
 
@@ -1849,6 +1882,13 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
         return bool(outline.contains_point((float(x), float(y))))
 
     assert below_ground(8.0, 11.9) and not below_ground(8.0, 12.1)
+    # The hatch is cut at the same ground line.
+    hatch_clip = hatch.get_clip_path()
+    assert isinstance(hatch_clip, TransformedPath)
+    hatch_outline = hatch_clip.get_fully_transformed_path()
+    for elevation, inside_ground in ((11.9, True), (12.1, False)):
+        x, y = axes.transData.transform((14.0, elevation))
+        assert hatch_outline.contains_point((float(x), float(y))) == inside_ground
 
 
 def test_the_package_reads_susceptibility_from_the_finest_containing_cell(tmp_path):

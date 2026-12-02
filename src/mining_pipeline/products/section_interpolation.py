@@ -34,6 +34,10 @@ terrain itself, so the uppermost cell of a column can stop several metres short 
 drawn over it. The drawing of that cell is carried up to the ground line as it is drawn at the
 cell's top, so no blank notch lies under the line, and the page shows nothing above it
 (:func:`up_to_ground`, ``ip_section_display.clip_to_ground``).
+
+A panel at true scale keeps its whole frame, so it reaches below a model's base and past its
+line's end electrodes. That ground holds no model: it is drawn in no colour, and the page hatches
+it (:func:`carried`, ``ip_section_display.hatch_unmodelled``).
 """
 
 from __future__ import annotations
@@ -46,6 +50,7 @@ import numpy as np
 __all__ = [
     "TOUCH_TOLERANCE_M",
     "Barycentric",
+    "Carried",
     "CentreMesh",
     "Reach",
     "carried",
@@ -287,20 +292,37 @@ def drawn(
     return np.where(held & np.isfinite(between), between, cell_values)
 
 
-def carried(shown, elevation, ground, *, step: float) -> tuple[np.ndarray, np.ndarray]:
-    """A section's drawn field run flush to its panel's frame, and where its model ends.
+@dataclass(frozen=True)
+class Carried:
+    """A section's drawing on a panel that reaches past its model (:func:`carried`), each array
+    laid as the drawing it came from.
+
+    ``field`` is the drawing where the model reaches, each column's highest drawn pixel carried
+    up to the ground, and blank elsewhere; ``unmodelled`` marks the pixels under the ground that
+    the model does not reach, below its base and past its sides, which a page hatches
+    (``ip_section_display.hatch_unmodelled``); ``base`` is each column's model base, the bottom
+    of its deepest pixel drawn from the model (NaN where none is), which a page draws as a
+    dashed line."""
+
+    field: np.ndarray
+    unmodelled: np.ndarray
+    base: np.ndarray
+
+
+def carried(shown, elevation, ground, *, step: float) -> Carried:
+    """A section's drawn field on a panel that reaches past its model, and where the model ends.
 
     ``shown`` is the field as drawn (:func:`up_to_ground`), one row per ``elevation`` (in any
     order) and one column per ``ground`` elevation, on pixels ``step`` metres a side. A panel at
-    true scale reaches further than a model whose cells end above its foot or short of its
-    sides, and left blank that part read as a gap in the figure (the owner's request of
-    19 November 2026 for panels filled flush). Each column's deepest drawn pixel is carried down
-    to the panel's foot; each row's nearest drawn pixel fills the columns it leaves blank (beyond
-    a line's end electrodes, or between two lines); and each column's highest drawn pixel is
-    carried up to the ground, half a pixel's reach above it as :func:`up_to_ground` draws it.
-    Nothing is drawn above the ground. Returns the field and each column's base, the bottom of
-    its deepest pixel drawn from the model (NaN where none is): below it the colours are the
-    model's deepest cells carried down, not model, which a page marks with a dashed line."""
+    true scale keeps its whole frame (the owner's request of 19 November 2026 for panels of one
+    size), so it reaches further than a model whose cells end above its foot or short of its
+    sides (beyond a line's end electrodes, or between two lines). Each column's
+    highest drawn pixel is carried up to the ground, half a pixel's reach above it as
+    :func:`up_to_ground` draws it, and nothing is drawn above the ground. Every other pixel under
+    the ground that the model does not reach is left blank and marked ``unmodelled``, for the
+    page to hatch (the owner's decision of 2 December 2026): no colour is drawn where there is no
+    model, so the model's last cells are not read as running on below it. A panel that no pixel
+    of the model reaches is left blank and unmarked."""
 
     shown = np.asarray(shown, float)
     elevation = np.asarray(elevation, float)
@@ -310,36 +332,23 @@ def carried(shown, elevation, ground, *, step: float) -> tuple[np.ndarray, np.nd
     z = elevation[order]
     rows, columns = grid.shape
     if not rows or not columns:
-        return shown.copy(), np.full(columns, np.nan)
+        return Carried(shown.copy(), np.zeros(shown.shape, bool), np.full(columns, np.nan))
     drawn = np.isfinite(grid)
     held = drawn.any(axis=0)
     deepest = np.argmax(drawn, axis=0)
     base = np.where(held, z[deepest] - step / 2.0, np.nan)
-    every = np.arange(columns)
-    down = (np.arange(rows)[:, None] < deepest[None, :]) & held[None, :]
-    grid = np.where(down, grid[deepest, every][None, :], grid)
-    # Across each row, the nearest drawn pixel on either side.
-    finite = np.isfinite(grid)
-    if finite.any() and not finite.all():
-        place = np.broadcast_to(every[None, :], grid.shape)
-        left = np.maximum.accumulate(np.where(finite, place, -1), axis=1)
-        right = np.minimum.accumulate(np.where(finite, place, columns)[:, ::-1], axis=1)[:, ::-1]
-        gap_left = np.where(left >= 0, place - left, np.inf)
-        gap_right = np.where(right < columns, right - place, np.inf)
-        source = np.where(gap_left <= gap_right, left, right)
-        reached = ~finite & np.isfinite(np.minimum(gap_left, gap_right))
-        row_index = np.broadcast_to(np.arange(rows)[:, None], grid.shape)
-        grid[reached] = grid[row_index[reached], source[reached]]
     below = (z[:, None] <= ground[None, :]) | (z[:, None] - step / 2.0 < ground[None, :])
-    finite = np.isfinite(grid) & below
-    if finite.any():
-        top = rows - 1 - np.argmax(finite[::-1], axis=0)
-        up = below & (np.arange(rows)[:, None] > top[None, :]) & finite.any(axis=0)[None, :]
-        grid = np.where(up, grid[top, every][None, :], grid)
+    lying = drawn & below
+    if lying.any():
+        top = rows - 1 - np.argmax(lying[::-1], axis=0)
+        up = below & (np.arange(rows)[:, None] > top[None, :]) & lying.any(axis=0)[None, :]
+        grid = np.where(up, grid[top, np.arange(columns)][None, :], grid)
     grid[~below] = np.nan
-    out = np.empty_like(grid)
-    out[order] = grid
-    return out, base
+    finite = np.isfinite(grid)
+    unmodelled = below & ~finite & finite.any()
+    field, blank = np.empty_like(grid), np.empty_like(unmodelled)
+    field[order], blank[order] = grid, unmodelled
+    return Carried(field, blank, base)
 
 
 def up_to_ground(shown, cell_values, elevation, ground, held=None, *, reach=0.0) -> np.ndarray:
