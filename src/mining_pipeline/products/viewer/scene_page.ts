@@ -1584,8 +1584,15 @@ function updateStatus(){const el=document.getElementById('coords')!;
  el.replaceChildren(span(SceneTools.crsName(S)),...(heights()?[span(heights())]:[]),span(`${say('Cursor')}: ${here}`,cursor?'here':''),span(`${say('VE')} ×${vexag.toFixed(1)}`));}
 // What the heights are measured from, where the terrain declares it.
 function heights(){const d=S.frame&&S.frame.vertical_datum;return d?`${say('RL')} ${d}`:'';}
-canvas.addEventListener('pointermove',e=>{if(e.buttons)return;const x=e.clientX,y=e.clientY;clearTimeout(cursorTimer);cursorTimer=setTimeout(()=>{if(!currentMvp||contextLost)return;cursor=depthPicker.pick(pickView(),x,y);updateStatus();},90);});
-canvas.addEventListener('pointerleave',()=>{clearTimeout(cursorTimer);cursor=null;updateStatus();});
+// The point under the pointer follows it while it moves: read at most once every CURSOR_MS,
+// and once more where it comes to rest, so the reading never lags the last position. (Waiting
+// for the pointer to rest before reading, as the view once did, left the reading still while
+// it moved: the owner's report of 2 December 2026.)
+const CURSOR_MS=60;let cursorRead=0,cursorAt: [number, number] | null=null;
+function readCursor(){cursorTimer=0;if(!cursorAt||!currentMvp||contextLost)return;cursorRead=performance.now();cursor=depthPicker.pick(pickView(),cursorAt[0],cursorAt[1]);updateStatus();}
+canvas.addEventListener('pointermove',e=>{if(e.buttons)return;cursorAt=[e.clientX,e.clientY];if(cursorTimer)return;
+ const wait=CURSOR_MS-(performance.now()-cursorRead);if(wait<=0)readCursor();else cursorTimer=setTimeout(readCursor,wait);});
+canvas.addEventListener('pointerleave',()=>{clearTimeout(cursorTimer);cursorTimer=0;cursorAt=null;cursor=null;updateStatus();});
 // North arrow and scale bar, both read at the point the camera looks at.
 let compassAngle=0,scaleState: {px: number; label: string} | null=null;
 function updateCompass(){const box=document.getElementById('compass')!;if(localHole){box.hidden=true;return;}

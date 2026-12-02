@@ -128,3 +128,51 @@ def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
     name, data = result["snapshot"]
     assert name.startswith("Inspection_test_3D_View_") and name.endswith(".png")
     assert data == "data:image/png;base64,"
+
+
+#: Run in the page before its first draw: the pointer moved across the shell's solid in steps
+#: 20 ms apart, with no pause; the status bar's text noted after each step and once it rests.
+CURSOR = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={readings:[]};
+ const done=()=>{const out=document.createElement('pre');out.id='cursor-result';out.textContent=JSON.stringify(result);document.body.append(out);};
+ try{
+  draw();let step=0;
+  const timer=setInterval(()=>{
+   const q=project(-40+6*step,-60,0);
+   canvas.dispatchEvent(new PointerEvent('pointermove',{clientX:q.x,clientY:q.y,bubbles:true}));
+   result.readings.push(document.querySelector('#coords .here')?.textContent||'');
+   if(++step>=20){clearInterval(timer);setTimeout(()=>{result.rest=document.querySelector('#coords .here')?.textContent||'';done();},200);}
+  },20);
+ }catch(e){result.error=String(e&&e.stack||e);done();}
+},100));
+"""
+
+
+def test_the_cursor_reading_follows_the_pointer_while_it_moves(tmp_path):
+    """The status bar names the point under the pointer while the pointer is still moving, not
+    only once it rests (the owner's report of 2 December 2026): moved across a drawn shell in
+    steps 20 ms apart, the reading changes several times before the pointer stops, and names the
+    last point once it rests."""
+
+    from tests.helpers.browser import before_first_draw
+
+    browser = require_browser("the cursor reading")
+    scene = _scene()
+    solid = np.array([[-100, -100, 0], [100, -100, 0], [100, 100, 0]], dtype="<f4")
+    scene["bodies"][0].update(
+        doi_solid={
+            "vertices": base64.b64encode(solid.tobytes()).decode(),
+            "faces": base64.b64encode(np.array([0, 1, 2], dtype="<u4").tobytes()).decode(),
+        },
+        inside_doi_fraction=0.5,
+        inside_doi_basis="sensitivity_doi_ip_index at most 0.4",
+    )
+    page = before_first_draw(render_scene_html(scene), CURSOR)
+    result = browser_result(
+        browser, tmp_path, page, "cursor-result", window="1400,900", budget_ms=4000
+    )
+    assert "error" not in result, result["error"]
+    moving = [reading for reading in result["readings"] if reading]
+    assert len(set(moving)) >= 3, result["readings"]
+    assert result["rest"] and result["rest"] != moving[0], result
