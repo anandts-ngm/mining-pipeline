@@ -1256,13 +1256,18 @@ def palette_name(quantity: str) -> str:
 
 
 def colour_caption(D: PackageDrawing) -> str:
+    magnetic = (
+        f"; susceptibility {palette_name('susceptibility')}, linear 0-{D.chi_top:g} SI (the larger of "
+        f"{CHI_DISPLAY_FLOOR_SI:g} SI and the area's 98th percentile inside the magnetic DOI, rounded up), "
+        "higher values saturate"
+        if D.scene.mag_paths
+        else "; no magnetic survey covers the area, so no susceptibility is drawn"
+    )
     return (
         f"Colours: chargeability {palette_name('chargeability')}, linear, each IP line over the 2nd-98th "
         "percentile of its cells inside the DOI, dashed contour at its chargeable threshold; resistivity "
         f"{palette_name('resistivity')}, log10, each line over the same percentiles (cells held at an inversion "
-        f"bound saturate at the ends); susceptibility {palette_name('susceptibility')}, linear 0-{D.chi_top:g} SI "
-        f"(the larger of {CHI_DISPLAY_FLOOR_SI:g} SI and the area's 98th percentile inside the magnetic DOI, rounded "
-        f"up), higher values saturate. {INTERPOLATED_WORDS}."
+        f"bound saturate at the ends){magnetic}. {INTERPOLATED_WORDS}."
     )
 
 
@@ -1385,6 +1390,16 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
     } | sec.ip_words
     past = []
     for position, kind in zip(SECTION_PANELS, ("charge", "rho", "chi"), strict=True):
+        if kind == "chi" and not S.mag_paths:
+            # An area no magnetic survey covers has no susceptibility to draw: its slot says so
+            # rather than holding an empty panel.
+            note = fig.add_axes(position)
+            note.axis("off")
+            note.text(
+                0.0, 0.98, f"c. Magnetic susceptibility: no magnetic survey covers {S.title}.",
+                fontsize=6.4, va="top", ha="left", transform=note.transAxes,
+            )  # fmt: skip
+            continue
         ax = fig.add_axes(position)
         cax = ax.inset_axes((1.02, 0.0, 0.035, 1.0))
         past.append(draw_panel(ax, cax, D, sec, kind, window=S.settings.section_window_m, own=d))

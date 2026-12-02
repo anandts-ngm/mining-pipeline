@@ -148,7 +148,8 @@ def long_section_sheets(
     D: PackageDrawing, longs: list[LongSection], stem: str
 ) -> list[tuple[Callable[[], Any], str]]:
     """How to draw each page of ``longs`` and its file name: per long section a page of
-    chargeability, one of resistivity and one of magnetic susceptibility, in that order, named
+    chargeability, one of resistivity and, where the area has a magnetic model, one of magnetic
+    susceptibility (an area no magnetic survey covers gets no empty page), in that order, named
     ``<stem>_Long_Section_<name>_<Quantity>.png`` so a section's pages sort together. Each
     joint 3-D model page of chargeability or resistivity follows the line's own page of it
     (``_<Quantity>_Joint_3D.png``, its model's run added where two models hold the line), so
@@ -157,6 +158,8 @@ def long_section_sheets(
     pages = []
     for ls in longs:
         for kind, quantity in PANEL_QUANTITIES.items():
+            if kind == "chi" and not D.scene.mag_paths:
+                continue
             name = f"{stem}_Long_Section_{ls.name}_{quantity.capitalize()}"
             pages.append((lambda ls=ls, kind=kind: long_section_figure(D, ls, kind), f"{name}.png"))
             for joint in ls.joints if kind != "chi" else ():

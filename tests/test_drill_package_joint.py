@@ -285,7 +285,6 @@ def test_a_package_with_a_joint_model_adds_its_pages_and_one_without_is_unchange
         f"{stem}_Chargeability_Joint_3D.png",
         f"{stem}_Resistivity.png",
         f"{stem}_Resistivity_Joint_3D.png",
-        f"{stem}_Susceptibility.png",
     ]
     assert longs == sorted(longs) and joint["pdf_pages"] == len(joint["pages"])
     index = json.loads(
@@ -309,7 +308,7 @@ def test_a_package_with_a_joint_model_adds_its_pages_and_one_without_is_unchange
 
     assert plain["joint_ip_models"] == []
     assert [page for page in plain["pages"] if page.startswith(stem)] == [
-        f"{stem}_{quantity}.png" for quantity in ("Chargeability", "Resistivity", "Susceptibility")
+        f"{stem}_{quantity}.png" for quantity in ("Chargeability", "Resistivity")
     ]
     assert not any("Joint 3-D" in statement for statement in plain["methods"])
     for name in (f"{stem}_Chargeability.png", f"{stem}_Resistivity.png"):

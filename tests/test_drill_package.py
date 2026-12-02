@@ -442,24 +442,26 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
     execute(spec, run, out, area="Test", declination_date="2026-10-28", dpi=30)
     package = out / "package"
     facts = json.loads((package / "Test_Drill_Design_Package_Facts.json").read_text("utf-8"))
-    # The one long section, through the target volume, is three pages in a row after the plan and
-    # before the hole sections: chargeability, resistivity and susceptibility, named to sort so.
+    # The one long section, through the target volume, is two pages in a row after the plan and
+    # before the hole sections: chargeability and resistivity, named to sort so. The synthetic
+    # area has no magnetic model, so it gets no susceptibility page (an area with one does:
+    # tests/test_drill_package_no_magnetics.py).
     pages = facts["pages"]
     longs = [page for page in pages if "_Long_Section_" in page]
     stem = longs[0].removesuffix("_Chargeability.png")
-    assert longs == [f"{stem}_{q}.png" for q in ("Chargeability", "Resistivity", "Susceptibility")]
+    assert longs == [f"{stem}_{q}.png" for q in ("Chargeability", "Resistivity")]
     assert longs == sorted(longs)
     first = pages.index(longs[0])
-    assert pages[first : first + 3] == longs
-    assert pages[first - 1] == "Test_Plan.png" and "_Section_" in pages[first + 3]
+    assert pages[first : first + 2] == longs
+    assert pages[first - 1] == "Test_Plan.png" and "_Section_" in pages[first + 2]
     # The PDF and the index hold them too.
     assert facts["pdf_pages"] == len(pages)
     assert a4_landscape(package / facts["pdf"])
     index = json.loads((package / "Test_Drill_Design_Package_Index.json").read_text("utf-8"))
     assert set(longs) <= {item["file"] for item in index["outputs"]}
     # Each page is A4 landscape and names its quantity in its title; its one panel is drawn
-    # across the page at true scale, over the same ground on all three.
-    quantities = ("chargeability", "resistivity", "magnetic susceptibility")
+    # across the page at true scale, over the same ground on both.
+    quantities = ("chargeability", "resistivity")
     shown = set()
     for page, quantity in zip(longs, quantities, strict=True):
         (panel,) = [p for p in panels if p.sheet == page and p.title]
@@ -480,7 +482,7 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
     # Every page keys the depth of investigation; only the chargeability page keys the chargeable
     # threshold its panel contours.
     assert all("depth of investigation" in keys[page] for page in longs)
-    assert ["chargeable threshold" in keys[page] for page in longs] == [True, False, False]
+    assert ["chargeable threshold" in keys[page] for page in longs] == [True, False]
     # No model reaches this section, so no page draws a model's base or hatches ground that no
     # model reaches, and none keys them (the key follows the panel: see the test below).
     assert not any(
