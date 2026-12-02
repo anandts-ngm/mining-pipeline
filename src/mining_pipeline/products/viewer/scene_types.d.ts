@@ -447,6 +447,14 @@ type SceneTextured = Partial<SceneMeshRecord> & {
     tells it from a feature of the same name (a deposit body's rank, model and weight). */
 type SearchItem = {key: string; name: string; kind: string; also?: string[]; area?: string; note?: string};
 
+/** The view a link records (SceneLink): the point the camera turns about (easting, northing and RL
+    in metres), its yaw, tilt, distance (displayed metres) and lens shift; the vertical
+    exaggeration, language and panel open; the ground image (a layer tag, or ``none``) and its
+    opacity; and the tags of the layers shown that open hidden (``on``) and hidden that open
+    shown (``off``). */
+type LinkPose = {pivot: number[]; yaw: number; pitch: number; distance: number; shift: [number, number]};
+type LinkState = {pose?: LinkPose; vexag?: number; language?: string; panel?: string | null; drape?: string; opacity?: number; on: string[]; off: string[]};
+
 type OverlayRing = {
     pts: number[][];
     cls?: string;

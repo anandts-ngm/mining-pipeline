@@ -119,7 +119,7 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
         ["plan", "n", "s", "e", "w", "oblique", "view-reset"],
         ["tool-slice", "tool-measure", "tool-snapshot"],
         ["en", "mn"],
-        ["documents-open", "about-open"],
+        ["copy-link", "documents-open", "about-open"],
     ]
     # From disk the page has no documents to offer, so their button stays hidden.
     assert result["names"] == [
@@ -135,6 +135,7 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
         "Snapshot",
         "EN",
         "MN",
+        "Copy a link to this view",
         "About this view",
     ]
     assert result["tips"] is True

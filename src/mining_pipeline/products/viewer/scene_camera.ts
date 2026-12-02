@@ -154,6 +154,14 @@ const SceneCamera = (() => {
             if (point.length !== 3 || !point.every(Number.isFinite)) return;
             target=point.slice();
         }
+        // Puts the camera where a link to the view records it: the point it turns about
+        // (scene-relative, displayed metres), its yaw and tilt, its distance from that point and
+        // its lens shift, each kept within the limits a reader's own moves keep.
+        function place(pose: {target: number[]; yaw: number; pitch: number; distance: number; shift: [number, number]}) {
+            if (!isPoint(pose.target) || ![pose.yaw, pose.pitch, pose.distance, ...pose.shift].every(Number.isFinite) || !(pose.distance > 0)) return;
+            yaw = pose.yaw; pitch = tilt(pose.pitch); target = pose.target.slice();
+            distance = Math.max(span*1e-5, Math.min(span*1e4, pose.distance)); shift = [pose.shift[0], pose.shift[1]];
+        }
         // Frame sets of points (scene-relative, displayed metres) without turning: each set's
         // width and height on the screen at most its ``fill`` of the screen rectangle ``rect``
         // (normalised device coordinates west, south, east and north, y up) of a viewport
@@ -198,7 +206,7 @@ const SceneCamera = (() => {
             shift = [(rect[0] + rect[2] - x0 - x1) / 2, (rect[1] + rect[3] - y0 - y1) / 2];
         }
         reset();
-        return {view, rotate, pan, zoom, pointAt, reset, keepHome, orient, frame, lookAt, fit, get distance() { return distance; }, get shift() { return [shift[0], shift[1]] as [number, number]; },
+        return {view, rotate, pan, zoom, pointAt, reset, keepHome, orient, frame, lookAt, fit, place, get distance() { return distance; }, get shift() { return [shift[0], shift[1]] as [number, number]; },
             get yaw() { return yaw; }, get pitch() { return pitch; }, get target() { return target.slice(); }, fov: FOV};
     }
     // The near and far planes for a camera ``distance`` from its pivot with its eye at ``eye``,

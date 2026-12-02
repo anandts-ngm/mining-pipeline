@@ -30,8 +30,13 @@
     // The share of its full resolution the view is drawn at while it moves (SceneResolution): full
     // unless the reader switches the lower resolution on under Display.
     const resolution = SceneResolution.create(() => draw());
-    const restoreKey = 'mining-pipeline.scene.restore:' + window.location.href;
+    // A page reloaded after a lost graphics context finds its state under its address without the
+    // part after # (which follows the view as a link to it, SceneLink).
+    const restoreKey = 'mining-pipeline.scene.restore:' + window.location.href.split('#')[0];
     let restoredState = null;
+    // Told after each frame, so the page's address follows the view (SceneLink); set once the
+    // link has been read.
+    let linkChanged = null;
     try {
         const saved = sessionStorage.getItem(restoreKey);
         sessionStorage.removeItem(restoreKey);
@@ -2124,6 +2129,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         transparency.present();
         document.getElementById('transparency-status').textContent = transparency.supported ? '' : say('Opaque surfaces: this device does not support blended transparency.');
         drawLabels();
+        linkChanged?.();
     }
     // A shell's outline, its feature edges made the first time it is drawn outlined.
     function outlineOf(m) {
@@ -2605,6 +2611,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             html += note(TER ? format('Terrain: {0}–{1} m elevation', TER.min.toFixed(0), TER.max.toFixed(0)) : format('Surface elevation: {0} m', SZ.toFixed(0)));
         if (!localHole)
             html += note(say("The status bar names what is drawn nearest the eye under the pointer. Of a ground image that carries its cells' values (a magnetic grid, a satellite index, a zonation surface, a deposit map) it gives the value of the cell holding the point, never one read between cells, to within half the step the values are stored in; of a class image the class its colour keys; of a shell its quantity and level. A picture, a colour composite, a section and a sample layer carry only their colours on the page, so the bar names them as an image."));
+        html += note(say("The page's address records the view (the camera, the vertical exaggeration, the language, the panel open, the ground image and the layers shown), so a copy of it, or Copy link, opens the same view on another reader's page; it follows the view as it changes without adding to the browser's history."));
         Object.keys(byScope).forEach(scope => { const info = blockInfo[scope]; if (info)
             html += `<div class="grpnote"><b>${escapeHTML(say(info.title))}</b><br>${escapeHTML(say(info.facts))}</div>`; });
         (S.blocks || []).filter(b => !byScope[b.scope]).forEach(b => { html += `<div class="grpnote"><b>${escapeHTML(say(b.title))}</b><br>${escapeHTML(say(b.facts))} ${escapeHTML(say(b.note || 'Too few lines to invert on their own, so this block has no bodies.'))}</div>`; });
@@ -3849,6 +3856,98 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             panels.show(typeof restoredState.panel === 'string' ? restoredState.panel : null);
         applyingRestoredState = false;
     }
+    // A link to the view (SceneLink): the address records the camera, the vertical exaggeration,
+    // the language, the panel open, the ground image and its opacity and the layers shown, each
+    // layer by a tag of what it is and only where it differs from how the page opens.
+    function bodyLinkKey(bd) { return ['b', bd.deposit ? `${bd.deposit.run} ${bd.deposit.target}` : '', bd.scope || '', bd.quantity || '', String(bd.level ?? ''), bd.level_kind || '', String(bd.percentile ?? ''), bd.name].join('|'); }
+    function linkLayers() {
+        const out = [], add = (key, tick, shown) => out.push({ tag: SceneLink.tag(key), tick, shown });
+        S.bodies.forEach((bd, i) => { if (certaintyOf[i] < 0)
+            add(bodyLinkKey(bd), `input[data-i="${i}"]`, !!visible[i]); });
+        geoMeshes.forEach((m, i) => add(`g|${m.name}`, `input[data-g="${i}"]`, !!geoVisible[i]));
+        Object.keys(texturedToggles).forEach(t => add(`t|${t}`, `input[data-tx="${CSS.escape(t)}"]`, !!texturedVisible[t]));
+        (S.overlays || []).forEach((ov, oi) => add(`o|${ov.name || ov.title || ''}|${layerArea(ov)}`, `input[data-ov="${oi}"]`, !!overlayVisible[oi]));
+        if (AREAS.length)
+            Object.keys(holeAreaOn).forEach(area => add(`h|${area}`, `input[data-holes="${CSS.escape(area)}"]`, holeAreaOn[area] !== false));
+        else
+            add('holes', '#hol', showHoles);
+        Object.keys(proposedAreaOn).forEach(area => add(`p|${area}`, `input[data-proposed="${CSS.escape(area)}"]`, proposedAreaOn[area] !== false));
+        add('boundary', '#bnd', showBoundary);
+        return out;
+    }
+    const drapeTag = (i) => { const sd = S.surfaces[i]; return SceneLink.tag(`d|${sd.name}|${sd.group || ''}|${layerArea(sd)}`); };
+    const openedLayers = new Map(linkLayers().map(layer => [layer.tag, layer.shown])), openedDrape = surfaceIndex;
+    function linkState() {
+        const t = camera.target, on = new Set(), off = new Set();
+        const state = { pose: { pivot: [t[0] + O[0], t[1] + O[1], t[2] / vexag + O[2]], yaw: camera.yaw, pitch: camera.pitch, distance: camera.distance, shift: camera.shift }, language: SceneI18n.language, panel: panels.open, on: [], off: [] };
+        if (vexag !== 1)
+            state.vexag = vexag;
+        if (groundOpacity !== 1)
+            state.opacity = groundOpacity;
+        if (surfaceIndex !== openedDrape)
+            state.drape = surfaceIndex < 0 ? 'none' : drapeTag(surfaceIndex);
+        for (const layer of linkLayers()) {
+            const opened = openedLayers.get(layer.tag);
+            if (layer.shown && opened === false)
+                on.add(layer.tag);
+            else if (!layer.shown && opened === true)
+                off.add(layer.tag);
+        }
+        state.on = [...on];
+        state.off = [...off];
+        return state;
+    }
+    function placeCamera(pose) { camera.place({ target: displayed(pose.pivot[0], pose.pivot[1], pose.pivot[2]), yaw: pose.yaw, pitch: pose.pitch, distance: pose.distance, shift: pose.shift }); }
+    // The view a link records, each layer switched through its own tick as a click would; what the
+    // link leaves out (the exaggeration, the ground image, a layer) is as the page opens.
+    function applyLink(state) {
+        applyingRestoredState = true;
+        try {
+            if (state.language && state.language !== SceneI18n.language)
+                SceneI18n.set(state.language);
+            const slide = (input, value) => { if (input && +input.value !== value) {
+                input.value = String(value);
+                input.dispatchEvent(new Event('input'));
+            } };
+            slide(document.getElementById('vex'), state.vexag ?? 1);
+            const on = new Set(state.on), off = new Set(state.off);
+            for (const layer of linkLayers()) {
+                const want = on.has(layer.tag) ? true : off.has(layer.tag) ? false : openedLayers.get(layer.tag) ?? layer.shown;
+                if (want === layer.shown)
+                    continue;
+                const tick = hud.querySelector(layer.tick);
+                if (tick) {
+                    tick.checked = want;
+                    tick.dispatchEvent(new Event('change'));
+                }
+            }
+            const drape = state.drape === undefined ? openedDrape : state.drape === 'none' ? -1 : (S.surfaces || []).findIndex((_, i) => drapeTag(i) === state.drape);
+            if (drape !== surfaceIndex && (drape >= 0 || state.drape === 'none' || state.drape === undefined)) {
+                surfaceIndex = drape;
+                syncDrapeLists();
+            }
+            slide(hud.querySelector('input[data-alpha]'), state.opacity ?? 1);
+            if (state.panel !== undefined)
+                panels.show(state.panel);
+        }
+        finally {
+            applyingRestoredState = false;
+        }
+        updateLegend();
+        if (state.pose)
+            placeCamera(state.pose);
+    }
+    const link = SceneLink.install({ read: linkState, apply: state => { applyLink(state); draw(); }, button: document.getElementById('copy-link'), note: document.getElementById('link-note'), say });
+    // A page reloaded after a lost graphics context restores its own controls; the link then gives
+    // the camera as it last was.
+    const linked = link.read();
+    if (linked && restoredState) {
+        if (linked.pose)
+            placeCamera(linked.pose);
+    }
+    else if (linked)
+        applyLink(linked);
+    linkChanged = link.changed;
     started = true;
     canvas.addEventListener('webglcontextlost', event => { event.preventDefault(); contextLost = true; textureGeneration++; surfaces.forEach((_, index) => releaseSurfaceTexture(index)); (S.overlays || []).forEach((_, index) => releaseOverlay(index)); requestedSurfaceIndex = -1; const warning = document.getElementById('warn'); warning.hidden = false; warning.textContent = say('The graphics context was lost. The view will recover when the device is available.'); });
     canvas.addEventListener('webglcontextrestored', () => {
