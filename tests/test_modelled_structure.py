@@ -196,27 +196,3 @@ def test_modelled_structure_needs_modelled_faults_and_known_features():
             terrain=_terrain,
             seed=0,
         )
-
-
-def test_a_saved_geology_stage_gives_back_its_faults(tmp_path):
-    import json
-    from types import SimpleNamespace
-
-    from mining_pipeline.engine.workflows.drill_targeting import load_geology
-
-    folder = tmp_path / "02_geology"
-    folder.mkdir()
-    np.savez_compressed(
-        folder / "Geology_Classes.npz", classes=np.zeros((1, 4)), weights=np.ones(1)
-    )
-    (folder / "Geology_Summary.json").write_text(json.dumps({}), encoding="utf-8")
-    pd.DataFrame({"field": ["scenario_01_unit_index"]}).to_csv(
-        folder / "Geology_Scenario_Weights.csv", index=False
-    )
-    ctx = SimpleNamespace(output=tmp_path)
-    # A model built without faults has no fault table.
-    assert load_geology(ctx)["faults"] is None  # ty: ignore[invalid-argument-type]
-    _crossing_faults().to_csv(folder / "Geology_Faults.csv", index=False)
-    loaded = load_geology(ctx)  # ty: ignore[invalid-argument-type]
-    assert loaded["fields"] == ["scenario_01_unit_index"]
-    assert list(loaded["faults"]["fault_id"]) == ["F01", "F02"]

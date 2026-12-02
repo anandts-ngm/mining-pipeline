@@ -12,9 +12,12 @@ glowing deposit-hypothesis bodies and the shared surface anomalies that reach th
 and the economic layer (``drill_adaptive``, ``drill_economics``) and the surveys that would
 settle the ground that came close (``drill_surveys``), and the sensitivity variants
 (``drill_holdout``). A run asks for some of them (``stages``); a run without designs designs
-nothing, in its variants either. A run of the ``trenches`` stage alone designs the trenches of
-an earlier run again from the layer it stored (``drill_trenches.retrench``), without its
-targets stage.
+nothing, in its variants either, and a run that asks for any stage after the geology runs the
+geology stage too, so no stage reads a geology this run did not make or check. A run of the
+``trenches`` stage alone designs the trenches of an earlier run again from the layer it stored
+(``drill_trenches.retrench``), without its targets stage. A run given an earlier sealed run as
+``previous`` (``reuse``) takes that run's geological models in place of building them, only
+where they are the ones this run would build (``drill_ensemble.saved_model``).
 """
 
 from __future__ import annotations
@@ -44,7 +47,6 @@ from mining_pipeline.engine.workflows.drill_targeting import (
     design_programme,
     geology_ensemble,
     geophysical_members,
-    load_geology,
     prepare_holes,
     satellite_evidence,
     shared_evidence,
@@ -57,7 +59,14 @@ from mining_pipeline.engine.workflows.drill_trenches import retrench, trench_pro
 __all__ = ["execute"]
 
 
-def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
+def execute(spec_path: Path, output: Path, *, stages=None, reuse=(), reused_from=None):
+    """Run the asked ``stages`` of the specification at ``spec_path`` into ``output``.
+
+    ``reuse`` names the stages whose results an earlier run supplies (only ``geology``: its
+    geological models, copied into ``output`` beforehand), and ``reused_from`` that run's sealed
+    record, which the geology summary keeps.
+    """
+
     from mining_pipeline.core.processing_standard import read_specification
 
     spec_path, output = Path(spec_path).resolve(), Path(output).resolve()
@@ -70,6 +79,12 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
         rng=np.random.default_rng(int(spec.get("seed", 20261012))),
     )
     wanted = set(stages or ("holes", "geology", "surface", "targets", "designs", "holdout"))
+    if wanted & {"targets", "designs", "holdout"}:
+        wanted.add("geology")
+    if set(reuse) - {"geology"}:
+        raise ValueError(f"only the geology stage is reused from an earlier run, not {reuse}")
+    if reuse and "geology" not in wanted:
+        raise ValueError("an earlier run supplies the geology, but no stage asked for reads it")
     # The deposit-type link reads two finished runs; one it cannot resolve is refused here,
     # before the hours of geology rather than after them.
     deposit_type_link(ctx)
@@ -114,15 +129,14 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
             result["satellite"] = satellite["summary"]
     geology = None
     if "geology" in wanted:
-        geology = geology_ensemble(ctx, holes, reuse="geology" in reuse)
+        geology = geology_ensemble(ctx, holes, reuse="geology" in reuse, reused_from=reused_from)
         result["geology"] = geology["summary"]
     surface = None
     if wanted & {"surface", "targets", "designs", "holdout"}:
         surface = surface_geochemistry(ctx)
         result["surface"] = surface["summary"]
     if wanted & {"targets", "designs", "holdout"}:
-        if geology is None:
-            geology = load_geology(ctx)
+        assert geology is not None
         geophysics = geophysical_members(ctx)
         result["geophysics"] = {
             "ip_lines": geophysics["ip"]["lines"],

@@ -40,8 +40,15 @@ def _calculation(cfg, register, work, previous, monkeypatch, execute):
     monkeypatch.setattr(drill_calculation, "execute", execute)
     (work / "design.json").write_text("{}")
     path = work / "operation.json"
+    # A run of the trenches stage alone copies every stage folder of the earlier run as input.
     path.write_text(
-        json.dumps({"source_spec": "design.json", "inputs": {"previous": str(previous)}})
+        json.dumps(
+            {
+                "source_spec": "design.json",
+                "inputs": {"previous": str(previous)},
+                "parameters": {"stages": ["trenches"]},
+            }
+        )
     )
     operation = resolve_operation("drilling.calculate", path)
     operation.bind_context(cfg, register)

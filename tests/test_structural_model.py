@@ -16,7 +16,6 @@ from mining_pipeline.core.geology.structural_model import (
     ModelStructure,
     fault_draws,
     model_structure,
-    structure_unchanged,
 )
 
 EPSG = 32649
@@ -292,12 +291,33 @@ def test_faults_are_off_unless_declared():
         )
         is None
     )
-    # A model saved without structure stays current while none is declared, and is rebuilt
-    # once one is.
-    assert structure_unchanged({}, None)
+    # A model saved without structure is reused while none is declared, and not once one is.
+    from mining_pipeline.core.geology.model_provenance import (
+        requested_input_differences,
+        requested_inputs,
+    )
+
+    def requested(structure):
+        return requested_inputs(
+            geology=_offset_granite(),
+            extent_xy=BLOCK,
+            settings=settings,
+            prefix="Offset",
+            target_epsg=EPSG,
+            vertical_datum="EGM2008",
+            terrain=None,
+            historical=None,
+            blind_holes=(),
+            logged_contacts=None,
+            measured_orientations=None,
+            structure=structure,
+        )
+
     structure = _fault_structure()
-    assert not structure_unchanged({}, structure)
-    assert structure_unchanged({"structure": {"identity": structure.identity()}}, structure)
+    assert requested_input_differences(requested(None), requested(None)) == []
+    assert requested_input_differences(requested(structure), requested(_fault_structure())) == []
+    (difference,) = requested_input_differences(requested(None), requested(structure))
+    assert difference.startswith("the modelled faults and folds: none now (sha256")
     with pytest.raises(ValueError, match="geology.structures"):
         model_structure(
             {"faults": {"basis": "x"}},

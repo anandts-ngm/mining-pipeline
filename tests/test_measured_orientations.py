@@ -151,18 +151,41 @@ def test_the_gempy_model_is_built_on_measured_orientations(tmp_path):
     assert set(layer["orientation_kind"]) == {"measured", "assumed"}
 
 
-def test_a_saved_model_is_current_only_for_the_attitudes_and_settings_it_was_built_on():
+def _requested(measured, settings):
+    from mining_pipeline.core.geology.model_provenance import requested_inputs
+
+    return requested_inputs(
+        geology=_three_units(
+            ["J₁", "P₂", "D₂"], ["Early Jurassic", "Late Permian", "Middle Devonian"]
+        ),
+        extent_xy=BLOCK,
+        settings=settings,
+        prefix="Measured",
+        target_epsg=EPSG,
+        vertical_datum="EGM2008",
+        terrain=None,
+        historical=None,
+        blind_holes=(),
+        logged_contacts=None,
+        measured_orientations=measured,
+        structure=None,
+    )
+
+
+def test_a_saved_model_is_reused_only_for_the_attitudes_and_settings_it_was_built_on():
+    from mining_pipeline.core.geology.model_provenance import requested_input_differences
+
     settings = gm.ModelSettings()
     measured = _measured([("bedding", 90.0, 60.0, 600_100.0, 5_000_100.0)])
-    orientations = pd.DataFrame({"orientation_kind": ["measured"]})
-    manifest = mo.orientation_record(orientations, measured, settings)
+    built = _requested(measured, settings)
 
-    assert mo.measured_unchanged(manifest, measured, settings)
+    assert requested_input_differences(built, _requested(measured, settings)) == []
     corrected = _measured([("bedding", 90.0, 55.0, 600_100.0, 5_000_100.0)])
-    assert not mo.measured_unchanged(manifest, corrected, settings)
+    (difference,) = requested_input_differences(built, _requested(corrected, settings))
+    assert difference.startswith("the measured attitudes (geology.structures): (1 rows, sha256")
     wider = gm.ModelSettings(measured_orientation_radius_m=500.0)
-    assert not mo.measured_unchanged(manifest, measured, wider)
-    assert not mo.measured_unchanged(manifest, None, settings)
-    # A model saved before measured orientations existed is current while none is supplied.
-    assert mo.measured_unchanged({}, None, settings)
-    assert not mo.measured_unchanged({}, measured, settings)
+    assert requested_input_differences(built, _requested(measured, wider)) == [
+        "geology.model_settings: measured_orientation_radius_m 250.0 now 500.0"
+    ]
+    (dropped,) = requested_input_differences(built, _requested(None, settings))
+    assert dropped.endswith("now none")

@@ -405,6 +405,7 @@ def _magnetic_ensemble(tmp_path, monkeypatch, *, block, notes):
     voxels.cast_to_unstructured_grid().save(path)
     model = SimpleNamespace(
         voxels=path,
+        manifest_path=None,
         units=[SimpleNamespace(code="γ₂C₂b"), SimpleNamespace(code="D₁ul")],
         manifest={
             "scenarios": [{"field": "scenario_000", "id": 0}, {"field": "scenario_001", "id": 1}],

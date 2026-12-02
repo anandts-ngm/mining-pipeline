@@ -23,6 +23,12 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
     from mining_pipeline.engine.workflows import drill_calculation
 
     params = invocation_parameters(operation)
+    declared = sorted({"reuse", "reused_from"} & set(params))
+    if declared:
+        raise ValueError(
+            f"{', '.join(declared)} is not a parameter: a drill calculation reuses the geological "
+            "models of the sealed run its previous input names"
+        )
     previous = operation.path("previous", optional=True)
     if previous is not None and set(params.get("stages") or ()) == {"trenches"}:
         # A run of the trenches stage alone trenches the earlier run again from the layer it
@@ -32,10 +38,17 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
             if stage.is_dir():
                 clone_input(operation, stage, output / stage.name)
     elif previous is not None:
-        # Only the geological ensemble crosses runs; every later stage is recomputed here
-        # from the declared sources, so the earlier run is an input, not a result.
+        # Only the geological models cross runs, and only from a sealed run, whose record the
+        # geology summary keeps; the geology stage takes them where they are the ones this run
+        # would build and refuses them otherwise, and computes everything after them here.
+        record = operation.sealed_run_inputs.get("previous")
+        if not isinstance(record, dict):
+            raise ValueError(
+                f"previous names {previous}, which is no sealed run: geological models are "
+                "reused only from a sealed run"
+            )
         clone_input(operation, previous / "02_geology", output / "02_geology")
-        params.setdefault("reuse", ("geology",))
+        params.update(reuse=("geology",), reused_from=record)
     return drill_calculation.execute(native_path(operation), output, **params)
 
 
