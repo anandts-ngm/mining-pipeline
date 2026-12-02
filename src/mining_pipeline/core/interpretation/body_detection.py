@@ -27,9 +27,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from mining_pipeline.core.interpretation.body_test_cache import BodyTestCache
 
 __all__ = [
     "FIT_READINGS",
@@ -161,15 +164,19 @@ def fit_background(
     anisotropic: bool = False,
     fit_readings: int = FIT_READINGS,
     test_readings: int = TEST_READINGS,
+    cache: BodyTestCache | None = None,
 ) -> Background:
     """The readings' background: REML over every :data:`MATERN_SMOOTHNESS`, the likeliest kept.
 
     ``coordinates`` (readings, axes) place each reading, ``uncertainty`` is its stated standard
     deviation and ``trend`` (readings, terms) the trend's design matrix. With ``anisotropic``
     the field has its own range along each axis (a pseudo-section's chainage and pseudo-depth).
+    With ``cache`` (a drill calculation's :class:`BodyTestCache`) the REML fit is kept by a
+    digest of everything it reads and reused for the same readings; the covariance of the
+    tested readings is factorised again, as a new fit factorises it.
     """
 
-    from scipy import linalg, optimize
+    from scipy import linalg
 
     xyz = np.asarray(coordinates, dtype=float)
     d = np.asarray(observed, dtype=float)
@@ -181,6 +188,60 @@ def fit_background(
         raise ValueError("every reading needs a finite value and a positive uncertainty")
     if len(d) <= design.shape[1] + 3:
         raise ValueError("too few readings to fit a background")
+
+    def fit() -> tuple[float, np.ndarray, int]:
+        return _covariance(xyz, d, sd, design, anisotropic=anisotropic, fit_readings=fit_readings)
+
+    if cache is None:
+        smoothness, theta, fitted = fit()
+    else:
+        from mining_pipeline.core.interpretation.body_test_cache import digest
+
+        key = digest(xyz, d, sd, design, bool(anisotropic), int(fit_readings))
+        smoothness, theta, fitted = cache.remember(("background covariance", key), fit)
+    noise_scale = float(np.exp(theta[0] / 2.0))
+    sill = float(np.exp(theta[1] / 2.0))
+    ranges = np.exp(theta[2:])
+    rows = np.unique(np.linspace(0, len(d) - 1, min(len(d), int(test_readings))).astype(int))
+    xt = xyz[rows]
+    full = np.diag((noise_scale * sd[rows]) ** 2) + sill**2 * matern(
+        _scaled_distance(xt, xt, ranges if anisotropic else np.full(xyz.shape[1], ranges[0])),
+        smoothness,
+    )
+    factor = linalg.cholesky(full, lower=True, check_finite=False, overwrite_a=True)
+    del full
+    whitened_trend = linalg.solve_triangular(factor, design[rows], lower=True, check_finite=False)
+    basis, _ = np.linalg.qr(whitened_trend)
+    whitened = linalg.solve_triangular(factor, d[rows], lower=True, check_finite=False)
+    residual = whitened - basis @ (basis.T @ whitened)
+    return Background(
+        smoothness=smoothness,
+        noise_scale=noise_scale,
+        sill=sill,
+        ranges_m=tuple(float(v) for v in ranges),
+        fitted_readings=fitted,
+        readings=len(d),
+        rows=rows,
+        factor=factor,
+        trend=basis,
+        residual=residual,
+    )
+
+
+def _covariance(
+    xyz: np.ndarray,
+    d: np.ndarray,
+    sd: np.ndarray,
+    design: np.ndarray,
+    *,
+    anisotropic: bool,
+    fit_readings: int,
+) -> tuple[float, np.ndarray, int]:
+    """REML's choice of covariance for :func:`fit_background`: its smoothness, its logarithms
+    of the noise scale squared, the sill squared and the ranges, and the readings it fitted."""
+
+    from scipy import linalg, optimize
+
     picked = np.unique(np.linspace(0, len(d) - 1, min(len(d), int(fit_readings))).astype(int))
     xs, ds, ss, xs_trend = xyz[picked], d[picked], sd[picked], design[picked]
     extent = np.maximum(np.ptp(xyz, axis=0), 1.0)
@@ -230,33 +291,8 @@ def fit_background(
                 best = (float(fit.fun), smoothness, np.asarray(fit.x))
     assert best is not None
     _, smoothness, theta = best
-    noise_scale = float(np.exp(theta[0] / 2.0))
-    sill = float(np.exp(theta[1] / 2.0))
-    ranges = np.exp(theta[2:])
-    rows = np.unique(np.linspace(0, len(d) - 1, min(len(d), int(test_readings))).astype(int))
-    xt = xyz[rows]
-    full = np.diag((noise_scale * sd[rows]) ** 2) + sill**2 * matern(
-        _scaled_distance(xt, xt, ranges if anisotropic else np.full(xyz.shape[1], ranges[0])),
-        smoothness,
-    )
-    factor = linalg.cholesky(full, lower=True, check_finite=False, overwrite_a=True)
-    del full
-    whitened_trend = linalg.solve_triangular(factor, design[rows], lower=True, check_finite=False)
-    basis, _ = np.linalg.qr(whitened_trend)
-    whitened = linalg.solve_triangular(factor, d[rows], lower=True, check_finite=False)
-    residual = whitened - basis @ (basis.T @ whitened)
-    return Background(
-        smoothness=smoothness,
-        noise_scale=noise_scale,
-        sill=sill,
-        ranges_m=tuple(float(v) for v in ranges),
-        fitted_readings=len(picked),
-        readings=len(d),
-        rows=rows,
-        factor=factor,
-        trend=basis,
-        residual=residual,
-    )
+    theta.setflags(write=False)
+    return smoothness, theta, len(picked)
 
 
 def excluded_share(contrast, estimate, information) -> np.ndarray:

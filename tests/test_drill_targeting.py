@@ -856,6 +856,8 @@ def test_a_sensitivity_variant_keeps_the_extent_its_collars_are_confined_to(tmp_
     # lost the extent would find no collar at all.
     assert changed.extent is ctx.extent
     assert changed.active is ctx.active
+    # The run's fits are the variant's: a variant reuses every fit it does not change.
+    assert changed.grade_fits is ctx.grade_fits and changed.body_tests is ctx.body_tests
     assert changed.spec["targets"]["belief_threshold"] == 0.3
     assert spec["targets"]["belief_threshold"] == 0.5
     assert changed.output == tmp_path / "sensitivity" / "cutoff_0.3"

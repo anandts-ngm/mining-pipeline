@@ -112,3 +112,70 @@ def test_a_cube_the_survey_would_have_seen_is_ruled_out_and_one_below_its_reach_
     deep = depth > 250.0
     assert deep.any() and against[deep].max() < 0.05
     assert any("tested for a 40 m cube" in note for note in notes)
+
+
+def _same_members(first, second):
+    assert len(first["members"]) == len(second["members"])
+    for one, other in zip(first["members"], second["members"], strict=True):
+        assert one.label == other.label
+        assert np.array_equal(one.values, other.values, equal_nan=True)
+        assert np.array_equal(one.supported, other.supported)
+        assert (one.weight is None) == (other.weight is None)
+        if one.weight is not None:
+            assert np.array_equal(one.weight, other.weight)
+        assert (one.bound is None) == (other.bound is None)
+        if one.bound is not None:
+            for field in ("cells", "background", "estimate", "information"):
+                assert np.array_equal(getattr(one.bound, field), getattr(other.bound, field))
+            for threshold in (0.5, 0.9):
+                assert np.array_equal(one.bound.against(threshold), other.bound.against(threshold))
+    assert first["volumes"] == second["volumes"]
+
+
+def test_a_variant_reuses_the_joint_models_test_and_gets_what_a_new_test_gets(joint, monkeypatch):
+    """A sensitivity variant that leaves the tested cells alone is handed the run's test; one
+    that reads the lines farther out tests the new centres against the run's REML fit; both give
+    the members a test made from nothing gives, bit for bit."""
+
+    from mining_pipeline.core.interpretation import body_detection
+    from mining_pipeline.core.interpretation.body_test_cache import BodyTestCache
+
+    path, (oe, on, z0) = joint
+    grid = VoxelGrid(origin=(oe - 10.0, on - 20.0, z0 - 400.0), cell=20.0, shape=(10, 5, 20))
+    ground = np.full(grid.shape[:2], z0)
+    run = {
+        "section_models": [],
+        "lateral_support_m": 15.0,
+        "doi_threshold": 0.4,
+        "volume_models": [str(path)],
+        "body_test": {"body_size_m": 40.0, "basis": "test"},
+    }
+    fits = []
+    covariance = body_detection._covariance
+
+    def counted(*args, **kwargs):
+        fits.append(1)
+        return covariance(*args, **kwargs)
+
+    monkeypatch.setattr(body_detection, "_covariance", counted)
+    cache = BodyTestCache()
+
+    def read(spec, held):
+        return ip_volume_members(spec, grid, ground, resolve=Path, notes=[], cache=held)
+
+    read(run, cache)
+    assert len(fits) == 1
+    judged = {**run, "member_doi": "base_judged"}
+    farther = {**run, "lateral_support_m": 30.0}
+    same = read(judged, cache)
+    assert len(fits) == 1 and cache.counts["ip volume"] == {"computed": 1, "reused": 1}
+    wider = read(farther, cache)
+    assert len(fits) == 1 and cache.counts["ip volume"]["computed"] == 2
+    assert cache.counts["background covariance"] == {"computed": 1, "reused": 1}
+    _same_members(same, read(judged, BodyTestCache()))
+    _same_members(wider, read(farther, BodyTestCache()))
+    assert len(fits) == 3
+    assert (
+        wider["volumes"][0]["body_test"]["tested_grid_cells"]
+        > same["volumes"][0]["body_test"]["tested_grid_cells"]
+    )

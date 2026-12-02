@@ -322,6 +322,7 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
             notes=ctx.notes,
             active=ctx.active,
             posterior=reading,
+            cache=ctx.body_tests,
         ),
         "magnetics": magnetic_members(
             spec["magnetics"],
@@ -330,6 +331,7 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
             resolve=ctx.path,
             active=ctx.active,
             posterior=reading,
+            cache=ctx.body_tests,
         ),
     }
     members["posterior"] = posterior_summary(

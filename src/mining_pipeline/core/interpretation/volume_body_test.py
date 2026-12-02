@@ -28,12 +28,15 @@ import logging
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.interpretation.body_detection import fit_background
+
+if TYPE_CHECKING:
+    from mining_pipeline.core.interpretation.body_test_cache import BodyTestCache
 
 __all__ = [
     "PREDICTION_TOLERANCE",
@@ -307,9 +310,16 @@ def _midpoints(readings: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarr
     return middle[0], middle[1], np.asarray(depth, dtype=float)
 
 
-def _fit_test(model: JointModel, rows: np.ndarray, centres: np.ndarray, size: float):
+def _fit_test(
+    model: JointModel,
+    rows: np.ndarray,
+    centres: np.ndarray,
+    size: float,
+    cache: BodyTestCache | None = None,
+):
     """One chargeability fit's cubes at ``centres`` tested against its readings: each cube's
-    estimated chargeability and its information, and the fit's record."""
+    estimated chargeability and its information, and the fit's record. ``cache`` keeps the
+    background's REML fit (``body_detection.fit_background``)."""
 
     readings, simulation, store, scale = _sensitivity(model, rows)
     try:
@@ -327,6 +337,7 @@ def _fit_test(model: JointModel, rows: np.ndarray, centres: np.ndarray, size: fl
             readings["m_uncertainty_mv_v"].to_numpy(float),
             np.column_stack([np.ones(len(readings)), depth / 100.0]),
             anisotropic=True,
+            cache=cache,
         )
         estimate = np.full(len(centres), np.nan)
         information = np.full(len(centres), np.nan)
@@ -352,10 +363,14 @@ def _fit_test(model: JointModel, rows: np.ndarray, centres: np.ndarray, size: fl
     )
 
 
-def volume_test(path, files, size: float, centres: np.ndarray) -> VolumeTest:
+def volume_test(
+    path, files, size: float, centres: np.ndarray, *, cache: BodyTestCache | None = None
+) -> VolumeTest:
     """A cube ``size`` on a side at each of ``centres`` tested against the readings of the
     chargeability fit whose ground holds the model cell the centre lies in; ``files`` are the
-    model's record and fitted readings (:func:`rebuild`)."""
+    model's record and fitted readings (:func:`rebuild`). With ``cache`` (a drill calculation's
+    :class:`~mining_pipeline.core.interpretation.body_test_cache.BodyTestCache`) each fit's
+    background is fitted once for its readings, whatever centres are tested against it."""
 
     started = time.perf_counter()
     model = rebuild(path, *files)
@@ -370,7 +385,7 @@ def volume_test(path, files, size: float, centres: np.ndarray) -> VolumeTest:
         rows = _fit_rows(model, number, lines)
         record: dict[str, Any] = {"scope": scope, "lines": list(lines), "cubes": int(own.sum())}
         if own.any():
-            found = _fit_test(model, rows, centres[own], size)
+            found = _fit_test(model, rows, centres[own], size, cache)
             estimate[own], information[own] = found[0], found[1]
             record.update(found[2])
         fits.append(record)
