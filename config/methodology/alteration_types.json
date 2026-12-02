@@ -1,0 +1,3175 @@
+{
+  "schema": "mining-pipeline.alteration-types.v1",
+  "version": "0.1.0",
+  "status": "Drafted judgement of 2 December 2026 for the owner's review: Stage 0 of the alteration-zones design (approved by the owner on 2 December 2026). Every likelihood is a stated belief about how often a type shows each level of each kind of evidence, its direction from the literature cited beside it; none is a frequency measured at a licence. Rows and values marked 'Judgement' await the owner's review. No operation reads this file yet: the mapping operation is Stage 1 and 2.",
+  "basis": "One catalogue of hydrothermal alteration types for every licence, beside the geochemical zonation. Each cell is classed by one dominant type or unaltered; a log that records several assemblages allows any of them and is scored by the sum of their probabilities. The kinds of evidence are treated as independent given the type within the families declared (composite likelihood, Varin, Reid and Firth 2011), and pairs of families that fail the conditional-independence test on the labels (Agterberg and Cheng 2002) are to be joined (design section 4.2). Gamma-ray radiometrics, the one survey that sees potassic alteration well, is not held on any of the three licences, so no family reads it yet.",
+  "mineral_systems": "mineral_systems.json",
+  "references": [
+    "Agterberg, F.P. and Cheng, Q. (2002). Conditional independence test for weights-of-evidence modeling. Natural Resources Research 11(4).",
+    "Bissiri, P.G., Holmes, C.C. and Walker, S.G. (2016). A general framework for updating belief distributions. Journal of the Royal Statistical Society B 78, 1103-1130.",
+    "Blanchard, R. (1968). Interpretation of leached outcrops. Nevada Bureau of Mines Bulletin 66.",
+    "Blevin, P.L. (2004). Redox and compositional parameters for interpreting the granitoid metallogeny of eastern Australia. Resource Geology 54, 241-252.",
+    "Černý, P., Blevin, P.L., Cuney, M. and London, D. (2005). Granite-related ore deposits. Economic Geology 100th Anniversary Volume, 337-370.",
+    "Clark, D.A. (1997). Magnetic petrophysics and magnetic petrology: aids to geological interpretation of magnetic surveys. AGSO Journal of Australian Geology and Geophysics 17(2), 83-103.",
+    "Clark, D.A. (2014). Magnetic effects of hydrothermal alteration in porphyry copper and iron-oxide copper-gold systems: a review. Tectonophysics 624-625, 46-65.",
+    "Cox, D.P. (1986). Descriptive model of polymetallic veins (model 22c). In Cox, D.P. and Singer, D.A. (eds.), Mineral deposit models. U.S. Geological Survey Bulletin 1693.",
+    "Davies, J.F. and Whitehead, R.E. (2006). Alkali-alumina and MgO-alumina molar ratios of altered and unaltered rhyolites. Exploration and Mining Geology 15(1-2), 75-88.",
+    "Dawid, A.P. and Skene, A.M. (1979). Maximum likelihood estimation of observer error-rates using the EM algorithm. Applied Statistics 28, 20-28.",
+    "Dickson, B.L. and Scott, K.M. (1997). Interpretation of aerial gamma-ray surveys: adding the geochemical factors. AGSO Journal of Australian Geology and Geophysics 17(2), 187-200.",
+    "Einaudi, M.T., Meinert, L.D. and Newberry, R.J. (1981). Skarn deposits. Economic Geology 75th Anniversary Volume, 317-391.",
+    "Grant, J.A. (1986). The isocon diagram: a simple solution to Gresens' equation for metasomatic alteration. Economic Geology 81, 1976-1982.",
+    "Halley, S. (2020). Mapping magmatic and hydrothermal processes from routine exploration geochemical analyses. Economic Geology 115, doi:10.5382/econgeo.4722.",
+    "Halley, S., Dilles, J.H. and Tosdal, R.M. (2015). Footprints: hydrothermal alteration and geochemical dispersion around porphyry copper deposits. SEG Newsletter 100, doi:10.5382/SEGnews.2015-100.fea.",
+    "Hart, C.J.R. (2007). Reduced intrusion-related gold systems. In Goodfellow, W.D. (ed.), Mineral Deposits of Canada. Geological Association of Canada, Mineral Deposits Division, Special Publication 5, 95-112.",
+    "Hedenquist, J.W., Arribas R., A. and Gonzalez-Urien, E. (2000). Exploration for epithermal gold deposits. Reviews in Economic Geology 13, 245-277.",
+    "Hunt, G.R. (1977). Spectral signatures of particulate minerals in the visible and near infrared. Geophysics 42, 501-513.",
+    "Hunt, G.R. and Ashley, R.P. (1979). Spectra of altered rocks in the visible and near infrared. Economic Geology 74, 1613-1629.",
+    "Irvine, R.J. and Smith, M.J. (1990). Geophysical exploration for epithermal gold deposits. Journal of Geochemical Exploration 36, 375-412.",
+    "Ishikawa, Y., Sawaguchi, T., Iwaya, S. and Horiuchi, M. (1976). Delineation of prospecting targets for Kuroko deposits based on modes of volcanism of underlying dacite and alteration haloes. Mining Geology 26, 105-117.",
+    "John, D.A. et al. (2010). Porphyry copper deposit model. U.S. Geological Survey Scientific Investigations Report 2010-5070-B.",
+    "Large, R.R., Gemmell, J.B., Paulick, H. and Huston, D.L. (2001). The alteration box plot: a simple approach to understanding the relationship between alteration mineralogy and lithogeochemistry associated with volcanic-hosted massive sulfide deposits. Economic Geology 96, 957-971.",
+    "Lowell, J.D. and Guilbert, J.M. (1970). Lateral and vertical alteration-mineralization zoning in porphyry ore deposits. Economic Geology 65, 373-408.",
+    "Mars, J.C. and Rowan, L.C. (2006). Regional mapping of phyllic- and argillic-altered rocks in the Zagros magmatic arc, Iran, using ASTER data and logical operator algorithms. Geosphere 2, 161-186.",
+    "Mathieu, L. (2018). Quantifying hydrothermal alteration: a review of methods. Geosciences 8(7), 245.",
+    "Meinert, L.D., Dipple, G.M. and Nicolescu, S. (2005). World skarn deposits. Economic Geology 100th Anniversary Volume, 299-336.",
+    "Meyer, C. and Hemley, J.J. (1967). Wall rock alteration. In Barnes, H.L. (ed.), Geochemistry of Hydrothermal Ore Deposits. Holt, Rinehart and Winston.",
+    "Ninomiya, Y., Fu, B. and Cudahy, T.J. (2005). Detecting lithology with ASTER multispectral thermal infrared radiance-at-sensor data. Remote Sensing of Environment 99, 127-139.",
+    "Pirajno, F. (2009). Hydrothermal Processes and Mineral Systems. Springer.",
+    "Seedorff, E., Dilles, J.H., Proffett, J.M., Einaudi, M.T., Zurcher, L., Stavast, W.J.A., Johnson, D.A. and Barton, M.D. (2005). Porphyry deposits: characteristics and origin of hypogene features. Economic Geology 100th Anniversary Volume, 251-298.",
+    "Shaw, D.M. (1968). A review of K-Rb fractionation trends by covariance analysis. Geochimica et Cosmochimica Acta 32.",
+    "Shives, R.B.K., Charbonneau, B.W. and Ford, K.L. (1997). The detection of potassic alteration by gamma-ray spectrometry: recognition of alteration related to mineralization. In Gubins, A.G. (ed.), Proceedings of Exploration 97, Toronto.",
+    "Sillitoe, R.H. (2010). Porphyry copper systems. Economic Geology 105, 3-41.",
+    "Simmons, S.F., White, N.C. and John, D.A. (2005). Geological characteristics of epithermal precious and base metal deposits. Economic Geology 100th Anniversary Volume, 485-522.",
+    "Taylor, R.G. (1979). Geology of Tin Deposits. Elsevier.",
+    "Thompson, A.J.B., Hauff, P.L. and Robitaille, A.J. (1999). Alteration mapping in exploration: application of short-wave infrared (SWIR) spectroscopy. SEG Newsletter 39.",
+    "Varin, C., Reid, N. and Firth, D. (2011). An overview of composite likelihood methods. Statistica Sinica 21, 5-42.",
+    "Zharikov, V.A., Pertsev, N.N., Rusinov, V.L., Callegari, E. and Fettes, D.J. (2007). Metasomatism and metasomatic rocks. Recommendations by the IUGS Subcommission on the Systematics of Metamorphic Rocks, web version 01.02.07."
+  ],
+  "types": {
+    "potassic": {
+      "label": "Potassic",
+      "minerals": [
+        "K-feldspar",
+        "biotite",
+        "magnetite (magnetite-series systems)"
+      ],
+      "chemistry": "K and Rb added, Na partly lost; molar K/Al towards K-feldspar or biotite.",
+      "signatures": {
+        "spectral": "K-feldspar has no VNIR-SWIR feature; only biotite's weak FeOH near 2.25 um remains (Hunt 1977).",
+        "magnetic": "High where hydrothermal magnetite is added (Clark 2014).",
+        "electrical": "Low sulphide; resistive (John et al. 2010).",
+        "gamma_ray": "K up, eTh/K down (Shives, Charbonneau and Ford 1997; Dickson and Scott 1997)."
+      },
+      "zoning": "The core of a porphyry system (Lowell and Guilbert 1970; Sillitoe 2010).",
+      "references": [
+        "Meyer and Hemley 1967",
+        "Lowell and Guilbert 1970",
+        "Seedorff et al. 2005",
+        "Sillitoe 2010",
+        "Clark 2014"
+      ]
+    },
+    "phyllic": {
+      "label": "Phyllic (sericitic)",
+      "minerals": [
+        "quartz",
+        "sericite",
+        "pyrite"
+      ],
+      "chemistry": "Na, Ca and Sr lost; K held as sericite (molar K/Al near 0.33); S and Fe as pyrite.",
+      "signatures": {
+        "spectral": "AlOH near 2.20 um (white mica); thermal quartz (Hunt and Ashley 1979).",
+        "magnetic": "Low: magnetite destroyed (Clark 2014).",
+        "electrical": "The pyrite shell is chargeable; resistive where silicified (John et al. 2010, p. 35-37).",
+        "gamma_ray": "K up or held; eTh/K low (Shives, Charbonneau and Ford 1997)."
+      },
+      "zoning": "The pyrite shell around and over the potassic core (Lowell and Guilbert 1970; Sillitoe 2010).",
+      "references": [
+        "Meyer and Hemley 1967",
+        "Lowell and Guilbert 1970",
+        "Sillitoe 2010",
+        "Halley, Dilles and Tosdal 2015",
+        "John et al. 2010"
+      ]
+    },
+    "argillic": {
+      "label": "Argillic",
+      "minerals": [
+        "kaolinite",
+        "smectite",
+        "illite-smectite"
+      ],
+      "chemistry": "Alkalis and Ca lost (molar K/Al below 0.33, Na/Al near 0). Intermediate argillic is included.",
+      "signatures": {
+        "spectral": "Kaolinite doublet 2.165/2.205 um; smectite near 2.21 um (Hunt and Ashley 1979).",
+        "magnetic": "Low (Clark 2014).",
+        "electrical": "Conductive (clay); chargeable only with pyrite (Irvine and Smith 1990).",
+        "gamma_ray": "K down."
+      },
+      "zoning": "The fringe of a porphyry and the outer halo of epithermal veins (Lowell and Guilbert 1970; Simmons, White and John 2005).",
+      "references": [
+        "Meyer and Hemley 1967",
+        "Lowell and Guilbert 1970",
+        "Simmons, White and John 2005"
+      ]
+    },
+    "advanced_argillic": {
+      "label": "Advanced argillic",
+      "minerals": [
+        "alunite",
+        "kaolinite or dickite",
+        "pyrophyllite",
+        "vuggy silica"
+      ],
+      "chemistry": "Strong loss of alkalis, Ca and Mg; S (alunite) and Al stay.",
+      "signatures": {
+        "spectral": "Alunite near 1.76 and 2.17 um; pyrophyllite near 2.165 um; thermal quartz (Hunt and Ashley 1979; Mars and Rowan 2006).",
+        "magnetic": "Low (Clark 2014).",
+        "electrical": "Resistive (silica) or conductive (clay) (Irvine and Smith 1990).",
+        "gamma_ray": "Variable."
+      },
+      "zoning": "The lithocap above a porphyry and the core of high-sulphidation epithermal systems (Sillitoe 2010; Hedenquist, Arribas and Gonzalez-Urien 2000).",
+      "references": [
+        "Meyer and Hemley 1967",
+        "Hedenquist, Arribas and Gonzalez-Urien 2000",
+        "Sillitoe 2010"
+      ]
+    },
+    "propylitic": {
+      "label": "Propylitic",
+      "minerals": [
+        "chlorite",
+        "epidote",
+        "calcite",
+        "albite"
+      ],
+      "chemistry": "Small change; Ca and CO2 added; CCPI raised.",
+      "signatures": {
+        "spectral": "Epidote and Fe-chlorite near 2.25 and 2.34 um, overlapping carbonate (Hunt and Ashley 1979).",
+        "magnetic": "Partly preserved (Clark 2014).",
+        "electrical": "A weak pyrite halo (John et al. 2010).",
+        "gamma_ray": "Little change."
+      },
+      "zoning": "The halo reaching kilometres beyond a porphyry, and the outermost zone of most systems (Lowell and Guilbert 1970; Sillitoe 2010).",
+      "references": [
+        "Meyer and Hemley 1967",
+        "Lowell and Guilbert 1970",
+        "Sillitoe 2010",
+        "Zharikov et al. 2007"
+      ]
+    },
+    "skarn": {
+      "label": "Skarn (calc-silicate)",
+      "minerals": [
+        "garnet",
+        "pyroxene",
+        "retrograde epidote, actinolite and chlorite",
+        "magnetite"
+      ],
+      "chemistry": "Ca, Fe, Mn, Mg and Si added to carbonate rock.",
+      "signatures": {
+        "spectral": "Ferrous iron near 1.0 um (garnet, pyroxene); epidote and chlorite; carbonate (Hunt 1977).",
+        "magnetic": "High in magnetite skarn (Clark 2014).",
+        "electrical": "Chargeable and conductive with magnetite or sulphide; marble resistive.",
+        "gamma_ray": "Low."
+      },
+      "zoning": "Endoskarn in the pluton, garnet-rich exoskarn near it, pyroxene-rich farther out, a marble front (Einaudi, Meinert and Newberry 1981; Meinert, Dipple and Nicolescu 2005).",
+      "references": [
+        "Einaudi, Meinert and Newberry 1981",
+        "Meinert, Dipple and Nicolescu 2005",
+        "Zharikov et al. 2007"
+      ]
+    },
+    "greisen": {
+      "label": "Greisen",
+      "minerals": [
+        "quartz",
+        "muscovite",
+        "topaz",
+        "fluorite",
+        "tourmaline"
+      ],
+      "chemistry": "Na, Ca and Sr lost; Rb, Li and Cs (with F, Sn and W) added; K/Rb low.",
+      "signatures": {
+        "spectral": "White-mica AlOH near 2.20 um; thermal quartz.",
+        "magnetic": "Low: ilmenite-series host (Černý et al. 2005).",
+        "electrical": "Resistive; chargeable only with sulphide.",
+        "gamma_ray": "The host granite is high."
+      },
+      "zoning": "In the cupola of a fractionated granite, with K-feldspathised and albitised granite beside it (Taylor 1979; Černý et al. 2005; Pirajno 2009).",
+      "references": [
+        "Taylor 1979",
+        "Černý et al. 2005",
+        "Pirajno 2009",
+        "Zharikov et al. 2007"
+      ]
+    },
+    "silicification": {
+      "label": "Silicification",
+      "minerals": [
+        "quartz",
+        "chalcedony",
+        "jasperoid"
+      ],
+      "chemistry": "Si added; Al, Ti and Zr diluted together.",
+      "signatures": {
+        "spectral": "Thermal quartz reststrahlen 8.2-9.3 um (Ninomiya, Fu and Cudahy 2005).",
+        "magnetic": "Low.",
+        "electrical": "Resistive; low IP unless pyritic (Irvine and Smith 1990).",
+        "gamma_ray": "All low (dilution)."
+      },
+      "zoning": "Vein selvages, jasperoid in carbonate rock and vuggy silica of lithocaps (Cox 1986; Hedenquist, Arribas and Gonzalez-Urien 2000).",
+      "references": [
+        "Cox 1986",
+        "Grant 1986",
+        "Hedenquist, Arribas and Gonzalez-Urien 2000"
+      ]
+    },
+    "iron_oxide": {
+      "label": "Iron oxide (gossan, leached cap)",
+      "minerals": [
+        "goethite",
+        "hematite",
+        "jarosite"
+      ],
+      "chemistry": "Fe with residual pathfinders; S leached.",
+      "signatures": {
+        "spectral": "Ferric iron 0.45-0.9 um; jarosite near 2.27 um (not mapped) (Hunt 1977).",
+        "magnetic": "Weak.",
+        "electrical": "A surface feature.",
+        "gamma_ray": "Not stated."
+      },
+      "zoning": "Supergene, over sulphide-bearing ground (Blanchard 1968; Sillitoe 2010).",
+      "references": [
+        "Blanchard 1968",
+        "Sillitoe 2010"
+      ]
+    },
+    "carbonate": {
+      "label": "Carbonate",
+      "minerals": [
+        "calcite",
+        "dolomite",
+        "ankerite",
+        "siderite",
+        "rhodochrosite"
+      ],
+      "chemistry": "Ca, Mg, Fe, Mn and CO2 added; CCPI raised.",
+      "signatures": {
+        "spectral": "CO3 near 2.33-2.34 um and 11.3 um (Hunt 1977; Ninomiya, Fu and Cudahy 2005).",
+        "magnetic": "Neutral to low.",
+        "electrical": "Neutral to resistive.",
+        "gamma_ray": "Low K."
+      },
+      "zoning": "Distal veins and replacements, the beresite and listvenite of granitoid and ultramafic hosts (Zharikov et al. 2007), and calcite in the propylitic halo.",
+      "references": [
+        "Large et al. 2001",
+        "Zharikov et al. 2007"
+      ]
+    },
+    "unaltered": {
+      "label": "Unaltered (least altered)",
+      "minerals": [
+        "the host's own minerals"
+      ],
+      "chemistry": "The precursor; on the feldspar join.",
+      "signatures": {
+        "spectral": "The host's spectrum.",
+        "magnetic": "The host's level.",
+        "electrical": "The host's.",
+        "gamma_ray": "The host's."
+      },
+      "zoning": "Ground no hydrothermal fluid changed visibly: the class every altered type is weighed against.",
+      "references": [
+        "Meyer and Hemley 1967"
+      ]
+    }
+  },
+  "subsumed": {
+    "sodic_calcic": {
+      "read_as": [
+        "propylitic"
+      ],
+      "basis": "Albite, actinolite and magnetite (Seedorff et al. 2005). Nothing held tells it apart: pXRF reads no Na and no log records albite or actinolite (design section 2)."
+    },
+    "chlorite_sericite": {
+      "read_as": [
+        "phyllic",
+        "propylitic"
+      ],
+      "basis": "Chlorite-sericite overprinting the potassic core's top (Sillitoe 2010) is read as phyllic or propylitic (design section 2)."
+    },
+    "hornfels": {
+      "read_as": [],
+      "basis": "Contact metamorphism, not hydrothermal alteration; it matters for intrusion-related gold (Hart 2007) but no evidence held tells it apart, so it is not a class (design section 2)."
+    }
+  },
+  "evidence": {
+    "logged": {
+      "definition": "What a geologist logged in a cell: a trench panel, a hole interval, a channel interval or a rock chip, read through a vocabulary below. A label with several codes allows the union of their types. The labels are what the map is tested on; in the delivered map each log also enters as evidence in its own cell.",
+      "rule": "A symmetric observer-error model (Dawid and Skene 1979, with one accuracy): the logger perceives the true class with probability reliability, else any other class with equal probability, and writes a code allowing the perceived class. A label allowing the set A of classes therefore has the likelihood reliability + (|A| - 1) e under a class in A and |A| e under any other, e = (1 - reliability) / (K - 1), K the number of classes.",
+      "support": "A trench panel of about a metre, a logged hole interval, a channel interval of about half a metre, or one rock chip; each enters only the cell it lies in.",
+      "family_weight": {
+        "value": 1.0,
+        "basis": "Judgement: one kind of evidence."
+      }
+    },
+    "satellite": {
+      "definition": "For each group of the mineral-systems library, a cell of the mineral-systems run (groups/<group>.tif) is anomalous, observed and not anomalous, or not observed (left out). Groups seen through one absorption feature count once, by the library's feature counting (mineral_features.feature_support). A row may be conditioned on the host class (given_host) where the host itself shows the group.",
+      "support": "30 m cells of the mineral-systems run: ASTER SWIR 30 m, ASTER TIR 90 m, Sentinel-2 20 m, EMIT 60 m; the top millimetres of the surface, under grass where there is grass.",
+      "family_weight": {
+        "value": 1.0,
+        "basis": "Judgement: the satellite counts as one kind of evidence, its members sharing one weight, as the deposit catalogue counts its mineral systems (deposit_evidence.family_weights; Varin, Reid and Firth 2011)."
+      },
+      "reliability_prior": {
+        "value": 0.5,
+        "basis": "Judgement: the satellite's likelihood is raised to a reliability fitted on the labels and shrunk towards this prior (Bissiri, Holmes and Walker 2016), as the deposit maps fit theirs; a half because at Nergui Undur clays are unseen without AST_07XT and EMIT sees dry grass (design section 3.2)."
+      },
+      "levels": [
+        "anomalous",
+        "not_anomalous"
+      ],
+      "members": {
+        "ferric_oxide": {
+          "definition": "The run's ferric-oxide group map (hematite, goethite; Fe3+ charge transfer and the 0.9 um crystal field).",
+          "rows": [
+            {
+              "types": [
+                "iron_oxide"
+              ],
+              "likelihood": {
+                "anomalous": 0.4,
+                "not_anomalous": 0.6
+              },
+              "basis": "Judgement of the number; the direction is published: gossans and leached caps are goethite, hematite and jarosite (Blanchard 1968), which ferric-iron absorptions near 0.45-0.9 um show (Hunt 1977)."
+            },
+            {
+              "types": [
+                "phyllic",
+                "advanced_argillic"
+              ],
+              "likelihood": {
+                "anomalous": 0.11,
+                "not_anomalous": 0.89
+              },
+              "basis": "Judgement of the number: pyrite-rich phyllic and advanced-argillic ground weathers to a leached cap of jarosite, goethite and hematite above it (Sillitoe 2010; Blanchard 1968)."
+            },
+            {
+              "types": [
+                "skarn"
+              ],
+              "likelihood": {
+                "anomalous": 0.1,
+                "not_anomalous": 0.9
+              },
+              "basis": "Judgement of the number: magnetite and sulphide skarn oxidises to goethite and hematite at the surface, and andradite garnet carries ferric iron (Meinert, Dipple and Nicolescu 2005)."
+            },
+            {
+              "types": [
+                "argillic"
+              ],
+              "likelihood": {
+                "anomalous": 0.06,
+                "not_anomalous": 0.94
+              },
+              "basis": "Judgement: argillic ground carries less pyrite than the phyllic shell, so less of its weathered surface is stained (Sillitoe 2010)."
+            },
+            {
+              "types": [
+                "potassic",
+                "propylitic",
+                "greisen",
+                "silicification",
+                "carbonate",
+                "unaltered"
+              ],
+              "likelihood": {
+                "anomalous": 0.04,
+                "not_anomalous": 0.96
+              },
+              "basis": "Judgement of the number. The group does not respond to this type's own minerals (Appendix B of the design; Hunt 1977; Hunt and Ashley 1979). A cell is anomalous where its indicator lies in the top 5 % of the run's area above a physical floor (mineral_systems.json, anomaly), so ground the group does not respond to falls in that tail somewhat less often than 5 %, the rest of the tail being taken by the types it responds to, by weathering and by hosts."
+            }
+          ]
+        },
+        "ferrous_iron": {
+          "definition": "The run's ferrous-iron group map (pyroxene, garnet, chlorite, siderite; the Fe2+ crystal field near 0.9-1.0 um).",
+          "rows": [
+            {
+              "types": [
+                "skarn"
+              ],
+              "likelihood": {
+                "anomalous": 0.3,
+                "not_anomalous": 0.7
+              },
+              "basis": "Judgement of the number; garnet and pyroxene, skarn's prograde minerals, carry ferrous iron (Meinert, Dipple and Nicolescu 2005; Hunt 1977)."
+            },
+            {
+              "types": [
+                "propylitic"
+              ],
+              "likelihood": {
+                "anomalous": 0.1,
+                "not_anomalous": 0.9
+              },
+              "basis": "Judgement: Fe-chlorite and epidote of the propylitic halo carry some ferrous iron (Hunt and Ashley 1979)."
+            },
+            {
+              "types": [
+                "carbonate"
+              ],
+              "likelihood": {
+                "anomalous": 0.06,
+                "not_anomalous": 0.94
+              },
+              "basis": "Judgement: siderite and ankerite carry ferrous iron; calcite and dolomite do not (Hunt 1977)."
+            },
+            {
+              "types": [
+                "potassic",
+                "phyllic",
+                "argillic",
+                "advanced_argillic",
+                "greisen",
+                "silicification",
+                "iron_oxide",
+                "unaltered"
+              ],
+              "likelihood": {
+                "anomalous": 0.04,
+                "not_anomalous": 0.96
+              },
+              "basis": "Judgement of the number. The group does not respond to this type's own minerals (Appendix B of the design; Hunt 1977; Hunt and Ashley 1979). A cell is anomalous where its indicator lies in the top 5 % of the run's area above a physical floor (mineral_systems.json, anomaly), so ground the group does not respond to falls in that tail somewhat less often than 5 %, the rest of the tail being taken by the types it responds to, by weathering and by hosts. Mafic rock also shows ferrous iron in pyroxene; the row is not conditioned on the host (an open point for review)."
+            }
+          ]
+        },
+        "sericite": {
+          "definition": "The run's white-mica group map (sericite, illite; the AlOH absorption near 2.20 um).",
+          "rows": [
+            {
+              "types": [
+                "phyllic",
+                "greisen"
+              ],
+              "likelihood": {
+                "anomalous": 0.3,
+                "not_anomalous": 0.7
+              },
+              "basis": "Judgement of the number; quartz-sericite-pyrite and quartz-muscovite greisen are white-mica alteration, which the 2.20 um AlOH absorption maps (Hunt and Ashley 1979; Thompson, Hauff and Robitaille 1999; Mars and Rowan 2006)."
+            },
+            {
+              "types": [
+                "argillic"
+              ],
+              "likelihood": {
+                "anomalous": 0.12,
+                "not_anomalous": 0.88
+              },
+              "basis": "Judgement: illite and illite-smectite of argillic ground absorb near 2.20 um as white mica does (Thompson, Hauff and Robitaille 1999)."
+            },
+            {
+              "types": [
+                "advanced_argillic"
+              ],
+              "likelihood": {
+                "anomalous": 0.08,
+                "not_anomalous": 0.92
+              },
+              "basis": "Judgement: kaolinite's and dickite's 2.205 um member and white mica on the lithocap's margins (Hedenquist, Arribas and Gonzalez-Urien 2000)."
+            },
+            {
+              "types": [
+                "potassic",
+                "silicification"
+              ],
+              "likelihood": {
+                "anomalous": 0.06,
+                "not_anomalous": 0.94
+              },
+              "basis": "Judgement: sericite overprints potassic ground and lines silicified zones in part (Sillitoe 2010)."
+            },
+            {
+              "types": [
+                "propylitic"
+              ],
+              "likelihood": {
+                "anomalous": 0.05,
+                "not_anomalous": 0.95
+              },
+              "basis": "Judgement: a little sericite occurs in the propylitic halo (Sillitoe 2010)."
+            },
+            {
+              "types": [
+                "skarn",
+                "iron_oxide",
+                "carbonate",
+                "unaltered"
+              ],
+              "likelihood": {
+                "anomalous": 0.04,
+                "not_anomalous": 0.96
+              },
+              "basis": "Judgement of the number. The group does not respond to this type's own minerals (Appendix B of the design; Hunt 1977; Hunt and Ashley 1979). A cell is anomalous where its indicator lies in the top 5 % of the run's area above a physical floor (mineral_systems.json, anomaly), so ground the group does not respond to falls in that tail somewhat less often than 5 %, the rest of the tail being taken by the types it responds to, by weathering and by hosts."
+            }
+          ]
+        },
+        "kaolinite": {
+          "definition": "The run's kaolinite group map (kaolinite, dickite; the 2.165 and 2.205 um doublet).",
+          "rows": [
+            {
+              "types": [
+                "argillic",
+                "advanced_argillic"
+              ],
+              "likelihood": {
+                "anomalous": 0.3,
+                "not_anomalous": 0.7
+              },
+              "basis": "Judgement of the number; kaolinite and dickite are argillic and advanced-argillic minerals, shown by the 2.165/2.205 um doublet (Hunt and Ashley 1979; Mars and Rowan 2006)."
+            },
+            {
+              "types": [
+                "phyllic"
+              ],
+              "likelihood": {
+                "anomalous": 0.08,
+                "not_anomalous": 0.92
+              },
+              "basis": "Judgement: kaolinite overprints the upper phyllic shell (Sillitoe 2010)."
+            },
+            {
+              "types": [
+                "greisen",
+                "iron_oxide"
+              ],
+              "likelihood": {
+                "anomalous": 0.06,
+                "not_anomalous": 0.94
+              },
+              "basis": "Judgement: an argillic envelope beside greisen (Pirajno 2009), and supergene kaolinite in leached caps (Sillitoe 2010)."
+            },
+            {
+              "types": [
+                "potassic",
+                "propylitic",
+                "skarn",
+                "silicification",
+                "carbonate",
+                "unaltered"
+              ],
+              "likelihood": {
+                "anomalous": 0.04,
+                "not_anomalous": 0.96
+              },
+              "basis": "Judgement of the number. The group does not respond to this type's own minerals (Appendix B of the design; Hunt 1977; Hunt and Ashley 1979). A cell is anomalous where its indicator lies in the top 5 % of the run's area above a physical floor (mineral_systems.json, anomaly), so ground the group does not respond to falls in that tail somewhat less often than 5 %, the rest of the tail being taken by the types it responds to, by weathering and by hosts. Weathering of feldspar makes kaolinite on ordinary ground too."
+            }
+          ]
+        },
+        "alunite": {
+          "definition": "The run's alunite group map (alunite; absorptions near 1.76 and 2.17 um).",
+          "rows": [
+            {
+              "types": [
+                "advanced_argillic"
+              ],
+              "likelihood": {
+                "anomalous": 0.3,
+                "not_anomalous": 0.7
+              },
+              "basis": "Judgement of the number; alunite is the advanced-argillic mineral of quartz-alunite lithocaps (Hedenquist, Arribas and Gonzalez-Urien 2000; Mars and Rowan 2006)."
+            },
+            {
+              "types": [
+                "argillic",
+                "iron_oxide"
+              ],
+              "likelihood": {
+                "anomalous": 0.06,
+                "not_anomalous": 0.94
+              },
+              "basis": "Judgement: alunite at the argillic margin, and supergene alunite and jarosite in leached caps (Sillitoe 2010)."
+            },
+            {
+              "types": [
+                "potassic",
+                "phyllic",
+                "propylitic",
+                "skarn",
+                "greisen",
+                "silicification",
+                "carbonate",
+                "unaltered"
+              ],
+              "likelihood": {
+                "anomalous": 0.04,
+                "not_anomalous": 0.96
+              },
+              "basis": "Judgement of the number. The group does not respond to this type's own minerals (Appendix B of the design; Hunt 1977; Hunt and Ashley 1979). A cell is anomalous where its indicator lies in the top 5 % of the run's area above a physical floor (mineral_systems.json, anomaly), so ground the group does not respond to falls in that tail somewhat less often than 5 %, the rest of the tail being taken by the types it responds to, by weathering and by hosts."
+            }
+          ]
+        },
+        "feoh": {
+          "definition": "The run's FeOH group map (Fe-chlorite, epidote, biotite; near 2.25-2.26 um). No mineral system counts it; the alteration map does.",
+          "rows": [
+            {
+              "types": [
+                "propylitic"
+              ],
+              "likelihood": {
+                "anomalous": 0.2,
+                "not_anomalous": 0.8
+              },
+              "basis": "Judgement of the number; Fe-chlorite and epidote absorb near 2.25 um (Hunt and Ashley 1979; Thompson, Hauff and Robitaille 1999)."
+            },
+            {
+              "types": [
+                "skarn"
+              ],
+              "likelihood": {
+                "anomalous": 0.15,
+                "not_anomalous": 0.85
+              },
+              "basis": "Judgement: retrograde epidote and chlorite of skarn (Meinert, Dipple and Nicolescu 2005)."
+            },
+            {
+              "types": [
+                "potassic"
+              ],
+              "likelihood": {
+                "anomalous": 0.12,
+                "not_anomalous": 0.88
+              },
+              "basis": "Judgement: hydrothermal biotite's weak FeOH near 2.25 um is the only feature of potassic ground (Hunt 1977; design section 3.2)."
+            },
+            {
+              "types": [
+                "phyllic",
+                "argillic",
+                "advanced_argillic",
+                "greisen",
+                "silicification",
+                "iron_oxide",
+                "carbonate",
+                "unaltered"
+              ],
+              "likelihood": {
+                "anomalous": 0.04,
+                "not_anomalous": 0.96
+              },
+              "basis": "Judgement of the number. The group does not respond to this type's own minerals (Appendix B of the design; Hunt 1977; Hunt and Ashley 1979). A cell is anomalous where its indicator lies in the top 5 % of the run's area above a physical floor (mineral_systems.json, anomaly), so ground the group does not respond to falls in that tail somewhat less often than 5 %, the rest of the tail being taken by the types it responds to, by weathering and by hosts."
+            }
+          ]
+        },
+        "chlorite_epidote": {
+          "definition": "The run's chlorite-epidote group map (MgOH 2.33-2.35 um, overlapping carbonate's 2.33 um).",
+          "rows": [
+            {
+              "types": [
+                "propylitic"
+              ],
+              "likelihood": {
+                "anomalous": 0.3,
+                "not_anomalous": 0.7
+              },
+              "basis": "Judgement of the number; chlorite and epidote are the propylitic assemblage (Lowell and Guilbert 1970; Sillitoe 2010), shown by MgOH near 2.33-2.35 um (Hunt and Ashley 1979)."
+            },
+            {
+              "types": [
+                "skarn",
+                "carbonate"
+              ],
+              "likelihood": {
+                "anomalous": 0.2,
+                "not_anomalous": 0.8
+              },
+              "basis": "Judgement: retrograde chlorite and epidote of skarn, and calcite's overlapping 2.33 um absorption (Hunt 1977; Meinert, Dipple and Nicolescu 2005)."
+            },
+            {
+              "types": [
+                "potassic"
+              ],
+              "likelihood": {
+                "anomalous": 0.05,
+                "not_anomalous": 0.95
+              },
+              "basis": "Judgement: chlorite replacing biotite at the potassic core's margin (Sillitoe 2010)."
+            },
+            {
+              "types": [
+                "phyllic",
+                "argillic",
+                "advanced_argillic",
+                "greisen",
+                "silicification",
+                "iron_oxide",
+                "unaltered"
+              ],
+              "likelihood": {
+                "anomalous": 0.04,
+                "not_anomalous": 0.96
+              },
+              "basis": "Judgement of the number. The group does not respond to this type's own minerals (Appendix B of the design; Hunt 1977; Hunt and Ashley 1979). A cell is anomalous where its indicator lies in the top 5 % of the run's area above a physical floor (mineral_systems.json, anomaly), so ground the group does not respond to falls in that tail somewhat less often than 5 %, the rest of the tail being taken by the types it responds to, by weathering and by hosts."
+            }
+          ],
+          "given_host": {
+            "volcanic": [
+              {
+                "types": [
+                  "propylitic"
+                ],
+                "likelihood": {
+                  "anomalous": 0.35,
+                  "not_anomalous": 0.65
+                },
+                "basis": "Judgement: on volcanic ground the propylitic halo still shows most strongly (Sillitoe 2010)."
+              },
+              {
+                "types": [
+                  "skarn",
+                  "carbonate"
+                ],
+                "likelihood": {
+                  "anomalous": 0.2,
+                  "not_anomalous": 0.8
+                },
+                "basis": "Judgement: as without the host."
+              },
+              {
+                "types": [
+                  "potassic",
+                  "phyllic",
+                  "argillic",
+                  "advanced_argillic",
+                  "greisen",
+                  "silicification",
+                  "iron_oxide",
+                  "unaltered"
+                ],
+                "likelihood": {
+                  "anomalous": 0.1,
+                  "not_anomalous": 0.9
+                },
+                "basis": "Judgement: chlorite and epidote of greenschist-facies basalt and andesite pass as propylitic alteration (design section 3.7), so every type on volcanic ground shows the group more often than the background."
+              }
+            ],
+            "carbonate": [
+              {
+                "types": [
+                  "propylitic",
+                  "skarn",
+                  "carbonate"
+                ],
+                "likelihood": {
+                  "anomalous": 0.3,
+                  "not_anomalous": 0.7
+                },
+                "basis": "Judgement: on carbonate ground the types that hold chlorite, epidote or calcite show the MgOH-CO3 2.33 um absorption most."
+              },
+              {
+                "types": [
+                  "potassic",
+                  "phyllic",
+                  "argillic",
+                  "advanced_argillic",
+                  "greisen",
+                  "silicification",
+                  "iron_oxide",
+                  "unaltered"
+                ],
+                "likelihood": {
+                  "anomalous": 0.2,
+                  "not_anomalous": 0.8
+                },
+                "basis": "Judgement: limestone and marble absorb at 2.33-2.34 um, where chlorite and epidote do (Hunt 1977; at Nergui Undur the two indices correlate at Spearman 0.78-0.89, design section 3.2), so any ground on carbonate rock shows the group."
+              }
+            ]
+          }
+        },
+        "carbonate": {
+          "definition": "The run's carbonate group map (calcite, dolomite; CO3 near 2.33 um and 11.3 um).",
+          "rows": [
+            {
+              "types": [
+                "carbonate"
+              ],
+              "likelihood": {
+                "anomalous": 0.3,
+                "not_anomalous": 0.7
+              },
+              "basis": "Judgement of the number; carbonate alteration is calcite, dolomite and ankerite, shown at 2.33 um and 11.3 um (Hunt 1977; Ninomiya, Fu and Cudahy 2005)."
+            },
+            {
+              "types": [
+                "skarn"
+              ],
+              "likelihood": {
+                "anomalous": 0.15,
+                "not_anomalous": 0.85
+              },
+              "basis": "Judgement: skarn lies in carbonate rock and holds retrograde calcite (Meinert, Dipple and Nicolescu 2005)."
+            },
+            {
+              "types": [
+                "propylitic"
+              ],
+              "likelihood": {
+                "anomalous": 0.12,
+                "not_anomalous": 0.88
+              },
+              "basis": "Judgement: calcite is part of the propylitic assemblage (Lowell and Guilbert 1970)."
+            },
+            {
+              "types": [
+                "potassic",
+                "phyllic",
+                "argillic",
+                "advanced_argillic",
+                "greisen",
+                "silicification",
+                "iron_oxide",
+                "unaltered"
+              ],
+              "likelihood": {
+                "anomalous": 0.04,
+                "not_anomalous": 0.96
+              },
+              "basis": "Judgement of the number. The group does not respond to this type's own minerals (Appendix B of the design; Hunt 1977; Hunt and Ashley 1979). A cell is anomalous where its indicator lies in the top 5 % of the run's area above a physical floor (mineral_systems.json, anomaly), so ground the group does not respond to falls in that tail somewhat less often than 5 %, the rest of the tail being taken by the types it responds to, by weathering and by hosts."
+            }
+          ],
+          "given_host": {
+            "carbonate": [
+              {
+                "types": [
+                  "carbonate",
+                  "propylitic",
+                  "unaltered"
+                ],
+                "likelihood": {
+                  "anomalous": 0.3,
+                  "not_anomalous": 0.7
+                },
+                "basis": "Judgement: limestone and marble show the carbonate group whether altered or not (design section 3.7), so on carbonate rock the group barely separates the types."
+              },
+              {
+                "types": [
+                  "skarn"
+                ],
+                "likelihood": {
+                  "anomalous": 0.25,
+                  "not_anomalous": 0.75
+                },
+                "basis": "Judgement: garnet and pyroxene replace part of the carbonate (Meinert, Dipple and Nicolescu 2005)."
+              },
+              {
+                "types": [
+                  "silicification"
+                ],
+                "likelihood": {
+                  "anomalous": 0.15,
+                  "not_anomalous": 0.85
+                },
+                "basis": "Judgement: jasperoid replaces carbonate rock with silica (Cox 1986, model 22c)."
+              },
+              {
+                "types": [
+                  "potassic",
+                  "phyllic",
+                  "argillic",
+                  "advanced_argillic",
+                  "greisen",
+                  "iron_oxide"
+                ],
+                "likelihood": {
+                  "anomalous": 0.25,
+                  "not_anomalous": 0.75
+                },
+                "basis": "Judgement: the host's own carbonate shows through other alteration."
+              }
+            ]
+          }
+        },
+        "silica": {
+          "definition": "The run's silica group map (quartz, chert; the thermal reststrahlen 8.2-9.3 um).",
+          "rows": [
+            {
+              "types": [
+                "silicification"
+              ],
+              "likelihood": {
+                "anomalous": 0.35,
+                "not_anomalous": 0.65
+              },
+              "basis": "Judgement of the number; added quartz deepens the 8.2-9.3 um reststrahlen (Ninomiya, Fu and Cudahy 2005)."
+            },
+            {
+              "types": [
+                "greisen"
+              ],
+              "likelihood": {
+                "anomalous": 0.25,
+                "not_anomalous": 0.75
+              },
+              "basis": "Judgement: greisen is quartz and white mica (Zharikov et al. 2007; Taylor 1979)."
+            },
+            {
+              "types": [
+                "advanced_argillic"
+              ],
+              "likelihood": {
+                "anomalous": 0.2,
+                "not_anomalous": 0.8
+              },
+              "basis": "Judgement: vuggy and residual silica of the lithocap (Hedenquist, Arribas and Gonzalez-Urien 2000)."
+            },
+            {
+              "types": [
+                "phyllic"
+              ],
+              "likelihood": {
+                "anomalous": 0.15,
+                "not_anomalous": 0.85
+              },
+              "basis": "Judgement: quartz of quartz-sericite-pyrite (Sillitoe 2010)."
+            },
+            {
+              "types": [
+                "potassic"
+              ],
+              "likelihood": {
+                "anomalous": 0.06,
+                "not_anomalous": 0.94
+              },
+              "basis": "Judgement: quartz veins of the potassic stockwork (Sillitoe 2010)."
+            },
+            {
+              "types": [
+                "argillic"
+              ],
+              "likelihood": {
+                "anomalous": 0.05,
+                "not_anomalous": 0.95
+              },
+              "basis": "Judgement: little added quartz."
+            },
+            {
+              "types": [
+                "propylitic",
+                "skarn",
+                "iron_oxide",
+                "carbonate",
+                "unaltered"
+              ],
+              "likelihood": {
+                "anomalous": 0.04,
+                "not_anomalous": 0.96
+              },
+              "basis": "Judgement of the number. The group does not respond to this type's own minerals (Appendix B of the design; Hunt 1977; Hunt and Ashley 1979). A cell is anomalous where its indicator lies in the top 5 % of the run's area above a physical floor (mineral_systems.json, anomaly), so ground the group does not respond to falls in that tail somewhat less often than 5 %, the rest of the tail being taken by the types it responds to, by weathering and by hosts. Quartz-rich granite and sandstone show the group too; only chert and jasper are conditioned here."
+            }
+          ],
+          "given_host": {
+            "chemical": [
+              {
+                "types": [
+                  "silicification"
+                ],
+                "likelihood": {
+                  "anomalous": 0.4,
+                  "not_anomalous": 0.6
+                },
+                "basis": "Judgement: silicification still adds quartz to cherty ground."
+              },
+              {
+                "types": [
+                  "potassic",
+                  "phyllic",
+                  "argillic",
+                  "advanced_argillic",
+                  "propylitic",
+                  "skarn",
+                  "greisen",
+                  "iron_oxide",
+                  "carbonate",
+                  "unaltered"
+                ],
+                "likelihood": {
+                  "anomalous": 0.3,
+                  "not_anomalous": 0.7
+                },
+                "basis": "Judgement: jasper, chert and siliceous siltstone (Nudengiin Khar's Olgii formation) show thermal quartz whether altered or not (design section 3.7)."
+              }
+            ]
+          }
+        },
+        "mafic": {
+          "definition": "The run's mafic-silicate group map (the Ninomiya, Fu and Cudahy 2005 mafic emissivity index).",
+          "rows": [
+            {
+              "types": [
+                "unaltered"
+              ],
+              "likelihood": {
+                "anomalous": 0.08,
+                "not_anomalous": 0.92
+              },
+              "basis": "Judgement: the group shows mostly unaltered mafic rock (design section 3.2; Ninomiya, Fu and Cudahy 2005)."
+            },
+            {
+              "types": [
+                "propylitic",
+                "skarn"
+              ],
+              "likelihood": {
+                "anomalous": 0.06,
+                "not_anomalous": 0.94
+              },
+              "basis": "Judgement: propylitic alteration keeps part of the mafic minerals, and skarn's pyroxene and garnet are mafic silicates."
+            },
+            {
+              "types": [
+                "iron_oxide"
+              ],
+              "likelihood": {
+                "anomalous": 0.04,
+                "not_anomalous": 0.96
+              },
+              "basis": "Judgement of the number. The group does not respond to this type's own minerals (Appendix B of the design; Hunt 1977; Hunt and Ashley 1979). A cell is anomalous where its indicator lies in the top 5 % of the run's area above a physical floor (mineral_systems.json, anomaly), so ground the group does not respond to falls in that tail somewhat less often than 5 %, the rest of the tail being taken by the types it responds to, by weathering and by hosts."
+            },
+            {
+              "types": [
+                "potassic",
+                "carbonate"
+              ],
+              "likelihood": {
+                "anomalous": 0.03,
+                "not_anomalous": 0.97
+              },
+              "basis": "Judgement: K-feldspar and carbonate replace mafic minerals in part."
+            },
+            {
+              "types": [
+                "phyllic",
+                "argillic",
+                "advanced_argillic",
+                "greisen",
+                "silicification"
+              ],
+              "likelihood": {
+                "anomalous": 0.01,
+                "not_anomalous": 0.99
+              },
+              "basis": "Judgement: quartz, white mica and clay replace the mafic minerals, so the mafic index falls (Ninomiya, Fu and Cudahy 2005)."
+            }
+          ]
+        }
+      }
+    },
+    "laboratory_majors": {
+      "definition": "Laboratory four-acid major and trace elements of a rock sample (chip, channel or core), read only in the cell the sample lies in, never interpolated. Members needing a least-altered reference judge each sample against the least-altered samples of its own mapped unit. When the map feeds the deposit hypotheses (Stage 4) an element in a plausible model's suite is left out, so no pathfinder is read twice.",
+      "support": "A point: a chip, a channel interval or a core interval, entering only its own cell.",
+      "family_weight": {
+        "value": 1.0,
+        "basis": "Judgement: the indices read one analysis, so they count as one kind of evidence sharing one weight (Varin, Reid and Firth 2011)."
+      },
+      "reliability_prior": {
+        "value": 1.0,
+        "basis": "Judgement: laboratory chemistry on rock is direct on the rock, so it counts in full unless the labels show otherwise."
+      },
+      "medium_reliability": {
+        "rock": {
+          "value": 1.0,
+          "basis": "Judgement: chips, channels and core are the medium the indices were made for (Halley 2020)."
+        },
+        "soil": {
+          "value": 0.5,
+          "basis": "Judgement: soil is weathered and transported, so it enters at half weight and is labelled indirect (design section 3.3); the zonation's affinity screen keeps soil out for the same reason."
+        }
+      },
+      "members": {
+        "molar_ratios": {
+          "definition": "Molar K/Al and Na/Al ((K/39.10)/(Al/26.98), (Na/22.99)/(Al/26.98)): feldspar where Na/Al is at least sodium_lost_below; else k_rich where K/Al is at least k_rich_from, white_mica where it is at least white_mica_from, alkali_depleted below.",
+          "levels": [
+            "feldspar",
+            "k_rich",
+            "white_mica",
+            "alkali_depleted"
+          ],
+          "elements": [
+            "Na",
+            "K",
+            "Al"
+          ],
+          "cuts": {
+            "sodium_lost_below": {
+              "value": 0.2,
+              "basis": "Judgement: fresh intermediate to felsic igneous rock keeps plagioclase, so its molar Na/Al lies well above a fifth; where feldspar is destroyed Na leaves (Davies and Whitehead 2006; Halley, Dilles and Tosdal 2015). The value is not transcribed from a paper."
+            },
+            "k_rich_from": {
+              "value": 0.6,
+              "basis": "Judgement: between muscovite's molar K/Al of 1/3 and K-feldspar's of 1 (stoichiometry; Halley, Dilles and Tosdal 2015)."
+            },
+            "white_mica_from": {
+              "value": 0.2,
+              "basis": "Judgement: below muscovite's molar K/Al of 1/3 (KAl3Si3O10(OH)2), allowing for mixtures with quartz and clay (Halley, Dilles and Tosdal 2015)."
+            }
+          },
+          "rows": [
+            {
+              "types": [
+                "unaltered"
+              ],
+              "likelihood": {
+                "feldspar": 0.8,
+                "k_rich": 0.08,
+                "white_mica": 0.06,
+                "alkali_depleted": 0.06
+              },
+              "basis": "Judgement of the numbers: least-altered rock plots on the feldspar join (Halley, Dilles and Tosdal 2015); outcrop weathering moves a few samples off it."
+            },
+            {
+              "types": [
+                "potassic"
+              ],
+              "likelihood": {
+                "feldspar": 0.25,
+                "k_rich": 0.55,
+                "white_mica": 0.15,
+                "alkali_depleted": 0.05
+              },
+              "basis": "Judgement of the numbers: K added as K-feldspar or biotite and Na partly lost move the sample towards K-feldspar (Davies and Whitehead 2006; Halley, Dilles and Tosdal 2015)."
+            },
+            {
+              "types": [
+                "phyllic"
+              ],
+              "likelihood": {
+                "feldspar": 0.1,
+                "k_rich": 0.1,
+                "white_mica": 0.65,
+                "alkali_depleted": 0.15
+              },
+              "basis": "Judgement of the numbers: sericite holds K at molar K/Al near 0.33 with Na lost (Halley, Dilles and Tosdal 2015)."
+            },
+            {
+              "types": [
+                "argillic"
+              ],
+              "likelihood": {
+                "feldspar": 0.15,
+                "k_rich": 0.05,
+                "white_mica": 0.3,
+                "alkali_depleted": 0.5
+              },
+              "basis": "Judgement of the numbers: both alkalis leave (K/Al below 0.33, Na/Al near 0); illite keeps some K (design Appendix B)."
+            },
+            {
+              "types": [
+                "advanced_argillic"
+              ],
+              "likelihood": {
+                "feldspar": 0.05,
+                "k_rich": 0.05,
+                "white_mica": 0.35,
+                "alkali_depleted": 0.55
+              },
+              "basis": "Judgement of the numbers: alkalis are stripped, but alunite (KAl3(SO4)2(OH)6) holds K at molar K/Al of 1/3, the white-mica position (stoichiometry)."
+            },
+            {
+              "types": [
+                "propylitic"
+              ],
+              "likelihood": {
+                "feldspar": 0.6,
+                "k_rich": 0.1,
+                "white_mica": 0.15,
+                "alkali_depleted": 0.15
+              },
+              "basis": "Judgement of the numbers: propylitic alteration changes little and may add albite (Seedorff et al. 2005)."
+            },
+            {
+              "types": [
+                "skarn"
+              ],
+              "likelihood": {
+                "feldspar": 0.25,
+                "k_rich": 0.1,
+                "white_mica": 0.1,
+                "alkali_depleted": 0.55
+              },
+              "basis": "Judgement of the numbers: calc-silicate skarn holds little alkali against its Al (Meinert, Dipple and Nicolescu 2005); endoskarn keeps some feldspar."
+            },
+            {
+              "types": [
+                "greisen"
+              ],
+              "likelihood": {
+                "feldspar": 0.05,
+                "k_rich": 0.15,
+                "white_mica": 0.6,
+                "alkali_depleted": 0.2
+              },
+              "basis": "Judgement of the numbers: quartz-muscovite with Na lost (Zharikov et al. 2007; Černý et al. 2005)."
+            },
+            {
+              "types": [
+                "silicification"
+              ],
+              "likelihood": {
+                "feldspar": 0.3,
+                "k_rich": 0.1,
+                "white_mica": 0.3,
+                "alkali_depleted": 0.3
+              },
+              "basis": "Judgement: added silica dilutes Al and the alkalis alike, so the ratios follow the precursor and the leaching that came with it."
+            },
+            {
+              "types": [
+                "iron_oxide"
+              ],
+              "likelihood": {
+                "feldspar": 0.1,
+                "k_rich": 0.1,
+                "white_mica": 0.2,
+                "alkali_depleted": 0.6
+              },
+              "basis": "Judgement of the numbers: supergene leaching over sulphide strips the alkalis (Blanchard 1968)."
+            },
+            {
+              "types": [
+                "carbonate"
+              ],
+              "likelihood": {
+                "feldspar": 0.35,
+                "k_rich": 0.05,
+                "white_mica": 0.2,
+                "alkali_depleted": 0.4
+              },
+              "basis": "Judgement of the numbers: carbonate alteration destroys plagioclase, so Na leaves; ankerite-sericite keeps some K (Zharikov et al. 2007, beresite)."
+            }
+          ]
+        },
+        "ishikawa_ai": {
+          "definition": "The Ishikawa alteration index, 100 (MgO + K2O) / (MgO + K2O + Na2O + CaO) (Ishikawa et al. 1976): low below low_below, least_altered up to high_from, high from it.",
+          "levels": [
+            "low",
+            "least_altered",
+            "high"
+          ],
+          "elements": [
+            "Mg",
+            "K",
+            "Na",
+            "Ca"
+          ],
+          "cuts": {
+            "low_below": {
+              "value": 20.0,
+              "basis": "Judgement: Large et al. (2001) plot least-altered rock in a box of intermediate AI whose edges depend on the rock's composition; these edges are a judgement, not transcribed from the paper, to be replaced in Stage 1 by each unit's least-altered samples where three or more are held."
+            },
+            "high_from": {
+              "value": 65.0,
+              "basis": "Judgement, as low_below."
+            }
+          },
+          "rows": [
+            {
+              "types": [
+                "unaltered"
+              ],
+              "likelihood": {
+                "low": 0.1,
+                "least_altered": 0.8,
+                "high": 0.1
+              },
+              "basis": "Judgement of the numbers: least-altered rock lies in the box (Large et al. 2001)."
+            },
+            {
+              "types": [
+                "potassic"
+              ],
+              "likelihood": {
+                "low": 0.05,
+                "least_altered": 0.45,
+                "high": 0.5
+              },
+              "basis": "Judgement: K added and Na lost raise the index (Ishikawa et al. 1976)."
+            },
+            {
+              "types": [
+                "phyllic",
+                "greisen"
+              ],
+              "likelihood": {
+                "low": 0.02,
+                "least_altered": 0.23,
+                "high": 0.75
+              },
+              "basis": "Judgement of the numbers: sericite replacing feldspar raises the index most (Ishikawa et al. 1976; Large et al. 2001)."
+            },
+            {
+              "types": [
+                "argillic",
+                "advanced_argillic"
+              ],
+              "likelihood": {
+                "low": 0.15,
+                "least_altered": 0.4,
+                "high": 0.45
+              },
+              "basis": "Judgement: the alkalis and Ca are all lost, so the index rests on the Mg and K left and scatters."
+            },
+            {
+              "types": [
+                "propylitic"
+              ],
+              "likelihood": {
+                "low": 0.3,
+                "least_altered": 0.55,
+                "high": 0.15
+              },
+              "basis": "Judgement: Ca added as epidote and calcite lowers the index (Large et al. 2001)."
+            },
+            {
+              "types": [
+                "skarn"
+              ],
+              "likelihood": {
+                "low": 0.6,
+                "least_altered": 0.3,
+                "high": 0.1
+              },
+              "basis": "Judgement: Ca added lowers the index."
+            },
+            {
+              "types": [
+                "silicification"
+              ],
+              "likelihood": {
+                "low": 0.2,
+                "least_altered": 0.5,
+                "high": 0.3
+              },
+              "basis": "Judgement: dilution leaves the ratio near its precursor's."
+            },
+            {
+              "types": [
+                "iron_oxide"
+              ],
+              "likelihood": {
+                "low": 0.2,
+                "least_altered": 0.4,
+                "high": 0.4
+              },
+              "basis": "Judgement: supergene leaching removes Na and Ca first."
+            },
+            {
+              "types": [
+                "carbonate"
+              ],
+              "likelihood": {
+                "low": 0.45,
+                "least_altered": 0.35,
+                "high": 0.2
+              },
+              "basis": "Judgement: calcite lowers the index, dolomite and ankerite raise it through Mg (Large et al. 2001)."
+            }
+          ]
+        },
+        "ccpi": {
+          "definition": "The chlorite-carbonate-pyrite index, 100 (MgO + FeOt) / (MgO + FeOt + Na2O + K2O) (Large et al. 2001): low below low_below, least_altered up to high_from, high from it.",
+          "levels": [
+            "low",
+            "least_altered",
+            "high"
+          ],
+          "elements": [
+            "Mg",
+            "Fe",
+            "Na",
+            "K"
+          ],
+          "cuts": {
+            "low_below": {
+              "value": 15.0,
+              "basis": "Judgement, as for the Ishikawa index: not transcribed from Large et al. (2001); replaced in Stage 1 by each unit's least-altered samples where three or more are held."
+            },
+            "high_from": {
+              "value": 85.0,
+              "basis": "Judgement, as low_below."
+            }
+          },
+          "rows": [
+            {
+              "types": [
+                "unaltered"
+              ],
+              "likelihood": {
+                "low": 0.1,
+                "least_altered": 0.85,
+                "high": 0.05
+              },
+              "basis": "Judgement of the numbers: least-altered rock lies in the box (Large et al. 2001)."
+            },
+            {
+              "types": [
+                "potassic",
+                "phyllic"
+              ],
+              "likelihood": {
+                "low": 0.15,
+                "least_altered": 0.7,
+                "high": 0.15
+              },
+              "basis": "Judgement: K added lowers the index, biotite, magnetite or pyrite raise it."
+            },
+            {
+              "types": [
+                "argillic",
+                "advanced_argillic"
+              ],
+              "likelihood": {
+                "low": 0.15,
+                "least_altered": 0.55,
+                "high": 0.3
+              },
+              "basis": "Judgement: alkalis lost raise the index where Fe and Mg stay."
+            },
+            {
+              "types": [
+                "propylitic"
+              ],
+              "likelihood": {
+                "low": 0.05,
+                "least_altered": 0.6,
+                "high": 0.35
+              },
+              "basis": "Judgement of the numbers: chlorite raises the index (Large et al. 2001)."
+            },
+            {
+              "types": [
+                "skarn",
+                "iron_oxide"
+              ],
+              "likelihood": {
+                "low": 0.02,
+                "least_altered": 0.38,
+                "high": 0.6
+              },
+              "basis": "Judgement of the numbers: Fe and Mg added as garnet, pyroxene and magnetite, or left as iron oxide (Meinert, Dipple and Nicolescu 2005; Blanchard 1968)."
+            },
+            {
+              "types": [
+                "greisen"
+              ],
+              "likelihood": {
+                "low": 0.25,
+                "least_altered": 0.7,
+                "high": 0.05
+              },
+              "basis": "Judgement: greisen granite is poor in Fe and Mg."
+            },
+            {
+              "types": [
+                "silicification"
+              ],
+              "likelihood": {
+                "low": 0.15,
+                "least_altered": 0.7,
+                "high": 0.15
+              },
+              "basis": "Judgement: dilution leaves the ratio near its precursor's."
+            },
+            {
+              "types": [
+                "carbonate"
+              ],
+              "likelihood": {
+                "low": 0.05,
+                "least_altered": 0.5,
+                "high": 0.45
+              },
+              "basis": "Judgement of the numbers: Fe-Mg carbonate raises the index (Large et al. 2001)."
+            }
+          ]
+        },
+        "sr_loss": {
+          "definition": "Sr/Ca against the median of the least-altered samples of the same mapped unit: depleted below depleted_below_ratio of it, retained otherwise; not observed where the unit holds fewer than minimum_reference least-altered samples.",
+          "levels": [
+            "depleted",
+            "retained"
+          ],
+          "elements": [
+            "Sr",
+            "Ca"
+          ],
+          "cuts": {
+            "depleted_below_ratio": {
+              "value": 0.5,
+              "basis": "Judgement: half the least-altered ratio. Sr leaves with plagioclase where feldspar is destroyed (Halley 2020; Mathieu 2018); the value is not published."
+            },
+            "minimum_reference": {
+              "value": 3.0,
+              "basis": "Judgement: three least-altered samples of a unit, the fewest that give a median."
+            }
+          },
+          "rows": [
+            {
+              "types": [
+                "phyllic",
+                "greisen"
+              ],
+              "likelihood": {
+                "depleted": 0.8,
+                "retained": 0.2
+              },
+              "basis": "Judgement of the number: plagioclase destroyed (Halley 2020)."
+            },
+            {
+              "types": [
+                "argillic",
+                "iron_oxide"
+              ],
+              "likelihood": {
+                "depleted": 0.7,
+                "retained": 0.3
+              },
+              "basis": "Judgement of the number: plagioclase destroyed and leached."
+            },
+            {
+              "types": [
+                "silicification",
+                "advanced_argillic"
+              ],
+              "likelihood": {
+                "depleted": 0.55,
+                "retained": 0.45
+              },
+              "basis": "Judgement: feldspar destroyed, but alunite and aluminium-phosphate-sulphate minerals of advanced-argillic ground can hold Sr (Halley 2020)."
+            },
+            {
+              "types": [
+                "skarn"
+              ],
+              "likelihood": {
+                "depleted": 0.4,
+                "retained": 0.6
+              },
+              "basis": "Judgement: Ca added keeps Sr/Ca low where Sr does not follow."
+            },
+            {
+              "types": [
+                "potassic"
+              ],
+              "likelihood": {
+                "depleted": 0.35,
+                "retained": 0.65
+              },
+              "basis": "Judgement: plagioclase partly replaced by K-feldspar."
+            },
+            {
+              "types": [
+                "carbonate",
+                "propylitic"
+              ],
+              "likelihood": {
+                "depleted": 0.25,
+                "retained": 0.75
+              },
+              "basis": "Judgement: Sr follows Ca into calcite and epidote."
+            },
+            {
+              "types": [
+                "unaltered"
+              ],
+              "likelihood": {
+                "depleted": 0.1,
+                "retained": 0.9
+              },
+              "basis": "Judgement: the reference itself, with its scatter."
+            }
+          ]
+        },
+        "k_rb": {
+          "definition": "Mass ratio K/Rb: low below low_below, normal otherwise.",
+          "levels": [
+            "low",
+            "normal"
+          ],
+          "elements": [
+            "K",
+            "Rb"
+          ],
+          "cuts": {
+            "low_below": {
+              "value": 150.0,
+              "basis": "Judgement: K/Rb falls as a granite fractionates, which greisen granites are (Shaw 1968; Blevin 2004); sericitic alteration moves it too. The value is not transcribed from either paper."
+            }
+          },
+          "rows": [
+            {
+              "types": [
+                "greisen"
+              ],
+              "likelihood": {
+                "low": 0.7,
+                "normal": 0.3
+              },
+              "basis": "Judgement of the number: Rb, Li and Cs added in fractionated granite (Černý et al. 2005; Blevin 2004)."
+            },
+            {
+              "types": [
+                "phyllic"
+              ],
+              "likelihood": {
+                "low": 0.3,
+                "normal": 0.7
+              },
+              "basis": "Judgement: sericite takes up Rb (Halley 2020)."
+            },
+            {
+              "types": [
+                "potassic"
+              ],
+              "likelihood": {
+                "low": 0.25,
+                "normal": 0.75
+              },
+              "basis": "Judgement: biotite takes up Rb."
+            },
+            {
+              "types": [
+                "argillic",
+                "advanced_argillic",
+                "propylitic",
+                "skarn",
+                "silicification",
+                "iron_oxide",
+                "carbonate"
+              ],
+              "likelihood": {
+                "low": 0.15,
+                "normal": 0.85
+              },
+              "basis": "Judgement: little change."
+            },
+            {
+              "types": [
+                "unaltered"
+              ],
+              "likelihood": {
+                "low": 0.1,
+                "normal": 0.9
+              },
+              "basis": "Judgement: ordinary granitoid and volcanic rock (Shaw 1968)."
+            }
+          ]
+        },
+        "ca_mn_added": {
+          "definition": "Ca or Mn at least added_from_ratio times the median of the least-altered samples of the same mapped unit: added; not_added otherwise; not observed where the unit holds fewer than minimum_reference least-altered samples.",
+          "levels": [
+            "added",
+            "not_added"
+          ],
+          "elements": [
+            "Ca",
+            "Mn"
+          ],
+          "cuts": {
+            "added_from_ratio": {
+              "value": 2.0,
+              "basis": "Judgement: twice the least-altered median (Meinert, Dipple and Nicolescu 2005 for Ca and Mn added in skarn; the value is not published)."
+            },
+            "minimum_reference": {
+              "value": 3.0,
+              "basis": "Judgement, as for sr_loss."
+            }
+          },
+          "rows": [
+            {
+              "types": [
+                "skarn"
+              ],
+              "likelihood": {
+                "added": 0.75,
+                "not_added": 0.25
+              },
+              "basis": "Judgement of the number: Ca, Fe, Mn and Mg added (Meinert, Dipple and Nicolescu 2005)."
+            },
+            {
+              "types": [
+                "carbonate"
+              ],
+              "likelihood": {
+                "added": 0.7,
+                "not_added": 0.3
+              },
+              "basis": "Judgement of the number: Ca, Mg, Fe, Mn and CO2 added (design Appendix B)."
+            },
+            {
+              "types": [
+                "propylitic"
+              ],
+              "likelihood": {
+                "added": 0.35,
+                "not_added": 0.65
+              },
+              "basis": "Judgement: Ca added as epidote and calcite."
+            },
+            {
+              "types": [
+                "iron_oxide"
+              ],
+              "likelihood": {
+                "added": 0.2,
+                "not_added": 0.8
+              },
+              "basis": "Judgement: Mn oxides gather in gossans."
+            },
+            {
+              "types": [
+                "silicification"
+              ],
+              "likelihood": {
+                "added": 0.1,
+                "not_added": 0.9
+              },
+              "basis": "Judgement: silica dilutes rather than adds."
+            },
+            {
+              "types": [
+                "potassic",
+                "phyllic",
+                "argillic",
+                "greisen",
+                "unaltered"
+              ],
+              "likelihood": {
+                "added": 0.05,
+                "not_added": 0.95
+              },
+              "basis": "Judgement: Ca is lost or unchanged."
+            },
+            {
+              "types": [
+                "advanced_argillic"
+              ],
+              "likelihood": {
+                "added": 0.03,
+                "not_added": 0.97
+              },
+              "basis": "Judgement: Ca is stripped."
+            }
+          ]
+        },
+        "immobile_dilution": {
+          "definition": "Al and Ti both below diluted_below_ratio times the median of the least-altered samples of the same mapped unit: diluted; not_diluted otherwise; not observed where the unit holds fewer than minimum_reference least-altered samples.",
+          "levels": [
+            "diluted",
+            "not_diluted"
+          ],
+          "elements": [
+            "Al",
+            "Ti"
+          ],
+          "cuts": {
+            "diluted_below_ratio": {
+              "value": 0.7,
+              "basis": "Judgement: immobile elements fall together when mass is added (Grant 1986; Mathieu 2018); the value is not published."
+            },
+            "minimum_reference": {
+              "value": 3.0,
+              "basis": "Judgement, as for sr_loss."
+            }
+          },
+          "rows": [
+            {
+              "types": [
+                "silicification"
+              ],
+              "likelihood": {
+                "diluted": 0.75,
+                "not_diluted": 0.25
+              },
+              "basis": "Judgement of the number: added silica dilutes every immobile element (Grant 1986)."
+            },
+            {
+              "types": [
+                "greisen",
+                "advanced_argillic"
+              ],
+              "likelihood": {
+                "diluted": 0.35,
+                "not_diluted": 0.65
+              },
+              "basis": "Judgement: added quartz; residual silica keeps Ti but loses Al."
+            },
+            {
+              "types": [
+                "carbonate",
+                "iron_oxide"
+              ],
+              "likelihood": {
+                "diluted": 0.3,
+                "not_diluted": 0.7
+              },
+              "basis": "Judgement: added carbonate or iron oxide dilutes."
+            },
+            {
+              "types": [
+                "phyllic",
+                "skarn"
+              ],
+              "likelihood": {
+                "diluted": 0.25,
+                "not_diluted": 0.75
+              },
+              "basis": "Judgement: some added quartz or calc-silicate."
+            },
+            {
+              "types": [
+                "argillic"
+              ],
+              "likelihood": {
+                "diluted": 0.1,
+                "not_diluted": 0.9
+              },
+              "basis": "Judgement: little mass added."
+            },
+            {
+              "types": [
+                "potassic",
+                "propylitic"
+              ],
+              "likelihood": {
+                "diluted": 0.08,
+                "not_diluted": 0.92
+              },
+              "basis": "Judgement: little mass added."
+            },
+            {
+              "types": [
+                "unaltered"
+              ],
+              "likelihood": {
+                "diluted": 0.05,
+                "not_diluted": 0.95
+              },
+              "basis": "Judgement: the reference itself, with its scatter."
+            }
+          ]
+        }
+      }
+    },
+    "pxrf": {
+      "definition": "Surface or core pXRF, where the run's laboratory gate passes the elements a member of laboratory_majors needs (pXRF reads no Na, and the gate fails Al and Mg wherever they were judged, design section 3.3): those members are scored by laboratory_majors' rows, at this family's own reliability.",
+      "support": "A point, as laboratory chemistry.",
+      "reads_rows_of": "laboratory_majors",
+      "members": [
+        "sr_loss",
+        "k_rb",
+        "ca_mn_added"
+      ],
+      "family_weight": {
+        "value": 1.0,
+        "basis": "Judgement: one kind of evidence; never counted beside the laboratory analysis of the same sample."
+      },
+      "reliability_prior": {
+        "value": 0.5,
+        "basis": "Judgement: screening-level data where the gate passes it (US EPA Method 6200, as the laboratory gate reads it); soil enters at the medium's own reliability on top."
+      }
+    },
+    "magnetics": {
+      "definition": "Each cell's magnetic value judged against the cells of the same mapped unit: low below the unit's low_below_percentile, high from its high_from_percentile, normal between. At the surface the top cells of a 3-D model where one observes them, else the merged 2-D analytic signal; at depth model cells inside the depth of investigation; a cell held at a bound is not observed.",
+      "support": "The model's cells (25 m lattice) or the 2-D grid's cells; walking and drone surveys differ in their line spacing.",
+      "family_weight": {
+        "value": 1.0,
+        "basis": "Judgement: one kind of evidence."
+      },
+      "reliability_prior": {
+        "value": 0.5,
+        "basis": "Judgement: at Zuun logged magnetite is ordered by susceptibility at AUC 0.60 across holes (nu-model-check-20261103-std1, design section 3.5), so the family is not expected to count in full."
+      },
+      "members": {
+        "within_unit": {
+          "definition": "The cell's level within its own mapped unit.",
+          "levels": [
+            "low",
+            "normal",
+            "high"
+          ],
+          "cuts": {
+            "low_below_percentile": {
+              "value": 25.0,
+              "basis": "Judgement for the owner's review (design section 6.1)."
+            },
+            "high_from_percentile": {
+              "value": 90.0,
+              "basis": "The deposit evidence's own cut for magnetic ground (deposit_models.json, magnetic direct_from_percentile)."
+            },
+            "minimum_unit_cells": {
+              "value": 30.0,
+              "basis": "Judgement: a unit needs thirty cells for its quartiles to be read."
+            }
+          },
+          "rows": [
+            {
+              "types": [
+                "unaltered"
+              ],
+              "likelihood": {
+                "low": 0.22,
+                "normal": 0.7,
+                "high": 0.08
+              },
+              "basis": "Judgement: near the unit's own distribution, less the altered ground in its tails."
+            },
+            {
+              "types": [
+                "potassic"
+              ],
+              "likelihood": {
+                "low": 0.15,
+                "normal": 0.45,
+                "high": 0.4
+              },
+              "basis": "Judgement of the numbers: potassic alteration adds magnetite in magnetite-series systems (Clark 2014); ilmenite-series systems add none."
+            },
+            {
+              "types": [
+                "phyllic"
+              ],
+              "likelihood": {
+                "low": 0.6,
+                "normal": 0.33,
+                "high": 0.07
+              },
+              "basis": "Judgement of the numbers: phyllic alteration destroys magnetite (Clark 2014; Clark 1997)."
+            },
+            {
+              "types": [
+                "argillic"
+              ],
+              "likelihood": {
+                "low": 0.55,
+                "normal": 0.38,
+                "high": 0.07
+              },
+              "basis": "Judgement of the numbers: magnetite destroyed (Clark 2014)."
+            },
+            {
+              "types": [
+                "advanced_argillic"
+              ],
+              "likelihood": {
+                "low": 0.65,
+                "normal": 0.3,
+                "high": 0.05
+              },
+              "basis": "Judgement of the numbers: magnetite destroyed by acid fluid (Clark 2014)."
+            },
+            {
+              "types": [
+                "propylitic"
+              ],
+              "likelihood": {
+                "low": 0.3,
+                "normal": 0.55,
+                "high": 0.15
+              },
+              "basis": "Judgement of the numbers: magnetite partly preserved (Clark 2014)."
+            },
+            {
+              "types": [
+                "skarn"
+              ],
+              "likelihood": {
+                "low": 0.2,
+                "normal": 0.35,
+                "high": 0.45
+              },
+              "basis": "Judgement of the numbers: magnetite-rich Fe and Cu skarns (Meinert, Dipple and Nicolescu 2005; Clark 2014); Zn and reduced skarns hold little."
+            },
+            {
+              "types": [
+                "greisen"
+              ],
+              "likelihood": {
+                "low": 0.45,
+                "normal": 0.5,
+                "high": 0.05
+              },
+              "basis": "Judgement of the numbers: greisen granites are ilmenite series with little magnetite (Černý et al. 2005; Hart 2007)."
+            },
+            {
+              "types": [
+                "silicification"
+              ],
+              "likelihood": {
+                "low": 0.5,
+                "normal": 0.45,
+                "high": 0.05
+              },
+              "basis": "Judgement: dilution and destruction of magnetite."
+            },
+            {
+              "types": [
+                "iron_oxide"
+              ],
+              "likelihood": {
+                "low": 0.4,
+                "normal": 0.45,
+                "high": 0.15
+              },
+              "basis": "Judgement: magnetite oxidised to hematite and goethite at the surface; maghemite may remain."
+            },
+            {
+              "types": [
+                "carbonate"
+              ],
+              "likelihood": {
+                "low": 0.35,
+                "normal": 0.55,
+                "high": 0.1
+              },
+              "basis": "Judgement: carbonate alteration destroys some magnetite."
+            }
+          ]
+        }
+      }
+    },
+    "ip": {
+      "definition": "Chargeability judged against each fit's own recorded chargeable threshold, and resistivity by the class shells its run drew, both inside the model's depth of investigation. The two of one model count as one family, as the deposit hypotheses count them.",
+      "support": "The model's cells: 2.5-D line sections and the joint 3-D models' 25 m lattice; the surface only through the shallowest cells.",
+      "family_weight": {
+        "value": 1.0,
+        "basis": "Judgement: chargeability and resistivity of one model are one kind of evidence (design section 4.2; owner's decision of 24 November 2026 for the deposit hypotheses)."
+      },
+      "reliability_prior": {
+        "value": 0.3,
+        "basis": "Judgement: at Zuun logged pyrite against chargeability gave AUC 0.53 (2.5-D) and 0.40 (3-D), silica against resistivity 0.48 (design section 3.6), so the family is expected to earn a low reliability."
+      },
+      "members": {
+        "chargeability": {
+          "definition": "Chargeable at or above the fit's own threshold (its 90th percentile of constrained cells), not chargeable below it.",
+          "levels": [
+            "chargeable",
+            "not_chargeable"
+          ],
+          "cuts": {
+            "from_fit_threshold": {
+              "value": 1.0,
+              "basis": "The threshold each fit records, as the deposit hypotheses read it (architecture: Deposit hypotheses, IP): no new number."
+            }
+          },
+          "rows": [
+            {
+              "types": [
+                "phyllic"
+              ],
+              "likelihood": {
+                "chargeable": 0.45,
+                "not_chargeable": 0.55
+              },
+              "basis": "Judgement of the number: the pyrite of the phyllic shell is the strongest IP response (John et al. 2010, p. 35-37)."
+            },
+            {
+              "types": [
+                "skarn"
+              ],
+              "likelihood": {
+                "chargeable": 0.35,
+                "not_chargeable": 0.65
+              },
+              "basis": "Judgement of the number: skarn with magnetite or sulphide is chargeable (design section 3.6)."
+            },
+            {
+              "types": [
+                "argillic",
+                "advanced_argillic",
+                "propylitic"
+              ],
+              "likelihood": {
+                "chargeable": 0.2,
+                "not_chargeable": 0.8
+              },
+              "basis": "Judgement: chargeable only with pyrite; the propylitic halo holds a weak pyrite halo (John et al. 2010)."
+            },
+            {
+              "types": [
+                "potassic",
+                "silicification"
+              ],
+              "likelihood": {
+                "chargeable": 0.15,
+                "not_chargeable": 0.85
+              },
+              "basis": "Judgement: the potassic core holds less sulphide (John et al. 2010, p. 35-37); silicified rock is chargeable only where pyritic."
+            },
+            {
+              "types": [
+                "greisen",
+                "carbonate"
+              ],
+              "likelihood": {
+                "chargeable": 0.12,
+                "not_chargeable": 0.88
+              },
+              "basis": "Judgement: chargeable only with sulphide."
+            },
+            {
+              "types": [
+                "unaltered"
+              ],
+              "likelihood": {
+                "chargeable": 0.07,
+                "not_chargeable": 0.93
+              },
+              "basis": "Judgement: about a tenth of every fit's ground is at or above its threshold by construction, less the altered ground."
+            },
+            {
+              "types": [
+                "iron_oxide"
+              ],
+              "likelihood": {
+                "chargeable": 0.05,
+                "not_chargeable": 0.95
+              },
+              "basis": "Judgement: an oxidised surface has lost its sulphide."
+            }
+          ]
+        },
+        "resistivity": {
+          "definition": "Conductive or resistive where the cell lies in the run's conductor or resistor shell, neutral otherwise.",
+          "levels": [
+            "conductive",
+            "neutral",
+            "resistive"
+          ],
+          "cuts": {
+            "shell_minimum_share": {
+              "value": 0.25,
+              "basis": "The deposit catalogue's resistivity cut (deposit_models.json, resistivity shell_minimum_share)."
+            }
+          },
+          "rows": [
+            {
+              "types": [
+                "unaltered"
+              ],
+              "likelihood": {
+                "conductive": 0.25,
+                "neutral": 0.5,
+                "resistive": 0.25
+              },
+              "basis": "Judgement: the run's shells are drawn at its own percentiles, so ordinary ground falls in them about as often either way."
+            },
+            {
+              "types": [
+                "potassic"
+              ],
+              "likelihood": {
+                "conductive": 0.15,
+                "neutral": 0.45,
+                "resistive": 0.4
+              },
+              "basis": "Judgement of the numbers: the potassic core is resistive (Sillitoe 2010)."
+            },
+            {
+              "types": [
+                "phyllic"
+              ],
+              "likelihood": {
+                "conductive": 0.25,
+                "neutral": 0.35,
+                "resistive": 0.4
+              },
+              "basis": "Judgement: resistive where quartz-sericite-pyrite silicifies (Sillitoe 2010)."
+            },
+            {
+              "types": [
+                "argillic"
+              ],
+              "likelihood": {
+                "conductive": 0.55,
+                "neutral": 0.35,
+                "resistive": 0.1
+              },
+              "basis": "Judgement of the numbers: clay-altered rock is conductive (Irvine and Smith 1990)."
+            },
+            {
+              "types": [
+                "advanced_argillic"
+              ],
+              "likelihood": {
+                "conductive": 0.35,
+                "neutral": 0.25,
+                "resistive": 0.4
+              },
+              "basis": "Judgement: resistive where silica, conductive where clay (Irvine and Smith 1990)."
+            },
+            {
+              "types": [
+                "propylitic"
+              ],
+              "likelihood": {
+                "conductive": 0.3,
+                "neutral": 0.5,
+                "resistive": 0.2
+              },
+              "basis": "Judgement: little change."
+            },
+            {
+              "types": [
+                "skarn"
+              ],
+              "likelihood": {
+                "conductive": 0.45,
+                "neutral": 0.3,
+                "resistive": 0.25
+              },
+              "basis": "Judgement: conductive with magnetite or sulphide, marble resistive (design section 3.6)."
+            },
+            {
+              "types": [
+                "greisen"
+              ],
+              "likelihood": {
+                "conductive": 0.15,
+                "neutral": 0.4,
+                "resistive": 0.45
+              },
+              "basis": "Judgement: quartz-rich and resistive."
+            },
+            {
+              "types": [
+                "silicification"
+              ],
+              "likelihood": {
+                "conductive": 0.1,
+                "neutral": 0.3,
+                "resistive": 0.6
+              },
+              "basis": "Judgement of the numbers: silicified rock is resistive (Irvine and Smith 1990)."
+            },
+            {
+              "types": [
+                "iron_oxide"
+              ],
+              "likelihood": {
+                "conductive": 0.3,
+                "neutral": 0.45,
+                "resistive": 0.25
+              },
+              "basis": "Judgement: a surface feature the shallowest cells barely resolve."
+            },
+            {
+              "types": [
+                "carbonate"
+              ],
+              "likelihood": {
+                "conductive": 0.2,
+                "neutral": 0.45,
+                "resistive": 0.35
+              },
+              "basis": "Judgement: carbonate rock leans resistive."
+            }
+          ]
+        }
+      }
+    }
+  },
+  "priors": {
+    "rule": "The prior of each class at a cell, before the cell's own evidence: P(type | host class, intrusion band), read from the governing map as the deposit hypotheses read it. The altered share of the band is shared among the altered types in proportion to base x host factor x band factor; unaltered takes the rest; then generic_share of a uniform row over every class is mixed in. A host or band not known (underground without a geological model) leaves its factor out. Mapped alteration (a skarnification overlay, metasomatite units) is an observation, not a prior.",
+    "unaltered": "unaltered",
+    "unaltered_minimum": {
+      "value": 0.5,
+      "basis": "Judgement for the owner's review, accepted with the design on 2 December 2026: unaltered takes at least half of every cell's prior, as barren ground takes at least half in the deposit catalogue (priors.barren.minimum): most ground is not hydrothermally altered."
+    },
+    "generic_share": {
+      "value": 0.1,
+      "basis": "Judgement for the owner's review, accepted with the design on 2 December 2026: a tenth of a uniform row is mixed in, as barren ground's map rows mix in generic_share (owner, 25 November 2026), so no type is impossible where a map leaves out small units."
+    },
+    "altered_share": {
+      "inside": {
+        "value": 0.4,
+        "basis": "Judgement: inside an intrusion much of the ground near a system is altered; held below the share that would leave unaltered under its minimum."
+      },
+      "proximal": {
+        "value": 0.4,
+        "basis": "Judgement: within 300 m of an intrusion, where the phyllic shell, skarn and lithocaps lie."
+      },
+      "distal": {
+        "value": 0.25,
+        "basis": "Judgement: within 1.5 km, the propylitic halo."
+      },
+      "remote": {
+        "value": 0.1,
+        "basis": "Judgement: far from any mapped intrusion, alteration is rare but possible (veins, gossans)."
+      },
+      "unknown": {
+        "value": 0.3,
+        "basis": "Judgement: where no map gives the band, about the mean of the bands."
+      }
+    },
+    "types": {
+      "potassic": {
+        "base": 0.08,
+        "host": {
+          "felsic_intrusive": 1.0,
+          "intermediate_mafic_intrusive": 0.8,
+          "volcanic": 0.5,
+          "carbonate": 0.05,
+          "clastic": 0.3,
+          "chemical": 0.1,
+          "metamorphic": 0.3
+        },
+        "band": {
+          "inside": 1.0,
+          "proximal": 0.5,
+          "distal": 0.05,
+          "remote": 0.01
+        },
+        "basis": "Judgement: potassic alteration lies inside or beside the intrusion that caused it, in intrusive and volcanic wall rock (Lowell and Guilbert 1970; Sillitoe 2010); carbonate wall rock makes skarn instead."
+      },
+      "phyllic": {
+        "base": 0.12,
+        "host": {
+          "felsic_intrusive": 1.0,
+          "intermediate_mafic_intrusive": 0.7,
+          "volcanic": 0.8,
+          "carbonate": 0.1,
+          "clastic": 0.5,
+          "chemical": 0.2,
+          "metamorphic": 0.4
+        },
+        "band": {
+          "inside": 0.8,
+          "proximal": 1.0,
+          "distal": 0.3,
+          "remote": 0.05
+        },
+        "basis": "Judgement: the phyllic shell overlaps the intrusion's top and wall rock (Sillitoe 2010)."
+      },
+      "argillic": {
+        "base": 0.1,
+        "host": {
+          "felsic_intrusive": 0.8,
+          "intermediate_mafic_intrusive": 0.6,
+          "volcanic": 1.0,
+          "carbonate": 0.1,
+          "clastic": 0.6,
+          "chemical": 0.2,
+          "metamorphic": 0.3
+        },
+        "band": {
+          "inside": 0.5,
+          "proximal": 1.0,
+          "distal": 0.6,
+          "remote": 0.2
+        },
+        "basis": "Judgement: argillic fringes and epithermal halos, in volcanic rock above all (Lowell and Guilbert 1970; Simmons, White and John 2005)."
+      },
+      "advanced_argillic": {
+        "base": 0.04,
+        "host": {
+          "felsic_intrusive": 0.4,
+          "intermediate_mafic_intrusive": 0.3,
+          "volcanic": 1.0,
+          "carbonate": 0.02,
+          "clastic": 0.3,
+          "chemical": 0.1,
+          "metamorphic": 0.1
+        },
+        "band": {
+          "inside": 0.3,
+          "proximal": 1.0,
+          "distal": 0.6,
+          "remote": 0.2
+        },
+        "basis": "Judgement: lithocaps lie above or beside an intrusion in volcanic rock (Sillitoe 2010; design section 3.7)."
+      },
+      "propylitic": {
+        "base": 0.3,
+        "host": {
+          "felsic_intrusive": 0.8,
+          "intermediate_mafic_intrusive": 1.0,
+          "volcanic": 1.0,
+          "carbonate": 0.3,
+          "clastic": 0.6,
+          "chemical": 0.4,
+          "metamorphic": 0.6
+        },
+        "band": {
+          "inside": 0.4,
+          "proximal": 1.0,
+          "distal": 1.0,
+          "remote": 0.4
+        },
+        "basis": "Judgement: the broadest halo, kilometres out, the commonest altered ground (Sillitoe 2010; design section 3.7)."
+      },
+      "skarn": {
+        "base": 0.06,
+        "host": {
+          "felsic_intrusive": 0.05,
+          "intermediate_mafic_intrusive": 0.1,
+          "volcanic": 0.1,
+          "carbonate": 1.0,
+          "clastic": 0.15,
+          "chemical": 0.1,
+          "metamorphic": 0.3
+        },
+        "band": {
+          "inside": 0.2,
+          "proximal": 1.0,
+          "distal": 0.3,
+          "remote": 0.05
+        },
+        "basis": "Judgement: carbonate host within the proximal band of an intrusion (Meinert, Dipple and Nicolescu 2005; design section 3.7); endoskarn inside it; calcareous beds of other hosts."
+      },
+      "greisen": {
+        "base": 0.03,
+        "host": {
+          "felsic_intrusive": 1.0,
+          "intermediate_mafic_intrusive": 0.05,
+          "volcanic": 0.1,
+          "carbonate": 0.05,
+          "clastic": 0.3,
+          "chemical": 0.05,
+          "metamorphic": 0.2
+        },
+        "band": {
+          "inside": 1.0,
+          "proximal": 0.5,
+          "distal": 0.05,
+          "remote": 0.01
+        },
+        "basis": "Judgement: inside or at the edge of a felsic intrusion (Černý et al. 2005; design section 3.7); exogreisen in clastic wall rock (Pirajno 2009)."
+      },
+      "silicification": {
+        "base": 0.1,
+        "host": {
+          "felsic_intrusive": 0.6,
+          "intermediate_mafic_intrusive": 0.4,
+          "volcanic": 0.8,
+          "carbonate": 0.8,
+          "clastic": 0.7,
+          "chemical": 0.5,
+          "metamorphic": 0.5
+        },
+        "band": {
+          "inside": 0.4,
+          "proximal": 1.0,
+          "distal": 0.8,
+          "remote": 0.4
+        },
+        "basis": "Judgement: vein selvages anywhere, jasperoid in carbonate rock (Cox 1986)."
+      },
+      "iron_oxide": {
+        "base": 0.1,
+        "host": {
+          "felsic_intrusive": 1.0,
+          "intermediate_mafic_intrusive": 1.0,
+          "volcanic": 1.0,
+          "carbonate": 1.0,
+          "clastic": 1.0,
+          "chemical": 1.0,
+          "metamorphic": 1.0
+        },
+        "band": {
+          "inside": 1.0,
+          "proximal": 1.0,
+          "distal": 1.0,
+          "remote": 1.0
+        },
+        "basis": "Judgement: a gossan forms over sulphide in any host and band (Blanchard 1968), so the map does not condition it."
+      },
+      "carbonate": {
+        "base": 0.07,
+        "host": {
+          "felsic_intrusive": 0.4,
+          "intermediate_mafic_intrusive": 0.8,
+          "volcanic": 0.8,
+          "carbonate": 1.0,
+          "clastic": 0.6,
+          "chemical": 0.4,
+          "metamorphic": 0.6
+        },
+        "band": {
+          "inside": 0.3,
+          "proximal": 0.8,
+          "distal": 1.0,
+          "remote": 0.6
+        },
+        "basis": "Judgement: distal veins and replacements; beresite in granitoids and listvenite in ultramafic rock (Zharikov et al. 2007)."
+      }
+    },
+    "base_basis": "Judgement: how the altered ground of a mineralised belt divides among the types where host and band allow each alike; propylitic is the broadest (Sillitoe 2010). The base shares sum to one."
+  },
+  "vocabularies": {
+    "qfield_wall_panel": {
+      "label": "QField trench wall-panel template (NU_wall_panel.gpkg, lookup lu_alteration)",
+      "used_by": "Nergui Undur's 2026 trench wall panels, read by core/geology/trench_logs.py (layout qfield_wall_panels).",
+      "kind": "codes",
+      "reliability": {
+        "value": 0.7,
+        "basis": "Judgement for the owner's review: how often a logged code is right cannot be measured here, since no ground was logged twice (Dawid and Skene 1979 would need repeated labels; design section 3.1)."
+      },
+      "codes": {
+        "NONE": {
+          "allows": [
+            "unaltered"
+          ],
+          "basis": "The template's 'None'."
+        },
+        "SIL": {
+          "allows": [
+            "silicification",
+            "phyllic",
+            "greisen",
+            "advanced_argillic"
+          ],
+          "basis": "Silicification by eye: added quartz is also the quartz of phyllic, greisen and vuggy silica (design Appendix D)."
+        },
+        "ARG": {
+          "allows": [
+            "argillic",
+            "advanced_argillic"
+          ],
+          "basis": "Argillic by eye cannot tell kaolinite and smectite from dickite and pyrophyllite (Thompson, Hauff and Robitaille 1999; design Appendix D)."
+        },
+        "PHY": {
+          "allows": [
+            "phyllic",
+            "greisen"
+          ],
+          "basis": "Phyllic by eye: quartz-sericite cannot be told from quartz-muscovite greisen without topaz or fluorite (design Appendix D)."
+        },
+        "POT": {
+          "allows": [
+            "potassic"
+          ],
+          "basis": "The template's 'Potassic' (design Appendix D)."
+        },
+        "PRP": {
+          "allows": [
+            "propylitic",
+            "skarn"
+          ],
+          "basis": "Propylitic by eye: chlorite with epidote is also retrograde skarn (design Appendix D; the drillhole database's assemblage basis)."
+        },
+        "SER": {
+          "allows": [
+            "phyllic",
+            "greisen"
+          ],
+          "basis": "Sericite by eye cannot be told from greisen muscovite (design Appendix D)."
+        },
+        "CHL": {
+          "allows": [
+            "propylitic",
+            "skarn"
+          ],
+          "basis": "Chlorite: propylitic or retrograde skarn (design Appendix D)."
+        },
+        "CRB": {
+          "allows": [
+            "carbonate",
+            "propylitic",
+            "skarn"
+          ],
+          "basis": "Carbonate: carbonate alteration, propylitic calcite or skarn calcite (design Appendix D)."
+        },
+        "EPI": {
+          "allows": [
+            "propylitic",
+            "skarn"
+          ],
+          "basis": "Epidote: propylitic or retrograde skarn (design Appendix D)."
+        },
+        "TUR": {
+          "allows": [
+            "greisen",
+            "phyllic"
+          ],
+          "basis": "Tourmaline accompanies greisen and some phyllic zones (Zharikov et al. 2007; design Appendix D)."
+        },
+        "FLU": {
+          "allows": [
+            "greisen",
+            "phyllic"
+          ],
+          "basis": "Fluorite accompanies greisen (Zharikov et al. 2007; design Appendix D). In the template; not logged on 2 December 2026."
+        },
+        "SKN": {
+          "allows": [
+            "skarn"
+          ],
+          "basis": "The template's 'Skarn' (design Appendix D)."
+        },
+        "GOS": {
+          "allows": [
+            "iron_oxide"
+          ],
+          "basis": "Gossan (Blanchard 1968; design Appendix D)."
+        },
+        "ALU": {
+          "allows": [
+            "advanced_argillic",
+            "argillic"
+          ],
+          "basis": "Alunite cannot be recognised by eye without a spectrometer (Thompson, Hauff and Robitaille 1999), so a panel logged as alunite is read as advanced argillic or argillic (design section 3.1, owner's approval of 2 December 2026)."
+        },
+        "ZEO": {
+          "allows": [
+            "propylitic",
+            "argillic"
+          ],
+          "basis": "Zeolites form with smectite and calcite in the low-temperature outer parts of epithermal and propylitic systems (Simmons, White and John 2005). In the template; not logged on 2 December 2026."
+        },
+        "HEM": {
+          "allows": [
+            "iron_oxide"
+          ],
+          "basis": "Hematite at the surface read as iron oxide, as the design's table reads it (design Appendix D); hypogene specular hematite cannot be told apart in the template."
+        },
+        "OTH": {
+          "unmapped": "'Other' names no assemblage, so the panel allows any class and says nothing."
+        }
+      }
+    },
+    "drill_log_assemblages": {
+      "label": "The drillhole database's logged-alteration assemblages (Log_Assemblages, status present)",
+      "used_by": "Nergui Undur's 2026 holes: the 0-3 logged intensities of silica, sericite, K-feldspar, biotite, chlorite, epidote, carbonate and clay read as the assemblages the database declares (config/drillholes/nergui_undur_2026.json, log_features.assemblages).",
+      "kind": "codes",
+      "reliability": {
+        "value": 0.75,
+        "basis": "Judgement for the owner's review: how often a logged code is right cannot be measured here, since no ground was logged twice (Dawid and Skene 1979 would need repeated labels; design section 3.1). Rated logsheet bars are read at declared levels, so a little more than a code picked on a phone."
+      },
+      "codes": {
+        "potassic": {
+          "allows": [
+            "potassic"
+          ],
+          "basis": "K-feldspar or biotite at moderate or more (the database's rule; design Appendix D). A log writing no biotite reads potassic from K-feldspar alone."
+        },
+        "phyllic": {
+          "allows": [
+            "phyllic",
+            "greisen"
+          ],
+          "basis": "Sericite with pyrite or silica (the database's rule): greisen cannot be told apart without topaz or fluorite, which no log records (design Appendix D)."
+        },
+        "propylitic": {
+          "allows": [
+            "propylitic",
+            "skarn"
+          ],
+          "basis": "Chlorite with epidote or carbonate (the database's rule): in skarn this is retrograde skarn, as the database's own basis says (design Appendix D)."
+        },
+        "argillic": {
+          "allows": [
+            "argillic",
+            "advanced_argillic"
+          ],
+          "basis": "Clay at moderate or more (the database's rule): logged clay cannot be told from advanced-argillic clay (design Appendix D)."
+        },
+        "silicified": {
+          "allows": [
+            "silicification",
+            "phyllic",
+            "greisen",
+            "advanced_argillic"
+          ],
+          "basis": "Strong silica (the database's rule), read as SIL is (design Appendix D)."
+        },
+        "carbonate": {
+          "allows": [
+            "carbonate",
+            "propylitic",
+            "skarn"
+          ],
+          "basis": "Carbonate at moderate or more (the database's rule), read as CRB is (design Appendix D)."
+        },
+        "none_reached": {
+          "allows": [
+            "unaltered"
+          ],
+          "basis": "Judgement for the owner's review: an interval where every declared assemblage is logged and absent is read as least altered. Weak alteration below the declared levels is then unaltered, and a type no assemblage reads (greisen, advanced argillic, iron oxide) cannot show."
+        }
+      }
+    },
+    "drill_log_rock_codes": {
+      "label": "Rock codes of the 2026 hole logs (Geology_Intervals: Code, Lith code)",
+      "used_by": "Nergui Undur's 2026 holes; only a rock code naming an alteration type is a label.",
+      "kind": "codes",
+      "reliability": {
+        "value": 0.75,
+        "basis": "Judgement for the owner's review: how often a logged code is right cannot be measured here, since no ground was logged twice (Dawid and Skene 1979 would need repeated labels; design section 3.1)."
+      },
+      "unlisted": "Every other rock code names a rock (granodiorite, diorite, rhyolite, limestone and so on), not an alteration; it informs the prior through the host, not the label.",
+      "codes": {
+        "SK": {
+          "allows": [
+            "skarn"
+          ],
+          "basis": "Logged skarn (px-gt-chl-mag, DTDH2602 and DTDH2603): skarn comes from the logged rock code, since no log records garnet or pyroxene as a feature (design section 3.1 and Appendix D)."
+        }
+      }
+    },
+    "altan_jim_channel_logs": {
+      "label": "Codes of Altan Jim's digitised channel logs (2026-10-29: huvirliin_bus, tsahiurjilt, khuvirl, alteration and litologi layers)",
+      "used_by": "Nudengiin Khar's Altan Jim channels NK26-CH001 to CH004 and CH007, read by core/geology/trench_logs.py (layouts channel_log_*).",
+      "kind": "codes",
+      "reliability": {
+        "value": 0.7,
+        "basis": "Judgement for the owner's review: how often a logged code is right cannot be measured here, since no ground was logged twice (Dawid and Skene 1979 would need repeated labels; design section 3.1)."
+      },
+      "codes": {
+        "SIL": {
+          "allows": [
+            "silicification",
+            "phyllic",
+            "greisen",
+            "advanced_argillic"
+          ],
+          "basis": "Silicification (Цахиуржилт, Si-3 цахиурлалт), read as SIL is (design Appendix D)."
+        },
+        "SIL-W": {
+          "allows": [
+            "silicification",
+            "phyllic",
+            "greisen",
+            "advanced_argillic"
+          ],
+          "basis": "Weak silicification, as SIL; the intensity is not read in Stage 0."
+        },
+        "SIL-M": {
+          "allows": [
+            "silicification",
+            "phyllic",
+            "greisen",
+            "advanced_argillic"
+          ],
+          "basis": "Moderate silicification, as SIL."
+        },
+        "SIL-S": {
+          "allows": [
+            "silicification",
+            "phyllic",
+            "greisen",
+            "advanced_argillic"
+          ],
+          "basis": "Strong silicification, as SIL."
+        },
+        "CHL": {
+          "allows": [
+            "propylitic",
+            "skarn"
+          ],
+          "basis": "Chloritisation (хлоритжилт), as CHL (design Appendix D)."
+        },
+        "HEM-LIM": {
+          "allows": [
+            "iron_oxide"
+          ],
+          "basis": "Hematite-limonite alteration on fractures (лимонит-гематитжилт), read as GOS and HEM are (design Appendix D)."
+        },
+        "ALT-O": {
+          "unmapped": "'Other' (бусад) names no assemblage."
+        },
+        "BRC": {
+          "unmapped": "A crushed (brecciated) zone, Бутралын бүс: a structure, not an alteration."
+        }
+      }
+    },
+    "field_words": {
+      "label": "Alteration words written in free text (Mongolian and English)",
+      "used_by": "Buduunkhad's 2026 rock-chip register (07_06_Цэглэн, Alteration); Nudengiin Khar's 2026 register (06_Цэглэн and 07_Ховилон, Alteration) and its 2025 contractor's rock-chip catalogue (DESCRIPTION). Not yet read by any operation: a word rule is Stage 1b's.",
+      "kind": "words",
+      "reliability": {
+        "value": 0.6,
+        "basis": "Judgement for the owner's review: how often a logged code is right cannot be measured here, since no ground was logged twice (Dawid and Skene 1979 would need repeated labels; design section 3.1). Free text is less consistent than a code list, and a description of a whole chip mixes the rock with its alteration."
+      },
+      "words": {
+        "limonite": {
+          "match": [
+            "лимонит",
+            "линомит",
+            "limonit"
+          ],
+          "allows": [
+            "iron_oxide"
+          ],
+          "basis": "Limonite (лимонит; линомит is a misspelling in the register) at the surface: iron oxide (Blanchard 1968)."
+        },
+        "hematite": {
+          "match": [
+            "гематит",
+            "hematit"
+          ],
+          "allows": [
+            "iron_oxide"
+          ],
+          "basis": "Hematite at the surface: iron oxide, as HEM (design Appendix D)."
+        },
+        "goethite": {
+          "match": [
+            "гётит",
+            "гетит",
+            "goethit"
+          ],
+          "allows": [
+            "iron_oxide"
+          ],
+          "basis": "Goethite: iron oxide (Blanchard 1968)."
+        },
+        "jarosite": {
+          "match": [
+            "ярозит",
+            "яросит",
+            "jarosit"
+          ],
+          "allows": [
+            "iron_oxide"
+          ],
+          "basis": "Jarosite of leached caps: iron oxide (Blanchard 1968; design section 2)."
+        },
+        "gossan": {
+          "match": [
+            "gossan",
+            "госсан"
+          ],
+          "allows": [
+            "iron_oxide"
+          ],
+          "basis": "Gossan, as GOS (design Appendix D)."
+        },
+        "iron_oxide": {
+          "match": [
+            "төмрийн исэл",
+            "төмрийн усан исэл",
+            "feox",
+            "fe-oxide",
+            "fe oxide"
+          ],
+          "allows": [
+            "iron_oxide"
+          ],
+          "basis": "Iron oxide or hydroxide (төмрийн (усан) исэл)."
+        },
+        "epidote": {
+          "match": [
+            "эпидот",
+            "epidot"
+          ],
+          "allows": [
+            "propylitic",
+            "skarn"
+          ],
+          "basis": "Epidote, as EPI (design Appendix D)."
+        },
+        "chlorite": {
+          "match": [
+            "хлорит",
+            "chlorit"
+          ],
+          "allows": [
+            "propylitic",
+            "skarn"
+          ],
+          "basis": "Chlorite, as CHL (design Appendix D)."
+        },
+        "propylitic": {
+          "match": [
+            "пропилит",
+            "propylit"
+          ],
+          "allows": [
+            "propylitic",
+            "skarn"
+          ],
+          "basis": "Propylitic, as PRP (design Appendix D)."
+        },
+        "sericite": {
+          "match": [
+            "серицит",
+            "серецит",
+            "sericit"
+          ],
+          "allows": [
+            "phyllic",
+            "greisen"
+          ],
+          "basis": "Sericite (серецит is the register's spelling), as SER (design Appendix D)."
+        },
+        "phyllic": {
+          "match": [
+            "phyllic"
+          ],
+          "allows": [
+            "phyllic",
+            "greisen"
+          ],
+          "basis": "Phyllic, as PHY (design Appendix D)."
+        },
+        "beresite": {
+          "match": [
+            "березит",
+            "беризит",
+            "брезит",
+            "beresit"
+          ],
+          "allows": [
+            "phyllic",
+            "carbonate"
+          ],
+          "basis": "Beresite (беризит and брезит are the register's spellings): a low-temperature metasomatic rock of quartz, sericite, carbonate (ankerite) and pyrite (Zharikov et al. 2007)."
+        },
+        "listvenite": {
+          "match": [
+            "лиственит",
+            "listvenit",
+            "listwanit"
+          ],
+          "allows": [
+            "carbonate",
+            "silicification"
+          ],
+          "basis": "Listvenite: quartz, Fe-Mg carbonate, fuchsite and pyrite formed from ultramafic rock (Zharikov et al. 2007)."
+        },
+        "silica": {
+          "match": [
+            "цахиур",
+            "silicif"
+          ],
+          "allows": [
+            "silicification",
+            "phyllic",
+            "greisen",
+            "advanced_argillic"
+          ],
+          "basis": "Silicification or siliceous (цахиуржилт, цахиуржсан, цахиурлалт, цахиурлаг), as SIL (design Appendix D)."
+        },
+        "clay": {
+          "match": [
+            "шавар",
+            "аргиллиз",
+            "argillic",
+            "clay"
+          ],
+          "allows": [
+            "argillic",
+            "advanced_argillic"
+          ],
+          "basis": "Clay or argillic (шаварлаг), as ARG (design Appendix D)."
+        },
+        "kaolinite": {
+          "match": [
+            "каолин",
+            "kaolin"
+          ],
+          "allows": [
+            "argillic",
+            "advanced_argillic"
+          ],
+          "basis": "Kaolinite by eye, as ARG."
+        },
+        "alunite": {
+          "match": [
+            "алунит",
+            "alunit"
+          ],
+          "allows": [
+            "advanced_argillic",
+            "argillic"
+          ],
+          "basis": "Alunite by eye, as ALU (design section 3.1)."
+        },
+        "carbonate": {
+          "match": [
+            "карбонат",
+            "кальцит",
+            "carbonat",
+            "calcit"
+          ],
+          "allows": [
+            "carbonate",
+            "propylitic",
+            "skarn"
+          ],
+          "basis": "Carbonate, as CRB (design Appendix D)."
+        },
+        "skarn": {
+          "match": [
+            "скарн",
+            "skarn"
+          ],
+          "allows": [
+            "skarn"
+          ],
+          "basis": "Skarn, as SKN (design Appendix D)."
+        },
+        "potassic": {
+          "match": [
+            "потасси",
+            "калишпат",
+            "кали хээрийн жонш",
+            "potassic",
+            "k-feldspar"
+          ],
+          "allows": [
+            "potassic"
+          ],
+          "basis": "Potassic or K-feldspar, as POT (design Appendix D)."
+        },
+        "biotite": {
+          "match": [
+            "биотит",
+            "biotit"
+          ],
+          "allows": [
+            "potassic"
+          ],
+          "basis": "Secondary biotite is potassic alteration (Sillitoe 2010); contact-metamorphic biotite of hornfels cannot be told apart by the word."
+        },
+        "tourmaline": {
+          "match": [
+            "турмалин",
+            "tourmalin"
+          ],
+          "allows": [
+            "greisen",
+            "phyllic"
+          ],
+          "basis": "Tourmaline, as TUR (design Appendix D)."
+        },
+        "fluorite": {
+          "match": [
+            "флюорит",
+            "fluorit"
+          ],
+          "allows": [
+            "greisen",
+            "phyllic"
+          ],
+          "basis": "Fluorite, as FLU (design Appendix D)."
+        },
+        "greisen": {
+          "match": [
+            "грейзен",
+            "greisen"
+          ],
+          "allows": [
+            "greisen"
+          ],
+          "basis": "Greisen named as such (Zharikov et al. 2007)."
+        },
+        "none": {
+          "whole": [
+            "байхгүй",
+            "үгүй",
+            "no",
+            "none"
+          ],
+          "match": [
+            "unaltered",
+            "хувиралгүй",
+            "хувирлгүй"
+          ],
+          "allows": [
+            "unaltered"
+          ],
+          "basis": "The whole entry says 'none' (байхгүй), or the text says unaltered (хувиралгүй): read as least altered, as NONE. Buduunkhad's seven silicate samples are written so (design section 3.3)."
+        },
+        "altered": {
+          "match": [
+            "метасомат",
+            "хувирал",
+            "хувирсан",
+            "хувирлын",
+            "altered",
+            "alteration"
+          ],
+          "allows": [
+            "potassic",
+            "phyllic",
+            "argillic",
+            "advanced_argillic",
+            "propylitic",
+            "skarn",
+            "greisen",
+            "silicification",
+            "iron_oxide",
+            "carbonate"
+          ],
+          "generic": true,
+          "basis": "Altered, or metasomatic alteration, with no type named (метасоматоз хувирал, хувиралд орсон, хувирлын бүс): any altered type, never unaltered. Read only where no specific word is found, so 'limonite alteration' stays iron oxide."
+        },
+        "copper_oxides": {
+          "match": [
+            "малахит",
+            "азурит",
+            "тенорит",
+            "malachit",
+            "azurit"
+          ],
+          "unmapped": "Malachite, azurite and tenorite are copper mineralisation, not an alteration type."
+        },
+        "manganese": {
+          "match": [
+            "манган",
+            "марганц"
+          ],
+          "unmapped": "Manganese oxide coating: weathering, which names no type."
+        },
+        "hornfels": {
+          "match": [
+            "роговик",
+            "hornfels"
+          ],
+          "unmapped": "Hornfels is contact metamorphism, which the classes do not hold (subsumed.hornfels)."
+        },
+        "sulphide": {
+          "match": [
+            "пирит",
+            "халькопирит",
+            "галенит",
+            "pyrite"
+          ],
+          "unmapped": "A sulphide is mineralisation; with no alteration word it names no type."
+        },
+        "quartz_vein": {
+          "match": [
+            "кварцын судал",
+            "кварц",
+            "quartz vein"
+          ],
+          "unmapped": "A vein, not the alteration of its wall rock; quartz alone is not read as silicification."
+        },
+        "colour": {
+          "match": [
+            "улайсан"
+          ],
+          "unmapped": "Reddened: a colour, not an assemblage."
+        },
+        "intensity": {
+          "match": [
+            "weak",
+            "moderate",
+            "strong",
+            "сул",
+            "дунд",
+            "хүчтэй"
+          ],
+          "unmapped": "An intensity on its own names no type."
+        },
+        "other": {
+          "match": [
+            "other",
+            "бусад"
+          ],
+          "unmapped": "'Other' names no assemblage."
+        }
+      }
+    }
+  }
+}
