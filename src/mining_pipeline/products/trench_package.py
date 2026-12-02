@@ -4,12 +4,15 @@ holes, as one PDF with a PNG of every page and the standard outputs of every pac
 The drill calculation designs trenches beside its holes (``engine/workflows/drill_trenches``).
 Its drill package (``products.drill_package``) draws the holes and names this package in one
 line; this package draws the trenches. Pages, in order: a summary of the trench programme (each
-programme trench's rank, length and azimuths, how it is dug on the terrain, its volume, channel
-samples and cost where prices are declared, the ground it tests and why, and what it would
-settle; then the programme's totals), the trench table, the plan of the trenches over the evidence (the drill package's plan, with its background,
-colours and key), the structure sheet where the package was given the runs it reads, a profile at
-true scale along every programme trench, and the Methods and Sources sheets. A run that designed
-no trench is drawn as a short package: its summary, a page saying why no trench was designed
+programme trench's rank, where it runs and how it is dug, then in plain words why it is there,
+what it tests, what it would be worth and what it costs; then the programme's totals), the trench
+table, the bodies the deposit-body trenches cross, the plan of the trenches over the evidence
+(the drill package's plan, with its background, colours and key), the structure sheet where the
+package was given the runs it reads, then for every programme trench its strip log
+(``products.trench_strip_log``), its plan at a working scale and its sampling and logging sheet
+(``products.trench_field_pages``), and the Methods and Sources sheets, where the calculation's
+measures and conventions are stated. A run that designed no trench is drawn as a short package:
+its summary, a page saying why no trench was designed
 (``core.drilling.package_trenches.why_no_trench``) and the closing sheets.
 """
 
@@ -26,6 +29,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.drilling import trench_strip
 from mining_pipeline.core.drilling.package_scene import PackageScene
 from mining_pipeline.core.drilling.package_trenches import trench_view, why_no_trench
 from mining_pipeline.core.interpretation.body_dimensions import dimension_words
@@ -36,17 +40,54 @@ from mining_pipeline.products import (
     drill_package_trenches,
     package_outputs,
     sheet_package,
+    trench_field_pages,
 )
 from mining_pipeline.products.drill_package import run_lines, volume_lines
 from mining_pipeline.products.drill_package_plan import plan_figure
 from mining_pipeline.products.drill_package_sections import PackageDrawing, prepare_drawing
 from mining_pipeline.products.package_pages import table_pages, text_page, text_pages
+from mining_pipeline.products.trench_strip_log import strip_log_figure
 
-__all__ = ["methods", "summary_lines", "write_trench_package"]
+__all__ = ["FieldReading", "methods", "read_field", "summary_lines", "write_trench_package"]
 
 
 def _wrap(text: str, indent: str = "  ") -> list[str]:
     return textwrap.wrap(text, 150, initial_indent=indent, subsequent_indent=indent + "  ")
+
+
+class FieldReading:
+    """What the trench pages read beside the scene: the grounds' columns, the geological map,
+    the mapped traces, each programme trench's strip log, the points along it and what its
+    logging should look for, by trench name."""
+
+    def __init__(self, context, logs, points, models):
+        self.context: trench_field_pages.FieldContext = context
+        self.logs: dict[str, trench_strip.StripLog] = logs
+        self.points: dict[str, pd.DataFrame] = points
+        self.models: dict[str, list[dict[str, Any]]] = models
+
+
+def read_field(S: PackageScene) -> FieldReading:
+    """Read every programme trench of the trench view ``S`` along its chainage
+    (``core.drilling.trench_strip``)."""
+
+    traces = trench_strip.declared_traces(S)
+    grounds = trench_strip.read_grounds(S, traces)
+    programme = [t for t in S.trench_designs if t["programme"]]
+    geology = None
+    if programme:
+        xy = np.asarray([c for t in programme for c in t["line"].coords])
+        margin = 1000.0
+        geology = trench_strip.surface_geology(
+            S,
+            (xy[:, 0].min() - margin, xy[:, 1].min() - margin,
+             xy[:, 0].max() + margin, xy[:, 1].max() + margin),
+        )  # fmt: skip
+    logs = trench_strip.read_strip_logs(S, grounds, geology=geology, traces=traces)
+    points = {name: trench_strip.chainage_points(S, log) for name, log in logs.items()}
+    models = {t["name"]: trench_strip.look_for(S, t) for t in programme}
+    context = trench_field_pages.FieldContext(grounds, geology, traces)
+    return FieldReading(context, logs, points, models)
 
 
 def write_trench_package(
@@ -62,7 +103,7 @@ def write_trench_package(
     view (``package_trenches.trench_view``). ``provenance`` is the package's lineage, its run
     records and source files (``package_layers.package_lineage``), for its Sources sheets and
     sources list. ``background``, a ``satellite_background.Background``, lies faded under the
-    plan.
+    plans.
     """
 
     # The pages are only saved, never shown; an interactive backend would also fail in a worker
@@ -76,6 +117,7 @@ def write_trench_package(
     S = trench_view(S)
     D = prepare_drawing(S)
     D.background = background
+    field = read_field(S)
     stem = S.stem
     package_stem = drill_package_trenches.trench_package_name(S)
     why = why_no_trench(S)
@@ -84,7 +126,7 @@ def write_trench_package(
     title = f"{S.title}: {what} (run {S.run_id}{variant})"
     pages = [
         (fig, f"{stem}_Trench_Summary_{i + 1}.png")
-        for i, fig in enumerate(text_pages(title, summary_lines(S, why, holes, tiers)))
+        for i, fig in enumerate(text_pages(title, summary_lines(S, why, holes, tiers, field.logs)))
     ]
     makers: list[tuple[Callable[[], Any], str]] = []
     if why is not None:
@@ -122,13 +164,10 @@ def write_trench_package(
             from mining_pipeline.products.drill_package_structure import structure_figure
 
             makers.append((lambda: structure_figure(D), f"{stem}_Trench_Structure.png"))
-        profile = drill_package_trenches.profile_figure
-        makers += [
-            (lambda t=t: profile(D, t), f"{stem}_Trench_{t['name']}.png")
-            for t in S.trench_designs
-            if t["programme"]
-        ]
-    statements = methods(D, why)
+        for t in S.trench_designs:
+            if t["programme"]:
+                makers += _trench_pages(D, t, field, stem)
+    statements = methods(D, why, field)
     sheets = [sheet_package.Sheet(name, lambda fig=fig: fig) for fig, name in pages]
     sheets += [sheet_package.Sheet(name, maker) for maker, name in makers]
     sheets += drill_package_outputs.closing_sheets(D, provenance, package_stem, statements)
@@ -144,8 +183,8 @@ def write_trench_package(
     )
     gpkg_layers = drill_package_outputs.write_outputs(
         D, folder, package_stem, table=pd.DataFrame(), survey=pd.DataFrame(),
-        tables=drill_package_trenches.trench_tables(S), files=provenance[1],
-        title="trench designs",
+        tables={**drill_package_trenches.trench_tables(S), **field_tables(S, field)},
+        files=provenance[1], title="trench designs", extra_layers=field_layers(S, field),
     )  # fmt: skip
     facts = package_facts(
         D,
@@ -155,6 +194,7 @@ def write_trench_package(
         statements=statements,
         why=why,
         holes=holes,
+        field=field,
     )
     if background is not None:
         facts["background"] = background.record()
@@ -166,8 +206,201 @@ def write_trench_package(
     return facts
 
 
+def _trench_pages(
+    D: PackageDrawing, t: dict, field: FieldReading, stem: str
+) -> list[tuple[Callable[[], Any], str]]:
+    """A programme trench's strip log, plan and sampling and logging sheet, as page makers."""
+
+    S = D.scene
+    log = field.logs[t["name"]]
+    summary = trench_field_pages.plain_summary(S, t, log)
+    makers: list[tuple[Callable[[], Any], str]] = [
+        (lambda: strip_log_figure(D, t, log, summary), f"{stem}_Trench_{t['name']}.png"),
+        (
+            lambda: trench_field_pages.trench_plan_figure(D, t, log, field.context),
+            f"{stem}_Trench_{t['name']}_Plan.png",
+        ),
+    ]
+    lines = trench_field_pages.sheet_lines(
+        S, t, log, field.models[t["name"]], field.points[t["name"]], stem
+    )
+    title = f"{S.title}: trench {t['name']}, sampling and logging sheet"
+    figures = text_pages(title, lines, per_page=56, size=7.4)
+    makers += [
+        (
+            lambda fig=fig: fig,
+            f"{stem}_Trench_{t['name']}_Sheet" + (f"_{k + 1}" if k else "") + ".png",
+        )
+        for k, fig in enumerate(figures)
+    ]
+    return makers
+
+
 def _plain(value):
     return value.item() if isinstance(value, np.generic) else str(value)
+
+
+# ---- the tables and layers of the field pages --------------------------------------------------
+#: The columns of the channel sample table a field crew logs each sample in, left blank.
+LOG_COLUMNS = ("rock", "alteration", "minerals", "structures", "notes")
+
+
+def field_tables(S: PackageScene, field: FieldReading) -> dict[str, tuple[pd.DataFrame, str]]:
+    """The tables behind the trench pages: every channel sample with columns to log it, the
+    points along each trench, each strip log sample by sample and what each trench's logging
+    should look for; none where no trench is drawn."""
+
+    if not field.logs:
+        return {}
+    samples = pd.concat(
+        [log.samples.assign(trench=name) for name, log in field.logs.items()], ignore_index=True
+    )
+    samples = samples[["trench", *[c for c in samples.columns if c != "trench"]]]
+    samples = samples.assign(**dict.fromkeys(LOG_COLUMNS, ""))
+    points = pd.concat(field.points.values(), ignore_index=True)
+    strips = pd.concat([_strip_rows(log) for log in field.logs.values()], ignore_index=True)
+    look = pd.DataFrame(
+        [
+            {
+                "trench": name,
+                "order": k,
+                "model": model["model"],
+                "label": model["label"],
+                "bayes_factor_vs_barren": model["bayes_factor"],
+                "minerals": "; ".join(model["minerals"]),
+                "alteration": "; ".join(model["alteration"]),
+                "elements": model["elements"],
+                "setting": model["setting"],
+            }
+            for name, models in field.models.items()
+            for k, model in enumerate(models, start=1)
+        ],
+        columns=["trench", "order", "model", "label", "bayes_factor_vs_barren", "minerals",
+                 "alteration", "elements", "setting"],
+    )  # fmt: skip
+    return {
+        f"{S.stem}_Trench_Samples": (samples, "utf-8"),
+        f"{S.stem}_Trench_Chainage": (points, "utf-8"),
+        f"{S.stem}_Trench_Strip_Log": (strips, "utf-8-sig"),
+        f"{S.stem}_Trench_Look_For": (look, "utf-8"),
+    }
+
+
+def _strip_rows(log: trench_strip.StripLog) -> pd.DataFrame:
+    """A strip log sample by sample: where each sample lies, its ground and digging, and every
+    track's value there."""
+
+    body = np.full(len(log.chainage), "", object)
+    for b in log.bodies:
+        inside = (log.chainage >= b["from_m"]) & (log.chainage <= b["to_m"])
+        body[inside] = b["id"]
+    unit = np.full(len(log.chainage), "", object)
+    rock = np.full(len(log.chainage), "", object)
+    for g in log.geology:
+        inside = (log.chainage >= g["from_m"]) & (log.chainage <= g["to_m"])
+        unit[inside], rock[inside] = g["code"], g["rock_class"]
+    return pd.DataFrame(
+        {
+            "trench": log.name,
+            "from_m": np.round(log.edges[:-1], 2),
+            "to_m": np.round(log.edges[1:], 2),
+            "easting": np.round(log.e, 2),
+            "northing": np.round(log.n, 2),
+            "ground_rl_m": np.round(log.ground, 2),
+            "dug": log.dug,
+            "in_ground_tested": log.in_ground,
+            "grid_column": log.positions,
+            "deposit_body": body,
+            "chargeability_mv_v": np.round(log.ip, 3),
+            "ip_model": log.ip_source,
+            "ip_not_resolved": log.ip_unresolved,
+            "susceptibility_si": log.chi,
+            "map_unit": unit,
+            "rock_class": rock,
+            "persistence": np.round(log.persistence, 4),
+            "belief": np.round(log.belief, 4),
+        }
+    )
+
+
+def field_layers(S: PackageScene, field: FieldReading) -> list[package_outputs.Layer]:
+    """The GeoPackage tables of the trench pages: each trench's chainage every 25 m, its
+    channel samples and the grid cells of the ground each tests."""
+
+    import geopandas as gpd
+    from shapely.geometry import LineString, Point
+
+    from mining_pipeline.products.drill_package_outputs import POINT_MM, _by, _line, _marker
+
+    if not field.logs:
+        return []
+    crs = f"EPSG:{S.epsg}"
+    points = pd.concat(field.points.values(), ignore_index=True)
+    chainage = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        points, geometry=[Point(e, n) for e, n in zip(points.easting, points.northing, strict=True)],
+        crs=crs,
+    )  # fmt: skip
+    rows = []
+    for name, log in field.logs.items():
+        for sample in log.samples.to_dict("records"):
+            a = log.at(sample["from_m"])
+            b = log.at(sample["to_m"])
+            rows.append(
+                {**sample, "trench": name,
+                 "geometry": LineString([(float(a[0]), float(a[1])), (float(b[0]), float(b[1]))])}
+            )  # fmt: skip
+    samples = gpd.GeoDataFrame(rows, geometry="geometry", crs=crs)  # ty: ignore[no-matching-overload]
+    grounds = field.context.grounds
+    squares = [
+        {"trench": t["name"], "ground_id": t["region_id"], "ground_kind": t["kind"],
+         "geometry": square}
+        for t in S.trench_designs
+        if t["programme"]
+        for square in grounds.squares(grounds.columns.get(t["region_id"], []))
+    ]  # fmt: skip
+    layers = [
+        package_outputs.Layer(
+            name="trench_chainage",
+            frame=chainage,
+            title=f"Trench chainage every {trench_strip.CHAINAGE_STEP_M:g} m",
+            group="Trench designs",
+            style=drill_package_outputs._single(_marker("black", 2.4, "cross"), 0),
+            label="chainage_m",
+            label_scale=10000,
+        ),
+        package_outputs.Layer(
+            name="trench_channel_samples",
+            frame=samples,
+            title="Trench channel samples",
+            group="Trench designs",
+            style=_by(
+                "ground",
+                [
+                    ("in the ground tested", "in the ground tested", _line("#525252", 2.2)),
+                    ("background", "background", _line("#2171b5", 2.2)),
+                ],
+                1,
+            ),  # fmt: skip
+            visible=False,
+        ),
+    ]
+    if squares:
+        from mining_pipeline.products.qgis_project import polygon_outline
+
+        kind, props = polygon_outline(
+            drill_package_outputs._rgba(color_ramps.PROPOSED_TRENCH_COLOUR), 0.6 * POINT_MM
+        )
+        layers.append(
+            package_outputs.Layer(
+                name="trench_ground_columns",
+                frame=gpd.GeoDataFrame(squares, geometry="geometry", crs=crs),  # ty: ignore[no-matching-overload]
+                title="Grid cells of the ground each trench tests",
+                group="Trench designs",
+                style=drill_package_outputs._single((kind, {**props, "outline_style": "dash"}), 2),
+                visible=False,
+            )
+        )
+    return layers
 
 
 # ---- the summary ---------------------------------------------------------------------------------
@@ -186,10 +419,10 @@ def _regions(S: PackageScene) -> dict[str, dict[str, Any]]:
 
 
 def why_trenched(S: PackageScene, t: dict) -> str:
-    """Why a programme trench is proposed, from what the run recorded of the ground it tests: a
-    target volume or near miss reaches the ground within a trench's reach, whether a hole could
-    test it, a shared anomaly's agreeing evidence, the other grounds whose best trench it is and
-    why it was chosen among the lines across its ground."""
+    """Why a programme trench is proposed, in the run's own measures, for the facts and the
+    Methods sheet: a target volume or near miss reaches the ground within a trench's reach,
+    whether a hole could test it, a shared anomaly's agreeing evidence, the other grounds whose
+    best trench it is and why it was chosen among the lines across its ground."""
 
     region = t["region_id"]
     record = _regions(S).get(region, {})
@@ -205,8 +438,8 @@ def why_trenched(S: PackageScene, t: dict) -> str:
         )
         parts.append(
             f"{region} is {what}, ground whose persistence came near the bar without clearing "
-            f"it: NOT A TARGET; {int(_number(record.get('cells_in_reach')))} of its cells lie "
-            f"within the trench's reach, with persistence up to "
+            f"it; {int(_number(record.get('cells_in_reach')))} of its cells lie within the "
+            f"trench's reach, with persistence up to "
             f"{_number(record.get('persistence_max_in_reach')):.2f} there"
         )
         if ground.get("status") == "too shallow":
@@ -225,7 +458,7 @@ def why_trenched(S: PackageScene, t: dict) -> str:
         columns = int(_number(record.get("cells_in_reach")))
         families = str(record.get("families") or "").replace("; ", " and ")
         parts.append(
-            f"{region} is shallow ground where {families} argue for a target, NOT A TARGET: "
+            f"{region} is shallow ground where {families} argue for a target: "
             f"{columns} column{'s' if columns != 1 else ''}, mean belief up to "
             f"{_number(record.get('belief_max_in_reach')):.2f}"
             + (
@@ -285,18 +518,9 @@ def why_trenched(S: PackageScene, t: dict) -> str:
     return "Why: " + "; ".join(parts) + "."
 
 
-#: How the summary names the kind of ground a trench tests.
-KINDS = {
-    "target": "",
-    "near miss": "near miss, NOT A TARGET: ",
-    "deposit body": "deposit-hypothesis body, NOT A TARGET: ",
-    "shared anomaly": "shared surface anomaly, NOT A TARGET: ",
-}
-
-
 def totals_lines(S: PackageScene) -> list[str]:
     """The programme's totals: trenches, metres dug, pits, volume, channel samples and cost, or
-    that no cost is declared."""
+    that it is not costed."""
 
     rows = [t["row"] for t in S.trench_designs if t["programme"]]
     if not rows or not all(isinstance(row.get("slope_handling"), str) for row in rows):
@@ -309,8 +533,7 @@ def totals_lines(S: PackageScene) -> list[str]:
     cost = (
         f"cost USD {sum(costs):,.0f} at the declared prices"
         if all(np.isfinite(c) for c in costs)
-        else "no cost: the specification declares no price per metre or per cubic metre "
-        "(designs.trenches.costs), so the programme is not costed"
+        else "not costed until trench prices are declared"
     )
     return [
         "",
@@ -318,44 +541,42 @@ def totals_lines(S: PackageScene) -> list[str]:
         *_wrap(
             f"{len(rows)} trenches; {total('trench_m'):,.0f} m dug as trench (of it "
             f"{total('stepped_m'):,.0f} m stepped), {int(total('pits'))} pits, "
-            f"{total('undug_m'):,.0f} m too steep to dig; {total('volume_m3'):,.0f} m3 to dig "
-            f"(an upper bound: dug to the reach with sloped walls); {int(total('samples'))} "
-            f"channel samples; {cost}."
+            f"{total('undug_m'):,.0f} m too steep to dig; {total('volume_m3'):,.0f} m3 to dig; "
+            f"{int(total('samples'))} channel samples; {cost}."
         ),
     ]
 
 
-def programme_lines(S: PackageScene) -> list[str]:
-    """The summary's account of the trench programme: each programme trench in its order with
-    the target volume it tests and why, the other options, and each target volume without a
-    trench with why."""
+def programme_lines(S: PackageScene, logs: dict[str, Any] | None = None) -> list[str]:
+    """The summary's account of the trench programme: each programme trench in its order, where
+    it runs and how it is dug, and in plain words why it is there, what it tests, what it would
+    be worth and its cost; the other options; and the grounds without a trench."""
 
     out = [
         "",
         *_wrap(
-            "TRENCH PROGRAMME (the drill calculation's trench designs: the best trench across each "
-            "ground that reaches the surface - a target volume, a near miss, a glowing "
-            "deposit-hypothesis body or a shared surface anomaly - ranked by what each would "
-            "settle, the information its channel samples would give about the competing "
-            "interpretations)",
+            "TRENCH PROGRAMME (the best trench across each ground that reaches the surface - a "
+            "target volume, near-miss ground, a glowing deposit-hypothesis body or a shared "
+            "surface anomaly - ranked by what its channel samples would settle about which "
+            "geological picture holds)",
             "",
         ),
     ]
     for t in S.trench_designs:
         if not t["programme"]:
             continue
-        volume = S.volume_by_id.get(t["region_id"])
-        target = f"{volume['name']} ({t['region_id']})" if volume else t["region_id"]
-        target = KINDS.get(t["kind"], "") + target
+        kind = trench_field_pages.GROUND_WORDS.get(t["kind"], t["kind"])
+        body = f" ({t['row'].get('body_id')})" if t["kind"] == "deposit body" else ""
         out += _wrap(
-            f"{t['rank']}. {t['name']}, testing {target}: {drill_package_trenches.trench_words(t)}."
+            f"{t['rank']}. {t['name']}, across {kind} {t['region_id']}{body}: "
+            + trench_field_pages.facts_line(t)
         )
-        out += _wrap(why_trenched(S, t), "      ")
+        log = (logs or {}).get(t["name"])
+        for line in trench_field_pages.plain_summary(S, t, log):
+            out += _wrap(line, "      ")
         size = drill_package_bodies.body_size(S, t["row"].get("body_target"))
         if t["kind"] == "deposit body" and size is not None:
             out += _wrap(f"The body {t['row'].get('body_id')}: {dimension_words(size)}", "      ")
-        if isinstance(t["row"].get("purpose"), str):
-            out += _wrap(f"The run's statement: {t['row']['purpose']}", "      ")
     out += totals_lines(S)
     options = [t for t in S.trench_designs if not t["programme"]]
     if options:
@@ -398,16 +619,18 @@ def summary_lines(
     why: dict[str, Any] | None,
     holes: list[str],
     tiers: dict[str, str] | None = None,
+    logs: dict[str, Any] | None = None,
 ) -> list[str]:
     """The summary page's lines: the run, the trench programme (or why there is none), the
     target volumes, where the holes are and what the pages hold. ``holes`` are the holes the
-    run's drill package draws, ``tiers`` each one's tier (a target hole where not given)."""
+    run's drill package draws, ``tiers`` each one's tier (a target hole where not given), and
+    ``logs`` each programme trench's strip log, by name."""
 
     from mining_pipeline.core.drilling.hole_tiers import TARGET
 
     tiers = tiers or {}
     named = [
-        hole if tiers.get(hole, TARGET) == TARGET else f"{hole}, a {tiers[hole]} hole, NOT A TARGET"
+        hole if tiers.get(hole, TARGET) == TARGET else f"{hole}, a {tiers[hole]} hole"
         for hole in holes
     ]
 
@@ -416,7 +639,7 @@ def summary_lines(
         out += ["", "WHY NO TRENCH WAS DESIGNED", *_wrap(why["statement"])]
         out += unproposed_lines(S)
     else:
-        out += programme_lines(S)
+        out += programme_lines(S, logs)
     out += volume_lines(S)
     drill = f"{S.stem}_Drill_Design_Package"
     out += ["", "HOLES"]
@@ -430,16 +653,21 @@ def summary_lines(
     out += _wrap(
         "Why no trench was designed."
         if why is not None
-        else "Trench table; plan of the trenches over the target volumes and the evidence"
+        else "Trench table; the deposit bodies the trenches cross where any; plan of the "
+        "trenches over the target volumes and the evidence"
         + ("; the structure around the trenches" if S.structure is not None else "")
-        + "; a profile at true scale along every programme trench, with the run's persistence "
-        "cell for cell and the target volumes outlined."
+        + "; then for every programme trench its strip log (the ground and what is dug at true "
+        "scale, with the body, IP, soil, magnetics, geology, veins and faults and the "
+        "calculation's belief along it), its plan at a working scale and its sampling and "
+        "logging sheet."
     )
     return out
 
 
 # ---- the methods ---------------------------------------------------------------------------------
-def methods(D: PackageDrawing, why: dict[str, Any] | None) -> list[str]:
+def methods(
+    D: PackageDrawing, why: dict[str, Any] | None, field: FieldReading | None = None
+) -> list[str]:
     """What the package draws and how, in the words of its Methods sheet."""
 
     S = D.scene
@@ -472,13 +700,13 @@ def methods(D: PackageDrawing, why: dict[str, Any] | None) -> list[str]:
             f"{settings['reach_m']:g} m, its walls sloped {settings['wall_slope_h_per_v']:g} "
             f"horizontal to 1 vertical below 1.52 m ({settings['section_m2']:g} m2 a metre, on "
             f"its ground length), each pit {settings['pit_width_m']:g} m square and "
-            f"{settings['pit_depth_m']:g} m deep. Channel samples "
+            f"{settings['pit_depth_m']:g} m deep; an upper bound. Channel samples "
             f"{settings['sample_in_ground_m']:g} m long across the ground tested and "
             f"{settings['sample_background_m']:g} m in background, one per pit. Costs: "
             + (
                 "the declared prices (designs.trenches.costs)."
                 if record.get("costs_declared")
-                else "none, as the specification declares no price."
+                else "none, as the specification declares no price, so every trench is not costed."
             )
         )
     access = record.get("access")
@@ -504,15 +732,21 @@ def methods(D: PackageDrawing, why: dict[str, Any] | None) -> list[str]:
         )
     statements += [
         "Programme: the best trench of each ground that reaches the surface (target volumes, "
-        "near misses and undecided volumes, and shared surface anomalies), ranked by the "
-        "information its channel samples would give about the competing interpretations, then "
-        "by its expected target metres; a ground whose best trench is one already chosen shares "
-        "it. Only target volumes are targets.",
+        "near misses and undecided volumes, glowing deposit-hypothesis bodies and shared surface "
+        "anomalies), ranked by the information its channel samples would give about the "
+        "competing interpretations (the expected information gain in nats, as the trench table "
+        "gives it), then by its expected target metres; a ground whose best trench is one "
+        "already chosen shares it. Only target volumes are targets: a near-miss, deposit-body or "
+        "shared-anomaly trench tests ground that is not a decided target volume. A trench's "
+        "summary says how much it would settle by its rank in that order; a deposit-body "
+        "trench's worth is the value of the information its channel samples give about its "
+        "body, from the hole-value run's Trench_Values.csv at the low and the high published "
+        "deposit density, and is the most it is worth paying to dig and sample it where no "
+        "trench price is declared.",
         "Trenches drawn: every programme trench in the shared standard's one proposed-trench "
         f"colour ({color_ramps.PROPOSED_TRENCH_COLOUR}), labelled with its id, its volume's other "
-        "options dashed in that colour. A trench's profile draws the run's persistence cell for "
-        "cell along it, each column's uppermost ground cell drawn up to the ground as the "
-        "calculation reads it, at true scale.",
+        "options dashed in that colour.",
+        *field_methods(S, field),
         drill_package_outputs.volume_method(S),
         "Azimuths: grid from the run; true = grid + convergence; magnetic = true - IGRF-14 "
         f"declination at the trench's start on {S.settings.declination_date.isoformat()}. The ends "
@@ -525,9 +759,21 @@ def methods(D: PackageDrawing, why: dict[str, Any] | None) -> list[str]:
             f"No trench: {why['statement']} From the run's own records (Trench_Designs.csv, "
             "Designs_Summary.json, Target_Regions.csv, Target_Model.npz)."
         )
+    statements += [
+        f"{t['name']}, as the run records why it is proposed. {why_trenched(S, t)}"
+        + (
+            f" The run's statement: {t['row']['purpose']}"
+            if isinstance(t["row"].get("purpose"), str)
+            else ""
+        )
+        for t in S.trench_designs
+        if t["programme"]
+    ]
     held = [
         *(["proposed trenches and their ends with WGS 84 longitude and latitude"]
           if S.trench_designs else []),
+        *(["each programme trench's chainage every 25 m, channel samples and the grid cells of "
+           "its ground"] if field is not None and field.logs else []),
         *(["target volumes"] if S.volumes else []),
         *(["drilled holes"] if S.holes else []),
         *(["IP lines"] if S.ip_lines else []),
@@ -546,13 +792,116 @@ def methods(D: PackageDrawing, why: dict[str, Any] | None) -> list[str]:
         statements.append(
             "Tables: the trench table and the trench ends, as the trench table page names them"
             + (
-                ", and the deposit bodies the deposit-body trenches test."
+                ", and the deposit bodies the deposit-body trenches test"
                 if len(drill_package_bodies.trench_bodies(S))
+                else ""
+            )
+            + (
+                f"; the channel samples with blank columns to log them "
+                f"(tables/{S.stem}_Trench_Samples.csv), the points every 25 m "
+                f"({S.stem}_Trench_Chainage.csv), every strip log sample by sample "
+                f"({S.stem}_Trench_Strip_Log.csv) and what each trench's logging should look for "
+                f"({S.stem}_Trench_Look_For.csv)."
+                if field is not None and field.logs
                 else "."
             )
         )
     statements += drill_package_bodies.dimensions_method(S, "trenches")
     return statements
+
+
+def field_methods(S: PackageScene, field: FieldReading | None) -> list[str]:
+    """How the strip logs, the trench plans and the sampling sheets are read and drawn."""
+
+    if field is None or not field.logs:
+        return []
+    grounds = field.context.grounds
+    settings = S.trench_record.get("settings") or {}
+    out = [
+        "Strip logs: each programme trench is read on the drill calculation's own sampling of it "
+        f"(the searched line cut into equal samples of about {settings.get('step_m', 1.0):g} m, "
+        "the trench from its first sample dug to its last), so every grid column, ground and "
+        "channel sample falls where the run counted it, and each track is drawn on that "
+        "chainage cell for cell: a stretch takes the value of the grid cell, model cell, map "
+        "unit or sample beneath it, with a step at every cell edge and nothing smoothed. The "
+        "ground profile is the package's terrain at true scale, chainage and elevation alike, "
+        "the scale the first of 1:100 to 1:10,000 at which the trench fits across the page and "
+        "its relief fits the height the tracks leave; the trench is drawn to its reach where it "
+        "is dug (hatched where stepped) and its pits to their depth. A track with nothing along "
+        "the trench says none.",
+        "Ground tested and deposit bodies: the grid columns of every ground the trench search "
+        "was aimed at, from the trench layer the run stored with its designs "
+        "(06_designs/Trench_Layer.npz); the shared surface anomalies, which it does not store, "
+        "are found again from that layer by the run's own rule and settings with the "
+        "specification's mapped traces, and every ground's columns are checked against the "
+        "number the run recorded (Trench_Grounds.csv footprint_columns). The ground tested is "
+        "its columns grown by the run's region dilation, as the trench search counts a ground "
+        "and lays its 1 m and 2 m channel samples. The deposit-body track shows the columns of "
+        "every glowing body a trench crosses, in its leading deposit model's colour, the "
+        "body's own outlined.",
+        "IP chargeability: at each sample the largest of the model cells within the trench's "
+        "reach (the middle of each metre down to it), read as the drill package quotes a hole's "
+        f"IP: from the 2.5-D section of a line whose lateral support ({S.lateral:g} m) reaches "
+        "the point inside its electrode spread, else from a joint 3-D model beside a line whose "
+        "chargeability it fitted, else none. A column whose uppermost cell lies below the "
+        "reach is read in that cell, as the sections draw each column's uppermost cell up to "
+        "the ground; cells the run sets aside (outside the electrode span of the readings, or "
+        "held at an inversion bound) are not resolved. The dashed line is each model's "
+        "chargeable threshold.",
+        "Magnetics: the susceptibility of the 3-D magnetic models' cell holding the middle of "
+        "the reach at each sample, where the cell lies inside the model's depth of "
+        f"investigation (index at or below {S.mag_doi_level:g}), the finest model's cell where "
+        "several reach it.",
+        f"Soil: the stations the run used within {trench_strip.SOIL_BUFFER_M:g} m of a trench, "
+        "each at its chainage on the row of its element, in the plan's four classes of its "
+        "value over the element's fence (the run's Tukey fence); pXRF readings converted to the "
+        "laboratory scale are diamonds.",
+        "Geology: the geological map as the calculation reads it (its geology.map sources, a "
+        "later source filling only where no earlier one has a polygon, units smaller than it "
+        "models left out), each unit in the rock class the calculation gives it "
+        "(Geology_Summary.json unit_classes), else the class its code takes by the "
+        "specification's class rules; each class in the colour the drill package draws it.",
+        "Veins and faults: where a trench crosses a mapped trace of type "
+        f"{', '.join(trench_strip.CROSSED_TYPES)} the specification's geology.structures "
+        "declares, the traces the trench search reads for its strikes and shared anomalies.",
+        "Belief: the calculation's persistence (the share of its weighted realisations in which "
+        "a column is target) and largest mean belief among the cells a trench reads in each "
+        "grid column, from the stored trench layer.",
+        "Plans: each trench at the first of 1:500 to 1:10,000 at which it and "
+        f"{trench_field_pages.PLAN_MARGIN_M:g} m around it fit the map panel of an A4 page, "
+        "north up, with the terrain's hillshade, the package's satellite background where it "
+        "draws one, the geological map, the bodies' footprints from the deposit-hypotheses "
+        "run, IP lines, soil stations, mapped veins, faults and dykes, the trenches and holes "
+        "already dug, and a tick every 25 m of chainage.",
+        "Sampling and logging sheets: the trench's setting out, its points every 25 m with "
+        "WGS 84 longitude and latitude (pyproj), its channel samples in runs (every sample in "
+        f"tables/{S.stem}_Trench_Samples.csv), and what to look for. For a deposit-body trench "
+        "that is its body's leading deposit model and the next ones its run ranks above the "
+        "rest, up to three, barren ground left out, each with the minerals that carry its "
+        "pathfinder elements (the drill package's own: galena for Pb, sphalerite for Zn, "
+        "chalcopyrite for Cu and so on) and the alteration groups, elements and setting the "
+        "deposit catalogue (config/methodology/deposit_models.json and the mineral-systems "
+        "library it names) gives it; for another trench, the minerals carrying the elements "
+        "the calculation reads.",
+        "Bound with the package's run: the drill calculation's run and every file its "
+        "specification names that the trench pages read (the terrain, the IP sections and joint "
+        "3-D models, the magnetic models, the geological map of geology.map and the structure "
+        "declaration of geology.structures with the trace files it names), the deposit "
+        "catalogue and the hole-value run where given.",
+    ]
+    mismatched = [
+        f"{name} ({len(log.samples) - len(log.pits)} laid out, {log.run_samples[0]} counted by "
+        "the run)"
+        for name, log in field.logs.items()
+        if log.run_samples[0] >= 0 and len(log.samples) - len(log.pits) != log.run_samples[0]
+    ]
+    if mismatched:
+        out.append(
+            "Channel samples laid out along a trench differ from the run's count where a dug "
+            "stretch holds background on both sides of its ground, the run counting each "
+            "stretch's background metres together: " + "; ".join(mismatched) + "."
+        )
+    return out + grounds.notes
 
 
 # ---- the facts -----------------------------------------------------------------------------------
@@ -565,12 +914,14 @@ def package_facts(
     statements: list[str],
     why: dict[str, Any] | None,
     holes: list[str],
+    field: FieldReading | None = None,
 ) -> dict[str, Any]:
     """The package's values, its Methods statements and every file it read."""
 
     from pypdf import PdfReader
 
     S = D.scene
+    logs = field.logs if field is not None else {}
     return {
         "run": str(S.run),
         "run_id": S.run_id,
@@ -590,6 +941,13 @@ def package_facts(
                 "azimuth_magnetic": t["azimuth_magnetic"],
                 "ends": t["ends"],
                 "why": why_trenched(S, t) if t["programme"] else None,
+                "summary": (
+                    trench_field_pages.plain_summary(S, t, logs.get(t["name"]))
+                    if t["programme"]
+                    else None
+                ),
+                "strip_log": _log_facts(logs[t["name"]]) if t["name"] in logs else None,
+                "look_for": field.models.get(t["name"]) if field is not None else None,
                 "row": t["row"],
             }
             for t in S.trench_designs
@@ -603,7 +961,39 @@ def package_facts(
         "pdf_pages": len(PdfReader(str(pdf_path)).pages),
         "pages": png,
         "geopackage_layers": gpkg_layers,
-        "notes": S.notes,
+        "notes": S.notes + (field.context.grounds.notes if field is not None else []),
         "methods": statements,
         "inputs": drill_package_outputs.inputs(S),
+    }
+
+
+def _log_facts(log: trench_strip.StripLog) -> dict[str, Any]:
+    """What a trench's strip log shows, for the facts."""
+
+    def spans(mask) -> list[list[float]]:
+        return [[round(a, 1), round(b, 1)] for a, b in log.runs(mask)]
+
+    finite = np.isfinite(log.ip)
+    return {
+        "sample_spacing_m": round(log.spacing, 4),
+        "samples": len(log.chainage),
+        "channel_samples_laid_out": int((log.samples.dug_as != "pit").sum()),
+        "channel_samples_run": log.run_samples[0],
+        "pits": len(log.pits),
+        "in_ground_tested": spans(log.in_ground),
+        "bodies": [
+            {key: b[key] for key in ("ground_id", "id", "model", "from_m", "to_m", "own")}
+            for b in log.bodies
+        ],
+        "ip_models": {
+            name: {"weak_mv_v": weak, "chargeable_mv_v": high}
+            for name, (weak, high) in log.ip_thresholds.items()
+        },
+        "ip_read": spans(finite),
+        "ip_not_resolved": spans(log.ip_unresolved),
+        "ip_max_mv_v": float(np.nanmax(log.ip)) if finite.any() else None,
+        "susceptibility_read": spans(np.isfinite(log.chi)),
+        "soil_stations": int(log.soil.sample_id.nunique()) if len(log.soil) else 0,
+        "geology": log.geology,
+        "crossings": log.crossings,
     }

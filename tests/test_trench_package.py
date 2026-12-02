@@ -70,21 +70,37 @@ def test_a_trench_package_draws_the_runs_trenches_apart_from_its_holes(tmp_path,
     assert result["package"] == "package/Test_Area_Trench_Package.pdf"
     package = out / "package"
     facts = _facts(out)
-    # The summary, the trench table, the plan and the programme trench's profile, then the
-    # closing sheets: no hole's page.
-    assert facts["pages"][:4] == [
+    # The summary, the trench table, the plan, and the programme trench's strip log, plan and
+    # sampling sheet, then the closing sheets: no hole's page.
+    assert facts["pages"][:6] == [
         "Test_Area_Trench_Summary_1.png",
         "Test_Area_Trench_Table.png",
         "Test_Area_Trench_Plan.png",
         "Test_Area_Trench_TR-01.png",
+        "Test_Area_Trench_TR-01_Plan.png",
+        "Test_Area_Trench_TR-01_Sheet.png",
     ]
-    assert facts["pages"][-2:] == ["Test_Area_Trench_Methods.png", "Test_Area_Trench_Sources.png"]
+    assert facts["pages"][6] == "Test_Area_Trench_Methods.png"
+    assert facts["pages"][-1] == "Test_Area_Trench_Sources.png"
     assert facts["drill_package"] == {
         "package": "Test_Area_Drill_Design_Package",
         "holes": ["AR-01", "AR-02"],
     }
     (first,) = [t for t in facts["trenches"] if t["programme"]]
     assert first["why"].startswith("Why: TV01 reaches the ground: 12 of its cells lie within")
+    assert first["summary"][0].startswith("Why here: across target volume")
+    assert first["strip_log"]["channel_samples_laid_out"] == 120
+    # The channel samples to log, the points every 25 m, each strip log sample by sample and
+    # what to look for, beside the trench table and ends.
+    tables = {path.name for path in (package / "tables").glob("*.csv")}
+    assert {
+        "Test_Area_Trench_Samples.csv", "Test_Area_Trench_Chainage.csv",
+        "Test_Area_Trench_Strip_Log.csv", "Test_Area_Trench_Look_For.csv",
+    } <= tables  # fmt: skip
+    samples = pd.read_csv(package / "tables" / "Test_Area_Trench_Samples.csv")
+    assert {"sample_id", "from_m", "to_m", "rock", "alteration", "notes"} <= set(samples.columns)
+    chainage = pd.read_csv(package / "tables" / "Test_Area_Trench_Chainage.csv")
+    assert chainage.chainage_m.tolist() == [0.0, 25.0, 50.0, 75.0, 100.0, 120.0]
     # The trench table and the ends of every trench for the field, with WGS 84 coordinates.
     table = pd.read_csv(package / "tables" / "Test_Area_Trench_Table.csv")
     assert table.trench.tolist() == ["TR-01", "TV01-TR02"]
@@ -97,6 +113,7 @@ def test_a_trench_package_draws_the_runs_trenches_apart_from_its_holes(tmp_path,
     gpkg = package / "Test_Area_Trench_Package.gpkg"
     layers = set(gpd.list_layers(gpkg).name)
     assert {"proposed_trenches", "trench_ends", "target_footprints", "soil_stations"} <= layers
+    assert {"trench_chainage", "trench_channel_samples"} <= layers
     assert {"collars", "traces", "survey_10m", "near_miss_columns"}.isdisjoint(layers)
     assert gpd.read_file(gpkg, layer="proposed_trenches").trench.tolist() == ["TR-01", "TV01-TR02"]
     with sqlite3.connect(gpkg) as connection:
@@ -115,7 +132,8 @@ def test_a_trench_package_draws_the_runs_trenches_apart_from_its_holes(tmp_path,
     methods = " ".join(facts["methods"])
     assert "Trench design, as the run states it: Straight surface trenches" in methods
     assert "reach m 3" in methods and "The run's holes are drawn in its drill design" in methods
-    # Every page is A4 landscape, and the trench's profile takes its whole panel at true scale.
+    # Every page is A4 landscape, and the trench's ground profile takes its whole panel at true
+    # scale.
     assert a4_landscape(package / "Test_Area_Trench_Package.pdf")
     (profile,) = [p for p in panels if p.sheet == "Test_Area_Trench_TR-01.png" and p.title]
     assert profile.equal and not profile.shrunk
@@ -128,6 +146,7 @@ def test_the_summary_gives_each_trench_its_rank_length_azimuth_target_and_why(tm
 
     from mining_pipeline.products.drill_package_plan import plan_figure
     from mining_pipeline.products.drill_package_sections import prepare_drawing
+    from mining_pipeline.products.trench_package import methods
 
     spec, run = _synthetic_run(tmp_path)
     _with_trenches(run)
@@ -138,15 +157,21 @@ def test_the_summary_gives_each_trench_its_rank_length_azimuth_target_and_why(tm
     assert view.designs == [] and scene.designs
     words = " ".join(" ".join(summary_lines(view, None, ["AR-01", "AR-02"])).split())
     assert "TRENCH PROGRAMME" in words
+    assert "1. TR-01, across target volume TV01: 120 m at azimuth 90 grid" in words
     assert (
-        "1. TR-01, testing" in words
-        and "(TV01): 120 m (along the ground 120 m) at azimuth 90" in words
-    )
-    assert (
-        "Why: TV01 reaches the ground: 12 of its cells lie within the trench's reach of 3 m, with "
-        "persistence up to 0.80 there; it was searched for holes too, which the drill package "
-        "draws; of the trenches across it, it is expected to cross the most target."
+        "Why here: across target volume E600250 N5400250 (TV01), which reaches the surface: 12 "
+        "of its cells lie within 3 m of the ground. What it tests: dug 120 m long and 3 m deep "
+        "across it, it is expected to cross 40 m of target."
     ) in words
+    # The run's own measures of why stand on the Methods sheet, not the summary.
+    assert "Why: TV01 reaches the ground" not in words
+    statements = " ".join(methods(prepare_drawing(view), None))
+    assert (
+        "TR-01, as the run records why it is proposed. Why: TV01 reaches the ground: 12 of its "
+        "cells lie within the trench's reach of 3 m, with persistence up to 0.80 there; it was "
+        "searched for holes too, which the drill package draws; of the trenches across it, it is "
+        "expected to cross the most target."
+    ) in " ".join(statements.split())
     assert "OTHER OPTIONS" in words and "TV01-TR02 across TV01 (120 m at azimuth 0" in words
     assert (
         "The run's holes (AR-01, AR-02) are drawn in its drill design package, "
@@ -174,21 +199,20 @@ def test_the_summary_gives_each_trench_how_it_is_dug_its_volume_samples_and_what
     settings = PackageSettings(area=AREA, declination_date=DATE)
     scene = load_scene(spec, run, settings, tmp_path / "cache")
     words = " ".join(" ".join(summary_lines(trench_view(scene), None, [])).split())
-    assert "ranked by what each would settle" in words
+    assert "ranked by what its channel samples would settle" in words
     assert (
-        "dug as trench; 20 m stepped; 2 pits where too steep for a trench; 1,443 m3 to dig "
-        "(1,440 trench, 3 pits); 102 channel samples (100 along the trench, 2 from pits); no "
-        "cost declared; its samples are expected to tell 0.210 nats"
+        "dug as trench; 20 m stepped; 2 pits where too steep for a trench; 1,443 m3; 102 channel "
+        "samples."
     ) in words
     assert (
-        "of the trenches across it, its channel samples would tell the most about the competing "
-        "interpretations (0.210 nats), then cross the most target"
+        "Worth: the one trench proposed; what its samples would settle about which geological "
+        "picture holds is in the trench table. Cost: not costed until trench prices are declared."
     ) in words
-    assert "The run's statement: Tests target volume TV01" in words
+    assert "nats" not in words and "The run's statement" not in words
     assert (
         "PROGRAMME TOTALS 1 trenches; 120 m dug as trench (of it 20 m stepped), 2 pits, 0 m too "
-        "steep to dig; 1,443 m3 to dig (an upper bound: dug to the reach with sloped walls); 102 "
-        "channel samples; no cost: the specification declares no price"
+        "steep to dig; 1,443 m3 to dig; 102 channel samples; not costed until trench prices are "
+        "declared."
     ) in words
 
 
@@ -243,10 +267,11 @@ def test_a_run_of_no_hole_has_its_trenches_drawn_with_why_trenching_tests_them(t
     settings = PackageSettings(area=AREA, declination_date=DATE)
     scene = load_scene(spec, run, settings, tmp_path / "cache")
     words = " ".join(" ".join(summary_lines(trench_view(scene), None, [])).split())
+    (first,) = [t for t in _facts(out)["trenches"] if t["programme"]]
     assert (
         "it lies too near the surface for a hole: 4 of its cells lie deeper than the minimum "
         "target depth of 30 m, fewer than the 8 a hole needs"
-    ) in words
+    ) in first["why"]
     assert (
         "The run designed no hole; its drill package, Test_Area_Drill_Design_Package, says why."
     ) in words

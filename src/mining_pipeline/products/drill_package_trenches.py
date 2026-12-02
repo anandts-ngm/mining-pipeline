@@ -4,10 +4,10 @@ package says where the run designed no hole.
 The run's trench designs (``core.drilling.package_trenches``) are drawn on the plan, every
 programme trench in the shared standard's one proposed-trench colour
 (``color_ramps.PROPOSED_TRENCH_COLOUR``) and labelled with its id, and its other options dashed
-in it;
-listed in a trench table and a table of trench ends for the field; and given a profile each
-along the programme trench, through the run's cells and the terrain at true scale. The trench
-package (``products.trench_package``) draws them, and the drill package names it in one line.
+in it, and listed in a trench table and a table of trench ends for the field. The trench package
+(``products.trench_package``) draws them, with each programme trench's strip log, plan and
+sampling sheet (``products.trench_strip_log``, ``products.trench_field_pages``), and the drill
+package names it in one line.
 The drill package's plan outlines the undecided volumes and, in a package of no hole, shades the
 ground that came near a target (the columns whose persistence reaches the package's
 ``near_miss_persistence``), so a reader sees how close the area came; such a package also gets a
@@ -26,13 +26,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.collections import PatchCollection
-from matplotlib.colors import Normalize
 
 from mining_pipeline.core.drilling.package_scene import PackageScene, region_footprint
-from mining_pipeline.core.drilling.package_trenches import trench_profile
-from mining_pipeline.products import color_ramps, sheet_package
+from mining_pipeline.products import color_ramps
 from mining_pipeline.products.drill_package_bodies import trench_bodies
-from mining_pipeline.products.drill_package_sections import A4L, REGION_COLOUR, PackageDrawing
+from mining_pipeline.products.drill_package_sections import REGION_COLOUR, PackageDrawing
 
 __all__ = [
     "draw_near_miss",
@@ -42,7 +40,6 @@ __all__ = [
     "near_miss_key",
     "no_hole_lines",
     "plan_handles",
-    "profile_figure",
     "trench_colour",
     "trench_handles",
     "trench_package_line",
@@ -203,12 +200,13 @@ def _dug(t: dict) -> list[tuple[float, float]]:
     return [(float(a), float(b)) for a, b, _ in t["pieces"]]
 
 
-#: What the kinds of ground a trench tests are called in the package.
+#: What the kinds of ground a trench tests are called in the trench package, plainly: the
+#: Methods sheet says that only target volumes are targets.
 KIND_WORDS = {
     "target": "target volume",
-    "near miss": "near miss, NOT A TARGET",
-    "deposit body": "deposit-hypothesis body, NOT A TARGET",
-    "shared anomaly": "shared surface anomaly, NOT A TARGET",
+    "near miss": "near-miss ground",
+    "deposit body": "deposit-hypothesis body",
+    "shared anomaly": "shared surface anomaly",
 }
 
 
@@ -472,15 +470,15 @@ def _wrapper(width: int):
 
 #: What the trench table page says above its rows.
 TRENCH_TABLE_NOTE = (
-    "Every trench the drill calculation designed, its programme first, ranked by the information "
-    "its channel samples would give; each crosses the near-surface footprint of the ground it "
-    "tests (a target volume, a near miss, a glowing deposit-hypothesis body or a shared surface "
-    "anomaly; all but the first are NOT TARGETS) and runs into background at both ends where the "
-    "ground allows. Expected target "
-    "metres are over the calculation's plausible models, with their P10/P50/P90. Volumes are "
-    "dug to the trench's reach with sloped walls (an upper bound); a cost is given only where "
-    "the specification declares prices. Ends with WGS 84 longitude and latitude in "
-    "tables/{stem}_Trench_Ends.csv; every column in tables/{stem}_Trench_Table.csv."
+    "Every trench the drill calculation designed, its programme first, ranked by what its "
+    "channel samples would settle; each crosses the near-surface footprint of the ground it "
+    "tests (a target volume, near-miss ground, a glowing deposit-hypothesis body or a shared "
+    "surface anomaly) and runs into background at both ends where the ground allows. Expected "
+    "target metres are over the calculation's plausible models, with their P10/P50/P90. Volumes "
+    "are dug to the trench's reach with sloped walls; a cost is given where the specification "
+    "declares prices. The Methods sheet says how each number is read. Ends with WGS 84 longitude "
+    "and latitude in tables/{stem}_Trench_Ends.csv; every column in "
+    "tables/{stem}_Trench_Table.csv."
 )
 
 
@@ -489,6 +487,7 @@ def trench_table(S: PackageScene, stem: str) -> tuple[str, list, list[dict], str
     first."""
 
     rows = []
+    programme = sum(1 for t in S.trench_designs if t["programme"])
     for t in S.trench_designs:
         row = t["row"]
         strike = _number(row, "strike_deg")
@@ -508,8 +507,9 @@ def trench_table(S: PackageScene, stem: str) -> tuple[str, list, list[dict], str
                 "dug": f"{row.get('slope_handling') if isinstance(row.get('slope_handling'), str) else 'trench'}; "
                 f"steepest {float(row['slope_max_deg']):.0f} deg",
                 "volume": f"{_fmt(row.get('volume_m3'), ',.0f')}; {_fmt(row.get('samples'), '.0f')}",
-                "cost": f"{cost:,.0f}" if math.isfinite(cost) else "none declared",
-                "information": _fmt(row.get("information_gain_nats"), ".3f"),
+                "cost": f"{cost:,.0f}" if math.isfinite(cost) else "not costed",
+                "information": (f"{t['rank']} of {programme}; " if t["programme"] else "")
+                + _fmt(row.get("information_gain_nats"), ".3f"),
                 "target": f"{float(row['expected_target_m']):.1f}; "
                 f"{_fmt(row['target_m_p10'], '.0f')}/{_fmt(row['target_m_p50'], '.0f')}/"
                 f"{_fmt(row['target_m_p90'], '.0f')}",
@@ -525,7 +525,7 @@ def trench_table(S: PackageScene, stem: str) -> tuple[str, list, list[dict], str
         ("How dug", 0.13, "dug"),
         ("Volume (m3); samples", 0.07, "volume"),
         ("Cost (USD)", 0.06, "cost"),
-        ("Information (nats)", 0.06, "information"),
+        ("Settles: rank; information", 0.06, "information"),
         ("Expected target m; P10/P50/P90", 0.09, "target"),
         ("Share crossing target", 0.06, "crossing"),
     ]
@@ -573,113 +573,3 @@ def trench_tables(S: PackageScene) -> dict[str, tuple[pd.DataFrame, str]]:
     if len(bodies):
         found[f"{S.stem}_Trench_Deposit_Bodies"] = (bodies, "utf-8-sig")
     return found
-
-
-#: Where a trench profile's panel stands on its A4 landscape page, and its colour bar.
-PROFILE_PANEL = (0.07, 0.38, 0.8, 0.5)
-PROFILE_BAR = (0.9, 0.38, 0.012, 0.5)
-#: The deepest a trench's profile is drawn below its lowest ground.
-PROFILE_DEPTH_M = 150.0
-
-
-def profile_figure(D: PackageDrawing, t: dict):
-    """A programme trench's profile: the run's persistence in the cells it crosses, each pixel
-    its containing cell's value with each column's uppermost ground cell drawn up to the ground,
-    the target volumes outlined, the terrain and the trench to its reach, at true scale."""
-
-    S = D.scene
-    row = t["row"]
-    colour = trench_colour(S, t)
-    profile = trench_profile(S, t)
-    s, ground, length = profile["s"], profile["ground"], profile["length"]
-    reach = float(row["reach_m"])
-    # Down to the target volumes the trench crosses, at least two and a half cells below the
-    # ground and at most PROFILE_DEPTH_M.
-    low = float(np.nanmin(ground))
-    bottom = max(
-        low - PROFILE_DEPTH_M,
-        min(low - 2.5 * S.grid.cell, float(np.nan_to_num(profile["region_bottom"], nan=np.inf))),
-    )
-    top = float(np.nanmax(ground)) + 10.0
-    bounds = sheet_package.to_panel(
-        (-0.05 * length, 1.05 * length, bottom, top), PROFILE_PANEL, A4L
-    )
-    fig = plt.figure(figsize=A4L)
-    ax = fig.add_axes(PROFILE_PANEL)
-    z = np.arange(math.floor(bounds[2]), math.ceil(bounds[3]), 1.0) + 0.5
-    extent = (s[0] - 0.5, s[-1] + 0.5, z[0] - 0.5, z[-1] + 0.5)
-    norm = Normalize(0.0, 1.0)
-    image = ax.imshow(
-        profile["persistence"](z), extent=extent, origin="lower", cmap=_persistence_colours(),
-        norm=norm, interpolation="nearest", zorder=1,
-    )  # fmt: skip
-    inside = (profile["region"](z) > 0).astype(float)
-    if inside.any():
-        ax.contour(s, z, inside, levels=[0.5], colors=REGION_COLOUR, linewidths=1.2, zorder=3)
-    ax.plot(s, ground, color="black", lw=0.9, zorder=4)
-    stepped = {(float(a), float(b)) for a, b, kind in t["pieces"] or [] if kind == "stepped trench"}
-    for a, b in _dug(t):
-        on = (s >= a - 1e-9) & (s <= b + 1e-9)
-        ax.fill_between(
-            s[on], ground[on] - reach, ground[on], facecolor=colour, edgecolor="black", alpha=0.9,
-            lw=0, zorder=5, hatch="////" if (a, b) in stepped else None,
-        )  # fmt: skip
-        ax.plot(s[on], ground[on], color=colour, lw=2.4, zorder=6)
-    pit_depth = float((S.trench_record.get("settings") or {}).get("pit_depth_m", 1.5))
-    pit_width = float((S.trench_record.get("settings") or {}).get("pit_width_m", 1.0))
-    for at in t["pits"] or []:
-        k = int(np.argmin(np.abs(s - float(at))))
-        ax.add_patch(
-            plt.Rectangle((float(at) - pit_width / 2, ground[k] - pit_depth), pit_width,
-                          pit_depth, fc=colour, ec="black", lw=0.6, zorder=6)
-        )  # fmt: skip
-    for at, words in ((0.0, "start"), (length, "end")):
-        k = int(np.argmin(np.abs(s - at)))
-        ax.annotate(
-            words, (at, ground[k]), xytext=(0, 12), textcoords="offset points", ha="center",
-            fontsize=7, arrowprops={"arrowstyle": "-", "lw": 0.6}, zorder=7,
-        )  # fmt: skip
-    ax.set_xlim(bounds[0], bounds[1])
-    ax.set_ylim(bounds[2], bounds[3])
-    ax.set_aspect("equal")
-    ax.set_xlabel(
-        f"Chainage from the start (m), along azimuth {t['azimuth_grid']:.0f} grid", fontsize=7
-    )
-    ax.set_ylabel(f"Elevation (m, {S.vertical_datum})", fontsize=7)
-    ax.tick_params(labelsize=6)
-    ax.set_title(
-        f"{t['name']}: persistence along the trench (true scale; {S.grid.cell:.0f} m cells)",
-        fontsize=8, loc="left",
-    )  # fmt: skip
-    bar = fig.add_axes(PROFILE_BAR)
-    colorbar = fig.colorbar(image, cax=bar)
-    colorbar.ax.axhline(_bar(S), color="black", lw=1.0)
-    colorbar.set_label(
-        "persistence: share of the plausible models\nin which the cell is target "
-        f"(bar {_bar(S):g})",
-        fontsize=6.5,
-    )
-    colorbar.ax.tick_params(labelsize=6)
-    notes = [
-        f"{t['name']} across {t['region_id']}: {trench_words(t)}.",
-        f"Drawn: each pixel is the persistence of the run's grid cell that contains it, read along "
-        f"the trench every metre; each column's uppermost ground cell is drawn up to the ground, "
-        f"because a trench reads it as the ground from the surface down, the model holding "
-        f"nothing above it. Magenta: the target volumes' cells. The trench is drawn in its colour "
-        f"from the ground to its reach of {reach:g} m where it is dug (hatched where stepped), "
-        "and its pits as squares to their depth where the ground is too steep for a trench; it "
-        f"runs up to {float(row['background_margin_m']):g} m past the footprint into background "
-        "at each end where the ground allows. Terrain: the package's ground.",
-    ]
-    if isinstance(row.get("purpose"), str):
-        notes.insert(1, f"Why and what it would settle: {row['purpose']}")
-    fig.text(
-        PROFILE_PANEL[0], 0.04,
-        "\n".join(line for note in notes for line in textwrap.wrap(note, 175)),
-        fontsize=6.6, va="bottom",
-    )  # fmt: skip
-    fig.suptitle(
-        f"{S.title}: trench {t['name']} profile{S.at}", fontsize=11, fontweight="bold", x=0.04,
-        ha="left", y=0.975,
-    )  # fmt: skip
-    return fig

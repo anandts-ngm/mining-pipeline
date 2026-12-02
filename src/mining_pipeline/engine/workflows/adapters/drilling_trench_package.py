@@ -39,9 +39,9 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
 
 
 def _sources(operation: OperationPhase, spec: dict[str, Any], base: Path):
-    from mining_pipeline.engine.workflows import drill_package
+    from mining_pipeline.engine.workflows import trench_package
 
-    return drill_package.source_paths(spec, base)
+    return trench_package.source_paths(spec, base)
 
 
 def _extra_inputs(operation: OperationPhase):

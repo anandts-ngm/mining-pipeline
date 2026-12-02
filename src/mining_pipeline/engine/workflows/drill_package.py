@@ -221,6 +221,25 @@ def _deposit_bodies(scene) -> None:
     run = read_results(folder)
     scene.deposit_bodies = {str(row["target"]): row for row in run.dimensions().to_dict("records")}
     scene.deposit_bodies_run = run.run_id
+    # The trench package names what a body trench's logging should look for, from the models
+    # the body's run ranks, and draws the body's plan footprint.
+    barren = str((run.facts.get("licence") or {}).get("barren") or "")
+    tested = {str(t["row"].get("body_target")) for t in scene.trench_designs}
+    tested |= {str(d["row"].get("body_target")) for d in scene.designs}
+    if barren:
+        scene.deposit_rankings = {
+            target: run.ranking(target, "body", barren)["models"]
+            for target in sorted(tested & set(run.rankings["target"].astype(str)))
+        }
+    bodies = run.bodies
+    epsg = getattr(scene, "epsg", None)
+    if len(bodies) and "target" in bodies:
+        bodies = bodies.to_crs(epsg) if bodies.crs is not None and epsg else bodies
+        scene.deposit_footprints = {
+            str(row.target): row.geometry
+            for row in bodies.itertuples()
+            if str(row.target) in tested
+        }
     scene.inputs += [(f"deposit hypotheses: {path.name}", path, True) for path in files]
 
 

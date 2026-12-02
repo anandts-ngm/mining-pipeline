@@ -237,89 +237,8 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
     soil_layer(ax, D, view, detail, labels)
     if S.licence is not None:
         draw_polygons(ax, S.licence, color="black", lw=1.8, zorder=3)
-    step, label_step = (50, 100) if detail else (100, 500)
-    for L in S.ip_lines:
-        s = np.arange(L.electrode_from, L.electrode_to + 0.1, 5.0)
-        e, n = L.line.xy(s)
-        ax.plot(e, n, color="purple", lw=1.6, zorder=5)
-        for station in np.arange(
-            math.ceil(L.electrode_from / step) * step, L.electrode_to + 0.1, step
-        ):
-            pe_, pn = L.line.xy(np.array([station - 1.0, station + 1.0]))
-            de, dn = pe_[1] - pe_[0], pn[1] - pn[0]
-            norm = math.hypot(de, dn) or 1.0
-            ce, cn = L.line.xy(station)
-            if not view.contains(Point(float(ce), float(cn))):
-                continue
-            tick = 14.0 if station % label_step == 0 else 7.0
-            ax.plot(
-                [ce - dn / norm * tick, ce + dn / norm * tick],
-                [cn + de / norm * tick, cn - de / norm * tick],
-                color="purple",
-                lw=0.8,
-                zorder=5,
-            )
-            if station % label_step == 0:
-                ax.text(
-                    ce - dn / norm * 22,
-                    cn + de / norm * 22,
-                    f"{station:.0f}",
-                    color="purple",
-                    fontsize=5.8,
-                    ha="center",
-                    va="bottom",
-                    path_effects=HALO,
-                    zorder=6,
-                )
-        start = L.line.xy(L.electrode_from)
-        if view.contains(Point(float(start[0]), float(start[1]))):
-            ax.annotate(
-                L.line_id,
-                (float(start[0]), float(start[1])),
-                xytext=(-4, 4),
-                textcoords="offset points",
-                ha="right",
-                color="purple",
-                fontsize=7.5,
-                fontweight="bold",
-                path_effects=HALO,
-                zorder=6,
-            )
-    for T in S.trenches:
-        geometry = T["geometry"]
-        xs, ys = geometry.xy
-        ax.plot(
-            xs,
-            ys,
-            color=TRENCH_COLOUR,
-            lw=3.0 if detail else 2.2,
-            alpha=0.85,
-            solid_capstyle="butt",
-            zorder=6,
-        )
-        scale = geometry.length / T["length"]
-        for a, b, _, colour in T["zones"]:
-            part = substring(geometry, a * scale, b * scale)
-            if part.length > 0:
-                px, py = part.xy
-                ax.plot(
-                    px,
-                    py,
-                    color=colour,
-                    lw=4.2 if detail else 3.0,
-                    solid_capstyle="butt",
-                    zorder=6.5,
-                )
-        middle = geometry.interpolate(0.5, normalized=True)
-        if view.contains(middle):
-            labels.append(
-                (
-                    middle.x,
-                    middle.y,
-                    f"{T['id']} trench",
-                    {"fontsize": 6.3, "color": TRENCH_COLOUR, "fontweight": "bold"},
-                )
-            )
+    ip_line_layer(ax, S, view, detail)
+    dug_trench_layer(ax, S, view, detail, labels)
     drill_package_trenches.draw_near_miss(ax, D, labels)
     drill_package_trenches.draw_trenches(ax, D, view, detail, labels)
     for volume in S.volumes:
@@ -347,25 +266,7 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
                     },
                 )
             )
-    for h in sorted(S.holes, key=lambda h: (h["e"], h["n"])):
-        ax.plot(
-            h["e"],
-            h["n"],
-            "s",
-            mfc=color_ramps.hole_colour(h["role"] == "historical"),
-            mec="black",
-            ms=7,
-            zorder=9,
-        )
-        if view.contains(Point(h["e"], h["n"])):
-            labels.append(
-                (
-                    h["e"],
-                    h["n"],
-                    f"{h['hole_id']} ({h['length']:.1f} m)",
-                    {"fontsize": 6.3, "fontweight": "bold"},
-                )
-            )
+    drilled_hole_layer(ax, S, view, labels)
     options = [d for d in S.designs if not d["programme"]]
     for d in options:
         ax.plot(
@@ -482,6 +383,123 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
         arrowprops={"arrowstyle": "-|>", "color": "black"},
         zorder=16,
     )
+
+
+def ip_line_layer(ax, S, view, detail: bool) -> None:
+    """Every IP line over its electrode spread, ticked at its stations and named at its start."""
+
+    step, label_step = (50, 100) if detail else (100, 500)
+    for L in S.ip_lines:
+        s = np.arange(L.electrode_from, L.electrode_to + 0.1, 5.0)
+        e, n = L.line.xy(s)
+        ax.plot(e, n, color="purple", lw=1.6, zorder=5)
+        for station in np.arange(
+            math.ceil(L.electrode_from / step) * step, L.electrode_to + 0.1, step
+        ):
+            pe_, pn = L.line.xy(np.array([station - 1.0, station + 1.0]))
+            de, dn = pe_[1] - pe_[0], pn[1] - pn[0]
+            norm = math.hypot(de, dn) or 1.0
+            ce, cn = L.line.xy(station)
+            if not view.contains(Point(float(ce), float(cn))):
+                continue
+            tick = 14.0 if station % label_step == 0 else 7.0
+            ax.plot(
+                [ce - dn / norm * tick, ce + dn / norm * tick],
+                [cn + de / norm * tick, cn - de / norm * tick],
+                color="purple",
+                lw=0.8,
+                zorder=5,
+            )
+            if station % label_step == 0:
+                ax.text(
+                    ce - dn / norm * 22,
+                    cn + de / norm * 22,
+                    f"{station:.0f}",
+                    color="purple",
+                    fontsize=5.8,
+                    ha="center",
+                    va="bottom",
+                    path_effects=HALO,
+                    zorder=6,
+                )
+        start = L.line.xy(L.electrode_from)
+        if view.contains(Point(float(start[0]), float(start[1]))):
+            ax.annotate(
+                L.line_id,
+                (float(start[0]), float(start[1])),
+                xytext=(-4, 4),
+                textcoords="offset points",
+                ha="right",
+                color="purple",
+                fontsize=7.5,
+                fontweight="bold",
+                path_effects=HALO,
+                zorder=6,
+            )
+
+
+def dug_trench_layer(ax, S, view, detail: bool, labels: list) -> None:
+    """The trenches already dug, their logged zones in colour, each named."""
+
+    for T in S.trenches:
+        geometry = T["geometry"]
+        xs, ys = geometry.xy
+        ax.plot(
+            xs,
+            ys,
+            color=TRENCH_COLOUR,
+            lw=3.0 if detail else 2.2,
+            alpha=0.85,
+            solid_capstyle="butt",
+            zorder=6,
+        )
+        scale = geometry.length / T["length"]
+        for a, b, _, colour in T["zones"]:
+            part = substring(geometry, a * scale, b * scale)
+            if part.length > 0:
+                px, py = part.xy
+                ax.plot(
+                    px,
+                    py,
+                    color=colour,
+                    lw=4.2 if detail else 3.0,
+                    solid_capstyle="butt",
+                    zorder=6.5,
+                )
+        middle = geometry.interpolate(0.5, normalized=True)
+        if view.contains(middle):
+            labels.append(
+                (
+                    middle.x,
+                    middle.y,
+                    f"{T['id']} trench",
+                    {"fontsize": 6.3, "color": TRENCH_COLOUR, "fontweight": "bold"},
+                )
+            )
+
+
+def drilled_hole_layer(ax, S, view, labels: list) -> None:
+    """The drilled holes at their collars in their campaign's colour, each named with its depth."""
+
+    for h in sorted(S.holes, key=lambda h: (h["e"], h["n"])):
+        ax.plot(
+            h["e"],
+            h["n"],
+            "s",
+            mfc=color_ramps.hole_colour(h["role"] == "historical"),
+            mec="black",
+            ms=7,
+            zorder=9,
+        )
+        if view.contains(Point(h["e"], h["n"])):
+            labels.append(
+                (
+                    h["e"],
+                    h["n"],
+                    f"{h['hole_id']} ({h['length']:.1f} m)",
+                    {"fontsize": 6.3, "fontweight": "bold"},
+                )
+            )
 
 
 def target_clusters(D: PackageDrawing, gap: float = 350.0) -> list[list[dict]]:

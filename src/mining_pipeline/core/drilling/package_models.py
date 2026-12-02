@@ -275,6 +275,13 @@ class IPModel:
         self.fields = {}
         for name in self.FIELDS:
             self.paint(name, cells[name].to_numpy(float))
+        # Each raster column's uppermost row a cell covers, -1 where none does.
+        covered = np.zeros((len(self.z), len(self.x)), bool)
+        for (i0, i1), (j0, j1) in zip(self._columns, self._rows, strict=True):
+            covered[j0:j1, i0:i1] = True
+        self._top = np.where(
+            covered.any(axis=0), len(self.z) - 1 - np.argmax(covered[::-1], axis=0), -1
+        )
         surface = (cells.elevation_m + cells.depth_m).groupby(cells.along_m).mean()
         self.surface_s, self.surface_z = surface.index.to_numpy(float), surface.to_numpy(float)
         self.line, self.ground, self.lateral = line, ground, lateral_m
@@ -293,7 +300,12 @@ class IPModel:
         e, n = self.line.xy(s)
         return self.ground(e, n) - np.interp(s, self.surface_s, self.surface_z)
 
-    def sample(self, name, s, z, offset, shift):
+    def sample(self, name, s, z, offset, shift, *, up_to_ground: bool = False):
+        """The field ``name`` in the cell holding each point (NaN where none does). With
+        ``up_to_ground`` a point above its column's uppermost cell reads that cell, as the
+        sections draw each column's uppermost cell up to the ground: an inversion mesh hung from
+        another terrain can leave its top cells a little below the package's ground."""
+
         s, z, offset, shift = np.broadcast_arrays(
             np.asarray(s, float),
             np.asarray(z, float),
@@ -302,6 +314,9 @@ class IPModel:
         )
         ix = np.rint((s - self.x[0]) / self.dx).astype(int)
         iz = np.rint((z - shift - self.z[0]) / self.dz).astype(int)
+        if up_to_ground:
+            top = self._top[np.clip(ix, 0, len(self.x) - 1)]
+            iz = np.where((top >= 0) & (iz > top), top, iz)
         ok = (
             (ix >= 0)
             & (ix < len(self.x))
@@ -478,7 +493,13 @@ def within_spread(lines: list[IPLine], pick, station) -> np.ndarray:
     return inside
 
 
-def ip_sample(lines: list[IPLine], pick, station, offset, z) -> dict[str, np.ndarray]:
+def ip_sample(
+    lines: list[IPLine], pick, station, offset, z, *, up_to_ground: bool = False
+) -> dict[str, np.ndarray]:
+    """Every field of each point's picked line (:func:`ip_columns`) in the cell holding it;
+    ``up_to_ground`` reads a point above its column's uppermost cell in that cell
+    (``IPModel.sample``)."""
+
     z = np.asarray(z, float)
     out = {name: np.full(z.shape, np.nan) for name in (*IPModel.FIELDS, *IPModel.SET_ASIDE)}
     for k, line in enumerate(lines):
@@ -488,7 +509,7 @@ def ip_sample(lines: list[IPLine], pick, station, offset, z) -> dict[str, np.nda
         shift = line.model.shift(station[cols])
         for name in out:
             out[name][..., cols] = line.model.sample(
-                name, station[cols], z[..., cols], offset[cols], shift
+                name, station[cols], z[..., cols], offset[cols], shift, up_to_ground=up_to_ground
             )
     return out
 
