@@ -3133,7 +3133,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
     function buildAbout() {
         const about = document.getElementById('about');
         about.innerHTML = `<h2>${escapeHTML(say(S.title || S.project || ''))}</h2><div class="grpnote">${escapeHTML(say(S.status || ''))} · ${escapeHTML(say('Run'))} ${escapeHTML(S.run_id)}</div>`
-            + `<div class="grpnote"><b>${escapeHTML(say('Controls'))}</b><br>${escapeHTML(say('Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels'))}<br>${escapeHTML(say('Click a feature for its details. Esc returns to the overview.'))}</div>`
+            + `<div class="grpnote"><b>${escapeHTML(say('Controls'))}</b><br>${escapeHTML(say('Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels'))}<br>${escapeHTML(say('Click a feature for its details. Esc returns to the overview.'))}<br>${escapeHTML(say('Rest the pointer on a hole, trench, body or line for a card of its name and key values; its details, which the layer tree also opens, hold the same and more.'))}</div>`
             + `<section id="scene-qualifications"><div class="grp">${escapeHTML(say('Notes'))}</div>${qualifications()}</section>`
             + `<div class="grpnote credits">${escapeHTML(say('Icons and interface colours: Blueprint, by Palantir Technologies, under the Apache License 2.0.'))}</div><button type="button" id="about-close">${escapeHTML(say('Close'))}</button>`;
         document.getElementById('about-close').addEventListener('click', () => about.close());
@@ -3689,27 +3689,85 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             inspecting = false;
             closeDetails();
         } pickedFaint(); } });
-    // The pointer resting on a faint deposit body names it (hoveredBody), checked at most every
-    // HOVER_MS while no button is held.
-    const HOVER_MS = 150;
-    let hoverTimer = null;
-    if (S.bodies.some((_, i) => barrenFirst(i)))
-        canvas.addEventListener('pointermove', e => {
-            if (e.buttons || hoverTimer !== null || !inspector)
-                return;
-            const x = e.clientX, y = e.clientY;
-            hoverTimer = setTimeout(() => {
-                hoverTimer = null;
-                if (!inspector || !currentMvp || contextLost)
-                    return;
-                const entry = inspector.pick(x, y, key => key.startsWith('body:') && faintBody(+key.slice(5)));
-                const index = entry ? +entry.key.slice(5) : -1;
-                if (index !== hoveredBody) {
-                    hoveredBody = index;
-                    draw();
-                }
-            }, HOVER_MS);
-        });
+    // The pointer over the view (SceneHover): on a faint deposit body it names it (hoveredBody),
+    // checked at most every SceneHover.TRACK_MS while no button is held; resting on a feature it
+    // shows a card of its name, kind and key values, read through the inspector's pick.
+    const anyFaint = S.bodies.some((_, i) => barrenFirst(i));
+    function trackPointer(x, y) {
+        if (!anyFaint || !inspector || !currentMvp || contextLost)
+            return;
+        const entry = inspector.pick(x, y, key => key.startsWith('body:') && faintBody(+key.slice(5)));
+        const index = entry ? +entry.key.slice(5) : -1;
+        if (index !== hoveredBody) {
+            hoveredBody = index;
+            draw();
+        }
+    }
+    const finite = (value) => typeof value === 'number' && Number.isFinite(value);
+    const metres = (value) => finite(value) ? `${value.toLocaleString('en-US', { maximumFractionDigits: 1 })} m` : say('Unknown');
+    // A feature's card: its id or name, its kind and one or two key values, in the page's language.
+    function hoverCard(key) {
+        const [kind, first, second] = key.split(':'), index = +first;
+        if (kind === 'hole') {
+            const o = holes[index], h = o.h, p = h.proposal, rows = [[say('Depth'), h.collar_only ? say('Never recorded') : metres(h.depth_m)]];
+            if (p)
+                rows.push([say('Class'), `${say(PROPOSED_CLASSES[proposedKey(p)])}${p.tier && p.tier !== 'target' ? ` · ${say(SceneInspection.TIER_TAGS[p.tier])}` : ''} · #${p.rank}`]);
+            else if (layerArea(h))
+                rows.push([say('Area'), say(layerArea(h))]);
+            return { title: h.id, kind: say(HOLE_KINDS[o.kind] || 'Drill hole'), rows };
+        }
+        if (kind === 'body') {
+            const bd = S.bodies[index], d = bd.deposit;
+            if (d) {
+                const lead = d.leading, rows = [[say('Leading deposit model'), lead ? `${say(lead.label)} · ${format('weight {0}', lead.relative_weight.toFixed(2))}` : say('None')]];
+                const band = d.glow ?? d.evidence;
+                if (band)
+                    rows.push([say('Evidence (Kass and Raftery, 1995)'), say(SceneInspection.EVIDENCE_WORDS[band])]);
+                if (barrenFirst(index) && finite(d.barren_weight))
+                    rows.push([say("Barren ground's relative weight"), d.barren_weight.toFixed(2)]);
+                return { title: `#${d.rank} ${d.body}`, kind: say('Deposit-hypothesis body'), rows };
+            }
+            const rows = [];
+            if (bd.scope)
+                rows.push([say('Model'), scopeTitle(bd.scope, bd)]);
+            if (finite(bd.depth_to_top_m))
+                rows.push([say('Top depth'), metres(bd.depth_to_top_m)]);
+            return { title: shellName(bd), kind: say(isCoincidence(index) ? 'Magnetic and chargeable coincidence' : 'Inversion body'), rows: rows.slice(0, 2) };
+        }
+        if (kind === 'trench') {
+            const trench = S.textured[index].trench, p = trench.proposed, rows = [[say('Length'), metres(p ? p.length_m : trench.length_m)]];
+            if (p)
+                rows.push([say('Class'), p.trench_class ? say(SceneInspection.TRENCH_CLASSES[p.trench_class] ?? p.trench_class) : say(p.ground_kind === 'deposit body' ? SceneInspection.TIER_TAGS['deposit body'] : p.ground_kind)]);
+            else
+                rows.push([say('Depth'), SceneInspection.trenchDimension(trench.depth)]);
+            return { title: trench.id, kind: say(trenchSubtitle(trench)), rows };
+        }
+        if (kind === 'overlay') {
+            const ov = S.overlays[index], ring = (overlayRings[index] || [])[+second];
+            if (!ring)
+                return null;
+            const role = labelRole(ov, ring);
+            return { title: say(ring.label || ring.title || ov.name || 'Mapped feature'), kind: say(role === 'line' ? 'IP line' : ov.name || ov.title || 'Mapped feature'), rows: [] };
+        }
+        if (kind === 'geology')
+            return { title: geoMeshes[index].name, kind: say('Geological surface'), rows: [] };
+        return null;
+    }
+    SceneHover.install({ canvas, card: document.getElementById('hover-card'), track: trackPointer,
+        describe: (x, y) => {
+            if (!inspector || !currentMvp || contextLost)
+                return null;
+            const entry = inspector.pick(x, y);
+            if (!entry)
+                return null;
+            const own = hoverCard(entry.key);
+            if (own)
+                return own;
+            // A logged interval, a reading or a track: its details' title and first two rows.
+            const details = entry.details();
+            return { title: SceneInspection.value(details.title), kind: say(details.subtitle || ''), rows: details.rows.slice(0, 2).map(([label, value]) => [say(label), SceneInspection.value(value)]) };
+        },
+        open: (x, y) => { const top = document.elementFromPoint(x, y); return top === canvas || !!top?.closest('#labels'); } });
     // The search box (SceneSearch): every hole, trench, deposit body (by its id, which is the
     // inventory body it was drawn from, its run's target and its leading model), IP line and other
     // named feature of an outline layer, section and area the view holds, by id or name as recorded.

@@ -44,6 +44,8 @@ const SceneI18n = (() => {
         // The toolbar's search box (scene_search.ts), 2 December 2026; drafts.
         'Search the view': 'Харагдацаас хайх', 'Find a hole, trench, body or line': 'Цооног, суваг, биет эсвэл шугам хайх',
         'Matches': 'Олдсон зүйлс', 'No feature matches': 'Тохирох объект алга', 'IP line': 'ӨТ шугам', 'Section': 'Огтлол',
+        // The hover cards (scene_hover.ts), 2 December 2026; drafts.
+        'Rest the pointer on a hole, trench, body or line for a card of its name and key values; its details, which the layer tree also opens, hold the same and more.': 'Цооног, суваг, биет эсвэл шугам дээр заагчийг түр байлгавал нэр ба гол утгуудыг нь харуулсан карт гарна; давхаргын модноос мөн нээгддэг дэлгэрэнгүй нь үүнийг болон илүүг агуулна.',
         // A link to the view (scene_link.ts), 2 December 2026; drafts.
         'Copy a link to this view': 'Энэ харагдацын холбоосыг хуулах', 'Link copied': 'Холбоосыг хуулсан',
         "The link could not be copied: copy the page's address instead": 'Холбоосыг хуулж чадсангүй: хуудасны хаягийг хуулна уу',

@@ -44,6 +44,7 @@ VIEWER_SCRIPTS = (
     "scene_probe.js",
     "scene_search.js",
     "scene_link.js",
+    "scene_hover.js",
     "scene_page.js",
 )
 
@@ -72,6 +73,7 @@ PROVENANCE_ASSETS = (
     "viewer/scene_probe.js",
     "viewer/scene_search.js",
     "viewer/scene_link.js",
+    "viewer/scene_hover.js",
     "viewer/scene_page.js",
     "viewer/NOTICE-blueprint.txt",
     "viewer/LICENSE-blueprint.txt",
@@ -396,6 +398,9 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #dock-title{flex:1;min-width:0;margin:0;font-size:var(--fs-group);font-weight:600;overflow-wrap:anywhere}
 #hud,#legend,#minimap,#panel{flex:0 1 auto;min-height:0;box-sizing:border-box;overflow:auto}
 #tooltip{position:fixed;left:0;top:0;z-index:9;max-width:280px;display:flex;align-items:baseline;gap:8px;padding:4px 8px;border-radius:var(--radius);background:var(--bp-light-gray-3);color:var(--bp-dark-gray-5);font:var(--fs-body)/16px var(--font-ui);box-shadow:var(--shadow-tooltip);white-space:normal}
+#hover-card{position:fixed;left:0;top:0;z-index:8;max-width:300px;padding:6px 10px;border:1px solid var(--popover-edge);border-radius:var(--radius);background:var(--popover);color:var(--text);font:var(--fs-note)/1.4 var(--font-ui);box-shadow:var(--shadow-popover);pointer-events:none}
+#hover-card b{display:block;font-size:var(--fs-body);font-weight:600;overflow-wrap:anywhere}#hover-card small{display:block;color:var(--muted)}
+#hover-card dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:1px 8px;margin:4px 0 0}#hover-card dt{color:var(--muted)}#hover-card dd{margin:0;overflow-wrap:anywhere}
 #link-note{position:fixed;left:0;top:0;z-index:9;max-width:280px;padding:4px 8px;border-radius:var(--radius);background:var(--bp-light-gray-3);color:var(--bp-dark-gray-5);font:var(--fs-body)/16px var(--font-ui);box-shadow:var(--shadow-tooltip)}
 #tooltip kbd{flex:none;min-width:8px;padding:0 4px;border-radius:var(--radius);background:var(--bp-white);color:var(--bp-gray-1);font:600 var(--fs-note)/16px var(--font-ui);text-align:center;box-shadow:0 0 0 1px rgba(17,20,24,.1),0 1px 3px rgba(17,20,24,.1)}
 #licence-menu,#documents-panel,#context-menu{background:var(--popover);border:1px solid var(--popover-edge);box-shadow:var(--shadow-popover)}
@@ -577,7 +582,7 @@ __EARLY_JS__</script>
 <div id="legend" role="region" aria-labelledby="dock-title" hidden><div id="legend-body"></div></div>
 <div id="minimap" role="region" aria-labelledby="dock-title" hidden></div>
 <div id="panel" role="region" aria-labelledby="dock-title" hidden></div></div>
-<div id="tooltip" role="tooltip" hidden></div><div id="link-note" role="status" hidden></div>
+<div id="tooltip" role="tooltip" hidden></div><div id="link-note" role="status" hidden></div><div id="hover-card" hidden></div>
 <div id="licence-menu" role="menu" hidden></div><div id="documents-panel" role="dialog" aria-labelledby="documents-heading" hidden></div><ul id="search-results" role="listbox" data-label="Matches" hidden></ul>
 <div id="labels"></div>
 <div id="compass"><svg viewBox="-22 -22 44 44" role="img" aria-label="North arrow" data-label="North arrow"><circle r="20" fill="rgba(37,42,49,.82)" stroke="rgba(255,255,255,.2)"/><g id="north-arrow"><path d="M0,-17 L6,4 L0,0 L-6,4 Z" fill="#f6f7f9"/><text y="15" text-anchor="middle" fill="#f6f7f9" font-size="9" font-weight="600" data-letter="N">N</text></g></svg><div id="scale-bar"></div><div id="scale-text"></div></div>
