@@ -299,9 +299,11 @@ type SceneSurface = EvidenceRecord & {
     visible_default?: boolean;
     legend?: SurfaceLegend;
     /** What the image is (``image_kinds.ImageKind``): ``data`` (the default), drawn close up by
-        nearest pixel, each screen pixel the image pixel it falls in, or a ``picture`` of the
-        ground (the hillshade, a natural colour), magnified linearly between its pixels. */
-    image_kind?: 'data' | 'picture';
+        nearest pixel, each screen pixel the image pixel it falls in; a ``surface`` (the deposit
+        maps and the zonation's surfaces), magnified linearly between its pixels, its cells'
+        centres, and edged where its opacity reaches one half; or a ``picture`` of the ground
+        (the hillshade, a natural colour), magnified linearly between its pixels. */
+    image_kind?: 'data' | 'surface' | 'picture';
     /** How the image is drawn close up, as its ``image_kind`` says: ``nearest`` or ``linear``. */
     interpolation?: 'nearest' | 'linear';
     /** A class image, whose levels for far views are made by majority so classes never blend. */

@@ -807,6 +807,46 @@
       "US EPA (2007) Method 6200: Field portable X-ray fluorescence spectrometry for the determination of elemental concentrations in soil and sediment. SW-846 Test Methods for Evaluating Solid Waste, Revision 0, February 2007, section 9.7 (the confirmatory regression and its levels of r) and section 10.3 (the number of standards of an empirical calibration)."
     ]
   },
+  "map_display": {
+    "specification": {
+      "interpolation": "linear between cell centres",
+      "subdivision_max": 8,
+      "deposit_maps": {
+        "weight_levels": [
+          0.25,
+          0.5,
+          0.75
+        ],
+        "factor_levels": [
+          3.0,
+          20.0,
+          150.0
+        ]
+      },
+      "zonation": {
+        "cell_quantiles": [
+          0.5,
+          0.9
+        ],
+        "index_levels": [
+          0.0
+        ],
+        "probability_levels": [
+          0.5,
+          0.9
+        ]
+      }
+    },
+    "basis": {
+      "interpolation": "Owner's decision of 2 December 2026: the deposit maps (50 m cells, each the centre of a 250 m window) and the geochemical zonation's surfaces (kriged on cells a quarter of the station spacing) have cells finer than what they resolve, so drawn cell for cell they show the grid as blocks the ground does not hold. They are drawn and contoured between the centres of their cells, a display only, and every page, layer and legend that does so says it; each package keeps the cell rasters as the values, and every number quoted is read from the cells. A drawing is bilinear between the four centres around each point (Press, Teukolsky, Vetterling and Flannery 2007, Numerical Recipes, 3rd edition, section 3.6), its weights taken over the centres that hold a value, so it runs in line with the edge centres to the edge of the mapped cells and never into an unmapped cell; a field drawn on a logarithmic scale is interpolated in its log10. Contour lines are the marching-squares contours of the values at the cell centres, a line crossing a cell side where linear interpolation between its two centres reaches the level (Watson 1992, Contouring: A Guide to the Analysis and Display of Spatial Data, Pergamon), a square with one unmapped centre contoured on the triangle of the other three and one with two not at all, so no line enters an unmapped cell.",
+      "subdivision_max": "Judgement: a page draws each cell as squares about one page pixel across, at most 8 to a cell side; finer squares change nothing a 200 dpi page can show.",
+      "deposit_maps.weight_levels": "Judgement: a model's relative weight is contoured at a quarter, a half and three quarters. At a half the model outweighs every other model of the licence together; the quarters mark where it holds a substantial share and where it dominates. No published source sets them.",
+      "deposit_maps.factor_levels": "The bounds of the bands of evidence of Kass and Raftery (1995, Journal of the American Statistical Association 90: 773-795, section 3.2), the bands the deposit bodies are glowed and ranked by (deposit_bands.EVIDENCE_BANDS): a Bayes factor against barren ground of 3 begins positive evidence, 20 strong and 150 very strong. Each is contoured at its log10, the scale the maps are drawn on.",
+      "zonation.cell_quantiles": "Judgement: a P50 surface is contoured at the median and at the cut of the highest tenth of its own mapped cells, the share the proximity index's highs are taken from (zonation.proximal_highs, top_share 0.1), so its lines read alike on every surface whatever its quantity and unit. The levels are relative to the surface; each line's value is stated beside it.",
+      "zonation.index_levels": "The proximity index is a mean of signed normal scores: at 0 a cell reads neither proximal nor distal. It is contoured there and, as every zonation surface, at the median and the cut of the highest tenth of its mapped cells where those lie above 0 (cell_quantiles), the highest tenth's cut outlining its highs.",
+      "zonation.probability_levels": "An exceedance probability is contoured at 0.5, where exceeding the level is as likely as not, and at 0.9, very likely on the likelihood scale of the IPCC's guidance note on uncertainties (Mastrandrea et al. 2010: very likely 90-100 %). The levels are judgement."
+    }
+  },
   "pending": {
     "description": "Values decided for operations that do not yet read them from this standard. They are laid under nothing until the operation adopts them, when they move to operations.",
     "drilling.database-package": {

@@ -631,6 +631,58 @@ def test_a_zonation_run_is_drawn_as_a_section_of_the_package(tmp_path, monkeypat
     assert groups == ["Area", "Zonation"]
 
 
+def test_the_zonation_is_contoured_between_its_cell_centres_at_the_standards_levels(tmp_path):
+    """Each population's surfaces and proximity index are contoured between their cell centres:
+    a P50 at the median and 90th percentile of its own mapped cells, the index at 0 and its
+    quantiles above 0. The lines enter no unmapped cell, are styled tables of the package's and
+    the zonation's own GeoPackage, and the sheets record what they drew."""
+
+    import shapely
+    from rasterio.features import shapes
+    from shapely.geometry import shape
+
+    from mining_pipeline.engine.workflows.geochemistry_package import execute
+    from mining_pipeline.products import between_centres, zonation_sheets
+    from mining_pipeline.products.geochemistry_zonation import read_zonation_run
+    from tests.helpers.zonation import zonation_run
+
+    spec = _runs(tmp_path)
+    zonation = zonation_run(tmp_path)
+    execute(spec, tmp_path / "out", pxrf_run=tmp_path / "pxrf_run", zonation_run=zonation)
+    run = read_zonation_run(zonation)
+    population, surface = run.mapped[0]
+    lines = zonation_sheets.surface_contours(population, surface)
+    p50 = np.flipud(surface.layers["p50"])
+    mapped = p50[np.isfinite(p50)]
+    quantiles = between_centres.display_standard().zonation.cell_quantiles
+    assert [line.level for line in lines] == pytest.approx(
+        [float(np.quantile(mapped, q)) for q in quantiles]
+    )
+    assert [line.rule for line in lines] == ["median", "90th percentile"]
+    transform = zonation_sheets.grid_transform(population)
+    area = shapely.union_all(
+        [shape(g) for g, v in shapes(np.isfinite(p50).astype("uint8"), transform=transform) if v]
+    )
+    for line in lines:
+        assert area.buffer(1e-6).contains(line.geometry)
+    index = zonation_sheets.index_contours(population)
+    assert index and index[0].level == 0.0 and all(line.level > 0 for line in index[1:])
+    package = tmp_path / "out" / "package" / "Test_Geochemistry_Package.gpkg"
+    table = gpd.read_file(package, layer="zonation_contours_soil")
+    assert set(table.key) == {line.key for line in [*index, *lines]} | {
+        line.key for line in zonation_sheets.surface_contours(population, run.mapped[1][1])
+    }
+    styled = set(gpd.read_file(package, layer="layer_styles").f_table_name)
+    assert "zonation_contours_soil" in styled
+    # The zonation's own GeoPackage holds the same lines.
+    own = gpd.read_file(zonation / "T_Geochemical_Zonation.gpkg", layer="soil_contours")
+    assert set(own.key) == set(table.key)
+    facts = json.loads(
+        (tmp_path / "out" / "package" / "Test_Geochemistry_Package_Facts.json").read_text("utf-8")
+    )
+    assert "Drawn between cell centres" in json.dumps(facts)
+
+
 def test_a_population_without_an_index_draws_no_index_and_steers_none(tmp_path):
     from mining_pipeline.products import geochemistry_zonation as section
     from tests.helpers.zonation import zonation_run, zonation_spec

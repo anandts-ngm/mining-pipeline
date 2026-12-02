@@ -320,11 +320,17 @@ def test_the_deposit_maps_are_hidden_ground_images_on_their_own_scales(tmp_path)
         factor["legend"]["normalization"] == "symmetric" and factor["legend"]["palette"] == "RdBu_r"
     )
     assert factor["pixels"] == [16, 16] and factor["cell_m"] == [50.0, 50.0]
-    assert factor["image_kind"] == "data" and factor["classes"] is False
+    # A map is a surface drawn between its cell centres: its image holds its cells, magnified
+    # linearly between their centres (the owner's decision of 2 December 2026).
+    assert factor["image_kind"] == "surface" and factor["interpolation"] == "linear"
+    assert factor["classes"] is False
     weight = drapes[f"{label} · relative weight"]["legend"]
     assert (weight["minimum"], weight["maximum"], weight["palette"]) == (0.0, 1.0, "cividis")
     leading = drapes["Deposit model ranked first"]
-    assert leading["classes"] is True
+    # The classes are drawn from the areas contoured between the cell centres, on squares an
+    # eighth of a cell across, by nearest pixel so no two classes blend.
+    assert leading["classes"] is True and leading["pixels"] == [128, 128]
+    assert leading["image_kind"] == "data" and leading["interpolation"] == "nearest"
     assert [item["label"] for item in leading["legend"]["classes"]] == [
         "Barren rock unit", label, "no family observes the cell"
     ]  # fmt: skip
@@ -336,6 +342,56 @@ def test_the_deposit_maps_are_hidden_ground_images_on_their_own_scales(tmp_path)
         assert (image[0, :, 3] == 0).all() and (image[1:, :, 3] > 0).any()
     assert DEPOSIT_MAPS_NOTE in scene["scene_notes"]
     assert {item["name"] for item in facts["layers"]["ground_images"]} >= set(drapes)
+
+
+def test_the_deposit_maps_contours_and_areas_are_hidden_outlines_with_the_maps(tmp_path):
+    """A deposit-maps run's contours lie on the ground as outline layers, contoured from the
+    run's rasters between the cell centres as its package contours them: each deposit model's
+    Bayes factor against barren ground at Kass and Raftery's bounds, in the factor scale's
+    colours, and its relative weight, then the edges of the ground each model ranks first in the
+    models' colours, all hidden when the page opens and listed with the maps."""
+
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.deposit_maps import factor_colour
+    from mining_pipeline.products.scene_deposits import (
+        DEPOSIT_MAPS_BETWEEN_NOTE,
+        deposit_map_outlines,
+    )
+    from tests.test_interpretation_scene import _spec
+
+    maps = deposit_runs.deposit_maps_run(
+        tmp_path / "maps", (WEST + 100, SOUTH + 100, WEST + 900, SOUTH + 900)
+    )
+    label = "Porphyry Cu-Mo(-Au) stockwork"
+    outlines = deposit_map_outlines(maps, deposit_runs.EPSG)
+    names = [layer["name"] for layer in outlines]
+    assert names == [
+        f"{label} · Bayes factor against barren ground, contours",
+        f"{label} · relative weight, contours",
+        "Deposit model ranked first, outlines",
+    ]
+    factors = outlines[0]["classes"]
+    # The fixture's factors run from 1/1000 to 1000 across the licence: every bound is crossed.
+    assert [item["key"] for item in factors] == [
+        "against_barren:3", "against_barren:20", "against_barren:150"
+    ]  # fmt: skip
+    assert factors[0]["label"] == "Bayes factor 3 against barren ground (positive evidence)"
+    assert factors[0]["colour"] == pytest.approx(color_ramps.hex_to_rgb(factor_colour(3.0)))
+    # No line enters the row outside the licence: every point lies south of the northern row's
+    # cells, at or below the centres of the row beneath it.
+    north = SOUTH + 900 - 50.0 - 25.0
+    assert all(y <= north + 1e-6 for ring in outlines[0]["rings"] for _x, y in ring["pts"])
+    leading = outlines[2]["classes"]
+    assert [item["label"] for item in leading][0] == label
+    assert not any(layer["visible_default"] for layer in outlines)
+    facts = execute(_spec(tmp_path), tmp_path / "out", deposit_maps_run=maps)
+    scene = read_scene_payload(tmp_path / "out" / facts["html"])
+    drawn = {item["name"]: item for item in scene["overlays"]}
+    assert set(names) <= set(drawn)
+    assert {drawn[name]["category"] for name in names} == {"targeting"}
+    assert DEPOSIT_MAPS_BETWEEN_NOTE in scene["scene_notes"]
 
 
 def test_a_view_without_deposit_runs_draws_and_records_none(tmp_path):

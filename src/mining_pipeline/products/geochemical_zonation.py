@@ -660,6 +660,11 @@ def _write_layers(path: Path, *, populations, quantities, drilled, hole_summary,
                 )
                 style = _graduated(column, cell_scale, geometry="fill", values=cells[column])
             styled(cells, f"{population.id}_grid", style)
+        contours, style = drawing.contour_table(
+            population, [s for s in population.surfaces if s.mapped], epsg
+        )
+        if contours is not None:
+            styled(contours, f"{population.id}_contours", style)
         if len(population.vectors):
             length = population.settings.cell_m * population.settings.vector_step_cells * 0.8
             vectors = population.vectors

@@ -631,7 +631,10 @@ def _notes(
         f"Ground and hillshade: {terrain.name}, the raster the 2-D packages draw on.",
         "Every ground image of data is drawn cell for cell, each pixel the value of the cell it "
         "shows and drawn close up by nearest pixel, never blended with its neighbours, at its "
-        "source's own cells. The hillshade, shaded on the terrain raster's own cells, and the "
+        "source's own cells, except the deposit maps and the geochemical zonation's surfaces, "
+        "whose cells are finer than what they resolve: as their packages draw them, they are "
+        "drawn between the cells' centres, blended linearly between them up to the edge of the "
+        "mapped cells (the owner's decision of 2 December 2026). The hillshade, shaded on the terrain raster's own cells, and the "
         "satellite natural colour are pictures of the ground, not data, and are drawn "
         "bilinearly. A section is interpolated linearly between its model's cell centres for "
         "display (resistivity in log10); the values are the model's cells'. Ground images keep "
@@ -712,12 +715,16 @@ def _notes(
         notes.append(
             "Geochemical zonation: each soil population's proximity index and mapped P50 "
             "surfaces lie on the ground in the colours of the geochemistry package's zonation "
-            "section."
+            "section, drawn between their cell centres, and their contours are outlines at the "
+            "processing standard's levels, each named in its legend."
         )
     if deposit_maps:
-        from mining_pipeline.products.scene_deposits import DEPOSIT_MAPS_NOTE
+        from mining_pipeline.products.scene_deposits import (
+            DEPOSIT_MAPS_BETWEEN_NOTE,
+            DEPOSIT_MAPS_NOTE,
+        )
 
-        notes.append(DEPOSIT_MAPS_NOTE)
+        notes += [DEPOSIT_MAPS_NOTE, DEPOSIT_MAPS_BETWEEN_NOTE]
     if hillshade is not None and int(hillshade.get("block_cells") or 1) > 1:
         notes.append(hillshade["legend"]["note"])
     return notes
@@ -738,11 +745,11 @@ def _images(
     """The view's ground images but the magnetic grids, each tagged with its part of the layer
     list: the hillshade and the declared geological maps, then the images of the satellite,
     mineral-systems, zonation and deposit-maps runs given (``drapes``); with the hillshade, the
-    mineral-systems run's outlines (``overlays``), the natural-colour scene chosen and each of
+    mineral-systems, zonation and deposit-maps runs' outlines (``overlays``), the natural-colour scene chosen and each of
     these runs' ids (``runs``)."""
 
     from mining_pipeline.products import licence_scene, scene_imagery
-    from mining_pipeline.products.scene_deposits import deposit_map_drapes
+    from mining_pipeline.products.scene_deposits import deposit_map_drapes, deposit_map_outlines
 
     drapes = []
     hillshade = licence_scene.hillshade_drape(terrain, extent, spec.epsg)
@@ -776,9 +783,13 @@ def _images(
     if zonation_run is not None:
         label = runs["zonation"] = _run_id(zonation_run)
         drapes += _tagged(scene_imagery.zonation_drapes(Path(zonation_run), label), "geochemistry")
+        overlays += _tagged(
+            scene_imagery.zonation_outlines(Path(zonation_run), label), "geochemistry"
+        )
     if deposit_maps_run is not None:
         maps, runs["deposit_maps"] = deposit_map_drapes(Path(deposit_maps_run), spec.epsg)
         drapes += _tagged(maps, "targeting")
+        overlays += _tagged(deposit_map_outlines(Path(deposit_maps_run), spec.epsg), "targeting")
     return {
         "drapes": drapes,
         "hillshade": hillshade,

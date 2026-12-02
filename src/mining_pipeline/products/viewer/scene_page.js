@@ -190,8 +190,8 @@ precision highp float;
 precision mediump float;
 #endif
 uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int ground;uniform vec3 sun;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform float gloss;uniform vec3 dots;uniform vec3 glow;varying vec3 vpos;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}${DOTTED_GLSL}${TRENCH_CUT_GLSL}
-void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(c.a>0.)c.rgb/=c.a;if(outside){if(ground==1)c=vec4(0.);else discard;}}
- if(ground==1){vec3 relief=vec3(${GROUND_RELIEF.join(',')});if(unlit==1)relief*=${GROUND_SHADOW}+${1 - GROUND_SHADOW}*max(dot(normalize(vn),sun),0.);c=vec4(mix(relief,c.rgb,c.a),1.);}float a=clamp(alpha*c.a,0.,1.);if(dots.z>0.)a*=dotted(vuv.y);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up,gloss);}${GLOW_GLSL}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));rgb=fogged(rgb);if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
+void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(c.a>0.)c.rgb/=c.a;if(outside){if(ground>0)c=vec4(0.);else discard;}}
+ if(ground>0){if(ground==2)c.a=c.a<0.5?0.:1.;vec3 relief=vec3(${GROUND_RELIEF.join(',')});if(unlit==1)relief*=${GROUND_SHADOW}+${1 - GROUND_SHADOW}*max(dot(normalize(vn),sun),0.);c=vec4(mix(relief,c.rgb,c.a),1.);}float a=clamp(alpha*c.a,0.,1.);if(dots.z>0.)a*=dotted(vuv.y);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up,gloss);}${GLOW_GLSL}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));rgb=fogged(rgb);if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
     function shader(t, s) { const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh); return sh; }
     const prog = gl.createProgram();
     gl.attachShader(prog, shader(gl.VERTEX_SHADER, vsrc));
@@ -577,7 +577,12 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
     // Close up, a data image is drawn ``nearest``: each screen pixel takes the colour of the image
     // pixel it falls in, so every cell of its source shows whole and none is blended with its
     // neighbours. A picture of the ground (``image_kind`` ``picture``: the hillshade, a natural
-    // colour) is context, not data, and is magnified linearly between its pixels. Far off, a
+    // colour) is context, not data, and is magnified linearly between its pixels. A surface
+    // (``image_kind`` ``surface``: the deposit maps and the zonation's surfaces, whose cells are finer
+    // than what they resolve, the owner's decision of 2 December 2026) is magnified linearly between
+    // its pixels too, which are its cells' centres, and its edge is drawn where its interpolated
+    // opacity reaches one half, the edge of its mapped cells (the shader's ``ground==2``), so its
+    // colours never fade over the cells it leaves clear. Far off, a
     // continuous image is filtered between mipmap levels, each the average of the level above, and
     // anisotropically when seen at a slant. A class image keeps every pixel one class: the nearest
     // pixel, on levels each made by majority (classLevels), and no anisotropic filtering, which
@@ -661,6 +666,10 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
     // The ground images are listed by kind: a magnetic map under Magnetics, an IP map under IP, every
     // other under Maps and remote sensing (the list ''). Each list's controls take its suffix.
     const DRAPE_LISTS = ['', 'magnetics', 'ip'];
+    // The outlines listed with the maps and remote sensing: the mineral-systems run's candidate areas
+    // and trend axes, and the contours and areas the zonation and deposit maps draw between their
+    // cell centres.
+    const MAP_OUTLINES = ['remote_sensing', 'geochemistry', 'targeting'];
     function drapeList(i) { const category = S.surfaces[i].category || ''; return DRAPE_LISTS.includes(category) ? category : ''; }
     const listSuffix = (list) => list ? `-${list}` : '';
     // The image's state is said under the list holding it; the other lists say nothing.
@@ -708,7 +717,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
                     texture = gl.createTexture();
                     if (!texture)
                         throw Error('Texture unavailable');
-                    surface.pad = uploadDrape(texture, image, S.surfaces[index].classes === true, S.surfaces[index].image_kind !== 'picture');
+                    surface.pad = uploadDrape(texture, image, S.surfaces[index].classes === true, closeUp(S.surfaces[index]) === 'nearest');
                     surface.tex = texture;
                     surface.status = 'ready';
                 }
@@ -751,12 +760,15 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             return null;
         const surf = surfaceIndex >= 0 ? surfaces[surfaceIndex] : null;
         if (surf)
-            return surf.shape.ib && surf.tex ? { shape: surf.shape, tex: surf.tex, pad: surf.pad } : null;
+            return surf.shape.ib && surf.tex ? { shape: surf.shape, tex: surf.tex, pad: surf.pad, edge: S.surfaces[surfaceIndex].image_kind === 'surface' } : null;
         if (!RELIEF || !RELIEF.count)
             return null;
         drapeBuffers(RELIEF);
-        return { shape: RELIEF, tex: null, pad: [0, 0] };
+        return { shape: RELIEF, tex: null, pad: [0, 0], edge: false };
     }
+    // How an image is drawn close up: as its record says (``image_kinds.ImageKind.texture_filter``),
+    // else, on a page written before the record held it, a picture linearly and data by nearest pixel.
+    function closeUp(record) { return record.interpolation ?? (record.image_kind === 'picture' ? 'linear' : 'nearest'); }
     // Every layer is listed under the sub-area the view assigned it (a shell under the area heading
     // its inversion), or under the licence-wide group ('') where no single area holds it.
     function layerArea(record) { return record?.area || record?.scope_area || ''; }
@@ -1634,11 +1646,11 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             if (!ground)
                 return;
             applyCut();
-            const { shape, tex, pad } = ground, ex = shape.extent;
+            const { shape, tex, pad, edge } = ground, ex = shape.extent;
             gl.uniform1i(U.useTex, tex ? 1 : 0);
             gl.uniform4f(U.col, 0, 0, 0, 0);
             gl.uniform1i(U.unlit, shadeDrapes ? 0 : 1);
-            gl.uniform1i(U.ground, shape.cells ? 1 : 0);
+            gl.uniform1i(U.ground, shape.cells ? (edge ? 2 : 1) : 0);
             gl.activeTexture(gl.TEXTURE0);
             gl.bindTexture(gl.TEXTURE_2D, tex);
             gl.uniform1i(U.tex, 0);
@@ -2755,7 +2767,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         if (geoMeshes.length)
             html += group('layers-geology', 'Geology layers', areaGroups('layers-geology', area => area ? '' : geoMeshes.map((m, i) => { const c = m.colour.map(v => Math.round(v * 255)); return `<label class="row"><input type="checkbox" data-g="${i}" ${geoVisible[i] ? 'checked' : ''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(m.name)}</label>`; }).join('')));
         html += group('layers-geochemistry', 'Geochemistry', areaGroups('layers-geochemistry', area => texturedRows('geochemistry', area) + texturedRows('other', area)));
-        html += group('layers-maps', 'Maps and remote sensing', groundImages('') + areaGroups('layers-maps', area => overlayRows('remote_sensing', area)));
+        html += group('layers-maps', 'Maps and remote sensing', groundImages('') + areaGroups('layers-maps', area => MAP_OUTLINES.map(category => overlayRows(category, area)).join('')));
         const boundary = lines.length && !localHole ? `<div class="row"><label><input id="bnd" type="checkbox" ${showBoundary ? 'checked' : ''}> ${escapeHTML(say('Licence boundary'))}</label></div>` : '';
         const context = areaGroups('layers-context', area => (area ? '' : boundary) + overlayRows('context', area));
         html += group('layers-context', 'Areas and lines', context);

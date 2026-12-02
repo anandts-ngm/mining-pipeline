@@ -15,6 +15,14 @@ and lays it out.
   relative kriging variances on the magnitude palette over their fixed interval.
 * A measured sample is a filled circle on the map's own colour scale. A bound is a hollow
   triangle pointing the way the true value lies (up: larger, down: smaller).
+* Every surface is drawn between the centres of its cells and contoured there
+  (``between_centres``, the owner's decision of 2 December 2026): a surface is kriged on cells a
+  quarter of the station spacing, finer than the samples resolve, so drawn cell for cell it shows
+  the grid. Its colours are interpolated bilinearly between the cell centres (a logarithmic
+  scale in its log10) and its lines (:func:`surface_contours`, :func:`index_contours`) are the
+  processing standard's levels: a P50 at the median and the 90th percentile of its own mapped
+  cells, an exceedance probability at fixed probabilities, the proximity index at zero and at its
+  median and 90th percentile above zero. The cells are the values.
 """
 
 from __future__ import annotations
@@ -27,10 +35,17 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.geochemistry.zonation import PopulationZonation, Quantity, Surface
-from mining_pipeline.products import color_ramps, map_sheets, sheet_package
+from mining_pipeline.products import between_centres, color_ramps, map_sheets, sheet_package
 
 __all__ = [
+    "BETWEEN_CENTRES_NOTE",
     "VARIANCE_NOTE",
+    "between_centres_note",
+    "ZonationContour",
+    "contour_table",
+    "grid_transform",
+    "index_contours",
+    "surface_contours",
     "AFFINITY_COLOURS",
     "REACH_COLOUR",
     "historical_traces",
@@ -66,8 +81,212 @@ VARIANCE_NOTE = (
 )
 
 
+#: What every map of a zonation surface says of how it is drawn.
+BETWEEN_CENTRES_NOTE = (
+    "Drawn between cell centres (the owner's decision of 2 December 2026): colours interpolated "
+    "bilinearly between the centres of the {cell} m cells{log}, lines contoured there, never "
+    "into an unmapped cell; a display only. The cells are the values."
+)
+
+
+def between_centres_note(population: PopulationZonation, scale: color_ramps.ColorScale) -> str:
+    """What a map of ``population`` drawn on ``scale`` says of how it is drawn."""
+
+    return BETWEEN_CENTRES_NOTE.format(
+        cell=f"{population.settings.cell_m:.3g}",
+        log=" (in log10, as the scale is logarithmic)" if scale.normalization == "log" else "",
+    )
+
+
 #: Notes a sheet writes beside its drawing, given the facts the drawing gathered.
 Notes = Callable[[dict[str, Any]], list[str]]
+
+
+@dataclass(frozen=True)
+class ZonationContour:
+    """One contour of a zonation surface drawn between its cell centres: of ``quantity`` (a
+    quantity's name, or ``proximity_index``), of its ``layer`` (``p50``, ``probability`` or
+    ``proximity_index``) at ``level`` (in the layer's unit), set by ``rule`` (``fixed`` or the
+    quantile of the mapped cells it is), with the words of its legend (``label``) and its
+    colour on the surface's scale."""
+
+    quantity: str
+    layer: str
+    rule: str
+    level: float
+    label: str
+    colour: str
+    geometry: Any
+
+    @property
+    def key(self) -> str:
+        return f"{self.quantity}:{self.rule}"
+
+
+def grid_transform(population: PopulationZonation):
+    """The north-up transform of a population's grid drawn north row first (``np.flipud`` of
+    its layers)."""
+
+    from affine import Affine
+
+    west, _east, _south, north = grid_extent(population.xs, population.ys)
+    cell = float(population.xs[1] - population.xs[0]) if len(population.xs) > 1 else 1.0
+    return Affine(cell, 0.0, west, 0.0, -cell, north)
+
+
+def _quantile_rule(quantile: float) -> str:
+    return "median" if quantile == 0.5 else f"{100 * quantile:g}th percentile"
+
+
+def _rule_words(value: str, rule: str) -> str:
+    if rule == "fixed":
+        return value
+    return f"{value} ({rule} of the mapped cells)"
+
+
+def _colour(scale: color_ramps.ColorScale, level: float) -> str:
+    rgba = color_ramps.colourize(np.array([level]), scale)[0]
+    return "#{:02x}{:02x}{:02x}".format(*(int(part) for part in rgba[:3]))
+
+
+def surface_contours(population: PopulationZonation, surface: Surface) -> list[ZonationContour]:
+    """A mapped surface's contours between its cell centres: a P50 at the processing
+    standard's quantiles of its own mapped cells (contoured in log10, as it is drawn), an
+    exceedance probability at the standard's probabilities."""
+
+    standard = between_centres.display_standard().zonation
+    quantity = surface.quantity
+    transform = grid_transform(population)
+    found = []
+    if surface.method == "normal_score":
+        values = np.flipud(surface.layers["p50"])
+        mapped = values[np.isfinite(values) & (values > 0)]
+        if not mapped.size:
+            return []
+        scale = value_scale(quantity, surface, population.points)
+        for quantile in standard.cell_quantiles:
+            level = float(np.quantile(mapped, quantile))
+            for item in between_centres.contour_lines(values, transform, [level], log=True):
+                rule = _quantile_rule(quantile)
+                found.append(
+                    ZonationContour(
+                        quantity.name, "p50", rule, level,
+                        _rule_words(f"P50 {map_sheets.format_value(level)}", rule),
+                        _colour(scale, level), item.geometry,
+                    )
+                )  # fmt: skip
+    elif surface.method == "indicator":
+        values = np.flipud(surface.layers["probability"])
+        scale = color_ramps.resolve_scale(layer_style(quantity, "probability"), values)
+        for item in between_centres.contour_lines(values, transform, standard.probability_levels):
+            found.append(
+                ZonationContour(
+                    quantity.name, "probability", f"probability {item.level:g}", item.level,
+                    f"probability {item.level:g}", _colour(scale, item.level), item.geometry,
+                )
+            )  # fmt: skip
+    return found
+
+
+def index_contours(population: PopulationZonation) -> list[ZonationContour]:
+    """A population's proximity index contoured between its cell centres: at the processing
+    standard's fixed levels (0, neither proximal nor distal) and at the standard's quantiles of
+    its mapped cells that lie above them."""
+
+    standard = between_centres.display_standard().zonation
+    values = np.flipud(population.index)
+    mapped = values[np.isfinite(values)]
+    if not mapped.size:
+        return []
+    scale = index_scale(population)
+    levels = [(float(level), "fixed") for level in standard.index_levels]
+    top = max(level for level, _ in levels)
+    levels += [
+        (float(np.quantile(mapped, quantile)), _quantile_rule(quantile))
+        for quantile in standard.cell_quantiles
+        if float(np.quantile(mapped, quantile)) > top
+    ]
+    found = []
+    for level, rule in levels:
+        for item in between_centres.contour_lines(values, grid_transform(population), [level]):
+            words = (
+                f"{level:g} (neither proximal nor distal)"
+                if rule == "fixed" and level == 0
+                else _rule_words(map_sheets.format_value(level), rule)
+            )
+            found.append(
+                ZonationContour(
+                    "proximity_index", "proximity_index", rule if rule != "fixed" else f"{level:g}",
+                    level, words, _colour(scale, level), item.geometry,
+                )
+            )  # fmt: skip
+    return found
+
+
+def contour_table(population: PopulationZonation, surfaces: Sequence[Surface], epsg: int):
+    """A population's contours (each mapped surface's and its proximity index's) as one
+    GeoPackage table and its QGIS style, each line in its surface's colour at its level;
+    ``(None, None)`` where it has none."""
+
+    import geopandas as gpd
+
+    from mining_pipeline.products import qgis_project
+
+    contours = [line for surface in surfaces for line in surface_contours(population, surface)]
+    if population.index.size and np.isfinite(population.index).any():
+        contours += index_contours(population)
+    if not contours:
+        return None, None
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        [
+            {
+                "population": population.id,
+                "quantity": line.quantity,
+                "layer": line.layer,
+                "rule": line.rule,
+                "level": line.level,
+                "label": line.label,
+                "key": line.key,
+                "geometry": line.geometry,
+            }
+            for line in contours
+        ],
+        geometry="geometry",
+        crs=f"EPSG:{epsg}",
+    )
+    style = qgis_project.categorized_qml(
+        "key",
+        [
+            (line.key, f"{line.quantity.replace('_', ' ')}: {line.label}",
+             qgis_project.line_symbol(qgis_project.qgis_rgba(line.colour), 0.45))
+            for line in {line.key: line for line in contours}.values()
+        ],
+        geometry_type=1,
+    )  # fmt: skip
+    return frame, style
+
+
+def draw_contours(axes, contours: Sequence[ZonationContour], frame) -> list:
+    """Draw ``contours`` over a map, each in its colour over a dark edge and labelled with its
+    value; returns the legend entries."""
+
+    handles = []
+    seen = set()
+    # Each quantity's highest level is drawn the heavier, its lower levels lighter.
+    highest = {}
+    for line in contours:
+        highest[line.quantity] = max(highest.get(line.quantity, line.level), line.level)
+    for line in contours:
+        width = 1.4 if line.level == highest[line.quantity] else 1.0
+        map_sheets.draw_lines(axes, line.geometry, colour=line.colour, width=width, halo="#202020")
+        map_sheets.label_lines(
+            axes, line.geometry, map_sheets.format_value(line.level), colour="#202020",
+            frame=frame,
+        )  # fmt: skip
+        if line.key not in seen:
+            seen.add(line.key)
+            handles.append(map_sheets.line_handle(line.colour, width, line.label, halo="#202020"))
+    return handles
 
 
 @dataclass(frozen=True)
@@ -303,20 +522,18 @@ def quantity_figure(
     scale = value_scale(quantity, surface, points)
     record: dict[str, Any] = {"quantity": quantity.name, "status": surface.status}
     if surface.method == "normal_score":
-        map_sheets.draw_cells(
-            axes, color_ramps.colourize(np.flipud(surface.layers["p50"]), scale), extent, zorder=1
-        )
+        map_sheets.draw_surface(axes, np.flipud(surface.layers["p50"]), extent, scale)
     elif surface.method == "indicator":
         probability = color_ramps.resolve_scale(
             layer_style(quantity, "probability"), surface.layers["probability"]
         )
-        map_sheets.draw_cells(
-            axes,
-            color_ramps.colourize(np.flipud(surface.layers["probability"]), probability),
-            extent,
-            zorder=1,
-        )
+        map_sheets.draw_surface(axes, np.flipud(surface.layers["probability"]), extent, probability)
         record["probability_scale"] = probability.as_dict() | {"palette_stops": None}
+    lines = surface_contours(population, surface)
+    contour_handles = draw_contours(axes, lines, (*axes.get_xlim(), *axes.get_ylim()))
+    record["contours"] = [
+        {"rule": line.rule, "level": line.level, "label": line.label} for line in lines
+    ]
     reach = mapped_outline(surface.informed, population.xs, population.ys)
     if reach is not None:
         map_sheets.draw_outline(axes, map_sheets.exterior(reach), colour=REACH_COLOUR, width=0.9)
@@ -343,7 +560,11 @@ def quantity_figure(
         f"lower bounds {counts['lower']}, upper bounds {counts['upper']}."
     )
     map_sheets.wrapped(figure, [stats], x=0.60, y=0.715, width=80, bottom=0.66, size=7)
-    _legend_and_notes(figure, layout, reach, notes({"counts": counts}))
+    _legend_and_notes(
+        figure, layout, reach,
+        [*notes({"counts": counts}), between_centres_note(population, scale)],
+        extra=contour_handles,
+    )  # fmt: skip
     record.update(
         {"population": population.id, "color_scale": scale.as_dict() | {"palette_stops": None}}
     )
@@ -363,11 +584,11 @@ def uncertainty_figure(
     layout.heading(figure, population.label, f"{quantity.label}: relative kriging variance")
     axes = _map(layout, figure, (0.05, 0.09, 0.50, 0.80), population_frame(population), True)
     scale = uncertainty_scale(quantity, surface)
-    map_sheets.draw_cells(
+    map_sheets.draw_surface(
         axes,
-        color_ramps.colourize(np.flipud(surface.layers["relative_variance"]), scale),
+        np.flipud(surface.layers["relative_variance"]),
         grid_extent(population.xs, population.ys),
-        zorder=1,
+        scale,
     )
     reach = mapped_outline(surface.informed, population.xs, population.ys)
     if reach is not None:
@@ -379,7 +600,10 @@ def uncertainty_figure(
         title="Kriging variance over the sill: 0 where the samples fix the value, 1 at the sill",
         horizontal=True,
     )  # fmt: skip
-    _legend_and_notes(figure, layout, reach, notes({}))
+    _legend_and_notes(
+        figure, layout, reach,
+        [*notes({}), between_centres_note(population, scale)],
+    )  # fmt: skip
     record = {
         "quantity": quantity.name,
         "population": population.id,
@@ -389,15 +613,19 @@ def uncertainty_figure(
     return figure, record
 
 
-def _legend_and_notes(figure, layout: Layout, reach, notes: list[str]) -> None:
-    """The overlays' legend and the notes, in the column beside a quantity's map."""
+def _legend_and_notes(figure, layout: Layout, reach, notes: list[str], extra=()) -> None:
+    """The overlays' legend (with any ``extra`` entries) and the notes, in the column beside a
+    quantity's map."""
 
     legend = figure.legend(
-        handles=legend_handles(
-            surface=reach is not None,
-            traces=layout.overlays["traces"],
-            trenches=bool(len(layout.overlays["trench_lines"])),
-        ),
+        handles=[
+            *legend_handles(
+                surface=reach is not None,
+                traces=layout.overlays["traces"],
+                trenches=bool(len(layout.overlays["trench_lines"])),
+            ),
+            *extra,
+        ],
         loc="upper left", bbox_to_anchor=(0.595, 0.645), fontsize=6.5, frameon=False,
     )  # fmt: skip
     figure.canvas.draw()
@@ -437,9 +665,9 @@ def index_figure(
     axes = _map(layout, figure, (0.05, 0.09, 0.50, 0.80), frame, True)
     scale = index_scale(population)
     extent = grid_extent(population.xs, population.ys)
-    map_sheets.draw_cells(
-        axes, color_ramps.colourize(np.flipud(population.index), scale), extent, zorder=1
-    )
+    map_sheets.draw_surface(axes, np.flipud(population.index), extent, scale)
+    lines = index_contours(population)
+    handles = draw_contours(axes, lines, (*axes.get_xlim(), *axes.get_ylim()))
     draw_overlays(axes, **layout.overlays)
     vectors = population.vectors
     if len(vectors):
@@ -461,13 +689,24 @@ def index_figure(
         title="Proximity index (mean signed normal score; positive reads proximal)",
         horizontal=True,
     )  # fmt: skip
+    key = figure.legend(
+        handles=handles, loc="upper left", bbox_to_anchor=(0.595, 0.79), fontsize=6.5,
+        frameon=False, title="Contours", title_fontsize=7, alignment="left",
+    )  # fmt: skip
+    figure.canvas.draw()
+    below = key.get_window_extent().transformed(figure.transFigure.inverted()).y0
     map_sheets.wrapped(
-        figure, notes({"highs": highs}), x=0.60, y=0.76, width=84, bottom=0.07, size=7.2
-    )
+        figure,
+        [*notes({"highs": highs}), between_centres_note(population, scale)],
+        x=0.60, y=min(0.76, below - 0.02), width=84, bottom=0.07, size=7.2,
+    )  # fmt: skip
     return figure, {
         "population": population.id,
         "quantity": "proximity_index",
         "color_scale": scale.as_dict() | {"palette_stops": None},
+        "contours": [
+            {"rule": line.rule, "level": line.level, "label": line.label} for line in lines
+        ],
     }
 
 

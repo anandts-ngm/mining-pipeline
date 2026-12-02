@@ -1442,7 +1442,7 @@ def test_a_zonation_run_lies_on_the_ground_in_its_package_colours(tmp_path):
     from mining_pipeline.engine.workflows.interpretation_scene import execute
     from mining_pipeline.products import color_ramps, zonation_sheets
     from mining_pipeline.products.geochemistry_zonation import read_zonation_run
-    from mining_pipeline.products.scene_imagery import zonation_drapes
+    from mining_pipeline.products.scene_imagery import zonation_drapes, zonation_outlines
     from tests.helpers.zonation import zonation_run
 
     run = zonation_run(tmp_path / "zonation")
@@ -1460,11 +1460,28 @@ def test_a_zonation_run_lies_on_the_ground_in_its_package_colours(tmp_path):
     assert np.array_equal(_image(drapes[0]), expected)
     assert (expected[..., 3] == 0).any()
     assert drapes[1]["legend"]["normalization"] == "log"
-    # Each surface is drawn at the run's own grid.
+    # Each surface's image holds the run's own grid, a pixel a cell, and is drawn between the
+    # cells' centres (the owner's decision of 2 December 2026).
     assert drapes[0]["pixels"] == list(expected.shape[1::-1])
-    assert drapes[0]["interpolation"] == "nearest" and not drapes[0]["classes"]
-    assert drapes[0]["image_kind"] == "data"
+    assert drapes[0]["interpolation"] == "linear" and not drapes[0]["classes"]
+    assert drapes[0]["image_kind"] == "surface"
+    assert "Drawn between the cell centres" in drapes[0]["legend"]["note"]
+    # The package's contours lie on the ground as outlines, hidden when the page opens.
+    outlines = zonation_outlines(run, "zon-r1")
+    assert [layer["name"] for layer in outlines] == [
+        "Soil, Vanta: proximity index, contours",
+        "Soil, Vanta: Cu/Zn P50, contours",
+        "Soil, Vanta: Zn/Pb P50, contours",
+    ]
+    assert not any(layer["visible_default"] for layer in outlines)
+    index = [line.key for line in zonation_sheets.index_contours(population)]
+    assert [item["key"] for item in outlines[0]["classes"]] == list(dict.fromkeys(index))
+    assert outlines[1]["classes"][0]["label"].endswith("(median of the mapped cells)")
     facts = execute(_spec(tmp_path), tmp_path / "out", zonation_run=run)
+    assert {
+        "Soil, Vanta: proximity index, contours",
+        "Soil, Vanta: Cu/Zn P50, contours",
+    } <= set(facts["layers"]["overlays"])
     assert facts["runs"]["zonation"] == "zonation_run"
     assert "Soil, Vanta: proximity index" in facts["layers"]["drapes"]
     (image,) = (

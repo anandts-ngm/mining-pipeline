@@ -5,6 +5,7 @@ drilled holes it did not see."""
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 from pathlib import Path
@@ -475,6 +476,66 @@ def test_the_maps_rasters_coverage_and_drilled_test_are_written(mapped):
     index = json.loads((package / f"{STEM}_Index.json").read_text(encoding="utf-8"))
     titles = {layer["title"] for layer in index["qgis_project"]["layers"]}
     assert "Families observing each cell" in titles and "Model ranked first" in titles
+
+
+def test_the_maps_are_contoured_between_cell_centres_and_the_cells_stay_the_values(mapped):
+    """Beside the cell rasters, the GeoPackage holds each deposit model's contours (its Bayes
+    factor against barren ground at Kass and Raftery's bounds and its relative weight at the
+    standard's levels) and where each model ranks first, every table styled; no line enters a
+    cell the run left unmapped, the areas do not overlap, and the rasters hold the run's cells."""
+
+    import rasterio
+    import shapely
+    from rasterio.features import shapes
+    from shapely.geometry import shape
+
+    from mining_pipeline.products import between_centres
+    from mining_pipeline.products.deposit_maps import REGIONS_LAYER
+
+    _result, out = mapped
+    package = out / "package"
+    gpkg = package / f"{STEM}.gpkg"
+    summary = json.loads((out / "Deposit_Maps.json").read_text(encoding="utf-8"))
+    tables = set(gpd.list_layers(gpkg).name)
+    deposit = [m for m in summary["rasters"] if m not in ("coverage", "barren_lithology")]
+    contoured = {f"contours_{model}" for model in deposit} & tables
+    assert contoured and REGIONS_LAYER in tables
+    styled = set(gpd.read_file(gpkg, layer="layer_styles").f_table_name)
+    assert contoured | {REGIONS_LAYER} <= styled
+    standard = between_centres.display_standard().deposit_maps
+    for table in contoured:
+        model = table.removeprefix("contours_")
+        lines = gpd.read_file(gpkg, layer=table)
+        factors = lines[lines.quantity == "against_barren"].level
+        weights = lines[lines.quantity == "weight"].level
+        assert set(factors) <= set(standard.factor_levels)
+        assert set(weights) <= set(standard.weight_levels)
+        with rasterio.open(out / summary["rasters"][model]["against_barren"]["path"]) as source:
+            mapped_cells = np.isfinite(source.read(1))
+            transform = source.transform
+        area = shapely.union_all(
+            [shape(g) for g, v in shapes(mapped_cells.astype("uint8"), transform=transform) if v]
+        )
+        assert area.buffer(1e-6).contains(lines.union_all())
+    regions = gpd.read_file(gpkg, layer=REGIONS_LAYER)
+    assert set(regions.model) <= set(summary["rasters"]) and "barren_lithology" in set(
+        regions.model
+    )
+    for a, b in itertools.combinations(regions.geometry, 2):
+        assert shapely.intersection(a, b).area < 1.0
+    # The rasters keep the cells, exactly as the run scored them.
+    cells = pd.read_parquet(out / "Deposit_Maps_Cells.parquet")
+    with rasterio.open(out / summary["rasters"][deposit[0]]["against_others"]["path"]) as source:
+        rows, columns = rasterio.transform.rowcol(source.transform, cells.easting, cells.northing)
+        drawn = source.read(1)[np.asarray(rows), np.asarray(columns)]
+    assert drawn == pytest.approx(cells[f"against_others:{deposit[0]}"].to_numpy(), nan_ok=True)
+    facts = summary["between_centres"]
+    assert facts["factor_levels"] == list(standard.factor_levels)
+    assert facts["weight_levels"] == list(standard.weight_levels)
+    assert "Drawn between cell centres" in facts["note"]
+    index = json.loads((package / f"{STEM}_Index.json").read_text(encoding="utf-8"))
+    titles = {layer["title"] for layer in index["qgis_project"]["layers"]}
+    assert "Model ranked first, between cell centres" in titles
 
 
 def test_the_licence_project_files_the_maps_under_targeting(mapped):

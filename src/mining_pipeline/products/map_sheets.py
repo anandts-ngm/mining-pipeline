@@ -28,15 +28,20 @@ __all__ = [
     "Ground",
     "Relief",
     "cell_pixels",
+    "draw_areas",
     "draw_cells",
+    "draw_lines",
     "draw_outline",
     "draw_relief",
+    "draw_surface",
     "exterior",
     "footer",
     "format_value",
     "frame_hillshade",
     "graticule",
     "hillshade",
+    "label_lines",
+    "line_handle",
     "new_sheet",
     "north_arrow",
     "plain_log_ticks",
@@ -332,6 +337,213 @@ def draw_cells(
     return axes.imshow(
         image, extent=extent, origin=origin, interpolation=kind.sheet_interpolation, **style
     )
+
+
+def draw_surface(
+    axes,
+    values,
+    extent,
+    colour_scale: color_ramps.ColorScale,
+    *,
+    frame=None,
+    zorder: float = 1.0,
+    alpha: float | None = None,
+):
+    """Draw the grid ``values`` (row 0 the northern) over ``extent`` (west, east, south, north)
+    between its cell centres, coloured on ``colour_scale``: a surface (``ImageKind.SURFACE``,
+    the owner's exception of 2 December 2026, ``between_centres``).
+
+    Only the cells within ``frame`` (west, east, south, north, what the map shows; by default
+    the axes' limits) and a cell around it are drawn, each split into squares about one page pixel across
+    (:func:`cell_pixels`, at most the processing standard's ``subdivision_max`` to a side), each
+    square interpolated between the centres around it (``between_centres.fine``; a logarithmic
+    scale in its log10). The PDF holds the image at those squares, the PNG takes each pixel from
+    the square beneath it. Returns the image, or ``None`` where no cell lies in the frame.
+    """
+
+    from mining_pipeline.products import between_centres
+
+    values = np.asarray(values, dtype=float)
+    if frame is None:
+        frame = (*axes.get_xlim(), *axes.get_ylim())
+    rows, columns = values.shape
+    west, east, south, north = (float(value) for value in extent)
+    width, height = (east - west) / columns, (north - south) / rows
+    first_column = max(0, math.floor((frame[0] - west) / width) - 1)
+    last_column = min(columns, math.ceil((frame[1] - west) / width) + 1)
+    first_row = max(0, math.floor((north - frame[3]) / height) - 1)
+    last_row = min(rows, math.ceil((north - frame[2]) / height) + 1)
+    if first_column >= last_column or first_row >= last_row:
+        return None
+    shown = values[first_row:last_row, first_column:last_column]
+    figure = axes.figure
+    box = axes.get_position()
+    pixels = cell_pixels(
+        (box.x0, box.y0, box.width, box.height),
+        frame,
+        min(width, height),
+        size=tuple(figure.get_size_inches()),
+        dpi=float(figure.dpi),
+    )
+    limit = between_centres.display_standard().subdivision_max
+    factor = int(min(limit, max(1, math.ceil(pixels - 1e-9))))
+    drawn = between_centres.fine(shown, factor, log=colour_scale.normalization == "log")
+    return axes.imshow(
+        color_ramps.colourize(drawn, colour_scale),
+        extent=(
+            west + first_column * width,
+            west + last_column * width,
+            north - last_row * height,
+            north - first_row * height,
+        ),
+        origin="upper",
+        interpolation=ImageKind.SURFACE.sheet_interpolation,
+        zorder=zorder,
+        alpha=alpha,
+    )
+
+
+def draw_lines(
+    axes,
+    geometry,
+    *,
+    colour,
+    width: float,
+    halo: str | None = None,
+    halo_width: float = 0.6,
+    dashes=None,
+    zorder: float = 3.5,
+) -> None:
+    """Draw the lines of ``geometry`` (a (Multi)LineString, a polygon's rings), each over a
+    ``halo`` ``halo_width`` points wider where one is given, so a line keeps its colour over
+    any ground."""
+
+    from matplotlib import patheffects
+    from matplotlib.collections import LineCollection
+
+    paths = [np.asarray(part.coords)[:, :2] for part in _line_parts(geometry)]
+    if not paths:
+        return
+    lines = LineCollection(
+        paths, colors=[colour], linewidths=width, zorder=zorder, capstyle="round",
+        joinstyle="round",
+    )  # fmt: skip
+    if dashes is not None:
+        lines.set_linestyle((0, tuple(dashes)))
+    if halo is not None:
+        lines.set_path_effects(
+            [
+                patheffects.Stroke(linewidth=width + halo_width, foreground=halo),
+                patheffects.Normal(),
+            ]
+        )
+    axes.add_collection(lines)
+
+
+def line_handle(
+    colour,
+    width: float,
+    label: str,
+    *,
+    halo: str | None = None,
+    halo_width: float = 0.6,
+    dashes=None,
+):
+    """A legend entry drawn as :func:`draw_lines` draws its lines."""
+
+    from matplotlib import patheffects
+    from matplotlib.lines import Line2D
+
+    handle = Line2D([], [], color=colour, lw=width, label=label)
+    if dashes is not None:
+        handle.set_dashes(dashes)
+    if halo is not None:
+        handle.set_path_effects(
+            [
+                patheffects.Stroke(linewidth=width + halo_width, foreground=halo),
+                patheffects.Normal(),
+            ]
+        )
+    return handle
+
+
+def label_lines(
+    axes,
+    geometry,
+    text: str,
+    *,
+    colour,
+    frame,
+    size: float = 6.0,
+    most: int = 2,
+    zorder: float = 3.6,
+) -> int:
+    """Write ``text`` along the longest parts of ``geometry`` inside ``frame`` (at most
+    ``most``, each at least a twentieth of the frame's width long), at each part's middle and
+    turned along it, on a pale ground. Returns how many labels were written."""
+
+    from shapely.geometry import box
+
+    window = box(frame[0], frame[2], frame[1], frame[3])
+    least = (frame[1] - frame[0]) / 20.0
+    parts = sorted(
+        (part for part in _line_parts(geometry.intersection(window)) if part.length >= least),
+        key=lambda part: -part.length,
+    )[:most]
+    for part in parts:
+        middle = part.interpolate(0.5, normalized=True)
+        ahead = part.interpolate(min(part.length, part.project(middle) + least / 4))
+        behind = part.interpolate(max(0.0, part.project(middle) - least / 4))
+        angle = math.degrees(math.atan2(ahead.y - behind.y, ahead.x - behind.x))
+        if angle > 90:
+            angle -= 180
+        elif angle < -90:
+            angle += 180
+        axes.text(
+            middle.x, middle.y, text, fontsize=size, color=colour, rotation=angle,
+            rotation_mode="anchor", ha="center", va="center", zorder=zorder,
+            bbox={"boxstyle": "round,pad=0.12", "facecolor": "white", "edgecolor": "none",
+                  "alpha": 0.75},
+        )  # fmt: skip
+    return len(parts)
+
+
+def draw_areas(axes, geometry, *, colour, edge, width: float = 0.4, alpha=None, zorder=1.0):
+    """Fill the polygons of ``geometry`` in ``colour``, edged in ``edge``."""
+
+    from shapely.geometry import MultiPolygon, Polygon
+    from shapely.plotting import patch_from_polygon
+
+    parts = (
+        [geometry]
+        if isinstance(geometry, Polygon)
+        else list(geometry.geoms)
+        if isinstance(geometry, MultiPolygon)
+        else [part for part in getattr(geometry, "geoms", []) if isinstance(part, Polygon)]
+    )
+    for part in parts:
+        if part.is_empty:
+            continue
+        axes.add_patch(
+            patch_from_polygon(
+                part, facecolor=colour, edgecolor=edge, linewidth=width, alpha=alpha,
+                zorder=zorder,
+            )
+        )  # fmt: skip
+
+
+def _line_parts(geometry) -> list:
+    """The line strings of ``geometry``: its own, its parts' or its polygons' rings."""
+
+    from shapely.geometry import LinearRing, LineString, Polygon
+
+    if geometry is None or geometry.is_empty:
+        return []
+    if isinstance(geometry, LineString | LinearRing):
+        return [LineString(geometry.coords)]
+    if isinstance(geometry, Polygon):
+        return [LineString(ring.coords) for ring in (geometry.exterior, *geometry.interiors)]
+    return [line for part in getattr(geometry, "geoms", []) for line in _line_parts(part)]
 
 
 @dataclass(frozen=True)

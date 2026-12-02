@@ -29,7 +29,13 @@ from mining_pipeline.core.geochemistry.zonation import (
     Surface,
     SurfaceSettings,
 )
-from mining_pipeline.products import color_ramps, map_sheets, package_outputs, sheet_package
+from mining_pipeline.products import (
+    between_centres,
+    color_ramps,
+    map_sheets,
+    package_outputs,
+    sheet_package,
+)
 from mining_pipeline.products import zonation_sheets as drawing
 from mining_pipeline.products.drill_style import campaign_qml
 
@@ -829,8 +835,9 @@ def zonation_layers(
     run: ZonationRun, epsg: int
 ) -> tuple[list[package_outputs.Layer], list[package_outputs.View]]:
     """The vectors the section's sheets draw, each with the style of its sheet: each mapped
-    quantity's samples, each index's arrows and highs, the hole medians, the hole traces, the
-    trench lines and the affinity points."""
+    quantity's samples, each population's contours drawn between the cell centres, each index's
+    arrows and highs, the hole medians, the hole traces, the trench lines and the affinity
+    points."""
 
     import geopandas as gpd
     from shapely.geometry import LineString
@@ -886,6 +893,22 @@ def zonation_layers(
                 visible=False,
             )  # fmt: skip
         )
+    for population in run.populations:
+        # The lines the sheets draw between the cell centres (zonation_sheets.contour_table).
+        surfaces = [s for p, s in run.mapped if p is population]
+        frame, style = drawing.contour_table(population, surfaces, epsg)
+        if frame is not None:
+            layers.append(
+                package_outputs.Layer(
+                    name=f"zonation_contours_{sheet_package.safe_name(population.id, 'population')}",
+                    frame=frame,
+                    title=f"{population.label}: contours between cell centres",
+                    group=GROUP,
+                    style=style,
+                    visible=False,
+                    tip="[% label %]",
+                )
+            )
     for population in run.indexed():
         key = sheet_package.safe_name(population.id, "population")
         vectors = population.vectors
@@ -1070,13 +1093,46 @@ def methods(run: ZonationRun) -> tuple[str, ...]:
             if len(run.affinity)
             else ()
         ),
+        "Drawn between cell centres (the owner's decision of 2 December 2026): a surface is "
+        "kriged on cells a quarter of the station spacing, finer than the samples resolve, so "
+        "each map is drawn interpolated bilinearly between its cell centres (a P50 in log10) and "
+        "contoured there by marching squares, no line entering an unmapped cell: a P50 at the "
+        + _levels_words(between_centres.display_standard().zonation.cell_quantiles)
+        + " of its own mapped cells, a probability at "
+        + ", ".join(
+            f"{level:g}" for level in between_centres.display_standard().zonation.probability_levels
+        )
+        + ", the proximity index at "
+        + ", ".join(
+            f"{level:g}" for level in between_centres.display_standard().zonation.index_levels
+        )
+        + " and at those quantiles above it. A display only: the rasters keep the cells, the "
+        "values every number is read from.",
         "The zonation's grids lie in rasters/ and its "
         + (
-            "samples, arrows, highs, hole medians, hole traces and affinity points"
+            "samples, contours, arrows, highs, hole medians, hole traces and affinity points"
             if len(run.drilled)
-            else "samples, arrows and highs"
+            else "samples, contours, arrows and highs"
         )
         + " in the GeoPackage, all in the QGIS group Zonation on the colours of the sheets.",
+    )
+
+
+def _levels_words(quantiles) -> str:
+    words = [
+        "median" if quantile == 0.5 else f"{100 * quantile:g}th percentile"
+        for quantile in quantiles
+    ]
+    return " and ".join(words)
+
+
+def zonation_sheets_note() -> str:
+    """What the facts say of the maps drawn between their cell centres."""
+
+    return (
+        "Drawn between cell centres (the owner's decision of 2 December 2026): every zonation "
+        "map interpolated bilinearly between its cell centres and contoured there at the "
+        "processing standard's levels; a display only, the cells are the values."
     )
 
 
@@ -1090,6 +1146,11 @@ def zonation_facts(run: ZonationRun) -> dict[str, Any]:
             for population in run.populations
         },
         "indexed": [population.id for population in run.indexed()],
+        "between_centres": {
+            "rule": between_centres.display_standard().interpolation,
+            "note": zonation_sheets_note(),
+            **between_centres.display_standard().zonation.model_dump(),
+        },
         "holes": int(run.drilled.hole_id.nunique()) if len(run.drilled) else 0,
         "affinity_holes": sorted((run.summary.get("affinity") or {}).get("by_hole") or {}),
     }
