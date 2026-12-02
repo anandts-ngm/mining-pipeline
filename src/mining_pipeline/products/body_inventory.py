@@ -1,7 +1,9 @@
 """The body inventory product: one table, one GeoPackage, one manifest and the report sheets.
 
 ``Body_Inventory.csv`` has one row per body with every geometric quantity as its base value and
-the lowest and highest value over the variants, the plane of a tabular body, the relation to
+the lowest and highest value over the variants (a 3-D body's volume among them, with its cells
+and their size: the geophysical anomaly's on the model's cells, as
+``core.interpretation.body_dimensions`` measures it), the plane of a tabular body, the relation to
 the other method, the rock-class shares, the deposit-model posterior and the elements crossing
 their fences nearby. ``Body_Inventory.gpkg`` carries the same rows on the 3-D bodies' plan
 footprints (``volume_bodies``) and the 2.5-D zones' plan traces (``section_zones``), with every
@@ -13,7 +15,7 @@ region. ``Body_Inventory.json`` holds everything with its basis, and
 selects (``sheet`` in the table and the manifest says why), for the run report. Every other
 body is in the table, the GeoPackage and the cells alone.
 
-Nothing written here multiplies a body by a density or a grade.
+Nothing written here multiplies a body by a density or a grade (``NO_RESOURCE_STATEMENT``).
 """
 
 from __future__ import annotations
@@ -112,6 +114,9 @@ def inventory_row(item: Mapping[str, Any], hypothesis_keys: Sequence[str]) -> di
         "plane_spread_deg_p50": _number(attitude.get("plane_spread_deg_p50")),
         "plane_spread_deg_p90": _number(attitude.get("plane_spread_deg_p90")),
         "attitude_basis": attitude.get("basis"),
+        # A 2.5-D zone has no volume (``target_geometry.SECTION_BLIND``), so no cells are counted.
+        "cells": record.get("cell_count") if body.kind == "3-D volume" else None,
+        "cell_m": _number(body.cell) if body.kind == "3-D volume" else None,
     }
     for name, span in body.ranges.items():
         row[name] = _number(span.get("base"))
@@ -428,7 +433,9 @@ def _facts(item: Mapping[str, Any], document: Mapping[str, Any]) -> list[str]:
             f"Depth to top {_span_text(ranges.get('depth_to_top_m'))}; depth to bottom "
             f"{_span_text(ranges.get('depth_to_bottom_m'))}; length {_span_text(ranges.get('length_m'))}; "
             f"width {_span_text(ranges.get('width_m'))}; plan area "
-            f"{_span_text(ranges.get('plan_area_m2'), 'm2')}."
+            f"{_span_text(ranges.get('plan_area_m2'), 'm2')}; volume "
+            f"{_span_text(ranges.get('volume_m3'), 'm3')}, the anomaly's on the model's cells, "
+            "not an orebody's."
         )
         if attitude.get("shape") == "tabular":
             facts.append(
