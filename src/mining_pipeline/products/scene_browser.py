@@ -45,6 +45,7 @@ VIEWER_SCRIPTS = (
     "scene_search.js",
     "scene_link.js",
     "scene_hover.js",
+    "scene_legend.js",
     "scene_page.js",
 )
 
@@ -74,6 +75,7 @@ PROVENANCE_ASSETS = (
     "viewer/scene_search.js",
     "viewer/scene_link.js",
     "viewer/scene_hover.js",
+    "viewer/scene_legend.js",
     "viewer/scene_page.js",
     "viewer/NOTICE-blueprint.txt",
     "viewer/LICENSE-blueprint.txt",
@@ -480,6 +482,10 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #legend table.classes{border-collapse:collapse;margin:4px 0}#legend table.classes th,#legend table.classes td{padding:1px 6px 1px 0;text-align:left;font-weight:400;vertical-align:top}
 #legend table.classes td{white-space:nowrap}#legend table.classes td:nth-child(n+3),#legend table.classes th:nth-child(n+3){text-align:right}#legend table.classes th{color:var(--muted);font-size:var(--fs-note)}
 #legend .entry.ghost{opacity:.45}
+#legend .legend-item{margin:0 -6px;padding:0 6px 3px;border-radius:var(--radius);cursor:pointer}
+#legend .legend-item:hover{background:var(--item-hover)}#legend .legend-item:focus-visible{outline-offset:-2px}
+#legend .legend-item.off>.entry{opacity:.45}#legend .legend-item.off>.entry>b{text-decoration:line-through}
+#legend-actions{margin-top:8px}
 #compass{position:fixed;right:12px;bottom:calc(var(--status-h) + 12px);display:flex;flex-direction:column;align-items:flex-end;gap:4px;pointer-events:none;z-index:2;color:var(--text);font:var(--fs-note)/1.2 var(--font-ui);text-shadow:0 0 2px rgba(9,12,16,.95),0 0 5px rgba(9,12,16,.7)}
 #compass svg{width:44px;height:44px}
 #scale-bar{height:5px;border:1px solid var(--text);border-top:0;background:linear-gradient(to right,var(--text) 50%,transparent 50%);box-shadow:0 0 3px rgba(9,12,16,.8)}

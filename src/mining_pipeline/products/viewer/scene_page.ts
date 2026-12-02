@@ -1429,11 +1429,11 @@ function buildHud(){
  drillLogs.controls(document.getElementById('drill-log-controls')!,()=>{if(inspector)inspector.setIntervals(drillLogs.picks);updateLegend();draw();});
  areaSwitches();layerLoadStatus();fillRanges(hud);menuLists(hud);
 }
-function updateSurfaceLegend(){
+function updateSurfaceLegend(index=surfaceIndex){
  const panel=document.getElementById('surface-legend');if(!panel)return;panel.replaceChildren();
  // The heights the ground spans, which a label floating over the scene used to state.
  if(TER){const range=document.createElement('div');range.className='terrain-range';range.textContent=format('Terrain: {0}–{1} m elevation',TER.min.toFixed(0),TER.max.toFixed(0));panel.append(range);}
- const legend=S.surfaces?.[surfaceIndex]?.legend;if(!legend)return;
+ const legend=S.surfaces?.[index]?.legend;if(!legend)return;
  if(legend.kind==='classes'){(legend.classes||[]).forEach(c=>{if(!/^#[0-9a-f]{6}$/i.test(c.colour||''))return;const row=document.createElement('div'),swatch=document.createElement('span');swatch.className='sw';swatch.style.background=c.colour!;swatch.style.opacity=String(c.opacity??1);row.append(swatch,document.createTextNode(say(c.label||'')));panel.append(row);});
   if(legend.version){const policy=document.createElement('div');policy.textContent=format('Classes (colour standard {0})',legend.version);panel.append(policy);}
   if(legend.note){const note=document.createElement('div');note.textContent=say(legend.note);panel.append(note);}return;}
@@ -1441,7 +1441,7 @@ function updateSurfaceLegend(){
  if(colours.length>1){const bar=document.createElement('div');bar.className='ramp';bar.style.background='linear-gradient(to right,'+colours.join(',')+')';panel.append(bar);}
  const values=document.createElement('div');values.textContent=legend.kind==='rgb'?format('RGB source bands {0} | separate display stretches',legend.bands!.join(', ')):`${format('{0} to {1} {2}',Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:2}),Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:2}),say(legend.units||legend.unit||''))} · ${format('{0} scale',say(legend.normalization||'linear'))}${legend.center===0?` · ${say('centre 0')}`:''}`;values.className='range';panel.append(values);
  if(legend.palette){const policy=document.createElement('div');policy.textContent=legend.version?format('Palette: {0} (colour standard {1})',legend.palette,legend.version):format('Palette: {0}',legend.palette);panel.append(policy);}
- const surface=S.surfaces![surfaceIndex];if(legend.note||surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent=say('Source, bands and qualification');details.append(summary);if(legend.note){const note=document.createElement('div');note.textContent=say(legend.note);details.append(note);}if(surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const record=document.createElement('pre');record.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;font-size:10px';record.textContent=JSON.stringify({role:surface.role||'unrecorded',qualification:surface.qualification,dataset_manifest:surface.dataset_manifest,scientific_metadata:surface.scientific_metadata},null,2);details.append(record);}panel.append(details);}
+ const surface=S.surfaces![index];if(legend.note||surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent=say('Source, bands and qualification');details.append(summary);if(legend.note){const note=document.createElement('div');note.textContent=say(legend.note);details.append(note);}if(surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const record=document.createElement('pre');record.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;font-size:10px';record.textContent=JSON.stringify({role:surface.role||'unrecorded',qualification:surface.qualification,dataset_manifest:surface.dataset_manifest,scientific_metadata:surface.scientific_metadata},null,2);details.append(record);}panel.append(details);}
 }
 // What a proposed hole's colour and drawing mean, and the classes of the holes shown with their
 // counts, in words.
@@ -1455,29 +1455,60 @@ function tierLegend(shown: typeof holes){const tiers=new Set<string>(shown.map(o
 // of each colour shown.
 function crossingLegend(){const colours=[...new Set(crossings.filter(crossingShown).map(x=>x.c.colour))];if(!colours.length)return '';
  return `<div class="entry"><div>${colours.map(c=>`<span class="sw" style="background:${escapeHTML(c)}"></span>`).join('')}${escapeHTML(say("Hole interval inside a deposit body, in the body's colour"))}</div></div>`;}
-// One box for what every shown layer's colours mean.
-// The ground image's entry stays one element, so a reader holding it sees it follow the choice.
-function updateLegend(){const body=document.getElementById('legend-body');if(!body)return;let html='';
- if(!document.getElementById('surface-entry'))body.innerHTML='<div class="entry" id="surface-entry"><b id="surface-name"></b><div id="surface-legend"></div></div><div id="legend-layers"></div><div id="legend-empty" class="note"></div>';
- const sd=surfaceIndex>=0?S.surfaces![surfaceIndex]:null;document.getElementById('surface-entry')!.hidden=!sd;document.getElementById('surface-name')!.textContent=sd?say(sd.name):'';
+// The legend (SceneLegend): an entry for what each layer shown draws, in the layer tree's order
+// (proposed holes, deposit bodies, drilling, the magnetic, IP and coincidence models with their
+// ground images and sections, geochemistry, maps and remote sensing, areas and lines) and words.
+// A press on an entry hides its layers through the tree's ticks and keeps the entry, dimmed, to
+// show them again. The ground image's entry stays one element, so a reader holding it sees it
+// follow the choice.
+const LEGEND_PLACE: Record<string, number>={proposed:0,deposits:1,drilling:2,magnetics:3,ip:4,coincidence:5,certainty:6,geology:7,geochemistry:8,other:8,remote_sensing:9,maps:9,context:10};
+type LegendEntry={key: string; order: number; html: string; ticks?: string[]; own?: {off: ()=>void; on: ()=>void}};
+let legend: ReturnType<typeof SceneLegend.install> | null=null,surfaceEntry: HTMLElement | null=null,groundRemembered=-1;
+const legendOrder=(category: string,rank: number)=>(LEGEND_PLACE[category]??LEGEND_PLACE.other)*1e7+rank;
+// The ground image's list (Magnetics, IP or Maps and remote sensing) is where its entry stands.
+const DRAPE_PLACES: Record<string, string>={magnetics:'magnetics',ip:'ip','':'maps'};
+function updateLegend(){const body=document.getElementById('legend-body');if(!body)return;let prefix='';
+ if(!document.getElementById('legend-layers'))body.innerHTML='<div id="legend-actions" hidden></div><div class="note" id="legend-hint"></div><div id="legend-layers"></div><div id="legend-empty" class="note"></div>';
+ if(!surfaceEntry){surfaceEntry=document.createElement('div');surfaceEntry.className='entry';surfaceEntry.id='surface-entry';surfaceEntry.innerHTML='<b id="surface-name"></b><div id="surface-legend"></div>';}
+ const host=document.getElementById('legend-layers')!;
+ if(!legend)legend=SceneLegend.install({host,actions:document.getElementById('legend-actions')!,tick:selector=>hud.querySelector<HTMLInputElement>(selector),
+  batch:change=>{switchingArea=true;try{change();}finally{switchingArea=false;}draw();},refresh:updateLegend,say,format});
+ legend.prune();if(surfaceIndex>=0)legend.forget('ground');
+ const hidden=new Set(legend.hidden),held=(key: string,selector: string)=>!!legend!.remembered(key)?.includes(selector);
+ const entries: LegendEntry[]=[],title=(words: string)=>`<div class="entry"><b>${escapeHTML(words)}</b></div>`;
  syncCertainty();
- const rgb=(colour: Colour)=>colour.map(v=>Math.round(v*255));
+ const rgb=(colour: Colour)=>colour.map(v=>Math.round(v*255)),css=(colour: Colour)=>`rgb(${rgb(colour).join(',')})`;
+ // The ground image shown, or the one its entry hid, at the head of its list's place.
+ const groundIndex=surfaceIndex>=0?surfaceIndex:hidden.has('ground')?groundRemembered:-1,sd=groundIndex>=0?S.surfaces![groundIndex]:null;
+ if(sd)entries.push({key:'ground',order:legendOrder(DRAPE_PLACES[drapeList(groundIndex)]??'maps',0),html:'<div id="surface-slot"></div>',
+  own:{off:()=>{groundRemembered=surfaceIndex;const list=hud.querySelector<HTMLSelectElement>(`select[data-drape="${drapeList(surfaceIndex)}"]`);if(list){list.value='-1';list.dispatchEvent(new Event('change'));}},
+   on:()=>{if(groundRemembered<0)return;const list=hud.querySelector<HTMLSelectElement>(`select[data-drape="${drapeList(groundRemembered)}"]`);if(list){list.value=String(groundRemembered);list.dispatchEvent(new Event('change'));}}}});
+ // The proposed holes shown, all of them switched by their areas' ticks.
+ const proposedTicks=Object.keys(proposedAreaOn).map(area=>`input[data-proposed="${CSS.escape(area)}"]`);
+ const proposed=proposedLegend();if(proposed||hidden.has('proposed-holes'))entries.push({key:'proposed-holes',order:legendOrder('proposed',0),html:proposed||title(say('Proposed drill holes')),ticks:proposedTicks});
+ // The drilled holes, their logs and the stretches of them inside the deposit bodies.
+ const crossing=crossingLegend();if(crossing)entries.push({key:'crossings',order:legendOrder('drilling',0),html:crossing});
+ const holeTicks=AREAS.length?Object.keys(holeAreaOn).map(area=>`input[data-holes="${CSS.escape(area)}"]`):['#hol'],logs=drillLogs.legendHTML(showHoles&&!!holeBuf);
+ if(logs||hidden.has('holes'))entries.push({key:'holes',order:legendOrder('drilling',1),html:logs||title(say('Drill holes')),ticks:holeTicks});
  // A ghost is not drawn in its swatch's colour, so its entry is dimmed as it is.
- meshes.forEach((m,i)=>{if(!visible[i]||certaintyOf[i]>=0||isCoincidence(i)||isDeposit(i))return;const c=rgb(m.colour),bd=S.bodies[i];html+=`<div class="entry${ghostBody(i)?' ghost':''}"><span class="sw" style="background:${swatchBackground(c,!!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${bd.scope_area?` <small>${escapeHTML(say(bd.scope_area))}</small>`:''}</div>`;});
+ meshes.forEach((m,i)=>{const key=`body:${i}`;if(!(visible[i]||hidden.has(key))||certaintyOf[i]>=0||isCoincidence(i)||isDeposit(i))return;const bd=S.bodies[i];
+  entries.push({key,order:legendOrder(categoryOf(bd,'body'),1000+i),ticks:[`input[data-i="${i}"]`],
+   html:`<div class="entry${ghostBody(i)?' ghost':''}"><span class="sw" style="background:${swatchBackground(rgb(m.colour),!!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${bd.scope_area?` <small>${escapeHTML(say(bd.scope_area))}</small>`:''}</div>`});});
  // The coincidence volumes share one entry, and the certainty shown one more, in the colours of
  // the first shell it is shown for.
- const coincident=meshes.filter((_,i)=>visible[i]&&isCoincidence(i));
- if(coincident.length)html+=`<div class="entry"><span class="sw" style="background:rgb(${rgb(coincident[0].colour).join(',')})"></span>${escapeHTML(say('Magnetic and chargeable coincidence'))} (${coincident.length})<div><small>${escapeHTML(say('Drawn solid: lower Shell opacity, under Display, to see them inside the shells.'))}</small></div></div>`;
+ const coincident=meshes.map((m,i)=>({m,i})).filter(({i})=>isCoincidence(i)&&(visible[i]||held('coincidence',`input[data-i="${i}"]`)));
+ if(coincident.length)entries.push({key:'coincidence',order:legendOrder('coincidence',0),ticks:coincident.map(({i})=>`input[data-i="${i}"]`),
+  html:`<div class="entry"><span class="sw" style="background:${css(coincident[0].m.colour)}"></span>${escapeHTML(say('Magnetic and chargeable coincidence'))} (${coincident.length})<div><small>${escapeHTML(say('Drawn solid: lower Shell opacity, under Display, to see them inside the shells.'))}</small></div></div>`});
  // The deposit bodies shown share one entry in three groups: the deposit type, a row for each
  // leading deposit model among them in its colour; the evidence, a row for each band of white
  // glow; and the bodies whose run ranks barren ground first, drawn faint. Each body is named by
  // its label above it.
  const deposits=meshes.map((m,i)=>({m,i})).filter(({i})=>visible[i]&&isDeposit(i));
- if(deposits.length){const css=(colour: Colour)=>`rgb(${rgb(colour).join(',')})`,models=new Map<string, {colour: Colour; label: string; count: number}>(),bands=new Map<string, number>();let faint=0,faintGlowing=0;
+ if(deposits.length){const models=new Map<string, {colour: Colour; label: string; count: number}>(),bands=new Map<string, number>();let faint=0,faintGlowing=0;
   deposits.forEach(({m,i})=>{const deposit=S.bodies[i].deposit!,key=deposit.leading?.model||'',row=models.get(key)||{colour:m.colour,label:deposit.leading?.label||'no deposit model ranked',count:0};row.count++;models.set(key,row);
    const band=glowOf(i)>0?deposit.glow??deposit.evidence??'':'none';bands.set(band,(bands.get(band)||0)+1);if(faintBody(i)){faint++;if(glowOf(i)>0)faintGlowing++;}});
   const glowSwatch=(band: string)=>`<span class="sw${band==='none'?'':' glow'}" style="background:#3a3d42;--glow:rgba(${rgb(GLOW_RGB).join(',')},${band==='none'?0:GLOW[band]})"></span>`;
-  html+=`<div class="entry"><b>${escapeHTML(say('Deposit-hypothesis bodies'))} (${deposits.length})</b>`
+  entries.push({key:'deposits',order:legendOrder('deposits',0),ticks:deposits.map(({i})=>`input[data-i="${i}"]`),html:`<div class="entry"><b>${escapeHTML(say('Deposit-hypothesis bodies'))} (${deposits.length})</b>`
    +`<div class="grp">${escapeHTML(say('Deposit type (colour)'))}</div>`
    +[...models.values()].map(row=>`<div><span class="sw" style="background:${css(row.colour)}"></span>${escapeHTML(say(row.label))} (${row.count})</div>`).join('')
    +`<div class="grp">${escapeHTML(say('Evidence (white glow)'))}</div>`
@@ -1485,29 +1516,43 @@ function updateLegend(){const body=document.getElementById('legend-body');if(!bo
    +`<div><small>${escapeHTML(say("The white glow is the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995), whatever the colour."))}</small></div>`
    +(faint?`<div class="grp">${escapeHTML(say('Barren more likely (faint)'))}</div><div><span class="sw faint" style="background:${css(deposits.find(({i})=>faintBody(i))!.m.colour)}"></span>${escapeHTML(format('Barren ground ranked first, drawn faint: {0}, {1} of them glowing',faint,faintGlowing))}</div>`
     +`<div><small>${escapeHTML(say("Faint and glowing: second-tier candidates. Faint without glow: little in their favour. Draw the faint bodies solid, in the tree, shows them as the others."))}</small></div>`:'')
-   +`<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model and that model's relative weight; barren ground's weight first where the run ranks it first, the faint bodies' in smaller, dimmer letters, on hover or when picked. Drawn solid, the shells of their inversions translucent around them."))}</small></div></div>`;}
+   +`<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model and that model's relative weight; barren ground's weight first where the run ranks it first, the faint bodies' in smaller, dimmer letters, on hover or when picked. Drawn solid, the shells of their inversions translucent around them."))}</small></div></div>`});}
+ else if(hidden.has('deposits'))entries.push({key:'deposits',order:legendOrder('deposits',0),ticks:[],html:title(say('Deposit-hypothesis bodies'))});
  const certain=(kind: string)=>meshes.find((_,i)=>visible[i]&&S.bodies[i].certainty===kind);
- if(certain('core')||certain('widest')){const swatch=(m: BodyMesh | undefined)=>m?`<span class="sw" style="background:rgb(${rgb(m.colour).join(',')})"></span>`:'';
-  html+=`<div class="entry"><b>${escapeHTML(say('How certain each body is'))}</b><div>${swatch(certain('core'))}${escapeHTML(say('Solid: every member of the ensemble draws it'))}</div><div>${escapeHTML(say('Translucent: the model'))}</div><div>${swatch(certain('widest'))}${escapeHTML(say('Faint and paler: any member draws it'))}</div></div>`;}
+ if(certain('core')||certain('widest')){const swatch=(m: BodyMesh | undefined)=>m?`<span class="sw" style="background:${css(m.colour)}"></span>`:'';
+  entries.push({key:'certainty',order:legendOrder('certainty',0),ticks:['#certainty'],html:`<div class="entry"><b>${escapeHTML(say('How certain each body is'))}</b><div>${swatch(certain('core'))}${escapeHTML(say('Solid: every member of the ensemble draws it'))}</div><div>${escapeHTML(say('Translucent: the model'))}</div><div>${swatch(certain('widest'))}${escapeHTML(say('Faint and paler: any member draws it'))}</div></div>`});}
+ else if(hidden.has('certainty'))entries.push({key:'certainty',order:legendOrder('certainty',0),ticks:['#certainty'],html:title(say('How certain each body is'))});
  // A group the tree lists under several areas, and an outline layer listed once per area under
  // one name, keep one legend entry each, over the members shown.
- Object.keys(texturedGroups).forEach(g=>{const shown=texturedGroups[g].filter(i=>texturedVisible[textured[i].toggle]&&!isProposedTrench(textured[i]));if(shown.length)html+=`<div class="entry"><b>${escapeHTML(say(g))}</b>${legendHTML(shown)}</div>`;});
+ const toggleTick=(m: TexturedMesh)=>`input[data-tx="${CSS.escape(m.toggle)}"]`;
+ Object.keys(texturedGroups).forEach(g=>{const key=`group:${g}`,members=texturedGroups[g].filter(i=>!isProposedTrench(textured[i])),shown=members.filter(i=>texturedVisible[textured[i].toggle]);
+  const kept=hidden.has(key)?members.filter(i=>held(key,toggleTick(textured[i]))):[];if(!shown.length&&!kept.length)return;
+  const first=textured[(shown.length?shown:kept)[0]];
+  entries.push({key,order:legendOrder(isTrench(first)?'drilling':categoryOf(S.textured![first.index],'textured'),200000+first.index),ticks:[...new Set((shown.length?shown:kept).map(i=>toggleTick(textured[i])))],
+   html:shown.length?`<div class="entry"><b>${escapeHTML(say(g))}</b>${legendHTML(shown)}</div>`:title(say(g))});});
  // The proposed trenches shown share one entry: one colour, planned and not dug.
- const planned=textured.filter(m=>isProposedTrench(m)&&texturedVisible[m.toggle]);
- if(planned.length){const c=S.textured![planned[0].index].trench!.outline_rgb||[0.19,0.16,1];
-  html+=`<div class="entry"><b>${escapeHTML(say('Proposed trenches'))} (${planned.length})</b><div><span class="sw" style="background:rgb(${c.map(v=>Math.round(v*255)).join(',')})"></span>${escapeHTML(say('Proposed trench: planned, not dug'))}</div><div><small>${escapeHTML(say("Cut into the ground at the design's depth and width, pits as square pits; a dashed line where nothing is dug. Labelled with its id."))}</small></div></div>`;}
+ const planned=textured.filter(m=>isProposedTrench(m)&&(texturedVisible[m.toggle]||held('proposed-trenches',toggleTick(m))));
+ if(planned.length){const shownPlanned=planned.filter(m=>texturedVisible[m.toggle]),c=S.textured![planned[0].index].trench!.outline_rgb||[0.19,0.16,1];
+  entries.push({key:'proposed-trenches',order:legendOrder('drilling',300000),ticks:[...new Set(planned.map(toggleTick))],
+   html:`<div class="entry"><b>${escapeHTML(say('Proposed trenches'))} (${shownPlanned.length||planned.length})</b><div><span class="sw" style="background:${css(c)}"></span>${escapeHTML(say('Proposed trench: planned, not dug'))}</div><div><small>${escapeHTML(say("Cut into the ground at the design's depth and width, pits as square pits; a dashed line where nothing is dug. Labelled with its id."))}</small></div></div>`});}
  // A dotted outline's swatch is a row of its dots on a chip of light ground, as it is drawn on the
  // ground image; the panel's own dark ground would hide black dots.
- const outlines=new Map<string, {classes: SceneOverlay['classes']; dotted: boolean}>();
- (S.overlays||[]).forEach((ov,oi)=>{if(!overlayVisible[oi])return;const name=ov.name||ov.title||'',entry=outlines.get(name)||{classes:[],dotted:ov.line_style==='dotted'};outlines.set(name,entry);
-  ov.classes.forEach(c=>{const held=entry.classes.find(k=>k.key===c.key);if(held)held.count+=c.count;else entry.classes.push({...c});});});
- outlines.forEach(({classes,dotted},name)=>{html+=`<div class="entry"><b>${escapeHTML(say(name))}</b>${classes.slice(0,8).map(c=>{const k=`rgb(${c.colour.map(v=>Math.round(v*255)).join(',')})`;return `<div><span class="sw${dotted?' dotted':''}" style="${dotted?`--dot:${k}`:`background:${k}`}"></span>${escapeHTML(say(c.label))} (${escapeHTML(c.count)})</div>`;}).join('')}</div>`;});
- if(isolated)html=`<div class="entry"><b>${escapeHTML(format('Isolated: {0}',isolatedName()))}</b><div><small>${escapeHTML(say('The other shells and surfaces are drawn as faint ghosts and cannot be picked.'))}</small></div></div>`+html;
- html=proposedLegend()+crossingLegend()+drillLogs.legendHTML(showHoles&&!!holeBuf)+html;
- document.getElementById('legend-layers')!.innerHTML=html;updateSurfaceLegend();
+ const outlines=new Map<string, {classes: SceneOverlay['classes']; dotted: boolean; ticks: string[]; category: string; first: number}>();
+ (S.overlays||[]).forEach((ov,oi)=>{const name=ov.name||ov.title||'',key=`outline:${name}`,tick=`input[data-ov="${oi}"]`;if(!overlayVisible[oi]&&!held(key,tick))return;
+  const entry=outlines.get(name)||{classes:[],dotted:ov.line_style==='dotted',ticks:[],category:categoryOf(ov,'overlay'),first:oi};outlines.set(name,entry);entry.ticks.push(tick);
+  ov.classes.forEach(c=>{const kept=entry.classes.find(k=>k.key===c.key);if(kept)kept.count+=c.count;else entry.classes.push({...c});});});
+ outlines.forEach(({classes,dotted,ticks,category,first},name)=>{entries.push({key:`outline:${name}`,order:legendOrder(category,400000+first),ticks,
+  html:`<div class="entry"><b>${escapeHTML(say(name))}</b>${classes.slice(0,8).map(c=>{const k=css(c.colour);return `<div><span class="sw${dotted?' dotted':''}" style="${dotted?`--dot:${k}`:`background:${k}`}"></span>${escapeHTML(say(c.label))} (${escapeHTML(c.count)})</div>`;}).join('')}</div>`});});
+ if(isolated)prefix=`<div class="entry"><b>${escapeHTML(format('Isolated: {0}',isolatedName()))}</b><div><small>${escapeHTML(say('The other shells and surfaces are drawn as faint ghosts and cannot be picked.'))}</small></div></div>`;
+ // The ground image's own element is kept beside the list while no entry holds it.
+ body.prepend(surfaceEntry);surfaceEntry.hidden=!sd;
+ legend.render(prefix,entries);
+ if(sd)document.getElementById('surface-slot')?.replaceWith(surfaceEntry);
+ document.getElementById('surface-name')!.textContent=sd?say(sd.name):'';updateSurfaceLegend(groundIndex);
+ document.getElementById('legend-hint')!.textContent=entries.some(entry=>entry.ticks?.length||entry.own)?say('A press on an entry hides its layers; another shows them again.'):'';
  // The legend is a panel of the action bar, offered whatever is shown; with nothing shown that
  // has a colour to explain it says so rather than open empty.
- const empty=document.getElementById('legend-empty')!;empty.hidden=!!html||!!sd;empty.textContent=say('No layer shown has a legend.');}
+ const empty=document.getElementById('legend-empty')!;empty.hidden=!!entries.length||!!prefix;empty.textContent=say('No layer shown has a legend.');}
 // The toolbar: where to go, which way to look, the tools and the language.
 const openingArea=(()=>{let best=-1,size=Infinity;(S.focus_areas||[]).forEach((a,i)=>{const [w,s,e,n]=a.bounds;if(O[0]>=w&&O[0]<=e&&O[1]>=s&&O[1]<=n&&(e-w)*(n-s)<size){best=i;size=(e-w)*(n-s);}});return best;})();
 const VIEWS: Record<string, [number, number]>={plan:[0,0],n:[0,1.5707],s:[Math.PI,1.5707],e:[Math.PI/2,1.5707],w:[-Math.PI/2,1.5707],oblique:[0.6,0.9]};
