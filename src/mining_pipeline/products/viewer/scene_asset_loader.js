@@ -2,7 +2,9 @@
 "use strict";
 window.SceneAssets = (() => {
     const pending = new Map(), scripts = new WeakMap();
-    const kinds = new Set(["raster_image", "vector_rings", "layer_geometry"]);
+    const kinds = new Set(["raster_image", "vector_rings", "layer_geometry", "value_grid"]);
+    // The fields of a ground image's value grid (scene_transport.VALUE_GRID_FIELDS).
+    const valueFields = ["encoding", "width", "height", "offset", "step", "unit", "data"];
     // The record fields a layer's geometry asset may hold (scene_transport.GEOMETRY_FIELDS): a
     // shell's surface, its solid inside the depth of investigation and its faint whole, a
     // textured mesh's vertices, triangles and texture coordinates.
@@ -113,7 +115,22 @@ window.SceneAssets = (() => {
                 ["vertices", "faces"].every(name => typeof surface[name] === "string" && base64Pattern.test(surface[name]));
         });
     }
+    function validValues(value) {
+        if (!value || typeof value !== "object" || Array.isArray(value))
+            return false;
+        const grid = value, held = Object.keys(grid);
+        return held.length === valueFields.length && valueFields.every(field => Object.hasOwn(grid, field)) &&
+            grid.encoding === "deflate_uint16" && typeof grid.unit === "string" &&
+            ["width", "height"].every(field => Number.isInteger(grid[field]) && grid[field] > 0) &&
+            ["offset", "step"].every(field => typeof grid[field] === "number" && Number.isFinite(grid[field])) &&
+            typeof grid.data === "string" && base64Pattern.test(grid.data);
+    }
     function validateShape(value, kind) {
+        if (kind === "value_grid") {
+            if (!validValues(value))
+                throw new Error("Scene value grid payload has an invalid shape");
+            return value;
+        }
         if (kind === "layer_geometry") {
             if (!validGeometry(value))
                 throw new Error("Scene layer geometry payload has an invalid shape");

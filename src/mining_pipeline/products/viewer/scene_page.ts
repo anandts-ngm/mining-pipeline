@@ -1284,6 +1284,7 @@ function qualifications(){let html='';const note=(text: string)=>`<div class="gr
  if(localHole)html+=`<div class="grpnote"><b>${escapeHTML(say('LOCAL metres; no licence or model alignment.'))}</b> ${escapeHTML(S.coordinate_basis)}<br>${escapeHTML(say('Point pXRF observations are not interval grades; logged lengths are not true widths. Path and display extent are assumptions or recorded log coverage, not an end-of-hole declaration.'))}</div>`;
  if(TER&&TER.display_fallback)html+=note(format('Terrain support: {0}/{1} cells within source coverage; {2} nearest-value display fills; {3} unsupported cells omitted. Display terrain is not planning evidence.',TER.observed_valid.filter(Boolean).length,TER.nx*TER.ny,(TER.derived_interpolated||[]).filter(Boolean).length,TER.display_fallback.filter(Boolean).length));
  if(S.surfaces&&S.surfaces.length)html+=note(TER?format('Terrain: {0}–{1} m elevation',TER.min.toFixed(0),TER.max.toFixed(0)):format('Surface elevation: {0} m',SZ.toFixed(0)));
+ if(!localHole)html+=note(say("The status bar names what is drawn nearest the eye under the pointer. Of a ground image that carries its cells' values (a magnetic grid, a satellite index, a zonation surface, a deposit map) it gives the value of the cell holding the point, never one read between cells, to within half the step the values are stored in; of a class image the class its colour keys; of a shell its quantity and level. A picture, a colour composite, a section and a sample layer carry only their colours on the page, so the bar names them as an image."));
  Object.keys(byScope).forEach(scope=>{const info=blockInfo[scope];if(info)html+=`<div class="grpnote"><b>${escapeHTML(say(info.title))}</b><br>${escapeHTML(say(info.facts))}</div>`;});
  (S.blocks||[]).filter(b=>!byScope[b.scope]).forEach(b=>{html+=`<div class="grpnote"><b>${escapeHTML(say(b.title))}</b><br>${escapeHTML(say(b.facts))} ${escapeHTML(say(b.note||'Too few lines to invert on their own, so this block has no bodies.'))}</div>`;});
  if(S.bodies.length)html+=note(say('Shells show alternative thresholds of each model. Flat caps can mark the terrain or model limits.'));
@@ -1565,14 +1566,21 @@ function buildAbout(){const about=document.getElementById('about') as HTMLDialog
 document.getElementById('about-open')!.addEventListener('click',()=>{const about=document.getElementById('about') as HTMLDialogElement;if(typeof about.showModal==='function')about.showModal();else about.setAttribute('open','');});
 // The status bar: coordinate system, the ground under the cursor and the vertical exaggeration.
 const depthPicker=SceneTools.depthPicker(gl);
-function pickMeshes(){const list: DrawableMesh[]=[];meshes.forEach((m,i)=>{if(visible[i]&&!ghostBody(i))list.push(m);});geoMeshes.forEach((m,i)=>{if(geoVisible[i]&&!ghostGeology(i))list.push(m);});
+// What is drawn and picked, each with the layer it belongs to (a shell's, a surface's, the
+// ground's, a textured mesh's or the drill holes'), which the status bar names.
+function pickLayers(){const list: {key: string; mesh: DrawableMesh}[]=[];meshes.forEach((m,i)=>{if(visible[i]&&!ghostBody(i))list.push({key:`body:${i}`,mesh:m});});geoMeshes.forEach((m,i)=>{if(geoVisible[i]&&!ghostGeology(i))list.push({key:`geology:${i}`,mesh:m});});
  // The ground is picked where it is drawn: at ground opacity 0 the cursor, the measure and the
  // camera find what lies beneath it.
- const ground=drawnGround();if(ground)list.push({vb:ground.shape.vb,ib:ground.shape.ib,count:ground.shape.count,type:ground.shape.type});
- textured.forEach(m=>{if(texturedVisible[m.toggle])list.push(m);});
- if(showHoles)[...histMeshes,...propMeshes,...drillLogs.meshes].forEach(m=>{if(m)list.push(m);});return list;}
+ const ground=drawnGround();if(ground)list.push({key:'ground',mesh:{vb:ground.shape.vb,ib:ground.shape.ib,count:ground.shape.count,type:ground.shape.type}});
+ textured.forEach(m=>{if(texturedVisible[m.toggle])list.push({key:`textured:${m.index}`,mesh:m});});
+ if(showHoles)[...histMeshes,...propMeshes,...drillLogs.meshes].forEach(m=>{if(m)list.push({key:'drill',mesh:m});});return list;}
+function pickMeshes(){return pickLayers().map(layer=>layer.mesh);}
 // Every pick follows a drawn frame, which set currentMvp.
 function pickView(): PickView{return {mvp:currentMvp!,vexag,revision:sceneRevision,clip,meshes:pickMeshes};}
+// The layer drawn nearest the eye under the pointer (SceneProbe.layerPicker), found from the same
+// meshes as the point itself, and what a ground image holds in the cell there.
+const layerPicker=SceneProbe.layerPicker(gl),drapeReader=SceneProbe.drapeReader(S.surfaces||[],()=>{if(cursor)updateStatus();});
+let cursorLayer='';
 let cursor: Vec3 | null=null,cursorTimer=0;
 function grouped(v: number){return Math.round(v).toLocaleString('en-US');}
 // Each fact a span of its own, which the style parts with a thin rule; the point under the
@@ -1581,7 +1589,25 @@ function updateStatus(){const el=document.getElementById('coords')!;
  const span=(text: string,className='')=>{const item=document.createElement('span');item.textContent=text;if(className)item.className=className;return item;};
  if(localHole){el.replaceChildren(...format('LOCAL metres | X {0}..{1} Y {2}..{3} Z {4}..{5} | Relative origin, not surveyed RL | vertical x{6}',B.emin.toFixed(0),B.emax.toFixed(0),B.nmin.toFixed(0),B.nmax.toFixed(0),B.zmin.toFixed(0),B.zmax.toFixed(0),vexag.toFixed(1)).split(' | ').map(text=>span(text)));return;}
  const here=cursor?`${letter('E')} ${grouped(cursor[0]+O[0])}  ${letter('N')} ${grouped(cursor[1]+O[1])}  ${say('RL')} ${(cursor[2]+O[2]).toFixed(0)} m`:'—';
- el.replaceChildren(span(SceneTools.crsName(S)),...(heights()?[span(heights())]:[]),span(`${say('Cursor')}: ${here}`,cursor?'here':''),span(`${say('VE')} ×${vexag.toFixed(1)}`));}
+ const reading=cursor?cursorReading(cursor):'';
+ el.replaceChildren(span(SceneTools.crsName(S)),...(heights()?[span(heights())]:[]),span(`${say('Cursor')}: ${here}`,cursor?'here':''),...(reading?[span(reading,'here value')]:[]),span(`${say('VE')} ×${vexag.toFixed(1)}`));}
+// What is drawn under the pointer, nearest the eye: a ground image's value in the cell holding the
+// point (or its class, or what it is where the page holds only its colours), a shell's quantity
+// and level, a surface's, section's or trench's name.
+function cursorReading(point: Vec3){const east=point[0]+O[0],north=point[1]+O[1];
+ if(cursorLayer==='ground'){if(surfaceIndex<0)return say('Terrain');const name=say(S.surfaces![surfaceIndex].name),r=drapeReader.read(surfaceIndex,east,north);
+  // A ratio or index records its unit as 1, which is not written after the value.
+  if(r.kind==='value')return `${name}: ${r.value}${r.unit&&r.unit!=='1'?' '+say(r.unit):''}`;
+  if(r.kind==='class')return `${name}: ${say(r.label)}`;
+  return r.kind==='outside'?say('Terrain'):`${name}: ${say(r.kind==='none'?'no value here':r.kind==='image'?'image':r.kind==='loading'?'reading…':'its values could not be read')}`;}
+ if(cursorLayer.startsWith('body:')){const bd=S.bodies[+cursorLayer.slice(5)];return shellName(bd)+(bd.scope_area?` · ${say(bd.scope_area)}`:'');}
+ if(cursorLayer.startsWith('geology:'))return geoMeshes[+cursorLayer.slice(8)].name;
+ if(cursorLayer.startsWith('textured:')){const record=S.textured![+cursorLayer.slice(9)],trench=record.trench;
+  if(trench)return `${trench.id} · ${say(trench.proposed?'Proposed trench':trench.historical?'Historical trench':'Dug trench')}`;
+  return `${say(record.group||record.name)} · ${say('image')}`;}
+ if(cursorLayer.startsWith('hole:'))return `${S.drillholes![+cursorLayer.slice(5)].id} · ${say('Drill hole')}`;
+ if(cursorLayer==='drill')return say('Drill hole');
+ return '';}
 // What the heights are measured from, where the terrain declares it.
 function heights(){const d=S.frame&&S.frame.vertical_datum;return d?`${say('RL')} ${d}`:'';}
 // The point under the pointer follows it while it moves: read at most once every CURSOR_MS,
@@ -1589,7 +1615,13 @@ function heights(){const d=S.frame&&S.frame.vertical_datum;return d?`${say('RL')
 // for the pointer to rest before reading, as the view once did, left the reading still while
 // it moved: the owner's report of 2 December 2026.)
 const CURSOR_MS=60;let cursorRead=0,cursorAt: [number, number] | null=null;
-function readCursor(){cursorTimer=0;if(!cursorAt||!currentMvp||contextLost)return;cursorRead=performance.now();cursor=depthPicker.pick(pickView(),cursorAt[0],cursorAt[1]);updateStatus();}
+function readCursor(){cursorTimer=0;if(!cursorAt||!currentMvp||contextLost)return;cursorRead=performance.now();
+ const layers=pickLayers(),view: PickView={...pickView(),meshes:()=>layers.map(layer=>layer.mesh)};cursor=depthPicker.pick(view,cursorAt[0],cursorAt[1]);
+ const index=cursor?layerPicker.pick(view,cursorAt[0],cursorAt[1]):-1;cursorLayer=index>=0&&index<layers.length?layers[index].key:'';
+ // The drill holes are drawn as one mesh a campaign, so the hole is found by the inspector's own
+ // pick, here rather than while a frame is drawn, which the status bar is written in.
+ if(cursorLayer==='drill'&&inspector){const hole=inspector.pick(cursorAt[0],cursorAt[1],key=>key.startsWith('hole:'));if(hole)cursorLayer=hole.key;}
+ updateStatus();}
 canvas.addEventListener('pointermove',e=>{if(e.buttons)return;cursorAt=[e.clientX,e.clientY];if(cursorTimer)return;
  const wait=CURSOR_MS-(performance.now()-cursorRead);if(wait<=0)readCursor();else cursorTimer=setTimeout(readCursor,wait);});
 canvas.addEventListener('pointerleave',()=>{clearTimeout(cursorTimer);cursorTimer=0;cursorAt=null;cursor=null;updateStatus();});

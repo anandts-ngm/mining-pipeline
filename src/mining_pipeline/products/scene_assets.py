@@ -68,7 +68,7 @@ def _copy_part(part, parent, directory, kind):
 
 def _pack_field(value, kind, directory):
     _validate_payload(value, kind)
-    if kind == "raster_image":
+    if kind in ("raster_image", "value_grid"):
         text = _encoded(value)
         if len(text.encode("utf8")) > MAX_SCENE_ASSET_PAYLOAD_BYTES:
             raise ValueError(
@@ -165,11 +165,17 @@ def package_scene_assets(
                 if record.get("visible_default") is False:
                     _pack_geometry(record, collection, field, directory)
                 continue
+            # Once the scene keeps its pictures beside the page, a ground image's values wait
+            # there too: the page reads them only while the pointer is over the image.
             if (
-                kind == "raster_image"
-                and isinstance(value, str)
-                and value.startswith("data:image/")
-            ) or (kind == "vector_rings" and record.get("visible_default") is False and value):
+                (
+                    kind == "raster_image"
+                    and isinstance(value, str)
+                    and value.startswith("data:image/")
+                )
+                or (kind == "value_grid" and isinstance(value, dict))
+                or (kind == "vector_rings" and record.get("visible_default") is False and value)
+            ):
                 record[field] = _pack_field(value, kind, directory)
     return result
 

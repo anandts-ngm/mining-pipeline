@@ -41,6 +41,7 @@ VIEWER_SCRIPTS = (
     "scene_drill_logs.js",
     "scene_asset_loader.js",
     "scene_site.js",
+    "scene_probe.js",
     "scene_page.js",
 )
 
@@ -66,6 +67,7 @@ PROVENANCE_ASSETS = (
     "viewer/scene_drill_logs.js",
     "viewer/scene_asset_loader.js",
     "viewer/scene_site.js",
+    "viewer/scene_probe.js",
     "viewer/scene_page.js",
     "viewer/NOTICE-blueprint.txt",
     "viewer/LICENSE-blueprint.txt",
@@ -477,6 +479,7 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #coords{position:fixed;left:0;right:0;bottom:0;height:var(--status-h);line-height:var(--status-h);padding:0 12px;background:var(--bar);border-top:1px solid var(--edge);color:var(--muted);font:var(--fs-note)/var(--status-h) var(--font-ui);z-index:5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-sizing:border-box}
 #coords span+span::before{content:'';display:inline-block;width:1px;height:12px;margin:0 8px;background:var(--edge);vertical-align:-2px}
 #coords .here{color:var(--text)}
+#coords .value{display:inline-block;max-width:45vw;overflow:hidden;text-overflow:ellipsis;vertical-align:top}
 #labels{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:1}
 #labels div{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;font:500 11px/1.25 var(--font-ui);font-variant-numeric:tabular-nums;color:#eef2f6;text-shadow:0 0 1px rgba(9,12,16,.95),0 0 3px rgba(9,12,16,.85),0 0 6px rgba(9,12,16,.5)}
 #labels .tick{color:#b9c6d3;font-size:10px;font-weight:400}

@@ -15,7 +15,7 @@ type Extent = [number, number, number, number];
 type SceneAssetFile = {path: string; sha256: string; payload_sha256: string};
 type SceneAssetReference = {
     scene_asset: {
-        kind: "raster_image" | "vector_rings" | "layer_geometry";
+        kind: "raster_image" | "vector_rings" | "layer_geometry" | "value_grid";
         parts?: SceneAssetFile[];
         /** The record fields a layer's geometry file holds. */
         fields?: string[];
@@ -309,6 +309,22 @@ type SceneSurface = EvidenceRecord & {
     /** The image's pixels across and up, and the ground cell each stands for in metres. */
     pixels?: [number, number];
     cell_m?: [number, number];
+    /** An image of a quantity: its cells' values, one a pixel (scene_values.value_grid), on the
+        record or in a file beside the page. */
+    values?: SceneValueGrid | SceneAssetReference;
+};
+
+/** A ground image's cell values (scene_values.value_grid): ``width`` by ``height`` 16-bit steps,
+    north row first, each ``offset`` plus that many ``step``s in ``unit``, 65535 where a cell has
+    none, deflated (zlib, RFC 1950) and in base64. */
+type SceneValueGrid = {
+    encoding: "deflate_uint16";
+    width: number;
+    height: number;
+    offset: number;
+    step: number;
+    unit: string;
+    data: string;
 };
 
 type TexturedLegend = {
@@ -1036,13 +1052,13 @@ type InspectionOptions = {
     actions?: (key: string) => DetailAction[];
 };
 
-/** An embedded image as a data URI, vector rings, or a layer's geometry. */
-type SceneAssetPayload = string | OverlayRing[] | SceneLayerGeometry;
+/** An embedded image as a data URI, vector rings, a layer's geometry or a ground image's values. */
+type SceneAssetPayload = string | OverlayRing[] | SceneLayerGeometry | SceneValueGrid;
 
 declare var SceneAssets: {
     /** ``T`` is the payload the reference's kind declares: a data URI for ``raster_image``,
-        rings for ``vector_rings``, the geometry fields for ``layer_geometry``. An inline value
-        resolves as it is. */
+        rings for ``vector_rings``, the geometry fields for ``layer_geometry``, a ground image's
+        values for ``value_grid``. An inline value resolves as it is. */
     load<T extends SceneAssetPayload = SceneAssetPayload>(value: string | OverlayRing[] | SceneAssetReference): Promise<T>;
     receive(payloadHash: unknown, jsonText: unknown): void;
 };

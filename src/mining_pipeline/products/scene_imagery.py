@@ -92,6 +92,9 @@ def satellite_drapes(run: Path, label: str, epsg: int) -> list[dict]:
         categorical = bool(layer.get("categories")) and not (
             len(values) == 3 and layer.get("band_limits")
         )
+        # A quantity's cells ride with its image, which the page reads the value under the
+        # pointer from; a composite and a class image say what they are by their colours.
+        quantity, unit = None, ""
         if len(values) == 3 and layer.get("band_limits"):
             image, legend_record = _composite(values, layer)
         elif categorical:
@@ -108,6 +111,7 @@ def satellite_drapes(run: Path, label: str, epsg: int) -> list[dict]:
                 limits=(layer["scale"]["minimum"], layer["scale"]["maximum"]),
             )
             image = color_ramps.colourize(values[0], scale)
+            quantity, unit = values[0], str(layer["unit"])
             legend_record = legend(
                 scale, note=f"{path.name}, between the run's common limits for the quantity."
             )
@@ -118,7 +122,9 @@ def satellite_drapes(run: Path, label: str, epsg: int) -> list[dict]:
                 "name": f"{layer['scene_id']}: {name}",
                 "group": f"Satellite ({label})",
                 "extent": extent,
-                **ground_image(image, extent, classes=categorical, kind=kind),
+                **ground_image(
+                    image, extent, classes=categorical, kind=kind, values=quantity, unit=unit
+                ),
                 "role": str(layer.get("purpose") or "observation"),
                 "legend": legend_record,
                 "visible_default": False,
@@ -378,7 +384,10 @@ def zonation_drapes(run: Path, label: str) -> list[dict]:
                 "group": f"Geochemical zonation ({label})",
                 "extent": [west, south, east, north],
                 **ground_image(
-                    color_ramps.colourize(np.flipud(values), scale), (west, south, east, north)
+                    color_ramps.colourize(np.flipud(values), scale),
+                    (west, south, east, north),
+                    values=np.flipud(values),
+                    unit=scale.unit,
                 ),
                 "role": "interpretation",
                 "legend": legend(scale, note=note),

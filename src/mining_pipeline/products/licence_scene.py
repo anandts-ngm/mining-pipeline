@@ -339,7 +339,9 @@ def magnetic_field_drapes(
                 "extent": extent,
                 # A GeoTIFF band is north-row-first, as the drape's image is, and each cell of
                 # the grid is one pixel of it.
-                **ground_image(color_ramps.colourize(grid, scale), extent),
+                **ground_image(
+                    color_ramps.colourize(grid, scale), extent, values=grid, unit=described.unit
+                ),
                 "role": "observation",
                 "legend": legend(scale, note=note),
             }

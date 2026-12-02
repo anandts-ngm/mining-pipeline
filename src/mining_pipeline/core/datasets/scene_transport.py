@@ -17,11 +17,15 @@ _PREFIX = "window.SceneAssets.receive("
 _SUFFIX = ");\n"
 _FIELDS = (
     ("surfaces", "image", "raster_image"),
+    ("surfaces", "values", "value_grid"),
     ("textured", "image", "raster_image"),
     ("overlays", "rings", "vector_rings"),
     ("bodies", "geometry", "layer_geometry"),
     ("textured", "geometry", "layer_geometry"),
 )
+#: The fields of a ground image's value grid (``products.scene_values.value_grid``): its encoding,
+#: cells across and up, least value, step and unit, and the deflated steps as base64 text.
+VALUE_GRID_FIELDS = ("encoding", "width", "height", "offset", "step", "unit", "data")
 #: The record fields a ``layer_geometry`` asset holds, by collection: a shell's surface, its
 #: solid inside the depth of investigation and its faint whole, and a textured mesh's vertices,
 #: triangles and texture coordinates. The asset's reference names the ones it holds (``fields``),
@@ -118,9 +122,33 @@ def _validate_geometry(value):
                 raise ValueError("layer geometry arrays must be base64 text")
 
 
+def _validate_values(value):
+    if not isinstance(value, dict) or set(value) != set(VALUE_GRID_FIELDS):
+        raise ValueError("value grid asset requires exactly a value grid's fields")
+    if value["encoding"] != "deflate_uint16" or not isinstance(value["unit"], str):
+        raise ValueError("value grid asset has an unknown encoding or no unit")
+    if any(
+        isinstance(value[name], bool) or not isinstance(value[name], int) or value[name] < 1
+        for name in ("width", "height")
+    ):
+        raise ValueError("value grid asset requires positive whole cells across and up")
+    if any(
+        isinstance(value[name], bool)
+        or not isinstance(value[name], (int, float))
+        or not math.isfinite(value[name])
+        for name in ("offset", "step")
+    ):
+        raise ValueError("value grid asset requires a finite least value and step")
+    if not isinstance(value["data"], str) or not _BASE64.fullmatch(value["data"]):
+        raise ValueError("value grid steps must be base64 text")
+
+
 def _validate_payload(value, kind):
     if kind == "layer_geometry":
         _validate_geometry(value)
+        return
+    if kind == "value_grid":
+        _validate_values(value)
         return
     if kind == "raster_image":
         if not isinstance(value, str) or not re.fullmatch(

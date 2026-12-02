@@ -325,6 +325,12 @@ def test_the_deposit_maps_are_hidden_ground_images_on_their_own_scales(tmp_path)
     assert (weight["minimum"], weight["maximum"], weight["palette"]) == (0.0, 1.0, "cividis")
     leading = drapes["Deposit model ranked first"]
     assert leading["classes"] is True
+    # A map of a quantity carries its cells' values, which the status bar reads; a class map
+    # says its class by its colour.
+    assert factor["values"]["unit"] == "log10" and "values" not in leading
+    images = {item["name"]: item for item in facts["layers"]["ground_images"]}
+    assert images[f"{label} · relative weight"]["cursor"] == "value"
+    assert images["Deposit model ranked first"]["cursor"] == "class"
     assert [item["label"] for item in leading["legend"]["classes"]] == [
         "Barren rock unit", label, "no family observes the cell"
     ]  # fmt: skip

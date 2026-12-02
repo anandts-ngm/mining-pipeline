@@ -569,7 +569,13 @@ def png_data_uri(rgb: np.ndarray) -> str:
 
 
 def ground_image(
-    rgba: np.ndarray, extent, *, classes: bool = False, kind: ImageKind = ImageKind.DATA
+    rgba: np.ndarray,
+    extent,
+    *,
+    classes: bool = False,
+    kind: ImageKind = ImageKind.DATA,
+    values: np.ndarray | None = None,
+    unit: str = "",
 ) -> dict:
     """A draped image's own fields: the PNG at the image's own pixels, north row first, the
     pixels across and up (``pixels``), the ground cell each stands for (``cell_m``, east and
@@ -579,11 +585,15 @@ def ground_image(
     with its neighbours; a picture, the hillshade or a natural colour, ``linear`` between its
     pixels) and whether it is a class image (``classes``), whose levels for far views are made
     by majority so its classes never blend into a colour no class has, where a continuous
-    image's are averaged."""
+    image's are averaged. An image of a quantity also carries the cells' ``values`` in ``unit``
+    (``scene_values.value_grid``, one a pixel), which the page reads the cell under the pointer
+    from."""
+
+    from mining_pipeline.products.scene_values import value_grid
 
     height, width = np.shape(rgba)[:2]
     west, south, east, north = (float(value) for value in extent)
-    return {
+    image = {
         "image": png_data_uri(rgba),
         "pixels": [int(width), int(height)],
         "cell_m": [(east - west) / width, (north - south) / height],
@@ -591,6 +601,13 @@ def ground_image(
         "interpolation": kind.texture_filter,
         "classes": bool(classes),
     }
+    if values is not None:
+        if np.shape(values) != (height, width):
+            raise ValueError("a ground image's values are one for each of its pixels")
+        record = value_grid(values, unit)
+        if record is not None:
+            image["values"] = record
+    return image
 
 
 def textured_mesh(
