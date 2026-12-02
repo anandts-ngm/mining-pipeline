@@ -504,9 +504,27 @@ assert.equal(t('Reduced to the pole (nT) · walking survey · mag-r1'),'Туйл
 // A magnetic map's heading, its group told apart by its run, and its note with the cells left blank.
 assert.equal(t('Licence-wide · merged flown and walking field'),'Тусгай зөвшөөрлийн хэмжээнд · агаарын ба явган зураглалын нэгтгэсэн орон');
 assert.equal(t('South · merged field of the flown blocks · mag-r2'),'Өмнөд хэсэг · агаарын блокуудын нэгтгэсэн орон · mag-r2');
-assert.equal(t('XV_Ground_Magnetic_tilt_derivative_v01.tif of run mag-r1, as the magnetics package draws it.'),'mag-r1 ажиллагааны XV_Ground_Magnetic_tilt_derivative_v01.tif, соронзон багцын зурдагаар.');
-assert.equal(t("XV_Magnetic_Merged_tilt_derivative_v01.tif of run mag-r1, as the magnetics package draws it. Cells more than 394 m from any reading (2,935 ha of 12,012 ha) are left blank, as on the run's sheets; the GeoTIFF keeps their values."),
- 'mag-r1 ажиллагааны XV_Magnetic_Merged_tilt_derivative_v01.tif, соронзон багцын зурдагаар. Аль ч уншилтаас 394 m-ээс хол нүднүүдийг (12,012 ha-гаас 2,935 ha) ажиллагааны зургуудын адил хоосон үлдээсэн; GeoTIFF файл тэдгээрийн утгыг хадгална.');
+assert.equal(t('XV_Ground_Magnetic_tilt_derivative_v01.tif of run mag-r1, as the magnetics package draws it, between the cell centres.'),'mag-r1 ажиллагааны XV_Ground_Magnetic_tilt_derivative_v01.tif, соронзон багцын зурдагаар, нүдний төвүүдийн хооронд.');
+assert.equal(t("XV_Magnetic_Merged_tilt_derivative_v01.tif of run mag-r1, as the magnetics package draws it, between the cell centres. Cells more than 394 m from any reading (2,935 ha of 12,012 ha) are left blank, as on the run's sheets; the GeoTIFF keeps their values."),
+ 'mag-r1 ажиллагааны XV_Magnetic_Merged_tilt_derivative_v01.tif, соронзон багцын зурдагаар, нүдний төвүүдийн хооронд. Аль ч уншилтаас 394 m-ээс хол нүднүүдийг (12,012 ha-гаас 2,935 ha) ажиллагааны зургуудын адил хоосон үлдээсэн; GeoTIFF файл тэдгээрийн утгыг хадгална.');
+// The contours drawn between a grid's cell centres (the owner's decisions of 2 December 2026):
+// a magnetic grid's outline named after its image, its two classes, and the deposit maps' and
+// the zonation's outlines and classes.
+assert.equal(t('walking survey · Residual total magnetic intensity (nT) · contours'),'явган зураглал · Үлдэгдэл бүрэн соронзон орон (nT) · контур');
+assert.equal(t('contour every 20 nT'),'контур 20 nT тутамд');
+assert.equal(t('index contour every 100 nT'),'тэргүүлэх контур 100 nT тутамд');
+assert.equal(t('Porphyry Cu-Mo(-Au) stockwork · Bayes factor against barren ground, contours'),'Порфирын Cu-Mo(-Au) штокверк · Хүдэржилтгүй чулуулагтай харьцуулсан Байесийн фактор, контур');
+assert.equal(t('Porphyry Cu-Mo(-Au) stockwork · relative weight, contours'),'Порфирын Cu-Mo(-Au) штокверк · харьцангуй жин, контур');
+assert.equal(t('Deposit model ranked first, outlines'),'Нэгдүгээр эрэмбэтэй ордын загвар, хүрээ');
+assert.equal(t('Bayes factor 3 against barren ground (positive evidence)'),'Хүдэржилтгүй чулуулагтай харьцуулсан Байесийн фактор 3 (эерэг нотолгоо)');
+assert.equal(t('Bayes factor 150 against barren ground (very strong evidence)'),'Хүдэржилтгүй чулуулагтай харьцуулсан Байесийн фактор 150 (маш хүчтэй нотолгоо)');
+assert.equal(t('relative weight 0.75'),'харьцангуй жин 0.75');
+assert.equal(t('Soil, Vanta: Cu/Zn P50, contours'),'Хөрс, Vanta: Cu/Zn P50, контур');
+assert.equal(t('Soil, Vanta: proximity index, contours'),'Хөрс, Vanta: эх үүсвэрт ойр байдлын индекс, контур');
+assert.equal(t('P50 0.541 (median of the mapped cells)'),'P50 0.541 (зураглагдсан нүднүүдийн медиан)');
+assert.equal(t('0.367 (90th percentile of the mapped cells)'),'0.367 (зураглагдсан нүднүүдийн 90-р перцентиль)');
+assert.equal(t('0 (neither proximal nor distal)'),'0 (ойр ч биш, хол ч биш)');
+assert.equal(t('probability 0.9'),'магадлал 0.9');
 assert.equal(t('Soil, Vanta: proximity index'),'Хөрс, Vanta: эх үүсвэрт ойр байдлын индекс');
 assert.equal(t('South · Geology'),'Өмнөд хэсэг · Геологи');
 assert.equal(t('doi_dc_index at most 0.4'),'doi_dc_index ≤ 0.4');

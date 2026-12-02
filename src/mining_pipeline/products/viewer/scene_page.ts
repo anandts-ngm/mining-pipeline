@@ -391,8 +391,8 @@ function powerOfTwo(n: number){let p=1;while(p<n)p*=2;return p;}
 // pixel it falls in, so every cell of its source shows whole and none is blended with its
 // neighbours. A picture of the ground (``image_kind`` ``picture``: the hillshade, a natural
 // colour) is context, not data, and is magnified linearly between its pixels. A surface
-// (``image_kind`` ``surface``: the deposit maps and the zonation's surfaces, whose cells are finer
-// than what they resolve, the owner's decision of 2 December 2026) is magnified linearly between
+// (``image_kind`` ``surface``: the deposit maps, the zonation's surfaces and the magnetic grids,
+// the owner's decisions of 2 December 2026) is magnified linearly between
 // its pixels too, which are its cells' centres, and its edge is drawn where its interpolated
 // opacity reaches one half, the edge of its mapped cells (the shader's ``ground==2``), so its
 // colours never fade over the cells it leaves clear. Far off, a
@@ -580,7 +580,9 @@ const lines: DrawableMesh[]=[];(S.boundary||[]).forEach(ring=>{lines.push(onGrou
 // one-pixel trace over a coloured drape - or under a body drawn at its true elevation - is
 // hard to see. Narrow ribbons preserve the colour without obscuring nearby measurements.
 const RIBBON_M=Math.max(1.5,span/1200);
-function ribbon(pts: number[][],lift: number){const d=densify(pts),v: number[]=[],half=RIBBON_M/2;
+// A layer may ask for narrower ribbons (``line_width``, a share of RIBBON_M): the contours drawn
+// between a grid's cell centres, many lines close together over their own ground image.
+function ribbon(pts: number[][],lift: number,share=1){const d=densify(pts),v: number[]=[],half=RIBBON_M/2*share;
  for(let i=1;i<d.length;i++){const a=d[i-1],b=d[i];
   const ux=b[0]-a[0],uy=b[1]-a[1],L=Math.hypot(ux,uy);if(L<1e-6)continue;
   const nx=-uy/L*half,ny=ux/L*half,az=GZ(a[0],a[1])+lift,bz=GZ(b[0],b[1])+lift;
@@ -704,7 +706,7 @@ function ensureOverlay(oi: number){if(!overlayVisible[oi]||overlayRings[oi]||ove
  const ov=S.overlays![oi],token={},generation=textureGeneration;overlayLoads[oi]=token;overlayStatus[oi]='loading';overlayLoadStatus(oi);
  const selected=()=>overlayVisible[oi]&&!contextLost&&generation===textureGeneration&&overlayLoads[oi]===token;
  function installRings(rings: OverlayRing[]){if(!selected())return;const cols: Record<string, Colour>={};ov.classes.forEach(c=>{cols[c.key]=c.colour;});
-  overlayRings[oi]=rings;rings.forEach((r,ri)=>{const o=(ov.line_style==='dotted'?dottedRibbon:ribbon)(r.pts,LIFT*(r.lift||1)) as OverlayMesh | null;if(o){o.col=cols[r.cls!]||[0.9,0.5,0.1];o.ov=oi;o.ri=ri;o.feature=r;overlayBufs.push(o);}});
+  overlayRings[oi]=rings;rings.forEach((r,ri)=>{const o=(ov.line_style==='dotted'?dottedRibbon(r.pts,LIFT*(r.lift||1)):ribbon(r.pts,LIFT*(r.lift||1),ov.line_width??1)) as OverlayMesh | null;if(o){o.col=cols[r.cls!]||[0.9,0.5,0.1];o.ov=oi;o.ri=ri;o.feature=r;overlayBufs.push(o);}});
   overlayLoads[oi]=null;overlayStatus[oi]='ready';overlayLoadStatus(oi);if(inspector){inspector.setOverlays(overlayBufs);draw();}
  }
  if(Array.isArray(ov.rings))installRings(ov.rings);
@@ -1381,7 +1383,7 @@ function buildHud(){
  if(certainShells.size)switches+=`<div class="row"><label><input id="certainty" type="checkbox" ${showCertainty?'checked':''}> ${escapeHTML(say('Show how certain each body is'))}</label></div>`;
  if(parts.length)switches+=`<div class="row"><button type="button" id="parts-table" aria-pressed="${tableOn}">${escapeHTML(say('Table of shell parts'))}</button></div>`;
  const sections=(method: string,area: string | null)=>{const rows=texturedRows(method,area);return rows&&`<div class="grp">${escapeHTML(say('Sections'))}</div>${rows}`;};
- for(const [method,title] of GEOPHYSICS)geo+=group(`layers-${method}`,title,groundImages(method)+areaGroups(`layers-${method}`,area=>models(method,area)+sections(method,area)),'method-group');
+ for(const [method,title] of GEOPHYSICS)geo+=group(`layers-${method}`,title,groundImages(method)+areaGroups(`layers-${method}`,area=>models(method,area)+sections(method,area)+overlayRows(method,area)),'method-group');
  if(switches)geo+=`<div id="model-layer-controls">${switches}</div>`;
  html+=group('layers-geophysics','Geophysics',geo);
  if(geoMeshes.length)html+=group('layers-geology','Geology layers',areaGroups('layers-geology',area=>area?'':geoMeshes.map((m,i)=>{const c=m.colour.map(v=>Math.round(v*255));return `<label class="row"><input type="checkbox" data-g="${i}" ${geoVisible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(m.name)}</label>`;}).join('')));

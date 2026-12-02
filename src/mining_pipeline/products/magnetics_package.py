@@ -35,6 +35,7 @@ from mining_pipeline.core.magnetics import euler as euler_module
 from mining_pipeline.core.magnetics.interpretation import grid_product
 from mining_pipeline.core.spatial.vector_io import read_layer_in
 from mining_pipeline.products import (
+    between_centres,
     color_ramps,
     geology_map,
     magnetic_grids,
@@ -159,6 +160,8 @@ class _Context:
     grids: list[layers.Grid] = field(default_factory=list)
     #: Each Euler sheet's area, the solutions it draws and their depth colour scale.
     euler: list[tuple[_Detail, Any, color_ramps.ColorScale]] = field(default_factory=list)
+    #: The contours each grid sheet draws, as GeoPackage tables.
+    contours: list[package_outputs.Layer] = field(default_factory=list)
     geology: tuple = ()
     #: The satellite background under the maps (``satellite_background.Background``), if any.
     background: Any = None
@@ -316,13 +319,24 @@ def _methods(c: _Context) -> tuple[str, ...]:
         "a run without one) on the colour standard's palette for its quantity, over the stretch "
         "its colour bar states; the cells the run marked as interpolated beyond its stated "
         "distance from a reading are drawn blank, as on the run's own sheets." + relief,
+        "Drawn between cell centres (the owner's decision of 2 December 2026): a magnetic grid "
+        "is an interpolated continuous surface, so every sheet draws it interpolated "
+        "bilinearly between its cell centres and contours it there by marching squares, never "
+        "into a blank cell: every interval of the 1, 2, 2.5, 5 series (times a power of ten) "
+        "that spans the colour stretch in at most "
+        f"{between_centres.display_standard().continuous_grids.most_intervals} intervals, every "
+        f"{between_centres.display_standard().continuous_grids.index_every}th an index contour "
+        "drawn heavier and labelled, and beyond the stretch only index contours; a signed grid's "
+        "(a derivative's, the tilt's) below zero dashed. Each sheet states its interval. A "
+        "display only: the rasters keep the cells.",
         "Detail areas: each area is drawn from the survey block whose coverage holds the largest "
         "share of it, with that block's cells in the frame, the anomaly picks in the frame and, "
         "on a flown block, the Euler solutions coloured by depth below ground.",
         "Coverage: each block's coverage and survey lines, beside the readings per hectare in "
         f"{DENSITY_CELL_M:.0f} m cells, summed from the run's 10 m reading-count grids.",
-        "GeoPackage: every vector the sheets draw, in the style the sheets draw it. Rasters: "
-        "every grid as its sheet draws it. Tables: the survey blocks, the detail areas, the "
+        "GeoPackage: every vector the sheets draw, in the style the sheets draw it, each grid "
+        "sheet's contours among them (<sheet>_contours). Rasters: every grid as its sheet draws "
+        "it, cell for cell. Tables: the survey blocks, the detail areas, the "
         "anomaly picks inside them and the Euler depths near each pick. The QGIS project draws "
         "each grid on the colour scale of its sheet.",
         *filter(None, [acquisition.not_read_statement(c.run.manifest.get("sources") or ())]),
@@ -350,17 +364,21 @@ def _write_outputs(c: _Context, stem: str, files) -> None:
         )
         for detail, solutions, _ in c.euler
     ]
-    vectors = layers.layers(
-        epsg=c.epsg,
-        boundary=c.boundary,
-        areas=gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            areas, geometry=[detail.geometry for detail in c.details], crs=f"EPSG:{c.epsg}"
-        ),
-        coverage=c.run.coverage,
-        lines=c.run.lines,
-        picks=picks,
-        euler=[(detail.name, solutions, scale) for detail, solutions, scale in c.euler],
-    ) + package_outputs.geology_layers(c.geology, fill=False)
+    vectors = (
+        layers.layers(
+            epsg=c.epsg,
+            boundary=c.boundary,
+            areas=gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+                areas, geometry=[detail.geometry for detail in c.details], crs=f"EPSG:{c.epsg}"
+            ),
+            coverage=c.run.coverage,
+            lines=c.run.lines,
+            picks=picks,
+            euler=[(detail.name, solutions, scale) for detail, solutions, scale in c.euler],
+        )
+        + package_outputs.geology_layers(c.geology, fill=False)
+        + c.contours
+    )
     tables = [
         package_outputs.Table("survey_blocks", _blocks(c)),
         package_outputs.Table("detail_areas", areas),
@@ -478,7 +496,9 @@ def _field_sheet(c: _Context, name: str, sheet: str):
         c, sheet, name, path, values, (transform, crs, tags), colour_scale, layers.LICENCE,
         visible=name == c.quantities[0],
     )  # fmt: skip
-    c.records.append(_grid_record(scope, None, name, path, colour_scale) | {"raster": raster})
+    c.records.append(
+        _grid_record(scope, None, name, path, colour_scale, values, transform) | {"raster": raster}
+    )
     return figure
 
 
@@ -520,7 +540,10 @@ def _detail_sheet(c: _Context, detail: _Detail, name: str, sheet: str):
     raster = _keep_grid(
         c, sheet, name, path, values, (transform, crs, tags), colour_scale, detail.name
     )
-    c.records.append(_grid_record(scope, detail, name, path, colour_scale) | {"raster": raster})
+    c.records.append(
+        _grid_record(scope, detail, name, path, colour_scale, values, transform)
+        | {"raster": raster}
+    )
     return figure
 
 
@@ -532,6 +555,12 @@ def _keep_grid(c: _Context, sheet: str, name: str, path: Path, values, where, co
 
     transform, crs, tags = where
     product = grid_product(name)
+    found = magnetic_grids.grid_contours(values, _extent(transform, values.shape), colour_scale)
+    table = layers.contour_layer(
+        sheet, found, crs, unit=product.unit, title=f"{product.title}: contours", group=group
+    )
+    if table is not None:
+        c.contours.append(table)
     grid = layers.write_grid(
         c.folder, sheet, values, transform, crs, scale=colour_scale,
         title=f"{product.title} ({product.unit})", group=group, unit=product.unit,
@@ -1284,7 +1313,12 @@ def _setting(c: _Context, key: str):
     return (c.run.manifest.get("settings") or {}).get(key)
 
 
-def _grid_record(scope: str, detail: _Detail | None, name: str, path: Path, colour_scale):
+def _grid_record(
+    scope: str, detail: _Detail | None, name: str, path: Path, colour_scale, values, transform
+):
+    levels = magnetic_grids.grid_contours(
+        values, _extent(transform, values.shape), colour_scale
+    ).levels
     record = {
         "product": name,
         "title": grid_product(name).title,
@@ -1292,6 +1326,11 @@ def _grid_record(scope: str, detail: _Detail | None, name: str, path: Path, colo
         "scope": scope,
         "grid": path.name,
         "color_scale": _scale(colour_scale),
+        "contours": {
+            "interval": levels.interval,
+            "outer_interval": levels.outer_interval,
+            "levels": list(levels.levels),
+        },
     }
     if detail is not None:
         record.update(detail_area=detail.name, block_id=detail.block_id)

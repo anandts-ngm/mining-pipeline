@@ -5,8 +5,10 @@ agreed otherwise. On 2 December 2026 the owner agreed that grids whose cells are
 they resolve are drawn between the centres of their cells, so that their pages and views no
 longer show the grid as blocks the ground does not hold: the deposit maps (50 m cells, each the
 centre of a 250 m window) and the geochemical zonation's surfaces (kriged on cells a quarter of
-the station spacing). Each such grid's raster is kept in its package beside the drawing: its
-cells are the values, and every number a product quotes is read from them.
+the station spacing), and the same day the continuous geophysical grids, the magnetic fields
+and their transforms (``magnetic_grids``), which are interpolated surfaces already. Each such
+grid's raster is kept in its package beside the drawing: its cells are the values, and every
+number a product quotes is read from them.
 
 How a grid is drawn (:func:`fine`). Each cell is split into ``factor`` by ``factor`` squares,
 each drawn at the bilinear interpolation of the four cell centres around it (Press et al. 2007,
@@ -49,12 +51,20 @@ __all__ = [
     "contour_lines",
     "display_standard",
     "fine",
+    "grid_levels",
     "leading",
+    "nice_interval",
     "outline_layer",
 ]
 
 #: The section of the processing standard holding the levels and rules.
 STANDARD_KEY = "map_display"
+#: The 3-D view draws contours as ribbons this share of its outlines' width, and the edges of
+#: areas drawn between cell centres a little wider: contours lie many to a ground image, and at
+#: the outlines' width they bury the image they contour (Nudengiin Khar's reduced to the pole,
+#: 2 December 2026). Presentation only.
+CONTOUR_LINE_WIDTH = 0.35
+AREA_LINE_WIDTH = 0.6
 
 
 class _Block(BaseModel):
@@ -81,6 +91,20 @@ class ZonationLevels(_Block):
     probability_levels: tuple[float, ...] = Field(min_length=1)
 
 
+class GridIntervals(_Block):
+    """How a continuous geophysical grid's contour interval is chosen."""
+
+    #: The steps of one decade an interval is chosen from.
+    interval_steps: tuple[float, ...] = Field(min_length=1)
+    #: The most intervals the grid's colour stretch may span.
+    most_intervals: int = Field(ge=2)
+    #: Every this many intervals a line is an index contour, drawn heavier and labelled; beyond
+    #: the colour stretch only index contours are drawn.
+    index_every: int = Field(ge=2)
+    #: The 3-D view's lines are simplified within this share of a cell (Douglas-Peucker).
+    scene_simplify_cells: float = Field(ge=0.0, le=1.0)
+
+
 class MapDisplay(_Block):
     """The processing standard's rules for drawing grids between their cell centres."""
 
@@ -88,6 +112,7 @@ class MapDisplay(_Block):
     subdivision_max: int = Field(ge=1)
     deposit_maps: DepositLevels
     zonation: ZonationLevels
+    continuous_grids: GridIntervals
 
 
 @cache
@@ -322,12 +347,14 @@ def outline_layer(
     entries: Sequence[tuple[str, str, str, Any]],
     *,
     simplify_m: float = 0.0,
+    line_width: float = CONTOUR_LINE_WIDTH,
 ) -> dict[str, Any] | None:
     """A 3-D view outline layer (``scene_compose`` rings draped on the ground) of contours or
     areas drawn between cell centres: each entry (key, label, colour as hex, geometry) a class
     of its legend, its lines (a polygon's rings) the layer's rings, each simplified within
-    ``simplify_m`` where that is above zero and its points rounded to the centimetre. Hidden
-    when the page opens; ``None`` where no entry draws a line."""
+    ``simplify_m`` where that is above zero and its points rounded to the centimetre, drawn as
+    ribbons ``line_width`` of the page's outline width. Hidden when the page opens; ``None`` where
+    no entry draws a line."""
 
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.scene_compose import outline_rings
@@ -363,5 +390,65 @@ def outline_layer(
         "role": "interpretation",
         "classes": classes,
         "rings": rings,
+        "line_width": float(line_width),
         "visible_default": False,
     }
+
+
+def nice_interval(low: float, high: float, rule: GridIntervals | None = None) -> float | None:
+    """The contour interval of a grid stretched from ``low`` to ``high``: the smallest of the
+    rule's steps in any decade that spans the stretch in at most its ``most_intervals``;
+    ``None`` for an empty stretch."""
+
+    rule = rule or display_standard().continuous_grids
+    span = float(high) - float(low)
+    if not (math.isfinite(span) and span > 0):
+        return None
+    least = span / rule.most_intervals
+    decade = 10.0 ** math.floor(math.log10(least))
+    for scale in (decade, decade * 10.0):
+        for step in sorted(rule.interval_steps):
+            if step * scale >= least * (1 - 1e-12):
+                return float(step * scale)
+    return float(10.0 * decade * max(rule.interval_steps))
+
+
+@dataclass(frozen=True)
+class GridLevels:
+    """The levels a continuous grid is contoured at: each level with whether it is an index
+    contour, the interval within the colour stretch and the interval beyond it."""
+
+    levels: tuple[float, ...]
+    index: tuple[bool, ...]
+    interval: float | None
+    outer_interval: float | None
+
+
+def grid_levels(values, low: float, high: float, rule: GridIntervals | None = None) -> GridLevels:
+    """The levels a continuous grid is contoured at, by the processing standard's rule: every
+    :func:`nice_interval` within the colour stretch (``low`` to ``high``), every
+    ``index_every``-th of them, counted from zero, an index contour; beyond the stretch, out to
+    the grid's own extremes, only index contours, every ``index_every`` intervals or every
+    :func:`nice_interval` of the grid's whole range where that is wider. None where the stretch
+    or the grid is empty."""
+
+    rule = rule or display_standard().continuous_grids
+    interval = nice_interval(low, high, rule)
+    finite = np.asarray(values, dtype=float)
+    finite = finite[np.isfinite(finite)]
+    if interval is None or not finite.size:
+        return GridLevels((), (), interval, None)
+    lowest, highest = float(finite.min()), float(finite.max())
+    outer = max(interval * rule.index_every, nice_interval(lowest, highest, rule) or 0.0)
+    # Rounded to the interval's own precision, so a level reads 0.3, not 0.30000000000000004.
+    digits = max(0, -math.floor(math.log10(interval)) + 3)
+    found: dict[float, bool] = {}
+    start, stop = max(low, lowest), min(high, highest)
+    for step in range(math.ceil(start / interval - 1e-9), math.floor(stop / interval + 1e-9) + 1):
+        found[round(step * interval, digits)] = step % rule.index_every == 0
+    for step in range(math.ceil(lowest / outer - 1e-9), math.floor(highest / outer + 1e-9) + 1):
+        level = round(step * outer, digits)
+        if level < low or level > high:
+            found[level] = True
+    ordered = sorted(found)
+    return GridLevels(tuple(ordered), tuple(found[level] for level in ordered), interval, outer)

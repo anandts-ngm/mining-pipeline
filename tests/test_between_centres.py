@@ -190,3 +190,31 @@ def test_a_sheet_draws_a_surface_between_its_centres_at_the_pages_resolution():
     assert drawn.shape[:2] == (16, 16)
     assert len({tuple(pixel) for pixel in drawn.reshape(-1, 4)}) > 4
     assert tuple(image.get_extent()) == (0.0, 20.0, 0.0, 20.0)
+
+
+def test_a_continuous_grid_is_contoured_at_a_round_interval_chosen_from_its_stretch():
+    """The interval is the smallest 1, 2, 2.5 or 5 times a power of ten spanning the colour
+    stretch in at most twelve intervals; every fifth level from zero is an index contour, and
+    beyond the stretch only index contours are drawn, at the interval the rule gives the whole
+    range where that is wider."""
+
+    assert between_centres.nice_interval(-150.0, 300.0) == 50.0
+    assert between_centres.nice_interval(0.0, 0.5) == pytest.approx(0.05)
+    assert between_centres.nice_interval(-90.0, 90.0) == 20.0
+    assert between_centres.nice_interval(1.0, 1.0) is None
+    values = np.array([[-200.0, -100.0, 0.0], [100.0, 250.0, 2000.0]])
+    levels = between_centres.grid_levels(values, -150.0, 300.0)
+    assert (levels.interval, levels.outer_interval) == (50.0, 250.0)
+    inside = [level for level in levels.levels if -150.0 <= level <= 300.0]
+    assert inside == [-150.0 + 50.0 * step for step in range(10)]
+    flags = dict(zip(levels.levels, levels.index, strict=True))
+    assert [level for level in inside if flags[level]] == [0.0, 250.0]
+    beyond = [level for level in levels.levels if level < -150.0 or level > 300.0]
+    assert beyond == [500.0, 750.0, 1000.0, 1250.0, 1500.0, 1750.0, 2000.0]
+    assert all(flags[level] for level in beyond)
+    standard = between_centres.display_standard().continuous_grids
+    assert (standard.interval_steps, standard.most_intervals, standard.index_every) == (
+        (1.0, 2.0, 2.5, 5.0),
+        12,
+        5,
+    )

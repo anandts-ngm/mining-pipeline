@@ -237,6 +237,7 @@ def magnetic_field_drapes(
     label: str,
     seen: set[str] | None = None,
     areas: Sequence[tuple[str, Any]] = (),
+    outlines: list[tuple[dict, dict]] | None = None,
 ) -> list[dict]:
     """The ground images of the 2-D grids a magnetics run wrote (``MAGNETIC_DRAPE_GRIDS``) from
     its first gridded survey (``MAGNETIC_SURVEYS``), each in its quantity's palette and stretch as
@@ -258,7 +259,14 @@ def magnetic_field_drapes(
     each area's 3-D run and a licence-wide 3-D run write the licence's walking grids again) is
     drawn once, from the first run given. Content is the grid's cells as written, their
     georeferencing and the product, not the file's bytes: runs of different code write the same
-    cells under different metadata tags."""
+    cells under different metadata tags.
+
+    Each image is a surface (``ImageKind.SURFACE``, the owner's decision of 2 December 2026): a
+    magnetic grid is an interpolated continuous surface, so the page magnifies it linearly
+    between its cells' centres. Where ``outlines`` is a list, each drawn grid's contours as the
+    magnetics package draws them (``magnetic_grids.grid_contours``) are appended to it as an
+    outline layer beside its image, (image, layer), for the caller to name once the images'
+    headings are final; the layer is hidden when the page opens."""
 
     import rasterio
     from shapely.geometry import box
@@ -303,7 +311,7 @@ def magnetic_field_drapes(
             grid = source.read(1, masked=True).filled(np.nan).astype(float)
             bounds, transform, tags = source.bounds, source.transform, source.tags()
             digest = _grid_content(product, grid, transform, source.crs)
-        note = f"{path.name} of run {label}, as the magnetics package draws it."
+        note = f"{path.name} of run {label}, as the magnetics package draws it, between the cell centres."
         if marker == merged:
             ground = as_float(tags.get("merged_bins_ground"))
             if np.isfinite(ground):
@@ -330,21 +338,70 @@ def magnetic_field_drapes(
         seen.add(digest)
         scale = magnetic_grids.scale(product, grid)
         described = grid_product(product)
-        found.append(
-            {
-                "name": f"{described.title} ({described.unit})",
-                "group": survey,
-                **({"area": area} if area is not None else {}),
-                "run_id": label,
-                "extent": extent,
-                # A GeoTIFF band is north-row-first, as the drape's image is, and each cell of
-                # the grid is one pixel of it.
-                **ground_image(color_ramps.colourize(grid, scale), extent),
-                "role": "observation",
-                "legend": legend(scale, note=note),
-            }
-        )
+        image = {
+            "name": f"{described.title} ({described.unit})",
+            "group": survey,
+            **({"area": area} if area is not None else {}),
+            "run_id": label,
+            "extent": extent,
+            # A GeoTIFF band is north-row-first, as the drape's image is, and each cell of
+            # the grid is one pixel of it.
+            **ground_image(color_ramps.colourize(grid, scale), extent, kind=ImageKind.SURFACE),
+            "role": "observation",
+            "legend": legend(scale, note=note),
+        }
+        found.append(image)
+        if outlines is not None:
+            layer = magnetic_outline(grid, extent, scale, described.unit, transform.a)
+            if layer is not None:
+                outlines.append((image, layer))
     return found
+
+
+#: What a magnetic grid's contour classes say: a contour, an index contour, and their spacing.
+CONTOUR_LABEL = "contour every {0}"
+INDEX_LABEL = "index contour every {0}"
+
+
+def magnetic_outline(grid, extent, scale, unit: str, cell_m: float) -> dict | None:
+    """A magnetic grid's contours (``magnetic_grids.grid_contours``) as an unnamed outline
+    layer of the view: the contours and the index contours as two classes in the sheets' colours,
+    each line simplified within the processing standard's share of a cell."""
+
+    from shapely.geometry import MultiLineString
+
+    from mining_pipeline.products import between_centres, magnetic_grids
+
+    west, south, east, north = extent
+    contours = magnetic_grids.grid_contours(grid, (west, east, south, north), scale)
+    if contours.interval is None or not contours.lines:
+        return None
+    rule = between_centres.display_standard().continuous_grids
+    every = contours.interval * rule.index_every
+    # The lines are gathered, not merged: they cross nothing, and merging thousands of them would
+    # only node them again.
+    parts = {
+        kind: MultiLineString(
+            [
+                line
+                for _level, index, geometry in contours.lines
+                if index == (kind == "index")
+                for line in geometry.geoms
+            ]
+        )
+        for kind in ("contour", "index")
+    }
+    unit_words = magnetic_grids.unit_text(unit)
+    return between_centres.outline_layer(
+        "",
+        [
+            ("contour", CONTOUR_LABEL.format(f"{contours.interval:g}{unit_words}"),
+             magnetic_grids.CONTOUR_COLOUR, parts["contour"]),
+            ("index", INDEX_LABEL.format(f"{every:g}{unit_words}"),
+             magnetic_grids.INDEX_COLOUR, parts["index"]),
+        ],
+        simplify_m=abs(float(cell_m)) * rule.scene_simplify_cells,
+    )  # fmt: skip
 
 
 def covered_area(drawn: np.ndarray, transform, areas: Sequence[tuple[str, Any]]) -> str | None:

@@ -829,6 +829,7 @@ def deposit_map_outlines(run: Path, epsg: int) -> list[dict]:
                 )
                 for model, region in contours.regions.items()
             ],
+            line_width=between_centres.AREA_LINE_WIDTH,
         )  # fmt: skip
     )
     return [layer for layer in layers if layer is not None]

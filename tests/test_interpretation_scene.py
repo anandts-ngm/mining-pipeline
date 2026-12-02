@@ -504,7 +504,8 @@ def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_
                 # Runs of different code write the same cells under different tags.
                 target.update_tags(PRODUCER=run)
     seen: set[str] = set()
-    drapes = magnetic_field_drapes(tmp_path / "licence", "mag-r1", seen)
+    outlines: list[tuple[dict, dict]] = []
+    drapes = magnetic_field_drapes(tmp_path / "licence", "mag-r1", seen, outlines=outlines)
     assert [drape["name"] for drape in drapes] == [
         "Residual total magnetic intensity (nT)",
         "Reduced to the pole (nT)",
@@ -515,8 +516,19 @@ def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_
     assert {(drape["group"], drape["run_id"]) for drape in drapes} == {("walking survey", "mag-r1")}
     assert drapes[0]["legend"]["note"] == (
         "XV_Phase11_Ground_Magnetic_residual_tmi_v01.tif of run mag-r1, as the magnetics "
-        "package draws it."
+        "package draws it, between the cell centres."
     )
+    # Each grid's contours, as the magnetics package draws them, are an outline layer beside its
+    # image, hidden when the page opens: its contours and its index contours, in the sheets'
+    # dark greys, named after the image once its heading is final.
+    assert [image["name"] for image, _layer in outlines] == [d["name"] for d in drapes]
+    _image_record, layer = outlines[0]
+    assert layer["visible_default"] is False and not layer.get("name")
+    assert [item["key"] for item in layer["classes"]] in (["contour", "index"], ["contour"])
+    assert layer["classes"][0]["label"].startswith("contour every ")
+    assert layer["classes"][0]["label"].endswith(" nT")
+    degrees = dict(outlines[3][1]["classes"][0])
+    assert degrees["label"].endswith("°")
     tilt = drapes[3]["legend"]
     assert (tilt["minimum"], tilt["maximum"]) == (-90.0, 90.0)
     expected = magnetic_grids.scale("reduced_to_pole", grids["reduced_to_pole"])
@@ -526,11 +538,12 @@ def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_
     assert _image(drapes[0])[0, 0, 3] == 0 and _image(drapes[0])[1, 1, 3] == 255
     # The area run wrote the same cells again, in files whose bytes differ: nothing more is drawn.
     assert magnetic_field_drapes(tmp_path / "area", "mag-r2", seen) == []
-    # Every grid is drawn at its own cell, each drawn whole close up and averaged far off.
+    # Every grid's image holds its own cells, a pixel a cell, and is a surface drawn between
+    # their centres close up (the owner's decision of 2 December 2026) and averaged far off.
     for drape in drapes:
         assert drape["pixels"] == [6, 6] and drape["cell_m"] == [10.0, 10.0]
-        assert drape["interpolation"] == "nearest" and not drape["classes"]
-        assert drape["image_kind"] == "data"
+        assert drape["interpolation"] == "linear" and not drape["classes"]
+        assert drape["image_kind"] == "surface"
         assert _image(drape).shape == (6, 6, 4)
 
 
@@ -572,7 +585,7 @@ def test_a_ground_image_keeps_every_cell_of_its_grid_on_the_page_and_in_its_asse
     assert isinstance(transport["surfaces"][0]["image"], dict), "the image was not put in an asset"
     (surface,) = scene_transport.read_scene_payload(path)["surfaces"]
     assert _image(surface).shape == (548, 1129, 4)
-    assert surface["pixels"] == [1129, 548] and surface["interpolation"] == "nearest"
+    assert surface["pixels"] == [1129, 548] and surface["interpolation"] == "linear"
 
 
 def _grid_run(
@@ -651,7 +664,8 @@ def test_a_merged_field_leaves_its_inferred_cells_blank_as_its_sheets_do(tmp_pat
     assert drape["group"] == "merged flown and walking field" and drape["run_id"] == "mag-r1"
     assert legend["note"] == (
         "XV_Phase11_Magnetic_Merged_residual_tmi_v01.tif of run mag-r1, as the magnetics "
-        "package draws it. Cells more than 394 m from any reading (2 ha of 4 ha) are left "
+        "package draws it, between the cell centres. Cells more than 394 m from any reading "
+        "(2 ha of 4 ha) are left "
         "blank, as on the run's sheets; the GeoTIFF keeps their values."
     )
     # No mask, or a mask that marks nothing: every cell drawn, on the stretch of them all.

@@ -308,6 +308,19 @@ def test_the_package_writes_every_vector_and_grid_its_sheets_draw(tmp_path):
     )
     folder = tmp_path / "out" / "package"
     stem = "Synthetic_Magnetics_Package"
+    # Each grid sheet's contours, drawn between its cell centres, are a styled table of the
+    # GeoPackage, hidden when the project opens; the facts record each page's interval.
+    import geopandas as gpd
+
+    tables = set(gpd.list_layers(folder / f"{stem}.gpkg").name)
+    assert {"Licence_residual_tmi_contours", "Walked_residual_tmi_contours"} <= tables
+    styled = set(gpd.read_file(folder / f"{stem}.gpkg", layer="layer_styles").f_table_name)
+    assert "Licence_residual_tmi_contours" in styled
+    lines = gpd.read_file(folder / f"{stem}.gpkg", layer="Licence_residual_tmi_contours")
+    assert set(lines.kind) <= {"index", "contour", "index below zero", "contour below zero"}
+    assert (lines.index_contour == lines.kind.str.startswith("index")).all()
+    paged = [page for page in facts["pages"] if page.get("product") == "residual_tmi"]
+    assert paged and all(page["contours"]["interval"] > 0 for page in paged)
     index = json.loads((folder / f"{stem}_Index.json").read_text(encoding="utf-8"))
     roles = {item["file"]: item["role"] for item in index["outputs"]}
     assert index["package"] == "magnetics"
@@ -343,7 +356,14 @@ def test_the_package_writes_every_vector_and_grid_its_sheets_draw(tmp_path):
         "survey_lines": {"line_id", "block_id", "survey"},
         "anomaly_picks": {"anomaly_id", "rank", "polarity", "residual_tmi_nt", "detail_area"},
         "euler_Flown": {"depth_below_ground_m", "structural_index"},
-    }
+        **{
+            f"{sheet}_contours": {"level", "unit", "index_contour", "kind"}
+            for sheet in (
+                "Licence_residual_tmi", "Licence_tilt_derivative", "Walked_residual_tmi",
+                "Flown_residual_tmi",
+            )
+        },
+    }  # fmt: skip
     assert {name for name, _ in pyogrio.list_layers(gpkg)} == {*columns, "layer_styles"}
     # Each table carries the style its sheets draw it in.
     styles = pyogrio.read_dataframe(gpkg, layer="layer_styles")
@@ -370,6 +390,11 @@ def test_the_package_writes_every_vector_and_grid_its_sheets_draw(tmp_path):
         merged = dataset.read(1, masked=True)
         assert merged.mask[:10, :10].all() and not merged.mask[20:, 20:].any()
         assert dataset.tags()["source_grid"] == "SYN_Phase11_Magnetic_Merged_residual_tmi_v01.tif"
+    # The sheet draws the grid between its cell centres, but the raster keeps the run's cells.
+    with rasterio.open(run / "SYN_Phase11_Magnetic_Merged_residual_tmi_v01.tif") as dataset:
+        source = dataset.read(1, masked=True)
+    kept = ~merged.mask
+    assert np.array_equal(np.asarray(merged)[kept], np.asarray(source)[kept])
     with rasterio.open(folder / "rasters" / "Walked_residual_tmi.tif") as dataset:
         walked = dataset.read(1, masked=True)
         # The walking block reaches 400 m east of the grid's west edge, where the window starts.

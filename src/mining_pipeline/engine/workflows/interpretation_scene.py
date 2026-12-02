@@ -256,7 +256,9 @@ def execute(
         spec, history["supports"], trenches, trench_tables, drawn_ground, areas, extent
     )
     textured += trench_channels
-    overlays = _overlays(areas, lines, images["overlays"])
+    overlays = _overlays(
+        areas, lines, [*images["overlays"], *_tagged(models["contours"], "magnetics")]
+    )
     focus_areas = _focus_areas(spec, extent, areas, terrain)
     stem = safe_name(spec.project, "Licence")
     html = output / f"{stem}_3D_View.html"
@@ -631,10 +633,12 @@ def _notes(
         f"Ground and hillshade: {terrain.name}, the raster the 2-D packages draw on.",
         "Every ground image of data is drawn cell for cell, each pixel the value of the cell it "
         "shows and drawn close up by nearest pixel, never blended with its neighbours, at its "
-        "source's own cells, except the deposit maps and the geochemical zonation's surfaces, "
-        "whose cells are finer than what they resolve: as their packages draw them, they are "
-        "drawn between the cells' centres, blended linearly between them up to the edge of the "
-        "mapped cells (the owner's decision of 2 December 2026). The hillshade, shaded on the terrain raster's own cells, and the "
+        "source's own cells, except the deposit maps, the geochemical zonation's surfaces and "
+        "the magnetic grids, whose cells are finer than what they resolve or which are "
+        "interpolated surfaces already: as their packages draw them, they are drawn between the "
+        "cells' centres, blended linearly between them up to the edge of the mapped cells (the "
+        "owner's decisions of 2 December 2026), and each magnetic grid's contours are an outline "
+        "of its own, hidden when the page opens. The hillshade, shaded on the terrain raster's own cells, and the "
         "satellite natural colour are pictures of the ground, not data, and are drawn "
         "bilinearly. A section is interpolated linearly between its model's cell centres for "
         "display (resistivity in log10); the values are the model's cells'. Ground images keep "
@@ -822,10 +826,10 @@ def _satellite(
 
 def _magnetics(
     runs: Sequence[Path], output: Path, terrain, spec: SceneSpec, areas
-) -> tuple[list[dict], list[dict], dict[str, dict[str, Any]]]:
+) -> tuple[list[dict], list[dict], list[dict], dict[str, dict[str, Any]]]:
     """The magnetics runs' shells, their 2-D grids as ground images, each placed in its area and
-    grouped by its survey, a grid two runs wrote drawn once, and each inversion scope with the
-    quantities it modelled. A scope whose run drew no bodies is contoured here at its fixed levels
+    grouped by its survey, a grid two runs wrote drawn once, each grid's contours as an outline
+    layer, and each inversion scope with the quantities it modelled. A scope whose run drew no bodies is contoured here at its fixed levels
     and the view's (``licence_scene.model_shells``)."""
 
     from mining_pipeline.core.magnetics import bodies
@@ -833,12 +837,15 @@ def _magnetics(
 
     shells: list[dict] = []
     drapes: list[dict] = []
+    outlines: list[tuple[dict, dict]] = []
     grids: set[str] = set()
     modelled: dict[str, dict[str, Any]] = {}
     levels_si = sorted({level.level_si for level in spec.magnetic_shells})
     for run in runs:
         run_id = _run_id(run)
-        drapes += licence_scene.magnetic_field_drapes(Path(run), run_id, grids, areas)
+        drapes += licence_scene.magnetic_field_drapes(
+            Path(run), run_id, grids, areas, outlines=outlines
+        )
         written = bodies.load_bodies(Path(run) / "inversion")
         drawn = {record["scope"] for record in written}
         for scope_dir in sorted(
@@ -854,7 +861,16 @@ def _magnetics(
                 )
         shells += _shells(written, run_id)
         modelled |= licence_scene.magnetic_models(Path(run), run_id, areas)
-    return shells, _apart(drapes), modelled
+    drapes = _apart(drapes)
+    # Each grid's contours are named after its image, under the heading the image takes.
+    contours = []
+    for image, layer in outlines:
+        name = f"{image['group']} · {image['name']} · contours"
+        contours.append(
+            layer
+            | {"name": name, "title": name, **({"area": image["area"]} if "area" in image else {})}
+        )
+    return shells, drapes, contours, modelled
 
 
 def _apart(drapes: list[dict]) -> list[dict]:
@@ -951,7 +967,7 @@ def _models(
     from mining_pipeline.products.scene_coincidence import coincidence_layers
     from mining_pipeline.products.scene_deposits import deposit_bodies
 
-    shells, grids, modelled = _magnetics(magnetics_runs, output, terrain, spec, areas)
+    shells, grids, contours, modelled = _magnetics(magnetics_runs, output, terrain, spec, areas)
     shells = _tagged(shells, "magnetics") + _tagged(_ip_volumes(ip_volume_runs), "ip")
     shells, absent, certain, without = _opening_shells(shells, spec, modelled, areas, terrain)
     keys = ("scope_area", "scope_method", "scope_lines")
@@ -993,6 +1009,7 @@ def _models(
         ],
     }
     return {
+        "contours": contours,
         "runs": {
             "magnetics": [run_id for run_id, _ in magnetic],
             "ip_volume": [run_id for run_id, _ in electrical],

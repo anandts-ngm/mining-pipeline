@@ -300,7 +300,7 @@ type SceneSurface = EvidenceRecord & {
     legend?: SurfaceLegend;
     /** What the image is (``image_kinds.ImageKind``): ``data`` (the default), drawn close up by
         nearest pixel, each screen pixel the image pixel it falls in; a ``surface`` (the deposit
-        maps and the zonation's surfaces), magnified linearly between its pixels, its cells'
+        maps, the zonation's surfaces and the magnetic grids), magnified linearly between its pixels, its cells'
         centres, and edged where its opacity reaches one half; or a ``picture`` of the ground
         (the hillshade, a natural colour), magnified linearly between its pixels. */
     image_kind?: 'data' | 'surface' | 'picture';
@@ -518,6 +518,9 @@ type SceneOverlay = EvidenceRecord & {
     label_role?: 'area' | 'line' | 'trench' | 'feature';
     /** How its outlines are drawn: a dotted line (the areas'), else a solid ribbon. */
     line_style?: 'dotted';
+    /** The width of its ribbons as a share of the page's outline width; 1 where not given. The
+        contours drawn between a grid's cell centres are narrower. */
+    line_width?: number;
     classes: {key: string; colour: Colour; label: string; count: number}[];
     rings: OverlayRing[] | SceneAssetReference;
 };

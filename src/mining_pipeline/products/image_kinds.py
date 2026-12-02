@@ -6,9 +6,10 @@ QGIS a layer is resampled by nearest cell, in the 3-D view an image is magnified
 pixel, and between coordinate systems a cell is moved, never blended. A value between two cells
 is one no run holds.
 
-A surface is data whose cells are finer than what they resolve, which the owner agreed on 2
-December 2026 to draw between the centres of its cells: the deposit maps and the geochemical
-zonation's surfaces (``between_centres``). On a sheet it is drawn by
+A surface is data whose cells are finer than what they resolve, or a grid that is an
+interpolated continuous surface already, which the owner agreed on 2 December 2026 to draw
+between the centres of its cells: the deposit maps, the geochemical zonation's surfaces and the
+magnetic grids (``between_centres``). On a sheet it is drawn by
 ``map_sheets.draw_surface``, which interpolates the values themselves between the centres at
 the page's resolution; in the 3-D view the image of its cells is magnified linearly between its
 pixels, which are the cells' centres, and its edge is drawn where its opacity falls to one half,
