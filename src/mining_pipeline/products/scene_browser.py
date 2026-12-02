@@ -42,6 +42,7 @@ VIEWER_SCRIPTS = (
     "scene_asset_loader.js",
     "scene_site.js",
     "scene_probe.js",
+    "scene_search.js",
     "scene_page.js",
 )
 
@@ -68,6 +69,7 @@ PROVENANCE_ASSETS = (
     "viewer/scene_asset_loader.js",
     "viewer/scene_site.js",
     "viewer/scene_probe.js",
+    "viewer/scene_search.js",
     "viewer/scene_page.js",
     "viewer/NOTICE-blueprint.txt",
     "viewer/LICENSE-blueprint.txt",
@@ -359,6 +361,16 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #toolbar-title.switchable{cursor:pointer}
 #toolbar .goto{display:flex;align-items:center;gap:8px;margin-left:8px;color:var(--muted)}
 #toolbar .goto select{max-width:220px}
+#toolbar .search{position:relative;display:flex;align-items:center;flex:0 1 auto;width:240px;min-width:120px;margin-left:8px}
+#toolbar .search scene-icon{position:absolute;left:6px;color:var(--icon);pointer-events:none}
+#search{box-sizing:border-box;width:100%;height:var(--control-h);padding:0 8px 0 28px;border:0;border-radius:var(--radius);background:rgba(17,20,24,.3);box-shadow:inset 0 0 0 1px var(--edge);color:var(--text);font:var(--fs-body) var(--font-ui)}
+#search::placeholder{color:var(--muted)}
+#search-results{position:fixed;z-index:7;box-sizing:border-box;width:min(360px,calc(100vw - 16px));max-height:min(420px,60vh);overflow-y:auto;margin:0;padding:4px;list-style:none;background:var(--popover);border:1px solid var(--popover-edge);border-radius:var(--radius);box-shadow:var(--shadow-popover)}
+#search-results [role=option]{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:4px 8px;border-radius:var(--radius);line-height:20px;cursor:pointer}
+#search-results [role=option]:hover,#search-results [role=option][aria-selected=true]{background:var(--item-hover)}
+#search-results [role=option][aria-selected=true]{box-shadow:inset 0 0 0 2px var(--focus)}
+#search-results .name{overflow-wrap:anywhere}#search-results small{flex:none;max-width:55%;color:var(--muted);font-size:var(--fs-note);text-align:right}
+#search-results .none{padding:4px 8px;color:var(--muted)}
 #toolbar .group{display:flex;align-items:center;gap:2px;padding:2px;border-radius:var(--radius);background:var(--surface-solid)}
 #toolbar .spacer{flex:1 0 8px}
 #toolbar button{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:var(--control-h);min-width:var(--control-h);padding:0 8px;border:0;border-radius:var(--radius);background:transparent;color:var(--text);font:var(--fs-body)/1 var(--font-ui);cursor:pointer}
@@ -550,7 +562,7 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 <script>
 __EARLY_JS__</script>
 <canvas id="c"></canvas>
-<div id="toolbar" role="toolbar"><span class="lead"><strong id="toolbar-title"></strong><button type="button" id="licence-switch" class="icon" hidden aria-haspopup="menu" aria-expanded="false" aria-controls="licence-menu" data-tip="Change licence"><scene-icon name="caret-down"></scene-icon></button><label class="goto"><span data-say="Go to">Go to</span><select id="goto"></select></label></span>
+<div id="toolbar" role="toolbar"><span class="lead"><strong id="toolbar-title"></strong><button type="button" id="licence-switch" class="icon" hidden aria-haspopup="menu" aria-expanded="false" aria-controls="licence-menu" data-tip="Change licence"><scene-icon name="caret-down"></scene-icon></button><label class="goto"><span data-say="Go to">Go to</span><select id="goto"></select></label><span class="search"><scene-icon name="search"></scene-icon><input id="search" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-results" autocomplete="off" spellcheck="false" data-label="Search the view" data-placeholder="Find a hole, trench, body or line"></span></span>
 <span class="group"><button type="button" class="icon" data-view="plan" data-tip="Plan view, north up"><scene-icon name="map"></scene-icon></button><button type="button" class="letter" data-view="n" data-letter="N" data-tip="Look north">N</button><button type="button" class="letter" data-view="s" data-letter="S" data-tip="Look south">S</button><button type="button" class="letter" data-view="e" data-letter="E" data-tip="Look east">E</button><button type="button" class="letter" data-view="w" data-letter="W" data-tip="Look west">W</button><button type="button" class="icon" data-view="oblique" data-tip="Oblique view"><scene-icon name="cube"></scene-icon></button><button type="button" class="icon" id="view-reset" data-tip="Back to the opening view" data-key="R"><scene-icon name="home"></scene-icon></button></span>
 <span class="group"><button type="button" id="tool-slice" aria-pressed="false" data-tip="Vertical section or horizontal cut"><scene-icon name="slice"></scene-icon><span data-say="Slice">Slice</span></button><button type="button" id="tool-measure" aria-pressed="false" data-tip="Distance, azimuth and plunge between two points"><scene-icon name="measure"></scene-icon><span data-say="Measure">Measure</span></button><button type="button" id="tool-snapshot" data-tip="Save the view as a PNG image with its title, scale and north arrow"><scene-icon name="camera"></scene-icon><span data-say="Snapshot">Snapshot</span></button></span>
 <span class="spacer"></span>
@@ -563,7 +575,7 @@ __EARLY_JS__</script>
 <div id="minimap" role="region" aria-labelledby="dock-title" hidden></div>
 <div id="panel" role="region" aria-labelledby="dock-title" hidden></div></div>
 <div id="tooltip" role="tooltip" hidden></div>
-<div id="licence-menu" role="menu" hidden></div><div id="documents-panel" role="dialog" aria-labelledby="documents-heading" hidden></div>
+<div id="licence-menu" role="menu" hidden></div><div id="documents-panel" role="dialog" aria-labelledby="documents-heading" hidden></div><ul id="search-results" role="listbox" data-label="Matches" hidden></ul>
 <div id="labels"></div>
 <div id="compass"><svg viewBox="-22 -22 44 44" role="img" aria-label="North arrow" data-label="North arrow"><circle r="20" fill="rgba(37,42,49,.82)" stroke="rgba(255,255,255,.2)"/><g id="north-arrow"><path d="M0,-17 L6,4 L0,0 L-6,4 Z" fill="#f6f7f9"/><text y="15" text-anchor="middle" fill="#f6f7f9" font-size="9" font-weight="600" data-letter="N">N</text></g></svg><div id="scale-bar"></div><div id="scale-text"></div></div>
 <div id="coords"></div>

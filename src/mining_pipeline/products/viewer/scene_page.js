@@ -3054,6 +3054,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         document.querySelectorAll('#toolbar [data-language]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.language === SceneI18n.language)));
         const go = document.getElementById('goto'), areas = S.focus_areas || [];
         go.closest('label').hidden = !areas.length || localHole;
+        document.querySelector('#toolbar .search').hidden = localHole;
         const chosen = go.value;
         go.innerHTML = (openingArea < 0 ? '<option value="-1">—</option>' : '') + areas.map((a, i) => `<option value="${i}">${escapeHTML(say(a.name))}</option>`).join('');
         go.value = chosen || String(openingArea);
@@ -3645,7 +3646,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             showAll();
         }
     });
-    function rebuildAll() { buildToolbar(); buildHud(); buildAbout(); updateLegend(); renderPartsTable(); renderSlice(); renderMeasure(); renderIsolation(); closeMenu(); minimap?.relabel(); }
+    function rebuildAll() { buildToolbar(); buildHud(); buildAbout(); updateLegend(); renderPartsTable(); renderSlice(); renderMeasure(); renderIsolation(); closeMenu(); minimap?.relabel(); search?.relabel(); }
     // The action bar's panels (ScenePanels): the layer tree, the legend, the overview map and the
     // details. A feature picked opens its details; Back, Esc or a click on empty ground then returns
     // to the panel open before it, unless the reader opened the details from the bar or the table of
@@ -3702,6 +3703,123 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
                 }
             }, HOVER_MS);
         });
+    // The search box (SceneSearch): every hole, trench, deposit body (by its id, which is the
+    // inventory body it was drawn from, its run's target and its leading model), IP line and other
+    // named feature of an outline layer, section and area the view holds, by id or name as recorded.
+    const HOLE_KINDS = { proposed: 'Proposed drill hole', current: 'Current drill hole', historical: 'Historical drill hole' };
+    const trenchSubtitle = (trench) => trench.proposed ? 'Proposed trench' : trench.historical ? 'Historical trench' : 'Dug trench';
+    function searchItems() {
+        const items = [], within = (area) => area ? { area } : {};
+        (S.focus_areas || []).forEach((a, k) => items.push({ key: `area:${k}`, name: say(a.name), kind: 'Area', also: [a.name] }));
+        holes.forEach((o, i) => items.push({ key: `hole:${i}`, name: o.h.id, kind: HOLE_KINDS[o.kind] || 'Drill hole', also: o.h.label && o.h.label !== o.h.id ? [o.h.label] : [], ...within(layerArea(o.h)) }));
+        textured.forEach(m => {
+            const record = S.textured[m.index];
+            if (record.trench)
+                items.push({ key: `trench:${m.index}`, name: record.trench.id, kind: trenchSubtitle(record.trench), ...within(m.area) });
+            else if (!m.marker)
+                items.push({ key: `section:${m.index}`, name: say(record.name), kind: 'Section', also: [record.name], ...within(m.area) });
+        });
+        S.bodies.forEach((bd, i) => { const d = bd.deposit; if (d)
+            items.push({ key: `body:${i}`, name: d.body, kind: 'Deposit-hypothesis body', note: SceneInspection.depositLabel(d), also: [SceneInspection.depositLabel(d), d.target, ...(d.leading ? [say(d.leading.label)] : [])], ...within(layerArea(bd)) }); });
+        (S.overlays || []).forEach((ov, oi) => {
+            const rings = Array.isArray(ov.rings) ? ov.rings : overlayRings[oi];
+            (rings || []).forEach((r, ri) => {
+                const name = r.label || r.title;
+                if (!name)
+                    return;
+                const role = labelRole(ov, r);
+                if (role === 'area')
+                    return;
+                items.push({ key: `overlay:${oi}:${ri}`, name: say(name), kind: role === 'line' ? 'IP line' : ov.name || ov.title || 'Mapped feature', also: [name, ...(r.title && r.title !== name ? [r.title] : [])] });
+            });
+        });
+        return items;
+    }
+    // Switches a layer of the tree on, through its tick as a click would, where it is off.
+    function switchOn(selector) { const tick = hud.querySelector(selector); if (tick && !tick.checked) {
+        tick.checked = true;
+        tick.dispatchEvent(new Event('change'));
+    } }
+    // The points (world coordinates) a feature the search chose spans, once its layer is shown: a
+    // shell's box only once its geometry is in.
+    function featurePoints(key) {
+        const [kind, first, second] = key.split(':'), index = +first;
+        const onGround = (points) => points.map(([e, n]) => [e, n, GZ(e, n)]);
+        if (kind === 'hole') {
+            const o = holes[index];
+            return o.path ? o.path.map(p => [p[0], p[1], p[2]]) : [[o.h.e, o.h.n, o.h.z]];
+        }
+        if (kind === 'trench') {
+            const trench = S.textured[index].trench;
+            return onGround(trench.line || trench.footprint?.line || [trench.start, trench.end]);
+        }
+        if (kind === 'section') {
+            const box = S.textured[index].extent_m;
+            return box && box.length === 6 ? [[box[0], box[1], box[2]], [box[3], box[4], box[5]]] : null;
+        }
+        if (kind === 'body') {
+            const b = meshes[index].bounds;
+            return b ? [[b[0], b[1], b[2]], [b[3], b[4], b[5]]] : null;
+        }
+        if (kind === 'overlay') {
+            const rings = overlayRings[index] || (Array.isArray(S.overlays[index].rings) ? S.overlays[index].rings : null), ring = rings?.[+second];
+            return ring ? onGround(ring.pts) : null;
+        }
+        return null;
+    }
+    // A feature too small to frame on its own (a hole, a short trench) is framed with the ground
+    // FEATURE_FRAME_M across around it.
+    const FEATURE_FRAME_M = 120;
+    function frameFeature(points) {
+        const lo = [0, 1, 2].map(k => Math.min(...points.map(p => p[k]))), hi = [0, 1, 2].map(k => Math.max(...points.map(p => p[k])));
+        for (const k of [0, 1])
+            if (hi[k] - lo[k] < FEATURE_FRAME_M) {
+                const middle = (lo[k] + hi[k]) / 2;
+                lo[k] = middle - FEATURE_FRAME_M / 2;
+                hi[k] = middle + FEATURE_FRAME_M / 2;
+            }
+        const corners = [];
+        for (const e of [lo[0], hi[0]])
+            for (const n of [lo[1], hi[1]])
+                for (const z of [lo[2], hi[2]])
+                    corners.push(displayed(e, n, z));
+        camera.fit([{ points: corners, fill: OPENING_FILL }], canvas.clientWidth / Math.max(1, canvas.clientHeight), openArea());
+        draw();
+    }
+    // A choice shows the feature's layer where it is off, opens its details where it has them (so
+    // the view frames it beside the details), and frames it; a shell whose geometry is still in its
+    // file beside the page is framed once it is in.
+    function goToFeature(item) {
+        const [kind, first] = item.key.split(':'), index = +first;
+        if (kind === 'area') {
+            const go = document.getElementById('goto');
+            go.value = first;
+            go.dispatchEvent(new Event('change'));
+            return;
+        }
+        if (kind === 'hole') {
+            const o = holes[index], area = layerArea(o.h);
+            if (!showHoles)
+                switchOn('#hol');
+            if (!holeAreaShown(index))
+                switchOn(o.kind === 'proposed' ? `input[data-proposed="${CSS.escape(area)}"]` : `input[data-holes="${CSS.escape(area)}"]`);
+        }
+        if (kind === 'trench' || kind === 'section')
+            switchOn(`input[data-tx="${CSS.escape(textured[index].toggle)}"]`);
+        if (kind === 'body')
+            switchOn(`input[data-i="${index}"]`);
+        if (kind === 'overlay')
+            switchOn(`input[data-ov="${index}"]`);
+        if (inspector && kind !== 'section')
+            inspector.inspect(item.key);
+        let tries = 0;
+        const frame = () => { const points = featurePoints(item.key); if (points && points.length)
+            frameFeature(points);
+        else if (tries++ < 100)
+            setTimeout(frame, 50); };
+        frame();
+    }
+    const search = localHole ? null : SceneSearch.install({ input: document.getElementById('search'), list: document.getElementById('search-results'), items: searchItems, choose: goToFeature });
     renderPartsTable();
     // The page opens with the layer tree shown beside the bar, its groups folded.
     panels.show('layers');

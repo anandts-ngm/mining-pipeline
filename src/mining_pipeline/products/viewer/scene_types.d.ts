@@ -437,7 +437,15 @@ type SceneTextured = Partial<SceneMeshRecord> & {
     /** A dug trench's channel: drawn opaque and only from inside, listed under Drilling,
         labelled at its start and picked for its details. */
     trench?: SceneTrench;
+    /** The box its vertices span (west, south, low, east, north, high; metres). */
+    extent_m?: number[];
 };
+
+/** A feature the toolbar's search box finds (SceneSearch): the inspector's key of the feature
+    (or an area's ``area:<k>``, a section's ``section:<index>``), its id or name as recorded, its
+    kind in English, further words it is found by, the area it is listed under and a note that
+    tells it from a feature of the same name (a deposit body's rank, model and weight). */
+type SearchItem = {key: string; name: string; kind: string; also?: string[]; area?: string; note?: string};
 
 type OverlayRing = {
     pts: number[][];
