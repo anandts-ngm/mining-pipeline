@@ -2340,9 +2340,9 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
   const groups=c=>[...document.querySelectorAll(`#layers-${c} details.area-group`)].map(d=>[d.querySelector(':scope>summary').textContent.trim(),d.open,d.querySelector(':scope>summary>input').checked]);
   result.tree={drilling:groups('drilling'),magnetics:groups('magnetics'),ip:groups('ip'),geochemistry:groups('geochemistry'),maps:groups('maps'),context:groups('context')};
   result.ground=[...document.getElementById('drape').querySelectorAll('optgroup')].map(g=>[g.label,g.children.length]);
-  // Every group, sub-group and list of further thresholds opens closed, the legend and the
-  // overview map folded.
-  result.closed=[[...document.querySelectorAll('#hud details')].filter(d=>d.open).map(d=>d.id||d.className),document.querySelector('#legend details').open,minimap.folded];
+  // Every group, sub-group and list of further thresholds opens closed, the layer tree the panel
+  // open, the legend and the overview map each one press of the action bar away.
+  result.closed=[[...document.querySelectorAll('#hud details')].filter(d=>d.open).map(d=>d.id||d.className),panels.open,document.getElementById('legend').hidden&&document.getElementById('minimap').hidden];
   // Geophysics holds Magnetics and IP, each headed, and neither lists a layer of the other.
   result.methods=[...document.querySelectorAll('#layers-geophysics details.method-group')].map(d=>[d.id,d.querySelector(':scope>summary').textContent]);
   const category=tick=>tick.dataset.i!=null?S.bodies[+tick.dataset.i].category:S.textured[textured.find(m=>m.toggle===tick.dataset.tx).index].category;
@@ -2417,7 +2417,7 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
         "maps": [],
         "context": [["Licence-wide", False, True]],
     }
-    assert result["closed"] == [[], False, True]
+    assert result["closed"] == [[], "layers", True]
     assert result["methods"] == [["layers-magnetics", "Magnetics"], ["layers-ip", "IP"]]
     assert result["listed"] == {"magnetics": ["magnetics"], "ip": ["ip"]}
     # One ground image shows at a time: the images stay in one list, headed by area as the tree,

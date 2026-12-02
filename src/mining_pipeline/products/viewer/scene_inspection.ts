@@ -708,8 +708,9 @@ const SceneInspection = (() => {
         window.addEventListener("keydown", event => { if (event.key === "Escape") clear(); });
         window.addEventListener("blur", () => { press = null; moved = false; });
         setIntervals(options.intervals || []);
-        // Open details follow the page into another language.
-        if (typeof SceneI18n !== "undefined") SceneI18n.onChange(() => { if (pinned) { displayed = null; show(pinned, false); } });
+        // Open details follow the page into another language, and the panel's name for a screen
+        // reader with them, whether or not a feature is shown in it.
+        if (typeof SceneI18n !== "undefined") SceneI18n.onChange(() => { panel.setAttribute("aria-label", say("Feature details")); if (pinned) { displayed = null; show(pinned, false); } });
         return {inspect: (key: string) => { const entry = keys.get(key); if (entry?.shown()) show(entry); }, changed: () => { if (pinned && !pinned.shown()) clear(); }, pick, setIntervals, setOverlays,
             // The open details again, after what they offer to do has changed.
             refresh: () => { if (pinned) { displayed = null; show(pinned, false); } }};

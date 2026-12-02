@@ -32,8 +32,11 @@ const SceneI18n = (() => {
         'Show the page in English': 'Хуудсыг англи хэлээр харуулах', 'Show the page in Mongolian': 'Хуудсыг монгол хэлээр харуулах',
         'North arrow': 'Хойд зүгийн сум', 'Feature details': 'Объектын дэлгэрэнгүй', 'Back to overview': 'Тойм руу буцах',
         'Save the view as a PNG image with its title, scale and north arrow': 'Харагдацыг гарчиг, масштаб, хойд зүгийн сумтай PNG зураг болгон хадгалах',
-        'Hide panels': 'Самбар нуух', 'Show panels': 'Самбар харуулах', 'Close': 'Хаах', 'Back': 'Буцах',
+        'Close': 'Хаах', 'Back': 'Буцах',
         'Legend': 'Тэмдэглэгээ', 'About this view': 'Энэ харагдацын тухай', 'Notes': 'Тэмдэглэл', 'Controls': 'Удирдлага',
+        // The action bar (scene_panels.ts) and the panel it opens
+        'Panels': 'Самбарууд', 'Layers': 'Давхаргууд', 'Details': 'Дэлгэрэнгүй', 'Close the panel': 'Самбарыг хаах',
+        'No layer shown has a legend.': 'Харуулж буй давхаргуудад тэмдэглэгээ байхгүй.',
         'Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels':
             'Зүүн товч чирэх: эргүүлэх | Баруун товч / Shift / дунд товч чирэх: шилжүүлэх | Дугуй: томруулах | R: анхны харагдац | H: самбар',
         'Click a feature for its details. Esc returns to the overview.': 'Дэлгэрэнгүйг харахын тулд объект дээр дарна уу. Esc товч тоймд буцаана.',
@@ -403,10 +406,10 @@ const SceneI18n = (() => {
         'Where the view cannot be redrawn in time as it moves, it is drawn at three quarters of its resolution until it stops, then in full.':
             'Хөдөлгөх үед харагдацыг цагт нь дахин зурж амжихгүй бол зогсох хүртэл нарийвчлалынх нь дөрөвний гурваар, зогсмогц бүрэн нарийвчлалаар зурна.',
         'Isolate': 'Тусгаарлах', 'Show all': 'Бүгдийг харуулах', 'Isolated: {0}': 'Тусгаарласан: {0}',
-        'Overview map': 'Тойм зураг', 'Hide the overview map': 'Тойм зургийг хураах', 'Show the overview map': 'Тойм зургийг дэлгэх',
+        'Overview map': 'Тойм зураг',
         'Click a place to look at it': 'Газар дээр дарж тийш харах',
-        'Presentation only: the overview map at the lower right shows the licence, its areas and IP lines in plan, north up, at one scale east and north, with the camera, the ground it sees and the point it looks at; a click on it moves that point there. Hide panels hides it and its button folds it.':
-            'Зөвхөн дүрслэл: баруун доод буланд байрлах тойм зураг нь тусгай зөвшөөрөл, түүний талбай ба ӨТ шугамуудыг хойд зүг дээш, зүүн ба хойд чиглэлд нэг масштабтайгаар, камер, түүний харж буй газар болон харах цэгийн хамт харуулна; зураг дээр дарахад харах цэгийг тэнд шилжүүлнэ. «Самбар нуух» үүнийг нууж, өөрийн товч нь хураана.',
+        'Presentation only: the overview map, a panel the bar along the left edge opens, shows the licence, its areas and IP lines in plan, north up, at one scale east and north, with the camera, the ground it sees and the point it looks at; a click on it moves that point there.':
+            'Зөвхөн дүрслэл: зүүн захын товчлууруудын баганаас нээгддэг тойм зураг нь тусгай зөвшөөрөл, түүний талбай ба ӨТ шугамуудыг хойд зүг дээш, зүүн ба хойд чиглэлд нэг масштабтайгаар, камер, түүний харж буй газар болон харах цэгийн хамт харуулна; зураг дээр дарахад харах цэгийг тэнд шилжүүлнэ.',
         'The other shells and surfaces are drawn as faint ghosts and cannot be picked.': 'Бусад бүрхүүл, гадаргууг бүдэг сүүдэр мэт зурсан бөгөөд сонгох боломжгүй.',
         "Presentation only: Isolate, in a shell's or a geological surface's details or by right-clicking or long-pressing a shell, draws every other shell and surface as a faint ghost, each surface at 12 % opacity (a closed shell seen through both its sides about 23 %), which cannot be picked; drapes, sections, holes and labels stay as they are. Show all or Esc ends it.":
             'Зөвхөн дүрслэл: бүрхүүл эсвэл геологийн гадаргуугийн дэлгэрэнгүйд, эсвэл бүрхүүл дээр баруун товч дарах буюу удаан дарж «Тусгаарлах»-ыг сонговол бусад бүх бүрхүүл, гадаргууг бүдэг сүүдэр мэт зурна: гадаргуу бүр 12 %-ийн тод байдалтай (битүү бүрхүүлийн хоёр талыг нэвт харахад ойролцоогоор 23 %), тэдгээрийг сонгох боломжгүй; газарт буулгасан зураг, огтлол, цооног, шошго хэвээр үлдэнэ. «Бүгдийг харуулах» эсвэл Esc үүнийг дуусгана.',

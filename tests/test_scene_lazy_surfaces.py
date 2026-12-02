@@ -201,7 +201,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
     expect(!visible[0]&&!geoVisible[0],'Layer toggles were not recovered');
     expect(vexag===1.7&&bodyAlpha===.65&&groundOpacity===phase.surfaceOpacity,'Display settings were not recovered');
     expect(JSON.stringify(camera.view())===JSON.stringify(phase.camera),'Camera was not recovered');
-    expect(!panelsOn,'Panel state was not recovered');
+    expect(panels.open===null&&document.getElementById('dock').hidden,'Panel state was not recovered');
    }
    expect(rasterProbe.live.size===expectedUploads,'Recovery leaked raster textures');
    const hiddenUploads=rasterProbe.uploads.length;draw();draw();
@@ -221,7 +221,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
    document.getElementById('vex').value='1.7';document.getElementById('vex').dispatchEvent(new Event('input'));
    document.getElementById('body-alpha').value='.65';document.getElementById('body-alpha').dispatchEvent(new Event('input'));
    camera.rotate(7,-3);camera.pan(4,-6,canvas.clientHeight);camera.zoom(123);camera.rotate(-2,1);
-   document.getElementById('toggle').click();draw();
+   document.getElementById('dock-close').click();draw();
    const pixels=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
    expect(pixels.some((value,index)=>index%4!==3&&value>70),'Raster scene rendered blank');
    expect(gl.getError()===gl.NO_ERROR,'Selected raster renderer has a WebGL error');

@@ -81,7 +81,7 @@ CHECKS = r"""
   result.methods=[...document.querySelectorAll('#layers-geophysics details.method-group')].map(d=>[d.id,d.querySelector(':scope>summary').textContent]);
   // Where each shell's tick is: under its method's heading, or with the deposit hypotheses.
   result.placed=[...new Set([...document.querySelectorAll('#hud input[data-i]')].map(t=>{const bd=S.bodies[+t.dataset.i];return `${bd.deposit?'deposit':bd.category}:${t.closest('details.method-group,#layers-deposits').id}`;}))].sort();
-  for(const id of ['toolbar','hud','legend','labels','coords','compass','minimap'])sweep(id,document.getElementById(id));
+  for(const id of ['toolbar','action-bar','dock','hud','legend','labels','coords','compass','minimap'])sweep(id,document.getElementById(id));
   check('title',document.title);
   // Every ground image of every list (Magnetics', IP's and the maps') with its legend, and every
   // drill-log channel with its own.

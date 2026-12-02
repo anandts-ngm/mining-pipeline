@@ -2,8 +2,8 @@
 "use strict";
 /* The page's start-up: the scene drawn with WebGL, the layer panel, the legend, the toolbar and
    its tools. It runs last, after the scripts that define SceneI18n, SceneTools, SceneInspection,
-   SceneCamera, SceneTransparency, SceneShading, SceneMinimap, SceneToolbar, SceneDrillLogs,
-   SceneAssets and SceneSite. */
+   SceneCamera, SceneTransparency, SceneShading, SceneMinimap, SceneToolbar, ScenePanels,
+   SceneDrillLogs, SceneAssets and SceneSite. */
 (function(){
 type CameraMethods = Record<string, (...args: unknown[]) => unknown>;
 type RestoredState = {
@@ -12,7 +12,7 @@ type RestoredState = {
     controls?: {selector: string; value: string; checked: boolean}[];
     cameraActions?: [string, unknown[]][];
     selected?: number;
-    panelsOn?: boolean;
+    panel?: string | null;
 };
 /** Whether a layer's geometry is on the graphics card (ready), still in its file beside the page
     (idle), on its way (loading), or could not be loaded or verified (error). */
@@ -1043,8 +1043,9 @@ function measureLabels(host: HTMLElement,items: LabelCandidate[]){
  if(!missing.size)return;
  const probes=[...missing].map(([id,item])=>{const probe=document.createElement('div');probe.className=item.cls;probe.textContent=item.text;probe.style.visibility='hidden';host.append(probe);return [id,probe] as const;});
  for(const [id,probe] of probes){const box=probe.getBoundingClientRect();labelSizes.set(id,[box.width,box.height]);probe.remove();}}
-// The panels over the view, which a label under them would be hidden by.
-const LABEL_OBSTACLES=['toolbar','hud','legend','minimap','compass','coords','panel','slice-panel','measure-panel'];
+// The panels over the view, which a label under them would be hidden by: the action bar and the
+// panel open beside it among them.
+const LABEL_OBSTACLES=['toolbar','action-bar','dock','compass','coords','slice-panel','measure-panel'];
 function labelObstacles(){const out: {x0: number; y0: number; x1: number; y1: number}[]=[],host=canvas.getBoundingClientRect();
  for(const id of LABEL_OBSTACLES){const element=document.getElementById(id);if(!element||element.hidden||element.style.display==='none')continue;const box=element.getBoundingClientRect();if(box.width>0&&box.height>0)out.push({x0:box.left-host.left,y0:box.top-host.top,x1:box.right-host.left,y1:box.bottom-host.top});}
  return out;}
@@ -1154,6 +1155,20 @@ function vol(v: number | null | undefined){return v==null||!isFinite(v)?'-':Math
 function onFloor(v: number | null | undefined){return FLOOR_M>0&&v!=null&&isFinite(v)&&v>=FLOOR_M-30;}
 function escapeHTML(value: unknown){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'} as Record<string, string>)[c]);}
 const hud=document.getElementById('hud')!;const panel=document.getElementById('panel')!;
+// A slider is drawn as Blueprint draws one, its track filled in the pressed blue up to the
+// handle. Firefox draws that fill itself (::-moz-range-progress); Chrome and Safari have no part
+// for it, so the style fills the track up to the share --fill, which the page keeps on each
+// slider as it is built and moved.
+function fillRange(input: HTMLInputElement){const min=input.min===''?0:+input.min,max=input.max===''?100:+input.max,share=max>min?(+input.value-min)/(max-min):0;
+ input.style.setProperty('--fill',String(Math.max(0,Math.min(1,share))));}
+function fillRanges(root: ParentNode){root.querySelectorAll<HTMLInputElement>('input[type=range]').forEach(fillRange);}
+// Where the browser lets a page draw a list's choices (the style's appearance: base-select), a
+// list shows its choice through a button holding <selectedcontent>, the one part the style can
+// cut short, so a long choice ends in an ellipsis before the list's arrows rather than running
+// under them. Elsewhere the browser shows the list as its own and needs no button.
+function menuLists(root: ParentNode){if(typeof CSS==='undefined'||!CSS.supports('appearance','base-select'))return;
+ root.querySelectorAll('select').forEach(select=>{if(select.querySelector(':scope>button'))return;const button=document.createElement('button');button.className='choice';button.append(document.createElement('selectedcontent'));select.prepend(button);});}
+document.addEventListener('input',e=>{if(e.target instanceof HTMLInputElement&&e.target.type==='range')fillRange(e.target);},true);
 // Shells grouped by the inversion they came from; the heading names its area and survey. The
 // bodies a deposit-hypotheses run ranked are listed apart, under Deposit hypotheses.
 const blockInfo: Record<string, SceneBlock>={};(S.blocks||[]).forEach(b=>{blockInfo[b.scope]=b;});
@@ -1276,7 +1291,7 @@ function qualifications(){let html='';const note=(text: string)=>`<div class="gr
 // What the page does to show the data that changes no value: each note says so.
 function displayNotes(note: (text: string)=>string){let html='';
  if(S.bodies.length||(S.geology||[]).length)html+=note(say("Presentation only: bodies, shells and geological surfaces are lit by a key light from the viewer's upper right, a lighter sky above and a darker ground below, added in linear colour with a soft roll-off toward white; a face lit head-on shows its legend colour, within 1.4 CIEDE2000. Draped images, sections, samples and holes are drawn unlit in their legends' colours."));
- if(!localHole)html+=note(say("Presentation only: the overview map at the lower right shows the licence, its areas and IP lines in plan, north up, at one scale east and north, with the camera, the ground it sees and the point it looks at; a click on it moves that point there. Hide panels hides it and its button folds it."));
+ if(!localHole)html+=note(say("Presentation only: the overview map, a panel the bar along the left edge opens, shows the licence, its areas and IP lines in plan, north up, at one scale east and north, with the camera, the ground it sees and the point it looks at; a click on it moves that point there."));
  if(S.bodies.length||(S.geology||[]).length)html+=note(say("Presentation only: Isolate, in a shell's or a geological surface's details or by right-clicking or long-pressing a shell, draws every other shell and surface as a faint ghost, each surface at 12 % opacity (a closed shell seen through both its sides about 23 %), which cannot be picked; drapes, sections, holes and labels stay as they are. Show all or Esc ends it."));
  html+=note(say("Presentation only: with Depth fog on, whatever lies beyond the point the view turns about fades toward the background, by at most 60 %, so its colours leave their legends; nothing nearer is tinted. It is off when the page opens."));
  if(S.bodies.some(bd=>bd.display_cell_m))html+=note(format("Presentation only: with Hide pieces smaller than {0} model cells on, every separate piece of a shell whose volume is less than {0} of its model's display cells is left out of the view, so a licence-wide view shows the bodies rather than flecks of single cells. The shell's details, volumes and records keep every piece. It is off when the page opens.",MIN_PIECE_CELLS));
@@ -1378,7 +1393,7 @@ function buildHud(){
  on('body-alpha','input',e=>{bodyAlpha=parseFloat((e.target as HTMLInputElement).value);draw();});
  toggleOf('shd',v=>{shadeDrapes=v;});toggleOf('outl',v=>{showOutlines=v;});toggleOf('pieces',v=>{hideSmallPieces=v;syncPieces();if(inspector)inspector.refresh();});toggleOf('fog',v=>{showFog=v;});toggleOf('lowres',v=>{resolution.enabled=v;});toggleOf('grd',v=>{showGround=v;});toggleOf('flr',v=>{showFloor=v;});toggleOf('dep',v=>{showDepths=v;});toggleOf('stk',v=>{showStrikes=v;});
  toggleOf('certainty',v=>{showCertainty=v;});toggleOf('arw',v=>{showArrows=v;});toggleOf('all',v=>{labelAll=v;});toggleOf('hol',v=>{showHoles=v;});toggleOf('hlab',v=>{labelHistorical=v;});toggleOf('bnd',v=>{showBoundary=v;});
- on('parts-table','click',()=>{tableOn=!tableOn;document.getElementById('parts-table')!.setAttribute('aria-pressed',String(tableOn));renderPartsTable();applyPanels();});
+ on('parts-table','click',()=>{tableOn=!tableOn;document.getElementById('parts-table')!.setAttribute('aria-pressed',String(tableOn));renderPartsTable();if(tableOn)panels.show('details');});
  hud.querySelectorAll<HTMLInputElement>('input[data-ov]').forEach(cb=>cb.addEventListener('change',e=>{const oi=+(e.target as HTMLInputElement).dataset.ov!;overlayVisible[oi]=(e.target as HTMLInputElement).checked;if(overlayVisible[oi])ensureOverlay(oi);else releaseOverlay(oi);updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-g]').forEach(cb=>cb.addEventListener('change',e=>{geoVisible[parseInt((e.target as HTMLInputElement).dataset.g!,10)]=(e.target as HTMLInputElement).checked;draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-tx]').forEach(cb=>cb.addEventListener('change',e=>{texturedVisible[(e.target as HTMLInputElement).dataset.tx!]=(e.target as HTMLInputElement).checked;updateLegend();draw();}));
@@ -1392,11 +1407,11 @@ function buildHud(){
   if(index<0&&(surfaceIndex<0||drapeList(surfaceIndex)!==select.dataset.drape))return;
   if(index===surfaceIndex&&surfaces[index]?.status==='error')releaseSurfaceTexture(index);surfaceIndex=index;syncDrapeLists();updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-alpha]').forEach(input=>input.addEventListener('input',()=>{groundOpacity=parseFloat(input.value);
-  hud.querySelectorAll<HTMLInputElement>('input[data-alpha]').forEach(other=>{if(other!==input)other.value=input.value;});draw();}));
+  hud.querySelectorAll<HTMLInputElement>('input[data-alpha]').forEach(other=>{if(other!==input){other.value=input.value;fillRange(other);}});draw();}));
  syncDrapeLists();
  (S.overlays||[]).forEach((_,oi)=>overlayLoadStatus(oi));
  drillLogs.controls(document.getElementById('drill-log-controls')!,()=>{if(inspector)inspector.setIntervals(drillLogs.picks);updateLegend();draw();});
- areaSwitches();layerLoadStatus();
+ areaSwitches();layerLoadStatus();fillRanges(hud);menuLists(hud);
 }
 function updateSurfaceLegend(){
  const panel=document.getElementById('surface-legend');if(!panel)return;panel.replaceChildren();
@@ -1427,7 +1442,7 @@ function crossingLegend(){const colours=[...new Set(crossings.filter(crossingSho
 // One box for what every shown layer's colours mean.
 // The ground image's entry stays one element, so a reader holding it sees it follow the choice.
 function updateLegend(){const body=document.getElementById('legend-body');if(!body)return;let html='';
- if(!document.getElementById('surface-entry'))body.innerHTML='<div class="entry" id="surface-entry"><b id="surface-name"></b><div id="surface-legend"></div></div><div id="legend-layers"></div>';
+ if(!document.getElementById('surface-entry'))body.innerHTML='<div class="entry" id="surface-entry"><b id="surface-name"></b><div id="surface-legend"></div></div><div id="legend-layers"></div><div id="legend-empty" class="note"></div>';
  const sd=surfaceIndex>=0?S.surfaces![surfaceIndex]:null;document.getElementById('surface-entry')!.hidden=!sd;document.getElementById('surface-name')!.textContent=sd?say(sd.name):'';
  syncCertainty();
  const rgb=(colour: Colour)=>colour.map(v=>Math.round(v*255));
@@ -1473,32 +1488,46 @@ function updateLegend(){const body=document.getElementById('legend-body');if(!bo
  outlines.forEach(({classes,dotted},name)=>{html+=`<div class="entry"><b>${escapeHTML(say(name))}</b>${classes.slice(0,8).map(c=>{const k=`rgb(${c.colour.map(v=>Math.round(v*255)).join(',')})`;return `<div><span class="sw${dotted?' dotted':''}" style="${dotted?`--dot:${k}`:`background:${k}`}"></span>${escapeHTML(say(c.label))} (${escapeHTML(c.count)})</div>`;}).join('')}</div>`;});
  if(isolated)html=`<div class="entry"><b>${escapeHTML(format('Isolated: {0}',isolatedName()))}</b><div><small>${escapeHTML(say('The other shells and surfaces are drawn as faint ghosts and cannot be picked.'))}</small></div></div>`+html;
  html=proposedLegend()+crossingLegend()+drillLogs.legendHTML(showHoles&&!!holeBuf)+html;
- document.getElementById('legend-layers')!.innerHTML=html;updateSurfaceLegend();document.getElementById('legend')!.hidden=!html&&!sd;}
+ document.getElementById('legend-layers')!.innerHTML=html;updateSurfaceLegend();
+ // The legend is a panel of the action bar, offered whatever is shown; with nothing shown that
+ // has a colour to explain it says so rather than open empty.
+ const empty=document.getElementById('legend-empty')!;empty.hidden=!!html||!!sd;empty.textContent=say('No layer shown has a legend.');}
 // The toolbar: where to go, which way to look, the tools and the language.
 const openingArea=(()=>{let best=-1,size=Infinity;(S.focus_areas||[]).forEach((a,i)=>{const [w,s,e,n]=a.bounds;if(O[0]>=w&&O[0]<=e&&O[1]>=s&&O[1]<=n&&(e-w)*(n-s)<size){best=i;size=(e-w)*(n-s);}});return best;})();
 const VIEWS: Record<string, [number, number]>={plan:[0,0],n:[0,1.5707],s:[Math.PI,1.5707],e:[Math.PI/2,1.5707],w:[-Math.PI/2,1.5707],oblique:[0.6,0.9]};
-let panelsOn=true,tableOn=false,inspecting=false;const toggle=document.getElementById('toggle')!,toolbar=document.getElementById('toolbar')!;
-SceneToolbar.install(toolbar,document.getElementById('tooltip')!);
+let tableOn=false,inspecting=false;const toolbar=document.getElementById('toolbar')!,actionBar=document.getElementById('action-bar')!,dock=document.getElementById('dock')!;
+const tooltip=document.getElementById('tooltip')!;
+SceneToolbar.install(toolbar,tooltip);SceneToolbar.install(actionBar,tooltip,'right');SceneToolbar.install(dock.querySelector<HTMLElement>('.dock-header')!,tooltip);
 function buildToolbar(){document.getElementById('toolbar-title')!.textContent=say(S.project||'');
  nameThePage();
  document.querySelectorAll<HTMLElement>('[data-say]').forEach(el=>{el.textContent=say(el.dataset.say!);});
  document.querySelectorAll<HTMLElement>('[data-letter]').forEach(el=>{el.textContent=letter(el.dataset.letter!);});
  document.querySelectorAll<HTMLElement>('[data-label]').forEach(el=>{el.setAttribute('aria-label',say(el.dataset.label!));});
- SceneToolbar.relabel(toolbar);
+ SceneToolbar.relabel(document);panels.relabel();
  document.querySelectorAll<HTMLElement>('#toolbar [data-language]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.language===SceneI18n.language)));
  const go=document.getElementById('goto') as HTMLSelectElement,areas=S.focus_areas||[];go.closest('label')!.hidden=!areas.length||localHole;
  const chosen=go.value;go.innerHTML=(openingArea<0?'<option value="-1">—</option>':'')+areas.map((a,i)=>`<option value="${i}">${escapeHTML(say(a.name))}</option>`).join('');go.value=chosen||String(openingArea);
- panelsButton();}
-// The panels button says what a press does, and its icon shows whether the panels are shown.
-function panelsButton(){toggle.dataset.tip=panelsOn?'Hide panels':'Show panels';toggle.dataset.state=panelsOn?'on':'off';SceneToolbar.relabel(toolbar);}
-// The part of the canvas no panel covers: right of the layer tree, between the toolbar and the
-// status bar, in normalised device coordinates, which the opening view and Go to frame within.
+ fitList(go);menuLists(toolbar);}
+// A list whose choices open as Blueprint's menu (the style's appearance: base-select) is as wide
+// as the choice it shows, where the browser's own list is as wide as its longest; Go to keeps the
+// width of its longest area's name, so the toolbar does not move as the reader goes from one area
+// to another.
+function fitList(select: HTMLSelectElement){const style=getComputedStyle(select),context=document.createElement('canvas').getContext('2d');if(!context||style.display==='none')return;
+ context.font=`${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;const widest=Math.max(0,...Array.from(select.options,option=>context.measureText(option.text).width));
+ const sides=['paddingLeft','paddingRight','borderLeftWidth','borderRightWidth'] as const;select.style.width=`${Math.ceil(widest+sides.reduce((sum,side)=>sum+(parseFloat(style[side])||0),0))}px`;}
+// The part of the canvas no panel covers: right of the action bar and the panel open beside it,
+// between the toolbar and the status bar, in normalised device coordinates, which the opening
+// view and Go to frame within.
 function openArea(): [number, number, number, number]{const host=canvas.getBoundingClientRect(),w=Math.max(1,host.width),h=Math.max(1,host.height);
  const edge=(id: string)=>{const element=document.getElementById(id);if(!element||element.hidden||element.style.display==='none')return null;const box=element.getBoundingClientRect();return box.width>0&&box.height>0?box:null;};
- const tree=edge('hud'),bar=edge('toolbar'),status=edge('coords'),margin=12;
- const left=tree?tree.right-host.left+margin:margin,top=bar?bar.bottom-host.top+margin:margin,bottom=status?status.top-host.top-margin:h-margin,right=w-margin;
+ const side=['action-bar','dock'].map(edge).reduce((most,box)=>box?Math.max(most,box.right-host.left):most,0),bar=edge('toolbar'),status=edge('coords'),margin=12;
+ const left=side+margin,top=bar?bar.bottom-host.top+margin:margin,bottom=status?status.top-host.top-margin:h-margin,right=w-margin;
  if(right-left<w*0.3||bottom-top<h*0.3)return [-1,-1,1,1];
  return [left/w*2-1,1-bottom/h*2,right/w*2-1,1-top/h*2];}
+// The tools' panels and the isolation banner stand in the middle of the part of the page the
+// action bar and its panel leave free, so that they cover neither.
+function freeLeft(){const side=['action-bar','dock'].map(id=>document.getElementById(id)!).filter(element=>!element.hidden).reduce((most,element)=>Math.max(most,element.getBoundingClientRect().right),0);
+ document.documentElement.style.setProperty('--free-left',`${Math.round(side)}px`);}
 // Points scene-relative in displayed metres, as the camera works.
 const displayed=(e: number,n: number,z: number)=>[e-O[0],n-O[1],(z-O[2])*vexag];
 // The licence as the view opens on it: its boundary on the ground, or the ground grid's extent
@@ -1557,15 +1586,14 @@ function updateCompass(){const box=document.getElementById('compass')!;if(localH
  const perMetre=Math.max(Math.hypot(pe.x-p0.x,pe.y-p0.y),Math.hypot(pn.x-p0.x,pn.y-p0.y))/L,length=SceneTools.niceLength(110/perMetre);if(!length||!isFinite(perMetre))return;
  scaleState={px:length*perMetre,label:length>=1000?`${length/1000} km`:`${length} m`};
  document.getElementById('scale-bar')!.style.width=`${scaleState.px.toFixed(0)}px`;document.getElementById('scale-text')!.textContent=`${scaleState.label} · ${say('scale at the view centre')}`;}
-// The overview map (SceneMinimap) at the lower right, between the north arrow and the legend,
-// which moves up to make room: the licence in plan with its outlines, the camera and the ground
-// it sees. A click there looks at that place. A local hole log has no plan to show.
+// The overview map (SceneMinimap), a panel of the action bar: the licence in plan with its
+// outlines, the camera and the ground it sees. A click there looks at that place. A local hole
+// log has no plan to show, and its bar offers no map.
 const minimapHost=document.getElementById('minimap')!;
 function mapExtent(): Extent{const points=(S.boundary||[]).flat();if(!points.length)return GEXT;
  const box=points.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[Infinity,Infinity,-Infinity,-Infinity]),pad=0.03*Math.max(box[2]-box[0],box[3]-box[1]);
  return [box[0]-pad,box[1]-pad,box[2]+pad,box[3]+pad];}
-function placeLegend(){document.documentElement.style.setProperty('--minimap',minimapHost.hidden?'0px':`${minimapHost.offsetHeight+8}px`);}
-const minimap=localHole?null:SceneMinimap.create(minimapHost,mapExtent(),(e,n)=>{camera.lookAt([e-O[0],n-O[1],(GZ(e,n)-O[2])*vexag]);draw();},placeLegend);
+const minimap=localHole?null:SceneMinimap.create(minimapHost,mapExtent(),(e,n)=>{camera.lookAt([e-O[0],n-O[1],(GZ(e,n)-O[2])*vexag]);draw();});
 // The licence boundary over the outlines the Areas and lines group holds (the areas, the IP lines),
 // each in its own colour and, the areas', dotted, whether or not the 3-D view shows them.
 function minimapLines(): MinimapLine[]{const lines: MinimapLine[]=[],css=(c: Colour)=>`rgb(${c.map(v=>Math.round(v*255)).join(',')})`;
@@ -1599,7 +1627,8 @@ function renderSlice(){const box=document.getElementById('slice-panel')!;box.hid
  if(sliceMode==='vertical'){live('slice-az',v=>{sliceAz=v;},v=>`${v}°`);live('slice-pos',v=>{sliceOffset=v;},v=>`${v} m`);live('slice-width',v=>{sliceWidth=v;},v=>`${v} m`);
   document.getElementById('slice-centre')!.addEventListener('click',()=>{sliceCentre=camera.target.slice(0,2);sliceOffset=0;updateClip();renderSlice();draw();});
   document.getElementById('slice-face')!.addEventListener('click',()=>{if(clip.mode===1){camera.orient(Math.atan2(clip.n[0],clip.n[1]),1.5707);draw();}});}
- if(sliceMode==='horizontal')live('slice-z',v=>{sliceZ=v;},v=>`${say('RL')} ${v} m`);}
+ if(sliceMode==='horizontal')live('slice-z',v=>{sliceZ=v;},v=>`${say('RL')} ${v} m`);
+ fillRanges(box);menuLists(box);}
 document.getElementById('tool-slice')!.addEventListener('click',()=>{slicing=!slicing;if(!slicing){sliceMode='off';updateClip();}renderSlice();draw();});
 // Measure: two clicks on anything drawn give the distance between them, its horizontal and
 // vertical parts, and its bearing and plunge.
@@ -1641,7 +1670,12 @@ window.addEventListener('pointercancel',()=>{if(longPress){clearTimeout(longPres
 // and the shells shown.
 document.getElementById('tool-snapshot')!.addEventListener('click',()=>{draw();const shot=canvas.toDataURL('image/png'),image=new Image();
  image.onload=()=>{const W=canvas.width,H=canvas.height,band=54,out=document.createElement('canvas');out.width=W;out.height=H+band;const ctx=out.getContext('2d')!;
-  ctx.fillStyle='#101418';ctx.fillRect(0,0,out.width,out.height);ctx.drawImage(image,0,band);
+  // The title band in the toolbar's colours: Blueprint's dark gray 1 under its rule, the title in
+  // the text's light gray and the facts beneath it in the secondary text's gray.
+  const token=(name: string,fallback: string)=>getComputedStyle(document.documentElement).getPropertyValue(name).trim()||fallback;
+  const text=token('--text','#f6f7f9'),facts=token('--text-2','#c5cbd3');
+  ctx.fillStyle=token('--bp-dark-gray-1','#1c2127');ctx.fillRect(0,0,out.width,out.height);ctx.drawImage(image,0,band);
+  ctx.fillStyle=token('--edge','rgba(255,255,255,.2)');ctx.fillRect(0,band-1,W,1);
   const host=canvas.getBoundingClientRect();
   // Each label as the page writes it: its font and colour over a dark halo, at its opacity, a
   // deposit body's swatch before it.
@@ -1650,11 +1684,11 @@ document.getElementById('tool-snapshot')!.addEventListener('click',()=>{draw();c
    ctx.save();ctx.globalAlpha=parseFloat(style.opacity)||1;ctx.font=`${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;ctx.textAlign='center';ctx.textBaseline='middle';
    if(swatch){ctx.fillStyle=swatch;ctx.beginPath();ctx.arc((r.left+4-host.left)*sx,y,3.5,0,2*Math.PI);ctx.fill();}
    ctx.lineJoin='round';ctx.lineWidth=3;ctx.strokeStyle='rgba(9,12,16,0.85)';ctx.strokeText(el.textContent!,x,y);ctx.fillStyle=style.color;ctx.fillText(el.textContent!,x,y);ctx.restore();});
-  ctx.textAlign='left';ctx.textBaseline='alphabetic';ctx.fillStyle='#e6e6e6';const family=getComputedStyle(document.body).fontFamily;ctx.font=`bold 16px ${family}`;ctx.fillText(say(S.title||S.project||''),12,22);
-  ctx.font=`12px ${family}`;ctx.fillText(`${SceneTools.crsName(S)}${heights()?' · '+heights():''} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0,10)}`,12,42);
+  ctx.textAlign='left';ctx.textBaseline='alphabetic';ctx.fillStyle=text;const family=getComputedStyle(document.body).fontFamily;ctx.font=`600 16px ${family}`;ctx.fillText(say(S.title||S.project||''),12,22);
+  ctx.font=`12px ${family}`;ctx.fillStyle=facts;ctx.fillText(`${SceneTools.crsName(S)}${heights()?' · '+heights():''} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0,10)}`,12,42);ctx.fillStyle=text;
   const cx=W-40,cy=band+40;ctx.save();ctx.translate(cx,cy);ctx.rotate(compassAngle);ctx.beginPath();ctx.moveTo(0,-17);ctx.lineTo(6,4);ctx.lineTo(0,0);ctx.lineTo(-6,4);ctx.closePath();ctx.fill();ctx.restore();ctx.textAlign='center';ctx.fillText(letter('N'),cx,cy+30);
   if(scaleState){const x0=W-20-scaleState.px,y0=out.height-24;ctx.fillRect(x0,y0,scaleState.px,4);ctx.textAlign='right';ctx.fillText(scaleState.label,W-20,y0-6);}
-  let y=band+20;ctx.textAlign='left';meshes.forEach((m,i)=>{if(!visible[i]||certaintyOf[i]>=0)return;const c=m.colour.map(v=>Math.round(v*255));ctx.fillStyle=`rgb(${c[0]},${c[1]},${c[2]})`;ctx.fillRect(12,y-9,10,10);if(m.stripes){ctx.save();ctx.beginPath();ctx.rect(12,y-9,10,10);ctx.clip();ctx.strokeStyle=`rgb(${Math.round(c[0]*0.55)},${Math.round(c[1]*0.55)},${Math.round(c[2]*0.55)})`;for(let k=-8;k<12;k+=4){ctx.beginPath();ctx.moveTo(12+k,y+1);ctx.lineTo(22+k,y-9);ctx.stroke();}ctx.restore();}ctx.fillStyle='#e6e6e6';ctx.fillText(`${shellName(S.bodies[i])}${S.bodies[i].scope_area?' · '+say(S.bodies[i].scope_area):''}`,28,y);y+=16;});
+  let y=band+20;ctx.textAlign='left';meshes.forEach((m,i)=>{if(!visible[i]||certaintyOf[i]>=0)return;const c=m.colour.map(v=>Math.round(v*255));ctx.fillStyle=`rgb(${c[0]},${c[1]},${c[2]})`;ctx.fillRect(12,y-9,10,10);if(m.stripes){ctx.save();ctx.beginPath();ctx.rect(12,y-9,10,10);ctx.clip();ctx.strokeStyle=`rgb(${Math.round(c[0]*0.55)},${Math.round(c[1]*0.55)},${Math.round(c[2]*0.55)})`;for(let k=-8;k<12;k+=4){ctx.beginPath();ctx.moveTo(12+k,y+1);ctx.lineTo(22+k,y-9);ctx.stroke();}ctx.restore();}ctx.fillStyle=text;ctx.fillText(`${shellName(S.bodies[i])}${S.bodies[i].scope_area?' · '+say(S.bodies[i].scope_area):''}`,28,y);y+=16;});
   const link=document.createElement('a');link.download=`${String(S.project||'view').replace(/[^A-Za-z0-9]+/g,'_')}_3D_View_${new Date().toISOString().slice(0,10)}.png`;link.href=out.toDataURL('image/png');link.click();};
  image.src=shot;});
 // The shells' parts, listed on request for the shells shown.
@@ -1672,21 +1706,34 @@ function renderPartsTable(){const overview=document.getElementById('scene-overvi
  if(ipOnly)overview.querySelectorAll('tr').forEach(tr=>{[11,10].forEach(k=>tr.children[k].remove());});
  overview.querySelectorAll<HTMLTableRowElement>('tbody tr').forEach(tr=>tr.addEventListener('click',()=>{const i=parseInt(tr.dataset.i!,10);selected=selected===i?-1:i;
   overview.querySelectorAll('tbody tr').forEach(o=>o.classList.remove('sel'));if(selected>=0)tr.classList.add('sel');draw();if(inspector)inspector.inspect(`part:${i}`);}));}
-function applyPanels(){hud.hidden=!panelsOn;panel.hidden=!(panelsOn&&(inspecting||tableOn));document.getElementById('legend')!.style.display=panelsOn?'':'none';panelsButton();
- const wasHidden=minimapHost.hidden;minimapHost.hidden=!panelsOn||!minimap;placeLegend();if(wasHidden&&!minimapHost.hidden&&!contextLost)draw();}
-toggle.addEventListener('click',()=>{panelsOn=!panelsOn;applyPanels();});
-window.addEventListener('keydown',e=>{if((e.target as Element).closest?.('input,select,textarea'))return;if(e.key==='h'||e.key==='H'){panelsOn=!panelsOn;applyPanels();}
+window.addEventListener('keydown',e=>{if((e.target as Element).closest?.('input,select,textarea'))return;if(e.key==='h'||e.key==='H')panels.toggle();
  // Unlimited zoom makes it easy to end up nowhere; R comes back to the opening view.
  if(e.key==='r'||e.key==='R'){openingView();draw();}
  if(e.key==='Escape'&&measuring&&measurePoints.length){measurePoints=[];measureMessage='';updateMeasureLine();renderMeasure();draw();}
  if(e.key==='Escape'){closeMenu();showAll();}});
-function rebuildAll(){buildToolbar();buildHud();buildAbout();updateLegend();renderPartsTable();renderSlice();renderMeasure();renderIsolation();closeMenu();minimap?.relabel();applyPanels();}
+function rebuildAll(){buildToolbar();buildHud();buildAbout();updateLegend();renderPartsTable();renderSlice();renderMeasure();renderIsolation();closeMenu();minimap?.relabel();}
+// The action bar's panels (ScenePanels): the layer tree, the legend, the overview map and the
+// details. A feature picked opens its details; Back, Esc or a click on empty ground then returns
+// to the panel open before it, unless the reader opened the details from the bar or the table of
+// shell parts is shown there, which they return to instead.
+// The page draws its first frame once it has started, any state it restores applied, so a panel
+// opened while it starts draws nothing, which would decode the opening ground image before a
+// restored one replaces it.
+let detailsReturn: string | null='details',picking=false,started=false;
+const panels=ScenePanels.install({bar:actionBar,dock,title:document.getElementById('dock-title')!,close:document.getElementById('dock-close')!,
+ onChange:open=>{if(open==='details'&&!picking)detailsReturn='details';if(open==='map')minimap?.redraw();freeLeft();if(started&&!contextLost)draw();}});
+if(!minimap)panels.offer('map',false);
+function openDetails(){if(panels.open!=='details'){detailsReturn=panels.open;picking=true;panels.show('details');picking=false;}}
+function closeDetails(){if(panels.open==='details'&&detailsReturn!=='details'&&!tableOn)panels.show(detailsReturn);}
+window.addEventListener('resize',freeLeft);
 buildToolbar();buildHud();buildAbout();updateLegend();
 SceneI18n.onChange(()=>{rebuildAll();draw();});
 SceneSite.install(window.location.href);
 inspector=SceneInspection.install({canvas,gl,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,intervals:drillLogs.picks,trenches:textured.filter(isTrench).map(m=>({index:m.index,mesh:m,shown:()=>!!texturedVisible[m.toggle]})),state:()=>({mvp:currentMvp,vexag,revision:sceneRevision,gpuLocal:true,visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,clip,drill:drillView,drillStyle,
- ghost:key=>key.startsWith('body:')?ghostBody(+key.slice(5)):key.startsWith('geology:')&&ghostGeology(+key.slice(8))}),sidebar:panel,active:()=>!measuring,actions:isolationActions,onOpen:()=>{inspecting=true;panelsOn=true;applyPanels();},onClose:()=>{inspecting=false;applyPanels();}});
-renderPartsTable();applyPanels();
+ ghost:key=>key.startsWith('body:')?ghostBody(+key.slice(5)):key.startsWith('geology:')&&ghostGeology(+key.slice(8))}),sidebar:panel,active:()=>!measuring,actions:isolationActions,onOpen:()=>{inspecting=true;openDetails();},onClose:()=>{if(inspecting){inspecting=false;closeDetails();}}});
+renderPartsTable();
+// The page opens with the layer tree shown beside the bar, its groups folded.
+panels.show('layers');
 openingView();
 // A recorded turn, pan or zoom is replayed with the numbers and points it was made with.
 const replayable=(args: unknown)=>Array.isArray(args)&&args.every(arg=>arg===null||Number.isFinite(arg)||(Array.isArray(arg)&&arg.length===3&&arg.every(Number.isFinite)));
@@ -1695,16 +1742,17 @@ if(restoredState){
  applyingRestoredState=true;
  for(const item of restoredState.controls||[]){const control=document.querySelector<HTMLInputElement>(item.selector);if(!control)continue;if(control.type==='checkbox')control.checked=!!item.checked;else control.value=item.value;control.dispatchEvent(new Event(control.type==='range'?'input':'change'));}
  if(Number.isInteger(restoredState.selected)&&restoredState.selected!>=0&&restoredState.selected!<parts.length){selected=restoredState.selected!;panel.querySelector(`tbody tr[data-i="${selected}"]`)?.classList.add('sel');}
- panelsOn=restoredState.panelsOn!==false;applyPanels();
+ if(restoredState.panel!==undefined)panels.show(typeof restoredState.panel==='string'?restoredState.panel:null);
  applyingRestoredState=false;
 }
+started=true;
 canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();contextLost=true;textureGeneration++;surfaces.forEach((_,index)=>releaseSurfaceTexture(index));(S.overlays||[]).forEach((_,index)=>releaseOverlay(index));requestedSurfaceIndex=-1;const warning=document.getElementById('warn')!;warning.hidden=false;warning.textContent=say('The graphics context was lost. The view will recover when the device is available.');});
 canvas.addEventListener('webglcontextrestored',()=>{
  // Shaders, picking targets and mesh buffers are invalid too. A fresh document
  // rebuilds all GPU objects and event handlers from the unchanged shared payload.
  const controls=Array.from(hud.querySelectorAll<HTMLInputElement>('input,select')).map(control=>({selector:tickSelector(control),value:control.value,checked:control.checked})).filter(item=>item.selector);
  controls.sort((a,b)=>+b.selector.startsWith('#drape')-+a.selector.startsWith('#drape'));
- try{sessionStorage.setItem(restoreKey,JSON.stringify({run_id:S.run_id,project:S.project,controls,cameraActions,selected,panelsOn}));}catch{}
+ try{sessionStorage.setItem(restoreKey,JSON.stringify({run_id:S.run_id,project:S.project,controls,cameraActions,selected,panel:panels.open}));}catch{}
  window.location.reload();
 });
 window.addEventListener('resize',draw);draw();

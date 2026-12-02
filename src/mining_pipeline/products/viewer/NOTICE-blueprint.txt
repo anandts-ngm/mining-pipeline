@@ -6,19 +6,23 @@ Copyright 2015-present Palantir Technologies, Inc. All rights reserved.
 Licensed under the Apache License, Version 2.0: LICENSE-blueprint.txt beside this file, also at
 https://www.apache.org/licenses/LICENSE-2.0
 
-Taken from these npm packages on 1 December 2026:
+Taken from these npm packages on 1 December 2026, the action bar's icons on 2 December 2026:
   @blueprintjs/icons 6.17.0   sha512-ShU4mGOuH1OObvQpcshwh+vUnoMncg6oVrKufUQGTfva3rvUbXGJgopG6cAXDWr9jWx4VoQ+8uQLxFLnnw2yqA==
   @blueprintjs/colors 5.1.16  sha512-P9uX0Aj2TP9+6aUcori1iPl4snxM/Vgq0LZbhUl1l5bHTgNxxwm/0+IoS/SlQg93HBRl8KTAM1evEqtPbwV10A==
   @blueprintjs/core 6.23.3    sha512-A6sxpbH4ya+zxmvjP1YbULMeg+LyJuEE7EvkNK/FjJb6hd2ePRGBQjrnno5e/s6rtKp/MAI+JqCYvW0W6NEupw==
 
 What the view takes from them:
-  The path data of twelve 16-pixel icons of @blueprintjs/icons (src/generated/16px/paths),
+  The path data of fifteen 16-pixel icons of @blueprintjs/icons (src/generated/16px/paths),
   copied unchanged into scene_icons.ts: camera, caret-down, caret-right, cube, document,
-  double-caret-vertical, home, info-sign, map, menu-closed, menu-open and small-tick.
+  double-caret-vertical, home, info-sign, layers, map, panel-stats, path-search, properties,
+  small-cross and small-tick.
   Colours of the palette of @blueprintjs/colors (src/_colors.scss), and the dark theme's surfaces,
-  text colours, borders, shadows, control heights, spacing, corner radius and focus outline as
-  @blueprintjs/core defines them (src/common, src/design-tokens and src/components), written into
-  the style sheet of the page (products/scene_browser.py).
+  text colours, borders, shadows, control heights, spacing, corner radius and focus outline, and
+  the colours and sizes of its checkbox, slider and menu, as @blueprintjs/core defines them
+  (src/common, src/design-tokens and src/components), written into the style sheet of the page
+  (products/scene_browser.py).
 
 No Blueprint code is included. The slice and measure icons are drawn for this view on Blueprint's
-16-pixel grid; they are not Blueprint's.
+16-pixel grid; they are not Blueprint's. The action bar takes its layout, a strip of icon buttons
+that opens one panel at a time, from Esri's Calcite design system as an idea only: no Calcite
+code, style or icon is included.

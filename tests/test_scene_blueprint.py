@@ -1,6 +1,9 @@
 """The 3-D view's chrome follows Blueprint's dark theme: the style's palette is Blueprint's, the
 icons are Blueprint's except two drawn for the view, every page carries Blueprint's notice and
-licence and About credits it, and every control shows Blueprint's focus ring to the keyboard."""
+licence and About credits it, every control shows Blueprint's focus ring to the keyboard, the
+checkboxes, sliders and lists are the browser's own drawn as Blueprint draws its own, and the
+overview map and the snapshot draw in Blueprint's colours rather than the old light blue and
+near-black."""
 
 from __future__ import annotations
 
@@ -31,6 +34,8 @@ BLUEPRINT_PALETTE = {
     "--bp-dark-gray-3": "#2f343c",
     "--bp-dark-gray-5": "#404854",
     "--bp-gray-1": "#5f6b7c",
+    "--bp-gray-2": "#738091",
+    "--bp-gray-3": "#8f99a8",
     "--bp-gray-4": "#abb3bf",
     "--bp-gray-5": "#c5cbd3",
     "--bp-light-gray-3": "#e5e8eb",
@@ -43,6 +48,7 @@ BLUEPRINT_PALETTE = {
     "--bp-blue-5": "#8abbff",
     "--bp-red-3": "#cd4246",
     "--bp-red-5": "#fa999c",
+    "--bp-gold-5": "#fbd065",
 }
 
 
@@ -73,9 +79,19 @@ def test_the_style_takes_its_colours_and_sizes_from_blueprints_dark_theme() -> N
     # which draws Mongolian's Cyrillic letters.
     assert tokens["--radius"] == "4px" and tokens["--control-h"] == "24px"
     assert tokens["--font-ui"].startswith("'Segoe UI',")
-    # Every colour of the chrome is set at the top; no rule sets the old palette.
-    for old in ("#8dd8ff", "#181f27", "#101418", "rgba(141,216,255"):
+    # Blueprint's dark checkbox and slider: a gray 3 edge, a black track at half, a gray 4 handle;
+    # the overview map's camera in blue 5 and the point it looks at in gold 5.
+    assert tokens["--check-edge"] == "var(--bp-gray-3)" and tokens["--track"] == "rgba(17,20,24,.5)"
+    assert tokens["--handle"] == "var(--bp-gray-4)"
+    assert tokens["--map-camera"] == "var(--bp-blue-5)"
+    assert tokens["--map-target"] == "var(--bp-gold-5)"
+    # Every colour of the chrome is set at the top; no rule sets the old palette, and neither the
+    # overview map nor the snapshot draws it into its canvas.
+    canvases = ("scene_minimap.js", "scene_page.js")
+    drawn = "".join((VIEWER / name).read_text(encoding="utf-8") for name in canvases)
+    for old in ("#8dd8ff", "#181f27", "#101418", "rgba(141,216,255", "#e6e6e6"):
         assert old not in scene_browser._SCENE_TEMPLATE
+        assert old not in drawn, old
 
 
 def test_every_page_carries_blueprints_notice_and_licence(tmp_path: Path) -> None:
@@ -131,20 +147,29 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  const done=()=>{const out=document.createElement('pre');out.id='blueprint-result';out.textContent=JSON.stringify(result);document.body.append(out);};
  try{
-  // Each icon of the toolbar drawn as its path, in the current colour, hidden from a screen reader.
-  result.icons=[...document.querySelectorAll('#toolbar scene-icon')].map(icon=>{const path=icon.querySelector('svg>path');
+  // Each icon of the toolbar, the action bar and its panel drawn as its path, in the current
+  // colour, hidden from a screen reader.
+  result.icons=[...document.querySelectorAll('#toolbar scene-icon,#action-bar scene-icon,#dock scene-icon')].map(icon=>{const path=icon.querySelector('svg>path');
    return [icon.getAttribute('name'),!!path&&path.getAttribute('fill-rule')==='evenodd'&&path.getAttribute('d').length>20,icon.getAttribute('aria-hidden')];});
-  result.styled=['caret-right','small-tick','double-caret-vertical'].map(name=>document.documentElement.style.getPropertyValue('--icon-'+name).startsWith('url("data:image/svg+xml,'));
+  result.styled=['caret-right','small-tick','double-caret-vertical','tick-pressed'].map(name=>document.documentElement.style.getPropertyValue('--icon-'+name).startsWith('url("data:image/svg+xml,'));
   // Blueprint's ring on every kind of control the keyboard reaches.
   for(const d of document.querySelectorAll('#hud details'))d.open=true;
-  document.querySelector('#legend details').open=true;
   const ring=element=>{element.focus();const style=getComputedStyle(element);
    return [element.matches(':focus-visible'),style.outlineStyle,style.outlineWidth,style.outlineColor,style.outlineOffset];};
   const controls={toolbar:'#view-reset',word:'#tool-slice',letter:'[data-view="n"]',language:'[data-language="mn"]',select:'#goto',
-   group:'#hud>details>summary',tick:'#hud input[type=checkbox]',range:'#hud input[type=range]',legend:'#legend summary',map:'#minimap .minimap-header button'};
+   group:'#hud>details>summary',tick:'#hud input[type=checkbox]',range:'#hud input[type=range]',strip:'#action-bar [data-panel=legend]',close:'#dock-close'};
   result.rings={};
   for(const [kind,selector] of Object.entries(controls)){const element=document.querySelector(selector);result.rings[kind]=element?ring(element):null;}
   document.activeElement.blur();
+  // The browser's own checkbox, slider and list, drawn as Blueprint's: a 16-pixel box with a gray
+  // 3 edge, blue 3 with a white tick when ticked; a slider's track filled in blue 3 up to its
+  // handle, the share kept as it moves; a list whose choices open as Blueprint's menu.
+  const tick=document.querySelector('#hud input[type=checkbox]'),box=()=>{const style=getComputedStyle(tick);return [style.appearance,style.width,style.height,style.borderRadius,style.backgroundColor,style.backgroundImage.startsWith('url("data:image/svg+xml'),style.boxShadow];};
+  tick.checked=false;const unticked=box();tick.checked=true;result.ticks=[unticked,box()];
+  const range=document.getElementById('vex');range.value='4';range.dispatchEvent(new Event('input',{bubbles:true}));
+  result.range=[getComputedStyle(range).appearance,getComputedStyle(range).height,range.style.getPropertyValue('--fill')];
+  range.value='1';range.dispatchEvent(new Event('input',{bubbles:true}));result.range.push(range.style.getPropertyValue('--fill'));
+  result.list=CSS.supports('appearance','base-select')?getComputedStyle(document.getElementById('goto')).appearance:'base-select';
   // About credits Blueprint, in English and in Mongolian.
   const about=document.getElementById('about');document.getElementById('about-open').click();
   const credit=()=>about.querySelector('.credits').textContent;
@@ -176,15 +201,24 @@ def test_the_toolbar_draws_its_icons_and_every_control_shows_the_focus_ring(tmp_
             "camera",
             "document",
             "info-sign",
-            "menu-closed",
-            "menu-open",
+            "layers",
+            "properties",
+            "path-search",
+            "panel-stats",
+            "small-cross",
         )
     ]
-    assert result["styled"] == [True, True, True]
+    assert result["styled"] == [True, True, True, True]
     # The browser keeps a colour's alpha in 8 bits: 0.752 is held as 192/255.
     ring = [True, "solid", "2px", "rgba(138, 187, 255, 0.753)", "2px"]
-    kinds = ("toolbar", "word", "letter", "language", "select", "group", "tick", "range", "legend")
-    assert result["rings"] == dict.fromkeys((*kinds, "map"), ring)
+    kinds = ("toolbar", "word", "letter", "language", "select", "group", "tick", "range", "strip")
+    assert result["rings"] == dict.fromkeys((*kinds, "close"), ring)
+    unticked, ticked = result["ticks"]
+    edge = "rgb(143, 153, 168) 0px 0px 0px 1px inset"
+    assert unticked == ["none", "16px", "16px", "4px", "rgba(0, 0, 0, 0)", False, edge]
+    assert ticked[:6] == ["none", "16px", "16px", "4px", "rgb(45, 114, 210)", True]
+    assert result["range"] == ["none", "16px", "1", "0"]
+    assert result["list"] == "base-select"
     english, close, mongolian = result["credits"]
     assert english == (
         "Icons and interface colours: Blueprint, by Palantir Technologies, "

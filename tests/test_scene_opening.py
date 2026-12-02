@@ -55,7 +55,7 @@ FRAMING = r"""
    const xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);
    return {across:(Math.max(...xs)-Math.min(...xs))/(rect[2]-rect[0]),up:(Math.max(...ys)-Math.min(...ys))/(rect[3]-rect[1]),
     middle:[((Math.max(...xs)+Math.min(...xs))/2-(rect[0]+rect[2])/2),((Math.max(...ys)+Math.min(...ys))/2-(rect[1]+rect[3])/2)],
-    left:(Math.min(...xs)+1)/2*canvas.clientWidth,hud:document.getElementById('hud').getBoundingClientRect().right};};
+    left:(Math.min(...xs)+1)/2*canvas.clientWidth,dock:document.getElementById('dock').getBoundingClientRect().right};};
   result.opening={...share(),yaw:camera.yaw,pitch:camera.pitch,target:camera.target};
   camera.rotate(120,-40);camera.pan(30,10,canvas.clientHeight);camera.zoom(-500);draw();result.moved=share();
   document.getElementById('view-reset').click();result.reset={...share(),target:camera.target};
@@ -68,12 +68,12 @@ def test_the_view_opens_on_the_licence_filling_four_fifths_beside_the_panels(tmp
     opening = result["opening"]
     # The licence's larger extent on the screen is four fifths of the part no panel covers, its
     # other within it, in the middle of that part with the box drawn beneath it (which shifts
-    # it up a little), wholly right of the layer tree.
+    # it up a little), wholly right of the action bar and the layer tree open beside it.
     assert abs(max(opening["across"], opening["up"]) - 0.8) < 0.01, opening
     assert min(opening["across"], opening["up"]) <= 0.81
     across, up = opening["middle"]
     assert abs(across) < 0.01 and 0 <= up < 0.05, opening
-    assert opening["left"] > opening["hud"], opening
+    assert opening["left"] > opening["dock"] > 40, opening
     # At the oblique angle, turning about the licence's middle.
     assert (opening["yaw"], opening["pitch"]) == (0.6, 0.9)
     east, north, _ = opening["target"]

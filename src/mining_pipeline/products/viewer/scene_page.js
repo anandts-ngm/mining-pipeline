@@ -2,8 +2,8 @@
 "use strict";
 /* The page's start-up: the scene drawn with WebGL, the layer panel, the legend, the toolbar and
    its tools. It runs last, after the scripts that define SceneI18n, SceneTools, SceneInspection,
-   SceneCamera, SceneTransparency, SceneShading, SceneMinimap, SceneToolbar, SceneDrillLogs,
-   SceneAssets and SceneSite. */
+   SceneCamera, SceneTransparency, SceneShading, SceneMinimap, SceneToolbar, ScenePanels,
+   SceneDrillLogs, SceneAssets and SceneSite. */
 (function () {
     // The text of the page's data element ``id`` and of the elements continuing it: the page cuts
     // its data into parts, in page order, so its load bar can count them (scene_browser.render_scene_html).
@@ -2156,8 +2156,9 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             probe.remove();
         }
     }
-    // The panels over the view, which a label under them would be hidden by.
-    const LABEL_OBSTACLES = ['toolbar', 'hud', 'legend', 'minimap', 'compass', 'coords', 'panel', 'slice-panel', 'measure-panel'];
+    // The panels over the view, which a label under them would be hidden by: the action bar and the
+    // panel open beside it among them.
+    const LABEL_OBSTACLES = ['toolbar', 'action-bar', 'dock', 'compass', 'coords', 'slice-panel', 'measure-panel'];
     function labelObstacles() {
         const out = [], host = canvas.getBoundingClientRect();
         for (const id of LABEL_OBSTACLES) {
@@ -2368,6 +2369,27 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
     function escapeHTML(value) { return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
     const hud = document.getElementById('hud');
     const panel = document.getElementById('panel');
+    // A slider is drawn as Blueprint draws one, its track filled in the pressed blue up to the
+    // handle. Firefox draws that fill itself (::-moz-range-progress); Chrome and Safari have no part
+    // for it, so the style fills the track up to the share --fill, which the page keeps on each
+    // slider as it is built and moved.
+    function fillRange(input) {
+        const min = input.min === '' ? 0 : +input.min, max = input.max === '' ? 100 : +input.max, share = max > min ? (+input.value - min) / (max - min) : 0;
+        input.style.setProperty('--fill', String(Math.max(0, Math.min(1, share))));
+    }
+    function fillRanges(root) { root.querySelectorAll('input[type=range]').forEach(fillRange); }
+    // Where the browser lets a page draw a list's choices (the style's appearance: base-select), a
+    // list shows its choice through a button holding <selectedcontent>, the one part the style can
+    // cut short, so a long choice ends in an ellipsis before the list's arrows rather than running
+    // under them. Elsewhere the browser shows the list as its own and needs no button.
+    function menuLists(root) {
+        if (typeof CSS === 'undefined' || !CSS.supports('appearance', 'base-select'))
+            return;
+        root.querySelectorAll('select').forEach(select => { if (select.querySelector(':scope>button'))
+            return; const button = document.createElement('button'); button.className = 'choice'; button.append(document.createElement('selectedcontent')); select.prepend(button); });
+    }
+    document.addEventListener('input', e => { if (e.target instanceof HTMLInputElement && e.target.type === 'range')
+        fillRange(e.target); }, true);
     // Shells grouped by the inversion they came from; the heading names its area and survey. The
     // bodies a deposit-hypotheses run ranked are listed apart, under Deposit hypotheses.
     const blockInfo = {};
@@ -2597,7 +2619,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         if (S.bodies.length || (S.geology || []).length)
             html += note(say("Presentation only: bodies, shells and geological surfaces are lit by a key light from the viewer's upper right, a lighter sky above and a darker ground below, added in linear colour with a soft roll-off toward white; a face lit head-on shows its legend colour, within 1.4 CIEDE2000. Draped images, sections, samples and holes are drawn unlit in their legends' colours."));
         if (!localHole)
-            html += note(say("Presentation only: the overview map at the lower right shows the licence, its areas and IP lines in plan, north up, at one scale east and north, with the camera, the ground it sees and the point it looks at; a click on it moves that point there. Hide panels hides it and its button folds it."));
+            html += note(say("Presentation only: the overview map, a panel the bar along the left edge opens, shows the licence, its areas and IP lines in plan, north up, at one scale east and north, with the camera, the ground it sees and the point it looks at; a click on it moves that point there."));
         if (S.bodies.length || (S.geology || []).length)
             html += note(say("Presentation only: Isolate, in a shell's or a geological surface's details or by right-clicking or long-pressing a shell, draws every other shell and surface as a faint ghost, each surface at 12 % opacity (a closed shell seen through both its sides about 23 %), which cannot be picked; drapes, sections, holes and labels stay as they are. Show all or Esc ends it."));
         html += note(say("Presentation only: with Depth fog on, whatever lies beyond the point the view turns about fades toward the background, by at most 60 %, so its colours leave their legends; nothing nearer is tinted. It is off when the page opens."));
@@ -2767,7 +2789,8 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         toggleOf('hol', v => { showHoles = v; });
         toggleOf('hlab', v => { labelHistorical = v; });
         toggleOf('bnd', v => { showBoundary = v; });
-        on('parts-table', 'click', () => { tableOn = !tableOn; document.getElementById('parts-table').setAttribute('aria-pressed', String(tableOn)); renderPartsTable(); applyPanels(); });
+        on('parts-table', 'click', () => { tableOn = !tableOn; document.getElementById('parts-table').setAttribute('aria-pressed', String(tableOn)); renderPartsTable(); if (tableOn)
+            panels.show('details'); });
         hud.querySelectorAll('input[data-ov]').forEach(cb => cb.addEventListener('change', e => { const oi = +e.target.dataset.ov; overlayVisible[oi] = e.target.checked; if (overlayVisible[oi])
             ensureOverlay(oi);
         else
@@ -2794,8 +2817,10 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         }));
         hud.querySelectorAll('input[data-alpha]').forEach(input => input.addEventListener('input', () => {
             groundOpacity = parseFloat(input.value);
-            hud.querySelectorAll('input[data-alpha]').forEach(other => { if (other !== input)
-                other.value = input.value; });
+            hud.querySelectorAll('input[data-alpha]').forEach(other => { if (other !== input) {
+                other.value = input.value;
+                fillRange(other);
+            } });
             draw();
         }));
         syncDrapeLists();
@@ -2804,6 +2829,8 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             inspector.setIntervals(drillLogs.picks); updateLegend(); draw(); });
         areaSwitches();
         layerLoadStatus();
+        fillRanges(hud);
+        menuLists(hud);
     }
     function updateSurfaceLegend() {
         const panel = document.getElementById('surface-legend');
@@ -2903,7 +2930,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             return;
         let html = '';
         if (!document.getElementById('surface-entry'))
-            body.innerHTML = '<div class="entry" id="surface-entry"><b id="surface-name"></b><div id="surface-legend"></div></div><div id="legend-layers"></div>';
+            body.innerHTML = '<div class="entry" id="surface-entry"><b id="surface-name"></b><div id="surface-legend"></div></div><div id="legend-layers"></div><div id="legend-empty" class="note"></div>';
         const sd = surfaceIndex >= 0 ? S.surfaces[surfaceIndex] : null;
         document.getElementById('surface-entry').hidden = !sd;
         document.getElementById('surface-name').textContent = sd ? say(sd.name) : '';
@@ -2982,7 +3009,11 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         html = proposedLegend() + crossingLegend() + drillLogs.legendHTML(showHoles && !!holeBuf) + html;
         document.getElementById('legend-layers').innerHTML = html;
         updateSurfaceLegend();
-        document.getElementById('legend').hidden = !html && !sd;
+        // The legend is a panel of the action bar, offered whatever is shown; with nothing shown that
+        // has a colour to explain it says so rather than open empty.
+        const empty = document.getElementById('legend-empty');
+        empty.hidden = !!html || !!sd;
+        empty.textContent = say('No layer shown has a legend.');
     }
     // The toolbar: where to go, which way to look, the tools and the language.
     const openingArea = (() => { let best = -1, size = Infinity; (S.focus_areas || []).forEach((a, i) => { const [w, s, e, n] = a.bounds; if (O[0] >= w && O[0] <= e && O[1] >= s && O[1] <= n && (e - w) * (n - s) < size) {
@@ -2990,37 +3021,60 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         size = (e - w) * (n - s);
     } }); return best; })();
     const VIEWS = { plan: [0, 0], n: [0, 1.5707], s: [Math.PI, 1.5707], e: [Math.PI / 2, 1.5707], w: [-Math.PI / 2, 1.5707], oblique: [0.6, 0.9] };
-    let panelsOn = true, tableOn = false, inspecting = false;
-    const toggle = document.getElementById('toggle'), toolbar = document.getElementById('toolbar');
-    SceneToolbar.install(toolbar, document.getElementById('tooltip'));
+    let tableOn = false, inspecting = false;
+    const toolbar = document.getElementById('toolbar'), actionBar = document.getElementById('action-bar'), dock = document.getElementById('dock');
+    const tooltip = document.getElementById('tooltip');
+    SceneToolbar.install(toolbar, tooltip);
+    SceneToolbar.install(actionBar, tooltip, 'right');
+    SceneToolbar.install(dock.querySelector('.dock-header'), tooltip);
     function buildToolbar() {
         document.getElementById('toolbar-title').textContent = say(S.project || '');
         nameThePage();
         document.querySelectorAll('[data-say]').forEach(el => { el.textContent = say(el.dataset.say); });
         document.querySelectorAll('[data-letter]').forEach(el => { el.textContent = letter(el.dataset.letter); });
         document.querySelectorAll('[data-label]').forEach(el => { el.setAttribute('aria-label', say(el.dataset.label)); });
-        SceneToolbar.relabel(toolbar);
+        SceneToolbar.relabel(document);
+        panels.relabel();
         document.querySelectorAll('#toolbar [data-language]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.language === SceneI18n.language)));
         const go = document.getElementById('goto'), areas = S.focus_areas || [];
         go.closest('label').hidden = !areas.length || localHole;
         const chosen = go.value;
         go.innerHTML = (openingArea < 0 ? '<option value="-1">—</option>' : '') + areas.map((a, i) => `<option value="${i}">${escapeHTML(say(a.name))}</option>`).join('');
         go.value = chosen || String(openingArea);
-        panelsButton();
+        fitList(go);
+        menuLists(toolbar);
     }
-    // The panels button says what a press does, and its icon shows whether the panels are shown.
-    function panelsButton() { toggle.dataset.tip = panelsOn ? 'Hide panels' : 'Show panels'; toggle.dataset.state = panelsOn ? 'on' : 'off'; SceneToolbar.relabel(toolbar); }
-    // The part of the canvas no panel covers: right of the layer tree, between the toolbar and the
-    // status bar, in normalised device coordinates, which the opening view and Go to frame within.
+    // A list whose choices open as Blueprint's menu (the style's appearance: base-select) is as wide
+    // as the choice it shows, where the browser's own list is as wide as its longest; Go to keeps the
+    // width of its longest area's name, so the toolbar does not move as the reader goes from one area
+    // to another.
+    function fitList(select) {
+        const style = getComputedStyle(select), context = document.createElement('canvas').getContext('2d');
+        if (!context || style.display === 'none')
+            return;
+        context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const widest = Math.max(0, ...Array.from(select.options, option => context.measureText(option.text).width));
+        const sides = ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'];
+        select.style.width = `${Math.ceil(widest + sides.reduce((sum, side) => sum + (parseFloat(style[side]) || 0), 0))}px`;
+    }
+    // The part of the canvas no panel covers: right of the action bar and the panel open beside it,
+    // between the toolbar and the status bar, in normalised device coordinates, which the opening
+    // view and Go to frame within.
     function openArea() {
         const host = canvas.getBoundingClientRect(), w = Math.max(1, host.width), h = Math.max(1, host.height);
         const edge = (id) => { const element = document.getElementById(id); if (!element || element.hidden || element.style.display === 'none')
             return null; const box = element.getBoundingClientRect(); return box.width > 0 && box.height > 0 ? box : null; };
-        const tree = edge('hud'), bar = edge('toolbar'), status = edge('coords'), margin = 12;
-        const left = tree ? tree.right - host.left + margin : margin, top = bar ? bar.bottom - host.top + margin : margin, bottom = status ? status.top - host.top - margin : h - margin, right = w - margin;
+        const side = ['action-bar', 'dock'].map(edge).reduce((most, box) => box ? Math.max(most, box.right - host.left) : most, 0), bar = edge('toolbar'), status = edge('coords'), margin = 12;
+        const left = side + margin, top = bar ? bar.bottom - host.top + margin : margin, bottom = status ? status.top - host.top - margin : h - margin, right = w - margin;
         if (right - left < w * 0.3 || bottom - top < h * 0.3)
             return [-1, -1, 1, 1];
         return [left / w * 2 - 1, 1 - bottom / h * 2, right / w * 2 - 1, 1 - top / h * 2];
+    }
+    // The tools' panels and the isolation banner stand in the middle of the part of the page the
+    // action bar and its panel leave free, so that they cover neither.
+    function freeLeft() {
+        const side = ['action-bar', 'dock'].map(id => document.getElementById(id)).filter(element => !element.hidden).reduce((most, element) => Math.max(most, element.getBoundingClientRect().right), 0);
+        document.documentElement.style.setProperty('--free-left', `${Math.round(side)}px`);
     }
     // Points scene-relative in displayed metres, as the camera works.
     const displayed = (e, n, z) => [e - O[0], n - O[1], (z - O[2]) * vexag];
@@ -3128,9 +3182,9 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         document.getElementById('scale-bar').style.width = `${scaleState.px.toFixed(0)}px`;
         document.getElementById('scale-text').textContent = `${scaleState.label} · ${say('scale at the view centre')}`;
     }
-    // The overview map (SceneMinimap) at the lower right, between the north arrow and the legend,
-    // which moves up to make room: the licence in plan with its outlines, the camera and the ground
-    // it sees. A click there looks at that place. A local hole log has no plan to show.
+    // The overview map (SceneMinimap), a panel of the action bar: the licence in plan with its
+    // outlines, the camera and the ground it sees. A click there looks at that place. A local hole
+    // log has no plan to show, and its bar offers no map.
     const minimapHost = document.getElementById('minimap');
     function mapExtent() {
         const points = (S.boundary || []).flat();
@@ -3139,8 +3193,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         const box = points.reduce((b, p) => [Math.min(b[0], p[0]), Math.min(b[1], p[1]), Math.max(b[2], p[0]), Math.max(b[3], p[1])], [Infinity, Infinity, -Infinity, -Infinity]), pad = 0.03 * Math.max(box[2] - box[0], box[3] - box[1]);
         return [box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad];
     }
-    function placeLegend() { document.documentElement.style.setProperty('--minimap', minimapHost.hidden ? '0px' : `${minimapHost.offsetHeight + 8}px`); }
-    const minimap = localHole ? null : SceneMinimap.create(minimapHost, mapExtent(), (e, n) => { camera.lookAt([e - O[0], n - O[1], (GZ(e, n) - O[2]) * vexag]); draw(); }, placeLegend);
+    const minimap = localHole ? null : SceneMinimap.create(minimapHost, mapExtent(), (e, n) => { camera.lookAt([e - O[0], n - O[1], (GZ(e, n) - O[2]) * vexag]); draw(); });
     // The licence boundary over the outlines the Areas and lines group holds (the areas, the IP lines),
     // each in its own colour and, the areas', dotted, whether or not the 3-D view shows them.
     function minimapLines() {
@@ -3215,6 +3268,8 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         }
         if (sliceMode === 'horizontal')
             live('slice-z', v => { sliceZ = v; }, v => `${say('RL')} ${v} m`);
+        fillRanges(box);
+        menuLists(box);
     }
     document.getElementById('tool-slice').addEventListener('click', () => { slicing = !slicing; if (!slicing) {
         sliceMode = 'off';
@@ -3344,9 +3399,15 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             out.width = W;
             out.height = H + band;
             const ctx = out.getContext('2d');
-            ctx.fillStyle = '#101418';
+            // The title band in the toolbar's colours: Blueprint's dark gray 1 under its rule, the title in
+            // the text's light gray and the facts beneath it in the secondary text's gray.
+            const token = (name, fallback) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+            const text = token('--text', '#f6f7f9'), facts = token('--text-2', '#c5cbd3');
+            ctx.fillStyle = token('--bp-dark-gray-1', '#1c2127');
             ctx.fillRect(0, 0, out.width, out.height);
             ctx.drawImage(image, 0, band);
+            ctx.fillStyle = token('--edge', 'rgba(255,255,255,.2)');
+            ctx.fillRect(0, band - 1, W, 1);
             const host = canvas.getBoundingClientRect();
             // Each label as the page writes it: its font and colour over a dark halo, at its opacity, a
             // deposit body's swatch before it.
@@ -3374,12 +3435,14 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             });
             ctx.textAlign = 'left';
             ctx.textBaseline = 'alphabetic';
-            ctx.fillStyle = '#e6e6e6';
+            ctx.fillStyle = text;
             const family = getComputedStyle(document.body).fontFamily;
-            ctx.font = `bold 16px ${family}`;
+            ctx.font = `600 16px ${family}`;
             ctx.fillText(say(S.title || S.project || ''), 12, 22);
             ctx.font = `12px ${family}`;
+            ctx.fillStyle = facts;
             ctx.fillText(`${SceneTools.crsName(S)}${heights() ? ' · ' + heights() : ''} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0, 10)}`, 12, 42);
+            ctx.fillStyle = text;
             const cx = W - 40, cy = band + 40;
             ctx.save();
             ctx.translate(cx, cy);
@@ -3416,7 +3479,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
                     ctx.stroke();
                 }
                 ctx.restore();
-            } ctx.fillStyle = '#e6e6e6'; ctx.fillText(`${shellName(S.bodies[i])}${S.bodies[i].scope_area ? ' · ' + say(S.bodies[i].scope_area) : ''}`, 28, y); y += 16; });
+            } ctx.fillStyle = text; ctx.fillText(`${shellName(S.bodies[i])}${S.bodies[i].scope_area ? ' · ' + say(S.bodies[i].scope_area) : ''}`, 28, y); y += 16; });
             const link = document.createElement('a');
             link.download = `${String(S.project || 'view').replace(/[^A-Za-z0-9]+/g, '_')}_3D_View_${new Date().toISOString().slice(0, 10)}.png`;
             link.href = out.toDataURL('image/png');
@@ -3457,25 +3520,11 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
                 inspector.inspect(`part:${i}`);
         }));
     }
-    function applyPanels() {
-        hud.hidden = !panelsOn;
-        panel.hidden = !(panelsOn && (inspecting || tableOn));
-        document.getElementById('legend').style.display = panelsOn ? '' : 'none';
-        panelsButton();
-        const wasHidden = minimapHost.hidden;
-        minimapHost.hidden = !panelsOn || !minimap;
-        placeLegend();
-        if (wasHidden && !minimapHost.hidden && !contextLost)
-            draw();
-    }
-    toggle.addEventListener('click', () => { panelsOn = !panelsOn; applyPanels(); });
     window.addEventListener('keydown', e => {
         if (e.target.closest?.('input,select,textarea'))
             return;
-        if (e.key === 'h' || e.key === 'H') {
-            panelsOn = !panelsOn;
-            applyPanels();
-        }
+        if (e.key === 'h' || e.key === 'H')
+            panels.toggle();
         // Unlimited zoom makes it easy to end up nowhere; R comes back to the opening view.
         if (e.key === 'r' || e.key === 'R') {
             openingView();
@@ -3493,7 +3542,31 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             showAll();
         }
     });
-    function rebuildAll() { buildToolbar(); buildHud(); buildAbout(); updateLegend(); renderPartsTable(); renderSlice(); renderMeasure(); renderIsolation(); closeMenu(); minimap?.relabel(); applyPanels(); }
+    function rebuildAll() { buildToolbar(); buildHud(); buildAbout(); updateLegend(); renderPartsTable(); renderSlice(); renderMeasure(); renderIsolation(); closeMenu(); minimap?.relabel(); }
+    // The action bar's panels (ScenePanels): the layer tree, the legend, the overview map and the
+    // details. A feature picked opens its details; Back, Esc or a click on empty ground then returns
+    // to the panel open before it, unless the reader opened the details from the bar or the table of
+    // shell parts is shown there, which they return to instead.
+    // The page draws its first frame once it has started, any state it restores applied, so a panel
+    // opened while it starts draws nothing, which would decode the opening ground image before a
+    // restored one replaces it.
+    let detailsReturn = 'details', picking = false, started = false;
+    const panels = ScenePanels.install({ bar: actionBar, dock, title: document.getElementById('dock-title'), close: document.getElementById('dock-close'),
+        onChange: open => { if (open === 'details' && !picking)
+            detailsReturn = 'details'; if (open === 'map')
+            minimap?.redraw(); freeLeft(); if (started && !contextLost)
+            draw(); } });
+    if (!minimap)
+        panels.offer('map', false);
+    function openDetails() { if (panels.open !== 'details') {
+        detailsReturn = panels.open;
+        picking = true;
+        panels.show('details');
+        picking = false;
+    } }
+    function closeDetails() { if (panels.open === 'details' && detailsReturn !== 'details' && !tableOn)
+        panels.show(detailsReturn); }
+    window.addEventListener('resize', freeLeft);
     buildToolbar();
     buildHud();
     buildAbout();
@@ -3501,9 +3574,13 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
     SceneI18n.onChange(() => { rebuildAll(); draw(); });
     SceneSite.install(window.location.href);
     inspector = SceneInspection.install({ canvas, gl, scene: S, meshes, geoMeshes, holes, holeMesh, overlayBufs, parts, intervals: drillLogs.picks, trenches: textured.filter(isTrench).map(m => ({ index: m.index, mesh: m, shown: () => !!texturedVisible[m.toggle] })), state: () => ({ mvp: currentMvp, vexag, revision: sceneRevision, gpuLocal: true, visible, geoVisible, showHoles, holeShown: holeAreaShown, overlayVisible, clip, drill: drillView, drillStyle,
-            ghost: key => key.startsWith('body:') ? ghostBody(+key.slice(5)) : key.startsWith('geology:') && ghostGeology(+key.slice(8)) }), sidebar: panel, active: () => !measuring, actions: isolationActions, onOpen: () => { inspecting = true; panelsOn = true; applyPanels(); }, onClose: () => { inspecting = false; applyPanels(); } });
+            ghost: key => key.startsWith('body:') ? ghostBody(+key.slice(5)) : key.startsWith('geology:') && ghostGeology(+key.slice(8)) }), sidebar: panel, active: () => !measuring, actions: isolationActions, onOpen: () => { inspecting = true; openDetails(); }, onClose: () => { if (inspecting) {
+            inspecting = false;
+            closeDetails();
+        } } });
     renderPartsTable();
-    applyPanels();
+    // The page opens with the layer tree shown beside the bar, its groups folded.
+    panels.show('layers');
     openingView();
     // A recorded turn, pan or zoom is replayed with the numbers and points it was made with.
     const replayable = (args) => Array.isArray(args) && args.every(arg => arg === null || Number.isFinite(arg) || (Array.isArray(arg) && arg.length === 3 && arg.every(Number.isFinite)));
@@ -3526,10 +3603,11 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             selected = restoredState.selected;
             panel.querySelector(`tbody tr[data-i="${selected}"]`)?.classList.add('sel');
         }
-        panelsOn = restoredState.panelsOn !== false;
-        applyPanels();
+        if (restoredState.panel !== undefined)
+            panels.show(typeof restoredState.panel === 'string' ? restoredState.panel : null);
         applyingRestoredState = false;
     }
+    started = true;
     canvas.addEventListener('webglcontextlost', event => { event.preventDefault(); contextLost = true; textureGeneration++; surfaces.forEach((_, index) => releaseSurfaceTexture(index)); (S.overlays || []).forEach((_, index) => releaseOverlay(index)); requestedSurfaceIndex = -1; const warning = document.getElementById('warn'); warning.hidden = false; warning.textContent = say('The graphics context was lost. The view will recover when the device is available.'); });
     canvas.addEventListener('webglcontextrestored', () => {
         // Shaders, picking targets and mesh buffers are invalid too. A fresh document
@@ -3537,7 +3615,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         const controls = Array.from(hud.querySelectorAll('input,select')).map(control => ({ selector: tickSelector(control), value: control.value, checked: control.checked })).filter(item => item.selector);
         controls.sort((a, b) => +b.selector.startsWith('#drape') - +a.selector.startsWith('#drape'));
         try {
-            sessionStorage.setItem(restoreKey, JSON.stringify({ run_id: S.run_id, project: S.project, controls, cameraActions, selected, panelsOn }));
+            sessionStorage.setItem(restoreKey, JSON.stringify({ run_id: S.run_id, project: S.project, controls, cameraActions, selected, panel: panels.open }));
         }
         catch { }
         window.location.reload();
