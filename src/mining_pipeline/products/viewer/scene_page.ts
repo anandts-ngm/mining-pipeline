@@ -1589,8 +1589,14 @@ function updateStatus(){const el=document.getElementById('coords')!;
  const span=(text: string,className='')=>{const item=document.createElement('span');item.textContent=text;if(className)item.className=className;return item;};
  if(localHole){el.replaceChildren(...format('LOCAL metres | X {0}..{1} Y {2}..{3} Z {4}..{5} | Relative origin, not surveyed RL | vertical x{6}',B.emin.toFixed(0),B.emax.toFixed(0),B.nmin.toFixed(0),B.nmax.toFixed(0),B.zmin.toFixed(0),B.zmax.toFixed(0),vexag.toFixed(1)).split(' | ').map(text=>span(text)));return;}
  const here=cursor?`${letter('E')} ${grouped(cursor[0]+O[0])}  ${letter('N')} ${grouped(cursor[1]+O[1])}  ${say('RL')} ${(cursor[2]+O[2]).toFixed(0)} m`:'—';
- const reading=cursor?cursorReading(cursor):'';
- el.replaceChildren(span(SceneTools.crsName(S)),...(heights()?[span(heights())]:[]),span(`${say('Cursor')}: ${here}`,cursor?'here':''),...(reading?[span(reading,'here value')]:[]),span(`${say('VE')} ×${vexag.toFixed(1)}`));}
+ const reading=cursor?cursorReading(cursor):'',below=cursor?belowGround(cursor):'';
+ el.replaceChildren(span(SceneTools.crsName(S)),...(heights()?[span(heights())]:[]),span(`${say('Cursor')}: ${here}`,cursor?'here':''),...(below?[span(below,'here depth')]:[]),...(reading?[span(reading,'here value')]:[]),span(`${say('VE')} ×${vexag.toFixed(1)}`));}
+// How far the point lies below the ground the view draws at its easting and northing (the
+// terrain grid's flat triangles, drawnZ), to the metre; nothing beyond the terrain grid.
+function belowGround(point: Vec3){if(!GROUND)return '';const east=point[0]+O[0],north=point[1]+O[1],g=GROUND,last=g.x.length-1,top=g.y.length-1;
+ if(east<g.x[0]||east>g.x[last]||north<g.y[0]||north>g.y[top])return '';
+ const depth=Math.round(drawnZ(east,north)-(point[2]+O[2]));
+ return depth===0?say('at the ground'):depth>0?format('{0} m below ground',grouped(depth)):format('{0} m above ground',grouped(-depth));}
 // What is drawn under the pointer, nearest the eye: a ground image's value in the cell holding the
 // point (or its class, or what it is where the page holds only its colours), a shell's quantity
 // and level, a surface's, section's or trench's name.

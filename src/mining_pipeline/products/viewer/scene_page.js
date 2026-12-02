@@ -3177,8 +3177,19 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             return;
         }
         const here = cursor ? `${letter('E')} ${grouped(cursor[0] + O[0])}  ${letter('N')} ${grouped(cursor[1] + O[1])}  ${say('RL')} ${(cursor[2] + O[2]).toFixed(0)} m` : '—';
-        const reading = cursor ? cursorReading(cursor) : '';
-        el.replaceChildren(span(SceneTools.crsName(S)), ...(heights() ? [span(heights())] : []), span(`${say('Cursor')}: ${here}`, cursor ? 'here' : ''), ...(reading ? [span(reading, 'here value')] : []), span(`${say('VE')} ×${vexag.toFixed(1)}`));
+        const reading = cursor ? cursorReading(cursor) : '', below = cursor ? belowGround(cursor) : '';
+        el.replaceChildren(span(SceneTools.crsName(S)), ...(heights() ? [span(heights())] : []), span(`${say('Cursor')}: ${here}`, cursor ? 'here' : ''), ...(below ? [span(below, 'here depth')] : []), ...(reading ? [span(reading, 'here value')] : []), span(`${say('VE')} ×${vexag.toFixed(1)}`));
+    }
+    // How far the point lies below the ground the view draws at its easting and northing (the
+    // terrain grid's flat triangles, drawnZ), to the metre; nothing beyond the terrain grid.
+    function belowGround(point) {
+        if (!GROUND)
+            return '';
+        const east = point[0] + O[0], north = point[1] + O[1], g = GROUND, last = g.x.length - 1, top = g.y.length - 1;
+        if (east < g.x[0] || east > g.x[last] || north < g.y[0] || north > g.y[top])
+            return '';
+        const depth = Math.round(drawnZ(east, north) - (point[2] + O[2]));
+        return depth === 0 ? say('at the ground') : depth > 0 ? format('{0} m below ground', grouped(depth)) : format('{0} m above ground', grouped(-depth));
     }
     // What is drawn under the pointer, nearest the eye: a ground image's value in the cell holding the
     // point (or its class, or what it is where the page holds only its colours), a shell's quantity

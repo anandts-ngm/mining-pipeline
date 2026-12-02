@@ -128,3 +128,65 @@ def test_the_status_bar_reads_the_cell_under_the_pointer(tmp_path):
         "Газрын гадарга",
         "Sentinel-2 бодит өнгө, 2025-05-28: зураг",
     ]
+
+
+DEPTHS = r"""
+window.addEventListener('load',()=>setTimeout(async()=>{
+ const result={};
+ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+ const ready=async test=>{for(let k=0;k<100&&!test();k++)await sleep(30);};
+ try{
+  panels.show(null);camera.orient(0,0);draw();await ready(()=>surfaces[0].status==='ready');
+  // The point under the pointer at (east, north, height) and the depth the bar gives it.
+  const depth=(east,north,height)=>{draw();const at=project(east,north,height);cursorAt=[at.x,at.y];readCursor();
+   const span=document.querySelector('#coords .depth');return [cursor?Math.round(cursor[2]+O[2]):null,span?span.textContent:null];};
+  // On the sloping ground: at the ground.
+  result.ground=[depth(50,0,25),depth(-50,0,-25)];
+  // The shell 40 m under RL 0, with the ground not drawn: below the ground the view draws there.
+  groundOpacity=0;draw();result.shell=[depth(50,0,-40),depth(-50,0,-40)];groundOpacity=1;draw();
+  // A surface standing over the ground: above it.
+  geoVisible[0]=true;draw();result.above=depth(0,0,60);geoVisible[0]=false;
+  // Beyond the terrain grid no depth is given.
+  groundOpacity=0;draw();result.beyond=depth(140,0,-40);
+  SceneI18n.set('mn');result.mongolian=depth(50,0,-40)[1];
+ }catch(e){result.error=String(e&&e.stack||e);}
+ const out=document.createElement('pre');out.id='depth-result';out.textContent=JSON.stringify(result);document.body.append(out);
+},300));
+"""
+
+
+def _sloping_view() -> dict:
+    """Ground rising 0.5 m a metre eastwards (RL 0 at easting 0) as far as 120 m east, a shell
+    flat at RL -40 under it and a surface flat at RL 60 over it."""
+
+    scene = _view()
+    cells = 13
+    east = np.linspace(-150, 120, cells)
+    scene["terrain"] = {
+        **_flat_terrain(cells),
+        "extent": [-150, -150, 120, 150],
+        "z": base64.b64encode(np.tile(0.5 * east, cells).astype("<f4").tobytes()).decode(),
+        "min": float(0.5 * east.min()),
+        "max": float(0.5 * east.max()),
+    }
+    scene["bodies"][0]["vertices"] = base64.b64encode(
+        np.array([[-150, -100, -40], [150, -100, -40], [150, 100, -40], [-150, 100, -40]], "<f4").tobytes()
+    ).decode()  # fmt: skip
+    scene["geology"][0]["vertices"] = base64.b64encode(
+        np.array([[-30, -30, 60], [30, -30, 60], [30, 30, 60], [-30, 30, 60]], "<f4").tobytes()
+    ).decode()
+    return scene
+
+
+def test_the_status_bar_gives_the_depth_below_the_ground_at_the_pointer(tmp_path):
+    browser = require_browser("the depth below the ground at the pointer")
+    page = before_first_draw(render_scene_html(_sloping_view()), DEPTHS)
+    result = browser_result(
+        browser, tmp_path, page, "depth-result", window="1200,800", budget_ms=20000, timeout=120
+    )
+    assert "error" not in result, result["error"]
+    assert result["ground"] == [[25, "at the ground"], [-25, "at the ground"]]
+    assert result["shell"] == [[-40, "65 m below ground"], [-40, "15 m below ground"]]
+    assert result["above"] == [60, "60 m above ground"]
+    assert result["beyond"] == [-40, None]
+    assert result["mongolian"] == "газраас 65 m доош"
