@@ -246,11 +246,27 @@ def test_every_variant_family_widens_the_range_it_moves(tmp_path):
     assert body.attitude["plane_spread_deg_p90"] is not None
 
 
-def test_no_body_record_carries_a_volume_or_a_resource_figure(tmp_path):
+def test_a_body_carries_its_volume_on_its_cells_and_no_resource_figure(tmp_path):
+    """Since 2 December 2026 the inventory gives each 3-D body's volume, measured on its cells
+    as the deposit-hypotheses package measures them, with its range over the variants; it still
+    gives no tonnage, grade or resource, and says what the volume is."""
+
+    from mining_pipeline.core.interpretation.body_dimensions import ANOMALY_STATEMENT, of_cells
+
     (model,) = _models(_write_scope(tmp_path))
     body = inventory.volume_inventory(model).bodies[0]
+    measured = of_cells(body.points, body.cell)
+    assert body.record["volume_m3"] == pytest.approx(measured.volume_m3)
+    assert body.record["cell_count"] == measured.cells == len(body.points)
+    assert body.record["volume_m3"] == pytest.approx(len(body.points) * body.cell**3)
+    volume = body.ranges["volume_m3"]
+    assert volume["base"] == pytest.approx(measured.volume_m3)
+    assert volume["low"] <= volume["base"] <= volume["high"]
+    assert all("volume_m3" in item for item in body.variants if item["present"])
     keys = {*body.record, *(key for item in body.variants for key in item), *body.ranges}
-    assert not [key for key in keys if "volume_m3" in key or "tonn" in key or "grade" in key]
+    assert not [key for key in keys if "tonn" in key or "grade" in key or "resource" in key]
+    assert ANOMALY_STATEMENT in inventory.NO_RESOURCE_STATEMENT
+    assert "No tonnage" in inventory.NO_RESOURCE_STATEMENT
     assert body.record["threshold_extent_status"] in {"unresolved", "below_large_change_criterion"}
 
 
@@ -750,15 +766,18 @@ def test_the_product_has_one_sheet_per_body_and_no_resource_figure(built):
     assert result["bodies"] == len(manifest["bodies"]) == len(table)
     bundle = json.loads((output / "Body_Inventory_Scientific_Figures.json").read_text("utf-8"))
     assert len(bundle["pages"]) == manifest["sheets"]["count"] == len(table)
-    forbidden = ("volume_m3", "tonn", "grade", "density", "resource")
+    forbidden = ("tonn", "grade", "density", "resource")
     columns = [column for column in table.columns if column != "no_resource_statement"]
     assert not [column for column in columns if any(word in column for word in forbidden)]
+    # A 3-D body's volume is given, the anomaly's on its cells; a 2.5-D zone has none.
+    volumes = table[table["kind"] == "3-D volume"]
+    assert {"volume_m3", "volume_m3_low", "volume_m3_high", "cells", "cell_m"} <= set(table)
+    assert (volumes["volume_m3"] == volumes["cells"] * volumes["cell_m"] ** 3).all()
+    assert table[table["kind"] != "3-D volume"]["volume_m3"].isna().all()
     import pyogrio
 
     layers = {name for name, _kind in pyogrio.list_layers(output / "Body_Inventory.gpkg")}
     assert {"volume_bodies", "section_zones", "body_variants", "body_relations"} <= layers
-    variants = pyogrio.read_dataframe(output / "Body_Inventory.gpkg", layer="body_variants")
-    assert not [column for column in variants.columns if "volume" in column]
     cells = pd.read_parquet(output / "Body_Inventory_Cells.parquet")
     assert set(cells["body_id"]) == set(table["body_id"])
     patterns = manifest["sources"]["ip_section_patterns"]

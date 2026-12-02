@@ -275,6 +275,20 @@ def test_an_inventory_body_s_cells_carry_the_ground_its_depths_were_measured_on(
     chargeable_body = table.loc["ip IP3D-01"]
     assert (chargeable_body["plan_length_m"], chargeable_body["plan_width_m"]) == (300.0, 100.0)
     assert chargeable_body["long_axis_bearing_deg"] == 0.0
+    # The body inventory gives each of these bodies the same volume.
+    from mining_pipeline.engine.workflows.deposit_hypotheses import read_ip, read_magnetics
+
+    notes: list[str] = []
+    _cells, magnetic_bodies, _facts = read_magnetics([magnetic], ("SCALAR",), notes)
+    _cells, chargeable_bodies, _facts = read_ip([chargeable], (), EPSG, notes)
+    drawn = {
+        f"{run_id} {body.body_id}": body
+        for _label, run_id, body in (*magnetic_bodies, *chargeable_bodies)
+    }
+    assert set(drawn) == set(table.index)
+    for target, body in drawn.items():
+        assert body.record["volume_m3"] == pytest.approx(table.loc[target, "volume_m3"])
+        assert body.ranges["volume_m3"]["base"] == pytest.approx(table.loc[target, "volume_m3"])
 
 
 # ---- the drill and trench packages ------------------------------------------------------------

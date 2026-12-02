@@ -48,6 +48,7 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core.interpretation import target_geometry as tg
+from mining_pipeline.core.interpretation.body_dimensions import ANOMALY_STATEMENT, of_cells
 from mining_pipeline.core.interpretation.inventory_sections import (
     SectionModel,
     ip_doi_fields,
@@ -114,9 +115,10 @@ PRESENCE_BASIS = (
     "that, shares at least one cell with it; base_cells_kept_share is the share of the base "
     "body's cells that region holds, so a body can be present with little of it left"
 )
-#: Geometry carried as a range for a 3-D body. The volume is measured to judge separability
-#: across the cutoffs but never exported, so no figure in the inventory reads as a resource.
+#: Geometry carried as a range for a 3-D body. The volume is the anomaly's on the model's cells
+#: (``NO_RESOURCE_STATEMENT``); it also judges separability across the cutoffs.
 VOLUME_RANGES = (
+    "volume_m3",
     "depth_to_top_m",
     "depth_to_bottom_m",
     "elevation_top_m",
@@ -146,9 +148,13 @@ THICKNESS_BASIS = (
     "plane (principal axes of its cells): the mean thickness across the plane of a smooth "
     "model body, not a measured contact or an independently mapped plane"
 )
+#: Said wherever the inventory gives a body's geometry. Until 2 December 2026 the inventory
+#: withheld every body's volume so that no tonnage could be taken from geophysics; the owner
+#: then asked for the volume, and the rule that no tonnage is given stands.
 NO_RESOURCE_STATEMENT = (
-    "Geometry of an inversion body only: no tonnage, grade or resource is derived from it, and "
-    "its model volume is withheld so that none can be."
+    "Geometry of an inversion body only, its volume measured on its own cells as the "
+    "deposit-hypotheses package measures it (core.interpretation.body_dimensions). "
+    + ANOMALY_STATEMENT
 )
 _DOI_LABEL = {"reference_pair": "reference-pair DOI", "sensitivity": "sensitivity DOI"}
 
@@ -1002,14 +1008,20 @@ def volume_inventory(
             lattice.cell,
             open_base_fraction(mask, base_grid),
         )
+        # The volume as the deposit-hypotheses package measures the same cells, so the two agree.
+        size = of_cells(points, lattice.cell)
         base_measured = {
             **{name: getattr(target, name) for name in _VOLUME_MEASURES},
+            "volume_m3": size.volume_m3,
             "plan_area_m2": _plan_area(mask, lattice.cell),
             "true_thickness_m": attitude["true_thickness_m"],
             "dip_deg": attitude["dip_deg"],
         }
         record = _exportable(target_row(target))
         record.update(
+            volume_m3=size.volume_m3,
+            cell_count=size.cells,
+            cell_m=size.cell_m,
             strong=bool(target.value_max >= strong),
             **{
                 f"doi_constrained_fraction_{basis}": _fraction(cube, mask, model.doi_threshold)
@@ -1025,7 +1037,7 @@ def volume_inventory(
                 model=model.tag,
                 scope=model.scope,
                 record=record,
-                variants=[_without_volume(item) for item in variants_here],
+                variants=variants_here,
                 ranges=_ranges(base_measured, variants_here, VOLUME_RANGES),
                 points=points,
                 cell=lattice.cell,
@@ -1046,8 +1058,8 @@ def volume_inventory(
     return result
 
 
-#: What :func:`target_geometry.measure_body` gives that a variant keeps. The volume is kept
-#: only to judge separability across the cutoffs and is dropped before anything is written.
+#: What :func:`target_geometry.measure_body` gives that a variant keeps. Its volume, the body's
+#: cells times a cell's volume, is the one ``body_dimensions.of_cells`` gives.
 _VOLUME_MEASURES = (
     "depth_to_top_m",
     "depth_to_bottom_m",
@@ -1059,20 +1071,13 @@ _VOLUME_MEASURES = (
     "geometric_minor_axis_extent_m",
     "volume_m3",
 )
-#: Record fields that would let a reader rebuild a model volume, and so are never exported.
-_WITHHELD = ("volume_m3", "cross_section_area_m2", "cell_count", "bands", "band_basis")
+#: The interpreted-body table's own spread over its bracketing thresholds, which the inventory
+#: draws without a bracket, its variants giving every quantity's range instead.
+_NOT_RECORDED = ("bands", "band_basis")
 
 
 def _exportable(record: Mapping[str, Any]) -> dict[str, Any]:
-    return {
-        key: value
-        for key, value in record.items()
-        if not any(key == name or key.startswith(f"{name}_") for name in _WITHHELD)
-    }
-
-
-def _without_volume(item: Mapping[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in item.items() if key not in _WITHHELD}
+    return {key: value for key, value in record.items() if key not in _NOT_RECORDED}
 
 
 def _peak(grid: np.ndarray, mask: np.ndarray) -> tuple[int, ...]:
@@ -1273,7 +1278,7 @@ def section_inventory(section: SectionModel) -> ModelBodies:
             ),
             "resistivity_median_ohm_m": float(np.median(resistivity)) if resistivity.size else None,
             "depth_caveat": tg.ELECTRICAL_DEPTH_CAVEAT,
-            "not_estimable": "length_m, strike_deg, dip_deg, true_thickness_m",
+            "not_estimable": "length_m, strike_deg, dip_deg, true_thickness_m, volume_m3",
             "not_estimable_reason": tg.SECTION_BLIND,
             "depth_to_top_meaning": tg.DEPTH_TO_TOP_MEANING,
             "acquisition_ids": (f"IP:{section.line_id}",),
