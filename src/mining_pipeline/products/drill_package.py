@@ -57,6 +57,7 @@ from mining_pipeline.core.drilling.package_tiers import (
 from mining_pipeline.core.drilling.package_trenches import drill_view
 from mining_pipeline.products import (
     drill_model_test,
+    drill_package_bodies,
     drill_package_contingent,
     drill_package_outputs,
     drill_package_trenches,
@@ -252,6 +253,9 @@ def write_package(
             ),
         }
     tables.update(drill_package_contingent.plan_tables(S))
+    bodies = drill_package_bodies.hole_bodies(S)
+    if len(bodies):
+        tables[f"{stem}_Deposit_Bodies_Tested"] = (bodies, "utf-8-sig")
     near = logged_near(S)
     comparison = compare_runs(S, compare_run) if compare_run is not None else None
 
@@ -295,6 +299,14 @@ def write_package(
         figures = comparison_pages(S, comparison, compare_run)
         pages += [
             (fig, f"{stem}_Run_Comparison" + (f"_{i + 1}" if len(figures) > 1 else "") + ".png")
+            for i, fig in enumerate(figures)
+        ]
+    bodies_page = drill_package_bodies.hole_bodies_page(S, bodies)
+    if bodies_page is not None:
+        heading, columns, rows, note = bodies_page
+        figures = table_pages(heading, columns, rows, size=6.0, subtitle=note)
+        pages += [
+            (fig, f"{stem}_Deposit_Bodies" + (f"_{i + 1}" if len(figures) > 1 else "") + ".png")
             for i, fig in enumerate(figures)
         ]
     backtest = read_backtest(S.design_root / "07_holdout")

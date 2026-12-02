@@ -263,10 +263,12 @@ def _same_ground(body, row) -> bool:
 def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, areas) -> dict:
     """A drawn body as the scene writer takes it, with what its details show (``deposit``)."""
 
+    from mining_pipeline.core.interpretation.body_dimensions import of_cells
     from mining_pipeline.products.scene_compose import DEPOSIT_QUANTITY, surface_smoothing
     from mining_pipeline.products.sheet_package import safe_name
 
     model = lattice.painted
+    size = of_cells(body.points, body.cell)
     target = str(row.target)
     area = rank["area"]
     leading = ranking["leading"]
@@ -288,6 +290,13 @@ def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, area
         "volume_m3": lattice.cells * model.cell**3,
         "depth_from_m": float(row.depth_from_m),
         "depth_to_m": float(row.depth_to_m),
+        # Measured on the body's own cells as the deposit-hypotheses package measures them
+        # (``body_dimensions``); the bearing is null where the footprint is nearly round.
+        "vertical_extent_m": size.vertical_extent_m,
+        "mean_vertical_thickness_m": size.mean_vertical_thickness_m,
+        "plan_length_m": size.plan_length_m,
+        "plan_width_m": size.plan_width_m,
+        "long_axis_bearing_deg": size.long_axis_bearing_deg,
         "evidence": band,
         "glow": glow_band(factor),
         "barren_first": barren_first,

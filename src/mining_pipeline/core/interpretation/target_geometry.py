@@ -46,6 +46,7 @@ __all__ = [
     "TargetOverlap",
     "VolumeTarget",
     "connected_bodies",
+    "depth_record",
     "ip_line_relation",
     "label_regions",
     "mean_thickness_across",
@@ -490,7 +491,7 @@ def mean_thickness_across(points: np.ndarray, normal: np.ndarray, cell: float) -
     return float(len(cloud) * cell / occupied) if occupied else float("nan")
 
 
-def _depth_geometry(
+def depth_record(
     points: np.ndarray,
     cell: float,
     *,
@@ -675,7 +676,7 @@ def measure_body(
         if depth_below_surface is not None
         else None
     )
-    depth_geometry = _depth_geometry(
+    depth_geometry = depth_record(
         points,
         cell,
         depths=depths,
@@ -1006,7 +1007,7 @@ def measure_section(
     )
     points = np.column_stack((east_cells, north_cells, elevation))
     depths = painted["depth_m"][rows, columns] if "depth_m" in painted else None
-    depth_geometry = _depth_geometry(
+    depth_geometry = depth_record(
         points,
         cell,
         depths=depths,

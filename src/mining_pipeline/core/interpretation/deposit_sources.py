@@ -222,8 +222,9 @@ SELECTED_BY: dict[str, tuple[str, tuple[str, ...]]] = {
 
 def body_target(body, key: str, area: str | None) -> Target:
     """An inventory body as a target: the plan outline of its columns, the depths between its top
-    and base, its own cell centres, the shape, dip, plan length and depth to top of its base
-    variant, and the kind of evidence it was drawn for (:data:`SELECTED_BY`)."""
+    and base, its own cell centres with their depths below ground, the shape, dip, plan length and
+    depth to top of its base variant, the level it was cut at and its peak value in its model's
+    unit, and the kind of evidence it was drawn for (:data:`SELECTED_BY`)."""
 
     from mining_pipeline.core.interpretation.body_inventory import plan_footprint
 
@@ -251,10 +252,14 @@ def body_target(body, key: str, area: str | None) -> Target:
             "length_m": float(ranges["length_m"]["base"]) if "length_m" in ranges else None,
             "depth_to_top_m": top,
             "strong": bool(body.record.get("strong")),
+            "level": body.record.get("level"),
+            "peak": body.record.get("value_max"),
+            "unit": body.record.get("unit"),
         },
         points=np.asarray(body.points, dtype=float),
         cell_m=float(body.cell),
         selected={kind: levels},
+        depths=None if body.depths is None else np.asarray(body.depths, dtype=float),
     )
 
 

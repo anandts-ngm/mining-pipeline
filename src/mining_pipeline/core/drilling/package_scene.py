@@ -244,6 +244,11 @@ class PackageScene:
     #: deposit-body trenches valued by their bodies (``Trench_Values.csv``), where it valued any.
     hole_value_facts: dict[str, Any] | None
     trench_values: pd.DataFrame | None = None
+    #: The depth below ground and size of every body of the deposit-hypotheses run the run's
+    #: deposit-body tier read, by its key in that run (a row of its ``dimension_table``), and
+    #: that run's id, where the package draws a deposit-body hole or trench and the run is there.
+    deposit_bodies: dict[str, dict[str, Any]] | None = None
+    deposit_bodies_run: str | None = None
     #: The run's contingent plans and economics record (``package_plans.read_plans``).
     plans: RunPlans
 

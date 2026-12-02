@@ -205,6 +205,15 @@ type SceneDeposit = {
     volume_m3: number;
     depth_from_m: number;
     depth_to_m: number;
+    /** Measured on the body's own cells (body_dimensions.of_cells): its height from its highest
+        top face to its lowest base face, its volume over its plan area, and its footprint's
+        extents along the principal axes of its columns with the first one's bearing, null where
+        the footprint is nearly round. A page written before 2 December 2026 has none. */
+    vertical_extent_m?: number;
+    mean_vertical_thickness_m?: number;
+    plan_length_m?: number;
+    plan_width_m?: number;
+    long_axis_bearing_deg?: number | null;
     leading: SceneDepositModel | null;
     top: SceneDepositModel | null;
     barren_weight: number | null;

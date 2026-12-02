@@ -31,6 +31,7 @@ from matplotlib.colors import Normalize
 from mining_pipeline.core.drilling.package_scene import PackageScene, region_footprint
 from mining_pipeline.core.drilling.package_trenches import trench_profile
 from mining_pipeline.products import color_ramps, sheet_package
+from mining_pipeline.products.drill_package_bodies import trench_bodies
 from mining_pipeline.products.drill_package_sections import A4L, REGION_COLOUR, PackageDrawing
 
 __all__ = [
@@ -561,10 +562,14 @@ def trench_tables(S: PackageScene) -> dict[str, tuple[pd.DataFrame, str]]:
             for end in t["ends"]
         ]
     )  # fmt: skip
-    return {
+    found = {
         f"{S.stem}_Trench_Table": (table, "utf-8"),
         f"{S.stem}_Trench_Ends": (ends, "utf-8"),
     }
+    bodies = trench_bodies(S)
+    if len(bodies):
+        found[f"{S.stem}_Trench_Deposit_Bodies"] = (bodies, "utf-8-sig")
+    return found
 
 
 #: Where a trench profile's panel stands on its A4 landscape page, and its colour bar.

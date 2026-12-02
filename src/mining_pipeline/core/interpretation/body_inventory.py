@@ -266,8 +266,10 @@ class InventoryBody:
 
     ``points`` are the centres of the base body's cells (lattice cells for a 3-D body, painted
     section cells for a 2.5-D zone) and ``cell`` their size, so later steps measure the same
-    ground the record describes. ``rows`` (sections only) are the indices of the line's model
-    cells the zone covers and ``along`` the chainage of each point, one per painted cell.
+    ground the record describes. ``depths`` (3-D bodies only) are the depth of each point below
+    the ground of the model cell that owns it, the ground the body's depths are measured on.
+    ``rows`` (sections only) are the indices of the line's model cells the zone covers and
+    ``along`` the chainage of each point, one per painted cell.
     """
 
     body_id: str
@@ -285,6 +287,7 @@ class InventoryBody:
     rows: np.ndarray | None = None
     along: np.ndarray | None = None
     facts: dict[str, Any] = field(default_factory=dict)
+    depths: np.ndarray | None = None
 
 
 # --------------------------------------------------------------------------- loading
@@ -1035,6 +1038,9 @@ def volume_inventory(
                     else [float(v) for v in attitude["normal"]],
                 },
                 facts={"peak_index_zyx": [int(v) for v in peaks[index]]},
+                # Boolean indexing walks the mask in the order np.nonzero does, the order of
+                # ``points`` (``Lattice.centres``).
+                depths=depth_cube[mask],
             )
         )
     return result

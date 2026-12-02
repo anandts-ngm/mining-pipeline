@@ -135,8 +135,8 @@ def hypotheses_run(
     facts a sealed run carries. ``selected`` names, for a body, the kind of evidence it was
     drawn for and the levels that implies; what it shows of that kind is scored given them, as
     the operation scores it. ``cells`` gives a body its own cells, by name: the cell centres
-    (easting, northing, elevation) and their size; a body it does not name has none.
-    ``project`` names the licence the run records."""
+    (easting, northing, elevation), their size and, optionally, each centre's depth below
+    ground; a body it does not name has none. ``project`` names the licence the run records."""
 
     from mining_pipeline.core.interpretation.deposit_evidence import Target
 
@@ -158,6 +158,7 @@ def hypotheses_run(
                     points=held[name][0] if name in held else None,
                     cell_m=held[name][1] if name in held else 0.0,
                     selected=(selected or {}).get(name, {}),
+                    depths=held[name][2] if len(held.get(name, ())) > 2 else None,
                 ),
                 levels,
             )

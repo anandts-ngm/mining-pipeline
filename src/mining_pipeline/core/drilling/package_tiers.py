@@ -372,4 +372,25 @@ def tier_lines(S: PackageScene, d: dict[str, Any], wrap) -> list[str]:
             )
         ),
         "",
+        *_body_size_lines(S, d, wrap),
+    ]
+
+
+def _body_size_lines(S: PackageScene, d: dict[str, Any], wrap) -> list[str]:
+    """How deep the body a deposit-body hole tests lies and how big it is, where the package was
+    given its deposit-hypotheses run's dimensions (``PackageScene.deposit_bodies``)."""
+
+    from mining_pipeline.core.interpretation.body_dimensions import (
+        ANOMALY_STATEMENT,
+        dimension_words,
+    )
+
+    if d["tier"] != DEPOSIT_BODY:
+        return []
+    found = (getattr(S, "deposit_bodies", None) or {}).get(str(d["row"].get("body_target")))
+    if found is None:
+        return []
+    return [
+        *wrap(f"THE BODY: {d['row'].get('body_id')}: {dimension_words(found)} {ANOMALY_STATEMENT}"),
+        "",
     ]
