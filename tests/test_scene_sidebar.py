@@ -135,8 +135,8 @@ GEOPHYSICS_CHECKS = r"""
  try{
   const opened=[...document.querySelectorAll('#hud details')].filter(d=>d.open).map(d=>d.id||d.className);
   check(!opened.length,'a group opens open: '+opened);
-  check(!document.querySelector('#legend details').open,'the legend opens open');
-  check(minimap.folded,'the overview map opens unfolded');
+  check(panels.open==='layers'&&document.getElementById('legend').hidden,'the legend opens open');
+  check(document.getElementById('minimap').hidden,'the overview map opens open');
   result.methods=[...document.querySelectorAll('#layers-geophysics details.method-group')].map(d=>[d.id,d.querySelector(':scope>summary').textContent]);
   const list=id=>{const select=document.getElementById(id);return select&&[select.closest('details.layer-group').id,[...select.options].map(o=>o.textContent)];};
   result.lists={magnetics:list('drape-magnetics'),maps:list('drape'),ip:list('drape-ip')};
@@ -216,8 +216,10 @@ HEADINGS_CHECKS = r"""
 (() => {
  const result={};
  try{
+  // The choices and their headings, not the button that shows the choice where the browser lets
+  // the page draw the list.
   const lists=()=>Object.fromEntries([...document.querySelectorAll('select[data-drape]')].map(select=>[select.dataset.drape||'maps',
-   [...select.children].map(child=>child.tagName==='OPTGROUP'?[child.label,[...child.children].map(o=>o.textContent)]:child.textContent)]));
+   [...select.children].filter(child=>child.tagName!=='BUTTON').map(child=>child.tagName==='OPTGROUP'?[child.label,[...child.children].map(o=>o.textContent)]:child.textContent)]));
   result.english=lists();
   // An image's run is in its legend's note, where the list no longer names it.
   const magnetic=document.getElementById('drape-magnetics');magnetic.value='2';magnetic.dispatchEvent(new Event('change'));

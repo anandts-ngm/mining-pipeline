@@ -1,6 +1,6 @@
 // scene_minimap.js is generated from scene_minimap.ts by `npm run build`: edit the TypeScript, never the JavaScript.
 "use strict";
-/* The overview map: a small plan of the licence in a corner of the page, north up and at one scale
+/* The overview map: a small plan of the licence in a panel of the page, north up and at one scale
    east and north, with its outlines (the licence, the areas, the IP lines) and the camera: where
    it stands, the ground it sees and the point it looks at. A click moves that point there. It is
    presentation only: it draws the outlines the view already holds and changes no value. */
@@ -11,40 +11,41 @@ const SceneMinimap = (() => {
     const WIDTH = 200, MAX_HEIGHT = 160, MIN_HEIGHT = 80, MARGIN = 6;
     // The light ground a dotted line's dots are drawn on, the colour of its legend swatch's chip.
     const DOTTED_GROUND = "#d8d2c4";
+    // The page's colours the map draws its camera and its words in, the custom properties of the
+    // page's style named here (Blueprint's blue 5 for the camera, its gold 5 for the point it looks
+    // at, the text's light gray 5), with the same colours where the style gives none.
+    const COLOURS = {camera: ["--map-camera", "#8abbff"], target: ["--map-target", "#fbd065"], text: ["--text", "#f6f7f9"]} as const;
     /** ``extent`` is the plan's west, south, east and north in world metres; ``onPick`` takes the
-        easting and northing of a click, and ``onFold`` is told when the map folds or unfolds. */
-    function create(host: HTMLElement, extent: Extent, onPick: (easting: number, northing: number) => void, onFold: () => void) {
+        easting and northing of a click. The map is drawn only while its panel is shown. */
+    function create(host: HTMLElement, extent: Extent, onPick: (easting: number, northing: number) => void) {
         const [west, south, east, north] = extent;
         const scale = Math.min((WIDTH - 2 * MARGIN) / Math.max(east - west, 1), (MAX_HEIGHT - 2 * MARGIN) / Math.max(north - south, 1));
         const width = WIDTH, height = Math.max(MIN_HEIGHT, Math.round((north - south) * scale + 2 * MARGIN));
         // The plan is centred in the canvas, so a short licence keeps its true shape.
         const left = (width - (east - west) * scale) / 2, top = (height - (north - south) * scale) / 2;
         const toCanvas = (e: number, n: number): [number, number] => [left + (e - west) * scale, top + (north - n) * scale];
-        const header = document.createElement("div"), title = document.createElement("span"), fold = document.createElement("button");
-        header.className = "minimap-header"; fold.type = "button"; header.append(title, fold);
-        const canvas = document.createElement("canvas"), ratio = Math.max(1, window.devicePixelRatio || 1);
+        const canvas = document.createElement("canvas"), ratio = Math.max(1, window.devicePixelRatio || 1), hint = document.createElement("div");
         canvas.width = Math.round(width * ratio); canvas.height = Math.round(height * ratio);
         canvas.style.width = `${width}px`; canvas.style.height = `${height}px`;
-        // The map opens folded, as every panel of the page does (the owner's request of 23 November
-        // 2026); its button unfolds it.
-        let folded = true, last: {lines: MinimapLine[]; camera: MinimapCamera | null} = {lines: [], camera: null};
-        canvas.hidden = folded;
-        host.replaceChildren(header, canvas);
+        hint.className = "note";
+        host.replaceChildren(canvas, hint);
+        const style = getComputedStyle(document.documentElement);
+        const colour = (key: keyof typeof COLOURS) => style.getPropertyValue(COLOURS[key][0]).trim() || COLOURS[key][1];
+        // The camera's footprint is its colour at 18 % inside and 80 % along its edge.
+        const faded = (css: string, alpha: number) => { const hex = /^#([0-9a-f]{6})$/i.exec(css); if (!hex) return css; const value = parseInt(hex[1], 16); return `rgba(${value >> 16},${(value >> 8) & 255},${value & 255},${alpha})`; };
+        let last: {lines: MinimapLine[]; camera: MinimapCamera | null} = {lines: [], camera: null};
+        const shown = () => host.isConnected && !host.closest("[hidden]");
         function relabel() {
-            title.textContent = say("Overview map");
-            // The button shows a chevron the page's style draws, turned down while the map is unfolded.
-            fold.title = say(folded ? "Show the overview map" : "Hide the overview map");
-            fold.setAttribute("aria-expanded", String(!folded));
+            hint.textContent = say("Click a place to look at it");
             canvas.title = say("Click a place to look at it");
         }
-        fold.addEventListener("click", () => { folded = !folded; canvas.hidden = folded; relabel(); if (!folded) draw(last.lines, last.camera); onFold(); });
         canvas.addEventListener("click", event => {
             const box = canvas.getBoundingClientRect(), x = event.clientX - box.left, y = event.clientY - box.top;
             onPick(west + (x - left) / scale, north - (y - top) / scale);
         });
         function draw(lines: MinimapLine[], camera: MinimapCamera | null) {
             last = {lines, camera};
-            if (folded) return;
+            if (!shown()) return;
             const context = canvas.getContext("2d");
             if (!context) return;
             context.setTransform(ratio, 0, 0, ratio, 0, 0); context.clearRect(0, 0, width, height);
@@ -63,20 +64,21 @@ const SceneMinimap = (() => {
                 context.setLineDash([]); context.lineCap = "round";
             }
             if (camera) {
+                const eyeColour = colour("camera");
                 if (camera.footprint.length > 2) {
                     context.beginPath();
                     camera.footprint.forEach(([e, n], k) => { const [x, y] = toCanvas(e, n); if (k) context.lineTo(x, y); else context.moveTo(x, y); });
-                    context.closePath(); context.fillStyle = "rgba(141,216,255,.18)"; context.fill();
-                    context.strokeStyle = "rgba(141,216,255,.8)"; context.lineWidth = 1; context.stroke();
+                    context.closePath(); context.fillStyle = faded(eyeColour, 0.18); context.fill();
+                    context.strokeStyle = faded(eyeColour, 0.8); context.lineWidth = 1; context.stroke();
                 }
                 const [ex, ey] = toCanvas(camera.eye[0], camera.eye[1]), [tx, ty] = toCanvas(camera.target[0], camera.target[1]);
                 context.beginPath(); context.setLineDash([3, 3]); context.moveTo(ex, ey); context.lineTo(tx, ty);
-                context.strokeStyle = "#8dd8ff"; context.lineWidth = 1; context.stroke(); context.setLineDash([]);
+                context.strokeStyle = eyeColour; context.lineWidth = 1; context.stroke(); context.setLineDash([]);
                 context.beginPath(); context.moveTo(tx - 4, ty); context.lineTo(tx + 4, ty); context.moveTo(tx, ty - 4); context.lineTo(tx, ty + 4);
-                context.strokeStyle = "#ffe08a"; context.lineWidth = 1.5; context.stroke();
-                context.beginPath(); context.arc(ex, ey, 3, 0, 2 * Math.PI); context.fillStyle = "#8dd8ff"; context.fill();
+                context.strokeStyle = colour("target"); context.lineWidth = 1.5; context.stroke();
+                context.beginPath(); context.arc(ex, ey, 3, 0, 2 * Math.PI); context.fillStyle = eyeColour; context.fill();
             }
-            context.fillStyle = "#e6e6e6"; context.font = `10px ${getComputedStyle(document.body).fontFamily}`; context.textAlign = "right"; context.textBaseline = "top";
+            context.fillStyle = colour("text"); context.font = `10px ${getComputedStyle(document.body).fontFamily}`; context.textAlign = "right"; context.textBaseline = "top";
             context.fillText(`${letter("N")} ↑`, width - 3, 2);
         }
         relabel();
@@ -84,8 +86,9 @@ const SceneMinimap = (() => {
             draw,
             // The page's language changed: the words again, and the map as it was.
             relabel: () => { relabel(); draw(last.lines, last.camera); },
+            // The panel holding the map was opened: the map as it was last given.
+            redraw: () => draw(last.lines, last.camera),
             toCanvas,
-            get folded() { return folded; },
         };
     }
     return {create};

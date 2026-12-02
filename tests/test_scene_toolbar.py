@@ -1,7 +1,8 @@
 """The 3-D view's toolbar and panels: the controls grouped (the view, the tools, the language,
-the documents and About, the panels), icon buttons named by their tooltips, every control still
-doing what it did, the page opening as it did, a tooltip for the keyboard as well as the mouse,
-and the panels' text readable over the brightest ground."""
+the documents and About), icon buttons named by their tooltips, every control still doing what it
+did, the page opening as it did, a tooltip for the keyboard as well as the mouse, the snapshot's
+title band in Blueprint's colours, and the panels' text readable over the brightest ground. The
+action bar that opens the panels has its own tests (test_scene_action_bar.py)."""
 
 from __future__ import annotations
 
@@ -19,36 +20,40 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const name=b=>b.getAttribute('aria-label')||b.textContent.trim();
  const pose=()=>[+camera.yaw.toFixed(4),+camera.pitch.toFixed(4)];
  try{
-  // The page opens as it did: every group folded, the legend and the overview map folded, the
-  // panels shown, at the oblique angle.
-  result.opening={open:[...document.querySelectorAll('#hud details')].filter(d=>d.open).length,legend:document.querySelector('#legend details').open,
-   minimap:minimap.folded,panels:!hud.hidden,pose:pose()};
+  // The page opens with the layer tree beside the action bar, every group folded, the legend and
+  // the overview map one press away, at the oblique angle.
+  result.opening={open:[...document.querySelectorAll('#hud details')].filter(d=>d.open).length,legend:document.getElementById('legend').checkVisibility(),
+   minimap:document.getElementById('minimap').checkVisibility(),panels:!hud.hidden&&panels.open==='layers',pose:pose()};
   // The controls in their groups, each named: by its words, or an icon button by its tooltip.
   result.groups=[...toolbar.querySelectorAll('.group')].map(g=>[...g.querySelectorAll('button')].map(b=>b.id||b.dataset.view||b.dataset.language));
-  const shown=[...toolbar.querySelectorAll('button')].filter(b=>b.checkVisibility());
+  // The toolbar's own buttons, not the one inside Go to that shows its choice.
+  const shown=[...toolbar.querySelectorAll('button:not(select>button)')].filter(b=>b.checkVisibility());
   result.names=shown.map(name);
   result.tips=shown.every(b=>SceneToolbar.tip(b).length>0);
   result.sizes=[...new Set(shown.map(b=>Math.round(b.getBoundingClientRect().height)))];
   result.iconWidths=[...new Set([...toolbar.querySelectorAll('button.icon,button.letter')].filter(b=>b.checkVisibility()).map(b=>Math.round(b.getBoundingClientRect().width)))];
   result.lead=[document.getElementById('toolbar-title').textContent,document.getElementById('goto').closest('label').checkVisibility()];
-  result.shortcuts=[document.getElementById('view-reset').getAttribute('aria-keyshortcuts'),document.getElementById('toggle').getAttribute('aria-keyshortcuts')];
+  result.shortcuts=[document.getElementById('view-reset').getAttribute('aria-keyshortcuts'),document.getElementById('dock-close').getAttribute('aria-keyshortcuts')];
+  // Go to is as wide as its longest area's name, whichever area it shows.
+  const goWidth=()=>Math.round(document.getElementById('goto').getBoundingClientRect().width);result.gotoWidth=[goWidth()];
   // The view presets, Reset and Go to.
   result.views={};
   for(const button of toolbar.querySelectorAll('[data-view]')){button.click();result.views[button.dataset.view]=pose();}
   document.getElementById('view-reset').click();result.reset=pose();
   const go=document.getElementById('goto');result.goto=[go.value,[...go.options].map(o=>o.textContent)];
-  go.value='1';go.dispatchEvent(new Event('change'));result.gotoEast=camera.target[0]>0;
+  go.value='1';go.dispatchEvent(new Event('change'));result.gotoEast=camera.target[0]>0;result.gotoWidth.push(goWidth());
   document.getElementById('view-reset').click();
-  // The tools: each tool's button pressed while its panel is open.
-  const tool=(id,panelId)=>{const b=document.getElementById(id),p=document.getElementById(panelId);b.click();const on=[b.getAttribute('aria-pressed'),p.checkVisibility()];b.click();return [on,[b.getAttribute('aria-pressed'),p.checkVisibility()]];};
+  // The tools: each tool's button pressed while its panel is open, the panel standing in the
+  // middle of the part of the page the action bar and its panel leave free.
+  const middle=element=>{const box=element.getBoundingClientRect();return Math.round((box.left+box.right)/2);};
+  const tool=(id,panelId)=>{const b=document.getElementById(id),p=document.getElementById(panelId);b.click();const on=[b.getAttribute('aria-pressed'),p.checkVisibility()];result[id+'Middle']=middle(p);b.click();return [on,[b.getAttribute('aria-pressed'),p.checkVisibility()]];};
   result.slice=tool('tool-slice','slice-panel');result.measure=tool('tool-measure','measure-panel');
-  HTMLAnchorElement.prototype.click=function(){result.snapshot=this.download;};
+  result.freeMiddle=Math.round((document.getElementById('dock').getBoundingClientRect().right+innerWidth)/2);
+  // The snapshot: its title band in the toolbar's Blueprint dark gray 1.
+  HTMLAnchorElement.prototype.click=function(){result.snapshot=this.download;const shot=new Image();
+   shot.onload=()=>{const c=document.createElement('canvas');c.width=shot.width;c.height=shot.height;const ctx=c.getContext('2d');ctx.drawImage(shot,0,0);result.band=[...ctx.getImageData(shot.width-60,8,1,1).data].slice(0,3);};shot.src=this.href;};
   document.getElementById('tool-snapshot').click();
   const about=document.getElementById('about');document.getElementById('about-open').click();result.about=about.open;about.close();
-  // Hide panels, by its button and by H.
-  const toggle=document.getElementById('toggle'),legend=document.getElementById('legend');
-  toggle.click();result.hidden=[hud.hidden,legend.style.display,document.getElementById('minimap').hidden,toggle.getAttribute('aria-label'),toggle.dataset.state];
-  window.dispatchEvent(new KeyboardEvent('keydown',{key:'h'}));result.shownAgain=[hud.hidden,legend.style.display,toggle.getAttribute('aria-label'),toggle.dataset.state];
   camera.rotate(120,-40);window.dispatchEvent(new KeyboardEvent('keydown',{key:'r'}));result.keyReset=pose();
   // The tooltip: at once for the keyboard's focus, under its control and inside the window.
   const reset=document.getElementById('view-reset');reset.focus();
@@ -63,7 +68,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
    later(300,()=>{result.left=shownTip();
     // The language: its button pressed, the names in Mongolian.
     document.querySelector('[data-language="mn"]').click();
-    result.mongolian=[...toolbar.querySelectorAll('[data-language]')].map(b=>b.getAttribute('aria-pressed')).concat(toggle.getAttribute('aria-label'),reset.getAttribute('aria-label'),SceneToolbar.tip(document.getElementById('tool-slice')));
+    result.mongolian=[...toolbar.querySelectorAll('[data-language]')].map(b=>b.getAttribute('aria-pressed')).concat(document.getElementById('dock-close').getAttribute('aria-label'),reset.getAttribute('aria-label'),SceneToolbar.tip(document.getElementById('tool-slice')));
     document.querySelector('[data-language="en"]').click();
     // A note coming into the tree, as a layer loads, moves none of its rows.
     const context=document.getElementById('layers-context');context.open=true;
@@ -106,7 +111,7 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
     assert result["opening"] == {
         "open": 0,
         "legend": False,
-        "minimap": True,
+        "minimap": False,
         "panels": True,
         "pose": [0.6, 0.9],
     }
@@ -115,7 +120,6 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
         ["tool-slice", "tool-measure", "tool-snapshot"],
         ["en", "mn"],
         ["documents-open", "about-open"],
-        ["toggle"],
     ]
     # From disk the page has no documents to offer, so their button stays hidden.
     assert result["names"] == [
@@ -132,13 +136,14 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
         "EN",
         "MN",
         "About this view",
-        "Hide panels",
     ]
     assert result["tips"] is True
     # Blueprint's small controls: 24 px high, an icon or compass letter as wide.
     assert result["sizes"] == [24] and result["iconWidths"] == [24]
     assert result["lead"] == ["Inspection test", True]
     assert result["shortcuts"] == ["R", "H"]
+    first, second = result["gotoWidth"]
+    assert first == second > 40, result["gotoWidth"]
     assert result["views"] == {
         "plan": [0, 0],
         "n": [0, 1.5707],
@@ -151,10 +156,13 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
     assert result["goto"] == ["0", ["West", "East"]] and result["gotoEast"] is True
     assert result["slice"] == [["true", True], ["false", False]]
     assert result["measure"] == [["true", True], ["false", False]]
+    free = result["freeMiddle"]
+    for tool in ("tool-slice", "tool-measure"):
+        assert abs(result[f"{tool}Middle"] - free) <= 1, (tool, result[f"{tool}Middle"], free)
     assert result["snapshot"].startswith("Inspection_test_3D_View_")
+    # Blueprint's dark gray 1, #1c2127, not the near-black of before.
+    assert result["band"] == [28, 33, 39], result.get("band")
     assert result["about"] is True
-    assert result["hidden"] == [True, "none", True, "Show panels", "off"]
-    assert result["shownAgain"] == [False, "", "Hide panels", "on"]
     tip, below, inside, visible, outline = result["focusTip"]
     assert tip == ["Back to the opening view", "R"] and below and inside
     assert visible is True and outline == "solid"
@@ -165,7 +173,7 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
     assert result["mongolian"] == [
         "false",
         "true",
-        "Самбар нуух",
+        "Самбарыг хаах",
         "Анхны харагдац руу буцах",
         "Босоо огтлол эсвэл хэвтээ огтлол",
     ]
@@ -188,17 +196,18 @@ window.addEventListener('load',()=>setTimeout(()=>{
   function sample(where,element){if(!element||!element.checkVisibility())return;const text=parse(getComputedStyle(element).color),layers=ground(element);
    for(const [name,base] of [['white',[255,255,255]],['backdrop',backdrop]]){let under=base;for(const layer of layers.slice().reverse())under=over(layer,under);
     const r=ratio(text,under);result.checked=(result.checked||0)+1;if(r<4.5)result.low.push([where,name,+r.toFixed(2)]);}}
-  document.getElementById('layers-geophysics').open=true;document.querySelector('#legend details').open=true;
+  document.getElementById('layers-geophysics').open=true;
   const body=document.querySelector('input[data-i="0"]');body.checked=true;body.dispatchEvent(new Event('change'));
-  document.getElementById('minimap').querySelector('button').click();
   document.getElementById('view-reset').focus();
   updateStatus();
-  for(const [where,selector] of [['title','#toolbar-title'],['go to','#toolbar .goto span'],['button','#tool-slice'],['pressed','[data-language="en"]'],
-   ['tooltip','#tooltip span'],['tooltip key','#tooltip kbd'],['group','#layers-geophysics>summary'],['method','#layers-ip>summary'],['row','#hud label.shell'],
-   ['fact','#hud label.shell small'],['note','#hud .grpnote'],['heading','#hud .grpnote b'],['sub-heading','#hud .grp'],['legend title','#legend summary'],
-   ['legend entry','#legend-layers .entry'],['legend area','#legend-layers .entry small'],['map title','#minimap .minimap-header span'],
-   ['status','#coords span'],['select','#goto']])
-   for(const element of document.querySelectorAll(selector))sample(where,element);
+  // Each panel's text while the action bar shows that panel.
+  for(const [panel,list] of [['layers',[['title','#toolbar-title'],['go to','#toolbar .goto span'],['button','#tool-slice'],['pressed','[data-language="en"]'],
+   ['tooltip','#tooltip span'],['tooltip key','#tooltip kbd'],['panel title','#dock-title'],['group','#layers-geophysics>summary'],['method','#layers-ip>summary'],['row','#hud label.shell'],
+   ['fact','#hud label.shell small'],['note','#hud .grpnote'],['heading','#hud .grpnote b'],['sub-heading','#hud .grp'],['status','#coords span'],['select','#goto']]],
+   ['legend',[['legend title','#dock-title'],['legend entry','#legend-layers .entry'],['legend area','#legend-layers .entry small']]],
+   ['map',[['map title','#dock-title'],['map note','#minimap .note']]]]){
+   panels.show(panel);if(panel==='layers')document.getElementById('view-reset').focus();
+   for(const [where,selector] of list)for(const element of document.querySelectorAll(selector))sample(where,element);}
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='contrast-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },300));

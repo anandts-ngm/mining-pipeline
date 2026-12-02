@@ -1,10 +1,10 @@
 // scene_toolbar.js is generated from scene_toolbar.ts by `npm run build`: edit the TypeScript, never the JavaScript.
 "use strict";
-/* The toolbar's words and its tooltips. A control names what it does in ``data-tip`` (English,
-   looked up in the page's dictionary) and its key, where it has one, in ``data-key``. An icon
-   button (class ``icon``) or a compass letter (class ``letter``) shows no word of its own, so its
-   tooltip is also its name for a screen reader; a button with a word keeps that word as its name
-   and gets the tooltip as its description.
+/* The words and tooltips of the toolbar, the action bar and the panel's own buttons. A control
+   names what it does in ``data-tip`` (English, looked up in the page's dictionary) and its key,
+   where it has one, in ``data-key``. An icon button (class ``icon``) or a compass letter (class
+   ``letter``) shows no word of its own, so its tooltip is also its name for a screen reader; a
+   button with a word keeps that word as its name and gets the tooltip as its description.
 
    The tooltip is the page's own rather than the browser's ``title``: the browser shows a title
    only to a mouse resting on the control, never to the keyboard, so the icon buttons would have
@@ -35,14 +35,25 @@ const SceneToolbar = (() => {
                 control.setAttribute("aria-keyshortcuts", control.dataset.key);
         }
     }
-    /** Shows the tooltip of each control under ``root`` in ``tooltip``. */
-    function install(root, tooltip) {
+    /** Shows the tooltip of each control under ``root`` in ``tooltip``: below the control, or
+        above it where the window has no room beneath, or beside it on its right (``side``
+        ``right``), as for the strip of buttons along the page's left edge. */
+    function install(root, tooltip, side = "below") {
         let owner = null, showing = 0, hiding = 0, pressed = 0;
         const controlOf = (target) => (target instanceof Element ? target.closest("[data-tip]") : null);
+        const within = (value, size, room) => Math.max(MARGIN, Math.min(value, room - size - MARGIN));
         function place(control) {
             const box = control.getBoundingClientRect(), width = tooltip.offsetWidth, height = tooltip.offsetHeight;
-            const left = Math.max(MARGIN, Math.min(box.left + box.width / 2 - width / 2, window.innerWidth - width - MARGIN));
-            const below = box.bottom + GAP, top = below + height + MARGIN > window.innerHeight ? box.top - GAP - height : below;
+            let left, top;
+            if (side === "right") {
+                left = within(box.right + GAP, width, window.innerWidth);
+                top = within(box.top + box.height / 2 - height / 2, height, window.innerHeight);
+            }
+            else {
+                left = within(box.left + box.width / 2 - width / 2, width, window.innerWidth);
+                const below = box.bottom + GAP;
+                top = below + height + MARGIN > window.innerHeight ? box.top - GAP - height : below;
+            }
             tooltip.style.left = `${Math.round(left)}px`;
             tooltip.style.top = `${Math.round(top)}px`;
         }

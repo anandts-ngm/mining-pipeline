@@ -693,7 +693,10 @@ window.addEventListener('load',()=>setTimeout(()=>{
   fire('pointermove',p.x,p.y);advanceFrame();
   check(details.dataset.feature==='hole:0','hover must preserve pinned selection');
   window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));check(details.hidden&&!overview.hidden,'Escape restores overview');
-  label.dispatchEvent(new MouseEvent('click',{bubbles:true}));check(!details.hidden,'label click opens details');
+  // Closing the details returned to the layer tree, and the labels took their places again
+  // beside it, so the hole's label is found afresh.
+  check(panels.open==='layers','Escape returns to the panel open before the details');
+  document.querySelector('#labels [data-inspect="hole:0"]').dispatchEvent(new MouseEvent('click',{bubbles:true}));check(!details.hidden,'label click opens details');
   details.querySelector('button').click();check(details.hidden&&!overview.hidden,'Back restores overview');
   fire('pointerdown',point.x,point.y);fire('pointermove',point.x+25,point.y);fire('pointerup',point.x+25,point.y);fire('click',point.x+25,point.y,'MouseEvent');
   check(details.hidden,'drag does not become a click');

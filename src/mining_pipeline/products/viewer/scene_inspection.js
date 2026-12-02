@@ -962,9 +962,10 @@ const SceneInspection = (() => {
             clear(); });
         window.addEventListener("blur", () => { press = null; moved = false; });
         setIntervals(options.intervals || []);
-        // Open details follow the page into another language.
+        // Open details follow the page into another language, and the panel's name for a screen
+        // reader with them, whether or not a feature is shown in it.
         if (typeof SceneI18n !== "undefined")
-            SceneI18n.onChange(() => { if (pinned) {
+            SceneI18n.onChange(() => { panel.setAttribute("aria-label", say("Feature details")); if (pinned) {
                 displayed = null;
                 show(pinned, false);
             } });

@@ -631,8 +631,9 @@ def test_scene_carries_part_measurements_a_ground_grid_and_coordinate_labels(tmp
     # The bearing describes surface geometry; geological strike is not established by PCA.
     assert "strikeVerts" in html and "Geometric long-axis bars and bearing" in html
     assert "strike_azimuth_deg" in payload and "°" in html
-    # One button clears both panels away, and it stays on screen so they can come back.
-    assert 'id="toggle"' in html and "Hide panels" in html and "Show panels" in html
+    # The panels open from the action bar, which stays on screen so they can come back, and one
+    # button clears the open panel away.
+    assert 'id="action-bar"' in html and 'id="dock-close"' in html and "Close the panel" in html
 
 
 def test_shells_take_their_quantitys_palette_and_stay_apart_by_level():
