@@ -59,6 +59,46 @@ console.log(JSON.stringify(placed.map(label=>[names[label.text],label.shift||nul
     assert shift == [0, -1.4] and x == 200 and abs(y - (200 - 1.4 * 12)) < 1e-9
 
 
+def test_a_label_written_always_takes_its_place_over_others_where_none_is_clear(tmp_path):
+    """A deposit body's name is written at all times (the owner's request of 2 December 2026): one
+    whose places beside its point are taken tries them twice and three times as far out, one that
+    finds no clear place even there is written at its own place over the labels and panels
+    there, one whose every place lies partly off the screen is left out, and a label not written
+    always is still left out where it finds no room."""
+
+    node = require_node("label placement")
+    labels = {
+        "area": _label("Area", 200, 200, 1, width=300, height=120),
+        # Every place beside its point, near and far, lies on the area's name: written over it.
+        "always": _label("#1 Body", 200, 200, 2, beside=True, always=True),
+        # A small name covers the places beside this point; twice as far above is clear.
+        "small": _label("Small", 450, 300, 1, width=60, height=30),
+        "farther": _label("#5 Body", 450, 300, 2, order=4, beside=True, always=True),
+        # The same without ``always``: left out.
+        "given way": _label("#2 Body", 200, 200, 2, order=1, beside=True),
+        # Under a panel and with no other place: written over the panel.
+        "panel": _label("#3 Body", 50, 50, 2, order=2, always=True),
+        # Wholly off the screen at its own place: left out even though written always.
+        "off": _label("#4 Body", 700, 200, 2, order=3, always=True),
+    }
+    checks = f"""
+const labels={json.dumps(labels)};
+const obstacles=[{{x0:0,y0:0,x1:100,y1:100}}];
+const placed=SceneLabels.place(Object.values(labels),600,400,obstacles);
+const names=Object.fromEntries(Object.entries(labels).map(([name,label])=>[label.text,name]));
+console.log(JSON.stringify(placed.map(label=>[names[label.text],label.shift||null])));
+"""
+    result = run_product_script(node, tmp_path, "viewer/scene_labels.js", checks)
+    placed = json.loads(result.stdout.strip().splitlines()[-1])
+    assert placed == [
+        ["area", None],
+        ["small", None],
+        ["always", None],
+        ["panel", None],
+        ["farther", [0, -2.8]],
+    ], placed
+
+
 def test_each_axis_keeps_the_round_ticks_that_clear_each_other(tmp_path):
     node = require_node("tick thinning")
     # Eleven ticks 10 pixels apart, each label 30 wide: every fifth clears the next, every second

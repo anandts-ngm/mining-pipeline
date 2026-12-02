@@ -459,12 +459,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
   result.labels=[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent,l.title]);
   result.faint=[bodyOpacity(other),faintBody(other),faintBody(top)];
   result.legend=document.getElementById('legend-layers').textContent;
-  // The pointer resting on the faint body names it (the solid body hidden, so its label leaves
-  // the faint one room); picking it opens its details, which name it too.
-  visible[top]=false;hoveredBody=other;draw();
-  result.pickedLabels=[...document.querySelectorAll('#labels .deposit')].map(l=>l.textContent);hoveredBody=-1;visible[top]=true;draw();
-  result.unhovered=[...document.querySelectorAll('#labels .deposit')].length;
-  inspector.inspect('body:'+other);result.pk=pickedKey();
+  // Picking the faint body opens its details.
+  inspector.inspect('body:'+other);
   result.faintDetails=document.getElementById('feature-inspector').textContent;
   inspector.inspect('body:'+top);
   result.details=document.getElementById('feature-inspector').textContent;
@@ -487,8 +483,9 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     rank with their leading model and weight; every body is shown when the page opens, inside its
     inversion's translucent shells: the one whose run ranks a deposit model first solid and
     labelled by its rank, its leading model's short name and weight (the full name its label's
-    hover), the barren-first one faint and labelled only once picked, barren first; one click in
-    the group draws it solid. The legend names the deposit types shown, the glow's bands and the
+    hover), the barren-first one faint and labelled as well, barren first (the owner's request
+    of 2 December 2026: every deposit body's name at all times); one click in the group draws
+    it solid. The legend names the deposit types shown, the glow's bands and the
     faint bodies; a body's details give its rank, its band of evidence, how it is drawn and why,
     the run's ranking with Bayes factors and weights, and the model it was drawn from."""
 
@@ -517,18 +514,19 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert magnetic == [pytest.approx(0.4)] * len(magnetic)
     assert result["after"] is False and result["magneticAfter"] == [1] * len(magnetic)
     assert result["chargeableAfter"] == [False, [1] * len(chargeable)]
-    # Only the solid body carries its label at opening; the faint one's shows once it is picked,
-    # barren ground's weight first and its leading deposit model next.
-    assert result["labels"] == [
-        ["#1 Porphyry Cu-Mo · 68%", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68"]
-    ]
-    faint = [label for label in result["pickedLabels"] if label.startswith("#2")]
+    # Both bodies carry their labels from the opening: the solid one its leading deposit model,
+    # the faint one barren ground's weight first and its leading deposit model next.
+    assert result["labels"][0] == [
+        "#1 Porphyry Cu-Mo · 68%",
+        "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68",
+    ], result["labels"]
+    faint = [text for text, _ in result["labels"] if text.startswith("#2")]
     assert (
-        len(faint) == 1
+        len(result["labels"]) == 2
+        and len(faint) == 1
         and faint[0].startswith("#2 barren ")
         and faint[0].endswith("% (Cu skarn next)")
-    ), result["pickedLabels"]
-    assert result["unhovered"] == 1 and result["pk"] == f"body:{result['ticks'][1][0]}"
+    ), result["labels"]
     # The barren-first body opens faint, the switch of its group draws it solid and labelled.
     assert result["faint"] == [pytest.approx(0.3), True, False]
     assert result["switch"] == "Draw the faint bodies solid (1)"

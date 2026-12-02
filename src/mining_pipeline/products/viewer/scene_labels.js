@@ -5,7 +5,8 @@
    (``RANKS``), and a label is written only where it keeps GAP pixels clear of every label written
    before it and overlaps no panel over the view. A label that may stand beside the point it names
    (``beside``) tries a few places around it; one that finds no room is left out, and comes back
-   when the camera gives it some. */
+   when the camera gives it some, unless it is to be written always (``always``), as a deposit
+   body's name is: it then takes its own place over whatever lies there. */
 const SceneLabels = (() => {
     // The order the kinds of label take their places in: an area's name before a deposit body's,
     // a body's before a line's, a line's before any other feature's, and the coordinate ticks
@@ -18,6 +19,10 @@ const SceneLabels = (() => {
     // above, below, right and left of it, then at its four corners, each just clear of the
     // point, as a share of the label's height down and a side (1 right, -1 left).
     const BESIDE = [[0, 0], [0, -1.4], [0, 1.4], [1, 0], [-1, 0], [1, -1.4], [-1, -1.4], [1, 1.4], [-1, 1.4]];
+    // Where a label written always tries next, once every place of BESIDE is taken: the same
+    // directions twice and three times as far out, so a crowded body's name moves a little
+    // away from it before it is written over another.
+    const FARTHER = [2, 3].flatMap(k => BESIDE.slice(1).map(([x, y]) => [x * k, y * k]));
     // How far from its point a label standing to its right or left begins, in pixels.
     const SIDE = 6;
     function box(item, gap, shift = [0, 0]) {
@@ -29,7 +34,10 @@ const SceneLabels = (() => {
         written where it lies wholly on the ``width`` by ``height`` screen and clear of every
         label written before it and of ``obstacles`` (the panels over the view, as boxes). A label
         written beside its point records where (``shift``, one of ``BESIDE``), and ``at`` gives
-        the middle of the place it took. */
+        the middle of the place it took. A label written ``always`` that may stand beside its
+        point tries FARTHER too; finding no clear place it takes its own place, or else the
+        first of its places that lies wholly on the screen, over the labels and panels there,
+        and one with no place on the screen is left out. */
     function place(candidates, width, height, obstacles = []) {
         const order = candidates.map((item, index) => ({ item, index }))
             .sort((a, b) => a.item.rank - b.item.rank || a.item.order - b.item.order || a.index - b.index);
@@ -42,16 +50,27 @@ const SceneLabels = (() => {
                 out.push(item);
                 continue;
             }
-            for (const shift of item.beside ? BESIDE : BESIDE.slice(0, 1)) {
+            const shifts = item.beside ? (item.always ? [...BESIDE, ...FARTHER] : BESIDE) : BESIDE.slice(0, 1);
+            const onScreen = (own) => own.x0 >= 0 && own.y0 >= 0 && own.x1 <= width && own.y1 <= height;
+            let written = false;
+            for (const shift of shifts) {
                 const own = box(item, 0, shift), spaced = box(item, GAP, shift);
-                if (own.x0 < 0 || own.y0 < 0 || own.x1 > width || own.y1 > height)
+                if (!onScreen(own))
                     continue;
                 if (obstacles.some(other => overlap(own, other)) || taken.some(other => overlap(spaced, other)))
                     continue;
                 taken.push(own);
                 out.push(shift[0] || shift[1] ? { ...item, shift } : item);
+                written = true;
                 break;
             }
+            if (written || !item.always)
+                continue;
+            const shift = shifts.find(one => onScreen(box(item, 0, one)));
+            if (!shift)
+                continue;
+            taken.push(box(item, 0, shift));
+            out.push(shift[0] || shift[1] ? { ...item, shift } : item);
         }
         return out;
     }
@@ -82,5 +101,5 @@ const SceneLabels = (() => {
             return 0;
         return Math.max(0, Math.min(1, (span / width - least) / (full - least)));
     }
-    return { RANKS, GAP, BESIDE, place, at, thin, bySize };
+    return { RANKS, GAP, BESIDE, FARTHER, place, at, thin, bySize };
 })();

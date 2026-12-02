@@ -2185,16 +2185,6 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
         }
         return x1 >= x0 ? Math.hypot(x1 - x0, y1 - y0) : 0;
     }
-    // The faint deposit body the pointer rests on (hoverFaint), and the feature whose details are
-    // open: a faint body's label shows for either.
-    let hoveredBody = -1, faintPicked = false;
-    // Opening or closing details redraws the labels only where a faint body's label comes or goes,
-    // so the labels the reader is pointing at are not rebuilt under the pointer otherwise.
-    function pickedFaint() { const key = pickedKey(), now = key.startsWith('body:') && faintBody(+key.slice(5)); if (now || faintPicked) {
-        faintPicked = now;
-        draw();
-    } }
-    function pickedKey() { const panel = document.getElementById('feature-inspector'); return panel && !panel.hidden ? panel.dataset.feature || '' : ''; }
     function drawLabels() {
         const host = document.getElementById('labels');
         const candidates = [];
@@ -2255,17 +2245,15 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             });
         // A body a deposit-hypotheses run ranked is named, while shown, above its top by its rank, its
         // leading deposit model's short name and weight (barren ground's first where the run ranks it
-        // first); its full name is the label's hover and heads its details. A faint body is named only
-        // while the pointer rests on it or it is picked, or once its group draws it solid.
-        const picked = pickedKey();
+        // first), faint bodies as the others; its full name is the label's hover and heads its
+        // details. The owner asked on 2 December 2026 for these names at all times, so where no clear
+        // place is left the label is written over whatever lies there (SceneLabels.place, ``always``).
         meshes.forEach((m, i) => {
             const deposit = S.bodies[i].deposit;
             if (!deposit || !visible[i] || ghostBody(i) || !m.bounds)
                 return;
-            if (faintBody(i) && hoveredBody !== i && picked !== `body:${i}`)
-                return;
             const b = m.bounds, top = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, b[5] + 10];
-            put('deposit', 'deposit', SceneInspection.depositLabel(deposit), top, at(...top), { key: `body:${i}`, title: SceneInspection.shellName(S.bodies[i]), order: deposit.rank, beside: true, swatch: `rgb(${m.colour.map(v => Math.round(v * 255)).join(',')})` });
+            put('deposit', 'deposit', SceneInspection.depositLabel(deposit), top, at(...top), { key: `body:${i}`, title: SceneInspection.shellName(S.bodies[i]), order: deposit.rank, beside: true, always: true, swatch: `rgb(${m.colour.map(v => Math.round(v * 255)).join(',')})` });
         });
         // A best-ranked proposed hole is named before the other designs collared beside it, which
         // stand beside it or give way, and the designs by their rank.
@@ -2611,7 +2599,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
             html += note(format("Presentation only: with Hide pieces smaller than {0} model cells on, every separate piece of a shell whose volume is less than {0} of its model's display cells is left out of the view, so a licence-wide view shows the bodies rather than flecks of single cells. The shell's details, volumes and records keep every piece. It is off when the page opens.", MIN_PIECE_CELLS));
         if (S.bodies.length)
             html += note(format("Presentation only: with Outline the bodies on, each body's silhouette and its edges sharper than {0}° are drawn as thin dark lines. They are off when the page opens, since on the many small shells of a licence-wide view they darken the shells' colours.", SceneShading.CREASE_DEGREES));
-        html += note(say("Presentation only: the labels give way to one another so that none covers another: the areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank, its leading deposit model's short name and that model's weight as a percentage, or, where its run ranks barren ground first, barren ground's weight and the deposit model next; the full name is on the label's hover and in the body's details. A faint body's label shows only while the pointer rests on the body or it is picked, or once its group draws it solid."));
+        html += note(say("Presentation only: the labels give way to one another so that none covers another: the areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. A deposit body's name is always written, a faint body's too: where no clear place is left it is written over what lies there. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank, its leading deposit model's short name and that model's weight as a percentage, or, where its run ranks barren ground first, barren ground's weight and the deposit model next; the full name is on the label's hover and in the body's details."));
         if (TER && (S.surfaces || []).length)
             html += note(format("Presentation only: the ground is the terrain over its whole extent: where the ground image has no pixel, beyond its extent or where it is clear, and all over when the image list says None, the terrain is drawn in grey, lit from the north-west as a hillshade is, and the image lies over it in its own colours. The ground opacity fades the whole ground, the image and the grey relief alike: at 100 % the ground is opaque where nothing else is drawn on the same line of sight, lower down it is drawn see-through at that opacity, and at 0 it is not drawn at all, so whatever lies beneath it shows whole. Over the shells, sections, surfaces and holes beneath or above it the ground is drawn at {0} % of the ground opacity, so they show through it even at 100 %.", Math.round(100 * groundOverSolids)));
         if (textured.some(m => m.marker))
@@ -2952,7 +2940,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
                 + `<div><small>${escapeHTML(say("The white glow is the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995), whatever the colour."))}</small></div>`
                 + (faint ? `<div class="grp">${escapeHTML(say('Barren more likely (faint)'))}</div><div><span class="sw faint" style="background:${css(deposits.find(({ i }) => faintBody(i)).m.colour)}"></span>${escapeHTML(format('Barren ground ranked first, drawn faint: {0}, {1} of them glowing', faint, faintGlowing))}</div>`
                     + `<div><small>${escapeHTML(say("Faint and glowing: second-tier candidates. Faint without glow: little in their favour. Draw the faint bodies solid, in the tree, shows them as the others."))}</small></div>` : '')
-                + `<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model and that model's relative weight; barren ground's weight first where the run ranks it first, the faint bodies only on hover or when picked. Drawn solid, the shells of their inversions translucent around them."))}</small></div></div>`;
+                + `<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model and that model's relative weight; barren ground's weight first where the run ranks it first, the faint bodies as the others. Drawn solid, the shells of their inversions translucent around them."))}</small></div></div>`;
         }
         const certain = (kind) => meshes.find((_, i) => visible[i] && S.bodies[i].certainty === kind);
         if (certain('core') || certain('widest')) {
@@ -3507,28 +3495,7 @@ void main(){if(clipped(wp)||(ground==1&&inCut(wp.xy)))discard;vec3 L=normalize(v
     SceneI18n.onChange(() => { rebuildAll(); draw(); });
     SceneSite.install(window.location.href);
     inspector = SceneInspection.install({ canvas, gl, scene: S, meshes, geoMeshes, holes, holeMesh, overlayBufs, parts, intervals: drillLogs.picks, trenches: textured.filter(isTrench).map(m => ({ index: m.index, mesh: m, shown: () => !!texturedVisible[m.toggle] })), state: () => ({ mvp: currentMvp, vexag, revision: sceneRevision, gpuLocal: true, visible, geoVisible, showHoles, holeShown: holeAreaShown, overlayVisible, clip, drill: drillView, drillStyle,
-            ghost: key => key.startsWith('body:') ? ghostBody(+key.slice(5)) : key.startsWith('geology:') && ghostGeology(+key.slice(8)) }), sidebar: panel, active: () => !measuring, actions: isolationActions, onOpen: () => { inspecting = true; panelsOn = true; applyPanels(); pickedFaint(); }, onClose: () => { inspecting = false; applyPanels(); pickedFaint(); } });
-    // The pointer resting on a faint deposit body names it (hoveredBody), checked at most every
-    // HOVER_MS while no button is held.
-    const HOVER_MS = 150;
-    let hoverTimer = null;
-    if (S.bodies.some((_, i) => barrenFirst(i)))
-        canvas.addEventListener('pointermove', e => {
-            if (e.buttons || hoverTimer !== null || !inspector)
-                return;
-            const x = e.clientX, y = e.clientY;
-            hoverTimer = setTimeout(() => {
-                hoverTimer = null;
-                if (!inspector || !currentMvp || contextLost)
-                    return;
-                const entry = inspector.pick(x, y, key => key.startsWith('body:') && faintBody(+key.slice(5)));
-                const index = entry ? +entry.key.slice(5) : -1;
-                if (index !== hoveredBody) {
-                    hoveredBody = index;
-                    draw();
-                }
-            }, HOVER_MS);
-        });
+            ghost: key => key.startsWith('body:') ? ghostBody(+key.slice(5)) : key.startsWith('geology:') && ghostGeology(+key.slice(8)) }), sidebar: panel, active: () => !measuring, actions: isolationActions, onOpen: () => { inspecting = true; panelsOn = true; applyPanels(); }, onClose: () => { inspecting = false; applyPanels(); } });
     renderPartsTable();
     applyPanels();
     openingView();
