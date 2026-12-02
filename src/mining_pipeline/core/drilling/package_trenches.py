@@ -28,7 +28,7 @@ from shapely.geometry import LineString
 if TYPE_CHECKING:
     from mining_pipeline.core.drilling.package_scene import PackageScene
 
-__all__ = ["drill_view", "read_trench_designs", "trench_profile", "trench_view", "why_no_trench"]
+__all__ = ["drill_view", "read_trench_designs", "trench_view", "why_no_trench"]
 
 
 def _variant_spec(S: PackageScene) -> dict[str, Any]:
@@ -256,65 +256,4 @@ def why_no_trench(S: PackageScene) -> dict[str, Any] | None:
     return {
         "statement": statement,
         "reasons": reasons + undecided_reasons(S.no_hole, "trench"),
-    }
-
-
-def trench_profile(S: PackageScene, trench: dict, step_m: float = 1.0) -> dict[str, Any]:
-    """The ground and the run's cells along a trench, every ``step_m`` of chainage from its
-    start: the ground the package draws on (``S.ground``), and in each column the uppermost
-    ground cell the trench reads, drawn up to the ground as the calculation reads it
-    (``trench_design.reach_cells``: the model holds nothing above it, and the surface evidence
-    enters there). ``persistence(z)`` and ``region(z)`` give each chainage's cell values at the
-    elevations ``z`` (NaN, and 0, above the ground); ``region_bottom`` is the base of the lowest
-    target volume cell in the columns the trench crosses (NaN where it crosses none)."""
-
-    from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
-
-    line = trench["line"]
-    length = float(line.length)
-    s = np.arange(0.0, length + step_m / 2, step_m)
-    start, end = np.asarray(line.coords[0]), np.asarray(line.coords[-1])
-    xy = start[None, :] + (s / length)[:, None] * (end - start)[None, :]
-    ground = S.ground(xy[:, 0], xy[:, 1])
-    grid = S.grid
-    nx, ny, nz = grid.shape
-    i = np.floor((xy[:, 0] - grid.origin[0]) / grid.cell).astype(int)
-    j = np.floor((xy[:, 1] - grid.origin[1]) / grid.cell).astype(int)
-    inside = (i >= 0) & (i < nx) & (j >= 0) & (j < ny)
-    e, n, z = grid.centres()
-    # The calculation stands each column on its terrain read at the column's centre, in the
-    # containing raster cell; its uppermost ground cell is the highest one centred below it.
-    column_ground = SceneRasterTerrain(S.terrain_path, epsg=S.epsg, fallback=np.nan)(
-        e[np.clip(i, 0, nx - 1)], n[np.clip(j, 0, ny - 1)]
-    )
-    below = z[None, :] < np.asarray(column_ground, float)[:, None]
-    top = np.where(below.any(axis=1), nz - 1 - np.argmax(below[:, ::-1], axis=1), -1)
-    top = np.where(inside, top, -1)
-    persistence = np.asarray(S.target["persistence"], float).reshape(grid.shape)
-    region = np.asarray(S.region).reshape(grid.shape)
-
-    def cell_of(elevation: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        k = np.floor((np.asarray(elevation, float)[:, None] - grid.origin[2]) / grid.cell)
-        k = np.minimum(k.astype(int), top[None, :])
-        ok = (k >= 0) & (top[None, :] >= 0) & (np.asarray(elevation)[:, None] <= ground[None, :])
-        return np.where(ok, k, 0), ok
-
-    def values(field: np.ndarray, elevation, empty) -> np.ndarray:
-        k, ok = cell_of(elevation)
-        ci, cj = np.clip(i, 0, nx - 1)[None, :], np.clip(j, 0, ny - 1)[None, :]
-        return np.where(ok, field[ci, cj, k], empty)
-
-    crossed = region[np.clip(i, 0, nx - 1)[inside], np.clip(j, 0, ny - 1)[inside], :] > 0
-    levels = np.flatnonzero(crossed.any(axis=0))
-    return {
-        "region_bottom": float(grid.origin[2] + levels.min() * grid.cell)
-        if len(levels)
-        else float("nan"),
-        "s": s,
-        "e": xy[:, 0],
-        "n": xy[:, 1],
-        "ground": ground,
-        "length": length,
-        "persistence": lambda elevation: values(persistence, elevation, np.nan),
-        "region": lambda elevation: values(region, elevation, 0),
     }

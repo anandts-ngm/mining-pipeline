@@ -249,6 +249,10 @@ class PackageScene:
     #: that run's id, where the package draws a deposit-body hole or trench and the run is there.
     deposit_bodies: dict[str, dict[str, Any]] | None = None
     deposit_bodies_run: str | None = None
+    #: The deposit models that run ranks for each body a drawn hole or trench tests, by rank
+    #: (``HypothesesRun.ranking``'s ``models``), and each such body's plan footprint.
+    deposit_rankings: dict[str, list[dict[str, Any]]] | None = None
+    deposit_footprints: dict[str, Any] | None = None
     #: The run's contingent plans and economics record (``package_plans.read_plans``).
     plans: RunPlans
 

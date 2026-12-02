@@ -954,10 +954,14 @@ def write_outputs(
     tables: dict[str, tuple[pd.DataFrame, str]],
     files: Sequence[Any],
     title: str = "drill designs",
+    extra_layers: Sequence[package_outputs.Layer] = (),
 ) -> list[str]:
     """The GeoPackage, the QGIS project titled ``title`` after the area, the sources list and the
     tables behind the design pages, in ``folder``; returns the GeoPackage's tables with their
     feature counts.
+
+    ``extra_layers`` are a package's own tables, listed after the trench designs (the trench
+    package's chainage, channel samples and ground columns).
 
     The tables keep the names the design pages give them and the encoding a spreadsheet opens
     them in: a byte-order mark where they hold text beyond ASCII, such as rock-unit names.
@@ -965,6 +969,11 @@ def write_outputs(
 
     S = D.scene
     drawn = layers(D, table, survey)
+    if extra_layers:
+        after = max(
+            (k + 1 for k, layer in enumerate(drawn) if layer.group == "Trench designs"), default=0
+        )
+        drawn = [*drawn[:after], *extra_layers, *drawn[after:]]
     package_outputs.write_outputs(
         folder, stem, title=f"{S.title}: {title}", epsg=S.epsg, layers=drawn, files=files,
         background=D.background,

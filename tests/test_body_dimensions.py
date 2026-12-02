@@ -419,6 +419,13 @@ def test_the_packages_read_and_bind_the_run_the_deposit_body_tier_read(tmp_path)
     assert scene.deposit_bodies["run B-01"]["plan_length_m"] == 250.0
     assert scene.deposit_bodies_run == "hypotheses"
     assert any(path.name.endswith("_Body_Cells.parquet") for _, path, _ in scene.inputs)
+    # The trench package names what a body trench's logging looks for from the models the run
+    # ranks for its body, barren ground among them, and draws the body's plan footprint.
+    ranked = scene.deposit_rankings["run B-01"]
+    assert [model["rank"] for model in ranked] == sorted(model["rank"] for model in ranked)
+    assert any(model["barren"] for model in ranked) and any(not m["barren"] for m in ranked)
+    assert set(scene.deposit_footprints) == {"run B-01"}
+    assert scene.deposit_footprints["run B-01"].bounds == (684_900, 5_451_900, 685_150, 5_452_000)
     # A run that is gone is noted, not read.
     gone = _scene(None)
     missing = {"designs": {"tiers": {"deposit_bodies": {**spec["designs"]["tiers"][
