@@ -53,12 +53,14 @@ from mining_pipeline.products.ip_section_display import (
     FLUSH_WORDS,
     HALO,
     clip_to_ground,
+    hatch_unmodelled,
     kept_cells,
     running_median,
     section_cells,
     section_views,
     station_doi_depths,
     stretch_cells,
+    unmodelled_key,
 )
 
 A4L = (11.69, 8.27)
@@ -93,7 +95,7 @@ DISPLAY_STEP_M = 2.5  # the pixel of the geophysics on every section
 INTERPOLATED_WORDS = (
     "IP and magnetics interpolated linearly between cell centres for display (resistivity in "
     "log10), each column's uppermost cell drawn up to the ground; the values are the models' "
-    f"cells'. {FLUSH_WORDS}"
+    f"cells'. {FLUSH_WORDS}, or wherever no model reaches the section"
 )
 DOI_MEDIAN_MAG_CELLS = (
     5  # magnetics: running median over this many core-cell widths along a section
@@ -1034,24 +1036,21 @@ def draw_panel(
     map, with the DOI line, the target volumes and the holes over it. The field is drawn
     interpolated between its model's cell centres (``<field>_display``), and the chargeable
     contour follows it at the line's threshold, which, like the stretch, is the cells'. The
-    panel is filled flush to its frame past the model (``section_interpolation.carried``): below
-    its last cells and past an IP line's end electrodes, each IP line's columns carried on with
-    that line's colours, the model's base a thin dashed line; the contour is drawn on the model
-    alone."""
+    panel keeps its whole frame past the model (``section_interpolation.carried``): the ground
+    below its last cells, past an IP line's end electrodes and between lines holds no model and
+    is hatched over no colour (``ip_section_display.hatch_unmodelled``), the model's base a thin
+    dashed line; the contour is drawn on the model alone. Returns whether the panel draws the
+    model's base and whether it hatches any ground, for a page's key."""
 
     S = D.scene
     name, doi_name = PANEL_FIELDS[kind]
     cmap = color_ramps.colormap(PANEL_QUANTITIES[kind])
     model = sec.fine[f"{name}_display"]
-    values, base = section_interpolation.carried(model, sec.fzs, sec.fground, step=DISPLAY_STEP_M)
+    shown = section_interpolation.carried(model, sec.fzs, sec.fground, step=DISPLAY_STEP_M)
+    values, base = shown.field, shown.base
     picks = np.asarray(sec.fine_pick)
-    if (picks >= 0).any():
-        # The columns past a line's ends take the line whose columns they are carried from.
-        held = np.flatnonzero(picks >= 0)
-        nearest = held[np.abs(np.arange(len(picks))[:, None] - held[None, :]).argmin(axis=1)]
-        picks = picks[nearest]
     alpha = np.nan_to_num(sec.fine[f"alpha:{doi_name}"], nan=1.0)
-    drawn = []
+    drawn = [hatch_unmodelled(ax, sec.fxs, sec.fzs, shown.unmodelled)]
     if kind == "chi":
         drawn.append(
             draw_field(
@@ -1121,7 +1120,8 @@ def draw_panel(
     line = sec.fine.get(f"line:{doi_name}")
     if line is not None and np.isfinite(line).any():
         ax.plot(sec.fxs, line, zorder=4, **DOI_LINE)
-    if np.isfinite(base).any() and np.nanmax(base) > sec.limits[2]:
+    based = bool(np.isfinite(base).any() and np.nanmax(base) > sec.limits[2])
+    if based:
         ax.plot(sec.fxs, base, zorder=4, **BASE_LINE)
     if cax is not None:
         bar = plt.colorbar(image, cax=cax, extend="max" if kind == "chi" else "both")
@@ -1153,6 +1153,7 @@ def draw_panel(
     ax.set_ylabel("elevation (m)", fontsize=6.2)
     ax.tick_params(labelsize=5.8)
     ax.grid(alpha=0.18, lw=0.4)
+    return based, drawn[0] is not None
 
 
 # ---- section words ---------------------------------------------------------------------------------
@@ -1284,8 +1285,25 @@ def doi_caption(D: PackageDrawing) -> str:
     )
 
 
-def section_key(ax, D: PackageDrawing, d: dict) -> None:
-    """The symbols of a hole section, in the panel slot the three geophysical panels leave free."""
+def no_model_key(*, based: bool, hatched: bool) -> list[Any]:
+    """The key's symbols for a section's ground past its models (:func:`draw_panel`): the thin
+    dashed line at a model's base where a panel draws one, and the hatch where a panel hatches
+    ground that no model reaches."""
+
+    handles: list[Any] = []
+    if based:
+        handles.append(plt.Line2D([], [], label="model base: no model below it", **BASE_LINE))
+    if hatched:
+        handles.append(unmodelled_key("no model: hatched, drawn in no colour"))
+    return handles
+
+
+def section_key(
+    ax, D: PackageDrawing, d: dict, *, based: bool = False, hatched: bool = False
+) -> None:
+    """The symbols of a hole section, in the panel slot the three geophysical panels leave free;
+    ``based`` and ``hatched`` say whether any panel draws a model's base or hatches ground no
+    model reaches (:func:`draw_panel`)."""
 
     S = D.scene
     ax.axis("off")
@@ -1322,6 +1340,7 @@ def section_key(ax, D: PackageDrawing, d: dict) -> None:
         plt.Line2D(
             [], [], color="black", lw=0.6, ls=CONTOUR_DASHES, label="chargeable threshold (a.)"
         ),
+        *no_model_key(based=based, hatched=hatched),
     ]
     if S.trenches:
         handles.append(
@@ -1364,10 +1383,11 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
         "chi": f"c. Susceptibility (SI, linear), 3-D model ({', '.join(S.mag_names)})",
         "note": "; ".join(ip_note(D, sec)),
     } | sec.ip_words
+    past = []
     for position, kind in zip(SECTION_PANELS, ("charge", "rho", "chi"), strict=True):
         ax = fig.add_axes(position)
         cax = ax.inset_axes((1.02, 0.0, 0.035, 1.0))
-        draw_panel(ax, cax, D, sec, kind, window=S.settings.section_window_m, own=d)
+        past.append(draw_panel(ax, cax, D, sec, kind, window=S.settings.section_window_m, own=d))
         title = titles[kind]
         if kind == "charge":
             title += "\n" + textwrap.fill(titles["note"], 72)
@@ -1383,7 +1403,10 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
         else:
             chi = [x for x in d["zone_values"] if x.startswith("susceptibility")]
             annotate_value(ax, sec, d, f"target zone {chi[0]}" if chi else "", (0.98, 0.04))
-    section_key(fig.add_axes((0.405, 0.06, 0.255, 0.35)), D, d)
+    section_key(
+        fig.add_axes((0.405, 0.06, 0.255, 0.35)), D, d,
+        based=any(based for based, _ in past), hatched=any(hatched for _, hatched in past),
+    )  # fmt: skip
     text = fig.add_axes((0.727, 0.12, 0.265, 0.76))
     text.axis("off")
     text.text(

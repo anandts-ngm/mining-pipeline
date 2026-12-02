@@ -73,6 +73,7 @@ from mining_pipeline.products.ip_section_display import (
     decade_ticks,
     doi_window,
     flush,
+    hatch_unmodelled,
     line_section,
     line_views,
     scale_denominator,
@@ -355,8 +356,9 @@ def _layout(slots, sections: Sequence[Section]):
     fit their slots (``ip_section_display.line_views``): the line fills its slot's width, or,
     where its depth needs more height than the slot has, the panel is narrowed to the line;
     nothing past the line's ends is drawn. Where a slot holds more depth at that scale, the
-    panel shows more ground below the section, under its DOI line, its model run flush to its
-    foot (:func:`_fit`). Returns each panel's rectangle and its (x, z) limits in metres.
+    panel shows more ground below the section, under its DOI line, down to its foot, the
+    ground below its model's last cells hatched (:func:`_fit`). Returns each panel's rectangle
+    and its (x, z) limits in metres.
     """
 
     half = DISPLAY_STEP_M / 2
@@ -373,10 +375,10 @@ def _layout(slots, sections: Sequence[Section]):
 def _fit(slots, fulls: Sequence[Section], *, joint: bool = False):
     """Each whole section of ``fulls`` placed in its slot (:func:`_layout`): the scale is set by
     the sections cut to their depth of investigation and margin (each its own, or with
-    ``joint`` the deepest of them all), and each is drawn as deep as its panel then reaches, its
-    model run flush to the panel's foot below its last cells (``ip_section_display.flush``), so
-    every panel of a page fills its slot. Returns (rectangle, section to draw, limits) per
-    panel."""
+    ``joint`` the deepest of them all), and each is drawn as deep as its panel then reaches, the
+    ground below its model's last cells left in no colour and hatched as holding no model
+    (``ip_section_display.flush``), so every panel of a page keeps its whole slot. Returns
+    (rectangle, section to draw, limits) per panel."""
 
     windows = [doi_window(*fulls)] * len(fulls) if joint else [doi_window(f) for f in fulls]
     shown = [crop(full, *window) for full, window in zip(fulls, windows, strict=True)]
@@ -400,8 +402,10 @@ def _draw_section(
 ):  # fmt: skip
     """One panel over ``limits`` ((x, z) in metres, :func:`_layout`): the field on its line's
     scale in full colour, the DOI line, the ground and the electrodes, with its colour bar to
-    the right of the panel and the page's ``true_scale`` under its station axis. The chargeable
-    threshold is a dashed contour on the section and a dashed mark on the bar."""
+    the right of the panel and the page's ``true_scale`` under its station axis. The ground the
+    model does not reach is hatched over no colour, with the model's base a thin dashed line
+    (``ip_section_display.flush``). The chargeable threshold is a dashed contour on the section
+    and a dashed mark on the bar."""
 
     axes = figure.add_axes(rect)
     scale = s.scales[name]
@@ -414,6 +418,9 @@ def _draw_section(
             origin="lower", zorder=1,
         )
     ]  # fmt: skip
+    unmodelled = (getattr(s, "unmodelled", None) or {}).get(name)
+    if unmodelled is not None:
+        drawn.append(hatch_unmodelled(axes, s.x, s.z, unmodelled))
     threshold = s.line.chargeable_mv_v if name == "chargeability" else math.nan
     if math.isfinite(threshold):
         # Below the DOI line the model is the reference model's, so the threshold is not

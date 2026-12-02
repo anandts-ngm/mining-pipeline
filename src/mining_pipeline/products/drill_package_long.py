@@ -29,11 +29,11 @@ from mining_pipeline.products.drill_package_sections import (
     design_colour,
     doi_caption,
     draw_panel,
+    no_model_key,
     palette_name,
     tidy_log_bar,
 )
 from mining_pipeline.products.ip_section_display import (
-    BASE_LINE,
     CONTOUR_DASHES,
     DOI_LINE,
     line_views,
@@ -176,8 +176,9 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
 
     The three pages of a long section share its frame, though each quantity's model reaches its
     own depth and extent: a 2.5-D IP model stops a few hundred metres down and at its line's end
-    electrodes, a 3-D magnetic model runs far deeper. Each panel is filled flush to the frame
-    past its model (``drill_package_sections.draw_panel``), its model's base dashed."""
+    electrodes, a 3-D magnetic model runs far deeper. Each panel keeps the whole frame, the
+    ground past its model hatched over no colour and its model's base dashed
+    (``drill_package_sections.draw_panel``), and its key names them where it draws them."""
 
     S = D.scene
     sec = ls.sec
@@ -194,7 +195,9 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
     fig = plt.figure(figsize=A4L)
     ax = fig.add_axes(ls.panel)
     cax = ax.inset_axes((1.01, 0.0, 0.012, 1.0))
-    draw_panel(ax, cax, D, sec, kind, long_section=True, window=S.settings.long_window_m)
+    based, hatched = draw_panel(
+        ax, cax, D, sec, kind, long_section=True, window=S.settings.long_window_m
+    )
     ax.set_title(textwrap.fill(f"{caption}; {doi_caption(D)}", 175), fontsize=6.4, loc="left")
     ax.set_xlabel(ls.axis, fontsize=6.2)
     L = next((L for L in S.ip_lines if L.line is sec.plane), None)
@@ -218,7 +221,7 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
     notes = _notes(D, scale) + (f" {ls.joint.note}" if ls.joint is not None else "")
     fig.text(0.04, 0.965 - 0.026 * len(heading), notes, fontsize=6.2, va="top", wrap=True)
     fig.legend(
-        handles=_key(S, kind),
+        handles=_key(S, kind, based=based, hatched=hatched),
         loc="upper left",
         bbox_to_anchor=(LONG_PANEL[0], 0.13),
         ncol=3,
@@ -264,22 +267,18 @@ def _notes(D: PackageDrawing, scale: float) -> str:
     )
 
 
-def _key(S: PackageScene, kind: str) -> list[Any]:
+def _key(S: PackageScene, kind: str, *, based: bool = False, hatched: bool = False) -> list[Any]:
     """The symbols of a long section's page of ``kind``; only the chargeability page draws the
-    chargeable threshold, and only the IP pages, whose 2.5-D models end within the panel, the
-    model's base."""
+    chargeable threshold, and the model's base and the hatch over ground no model reaches are
+    keyed where its panel draws them (``based``, ``hatched``,
+    ``drill_package_sections.draw_panel``)."""
 
     stroke = [pe.withStroke(linewidth=3.4, foreground="black")]
     handles: list[Any] = _drilled_key(S, "vertical")
     if S.volumes:
         handles.append(plt.Line2D([], [], color=REGION_COLOUR, lw=1.6, label="target volume"))
     handles.append(plt.Line2D([], [], label="depth of investigation", **DOI_LINE))
-    if kind in ("charge", "rho"):
-        handles.append(
-            plt.Line2D(
-                [], [], label="model base: no model below, its last cells carried on", **BASE_LINE
-            )
-        )
+    handles += no_model_key(based=based, hatched=hatched)
     if kind == "charge":
         handles.append(
             plt.Line2D(

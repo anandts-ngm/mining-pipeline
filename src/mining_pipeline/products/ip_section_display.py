@@ -40,6 +40,7 @@ __all__ = [
     "FLUSH_WORDS",
     "INTERPOLATED_WORDS",
     "LOG_INTERPOLATED",
+    "NO_MODEL_HATCH",
     "CellIndex",
     "Section",
     "SectionCells",
@@ -53,6 +54,7 @@ __all__ = [
     "kept_cells",
     "line_section",
     "flush",
+    "hatch_unmodelled",
     "line_views",
     "resolved_base",
     "running_median",
@@ -62,6 +64,7 @@ __all__ = [
     "section_views",
     "station_doi_depths",
     "stretch_cells",
+    "unmodelled_key",
     "volume_doi",
     "volume_fields",
     "volume_section",
@@ -88,13 +91,18 @@ INTERPOLATED_WORDS = (
     "interpolated linearly between cell centres for display (resistivity in log10), each "
     "column's uppermost cell drawn up to the ground; the values are the model's cells'"
 )
-#: How a page says its panels run flush to their frames past the model (``flush``).
+#: How a page says what its panels show past the model (``flush``, :func:`hatch_unmodelled`).
 FLUSH_WORDS = (
-    "Below the thin dashed line, and past a line's end electrodes, there is no model: the "
-    "model's last cells are carried on to fill the panel"
+    "The ground hatched in light grey diagonals holds no model: below the thin dashed line and "
+    "past a line's end electrodes"
 )
 #: The thin dashed line at a model's base.
 BASE_LINE: dict[str, Any] = {"color": "#3a3a3a", "lw": 0.6, "ls": (0, (2.0, 2.0))}
+#: The hatch over the ground a panel shows past its model (:func:`hatch_unmodelled`): thin light
+#: grey diagonals over no colour. No colour scale of the standard runs through grey, and a hatch
+#: is not a fill, so it is not read as a value. Its spacing is fixed on the sheet, about 2 mm,
+#: the same in a PNG page and a PDF.
+NO_MODEL_HATCH: dict[str, Any] = {"hatch": "//", "colour": "#9a9a9a", "linewidth": 0.5}
 #: Fewer admitted cells than this give no stable percentiles, so the stretch then takes every
 #: cell the line keeps.
 MINIMUM_STRETCH_CELLS = 10
@@ -333,9 +341,12 @@ class Section:
     held_cells: int
     stations: np.ndarray
     station_ground: np.ndarray
-    #: Each field's model base along the section (:func:`flush`), where its drawing is run on
-    #: flush to the panel's frame below it; ``None`` until then.
+    #: Each field's model base along the section (:func:`flush`), below which its panel holds no
+    #: model; ``None`` until then.
     base: dict[str, np.ndarray] | None = None
+    #: Each field's pixels under the ground that its model does not reach (:func:`flush`), which
+    #: the page hatches (:func:`hatch_unmodelled`); ``None`` until then.
+    unmodelled: dict[str, np.ndarray] | None = None
 
     @property
     def x_span(self) -> float:
@@ -410,9 +421,9 @@ def line_views(windows, rects, size) -> list[tuple[Box, Box]]:
     exaggerated vertically: a line fills its slot's width unless its depth needs more height than
     the slot has. A panel spans exactly its window's length, from its slot's left edge, narrower
     than its slot where the line is shorter than the slot at that scale, so nothing past the
-    line's ends is drawn; it shows from its window's top as far down as its slot reaches, its
-    model run flush to its frame below its last cells (:func:`flush`). Returns each panel's
-    rectangle and its (x0, x1, z0, z1).
+    line's ends is drawn; it shows from its window's top as far down as its slot reaches, the
+    ground below its model's last cells hatched as holding no model (:func:`flush`). Returns
+    each panel's rectangle and its (x0, x1, z0, z1).
     """
 
     width, height = size
@@ -428,10 +439,11 @@ def line_views(windows, rects, size) -> list[tuple[Box, Box]]:
 
 
 def flush(s: Section, low: float) -> Section:
-    """``s`` drawn down to ``low`` (its panel's foot) and run flush to its frame: rows added
-    below its grid, each field carried into every blank pixel under the ground
-    (``section_interpolation.carried``), the cells under the added rows none, and each field's
-    model base kept in ``base`` for the page's dashed line."""
+    """``s`` drawn down to ``low`` (its panel's foot), so its panel keeps its whole frame: rows
+    added below its grid, each field's pixels under the ground that its model does not reach
+    left blank and kept in ``unmodelled`` for the page to hatch, its model base in ``base`` for
+    the page's dashed line (``section_interpolation.carried``), and the cells under the added
+    rows none."""
 
     step = DISPLAY_STEP_M
     order = np.argsort(s.z)
@@ -443,13 +455,80 @@ def flush(s: Section, low: float) -> Section:
         rows = np.asarray(values, float)[order]
         return np.vstack([np.full((len(added), rows.shape[1]), np.nan), rows])
 
-    fields, base = {}, {}
+    fields, base, unmodelled = {}, {}, {}
     for name, values in s.fields.items():
-        fields[name], base[name] = section_interpolation.carried(
-            deepened(values), elevation, s.ground, step=step
-        )
+        drawn = section_interpolation.carried(deepened(values), elevation, s.ground, step=step)
+        fields[name], base[name], unmodelled[name] = drawn.field, drawn.base, drawn.unmodelled
     cells = {name: deepened(values) for name, values in s.cell_fields.items()}
-    return replace(s, z=elevation, fields=fields, cell_fields=cells, base=base)
+    return replace(
+        s, z=elevation, fields=fields, cell_fields=cells, base=base, unmodelled=unmodelled
+    )
+
+
+def hatch_unmodelled(axes, x, z, unmodelled, *, zorder: float = 2.0):
+    """Hatch the pixels of a section's display grid that hold no model (``unmodelled``, one row
+    per elevation of ``z`` and one column per position of ``x``, as
+    ``section_interpolation.carried`` marks them), each pixel whole, in :data:`NO_MODEL_HATCH`
+    over no colour. Returns the hatch, for the page to clip at its ground line
+    (:func:`clip_to_ground`), or ``None`` where every pixel holds the model.
+
+    The hatch is one outline of the marked pixels' runs along each row, so its lines run on
+    unbroken from one pixel to the next, and its edges are the pixels' own edges: at the model's
+    base it meets the dashed line, and beside the drawing the drawing's last pixels."""
+
+    from matplotlib.patches import PathPatch
+    from matplotlib.path import Path as Outline
+
+    marked = np.asarray(unmodelled, bool)
+    if not marked.any():
+        return None
+    x, z = np.asarray(x, float), np.asarray(z, float)
+
+    def pixel_edges(centres: np.ndarray) -> np.ndarray:
+        step = (centres[-1] - centres[0]) / (len(centres) - 1) if len(centres) > 1 else 0.0
+        step = step or DISPLAY_STEP_M
+        return np.r_[centres - step / 2.0, centres[-1] + step / 2.0]
+
+    along, up = pixel_edges(x), pixel_edges(z)
+    rises = np.diff(np.pad(marked.astype(np.int8), ((0, 0), (1, 1))), axis=1)
+    # Row by row, each run of marked pixels starts where a rise is and ends at the next fall.
+    row, first = np.nonzero(rises == 1)
+    _, last = np.nonzero(rises == -1)
+    left, right, bottom, top = along[first], along[last], up[row], up[row + 1]
+    start = np.c_[left, bottom]
+    corners = np.stack(
+        [start, np.c_[right, bottom], np.c_[right, top], np.c_[left, top], start], axis=1
+    )
+    codes = np.tile(
+        [Outline.MOVETO, Outline.LINETO, Outline.LINETO, Outline.LINETO, Outline.CLOSEPOLY],
+        len(row),
+    )
+    # The outline is drawn at no width but in the hatch's colour: a PDF draws a hatch at its
+    # patch's edge opacity, so an edge of no colour would leave the hatch out of the PDF pages.
+    hatch = PathPatch(
+        Outline(corners.reshape(-1, 2), codes), facecolor="none",
+        edgecolor=NO_MODEL_HATCH["colour"], lw=0.0, hatch=NO_MODEL_HATCH["hatch"], zorder=zorder,
+    )  # fmt: skip
+    hatch.set_hatchcolor(NO_MODEL_HATCH["colour"])
+    hatch.set_hatch_linewidth(NO_MODEL_HATCH["linewidth"])
+    axes.add_patch(hatch)
+    return hatch
+
+
+def unmodelled_key(label: str):
+    """A key's swatch for the hatch of :func:`hatch_unmodelled`, labelled ``label``: its lines
+    twice as close as on the panel, since a key's box is a few millimetres across and at the
+    panel's spacing would hold one line or none."""
+
+    from matplotlib.patches import Patch
+
+    swatch = Patch(
+        facecolor="none", edgecolor=NO_MODEL_HATCH["colour"], lw=0.5,
+        hatch=NO_MODEL_HATCH["hatch"] * 2, label=label,
+    )  # fmt: skip
+    swatch.set_hatchcolor(NO_MODEL_HATCH["colour"])
+    swatch.set_hatch_linewidth(NO_MODEL_HATCH["linewidth"])
+    return swatch
 
 
 def scale_denominator(x_limits, rect, size) -> float:
