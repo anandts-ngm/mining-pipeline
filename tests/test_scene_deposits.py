@@ -461,12 +461,18 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const chargeable=around(top),magnetic=around(other);
   result.opening=[chargeable.map(i=>visible[i]),chargeable.map(bodyOpacity),magnetic.map(bodyOpacity)];
   result.labels=[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent,l.title]);
+  // The pointer resting on the faint body names it, smaller and dimmer than the solid body's.
+  hoveredBody=other;draw();
+  result.hovered=[...document.querySelectorAll('#labels .deposit')].map(l=>l.textContent);
   result.labelStyles=[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent.slice(0,2),l.classList.contains('faint'),parseFloat(getComputedStyle(l).fontSize),parseFloat(getComputedStyle(l).opacity)]);
+  hoveredBody=-1;draw();
+  result.unhovered=[...document.querySelectorAll('#labels .deposit')].length;
   result.faint=[bodyOpacity(other),faintBody(other),faintBody(top)];
   result.legend=document.getElementById('legend-layers').textContent;
-  // Picking the faint body opens its details.
+  // Picking the faint body opens its details and names it.
   inspector.inspect('body:'+other);
   result.faintDetails=document.getElementById('feature-inspector').textContent;
+  result.picked=[...document.querySelectorAll('#labels .deposit')].map(l=>l.textContent);
   inspector.inspect('body:'+top);
   result.details=document.getElementById('feature-inspector').textContent;
   const solid=document.querySelector('#layers-deposits input[data-barren-solid]');
@@ -519,21 +525,22 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert magnetic == [pytest.approx(0.4)] * len(magnetic)
     assert result["after"] is False and result["magneticAfter"] == [1] * len(magnetic)
     assert result["chargeableAfter"] == [False, [1] * len(chargeable)]
-    # Both bodies carry their labels from the opening: the solid one its leading deposit model,
-    # the faint one barren ground's weight first and its leading deposit model next.
-    assert result["labels"][0] == [
-        "#1 Porphyry Cu-Mo · 68%",
-        "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68",
+    # Only the solid body carries its label at opening (at all times, the owner's request of
+    # 2 December 2026); the faint one's shows while the pointer rests on it or it is picked
+    # (the owner's choice of the same day), barren ground's weight first and its leading deposit
+    # model next.
+    assert result["labels"] == [
+        ["#1 Porphyry Cu-Mo · 68%", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68"]
     ], result["labels"]
-    faint = [text for text, _ in result["labels"] if text.startswith("#2")]
-    assert (
-        len(result["labels"]) == 2
-        and len(faint) == 1
-        and faint[0].startswith("#2 barren ")
-        and faint[0].endswith("% (Cu skarn next)")
-    ), result["labels"]
-    # The faint body's name is smaller and dimmer than the solid body's (the owner's choice of
-    # 2 December 2026).
+    for shown in (result["hovered"], result["picked"]):
+        faint = [text for text in shown if text.startswith("#2")]
+        assert (
+            len(faint) == 1
+            and faint[0].startswith("#2 barren ")
+            and faint[0].endswith("% (Cu skarn next)")
+        ), shown
+    assert result["unhovered"] == 1
+    # The faint body's name is smaller and dimmer than the solid body's.
     styles = {rank: (faint, size, opacity) for rank, faint, size, opacity in result["labelStyles"]}
     assert styles["#1"][0] is False and styles["#2"][0] is True, result["labelStyles"]
     assert styles["#2"][1] < styles["#1"][1] and styles["#2"][2] < styles["#1"][2] == 1

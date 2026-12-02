@@ -496,7 +496,7 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #labels .ground{color:#cfe6ff}
 #labels .measure{color:#d7ff5a;font-weight:600}
 #labels [data-inspect]{pointer-events:auto;cursor:pointer}
-#panel{width:min(560px,calc(100vw - var(--rail-w) - 3 * var(--gap)));padding:0 12px 12px}
+#panel{width:min(560px,36vw,calc(100vw - var(--rail-w) - 3 * var(--gap)));padding:0 12px 12px}
 #scene-overview{padding-top:12px}
 #panel h2{font-size:var(--fs-group);font-weight:600;margin:0 0 8px}
 #panel table{border-collapse:collapse;font-size:var(--fs-note)}

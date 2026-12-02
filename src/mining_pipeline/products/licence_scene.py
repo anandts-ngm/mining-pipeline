@@ -571,6 +571,11 @@ def open_shells(
             if held is not None:
                 shown = False
                 shell["hidden_at_opening"] = held
+            elif declared is None and _shell_kind(shell)[0] in CONTEXT_QUANTITIES:
+                # Conductors and resistors are context, never scored as deposit candidates, so
+                # they start hidden, a tick away (the owner's decision of 2 December 2026).
+                shown = False
+                shell["hidden_at_opening"] = CONTEXT_HIDDEN_BASIS
             shell["visible_default"] = shown
             if shown:
                 shell["shown_despite_exclusion"] = True
@@ -744,6 +749,15 @@ def open_drape(drapes: Sequence[dict]) -> None:
     )
     for drape in drapes:
         drape["visible_default"] = drape is opening
+
+
+#: The shells of a joint 3-D IP model that are context rather than evidence a deposit model
+#: scores: its conductors and its resistors, hidden when the page opens.
+CONTEXT_QUANTITIES = frozenset({"conductivity", "resistivity"})
+CONTEXT_HIDDEN_BASIS = (
+    "Conductors and resistors are context, not deposit candidates: hidden when the page opens, "
+    "shown by their tick (the owner's decision of 2 December 2026)."
+)
 
 
 def _shell_kind(shell: dict) -> tuple[str, str, float | None]:

@@ -1605,8 +1605,9 @@ def test_a_shell_is_drawn_as_the_closed_solid_its_model_resolves(tmp_path):
 def test_a_joint_models_conductor_is_solid_where_the_resistivity_is_resolved(tmp_path):
     """A conductor shell is contoured from the model's conductivity in mS/m and judged against the
     resistivity's DOI index, not the chargeability's; its inversion is headed as conductors, opens
-    with every one of its shells shown and its 90th-percentile shell leading its list, and is
-    drawn on the resistivity palette, darker at its core."""
+    with its shells hidden (context, not a deposit candidate: the owner's decision of 2 December
+    2026) and its 90th-percentile shell leading its list, and is drawn on the resistivity
+    palette, darker at its core."""
 
     import pyvista as pv
     from shapely.geometry import box
@@ -1652,7 +1653,8 @@ def test_a_joint_models_conductor_is_solid_where_the_resistivity_is_resolved(tmp
         assert len(faces) and points[:, 2].min() > 705.0
         assert shell["inside_doi_basis"] == "doi_dc_index at most 0.4"
     open_shells(shells)
-    assert all(shell["visible_default"] for shell in shells)
+    assert not any(shell["visible_default"] for shell in shells)
+    assert all("context, not deposit candidates" in shell["hidden_at_opening"] for shell in shells)
     assert [shell["percentile"] for shell in shells if shell["leading"]] == [90.0]
     name_scopes(shells, [("Near", box(WEST, SOUTH, WEST + 400, SOUTH + 400))])
     assert {shell["scope_method"] for shell in shells} == {"3-D IP conductors"}
@@ -1664,11 +1666,12 @@ def test_a_joint_models_conductor_is_solid_where_the_resistivity_is_resolved(tmp
     assert halo != shell_colour("chargeability", 90.0)
 
 
-def test_a_joint_models_resistors_are_headed_coloured_and_open_shown(tmp_path):
+def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
     """A resistor shell is contoured from the model's resistivity in ohm m and judged against the
     resistivity's DOI index, not the chargeability's. Its inversion is headed as resistors and
-    opens with every one of its shells shown, as the conductors and the chargeability beside it
-    do (the owner's decision of 27 November 2026); its 90th-percentile shell leads its list. It
+    opens with its shells hidden, as the conductors do, while the chargeability beside it opens
+    shown (the owner's decision of 2 December 2026: conductors and resistors are context, not
+    deposit candidates); its 90th-percentile shell leads its list. It
     is drawn at the bright end of the resistivity palette, brighter at its core, as the
     conductors are drawn at its dark end, and the view's notes say so."""
 
@@ -1737,7 +1740,9 @@ def test_a_joint_models_resistors_are_headed_coloured_and_open_shown(tmp_path):
         assert shell["inside_doi_basis"] == "doi_dc_index at most 0.4"
     shells = [*resistors, *beside]
     open_shells(shells)
-    assert all(shell["visible_default"] for shell in shells)
+    conductors, chargeability = beside
+    assert not any(shell["visible_default"] for shell in [*resistors, conductors])
+    assert chargeability["visible_default"]
     assert [shell["percentile"] for shell in resistors if shell["leading"]] == [90.0]
     assert all(shell["leading"] for shell in beside)
     name_scopes(shells, [("Near", box(WEST, SOUTH, WEST + 400, SOUTH + 400))])
@@ -1761,7 +1766,10 @@ def test_a_joint_models_resistors_are_headed_coloured_and_open_shown(tmp_path):
         _notes(Path("ground.tif"), historical=False, trenches=False, remote=False, zonation=False)
     )
     assert "its resistors, the resistivity in ohm m" in notes
-    assert "Conductors and resistors are shown when the page opens, as every shell is." in notes
+    assert (
+        "Conductors and resistors are context, not deposit candidates, so they are hidden when "
+        "the page opens and shown by their tick." in notes
+    )
     assert "hidden until turned on" not in notes
 
 
@@ -1835,10 +1843,13 @@ def test_the_view_opens_on_every_body_it_lists():
         (weak, "susceptibility", "absolute", None, 0.05),
     ]
     assert len(shells) == 4 + len(ip)
-    # Every magnetic level the standard lists opens shown, and so does every other shell.
+    # Every magnetic level the standard lists opens shown, and so does every other shell but the
+    # conductors and resistors, which are context (the owner's decision of 2 December 2026).
     assert all(level.shown for level in levels) and len(levels) == 3
-    assert all(s["visible_default"] for s in shells)
-    assert all(s.get("shown_despite_exclusion") for s in shells)
+    context = {"conductivity", "resistivity"}
+    assert all(s["visible_default"] for s in shells if s["quantity"] not in context)
+    assert not any(s["visible_default"] for s in shells if s["quantity"] in context)
+    assert all(s.get("shown_despite_exclusion") for s in shells if s["quantity"] not in context)
     assert described(s for s in shells if s["leading"]) == [
         (mag, "mvi_amplitude", "absolute", None, 0.01),
         (mag, "susceptibility", "absolute", None, 0.01),
