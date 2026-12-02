@@ -461,6 +461,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const chargeable=around(top),magnetic=around(other);
   result.opening=[chargeable.map(i=>visible[i]),chargeable.map(bodyOpacity),magnetic.map(bodyOpacity)];
   result.labels=[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent,l.title]);
+  result.labelStyles=[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent.slice(0,2),l.classList.contains('faint'),parseFloat(getComputedStyle(l).fontSize),parseFloat(getComputedStyle(l).opacity)]);
   result.faint=[bodyOpacity(other),faintBody(other),faintBody(top)];
   result.legend=document.getElementById('legend-layers').textContent;
   // Picking the faint body opens its details.
@@ -531,6 +532,11 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
         and faint[0].startswith("#2 barren ")
         and faint[0].endswith("% (Cu skarn next)")
     ), result["labels"]
+    # The faint body's name is smaller and dimmer than the solid body's (the owner's choice of
+    # 2 December 2026).
+    styles = {rank: (faint, size, opacity) for rank, faint, size, opacity in result["labelStyles"]}
+    assert styles["#1"][0] is False and styles["#2"][0] is True, result["labelStyles"]
+    assert styles["#2"][1] < styles["#1"][1] and styles["#2"][2] < styles["#1"][2] == 1
     # The barren-first body opens faint, the switch of its group draws it solid and labelled.
     assert result["faint"] == [pytest.approx(0.3), True, False]
     assert result["switch"] == "Draw the faint bodies solid (1)"

@@ -6,7 +6,8 @@
    before it and overlaps no panel over the view. A label that may stand beside the point it names
    (``beside``) tries a few places around it; one that finds no room is left out, and comes back
    when the camera gives it some, unless it is to be written always (``always``), as a deposit
-   body's name is: it then takes its own place over whatever lies there. */
+   body's name is: it then takes its own place over the labels there, though never under a panel,
+   where it could not be read. */
 const SceneLabels = (() => {
     // The order the kinds of label take their places in: an area's name before a deposit body's,
     // a body's before a line's, a line's before any other feature's, and the coordinate ticks
@@ -36,8 +37,9 @@ const SceneLabels = (() => {
         written beside its point records where (``shift``, one of ``BESIDE``), and ``at`` gives
         the middle of the place it took. A label written ``always`` that may stand beside its
         point tries FARTHER too; finding no clear place it takes its own place, or else the
-        first of its places that lies wholly on the screen, over the labels and panels there,
-        and one with no place on the screen is left out. */
+        first of its places that lies wholly on the screen and under no panel, over the labels
+        there. A place under a panel is never taken, since a label there cannot be read through
+        it, so one whose every place on the screen is under a panel is left out. */
     function place(candidates, width, height, obstacles = []) {
         const order = candidates.map((item, index) => ({ item, index }))
             .sort((a, b) => a.item.rank - b.item.rank || a.item.order - b.item.order || a.index - b.index);
@@ -66,7 +68,10 @@ const SceneLabels = (() => {
             }
             if (written || !item.always)
                 continue;
-            const shift = shifts.find(one => onScreen(box(item, 0, one)));
+            const shift = shifts.find(one => {
+                const own = box(item, 0, one);
+                return onScreen(own) && !obstacles.some(other => overlap(own, other));
+            });
             if (!shift)
                 continue;
             taken.push(box(item, 0, shift));

@@ -446,6 +446,7 @@ select option,select optgroup{background:var(--popover);color:var(--text)}
 #labels .tick.floor{color:#e8c6a3}
 #labels .area{font-size:13px;font-weight:650;letter-spacing:.02em;color:#fff}
 #labels .deposit{font-size:11.5px;font-weight:600;color:#fff2de}
+#labels .deposit.faint{font-size:10px;font-weight:500;color:#e6dccd;opacity:.72}
 #labels .deposit::before{content:'';display:inline-block;width:7px;height:7px;margin-right:5px;border-radius:50%;vertical-align:1px;background:var(--swatch,#e0a0c0);box-shadow:0 0 0 1px rgba(9,12,16,.85)}
 #labels .line{color:#e4d3ff;font-size:10.5px}
 #labels .feature{color:#d4dce5;font-size:10px;font-weight:400}
