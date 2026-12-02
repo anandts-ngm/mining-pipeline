@@ -36,7 +36,7 @@ SPECS = sorted(
 def test_a_drill_specification_is_consistent(path):
     spec = json.loads(path.read_text(encoding="utf-8"))
     assert set(spec) <= (operation_spec("drilling.calculate").native_keys or frozenset())
-    TrajectorySearch(**{k: v for k, v in spec["designs"]["search"].items() if k != "basis"})
+    TrajectorySearch.declared(spec["designs"]["search"])
     window = spec["grid"]["extent"].get("window")
     if window:
         xmin, ymin, xmax, ymax = window["bounds"]

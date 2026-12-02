@@ -22,6 +22,7 @@ from shapely.geometry import LineString, MultiLineString, Point, box
 from shapely.ops import substring
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.drilling.collar_sites import SITE_FIELDS
 from mining_pipeline.core.drilling.hole_tiers import TARGET
 from mining_pipeline.core.drilling.package_models import num, vertical
 from mining_pipeline.core.drilling.package_scene import (
@@ -395,6 +396,7 @@ def _design_frames(S: PackageScene, table: pd.DataFrame, survey: pd.DataFrame) -
         record = {
             **ids(d),
             **{k: r.get(k) for k in collar_fields},
+            **{k: r.get(k) for k in SITE_FIELDS if k in r},
             **{k: r.get(k) for k in VALUE_FIELDS if k in r},
             "expected_minerals": d["minerals_short"],
             "rig": str(d["row"].get("rig", "")),
@@ -1095,6 +1097,66 @@ def volume_method(S: PackageScene) -> str:
     )
 
 
+def collar_methods(S: PackageScene) -> list[str]:
+    """The Methods statement on where the run let a collar stand, where the package draws a
+    designed hole: the rules in the order the run applied them, with what each removed where the
+    run recorded it (``Designs_Summary.json``'s ``collar_sites``), and the access and site terrain
+    the specification declares, each with its basis."""
+
+    import json
+
+    from mining_pipeline.core.drilling.contracts import TrajectorySearch
+    from mining_pipeline.core.drilling.planning import SLOPE_BASELINE_M
+
+    if not S.designs:
+        return []
+    path = S.design_root / "06_designs" / "Designs_Summary.json"
+    record = (
+        json.loads(path.read_text(encoding="utf-8")).get("collar_sites") if path.is_file() else None
+    ) or {}
+    search = S.spec["designs"]["search"]
+    access = search.get("access")
+    if record:
+        rules = record["rules"]
+    else:
+        slope = TrajectorySearch.declared(search).maximum_terrain_slope_deg
+        rules = (
+            "inside the licence within the analysis extent; no steeper than "
+            f"{slope:g} degrees across {SLOPE_BASELINE_M:g} m"
+        )
+        if access and access.get("no_go"):
+            rules += "; outside the declared no-go areas"
+        if access and access.get("tracks"):
+            rules += f"; within {access['tracks']['max_distance_m']:g} m of a declared track"
+    text = f"Collars: every searched collar stands {rules}, and its whole hole below the ground"
+    totals = record.get("totals")
+    if totals:
+        removed = [f"{totals['too_steep']} were too steep"]
+        if totals.get("in_no_go"):
+            removed.append(f"{totals['in_no_go']} lay inside a no-go area")
+        if totals.get("beyond_track"):
+            removed.append(f"{totals['beyond_track']} lay too far from a track")
+        text += (
+            f"; of the {totals['sites']} candidate sites within reach of the grounds searched, "
+            + ", ".join(removed)
+            + " (Collar_Sites.csv)"
+        )
+    statements = [text + "."]
+    if access:
+        statements.append(f"Access (designs.search.access): {access['basis']}")
+    terrain = search.get("site_terrain")
+    if terrain:
+        offset = terrain.get("vertical_offset_m")
+        shift = f", shifted {float(offset):+g} m onto the extent terrain's datum" if offset else ""
+        statements.append(
+            f"Site terrain (designs.search.site_terrain): {Path(terrain['path']).name}, heights on "
+            f"{terrain['vertical_datum']}{shift}, gives each collar its elevation and slope and "
+            "the ground its hole stays below wherever it covers, the extent's terrain elsewhere: "
+            f"{terrain['basis']}"
+        )
+    return statements
+
+
 def methods(D: PackageDrawing) -> list[str]:
     """What the package draws and how, in the words of its Methods sheet."""
 
@@ -1116,7 +1178,7 @@ def methods(D: PackageDrawing) -> list[str]:
             " Programme holes are numbered by deviated hit fraction; the run's ids are kept in "
             "run_hole_id."
         )
-    statements = [designs, volume_method(S)]
+    statements = [designs, volume_method(S), *collar_methods(S)]
     if S.variant:
         statements.append(
             f"Targets and designs at {S.variant_label} from {S.design_root.name}; holes, geology, "

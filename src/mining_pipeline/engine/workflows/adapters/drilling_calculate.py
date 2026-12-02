@@ -67,6 +67,7 @@ OPERATION = ScientificOperation(
         "05_targets/Target_Regions.csv",
         "06_designs/Drill_Programme.csv",
         "06_designs/Design_Options.csv",
+        "06_designs/Collar_Sites.csv",
         "06_designs/Adaptive_Programme.json",
         "06_designs/Trench_Designs.csv",
         "06_designs/Trench_Grounds.csv",

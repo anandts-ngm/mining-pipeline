@@ -64,9 +64,7 @@ def target_model_test(ctx: Context, holes, blind, historical) -> dict[str, Any]:
     from mining_pipeline.core.drilling.contracts import TrajectorySearch
 
     found = held_out_holes(blind, historical)
-    search = TrajectorySearch(
-        **{k: v for k, v in ctx.spec.get("designs", {}).get("search", {}).items() if k != "basis"}
-    )
+    search = TrajectorySearch.declared(ctx.spec.get("designs", {}).get("search"))
     ids = [hole.hole_id for hole in found]
     order, basis = ids, ""
     if len(found) >= MINIMUM_HOLES:

@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 from shapely.geometry import box
 
+from mining_pipeline.core.drilling.collar_sites import Sites
 from mining_pipeline.core.drilling.contracts import Rig, TrajectorySearch
 from mining_pipeline.core.drilling.information import LoggingChannel, expected_information_gain
 from mining_pipeline.core.drilling.planning import (
@@ -874,6 +875,7 @@ def test_a_declared_hole_is_scored_as_the_same_searched_design_is(tmp_path):
         rigs=RIGS,
         search=search,
         channel=search.declared_channel(),
+        sites=Sites(terrain=_terrain),
         out=tmp_path,
     )
     assert table.status.tolist() == ["evaluated", "region not among this run's drill regions"]
@@ -894,6 +896,7 @@ def test_a_declared_hole_is_scored_as_the_same_searched_design_is(tmp_path):
             rigs=RIGS,
             search=search,
             channel=search.declared_channel(),
+            sites=Sites(terrain=_terrain),
             out=tmp_path,
         )
     with pytest.raises(ValueError, match="repeats"):
@@ -908,6 +911,7 @@ def test_a_declared_hole_is_scored_as_the_same_searched_design_is(tmp_path):
             rigs=RIGS,
             search=search,
             channel=search.declared_channel(),
+            sites=Sites(terrain=_terrain),
             out=tmp_path,
         )
 

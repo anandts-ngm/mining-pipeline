@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.engine.workflows.drill_adaptive import _finite
-from mining_pipeline.engine.workflows.drill_context import Context
+from mining_pipeline.engine.workflows.drill_context import Context, declared_sites
 
 __all__ = ["LAYER_FILE", "TRENCH_FILES", "retrench", "trench_programme"]
 
@@ -135,7 +135,7 @@ def trench_programme(
     channel = designs["channel"]
     save_trench_inputs(out / LAYER_FILE, layer, grounds, channel)
     return _design(
-        ctx, layer, grounds, channel, search, designs["boundary"], out,
+        ctx, layer, grounds, channel, search, designs["boundary"], designs["sites"], out,
         bodies=bodies_record if bodies_record["aimed_at"] else None,
     )  # fmt: skip
 
@@ -175,7 +175,7 @@ def retrench(ctx: Context) -> dict[str, Any]:
             "stage"
         )
     summary = _design(
-        ctx, layer, grounds, channel, search, _boundary(ctx), out,
+        ctx, layer, grounds, channel, search, _boundary(ctx), declared_sites(ctx), out,
         bodies={"grounds": trenched, "from": "the stored trench layer"} if trenched else None,
     )  # fmt: skip
     ctx.notes.append(
@@ -185,10 +185,11 @@ def retrench(ctx: Context) -> dict[str, Any]:
     return summary
 
 
-def _design(ctx: Context, layer, grounds, channel, search, boundary, out: Path, *,
+def _design(ctx: Context, layer, grounds, channel, search, boundary, sites, out: Path, *,
             bodies: dict[str, Any] | None = None) -> dict:  # fmt: skip
-    """Design the trenches of ``grounds`` and the shared anomalies, write them and return the
-    summary; ``bodies`` is the deposit-body tier's record, None where no body was aimed at."""
+    """Design the trenches of ``grounds`` and the shared anomalies on the run's ``sites`` (the
+    terrain they are dug on and any declared access), write them and return the summary;
+    ``bodies`` is the deposit-body tier's record, None where no body was aimed at."""
 
     from mining_pipeline.core.drilling.body_trenches import (
         BODY_TRENCH_FIELDS,
@@ -196,6 +197,7 @@ def _design(ctx: Context, layer, grounds, channel, search, boundary, out: Path, 
     )
     from mining_pipeline.core.drilling.contracts import TrajectorySearch
     from mining_pipeline.core.drilling.trench_design import (
+        ACCESS_REFUSALS,
         TRENCH_BASES,
         design_trenches,
         ground_columns,
@@ -219,14 +221,12 @@ def _design(ctx: Context, layer, grounds, channel, search, boundary, out: Path, 
     every = [*grounds, *shared]
     # The hole search's own settings, its defaults where the specification declares none, so a
     # trench counts a ground grown as its holes count it and reads on the run's information stream.
-    holes = TrajectorySearch(
-        **{k: v for k, v in ctx.spec["designs"]["search"].items() if k != "basis"}
-    )
+    holes = TrajectorySearch.declared(ctx.spec["designs"]["search"])
     dilation = int(holes.region_dilation_cells)
     table, records = design_trenches(
         layer,
         every,
-        terrain=ctx.terrain,
+        terrain=sites.terrain,
         boundary=boundary,
         search=search,
         dilation_cells=dilation,
@@ -235,9 +235,11 @@ def _design(ctx: Context, layer, grounds, channel, search, boundary, out: Path, 
         information_samples=int(holes.information_samples),
         measured=measured,
         traces=traces,
+        access=sites.access,
     )
     table.to_csv(out / TRENCH_FILES[0], index=False)
-    pd.DataFrame(records, columns=ground_columns(every)).to_csv(out / TRENCH_FILES[2], index=False)
+    columns = ground_columns(every, access=sites.access is not None)
+    pd.DataFrame(records, columns=columns).to_csv(out / TRENCH_FILES[2], index=False)
     files = [TRENCH_FILES[0], TRENCH_FILES[2], LAYER_FILE]
     stale = out / TRENCH_FILES[1]
     if stale.exists():
@@ -247,7 +249,13 @@ def _design(ctx: Context, layer, grounds, channel, search, boundary, out: Path, 
         files.append(TRENCH_FILES[1])
     programme = table[table.programme.astype(bool)] if len(table) else table
     if every:
-        ctx.notes.append(_note(programme, records, search))
+        ctx.notes.append(_note(programme, records, search, sites.access))
+    sited: dict[str, Any] = {}
+    if sites.access is not None:
+        refused = {key: int(sum(r[key] for r in records)) for key in ACCESS_REFUSALS}
+        sited["access"] = {**sites.access.record(), "lines_refused": refused}
+    if sites.site_terrain is not None:
+        sited["site_terrain"] = sites.site_terrain
     summary = {
         "programme": programme[
             [
@@ -283,6 +291,7 @@ def _design(ctx: Context, layer, grounds, channel, search, boundary, out: Path, 
         "method": METHOD + (BODY_TRENCH_METHOD if bodies is not None else ""),
         "files": files,
         **({"deposit_bodies": bodies} if bodies is not None else {}),
+        **sited,
     }
     summary = _finite(json.loads(json.dumps(summary, default=_plain)))
     _record(ctx, summary)
@@ -346,9 +355,10 @@ def _write_lines(table: pd.DataFrame, path: Path, epsg: int) -> None:
         )
 
 
-def _note(programme: pd.DataFrame, records: list[dict], search) -> str:
+def _note(programme: pd.DataFrame, records: list[dict], search, access=None) -> str:
     """The run's note on its trenches: each programme trench, and each ground left without one
-    with why, those considered and not proposed among them."""
+    with why, those considered and not proposed among them; where an access is declared, the
+    lines it refused."""
 
     from mining_pipeline.core.drilling.trench_design import CONSIDERED
 
@@ -382,4 +392,13 @@ def _note(programme: pd.DataFrame, records: list[dict], search) -> str:
         if record["status"] != "trenched"
     ]
     costs = "" if search.costs.declared else " No trench cost is declared (designs.trenches.costs)."
-    return "Trench designs (Trench_Designs.csv): " + "; ".join(parts) + "." + costs
+    sited = ""
+    if access is not None:
+        no_go = sum(int(record.get("in_no_go") or 0) for record in records)
+        far = sum(int(record.get("beyond_track") or 0) for record in records)
+        sited = (
+            f" Every trench lies {access.words()} (designs.search.access); the access refused "
+            f"{no_go} candidate lines crossing a no-go area and {far} lying farther from every "
+            "track."
+        )
+    return "Trench designs (Trench_Designs.csv): " + "; ".join(parts) + "." + costs + sited

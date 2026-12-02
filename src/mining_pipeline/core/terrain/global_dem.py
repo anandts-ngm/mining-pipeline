@@ -49,6 +49,13 @@ def _vertical_datum(value):
     return aliases.get(str(value).strip(), value)
 
 
+def canonical_vertical_datum(value) -> str:
+    """A vertical datum's one name (``EGM2008`` for EGM08 or EPSG:3855, ``EGM96`` for
+    EPSG:5773), else the value as given, trimmed, so two declarations can be compared."""
+
+    return str(_vertical_datum(str(value).strip()))
+
+
 def declared_vertical_datum(path: Path) -> str | None:
     """The vertical datum a terrain raster's source declaration states (``EGM2008`` for GEDTM30
     and Copernicus GLO-30), or ``None`` where it carries no declaration, so a product drawn on it

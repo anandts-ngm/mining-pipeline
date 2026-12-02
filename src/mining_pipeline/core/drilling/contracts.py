@@ -8,6 +8,11 @@ from dataclasses import dataclass, field
 
 from mining_pipeline.core.drilling.information import LoggingChannel, logging_channel
 
+#: The blocks of ``designs.search`` that declare where a collar or trench may stand
+#: (``collar_sites``): the access and the finer terrain sites stand on.
+SITE_DECLARATIONS = ("access", "site_terrain")
+_NOT_SETTINGS = frozenset({"basis", *SITE_DECLARATIONS})
+
 
 def is_file_safe_hole_id(value: object) -> bool:
     return (
@@ -139,6 +144,14 @@ class TrajectorySearch:
     # grid cell, so a forecast should depend little on its exact value.
     setout_sd_m: float = 2.0
     hole_id_prefix: str = "ZDH"
+
+    @classmethod
+    def declared(cls, block: dict | None) -> TrajectorySearch:
+        """The search a specification's ``designs.search`` declares, its defaults where it is
+        absent. Its ``basis`` and the site declarations (:data:`SITE_DECLARATIONS`, read by
+        ``collar_sites``) are not search settings."""
+
+        return cls(**{k: v for k, v in (block or {}).items() if k not in _NOT_SETTINGS})
 
     def declared_channel(self) -> LoggingChannel:
         """How a log is read under these settings before any drilled interval measures it."""
