@@ -1468,6 +1468,7 @@ def build_geological_model(
     logged_contacts=None,
     measured_orientations=None,
     structure=None,
+    requested_inputs: dict | None = None,
 ) -> GeologicalModel | None:
     """Build the model over ``extent_xy`` (xmin, ymin, xmax, ymax) and write every product.
 
@@ -1478,6 +1479,7 @@ def build_geological_model(
     ``measured_orientations`` (``structures.read_measurements``) replace assumed contact dips
     near them in every model, base and alternative alike, since they are data, not assumptions.
     ``structure`` (``structural_model.ModelStructure``) adds faults and folded bedding.
+    ``requested_inputs`` (``model_provenance.requested_inputs``) is sealed into the manifest.
     """
 
     import geopandas as gpd
@@ -1960,6 +1962,7 @@ def build_geological_model(
         "format_version": "1.3.0",
         "engine": "GemPy",
         "provenance": provenance,
+        **({} if requested_inputs is None else {"requested_inputs": requested_inputs}),
         "output_integrity": output_identity(
             [package, voxels, bedrock_path, *(path for _key, path in (*surfaces, *fault_surfaces))]
         ),

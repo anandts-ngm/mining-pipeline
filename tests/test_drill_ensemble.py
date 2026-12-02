@@ -136,17 +136,6 @@ def test_a_map_source_list_is_checked_before_it_is_read(declared, message):
     assert map_sources({"path": "a.gpkg"}, required={"path"}) == [{"path": "a.gpkg"}]
 
 
-def test_a_saved_ensemble_is_reused_only_for_the_ground_it_was_built_over():
-    from mining_pipeline.core.geology.drill_ensemble import built_elsewhere
-
-    manifest = {"extent": {"xmin": 500.0, "ymin": 500.0, "xmax": 3500.0, "ymax": 2500.0}}
-    same = (1000.0, 1000.0, 3000.0, 2000.0)
-    assert not built_elsewhere(manifest, same, margin_m=500.0, cell_m=50.0)
-    wider = (1000.0, -4000.0, 3000.0, 2000.0)
-    assert built_elsewhere(manifest, wider, margin_m=500.0, cell_m=50.0)
-    assert built_elsewhere({}, same, margin_m=500.0, cell_m=50.0)
-
-
 RULES = [{"name": "granite", "map_codes": ["γ"]}, {"name": "volcanic", "map_codes": ["D₁ul"]}]
 
 
@@ -177,6 +166,7 @@ def _two_scenario_ensemble(tmp_path, monkeypatch, holes, notes):
     block.cast_to_unstructured_grid().save(voxels)
     model = SimpleNamespace(
         voxels=voxels,
+        manifest_path=None,
         units=[SimpleNamespace(code="γ₂C₂b"), SimpleNamespace(code="D₁ul")],
         manifest={
             "scenarios": [{"field": "scenario_000", "id": 0}, {"field": "scenario_001", "id": 1}],

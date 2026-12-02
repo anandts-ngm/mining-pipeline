@@ -189,7 +189,8 @@ class ModelStructure:
         return written
 
     def identity(self) -> dict[str, Any]:
-        """What the model's structure depends on, for deciding whether a saved model is current."""
+        """What the model's structure depends on: part of the model's requested inputs
+        (``model_provenance.requested_inputs``), which decide whether a saved model is reused."""
 
         material = {
             "faults": [
@@ -426,16 +427,6 @@ def model_structure(spec, *, measured, resolve, epsg: int, terrain, extent, sett
         folds=folds,
         notes=notes,
     )
-
-
-def structure_unchanged(manifest: dict[str, Any], structure) -> bool:
-    """Whether a saved model was built with this structure; one built without any is current
-    while none is declared."""
-
-    recorded = manifest.get("structure")
-    if structure is None:
-        return recorded is None
-    return recorded is not None and recorded.get("identity") == structure.identity()
 
 
 def structure_summary(manifest: dict[str, Any]) -> dict[str, Any] | None:

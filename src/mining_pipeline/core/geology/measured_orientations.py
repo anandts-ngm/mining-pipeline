@@ -27,7 +27,6 @@ __all__ = [
     "MEASURED",
     "MEASURED_KEY_COLUMNS",
     "measured_identity",
-    "measured_unchanged",
     "orientation_record",
     "replace_assumed",
 ]
@@ -143,14 +142,3 @@ def measured_identity(measured, settings) -> dict[str, Any]:
         "types": list(settings.measured_orientation_types),
         "intrusive_types": list(settings.measured_intrusive_types),
     }
-
-
-def measured_unchanged(manifest: dict[str, Any], measured, settings) -> bool:
-    """Whether a saved model was built on these measured attitudes and settings. A model built
-    without any is current while none is supplied, whatever its manifest predates."""
-
-    recorded = manifest.get("measured_orientations", {})
-    if measured is None or not len(measured):
-        return recorded.get("supplied", 0) == 0
-    current = measured_identity(measured, settings)
-    return all(recorded.get(name) == value for name, value in current.items())

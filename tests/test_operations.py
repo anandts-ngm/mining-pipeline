@@ -210,27 +210,44 @@ def test_a_trenches_run_takes_the_previous_runs_stages_but_its_variants(project,
     assert result.facts["copied_input_files"] == 3
 
 
-def test_geology_reuse_reads_only_a_verified_copy_of_the_previous_run(project, monkeypatch):
+def _sealed_geology_run(monkeypatch, cfg, register, work, run_id="prior-geology"):
+    """A sealed run whose phase 11 holds a geology stage folder, as a drill calculation leaves
+    it; the literal operation stands in for the calculation only while the run is made."""
+
+    from mining_pipeline.engine.run_context import PhaseResult
+    from mining_pipeline.pipeline import run_pipeline
+    from tests.helpers.runs import LITERAL_WORKFLOW, literal_operation
+
+    def write(operation, ctx):
+        science = ctx.phase_dir(operation.id) / "scientific"
+        (science / "02_geology").mkdir(parents=True)
+        (science / "02_geology" / "Geology_Ensemble.bin").write_bytes(b"frozen ensemble")
+        (science / "Targeting_Run.json").write_text("{}")
+        outputs = sorted(path for path in science.rglob("*") if path.is_file())
+        return PhaseResult(operation.id, outputs=outputs)
+
+    with monkeypatch.context() as patch:
+        spec = literal_operation(patch, work, write, phase_id="11", name="prior-geology")
+        run_pipeline(cfg, register, workflow=LITERAL_WORKFLOW, spec=spec, run_id=run_id)
+    return cfg.runs_root / run_id
+
+
+def test_geology_reuse_reads_only_a_verified_copy_of_a_sealed_run(project, monkeypatch):
     from mining_pipeline.engine.workflows import drill_calculation, drill_targeting
 
     cfg, register, work = project
-    previous = work / "previous-targeting"
-    geology = previous / "02_geology"
-    geology.mkdir(parents=True)
-    ensemble = geology / "Geology_Ensemble.bin"
-    ensemble.write_bytes(b"frozen geological ensemble")
-    (geology / "Delivery_Manifest.json").write_text(
-        json.dumps({"files": [{"path": ensemble.name, "sha256": sha256_file(ensemble)}]})
-    )
-    (previous / "Targeting_Run.json").write_text("{}")
+    run = _sealed_geology_run(monkeypatch, cfg, register, work)
+    ensemble = run / "phases" / "11" / "scientific" / "02_geology" / "Geology_Ensemble.bin"
     native = work / "design.json"
     native.write_text("{}")
-    before = {path: path.read_bytes() for path in previous.rglob("*") if path.is_file()}
+    before = {path: path.read_bytes() for path in run.rglob("*") if path.is_file()}
 
-    def execute(spec, output, *, reuse, seed):
+    def execute(spec, output, *, reuse, reused_from, seed):
         assert reuse == ("geology",) and seed == 7
+        # The geology summary keeps the record of the sealed run the models came from.
+        assert reused_from["run_id"] == "prior-geology" and reused_from["phase_id"] == "11"
         copied = output / "02_geology" / ensemble.name
-        assert copied != ensemble and copied.read_bytes() == b"frozen geological ensemble"
+        assert copied != ensemble and copied.read_bytes() == b"frozen ensemble"
         assert not (output / "Targeting_Run.json").exists()
         (output / "Targeting_Run.json").write_text(json.dumps({"designs": 1}))
         return {"designs": 1}
@@ -242,7 +259,7 @@ def test_geology_reuse_reads_only_a_verified_copy_of_the_previous_run(project, m
         "drilling.calculate",
         {
             "source_spec": native.name,
-            "inputs": {"previous": str(previous)},
+            "inputs": {"previous": "prior-geology"},
             "parameters": {"seed": 7},
         },
         cfg,
@@ -251,12 +268,33 @@ def test_geology_reuse_reads_only_a_verified_copy_of_the_previous_run(project, m
     assert ensemble in {item.path for item in operation.input_candidates()}
     result = operation.run(_context(cfg, register, operation))
     assert result.facts["copied_input_files"] == 1
-    assert {path: path.read_bytes() for path in previous.rglob("*") if path.is_file()} == before
-    ensemble.write_bytes(b"externally changed ensemble")
-    second = _context(cfg, register, operation)
-    second.run_id = "checksum-failure"
-    with pytest.raises(ValueError, match="checksum mismatch"):
-        operation.run(second)
+    # The facts name the run, which keeps it from runs prune while this run is kept.
+    assert result.facts["sealed_run_inputs"]["previous"]["run_id"] == "prior-geology"
+    assert {path: path.read_bytes() for path in run.rglob("*") if path.is_file()} == before
+
+
+def test_geology_is_reused_only_from_a_sealed_run_given_as_previous(project, monkeypatch):
+    from mining_pipeline.engine.workflows import drill_calculation, drill_targeting
+
+    cfg, register, work = project
+    previous = work / "previous-targeting"
+    (previous / "02_geology").mkdir(parents=True)
+    (previous / "02_geology" / "Geology_Ensemble.bin").write_bytes(b"unsealed ensemble")
+    native = work / "design.json"
+    native.write_text("{}")
+    monkeypatch.setattr(drill_calculation, "execute", lambda *_, **__: pytest.fail("ran"))
+    monkeypatch.setattr(drill_targeting, "source_paths", lambda spec, base: [])
+
+    def run(document):
+        operation = _invocation(work, "drilling.calculate", document, cfg, register)
+        return operation.run(_context(cfg, register, operation))
+
+    with pytest.raises(ValueError, match="which is no sealed run"):
+        run({"source_spec": native.name, "inputs": {"previous": str(previous)}})
+    # Reuse is declared by previous alone, never by a parameter that could name any run.
+    for parameters in ({"reuse": ["geology"]}, {"reused_from": {"run_id": "elsewhere"}}):
+        with pytest.raises(ValueError, match="is not a parameter"):
+            run({"source_spec": native.name, "parameters": parameters})
 
 
 def test_a_package_binds_the_run_it_draws_and_the_models_its_specification_names(

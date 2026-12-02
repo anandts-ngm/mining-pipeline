@@ -225,58 +225,68 @@ def prepare_holes(ctx: Context) -> HoleEvidence:
 # --------------------------------------------------------------------------- stage 2: geology
 
 
-def geology_ensemble(ctx: Context, holes: HoleEvidence, *, reuse: bool = False) -> dict[str, Any]:
+def geology_ensemble(
+    ctx: Context,
+    holes: HoleEvidence,
+    *,
+    reuse: bool = False,
+    reused_from: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Jointly sampled geological models, their loggable classes and their weights by the drill
     logs and, where the specification declares ``geology.magnetic_likelihood``, by the magnetic
-    readings."""
+    readings.
+
+    With ``reuse`` the geological models already in the stage folder, copied there from the
+    sealed run ``reused_from`` names, stand in for the build where they are the ones this run
+    would build (``drill_ensemble.saved_model``); otherwise the run is refused with what
+    differs. The summary and the notes say which run's models were reused.
+    """
 
     from functools import partial
 
+    from mining_pipeline.core.geology.drill_ensemble import ModelNotReusable
     from mining_pipeline.core.geology.drill_ensemble import geology_ensemble as ensemble
     from mining_pipeline.core.geology.magnetic_likelihood import magnetic_likelihood
 
     assert ctx.grid is not None
     out = ctx.stage("02_geology")
     block = ctx.spec["geology"].get("magnetic_likelihood")
-    geology = ensemble(
-        ctx.spec["geology"],
-        holes,
-        ctx.grid,
-        terrain=ctx.terrain,
-        epsg=int(ctx.spec["epsg"]),
-        out=out,
-        resolve=ctx.path,
-        notes=ctx.notes,
-        rng=ctx.rng,
-        blind_holes=ctx.spec.get("holdout", {}).get("blind_holes", ()),
-        vertical_datum=str(ctx.spec.get("vertical_datum", "unrecorded")),
-        reuse=reuse,
-        magnetic=None if block is None else partial(magnetic_likelihood, block, resolve=ctx.path),
-    )
+    source = " saved" if reused_from is None else f" of run {reused_from['run_id']}"
+    try:
+        geology = ensemble(
+            ctx.spec["geology"],
+            holes,
+            ctx.grid,
+            terrain=ctx.terrain,
+            epsg=int(ctx.spec["epsg"]),
+            out=out,
+            resolve=ctx.path,
+            notes=ctx.notes,
+            rng=ctx.rng,
+            blind_holes=ctx.spec.get("holdout", {}).get("blind_holes", ()),
+            vertical_datum=str(ctx.spec.get("vertical_datum", "unrecorded")),
+            reuse=reuse,
+            magnetic=None
+            if block is None
+            else partial(magnetic_likelihood, block, resolve=ctx.path),
+            terrain_source=ctx.path(ctx.spec["terrain"]),
+        )
+    except ModelNotReusable as exc:
+        raise ValueError(
+            f"the geological models{source} cannot be reused: {exc}. Without previous the "
+            "geology stage builds them again."
+        ) from exc
+    record = geology["summary"]["geological_model"]
+    if reuse:
+        record["reused_from"] = reused_from
+        ctx.notes.append(
+            f"Geology: the geological models{source} were reused, since they record exactly the "
+            "inputs, code and software this run would build them from (requested inputs "
+            f"{record['requested_inputs_fingerprint'][:12]}); the drill-log and magnetic "
+            "weights, the classes on the grid and the tables were computed in this run."
+        )
     _json(out / "Geology_Summary.json", geology["summary"])
     return geology
-
-
-def load_geology(ctx: Context) -> dict[str, Any]:
-    """The geology ensemble a previous stage wrote, without rebuilding the models."""
-
-    folder = ctx.output / "02_geology"
-    saved = np.load(folder / "Geology_Classes.npz")
-    summary = json.loads((folder / "Geology_Summary.json").read_text(encoding="utf-8"))
-    faults = folder / "Geology_Faults.csv"
-    return {
-        "faults": pd.read_csv(faults) if faults.is_file() else None,
-        "fields": list(pd.read_csv(folder / "Geology_Scenario_Weights.csv")["field"]),
-        "classes": saved["classes"],
-        "weights": saved["weights"],
-        "log_likelihood": saved.get("log_likelihood"),
-        "magnetic_log_likelihood": saved.get("magnetic_log_likelihood"),
-        "weighting_applied": bool(saved["weighting_applied"])
-        if "weighting_applied" in saved
-        else True,
-        "holes": [str(h) for h in saved["holes"]] if "holes" in saved else [],
-        "summary": summary,
-    }
 
 
 # --------------------------------------------------------------------------- stage 3: geophysics

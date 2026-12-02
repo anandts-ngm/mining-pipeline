@@ -25,6 +25,7 @@ from mining_pipeline.core.drilling.positions import position_draws
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
 __all__ = [
+    "ModelNotReusable",
     "VoxelUnits",
     "geology_ensemble",
     "logged_unit_contacts",
@@ -32,6 +33,7 @@ __all__ = [
     "map_reach",
     "map_sources",
     "model_drill_logs",
+    "saved_model",
     "supported_extent",
 ]
 
@@ -268,40 +270,12 @@ def beyond_map(geology, points, reach_m) -> np.ndarray:
     return ~shapely.contains_xy(mapped, xy[:, 0], xy[:, 1])
 
 
-def built_elsewhere(manifest, extent, *, margin_m: float, cell_m: float) -> bool:
-    """Whether a saved ensemble covers other ground than ``extent`` plus its margin.
-
-    A saved model is reused only for the ground it was built over, however well its contacts
-    match; a difference of more than one model cell on any side means another extent.
-    """
-
-    built = manifest.get("extent", {})
-    wanted = {
-        "xmin": extent[0] - margin_m,
-        "ymin": extent[1] - margin_m,
-        "xmax": extent[2] + margin_m,
-        "ymax": extent[3] + margin_m,
-    }
-    return any(abs(float(built.get(key, np.inf)) - value) > cell_m for key, value in wanted.items())
-
-
 class _Historical:
     """The collars and logs the geological model reads to pin its cover."""
 
     def __init__(self, collars, lithology):
         self.collars = collars
         self.lithology = lithology
-
-
-def _blind_holes_of(folder: Path) -> list[str] | None:
-    """The blind holes a saved ensemble left out of its pins, or ``None`` if it did not say."""
-
-    import json
-
-    summary = folder / "Geology_Summary.json"
-    if not summary.is_file():
-        return None
-    return json.loads(summary.read_text(encoding="utf-8")).get("blind_holes")
 
 
 def model_drill_logs(
@@ -351,41 +325,78 @@ def measured_structures(declaration, *, resolve: Callable[[Any], Path], epsg: in
     return structures.read_measurements(structures.load(path), path.parent, epsg).frame
 
 
-def _saved_model_current(
-    model, out: Path, *, blind, unit_contacts, extent, settings, measured, structure
-) -> bool:
-    """Whether a saved model may be reused: built over this extent, with this scenario count,
-    on exactly the logged contacts its own units can take from today's logs, the same measured
-    attitudes and structure, and with the same holes left out as blind."""
+class ModelNotReusable(ValueError):
+    """A saved geological model was declared for reuse but is not the one this run would build."""
 
-    from mining_pipeline.core.geology import measured_orientations
-    from mining_pipeline.core.geology.structural_model import structure_unchanged
 
-    # A saved model's cover was pinned by every hole except its own run's blind holes, so it is
-    # reused only where the same holes are blind. A model that records none was pinned by every
-    # hole.
-    if (_blind_holes_of(out) or []) != sorted(blind):
-        return False
-    modelled = {unit.code for unit in model.units}
-    assignable = (
-        0
-        if unit_contacts is None or not len(unit_contacts)
-        else int(
-            (
-                unit_contacts.upper.isin(modelled)
-                & unit_contacts.lower.isin(modelled)
-                & (unit_contacts.upper != unit_contacts.lower)
-            ).sum()
+def saved_model(out: Path, prefix: str, request: dict[str, Any]):
+    """The geological model saved in ``out``, taken only where it is the one ``request`` builds.
+
+    Its files must still have the bytes its sealed manifest records
+    (``geological_model.load_geological_model``), and the requested inputs it records must equal
+    ``request`` part for part (``model_provenance.requested_input_differences``): the map, the
+    extent, the settings, the terrain raster, the pinning logs and the blind holes, the logged
+    contacts, the measured attitudes, the structure, the code and the software. Anything else
+    raises :class:`ModelNotReusable` naming what differs. The other files in ``out`` are then
+    removed, since the tables beside a saved model were made by its own run and this stage
+    writes its own.
+    """
+
+    from mining_pipeline.core.geology import geological_model as gm
+    from mining_pipeline.core.geology.model_provenance import (
+        VERIFIED_MANIFEST_STATUSES,
+        bundle_files,
+        requested_input_differences,
+    )
+
+    if request["parts"]["terrain"] is None:
+        raise ModelNotReusable(
+            "this run reads its terrain from no file, so the terrain a saved model was built on "
+            "cannot be compared with it"
         )
-    )
-    return not (
-        built_elsewhere(model.manifest, extent, margin_m=settings.margin_m, cell_m=settings.cell_m)
-        or model.manifest.get("scenario_design", {}).get("samples_requested")
-        != settings.scenario_samples
-        or model.manifest.get("logged_bedrock_contacts", {}).get("points", 0) != assignable
-        or not measured_orientations.measured_unchanged(model.manifest, measured, settings)
-        or not structure_unchanged(model.manifest, structure)
-    )
+    try:
+        model = gm.load_geological_model(out, prefix)
+    except ValueError as exc:
+        raise ModelNotReusable(f"their files no longer match their sealed manifest: {exc}") from exc
+    if model is None or model.voxels is None:
+        raise ModelNotReusable(
+            f"there is no geological model {prefix}{gm.GEOMODEL_SUFFIX} in {out}"
+        )
+    differences = requested_input_differences(model.manifest.get("requested_inputs"), request)
+    if differences:
+        raise ModelNotReusable(
+            "they were built from other inputs than this run's: " + "; ".join(differences)
+        )
+    if model.manifest["reuse_verification"] not in VERIFIED_MANIFEST_STATUSES:
+        raise ModelNotReusable(f"their manifest is {model.manifest['reuse_verification']}")
+    keep = {f"{prefix}{gm.GEOMODEL_SUFFIX}.json", *bundle_files(model.manifest)}
+    for path in sorted(out.iterdir()):
+        if path.is_file() and path.name not in keep:
+            path.unlink()
+    return model
+
+
+def _model_record(model, request: dict[str, Any], *, reused: bool) -> dict[str, Any]:
+    """What ``Geology_Summary.json`` records of the geological models: whether they were built
+    here or reused, the fingerprint of what they were built from with each part's hash, and the
+    hashes of their files."""
+
+    from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
+
+    path = model.manifest_path
+    return {
+        "reused": reused,
+        "requested_inputs_fingerprint": request["fingerprint"],
+        "requested_inputs": {name: sha256_value(part) for name, part in request["parts"].items()},
+        "manifest": None
+        if path is None
+        else {"file": path.name, "bytes": path.stat().st_size, "sha256": sha256_file(path)},
+        "files": model.manifest.get("output_integrity", []),
+        "basis": "A saved model is reused only where it records exactly the requested inputs "
+        "this run would build it from (the map, extent, settings, terrain raster, pinning logs, "
+        "blind holes, logged contacts, measured attitudes, structure, code and software); the "
+        "weights, the classes on the grid and the tables are computed in this run either way.",
+    }
 
 
 @dataclass(frozen=True)
@@ -597,6 +608,85 @@ def _magnetic_summary(magnetic: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
+def _geological_models(
+    spec: dict[str, Any],
+    holes: HoleEvidence,
+    geology,
+    model_extent,
+    *,
+    terrain,
+    terrain_source: Path | None,
+    epsg: int,
+    out: Path,
+    resolve: Callable[[Any], Path],
+    blind: set[str],
+    vertical_datum: str,
+    reuse: bool,
+):
+    """The ensemble's geological models over ``model_extent``, built or, with ``reuse``, the
+    saved ones that are the same (:func:`saved_model`); with the logged contacts and the
+    structure they were built on and the summary's record of them (:func:`_model_record`)."""
+
+    from mining_pipeline.core.geology import geological_model as gm
+    from mining_pipeline.core.geology.model_provenance import requested_inputs, terrain_identity
+    from mining_pipeline.core.geology.structural_model import model_structure
+
+    prefix = str(spec.get("model_prefix", "Model"))
+    settings = gm.ModelSettings(
+        **{key: value for key, value in spec["model_settings"].items() if key != "basis"}
+    )
+    contacts = logged_unit_contacts(
+        spec.get("logged_contacts"), holes, geology, holes.rules, terrain=terrain, blind_holes=blind
+    )
+    measured = measured_structures(spec.get("structures"), resolve=resolve, epsg=epsg)
+    structure = model_structure(
+        spec,
+        measured=measured,
+        resolve=resolve,
+        epsg=epsg,
+        terrain=terrain,
+        extent=model_extent,
+        settings=settings,
+    )
+    historical = model_drill_logs(holes, terrain=terrain, epsg=epsg, exclude=blind)
+    request = requested_inputs(
+        geology=geology,
+        extent_xy=model_extent,
+        settings=settings,
+        prefix=prefix,
+        target_epsg=epsg,
+        vertical_datum=vertical_datum,
+        terrain=None if terrain_source is None else terrain_identity(terrain_source),
+        historical=historical,
+        blind_holes=blind,
+        logged_contacts=contacts,
+        measured_orientations=measured,
+        structure=structure,
+    )
+    model = saved_model(out, prefix, request) if reuse else None
+    if contacts is not None:
+        contacts.to_csv(out / "Geology_Logged_Contacts.csv", index=False)
+    if model is None:
+        model = gm.build_geological_model(
+            geology,
+            out,
+            data_prefix=prefix,
+            target_epsg=epsg,
+            extent_xy=model_extent,
+            terrain_of=terrain,
+            historical=historical,
+            settings=settings,
+            vertical_datum=vertical_datum,
+            logged_contacts=contacts,
+            measured_orientations=measured,
+            structure=structure,
+            requested_inputs=request,
+        )
+    if model is None or model.voxels is None:
+        raise ValueError("the geological model could not be built from the map")
+    return model, contacts, structure, _model_record(model, request, reused=reuse)
+
+
 def geology_ensemble(
     spec: dict[str, Any],
     holes: HoleEvidence,
@@ -612,19 +702,21 @@ def geology_ensemble(
     vertical_datum: str = "unrecorded",
     reuse: bool = False,
     magnetic: Callable[..., dict[str, Any]] | None = None,
+    terrain_source: Path | None = None,
 ) -> dict[str, Any]:
     """Jointly sampled geological models, their loggable classes and their weights.
 
-    ``spec`` is the ``geology`` block; the models and their tables are written to ``out``. A
-    saved ensemble there is reused only when it was conditioned on exactly the contacts its own
-    units can take from today's logs and sampled with today's scenario count. ``magnetic`` is
-    ``magnetic_likelihood.magnetic_likelihood`` with the specification's block bound, given by
+    ``spec`` is the ``geology`` block; the models and their tables are written to ``out``.
+    ``terrain_source`` is the raster ``terrain`` reads. With ``reuse`` the models saved in
+    ``out`` stand in for a build only where they are the ones this call would build
+    (:func:`saved_model`); otherwise :class:`ModelNotReusable` is raised, never a silent
+    rebuild. The weights, the classes and the tables are computed here either way. ``magnetic``
+    is ``magnetic_likelihood.magnetic_likelihood`` with the specification's block bound, given by
     the caller: the magnetic operators' configuration reads this module's map sources.
     """
 
     import pyvista as pv
 
-    from mining_pipeline.core.geology import geological_model as gm
     from mining_pipeline.core.geology.scenario_weighting import (
         OUTSIDE,
         LoggedClasses,
@@ -633,20 +725,12 @@ def geology_ensemble(
         leave_one_hole_out,
         posterior_weights,
     )
-    from mining_pipeline.core.geology.structural_model import (
-        fault_draws,
-        model_structure,
-        structure_summary,
-    )
+    from mining_pipeline.core.geology.structural_model import fault_draws, structure_summary
 
     rules = holes.rules
     blind = set(blind_holes)
-    prefix = str(spec.get("model_prefix", "Model"))
     x0, y0, _ = grid.origin
     extent = (x0, y0, x0 + grid.shape[0] * grid.cell, y0 + grid.shape[1] * grid.cell)
-    settings = gm.ModelSettings(
-        **{key: value for key, value in spec["model_settings"].items() if key != "basis"}
-    )
     geology = map_frame(
         spec["map"],
         (extent[0] - 2000, extent[1] - 2000, extent[2] + 2000, extent[3] + 2000),
@@ -655,52 +739,21 @@ def geology_ensemble(
         notes=notes,
     )
     reach = map_reach(geology)
-    model_extent = supported_extent(geology, extent)
     logs = holes.classes.rename(columns={"text": "description"})
-    unit_contacts = logged_unit_contacts(
-        spec.get("logged_contacts"), holes, geology, rules, terrain=terrain, blind_holes=blind
-    )
-    if unit_contacts is not None:
-        unit_contacts.to_csv(out / "Geology_Logged_Contacts.csv", index=False)
-    measured = measured_structures(spec.get("structures"), resolve=resolve, epsg=int(epsg))
-    structure = model_structure(
+    model, unit_contacts, structure, model_record = _geological_models(
         spec,
-        measured=measured,
-        resolve=resolve,
-        epsg=int(epsg),
+        holes,
+        geology,
+        supported_extent(geology, extent),
         terrain=terrain,
-        extent=model_extent,
-        settings=settings,
-    )
-    model = gm.load_geological_model(out, prefix) if reuse else None
-    if model is not None and not _saved_model_current(
-        model,
-        out,
+        terrain_source=terrain_source,
+        epsg=int(epsg),
+        out=out,
+        resolve=resolve,
         blind=blind,
-        unit_contacts=unit_contacts,
-        extent=model_extent,
-        settings=settings,
-        measured=measured,
-        structure=structure,
-    ):
-        model = None
-    if model is None:
-        model = gm.build_geological_model(
-            geology,
-            out,
-            data_prefix=prefix,
-            target_epsg=int(epsg),
-            extent_xy=model_extent,
-            terrain_of=terrain,
-            historical=model_drill_logs(holes, terrain=terrain, epsg=int(epsg), exclude=blind),
-            settings=settings,
-            vertical_datum=vertical_datum,
-            logged_contacts=unit_contacts,
-            measured_orientations=measured,
-            structure=structure,
-        )
-    if model is None or model.voxels is None:
-        raise ValueError("the geological model could not be built from the map")
+        vertical_datum=vertical_datum,
+        reuse=reuse,
+    )
     faults = fault_draws(model.manifest)
     if structure is not None:
         faults.to_csv(out / "Geology_Faults.csv", index=False)
@@ -880,6 +933,7 @@ def geology_ensemble(
             for unit, c in zip(model.units, unit_class, strict=True)
         },
         "model_manifest": str(model.voxels),
+        "geological_model": model_record,
         "blind_holes": sorted(blind),
         # Only a model built with structure records it, so other summaries stay as they were.
         **({} if structure is None else {"structure": structure_summary(model.manifest)}),
