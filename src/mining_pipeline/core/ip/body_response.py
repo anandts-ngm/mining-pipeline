@@ -23,7 +23,7 @@ from typing import Any
 
 import numpy as np
 
-__all__ = ["LineSensitivity", "cube_responses", "line_sensitivity"]
+__all__ = ["LineSensitivity", "cube_responses", "line_sensitivity", "section_files"]
 
 #: Gauss-Legendre nodes for the integral across the line, after ``y = depth * tan(t)`` maps
 #: the kernel's own width onto a fixed interval.
@@ -79,6 +79,18 @@ def section_ground(cells, stations) -> np.ndarray:
     return np.c_[knots, fitted]
 
 
+def section_files(model_path) -> tuple[Path, Path, Path]:
+    """The files :func:`line_sensitivity` reads for the section at ``model_path``: its model, the
+    readings it fitted and its run's record."""
+
+    model_path = Path(model_path)
+    return (
+        model_path,
+        Path(str(model_path).replace("_Model_v01.parquet", "_Data_v01.parquet")),
+        Path(str(model_path).replace("_Model_v01.parquet", "_Metadata_v01.json")),
+    )
+
+
 def line_sensitivity(model_path) -> LineSensitivity:
     """Rebuild a stored section's mesh and readings and compute their IP sensitivity."""
 
@@ -92,14 +104,10 @@ def line_sensitivity(model_path) -> LineSensitivity:
     from .linear_solver import select_solver
     from .simulations import simulation_classes
 
-    model_path = Path(model_path)
+    model_path, data_path, metadata_path = section_files(model_path)
     cells = pd.read_parquet(model_path)
-    frame = pd.read_parquet(
-        Path(str(model_path).replace("_Model_v01.parquet", "_Data_v01.parquet"))
-    )
-    meta = json.loads(
-        Path(str(model_path).replace("_Model_v01.parquet", "_Metadata_v01.json")).read_text("utf-8")
-    )
+    frame = pd.read_parquet(data_path)
+    meta = json.loads(metadata_path.read_text("utf-8"))
     known = {item.name for item in fields(InversionSettings)}
     settings = section_settings({k: v for k, v in meta["settings"].items() if k in known})
     stations = [record["station_m"] for record in meta.get("stations", [])] or np.unique(

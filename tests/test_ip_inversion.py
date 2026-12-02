@@ -612,3 +612,53 @@ def test_a_stored_section_is_put_back_on_its_mesh_with_the_sensitivity_its_fit_u
     endless = cube_responses(line, rows[:1], size_m=1e7, offsets_m=[0.0])[0]
     compact = cube_responses(line, rows[:1], size_m=40.0, offsets_m=[0.0])[0]
     assert np.abs(compact).max() < np.abs(endless).max()
+
+
+def test_a_line_read_farther_out_tests_only_the_new_offsets_and_matches_a_new_test(
+    inverted, monkeypatch
+):
+    """A sensitivity variant that reads a section out to a farther lateral limit keeps the run's
+    REML fit and the run's offsets, tests only the new offsets, and gets the numbers a test
+    made from nothing gets, bit for bit."""
+
+    from mining_pipeline.core.interpretation import body_detection
+    from mining_pipeline.core.interpretation.body_test_cache import BodyTestCache
+    from mining_pipeline.core.interpretation.body_tests import ip_line_test
+    from mining_pipeline.core.ip import body_response
+
+    result, _out, _stations = inverted
+    (model_path,) = (p for p in result.outputs if p.name.endswith("_Model_v01.parquet"))
+    fits, asked = [], []
+    covariance, responses = body_detection._covariance, body_response.cube_responses
+
+    def counted(*args, **kwargs):
+        fits.append(1)
+        return covariance(*args, **kwargs)
+
+    def recorded(line, rows, *, size_m, offsets_m):
+        asked.append(np.asarray(offsets_m).tolist())
+        return responses(line, rows, size_m=size_m, offsets_m=offsets_m)
+
+    monkeypatch.setattr(body_detection, "_covariance", counted)
+    monkeypatch.setattr(body_response, "cube_responses", recorded)
+    body_test = {"body_size_m": 40.0}
+    # The offsets ip_section_members tests out to 50 m and to 100 m across a line.
+    near, far = np.arange(0.0, 60.0, 20.0), np.arange(0.0, 110.0, 20.0)
+    cache = BodyTestCache()
+    run = ip_line_test(str(model_path), body_test, near, cache)
+    variant = ip_line_test(str(model_path), body_test, far, cache)
+    assert len(fits) == 1 and asked == [[0.0, 20.0, 40.0], [60.0, 80.0, 100.0]]
+    assert cache.counts["background covariance"] == {"computed": 1, "reused": 1}
+    again = ip_line_test(str(model_path), body_test, near, cache)
+    assert len(fits) == 1 and len(asked) == 2
+    fresh = ip_line_test(str(model_path), body_test, far, BodyTestCache())
+    assert len(fits) == 2
+    for key in ("estimate", "information"):
+        assert np.array_equal(variant[key], fresh[key])
+        assert np.array_equal(run[key], fresh[key][:3]) and np.array_equal(run[key], again[key])
+    assert variant["record"] == fresh["record"]
+    assert run["record"] == {**fresh["record"], "offsets_m": [0.0, 20.0, 40.0]}
+    # Another cube is another test, of every offset; the readings' fit still serves it.
+    other = ip_line_test(str(model_path), {"body_size_m": 30.0}, near, cache)
+    assert len(fits) == 2 and asked[-1] == [0.0, 20.0, 40.0]
+    assert not np.array_equal(other["estimate"], run["estimate"])

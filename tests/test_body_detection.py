@@ -68,6 +68,70 @@ def test_a_large_block_is_tested_on_an_even_share_of_its_readings():
         thinned.estimates(signature[:200, None])
 
 
+def test_a_kept_fit_gives_the_background_a_new_fit_gives_and_other_readings_fit_anew(
+    monkeypatch,
+):
+    from mining_pipeline.core.interpretation import body_detection
+    from mining_pipeline.core.interpretation.body_test_cache import BodyTestCache
+
+    fits = []
+    covariance = body_detection._covariance
+
+    def counted(*args, **kwargs):
+        fits.append(1)
+        return covariance(*args, **kwargs)
+
+    monkeypatch.setattr(body_detection, "_covariance", counted)
+    x, observed, signature = _readings(80.0)
+    trend = np.column_stack([np.ones_like(x), x / 1000.0])
+    cache = BodyTestCache()
+    first = fit_background(x[:, None], observed, np.ones_like(x), trend, cache=cache)
+    # The same readings tested on fewer of them reuse the fit; the fit is the whole of it.
+    kept = fit_background(
+        x[:, None], observed, np.ones_like(x), trend, test_readings=200, cache=cache
+    )
+    alone = fit_background(x[:, None], observed, np.ones_like(x), trend, test_readings=200)
+    assert len(fits) == 2 and cache.counts["background covariance"] == {"computed": 1, "reused": 1}
+    assert kept.record() == alone.record()
+    for name in ("rows", "factor", "trend", "residual"):
+        assert np.array_equal(getattr(kept, name), getattr(alone, name))
+    assert np.array_equal(
+        kept.estimates(signature[:, None])[0], alone.estimates(signature[:, None])[0]
+    )
+    assert first.record()["tested_readings"] == 400
+    # One reading changed is other readings: fitted again.
+    changed = observed.copy()
+    changed[7] += 1e-9
+    fit_background(x[:, None], changed, np.ones_like(x), trend, cache=cache)
+    assert len(fits) == 3
+
+
+def test_a_body_test_cache_drops_its_least_recently_used_results_past_its_limit():
+    from mining_pipeline.core.interpretation.body_test_cache import BodyTestCache, digest
+
+    cache = BodyTestCache(limit_bytes=3 * 8000)
+    made = []
+
+    def make(name):
+        def build():
+            made.append(name)
+            return {"estimate": np.zeros(1000)}
+
+        return build
+
+    for name in "abc":
+        cache.remember(("ip line offset", name), make(name))
+    cache.remember(("ip line offset", "a"), make("a"))
+    # Over the limit, the least recently used ("b") goes; a dropped result is made again.
+    cache.remember(("ip line offset", "d"), make("d"))
+    cache.remember(("ip line offset", "a"), make("a"))
+    cache.remember(("ip line offset", "b"), make("b"))
+    assert made == ["a", "b", "c", "d", "b"]
+    assert cache.counts == {"ip line offset": {"computed": 5, "reused": 2}}
+    assert digest(np.zeros(2), 1.0) != digest(np.zeros(2, dtype=np.float32), 1.0)
+    assert digest(np.zeros(2), 1.0) != digest(np.zeros((2, 1)), 1.0)
+
+
 def test_readings_without_the_body_rule_it_out_and_unseen_ground_commits_nothing():
     x, observed, signature = _readings(0.0)
     background = fit_background(
@@ -361,12 +425,20 @@ def test_a_cube_longer_than_the_line_sees_is_the_sections_own_strip():
     assert np.all(cubes[1] < cubes[0]) and np.all(cubes[2] < cubes[1])
 
 
-def test_a_cached_magnetic_block_test_is_not_reused_for_another_grids_cells(monkeypatch):
+def test_a_kept_magnetic_block_test_is_reused_only_for_the_same_cells_and_readings(
+    monkeypatch, tmp_path
+):
     from types import SimpleNamespace
 
-    from mining_pipeline.core.interpretation import body_detection, geophysical_members
+    from mining_pipeline.core.interpretation import body_detection, body_tests
+    from mining_pipeline.core.interpretation.body_test_cache import BodyTestCache
     from mining_pipeline.core.magnetics import body_response
 
+    model = tmp_path / "BLOCK" / "BLOCK_Scalar_Model_v01.vtu"
+    model.parent.mkdir()
+    readings_file, record_file = body_response.block_files(model, "scalar")
+    readings_file.write_bytes(b"readings")
+    record_file.write_bytes(b"record")
     readings = SimpleNamespace(
         receivers=np.zeros((4, 3)), observed_nt=np.zeros(4), uncertainty_nt=np.ones(4)
     )
@@ -374,23 +446,32 @@ def test_a_cached_magnetic_block_test_is_not_reused_for_another_grids_cells(monk
         estimates=lambda responses: (responses.sum(axis=0), np.ones(responses.shape[1])),
         record=dict,
     )
-    monkeypatch.setattr(body_response, "block_readings", lambda path, kind: readings)
+    read = []
+    monkeypatch.setattr(
+        body_response, "block_readings", lambda path, kind: read.append(path) or readings
+    )
     monkeypatch.setattr(body_detection, "fit_background", lambda *a, **k: background)
     monkeypatch.setattr(
         body_response,
         "cube_anomalies",
         lambda readings, centres, size, tops, vector: np.tile(centres[:, 0], (4, 1)),
     )
-    monkeypatch.setattr(geophysical_members, "_TESTS", {})
+    cache = BodyTestCache()
     cells = np.array([0, 1])
     ground = np.zeros(2)
-    first = geophysical_members._magnetic_block_test(
-        "block.parquet", "scalar", {"body_size_m": 50.0}, np.array([[1.0, 0, 0], [2, 0, 0]]),
-        ground, cells,
-    )  # fmt: skip
-    second = geophysical_members._magnetic_block_test(
-        "block.parquet", "scalar", {"body_size_m": 50.0}, np.array([[5.0, 0, 0], [6, 0, 0]]),
-        ground, cells,
-    )  # fmt: skip
+
+    def test(centres):
+        return body_tests.magnetic_block_test(
+            str(model), "scalar", {"body_size_m": 50.0}, centres, ground, cells, cache
+        )
+
+    first = test(np.array([[1.0, 0, 0], [2, 0, 0]]))
+    # Another grid's cells with the same indices are tested again, not handed the first's.
+    second = test(np.array([[5.0, 0, 0], [6, 0, 0]]))
     assert first["estimate"].tolist() == [4.0, 8.0]
     assert second["estimate"].tolist() == [20.0, 24.0]
+    # The first cells again reuse their test; changed readings are tested again.
+    assert test(np.array([[1.0, 0, 0], [2, 0, 0]])) is first and len(read) == 2
+    readings_file.write_bytes(b"other readings")
+    assert test(np.array([[1.0, 0, 0], [2, 0, 0]])) is not first and len(read) == 3
+    assert cache.counts["magnetic block"] == {"computed": 3, "reused": 1}

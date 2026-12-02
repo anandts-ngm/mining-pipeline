@@ -43,7 +43,6 @@ import numpy as np
 from mining_pipeline.core.interpretation.volume_stack import (
     BeliefLayer,
     VoxelGrid,
-    combine_sources,
     target_components,
 )
 
@@ -635,7 +634,9 @@ def build_realisations(
     ``geology`` is a source like any other whose options are the geological models; its option
     index is also the row of ``classes`` used to predict what a hole would log. ``dependent``
     names groups of sources that are not independent evidence; each group is combined by the
-    cautious rule before Dempster's rule (``volume_stack.combine_sources``).
+    cautious rule before Dempster's rule (``volume_stack.combine_sources``). The realisations
+    are combined on every core (:mod:`combination_kernel`), each cell's numbers those of
+    ``combine_sources`` bit for bit.
 
     With ``deposit_types`` each realisation draws a deposit type first and the linked sources
     their options given it (:meth:`DepositTypes.draw`); the type then leads the realisation's
@@ -684,55 +685,25 @@ def build_realisations(
             parts.insert(0, f"deposit type={type_names[kinds[r]]}")
         family_labels.append("; ".join(part for part in parts if part) or "all")
     family_names, family_of = np.unique(np.asarray(family_labels), return_inverse=True)
-    family_target = np.zeros((len(family_names), len(every)))
-    family_belief = np.zeros(len(family_names))
     # Only cells below ground are combined; everything above stays uncommitted. Working on
-    # them alone keeps a large grid's layers and sums in memory.
+    # them alone keeps a large grid's layers and sums in memory. The cells that are not
+    # combined are never set in the target table, so they stay false throughout.
+    from mining_pipeline.core.interpretation.combination_kernel import combine_realisations
+
     active = ActiveCells.where(below)
     target = PackedTargets.empty(count, cells)
-    reached = np.zeros(cells, dtype=bool)
-    reached_sum = np.zeros(active.index.size, dtype=np.int64)
-    belief_sum = np.zeros(active.index.size)
-    plausibility_sum = np.zeros(active.index.size)
-    conflict_sum = np.zeros(active.index.size)
-    target_means = {name: np.zeros(active.index.size) for name in names}
-    against_means = {name: np.zeros(active.index.size) for name in names}
-    # Each source's largest target mass in each cell over the realisations, for the most belief
-    # the sources could give one cell together.
-    cell_largest = {name: np.zeros(active.index.size, dtype=np.float32) for name in names}
-    for r in range(count):
-        layers = []
-        family = int(family_of[r])
-        for k, source in enumerate(every):
-            option = int(draws[source.name][r])
-            flat_target, flat_against = source.compact(option, active)
-            if source.scale != 1.0:
-                flat_target = flat_target * np.float32(source.scale)
-            if source.against_scale != 1.0:
-                flat_against = flat_against * np.float32(source.against_scale)
-            layers.append(
-                BeliefLayer(
-                    source.option_labels[option], source.name, "volume", flat_target, flat_against
-                )
-            )
-            target_means[source.name] += flat_target
-            against_means[source.name] += flat_against
-            if flat_target.size:
-                family_target[family, k] = max(family_target[family, k], float(flat_target.max()))
-                np.maximum(cell_largest[source.name], flat_target, out=cell_largest[source.name])
-        combined = combine_sources(layers, dependent=dependent)
-        if combined.belief.size:
-            family_belief[family] = max(family_belief[family], float(combined.belief.max()))
-        hit = combined.belief >= belief_threshold
-        # The cells that are not combined are never written, so they stay false throughout.
-        reached[active.index] = hit
-        target.set_row(r, reached)
-        reached_sum += hit
-        belief_sum += combined.belief
-        plausibility_sum += combined.plausibility
-        conflict_sum += combined.conflict
-        if progress is not None:
-            progress(r + 1, count)
+    sums = combine_realisations(
+        every,
+        draws,
+        family_of,
+        len(family_names),
+        active,
+        target.bits,
+        threshold=belief_threshold,
+        dependent=dependent,
+        progress=progress,
+    )
+    family_target, family_belief = sums.family_target, sums.family_belief
 
     def full(values: np.ndarray) -> np.ndarray:
         out = np.zeros(cells)
@@ -742,6 +713,9 @@ def build_realisations(
     from mining_pipeline.core.interpretation.attainability import attainable_belief
 
     together = tuple(tuple(group) for group in dependent)
+    # Each source's largest target mass in each cell over the realisations, for the most belief
+    # the sources could give one cell together.
+    cell_largest = {name: sums.largest[k] for k, name in enumerate(names)}
     one_cell = attainable_belief(cell_largest, together)
     weights = np.full(count, 1.0 / count)
     return RealisationSet(
@@ -753,13 +727,13 @@ def build_realisations(
         weights=weights,
         groups=groups,
         group_names=tuple(str(g) for g in group_names),
-        belief_mean=full(belief_sum),
-        plausibility_mean=full(plausibility_sum),
-        conflict_mean=full(conflict_sum),
-        persistence=full(reached_sum),
+        belief_mean=full(sums.belief),
+        plausibility_mean=full(sums.plausibility),
+        conflict_mean=full(sums.conflict),
+        persistence=full(sums.reached),
         below_ground=below,
-        source_target_mean={k: full(v) for k, v in target_means.items()},
-        source_against_mean={k: full(v) for k, v in against_means.items()},
+        source_target_mean={name: full(sums.target[k]) for k, name in enumerate(names)},
+        source_against_mean={name: full(sums.against[k]) for k, name in enumerate(names)},
         belief_threshold=belief_threshold,
         draws=draws,
         source_largest_target={

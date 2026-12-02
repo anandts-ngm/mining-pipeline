@@ -25,7 +25,6 @@ which weighs the cells it supports (:mod:`~mining_pipeline.core.interpretation.p
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -36,6 +35,12 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.interpretation.body_detection import BodyBound
+from mining_pipeline.core.interpretation.body_test_cache import BodyTestCache
+from mining_pipeline.core.interpretation.body_tests import (
+    ip_line_test,
+    ip_volume_test,
+    magnetic_block_test,
+)
 from mining_pipeline.core.interpretation.posterior_weight import (
     IGNORED,
     NO_FIELD,
@@ -54,7 +59,7 @@ from mining_pipeline.core.interpretation.section_cells import (
     volume_set_aside,
 )
 from mining_pipeline.core.interpretation.target_sources import GridMember
-from mining_pipeline.core.interpretation.volume_body_test import VolumeTest, volume_test
+from mining_pipeline.core.interpretation.volume_body_test import VolumeTest
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 from mining_pipeline.core.ip.contracts import (
     CHARGEABILITY_GROUP_FIELD,
@@ -466,62 +471,8 @@ def _line_posterior(
     return cell_information(ratio), information_record(field, ratio, seen)
 
 
-#: Fitted line, block and joint-model tests, keyed by their inputs, so sensitivity variants that
-#: rebuild the geophysics do not refit what they did not change. They live as long as the
-#: process: one run.
-_TESTS: dict[tuple, dict[str, Any]] = {}
-_VOLUME_TESTS: dict[tuple, VolumeTest] = {}
-
-
-def _ip_line_test(path: str, body_test: dict[str, Any], offsets: np.ndarray) -> dict[str, Any]:
-    """Every section cell's body estimate at each offset across the line, for one line."""
-
-    from mining_pipeline.core.interpretation.body_detection import fit_background
-    from mining_pipeline.core.ip.body_response import cube_responses, line_sensitivity
-
-    size = float(body_test["body_size_m"])
-    key = ("ip", path, size, tuple(offsets.tolist()))
-    if key not in _TESTS:
-        line = line_sensitivity(path)
-        readings = line.readings
-        pseudo_depth = readings["pseudo_depth_m"].to_numpy(float)
-        background = fit_background(
-            readings[["pseudo_x_m", "pseudo_depth_m"]].to_numpy(float),
-            readings["m_mv_v"].to_numpy(float),
-            readings["m_uncertainty_mv_v"].to_numpy(float),
-            np.column_stack([np.ones(len(readings)), pseudo_depth / 100.0]),
-            anisotropic=True,
-        )
-        rows = np.arange(len(line.core_cells))
-        responses = cube_responses(line, rows, size_m=size, offsets_m=offsets)
-        estimates = [background.estimates(responses[k]) for k in range(len(offsets))]
-        _TESTS[key] = {
-            "estimate": np.stack([e for e, _ in estimates]),
-            "information": np.stack([i for _, i in estimates]),
-            "record": {
-                **background.record(),
-                "body_size_m": size,
-                "offsets_m": offsets.tolist(),
-                "rebuilt_section_cells_matched": line.matched,
-                "section_cells": len(rows),
-            },
-        }
-    return _TESTS[key]
-
-
 def _bounded_counts(pieces: list[tuple[_BoundPiece, ...]]) -> list[int]:
     return [sum(len(piece.cells) for piece in parts) for parts in pieces]
-
-
-def _volume_test(path: str, body_test: dict[str, Any], centres: np.ndarray) -> VolumeTest:
-    """A joint model's cube at each grid cell centre in ``centres``, tested against the readings
-    of the fit whose ground holds it (``volume_body_test.volume_test``)."""
-
-    size = float(body_test["body_size_m"])
-    key = (path, size, hashlib.sha256(np.ascontiguousarray(centres)).hexdigest())
-    if key not in _VOLUME_TESTS:
-        _VOLUME_TESTS[key] = volume_test(path, volume_model_files(path), size, centres)
-    return _VOLUME_TESTS[key]
 
 
 def _volume_pieces(
@@ -559,79 +510,6 @@ def _volume_pieces(
     return out
 
 
-def _magnetic_block_test(
-    path: str,
-    kind: str,
-    body_test: dict[str, Any],
-    centres: np.ndarray,
-    ground: np.ndarray,
-    cells: np.ndarray,
-) -> dict[str, Any]:
-    """The body estimate of every listed cell for one magnetic block's readings.
-
-    ``ground`` is each cell's ground elevation, where its body is cut off. A body whose signature
-    is undefined at some reading (a reading on its edge) is left untested: no information.
-    """
-
-    from mining_pipeline.core.interpretation.body_detection import fit_background
-    from mining_pipeline.core.magnetics.body_response import block_readings, cube_anomalies
-
-    size = float(body_test["body_size_m"])
-    # The cells' indices alone would let another grid's cells with the same indices reuse this
-    # block's estimates, so the key holds where each cell's body stands and where it is cut off.
-    digest = hashlib.sha1()
-    for values in (
-        np.asarray(cells, dtype=np.int64),
-        np.asarray(centres, dtype=float)[cells],
-        np.asarray(ground, dtype=float)[cells],
-    ):
-        digest.update(np.ascontiguousarray(values).tobytes())
-    key = ("magnetics", path, kind, size, digest.hexdigest())
-    if key not in _TESTS:
-        readings = block_readings(path, kind)
-        xy = readings.receivers[:, :2]
-        centred = (xy - xy.mean(axis=0)) / 1000.0
-        background = fit_background(
-            xy,
-            readings.observed_nt,
-            readings.uncertainty_nt,
-            np.column_stack([np.ones(len(xy)), centred]),
-        )
-        vector = kind == "mvi"
-        estimates, information = [], []
-        untested = 0
-        for start in range(0, len(cells), 2000):
-            chosen = cells[start : start + 2000]
-            responses = cube_anomalies(
-                readings, centres[chosen], size, tops=ground[chosen], vector=vector
-            )
-            broken = ~np.isfinite(responses).all(
-                axis=tuple(i for i in range(responses.ndim) if i != 1)
-            )
-            responses[:, broken] = 0.0
-            untested += int(broken.sum())
-            estimate, info = background.estimates(responses)
-            estimates.append(estimate)
-            information.append(info)
-        shape = (0, 3) if vector else (0,)
-        _TESTS[key] = {
-            "estimate": np.concatenate(estimates) if estimates else np.zeros(shape),
-            "information": np.concatenate(information)
-            if information
-            else np.zeros(shape + shape[1:]),
-            "record": {
-                **background.record(),
-                "body_size_m": size,
-                "magnetisation": "in any direction (remanence allowed)"
-                if vector
-                else "along the inducing field",
-                "tested_cells": len(cells),
-                "untested_cells": untested,
-            },
-        }
-    return _TESTS[key]
-
-
 def ip_section_members(
     spec: dict[str, Any] | None,
     grid: VoxelGrid,
@@ -641,6 +519,7 @@ def ip_section_members(
     notes: list[str],
     active: np.ndarray | None = None,
     posterior: str = "information",
+    cache: BodyTestCache | None = None,
 ) -> dict[str, Any]:
     """Every accepted 2.5-D section member, lifted onto the grid beside its own line only.
 
@@ -671,6 +550,9 @@ def ip_section_members(
     With ``posterior`` ``information`` (the specification's ``geophysics.posterior``) a section
     whose run estimated the base fit's posterior gives every member the information of each
     cell (:func:`_line_posterior`); each line's record says whether it was read.
+
+    ``cache`` is the drill calculation's :class:`BodyTestCache`, which keeps the body tests for
+    its sensitivity variants; without one they are computed for this reading alone.
     """
 
     import glob
@@ -683,6 +565,7 @@ def ip_section_members(
     posterior_reading({"posterior": posterior})
     if spec is None:
         return {"members": [], "lines": [], "footprints": [], "left_out": []}
+    cache = BodyTestCache() if cache is None else cache
     centres = cell_centres(grid)
     below = (centres[:, 2] < ground_of_cells(grid, ground)).ravel()
     lateral_limit = float(spec["lateral_support_m"])
@@ -790,7 +673,7 @@ def ip_section_members(
             pieces: list[tuple[_BoundPiece, ...]] = []
             line_test = None
             if body_test:
-                line_test = _ip_line_test(path, body_test, offsets)
+                line_test = ip_line_test(path, body_test, offsets, cache)
                 offset_index = np.abs(across[cells][:, None] - offsets[None, :]).argmin(axis=1)
                 for item, ok, rank in zip(accepted_members, supports, ranks, strict=True):
                     value = model[f"chargeability_mv_v_{item['member_field_suffix']}"]
@@ -965,6 +848,7 @@ def _read_volume(
     notes: list[str],
     body_test: dict[str, Any] | None = None,
     active: np.ndarray | None = None,
+    cache: BodyTestCache,
 ) -> tuple[_LineCells | None, dict[str, Any]]:
     """One joint 3-D model on the grid, as its members read beside its lines, and its record;
     where no member of it is used, no corridor and the record of why it is left out.
@@ -1055,7 +939,9 @@ def _read_volume(
     pieces: list[tuple[_BoundPiece, ...]] = []
     tested = None
     if body_test:
-        tested = _volume_test(str(path), body_test, centres[near[held_by]])
+        tested = ip_volume_test(
+            str(path), volume_model_files(path), body_test, centres[near[held_by]], cache
+        )
         pieces = _volume_pieces(
             tested,
             charges,
@@ -1151,6 +1037,7 @@ def ip_volume_members(
     notes: list[str],
     active: np.ndarray | None = None,
     posterior: str = "information",
+    cache: BodyTestCache | None = None,
 ) -> dict[str, Any]:
     """Every member of the joint 3-D DC/IP models ``spec`` lists (``volume_models``), lifted
     onto the grid beside their lines only, under the rules :func:`ip_section_members` reads a
@@ -1173,12 +1060,14 @@ def ip_volume_members(
     side centred on each, tested against the readings of the chargeability fit whose ground
     holds it (:mod:`~mining_pipeline.core.interpretation.volume_body_test`). A model its run
     records as diagnostic only is left out, as a section is, unless ``admit_diagnostic`` admits
-    it by its run id; every model left out is listed under ``left_out`` with why.
+    it by its run id; every model left out is listed under ``left_out`` with why. ``cache`` keeps
+    the body tests as for the sections.
     """
 
     import glob
 
     posterior_reading({"posterior": posterior})
+    cache = BodyTestCache() if cache is None else cache
     centres = cell_centres(grid)
     below = centres[:, 2] < ground_of_cells(grid, ground)
     corridors, records, left_out = [], [], []
@@ -1196,6 +1085,7 @@ def ip_volume_members(
                 notes=notes,
                 body_test=spec.get("body_test"),
                 active=active,
+                cache=cache,
             )
             if corridor is None:
                 left_out.append(record)
@@ -1258,6 +1148,7 @@ def ip_members(
     notes: list[str],
     active: np.ndarray | None = None,
     posterior: str = "information",
+    cache: BodyTestCache | None = None,
 ) -> dict[str, Any]:
     """The IP source's members: the sections' options (:func:`ip_section_members`) and, where
     the specification lists joint 3-D models, theirs (:func:`ip_volume_members`, recorded under
@@ -1269,17 +1160,33 @@ def ip_members(
     how far the inversions agree there. ``member_weights`` gives each option's share of the
     source's prior (:func:`reading_shares`). A specification without ``volume_models`` reads
     exactly the sections, as before. An entry of ``admit_diagnostic`` that admits no section or
-    joint model read here is noted, since it admits nothing.
+    joint model read here is noted, since it admits nothing. ``cache`` (the drill calculation's
+    :class:`BodyTestCache`) keeps both readings' body tests for its sensitivity variants.
     """
 
+    cache = BodyTestCache() if cache is None else cache
     sections = ip_section_members(
-        spec, grid, ground, resolve=resolve, notes=notes, active=active, posterior=posterior
+        spec,
+        grid,
+        ground,
+        resolve=resolve,
+        notes=notes,
+        active=active,
+        posterior=posterior,
+        cache=cache,
     )
     if spec is None or "volume_models" not in spec:
         _note_unused_admissions(spec, [*sections["lines"], *sections["left_out"]], notes)
         return sections
     volumes = ip_volume_members(
-        spec, grid, ground, resolve=resolve, notes=notes, active=active, posterior=posterior
+        spec,
+        grid,
+        ground,
+        resolve=resolve,
+        notes=notes,
+        active=active,
+        posterior=posterior,
+        cache=cache,
     )
     found = {
         **sections,
@@ -1310,6 +1217,7 @@ def magnetic_members(
     resolve: Callable[[Any], Path],
     active: np.ndarray | None = None,
     posterior: str = "information",
+    cache: BodyTestCache | None = None,
 ) -> dict[str, Any]:
     """Every accepted magnetic ensemble member resampled onto the grid with its support.
 
@@ -1328,7 +1236,8 @@ def magnetic_members(
     With ``posterior`` ``information`` (the specification's ``geophysics.posterior``) a model
     holding its base fit's posterior ratio (the susceptibility's, or the MVI amplitude's) gives
     every member of it the information of each cell; each scope's record says whether it was
-    read.
+    read. ``cache`` (the drill calculation's :class:`BodyTestCache`) keeps the blocks' body tests
+    for its sensitivity variants.
     """
 
     import glob
@@ -1341,6 +1250,7 @@ def magnetic_members(
     from mining_pipeline.core.sensitivity_doi import recorded_core, sensitivity_floor
 
     posterior_reading({"posterior": posterior})
+    cache = BodyTestCache() if cache is None else cache
     ratio_fields = {"scalar": SUSCEPTIBILITY_RATIO, "mvi": AMPLITUDE_RATIO}
     centres = cell_centres(grid)
     depth = ground_of_cells(grid, ground) - centres[:, 2]
@@ -1415,8 +1325,14 @@ def magnetic_members(
                 if active is not None:
                     open_ &= np.asarray(active, dtype=bool)
                 open_cells = np.flatnonzero(open_)
-                block_test = _magnetic_block_test(
-                    path, item["kind"], body_test, centres, centres[:, 2] + depth, open_cells
+                block_test = magnetic_block_test(
+                    path,
+                    item["kind"],
+                    body_test,
+                    centres,
+                    centres[:, 2] + depth,
+                    open_cells,
+                    cache,
                 )
                 for name in fields:
                     tested.setdefault((item["kind"], name), []).append(
