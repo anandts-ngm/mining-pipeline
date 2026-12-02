@@ -6,7 +6,7 @@ Written to ``package/`` beside the operation's records, the way every package wr
 
 - ``<stem>.gpkg``: the areas and the bodies' plan footprints, each with its top two models, their
   Bayes factors against barren ground and their relative weights, and its leading deposit model,
-  styled by the top model;
+  styled by the top model; each body also with its dimensions (:func:`dimension_table`);
 - ``tables/area_rankings.csv`` and ``tables/body_rankings.csv``: every model of every target with
   its rank, prior, Bayes factor against barren ground and relative weight;
   ``tables/evidence_observed.csv``: every kind of evidence of every target, the levels observed
@@ -14,11 +14,13 @@ Written to ``package/`` beside the operation's records, the way every package wr
   ``tables/contributions.csv``: each observation's likelihood under each model, raised to its
   weight (one over the observed members of its family, one elsewhere), its ratio to the mean
   over the models and to barren ground's, with the basis of the row it came from;
-- ``<stem>.xlsx``: the same tables in one workbook;
+  ``tables/body_dimensions.csv``: every body's depth below ground and size, measured on its own
+  cells (``core.interpretation.body_dimensions``), with its area, rank and leading deposit model;
+- ``<stem>.xlsx``: the same tables in one workbook, with a sheet saying what each dimension is;
 - ``<stem>_Body_Cells.parquet``: each body's own cells (``target``, cell centre ``easting``,
-  ``northing``, ``elevation_m`` and ``cell_m``), the body inventory's cells the run scored, which
-  ``drilling.deposit-check`` reads a hole against;
-- ``<stem>_Summary.md``: a short reading of each area;
+  ``northing``, ``elevation_m``, ``cell_m`` and ``depth_m`` below the model's ground), the body
+  inventory's cells the run scored, which ``drilling.deposit-check`` reads a hole against;
+- ``<stem>_Summary.md``: a short reading of each area, and the dimensions of the glowing bodies;
 - ``<stem>_Facts.json``, ``<stem>_Sources.csv``, ``<stem>.qgz`` and ``<stem>_Index.json``.
 
 A model is presented by its Bayes factor against barren ground and its rank. The posterior is
@@ -40,13 +42,23 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
-from mining_pipeline.core.interpretation.deposit_bands import factor_text
+from mining_pipeline.core.interpretation import body_dimensions
+from mining_pipeline.core.interpretation.deposit_bands import (
+    GLOWING_BANDS,
+    evidence_band,
+    factor_text,
+    glow_band,
+    ranked_bodies,
+)
 from mining_pipeline.products import color_ramps, package_outputs, sheet_package
 
 __all__ = [
+    "DIMENSION_COLUMNS",
+    "DIMENSION_NOTES",
     "FOLDER",
     "QUALIFICATION",
     "HypothesesRun",
+    "dimension_table",
     "factor_text",
     "read_results",
     "write_results",
@@ -70,9 +82,105 @@ SUMMARY_CONTRIBUTIONS = 3
 #: its Bayes factor against barren ground.
 WEIGHT = "relative_weight"
 BAYES_FACTOR = "bayes_factor_vs_barren"
-#: The file beside the package's GeoPackage holding each body's own cells, after its stem.
+#: The file beside the package's GeoPackage holding each body's own cells, after its stem. A run
+#: written before 2 December 2026 has no ``depth_m``, and one before 20 November 2026 no file.
 BODY_CELLS = "_Body_Cells.parquet"
-BODY_CELL_COLUMNS = ("target", "easting", "northing", "elevation_m", "cell_m")
+BODY_CELL_COLUMNS = ("target", "easting", "northing", "elevation_m", "cell_m", "depth_m")
+#: The dimensions of a body (``body_dimensions.BodyDimensions``) its ``bodies`` layer carries.
+LAYER_DIMENSIONS = (
+    "measured_on",
+    "cells",
+    "cell_m",
+    "volume_m3",
+    "vertical_extent_m",
+    "mean_vertical_thickness_m",
+    "plan_area_m2",
+    "plan_length_m",
+    "plan_width_m",
+    "long_axis_bearing_deg",
+)
+#: The columns of ``tables/body_dimensions.csv``: one row per body.
+DIMENSION_COLUMNS = (
+    "target",
+    "body",
+    "area",
+    "area_rank",
+    "area_ranked",
+    "leading_deposit_model",
+    "leading_label",
+    "leading_bayes_factor",
+    "evidence",
+    "barren_ranked_first",
+    "method",
+    "model",
+    "level",
+    "peak",
+    "unit",
+    "measured_on",
+    "cells",
+    "cell_m",
+    "volume_m3",
+    "depth_to_top_m",
+    "depth_to_base_m",
+    "vertical_extent_m",
+    "mean_vertical_thickness_m",
+    "plan_area_m2",
+    "plan_length_m",
+    "plan_width_m",
+    "long_axis_bearing_deg",
+    "depth_basis",
+    "dimensions",
+)
+#: What each column of the dimensions table is, as the workbook's notes sheet says it.
+DIMENSION_NOTES = (
+    ("reading", body_dimensions.ANOMALY_STATEMENT),
+    (
+        "area_rank",
+        "the body's rank among the bodies of its area, by its leading deposit model's "
+        "Bayes factor against barren ground, as the 3-D view and the drill calculation rank it",
+    ),
+    (
+        "evidence",
+        "barren where the run ranks barren ground first, else the band of the leading "
+        "model's Bayes factor (Kass and Raftery 1995): weak below 3, positive from 3, strong from "
+        "20, very strong above 150; a body glows in the 3-D view from 3",
+    ),
+    (
+        "level, peak, unit",
+        "the model value the body inventory cut the body at, and the highest "
+        "value in its cells, in the model's unit; empty for a run written before 2 December 2026",
+    ),
+    (
+        "measured_on",
+        f"'{body_dimensions.CELLS}': the body's own cells; "
+        f"'{body_dimensions.FOOTPRINT}': {body_dimensions.PRISM_BASIS}",
+    ),
+    (
+        "cells, cell_m, volume_m3",
+        "the body's cells, their size, and their count times a cell's volume",
+    ),
+    (
+        "depth_to_top_m, depth_to_base_m",
+        "the shallowest top face and the deepest base face of "
+        "its cells below the model's ground over each (depth_basis says how they were read)",
+    ),
+    ("vertical_extent_m", "its height, from its highest top face to its lowest base face"),
+    (
+        "mean_vertical_thickness_m",
+        "its volume over its plan area: the mean vertical distance through it over its footprint",
+    ),
+    (
+        "plan_length_m, plan_width_m",
+        "the extent of its footprint (the squares of the columns it occupies) along the "
+        "principal axes of the columns' centres, each column counting once",
+    ),
+    (
+        "long_axis_bearing_deg",
+        "the bearing of the first axis, clockwise from grid north, 0 to "
+        f"180; empty where the footprint is less than {body_dimensions.MIN_STRIKE_ELONGATION:g} "
+        "times longer than wide, too round to have a long axis",
+    ),
+)
 #: The fields of the GeoPackage's ``areas`` and ``bodies`` layers, beside their geometry.
 LAYER_FIELDS = {
     "area": (
@@ -99,6 +207,10 @@ LAYER_FIELDS["body"] = (
     "depth_from_m",
     "depth_to_m",
     "shape",
+    "level",
+    "peak",
+    "unit",
+    *LAYER_DIMENSIONS,
 )
 
 
@@ -221,6 +333,9 @@ def _features(compiled, results, kind: str, epsg: int):
                 depth_from_m=target.depth_from_m,
                 depth_to_m=target.depth_to_m,
                 shape=geometry.get("shape"),
+                level=geometry.get("level"),
+                peak=geometry.get("peak"),
+                unit=geometry.get("unit"),
             )
         rows.append(row)
         geometries.append(target.footprint)
@@ -463,6 +578,30 @@ class HypothesesRun:
             "models": models,
         }
 
+    def dimensions(self) -> pd.DataFrame:
+        """Every body's depth below ground and size (:func:`dimension_table`), measured on the
+        cells the run recorded. A run written before 2 December 2026 recorded no depth for its
+        cells, and its bodies take the top and base it recorded; one written before 20 November
+        2026 recorded no cells, and its bodies are read as the prism of their footprint."""
+
+        labels = (
+            dict(
+                zip(
+                    self.rankings["model"].astype(str),
+                    self.rankings["label"].astype(str),
+                    strict=True,
+                )
+            )
+            if "label" in self.rankings
+            else {}
+        )
+        return dimension_table(
+            self.bodies,
+            self.body_cells,
+            barren=str(self.facts["licence"]["barren"]),
+            labels=labels,
+        )
+
     def evidence(self) -> pd.DataFrame:
         """Every kind of evidence of every target, observed or why not
         (``tables/evidence_observed.csv``: ``target``, ``kind``, ``evidence``, ``status``, ...)."""
@@ -573,14 +712,20 @@ def read_results(folder: Path) -> HypothesesRun:
 
 
 def _body_cells(results) -> pd.DataFrame:
-    """Every body target's own cells, as the body inventory painted them; a body that carries
-    none (``Target.points``) has no row."""
+    """Every body target's own cells, as the body inventory painted them, each with its depth
+    below the model's ground where the target carries it (``Target.depths``); a body that carries
+    no cells (``Target.points``) has no row."""
 
     frames = []
     for target, _observations, _scored in results:
         if target.kind != "body" or target.points is None:
             continue
         points = np.asarray(target.points, float).reshape(-1, 3)
+        depths = (
+            np.full(len(points), np.nan)
+            if target.depths is None
+            else np.asarray(target.depths, float).reshape(-1)
+        )
         frames.append(
             pd.DataFrame(
                 {
@@ -589,6 +734,7 @@ def _body_cells(results) -> pd.DataFrame:
                     "northing": points[:, 1],
                     "elevation_m": points[:, 2],
                     "cell_m": float(target.cell_m),
+                    "depth_m": depths,
                 }
             )
         )
@@ -597,6 +743,139 @@ def _body_cells(results) -> pd.DataFrame:
         if frames
         else pd.DataFrame(columns=list(BODY_CELL_COLUMNS))
     )
+
+
+def _measured(row, own: pd.DataFrame | None) -> body_dimensions.BodyDimensions:
+    """One body's dimensions: on its own cells (``own``) with their depths below ground where
+    they carry them, else the top and base the run recorded; as the prism of its footprint where
+    the run recorded no cells."""
+
+    if own is None or not len(own):
+        return body_dimensions.of_footprint(row.geometry, row.depth_from_m, row.depth_to_m)
+    depths = own["depth_m"] if "depth_m" in own and own["depth_m"].notna().all() else None
+    found = body_dimensions.of_cells(
+        own[["easting", "northing", "elevation_m"]].to_numpy(float),
+        float(own["cell_m"].iloc[0]),
+        depths=None if depths is None else depths.to_numpy(float),
+    )
+    if found.depth_to_top_m is None:
+        found = found.with_depths(row.depth_from_m, row.depth_to_m, body_dimensions.DEPTH_RECORDED)
+    return found
+
+
+def _optional(row, name: str):
+    value = getattr(row, name, None)
+    if value is None or (isinstance(value, float) and not math.isfinite(value)):
+        return None
+    return value
+
+
+def dimension_table(
+    bodies, cells: pd.DataFrame | None, *, barren: str, labels: Mapping[str, str]
+) -> pd.DataFrame:
+    """Every body of a run's ``bodies`` layer with its depth below ground and its size
+    (:data:`DIMENSION_COLUMNS`), measured on its own ``cells`` (the run's body cells, ``None``
+    for a run that recorded none), beside its area, its rank there, its leading deposit model
+    (named by ``labels``) with that model's Bayes factor against barren ground (``barren``) and
+    its band of evidence, and the level and peak value of the model it was drawn from where the
+    run recorded them. Lengths are given to the decimetre, areas and volumes to the metre."""
+
+    owned = (
+        {str(target): part for target, part in cells.groupby(cells["target"].astype(str))}
+        if cells is not None and len(cells)
+        else {}
+    )
+    ranks = ranked_bodies(bodies)
+    rows = []
+    for row in bodies.itertuples():
+        target = str(row.target)
+        found = _measured(row, owned.get(target))
+        factor = _optional(row, "leading_bayes_factor")
+        barren_first = str(row.top_model) == barren
+        leading = _optional(row, "leading_deposit_model")
+        record = found.record()
+        for name in ("volume_m3", "plan_area_m2"):
+            if record[name] is not None:
+                record[name] = round(record[name])
+        for name in (
+            "depth_to_top_m",
+            "depth_to_base_m",
+            "vertical_extent_m",
+            "mean_vertical_thickness_m",
+            "plan_length_m",
+            "plan_width_m",
+            "long_axis_bearing_deg",
+        ):
+            if record[name] is not None:
+                record[name] = round(record[name], 1)
+        rows.append(
+            {
+                "target": target,
+                "body": target.rpartition(" ")[2],
+                "area": _optional(row, "area"),
+                "area_rank": ranks[target]["rank"],
+                "area_ranked": ranks[target]["ranked"],
+                "leading_deposit_model": leading,
+                "leading_label": labels.get(str(leading)) if leading else None,
+                "leading_bayes_factor": factor,
+                "evidence": evidence_band(factor, barren_first),
+                "barren_ranked_first": barren_first,
+                "method": _optional(row, "method"),
+                "model": _optional(row, "model"),
+                "level": _optional(row, "level"),
+                "peak": _optional(row, "peak"),
+                "unit": _optional(row, "unit"),
+                **{key: value for key, value in record.items() if key in DIMENSION_COLUMNS},
+                "dimensions": body_dimensions.dimension_words(found),
+            }
+        )
+    return pd.DataFrame(rows, columns=list(DIMENSION_COLUMNS))
+
+
+def _dimension_lines(table: pd.DataFrame) -> list[str]:
+    """The summary's account of the bodies' dimensions: what they are, and those of the bodies
+    that glow in the 3-D view, by area and rank."""
+
+    lines = [
+        "## Body dimensions",
+        "",
+        body_dimensions.ANOMALY_STATEMENT,
+        "",
+        "Each body is measured on its own cells: its top and base depth below the model's "
+        "ground, its height, its mean vertical thickness (its volume over its plan area), its "
+        "volume, and its plan length, width and long-axis bearing, the extents of its "
+        "footprint along the principal axes of its columns. Every body is in "
+        "tables/body_dimensions.csv and on the bodies layer; the bodies that glow in the 3-D "
+        "view (leading deposit model's Bayes factor at least 3) are listed here.",
+        "",
+    ]
+    glowing = table[[glow_band(value) in GLOWING_BANDS for value in table["leading_bayes_factor"]]]
+    if glowing.empty:
+        return [*lines, "No body glows.", ""]
+    lines += [
+        "| Area | Rank | Body | Leading deposit model (Bayes factor, evidence) | Depth below "
+        "ground (m) | Height (m) | Mean vertical thickness (m) | Plan length x width (m) | "
+        "Long-axis bearing | Volume (m3) |",
+        "| --- | ---: | --- | --- | --- | ---: | ---: | --- | ---: | ---: |",
+    ]
+
+    def number(value, spec: str = ",.0f") -> str:
+        return "-" if value is None or pd.isna(value) else format(value, spec)
+
+    ordered = glowing.assign(_area=glowing["area"].fillna("")).sort_values(["_area", "area_rank"])
+    for row in ordered.to_dict("records"):
+        bearing = row["long_axis_bearing_deg"]
+        lines.append(
+            f"| {row['area'] or 'none'} | {row['area_rank']} of {row['area_ranked']} | "
+            f"{row['body']} | {row['leading_label']} ({factor_text(row['leading_bayes_factor'])}, "
+            f"{row['evidence']}) | {number(row['depth_to_top_m'], '.1f')}-"
+            f"{number(row['depth_to_base_m'], '.1f')} | {number(row['vertical_extent_m'])} | "
+            f"{number(row['mean_vertical_thickness_m'])} | {number(row['plan_length_m'])} x "
+            f"{number(row['plan_width_m'])} | "
+            f"{'round' if bearing is None or pd.isna(bearing) else format(bearing, '.0f')} | "
+            f"{number(row['volume_m3'])} |"
+        )
+    return [*lines, ""]
 
 
 def write_results(
@@ -629,10 +908,16 @@ def write_results(
     }
     labels = {key: model.hypotheses[key]["label"] for key in model.keys}
     style = _style(list(model.keys), labels, compiled.barren)
+    cells = _body_cells(results)
+    frames = {kind: _features(compiled, results, kind, epsg) for kind in ("area", "body")}
+    dimensions = dimension_table(frames["body"], cells, barren=compiled.barren, labels=labels)
+    tables["body_dimensions"] = dimensions
+    for name in LAYER_DIMENSIONS:
+        frames["body"][name] = dimensions[name].to_numpy()
     layers = [
         package_outputs.Layer(
             name=name,
-            frame=_features(compiled, results, kind, epsg),
+            frame=frames[kind],
             title=title,
             group="Deposit hypotheses",
             style=style,
@@ -654,11 +939,12 @@ def write_results(
         tables=[package_outputs.Table(name, frame) for name, frame in tables.items()],
         files=files,
     )
-    write_workbook(folder / f"{stem}.xlsx", tables)
-    _body_cells(results).to_parquet(folder / f"{stem}{BODY_CELLS}", index=False)
-    atomic_bytes(
-        folder / f"{stem}_Summary.md", _summary(project, compiled, results).encode("utf-8")
-    )
+    notes = pd.DataFrame(DIMENSION_NOTES, columns=["column", "meaning"])
+    write_workbook(folder / f"{stem}.xlsx", {**tables, "dimension_notes": notes})
+    cells.to_parquet(folder / f"{stem}{BODY_CELLS}", index=False)
+    summary = "\n".join([_summary(project, compiled, results), *_dimension_lines(dimensions)])
+    atomic_bytes(folder / f"{stem}_Summary.md", summary.encode("utf-8"))
+    measured = {str(row["target"]): row for row in dimensions.to_dict("records")}
     areas: list[dict[str, Any]] = [
         {
             "name": target.name,
@@ -721,10 +1007,23 @@ def write_results(
                 "leading_deposit_model": _leading(compiled, scored),
                 "leading_bayes_factor": scored["bayes_factors"].get(_leading(compiled, scored)),
                 "summary": _ranking_line(compiled, scored),
+                "dimensions": {
+                    key: value
+                    for key, value in measured[target.name].items()
+                    if key not in ("target", "body", "area", "method", "model")
+                },
             }
             for target, _observations, scored in results
             if target.kind == "body"
         ],
+        "body_dimensions": {
+            "statement": body_dimensions.ANOMALY_STATEMENT,
+            "table": "tables/body_dimensions.csv",
+            "measured_on": {
+                body_dimensions.CELLS: body_dimensions.DEPTH_FROM_CELLS,
+                body_dimensions.FOOTPRINT: body_dimensions.PRISM_BASIS,
+            },
+        },
         "runs": [getattr(run, "run_id", str(run)) for run in runs],
         "inputs": dict(record),
         "qualification": QUALIFICATION,

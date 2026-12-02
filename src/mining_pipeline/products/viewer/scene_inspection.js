@@ -433,9 +433,7 @@ const SceneInspection = (() => {
                 records: d.models.map(item => ({ rank: item.rank, model: say(item.label), factor: item.barren ? say("reference (1)") : item.factor_text, weight: item.relative_weight.toFixed(2) }))
             } };
         const source = [["Drawn from", say(DEPOSIT_SOURCES[d.method] || d.method)], ["Body", d.body], ["Model", d.model],
-            ["Level", number(d.level, d.unit === "SI" ? 4 : 2, d.unit)], ["Level basis", say(d.level_basis)],
-            ["Cells", format("{0} cells of {1} m", d.cells, d.cell_m)], ["Volume", number(d.volume_m3, 0, "m³")],
-            ["Top depth", number(d.depth_from_m, 1, "m")], ["Base depth", number(d.depth_to_m, 1, "m")], ...surfaceRows(body.surface_smoothing)];
+            ["Level", number(d.level, d.unit === "SI" ? 4 : 2, d.unit)], ["Level basis", say(d.level_basis)], ...surfaceRows(body.surface_smoothing)];
         for (const [key, label] of [["decision_use", "Decision use"], ["decision_basis", "Decision basis"]])
             if (body[key])
                 source.push([label, body[key]]);
@@ -445,7 +443,20 @@ const SceneInspection = (() => {
                 location.push([["Easting", "Northing", "Elevation"][a], `${number(bounds[a], 1)}–${number(bounds[a + 3], 1)} m`]);
         const named = lead ? say(lead.label) : say("no deposit model ranked");
         return { title: `${d.body} · ${barrenFirst(d) ? format("barren ({0} next)", named) : named}`, subtitle: "Deposit-hypothesis body", rows,
-            sections: [ranking, { title: "Drawn from", open: true, rows: source }, { title: "Runs", rows: [["Deposit-hypotheses run", d.run], ["Target", d.target]] }, { title: "Location", rows: location }] };
+            sections: [ranking, { title: "Size and depth", open: true, rows: depositSize(d) }, { title: "Drawn from", open: true, rows: source },
+                { title: "Runs", rows: [["Deposit-hypotheses run", d.run], ["Target", d.target]] }, { title: "Location", rows: location }] };
+    }
+    // How deep a deposit-hypothesis body lies and how big it is, measured on its own cells
+    // (body_dimensions.of_cells); a page written before 2 December 2026 has no plan dimensions.
+    function depositSize(d) {
+        const rows = [["Top depth", number(d.depth_from_m, 1, "m")], ["Base depth", number(d.depth_to_m, 1, "m")]];
+        if (finite(d.vertical_extent_m))
+            rows.push(["Height", number(d.vertical_extent_m, 0, "m")], ["Mean vertical thickness", number(d.mean_vertical_thickness_m, 0, "m")]);
+        rows.push(["Volume", number(d.volume_m3, 0, "m³")], ["Cells", format("{0} cells of {1} m", d.cells, d.cell_m)]);
+        if (finite(d.plan_length_m))
+            rows.push(["Plan length", number(d.plan_length_m, 0, "m")], ["Plan width", number(d.plan_width_m, 0, "m")], ["Long-axis bearing", finite(d.long_axis_bearing_deg) ? number(d.long_axis_bearing_deg, 0, "°") : say("None: nearly round in plan")]);
+        rows.push(["Reading", say("The size of a geophysical anomaly on the model's cells, not of an orebody; no tonnage is given.")]);
+        return rows;
     }
     function bodyDetails(body, epsg, part = null, bounds = null) {
         if (body.deposit)

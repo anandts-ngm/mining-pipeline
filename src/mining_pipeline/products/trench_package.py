@@ -28,8 +28,10 @@ import pandas as pd
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.drilling.package_scene import PackageScene
 from mining_pipeline.core.drilling.package_trenches import trench_view, why_no_trench
+from mining_pipeline.core.interpretation.body_dimensions import dimension_words
 from mining_pipeline.products import (
     color_ramps,
+    drill_package_bodies,
     drill_package_outputs,
     drill_package_trenches,
     package_outputs,
@@ -102,6 +104,19 @@ def write_trench_package(
             (fig, f"{stem}_Trench_Table" + (f"_{i + 1}" if len(figures) > 1 else "") + ".png")
             for i, fig in enumerate(figures)
         ]
+        bodies = drill_package_bodies.trench_bodies_page(S, drill_package_bodies.trench_bodies(S))
+        if bodies is not None:
+            heading, columns, rows, subtitle = bodies
+            figures = table_pages(heading, columns, rows, size=6.0, subtitle=subtitle)
+            pages += [
+                (
+                    fig,
+                    f"{stem}_Trench_Deposit_Bodies"
+                    + (f"_{i + 1}" if len(figures) > 1 else "")
+                    + ".png",
+                )
+                for i, fig in enumerate(figures)
+            ]
         makers.append((lambda: plan_figure(D), f"{stem}_Trench_Plan.png"))
         if S.structure is not None:
             from mining_pipeline.products.drill_package_structure import structure_figure
@@ -336,6 +351,9 @@ def programme_lines(S: PackageScene) -> list[str]:
             f"{t['rank']}. {t['name']}, testing {target}: {drill_package_trenches.trench_words(t)}."
         )
         out += _wrap(why_trenched(S, t), "      ")
+        size = drill_package_bodies.body_size(S, t["row"].get("body_target"))
+        if t["kind"] == "deposit body" and size is not None:
+            out += _wrap(f"The body {t['row'].get('body_id')}: {dimension_words(size)}", "      ")
         if isinstance(t["row"].get("purpose"), str):
             out += _wrap(f"The run's statement: {t['row']['purpose']}", "      ")
     out += totals_lines(S)
@@ -505,8 +523,14 @@ def methods(D: PackageDrawing, why: dict[str, Any] | None) -> list[str]:
     )
     if S.trench_designs:
         statements.append(
-            "Tables: the trench table and the trench ends, as the trench table page names them."
+            "Tables: the trench table and the trench ends, as the trench table page names them"
+            + (
+                ", and the deposit bodies the deposit-body trenches test."
+                if len(drill_package_bodies.trench_bodies(S))
+                else "."
+            )
         )
+    statements += drill_package_bodies.dimensions_method(S, "trenches")
     return statements
 
 

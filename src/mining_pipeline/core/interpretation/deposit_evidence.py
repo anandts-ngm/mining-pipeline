@@ -66,9 +66,10 @@ class Target:
     it spans. ``area`` is the detail area it lies in (an area's own name). ``geometry`` holds a
     body's shape class, dip, plan length and depth to top, and is empty for an area.
 
-    A body also carries its own cell centres (``points``: easting, northing, elevation) and
-    their size (``cell_m``), and the models are read in those cells: the prism of a dipping
-    sheet's footprint between its top and base holds far more ground than the sheet.
+    A body also carries its own cell centres (``points``: easting, northing, elevation), their
+    size (``cell_m``) and, where its inventory gave them, each centre's depth below the model's
+    ground (``depths``), and the models are read in those cells: the prism of a dipping sheet's
+    footprint between its top and base holds far more ground than the sheet.
 
     ``selected`` names the kind of evidence a body was drawn for and the levels drawing it
     implies (``deposit_sources.SELECTED_BY``); an area was drawn for nothing.
@@ -85,6 +86,7 @@ class Target:
     points: np.ndarray | None = None
     cell_m: float = 0.0
     selected: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    depths: np.ndarray | None = None
 
 
 @dataclass(frozen=True)

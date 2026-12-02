@@ -162,6 +162,7 @@ def draw(
             hole_value_facts=dict(values.facts) if values is not None else None,
         )
         scene.trench_values = values.trenches if values is not None else None
+        _deposit_bodies(scene)
         # A file the package read inside another run is that run's output, so the lineage
         # follows the run; the files outside any run are the package's own.
         read = read_files(scene)
@@ -174,6 +175,53 @@ def draw(
             package_lineage(sources, base, runs, own),
             background(satellite_run, boundary=scene.licence, terrain=scene.terrain_path),
         )
+
+
+def _hypotheses_files(spec: dict[str, Any], resolve) -> tuple[Path | None, list[Path]]:
+    """The deposit-hypotheses run the drill calculation's deposit-body tier read
+    (``drill_body_holes.body_source``) and the files of its package the bodies' dimensions are
+    read from; none where the specification names no such run."""
+
+    from mining_pipeline.engine.workflows.drill_body_holes import HYPOTHESES_FILES, body_source
+    from mining_pipeline.products.deposit_hypotheses import FOLDER
+
+    source = body_source(spec, resolve)
+    if source is None:
+        return None, []
+    folder = Path(source["folder"])
+    found = [folder / "Operation_Facts.json"]
+    for pattern in HYPOTHESES_FILES:
+        found += sorted((folder / FOLDER).glob(pattern))
+    return folder, found
+
+
+def _deposit_bodies(scene) -> None:
+    """Give the scene the depth below ground and size of the bodies of the deposit-hypotheses
+    run its deposit-body tier read (``PackageScene.deposit_bodies``, by body key), measured as
+    that run's package measures them (``HypothesesRun.dimensions``), where it draws a
+    deposit-body hole or trench; a run that is no longer there is noted and given none."""
+
+    from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY
+    from mining_pipeline.products.deposit_hypotheses import read_results
+
+    tested = any(d["tier"] == DEPOSIT_BODY for d in scene.designs) or any(
+        t["kind"] == DEPOSIT_BODY for t in scene.trench_designs
+    )
+    if not tested:
+        return
+    folder, files = _hypotheses_files(scene.spec, scene.resolve)
+    if folder is None:
+        return
+    if not (folder / "Operation_Facts.json").is_file():
+        scene.notes.append(
+            f"The deposit-hypotheses run the deposit-body holes and trenches test ({folder}) is "
+            "not there, so the bodies' dimensions are not given."
+        )
+        return
+    run = read_results(folder)
+    scene.deposit_bodies = {str(row["target"]): row for row in run.dimensions().to_dict("records")}
+    scene.deposit_bodies_run = run.run_id
+    scene.inputs += [(f"deposit hypotheses: {path.name}", path, True) for path in files]
 
 
 def _hole_values(drill_run: Path, value_run: Path | None):
@@ -263,4 +311,7 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
                 scope / f"{scope.name}_Scalar_Data_Residuals_v01.parquet",
                 scope / f"{scope.name}_Inversion_Metadata_v01.json",
             ]
+    # The deposit-hypotheses run the deposit-body holes and trenches test, whose bodies' sizes
+    # the packages give.
+    found += _hypotheses_files(spec, resolve)[1]
     return [path for path in dict.fromkeys(found) if path.exists()]

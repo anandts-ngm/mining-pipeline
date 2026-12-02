@@ -149,6 +149,10 @@ def test_the_view_draws_every_ranked_body_shown_in_its_leading_models_colour(tmp
     assert (deposit["rank"], deposit["ranked"], deposit["method"]) == (1, 2, "electrical")
     assert deposit["model"] == "ip: IP_3D:IP3D" and deposit["body"] == "IP3D-01"
     assert deposit["cells"] == 4 * 12 * 7 and deposit["volume_m3"] == pytest.approx(336 * CELL**3)
+    # Four columns east by twelve north and seven cells deep: its size as the package gives it.
+    assert (deposit["plan_length_m"], deposit["plan_width_m"]) == pytest.approx((300.0, 100.0))
+    assert deposit["long_axis_bearing_deg"] == pytest.approx(0.0)
+    assert deposit["vertical_extent_m"] == deposit["mean_vertical_thickness_m"] == 7 * CELL
     assert deposit["leading"]["model"] == deposit["top"]["model"] == "porphyry_cu_mo"
     assert deposit["leading"]["factor_text"] == "5.4"
     assert deposit["leading"]["relative_weight"] == pytest.approx(0.6796, abs=1e-4)
