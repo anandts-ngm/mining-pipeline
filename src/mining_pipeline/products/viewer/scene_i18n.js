@@ -37,6 +37,23 @@ const SceneI18n = (() => {
         // The action bar (scene_panels.ts) and the panel it opens
         'Panels': 'Самбарууд', 'Layers': 'Давхаргууд', 'Details': 'Дэлгэрэнгүй', 'Close the panel': 'Самбарыг хаах',
         'No layer shown has a legend.': 'Харуулж буй давхаргуудад тэмдэглэгээ байхгүй.',
+        // What the status bar reads under the pointer (scene_probe.ts), 2 December 2026; drafts.
+        'Terrain': 'Газрын гадарга', 'image': 'зураг', 'no value here': 'энд утга алга', 'reading…': 'уншиж байна…',
+        'its values could not be read': 'утгыг нь уншиж чадсангүй',
+        '{0} m below ground': 'газраас {0} m доош', '{0} m above ground': 'газраас {0} m дээш', 'at the ground': 'газрын гадарга дээр',
+        // The toolbar's search box (scene_search.ts), 2 December 2026; drafts.
+        'Search the view': 'Харагдацаас хайх', 'Find a hole, trench, body or line': 'Цооног, суваг, биет эсвэл шугам хайх',
+        'Matches': 'Олдсон зүйлс', 'No feature matches': 'Тохирох объект алга', 'IP line': 'ӨТ шугам', 'Section': 'Огтлол',
+        // The legend's entries as switches (scene_legend.ts), 2 December 2026; drafts.
+        'A press on an entry hides its layers; another shows them again.': 'Тэмдэглэгээн дээр дарвал түүний давхаргууд нуугдана; дахин дарвал буцаж харагдана.',
+        'Show the hidden entries ({0})': 'Нуусан тэмдэглэгээнүүдийг харуулах ({0})',
+        // The hover cards (scene_hover.ts), 2 December 2026; drafts.
+        'Rest the pointer on a hole, trench, body or line for a card of its name and key values; its details, which the layer tree also opens, hold the same and more.': 'Цооног, суваг, биет эсвэл шугам дээр заагчийг түр байлгавал нэр ба гол утгуудыг нь харуулсан карт гарна; давхаргын модноос мөн нээгддэг дэлгэрэнгүй нь үүнийг болон илүүг агуулна.',
+        // A link to the view (scene_link.ts), 2 December 2026; drafts.
+        'Copy a link to this view': 'Энэ харагдацын холбоосыг хуулах', 'Link copied': 'Холбоосыг хуулсан',
+        "The link could not be copied: copy the page's address instead": 'Холбоосыг хуулж чадсангүй: хуудасны хаягийг хуулна уу',
+        "The page's address records the view (the camera, the vertical exaggeration, the language, the panel open, the ground image and the layers shown), so a copy of it, or Copy link, opens the same view on another reader's page; it follows the view as it changes without adding to the browser's history.": 'Хуудасны хаяг харагдацыг (камер, босоо томруулалт, хэл, нээлттэй самбар, газрын зураг ба харуулж буй давхаргууд) бичдэг тул түүний хуулбар буюу Холбоос хуулах товч өөр уншигчийн хуудсанд ижил харагдацыг нээнэ; хаяг нь харагдац өөрчлөгдөхөд дагаж өөрчлөгдөх боловч хөтчийн түүхэнд нэмэгддэггүй.',
+        "The status bar names what is drawn nearest the eye under the pointer. Of a ground image that carries its cells' values (a magnetic grid, a satellite index, a zonation surface, a deposit map) it gives the value of the cell holding the point, never one read between cells, to within half the step the values are stored in; of a class image the class its colour keys; of a shell its quantity and level. A picture, a colour composite, a section and a sample layer carry only their colours on the page, so the bar names them as an image.": 'Төлөвийн мөр заагчийн доор нүдэнд хамгийн ойр зурагдсан зүйлийг нэрлэнэ. Нүднийхээ утгыг агуулсан газрын зургийн (соронзон орны тор, хиймэл дагуулын индекс, зонал гадарга, ордын зураг) хувьд цэгийг агуулсан нүдний утгыг өгнө, нүднүүдийн хооронд хэзээ ч интерполяц хийхгүй, утгыг хадгалсан алхмын хагасын нарийвчлалтай; ангиллын зургийн хувьд өнгөний заасан ангиллыг; биетийн хувьд түүний хэмжигдэхүүн ба түвшинг. Бодит зураг, өнгөт нийлмэл зураг, огтлол ба дээжийн давхарга хуудсанд зөвхөн өнгөө агуулдаг тул мөр тэдгээрийг зураг гэж нэрлэнэ.',
         'Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels': 'Зүүн товч чирэх: эргүүлэх | Баруун товч / Shift / дунд товч чирэх: шилжүүлэх | Дугуй: томруулах | R: анхны харагдац | H: самбар',
         'Click a feature for its details. Esc returns to the overview.': 'Дэлгэрэнгүйг харахын тулд объект дээр дарна уу. Esc товч тоймд буцаана.',
         'Icons and interface colours: Blueprint, by Palantir Technologies, under the Apache License 2.0.': 'Дүрс тэмдэг ба интерфейсийн өнгө: Palantir Technologies-ийн Blueprint, Apache 2.0 лицензээр.',

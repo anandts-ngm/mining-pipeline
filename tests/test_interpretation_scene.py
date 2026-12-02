@@ -532,6 +532,13 @@ def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_
         assert drape["interpolation"] == "nearest" and not drape["classes"]
         assert drape["image_kind"] == "data"
         assert _image(drape).shape == (6, 6, 4)
+    # Each grid's cells ride with its image, in its unit, read back within half a step.
+    from mining_pipeline.products.scene_values import read_value_grid
+
+    assert [drape["values"]["unit"] for drape in drapes] == ["nT", "nT", "nT/m", "degrees", "nT/m"]
+    values = read_value_grid(drapes[1]["values"])
+    assert np.isnan(values[0, 0])
+    assert np.nanmax(np.abs(values - grids["reduced_to_pole"])) <= drapes[1]["values"]["step"]
 
 
 def test_a_ground_image_keeps_every_cell_of_its_grid_on_the_page_and_in_its_asset(
@@ -1464,9 +1471,16 @@ def test_a_zonation_run_lies_on_the_ground_in_its_package_colours(tmp_path):
     assert drapes[0]["pixels"] == list(expected.shape[1::-1])
     assert drapes[0]["interpolation"] == "nearest" and not drapes[0]["classes"]
     assert drapes[0]["image_kind"] == "data"
+    # The index's cells ride with the image, read back within half a step, unmapped cells blank.
+    from mining_pipeline.products.scene_values import read_value_grid, value_summary
+
+    values = read_value_grid(drapes[0]["values"])
+    assert np.array_equal(np.isnan(values), np.isnan(np.flipud(population.index)))
+    assert np.nanmax(np.abs(values - np.flipud(population.index))) <= drapes[0]["values"]["step"]
     facts = execute(_spec(tmp_path), tmp_path / "out", zonation_run=run)
     assert facts["runs"]["zonation"] == "zonation_run"
     assert "Soil, Vanta: proximity index" in facts["layers"]["drapes"]
+    assert "Soil, Vanta: proximity index" in facts["layers"]["ground_images_with_values"]
     (image,) = (
         item for item in facts["layers"]["ground_images"]
         if item["name"] == "Soil, Vanta: proximity index"
@@ -1477,6 +1491,8 @@ def test_a_zonation_run_lies_on_the_ground_in_its_package_colours(tmp_path):
             key: drapes[0][key]
             for key in ("name", "pixels", "cell_m", "image_kind", "interpolation", "classes")
         },
+        "values": value_summary(drapes[0]["values"]),
+        "cursor": "value",
     }
 
 

@@ -554,14 +554,24 @@ def hole_crossings(holes: Sequence[dict], run: Path, records: Sequence[dict]) ->
     return found
 
 
-def _drape(name: str, group: str, extent, image, legend: dict, *, classes: bool) -> dict:
+def _drape(
+    name: str,
+    group: str,
+    extent,
+    image,
+    legend: dict,
+    *,
+    classes: bool,
+    values: np.ndarray | None = None,
+    unit: str = "",
+) -> dict:
     from mining_pipeline.products.scene_compose import ground_image
 
     return {
         "name": name,
         "group": group,
         "extent": extent,
-        **ground_image(image, extent, classes=classes),
+        **ground_image(image, extent, classes=classes, values=values, unit=unit),
         "role": "interpretation",
         "legend": legend,
         "visible_default": False,
@@ -610,6 +620,8 @@ def deposit_map_drapes(run: Path, epsg: int) -> tuple[list[dict], str]:
                     color_ramps.colourize(values[0], scale),
                     legend(scale, note=MAP_NOTES[quantity]),
                     classes=False,
+                    values=values[0],
+                    unit=scale.unit,
                 )
             )
     coverage = rasters.get("coverage") or {}

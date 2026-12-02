@@ -8,7 +8,9 @@ window.SceneAssets = (() => {
         promise: Promise<unknown>; finish: (error: unknown, value?: unknown) => void; timeout: ReturnType<typeof setTimeout>;
     };
     const pending = new Map<string, Entry>(), scripts = new WeakMap<object, Entry>();
-    const kinds = new Set(["raster_image", "vector_rings", "layer_geometry"]);
+    const kinds = new Set(["raster_image", "vector_rings", "layer_geometry", "value_grid"]);
+    // The fields of a ground image's value grid (scene_transport.VALUE_GRID_FIELDS).
+    const valueFields = ["encoding", "width", "height", "offset", "step", "unit", "data"];
     // The record fields a layer's geometry asset may hold (scene_transport.GEOMETRY_FIELDS): a
     // shell's surface, its solid inside the depth of investigation and its faint whole, a
     // textured mesh's vertices, triangles and texture coordinates.
@@ -109,7 +111,21 @@ window.SceneAssets = (() => {
         });
     }
 
+    function validValues(value: unknown) {
+        if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+        const grid = value as Record<string, unknown>, held = Object.keys(grid);
+        return held.length === valueFields.length && valueFields.every(field => Object.hasOwn(grid, field)) &&
+            grid.encoding === "deflate_uint16" && typeof grid.unit === "string" &&
+            ["width", "height"].every(field => Number.isInteger(grid[field]) && (grid[field] as number) > 0) &&
+            ["offset", "step"].every(field => typeof grid[field] === "number" && Number.isFinite(grid[field])) &&
+            typeof grid.data === "string" && base64Pattern.test(grid.data);
+    }
+
     function validateShape(value: unknown, kind: string) {
+        if (kind === "value_grid") {
+            if (!validValues(value)) throw new Error("Scene value grid payload has an invalid shape");
+            return value;
+        }
         if (kind === "layer_geometry") {
             if (!validGeometry(value)) throw new Error("Scene layer geometry payload has an invalid shape");
             return value;

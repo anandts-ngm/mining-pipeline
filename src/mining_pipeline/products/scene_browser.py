@@ -41,6 +41,11 @@ VIEWER_SCRIPTS = (
     "scene_drill_logs.js",
     "scene_asset_loader.js",
     "scene_site.js",
+    "scene_probe.js",
+    "scene_search.js",
+    "scene_link.js",
+    "scene_hover.js",
+    "scene_legend.js",
     "scene_page.js",
 )
 
@@ -66,6 +71,11 @@ PROVENANCE_ASSETS = (
     "viewer/scene_drill_logs.js",
     "viewer/scene_asset_loader.js",
     "viewer/scene_site.js",
+    "viewer/scene_probe.js",
+    "viewer/scene_search.js",
+    "viewer/scene_link.js",
+    "viewer/scene_hover.js",
+    "viewer/scene_legend.js",
     "viewer/scene_page.js",
     "viewer/NOTICE-blueprint.txt",
     "viewer/LICENSE-blueprint.txt",
@@ -357,6 +367,16 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #toolbar-title.switchable{cursor:pointer}
 #toolbar .goto{display:flex;align-items:center;gap:8px;margin-left:8px;color:var(--muted)}
 #toolbar .goto select{max-width:220px}
+#toolbar .search{position:relative;display:flex;align-items:center;flex:0 1 auto;width:240px;min-width:120px;margin-left:8px}
+#toolbar .search scene-icon{position:absolute;left:6px;color:var(--icon);pointer-events:none}
+#search{box-sizing:border-box;width:100%;height:var(--control-h);padding:0 8px 0 28px;border:0;border-radius:var(--radius);background:rgba(17,20,24,.3);box-shadow:inset 0 0 0 1px var(--edge);color:var(--text);font:var(--fs-body) var(--font-ui)}
+#search::placeholder{color:var(--muted)}
+#search-results{position:fixed;z-index:7;box-sizing:border-box;width:min(360px,calc(100vw - 16px));max-height:min(420px,60vh);overflow-y:auto;margin:0;padding:4px;list-style:none;background:var(--popover);border:1px solid var(--popover-edge);border-radius:var(--radius);box-shadow:var(--shadow-popover)}
+#search-results [role=option]{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:4px 8px;border-radius:var(--radius);line-height:20px;cursor:pointer}
+#search-results [role=option]:hover,#search-results [role=option][aria-selected=true]{background:var(--item-hover)}
+#search-results [role=option][aria-selected=true]{box-shadow:inset 0 0 0 2px var(--focus)}
+#search-results .name{overflow-wrap:anywhere}#search-results small{flex:none;max-width:55%;color:var(--muted);font-size:var(--fs-note);text-align:right}
+#search-results .none{padding:4px 8px;color:var(--muted)}
 #toolbar .group{display:flex;align-items:center;gap:2px;padding:2px;border-radius:var(--radius);background:var(--surface-solid)}
 #toolbar .spacer{flex:1 0 8px}
 #toolbar button{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:var(--control-h);min-width:var(--control-h);padding:0 8px;border:0;border-radius:var(--radius);background:transparent;color:var(--text);font:var(--fs-body)/1 var(--font-ui);cursor:pointer}
@@ -380,6 +400,10 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #dock-title{flex:1;min-width:0;margin:0;font-size:var(--fs-group);font-weight:600;overflow-wrap:anywhere}
 #hud,#legend,#minimap,#panel{flex:0 1 auto;min-height:0;box-sizing:border-box;overflow:auto}
 #tooltip{position:fixed;left:0;top:0;z-index:9;max-width:280px;display:flex;align-items:baseline;gap:8px;padding:4px 8px;border-radius:var(--radius);background:var(--bp-light-gray-3);color:var(--bp-dark-gray-5);font:var(--fs-body)/16px var(--font-ui);box-shadow:var(--shadow-tooltip);white-space:normal}
+#hover-card{position:fixed;left:0;top:0;z-index:8;max-width:300px;padding:6px 10px;border:1px solid var(--popover-edge);border-radius:var(--radius);background:var(--popover);color:var(--text);font:var(--fs-note)/1.4 var(--font-ui);box-shadow:var(--shadow-popover);pointer-events:none}
+#hover-card b{display:block;font-size:var(--fs-body);font-weight:600;overflow-wrap:anywhere}#hover-card small{display:block;color:var(--muted)}
+#hover-card dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:1px 8px;margin:4px 0 0}#hover-card dt{color:var(--muted)}#hover-card dd{margin:0;overflow-wrap:anywhere}
+#link-note{position:fixed;left:0;top:0;z-index:9;max-width:280px;padding:4px 8px;border-radius:var(--radius);background:var(--bp-light-gray-3);color:var(--bp-dark-gray-5);font:var(--fs-body)/16px var(--font-ui);box-shadow:var(--shadow-tooltip)}
 #tooltip kbd{flex:none;min-width:8px;padding:0 4px;border-radius:var(--radius);background:var(--bp-white);color:var(--bp-gray-1);font:600 var(--fs-note)/16px var(--font-ui);text-align:center;box-shadow:0 0 0 1px rgba(17,20,24,.1),0 1px 3px rgba(17,20,24,.1)}
 #licence-menu,#documents-panel,#context-menu{background:var(--popover);border:1px solid var(--popover-edge);box-shadow:var(--shadow-popover)}
 #licence-menu{position:fixed;top:var(--toolbar-h);left:12px;min-width:200px;padding:4px;border-radius:0 0 var(--radius) var(--radius);z-index:7}
@@ -458,6 +482,10 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #legend table.classes{border-collapse:collapse;margin:4px 0}#legend table.classes th,#legend table.classes td{padding:1px 6px 1px 0;text-align:left;font-weight:400;vertical-align:top}
 #legend table.classes td{white-space:nowrap}#legend table.classes td:nth-child(n+3),#legend table.classes th:nth-child(n+3){text-align:right}#legend table.classes th{color:var(--muted);font-size:var(--fs-note)}
 #legend .entry.ghost{opacity:.45}
+#legend .legend-item{margin:0 -6px;padding:0 6px 3px;border-radius:var(--radius);cursor:pointer}
+#legend .legend-item:hover{background:var(--item-hover)}#legend .legend-item:focus-visible{outline-offset:-2px}
+#legend .legend-item.off>.entry{opacity:.45}#legend .legend-item.off>.entry>b{text-decoration:line-through}
+#legend-actions{margin-top:8px}
 #compass{position:fixed;right:12px;bottom:calc(var(--status-h) + 12px);display:flex;flex-direction:column;align-items:flex-end;gap:4px;pointer-events:none;z-index:2;color:var(--text);font:var(--fs-note)/1.2 var(--font-ui);text-shadow:0 0 2px rgba(9,12,16,.95),0 0 5px rgba(9,12,16,.7)}
 #compass svg{width:44px;height:44px}
 #scale-bar{height:5px;border:1px solid var(--text);border-top:0;background:linear-gradient(to right,var(--text) 50%,transparent 50%);box-shadow:0 0 3px rgba(9,12,16,.8)}
@@ -477,6 +505,7 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #coords{position:fixed;left:0;right:0;bottom:0;height:var(--status-h);line-height:var(--status-h);padding:0 12px;background:var(--bar);border-top:1px solid var(--edge);color:var(--muted);font:var(--fs-note)/var(--status-h) var(--font-ui);z-index:5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-sizing:border-box}
 #coords span+span::before{content:'';display:inline-block;width:1px;height:12px;margin:0 8px;background:var(--edge);vertical-align:-2px}
 #coords .here{color:var(--text)}
+#coords .value{display:inline-block;max-width:45vw;overflow:hidden;text-overflow:ellipsis;vertical-align:top}
 #labels{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:1}
 #labels div{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;font:500 11px/1.25 var(--font-ui);font-variant-numeric:tabular-nums;color:#eef2f6;text-shadow:0 0 1px rgba(9,12,16,.95),0 0 3px rgba(9,12,16,.85),0 0 6px rgba(9,12,16,.5)}
 #labels .tick{color:#b9c6d3;font-size:10px;font-weight:400}
@@ -547,20 +576,20 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 <script>
 __EARLY_JS__</script>
 <canvas id="c"></canvas>
-<div id="toolbar" role="toolbar"><span class="lead"><strong id="toolbar-title"></strong><button type="button" id="licence-switch" class="icon" hidden aria-haspopup="menu" aria-expanded="false" aria-controls="licence-menu" data-tip="Change licence"><scene-icon name="caret-down"></scene-icon></button><label class="goto"><span data-say="Go to">Go to</span><select id="goto"></select></label></span>
+<div id="toolbar" role="toolbar"><span class="lead"><strong id="toolbar-title"></strong><button type="button" id="licence-switch" class="icon" hidden aria-haspopup="menu" aria-expanded="false" aria-controls="licence-menu" data-tip="Change licence"><scene-icon name="caret-down"></scene-icon></button><label class="goto"><span data-say="Go to">Go to</span><select id="goto"></select></label><span class="search"><scene-icon name="search"></scene-icon><input id="search" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-results" autocomplete="off" spellcheck="false" data-label="Search the view" data-placeholder="Find a hole, trench, body or line"></span></span>
 <span class="group"><button type="button" class="icon" data-view="plan" data-tip="Plan view, north up"><scene-icon name="map"></scene-icon></button><button type="button" class="letter" data-view="n" data-letter="N" data-tip="Look north">N</button><button type="button" class="letter" data-view="s" data-letter="S" data-tip="Look south">S</button><button type="button" class="letter" data-view="e" data-letter="E" data-tip="Look east">E</button><button type="button" class="letter" data-view="w" data-letter="W" data-tip="Look west">W</button><button type="button" class="icon" data-view="oblique" data-tip="Oblique view"><scene-icon name="cube"></scene-icon></button><button type="button" class="icon" id="view-reset" data-tip="Back to the opening view" data-key="R"><scene-icon name="home"></scene-icon></button></span>
 <span class="group"><button type="button" id="tool-slice" aria-pressed="false" data-tip="Vertical section or horizontal cut"><scene-icon name="slice"></scene-icon><span data-say="Slice">Slice</span></button><button type="button" id="tool-measure" aria-pressed="false" data-tip="Distance, azimuth and plunge between two points"><scene-icon name="measure"></scene-icon><span data-say="Measure">Measure</span></button><button type="button" id="tool-snapshot" data-tip="Save the view as a PNG image with its title, scale and north arrow"><scene-icon name="camera"></scene-icon><span data-say="Snapshot">Snapshot</span></button></span>
 <span class="spacer"></span>
 <span class="group"><button type="button" data-language="en" aria-pressed="true" data-tip="Show the page in English">EN</button><button type="button" data-language="mn" aria-pressed="false" data-tip="Show the page in Mongolian">MN</button></span>
-<span class="group"><button type="button" id="documents-open" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="documents-panel" data-tip="The licence's QGIS project to download and its reports to read"><scene-icon name="document"></scene-icon><span data-say="Documents">Documents</span></button><button type="button" id="about-open" class="icon" data-tip="About this view"><scene-icon name="info-sign"></scene-icon></button></span></div>
+<span class="group"><button type="button" id="copy-link" class="icon" data-tip="Copy a link to this view"><scene-icon name="link"></scene-icon></button><button type="button" id="documents-open" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="documents-panel" data-tip="The licence's QGIS project to download and its reports to read"><scene-icon name="document"></scene-icon><span data-say="Documents">Documents</span></button><button type="button" id="about-open" class="icon" data-tip="About this view"><scene-icon name="info-sign"></scene-icon></button></span></div>
 <div id="action-bar" role="toolbar" aria-orientation="vertical" aria-label="Panels" data-label="Panels"><button type="button" class="icon" data-panel="layers" aria-controls="hud" aria-expanded="false" data-tip="Layers"><scene-icon name="layers"></scene-icon></button><button type="button" class="icon" data-panel="legend" aria-controls="legend" aria-expanded="false" data-tip="Legend"><scene-icon name="properties"></scene-icon></button><button type="button" class="icon" data-panel="map" aria-controls="minimap" aria-expanded="false" data-tip="Overview map"><scene-icon name="path-search"></scene-icon></button><button type="button" class="icon" data-panel="details" aria-controls="panel" aria-expanded="false" data-tip="Details"><scene-icon name="panel-stats"></scene-icon></button></div>
 <div id="dock" hidden><div class="dock-header"><h2 id="dock-title"></h2><button type="button" id="dock-close" class="icon" data-tip="Close the panel" data-key="H"><scene-icon name="small-cross"></scene-icon></button></div>
 <div id="hud" role="region" aria-labelledby="dock-title" hidden></div>
 <div id="legend" role="region" aria-labelledby="dock-title" hidden><div id="legend-body"></div></div>
 <div id="minimap" role="region" aria-labelledby="dock-title" hidden></div>
 <div id="panel" role="region" aria-labelledby="dock-title" hidden></div></div>
-<div id="tooltip" role="tooltip" hidden></div>
-<div id="licence-menu" role="menu" hidden></div><div id="documents-panel" role="dialog" aria-labelledby="documents-heading" hidden></div>
+<div id="tooltip" role="tooltip" hidden></div><div id="link-note" role="status" hidden></div><div id="hover-card" hidden></div>
+<div id="licence-menu" role="menu" hidden></div><div id="documents-panel" role="dialog" aria-labelledby="documents-heading" hidden></div><ul id="search-results" role="listbox" data-label="Matches" hidden></ul>
 <div id="labels"></div>
 <div id="compass"><svg viewBox="-22 -22 44 44" role="img" aria-label="North arrow" data-label="North arrow"><circle r="20" fill="rgba(37,42,49,.82)" stroke="rgba(255,255,255,.2)"/><g id="north-arrow"><path d="M0,-17 L6,4 L0,0 L-6,4 Z" fill="#f6f7f9"/><text y="15" text-anchor="middle" fill="#f6f7f9" font-size="9" font-weight="600" data-letter="N">N</text></g></svg><div id="scale-bar"></div><div id="scale-text"></div></div>
 <div id="coords"></div>

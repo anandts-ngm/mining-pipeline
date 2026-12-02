@@ -157,7 +157,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const ring=element=>{element.focus();const style=getComputedStyle(element);
    return [element.matches(':focus-visible'),style.outlineStyle,style.outlineWidth,style.outlineColor,style.outlineOffset];};
   const controls={toolbar:'#view-reset',word:'#tool-slice',letter:'[data-view="n"]',language:'[data-language="mn"]',select:'#goto',
-   group:'#hud>details>summary',tick:'#hud input[type=checkbox]',range:'#hud input[type=range]',strip:'#action-bar [data-panel=legend]',close:'#dock-close'};
+   group:'#hud>details>summary',tick:'#hud input[type=checkbox]',range:'#hud input[type=range]',strip:'#action-bar [data-panel=legend]',close:'#dock-close',search:'#search'};
   result.rings={};
   for(const [kind,selector] of Object.entries(controls)){const element=document.querySelector(selector);result.rings[kind]=element?ring(element):null;}
   document.activeElement.blur();
@@ -193,12 +193,14 @@ def test_the_toolbar_draws_its_icons_and_every_control_shows_the_focus_ring(tmp_
         [name, True, "true"]
         for name in (
             "caret-down",
+            "search",
             "map",
             "cube",
             "home",
             "slice",
             "measure",
             "camera",
+            "link",
             "document",
             "info-sign",
             "layers",
@@ -211,7 +213,18 @@ def test_the_toolbar_draws_its_icons_and_every_control_shows_the_focus_ring(tmp_
     assert result["styled"] == [True, True, True, True]
     # The browser keeps a colour's alpha in 8 bits: 0.752 is held as 192/255.
     ring = [True, "solid", "2px", "rgba(138, 187, 255, 0.753)", "2px"]
-    kinds = ("toolbar", "word", "letter", "language", "select", "group", "tick", "range", "strip")
+    kinds = (
+        "toolbar",
+        "word",
+        "letter",
+        "language",
+        "select",
+        "group",
+        "tick",
+        "range",
+        "strip",
+        "search",
+    )
     assert result["rings"] == dict.fromkeys((*kinds, "close"), ring)
     unticked, ticked = result["ticks"]
     edge = "rgb(143, 153, 168) 0px 0px 0px 1px inset"

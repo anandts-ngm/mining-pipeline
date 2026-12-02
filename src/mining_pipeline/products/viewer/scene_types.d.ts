@@ -15,7 +15,7 @@ type Extent = [number, number, number, number];
 type SceneAssetFile = {path: string; sha256: string; payload_sha256: string};
 type SceneAssetReference = {
     scene_asset: {
-        kind: "raster_image" | "vector_rings" | "layer_geometry";
+        kind: "raster_image" | "vector_rings" | "layer_geometry" | "value_grid";
         parts?: SceneAssetFile[];
         /** The record fields a layer's geometry file holds. */
         fields?: string[];
@@ -309,6 +309,22 @@ type SceneSurface = EvidenceRecord & {
     /** The image's pixels across and up, and the ground cell each stands for in metres. */
     pixels?: [number, number];
     cell_m?: [number, number];
+    /** An image of a quantity: its cells' values, one a pixel (scene_values.value_grid), on the
+        record or in a file beside the page. */
+    values?: SceneValueGrid | SceneAssetReference;
+};
+
+/** A ground image's cell values (scene_values.value_grid): ``width`` by ``height`` 16-bit steps,
+    north row first, each ``offset`` plus that many ``step``s in ``unit``, 65535 where a cell has
+    none, deflated (zlib, RFC 1950) and in base64. */
+type SceneValueGrid = {
+    encoding: "deflate_uint16";
+    width: number;
+    height: number;
+    offset: number;
+    step: number;
+    unit: string;
+    data: string;
 };
 
 type TexturedLegend = {
@@ -421,7 +437,23 @@ type SceneTextured = Partial<SceneMeshRecord> & {
     /** A dug trench's channel: drawn opaque and only from inside, listed under Drilling,
         labelled at its start and picked for its details. */
     trench?: SceneTrench;
+    /** The box its vertices span (west, south, low, east, north, high; metres). */
+    extent_m?: number[];
 };
+
+/** A feature the toolbar's search box finds (SceneSearch): the inspector's key of the feature
+    (or an area's ``area:<k>``, a section's ``section:<index>``), its id or name as recorded, its
+    kind in English, further words it is found by, the area it is listed under and a note that
+    tells it from a feature of the same name (a deposit body's rank, model and weight). */
+type SearchItem = {key: string; name: string; kind: string; also?: string[]; area?: string; note?: string};
+
+/** The view a link records (SceneLink): the point the camera turns about (easting, northing and RL
+    in metres), its yaw, tilt, distance (displayed metres) and lens shift; the vertical
+    exaggeration, language and panel open; the ground image (a layer tag, or ``none``) and its
+    opacity; and the tags of the layers shown that open hidden (``on``) and hidden that open
+    shown (``off``). */
+type LinkPose = {pivot: number[]; yaw: number; pitch: number; distance: number; shift: [number, number]};
+type LinkState = {pose?: LinkPose; vexag?: number; language?: string; panel?: string | null; drape?: string; opacity?: number; on: string[]; off: string[]};
 
 type OverlayRing = {
     pts: number[][];
@@ -1036,13 +1068,13 @@ type InspectionOptions = {
     actions?: (key: string) => DetailAction[];
 };
 
-/** An embedded image as a data URI, vector rings, or a layer's geometry. */
-type SceneAssetPayload = string | OverlayRing[] | SceneLayerGeometry;
+/** An embedded image as a data URI, vector rings, a layer's geometry or a ground image's values. */
+type SceneAssetPayload = string | OverlayRing[] | SceneLayerGeometry | SceneValueGrid;
 
 declare var SceneAssets: {
     /** ``T`` is the payload the reference's kind declares: a data URI for ``raster_image``,
-        rings for ``vector_rings``, the geometry fields for ``layer_geometry``. An inline value
-        resolves as it is. */
+        rings for ``vector_rings``, the geometry fields for ``layer_geometry``, a ground image's
+        values for ``value_grid``. An inline value resolves as it is. */
     load<T extends SceneAssetPayload = SceneAssetPayload>(value: string | OverlayRing[] | SceneAssetReference): Promise<T>;
     receive(payloadHash: unknown, jsonText: unknown): void;
 };

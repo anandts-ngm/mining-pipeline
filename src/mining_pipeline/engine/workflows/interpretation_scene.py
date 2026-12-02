@@ -385,6 +385,9 @@ def execute(
             **models["layers"],
             "drapes": [drape["name"] for drape in drapes],
             "ground_images": _ground_images(drapes),
+            "ground_images_with_values": [
+                drape["name"] for drape in drapes if isinstance(drape.get("values"), dict)
+            ],
             "sections": sum(record["group"].startswith("IP sections") for record in textured),
             "sample_layers": sum(
                 record["group"].startswith("Surface samples") for record in textured
@@ -586,10 +589,16 @@ def _hidden_runs(spec: SceneSpec, shells: Sequence[dict]) -> dict[str, dict[str,
 def _ground_images(drapes) -> list[dict]:
     """Each ground image's name, the area, group and run it is listed under where it records
     them, its pixels, cell, whether it is data or a picture, interpolation and whether it is a
-    class image, as the view draws it."""
+    class image, as the view draws it, and what the status bar reads of the cell under the
+    pointer (``cursor``): the cell's value where the image carries its values (``values``: their
+    unit, encoding, the step they are read to and their range, ``scene_values.value_summary``),
+    the class its colour keys for a class image, and for any other image only what it is."""
 
-    return [
-        {
+    from mining_pipeline.products.scene_values import value_summary
+
+    images = []
+    for drape in drapes:
+        image = {
             key: drape[key]
             for key in (
                 "name",
@@ -604,8 +613,14 @@ def _ground_images(drapes) -> list[dict]:
             )
             if key in drape
         }
-        for drape in drapes
-    ]
+        values = value_summary(drape.get("values"))
+        if values is not None:
+            image["values"] = values
+        image["cursor"] = (
+            "value" if values is not None else "class" if drape.get("classes") else "image"
+        )
+        images.append(image)
+    return images
 
 
 def _notes(
