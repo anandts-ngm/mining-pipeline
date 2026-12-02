@@ -20,7 +20,13 @@ An ``interpretation.deposit-maps`` run's rasters lie on the ground as its packag
 deposit model's log10 Bayes factor against the other models and against barren ground and each
 model's relative weight on the limits the run recorded, on the palette the colour standard now
 gives the quantity, and the model ranked first and the number of families of evidence observing
-each cell in the package's class colours.
+each cell in the package's class colours. As on the package's pages they are drawn between the
+cell centres (``between_centres``, the owner's decision of 2 December 2026): a map's image is a
+surface (``ImageKind.SURFACE``), magnified linearly between its cells' centres, and the model ranked
+first and the families observing are drawn from the areas the package draws, at an eighth of a
+cell. The package's contours and areas are outline layers (``deposit_map_outlines``), each model's
+Bayes factor against barren ground and relative weight, and the edges of the ground each model
+ranks first, all hidden when the page opens.
 """
 
 from __future__ import annotations
@@ -43,6 +49,7 @@ from mining_pipeline.core.interpretation.deposit_bands import (
 
 __all__ = [
     "CROSSING_NOTE",
+    "DEPOSIT_MAPS_BETWEEN_NOTE",
     "DEPOSIT_MAPS_NOTE",
     "DEPOSIT_METHOD",
     "DEPOSIT_NOTE",
@@ -54,6 +61,7 @@ __all__ = [
     "body_colour",
     "deposit_bodies",
     "deposit_map_drapes",
+    "deposit_map_outlines",
     "evidence_band",
     "hole_crossings",
     "ranked_bodies",
@@ -153,6 +161,17 @@ DEPOSIT_MAPS_NOTE = (
     "model's relative weight from 0 to 1, the model ranked first and how many families of "
     "evidence observe each cell. A map is not the probability that a deposit exists."
 )
+#: What the view says of the deposit maps drawn between their cell centres.
+DEPOSIT_MAPS_BETWEEN_NOTE = (
+    "Deposit maps and their outlines are drawn between the cell centres, as their package "
+    "draws them (the owner's decision of 2 December 2026): each map's colours are blended "
+    "linearly between its cells' centres, the model ranked first and the families observing "
+    "are drawn as the areas the package contours there, and the outlines (each model's Bayes "
+    "factor against barren ground and relative weight at the processing standard's levels, each "
+    "named in its legend, and the edges of the ground each model ranks first) are contoured "
+    "between the centres, never into a cell nothing observes; a display only. The cells, in the "
+    "package's rasters, are the values."
+)
 #: Why a body of the run is not drawn, and the note behind About naming the bodies left out so.
 NOT_HELD = "no run of the view holds its model"
 NOT_READ = "its model could not be read"
@@ -177,17 +196,31 @@ MAP_NAMES = {
 MAP_NOTES = {
     "against_others": "log10 of the Bayes factor of each cell's evidence under the model against "
     "the licence's other models together, each weighted by its prior: 0 favours neither, 2 is a "
-    "factor of 100, where Jeffreys calls evidence decisive; larger factors saturate.",
+    "factor of 100, where Jeffreys calls evidence decisive; larger factors saturate. Drawn "
+    "between the cell centres; the cells are the values.",
     "against_barren": "log10 of the Bayes factor of each cell's evidence under the model against "
     "barren ground: 0 favours neither, 2 is a factor of 100, where Jeffreys calls evidence "
-    "decisive; larger factors saturate.",
+    "decisive; larger factors saturate. Drawn between the cell centres; the cells are the "
+    "values.",
     "weight": "The model's relative weight under the catalogue's drafted likelihoods and the "
-    "licence's priors; not the probability that a deposit exists.",
+    "licence's priors; not the probability that a deposit exists. Drawn between the cell "
+    "centres; the cells are the values.",
 }
 LEADING_MAP = "Deposit model ranked first"
-LEADING_NOTE = "The model with the greatest relative weight at each cell."
+#: The outline layers of a deposit-maps run (``deposit_map_outlines``): a model's two kinds of
+#: contours, each named after the model, and the edges of the ground each model ranks first.
+FACTOR_CONTOURS = "Bayes factor against barren ground, contours"
+WEIGHT_CONTOURS = "relative weight, contours"
+LEADING_OUTLINES = "Deposit model ranked first, outlines"
+LEADING_NOTE = (
+    "The model with the greatest relative weight, its weight interpolated between the cell "
+    "centres; the cells are the values."
+)
 FAMILIES_MAP = "Families of evidence observing each cell"
-FAMILIES_NOTE = "How many families of evidence observe each cell's window."
+FAMILIES_NOTE = (
+    "How many families of evidence observe each cell's window, the count interpolated between "
+    "the cell centres; the cells are the values."
+)
 
 
 def body_colour(model: str | None) -> tuple[float, float, float]:
@@ -562,30 +595,74 @@ def _drape(
     legend: dict,
     *,
     classes: bool,
+    kind=None,
     values: np.ndarray | None = None,
     unit: str = "",
 ) -> dict:
+    from mining_pipeline.products.image_kinds import ImageKind
     from mining_pipeline.products.scene_compose import ground_image
 
     return {
         "name": name,
         "group": group,
         "extent": extent,
-        **ground_image(image, extent, classes=classes, values=values, unit=unit),
+        **ground_image(
+            image, extent, classes=classes, kind=kind or ImageKind.DATA, values=values, unit=unit
+        ),
         "role": "interpretation",
         "legend": legend,
         "visible_default": False,
     }
 
 
+#: A model ranked first and a count of families are drawn on squares this many to a cell side,
+#: the image the areas between the cell centres are drawn on (``deposit_maps.map_contours``).
+AREA_PIXELS_PER_CELL = 8
+#: The longest side, in pixels, of an image drawn from those areas: a texture side every WebGL
+#: device accepts (``scene_imagery.GEOLOGY_DRAPE_PIXELS``).
+AREA_IMAGE_PIXELS = 4096
+
+
+def _transform(values: np.ndarray, extent):
+    from affine import Affine
+
+    west, south, east, north = (float(value) for value in extent)
+    rows, columns = values.shape
+    return Affine((east - west) / columns, 0.0, west, 0.0, -(north - south) / rows, north)
+
+
+def _area_image(areas: Sequence[tuple[int, Any]], shape, transform) -> tuple[np.ndarray, Any]:
+    """``areas`` (code, geometry) drawn as class codes on squares an
+    ``AREA_PIXELS_PER_CELL``-th of a cell across (fewer where the image would pass
+    ``AREA_IMAGE_PIXELS``), NaN where no area lies; with the image's transform."""
+
+    from affine import Affine
+    from rasterio.features import rasterize
+
+    rows, columns = shape
+    factor = max(1, min(AREA_PIXELS_PER_CELL, AREA_IMAGE_PIXELS // max(rows, columns)))
+    fine = Affine(transform.a / factor, 0.0, transform.c, 0.0, transform.e / factor, transform.f)
+    drawn = [(geometry, code) for code, geometry in areas if not geometry.is_empty]
+    out = np.full((rows * factor, columns * factor), np.nan)
+    if drawn:
+        codes = rasterize(
+            drawn, out_shape=out.shape, transform=fine, fill=-1, dtype="int32", all_touched=False
+        )
+        out = np.where(codes >= 0, codes.astype(float), np.nan)
+    return out, fine
+
+
 def deposit_map_drapes(run: Path, epsg: int) -> tuple[list[dict], str]:
     """A deposit-maps run's rasters (its scientific folder) as ground images in the view's
     ``epsg``, hidden when the page opens, with the run's id: each model's maps on the limits the
-    run recorded, then the model ranked first and the families of evidence observing each cell
-    in the package's classes. Cells outside the licence and where nothing is observed are clear."""
+    run recorded, drawn between their cell centres (``ImageKind.SURFACE``), then the model ranked
+    first and the families of evidence observing each cell in the package's classes, drawn from
+    the areas the package contours between the cell centres. Cells outside the licence and where
+    nothing is observed are clear."""
 
-    from mining_pipeline.products import color_ramps, mineral_systems
-    from mining_pipeline.products.deposit_maps import SUMMARY_FILE, coverage_classes
+    from mining_pipeline.products import between_centres, color_ramps, mineral_systems
+    from mining_pipeline.products.deposit_maps import SUMMARY_FILE, coverage_classes, map_contours
+    from mining_pipeline.products.image_kinds import ImageKind
     from mining_pipeline.products.licence_scene import legend
     from mining_pipeline.products.map_sheets import raster_in_crs
     from mining_pipeline.products.scene_imagery import class_legend
@@ -622,9 +699,35 @@ def deposit_map_drapes(run: Path, epsg: int) -> tuple[list[dict], str]:
                     classes=False,
                     values=values[0],
                     unit=scale.unit,
+                    kind=ImageKind.SURFACE,
                 )
             )
     coverage = rasters.get("coverage") or {}
+    weights = _model_grids(folder, rasters, "weight", epsg)
+    areas: dict[str, list[tuple[int, Any]]] = {}
+    if weights:
+        grid, extent = next(iter(weights.values()))
+        transform = _transform(grid, extent)
+        contours = map_contours(
+            list(weights), _barren(summary), {},
+            {model: values for model, (values, _) in weights.items()}, transform,
+        )  # fmt: skip
+        # The codes of the run's leading-model raster (deposit_maps._leading_classes): barren
+        # ground 0, every other model its place among the run's models from 1.
+        order = list(labels)
+        barren = _barren(summary)
+        areas["leading_model"] = [
+            (0 if model == barren else order.index(model) + 1, region)
+            for model, region in contours.regions.items()
+        ]
+    if "families_observed" in coverage:
+        values, extent = raster_in_crs(folder / coverage["families_observed"], [1], epsg)
+        count = np.where(values[0] == 255, np.nan, values[0])
+        transform = _transform(count, extent)
+        areas["families_observed"] = [
+            (code, between_centres.band(count, transform, code - 0.5, code + 0.5))
+            for code, _label, _colour in coverage_classes(len(coverage.get("bands") or []))
+        ]
     for key, name, note, found in (
         ("leading_model", LEADING_MAP, LEADING_NOTE, coverage.get("leading_classes") or []),
         (
@@ -634,12 +737,114 @@ def deposit_map_drapes(run: Path, epsg: int) -> tuple[list[dict], str]:
             coverage_classes(len(coverage.get("bands") or [])),
         ),
     ):
-        if key not in coverage or not found:
+        if key not in coverage or not found or key not in areas:
             continue
         values, extent = raster_in_crs(folder / coverage[key], [1], epsg)
+        codes, _fine = _area_image(areas[key], values[0].shape, _transform(values[0], extent))
         classes = {int(code): (str(colour), 1.0, str(label)) for code, label, colour in found}
-        image = mineral_systems.class_rgba(values[0], classes, np.isfinite(values[0]))
+        image = mineral_systems.class_rgba(codes, classes, np.isfinite(codes))
         drapes.append(
             _drape(name, group, extent, image, class_legend(classes, note=note), classes=True)
         )
     return drapes, run_id
+
+
+def _barren(summary: dict) -> str:
+    """The model a deposit-maps run's record names barren ground: its licence's, else the one
+    model it mapped by its relative weight alone (the run maps no Bayes factor of barren ground
+    against itself)."""
+
+    named = (summary.get("licence") or {}).get("barren")
+    if named:
+        return str(named)
+    return next(
+        model
+        for model, items in summary["rasters"].items()
+        if model != "coverage" and "against_others" not in items
+    )
+
+
+def _model_grids(folder: Path, rasters: dict, quantity: str, epsg: int) -> dict[str, tuple]:
+    """Each model's raster of ``quantity`` the run recorded, in ``epsg``: (values, extent)."""
+
+    from mining_pipeline.products.map_sheets import raster_in_crs
+
+    found = {}
+    for model, items in rasters.items():
+        if model == "coverage" or quantity not in items:
+            continue
+        values, extent = raster_in_crs(folder / items[quantity]["path"], [1], epsg)
+        found[model] = (values[0], extent)
+    return found
+
+
+def deposit_map_outlines(run: Path, epsg: int) -> list[dict]:
+    """A deposit-maps run's contours and areas as outline layers on the ground, as its package
+    draws them between the cell centres (``deposit_maps.map_contours``, from the run's rasters
+    in the view's ``epsg``), all hidden when the page opens: per deposit model its Bayes factor
+    against barren ground at the processing standard's levels, in the colours of the factor
+    scale, and its relative weight, in the weight scale's; then the edges of the ground each model
+    ranks first, in the model's colour."""
+
+    from mining_pipeline.products import between_centres, color_ramps
+    from mining_pipeline.products.deposit_maps import (
+        SUMMARY_FILE,
+        contour_label,
+        factor_colour,
+        map_contours,
+        weight_colour,
+    )
+    from mining_pipeline.products.sheet_package import run_folder
+
+    folder, _run_id = run_folder(Path(run), "interpretation.deposit-maps", SUMMARY_FILE)
+    summary = json.loads((folder / SUMMARY_FILE).read_text(encoding="utf-8"))
+    labels = {item["model"]: item["label"] for item in summary["models"]}
+    barren = _barren(summary)
+    rasters = summary["rasters"]
+    weights = _model_grids(folder, rasters, "weight", epsg)
+    factors = _model_grids(folder, rasters, "against_barren", epsg)
+    if not weights:
+        return []
+    grid, extent = next(iter(weights.values()))
+    contours = map_contours(
+        list(weights), barren,
+        {model: values for model, (values, _) in factors.items()},
+        {model: values for model, (values, _) in weights.items()},
+        _transform(grid, extent),
+    )  # fmt: skip
+    layers = []
+    for model in contours.weights:
+        for quantity, found, colour_of, name in (
+            ("against_barren", contours.factors.get(model, []), factor_colour, FACTOR_CONTOURS),
+            ("weight", contours.weights[model], weight_colour, WEIGHT_CONTOURS),
+        ):
+            layers.append(
+                between_centres.outline_layer(
+                    f"{labels[model]} · {name}",
+                    [
+                        (
+                            f"{quantity}:{item.level:g}",
+                            contour_label(quantity, item.level),
+                            colour_of(item.level),
+                            item.geometry,
+                        )
+                        for item in found
+                    ],
+                )  # fmt: skip
+            )
+    layers.append(
+        between_centres.outline_layer(
+            LEADING_OUTLINES,
+            [
+                (
+                    model,
+                    labels[model],
+                    color_ramps.deposit_colour(model, barren=model == barren),
+                    region,
+                )
+                for model, region in contours.regions.items()
+            ],
+            line_width=between_centres.AREA_LINE_WIDTH,
+        )  # fmt: skip
+    )
+    return [layer for layer in layers if layer is not None]

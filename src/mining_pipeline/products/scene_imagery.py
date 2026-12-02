@@ -10,9 +10,11 @@ maps and mineral-group maps are draped in the colours its package draws them in
 (``mineral_systems.system_classes`` and ``GROUP_CLASSES``), and its candidate areas and silica
 trend axes are outlines on the ground. An ``interpretation.geochemical-zonation`` run's proximity
 index and mapped P50 surfaces are draped in the colours of the geochemistry package's zonation
-section. Nothing is recomputed. Every image is data, drawn cell for cell, except the natural
-colour, a picture of the ground (``image_kinds.ImageKind.PICTURE``), which is warped and drawn
-bilinearly.
+section, drawn between their cell centres as the package draws them (``ImageKind.SURFACE``, the
+owner's decision of 2 December 2026), with the package's contours as outlines
+(:func:`zonation_outlines`). Nothing is recomputed. Every other image is data, drawn cell for
+cell, except the natural colour, a picture of the ground (``image_kinds.ImageKind.PICTURE``),
+which is warped and drawn bilinearly.
 """
 
 from __future__ import annotations
@@ -44,6 +46,7 @@ __all__ = [
     "relief_shaded",
     "satellite_drapes",
     "zonation_drapes",
+    "zonation_outlines",
 ]
 
 SATELLITE_STYLES = satellite.LAYER_STYLES
@@ -343,7 +346,8 @@ def geology_drapes(items, base: Path, epsg: int, extent) -> list[dict]:
 def zonation_drapes(run: Path, label: str) -> list[dict]:
     """An ``interpretation.geochemical-zonation`` run's proximity index of each population and
     each mapped quantity's P50 (or exceedance probability), as draped images coloured as the
-    geochemistry package draws them; unmapped cells are clear."""
+    geochemistry package draws them and drawn between their cell centres
+    (``ImageKind.SURFACE``); unmapped cells are clear."""
 
     from mining_pipeline.products import zonation_sheets
     from mining_pipeline.products.geochemistry_zonation import read_zonation_run
@@ -357,7 +361,7 @@ def zonation_drapes(run: Path, label: str) -> list[dict]:
             population.index,
             zonation_sheets.index_scale(population),
             "Mean signed normal score of the ratios with a declared proximal side; positive "
-            "reads proximal.",
+            "reads proximal. Drawn between the cell centres; the cells are the values.",
         )
         for population in zonation.indexed()
     ]
@@ -366,14 +370,18 @@ def zonation_drapes(run: Path, label: str) -> list[dict]:
         if surface.method == "normal_score":
             values = surface.layers["p50"]
             scale = zonation_sheets.value_scale(quantity, surface, population.points)
-            name, note = f"{quantity.label} P50", "The P50 of a sample at each cell."
+            name = f"{quantity.label} P50"
+            note = "The P50 of a sample at each cell. Drawn between the cell centres; the cells are the values."
         else:
             values = surface.layers["probability"]
             scale = color_ramps.resolve_scale(
                 zonation_sheets.layer_style(quantity, "probability"), values
             )
             name = f"P({quantity.label} > {quantity.level_ppm:g} ppm)"
-            note = "The probability of exceeding the level at each cell."
+            note = (
+                "The probability of exceeding the level at each cell. Drawn between the cell "
+                "centres; the cells are the values."
+            )
         layers.append((f"{population.label}: {name}", population, values, scale, note))
     drapes = []
     for name, population, values, scale, note in layers:
@@ -388,6 +396,7 @@ def zonation_drapes(run: Path, label: str) -> list[dict]:
                     (west, south, east, north),
                     values=np.flipud(values),
                     unit=scale.unit,
+                    kind=ImageKind.SURFACE,
                 ),
                 "role": "interpretation",
                 "legend": legend(scale, note=note),
@@ -395,6 +404,46 @@ def zonation_drapes(run: Path, label: str) -> list[dict]:
             }
         )
     return drapes
+
+
+def zonation_outlines(run: Path, label: str) -> list[dict]:
+    """An ``interpretation.geochemical-zonation`` run's contours as outline layers on the
+    ground, as the geochemistry package draws them between the cell centres
+    (``zonation_sheets.surface_contours`` and ``index_contours``), each line in its surface's
+    colour at its level, all hidden when the page opens."""
+
+    from mining_pipeline.products import between_centres, zonation_sheets
+    from mining_pipeline.products.geochemistry_zonation import read_zonation_run
+
+    zonation = read_zonation_run(Path(run))
+    layers = []
+    for population in zonation.indexed():
+        layers.append(
+            between_centres.outline_layer(
+                f"{population.label}: proximity index, contours",
+                [
+                    (line.key, line.label, line.colour, line.geometry)
+                    for line in zonation_sheets.index_contours(population)
+                ],
+            )
+        )
+    for population, surface in zonation.mapped:
+        quantity = surface.quantity
+        name = (
+            f"{population.label}: {quantity.label} P50, contours"
+            if surface.method == "normal_score"
+            else f"{population.label}: P({quantity.label} > {quantity.level_ppm:g} ppm), contours"
+        )
+        layers.append(
+            between_centres.outline_layer(
+                name,
+                [
+                    (line.key, line.label, line.colour, line.geometry)
+                    for line in zonation_sheets.surface_contours(population, surface)
+                ],
+            )
+        )
+    return [layer for layer in layers if layer is not None]
 
 
 def mineral_system_overlays(run: Path, label: str) -> list[dict]:

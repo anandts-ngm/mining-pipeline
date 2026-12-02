@@ -423,6 +423,16 @@ def test_map_sheets_are_a4_pngs_with_the_shared_colour_bar(tmp_path):
     assert records["theta_map"]["color_scale"]["maximum"] == 1.0
     assert records["residual_tmi"]["color_scale"]["palette_name"] == "geophysics rainbow"
     assert set(methods["palettes"]) == {"geophysics rainbow", "cividis"}
+    # Each grid is drawn between its cell centres and contoured at the interval the processing
+    # standard's rule gives its colour stretch (the owner's decision of 2 December 2026).
+    from mining_pipeline.products import between_centres
+
+    stretch = records["residual_tmi"]["color_scale"]
+    assert records["residual_tmi"]["contours"]["interval"] == between_centres.nice_interval(
+        stretch["minimum"], stretch["maximum"]
+    )
+    assert records["residual_tmi"]["contours"]["levels"] > 0
+    assert methods["drawing"] == magnetic_grids.BETWEEN_CENTRES_NOTE
 
     for sheet, record in zip(sheets, methods["sheets"], strict=True):
         with Image.open(sheet) as image:
@@ -468,3 +478,47 @@ def test_a_block_note_goes_on_that_blocks_sheets_only():
 
     assert first.notes == ("Shared.", "Tie-line levelling partly accepted.")
     assert second.notes == ("Shared.",)
+
+
+def test_a_grid_sheet_draws_its_field_between_cell_centres_with_its_contours():
+    """A grid's sheet draws it interpolated between its cell centres, not as blocks, and its
+    contours over it: dark lines at the stated interval, the index contours heavier and labelled,
+    a signed grid's below zero dashed, none entering a blank cell."""
+
+    import shapely
+    from shapely.geometry import box
+
+    from mining_pipeline.core.magnetics.interpretation import grid_product
+
+    x = np.linspace(-1.0, 1.0, 24)
+    values = 300.0 * np.exp(-(x[None, :] ** 2 + x[:, None] ** 2) * 3.0) - 60.0
+    values[:4, :4] = np.nan
+    extent = (0.0, 240.0, 0.0, 240.0)
+    scale = magnetic_grids.scale("residual_tmi", values)
+    figure, axes = magnetic_grids.draw_sheet(
+        values=values, extent=extent, product=grid_product("residual_tmi"), colour_scale=scale,
+        boundary=[], outline=box(0.0, 0.0, 240.0, 240.0), outline_label="coverage",
+        header="Synthetic", footer="", status_note="", epsg=EPSG,
+    )  # fmt: skip
+    (image,) = axes.get_images()
+    # The 10 m cells are drawn as several squares each, interpolated between their centres.
+    assert image.get_array().shape[0] > values.shape[0]
+    contours = magnetic_grids.grid_contours(values, extent, scale)
+    assert contours.interval and contours.lines
+    blank = box(0.0, 200.0, 40.0, 240.0)
+    for level, index, geometry in contours.lines:
+        assert shapely.intersection(geometry, blank.buffer(-1e-6)).length == 0.0
+        assert index == (round(level / contours.interval) % 5 == 0)
+    assert any(level < 0 for level, _index, _geometry in contours.lines)
+    labels = {text.get_text() for text in axes.texts}
+    assert {f"{level:g}" for level, index, _ in contours.lines if index} & labels
+    legend = [text.get_text() for text in figure.legends[0].get_texts()]
+    assert f"Contour every {contours.interval:g} nT" in legend
+    notes = " ".join(text.get_text() for text in figure.texts).replace("\n", " ")
+    assert "Drawn between cell centres" in notes and f"every {contours.interval:g} nT" in notes
+    # A field drawn on a sequential scale keeps solid lines; a signed grid dashes below zero.
+    assert not contours.signed
+    signed = magnetic_grids.grid_contours(
+        values, extent, magnetic_grids.scale("first_vertical_derivative", values)
+    )
+    assert signed.signed

@@ -3,7 +3,8 @@
 These are the package's standard outputs (``products.package_outputs``). The GeoPackage holds
 every vector the sheets draw, each table with the style its sheets draw it in: the licence, the
 detail areas, each survey block's coverage and its outer edge, the survey lines, the anomaly
-picks drawn in the detail frames and the solutions of each Euler sheet. ``rasters/`` holds each
+picks drawn in the detail frames, the solutions of each Euler sheet and each grid sheet's
+contours, drawn between the cell centres as the sheet draws them. ``rasters/`` holds each
 grid a sheet draws, with the cells the sheet leaves blank as no data, so a raster holds what its
 sheet coloured. The QGIS project draws them all, grouped as the sheets are, each grid on the
 colour scale of its sheet. The sheets take their colours from here too.
@@ -30,6 +31,7 @@ __all__ = [
     "AREA_COLOUR",
     "LINE_COLOUR",
     "Grid",
+    "contour_layer",
     "layers",
     "rasters",
     "write_grid",
@@ -95,6 +97,56 @@ def write_grid(
         metadata=kept,
     )
     return Grid(f"{RASTERS}/{path.name}", title, group, scale, visible)
+
+
+def contour_layer(
+    sheet: str, contours, crs, *, unit: str, title: str, group: str
+) -> package_outputs.Layer | None:
+    """A grid sheet's contours (``magnetic_grids.GridContours``) as the GeoPackage table
+    ``<sheet>_contours``: each line's level, whether it is an index contour and its sign, styled
+    as the sheet draws them (dark lines, the index contours heavier, a signed grid's lines below
+    zero dashed); hidden
+    when the project opens. ``None`` where the sheet draws none."""
+
+    import geopandas as gpd
+
+    from mining_pipeline.products.qgis_project import categorized_qml, line_symbol
+
+    if not contours.lines:
+        return None
+    rows = [
+        {
+            "level": float(level),
+            "unit": unit,
+            "index_contour": bool(index),
+            "kind": ("index" if index else "contour")
+            + (" below zero" if contours.signed and level < 0 else ""),
+            "geometry": geometry,
+        }
+        for level, index, geometry in contours.lines
+    ]
+    styles = [
+        (
+            kind, kind,
+            line_symbol(
+                _rgba(magnetic_grids.INDEX_COLOUR if kind.startswith("index")
+                      else magnetic_grids.CONTOUR_COLOUR),
+                _mm(magnetic_grids.INDEX_WIDTH if kind.startswith("index")
+                    else magnetic_grids.CONTOUR_WIDTH),
+                dash=kind.endswith("below zero"),
+            ),
+        )
+        for kind in ("index", "contour", "index below zero", "contour below zero")
+    ]  # fmt: skip
+    return package_outputs.Layer(
+        name=f"{sheet_package.safe_name(sheet, 'grid')}_contours",
+        frame=gpd.GeoDataFrame(rows, geometry="geometry", crs=crs),  # ty: ignore[no-matching-overload]
+        title=f"{title} every {contours.interval:g}{magnetic_grids.unit_text(unit)}",
+        group=group,
+        style=categorized_qml("kind", styles, geometry_type=1),
+        visible=False,
+        label=None,
+    )
 
 
 def layers(

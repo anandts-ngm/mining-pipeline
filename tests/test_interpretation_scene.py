@@ -504,7 +504,8 @@ def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_
                 # Runs of different code write the same cells under different tags.
                 target.update_tags(PRODUCER=run)
     seen: set[str] = set()
-    drapes = magnetic_field_drapes(tmp_path / "licence", "mag-r1", seen)
+    outlines: list[tuple[dict, dict]] = []
+    drapes = magnetic_field_drapes(tmp_path / "licence", "mag-r1", seen, outlines=outlines)
     assert [drape["name"] for drape in drapes] == [
         "Residual total magnetic intensity (nT)",
         "Reduced to the pole (nT)",
@@ -515,8 +516,19 @@ def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_
     assert {(drape["group"], drape["run_id"]) for drape in drapes} == {("walking survey", "mag-r1")}
     assert drapes[0]["legend"]["note"] == (
         "XV_Phase11_Ground_Magnetic_residual_tmi_v01.tif of run mag-r1, as the magnetics "
-        "package draws it."
+        "package draws it, between the cell centres."
     )
+    # Each grid's contours, as the magnetics package draws them, are an outline layer beside its
+    # image, hidden when the page opens: its contours and its index contours, in the sheets'
+    # dark greys, named after the image once its heading is final.
+    assert [image["name"] for image, _layer in outlines] == [d["name"] for d in drapes]
+    _image_record, layer = outlines[0]
+    assert layer["visible_default"] is False and not layer.get("name")
+    assert [item["key"] for item in layer["classes"]] in (["contour", "index"], ["contour"])
+    assert layer["classes"][0]["label"].startswith("contour every ")
+    assert layer["classes"][0]["label"].endswith(" nT")
+    degrees = dict(outlines[3][1]["classes"][0])
+    assert degrees["label"].endswith("°")
     tilt = drapes[3]["legend"]
     assert (tilt["minimum"], tilt["maximum"]) == (-90.0, 90.0)
     expected = magnetic_grids.scale("reduced_to_pole", grids["reduced_to_pole"])
@@ -526,11 +538,12 @@ def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_
     assert _image(drapes[0])[0, 0, 3] == 0 and _image(drapes[0])[1, 1, 3] == 255
     # The area run wrote the same cells again, in files whose bytes differ: nothing more is drawn.
     assert magnetic_field_drapes(tmp_path / "area", "mag-r2", seen) == []
-    # Every grid is drawn at its own cell, each drawn whole close up and averaged far off.
+    # Every grid's image holds its own cells, a pixel a cell, and is a surface drawn between
+    # their centres close up (the owner's decision of 2 December 2026) and averaged far off.
     for drape in drapes:
         assert drape["pixels"] == [6, 6] and drape["cell_m"] == [10.0, 10.0]
-        assert drape["interpolation"] == "nearest" and not drape["classes"]
-        assert drape["image_kind"] == "data"
+        assert drape["interpolation"] == "linear" and not drape["classes"]
+        assert drape["image_kind"] == "surface"
         assert _image(drape).shape == (6, 6, 4)
     # Each grid's cells ride with its image, in its unit, read back within half a step.
     from mining_pipeline.products.scene_values import read_value_grid
@@ -579,7 +592,7 @@ def test_a_ground_image_keeps_every_cell_of_its_grid_on_the_page_and_in_its_asse
     assert isinstance(transport["surfaces"][0]["image"], dict), "the image was not put in an asset"
     (surface,) = scene_transport.read_scene_payload(path)["surfaces"]
     assert _image(surface).shape == (548, 1129, 4)
-    assert surface["pixels"] == [1129, 548] and surface["interpolation"] == "nearest"
+    assert surface["pixels"] == [1129, 548] and surface["interpolation"] == "linear"
 
 
 def _grid_run(
@@ -658,7 +671,8 @@ def test_a_merged_field_leaves_its_inferred_cells_blank_as_its_sheets_do(tmp_pat
     assert drape["group"] == "merged flown and walking field" and drape["run_id"] == "mag-r1"
     assert legend["note"] == (
         "XV_Phase11_Magnetic_Merged_residual_tmi_v01.tif of run mag-r1, as the magnetics "
-        "package draws it. Cells more than 394 m from any reading (2 ha of 4 ha) are left "
+        "package draws it, between the cell centres. Cells more than 394 m from any reading "
+        "(2 ha of 4 ha) are left "
         "blank, as on the run's sheets; the GeoTIFF keeps their values."
     )
     # No mask, or a mask that marks nothing: every cell drawn, on the stretch of them all.
@@ -1449,7 +1463,7 @@ def test_a_zonation_run_lies_on_the_ground_in_its_package_colours(tmp_path):
     from mining_pipeline.engine.workflows.interpretation_scene import execute
     from mining_pipeline.products import color_ramps, zonation_sheets
     from mining_pipeline.products.geochemistry_zonation import read_zonation_run
-    from mining_pipeline.products.scene_imagery import zonation_drapes
+    from mining_pipeline.products.scene_imagery import zonation_drapes, zonation_outlines
     from tests.helpers.zonation import zonation_run
 
     run = zonation_run(tmp_path / "zonation")
@@ -1467,10 +1481,23 @@ def test_a_zonation_run_lies_on_the_ground_in_its_package_colours(tmp_path):
     assert np.array_equal(_image(drapes[0]), expected)
     assert (expected[..., 3] == 0).any()
     assert drapes[1]["legend"]["normalization"] == "log"
-    # Each surface is drawn at the run's own grid.
+    # Each surface's image holds the run's own grid, a pixel a cell, and is drawn between the
+    # cells' centres (the owner's decision of 2 December 2026).
     assert drapes[0]["pixels"] == list(expected.shape[1::-1])
-    assert drapes[0]["interpolation"] == "nearest" and not drapes[0]["classes"]
-    assert drapes[0]["image_kind"] == "data"
+    assert drapes[0]["interpolation"] == "linear" and not drapes[0]["classes"]
+    assert drapes[0]["image_kind"] == "surface"
+    assert "Drawn between the cell centres" in drapes[0]["legend"]["note"]
+    # The package's contours lie on the ground as outlines, hidden when the page opens.
+    outlines = zonation_outlines(run, "zon-r1")
+    assert [layer["name"] for layer in outlines] == [
+        "Soil, Vanta: proximity index, contours",
+        "Soil, Vanta: Cu/Zn P50, contours",
+        "Soil, Vanta: Zn/Pb P50, contours",
+    ]
+    assert not any(layer["visible_default"] for layer in outlines)
+    index = [line.key for line in zonation_sheets.index_contours(population)]
+    assert [item["key"] for item in outlines[0]["classes"]] == list(dict.fromkeys(index))
+    assert outlines[1]["classes"][0]["label"].endswith("(median of the mapped cells)")
     # The index's cells ride with the image, read back within half a step, unmapped cells blank.
     from mining_pipeline.products.scene_values import read_value_grid, value_summary
 
@@ -1478,6 +1505,10 @@ def test_a_zonation_run_lies_on_the_ground_in_its_package_colours(tmp_path):
     assert np.array_equal(np.isnan(values), np.isnan(np.flipud(population.index)))
     assert np.nanmax(np.abs(values - np.flipud(population.index))) <= drapes[0]["values"]["step"]
     facts = execute(_spec(tmp_path), tmp_path / "out", zonation_run=run)
+    assert {
+        "Soil, Vanta: proximity index, contours",
+        "Soil, Vanta: Cu/Zn P50, contours",
+    } <= set(facts["layers"]["overlays"])
     assert facts["runs"]["zonation"] == "zonation_run"
     assert "Soil, Vanta: proximity index" in facts["layers"]["drapes"]
     assert "Soil, Vanta: proximity index" in facts["layers"]["ground_images_with_values"]

@@ -132,9 +132,12 @@ def test_a_drape_takes_its_coordinates_from_its_extent_and_its_texture_share():
     )
     assert (
         "c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(c.a>0.)c.rgb/=c.a;"
-        "if(outside){if(ground==1)c=vec4(0.);else discard;}" in page
+        "if(outside){if(ground>0)c=vec4(0.);else discard;}" in page
     )
     assert "UNPACK_PREMULTIPLY_ALPHA_WEBGL" in page
+    # A surface drawn between its cell centres keeps a hard edge where its mapped cells end: its
+    # interpolated opacity is taken as clear below one half and opaque from it.
+    assert "if(ground>0){if(ground==2)c.a=c.a<0.5?0.:1.;vec3 relief=" in page
 
 
 #: Spliced in before the page's first frame: records the lighting each draw of the ground image
