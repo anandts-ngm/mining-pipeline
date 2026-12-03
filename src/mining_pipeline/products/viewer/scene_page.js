@@ -239,7 +239,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         }
     } return n; }
     const meshes = [];
-    // Geological model unit surfaces (GemPy): translucent, toggled per unit.
+    // Geological model unit surfaces (GemPy): solid, toggled per unit.
     const geoMeshes = [];
     const geoVisible = [];
     (S.geology || []).forEach((gd, i) => {
@@ -296,15 +296,39 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         meshes.push(m);
         visible[i] = bd.visible_default !== false && (!bd.planning_excluded || !!bd.shown_despite_exclusion);
     });
-    // A shell's certain core and widest extent (its record's certainty) are no layers of their own:
-    // each is shown while its shell is and "Show how certain each body is" is on (syncCertainty).
+    // A shell's certain core and widest extent (its record's certainty) are no layers of their own.
+    // Where a shell's model holds its sensitivity ensemble (its member_agreement) the reader chooses
+    // the extent every such shell is drawn to: the shell itself, its certain core or its widest
+    // extent, one at a time, each solid (the owner's decision of 3 December 2026). visible[] is what
+    // is drawn, shellOn[] whether such a shell is switched on whichever extent of it is drawn
+    // (syncCertainty). An extent with no ground in a shell, a core no member agrees on, draws nothing
+    // of it.
     const nodeIndex = new Map(S.bodies.map((bd, i) => [bd.node_id, i]));
-    const certaintyOf = S.bodies.map(bd => bd.certainty_of != null ? nodeIndex.get(bd.certainty_of) ?? -1 : -1), certainShells = new Set(certaintyOf.filter(i => i >= 0));
-    let showCertainty = false;
-    function syncCertainty() { certaintyOf.forEach((shell, i) => { if (shell >= 0)
-        visible[i] = showCertainty && !!visible[shell]; }); }
+    const certaintyOf = S.bodies.map(bd => bd.certainty_of != null ? nodeIndex.get(bd.certainty_of) ?? -1 : -1);
+    const EXTENTS = { shell: 'The shell', core: 'Its certain core: every member draws it', widest: 'Its widest extent: any member draws it' };
+    let shellExtent = 'shell';
+    const ensemble = S.bodies.map((bd, i) => certaintyOf[i] < 0 && !!bd.member_agreement);
+    const shellOn = {};
+    ensemble.forEach((has, i) => { if (has)
+        shellOn[i] = !!visible[i]; });
+    // Whether a layer is switched on in the tree, and switching it, whichever extent of it is drawn.
+    const isOn = (i) => ensemble[i] ? !!shellOn[i] : !!visible[i];
+    function setShown(i, on) { if (ensemble[i])
+        shellOn[i] = on;
+    else
+        visible[i] = on; syncCertainty(); }
+    function syncCertainty() { S.bodies.forEach((bd, i) => { const shell = certaintyOf[i]; if (ensemble[i])
+        visible[i] = !!shellOn[i] && shellExtent === 'shell';
+    else if (shell >= 0)
+        visible[i] = !!shellOn[shell] && bd.certainty === shellExtent; }); }
     const isCoincidence = (i) => S.bodies[i].quantity === 'coincidence';
     const isDeposit = (i) => !!S.bodies[i].deposit;
+    // The levels of one quantity of one inversion are one choice (the owner's decision of 3 December
+    // 2026): the scene opens one of them (licence_scene.open_shells) and ticking one hides the others,
+    // so each quantity is drawn at one level at a time, solid. A body a deposit-hypotheses run ranked,
+    // a coincidence volume and a certain core or widest extent are no level of a quantity.
+    const levelKey = S.bodies.map((bd, i) => isDeposit(i) || isCoincidence(i) || certaintyOf[i] >= 0 ? '' : `${bd.scope || ''}\n${String(bd.quantity || '').toLowerCase()}`);
+    const levelSiblings = (i) => levelKey[i] ? S.bodies.map((_, j) => j).filter(j => j !== i && levelKey[j] === levelKey[i]) : [];
     // The evidence row of the bodies that do not glow, their factor below 3.
     const EVIDENCE_NONE = 'below 3: no glow';
     // How strongly a deposit-hypothesis body glows, by the band its leading deposit model's Bayes
@@ -317,24 +341,14 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     // The halo's width on the screen, and how much of its white it adds at its strongest.
     const HALO_PX = 12, HALO_ALPHA = 0.9;
     function glowOf(i) { const deposit = S.bodies[i].deposit; return deposit && !ghostBody(i) ? GLOW[deposit.glow ?? deposit.evidence ?? ''] ?? 0 : 0; }
-    // A body whose run ranks barren ground above every deposit model is drawn faint, in its deposit
-    // model's colour (scene_deposits.FAINT_ALPHA), until its group's switch draws its faint bodies
-    // solid (barrenSolid, by the group's area: '' the licence-wide group, '*' a tree without areas).
+    // A body whose run ranks barren ground above every deposit model is drawn solid in its leading
+    // deposit model's colour, as every body is (the owner's decision of 3 December 2026): its label
+    // says barren ground is first.
     const barrenFirst = (i) => { const d = S.bodies[i].deposit; return !!d && (d.barren_first ?? d.evidence === 'barren'); };
-    const barrenSolid = {};
-    const faintBody = (i) => barrenFirst(i) && !barrenSolid['*'] && !barrenSolid[layerArea(S.bodies[i]) || ''];
-    const FAINT_ALPHA = 0.3;
-    const faintAlpha = (i) => S.bodies[i].deposit?.faint_alpha ?? FAINT_ALPHA;
-    // The deposit-hypothesis bodies found in each shell's inversion. Such a body lies at its model's
-    // 90th percentile, almost the surface of that model's own shells, so the two are never drawn
-    // opaque together: the shells go translucent while one of the bodies is shown.
-    const depositsIn = S.bodies.map(bd => (bd.deposit_bodies || []).map(id => nodeIndex.get(id) ?? -1).filter(j => j >= 0));
-    const aroundDeposit = (i) => depositsIn[i].some(j => visible[j]);
-    // Shells take the shell opacity; a shell whose certainty is shown, or around a deposit-hypothesis
-    // body shown, is translucent, so the solid inside it shows, and a widest extent fainter. A
-    // coincidence volume, a body a deposit-hypotheses run ranked and a certain core are solid
-    // whatever the opacity, so lowering it shows them inside the shells around them.
-    const ENCLOSING_SHELL_ALPHA = 0.4, WIDEST_ALPHA = 0.2;
+    // Nothing is drawn see-through but by the reader's choice (the owner's decision of 3 December
+    // 2026): the shells take the shell opacity, the ground the ground opacity, and isolating a layer
+    // ghosts the others. A coincidence volume and a body a deposit-hypotheses run ranked are solid
+    // whatever the shell opacity, so lowering it shows them inside the shells around them.
     // The stencil bits of a frame (draw).
     const MARKED = 1, HALO = 2, GLOWING = 4;
     // Shells of one inversion share faces: every solid of a model is cut where its resolved ground
@@ -345,9 +359,9 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     // that changed as the camera moved (z-fighting). The shells of an inversion are ranked
     // (BODY_RANK): a higher level over a lower, a chargeable class over the threshold solid it
     // splits, a certain core over its shell and the shell over its widest extent, and every shell over
-    // a deposit-hypothesis body (rank 0), which its translucent shells then tint alike everywhere; the
-    // ground drawn over what lies beneath it ranks above them all (GROUND_RANK), so a body whose top
-    // lies on the ground is tinted alike. Each body is drawn a little farther from the camera by how
+    // a deposit-hypothesis body (rank 0), which its shells, at a lowered shell opacity, tint alike
+    // everywhere; the ground drawn over what lies beneath it ranks above them all (GROUND_RANK), so a
+    // body whose top lies on the ground is tinted alike. Each body is drawn a little farther from the camera by how
     // far it ranks below the ground (glPolygonOffset, so a face moves in depth only, by a few steps of
     // the depth buffer, never on the screen). Pushed back rather than pulled forward, no body covers
     // the lines drawn over it: its outline, the holes and the lines on the ground.
@@ -374,13 +388,10 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     }
     else
         gl.disable(gl.POLYGON_OFFSET_FILL); }
-    function bodyOpacity(i) { const kind = S.bodies[i].certainty; if (isDeposit(i))
-        return faintBody(i) ? faintAlpha(i) : 1; if (isCoincidence(i) || kind === 'core')
-        return 1; if (kind === 'widest')
-        return WIDEST_ALPHA * bodyAlpha; return (showCertainty && certainShells.has(i)) || aroundDeposit(i) ? ENCLOSING_SHELL_ALPHA * bodyAlpha : bodyAlpha; }
+    function bodyOpacity(i) { return isDeposit(i) || isCoincidence(i) ? 1 : bodyAlpha; }
     // Isolating a shell (its certainty shells with it) or a geological surface draws every other
-    // shell and surface shown as a faint ghost, GHOST_ALPHA opaque: with the translucent surfaces,
-    // after the solid ones and writing no depth, so it never hides the one isolated, and never
+    // shell and surface shown as a faint ghost, GHOST_ALPHA opaque: in the see-through pass, after
+    // the solid ones and writing no depth, so it never hides the one isolated, and never
     // picked. Drapes, sections, holes, outlines on the ground and labels stay as they are.
     const GHOST_ALPHA = 0.12;
     let isolated = null;
@@ -393,7 +404,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     function isolationChanged() { renderIsolation(); updateLegend(); if (inspector)
         inspector.refresh(); draw(); }
     // Switching the isolated layer off ends the isolation, so nothing stays ghosted for it.
-    function syncIsolation() { if (isolated && !(isolated.kind === 'body' ? visible[isolated.index] : geoVisible[isolated.index])) {
+    function syncIsolation() { if (isolated && !(isolated.kind === 'body' ? isOn(isolated.index) : geoVisible[isolated.index])) {
         isolated = null;
         renderIsolation();
         updateLegend();
@@ -1819,11 +1830,10 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         // Bodies and geological surfaces take the shaded light (SceneShading: key, sky and ground in
         // linear colour), bodies alone a faint highlight, so a shell's dents and bulges read from any
         // side, and their quantity's stripes; outlines and grid lines keep the plain light.
-        // A glowing deposit body is drawn unlit in its glow, its pixels marked GLOWING too; a faint
-        // one glows the same in the see-through pass, which leaves the stencil to the opaque one.
+        // A glowing deposit body is drawn unlit in its glow, its pixels marked GLOWING too.
         const drawBody = (m, alpha, i) => {
             behind(GROUND_RANK - BODY_RANK[i]);
-            const g = alpha >= 1 || faintBody(i) ? glowOf(i) : 0, opaque = alpha >= 1;
+            const g = alpha >= 1 ? glowOf(i) : 0, opaque = alpha >= 1;
             if (g > 0) {
                 gl.uniform1i(U.unlit, 1);
                 gl.uniform3f(U.glow, g, 0, m.outward ?? 1);
@@ -1849,9 +1859,8 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             }
             behind(0);
         };
-        // The halos of the glowing bodies shown, solid or faint, drawn where the stencil allows (the
-        // glow pass below).
-        const halos = stencil ? meshes.map((m, i) => ({ m, i, g: visible[i] && (bodyOpacity(i) >= 1 || faintBody(i)) ? glowOf(i) : 0 })).filter(h => h.g > 0 && h.m.count) : [];
+        // The halos of the glowing bodies shown, drawn where the stencil allows (the glow pass below).
+        const halos = stencil ? meshes.map((m, i) => ({ m, i, g: visible[i] && bodyOpacity(i) >= 1 ? glowOf(i) : 0 })).filter(h => h.g > 0 && h.m.count) : [];
         const drawHalo = (h, alpha) => {
             const out = h.m.outward ?? 1;
             gl.uniform1f(U.inflate, HALO_PX * out);
@@ -1868,22 +1877,12 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         mark();
         meshes.forEach((m, i) => { if (visible[i] && bodyOpacity(i) >= 1 && !ghostBody(i))
             drawBody(m, 1, i); });
-        // A faint glowing body is drawn in the see-through pass; here its pixels unhidden by a solid
-        // are marked GLOWING alone, so its halo lies around it and not over it.
-        const faintGlowing = halos.filter(h => faintBody(h.i));
-        if (faintGlowing.length) {
-            gl.colorMask(false, false, false, false);
-            gl.depthMask(false);
-            gl.enable(gl.STENCIL_TEST);
-            gl.stencilFunc(gl.ALWAYS, GLOWING, 0xff);
-            gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
-            gl.stencilMask(GLOWING);
-            faintGlowing.forEach(h => { behind(GROUND_RANK - BODY_RANK[h.i]); drawMesh(h.m, 1, solid(h.m)); });
-            behind(0);
-            gl.colorMask(true, true, true, true);
-            gl.depthMask(true);
-            mark();
-        }
+        // The geological surfaces are solid, as everything is but by the reader's choice; only a ghost
+        // of one, while another layer is isolated, is drawn see-through.
+        gl.uniform1i(U.lit, 1);
+        geoMeshes.forEach((m, i) => { if (geoVisible[i] && !ghostGeology(i))
+            drawMesh(m, 1); });
+        gl.uniform1i(U.lit, 0);
         // Where each halo faces the eye with no solid in front of it, the stencil is marked HALO; the
         // halo is drawn there after the ground, so it lies over the ground around a body beneath it as
         // the body shows through the ground, and never over a solid nearer the eye.
@@ -1929,8 +1928,8 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             meshes.forEach((m, i) => { const alpha = ghostBody(i) ? GHOST_ALPHA : bodyOpacity(i); if (visible[i] && alpha < 1)
                 drawBody(m, alpha, i); });
             gl.uniform1i(U.lit, 1);
-            geoMeshes.forEach((m, i) => { if (geoVisible[i])
-                drawMesh(m, ghostGeology(i) ? GHOST_ALPHA : 0.45); });
+            geoMeshes.forEach((m, i) => { if (geoVisible[i] && ghostGeology(i))
+                drawMesh(m, GHOST_ALPHA); });
             gl.uniform1i(U.lit, 0);
             // Sections and sample points keep the colours of their images: no shading.
             gl.uniform1i(U.unlit, 1);
@@ -2225,16 +2224,19 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         }
         return x1 >= x0 ? Math.hypot(x1 - x0, y1 - y0) : 0;
     }
-    // A faint body's label takes its place after every solid body's: its order is offset by more than
-    // any area ranks bodies.
-    const FAINT_LABEL_ORDER = 100000;
-    // The faint deposit body the pointer rests on (hoveredBody), and whether the feature whose details
-    // are open is a faint body (faintPicked): a faint body's label shows for either.
-    let hoveredBody = -1, faintPicked = false;
-    // Opening or closing details redraws the labels only where a faint body's label comes or goes,
+    // The label of a body whose run ranks barren ground first takes its place after the others':
+    // its order is offset by more than any area ranks bodies.
+    const BARREN_LABEL_ORDER = 100000;
+    // A body whose run ranks barren ground first and that does not glow is named only while the
+    // pointer rests on it or it is picked (the owner's decisions of 2 and 3 December 2026).
+    const namedOnHover = (i) => barrenFirst(i) && !(glowOf(i) > 0);
+    // Such a body the pointer rests on (hoveredBody), and whether the feature whose details are open
+    // is one (hoverPicked): its label shows for either.
+    let hoveredBody = -1, hoverPicked = false;
+    // Opening or closing details redraws the labels only where such a body's label comes or goes,
     // so the labels the reader is pointing at are not rebuilt under the pointer otherwise.
-    function pickedFaint() { const key = pickedKey(), now = key.startsWith('body:') && faintBody(+key.slice(5)); if (now || faintPicked) {
-        faintPicked = now;
+    function pickedNamedOnHover() { const key = pickedKey(), now = key.startsWith('body:') && namedOnHover(+key.slice(5)); if (now || hoverPicked) {
+        hoverPicked = now;
         draw();
     } }
     function pickedKey() { const panel = document.getElementById('feature-inspector'); return panel && !panel.hidden ? panel.dataset.feature || '' : ''; }
@@ -2289,25 +2291,24 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
                 put('part', 'depth', `${fmt(p.p.depth_to_top_m)} m`, null, at(p.p.top_easting_m, p.p.top_northing_m, mid), { key: `part:${i}`, order: i });
             });
         // A body a deposit-hypotheses run ranked is named, while shown, above its top by its rank, its
-        // leading deposit model's short name and weight (barren ground's first where the run ranks it
-        // first), a faint body's smaller and dimmer and after the solid bodies' (the owner's choice of
-        // 2 December 2026), so in a crowd the names of the bodies their runs rank a deposit model first
-        // keep their places; its full name is the label's hover and heads its details. A solid body's
-        // name is written at all times, so where no clear place is left the label is written over the
-        // labels there, though never under a panel (SceneLabels.place, ``always``); a faint body's only
-        // while the pointer rests on the body or it is picked (the owner's choices of 2 December 2026).
+        // leading deposit model's short name and weight (barren ground's weight and "first" after them
+        // where the run ranks barren ground first), in one style whatever its run ranks first (the
+        // owner's decision of 3 December 2026). The name of a body its run ranks barren ground first
+        // takes its place after the others' (the owner's choice of 2 December 2026), so in a crowd the
+        // names of the bodies their runs rank a deposit model first keep their places; its full name is
+        // the label's hover and heads its details. A name is written at all times, so where no clear
+        // place is left the label is written over the labels there, though never under a panel
+        // (SceneLabels.place, ``always``); but that of a body its run ranks barren ground first and that
+        // does not glow only while the pointer rests on the body or it is picked.
         const picked = pickedKey();
         meshes.forEach((m, i) => {
             const deposit = S.bodies[i].deposit;
             if (!deposit || !visible[i] || ghostBody(i) || !m.bounds)
                 return;
             const b = m.bounds, top = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, b[5] + 10];
-            // A faint body that glows is named at all times, as a solid body is (the owner's decision of
-            // 3 December 2026: a glow is evidence enough to name it); one without glow on hover or pick.
-            const faint = faintBody(i);
-            if (faint && !(glowOf(i) > 0) && hoveredBody !== i && picked !== `body:${i}`)
+            if (namedOnHover(i) && hoveredBody !== i && picked !== `body:${i}`)
                 return;
-            put('deposit', faint ? 'deposit faint' : 'deposit', SceneInspection.depositLabel(deposit), top, at(...top), { key: `body:${i}`, title: SceneInspection.shellName(S.bodies[i]), order: (faint ? FAINT_LABEL_ORDER : 0) + deposit.rank, beside: true, always: true, swatch: `rgb(${m.colour.map(v => Math.round(v * 255)).join(',')})` });
+            put('deposit', 'deposit', SceneInspection.depositLabel(deposit), top, at(...top), { key: `body:${i}`, title: SceneInspection.shellName(S.bodies[i]), order: (barrenFirst(i) ? BARREN_LABEL_ORDER : 0) + deposit.rank, beside: true, always: true, swatch: `rgb(${m.colour.map(v => Math.round(v * 255)).join(',')})` });
         });
         // A best-ranked proposed hole is named before the other designs collared beside it, which
         // stand beside it or give way, and the designs by their rank.
@@ -2586,9 +2587,16 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     const LAYER_TICKS = 'input[data-i],input[data-g],input[data-ov],input[data-tx],input[data-holes],input[data-proposed],input#bnd';
     function tickSelector(control) { return control.id ? '#' + control.id : ['i', 'g', 'ov', 'tx', 'holes', 'proposed'].filter(key => control.dataset[key] != null).map(key => `input[data-${key}="${control.dataset[key]}"]`)[0]; }
     // A group's tick is on while any of its layers is shown. Switching it off hides them and
-    // remembers which they were; switching it on shows those again, or all of them when it
-    // remembers none. Ticking a layer of the group yourself forgets what it remembered.
+    // remembers which they were; switching it on shows those again, or, when it remembers none, all of
+    // them but one level of each quantity of an inversion, its leading level where the group lists it.
+    // Ticking a layer of the group yourself forgets what it remembered.
     const areaMemory = {};
+    function oneLevelEach(ticks) {
+        const taken = new Set(), lead = (t) => t.dataset.i != null && !!S.bodies[+t.dataset.i].leading;
+        return [...ticks.filter(lead), ...ticks.filter(t => !lead(t))].filter(t => { const key = t.dataset.i != null ? levelKey[+t.dataset.i] : ''; if (!key)
+            return true; if (taken.has(key))
+            return false; taken.add(key); return true; });
+    }
     function areaSwitches() {
         hud.querySelectorAll('details.area-group').forEach(details => {
             const tick = details.querySelector(':scope>summary>input[data-area-switch]'), ticks = Array.from(details.querySelectorAll(LAYER_TICKS));
@@ -2606,7 +2614,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
                 else {
                     const remembered = ticks.filter(t => (areaMemory[details.id] || []).includes(tickSelector(t)));
                     delete areaMemory[details.id];
-                    chosen = remembered.length ? remembered : ticks;
+                    chosen = remembered.length ? remembered : oneLevelEach(ticks);
                     on = true;
                 }
                 // Each layer is switched through its own tick, as a click would, and the view drawn once.
@@ -2641,7 +2649,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             html += `<div class="grpnote"><b>${escapeHTML(say(info.title))}</b><br>${escapeHTML(say(info.facts))}</div>`; });
         (S.blocks || []).filter(b => !byScope[b.scope]).forEach(b => { html += `<div class="grpnote"><b>${escapeHTML(say(b.title))}</b><br>${escapeHTML(say(b.facts))} ${escapeHTML(say(b.note || 'Too few lines to invert on their own, so this block has no bodies.'))}</div>`; });
         if (S.bodies.length)
-            html += note(say('Shells show alternative thresholds of each model. Flat caps can mark the terrain or model limits.'));
+            html += note(say('Shells show alternative thresholds of each model, one level of each quantity at a time. Flat caps can mark the terrain or model limits.'));
         const judgedBases = [...new Set(S.bodies.filter(b => b.inside_doi_basis).map(b => say(b.inside_doi_basis)))];
         if (judgedBases.length)
             html += note(format("Each shell is drawn as the solid its model makes at the shell's level inside the depth of investigation ({0}, the levels the holes are judged at), closed where the resolved ground ends, ground outside the run's footprint counted as unresolved; no part of a shell beyond it is drawn, since the data do not constrain that ground, and a shell that lies wholly beyond it says so in its list. The share inside is the share of its volume. Each shell's details keep its run's qualification. {1}", judgedBases.join('; '), floorNote()));
@@ -2654,7 +2662,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             });
         }
         if (geoMeshes.length)
-            html += note(say('Geological model unit surfaces (GemPy, translucent).'));
+            html += note(say('Geological model unit surfaces (GemPy), drawn solid.'));
         if (parts.length)
             html += note(format("The table's geometric axis bearing describes the extracted surface, not a measured geological strike. Depth-to-top droppers are drawn for the largest {0} parts, or for the part picked in the table, which lists every part's depth.", LABELLED));
         if (arrows)
@@ -2674,7 +2682,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             html += note(format("Presentation only: with Hide pieces smaller than {0} model cells on, every separate piece of a shell whose volume is less than {0} of its model's display cells (an open piece, cut by the ground or the model's edge, measured by its bounding box) is left out of the view, so a licence-wide view shows the bodies rather than flecks of single cells. The shell's details, volumes and records keep every piece. It is on when the page opens.", MIN_PIECE_CELLS));
         if (S.bodies.length)
             html += note(format("Presentation only: with Outline the bodies on, each body's silhouette and its edges sharper than {0}° are drawn as thin dark lines. They are off when the page opens, since on the many small shells of a licence-wide view they darken the shells' colours.", SceneShading.CREASE_DEGREES));
-        html += note(say("Presentation only: the labels give way to one another so that none covers another: the areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. A solid deposit body's name is always written: where no clear place is left it is written over the labels there, but not under a panel, where it could not be read. A faint body's name is smaller and dimmer: a glowing one's is always written, as a solid body's is, and one without glow shows while the pointer rests on the body or it is picked. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank, its leading deposit model's short name and that model's weight as a percentage, and, where its run ranks barren ground first, barren ground's weight after it; the full name is on the label's hover and in the body's details."));
+        html += note(say("Presentation only: the labels give way to one another so that none covers another: the areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. A deposit body's name is always written: where no clear place is left it is written over the labels there, but not under a panel, where it could not be read. The name of a body whose run ranks barren ground first takes its place after the others', and, where the body does not glow, shows only while the pointer rests on the body or it is picked. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank, its leading deposit model's short name and that model's weight as a percentage, and, where its run ranks barren ground first, barren ground's weight and first after it; the full name is on the label's hover and in the body's details."));
         if (TER && (S.surfaces || []).length)
             html += note(format("Presentation only: the ground is the terrain over its whole extent: where the ground image has no pixel, beyond its extent or where it is clear, and all over when the image list says None, the terrain is drawn in grey, lit from the north-west as a hillshade is, and the image lies over it in its own colours. The ground opacity fades the whole ground, the image and the grey relief alike: at 100 % the ground is opaque where nothing else is drawn on the same line of sight, lower down it is drawn see-through at that opacity, and at 0 it is not drawn at all, so whatever lies beneath it shows whole. Over the shells, sections, surfaces and holes beneath or above it the ground is drawn at {0} % of the ground opacity, so they show through it even at 100 %.", Math.round(100 * groundOverSolids)));
         if (textured.some(m => m.marker))
@@ -2688,7 +2696,6 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     // The layer tree, rebuilt from the view's state whenever the language changes.
     function buildHud() {
         hud.querySelectorAll('details.layer-group').forEach(d => { groupOpen[d.id] = d.open; });
-        hud.querySelectorAll('details[data-more]').forEach(d => { groupOpen[d.dataset.more] = d.open; });
         let html = '';
         // The holes the drill calculations designed head the tree: each area's with a switch, each hole
         // by its id, rank and class, a click away from its details.
@@ -2704,15 +2711,12 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             html += group('layers-proposed', 'Proposed drill holes', areaGroups('layers-proposed', proposedRows));
         // The bodies a deposit-hypotheses run ranked follow, each area's in their rank order, every one
         // a tick of its own, every one shown when the page opens (scene_deposits.OPENING_RULE).
-        // A group holding bodies whose run ranks barren ground first opens with one switch drawing them
-        // solid (barrenSolid); they open faint.
         const depositRows = (area) => {
-            const own = S.bodies.map((bd, i) => ({ bd, i })).filter(({ bd }) => bd.deposit && inArea(bd, area)), key = area === null ? '*' : area, faint = own.filter(({ i }) => barrenFirst(i)).length;
-            return (faint ? `<div class="row"><label><input type="checkbox" data-barren-solid="${escapeHTML(key)}" ${barrenSolid[key] ? 'checked' : ''}> ${escapeHTML(say('Draw the faint bodies solid'))} (${faint})</label></div>` : '')
-                + own.sort((a, b) => a.bd.deposit.rank - b.bd.deposit.rank || a.i - b.i).map(({ bd, i }) => {
-                    const c = bd.colour.map(v => Math.round(v * 255));
-                    return `<label class="shell"><input type="checkbox" data-i="${i}" ${visible[i] ? 'checked' : ''}><span class="sw${barrenFirst(i) ? ' faint' : ''}" style="background:rgb(${c.join(',')})"></span>${escapeHTML(shellName(bd))} <small>${escapeHTML(SceneInspection.depositSource(bd.deposit))}</small></label>`;
-                }).join('');
+            const own = S.bodies.map((bd, i) => ({ bd, i })).filter(({ bd }) => bd.deposit && inArea(bd, area));
+            return own.sort((a, b) => a.bd.deposit.rank - b.bd.deposit.rank || a.i - b.i).map(({ bd, i }) => {
+                const c = bd.colour.map(v => Math.round(v * 255));
+                return `<label class="shell"><input type="checkbox" data-i="${i}" ${visible[i] ? 'checked' : ''}><span class="sw" style="background:rgb(${c.join(',')})"></span>${escapeHTML(shellName(bd))} <small>${escapeHTML(SceneInspection.depositSource(bd.deposit))}</small></label>`;
+            }).join('');
         };
         if (S.bodies.some(bd => bd.deposit))
             html += group('layers-deposits', 'Deposit hypotheses', areaGroups('layers-deposits', depositRows));
@@ -2732,7 +2736,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             drilling += `<div class="grpnote">${escapeHTML(say('No display trajectory: collar or trajectory coordinates are incomplete. Inspect source records:'))} ${drillLogData.unlocated_hole_indices.map(i => `<button type="button" data-inspect="hole:${i}">${escapeHTML(S.drillholes[i].id)}</button>`).join(' ')}</div>`;
         html += group('layers-drilling', 'Drilling', drilling);
         let geo = '';
-        // Each inversion lists the shells it opens with and each quantity's leading shell; its other thresholds wait one click away.
+        // Each inversion lists every level of each of its quantities, one of them shown at a time.
         const shellRow = (i) => {
             const bd = S.bodies[i];
             const c = bd.colour.map(v => Math.round(v * 255));
@@ -2748,7 +2752,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             }
             if (tested)
                 facts.push(escapeHTML(tested.join(', ')));
-            return `<label class="shell"><input type="checkbox" data-i="${i}" ${visible[i] ? 'checked' : ''}><span class="sw" style="background:${swatchBackground(c, !!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${facts.length ? ` <small>${facts.join(' · ')}</small>` : ''}</label>`;
+            return `<label class="shell"><input type="checkbox" data-i="${i}" ${isOn(i) ? 'checked' : ''}><span class="sw" style="background:${swatchBackground(c, !!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${facts.length ? ` <small>${facts.join(' · ')}</small>` : ''}</label>`;
         };
         // A declared magnetic level a model has no shell at is said under the model, in its place.
         const absentByScope = {};
@@ -2764,19 +2768,16 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
                 if (!own.length && !absent.length)
                     continue;
                 rows += `<div class="grpnote"><b>${escapeHTML(own.length ? scopeTitle(scope, S.bodies[own[0]]) : absentTitle(absent[0]))}</b></div>`;
-                const head = (i) => S.bodies[i].visible_default !== false || !!S.bodies[i].leading, first = own.filter(head), rest = own.filter(i => !head(i));
-                rows += first.map(shellRow).join('');
-                if (rest.length) {
-                    const key = `more-${method}-${scope}`;
-                    rows += `<details class="more" data-more="${escapeHTML(key)}"${groupOpen[key] ? ' open' : ''}><summary>${escapeHTML(say('More thresholds'))} (${rest.length})</summary>${rest.map(shellRow).join('')}</details>`;
-                }
+                rows += own.map(shellRow).join('');
                 rows += absentRows(absent);
             }
             return rows && `<div class="grp">${escapeHTML(say('3-D models'))}</div>${rows}`;
         };
         let switches = '';
-        if (certainShells.size)
-            switches += `<div class="row"><label><input id="certainty" type="checkbox" ${showCertainty ? 'checked' : ''}> ${escapeHTML(say('Show how certain each body is'))}</label></div>`;
+        if (levelKey.some((key, i) => key && levelSiblings(i).length))
+            switches += `<div class="grpnote">${escapeHTML(say('One level of each quantity of a model is shown at a time: ticking a level hides the others.'))}</div>`;
+        if (certaintyOf.some(shell => shell >= 0))
+            switches += `<div class="row"><label>${escapeHTML(say('How certain each body is'))} <select id="certainty">${Object.keys(EXTENTS).map(key => `<option value="${key}"${key === shellExtent ? ' selected' : ''}>${escapeHTML(say(EXTENTS[key]))}</option>`).join('')}</select></label></div>`;
         if (parts.length)
             switches += `<div class="row"><button type="button" id="parts-table" aria-pressed="${tableOn}">${escapeHTML(say('Table of shell parts'))}</button></div>`;
         const sections = (method, area) => { const rows = texturedRows(method, area); return rows && `<div class="grp">${escapeHTML(say('Sections'))}</div>${rows}`; };
@@ -2823,7 +2824,9 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         toggleOf('grd', v => { showGround = v; });
         toggleOf('flr', v => { showFloor = v; });
         toggleOf('dep', v => { showDepths = v; });
-        toggleOf('certainty', v => { showCertainty = v; });
+        on('certainty', 'change', e => { const chosen = e.target.value; if (chosen in EXTENTS)
+            shellExtent = chosen; syncCertainty(); updateLegend(); if (tableOn)
+            renderPartsTable(); draw(); });
         toggleOf('arw', v => { showArrows = v; });
         toggleOf('hol', v => { showHoles = v; });
         toggleOf('hlab', v => { labelHistorical = v; });
@@ -2836,11 +2839,24 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             releaseOverlay(oi); updateLegend(); draw(); }));
         hud.querySelectorAll('input[data-g]').forEach(cb => cb.addEventListener('change', e => { geoVisible[parseInt(e.target.dataset.g, 10)] = e.target.checked; draw(); }));
         hud.querySelectorAll('input[data-tx]').forEach(cb => cb.addEventListener('change', e => { texturedVisible[e.target.dataset.tx] = e.target.checked; updateLegend(); draw(); }));
-        hud.querySelectorAll('input[data-barren-solid]').forEach(cb => cb.addEventListener('change', e => { barrenSolid[e.target.dataset.barrenSolid] = e.target.checked; updateLegend(); draw(); }));
         hud.querySelectorAll('input[data-proposed]').forEach(cb => cb.addEventListener('change', e => { proposedAreaOn[e.target.dataset.proposed] = e.target.checked; rebuildHoles(); updateLegend(); draw(); }));
         hud.querySelectorAll('input[data-holes]').forEach(cb => cb.addEventListener('change', e => { holeAreaOn[e.target.dataset.holes] = e.target.checked; rebuildHoles(); updateLegend(); draw(); }));
-        hud.querySelectorAll('input[data-i]').forEach(cb => cb.addEventListener('change', e => { visible[+e.target.dataset.i] = e.target.checked; updateLegend(); if (tableOn)
-            renderPartsTable(); draw(); }));
+        // Showing a level of a quantity hides its other levels in the same inversion (levelKey).
+        hud.querySelectorAll('input[data-i]').forEach(cb => cb.addEventListener('change', e => {
+            const tick = e.target, i = +tick.dataset.i;
+            setShown(i, tick.checked);
+            if (tick.checked)
+                for (const j of levelSiblings(i)) {
+                    setShown(j, false);
+                    const other = hud.querySelector(`input[data-i="${j}"]`);
+                    if (other)
+                        other.checked = false;
+                }
+            updateLegend();
+            if (tableOn)
+                renderPartsTable();
+            draw();
+        }));
         // None hides the image shown only from the list holding it, so the lists, restored one after
         // another once the graphics context is back, leave shown an image another list holds.
         hud.querySelectorAll('select[data-drape]').forEach(select => select.addEventListener('change', () => {
@@ -3029,36 +3045,36 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         // A ghost is not drawn in its swatch's colour, so its entry is dimmed as it is.
         meshes.forEach((m, i) => {
             const key = `body:${i}`;
-            if (!(visible[i] || hidden.has(key)) || certaintyOf[i] >= 0 || isCoincidence(i) || isDeposit(i))
+            if (!(isOn(i) || hidden.has(key)) || certaintyOf[i] >= 0 || isCoincidence(i) || isDeposit(i))
                 return;
             const bd = S.bodies[i];
             entries.push({ key, order: legendOrder(categoryOf(bd, 'body'), 1000 + i), ticks: [`input[data-i="${i}"]`],
                 html: `<div class="entry${ghostBody(i) ? ' ghost' : ''}"><span class="sw" style="background:${swatchBackground(rgb(m.colour), !!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${bd.scope_area ? ` <small>${escapeHTML(say(bd.scope_area))}</small>` : ''}</div>` });
         });
-        // The coincidence volumes share one entry, and the certainty shown one more, in the colours of
-        // the first shell it is shown for.
+        // The coincidence volumes share one entry, and the extent drawn of the shells whose models hold
+        // their ensembles one more, while it is not the shell.
         const coincident = meshes.map((m, i) => ({ m, i })).filter(({ i }) => isCoincidence(i) && (visible[i] || held('coincidence', `input[data-i="${i}"]`)));
         if (coincident.length)
             entries.push({ key: 'coincidence', order: legendOrder('coincidence', 0), ticks: coincident.map(({ i }) => `input[data-i="${i}"]`),
                 html: `<div class="entry"><span class="sw" style="background:${css(coincident[0].m.colour)}"></span>${escapeHTML(say('Magnetic and chargeable coincidence'))} (${coincident.length})<div><small>${escapeHTML(say('Drawn solid: lower Shell opacity, under Display, to see them inside the shells.'))}</small></div></div>` });
         // The deposit bodies shown share one entry in three groups: the deposit type, a row for each
         // leading deposit model among them in its colour; the evidence, a row for each band of white
-        // glow; and the bodies whose run ranks barren ground first, drawn faint. Each body is named by
-        // its label above it.
+        // glow; and how many of them their run ranks barren ground first, drawn solid as the rest. Each
+        // body is named by its label above it.
         const deposits = meshes.map((m, i) => ({ m, i })).filter(({ i }) => visible[i] && isDeposit(i));
         if (deposits.length) {
             const models = new Map(), bands = new Map();
-            let faint = 0, faintGlowing = 0;
+            let barren = 0, barrenGlowing = 0;
             deposits.forEach(({ m, i }) => {
                 const deposit = S.bodies[i].deposit, key = deposit.leading?.model || '', row = models.get(key) || { colour: m.colour, label: deposit.leading?.label || 'no deposit model ranked', count: 0 };
                 row.count++;
                 models.set(key, row);
                 const band = glowOf(i) > 0 ? deposit.glow ?? deposit.evidence ?? '' : 'none';
                 bands.set(band, (bands.get(band) || 0) + 1);
-                if (faintBody(i)) {
-                    faint++;
+                if (barrenFirst(i)) {
+                    barren++;
                     if (glowOf(i) > 0)
-                        faintGlowing++;
+                        barrenGlowing++;
                 }
             });
             const glowSwatch = (band) => `<span class="sw${band === 'none' ? '' : ' glow'}" style="background:#3a3d42;--glow:rgba(${rgb(GLOW_RGB).join(',')},${band === 'none' ? 0 : GLOW[band]})"></span>`;
@@ -3068,19 +3084,14 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
                     + `<div class="grp">${escapeHTML(say('Evidence (white glow)'))}</div>`
                     + ['very strong', 'strong', 'positive', 'none'].filter(band => bands.has(band)).map(band => `<div>${glowSwatch(band)}${escapeHTML(say(band === 'none' ? EVIDENCE_NONE : SceneInspection.EVIDENCE_WORDS[band]))} (${bands.get(band)})</div>`).join('')
                     + `<div><small>${escapeHTML(say("The white glow is the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995), whatever the colour."))}</small></div>`
-                    + (faint ? `<div class="grp">${escapeHTML(say('Barren more likely (faint)'))}</div><div><span class="sw faint" style="background:${css(deposits.find(({ i }) => faintBody(i)).m.colour)}"></span>${escapeHTML(format('Barren ground ranked first, drawn faint: {0}, {1} of them glowing', faint, faintGlowing))}</div>`
-                        + `<div><small>${escapeHTML(say("Faint and glowing: second-tier candidates. Faint without glow: little in their favour. Draw the faint bodies solid, in the tree, shows them as the others."))}</small></div>` : '')
-                    + `<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model and that model's relative weight, barren ground's weight after it where the run ranks barren ground first; the faint bodies' in smaller, dimmer letters, the glowing ones' at all times and the others' on hover or when picked. Drawn solid, the shells of their inversions translucent around them."))}</small></div></div>` });
+                    + (barren ? `<div class="grp">${escapeHTML(say('Barren ground ranked first'))}</div><div>${escapeHTML(format('Barren ground ranked first, drawn solid as the rest: {0}, {1} of them glowing', barren, barrenGlowing))}</div>` : '')
+                    + `<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model and that model's relative weight, barren ground's weight and first after it where the run ranks barren ground first; a body ranked barren first without glow is named on hover or when picked. Drawn solid; the shells of their inversions open hidden, a tick away."))}</small></div></div>` });
         }
         else if (hidden.has('deposits'))
             entries.push({ key: 'deposits', order: legendOrder('deposits', 0), ticks: [], html: title(say('Deposit-hypothesis bodies')) });
-        const certain = (kind) => meshes.find((_, i) => visible[i] && S.bodies[i].certainty === kind);
-        if (certain('core') || certain('widest')) {
-            const swatch = (m) => m ? `<span class="sw" style="background:${css(m.colour)}"></span>` : '';
-            entries.push({ key: 'certainty', order: legendOrder('certainty', 0), ticks: ['#certainty'], html: `<div class="entry"><b>${escapeHTML(say('How certain each body is'))}</b><div>${swatch(certain('core'))}${escapeHTML(say('Solid: every member of the ensemble draws it'))}</div><div>${escapeHTML(say('Translucent: the model'))}</div><div>${swatch(certain('widest'))}${escapeHTML(say('Faint and paler: any member draws it'))}</div></div>` });
-        }
-        else if (hidden.has('certainty'))
-            entries.push({ key: 'certainty', order: legendOrder('certainty', 0), ticks: ['#certainty'], html: title(say('How certain each body is')) });
+        if (shellExtent !== 'shell' && ensemble.some((has, i) => has && !!shellOn[i]))
+            entries.push({ key: 'certainty', order: legendOrder('certainty', 0),
+                html: `<div class="entry"><b>${escapeHTML(say('How certain each body is'))}</b><div>${escapeHTML(say(EXTENTS[shellExtent]))}</div><div><small>${escapeHTML(say("Drawn solid in its shell's colour in place of each shell switched on whose model holds its ensemble."))}</small></div></div>` });
         // A group the tree lists under several areas, and an outline layer listed once per area under
         // one name, keep one legend entry each, over the members shown.
         const toggleTick = (m) => `input[data-tx="${CSS.escape(m.toggle)}"]`;
@@ -3674,7 +3685,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             }
             let y = band + 20;
             ctx.textAlign = 'left';
-            meshes.forEach((m, i) => { if (!visible[i] || certaintyOf[i] >= 0)
+            meshes.forEach((m, i) => { if (!visible[i])
                 return; const c = m.colour.map(v => Math.round(v * 255)); ctx.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`; ctx.fillRect(12, y - 9, 10, 10); if (m.stripes) {
                 ctx.save();
                 ctx.beginPath();
@@ -3783,18 +3794,18 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     SceneI18n.onChange(() => { rebuildAll(); draw(); });
     SceneSite.install(window.location.href);
     inspector = SceneInspection.install({ canvas, gl, scene: S, meshes, geoMeshes, holes, holeMesh, overlayBufs, parts, intervals: drillLogs.picks, trenches: textured.filter(isTrench).map(m => ({ index: m.index, mesh: m, shown: () => !!texturedVisible[m.toggle] })), state: () => ({ mvp: currentMvp, vexag, revision: sceneRevision, gpuLocal: true, visible, geoVisible, showHoles, holeShown: holeAreaShown, overlayVisible, clip, drill: drillView, drillStyle,
-            ghost: key => key.startsWith('body:') ? ghostBody(+key.slice(5)) : key.startsWith('geology:') && ghostGeology(+key.slice(8)) }), sidebar: panel, active: () => !measuring, actions: isolationActions, onOpen: () => { inspecting = true; openDetails(); pickedFaint(); }, onClose: () => { if (inspecting) {
+            ghost: key => key.startsWith('body:') ? ghostBody(+key.slice(5)) : key.startsWith('geology:') && ghostGeology(+key.slice(8)) }), sidebar: panel, active: () => !measuring, actions: isolationActions, onOpen: () => { inspecting = true; openDetails(); pickedNamedOnHover(); }, onClose: () => { if (inspecting) {
             inspecting = false;
             closeDetails();
-        } pickedFaint(); } });
-    // The pointer over the view (SceneHover): on a faint deposit body it names it (hoveredBody),
+        } pickedNamedOnHover(); } });
+    // The pointer over the view (SceneHover): on a deposit body named on hover it names it (hoveredBody),
     // checked at most every SceneHover.TRACK_MS while no button is held; resting on a feature it
     // shows a card of its name, kind and key values, read through the inspector's pick.
-    const anyFaint = S.bodies.some((_, i) => barrenFirst(i));
+    const anyBarren = S.bodies.some((_, i) => barrenFirst(i));
     function trackPointer(x, y) {
-        if (!anyFaint || !inspector || !currentMvp || contextLost)
+        if (!anyBarren || !inspector || !currentMvp || contextLost)
             return;
-        const entry = inspector.pick(x, y, key => key.startsWith('body:') && faintBody(+key.slice(5)));
+        const entry = inspector.pick(x, y, key => key.startsWith('body:') && namedOnHover(+key.slice(5)));
         const index = entry ? +entry.key.slice(5) : -1;
         if (index !== hoveredBody) {
             hoveredBody = index;
@@ -4015,7 +4026,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     function linkLayers() {
         const out = [], add = (key, tick, shown) => out.push({ tag: SceneLink.tag(key), tick, shown });
         S.bodies.forEach((bd, i) => { if (certaintyOf[i] < 0)
-            add(bodyLinkKey(bd), `input[data-i="${i}"]`, !!visible[i]); });
+            add(bodyLinkKey(bd), `input[data-i="${i}"]`, isOn(i)); });
         geoMeshes.forEach((m, i) => add(`g|${m.name}`, `input[data-g="${i}"]`, !!geoVisible[i]));
         Object.keys(texturedToggles).forEach(t => add(`t|${t}`, `input[data-tx="${CSS.escape(t)}"]`, !!texturedVisible[t]));
         (S.overlays || []).forEach((ov, oi) => add(`o|${ov.name || ov.title || ''}|${layerArea(ov)}`, `input[data-ov="${oi}"]`, !!overlayVisible[oi]));

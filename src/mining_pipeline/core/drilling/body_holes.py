@@ -1,16 +1,16 @@
-"""Holes through the deposit-hypothesis bodies the 3-D view draws solid and glowing: the
-deposit-body tier of the holes a drill calculation proposes (the owner's request of 30 November
-2026, "link the two").
+"""Holes through the deposit-hypothesis bodies that glow in the 3-D view, their run ranking a
+deposit model first: the deposit-body tier of the holes a drill calculation proposes (the
+owner's request of 30 November 2026, "link the two").
 
-The 3-D view draws every body a deposit-hypotheses run ranks and glows it by its leading deposit
-model's Bayes factor against barren ground (``deposit_bands``): not below 3, faintly from 3,
-brightly from 20 and brightest above 150; a body whose run ranks barren ground first is drawn
-faint, glowing or not. The calculation's own tiers place holes where its sources make, or nearly
-make, a target, which no deposit model decides, so a body could glow with no hole through it.
+The 3-D view draws every body a deposit-hypotheses run ranks, solid, and glows it by its leading
+deposit model's Bayes factor against barren ground (``deposit_bands``) whatever its run ranks
+first: not below 3, faintly from 3, brightly from 20 and brightest above 150. The calculation's
+own tiers place holes where its sources make, or nearly make, a target, which no deposit model
+decides, so a body could glow with no hole through it.
 This tier proposes a hole through each body a hole aims at (``deposit_bands.aimed_at``: its run
 ranks a deposit model above barren ground and that model's factor is 3 or more) in the area the
-calculation's deposit-type link reads, brightest first; a body that glows faint, its run ranking
-barren ground first, is listed and not drilled:
+calculation's deposit-type link reads, brightest first; a body that glows though its run ranks
+barren ground first is listed and not drilled:
 
 - A body is tested already where a hole proposed before it (a target, near-miss or earlier
   deposit-body hole) runs at least ``designs.search.minimum_target_m`` through its own cells; it
@@ -73,8 +73,8 @@ __all__ = [
 #: What became of a body of the linked area, as ``Deposit_Body_Holes.csv`` records it.
 PROPOSED = "hole proposed"
 NOT_GLOWING = "not glowing"
-#: A body that glows faint in the 3-D view, its run ranking barren ground above every deposit
-#: model though its leading model's factor is 3 or more: a second-tier candidate, not drilled.
+#: A body that glows in the 3-D view though its run ranks barren ground above every deposit
+#: model, its leading model's factor 3 or more: a second-tier candidate, not drilled.
 BARREN_LISTED = "barren ranked first: listed, not drilled"
 TESTED = "tested by another hole"
 NOT_IN_GROUND = "outside the calculation's ground"
@@ -116,16 +116,16 @@ BODY_COLUMNS = (
 #: The tier's rule in words, as the run records it.
 BODY_RULE = (
     "Through each deposit-hypothesis body of the deposit-type link's deposit-hypotheses run that "
-    "lies in the linked area and that the 3-D view draws solid and glowing (its run ranks a "
-    "deposit model above barren ground, and that model's Bayes factor against barren ground is at "
-    "least 3), brightest first, the "
+    "lies in the linked area and that glows in the 3-D view with its run ranking a deposit model "
+    "above barren ground (that model's Bayes factor against barren ground at least 3), brightest "
+    "first, the "
     "run proposes one deposit-body hole, unless a hole proposed before it already runs at least "
     "the minimum target metres through the body's own cells. Each is designed by the hole search "
     "every hole is designed with, under the same collar, boundary, slope, rig, inclination, "
     "length and separation rules, and the design running furthest through the body's own cells "
     "is proposed, then the one passing nearest its centre, then the shorter. A deposit-body hole "
-    "is not a target hole. A body whose run ranks barren ground first glows faint in the view "
-    "where its leading deposit model's factor is 3 or more; it is listed, not drilled."
+    "is not a target hole. A body whose run ranks barren ground first glows in the view where "
+    "its leading deposit model's factor is 3 or more; it is listed, not drilled."
 )
 
 #: Why each rule has its value; the owner's request and the judgements behind it.
@@ -139,9 +139,10 @@ BODY_BASES = {
         "A hole aims at a body whose run ranks a deposit model above barren ground and whose "
         "leading deposit model's Bayes factor against barren ground is at least 3, positive "
         "evidence on the scale of Kass and Raftery (1995, Journal of the American Statistical "
-        "Association 90, 773-795, section 3.2): the bodies the 3-D view draws solid and glowing "
-        "(deposit_bands.aimed_at). The view glows a body by its factor alone, so a body whose "
-        "run ranks barren ground first glows faint where its factor is 3 or more; the owner's "
+        "Association 90, 773-795, section 3.2): the bodies that glow in the 3-D view with a "
+        "deposit model ranked first (deposit_bands.aimed_at). The view glows a body by its factor "
+        "alone, so a body whose run ranks barren ground first glows where its factor is 3 or "
+        "more; the owner's "
         "decision of 30 November 2026 keeps those second-tier candidates listed, not drilled."
     ),
     "area": (

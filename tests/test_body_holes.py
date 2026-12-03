@@ -391,8 +391,8 @@ def test_the_view_and_the_calculation_read_one_glow_rule():
             _body("e", 58.0, "barren"),
         ]
     )
-    # A body barren ground leads glows faint in the view, but comes after every body a hole aims
-    # at, however strong its factor.
+    # A body barren ground leads glows in the view, but comes after every body a hole aims at,
+    # however strong its factor.
     assert [body.target for body in ordered] == ["c", "d", "a", "e", "b"]
     assert ordered[3].glows and not ordered[3].aimed
 
@@ -411,20 +411,25 @@ def test_a_body_is_tested_best_by_the_design_running_furthest_through_it():
 
 
 def test_a_body_barren_ground_leads_is_listed_not_drilled_however_it_glows():
-    """A body whose run ranks barren ground first glows faint in the 3-D view where its leading
-    factor is 3 or more: the record says it glows and that no hole aims at it, and the run's note
-    lists it as not drilled; with no body a hole aims at, the note says no hole is proposed."""
+    """A body whose run ranks barren ground first glows in the 3-D view where its leading factor
+    is 3 or more, drawn solid as every body is: the record says it glows and that no hole aims at
+    it, and the run's note lists it as not drilled; with no body a hole aims at, the note says no
+    hole is proposed."""
 
     import pandas as pd
 
     from mining_pipeline.engine.workflows.drill_body_holes import _why
 
-    faint = _body("e", 9.5, "barren")
-    record = faint.record()
+    barren = _body("e", 9.5, "barren")
+    record = barren.record()
     assert record["glows"] is True and record["aimed_at"] is False and record["band"] == "barren"
-    note = _why("run1", "North", [faint, _body("b", 2.0, "weak")], pd.DataFrame(), [record])
-    assert note.startswith("No deposit-body hole: no body of run1 in North is drawn solid")
-    assert note.endswith(
-        "Bodies that glow faint, their run ranking barren ground first, are listed, not drilled: e."
+    note = _why("run1", "North", [barren, _body("b", 2.0, "weak")], pd.DataFrame(), [record])
+    assert note.startswith(
+        "No deposit-body hole: no body of run1 in North glows in the 3-D view with a deposit "
+        "model ranked first"
     )
+    assert note.endswith(
+        "Bodies that glow though their run ranks barren ground first are listed, not drilled: e."
+    )
+    assert "faint" not in note
     assert BARREN_LISTED == "barren ranked first: listed, not drilled"

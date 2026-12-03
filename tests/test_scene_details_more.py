@@ -40,7 +40,7 @@ assert.deepEqual(SceneInspection.depositEssentials(deposit),details.rows);
 assert.deepEqual(details.sections.map(s=>[s.title,!!s.open]),[['How it is drawn',true],['Deposit models',true],['Size and depth',true],
  ['Drawn from',true],['Runs',false],['Location',false]]);
 const within=title=>Object.fromEntries(details.sections.find(s=>s.title===title).rows);
-assert.ok(within('How it is drawn').Drawn.startsWith("Faint, in its leading deposit model's colour"));
+assert.ok(within('How it is drawn').Drawn.startsWith("Solid, in its leading deposit model's colour, as every body is"));
 assert.equal(within('How it is drawn')['Evidence (Kass and Raftery, 1995)'],'positive, a Bayes factor of 3 to 20: faint glow');
 assert.equal(within('Deposit models').Rank,"6 of 9 in its area, by its leading deposit model's Bayes factor against barren ground");
 assert.deepEqual(details.sections.find(s=>s.title==='Deposit models').table.records.map(r=>[r.model,r.factor,r.weight]),

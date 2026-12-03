@@ -434,7 +434,6 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #hud details.method-group>summary{padding:4px 0;font-weight:600;color:var(--text-2)}
 #hud details.area-group>summary{padding:4px 0;font-weight:400}
 #hud details.area-group>summary>input{margin:0 8px 0 0}
-#hud details.more>summary{padding:2px 0;font-size:var(--fs-note);color:var(--muted)}
 #hud .row{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-height:24px}
 #hud .row>label{flex:1 1 auto;min-width:0}#hud .row>label:has(>input[type=checkbox]:only-child){flex:none}
 #hud label{display:block}
@@ -449,7 +448,6 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #hud select{width:100%}
 #hud .sw,#legend .sw,#panel .sw{display:inline-block;flex:none;width:12px;height:12px;margin-top:2px;border-radius:3px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.18);vertical-align:-1px}
 #legend .sw.glow{box-shadow:0 0 6px 1px var(--glow),inset 0 0 0 1px rgba(255,255,255,.35)}
-#hud .sw.faint,#legend .sw.faint{opacity:.35}
 #legend .sw.dotted{background:linear-gradient(90deg,var(--dot) 0 2px,transparent 0) 1px 50%/4px 2px repeat-x,#d8d2c4}
 #hud .proposed-hole{padding-left:24px}#hud .proposed-hole .sw{margin:0}
 #hud small,#legend small{color:var(--muted);font-size:var(--fs-note)}
@@ -510,7 +508,6 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #labels .tick.floor{color:#e8c6a3}
 #labels .area{font-size:13px;font-weight:650;letter-spacing:.02em;color:#fff}
 #labels .deposit{font-size:11.5px;font-weight:600;color:#fff2de}
-#labels .deposit.faint{font-size:10px;font-weight:500;color:#e6dccd;opacity:.72}
 #labels .deposit::before{content:'';display:inline-block;width:7px;height:7px;margin-right:5px;border-radius:50%;vertical-align:1px;background:var(--swatch,#e0a0c0);box-shadow:0 0 0 1px rgba(9,12,16,.85)}
 #labels .line{color:#e4d3ff;font-size:10.5px}
 #labels .feature{color:#d4dce5;font-size:10px;font-weight:400}

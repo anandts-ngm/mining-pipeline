@@ -40,6 +40,7 @@ __all__ = [
     "GROUND_OPACITY_OVER_SOLIDS",
     "MAGNETIC_DRAPE_GRIDS",
     "MODEL_CHECK_TABLE",
+    "ONE_LEVEL_BASIS",
     "area_overlay",
     "assemblage_channels",
     "covered_area",
@@ -601,25 +602,27 @@ def open_shells(
     magnetic: Sequence[Any] = (),
     hidden_runs: Mapping[str, str] | None = None,
 ) -> None:
-    """The shells the view opens with: every shell it lists (the owner's decision of 27 November
-    2026, "lets show all 3d bodies by default"), each 3-D IP model's chargeability shells, its
-    classes of chargeable ground by resistivity, its conductors and its resistors at every level
-    its run drew, and each magnetic model's shells at the levels ``magnetic`` (the view's
-    ``magnetic_shells``) declares, all three shown unless one is declared not. They open even
-    where their campaign or fit keeps them from planning, as a diagnostic magnetic model's does.
-    A shell of a run whose id matches a pattern of ``hidden_runs`` (the view's) opens hidden
-    whatever it is, and records why; a magnetic level declared not shown opens hidden too.
+    """The shells the view opens with: one level of each quantity of each inversion (the owner's
+    decision of 3 December 2026; every level before), each drawn solid. Each 3-D IP model's
+    chargeability shells, its classes of chargeable ground by resistivity, its conductors and its
+    resistors are listed at every level its run drew, and each magnetic model's shells at the
+    levels ``magnetic`` (the view's ``magnetic_shells``) declares. The level a quantity opens at
+    is its leading shell (``leading``): the shell at its first fixed level where it has one, else
+    at its 90th percentile, else its first by rank. Its other levels open hidden, a choice away
+    in the layer list, which shows one level of a quantity at a time (``ONE_LEVEL_BASIS``).
 
-    Each quantity of an inversion also has a leading shell (``leading``), which the layer list
-    shows at the inversion's head, shown or not, while its other levels, where hidden, wait under
-    its further thresholds: the shell at its first fixed level where it has one, else at its
-    90th percentile. So a hidden run's shells are still one click away rather than all behind
-    the further thresholds."""
+    A shell of a run whose id matches a pattern of ``hidden_runs`` (the view's) opens hidden
+    whatever it is, and records why, as do the conductors and resistors (context, not deposit
+    candidates); a magnetic level declared not shown opens hidden too. Where the leading shell
+    opens hidden so, the first other level that is not hidden so opens in its place. Shells open
+    even where their campaign or fit keeps them from planning, as a diagnostic magnetic model's
+    do."""
 
     groups: dict[str, list[dict]] = {}
     for shell in shells:
         groups.setdefault(str(shell.get("scope") or ""), []).append(shell)
     for group in groups.values():
+        eligible: list[dict] = []
         for shell in group:
             declared = _declared_level(shell, magnetic)
             shown = declared is None or bool(declared.shown)
@@ -639,16 +642,36 @@ def open_shells(
                 # they start hidden, a tick away (the owner's decision of 2 December 2026).
                 shown = False
                 shell["hidden_at_opening"] = CONTEXT_HIDDEN_BASIS
-            shell["visible_default"] = shown
+            shell["visible_default"] = False
             if shown:
-                shell["shown_despite_exclusion"] = True
+                eligible.append(shell)
         for quantity in dict.fromkeys(_shell_kind(shell)[0] for shell in group):
-            lead = _first_shell(group, quantity, "absolute", None) or _first_shell(
-                group, quantity, "percentile", 90.0
+            levels = [shell for shell in group if _shell_kind(shell)[0] == quantity]
+            lead = (
+                _first_shell(group, quantity, "absolute", None)
+                or _first_shell(group, quantity, "percentile", 90.0)
+                or min(levels, key=lambda shell: int(shell.get("rank") or 0))
             )
-            for shell in group:
-                if _shell_kind(shell)[0] == quantity:
-                    shell["leading"] = shell is lead
+            opening = next(
+                (shell for shell in [lead, *levels] if any(shell is item for item in eligible)),
+                None,
+            )
+            for shell in levels:
+                shell["leading"] = shell is lead
+                if shell is opening:
+                    shell["visible_default"] = True
+                    shell["shown_despite_exclusion"] = True
+                elif any(shell is item for item in eligible):
+                    shell["hidden_at_opening"] = ONE_LEVEL_BASIS
+
+
+#: Why a shell opens hidden that would otherwise open shown: another level of its quantity in its
+#: inversion opens instead (``open_shells``).
+ONE_LEVEL_BASIS = (
+    "One level of each quantity of an inversion is shown at a time, each drawn solid: the page "
+    "opens at its run's fixed threshold where it has one, else at its 90th percentile, and "
+    "choosing another level hides this one (the owner's decision of 3 December 2026)."
+)
 
 
 def magnetic_levels(

@@ -182,7 +182,7 @@ def _view(tmp_path: Path, chargeable_block, *, members=True) -> tuple[dict, Path
     from mining_pipeline.engine.workflows.interpretation_scene import execute
     from tests.test_interpretation_scene import _spec
 
-    # The standard opens every magnetic level shown, so the certainty switch and the
+    # The view opens each magnetic quantity at its leading level, so the certainty choice and the
     # coincidence are checked on a shown shell.
     spec = _spec(tmp_path)
     facts = execute(
@@ -236,25 +236,34 @@ def test_the_view_records_and_draws_the_coincidence_and_the_certainty(tmp_path):
     # Each magnetic shell's certain core and widest extent are drawn beside it, hidden.
     shells = {item["node_id"]: item for item in scene["bodies"]}
     certain = [item for item in scene["bodies"] if item.get("certainty")]
-    # Every other body opens shown (the owner's decision of 27 November 2026, "lets show all 3d
-    # bodies by default"): each magnetic level, every shell of the joint model, and the
-    # coincidence.
+    # One level of each quantity of each inversion opens shown, its leading one, and the
+    # coincidence (the owner's decision of 3 December 2026, every level before); the other levels,
+    # and the conductors and resistors, which are context, are a tick away.
     others = [item for item in scene["bodies"] if not item.get("certainty")]
     assert {"susceptibility", "chargeability", "coincidence"} <= {
         item["quantity"] for item in others
     }
     assert len({item["level"] for item in others if item["quantity"] == "susceptibility"}) > 1
-    assert all(item["visible_default"] is True for item in others)
+    assert body["visible_default"] is True
+    levels: dict[tuple[str, str], list[dict]] = {}
+    for item in others:
+        if item["quantity"] != "coincidence":
+            levels.setdefault((item["scope"], item["quantity"]), []).append(item)
+    for (scope, quantity), group in levels.items():
+        shown = [item for item in group if item["visible_default"]]
+        if quantity in ("conductivity", "resistivity"):
+            assert shown == [], (scope, quantity)
+        else:
+            assert len(shown) == 1 and shown[0]["leading"] is True, (scope, quantity)
+    assert any(len(group) > 1 for group in levels.values())
     assert facts["layers"]["certainty_shells"] == len(certain) == 4
     for item in certain:
         base = shells[item["certainty_of"]]
         assert base["quantity"] == "susceptibility" and "member_agreement" in base
         assert item["visible_default"] is False
         assert base["category"] == item["category"] == "magnetics"
-        if item["certainty"] == "core":
-            assert item["colour"] == base["colour"]
-        else:
-            assert min(item["colour"]) > min(base["colour"])
+        # Each extent is drawn in its shell's own colour, in its place (no paler widest extent).
+        assert item["colour"] == base["colour"]
     assert {item["shell"] for item in facts["certainty"]["agreement"]} == {
         item["certainty_of"] for item in certain
     }
@@ -291,41 +300,51 @@ def test_a_view_whose_bodies_lie_apart_draws_no_coincidence_and_says_how_far(tmp
     )
 
 
-#: Run in the page before its first frame: the certainty switch, and a coincidence volume as it
-#: opens (shown), picked and inspected.
+#: Run in the page before its first frame: the choice of the extent drawn of the shells whose
+#: models hold their ensembles, and a coincidence volume as it opens (shown), picked and inspected.
 VIEW_CHECKS = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  try{
-  const kind=k=>S.bodies.findIndex(b=>b.certainty===k);
-  const core=kind('core'),widest=kind('widest'),coincidence=S.bodies.findIndex(b=>b.quantity==='coincidence');
-  const base=S.bodies.findIndex(b=>b.node_id===S.bodies[core].certainty_of);
+  const cores=S.bodies.map((_,i)=>i).filter(i=>S.bodies[i].certainty==='core');
+  const core=cores.find(i=>isOn(certaintyOf[i]))??cores[0],base=certaintyOf[core];
+  const widest=S.bodies.findIndex(b=>b.certainty==='widest'&&b.certainty_of===S.bodies[core].certainty_of);
+  const coincidence=S.bodies.findIndex(b=>b.quantity==='coincidence');
   const rect=canvas.getBoundingClientRect();
-  const pickAt=i=>{S.bodies.forEach((_,j)=>{if(j!==i)visible[j]=false;});visible[i]=true;draw();
+  // Only layer i switched on (with its shell, for a certain core or widest extent), as the tree
+  // would, and picked at its middle.
+  const pickAt=i=>{S.bodies.forEach((_,j)=>{if(certaintyOf[j]<0)setShown(j,j===i||j===certaintyOf[i]);});draw();
    const b=meshes[i].bounds,p=project((b[0]+b[3])/2,(b[1]+b[4])/2,(b[2]+b[5])/2);return inspector.pick(rect.left+p.x,rect.top+p.y)?.key;};
   const tree=()=>[...document.querySelectorAll('#hud input[data-i]')].map(t=>+t.dataset.i);
+  const legend=()=>document.getElementById('legend-layers').textContent;
+  const drawn=()=>[visible[core],visible[widest],visible[base]];
   draw();
   result.listed=tree();result.indices={core,widest,coincidence,base};
-  result.before=[visible[core],visible[widest],visible[base]];
-  const toggle=document.getElementById('certainty');result.toggle=!!toggle;
-  toggle.click();
-  result.on=[visible[core],visible[widest]];
-  result.opacity=[bodyOpacity(base),bodyOpacity(core),bodyOpacity(widest)];
-  result.legendOn=document.getElementById('legend-layers').textContent;
-  toggle.click();
-  result.off=[visible[core],visible[widest]];
+  result.before=[...drawn(),isOn(base)];
+  const choice=document.getElementById('certainty');
+  result.choice=choice?[choice.tagName,[...choice.options].map(o=>[o.value,o.textContent])]:null;
+  const choose=value=>{choice.value=value;choice.dispatchEvent(new Event('change'));};
+  const tick=document.querySelector(`#hud input[data-i="${base}"]`);
+  choose('core');
+  result.core=[...drawn(),isOn(base),tick.checked];result.legendCore=legend();
+  choose('widest');
+  result.widest=drawn();result.opacity=[bodyOpacity(base),bodyOpacity(core),bodyOpacity(widest)];
+  // The shell opacity, the reader's own choice, applies to every extent alike.
+  bodyAlpha=0.5;result.lowered=[bodyOpacity(base),bodyOpacity(core),bodyOpacity(widest)];bodyAlpha=1;
+  // The shell's tick switches the extent drawn of it.
+  tick.click();result.tickOff=[...drawn(),isOn(base)];tick.click();result.tickOn=drawn();
+  choose('shell');
+  result.shell=drawn();result.legendShell=legend();
   // The coincidence volume opens shown (owner, 27 November 2026); nothing is clicked.
   result.coincidenceShown=visible[coincidence];result.coincidenceOpacity=bodyOpacity(coincidence);
-  result.legend=document.getElementById('legend-layers').textContent;
+  result.legend=legend();
   result.pickedCoincidence=pickAt(coincidence);
   inspector.inspect('body:'+coincidence);
   result.details=document.getElementById('feature-inspector').textContent;
-  // With certainty on, a click on a shell finds the outermost surface drawn there, its widest
-  // extent, the shell or its core, each described with how certain the body is.
-  toggle.click();
-  result.pickedCertain=pickAt(base);result.shownWithBase=[visible[core],visible[widest]];
-  inspector.inspect(result.pickedCertain);
-  result.certainDetails=document.getElementById('feature-inspector').textContent;
+  // With the certain core chosen, a click on the body finds the core, described with how
+  // certain the body is.
+  choose('core');
+  result.pickedCore=pickAt(core);
   inspector.inspect('body:'+core);
   result.coreDetails=document.getElementById('feature-inspector').textContent;
   result.glError=gl.getError();
@@ -335,17 +354,19 @@ window.addEventListener('load',()=>setTimeout(()=>{
 """
 
 
-def test_the_page_shows_certainty_on_its_switch_and_picks_a_coincidence(tmp_path):
-    """In the page, a shell's certain core and widest extent stay hidden and out of the layer
-    tree until "Show how certain each body is" is on, and follow it off again; with it on the
-    shell turns translucent around its solid core, the widest extent is fainter, and a click on
-    the body finds one of the three, each described with how certain the body is. A
+def test_the_page_draws_one_extent_of_each_certain_shell_and_picks_a_coincidence(tmp_path):
+    """In the page, a shell's certain core and widest extent are no rows of the layer tree: the
+    reader chooses which extent every shell whose model holds its ensemble is drawn to, the shell
+    itself (as the page opens), its certain core or its widest extent, one at a time, each solid
+    and taking the shell opacity alike (the owner's decision of 3 December 2026: no nested
+    see-through shells); the shell's tick switches whichever extent is drawn, the legend says
+    which, and a click finds the extent drawn, described with how certain the body is. A
     coincidence volume is listed, shown, drawn solid whatever the shell opacity, picked where it
     is drawn and described by its bodies and shares."""
 
     from tests.helpers.browser import before_first_draw, browser_result, require_browser
 
-    browser = require_browser("the certainty switch and the coincidence volumes")
+    browser = require_browser("the certainty choice and the coincidence volumes")
     facts, out = _view(tmp_path, ((7, 11), (4, 8), (6, 9)))
     page = before_first_draw((out / facts["html"]).read_text(encoding="utf-8"), VIEW_CHECKS)
     result = browser_result(
@@ -354,24 +375,35 @@ def test_the_page_shows_certainty_on_its_switch_and_picks_a_coincidence(tmp_path
     assert "error" not in result, result
     assert result["glError"] == 0
     indices = result["indices"]
-    assert result["toggle"] is True
+    assert result["choice"] == [
+        "SELECT",
+        [
+            ["shell", "The shell"],
+            ["core", "Its certain core: every member draws it"],
+            ["widest", "Its widest extent: any member draws it"],
+        ],
+    ]
     # Certainty shells are no rows of the tree; the coincidence volume is.
     assert indices["core"] not in result["listed"] and indices["widest"] not in result["listed"]
     assert indices["coincidence"] in result["listed"]
-    assert result["before"] == [False, False, True]
-    assert result["on"] == [True, True] and result["off"] == [False, False]
-    base, core, widest = result["opacity"]
-    assert core == 1 and 0 < widest < base < 1
-    assert "How certain each body is" in result["legendOn"]
+    # Drawn: the core, the widest extent and the shell, in turn; the shell stays switched on.
+    assert result["before"] == [False, False, True, True]
+    assert result["core"] == [True, False, False, True, True]
+    assert result["widest"] == [False, True, False]
+    assert result["shell"] == [False, False, True]
+    assert result["opacity"] == [1, 1, 1] and result["lowered"] == [0.5, 0.5, 0.5]
+    assert result["tickOff"] == [False, False, False, False]
+    assert result["tickOn"] == [False, True, False]
+    assert "How certain each body is" in result["legendCore"]
+    assert "Its certain core: every member draws it" in result["legendCore"]
+    assert "How certain each body is" not in result["legendShell"]
     assert result["coincidenceShown"] is True and result["coincidenceOpacity"] == 1
     assert "Magnetic and chargeable coincidence (1)" in result["legend"]
     assert result["pickedCoincidence"] == f"body:{indices['coincidence']}"
     for words in ("G01-SCALAR-01", "IP3D-CT01", "Share of the magnetic body", "40 %"):
         assert words in result["details"], words
-    assert result["shownWithBase"] == [True, True]
-    certain = {f"body:{indices[kind]}" for kind in ("base", "core", "widest")}
-    assert result["pickedCertain"] in certain
-    assert "How certain the body is" in result["certainDetails"]
+    assert result["pickedCore"] == f"body:{indices['core']}"
+    assert "How certain the body is" in result["coreDetails"]
     assert "certain core, every member" in result["coreDetails"]
     assert "75 %" in result["coreDetails"]
 
