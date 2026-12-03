@@ -61,6 +61,7 @@ _COPIED = (
     "display_cell_m",
     "core_depth_m",
     "footprint_wkt",
+    "sensitivity_floor",
     "category",
     "scope",
     "scope_area",
@@ -79,12 +80,16 @@ def _agreement(
 ) -> dict[str, Any]:
     """How many members hold each of the model's cells that its shell's solid can wrap: a value
     at or above the shell's level in a cell inside the model's core and depth core, inside the
-    depth of investigation the shell is judged by and the run's footprint, not held at a bound.
-    Volumes and shares are of the cells' own volumes."""
+    depth of investigation the shell is judged by and the run's footprint, at or above its
+    sensitivity floor, not held at a bound. Volumes and shares are of the cells' own volumes."""
 
     from shapely import contains_xy, wkt
 
-    from mining_pipeline.products.scene_models import doi_fields, recorded_doi_level
+    from mining_pipeline.products.scene_models import (
+        above_sensitivity_floor,
+        doi_fields,
+        recorded_doi_level,
+    )
 
     quantity = str(shell.get("quantity") or "").casefold()
     level = float(shell["level"])
@@ -105,6 +110,9 @@ def _agreement(
     held = shell.get("held_at_bound_field")
     if held and held in data:
         keep &= np.asarray(data[held], float) <= 0.5
+    seen = above_sensitivity_floor(shell, data)
+    if seen is not None:
+        keep &= seen
     centres = np.asarray(mesh.cell_centers().points, float)
     if shell.get("footprint_wkt"):
         keep &= contains_xy(wkt.loads(shell["footprint_wkt"]), centres[:, 0], centres[:, 1])

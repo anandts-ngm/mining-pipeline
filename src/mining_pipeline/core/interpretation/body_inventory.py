@@ -1343,19 +1343,22 @@ def json_safe(value: Any) -> Any:
 
 
 def plan_footprint(points: np.ndarray, cell: float):
-    """The cell-edge outline, in plan, of the columns a 3-D body occupies."""
+    """The cell-edge outline, in plan, of the columns a 3-D body occupies. ``points`` are its
+    cells' centres, which stand on its model's own lattice (``bodies.build_regular_grid``), so
+    each column is drawn around its centre rather than on whole multiples of ``cell``."""
 
     from affine import Affine
     from rasterio.features import shapes
     from shapely.geometry import MultiPolygon, shape
     from shapely.ops import unary_union
 
-    columns = np.unique(np.floor(np.asarray(points)[:, :2] / cell).astype(np.int64), axis=0)
-    low = columns.min(axis=0)
-    size = columns.max(axis=0) - low + 1
+    plan = np.asarray(points, dtype=float)[:, :2]
+    corner = plan.min(axis=0) - cell / 2.0
+    columns = np.unique(np.rint((plan - corner) / cell - 0.5).astype(np.int64), axis=0)
+    size = columns.max(axis=0) + 1
     raster = np.zeros((int(size[1]), int(size[0])), dtype=np.uint8)
-    raster[columns[:, 1] - low[1], columns[:, 0] - low[0]] = 1
-    transform = Affine(cell, 0.0, low[0] * cell, 0.0, cell, low[1] * cell)
+    raster[columns[:, 1], columns[:, 0]] = 1
+    transform = Affine(cell, 0.0, corner[0], 0.0, cell, corner[1])
     polygons = [
         shape(geometry)
         for geometry, value in shapes(raster, mask=raster == 1, transform=transform)

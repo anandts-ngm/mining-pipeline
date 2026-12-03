@@ -320,14 +320,18 @@ def test_public_inversion_output_retains_inducing_field_basis(tmp_path, monkeypa
     import json
 
     from discretize import TensorMesh
+    from shapely.geometry import box
+
+    from mining_pipeline.core.magnetics.inversion_scopes import SURVEY_FOOTPRINT
 
     frame = _frame()
     mesh = TensorMesh([[40.0], [40.0], [40.0]], x0=(685_504, 5_452_360.7, -60))
     active = np.ones(1, dtype=bool)
     driver = numerical_inversion
+    covered = box(685_464.0, 5_452_320.7, 685_584.0, 5_452_440.7)
     monkeypatch.setattr(
         "mining_pipeline.core.magnetics.inversion_scopes._regional_inversion_scopes",
-        lambda *_a: ([("test", frame, 100, True, None)], ()),
+        lambda *_a: ([("test", frame, 100, True, covered)], ()),
     )
     monkeypatch.setattr(driver, "_mesh", lambda *_a: (mesh, active))
     monkeypatch.setattr(driver.constraint_models, "build_for_scope", lambda *_a, **_kw: None)
@@ -357,6 +361,10 @@ def test_public_inversion_output_retains_inducing_field_basis(tmp_path, monkeypa
     assert field["declination_reference"] == "projected grid north"
     assert field["true_declination_deg"] == pytest.approx(-8.8)
     assert field["coordinate_axes"] == "x grid easting; y grid northing; z up"
+    # The record keeps the ground the scope's products are drawn within, for a view that
+    # contours its models again.
+    assert metadata["footprint_wkt"] == covered.wkt
+    assert metadata["footprint_basis"] == SURVEY_FOOTPRINT
 
 
 def test_standalone_mvi_vtk_records_grid_north_without_rotating_components(tmp_path):

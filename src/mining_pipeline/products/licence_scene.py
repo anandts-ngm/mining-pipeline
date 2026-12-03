@@ -459,11 +459,12 @@ def model_shells(
     """The shells of a scope whose run kept its models but drew no bodies, contoured by the body
     code the run itself uses (``bodies.write_scope_bodies``) with what the scope's metadata
     records: its display sensitivity cutoff, absolute levels, core depth, DOI threshold, inducing
-    field, fit and DOI support, and the survey coverage of its block, so a shell carries the same
-    qualification it would have had the run drawn it. The cells its fits held at a bound are
-    left out as the run leaves them out, read from the fields the models mark them in
-    (``model_quality.HELD_FIELDS``). The surfaces are display geometry written beside the view;
-    the sealed run is not touched.
+    field, fit and DOI support, and the ground the run drew its products within (its block's
+    survey coverage, or an area's own ground: :func:`_scope_footprint`), which also sets the
+    sensitivity floor, so a shell carries the same qualification and keeps to the same ground it
+    would have had the run drawn it. The cells its fits held at a bound are left out as the run
+    leaves them out, read from the fields the models mark them in (``model_quality.HELD_FIELDS``).
+    The surfaces are display geometry written beside the view; the sealed run is not touched.
 
     Only fixed levels are contoured, since the view lists no percentile shell of a magnetic
     model (``magnetic_levels``): the metadata's, with any of ``levels_si`` it does not record
@@ -522,7 +523,7 @@ def model_shells(
         if {"amplitude_nt", "inclination_deg", "declination_deg"} <= set(field)
         else None
     )
-    footprint = _scope_footprint(scope_dir, scope)
+    footprint, basis = _scope_footprint(scope_dir, scope)
     target = Path(output_dir) / scope
     bodies.write_scope_bodies(
         centres=centres,
@@ -552,7 +553,7 @@ def model_shells(
         model_support={quantity: body_model_support(metadata, quantity) for quantity in quantities},
         inducing_field=inducing,
         footprint_geometry=footprint,
-        footprint_basis="survey coverage of the inversion scope" if footprint is not None else None,
+        footprint_basis=basis,
         held_at_bound=held,
     )
     from mining_pipeline.core.datasets.fingerprints import sha256_file
@@ -763,7 +764,7 @@ def magnetic_models(
         }
         if not quantities:
             continue
-        footprint = _scope_footprint(scope_dir, scope)
+        footprint, _basis = _scope_footprint(scope_dir, scope)
         centres = (
             [footprint.centroid.coords[0]]
             if footprint is not None and not footprint.is_empty
@@ -891,20 +892,49 @@ def _first_shell(
     return min(matching, key=lambda shell: int(shell.get("rank") or 0)) if matching else None
 
 
-def _scope_footprint(scope_dir: Path, scope: str):
-    """The survey coverage of a scope's block from its run's campaign data, or ``None``.
+#: Where the footprint of an area's scope comes from when its run did not record it: the cells
+#: the run judged the area by, within the survey coverage.
+CORE_FOOTPRINT = (
+    "the declared inversion area, where its survey covers it, as the cells the run judged its "
+    "model over (in_core)"
+)
+#: A scope of an area whose run records neither its footprint nor the cells it judged the area by.
+UNRECORDED_AREA_FOOTPRINT = (
+    "the run's whole survey coverage: the run records neither its area's footprint nor the "
+    "cells it judged the area by"
+)
 
+
+def _scope_footprint(scope_dir: Path, scope: str) -> tuple[Any, str | None]:
+    """The ground a scope's run drew its products within and where that came from, or
+    ``(None, None)``.
+
+    A run records it beside the scope's models (``footprint_wkt``, ``footprint_basis`` of the
+    inversion metadata). Of a run written before then it is read from what the run did record.
     A scope named after a survey block (``block_MAG_B03``) takes that block's coverage. A run of
     one area inverts one scope named after the area (``block_GROUND_Sant``, ``block_Khargant``),
     while its campaign data name the survey blocks it read (``GROUND-B01``, ``MAG-B01``), so no
-    block matches; that scope covers the run's whole survey, whose coverage it takes. A run of
-    several scopes gets no such fallback, since its whole coverage is not any one scope's. The
-    footprint places a model the view draws no shell of under its area (``magnetic_models``)
-    and bounds the shells the view contours again from a scope's models (``model_shells``), as
-    the run bounds its own by its survey."""
+    block matches. The run fitted the readings within the area's margin
+    (``inversion_area.margin_m``) but judged the model, its depth of investigation and its
+    sensitivity floor over the area alone, where the survey covers it, and marked those cells
+    ``in_core``: the margin's readings are there so that what lies beyond the area does not
+    leak into its edge, and the model under the margin is the area's padding, not a model of the
+    margin. So that scope takes the outline of its core cells within the survey coverage
+    (:data:`CORE_FOOTPRINT`). A lone scope that inverted the run's whole survey, a licence's
+    model, takes the whole coverage. A run of several scopes gets no such fallback, since its
+    whole coverage is not any one scope's. The footprint places a model the view draws no shell
+    of under its area (``magnetic_models``) and bounds the shells the view contours again from a
+    scope's models (``model_shells``), as the run bounds its own."""
 
     import pyogrio
+    from shapely import wkt
 
+    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.core.magnetics.inversion_scopes import SURVEY_FOOTPRINT
+
+    metadata = bodies.scope_metadata(scope_dir)
+    if metadata.get("footprint_wkt"):
+        return wkt.loads(metadata["footprint_wkt"]), metadata.get("footprint_basis")
     inverted = scope_dir.parent.name == "inversion"
     run = scope_dir.parents[1] if inverted else scope_dir.parent
     block = scope.removeprefix("block_").replace("_", "-")
@@ -922,12 +952,47 @@ def _scope_footprint(scope_dir: Path, scope: str):
                 continue
             own = coverage[coverage.block_id.astype(str) == block]
             if len(own):
-                return own.geometry.union_all()
+                return own.geometry.union_all(), SURVEY_FOOTPRINT
             whole.append(coverage.geometry.union_all())
-    if alone and whole:
-        from shapely.ops import unary_union
+    if not (alone and whole):
+        return None, None
+    from shapely.ops import unary_union
 
-        return unary_union(whole)
+    covered = unary_union(whole)
+    if not metadata.get("inversion_area"):
+        return covered, SURVEY_FOOTPRINT
+    core = _core_outline(scope_dir, scope)
+    if core is None:
+        return covered, UNRECORDED_AREA_FOOTPRINT
+    return core.intersection(covered), CORE_FOOTPRINT
+
+
+def _core_outline(scope_dir: Path, scope: str):
+    """The plan outline of the smallest cells a scope's model marks in its core (``in_core``),
+    or ``None`` where no model of the scope marks any. Its smallest cells are the ones the run
+    resolved the ground under the survey with, so their columns are the run's footprint to
+    within half a cell; a larger, deeper cell would reach out past it by half its own width."""
+
+    import pyvista as pv
+
+    from mining_pipeline.core.interpretation.body_inventory import plan_footprint
+    from mining_pipeline.core.magnetics.model_quality import IN_CORE
+
+    for _quantity, stem, _field in MODEL_VOLUMES:
+        path = scope_dir / f"{scope}_{stem}_v01.vtu"
+        if not path.is_file():
+            continue
+        mesh = pv.read(path)
+        if IN_CORE not in mesh.cell_data:
+            continue
+        core = np.asarray(mesh.cell_data[IN_CORE], float) > 0.5
+        if not core.any():
+            return None
+        volumes = mesh.compute_cell_sizes(length=False, area=False, volume=True)
+        sizes = np.cbrt(np.abs(np.asarray(volumes.cell_data["Volume"], float)))[core]
+        centres = np.asarray(mesh.cell_centers().points, float)[core]
+        smallest = sizes <= sizes.min() * (1.0 + 1e-6)
+        return plan_footprint(centres[smallest], float(sizes.min()))
     return None
 
 

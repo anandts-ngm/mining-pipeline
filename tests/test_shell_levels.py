@@ -164,6 +164,43 @@ def test_the_view_draws_a_fixed_level_as_its_run_contoured_it(tmp_path, width):
     assert "display_shell" not in shell
 
 
+def test_a_solid_leaves_out_the_cells_below_its_runs_sensitivity_floor(tmp_path):
+    """The run blanks the least-seen quarter of its core, by volume, before it contours a shell
+    (here two columns of sixteen, seen a hundred times less than the rest), and the solid drawn
+    for the shell leaves out the same cells, so it wraps no cell the shell leaves out. Drawn
+    without the floor, the solid ran two cells past the shell."""
+
+    import pyvista as pv
+
+    from mining_pipeline.products.licence_scene import model_shells
+    from mining_pipeline.products.scene_models import above_sensitivity_floor
+    from mining_pipeline.products.scene_solids import doi_solids
+
+    folder, centres = _scope(
+        tmp_path,
+        lambda centres: np.where(_block(centres, 5), 2 * LEVEL, LEVEL / 10),
+        metadata={"display_cutoff": {"min_sensitivity_percentile": 25.0}},
+    )
+    path = folder / f"{SCOPE}_Scalar_Susceptibility_Model_v01.vtu"
+    model = pv.read(path)
+    column = np.floor((centres[:, 0] - WEST) / CELL).astype(int)
+    weak = (column >= 9) & (column <= 10)
+    model.cell_data["sensitivity"] = np.where(weak, 0.01, 1.0)
+    model.save(path)
+    block = _block(centres, 5)
+    (shell,) = model_shells(folder, tmp_path / "shells", _ground, EPSG, levels_si=(LEVEL,))
+    assert shell["sensitivity_floor"] == pytest.approx(1.0)
+    doi_solids([shell], _ground, magnetic=0.2)
+    points, faces = shell["doi_solid"]
+    assert _enclosed(points, faces, centres[block & ~weak]).all()
+    assert not _enclosed(points, faces, centres[block & weak]).any()
+    # The solid closes at the face of the last cell it wraps, the shell's within half a cell.
+    run_points, _ = read_surface(shell["path"])
+    assert run_points[:, 0].max() <= WEST + 9 * CELL
+    assert points[:, 0].max() <= WEST + 9 * CELL + 1.0
+    np.testing.assert_array_equal(above_sensitivity_floor(shell, model.cell_data), ~weak)
+
+
 def test_a_shell_recorded_before_its_level_model_is_contoured_on_the_smoothed_model(tmp_path):
     """A body written before bodies recorded which model their level is of was contoured on the
     smoothed model, whatever its level, and the view contours it that way again: a block two

@@ -217,8 +217,43 @@ def constrained_fraction(grid, doi_grid, level: float, threshold: float) -> floa
     return doi_supported_fraction(np.asarray(doi_grid, dtype=float)[inside], threshold)
 
 
+def model_lattice_origin(centres, widths, cell: float) -> np.ndarray:
+    """The lower corner of a regular grid of ``cell`` metres that stands on a model's own cells,
+    moved down by whole cells until the grid holds every cell.
+
+    In an octree a cell of any size has its faces on whole multiples of that size from the
+    mesh's corner, so a cell ``cell`` metres wide, or that times a power of two, has its faces on
+    the faces of the grid when the grid starts at one of its corners; along each axis the
+    narrowest such cell sets the corner. A smaller cell is no guide: a 12.5 m cell can start
+    halfway along a 25 m one, and a 25 m grid laid from it would read every 25 m cell half a
+    cell off. A mesh with no such cell (a tensor mesh refined finer than the grid, or padded by
+    other steps) is laid from its narrowest cell, which lies where it is resolved.
+    """
+
+    centres = np.asarray(centres, dtype=float).reshape(-1, 3)
+    widths = np.asarray(widths, dtype=float).reshape(-1, 3)
+    cell = float(cell)
+    low = centres - widths / 2.0
+    doublings = np.log2(np.maximum(widths / cell, 1e-12))
+    on_grid = (doublings > -1e-6) & (np.abs(doublings - np.rint(doublings)) < 1e-6)
+    anchor = np.empty(3)
+    for axis in range(3):
+        pool = np.flatnonzero(on_grid[:, axis])
+        if not pool.size:
+            pool = np.arange(len(low))
+        anchor[axis] = low[pool[np.argmin(widths[pool, axis])], axis]
+    steps = np.ceil((anchor - low.min(axis=0)) / cell - 1e-6)
+    return anchor - np.maximum(steps, 0.0) * cell
+
+
 def build_regular_grid(centres, widths, values, *, cell: float, lattice=None):
     """Paint octree cells onto a regular (z, y, x) grid of ``cell`` metres; NaN where no cell.
+
+    The grid stands on the model's own cells (:func:`model_lattice_origin`): its cell faces
+    lie on the faces of the model's cells of its size, so it holds each of them as one of its
+    own cells and moves nothing. A grid laid on whole multiples of ``cell`` from the coordinate
+    origin would read each model cell up to half a cell from where it stands and move every
+    body drawn from it by as much.
 
     ``lattice`` is ``(origin, shape)`` from a grid already built, for painting a second
     quantity onto the same cells. Without it the extent is taken from the cells whose values
@@ -247,8 +282,8 @@ def build_regular_grid(centres, widths, values, *, cell: float, lattice=None):
             raise MagneticCampaignError("inversion model has no finite cells to contour")
         low = centres[finite] - widths[finite] / 2.0
         high = centres[finite] + widths[finite] / 2.0
-        origin = np.floor(low.min(axis=0) / cell) * cell
-        extent = np.ceil((high.max(axis=0) - origin) / cell).astype(int)
+        origin = model_lattice_origin(centres[finite], widths[finite], cell)
+        extent = np.ceil((high.max(axis=0) - origin) / cell - 1e-6).astype(int)
         nx, ny, nz = (int(max(1, value)) for value in extent)
     low = centres[finite] - widths[finite] / 2.0
     high = centres[finite] + widths[finite] / 2.0
@@ -402,39 +437,36 @@ def refine_grid(
     between cells instead of cutting each cell corner. Every centre is itself a sample, so a
     cell keeps its own value. Sampled only between the centres a lone cell loses to its
     neighbours: twice as fine, its eight nearest samples each take 27/64 of it, and a cell at
-    twice a level falls below it. A sample is blank only where every cell it is interpolated
-    from is blank, so a surface closes at the face of the last cell it wraps. Each blank cell
-    first takes its nearest value, so the interpolation beside a blank stretch is not dragged
-    towards a fill value.
-    """
+    twice a level falls below it.
 
-    from scipy import ndimage
+    A sample is read only from those of its cells that hold a value, each keeping its share of
+    the interpolation and the shares scaled to sum to one, and is blank only where all of them
+    are blank. So a sample beside blank cells (below a sensitivity floor, outside a footprint,
+    above the ground) is neither dragged towards a fill value nor lent a value from beyond them,
+    and a surface closes at the face of the last cell it wraps: the samples on the face between
+    a cell and a blank one take that cell's value, so a level the cell does not reach is not
+    reached there either.
+    """
 
     finite = np.isfinite(grid)
     if refine <= 1 or not finite.any():
         return grid, tuple(float(value) for value in origin), cell
-    if not finite.all():
-        nearest = ndimage.distance_transform_edt(
-            ~finite, return_distances=False, return_indices=True
-        )
-        grid = grid[tuple(nearest)]
-    fine, kept = grid, finite
+    total = np.where(finite, grid, 0.0)
+    weight = finite.astype(float)
     for axis, size in enumerate(grid.shape):
         sample = np.arange((size - 1) * refine + 1)
         below, above = sample // refine, -(-sample // refine)
         share = ((sample % refine) / refine).reshape(
             [-1 if other == axis else 1 for other in range(grid.ndim)]
         )
-        fine = np.take(fine, below, axis=axis) * (1.0 - share) + np.take(fine, above, axis) * share
-        kept = np.take(kept, below, axis=axis) | np.take(kept, above, axis=axis)
+        total = np.take(total, below, axis) * (1.0 - share) + np.take(total, above, axis) * share
+        weight = np.take(weight, below, axis) * (1.0 - share) + np.take(weight, above, axis) * share
+    with np.errstate(divide="ignore", invalid="ignore"):
+        fine = np.where(weight > 0.0, total / weight, np.nan)
     # The first sample is the first cell's centre, so the finer grid starts short of the grid's
     # corner by the difference of their half cells.
     shift = (cell - cell / refine) / 2.0
-    return (
-        np.where(kept, fine, np.nan),
-        tuple(float(value) + shift for value in origin),
-        cell / refine,
-    )
+    return fine, tuple(float(value) + shift for value in origin), cell / refine
 
 
 def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float, *, smooth: bool = True):
@@ -1267,6 +1299,9 @@ def load_bodies(inversion_dir: Path) -> list[dict]:
             body["terrain_median_m"] = manifest.get("terrain_median_m")
             body["core_depth_m"] = manifest.get("core_depth_m")
             body["footprint_wkt"] = manifest.get("footprint_wkt")
+            body["sensitivity_floor"] = (
+                (manifest.get("display_cutoff") or {}).get("sensitivity_floor") or {}
+            ).get(body["quantity"])
             body["path"] = manifest_path.parent / body["ply"]
             body["field_nt"] = (manifest.get("inducing_field") or {}).get("amplitude_nt")
             body["render_method"] = manifest.get("surface_method")

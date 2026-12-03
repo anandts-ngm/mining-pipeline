@@ -205,6 +205,22 @@ def area_scopes(frame, coverage, settings: CampaignSettings, areas, *, walked: b
     return scopes, skipped
 
 
+#: Where a scope's footprint (its ``geometry``) came from, as its record names it.
+SURVEY_FOOTPRINT = "survey coverage of the inversion scope"
+AREA_FOOTPRINT = "the declared inversion area, where its survey covers it"
+TARGET_FOOTPRINT = "the target, where its survey covers it"
+
+
+def footprint_basis(scope: Scope) -> str | None:
+    """Where ``scope``'s footprint came from, or ``None`` where it has none."""
+
+    if scope.geometry is None or scope.geometry.is_empty:
+        return None
+    if scope.area is not None:
+        return AREA_FOOTPRINT
+    return TARGET_FOOTPRINT if scope.name.startswith("target_") else SURVEY_FOOTPRINT
+
+
 #: Why a scope's models carry no posterior although its settings ask for one.
 POSTERIOR_AREAS_ONLY = (
     "inversion_posterior_scopes is areas: the linearised posterior is estimated only for the "

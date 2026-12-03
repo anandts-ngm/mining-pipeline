@@ -249,6 +249,11 @@ def test_areas_are_inverted_with_their_surroundings_and_drawn_inside_themselves(
     assert scope.area["readings_in_margin"] > 3 * scope.area["readings_in_area"]
     assert scope.geometry.equals(area) and scope.level is level
     assert scope.frame.attrs["position_error"]["position_error_m"] == 1.3
+    # The scope's record names the area as the ground its products are drawn within, so a view
+    # that contours its models again keeps to the area rather than to the readings' margin.
+    from mining_pipeline.core.magnetics.inversion_scopes import AREA_FOOTPRINT, footprint_basis
+
+    assert footprint_basis(scope) == AREA_FOOTPRINT
 
 
 def test_a_fit_settles_only_inside_its_misfit_band_and_says_why_it_stopped():

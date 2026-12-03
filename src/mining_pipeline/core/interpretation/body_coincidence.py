@@ -1,10 +1,13 @@
 """Where a magnetic body and a chargeable body hold the same ground, counted cell by cell.
 
-Both bodies are cells of the body inventory's lattice
+Both bodies are cells of the body inventory's lattices
 (:func:`~mining_pipeline.core.interpretation.body_inventory.volume_inventory`): each model is
-painted on cubes of ``target_table.CELL_M`` (25 m) whose corners lie on whole multiples of the
-cell, so a cell of one model and a cell of another with the same centre are the same ground. The
-overlap of two bodies is the cells both hold, counted without resampling either model.
+painted on cubes of ``target_table.CELL_M`` (25 m) standing on its own cells
+(``bodies.build_regular_grid``), so a body keeps the ground its model puts it in. Two models'
+meshes are offset from each other by up to a cell, and so are their lattices: the overlap of two
+bodies is counted on the magnetic model's lattice, which is not resampled, each chargeable cell
+moved to the magnetic cell that reads it (:func:`reframed`) and the chargeable model read at each
+magnetic cell's centre.
 
 * A magnetic body is one of the inventory's base bodies: its model masked to the ground it
   interprets (its judged depth of investigation, the 25th-percentile sensitivity floor, the depth
@@ -41,6 +44,7 @@ __all__ = [
     "chargeable_bodies",
     "coincidences",
     "inventory_bodies",
+    "reframed",
 ]
 
 
@@ -59,22 +63,33 @@ class PaintedModel:
             raise ValueError(f"{self.label}: the inventory painted no lattice")
         return self.result.lattice.cell
 
-    def _owners(self, index: np.ndarray) -> np.ndarray:
-        """The model cell each lattice cell (``index``, whole cells along x, y and z from the
-        coordinate origin) was painted from, -1 where none was."""
+    @property
+    def anchor(self) -> np.ndarray:
+        """The lower corner of the model's lattice, from which its cells are counted."""
+
+        if self.result.lattice is None:
+            raise ValueError(f"{self.label}: the inventory painted no lattice")
+        return np.asarray(self.result.lattice.origin, dtype=float)
+
+    def _owners(self, index: np.ndarray, anchor=None) -> np.ndarray:
+        """The model cell each cell (``index``, whole cells along x, y and z from ``anchor``,
+        the model's own lattice corner where none is given) was painted from, read at the cell's
+        centre; -1 where none was."""
 
         lattice, owner = self.result.lattice, self.result.owner
         if lattice is None or owner is None:
             raise ValueError(f"{self.label}: the inventory painted no lattice")
-        flat = lattice.locate((np.asarray(index, float) + 0.5) * lattice.cell)
+        start = self.anchor if anchor is None else np.asarray(anchor, dtype=float)
+        flat = lattice.locate(start + (np.asarray(index, float) + 0.5) * lattice.cell)
         found = np.full(len(flat), -1, dtype=np.int64)
         found[flat >= 0] = owner.ravel()[flat[flat >= 0]]
         return found
 
-    def values(self, index: np.ndarray) -> np.ndarray:
-        """The model's value in each cell it interprets, NaN in every other cell."""
+    def values(self, index: np.ndarray, anchor=None) -> np.ndarray:
+        """The model's value in each cell it interprets, NaN in every other cell; the cells are
+        counted from ``anchor`` (the model's own lattice corner where none is given)."""
 
-        owners = self._owners(index)
+        owners = self._owners(index, anchor)
         keep = np.asarray(self.result.keep, dtype=bool)
         values = np.asarray(self.model.arrays[self.model.field], dtype=float)
         held = owners >= 0
@@ -83,13 +98,14 @@ class PaintedModel:
         out[held] = values[owners[held]]
         return out
 
-    def inside_doi(self, index: np.ndarray) -> np.ndarray | None:
-        """Whether each cell lies inside the depth of investigation the model is judged by
-        (``judged`` at its ``doi_threshold``); ``None`` for a model judged by none."""
+    def inside_doi(self, index: np.ndarray, anchor=None) -> np.ndarray | None:
+        """Whether each cell (counted from ``anchor``, as :meth:`values` counts them) lies
+        inside the depth of investigation the model is judged by (``judged`` at its
+        ``doi_threshold``); ``None`` for a model judged by none."""
 
         if self.model.judged is None:
             return None
-        owners = self._owners(index)
+        owners = self._owners(index, anchor)
         doi = np.asarray(self.model.arrays[self.model.dois[self.model.judged]], dtype=float)
         inside = np.zeros(len(owners), dtype=bool)
         held = owners >= 0
@@ -100,8 +116,9 @@ class PaintedModel:
 
 @dataclass(frozen=True)
 class LatticeBody:
-    """One body's cells (``index``: whole cells along x, y and z from the coordinate origin) of
-    ``painted``, cut at ``level`` for the reason ``level_basis`` gives."""
+    """One body's cells (``index``: whole cells along x, y and z from the lower corner of
+    ``painted``'s lattice) of ``painted``, cut at ``level`` for the reason ``level_basis``
+    gives."""
 
     body_id: str
     painted: PaintedModel
@@ -126,15 +143,20 @@ class LatticeBody:
             self.painted.cell,
             lambda index: self.painted.values(index) / self.level,
             margin,
+            self.painted.anchor,
         )
 
 
 def _field(
-    index: np.ndarray, cell: float, ratio: Callable[[np.ndarray], np.ndarray], margin: int
+    index: np.ndarray,
+    cell: float,
+    ratio: Callable[[np.ndarray], np.ndarray],
+    margin: int,
+    anchor,
 ) -> tuple[np.ndarray, tuple[float, float, float], float]:
     """``ratio`` (a field that is at least 1 in exactly the cells of ``index`` and of other
     bodies) on a (z, y, x) grid around ``index`` ``margin`` cells wide, every cell of another body
-    blank; with the grid's lower corner and ``cell``."""
+    blank; with the grid's lower corner and ``cell``. The cells are counted from ``anchor``."""
 
     low = index.min(axis=0) - margin
     shape = index.max(axis=0) - low + 1 + margin
@@ -145,13 +167,29 @@ def _field(
     local = index - low
     own[local[:, 2], local[:, 1], local[:, 0]] = True
     grid = np.where(own | ~(grid >= 1.0), grid, np.nan)
-    return grid, (float(low[0] * cell), float(low[1] * cell), float(low[2] * cell)), cell
+    corner = np.asarray(anchor, dtype=float) + low * cell
+    return grid, (float(corner[0]), float(corner[1]), float(corner[2])), cell
 
 
-def _index(points: np.ndarray, cell: float) -> np.ndarray:
-    """Whole cells along x, y and z from the coordinate origin of lattice cell centres."""
+def _index(points: np.ndarray, cell: float, anchor) -> np.ndarray:
+    """Whole cells along x, y and z from ``anchor`` of lattice cell centres."""
 
-    return np.rint(np.asarray(points, float) / cell - 0.5).astype(np.int64)
+    offsets = (np.asarray(points, float) - np.asarray(anchor, float)) / cell
+    return np.rint(offsets - 0.5).astype(np.int64)
+
+
+def reframed(body: LatticeBody, anchor) -> np.ndarray:
+    """``body``'s cells counted on the lattice of its cell whose lower corner is ``anchor``.
+
+    Each cell moves by the whole cells that make it the cell of that lattice which reads it: a
+    lattice reads another model at its own cells' centres (:meth:`PaintedModel.values`), so its
+    cell ``i`` reads the body's cell holding that centre, and the body's cell is counted as
+    ``i``. Lattices offset by less than half a cell keep every cell's count; by more, every cell
+    moves on by one. One rule both ways keeps the cells counted and the values read together.
+    """
+
+    offset = (body.painted.anchor - np.asarray(anchor, dtype=float)) / body.painted.cell
+    return body.index + np.ceil(offset - 0.5).astype(np.int64)
 
 
 def inventory_bodies(painted: PaintedModel) -> list[LatticeBody]:
@@ -170,7 +208,7 @@ def inventory_bodies(painted: PaintedModel) -> list[LatticeBody]:
             float(level),
             f"the 90th percentile of the interpretable model, or its floor where higher "
             f"(set by the {basis})",
-            _index(body.points, body.cell),
+            _index(body.points, body.cell, painted.anchor),
         )
         for body in painted.result.bodies
     ]
@@ -202,7 +240,7 @@ def chargeable_bodies(painted: PaintedModel, threshold: float) -> list[LatticeBo
             painted,
             float(threshold),
             "the chargeable threshold the run recorded for the fit",
-            _index(lattice.centres(mask), lattice.cell),
+            _index(lattice.centres(mask), lattice.cell, painted.anchor),
         )
         for rank, mask in enumerate(
             connected_bodies(grid, threshold, min_cells=MIN_BODY_CELLS), start=1
@@ -212,8 +250,8 @@ def chargeable_bodies(painted: PaintedModel, threshold: float) -> list[LatticeBo
 
 @dataclass(frozen=True)
 class Coincidence:
-    """The cells (``index``) a magnetic and a chargeable body share, in ``pieces``
-    face-connected pieces."""
+    """The cells (``index``, counted on the magnetic body's lattice) a magnetic and a chargeable
+    body share, in ``pieces`` face-connected pieces."""
 
     magnetic: LatticeBody
     chargeable: LatticeBody
@@ -224,6 +262,10 @@ class Coincidence:
     def cell(self) -> float:
         return self.magnetic.painted.cell
 
+    @property
+    def anchor(self) -> np.ndarray:
+        return self.magnetic.painted.anchor
+
     def facts(self, terrain_of: Callable | None = None) -> dict[str, Any]:
         """Its volume, the depth of its top below ``terrain_of`` (the shallowest top face of its
         cells below the ground at each cell's centre, never above the ground), the share of each
@@ -232,15 +274,15 @@ class Coincidence:
         body is drawn inside its own; it is ``None`` where a model is judged by none."""
 
         cell = self.cell
-        centres = (self.index + 0.5) * cell
+        centres = self.anchor + (self.index + 0.5) * cell
         depth = None
         if terrain_of is not None:
             ground = np.asarray(terrain_of(centres[:, 0], centres[:, 1]), float)
             tops = ground - (centres[:, 2] + cell / 2.0)
             if np.isfinite(tops).any():
                 depth = max(0.0, float(np.nanmin(tops)))
-        magnetic = self.magnetic.painted.inside_doi(self.index)
-        chargeable = self.chargeable.painted.inside_doi(self.index)
+        magnetic = self.magnetic.painted.inside_doi(self.index, self.anchor)
+        chargeable = self.chargeable.painted.inside_doi(self.index, self.anchor)
         both = (
             None
             if magnetic is None or chargeable is None
@@ -268,14 +310,14 @@ class Coincidence:
         either model does not interpret is blank, which a contour counts as below the level."""
 
         def joint(index: np.ndarray) -> np.ndarray:
-            magnetic = self.magnetic.painted.values(index) / self.magnetic.level
-            chargeable = self.chargeable.painted.values(index) / self.chargeable.level
+            magnetic = self.magnetic.painted.values(index, self.anchor) / self.magnetic.level
+            chargeable = self.chargeable.painted.values(index, self.anchor) / self.chargeable.level
             with np.errstate(invalid="ignore"):
                 found = np.fmin(magnetic, chargeable)
                 found[~(np.isfinite(magnetic) & np.isfinite(chargeable))] = np.nan
             return found
 
-        return _field(self.index, self.cell, joint, margin)
+        return _field(self.index, self.cell, joint, margin, self.anchor)
 
 
 def _shared(left: np.ndarray, right: np.ndarray) -> np.ndarray:
@@ -316,8 +358,9 @@ def coincidences(
     magnetic: Sequence[LatticeBody], chargeable: Sequence[LatticeBody]
 ) -> list[Coincidence]:
     """Every magnetic body's coincidence with every chargeable body it shares at least one piece
-    of ``MIN_BODY_CELLS`` face-connected cells with, largest first. The two models' lattices
-    must have the same cell, as every inventory lattice has."""
+    of ``MIN_BODY_CELLS`` face-connected cells with, largest first, counted on the magnetic
+    body's lattice (:func:`reframed`). The two models' lattices must have the same cell, as
+    every inventory lattice has."""
 
     found = []
     for left in magnetic:
@@ -329,11 +372,12 @@ def coincidences(
                     f"{left.painted.label} and {right.painted.label} are painted on different "
                     "cells, so their cells cannot be compared"
                 )
-            if (left.index.max(axis=0) < right.index.min(axis=0)).any() or (
-                right.index.max(axis=0) < left.index.min(axis=0)
+            other = reframed(right, left.painted.anchor)
+            if (left.index.max(axis=0) < other.min(axis=0)).any() or (
+                other.max(axis=0) < left.index.min(axis=0)
             ).any():
                 continue
-            shared = _shared(left.index, right.index)
+            shared = _shared(left.index, other)
             if len(shared) < MIN_BODY_CELLS:
                 continue
             pieces = _pieces(shared)

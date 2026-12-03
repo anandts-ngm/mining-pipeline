@@ -300,32 +300,38 @@ def _targets_for_model(
     if held:
         set_aside = {rule: int((keep & mask).sum()) for rule, mask in held.items()}
         keep = keep & ~np.logical_or.reduce(list(held.values()))
+    empty = {
+        "octree_cells_finite": int(finite.sum()),
+        "octree_cells_interpretable": int(keep.sum()),
+        "cells_set_aside": set_aside,
+        "sensitivity_floor": floor if np.isfinite(floor) else None,
+        "doi_applied": doi is not None,
+        "doi_threshold": doi_threshold,
+        "depth_core_m": core_depth,
+        "grid_cells": 0,
+        "level": float("nan"),
+        "bracket": [],
+        "body_count": 0,
+        "minimum_body_cells": MIN_BODY_CELLS,
+    }
     if not keep.any():
         log.info("%s %s: nothing survives the interpretable-model mask", scope, tag)
-        return (
-            [],
-            {},
-            None,
-            {
-                "octree_cells_finite": int(finite.sum()),
-                "octree_cells_interpretable": 0,
-                "cells_set_aside": set_aside,
-                "sensitivity_floor": floor if np.isfinite(floor) else None,
-                "doi_applied": doi is not None,
-                "doi_threshold": doi_threshold,
-                "depth_core_m": core_depth,
-                "grid_cells": 0,
-                "level": float("nan"),
-                "bracket": [],
-                "body_count": 0,
-                "minimum_body_cells": MIN_BODY_CELLS,
-                "empty_reason": "No finite cells meet the source core, depth, sensitivity and DOI masks.",
-            },
-        )
+        reason = "No finite cells meet the source core, depth, sensitivity and DOI masks."
+        return [], {}, None, {**empty, "empty_reason": reason}
 
     grid, origin, cell = build_regular_grid(
         centres, widths, np.where(keep, values, np.nan), cell=CELL_M
     )
+    # A cell finer than the grid is read only where it holds one of the grid's sample points, so
+    # a few scattered interpretable cells can hold none.
+    if not np.isfinite(grid).any():
+        log.info("%s %s: no interpretable cell holds a grid sample", scope, tag)
+        reason = (
+            f"The interpretable cells, finer than the {CELL_M:g} m grid, hold none of its "
+            "sample points."
+        )
+        facts = {**empty, "largest_rejected_component_cells": 0, "empty_reason": reason}
+        return [], {}, (origin, cell, grid.shape), facts
     lattice = (origin, grid.shape)
     # A native centre depth changes when its voxel is painted at a different Z. The
     # source's local ground reference is invariant; refine that and derive each new depth.

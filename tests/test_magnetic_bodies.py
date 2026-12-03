@@ -112,6 +112,47 @@ def test_regular_grid_marching_cubes_and_footprint_recover_the_body(tmp_path):
     assert 20.0 <= depth <= 120.0  # top of the body is above its centre at 120 m depth
 
 
+def test_the_regular_grid_stands_on_the_models_own_cells():
+    """A model whose cells lie off whole multiples of the grid's cell (its corner 7.3 m east,
+    13.9 m north and 4.1 m up of one) is painted on its own cells: each grid cell holds one model
+    cell, read at that cell's own centre, and a block of high cells is wrapped where the model
+    puts it. On a grid laid on multiples of the cell it moved by up to half a cell (here 7 m west,
+    11 m north and 4 m down). The grid's corner stays on the model's cells of its size below an
+    octree's larger cells, a padding cell grown by another step and a finer cell refined
+    inside."""
+
+    cell = 25.0
+    corner = np.array([683_007.3, 5_452_013.9, 604.1])
+    index = np.stack(np.meshgrid(*(np.arange(12),) * 3, indexing="ij"), axis=-1).reshape(-1, 3)
+    centres = corner + (index + 0.5) * cell
+    block = ((index >= 4) & (index <= 7)).all(axis=1)
+    values = np.where(block, 1.0, 0.0)
+    grid, origin, spacing = bodies.build_regular_grid(
+        centres, np.full_like(centres, cell), values, cell=cell
+    )
+    np.testing.assert_allclose(origin, corner, atol=1e-6)
+    assert spacing == cell and grid.shape == (12, 12, 12)
+    np.testing.assert_array_equal(grid[index[:, 2], index[:, 1], index[:, 0]], values)
+    surface = bodies.extract_isosurface(grid, origin, spacing, 0.5, smooth=False)
+    assert surface is not None
+    points = np.asarray(surface.points)
+    middle = corner + 6.0 * cell
+    np.testing.assert_allclose((points.min(axis=0) + points.max(axis=0)) / 2, middle, atol=0.01)
+
+    # A 50 m cell whose lower corner is two cells below, and a 37 m cell 62 m west.
+    coarse = corner - 2 * cell + cell
+    padding = corner + np.array([-62.0 + 18.5, 18.5, 18.5])
+    mixed = np.vstack((centres[:1], coarse, padding))
+    widths = np.array([[cell] * 3, [2 * cell] * 3, [37.0] * 3])
+    lowest = bodies.model_lattice_origin(mixed, widths, cell)
+    np.testing.assert_allclose(lowest, corner - np.array([75.0, 50.0, 50.0]), atol=1e-6)
+    # A 12.5 m cell refined in the second half of a 25 m one (as at an electrode) leaves the
+    # grid on the 25 m cells; laid from the 12.5 m cell, it would read them half a cell off.
+    refined = np.vstack((centres[:1], corner + np.array([25.0 + 12.5 + 6.25, 6.25, 6.25])))
+    lowest = bodies.model_lattice_origin(refined, np.array([[cell] * 3, [12.5] * 3]), cell)
+    np.testing.assert_allclose(lowest, corner, atol=1e-6)
+
+
 def test_body_and_footprint_preserve_analytical_sphere_centre():
     axis = np.arange(10.0, 620.0, CELL)
     xyz = np.meshgrid(axis, axis, axis, indexing="ij")
@@ -167,6 +208,31 @@ def test_body_and_footprint_preserve_analytical_sphere_centre():
     lone = np.zeros((5, 5, 5))
     lone[2, 2, 2] = 1.0
     assert bodies.refine_grid(lone, (0.0, 0.0, 0.0), cell, 2)[0][4, 4, 4] == 1.0
+
+
+def test_a_blank_cell_lends_no_value_to_the_finer_samples_beside_it():
+    # Cells blanked inside a model (below its sensitivity floor, outside its footprint) sit
+    # beside cells of every value. A sample of the finer grid is read only from the cells around
+    # it that hold a value, so it never rises above the greatest of them: the surface of a level
+    # never wraps ground between a cell below the level and a blank one, as the shell contoured
+    # on the cells does not.
+    rng = np.random.default_rng(7)
+    grid = rng.uniform(0.0, 1.0, (6, 7, 8))
+    grid[rng.uniform(size=grid.shape) < 0.35] = np.nan
+    fine = bodies.refine_grid(grid, (0.0, 0.0, 0.0), CELL, 2)[0]
+    padded = np.pad(grid, ((0, 1), (0, 1), (0, 1)), constant_values=np.nan)
+    for index in np.ndindex(fine.shape):
+        sources = padded[tuple(slice(i // 2, i // 2 + 1 + i % 2) for i in index)]
+        held = sources[np.isfinite(sources)]
+        if not held.size:
+            assert np.isnan(fine[index])
+        else:
+            assert held.min() - 1e-12 <= fine[index] <= held.max() + 1e-12
+    # A face sample between a cell and a blank one takes the cell's own value.
+    faces = fine[::2, ::2, 1::2]
+    left, right = grid[:, :, :-1], grid[:, :, 1:]
+    beside = np.isfinite(left) & np.isnan(right)
+    np.testing.assert_array_equal(faces[beside], left[beside])
 
 
 def test_resampling_uses_cell_containment_not_input_order():

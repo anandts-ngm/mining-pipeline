@@ -3,7 +3,8 @@
 A run's shell is its model contoured at one level wherever the inversion put values, most of it
 below the depth the data resolve. The view gives each shell the solid the same model makes at the
 same level once every cell beyond the depth of investigation, above the ground, below the core
-depth or outside the footprint is blanked (:func:`doi_solids`), contoured by the run's own rules
+depth, outside the footprint or below the run's sensitivity floor is blanked (:func:`doi_solids`),
+contoured by the run's own rules
 (``core.magnetics.contour_levels``) on the model the shell records (``scene_models``).
 """
 
@@ -18,6 +19,7 @@ from mining_pipeline.core.datasets.values import finite_float, optional_finite
 from mining_pipeline.products.scene_compose import surface_smoothing
 from mining_pipeline.products.scene_models import (
     QUANTITY_FIELDS,
+    above_sensitivity_floor,
     doi_fields,
     recorded_doi_level,
     shell_model,
@@ -63,14 +65,18 @@ def doi_solids(
     given, and otherwise the shell gains no solid.
 
     The solid is made by the run's own steps: painted onto a regular grid of the shell's display
-    cell (its model's median cell where the shell records none), blanked above the ground, below
-    its core depth and outside the footprint the run contoured its bodies within
-    (``footprint_wkt``: an IP model's lines widened by half their spacing, a magnetic model's
-    survey coverage), and contoured on a grid ``SOLID_REFINE`` times finer, interpolated between
-    the cells. The values are prepared as the run prepared them
-    (``contour_levels.contour_values``): on the scale the shell records (``contour_scale``, a
-    joint model's conductors on ``log10``), and blank in the cells its inversion held at a bound
-    it was given, which the model marks in the field the shell names (``held_at_bound_field``).
+    cell standing on the model's own cells (its model's median cell where the shell records
+    none; ``bodies.build_regular_grid``), blanked above the ground, below its core depth and
+    outside the footprint the run contoured its bodies within (``footprint_wkt``: an IP model's
+    lines widened by half their spacing, a magnetic model's survey coverage or its area's own
+    ground), and contoured on a grid ``SOLID_REFINE`` times finer, interpolated between the
+    cells. The values are prepared as the run prepared them (``contour_levels.contour_values``):
+    on the scale the shell records (``contour_scale``, a joint model's conductors on ``log10``),
+    blank in the cells its inversion held at a bound it was given, which the model marks in the
+    field the shell names (``held_at_bound_field``), and blank in the cells below the sensitivity
+    floor the run cut the shell's model at (``sensitivity_floor``,
+    ``scene_models.above_sensitivity_floor``), so a solid never reaches ground its shell leaves
+    out.
     They are taken from the model the shell's level is of (``level_model``): the model as
     inverted for a fixed level, so the solid wraps every resolved cell at or above it, and the
     model smoothed by one cell for a percentile level and for a shell recorded before the record
@@ -151,7 +157,8 @@ def doi_solids(
             cell = optional_finite(shell.get("display_cell_m"))
             depth = optional_finite(shell.get("core_depth_m"))
             outline = shell.get("footprint_wkt") or None
-            key = (values_field, field, cell, depth, outline, scale, held_field)
+            floor = optional_finite(shell.get("sensitivity_floor"))
+            key = (values_field, field, cell, depth, outline, scale, held_field, floor)
             if key not in painted:
                 values = contour_levels.contour_values(
                     mesh.cell_data[values_field],
@@ -160,6 +167,9 @@ def doi_solids(
                     if held_field is None
                     else np.asarray(mesh.cell_data[held_field], float) > 0.5,
                 )
+                seen = above_sensitivity_floor(shell, mesh.cell_data)
+                if seen is not None:
+                    values = np.where(seen, values, np.nan)
                 active = np.isfinite(values)
                 spacing = cell if cell is not None and cell > 0 else float(np.median(sizes[active]))
                 widths = np.repeat(sizes[active][:, None], 3, axis=1)

@@ -2045,6 +2045,62 @@ def test_an_area_runs_one_scope_is_headed_by_the_area_its_survey_covers(tmp_path
     ] == [None, None]
 
 
+def test_an_area_runs_shells_keep_to_the_ground_its_run_judged_its_model_over(tmp_path):
+    """An area's run fits every reading within the area's margin but judges its model over the
+    area alone, where the survey covers it, and marks those cells in_core; the shells the view
+    contours again from its models keep to that ground and say so, so a block running east out
+    of the area is cut at the area's edge rather than drawn across the run's whole survey. A run
+    that records the ground its products are drawn within is held to that."""
+
+    import geopandas as gpd
+    import pyvista as pv
+    from shapely import contains_xy, wkt
+    from shapely.geometry import box
+
+    from mining_pipeline.products import licence_scene
+    from tests.helpers.coincidence import CELL, SHAPE, magnetic_run
+
+    top = 600.0 + SHAPE[2] * CELL
+    run = magnetic_run(tmp_path / "area", (WEST, SOUTH, 600.0), ((2, 13), (6, 9), (6, 9)))
+    scope = run / "inversion" / "block_GROUND_B01"
+    path = scope / "block_GROUND_B01_Scalar_Susceptibility_Model_v01.vtu"
+    model = pv.read(path)
+    centres = np.asarray(model.cell_centers().points, float)
+    area = box(WEST, SOUTH, WEST + 8 * CELL, SOUTH + SHAPE[1] * CELL)
+    model.cell_data["in_core"] = contains_xy(area, centres[:, 0], centres[:, 1]).astype(float)
+    model.save(path)
+    record_path = scope / "block_GROUND_B01_Inversion_Metadata_v01.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record["inversion_area"] = {"name": "West", "margin_m": 500.0}
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    survey = box(WEST, SOUTH, WEST + SHAPE[0] * CELL, SOUTH + SHAPE[1] * CELL)
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"block_id": ["GROUND-B02"]}, geometry=[survey], crs=EPSG
+    ).to_file(run / "XV1_Phase11_Magnetic_Campaign_Data_v01.gpkg", layer="survey_coverage")
+
+    def ground(eastings, northings):
+        return np.full(np.shape(eastings), top)
+
+    shells = licence_scene.model_shells(scope, tmp_path / "shells", ground, EPSG, levels_si=(0.01,))
+    (shell,) = [item for item in shells if item["level"] == pytest.approx(0.01)]
+    assert wkt.loads(shell["footprint_wkt"]).symmetric_difference(area).area < 1.0
+    manifest = json.loads(
+        (
+            tmp_path / "shells" / "block_GROUND_B01" / "block_GROUND_B01_Inversion_Bodies_v01.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert manifest["footprint_basis"] == licence_scene.CORE_FOOTPRINT
+    eastmost = float(np.asarray(pv.read(shell["path"]).points)[:, 0].max())
+    assert WEST + 7 * CELL < eastmost <= WEST + 8 * CELL
+
+    recorded = box(WEST, SOUTH, WEST + 5 * CELL, SOUTH + SHAPE[1] * CELL)
+    record |= {"footprint_wkt": recorded.wkt, "footprint_basis": "the declared inversion area"}
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    shells = licence_scene.model_shells(scope, tmp_path / "again", ground, EPSG, levels_si=(0.01,))
+    (shell,) = [item for item in shells if item["level"] == pytest.approx(0.01)]
+    assert wkt.loads(shell["footprint_wkt"]).equals(recorded)
+
+
 NOTES_ONLY_CHECKS = r"""
 (() => {
  const result={};
