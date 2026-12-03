@@ -40,13 +40,13 @@ const SceneInspection = (() => {
         cu_zn_vms: "Cu-Zn VMS", pyritic_silicified_replacement: "Pyritic replacement", barren_lithology: "Barren rock",
     };
     /** A body's label in the scene: its rank in its area, its leading deposit model's short name
-        and that model's weight as a percentage, and barren ground's weight after them where its
-        run ranks barren ground first: the candidate is named first on every body, so a faint
-        body that glows reads by what it may hold (the owner's decision of 3 December 2026). */
+        and that model's weight as a percentage, and barren ground's weight and "first" after them
+        where its run ranks barren ground first: the candidate is named first on every body, so a
+        body that glows reads by what it may hold (the owner's decisions of 3 December 2026). */
     function depositLabel(deposit: SceneDeposit): string {
         const lead = deposit.leading, short = lead ? say(SHORT_MODEL_NAMES[lead.model] ?? lead.label) : say("no deposit model ranked");
         const named = `#${deposit.rank} ${short}${lead ? ` · ${weightPercent(lead.relative_weight)}` : ""}`;
-        return barrenFirst(deposit) ? `${named} · ${format("barren {0}", weightPercent(deposit.barren_weight))}` : named;
+        return barrenFirst(deposit) ? `${named} · ${format("barren {0} first", weightPercent(deposit.barren_weight))}` : named;
     }
     function shellName(body: SceneBody): string {
         const key = String(body.quantity || "").toLowerCase();
@@ -351,7 +351,7 @@ const SceneInspection = (() => {
     // What a deposit-hypothesis body's band of evidence says, and how the view glows it (barren
     // ground ranked first is the band a page written before 30 November 2026 records).
     const EVIDENCE_WORDS: Record<string, string> = {
-        barren: "barren ground ranked first: drawn faint",
+        barren: "barren ground ranked first",
         weak: "a Bayes factor below 3, not worth more than a bare mention: no glow",
         positive: "positive, a Bayes factor of 3 to 20: faint glow",
         strong: "strong, a Bayes factor of 20 to 150: bright glow",
@@ -392,7 +392,7 @@ const SceneInspection = (() => {
     function depositDetails(body: SceneBody, epsg: number | null | undefined, bounds: number[] | null): Details {
         const d = body.deposit!, lead = d.leading, band = d.glow ?? d.evidence;
         const drawn: DetailRow[] = [["Drawn", say(barrenFirst(d)
-            ? "Faint, in its leading deposit model's colour: its run ranks barren ground above every deposit model, so barren ground is the likelier; it glows by its Bayes factor all the same. Draw the faint bodies solid, in the tree, draws it solid."
+            ? "Solid, in its leading deposit model's colour, as every body is: its run ranks barren ground above every deposit model, so barren ground is the likelier, which its label says; it glows by its Bayes factor all the same."
             : "Solid, in its leading deposit model's colour, which its run ranks above barren ground.")]];
         if (band) drawn.push(["Evidence (Kass and Raftery, 1995)", say(EVIDENCE_WORDS[band])]);
         const ranking: DetailSection = {title: "Deposit models", open: true,

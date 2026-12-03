@@ -25,17 +25,21 @@ __all__ = ["CERTAINTY_KINDS", "CERTAINTY_NOTE", "certainty_shells", "finish_cert
 
 #: The two shells drawn for each body, and the member value each is contoured from.
 CERTAINTY_KINDS = (("core", "min"), ("widest", "max"))
+#: How the view draws them (the owner's decision of 3 December 2026): a choice of the extent each
+#: such shell is drawn to, one at a time and each solid in the shell's own colour, never nested
+#: shells of which the outer ones are see-through.
 CERTAINTY_NOTE = (
-    "How certain each body is (Show how certain each body is, under Geophysics): for a shell "
-    "whose model holds its sensitivity ensemble, nine deterministic inversions with the readings' "
-    "errors and the regularisation length scaled (not a posterior), the certain core is the "
-    "ground every member puts at or above the shell's level and the widest extent the ground any "
-    "member does, each contoured from the members' least and greatest value in each cell exactly "
-    "as the shell's own solid is: the same cells and depth of investigation, a fixed level on the "
-    "model as inverted and not smoothed, a percentile level on the model smoothed by one cell "
-    "with the shell's surface pass. The core is drawn solid, the shell beside it translucent and "
-    "the widest extent faint and paler. Each shell's details give the share of its volume every "
-    "member holds and the mean share of members agreeing, counted on the model's cells."
+    "How certain each body is (under Geophysics): for a shell whose model holds its sensitivity "
+    "ensemble, nine deterministic inversions with the readings' errors and the regularisation "
+    "length scaled (not a posterior), the certain core is the ground every member puts at or "
+    "above the shell's level and the widest extent the ground any member does, each contoured "
+    "from the members' least and greatest value in each cell exactly as the shell's own solid is: "
+    "the same cells and depth of investigation, a fixed level on the model as inverted and not "
+    "smoothed, a percentile level on the model smoothed by one cell with the shell's surface "
+    "pass. The reader chooses what every such shell is drawn as: the shell, its certain core or "
+    "its widest extent, one at a time, each solid in the shell's colour; the page opens on the "
+    "shell. Each shell's details give the share of its volume every member holds and the mean "
+    "share of members agreeing, counted on the model's cells."
 )
 #: What a certainty shell takes of its shell: what contouring its solid reads, how the view
 #: heads and qualifies it, and its colour's inputs. Its parts are not taken: it is no new body.

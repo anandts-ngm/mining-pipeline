@@ -1820,18 +1820,23 @@ def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
     assert "hidden until turned on" not in notes
 
 
-def test_the_view_opens_on_every_body_it_lists():
-    """The opening view the owner chose on 27 November 2026 ("lets show all 3d bodies by
-    default"): every shell each 3-D IP model drew, its chargeability at every level, both
-    classes of its chargeable ground by resistivity, its conductors and its resistors; and each
-    magnetic model's shells at every level it lists, shown although its campaign or fit is
-    diagnostic only. A magnetic model lists only its declared levels (susceptibility at 0.01 and
-    0.05 SI, magnetisation amplitude at 0.01 SI), each quantity's leading shell still heads its
-    inversion's list, and a model with no shell at a declared level says so."""
+def test_the_view_opens_one_level_of_each_quantity_of_each_inversion():
+    """The opening view of the owner's decision of 3 December 2026 (every level before, from 27
+    November 2026): each quantity of each inversion at one level, its leading one (its first
+    fixed level, else its 90th percentile), drawn solid, shown although its campaign or fit is
+    diagnostic only; its other levels open hidden, one choice away, and the conductors and
+    resistors, which are context, hidden. A magnetic model lists only its declared levels
+    (susceptibility at 0.01 and 0.05 SI, magnetisation amplitude at 0.01 SI), and a model with
+    no shell at a declared level says so."""
 
     from mining_pipeline.core.datasets.scientific_scene import ScientificScene
     from mining_pipeline.engine.workflows.interpretation_scene import SceneSpec
-    from mining_pipeline.products.licence_scene import magnetic_levels, open_shells
+    from mining_pipeline.products.licence_scene import (
+        CONTEXT_HIDDEN_BASIS,
+        ONE_LEVEL_BASIS,
+        magnetic_levels,
+        open_shells,
+    )
 
     levels = SceneSpec.model_fields["magnetic_shells"].default
 
@@ -1890,13 +1895,10 @@ def test_the_view_opens_on_every_body_it_lists():
         (weak, "susceptibility", "absolute", None, 0.05),
     ]
     assert len(shells) == 4 + len(ip)
-    # Every magnetic level the standard lists opens shown, and so does every other shell but the
-    # conductors and resistors, which are context (the owner's decision of 2 December 2026).
+    # Each quantity of each inversion opens at its leading level alone, the conductors and
+    # resistors not at all (context, the owner's decision of 2 December 2026).
     assert all(level.shown for level in levels) and len(levels) == 3
     context = {"conductivity", "resistivity"}
-    assert all(s["visible_default"] for s in shells if s["quantity"] not in context)
-    assert not any(s["visible_default"] for s in shells if s["quantity"] in context)
-    assert all(s.get("shown_despite_exclusion") for s in shells if s["quantity"] not in context)
     assert described(s for s in shells if s["leading"]) == [
         (mag, "mvi_amplitude", "absolute", None, 0.01),
         (mag, "susceptibility", "absolute", None, 0.01),
@@ -1907,6 +1909,19 @@ def test_the_view_opens_on_every_body_it_lists():
         ("ip-r1: IP_3D_Classes", "chargeable_resistive", "absolute", None, 1.0),
         (weak, "susceptibility", "absolute", None, 0.05),
     ]
+    opened = [s for s in shells if s["visible_default"]]
+    assert opened == [s for s in shells if s["leading"] and s["quantity"] not in context]
+    assert all(s.get("shown_despite_exclusion") for s in opened)
+    # The other levels wait one choice away, saying why; the context says its own reason.
+    assert described(s for s in shells if s.get("hidden_at_opening") == ONE_LEVEL_BASIS) == [
+        (mag, "susceptibility", "absolute", None, 0.05),
+        ("ip-r1: IP_3D", "chargeability", "percentile", 90.0, 12.0),
+        ("ip-r1: IP_3D", "chargeability", "percentile", 97.0, 18.0),
+    ]
+    assert all(
+        s["hidden_at_opening"] == CONTEXT_HIDDEN_BASIS for s in shells if s["quantity"] in context
+    )
+    assert not any(s.get("shown_despite_exclusion") for s in shells if not s["visible_default"])
     # The weak model shows nothing at 0.01 SI and its list says so, under its area.
     assert absent == [
         {
@@ -1919,6 +1934,7 @@ def test_the_view_opens_on_every_body_it_lists():
         }
     ]
     # The diagnostic magnetic model keeps its qualification and its opening shell stays shown.
+    assert sum(s["visible_default"] for s in shells if s["scope"] == mag) == 2
     kept = [s for s in shells if s["scope"] == mag]
     scene = ScientificScene.from_portable(
         {"epsg": EPSG, "origin": [WEST, SOUTH, 0.0], "bodies": kept}
@@ -2640,6 +2656,41 @@ def test_the_view_cuts_an_ip_solid_at_its_judged_doi_and_contours_it_finely_howe
     np.testing.assert_allclose(
         np.unique(np.round(padded_points, 6), axis=0), np.unique(np.round(points, 6), axis=0)
     )
+
+
+def test_a_quantity_whose_leading_level_is_declared_hidden_opens_at_its_next_level():
+    """A quantity opens at one level: its leading one, else, where that is declared not shown,
+    the next level its inversion lists that is not; a quantity of no fixed level and no 90th
+    percentile leads with its first level by rank."""
+
+    from mining_pipeline.engine.workflows.interpretation_scene import MagneticShell
+    from mining_pipeline.products.licence_scene import ONE_LEVEL_BASIS, open_shells
+
+    def shell(level, rank, quantity="susceptibility", kind="absolute", percentile=None):
+        return {
+            "scope": "mag-r1: block_GROUND_A",
+            "quantity": quantity,
+            "level_kind": kind,
+            "percentile": percentile,
+            "rank": rank,
+            "level": level,
+        }
+
+    first, second, third = shell(0.01, 0), shell(0.02, 1), shell(0.05, 2)
+    p95, p97 = (
+        shell(None, rank, "mvi_amplitude", "percentile", p) for rank, p in ((0, 95.0), (1, 97.0))
+    )
+    levels = (
+        MagneticShell(quantity="susceptibility", level_si=0.01, shown=False),
+        MagneticShell(quantity="susceptibility", level_si=0.02),
+        MagneticShell(quantity="susceptibility", level_si=0.05),
+    )
+    open_shells([first, second, third, p95, p97], levels)
+    assert [s["visible_default"] for s in (first, second, third)] == [False, True, False]
+    assert first["leading"] and not second["leading"]
+    assert "hidden_at_opening" not in first and third["hidden_at_opening"] == ONE_LEVEL_BASIS
+    assert (p95["leading"], p95["visible_default"]) == (True, True)
+    assert (p97["leading"], p97["visible_default"]) == (False, False)
 
 
 def test_a_run_the_view_declares_hidden_opens_hidden_whatever_its_levels():

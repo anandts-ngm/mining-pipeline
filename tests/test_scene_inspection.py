@@ -354,12 +354,13 @@ assert.equal(cut['Trench and stepped trench'],'3 m deep, 1 m wide at the floor a
 assert.equal(cut.Pits,'1 m square, 1.5 m deep');
 assert.equal(cut['Dimensions from'],'the run\'s trench settings');
 // A body's label: its rank, its leading model's short name and weight, barren ground's weight
-// after them where its run ranks barren ground first (the candidate first, 3 December 2026).
+// after them where its run ranks barren ground first, saying it is first (the candidate first,
+// in the same letters as every other label, 3 December 2026).
 const lead={rank:1,model:'porphyry_mo',label:'Porphyry Mo',barren:false,bayes_factor_vs_barren:1.27,factor_text:'1.3',relative_weight:0.31};
 const body={run:'r',target:'r IP3D-04',body:'IP3D-04',area:'Altan Jim',rank:3,ranked:9,method:'electrical',model:'m',level:1,unit:'mV/V',level_basis:'P90',cells:1,cell_m:25,volume_m3:1,depth_from_m:0,depth_to_m:1,leading:lead,top:lead,barren_weight:0.68,models:[lead]};
 assert.equal(SceneInspection.depositLabel({...body,rank:1,barren_weight:0.2,relative_weight:0.44,leading:{...lead,relative_weight:0.44},evidence:'weak',glow:'weak',barren_first:false}),'#1 Porphyry Mo · 44%');
-assert.equal(SceneInspection.depositLabel({...body,evidence:'barren',glow:'weak',barren_first:true}),'#3 Porphyry Mo · 31% · barren 68%');
-assert.equal(SceneInspection.depositLabel({...body,evidence:'barren'}),'#3 Porphyry Mo · 31% · barren 68%');
+assert.equal(SceneInspection.depositLabel({...body,evidence:'barren',glow:'weak',barren_first:true}),'#3 Porphyry Mo · 31% · barren 68% first');
+assert.equal(SceneInspection.depositLabel({...body,evidence:'barren'}),'#3 Porphyry Mo · 31% · barren 68% first');
 assert.equal(SceneInspection.shellName({name:'b',deposit:{...body,evidence:'barren',barren_first:true}}),'#3 IP3D-04 · Porphyry Mo · weight 0.31 · barren ground first, weight 0.68');
 """
     run_node(

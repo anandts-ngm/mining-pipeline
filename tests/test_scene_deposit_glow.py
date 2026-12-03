@@ -1,7 +1,8 @@
 """The deposit-hypothesis bodies glow (the owner's requests of 24 and 30 November 2026): every body
 shown when the page opens, each in its leading deposit model's colour, glowing in one white as
 strongly as that model's Bayes factor against barren ground, none below 3; a body whose run
-ranks barren ground first is drawn faint in its model's colour and glows by the same rule."""
+ranks barren ground first is drawn solid in its model's colour like the rest and glows by the
+same rule (the owner's decision of 3 December 2026: nothing turns faint on its own)."""
 
 from __future__ import annotations
 
@@ -13,13 +14,13 @@ from mining_pipeline.products import color_ramps
 from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import ground_image
-from mining_pipeline.products.scene_deposits import FAINT_ALPHA, body_colour
+from mining_pipeline.products.scene_deposits import body_colour
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
 
 #: Each body's leading deposit model, its Bayes factor against barren ground and whether its run
 #: ranks barren ground first, one beside the other under flat ground: very strong, strong,
-#: positive and weak evidence drawn solid; positive and weak evidence drawn faint, barren ground
-#: first; and intrusion-related gold's pale yellow with very strong evidence.
+#: positive and weak evidence with a deposit model first; positive and weak evidence with barren
+#: ground first; and intrusion-related gold's pale yellow with very strong evidence.
 BODIES = [
     ("porphyry_cu_mo", 180.0, False),
     ("porphyry_cu_mo", 58.0, False),
@@ -80,7 +81,7 @@ def _scene() -> dict:
             "level": 0.01, "unit": "SI", "level_basis": "P90", "cells": 10, "cell_m": 25.0,
             "volume_m3": 1.0e6, "depth_from_m": 50.0, "depth_to_m": 190.0,
             "evidence": evidence_band(factor, barren), "glow": glow_band(factor),
-            "barren_first": barren, **({"faint_alpha": FAINT_ALPHA} if barren else {}),
+            "barren_first": barren,
             "leading": leading, "top": barren_model if barren else leading,
             "barren_weight": 0.68 if barren else 0.25, "models": [leading, barren_model],
         }  # fmt: skip
@@ -135,15 +136,16 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_own_colour(tmp_path):
     assert "error" not in result, result
     assert result["glError"] == 0
     assert all(result["opened"]) and result["ticks"] == [True] * len(BODIES), result
-    # Solid bodies whose run ranks a deposit model first; faint ones barren ground leads.
-    assert result["opacity"] == [1, 1, 1, 1, FAINT_ALPHA, FAINT_ALPHA, 1]
+    # Every body is solid, whatever its run ranks first.
+    assert result["opacity"] == [1] * len(BODIES)
     ring = np.array(result["ring"])
-    very_strong, strong, positive, weak, faint_glowing, faint_matte, gold = ring.sum(axis=1)
-    # The halo: brightest for very strong evidence, then strong, then positive; none below 3;
-    # a faint body glows by its factor alone, the one below 3 not at all.
+    very_strong, strong, positive, weak, barren_glowing, barren_matte, gold = ring.sum(axis=1)
+    # The halo: brightest for very strong evidence, then strong, then positive; none below 3; a
+    # body barren ground leads glows by its factor alone, as much as one a deposit model leads,
+    # the one below 3 not at all.
     assert very_strong > strong > positive > 30, ring
-    assert abs(weak) <= 6 and abs(faint_matte) <= 6, ring
-    assert faint_glowing > 30, ring
+    assert abs(weak) <= 6 and abs(barren_matte) <= 6, ring
+    assert abs(barren_glowing - positive) <= 0.1 * positive, ring
     # The halo is one neutral white on every body: its three channels rise alike, though the body
     # is orange (whose own glow was orange before 30 November 2026).
     for halo in ring[[0, 1, 2, 4, 6]]:
@@ -160,12 +162,17 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_own_colour(tmp_path):
         r, g, b = centre[k]
         assert r > g > b and b < 0.3 * r and abs(g / r - green / red) < 0.12, (k, centre[k])
     assert np.ptp(centre[[0, 1, 2], 0]) < 8, centre
+    # A body barren ground leads is filled as fully as one a deposit model leads in its band, up
+    # to the light's turn across the screen (a faint body, at 30 %, showed the grey ground through
+    # it and lay 40 or more from it).
+    assert np.abs(centre[4] - centre[2]).max() < 16, centre
+    assert np.abs(centre[5] - centre[3]).max() < 16, centre
     assert centre[6][2] < 0.85 * min(centre[6][0], centre[6][1]), centre[6]
     # Toward its silhouette a glowing body turns whiter (its blue rises toward its red), the more
     # so the stronger its evidence; a body below 3 keeps its colour.
     whiter = rim[:, 2] - centre[:, 2]
     assert whiter[0] > whiter[1] > whiter[2] > 20, whiter
-    # The legend: the deposit types, the white glow by band and the faint bodies.
+    # The legend: the deposit types, the white glow by band and the bodies barren ground leads.
     for words in (
         "Deposit-hypothesis bodies (7)",
         "Deposit type (colour)",
@@ -176,17 +183,19 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_own_colour(tmp_path):
         "positive, a Bayes factor of 3 to 20: faint glow (2)",
         "below 3: no glow (2)",
         "Kass and Raftery, 1995",
-        "Barren more likely (faint)",
-        "Barren ground ranked first, drawn faint: 2, 1 of them glowing",
+        "Barren ground ranked first",
+        "Barren ground ranked first, drawn solid as the rest: 2, 1 of them glowing",
     ):
         assert words in result["legend"], (words, result["legend"])
     glows = [glow for kind, glow in result["swatches"] if "glow" in kind.split()]
     assert glows and all(glow.startswith("rgba(255, 255, 255,") or glow.startswith("rgba(255,255,255,") for glow in glows), result["swatches"]  # fmt: skip
+    assert "faint" not in result["legend"].replace("faint glow", ""), result["legend"]
 
 
 def test_the_bodies_their_legend_and_details_read_in_mongolian(tmp_path):
-    """Every word the page shows of the bodies, solid and faint, their legend's three groups, their
-    labels and their details has its Mongolian; only the data names stay as recorded."""
+    """Every word the page shows of the bodies, whatever their run ranks first, their legend's
+    three groups, their labels and their details has its Mongolian; only the data names stay as
+    recorded."""
 
     from tests.test_scene_language import _mongolian
 

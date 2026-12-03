@@ -219,7 +219,8 @@ def write_scene_html(
         ],
         "bodies": body_records,
         "textured": [dict(record) for record in textured],
-        # Geological model unit surfaces (GemPy), drawn translucent so the bodies stay legible.
+        # Geological model unit surfaces (GemPy), drawn solid as every layer is but by the reader's
+        # choice (the owner's decision of 3 December 2026).
         "geology": [
             {
                 "node_id": str(unit.get("node_id") or f"geology:{unit['name']}"),
@@ -269,8 +270,6 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
         level_kind=level_kind,
         rank=int(body.get("rank") or 0),
     )
-    if body.get("certainty") == "widest":
-        colour = widest_colour(colour)
     pattern = SHELL_PATTERNS.get(str(body.get("quantity") or "").casefold())
     record = {
         "node_id": str(body.get("node_id") or f"body:{body.get('scope') or ''}:{stem}"),
@@ -297,7 +296,6 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
                 "certainty_of",
                 "coincidence",
                 "deposit",
-                "deposit_bodies",
                 "description",
             )
             if key in body
@@ -498,18 +496,6 @@ def shell_colour(
         core = percentile is not None and float(percentile) >= max(BODY_LEVELS)
         position = positions[0][1] if core else positions[0][0]
     return color_ramps.sample(color_ramps.palette_of(SHELL_PALETTES.get(key, key)), position)
-
-
-#: How far a body's widest extent (any member of its ensemble draws it) is paled toward white
-#: from its shell's colour, so it reads as the same body's looser outline.
-WIDEST_PALING = 0.45
-
-
-def widest_colour(colour) -> tuple[float, float, float]:
-    """A shell's colour paled for its widest extent (``WIDEST_PALING``)."""
-
-    red, green, blue = (float(value) + (1.0 - float(value)) * WIDEST_PALING for value in colour)
-    return red, green, blue
 
 
 def scene_terrain(terrain_of, surfaces, bounds, name: str, cells: int | None = None) -> dict | None:

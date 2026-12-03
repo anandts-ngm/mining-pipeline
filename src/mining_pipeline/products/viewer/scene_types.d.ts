@@ -157,9 +157,6 @@ type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
     coincidence?: SceneCoincidence;
     /** A body a deposit-hypotheses run ranked (``scene_deposits``). */
     deposit?: SceneDeposit;
-    /** The deposit-hypothesis bodies found in this shell's inversion, by ``node_id``: while one
-        is shown the shell is drawn translucent around it (``scene_deposits.SHELL_RULE``). */
-    deposit_bodies?: string[];
 };
 
 /** A model as a deposit-hypotheses run ranked it for one body. */
@@ -191,9 +188,9 @@ type SceneDeposit = {
         its run ranks first (deposit_bands.glow_band), which sets its white glow; a page written
         before 30 November 2026 has none, and glows by ``evidence``. */
     glow?: 'weak' | 'positive' | 'strong' | 'very strong';
-    /** Its run ranks barren ground above every deposit model: drawn faint, at ``faint_alpha``. */
+    /** Its run ranks barren ground above every deposit model: drawn solid as every body is, its
+        label saying so. */
     barren_first?: boolean;
-    faint_alpha?: number;
     /** The kind of body the inventory drew: ``magnetic``, or ``electrical`` (chargeable). */
     method: string;
     model: string;

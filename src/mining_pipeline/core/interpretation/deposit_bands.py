@@ -5,12 +5,13 @@ The rule has two named parts, held here once (the owner's decisions of 30 Novemb
 
 - A body glows in the 3-D view by its leading deposit model's Bayes factor against barren ground
   alone (:func:`glow_band`, :func:`glows_in_view`), whatever its run ranks first, so a body whose
-  run ranks barren ground first and whose factor is 3 or more glows too, drawn faint as a
-  second-tier candidate (``products.scene_deposits``).
+  run ranks barren ground first and whose factor is 3 or more glows too, a second-tier candidate
+  drawn solid as every body is, its label saying barren ground is first
+  (``products.scene_deposits``).
 - A deposit-body hole aims at a body only where its run ranks a deposit model above barren ground
-  and that model's factor is 3 or more (:func:`aimed_at`, on :func:`evidence_band`), the bodies
-  the view draws solid and glowing (``core.drilling.body_holes``); the faint glowing bodies are
-  listed, not drilled.
+  and that model's factor is 3 or more (:func:`aimed_at`, on :func:`evidence_band`), the glowing
+  bodies whose run ranks a deposit model first (``core.drilling.body_holes``); the glowing bodies
+  whose run ranks barren ground first are listed, not drilled.
 """
 
 from __future__ import annotations
@@ -97,7 +98,7 @@ def factor_text(value: float) -> str:
 def aimed_at(band: str) -> bool:
     """Whether a deposit-body hole aims at a body of ``band`` (:func:`evidence_band`): its run
     ranks a deposit model above barren ground and that model's Bayes factor against barren ground
-    is at least 3, a body the 3-D view draws solid and glowing."""
+    is at least 3: a body that glows in the 3-D view, its run ranking a deposit model first."""
 
     return band in GLOWING_BANDS
 

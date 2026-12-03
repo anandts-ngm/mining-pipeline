@@ -69,7 +69,7 @@ FRAMES = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  try{
-  showGround=showFloor=false;
+  showGround=showFloor=false;__SETUP__
   const frame=turn=>{camera.rotate(turn,0);draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
    const p=project(0,0,0),counts={red:0,blue:0,other:0};
    for(let dy=-40;dy<=40;dy+=2)for(let dx=-40;dx<=40;dx+=2){const x=Math.round(p.x+dx),y=canvas.height-1-Math.round(p.y+dy),i=4*(y*canvas.width+x);
@@ -83,9 +83,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
 """
 
 
-def _frames(tmp_path, scene):
+def _frames(tmp_path, scene, setup: str = ""):
     browser = require_browser("surfaces that share faces")
-    page = before_first_draw(render_scene_html(scene), FRAMES)
+    page = before_first_draw(render_scene_html(scene), FRAMES.replace("__SETUP__", setup))
     result = browser_result(browser, tmp_path, page, "depth-result", window="900,700")
     assert "error" not in result and result["glError"] == 0, result
     return result["frames"]
@@ -107,9 +107,10 @@ def test_coincident_shells_of_one_inversion_are_drawn_higher_level_first(tmp_pat
         assert counts["red"] == 0 and counts["blue"] > 1500, counts
 
 
-def test_a_translucent_shell_tints_the_deposit_body_it_lies_on_alike_everywhere(tmp_path):
-    """A deposit-hypothesis body and its inversion's shell on the same faces: the shell, drawn
-    translucent around the body, tints every pixel of it, in every frame."""
+def test_a_shell_over_the_deposit_body_it_lies_on_covers_or_tints_it_alike_everywhere(tmp_path):
+    """A deposit-hypothesis body and its inversion's shell on the same faces, the shell switched on
+    by the reader (the view opens with it hidden): drawn solid, the shell covers every pixel of the
+    body, in every frame; at a shell opacity the reader lowered, it tints every pixel alike."""
 
     scene = _scene()
     scene["drillholes"], scene["geology"] = [], []
@@ -117,7 +118,7 @@ def test_a_translucent_shell_tints_the_deposit_body_it_lies_on_alike_everywhere(
     lead = {"rank": 1, "model": "porphyry_mo", "label": "Porphyry Mo(-W-Cu) stockwork, low fluorine", "barren": False, "bayes_factor_vs_barren": 30.0, "factor_text": "30", "relative_weight": 0.6}  # fmt: skip
     deposit = {"run": "hyp", "target": "t", "body": "IP3D-01", "area": None, "rank": 1, "ranked": 1, "shown": True, "method": "electrical", "model": "ip", "level": 5.0, "unit": "mV/V", "level_basis": "P90", "cells": 10, "cell_m": 25.0, "volume_m3": 1.0, "depth_from_m": 0.0, "depth_to_m": 100.0, "leading": lead, "top": lead, "barren_weight": 0.1, "models": [lead]}  # fmt: skip
     scene["bodies"] = [
-        _shell("shell", 5.0, [0.9, 0.1, 0.1], points, faces, deposit_bodies=["body-node"]),
+        _shell("shell", 5.0, [0.9, 0.1, 0.1], points, faces),
         {
             **_shell("IP3D-01", 5.0, [0.1, 0.1, 0.9], points, faces),
             "quantity": "deposit_body",
@@ -127,6 +128,9 @@ def test_a_translucent_shell_tints_the_deposit_body_it_lies_on_alike_everywhere(
         },
     ]
     for counts in _frames(tmp_path, scene):
+        # Both solid: the shell's red on every pixel, never a speckle of the body's blue.
+        assert counts["blue"] == 0 and counts["red"] > 1500, counts
+    for counts in _frames(tmp_path, scene, "bodyAlpha=0.4;"):
         # The body's blue under the shell's red at 40 %: neither colour alone on any pixel.
         assert counts["red"] == 0 and counts["blue"] == 0 and counts["other"] > 1500, counts
 

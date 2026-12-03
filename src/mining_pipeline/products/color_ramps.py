@@ -138,9 +138,10 @@ DRILL_TRACE_COLOUR = "#ff00ff"
 #: the best), it is the colour whose smallest CIEDE2000 distance to everything else a view or a
 #: sheet draws is largest, among the colours light enough to read inside a trace's dark rim and
 #: against the view's dark backdrop: dark olives and browns lie up to 20 from everything but
-#: vanish there. It lies 58 from the current holes' magenta; 18 from the nearest deposit-model
-#: colour (greisen's sand; a hole's stretch inside a deposit body is drawn in that body's colour)
-#: and 21 from the barren grey; 27 from the proposed holes' aquamarine; 50 from the proposed
+#: vanish there. It lies 58 from the current holes' magenta; 18.8 from the nearest deposit-model
+#: colour (the Cu skarn's green, since greisen's sand became a lavender on 3 December 2026; a
+#: hole's stretch inside a deposit body is drawn in that body's colour) and 21 from the barren
+#: grey; 27 from the proposed holes' aquamarine; 50 from the proposed
 #: trenches' blue; 31 from the coincidence blue, 32 from the trench brown, 50 from the licence
 #: boundary's red and 30 from the areas' green; and 27 from YlOrRd, 14 from viridis, 32 from
 #: plasma, 15 from the geophysics rainbow, 23 from RdBu_r, 18 from the terrain palette and 14
@@ -222,28 +223,42 @@ COINCIDENCE_COLOUR = "#40c8ff"
 #: leading deposit model whatever its evidence (the owner's requests of 24 and 30 November 2026:
 #: the colour says the deposit type, a white glow how strong the evidence is,
 #: ``scene_deposits.GLOW_RULE``), and the model ranked first, favoured or top on the deposit
-#: maps, hypotheses and checks. Nine of Kelly's (1965, Color Engineering 3(6): 26-27) twenty-two
+#: maps, hypotheses and checks. Eight of Kelly's (1965, Color Engineering 3(6): 26-27) twenty-two
 #: colours of maximum contrast, the light ones (CIELAB L* 45 and above) so that each glows, and
-#: two found by search, at least 15.0 CIEDE2000 apart. Intrusion-related gold is a pale yellow
+#: three found by search, at least 15.0 CIEDE2000 apart (15.9 the nearest pair, the porphyry's
+#: orange and the VMS's red orange). Intrusion-related gold is a pale yellow
 #: (the owner, 30 November 2026): Kelly's white, which it took from 27 November, lay 2.5 from the
 #: white glow and vanished in it, and his orange yellow 11.8 from the porphyry's orange. Searched
 #: over the sRGB cube (every 2 levels) among light yellows (L* 85 and above, hue no greener than
 #: the sRGB yellow primary's), it lies farthest from everything a deposit body is drawn beside:
-#: 15.9 from greisen's sand and 24.3 or more from every other model colour, 18.1 from the white
+#: 24.3 or more from every other model colour (the Fe-Zn skarn's the nearest), 18.1 from the white
 #: glow, 16.3 or more from the chargeability shells' yellows, 42.3 from the barren grey, 67.4
 #: from the current holes' magenta, 26.6 from the historical holes' sage, 36.2 from the trench
 #: brown and 59 from the proposed trenches' blue. The epithermal's colour is a dark mustard, not
 #: Kelly's greenish yellow (#dcd300), which lay 6 to 9 from the chargeability shells' yellows
 #: once those took the IP sections' anomalous yellows on 30 November 2026: searched every 3
 #: levels among yellows (hue 70 to 115, L* 45 and above), the smallest move (17.7) that keeps it
-#: 15.0 from every model colour (15.4 from greisen, 16.2 from the Fe-Zn skarn) and puts it 15.0
-#: or more from each of those yellows (18.0 from the nearest, plasma's 0.88). No hue is left that
+#: 15.0 from every model colour (16.2 from the Fe-Zn skarn, its nearest) and puts it 15.0 or more
+#: from each of those yellows (18.0 from the nearest, plasma's 0.88). Greisen is a lavender, not
+#: Kelly's buff (#c2b280), which read as grey beside the shells and the relief (the owner's
+#: decision of 3 December 2026: no body is ever grey; its chroma C*ab was 27.7). No Kelly colour
+#: left is fit (his purple, red, blue and violet lie below L* 45, his yellow 2.4 and orange yellow
+#: 10.0 from the chargeability shells' yellows). Searched every 3 levels over the sRGB cube, then
+#: every level about the best, among the colours light enough to glow (L* 45 and above), clearly
+#: chromatic (C*ab 45 and above) and keeping 15.0 from every other model colour and 25.5 from the
+#: barren grey, it lies farthest from everything a deposit body is drawn beside: 19.4 from the
+#: buried intrusion's pink, 19.5 from the porphyry Mo's light blue and from the current holes'
+#: magenta, 32.5 or more from every other model colour, 28.4 from the barren grey, 29.3 from the
+#: magnetisation amplitude's magenta shells, 30.0 from the white glow, 34.0 from the relief grey
+#: and 35 or more from every other shell, hole and trench colour. Without the barren grey's 25.5
+#: a violet (#8377ff) lies 21.5 from everything but 21.9 from that grey; the lavender keeps the
+#: grey as far from every model colour as before. No hue is left that
 #: no shell, hole, trench or line of the view takes, so several lie close to a shell colour
 #: (cu_zn_vms 2.9 and the replacement 3.2 from the susceptibility shells' reds, the porphyry 5.1
 #: from the IP lines' orange), and the gold lies 0.6 from YlOrRd's pale end, the faintest
 #: samples on the ground: a deposit body is told from a shell by its glow, its unlit colour and
-#: halo against the shells' matte light, by its label, and by its inversion's shells drawn
-#: translucent around it while it is shown.
+#: halo against the shells' matte light and by its label, and the view opens with the shells of
+#: its inversion off.
 DEPOSIT_MODEL_COLOURS = {
     "porphyry_cu_mo": "#f38400",
     "porphyry_mo": "#a1caf1",
@@ -252,7 +267,7 @@ DEPOSIT_MODEL_COLOURS = {
     "fe_zn_skarn": "#8db600",
     "polymetallic_vein": "#b3446c",
     "epithermal_ag_au": "#a89300",
-    "greisen": "#c2b280",
+    "greisen": "#d0a1fe",
     "intrusion_related_gold": "#fef6bc",
     "cu_zn_vms": "#e25822",
     "pyritic_silicified_replacement": "#f99379",
@@ -261,8 +276,9 @@ DEPOSIT_MODEL_COLOURS = {
 #: ground ranked first, favoured or top on the deposit maps, the hypotheses package's areas and
 #: bodies and the deposit check's collars. A dim, cool grey, so it never reads as a target; 25.5
 #: CIEDE2000 from every model colour and 12.5 from the terrain's relief grey. The 3-D view draws
-#: no body in it: a body its run ranks barren ground first for keeps its leading deposit model's
-#: colour and is drawn faint (``scene_deposits.GLOW_RULE``).
+#: no body in it, nor in any grey (the owner's decision of 3 December 2026: grey is the relief's
+#: alone): a body its run ranks barren ground first for keeps its leading deposit model's colour
+#: and is drawn solid like the rest (``scene_deposits.GLOW_RULE``).
 DEPOSIT_BARREN_COLOUR = "#6e7276"
 #: The glow of a deposit-hypothesis body in the 3-D view, one for every body whatever its colour
 #: (the owner's request of 30 November 2026), so the glow says only how strong the evidence is:

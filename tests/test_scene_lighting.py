@@ -12,7 +12,7 @@ import pytest
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products import color_ramps
 from mining_pipeline.products.scene_browser import render_scene_html
-from mining_pipeline.products.scene_compose import SHELL_PALETTES, SHELL_POSITIONS, widest_colour
+from mining_pipeline.products.scene_compose import SHELL_PALETTES, SHELL_POSITIONS
 from tests.helpers.browser import FIRST_DRAW, browser_result, require_browser
 from tests.helpers.scenes import _scene
 
@@ -27,9 +27,9 @@ KEY_LIGHT = np.array([0.4, 0.3, 0.85]) / math.hypot(0.4, 0.3, 0.85)
 
 
 def legend_colours() -> dict[str, tuple[float, float, float]]:
-    """Every colour a shell's swatch can take: each quantity's palette positions, each paled for
-    its widest extent, the coincidence colour, the deposit models' and the dim grey of a body
-    barren ground leads, and the categorical palette."""
+    """Every colour a shell's swatch can take: each quantity's palette positions (a shell's
+    certain core and widest extent take its own), the coincidence colour, the deposit models' and
+    the categorical palette."""
 
     colours = {}
     for quantity, (pair, levels) in SHELL_POSITIONS.items():
@@ -37,13 +37,11 @@ def legend_colours() -> dict[str, tuple[float, float, float]]:
         for position in (*pair, *levels):
             colour = tuple(color_ramps.sample(palette, position))
             colours[f"{quantity} {position}"] = colour
-            colours[f"{quantity} {position} widest"] = widest_colour(colour)
     colours["coincidence"] = tuple(color_ramps.hex_to_rgb(color_ramps.COINCIDENCE_COLOUR))
     # A deposit-hypothesis body drawn matte (its evidence weak, or barren ground leading) is lit
     # as a shell is; one that glows is drawn unlit.
     for model, colour in color_ramps.DEPOSIT_MODEL_COLOURS.items():
         colours[f"categorical deposit {model}"] = tuple(color_ramps.hex_to_rgb(colour))
-    colours["deposit barren"] = tuple(color_ramps.hex_to_rgb(color_ramps.DEPOSIT_BARREN_COLOUR))
     for index, colour in enumerate(color_ramps.categorical_colours(10)):
         colours[f"categorical {index}"] = tuple(color_ramps.hex_to_rgb(colour))
     return colours

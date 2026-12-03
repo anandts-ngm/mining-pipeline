@@ -3,9 +3,10 @@
 /* The pointer over the view: what it rests on.
 
    While no button is held, the page is told where the pointer is at most every TRACK_MS (which
-   names a faint deposit body while the pointer is on it), and once the pointer has rested for
-   REST_MS on a feature (a hole, a trench, a deposit body, a shell, a line) a small card by the
-   pointer names it, its kind and one or two of its key values, as its details give them. The
+   names a deposit body whose label shows on hover while the pointer is on it), and once the
+   pointer has rested for REST_MS on a feature (a hole, a trench, a deposit body, a shell, a
+   line) a small card by the pointer names it, its kind and one or two of its key values, as its
+   details give them. The
    card goes as soon as the pointer moves off, a button or key is pressed, the wheel turns, or
    a panel lies over the point; it never takes the pointer, so a click goes through it to the
    view. The keyboard reaches the same and more through a feature's details, which the layer

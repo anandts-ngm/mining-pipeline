@@ -405,8 +405,9 @@ def test_a_deposit_model_has_one_colour_and_a_model_without_one_is_refused():
 
 
 def test_gold_is_a_pale_yellow_apart_from_the_white_glow_and_the_ip_yellows():
-    """Intrusion-related gold is a light pale yellow (the owner, 30 November 2026) 15.9 or more
-    from every other deposit colour and 18.1 from the white glow its body glows in; the
+    """Intrusion-related gold is a light pale yellow (the owner, 30 November 2026) 24.3 or more
+    from every other deposit colour (15.9 from greisen's sand until greisen became a lavender on 3
+    December 2026) and 18.1 from the white glow its body glows in; the
     epithermal's mustard keeps 15 from every model colour and 18 from the chargeability shells'
     yellows, the IP sections' anomalous yellows; every pair of model colours is 15 or more apart;
     and the yellows lie where the colour comments say."""
@@ -421,7 +422,7 @@ def test_gold_is_a_pale_yellow_apart_from_the_white_glow_and_the_ip_yellows():
     pairs = [_nearest(a, [b]) for a, b in combinations(models.values(), 2)]
     assert min(pairs) >= 15.0
     others = [colour for key, colour in models.items() if key != "intrusion_related_gold"]
-    assert _nearest(gold, others) == pytest.approx(15.9, abs=0.06)
+    assert _nearest(gold, others) == pytest.approx(24.3, abs=0.06)
     assert _nearest(gold, [hex_rgb(color_ramps.DEPOSIT_GLOW_COLOUR)]) == pytest.approx(
         18.1, abs=0.06
     )
