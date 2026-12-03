@@ -628,9 +628,15 @@ def test_scene_carries_part_measurements_a_ground_grid_and_coordinate_labels(tmp
     assert 'id="labels"' in html and 'id="panel"' in html
     assert "groundGrid" in html and "droppers" in html and "Table of shell parts" in html
     assert "Ground grid and coordinates" in html and "Depth-to-top droppers" in html
-    # The bearing describes surface geometry; geological strike is not established by PCA.
-    assert "strikeVerts" in html and "Geometric long-axis bars and bearing" in html
+    # The bearing describes surface geometry; geological strike is not established by PCA, so the
+    # table and a part's details give it with that caveat, and no bar along it is drawn in the
+    # view, where it would read as a strike (the owner's decision of 3 December 2026).
+    assert "strikeVerts" not in html and "Geometric long-axis bars" not in html
     assert "strike_azimuth_deg" in payload and "°" in html
+    assert (
+        "geometric axis bearing describes the extracted surface, not a measured geological strike"
+        in html
+    )
     # The panels open from the action bar, which stays on screen so they can come back, and one
     # button clears the open panel away.
     assert 'id="action-bar"' in html and 'id="dock-close"' in html and "Close the panel" in html
