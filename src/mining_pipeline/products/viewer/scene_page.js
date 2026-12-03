@@ -133,16 +133,17 @@
  if(abs(s-k*period)>.5*dots.x*px)return 0.;return mod(k,2.)>.5?smoothstep(0.,.3,top-level):1.;}`;
     // A deposit-hypothesis body glows (glow.x, its strength) in one white whatever its colour
     // (GLOW_RGB, color_ramps.DEPOSIT_GLOW_COLOUR), so the glow says only how strong its evidence is:
-    // drawn unlit, its legend's colour where it faces the eye and whiter toward its silhouette, the
-    // more so the stronger it glows, where a surface turns from the eye (toward, the cosine between
-    // its normal and the line of sight; glow.z turns the normals out where a body's faces wind the
-    // other way). Its halo (glow.y 1) is the body again, pushed out along its normals by HALO_PX
-    // pixels (inflate) and added to the picture in the same white, its front faces only, fading out
-    // toward the halo's own silhouette.
+    // lit and shaded as every body is, so its shape reads and it does not lie flat over the scene
+    // like a sticker, and whiter toward its silhouette, the more so the stronger it glows, where a
+    // surface turns from the eye (toward, the cosine between its normal and the line of sight; glow.z
+    // turns the normals out where a body's faces wind the other way). Its halo (glow.y 1) is the body
+    // again, pushed out along its normals by HALO_PX pixels (inflate) and added to the picture in the
+    // same white, its front faces only, fading out toward the halo's own silhouette: narrow and faint
+    // enough to read as light about the body, not as a white rim cut round it.
     const GLOW_RGB = [1, 1, 1];
     const GLOW_VEC = `vec3(${GLOW_RGB.map(v => v.toFixed(3)).join(',')})`;
     const GLOW_GLSL = `if(glow.x>0.){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;
- if(glow.y>0.){if(toward<=0.)discard;a=clamp(alpha*glow.x*pow(toward,.8),0.,1.);rgb=${GLOW_VEC};}
+ if(glow.y>0.){if(toward<=0.)discard;a=clamp(alpha*glow.x*pow(toward,1.2),0.,1.);rgb=${GLOW_VEC};}
  else rgb=mix(rgb,${GLOW_VEC},glow.x*pow(1.-abs(toward),2.));}`;
     // A sample marker (marker.x its layer's smallest circumradius in metres, 0 for any other mesh)
     // carries its offset from its own centre as its normal, so its length is the marker's circumradius
@@ -318,7 +319,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     // not at all.
     const GLOW = { positive: 0.35, strong: 0.7, 'very strong': 1 };
     // The halo's width on the screen, and how much of its white it adds at its strongest.
-    const HALO_PX = 12, HALO_ALPHA = 0.9;
+    const HALO_PX = 8, HALO_ALPHA = 0.6;
     function glowOf(i) { const deposit = S.bodies[i].deposit; return deposit && !ghostBody(i) ? GLOW[deposit.glow ?? deposit.evidence ?? ''] ?? 0 : 0; }
     // A body whose run ranks barren ground above every deposit model is drawn faint, in its deposit
     // model's colour (scene_deposits.FAINT_ALPHA), until its group's switch draws its faint bodies
@@ -1823,21 +1824,20 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         // linear colour), matte, and the bodies their quantity's stripes; outlines and grid lines keep
         // the plain light. The solid bodies drawn are kept, for the ambient occlusion to draw again.
         const solidsDrawn = [];
-        // A glowing deposit body is drawn unlit in its glow, its pixels marked GLOWING too; a faint
-        // one glows the same in the see-through pass, which leaves the stencil to the opaque one.
+        // A glowing deposit body is lit as every body is and whitened by its glow, its pixels marked
+        // GLOWING too; a faint one glows the same in the see-through pass, which leaves the stencil to
+        // the opaque one.
         const drawBody = (m, alpha, i) => {
             behind(GROUND_RANK - BODY_RANK[i]);
             const g = alpha >= 1 || faintBody(i) ? glowOf(i) : 0, opaque = alpha >= 1;
+            gl.uniform1i(U.lit, 1);
             if (g > 0) {
-                gl.uniform1i(U.unlit, 1);
                 gl.uniform3f(U.glow, g, 0, m.outward ?? 1);
                 if (stencil && opaque) {
                     gl.stencilFunc(gl.ALWAYS, MARKED | GLOWING, 0xff);
                     gl.stencilMask(MARKED | GLOWING);
                 }
             }
-            else
-                gl.uniform1i(U.lit, 1);
             if (opaque && solid(m).count)
                 solidsDrawn.push(m);
             gl.uniform1i(U.stripes, m.stripes ? 1 : 0);
@@ -1845,7 +1845,6 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             gl.uniform1i(U.stripes, 0);
             gl.uniform1i(U.lit, 0);
             if (g > 0) {
-                gl.uniform1i(U.unlit, 0);
                 gl.uniform3f(U.glow, 0, 0, 0);
                 if (opaque)
                     mark();

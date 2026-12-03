@@ -113,9 +113,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
    const mean=(points)=>[0,1,2].map(c=>points.reduce((s,p)=>s+p[c],0)/points.length);
    const around=(c,r)=>mean([...Array(12).keys()].map(k=>{const a=k*Math.PI/6;return at(c.x+r*Math.cos(a),c.y+r*Math.sin(a));}));
    return S.bodies.map((_,i)=>{const x=__FIRST__+__SPACING__*i,c=project(x,0,__DEPTH__),edge=project(x+__RADIUS__,0,__DEPTH__),r=Math.hypot(edge.x-c.x,edge.y-c.y);
-    return {ring:around(c,r+5),centre:mean([at(c.x,c.y),around(c,0.25*r)]),rim:around(c,0.93*r)};});};
+    return {ring:around(c,r+5),centre:mean([at(c.x,c.y),around(c,0.25*r)]),rim:around(c,0.93*r),lit:[at(c.x+0.42*r,c.y-0.42*r),at(c.x-0.42*r,c.y+0.42*r)]};});};
   const shown=read();S.bodies.forEach((_,i)=>{visible[i]=false;});const hidden=read();S.bodies.forEach((_,i)=>{visible[i]=true;});
-  result.ring=shown.map((s,i)=>s.ring.map((v,c)=>v-hidden[i].ring[c]));result.centre=shown.map(s=>s.centre);result.rim=shown.map(s=>s.rim);
+  result.ring=shown.map((s,i)=>s.ring.map((v,c)=>v-hidden[i].ring[c]));result.centre=shown.map(s=>s.centre);result.rim=shown.map(s=>s.rim);result.lit=shown.map(s=>s.lit);
   updateLegend();result.legend=document.getElementById('legend-layers').textContent;
   result.swatches=[...document.querySelectorAll('#legend-layers .sw')].map(s=>[s.className,s.style.getPropertyValue('--glow')]);
   result.glError=gl.getError();
@@ -161,6 +161,12 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_own_colour(tmp_path):
         assert r > g > b and b < 0.3 * r and abs(g / r - green / red) < 0.12, (k, centre[k])
     assert np.ptp(centre[[0, 1, 2], 0]) < 8, centre
     assert centre[6][2] < 0.85 * min(centre[6][0], centre[6][1]), centre[6]
+    # A glowing body is lit as a matte one is, so its shape reads: halfway out toward the key
+    # light (the viewer's upper right) it is brighter than halfway out on the other side.
+    lit = np.array(result["lit"], float)
+    for k in (0, 1, 2, 3, 6):
+        toward_key, away = lit[k]
+        assert toward_key[0] > away[0] + 10, (k, lit[k])
     # Toward its silhouette a glowing body turns whiter (its blue rises toward its red), the more
     # so the stronger its evidence; a body below 3 keeps its colour.
     whiter = rim[:, 2] - centre[:, 2]

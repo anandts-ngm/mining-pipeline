@@ -45,8 +45,8 @@ def legend_colours() -> dict[str, tuple[float, float, float]]:
             colours[f"{quantity} {position}"] = colour
             colours[f"{quantity} {position} widest"] = widest_colour(colour)
     colours["coincidence"] = tuple(color_ramps.hex_to_rgb(color_ramps.COINCIDENCE_COLOUR))
-    # A deposit-hypothesis body drawn matte (its evidence weak, or barren ground leading) is lit
-    # as a shell is; one that glows is drawn unlit.
+    # A deposit-hypothesis body is lit as a shell is, whether it glows or not; its glow whitens it
+    # only toward its silhouette.
     for model, colour in color_ramps.DEPOSIT_MODEL_COLOURS.items():
         colours[f"categorical deposit {model}"] = tuple(color_ramps.hex_to_rgb(colour))
     colours["deposit barren"] = tuple(color_ramps.hex_to_rgb(color_ramps.DEPOSIT_BARREN_COLOUR))
