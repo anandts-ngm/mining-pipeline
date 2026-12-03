@@ -46,9 +46,14 @@ from mining_pipeline.products.ip_section_display import (
 #: with the elevation axis to its left and the colour bar and its label to its right. Above it is
 #: room for a title of two lines and notes of eight, below it for the key.
 LONG_PANEL = (0.06, 0.18, 0.81, 0.58)
-#: The height kept between two panels of one page for the lower panel's title of two lines, as a
-#: fraction of the page.
-LONG_GAP = 0.05
+#: The height kept between two panels of one page, as a fraction of the page: this much beside
+#: ``LONG_TITLE_LINE`` for each line of the lower panel's title. The upper panel shares the lower
+#: one's stations and draws no station labels of its own.
+LONG_GAP = 0.012
+#: One line of a panel's title (6.4 points, spaced at 1.25), as a fraction of the A4 page's height.
+LONG_TITLE_LINE = 6.4 * 1.25 / 72 / 8.27
+#: The characters a panel's title holds on one line across ``LONG_PANEL``'s width.
+LONG_TITLE_CHARS = 175
 #: A long section is drawn from above its ground to at least this far below it.
 LONG_DEPTH_M = 350.0
 #: Each page's quantity as its title names it.
@@ -182,10 +187,10 @@ def panels_of(ls: LongSection, kind: str) -> list[LongSection]:
     return [ls, *(ls.joints if kind != "chi" else ())]
 
 
-def page_views(ls: LongSection, count: int) -> list[tuple[tuple, tuple]]:
+def page_views(ls: LongSection, count: int, gap: float = LONG_GAP) -> list[tuple[tuple, tuple]]:
     """Where each of ``count`` panels of ``ls``'s page lies and what it shows, top to bottom (as
     ``ip_section_display.line_views``). One panel keeps the section's own panel and frame. Several
-    share ``LONG_PANEL``'s height, ``LONG_GAP`` between them for the lower one's title, at one
+    share ``LONG_PANEL``'s height, ``gap`` between them for the lower one's title, at one
     true scale, each drawn from above the ground to the section's ``floor``, or deeper where its
     slot holds more: never deeper than the section's own frame, which fills a slot of the whole
     height."""
@@ -193,9 +198,9 @@ def page_views(ls: LongSection, count: int) -> list[tuple[tuple, tuple]]:
     if count == 1:
         return [(ls.panel, ls.sec.limits)]
     left, bottom, across, up = LONG_PANEL
-    height = (up - LONG_GAP * (count - 1)) / count
+    height = (up - gap * (count - 1)) / count
     rects = [
-        (left, bottom + (count - 1 - i) * (height + LONG_GAP), across, height) for i in range(count)
+        (left, bottom + (count - 1 - i) * (height + gap), across, height) for i in range(count)
     ]
     x0, x1, _, z1 = ls.sec.limits
     floor = ls.floor if ls.floor is not None else ls.sec.limits[2]
@@ -224,17 +229,36 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
         f"{', '.join(S.mag_names)}",
     }[kind]
     panels = panels_of(ls, kind)
-    views = page_views(ls, len(panels))
     stacked = len(panels) > 1
+    captions = [panel.joint.caption[kind] if panel.joint is not None else own for panel in panels]
+    if stacked:
+        # The depth of investigation's words stay on the first panel; the notes say how each
+        # joint model's own is drawn.
+        captions = [
+            f"{'abcdefgh'[i]}. {caption}" + (f"; {doi_caption(D)}" if i == 0 else "")
+            for i, caption in enumerate(captions)
+        ]
+    else:
+        captions = [f"{captions[0]}; {doi_caption(D)}"]
+
+    def titles(views) -> list[str]:
+        return [
+            textwrap.fill(caption, int(LONG_TITLE_CHARS * rect[2] / LONG_PANEL[2]))
+            for caption, (rect, _) in zip(captions, views, strict=True)
+        ]
+
+    views = page_views(ls, len(panels))
+    if stacked:
+        below = max(title.count("\n") + 1 for title in titles(views)[1:])
+        views = page_views(ls, len(panels), LONG_GAP + below * LONG_TITLE_LINE)
     fig = plt.figure(figsize=A4L)
     L = next((L for L in S.ip_lines if L.line is ls.sec.plane), None)
     based = hatched = False
-    for i, (panel, (rect, limits)) in enumerate(zip(panels, views, strict=True)):
+    for i, (panel, title, (rect, limits)) in enumerate(
+        zip(panels, titles(views), views, strict=True)
+    ):
         sec = copy.copy(panel.sec)
         sec.limits = limits
-        caption = panel.joint.caption[kind] if panel.joint is not None else own
-        if stacked:
-            caption = f"{'abcdefgh'[i]}. {caption}"
         ax = fig.add_axes(rect)
         # The colour bar is as thick on the page whatever its panel's width.
         cax = ax.inset_axes((1.01, 0.0, 0.012 * LONG_PANEL[2] / rect[2], 1.0))
@@ -242,8 +266,19 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
             ax, cax, D, sec, kind, long_section=True, window=S.settings.long_window_m
         )
         based, hatched = based or drew_base, hatched or drew_hatch
-        ax.set_title(textwrap.fill(f"{caption}; {doi_caption(D)}", 175), fontsize=6.4, loc="left")
-        ax.set_xlabel(ls.axis, fontsize=6.2)
+        ax.set_title(title, fontsize=6.4, loc="left")
+        if i < len(panels) - 1:
+            ax.tick_params(labelbottom=False)
+        else:
+            ax.set_xlabel(ls.axis, fontsize=6.2)
+        if stacked:
+            # A colour bar's words wrapped to its bar, which is shorter on a page of several.
+            reach = int(rect[3] * A4L[1] * 72 / (0.55 * 6))
+            words = cax.get_ylabel().split("\n")
+            cax.set_ylabel(
+                "\n".join(part for line in words for part in textwrap.wrap(line, reach)),
+                fontsize=6,
+            )
         if L is not None:
             for s in (L.electrode_from, L.electrode_to):
                 ax.axvline(s, color="purple", lw=0.6, ls=":", zorder=3)

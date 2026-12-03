@@ -350,7 +350,8 @@ def _panel_words(D: PackageDrawing, sec: Section, sources, lines: list[str]) -> 
 
 
 def _page_words(D: PackageDrawing, source: JointSource, line) -> tuple[dict[str, str], str]:
-    """A joint page's captions by quantity, and the sentence its notes add."""
+    """A joint model's panel captions by quantity, below the line's 2.5-D panel of each, and the
+    sentence its page's notes add."""
 
     S = D.scene
     volume, model = source.volume, source.model
@@ -359,10 +360,10 @@ def _page_words(D: PackageDrawing, source: JointSource, line) -> tuple[dict[str,
         f"calculation reads it: within {S.lateral:.0f} m of {line.line_id}'s electrodes"
     )
     caption = {
-        "charge": f"Chargeability (mV/V, linear over {line.line_id}'s 2nd-98th percentiles as on "
-        f"its 2.5-D page), {where}",
-        "rho": f"Resistivity (ohm m, log10 over {line.line_id}'s 2nd-98th percentiles as on its "
-        f"2.5-D page), {where}",
+        "charge": f"Chargeability (mV/V, linear over {line.line_id}'s 2nd-98th percentiles as the "
+        f"2.5-D model above), {where}",
+        "rho": f"Resistivity (ohm m, log10 over {line.line_id}'s 2nd-98th percentiles as the "
+        f"2.5-D model above), {where}",
     }
     note = (
         f"The joint 3-D model on the vertical plane through {line.line_id}'s stations, "
