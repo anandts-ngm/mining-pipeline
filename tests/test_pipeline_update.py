@@ -395,6 +395,35 @@ def test_recording_refuses_a_deliverable_whose_folder_is_missing(licence):
     assert not (licence.specs / "logs" / "t-next-20261120.deliverables.before.json").exists()
 
 
+def test_a_rebind_kept_from_an_earlier_update_supersedes_nothing_this_one_records(licence):
+    """A step's rebind onto a step this update does not rerun, kept in the graph by the earlier
+    update that made that step's run, was recorded then: this update supersedes only the runs of
+    the steps it reruns, so it is recorded with those alone."""
+
+    graph = licence.graph()
+    survey = licence.run(graph, "survey").path.as_posix()
+    steps = tuple(
+        step.model_copy(update={"rebind": {survey: StepRun(step="survey")}})
+        if step.name == "view"
+        else step
+        for step in graph.steps
+    )
+    graph = graph.model_copy(update={"steps": steps})
+    graph_path = licence.work / "graph.json"
+    write_graph(graph_path, graph)
+    deliverables = _deliverables(licence, graph, [])
+    plan = licence.plan(["view"], graph=graph)
+
+    assert plan.record["replaced"] == [
+        {"run": licence.run(graph, "view").path.as_posix(), "by": {"step": "view"}}
+    ]
+    write_update(plan)
+    run_chain(load_chain(plan.chain_path), launcher=InProcess(licence.monkeypatch))
+    report = record_update(plan.record_path, graph_path, deliverables)
+    assert report["repointed"] == [{"from": f"t-view-{TAG}-r1", "to": "t-view-next-20261120-r1"}]
+    assert load_graph(graph_path).step("view").rebind == {survey: StepRun(step="survey")}
+
+
 def test_two_entries_on_one_new_run_keep_the_one_that_offers_documents(tmp_path):
     new = RunFolder(tmp_path, "hyp-new-r1")
     entries: list[dict[str, object]] = [

@@ -606,7 +606,8 @@ def _replaced_runs(
     def add(old: RunFolder, by: dict[str, str]) -> None:
         found.setdefault(cast(str, comparison_key(str(old.path))), {"run": old.path, "by": by})
 
-    for name, _reason in affected:
+    rerun = {name for name, _reason in affected}
+    for name in rerun:
         add(steps[name].graph.run.folder, {"step": name})
     for name, run in binding.replaced.items():
         add(steps[name].graph.run.folder, {"run": run.path.as_posix()})
@@ -615,8 +616,12 @@ def _replaced_runs(
             old = binding.runs.named(folder)
             if old is None or not isinstance(value, dict):
                 continue
-            by = binding.replaced.get(value["step"])
-            add(old, {"run": by.path.as_posix()} if by else {"step": value["step"]})
+            if by := binding.replaced.get(value["step"]):
+                add(old, {"run": by.path.as_posix()})
+            elif value["step"] in rerun:
+                add(old, {"step": value["step"]})
+            # A rebind onto a step this update does not rerun is kept from the earlier update
+            # that made the step's run, which recorded what that run superseded.
     for producer, run in changes.runs.items():
         for step in steps.values():
             for old, read in step.reads.items():
