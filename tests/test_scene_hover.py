@@ -55,12 +55,13 @@ def test_a_card_names_what_the_pointer_rests_on(tmp_path):
         browser, tmp_path, page, "hover-result", window="1400,900", budget_ms=15000, timeout=120
     )
     assert "error" not in result, result["error"]
+    # A deposit body's card holds the first two of its details' essentials.
     assert result["body"] == [
         "#1 B0",
         "Deposit-hypothesis body",
         [
-            ["Leading deposit model", "Porphyry Cu-Mo(-Au) stockwork · weight 0.70"],
-            ["Evidence (Kass and Raftery, 1995)", "very strong, a Bayes factor above 150: brightest glow"],
+            ["Leading deposit model", "Porphyry Cu-Mo(-Au) stockwork, 70 %"],
+            ["Barren ground", "25 %"],
         ],
     ]  # fmt: skip
     assert result["shownBeforeRest"] is None
@@ -75,4 +76,7 @@ def test_a_card_names_what_the_pointer_rests_on(tmp_path):
     assert result["underPanel"] == [True, "body:0"] and result["covered"] is None
     title, kind, rows = result["mongolian"]
     assert title == "#1 B0" and kind == "Ордын таамаглалын биет"
-    assert rows[0][0] != "Leading deposit model"
+    assert rows == [
+        ["Тэргүүлэх ордын загвар", "Порфирын Cu-Mo(-Au) штокверк, 70 %"],
+        ["Хүдэржилтгүй чулуулаг", "25 %"],
+    ]

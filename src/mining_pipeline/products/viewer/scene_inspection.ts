@@ -322,20 +322,30 @@ const SceneInspection = (() => {
             ["Counted on", agreement.basis]];
     }
     function heading(item: SceneCoincidenceBody) { return [item.heading.scope_area && say(item.heading.scope_area), item.heading.scope_method && say(item.heading.scope_method)].filter(Boolean).join(" — "); }
-    // The ground a magnetic and a chargeable body both hold: how much, where, and of which bodies.
+    // What a decision may take from a shell's model, as its run records it.
+    function decisionRows(body: SceneBody): DetailRow[] {
+        return ([["decision_use", "Decision use"], ["decision_basis", "Decision basis"]] as const).filter(([key]) => body[key]).map(([key, label]): DetailRow => [label, body[key]]);
+    }
+    function locationRows(epsg: number | null | undefined, bounds: number[] | null): DetailRow[] {
+        const location: DetailRow[] = [["CRS", `EPSG:${epsg}`]];
+        if (bounds) for (let a = 0; a < 3; a++) location.push([["Easting", "Northing", "Elevation"][a], `${number(bounds[a], 1)}–${number(bounds[a + 3], 1)} m`]);
+        return location;
+    }
+    // The ground a magnetic and a chargeable body both hold: how much, where and how sure, then
+    // of which bodies, how it is drawn and what decisions its models support.
     function coincidenceDetails(body: SceneBody, epsg: number | null | undefined, bounds: number[] | null): Details {
         const c = body.coincidence!, magnetic = c.magnetic_body, chargeable = c.chargeable_body;
         const rows: DetailRow[] = [["Type", say("Magnetic and chargeable coincidence")], ["Volume", number(c.volume_m3, 0, "m³")],
             ["Top depth", number(c.depth_to_top_m, 1, "m")], ["Share of the magnetic body", percentOf(c.magnetic_share)],
-            ["Share of the chargeable body", percentOf(c.chargeable_share)], ["Share inside both depths of investigation", percentOf(c.inside_both_doi_share)],
-            ["Pieces", String(c.pieces)], ["Cells", format("{0} cells of {1} m", c.cells, c.cell_m)], ...surfaceRows(body.surface_smoothing)];
-        for (const [key, label] of [["decision_use", "Decision use"], ["decision_basis", "Decision basis"]] as const) if (body[key]) rows.push([label, body[key]]);
+            ["Share of the chargeable body", percentOf(c.chargeable_share)], ["Share inside both depths of investigation", percentOf(c.inside_both_doi_share)]];
+        const drawn: DetailRow[] = [["Pieces", String(c.pieces)], ["Cells", format("{0} cells of {1} m", c.cells, c.cell_m)], ...surfaceRows(body.surface_smoothing)];
         const side = (item: SceneCoincidenceBody, digits: number): DetailRow[] => [["Body", item.id], ["Inversion", heading(item) || item.model], ["Model", item.model],
             ["Level", number(item.level, digits, item.unit)], ["Level basis", say(item.level_basis)], ["Body volume", number(item.volume_m3, 0, "m³")]];
-        const location: DetailRow[] = [["CRS", `EPSG:${epsg}`]];
-        if (bounds) for (let a = 0; a < 3; a++) location.push([["Easting", "Northing", "Elevation"][a], `${number(bounds[a], 1)}–${number(bounds[a + 3], 1)} m`]);
+        const decision = decisionRows(body);
         return {title: shellName(body), subtitle: "Magnetic and chargeable coincidence", rows,
-            sections: [{title: "Magnetic body", open: true, rows: side(magnetic, 4)}, {title: "Chargeable body", open: true, rows: side(chargeable, 2)}, {title: "Location", rows: location}]};
+            sections: [{title: "Magnetic body", open: true, rows: side(magnetic, 4)}, {title: "Chargeable body", open: true, rows: side(chargeable, 2)},
+                {title: "How it is drawn", open: true, rows: drawn}, ...(decision.length ? [{title: "Model and fit", open: true, rows: decision}] : []),
+                {title: "Location", rows: locationRows(epsg, bounds)}]};
     }
     // What a deposit-hypothesis body's band of evidence says, and how the view glows it (barren
     // ground ranked first is the band a page written before 30 November 2026 records).
@@ -346,35 +356,54 @@ const SceneInspection = (() => {
         strong: "strong, a Bayes factor of 20 to 150: bright glow",
         "very strong": "very strong, a Bayes factor above 150: brightest glow",
     };
+    // The same bands in a word each, with the glow, for a body's essentials.
+    const EVIDENCE_SHORT: Record<string, [band: string, glow: string]> = {
+        weak: ["weak", "no glow"], positive: ["positive", "faint glow"], strong: ["strong", "bright glow"], "very strong": ["very strong", "brightest glow"],
+    };
+    function evidenceText(deposit: SceneDeposit): string {
+        const band = deposit.glow ?? deposit.evidence, short = band ? EVIDENCE_SHORT[band] : undefined, lead = deposit.leading;
+        if (!short) return band ? say(EVIDENCE_WORDS[band] ?? band) : say("Unknown");
+        return lead ? format("{0}, Bayes factor {1} ({2})", say(short[0]), lead.factor_text, say(short[1])) : `${say(short[0])} (${say(short[1])})`;
+    }
+    /** What a reader needs of a deposit-hypothesis body at a glance, in this order: its leading
+        deposit model and barren ground with their relative weights, its evidence, its rank in its
+        area, its depth and its size (a page written before 2 December 2026 has no plan
+        dimensions or height). The hover card shows the first two. */
+    function depositEssentials(deposit: SceneDeposit): DetailRow[] {
+        const lead = deposit.leading, first = barrenFirst(deposit), weighed = finite(deposit.barren_weight);
+        const barren = weighed ? (first ? format("{0}, ranked first", percentOf(deposit.barren_weight)) : percentOf(deposit.barren_weight)) : say(first ? "Ranked first" : "Unknown");
+        const rows: DetailRow[] = [["Leading deposit model", lead ? `${say(lead.label)}, ${percentOf(lead.relative_weight)}` : say("None")],
+            ["Barren ground", barren], ["Evidence", evidenceText(deposit)],
+            ["Rank", deposit.area ? format("{0} of {1} in {2}", deposit.rank, deposit.ranked, say(deposit.area)) : format("{0} of {1} outside the detail areas", deposit.rank, deposit.ranked)],
+            ["Depth below ground", interval({from_m: deposit.depth_from_m, to_m: deposit.depth_to_m})]];
+        const size: string[] = [];
+        if (finite(deposit.plan_length_m) && finite(deposit.plan_width_m)) size.push(format("{0} × {1} m in plan", number(deposit.plan_length_m, 0), number(deposit.plan_width_m, 0)));
+        if (finite(deposit.vertical_extent_m)) size.push(format("{0} m high", number(deposit.vertical_extent_m, 0)));
+        if (finite(deposit.volume_m3)) size.push(number(deposit.volume_m3, 0, "m³"));
+        if (size.length) rows.push(["Size", size.join(", ")]);
+        return rows;
+    }
     // The kind of inventory body a deposit-hypotheses run ranked.
     const DEPOSIT_SOURCES: Record<string, string> = {magnetic: "Magnetic body", electrical: "Chargeable body"};
-    // A body a deposit-hypotheses run ranked: its rank in its area, how the run ranks the deposit
-    // models for it, and the model and inventory body it was drawn from.
+    // A body a deposit-hypotheses run ranked: its essentials, then how it is drawn and why, how
+    // the run ranks the deposit models for it, its size and depth in full, and the model and
+    // inventory body it was drawn from.
     function depositDetails(body: SceneBody, epsg: number | null | undefined, bounds: number[] | null): Details {
-        const d = body.deposit!, lead = d.leading;
-        const rows: DetailRow[] = [["Area", d.area ? say(d.area) : say("Outside the detail areas")],
-            ["Rank", format("{0} of {1} in its area, by its leading deposit model's Bayes factor against barren ground", d.rank, d.ranked)],
-            ["Leading deposit model", lead ? say(lead.label) : say("None")]];
-        if (lead) rows.push(["Bayes factor against barren ground", lead.factor_text], ["Relative weight", lead.relative_weight.toFixed(2)]);
-        if (d.top) rows.push(["Ranked first", say(d.top.label)]);
-        rows.push(["Barren ground's relative weight", finite(d.barren_weight) ? d.barren_weight.toFixed(2) : say("Unknown")]);
-        const band = d.glow ?? d.evidence;
-        if (band) rows.push(["Evidence (Kass and Raftery, 1995)", say(EVIDENCE_WORDS[band])]);
-        rows.push(["Drawn", say(barrenFirst(d)
+        const d = body.deposit!, lead = d.leading, band = d.glow ?? d.evidence;
+        const drawn: DetailRow[] = [["Drawn", say(barrenFirst(d)
             ? "Faint, in its leading deposit model's colour: its run ranks barren ground above every deposit model, so barren ground is the likelier; it glows by its Bayes factor all the same. Draw the faint bodies solid, in the tree, draws it solid."
-            : "Solid, in its leading deposit model's colour, which its run ranks above barren ground.")]);
-        const ranking: DetailSection = {title: "Deposit models", open: true, table: {
+            : "Solid, in its leading deposit model's colour, which its run ranks above barren ground.")]];
+        if (band) drawn.push(["Evidence (Kass and Raftery, 1995)", say(EVIDENCE_WORDS[band])]);
+        const ranking: DetailSection = {title: "Deposit models", open: true,
+            rows: [["Rank", format("{0} of {1} in its area, by its leading deposit model's Bayes factor against barren ground", d.rank, d.ranked)]], table: {
             columns: [["rank", "Rank"], ["model", "Model"], ["factor", "Bayes factor against barren ground"], ["weight", "Relative weight"]],
             records: d.models.map(item => ({rank: item.rank, model: say(item.label), factor: item.barren ? say("reference (1)") : item.factor_text, weight: item.relative_weight.toFixed(2)}))}};
         const source: DetailRow[] = [["Drawn from", say(DEPOSIT_SOURCES[d.method] || d.method)], ["Body", d.body], ["Model", d.model],
-            ["Level", number(d.level, d.unit === "SI" ? 4 : 2, d.unit)], ["Level basis", say(d.level_basis)], ...surfaceRows(body.surface_smoothing)];
-        for (const [key, label] of [["decision_use", "Decision use"], ["decision_basis", "Decision basis"]] as const) if (body[key]) source.push([label, body[key]]);
-        const location: DetailRow[] = [["CRS", `EPSG:${epsg}`]];
-        if (bounds) for (let a = 0; a < 3; a++) location.push([["Easting", "Northing", "Elevation"][a], `${number(bounds[a], 1)}–${number(bounds[a + 3], 1)} m`]);
+            ["Level", number(d.level, d.unit === "SI" ? 4 : 2, d.unit)], ["Level basis", say(d.level_basis)], ...surfaceRows(body.surface_smoothing), ...decisionRows(body)];
         const named = lead ? say(lead.label) : say("no deposit model ranked");
-        return {title: `${d.body} · ${barrenFirst(d) ? format("barren ({0} next)", named) : named}`, subtitle: "Deposit-hypothesis body", rows,
-            sections: [ranking, {title: "Size and depth", open: true, rows: depositSize(d)}, {title: "Drawn from", open: true, rows: source},
-                {title: "Runs", rows: [["Deposit-hypotheses run", d.run], ["Target", d.target]]}, {title: "Location", rows: location}]};
+        return {title: `${d.body} · ${barrenFirst(d) ? format("barren ({0} next)", named) : named}`, subtitle: "Deposit-hypothesis body", rows: depositEssentials(d),
+            sections: [{title: "How it is drawn", open: true, rows: drawn}, ranking, {title: "Size and depth", open: true, rows: depositSize(d)}, {title: "Drawn from", open: true, rows: source},
+                {title: "Runs", rows: [["Deposit-hypotheses run", d.run], ["Target", d.target]]}, {title: "Location", rows: locationRows(epsg, bounds)}]};
     }
     // How deep a deposit-hypothesis body lies and how big it is, measured on its own cells
     // (body_dimensions.of_cells); a page written before 2 December 2026 has no plan dimensions.
@@ -396,26 +425,31 @@ const SceneInspection = (() => {
         if(pending)rows.push(["Intended physical unit",value(calibration?.unit)],
             ["Calibration",format("Pending: stored value × {0} + {1}; raw values retained",value(calibration?.calibration_scale),value(calibration?.calibration_offset))]);
         if(body.certainty) rows.push(["Drawn",say(body.certainty==="core"?"The ground every member of the ensemble puts at or above the level":"The ground any member of the ensemble puts at or above the level")]);
-        if(body.render_method) rows.push(["Surface",body.render_method]);
-        rows.push(...surfaceRows(body.surface_smoothing));
-        if(body.display_cell_m) rows.push(["Display cell",`${number(body.display_cell_m,1)} m`]);
-        if(body.boundary_closure) rows.push(["Surface limits",body.boundary_closure]);
-        for(const [key,label] of [["fit_status","Fit"],["doi_state","DOI state"],["decision_use","Decision use"],["decision_basis","Decision basis"]] as const)if(body[key])rows.push([label,body[key]]);
         if(body.planning_excluded) rows.push(["Status",say("Excluded from planning — diagnostic model")]);
-        if(body.exclusion_reason) rows.push(["Exclusion reason",body.exclusion_reason]);
-        if(body.planning_use) rows.push(["Planning",body.planning_use]);
-        if(part)rows.push(...partRows(part));
+        // A picked part's volume and top depth are among its essentials; its whole shape is in
+        // a section of its own, as each part of a whole shell is.
+        const shape=part?partRows(part):[];
+        if(part)rows.push(...shape.filter(([label])=>label==="Volume"||label==="Top depth"));
         else {
             if(finite(body.volume_m3))rows.push(["Volume",number(body.volume_m3,0,"m³")]);
             if(finite(body.depth_to_top_m))rows.push(["Top depth",number(body.depth_to_top_m,1,"m")]);
             if(body.parts?.length)rows.push(["Components",String(body.parts.length)]);
         }
         // The title names the shell in words; the run's own name for it holds its model's identifier.
-        if(body.scope) rows.push(["Model",body.scope]);
-        const location: DetailRow[]=[["CRS",`EPSG:${epsg}`],["DOI coverage",finite(body.doi_constrained_fraction)?number(body.doi_constrained_fraction*100,1,"%"):say("Unknown")]];
-        if(bounds)for(let a=0;a<3;a++)location.push([["Easting","Northing","Elevation"][a],`${number(bounds[a],1)}–${number(bounds[a+3],1)} m`]);
+        const model: DetailRow[]=body.scope?[["Model",body.scope]]:[];
+        for(const [key,label] of [["fit_status","Fit"],["doi_state","DOI state"]] as const)if(body[key])model.push([label,body[key]]);
+        model.push(["DOI coverage",finite(body.doi_constrained_fraction)?number(body.doi_constrained_fraction*100,1,"%"):say("Unknown")],...decisionRows(body));
+        if(body.exclusion_reason) model.push(["Exclusion reason",body.exclusion_reason]);
+        if(body.planning_use) model.push(["Planning",body.planning_use]);
+        const drawn: DetailRow[]=body.render_method?[["Surface",body.render_method]]:[];
+        drawn.push(...surfaceRows(body.surface_smoothing));
+        if(body.display_cell_m) drawn.push(["Display cell",`${number(body.display_cell_m,1)} m`]);
+        if(body.boundary_closure) drawn.push(["Surface limits",body.boundary_closure]);
+        const parts: DetailSection[]=(body.parts || []).map(p=>({title:format("Part {0}",p.part),rows:partRows(p)}));
         return {title:(shellName(body) || say("Model body"))+(part?` · ${format("Part {0}",part.part)}`:""),subtitle:"Inversion body",rows,
-            sections:[...(body.member_agreement?[{title:"How certain the body is",open:true,rows:agreementRows(body.member_agreement)}]:[]),{title:"Location and model",rows:location},...(part?[]:(body.parts || []).map(p=>({title:format("Part {0}",p.part),rows:partRows(p)}))),...evidenceSections(body)]};
+            sections:[...(body.member_agreement?[{title:"How certain the body is",open:true,rows:agreementRows(body.member_agreement)}]:[]),
+                ...(part?[{title:format("Part {0}",part.part),open:true,rows:shape}]:[]),{title:"Model and fit",open:true,rows:model},
+                ...(drawn.length?[{title:"How it is drawn",open:true,rows:drawn}]:[]),{title:"Location",rows:locationRows(epsg,bounds)},...(part?[]:parts),...evidenceSections(body)]};
     }
     function featureDetails(overlay: SceneOverlay,feature: OverlayRing,epsg: number | null | undefined): Details {
         if(feature.historical_hole)return drillDetails(feature.historical_hole,epsg);
@@ -637,12 +671,15 @@ const SceneInspection = (() => {
         overview.id = "scene-overview"; overview.append(...Array.from(sidebar.childNodes));
         if(!overview.childNodes.length)overview.textContent=say("Click a hole, body or mapped feature to see its details.");
         const panel = document.createElement("section"); panel.id = "feature-inspector"; panel.hidden = true; panel.setAttribute("aria-label", say("Feature details")); sidebar.append(overview,panel);
-        let pinned: Entry | null = null, displayed: string | null = null, press: {x: number; y: number} | null = null, moved = false;
+        let pinned: Entry | null = null, displayed: string | null = null, press: {x: number; y: number} | null = null, moved = false, moreOpen = false;
         function clear() { pinned = null; displayed = null; panel.hidden = true; overview.hidden = false; sidebar.scrollTop = 0; canvas.style.cursor = ""; if (options.onClose) options.onClose(); }
         function show(entry: Entry | null | undefined, reopen = true) {
             if (!entry) { clear(); return; }
             if (displayed === entry.key) return;
             pinned = entry;
+            // The reader's More stays as they left it from one feature to the next (and a
+            // feature with nothing behind More leaves it as it was).
+            moreOpen = panel.querySelector<HTMLDetailsElement>(":scope > details.more")?.open ?? moreOpen;
             displayed = entry.key; panel.dataset.feature = entry.key; panel.dataset.pinned = "true"; panel.replaceChildren(); panel.setAttribute("aria-label", say("Feature details")); panel.hidden = false; overview.hidden = true;
             const content = entry.details(), header = document.createElement("header"), heading = document.createElement("h2"); header.className = "inspection-header"; heading.textContent = value(content.title); header.append(heading); panel.append(header);
             if(content.subtitle){const subtitle=document.createElement("div");subtitle.className="note";subtitle.textContent=say(value(content.subtitle));header.append(subtitle);}
@@ -664,7 +701,12 @@ const SceneInspection = (() => {
                 const url=safeLink(link.url);if(!url)continue;
                 const anchor=document.createElement('a');anchor.href=url;anchor.textContent=say(link.label);anchor.target='_blank';anchor.rel='noopener';anchor.className='link';panel.append(anchor);
             }
-            for (const section of content.sections || []) {
+            // A feature's rows are its essentials; its sections are all behind one More, closed
+            // until the reader opens it, each section keeping its own open or closed state.
+            const sections = content.sections || [], more = document.createElement("details"), opener = document.createElement("summary");
+            more.className = "more"; more.open = moreOpen; opener.textContent = say("More"); more.append(opener);
+            if (sections.length) panel.append(more);
+            for (const section of sections) {
                 const box = document.createElement("details"), summary = document.createElement("summary"); summary.textContent = say(value(section.title)); box.open=!!section.open; box.append(summary);
                 if (section.rows) rows(section.rows, box);
                 if (section.table) {
@@ -686,7 +728,7 @@ const SceneInspection = (() => {
                     }
                     scroller.append(table); box.append(scroller);
                 }
-                panel.append(box);
+                more.append(box);
             }
             sidebar.scrollTop = 0;
             if(!reopen)return;if(options.onOpen)options.onOpen();else sidebar.hidden=false;
@@ -722,5 +764,5 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit: SceneDeposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return {drillDetails, historicalDetails, bodyDetails, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, install};
+    return {drillDetails, historicalDetails, bodyDetails, depositEssentials, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, install};
 })();
