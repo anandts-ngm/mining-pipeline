@@ -440,7 +440,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         const generation = textureGeneration;
         m.geometry = 'loading';
         SceneAssets.load(bd.geometry).then(geometry => { if (contextLost || generation !== textureGeneration)
-            return; installBody(m, { ...bd, ...geometry }); layerLoadStatus(); draw(); })
+            return; installBody(m, { ...bd, ...geometry }); syncPieces(); layerLoadStatus(); draw(); })
             .catch(() => { if (generation !== textureGeneration)
             return; m.geometry = 'error'; layerLoadStatus(); });
     }
@@ -918,13 +918,18 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     function syncBodies() { meshes.forEach((_, i) => ensureBody(i)); syncPieces(); layerLoadStatus(); }
     // A shell's solid is often many separate pieces, and on a licence-wide view its smallest, a cell
     // or two of the model each, read as flecks scattered over the ground. Display's "Hide pieces
-    // smaller than 8 model cells", off when the page opens (the owner's choice whether it opens
-    // on), leaves out every piece whose volume is less than MIN_PIECE_CELLS of the model's display
-    // cells; the shell's records, details and volumes stay whole. A piece is a set of triangles
-    // joined through their corners, its volume that of the closed surface it bounds.
+    // smaller than 8 model cells", on when the page opens (the owner's decision of 3 December 2026),
+    // leaves out every piece whose volume is less than MIN_PIECE_CELLS of the model's display cells;
+    // the shell's records, details and volumes stay whole. A piece is a set of triangles joined
+    // through their corners, its volume that of the closed surface it bounds. A shell whose geometry
+    // arrives after opening is filtered as it is installed, so it never shows its flecks first.
     const MIN_PIECE_CELLS = 8;
-    let hideSmallPieces = false;
-    function largePieceFaces(v, f, least) {
+    let hideSmallPieces = true;
+    // A closed piece is measured by the volume it bounds. An open one (a shell cut by the ground or
+    // the model's edge) bounds none, and the same sum over it is meaningless, near nought for a broad
+    // sheet; it is measured instead by its bounding box, each side at least one display cell, so a
+    // broad open piece stays and only a small one goes.
+    function largePieceFaces(v, f, least, cell) {
         const n = v.length / 3, parent = new Int32Array(n);
         for (let i = 0; i < n; i++)
             parent[i] = i;
@@ -945,10 +950,47 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             const piece = root(f[k]);
             volume.set(piece, (volume.get(piece) ?? 0) + (ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx)) / 6);
         }
-        const kept = [];
+        // A piece is closed when each of its edges joins exactly two of its triangles.
+        const uses = new Map(), edge = (a, b) => a < b ? a * n + b : b * n + a;
         for (let k = 0; k < f.length; k += 3)
-            if (Math.abs(volume.get(root(f[k]))) >= least)
+            for (let e = 0; e < 3; e++) {
+                const key = edge(f[k + e], f[k + (e + 1) % 3]);
+                uses.set(key, (uses.get(key) ?? 0) + 1);
+            }
+        const open = new Set(), box = new Map();
+        for (let k = 0; k < f.length; k += 3) {
+            const piece = root(f[k]);
+            for (let e = 0; e < 3; e++) {
+                if (uses.get(edge(f[k + e], f[k + (e + 1) % 3])) !== 2)
+                    open.add(piece);
+                const i = f[k + e] * 3, b = box.get(piece);
+                if (!b)
+                    box.set(piece, [v[i], v[i + 1], v[i + 2], v[i], v[i + 1], v[i + 2]]);
+                else
+                    for (let d = 0; d < 3; d++) {
+                        b[d] = Math.min(b[d], v[i + d]);
+                        b[d + 3] = Math.max(b[d + 3], v[i + d]);
+                    }
+            }
+        }
+        const size = (piece) => {
+            if (!open.has(piece))
+                return Math.abs(volume.get(piece));
+            const b = box.get(piece);
+            return Math.max(b[3] - b[0], cell) * Math.max(b[4] - b[1], cell) * Math.max(b[5] - b[2], cell);
+        };
+        const keep = new Map();
+        const kept = [];
+        for (let k = 0; k < f.length; k += 3) {
+            const piece = root(f[k]);
+            let ok = keep.get(piece);
+            if (ok === undefined) {
+                ok = size(piece) >= least;
+                keep.set(piece, ok);
+            }
+            if (ok)
                 kept.push(f[k], f[k + 1], f[k + 2]);
+        }
         return new Uint32Array(kept);
     }
     // The geometry a shell draws and is picked by: its solid (or whole shell), less its small pieces
@@ -962,7 +1004,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
                 const source = m.outlineSource;
                 m.large = null;
                 if (source && m.cell) {
-                    const own = m.judged ? m.solid : m.full, faces = largePieceFaces(surfaceVertices(source), meshFaces(source), MIN_PIECE_CELLS * m.cell ** 3);
+                    const own = m.judged ? m.solid : m.full, faces = largePieceFaces(surfaceVertices(source), meshFaces(source), MIN_PIECE_CELLS * m.cell ** 3, m.cell);
                     m.largeFaces = faces;
                     m.large = { vb: own.vb, nb: own.nb, ib: buf(own.type === gl.UNSIGNED_INT ? faces : new Uint16Array(faces), gl.ELEMENT_ARRAY_BUFFER), count: faces.length, type: own.type, cullBox: own.cullBox ?? null };
                 }
@@ -2663,7 +2705,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             html += note(say("Presentation only: Isolate, in a shell's or a geological surface's details or by right-clicking or long-pressing a shell, draws every other shell and surface as a faint ghost, each surface at 12 % opacity (a closed shell seen through both its sides about 23 %), which cannot be picked; drapes, sections, holes and labels stay as they are. Show all or Esc ends it."));
         html += note(say("Presentation only: with Depth fog on, whatever lies beyond the point the view turns about fades toward the background, by at most 60 %, so its colours leave their legends; nothing nearer is tinted. It is off when the page opens."));
         if (S.bodies.some(bd => bd.display_cell_m))
-            html += note(format("Presentation only: with Hide pieces smaller than {0} model cells on, every separate piece of a shell whose volume is less than {0} of its model's display cells is left out of the view, so a licence-wide view shows the bodies rather than flecks of single cells. The shell's details, volumes and records keep every piece. It is off when the page opens.", MIN_PIECE_CELLS));
+            html += note(format("Presentation only: with Hide pieces smaller than {0} model cells on, every separate piece of a shell whose volume is less than {0} of its model's display cells (an open piece, cut by the ground or the model's edge, measured by its bounding box) is left out of the view, so a licence-wide view shows the bodies rather than flecks of single cells. The shell's details, volumes and records keep every piece. It is on when the page opens.", MIN_PIECE_CELLS));
         if (S.bodies.length)
             html += note(format("Presentation only: with Outline the bodies on, each body's silhouette and its edges sharper than {0}° are drawn as thin dark lines. They are off when the page opens, since on the many small shells of a licence-wide view they darken the shells' colours.", SceneShading.CREASE_DEGREES));
         html += note(say("Presentation only: the labels give way to one another so that none covers another: the areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. A solid deposit body's name is always written: where no clear place is left it is written over the labels there, but not under a panel, where it could not be read. A faint body's name is smaller and dimmer: a glowing one's is always written, as a solid body's is, and one without glow shows while the pointer rests on the body or it is picked. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank, its leading deposit model's short name and that model's weight as a percentage, and, where its run ranks barren ground first, barren ground's weight after it; the full name is on the label's hover and in the body's details."));

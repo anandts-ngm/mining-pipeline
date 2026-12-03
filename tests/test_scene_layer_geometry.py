@@ -80,7 +80,7 @@ def _layers() -> dict:
     scene["geology"] = []
     scene["bodies"] = [
         _shell("Shown shell", -90.0, -30.0, visible=True),
-        _shell("Hidden shell", 30.0, 90.0, visible=False),
+        {**_shell("Hidden shell", 30.0, 90.0, visible=False), "display_cell_m": 1.0},
     ]
     scene["textured"] = [
         _section("chargeability", -95.0, visible=True),
@@ -256,6 +256,8 @@ _LOADS = r"""
   result.loading=status();SceneI18n.set('mn');result.loading_mn=status();SceneI18n.set('en');
   layerProbe.release(shellURL);await wait(()=>meshes[hidden].geometry==='ready','the hidden shell');
   expect(meshes[hidden].count>0&&meshes[hidden].bounds&&meshes[hidden].judged,'the loaded shell has no buffers');
+  // Hide pieces is on at opening, so a shell loaded later is drawn through it at once.
+  expect(hideSmallPieces&&meshes[hidden].large&&meshes[hidden].ib===meshes[hidden].large.ib,'the loaded shell is not drawn as Hide pieces says');
   expect(status()==='','the status stays after loading');
   draw();const at=project(60,0,0);result.picked=inspector.pick(at.x,at.y)?.key;
   // Loaded once, it stays: hiding and showing it again asks for nothing.

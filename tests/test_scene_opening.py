@@ -3,7 +3,7 @@ the oblique angle, turning about its middle, Reset returning there; on a ground 
 terrain wherever it is drawn, opaque where nothing lies beneath it and see-through over what does,
 its image and grey relief faded alike by the ground opacity; over a slate backdrop rather than a
 black one; with sections filtered far off as the ground images are; and with a shell's small
-pieces one switch away from hidden."""
+pieces hidden, one switch away from shown."""
 
 from __future__ import annotations
 
@@ -239,33 +239,50 @@ def _cube(centre, half):
     return np.asarray(centre) + half * corners, np.array(faces)
 
 
+def _sheet(centre, half):
+    """An open, flat square piece of side 2 x ``half``: two triangles, no volume."""
+
+    corners = np.array([[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]], float)
+    return np.asarray(centre) + half * corners, np.array([[0, 1, 2], [0, 2, 3]])
+
+
 PIECES = r"""
   draw();const m=meshes[0];result.opened=[hideSmallPieces,m.count];
   const tick=document.getElementById('pieces');result.label=tick.parentElement.textContent.trim();
   const small=project(300,0,-30);
   result.pickedBefore=inspector.pick(small.x,small.y)?.key||null;
-  tick.click();draw();result.hidden=[hideSmallPieces,m.count];
+  tick.click();draw();result.shown=[hideSmallPieces,m.count];
   result.pickedAfter=inspector.pick(small.x,small.y)?.key||null;
   result.notes=document.getElementById('scene-qualifications').textContent.includes('Hide pieces smaller than 8 model cells');
-  tick.click();draw();result.shown=m.count;
+  tick.click();draw();result.hidden=m.count;
   done();
 """
 
 
-def test_a_shells_small_pieces_are_one_switch_away_from_hidden(tmp_path):
-    """A shell of two pieces on a 25 m model: a block of 100 m and one of 20 m, under the eight
-    cells (125,000 m3) the switch leaves out. It opens with both; switched on, the small block is
-    neither drawn nor picked, and About says what the switch does."""
+def test_a_shells_small_pieces_open_hidden_one_switch_away_from_shown(tmp_path):
+    """A shell of four pieces on a 25 m model: closed blocks of 100 m and 20 m and open sheets
+    of 100 m and 20 m square, a shell cut by the ground. The 20 m pieces are under the eight cells
+    (125,000 m3) the switch leaves out, the open sheet by its bounding box with each side at least
+    one cell, as it bounds no volume. It opens without the small pieces, the small block neither
+    drawn nor picked (the owner's decision of 3 December 2026); switched off, all four are drawn
+    and the small block picked, and About says what the switch does."""
 
     scene = _licence()
     big, big_faces = _cube((-300, 0, -40), 50.0)
     small, small_faces = _cube((300, 0, -30), 10.0)
-    points, faces = np.vstack([big, small]), np.vstack([big_faces, small_faces + len(big)])
+    pieces = [(big, big_faces), (small, small_faces), _sheet((0, 300, -20), 50.0)]
+    pieces.append(_sheet((0, -300, -20), 10.0))
+    points, faces, offset = [], [], 0
+    for piece_points, piece_faces in pieces:
+        points.append(piece_points)
+        faces.append(piece_faces + offset)
+        offset += len(piece_points)
+    points, faces = np.vstack(points), np.vstack(faces)
     scene["bodies"][0].update(encode_display_surface(points, faces))
     scene["bodies"][0]["display_cell_m"] = 25.0
     result = _result(tmp_path, scene, PIECES, "pieces-result")
-    assert result["opened"] == [False, 72], result
+    assert result["opened"] == [True, 42], result
     assert result["label"] == "Hide pieces smaller than 8 model cells"
-    assert result["pickedBefore"] == "body:0"
-    assert result["hidden"] == [True, 36] and result["pickedAfter"] != "body:0", result
-    assert result["notes"] is True and result["shown"] == 72
+    assert result["pickedBefore"] != "body:0", result
+    assert result["shown"] == [False, 84] and result["pickedAfter"] == "body:0", result
+    assert result["notes"] is True and result["hidden"] == 42
