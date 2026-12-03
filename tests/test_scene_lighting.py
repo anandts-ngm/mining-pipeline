@@ -13,13 +13,19 @@ from mining_pipeline.core.datasets.scientific_scene import encode_display_surfac
 from mining_pipeline.products import color_ramps
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import SHELL_PALETTES, SHELL_POSITIONS, widest_colour
-from tests.helpers.browser import FIRST_DRAW, browser_result, require_browser
+from tests.helpers.browser import (
+    FIRST_DRAW,
+    browser_result,
+    require_browser,
+    require_node,
+    run_product_script,
+)
 from tests.helpers.scenes import _scene
 
 #: The largest CIEDE2000 between a shell's swatch and its face lit head-on, and for a categorical
 #: colour (a quantity without a palette position), as the page draws them from level to plan
-#: (scene_shading.ts). Measured: shells 1.12 in plan and 1.30 level, categorical orange 1.64,
-#: 0.7 on average; the light's own arithmetic gives 1.27 and 1.66, the rest is 8-bit rounding.
+#: (scene_shading.ts). Measured: shells 1.01 in plan and 1.32 level, categorical 1.54, 0.57 on
+#: average in plan and 0.76 level.
 SHELL_DELTA_E00 = 1.4
 CATEGORICAL_DELTA_E00 = 1.7
 #: The key light's direction in view space (scene_shading.ts), from the viewer's upper right.
@@ -71,7 +77,9 @@ def test_a_body_lit_head_on_shows_its_legend_colour(tmp_path, view):
     scene["drillholes"], scene["geology"] = [], []
     # The view turns the world into view space: in plan view (yaw 0, pitch 0) not at all; in a
     # level view looking north, a world normal (x, -z, y) faces view-space (x, y, z). Each quad
-    # faces the key light in the view it is measured in.
+    # faces the key light in the view it is measured in. Each is small enough (16 m across, 42 m
+    # apart) that none stands within the ambient occlusion's reach of another, which would darken
+    # it by design; this measures the light alone.
     light = KEY_LIGHT if view == "plan" else np.array([KEY_LIGHT[0], -KEY_LIGHT[2], KEY_LIGHT[1]])
     base, bodies, centres = scene["bodies"][0], [], []
     for k, (name, colour) in enumerate(colours.items()):
@@ -80,7 +88,7 @@ def test_a_body_lit_head_on_shows_its_legend_colour(tmp_path, view):
         centre = (across, up, 0.0) if view == "plan" else (across, 0.0, up)
         centres.append(centre)
         bodies.append({**base, "name": name, "quantity": None, "level": None, "colour": list(colour),
-                       **encode_display_surface(*_quad(centre, light))})  # fmt: skip
+                       **encode_display_surface(*_quad(centre, light, half=8.0))})  # fmt: skip
     scene["bodies"] = bodies
     pitch = 0 if view == "plan" else 1.5707
     checks = r"""
@@ -156,3 +164,95 @@ window.addEventListener('load',()=>setTimeout(()=>{
     result = browser_result(browser, tmp_path, page, "unlit-result")
     assert "error" not in result, result
     assert result["pixels"] == [[200, 60, 30], [200, 60, 30]], result
+
+
+def test_a_stair_of_faces_is_shaded_as_its_slope(tmp_path):
+    """A shell contoured on a model's cells is a stair of flat faces; its shading normals follow
+    the slope the stair approximates, not each tread and riser."""
+
+    node = require_node("smooth shading normals")
+    # A stair rising 1 m for every 2 m across (treads drawn in two 1 m faces), 6 m deep, wound so
+    # its faces look up and toward -x.
+    profile = [(0.0, 0.0)]
+    for _ in range(8):
+        x, z = profile[-1]
+        profile += [(x, z + 1), (x + 1, z + 1), (x + 2, z + 1)]
+    depth = 6
+    points = [(x, y, z) for x, z in profile for y in range(depth + 1)]
+    at = lambda j, y: j * (depth + 1) + y  # noqa: E731
+    faces = []
+    for j in range(len(profile) - 1):
+        for y in range(depth):
+            a, b, c, d = at(j, y), at(j + 1, y), at(j + 1, y + 1), at(j, y + 1)
+            faces += [[a, b, c], [a, c, d]]
+    checks = f"""
+const points={json.dumps(np.ravel(points).tolist())},faces={json.dumps(np.ravel(faces).tolist())};
+console.log(JSON.stringify([0,SceneShading.NORMAL_PASSES].map(passes=>Array.from(SceneShading.smoothNormals(points,faces,passes)))));
+"""
+    result = run_product_script(node, tmp_path, "viewer/scene_shading.js", checks)
+    raw, smoothed = (
+        np.reshape(n, (-1, 3)) for n in json.loads(result.stdout.strip().splitlines()[-1])
+    )
+    slope = np.array([-1.0, 0.0, 2.0]) / math.sqrt(5)
+    inner = [at(j, y) for j in range(4, len(profile) - 4) for y in range(2, depth - 1)]
+
+    def off_slope(normals):
+        return np.degrees(np.arccos(np.clip(normals[inner] @ slope, -1, 1))).max()
+
+    # A vertex in the middle of a tread takes the tread's normal alone, 27 degrees off the slope;
+    # smoothed over its neighbours every vertex lies within 10 degrees of it.
+    assert off_slope(raw) > 20
+    assert off_slope(smoothed) < 10
+    assert np.allclose(np.linalg.norm(smoothed, axis=1), 1, atol=1e-5)
+
+
+def _linear(value: float) -> float:
+    value /= 255
+    return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+
+def test_the_light_is_matte_and_soft(tmp_path):
+    """A face turned halfway between the key light and the eye, where a highlight would lie, is no
+    brighter than one lit head-on, and a face turned from the key keeps a good share of its light
+    instead of falling nearly black."""
+
+    browser = require_browser("matte, soft light")
+    scene = _scene()
+    scene["drillholes"], scene["geology"] = [], []
+    base = scene["bodies"][0]
+    # In plan view the view space is the world's, the eye straight above.
+    toward_eye = KEY_LIGHT + [0.0, 0.0, 1.0]
+    away = np.array([-0.8, -0.6, 0.4])
+    normals = {
+        "head-on": KEY_LIGHT,
+        "highlight": toward_eye / np.linalg.norm(toward_eye),
+        "turned away": away / np.linalg.norm(away),
+    }
+    assert float(np.dot(normals["turned away"], KEY_LIGHT)) < 0
+    centres = [(-60.0 + 60.0 * k, 0.0, 0.0) for k in range(len(normals))]
+    scene["bodies"] = [
+        {**base, "name": name, "quantity": None, "level": None, "colour": [0.6, 0.6, 0.6],
+         **encode_display_surface(*_quad(centre, normal, half=8.0))}
+        for (name, normal), centre in zip(normals.items(), centres, strict=True)
+    ]  # fmt: skip
+    checks = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={};
+ try {
+  showGround=showFloor=false;camera.orient(0,0);draw();
+  const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
+  result.pixels=__CENTRES__.map(([e,n,z])=>{const p=project(e,n,z),i=4*((canvas.height-1-Math.round(p.y))*canvas.width+Math.round(p.x));return data[i+1];});
+ }catch(e){result.error=String(e);}
+ const out=document.createElement('pre');out.id='matte-result';out.textContent=JSON.stringify(result);document.body.append(out);
+},100));
+""".replace("__CENTRES__", json.dumps(centres))
+    page = render_scene_html(scene).replace(FIRST_DRAW, checks + FIRST_DRAW)
+    result = browser_result(browser, tmp_path, page, "matte-result")
+    assert "error" not in result, result
+    head_on, highlight, turned_away = (_linear(value) for value in result["pixels"])
+    # A highlight of any strength would lift the face between the key and the eye above the face
+    # square to the key; without one it gets a little less of the key's light.
+    assert highlight <= head_on, result
+    # The face turned from the key is lit by the sky and ground alone: 0.38 of the head-on face's
+    # light (it was 0.2 under the harder light).
+    assert turned_away >= 0.3 * head_on, result

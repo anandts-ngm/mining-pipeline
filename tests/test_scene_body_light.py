@@ -1,5 +1,6 @@
 """Bodies in the 3-D view: magnetic shells in the field maps' anomaly colours, magnetisation
-amplitude striped, and a light with a highlight so a shell's shape reads from any side."""
+amplitude striped, and a matte light, without a highlight, so a shell reads as a solid and not
+as glazed plastic."""
 
 from __future__ import annotations
 
@@ -54,7 +55,8 @@ def test_magnetic_shells_take_the_field_maps_anomaly_end_and_stay_apart():
 
 def _sphere(radius: float, rings: int = 24, segments: int = 48) -> dict[str, str]:
     """A closed sphere as the scene stores a body's surface (base64 float32 vertices and uint32
-    faces): a real shell is curved, and only a curved surface turns some face to the highlight."""
+    faces): a real shell is curved, and only a curved surface turns some face to where a
+    highlight would lie."""
 
     theta = np.linspace(0.0, np.pi, rings + 1)
     phi = np.linspace(0.0, 2 * np.pi, segments, endpoint=False)
@@ -76,8 +78,8 @@ def _sphere(radius: float, rings: int = 24, segments: int = 48) -> dict[str, str
     }
 
 
-def test_a_striped_shell_and_the_highlight_show_in_the_rendered_body(tmp_path):
-    browser = require_browser("striped shells and the body highlight")
+def test_a_striped_shell_shows_in_the_rendered_body_without_a_highlight(tmp_path):
+    browser = require_browser("striped shells and the matte body")
     scene = _scene()
     scene["drillholes"] = []
     scene["geology"] = []
@@ -114,5 +116,6 @@ window.addEventListener('load',()=>setTimeout(()=>{
     assert result["body"] > 200, result
     # Stripes darken a share of the body's pixels, not all of them and not none.
     assert 0.15 * result["body"] < result["darker"] < 0.7 * result["body"], result
-    # The highlight lifts some pixels' green above what the colour and its light alone give.
-    assert result["highlight"] > 0, result
+    # No pixel's green rises above what the colour and its light alone give: a highlight, which
+    # whitens a face toward the light, would lift it where the sphere turns toward the key.
+    assert result["highlight"] == 0, result
