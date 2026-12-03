@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.core.datasets.values import finite_float
+from mining_pipeline.core.datasets.values import finite_float, optional_finite
 
 __all__ = [
     "CLASS_QUANTITIES",
@@ -17,6 +17,8 @@ __all__ = [
     "IP_DOI_FIELDS",
     "MODEL_VOLUMES",
     "QUANTITY_FIELDS",
+    "SENSITIVITY_FIELDS",
+    "above_sensitivity_floor",
     "doi_fields",
     "recorded_doi_level",
     "shell_model",
@@ -54,6 +56,34 @@ QUANTITY_FIELDS = {
     "chargeable_conductive": "chargeable_conductive_ratio",
     "chargeable_resistive": "chargeable_resistive_ratio",
 }
+
+
+#: The model field holding the sensitivity each shell's quantity was cut by at the floor its body
+#: manifest records (``display_cutoff.sensitivity_floor``): a magnetic model's own, the
+#: chargeability fit's for chargeability, the resistivity fit's for a conductor or a resistor. A
+#: chargeable class records no floor: its run drew it only where the chargeability fit's
+#: sensitivity reaches the floor (``volume_bodies.write_class_bodies``).
+SENSITIVITY_FIELDS = {
+    "susceptibility": "sensitivity",
+    "mvi_amplitude": "sensitivity",
+    "chargeability": "sensitivity",
+    "conductivity": "sensitivity_dc",
+    "resistivity": "sensitivity_dc",
+}
+
+
+def above_sensitivity_floor(shell: dict, cells) -> np.ndarray | None:
+    """Which of a model's cells (``cells``: its cell fields) reach the sensitivity floor the
+    shell's run cut the model at, or ``None`` where the shell records no floor or the model holds
+    no sensitivity for its quantity. The run blanked the cells below the floor before it
+    contoured the shell (``bodies.write_scope_bodies``), so whatever is drawn again from the
+    model for the shell leaves them out too, or it would reach ground the shell does not."""
+
+    floor = optional_finite(shell.get("sensitivity_floor"))
+    name = SENSITIVITY_FIELDS.get(str(shell.get("quantity") or "").casefold())
+    if floor is None or name is None or name not in cells:
+        return None
+    return np.asarray(cells[name], dtype=float) >= floor
 
 
 def recorded_doi_level(model: Path, quantity: str) -> float | None:

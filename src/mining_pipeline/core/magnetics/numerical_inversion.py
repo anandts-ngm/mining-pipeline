@@ -29,6 +29,7 @@ from mining_pipeline.core.magnetics.inversion_scopes import (
     GROUND_ELEVATION_NOTE,
     Scope,
     _terrain_values,
+    footprint_basis,
     inversion_scopes,
     posterior_withheld,
 )
@@ -688,6 +689,12 @@ def _scope_record(
         },
         "observed_field": "levelled_nt with the level of data_reference removed",
         "inversion_area": scope.area,
+        # The ground the scope's core, DOI, sensitivity floor and products are drawn within, so
+        # a view that contours its models again keeps to the same ground.
+        "footprint_wkt": (
+            None if scope.geometry is None or scope.geometry.is_empty else scope.geometry.wkt
+        ),
+        "footprint_basis": footprint_basis(scope),
         "inducing_field": {
             **prepared.get("field_metadata", {}),
             "amplitude_nt": float(prepared["amplitude"]),

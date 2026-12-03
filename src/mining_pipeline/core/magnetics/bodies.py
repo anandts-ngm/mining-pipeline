@@ -217,8 +217,43 @@ def constrained_fraction(grid, doi_grid, level: float, threshold: float) -> floa
     return doi_supported_fraction(np.asarray(doi_grid, dtype=float)[inside], threshold)
 
 
+def model_lattice_origin(centres, widths, cell: float) -> np.ndarray:
+    """The lower corner of a regular grid of ``cell`` metres that stands on a model's own cells,
+    moved down by whole cells until the grid holds every cell.
+
+    In an octree a cell of any size has its faces on whole multiples of that size from the
+    mesh's corner, so a cell ``cell`` metres wide, or that times a power of two, has its faces on
+    the faces of the grid when the grid starts at one of its corners; along each axis the
+    narrowest such cell sets the corner. A smaller cell is no guide: a 12.5 m cell can start
+    halfway along a 25 m one, and a 25 m grid laid from it would read every 25 m cell half a
+    cell off. A mesh with no such cell (a tensor mesh refined finer than the grid, or padded by
+    other steps) is laid from its narrowest cell, which lies where it is resolved.
+    """
+
+    centres = np.asarray(centres, dtype=float).reshape(-1, 3)
+    widths = np.asarray(widths, dtype=float).reshape(-1, 3)
+    cell = float(cell)
+    low = centres - widths / 2.0
+    doublings = np.log2(np.maximum(widths / cell, 1e-12))
+    on_grid = (doublings > -1e-6) & (np.abs(doublings - np.rint(doublings)) < 1e-6)
+    anchor = np.empty(3)
+    for axis in range(3):
+        pool = np.flatnonzero(on_grid[:, axis])
+        if not pool.size:
+            pool = np.arange(len(low))
+        anchor[axis] = low[pool[np.argmin(widths[pool, axis])], axis]
+    steps = np.ceil((anchor - low.min(axis=0)) / cell - 1e-6)
+    return anchor - np.maximum(steps, 0.0) * cell
+
+
 def build_regular_grid(centres, widths, values, *, cell: float, lattice=None):
     """Paint octree cells onto a regular (z, y, x) grid of ``cell`` metres; NaN where no cell.
+
+    The grid stands on the model's own cells (:func:`model_lattice_origin`): its cell faces
+    lie on the faces of the model's cells of its size, so it holds each of them as one of its
+    own cells and moves nothing. A grid laid on whole multiples of ``cell`` from the coordinate
+    origin would read each model cell up to half a cell from where it stands and move every
+    body drawn from it by as much.
 
     ``lattice`` is ``(origin, shape)`` from a grid already built, for painting a second
     quantity onto the same cells. Without it the extent is taken from the cells whose values
@@ -247,8 +282,8 @@ def build_regular_grid(centres, widths, values, *, cell: float, lattice=None):
             raise MagneticCampaignError("inversion model has no finite cells to contour")
         low = centres[finite] - widths[finite] / 2.0
         high = centres[finite] + widths[finite] / 2.0
-        origin = np.floor(low.min(axis=0) / cell) * cell
-        extent = np.ceil((high.max(axis=0) - origin) / cell).astype(int)
+        origin = model_lattice_origin(centres[finite], widths[finite], cell)
+        extent = np.ceil((high.max(axis=0) - origin) / cell - 1e-6).astype(int)
         nx, ny, nz = (int(max(1, value)) for value in extent)
     low = centres[finite] - widths[finite] / 2.0
     high = centres[finite] + widths[finite] / 2.0
@@ -1267,6 +1302,9 @@ def load_bodies(inversion_dir: Path) -> list[dict]:
             body["terrain_median_m"] = manifest.get("terrain_median_m")
             body["core_depth_m"] = manifest.get("core_depth_m")
             body["footprint_wkt"] = manifest.get("footprint_wkt")
+            body["sensitivity_floor"] = (
+                (manifest.get("display_cutoff") or {}).get("sensitivity_floor") or {}
+            ).get(body["quantity"])
             body["path"] = manifest_path.parent / body["ply"]
             body["field_nt"] = (manifest.get("inducing_field") or {}).get("amplitude_nt")
             body["render_method"] = manifest.get("surface_method")

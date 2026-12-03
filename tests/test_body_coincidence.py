@@ -18,9 +18,10 @@ TOP = ORIGIN[2] + SHAPE[2] * CELL
 MAGNETIC = ((4, 8), (4, 8), (6, 9))
 
 
-def _bodies(tmp_path: Path, chargeable_block):
+def _bodies(tmp_path: Path, chargeable_block, shift: float = 0.0):
     """The magnetic run's bodies and the joint IP run's chargeable bodies, as the view reads
-    them through the body inventory."""
+    them through the body inventory; the IP model's cells ``shift`` metres east of the magnetic
+    model's."""
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
     from mining_pipeline.core.interpretation.body_coincidence import (
@@ -37,7 +38,8 @@ def _bodies(tmp_path: Path, chargeable_block):
         item for item in inventory.magnetic_models(scope, paths, record) if item.tag == "SCALAR"
     ]
     painted = PaintedModel("mag: B01", model, inventory.volume_inventory(model, variants=False))
-    ip = joint_ip_run(tmp_path / "ip", ORIGIN, chargeable_block, epsg=EPSG)
+    shifted = (ORIGIN[0] + shift, ORIGIN[1], ORIGIN[2])
+    ip = joint_ip_run(tmp_path / "ip", shifted, chargeable_block, epsg=EPSG)
     folder = ip / "inversion" / "IP_3D"
     record = json.loads((folder / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
     (fit,) = inventory.ip_volume_models(folder / "IP_3D_Chargeability_Model_v01.vtu", record)
@@ -76,6 +78,31 @@ def test_a_magnetic_and_a_chargeable_body_coincide_in_the_cells_both_hold(tmp_pa
     assert cell == CELL and int(np.count_nonzero(grid >= 1.0)) == 40
     # The field's lower corner lies on the shared lattice, two cells beyond the coincidence.
     assert origin[0] == pytest.approx(ORIGIN[0] + 5 * CELL)
+
+
+@pytest.mark.parametrize(("shift", "cells", "west"), [(10.0, 40, 5), (15.0, 20, 6)])
+def test_bodies_of_offset_meshes_are_compared_on_the_magnetic_models_cells(
+    tmp_path, shift, cells, west
+):
+    """Each model is painted on its own cells, so an IP mesh offset from the magnetic one keeps
+    its offset. The overlap is counted on the magnetic cells, each holding the chargeability
+    read at its centre: 10 m east, the IP block still holds the centres of the magnetic block's
+    two eastern columns (40 cells); 15 m east, only of the last (20 cells). The field is drawn on
+    the magnetic lattice, which is the magnetic model's own."""
+
+    from mining_pipeline.core.interpretation.body_coincidence import coincidences
+
+    magnetic, chargeable = _bodies(tmp_path, ((7, 11), (4, 8), (6, 9)), shift)
+    (found,) = coincidences(magnetic, chargeable)
+    facts = found.facts(lambda e, n: np.full(np.shape(e), TOP))
+    assert facts["cells"] == cells and facts["inside_both_doi_share"] == pytest.approx(1.0)
+    grid, origin, cell = found.field()
+    assert int(np.count_nonzero(grid >= 1.0)) == cells
+    assert origin[0] == pytest.approx(ORIGIN[0] + west * CELL)
+    # The chargeable body keeps its own ground: its cells' centres are the IP model's.
+    (charged,) = chargeable
+    corner = charged.painted.anchor + charged.index.min(axis=0) * CELL
+    assert corner[0] == pytest.approx(ORIGIN[0] + shift + 7 * CELL)
 
 
 def test_bodies_apart_or_touching_by_a_speck_make_no_coincidence(tmp_path):

@@ -143,14 +143,19 @@ def _plan_overlap(left, right) -> bool:
 def _nearest_gap(magnetic, chargeable) -> float | None:
     """The least distance between the faces of a magnetic and a chargeable body's cells, taken
     over each magnetic cell and the chargeable cell whose centre lies nearest it: zero where
-    cells of the two touch at a face, an edge or a corner without either holding the other's."""
+    cells of the two touch at a face, an edge or a corner without either holding the other's.
+    The chargeable cells are counted on the magnetic model's lattice, as their coincidences are
+    (``body_coincidence.reframed``)."""
 
     from scipy.spatial import KDTree
+
+    from mining_pipeline.core.interpretation.body_coincidence import reframed
 
     if not magnetic or not chargeable:
         return None
     cell = magnetic[0].painted.cell
-    charged = np.vstack([body.index for body in chargeable])
+    anchor = magnetic[0].painted.anchor
+    charged = np.vstack([reframed(body, anchor) for body in chargeable])
     own = np.vstack([body.index for body in magnetic])
     _, nearest = KDTree(charged).query(own, k=1)
     apart = np.maximum(np.abs(own - charged[nearest]) - 1, 0) * cell

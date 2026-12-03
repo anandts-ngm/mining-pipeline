@@ -390,6 +390,22 @@ def test_a_variant_that_removes_a_body_keeps_none_of_it(tmp_path):
     assert not doi["present"] and doi["base_cells_kept_share"] == 0.0
 
 
+def test_a_bodys_plan_footprint_is_drawn_around_its_own_cells():
+    """A body's cells stand on its model's own lattice, here 7.3 m east and 13.9 m north of
+    whole multiples of the cell, and its plan footprint is drawn around them: an L of four
+    columns, one column held at two depths, whose outline starts at the cells' own corner. Laid
+    on whole multiples of the cell, it moved by up to half a cell."""
+
+    cell = 25.0
+    corner = np.array([683_007.3, 5_452_013.9, 600.0])
+    columns = np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0], [2, 1, 0], [2, 1, 1]])
+    footprint = inventory.plan_footprint(corner + (columns + 0.5) * cell, cell)
+    assert footprint.area == pytest.approx(4 * cell**2)
+    assert footprint.bounds == pytest.approx(
+        (corner[0], corner[1], corner[0] + 3 * cell, corner[1] + 2 * cell)
+    )
+
+
 def test_the_base_bodies_alone_are_the_bodies_of_the_full_inventory(tmp_path):
     from mining_pipeline.core.interpretation.deposit_sources import body_target
 
