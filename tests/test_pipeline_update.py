@@ -221,6 +221,31 @@ def test_a_new_run_of_a_series_rebinds_the_steps_that_read_an_earlier_one(licenc
     assert written["inputs"]["satellite_run"] == (newer / "phases" / "02").as_posix()
 
 
+def test_a_run_from_a_copied_invocation_replaces_the_series_it_is_paired_with(licence):
+    copy = licence.work / "elsewhere" / "literal_copy.json"
+    copy.parent.mkdir()
+    shutil.copyfile(licence.literal, copy)
+    run_under(
+        licence.monkeypatch, licence.config, licence.work / "roots" / "external", copy, "ext-c1"
+    )
+    newer = licence.external_root / "ext-c1"
+    with pytest.raises(ValueError, match="no step of the pipeline read a run of the series"):
+        licence.plan([str(newer)])
+    with pytest.raises(ValueError, match="names two run folders"):
+        licence.plan([f"{newer}={licence.work}"])
+
+    plan = licence.plan([f"{newer}={licence.external}"])
+
+    assert plan.affected == {
+        "package": "read ext-r1, which ext-c1 replaces",
+        "view": "reads step package",
+    }
+    package = next(step for step in plan.chain.steps if step.name == "package")
+    assert package.rebind == {licence.external.as_posix(): newer.as_posix()}
+    superseded = {item["run"]: item["by"] for item in plan.record["replaced"]}
+    assert superseded[licence.external.as_posix()] == {"run": newer.as_posix()}
+
+
 def test_a_raw_input_reaches_the_steps_whose_runs_read_a_file_under_it(licence):
     plan = licence.plan([str(licence.raw.parent)])
 

@@ -100,7 +100,8 @@ def update(
         None,
         "--changed",
         help="What changed, repeated: a step of the graph, a sealed run folder, a chain file "
-        "whose steps all sealed their runs, or a raw input file or folder.",
+        "whose steps all sealed their runs, a raw input file or folder, or <new run>=<earlier "
+        "run> for a run made from another invocation that replaces the earlier run's series.",
     ),
     reuse: list[str] | None = typer.Option(
         None, "--reuse", help="A step to keep at its sealed run though a change reaches it."

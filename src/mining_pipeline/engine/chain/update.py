@@ -5,8 +5,10 @@ inversion rerun outside the graph, or every run of a chain that has run) or a ra
 folder (a delivery filed in the archive). What each step's last run read is taken from its
 manifest: every file its input snapshot bound, and so every run folder and raw file. Runs are
 one series when they share a producer: their runs root, operation and invocation file. A new run
-replaces the runs of its series that steps read; a raw input reaches the steps whose last run
-read a file under it; and a step that reads any run of a rerun step's series is rerun after it.
+replaces the runs of its series that steps read, and a run named as ``<new run>=<earlier run>``
+those of the earlier run's series, for a rerun made from a copy of the invocation; a raw input
+reaches the steps whose last run read a file under it; and a step that reads any run of a rerun
+step's series is rerun after it.
 
 Each rerun step reads the steps rerun before it through ``{"step": ...}`` references and every
 other step through the run the graph holds for it. A run folder its invocation or native
@@ -226,6 +228,41 @@ def _chain_runs(path: Path) -> list[RunFolder]:
     return found
 
 
+def _run_folder(path: Path) -> RunFolder:
+    return RunFolder(Path(os.path.abspath(path)).parent, path.name)
+
+
+def _sealed_producer(run: RunFolder, runs: _Runs, role: str) -> Producer:
+    manifest = runs.manifest(run)
+    if manifest is None or not succeeded(manifest):
+        raise ValueError(f"the {role} run {run.run_id} in {run.runs_root} is not sealed")
+    producer = runs.producer(run)
+    if producer is None:
+        raise ValueError(
+            f"the {role} run {run.run_id} records no operation and invocation, so the runs it "
+            "replaces cannot be told"
+        )
+    return producer
+
+
+def _paired_runs(token: str, runs: _Runs) -> tuple[Producer, RunFolder]:
+    """The series ``<new run>=<earlier run>`` names and its new run: a run made from another
+    invocation (a copy run elsewhere, say) taking the place of the earlier run's series."""
+
+    new_text, _, old_text = token.partition("=")
+    new, old = Path(new_text), Path(old_text)
+    if not (is_run_folder(new) and is_run_folder(old)):
+        raise ValueError(f"{token}: <new run>=<earlier run> names two run folders")
+    run = _run_folder(new)
+    made = _sealed_producer(run, runs, "changed")
+    replaced = _sealed_producer(_run_folder(old), runs, "earlier")
+    if made.workflow != replaced.workflow:
+        raise ValueError(
+            f"{token}: a run of {made.workflow} cannot replace a run of {replaced.workflow}"
+        )
+    return replaced, run
+
+
 def _resolve_changes(tokens: Sequence[str], steps: dict[str, _Step], runs: _Runs) -> _Changes:
     changes = _Changes()
     for token in tokens:
@@ -236,9 +273,13 @@ def _resolve_changes(tokens: Sequence[str], steps: dict[str, _Step], runs: _Runs
         if path.suffix.casefold() == ".json" and path.is_file():
             found = _chain_runs(path)
         elif is_run_folder(path):
-            found = [RunFolder(Path(os.path.abspath(path)).parent, path.name)]
+            found = [_run_folder(path)]
         elif path.exists():
             changes.inputs.append(Path(os.path.abspath(path)))
+            continue
+        elif "=" in token:
+            producer, run = _paired_runs(token, runs)
+            changes.runs[producer] = run
             continue
         else:
             raise ValueError(
@@ -246,16 +287,7 @@ def _resolve_changes(tokens: Sequence[str], steps: dict[str, _Step], runs: _Runs
                 f"that exists; the steps are {', '.join(steps)}"
             )
         for run in found:
-            manifest = runs.manifest(run)
-            if manifest is None or not succeeded(manifest):
-                raise ValueError(f"the changed run {run.run_id} in {run.runs_root} is not sealed")
-            producer = runs.producer(run)
-            if producer is None:
-                raise ValueError(
-                    f"the changed run {run.run_id} records no operation and invocation, so the "
-                    "runs it replaces cannot be told"
-                )
-            changes.runs[producer] = run
+            changes.runs[_sealed_producer(run, runs, "changed")] = run
     return changes
 
 
@@ -395,7 +427,14 @@ class _Binding:
         if isinstance(value, StepRun):
             return self.steps[value.step].producer
         run = self.runs.named(value)
-        return self.runs.producer(run) if run is not None else None
+        if run is None:
+            return None
+        # A new run paired with an earlier one stands for the earlier run's series.
+        key = comparison_key(str(run.path))
+        for producer, new in self.external.items():
+            if comparison_key(str(new.path)) == key:
+                return producer
+        return self.runs.producer(run)
 
     def named_runs(self, step: GraphStep) -> set[RunFolder]:
         """The run folders the step's invocation, with its chain inputs, and its native
