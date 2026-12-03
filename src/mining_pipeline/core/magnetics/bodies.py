@@ -437,39 +437,36 @@ def refine_grid(
     between cells instead of cutting each cell corner. Every centre is itself a sample, so a
     cell keeps its own value. Sampled only between the centres a lone cell loses to its
     neighbours: twice as fine, its eight nearest samples each take 27/64 of it, and a cell at
-    twice a level falls below it. A sample is blank only where every cell it is interpolated
-    from is blank, so a surface closes at the face of the last cell it wraps. Each blank cell
-    first takes its nearest value, so the interpolation beside a blank stretch is not dragged
-    towards a fill value.
-    """
+    twice a level falls below it.
 
-    from scipy import ndimage
+    A sample is read only from those of its cells that hold a value, each keeping its share of
+    the interpolation and the shares scaled to sum to one, and is blank only where all of them
+    are blank. So a sample beside blank cells (below a sensitivity floor, outside a footprint,
+    above the ground) is neither dragged towards a fill value nor lent a value from beyond them,
+    and a surface closes at the face of the last cell it wraps: the samples on the face between
+    a cell and a blank one take that cell's value, so a level the cell does not reach is not
+    reached there either.
+    """
 
     finite = np.isfinite(grid)
     if refine <= 1 or not finite.any():
         return grid, tuple(float(value) for value in origin), cell
-    if not finite.all():
-        nearest = ndimage.distance_transform_edt(
-            ~finite, return_distances=False, return_indices=True
-        )
-        grid = grid[tuple(nearest)]
-    fine, kept = grid, finite
+    total = np.where(finite, grid, 0.0)
+    weight = finite.astype(float)
     for axis, size in enumerate(grid.shape):
         sample = np.arange((size - 1) * refine + 1)
         below, above = sample // refine, -(-sample // refine)
         share = ((sample % refine) / refine).reshape(
             [-1 if other == axis else 1 for other in range(grid.ndim)]
         )
-        fine = np.take(fine, below, axis=axis) * (1.0 - share) + np.take(fine, above, axis) * share
-        kept = np.take(kept, below, axis=axis) | np.take(kept, above, axis=axis)
+        total = np.take(total, below, axis) * (1.0 - share) + np.take(total, above, axis) * share
+        weight = np.take(weight, below, axis) * (1.0 - share) + np.take(weight, above, axis) * share
+    with np.errstate(divide="ignore", invalid="ignore"):
+        fine = np.where(weight > 0.0, total / weight, np.nan)
     # The first sample is the first cell's centre, so the finer grid starts short of the grid's
     # corner by the difference of their half cells.
     shift = (cell - cell / refine) / 2.0
-    return (
-        np.where(kept, fine, np.nan),
-        tuple(float(value) + shift for value in origin),
-        cell / refine,
-    )
+    return fine, tuple(float(value) + shift for value in origin), cell / refine
 
 
 def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float, *, smooth: bool = True):

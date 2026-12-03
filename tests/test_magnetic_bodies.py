@@ -210,6 +210,31 @@ def test_body_and_footprint_preserve_analytical_sphere_centre():
     assert bodies.refine_grid(lone, (0.0, 0.0, 0.0), cell, 2)[0][4, 4, 4] == 1.0
 
 
+def test_a_blank_cell_lends_no_value_to_the_finer_samples_beside_it():
+    # Cells blanked inside a model (below its sensitivity floor, outside its footprint) sit
+    # beside cells of every value. A sample of the finer grid is read only from the cells around
+    # it that hold a value, so it never rises above the greatest of them: the surface of a level
+    # never wraps ground between a cell below the level and a blank one, as the shell contoured
+    # on the cells does not.
+    rng = np.random.default_rng(7)
+    grid = rng.uniform(0.0, 1.0, (6, 7, 8))
+    grid[rng.uniform(size=grid.shape) < 0.35] = np.nan
+    fine = bodies.refine_grid(grid, (0.0, 0.0, 0.0), CELL, 2)[0]
+    padded = np.pad(grid, ((0, 1), (0, 1), (0, 1)), constant_values=np.nan)
+    for index in np.ndindex(fine.shape):
+        sources = padded[tuple(slice(i // 2, i // 2 + 1 + i % 2) for i in index)]
+        held = sources[np.isfinite(sources)]
+        if not held.size:
+            assert np.isnan(fine[index])
+        else:
+            assert held.min() - 1e-12 <= fine[index] <= held.max() + 1e-12
+    # A face sample between a cell and a blank one takes the cell's own value.
+    faces = fine[::2, ::2, 1::2]
+    left, right = grid[:, :, :-1], grid[:, :, 1:]
+    beside = np.isfinite(left) & np.isnan(right)
+    np.testing.assert_array_equal(faces[beside], left[beside])
+
+
 def test_resampling_uses_cell_containment_not_input_order():
     # An octree origin need not be an integer multiple of the requested display spacing.
     axis = np.arange(10.0, 130.0, CELL) + 3.0
