@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from shapely.geometry import box
 
-from mining_pipeline.core.remote_sensing import aster_spectral
+from mining_pipeline.core.remote_sensing import aster_contracts, aster_spectral
 from tests.helpers.rasters import write_raster as _write_test_raster
 
 
@@ -142,7 +142,7 @@ def test_support_adapter_preserves_method_outputs_and_detects_stale_cache(
         )
 
     monkeypatch.setattr(aster_spectral, "process_scene", process)
-    monkeypatch.setattr(aster_spectral, "verify_scientific_contracts", lambda *args: None)
+    monkeypatch.setattr(aster_contracts, "verify_scientific_contracts", lambda *args: None)
     output = tmp_path / "support"
     first = aster_support.process_support_scene(
         source,

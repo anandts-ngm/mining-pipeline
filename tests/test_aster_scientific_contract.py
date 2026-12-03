@@ -17,7 +17,7 @@ from mining_pipeline.core.datasets.scientific_contract import (
     ScientificDatasetContract,
     ScientificPrerequisiteError,
 )
-from mining_pipeline.core.remote_sensing import aster_spectral, aster_support
+from mining_pipeline.core.remote_sensing import aster_contracts, aster_spectral, aster_support
 from tests.helpers.aster import spectral_scene as _spectral_scene_fixture
 from tests.helpers.rasters import write_raster
 
@@ -216,10 +216,10 @@ def test_corrected_tir_contract_preserves_original_band_locators_and_provider_ma
         ]
         == "not_applied"
     )
-    aster_spectral.verify_scientific_contracts(output, scene)
+    aster_contracts.verify_scientific_contracts(output, scene)
     (output / "ASTER_B10_Surface_Emissivity.tif").write_bytes(b"tampered")
     with pytest.raises(ValueError, match="payload integrity"):
-        aster_spectral.verify_scientific_contracts(output, scene)
+        aster_contracts.verify_scientific_contracts(output, scene)
 
 
 def test_post_march_2008_source_contract_excludes_invalid_swir_capabilities(
@@ -306,7 +306,7 @@ def test_resealed_legacy_product_without_spectral_declaration_is_rejected(spectr
     product["scientific_contract"] = contract.model_dump(mode="json")
     product["scientific_contract_sha256"] = contract.fingerprint()
     with pytest.raises(ScientificPrerequisiteError, match="spectral"):
-        aster_spectral.verify_scientific_contracts(output, scene)
+        aster_contracts.verify_scientific_contracts(output, scene)
 
 
 def test_support_regenerates_a_legacy_generation_without_canonical_sources(
@@ -345,7 +345,7 @@ def test_index_calculation_requires_shared_declaration_before_evaluating(
     spectral_scene, tmp_path, monkeypatch
 ):
     source, geometry = spectral_scene
-    publish = aster_spectral._publish_scientific_contracts
+    publish = aster_contracts.publish_scientific_contracts
 
     def missing_declaration(*args, **kwargs):
         result = publish(*args, **kwargs)
@@ -356,7 +356,7 @@ def test_index_calculation_requires_shared_declaration_before_evaluating(
             contract["provenance"]["parameters_json"] = json.dumps(parameters)
         return result
 
-    monkeypatch.setattr(aster_spectral, "_publish_scientific_contracts", missing_declaration)
+    monkeypatch.setattr(aster_contracts, "publish_scientific_contracts", missing_declaration)
     monkeypatch.setattr(
         aster_spectral.gpu,
         "compute_spectral_indices",

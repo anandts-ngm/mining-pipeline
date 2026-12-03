@@ -22,6 +22,7 @@ from mining_pipeline.core.datasets.run_artifacts import (
     require_regular_file_under,
 )
 from mining_pipeline.core.remote_sensing import (
+    aster_contracts,
     aster_products,
     aster_spectral,
     gpu,
@@ -112,7 +113,7 @@ def _load(
         raise ValueError(
             "Legacy ASTER products require regeneration through the canonical spectral adapter"
         )
-    aster_spectral.verify_scientific_contracts(output, metadata["scene"])
+    aster_contracts.verify_scientific_contracts(output, metadata["scene"])
     return AsterSupportResult(
         tuple(output / item["path"] for item in metadata["products"]),
         output / metadata["polygon_path"],

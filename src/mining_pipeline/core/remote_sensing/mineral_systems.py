@@ -462,7 +462,7 @@ def geology_products(run: Path) -> list[Product]:
     reflectance reprojected by nearest neighbour, and the thermal indices at-sensor radiance."""
 
     from mining_pipeline.core.datasets.fingerprints import sha256_file
-    from mining_pipeline.core.remote_sensing.aster_spectral import verify_scientific_contracts
+    from mining_pipeline.core.remote_sensing.aster_contracts import verify_scientific_contracts
 
     out = []
     for record_path in sorted(Path(run).glob("*/spectral/ASTER_Processing.json")):

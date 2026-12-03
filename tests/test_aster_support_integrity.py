@@ -9,7 +9,7 @@ import pytest
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
-from mining_pipeline.core.remote_sensing import aster_spectral, aster_support
+from mining_pipeline.core.remote_sensing import aster_contracts, aster_spectral, aster_support
 from tests.helpers.rasters import write_raster as _write_test_raster
 
 
@@ -37,7 +37,7 @@ def scene(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(aster_spectral, "process_scene", process)
-    monkeypatch.setattr(aster_spectral, "verify_scientific_contracts", lambda *args: None)
+    monkeypatch.setattr(aster_contracts, "verify_scientific_contracts", lambda *args: None)
     source = tmp_path / "source.hdf"
     source.write_bytes(b"observation")
     aoi = gpd.GeoDataFrame(geometry=[box(600000, 5099820, 600180, 5100000)], crs="EPSG:32649")  # ty: ignore[no-matching-overload]

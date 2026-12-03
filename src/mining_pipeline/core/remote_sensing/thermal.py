@@ -17,7 +17,7 @@ from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.scientific_contract import UncertaintyDeclaration
 from mining_pipeline.core.remote_sensing import area as satellite_area
 from mining_pipeline.core.remote_sensing import satellite_common
-from mining_pipeline.core.remote_sensing.aster_spectral import (
+from mining_pipeline.core.remote_sensing.aster_bands import (
     WAVELENGTH_RANGES_UM,
     WAVELENGTH_REFERENCE,
 )
