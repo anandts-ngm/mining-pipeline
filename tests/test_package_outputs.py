@@ -105,67 +105,71 @@ def test_the_methods_and_sources_sheets_name_every_run_and_where_its_data_came_f
     runs = [
         RunRecord(
             "assays-r1", "assays.process", "2026-11-03T01:00:00", "0.8.1", "f", "As reported."
-        )
+        ),
+        RunRecord("package-r1", "geochemistry.package", "2026-11-04T01:00:00", "0.8.1", "f"),
     ]
     files = [
         SourceFile(
-            f"C:/INPUTS/lic/geochem/batch{i}/UB{i}.csv", f"{i:064x}", 1000, "native_source",
-            "assays-r1", archive_path=f"lic/geochem/batch{i}/UB{i}.csv",
+            f"C:/INPUTS/lic/1. Acquisition/3. Geochemistry/3.1 Assays/batch{i}/UB{i}.csv", f"{i:064x}", 250_000,
+            "native_source", "assays-r1",
+            archive_path=f"lic/1. Acquisition/3. Geochemistry/3.1 Assays/batch{i}/UB{i}.csv",
             drive_path=f"3. Geochemistry/batch{i}/UB{i}.csv", drive_file_id=f"1Id{i:010d}",
         )
         for i in range(package_outputs.SOURCE_ROWS + 3)
     ]  # fmt: skip
-    files.append(SourceFile("C:/elsewhere/spec.json", "f" * 64, 10, "native_spec", "assays-r1"))
+    files += [
+        SourceFile(
+            "C:/INPUTS/lic/1. Acquisition/1. Framework/1.3 Boundary/licence.gpkg", "e" * 64, 1_000_000,
+            "native_source", "assays-r1", archive_path="lic/1. Acquisition/1. Framework/1.3 Boundary/licence.gpkg",
+        ),
+        SourceFile("C:/elsewhere/spec.json", "f" * 64, 10, "native_spec", "assays-r1"),
+    ]  # fmt: skip
     sheets = package_outputs.provenance_sheets(
         "Test", statements=["Drawn as the runs wrote it."], runs=runs, files=files, epsg=32649,
         terrain=None, sources_name="Test_Sources.csv",
     )  # fmt: skip
-    # One data folder a row: more folders than a sheet holds continue on a second sheet.
-    assert [sheet.name for sheet in sheets] == ["Methods", "Sources", "Sources_2"]
-    texts = []
-    for sheet in sheets:
-        figure = sheet.draw()
-        texts.append(" ".join(text.get_text() for text in figure.texts))
-    assert "As reported." in texts[0] and "EPSG:32649" in texts[0]
-    assert "3. Geochemistry/batch0 (1 file link)" in texts[1] and "Test_Sources.csv" in texts[1]
-    assert "elsewhere/spec.json" in texts[1] + texts[2] and "run settings" in texts[1] + texts[2]
+    # However many files the runs read, the Sources sheet lists the runs, one a row.
+    assert [sheet.name for sheet in sheets] == ["Methods", "Sources"]
+    methods, sources = (
+        " ".join(text.get_text() for text in sheet.draw().texts) for sheet in sheets
+    )
+    assert "As reported." in methods and "EPSG:32649" in methods
+    archive = package_outputs.SOURCE_ROWS + 4
+    assert f"assays-r1 assays.process 2026-11-03 {archive}" in sources
+    assert f"{(archive - 1) * 0.25 + 1:.1f} 1 3. Geochemistry; 1. Framework" in sources
+    assert "package-r1 geochemistry.package 2026-11-04 - - - -" in sources
+    assert "Test_Sources.csv" in sources and "UB0.csv" not in sources
 
 
 def test_a_long_lineage_continues_on_further_sheets_and_never_runs_into_the_notes():
     runs = [
         RunRecord(f"run-{i:02d}", "assays.process", "2026-11-03T01:00:00", "0.8.1", "f", "")
-        for i in range(12)
+        for i in range(package_outputs.SOURCE_ROWS + 5)
     ]
     files = [
         SourceFile(
             f"C:/INPUTS/lic/data/folder{i:02d}/a.csv", f"{i:064x}", 10, "native_source",
-            "run-00", archive_path=f"lic/data/folder{i:02d}/a.csv",
+            f"run-{i:02d}", archive_path=f"lic/data/folder{i:02d}/a.csv",
         )
-        for i in range(34)
+        for i in range(len(runs))
     ]  # fmt: skip
-    files += [
-        SourceFile(f"C:/elsewhere/config{i:02d}.json", "f" * 64, 10, "native_spec", "run-01")
-        for i in range(20)
-    ]
     sheets = package_outputs.provenance_sheets(
         "Test", statements=["Drawn."], runs=runs, files=files, epsg=32649, terrain=None,
         sources_name="Test_Sources.csv",
     )  # fmt: skip
-    tokens = (
-        [f"run-{i:02d}" for i in range(12)]
-        + [f"folder{i:02d}" for i in range(34)]
-        + [f"config{i:02d}.json" for i in range(20)]
-    )
+    tokens = [run.run_id for run in runs]
     seen = []
-    lowest = package_outputs.SOURCE_FLOOR - package_outputs._line(6.8)
-    for sheet in sheets[1:]:
+    lowest = package_outputs.SOURCE_FLOOR - package_outputs._line(package_outputs.SOURCE_SIZE)
+    sources = [sheet for sheet in sheets if sheet.name.startswith("Sources")]
+    for sheet in sources:
         for text in sheet.draw().texts:
             found = [token for token in tokens if token in text.get_text()]
             if found:
                 seen += found
                 assert text.get_position()[1] >= lowest, (sheet.name, text.get_text())
-    # Every row is set once, and they need more than one sheet.
-    assert sorted(seen) == sorted(tokens) and len(sheets) > 2
+    # Every run is set once, and more runs than a sheet holds continue on a second sheet.
+    assert sorted(seen) == sorted(tokens)
+    assert [sheet.name for sheet in sources] == ["Sources", "Sources_2"]
 
 
 def test_a_long_lineage_continues_the_methods_on_further_sheets_and_cuts_no_run():
@@ -256,7 +260,7 @@ def test_a_project_lists_rasters_in_their_groups_in_the_order_given(tmp_path):
     assert alone["project"].is_file()
 
 
-def test_sources_never_name_a_persons_folder_and_name_a_drive_trees_top(tmp_path, monkeypatch):
+def test_sources_never_name_a_persons_folder(tmp_path, monkeypatch):
     from pathlib import Path
 
     checkout = tmp_path / "home" / "someone" / "elsewhere" / "repo-copy"
@@ -269,11 +273,6 @@ def test_sources_never_name_a_persons_folder_and_name_a_drive_trees_top(tmp_path
     )
     cache = tmp_path / "home" / "someone" / "AppData" / "tool" / "x.exe"
     assert package_outputs._shown(str(cache)) == "~/AppData/tool/x.exe"
-    top = SourceFile(
-        "C:/INPUTS/lic/collars.csv", "a" * 64, 1, "native_source", "r1",
-        archive_path="lic/collars.csv", drive_tree=r"Licence\Drilling", drive_path="collars.csv",
-    )  # fmt: skip
-    assert package_outputs._drive_folder(top) == "Drilling"
 
 
 def test_a_table_cell_never_runs_into_the_next_column():

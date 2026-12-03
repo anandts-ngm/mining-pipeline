@@ -79,6 +79,21 @@ def test_the_lineage_follows_each_run_back_to_the_files_outside_any_run(tmp_path
     ]
 
 
+def test_an_earlier_runs_checkpoints_a_run_resumed_from_are_working_state_not_sources(tmp_path):
+    # An IP run resumes from the .ip_cache checkpoints of an earlier run that never sealed; they
+    # are intermediate numbers from the same raw data the run lists, not sources of their own.
+    raw = tmp_path / "INPUTS" / "licence" / "ip" / "AJ-1-L1.bin"
+    cache = tmp_path / "work" / "checkpoints" / "ip-r1" / ".ip_cache" / "AJ_1_L1" / "fit.npz"
+    resumed = _run(
+        tmp_path / "work",
+        "ip-r2",
+        [_entry(raw, SHA_A), _entry(cache, SHA_B, key="previous_delivery")],
+    )
+    runs, files = lineage([resumed])
+    assert [run.run_id for run in runs] == ["ip-r2"]
+    assert [Path(f.path).name for f in files] == ["AJ-1-L1.bin"]
+
+
 def test_each_file_takes_its_drive_origin_by_its_bytes_or_its_archive_path(tmp_path):
     licence = tmp_path / "INPUTS" / "licence"
     governance = licence / "0. Governance"

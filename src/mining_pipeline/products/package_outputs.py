@@ -79,10 +79,9 @@ BACKGROUND = "Background"
 #: features are named at every scale.
 DETAIL_LABEL_SCALE = 5_000
 AREA_LABEL_SCALE = 50_000
-#: The Sources sheet's three tables in the order they are set: font size and the gap below.
-SOURCE_TABLES = (("runs", 6.8, 0.025), ("folders", 6.0, 0.025), ("others", 6.2, 0.02))
-#: Where the tables start on a Sources sheet, and how low they may reach above its notes.
-SOURCE_TOP, SOURCE_FLOOR = 0.86, 0.16
+#: The font size of the Sources sheet's table, where the table starts and how low it may reach
+#: above the sheet's notes.
+SOURCE_SIZE, SOURCE_TOP, SOURCE_FLOOR = 6.8, 0.86, 0.16
 
 
 def _line(size: float) -> float:
@@ -91,8 +90,13 @@ def _line(size: float) -> float:
     return size * 1.45 / (map_sheets.SHEET_SIZE_IN[1] * 72)
 
 
-#: Data-folder rows that fill a Sources sheet on their own.
-SOURCE_ROWS = int((SOURCE_TOP - SOURCE_FLOOR - 1.4 * _line(6.0) - 0.025) / _line(6.0))
+#: The runs one Sources sheet lists; a longer lineage continues on further sheets.
+SOURCE_ROWS = int((SOURCE_TOP - SOURCE_FLOOR - 1.4 * _line(SOURCE_SIZE)) / _line(SOURCE_SIZE))
+#: How deep below a licence's archive root the Sources sheet names the folders a run read (the
+#: archive's sections, ``1. Geological Data Acquisition/5. Geophysics``, of which it shows the
+#: last), and how many it names before counting the rest. The folders below a section are years,
+#: contractors and batches, which the Sources CSV gives file by file.
+SOURCE_FOLDER_DEPTH, SOURCE_FOLDERS_NAMED = 2, 3
 #: Software named on the Methods sheet, as installed.
 SOFTWARE = ("mining-pipeline", "numpy", "pandas", "geopandas", "matplotlib", "rasterio", "pyproj")
 
@@ -253,13 +257,11 @@ def provenance_sheets(
         for index, part in enumerate(parts, start=1)
     ]
     pages = _source_pages(runs, files)
-    for index, (run_rows, folder_rows, other_rows) in enumerate(pages, start=1):
+    for index, rows in enumerate(pages, start=1):
         sheets.append(
             sheet_package.Sheet(
                 "Sources" if index == 1 else f"Sources_{index}",
-                lambda r=run_rows, f=folder_rows, o=other_rows, i=index: _sources_sheet(
-                    project, r, f, o, sources_name, i, len(pages)
-                ),
+                lambda r=rows, i=index: _sources_sheet(project, r, sources_name, i, len(pages)),
             )
         )
     return sheets
@@ -374,101 +376,81 @@ def _shown(path: str) -> str:
         return resolved.relative_to(resolved.anchor).as_posix()
 
 
-def _drive_folder(item: SourceFile) -> str:
-    """The Drive folder a file was pulled from: its path's folder, or for a file at the top of
-    its Drive tree the tree's own name."""
+def _archive_folder(archive_path: str) -> str:
+    """The section folder of the archive a file lies in: the deepest of the folders
+    ``SOURCE_FOLDER_DEPTH`` levels below the licence's archive root that holds it."""
 
-    folder = str(PurePosixPath(item.drive_path).parent)
-    if folder != ".":
-        return folder
-    return PurePosixPath(item.drive_tree.replace("\\", "/")).name or "top of its Drive folder"
+    parts = PurePosixPath(archive_path).parent.parts
+    return parts[min(len(parts), SOURCE_FOLDER_DEPTH + 1) - 1] if parts else ""
 
 
-def _short(path: str, keep: int = 3) -> str:
-    """A long archive folder kept to its first part and its last ``keep`` parts."""
+def _source_pages(runs: Sequence[RunRecord], files: Sequence[SourceFile]) -> list[list[tuple]]:
+    """One row for each run behind a package, as many runs to a sheet as it holds.
 
-    parts = PurePosixPath(path).parts
-    return path if len(parts) <= keep + 1 else "/".join((parts[0], "…", *parts[-keep:]))
-
-
-def _source_pages(runs: Sequence[RunRecord], files: Sequence[SourceFile]):
-    run_rows = [
-        (
-            run.run_id,
-            run.workflow,
-            run.finished_at[:10],
-            str(sum(f.read_by == run.run_id for f in files)),
-        )
-        for run in runs
-    ]
-    folders: dict[str, list[SourceFile]] = defaultdict(list)
-    others = []
-    for item in files:
-        if item.archive_path:
-            folders[str(PurePosixPath(item.archive_path).parent)].append(item)
-        else:
-            others.append(item)
-    folder_rows = []
-    for folder, held in sorted(folders.items()):
-        drive = sorted({_drive_folder(f) for f in held if f.drive_path})
-        linked = sum(1 for f in held if f.drive_file_id)
-        where = drive[0] if len(drive) == 1 else f"{len(drive)} Drive folders" if drive else "-"
-        if linked:
-            where += f" ({linked} file link{'s' if linked != 1 else ''})"
-        folder_rows.append(
-            (_short(folder), str(len(held)), f"{sum(f.size_bytes for f in held) / 1e6:.1f}", where)
-        )
-    other_rows = [(_shown(item.path), _input_words(item.role)) for item in others]
-    return _paged({"runs": run_rows, "folders": folder_rows, "others": other_rows})
-
-
-def _paged(tables: dict[str, list]) -> list[tuple[list, list, list]]:
-    """The three tables set one after another and continued on as many sheets as they need.
-
-    The tables share each sheet's height: a table that starts on a sheet takes its header, its
-    rows and the gap below it, so a long lineage continues on the next sheet rather than running
-    into the notes.
+    A run's row counts the files it was the first to read: those in the archive (the raw data
+    and reference layers), with their size and the archive folders they lie in, and the other
+    files (configuration, settings and run invocations). The Sources CSV lists every file.
     """
 
-    pages: list[dict[str, list]] = [{name: [] for name, _, _ in SOURCE_TABLES}]
-    y = SOURCE_TOP
-    for name, size, gap in SOURCE_TABLES:
-        for row in tables[name]:
-            opening = not pages[-1][name]
-            cost = _line(size) + (1.4 * _line(size) + gap if opening else 0.0)
-            if y - cost < SOURCE_FLOOR and any(pages[-1].values()):
-                pages.append({name: [] for name, _, _ in SOURCE_TABLES})
-                y = SOURCE_TOP
-                cost = _line(size) * 2.4 + gap
-            pages[-1][name].append(row)
-            y -= cost
-    return [(page["runs"], page["folders"], page["others"]) for page in pages]
+    read: dict[str, list[SourceFile]] = defaultdict(list)
+    for item in files:
+        read[item.read_by].append(item)
+    rows = []
+    for run in runs:
+        held = read.get(run.run_id, [])
+        archive = [item for item in held if item.archive_path]
+        folders = list(dict.fromkeys(_archive_folder(item.archive_path) for item in archive))
+        named = "; ".join(folders[:SOURCE_FOLDERS_NAMED])
+        if len(folders) > SOURCE_FOLDERS_NAMED:
+            named += f" and {len(folders) - SOURCE_FOLDERS_NAMED} more"
+        rows.append(
+            (
+                run.run_id,
+                run.workflow,
+                run.finished_at[:10],
+                str(len(archive)) if archive else "-",
+                f"{sum(item.size_bytes for item in archive) / 1e6:.1f}" if archive else "-",
+                str(len(held) - len(archive)) if len(held) > len(archive) else "-",
+                named or "-",
+            )
+        )
+    return [rows[i : i + SOURCE_ROWS] for i in range(0, len(rows), SOURCE_ROWS)] or [[]]
 
 
-def _sources_sheet(project, runs, folders, others, sources_name, index, total):
+def _sources_sheet(project, rows, sources_name, index, total):
     figure = map_sheets.new_sheet()
     title = "Sources" if total == 1 else f"Sources ({index} of {total})"
     map_sheets.titles(figure, project, title)
+    header = (
+        "Run",
+        "Workflow",
+        "Finished",
+        "Archive files",
+        "MB",
+        "Other files",
+        "Archive folders read",
+    )
     y = SOURCE_TOP
-    headers = {
-        "runs": (("Run", "Workflow", "Finished", "Files read"), (0.30, 0.22, 0.10, 0.08)),
-        "folders": (
-            ("Data folder (archive path)", "Files", "MB", "Pulled from (Drive path)"),
-            (0.42, 0.05, 0.05, 0.38),
-        ),
-        "others": (("Configuration and settings", "Input"), (0.72, 0.18)),
-    }
-    for (name, size, gap), rows in zip(SOURCE_TABLES, (runs, folders, others), strict=True):
-        if rows:
-            header, widths = headers[name]
-            y = map_sheets.table(figure, [header, *rows], x=0.05, y=y, widths=widths, size=size)
-            y -= gap
+    if rows:
+        y = map_sheets.table(
+            figure,
+            [header, *rows],
+            x=0.05,
+            y=y,
+            widths=(0.22, 0.17, 0.06, 0.06, 0.04, 0.05, 0.31),
+            size=SOURCE_SIZE,
+        )
     notes = [
-        "Archive paths are relative to the archive root; the Drive column gives the folder on "
-        "Drive each file was pulled from, and file links where Drive recorded the file's own id.",
-        f"Every file with its size, SHA-256, archive path and Drive link: {sources_name}.",
+        "One row for each run behind the package, the runs it draws first and then the runs "
+        "behind them: the files in the archive each run was the first to read (the raw data and reference layers) with the "
+        "archive folders they lie in, and the other files it read (configuration, settings "
+        "and run invocations).",
+        f"Every file with its archive path, size, SHA-256, the Drive folder it was pulled from "
+        f"and its Drive link: {sources_name}.",
     ]
-    map_sheets.wrapped(figure, notes, x=0.05, y=max(y, 0.14), width=190, bottom=0.05, size=6.8)
+    map_sheets.wrapped(
+        figure, notes, x=0.05, y=max(y - 0.025, 0.14), width=190, bottom=0.05, size=6.8
+    )
     return figure
 
 

@@ -4,7 +4,8 @@ those runs read, with each file's place in the archive and on Drive.
 A sealed run's manifest lists every file the run read with its size and SHA-256. A file inside
 another run's folder is that run's output, so the lineage follows it into that run's manifest in
 turn, until it reaches files outside any run: the raw data, the reference layers and the
-configuration. A licence's governance folder records where each file in the archive was pulled
+configuration. A file in a folder a computation keeps its working state in
+(``WORKING_STATE_FOLDERS``) is not a source and is not listed. A licence's governance folder records where each file in the archive was pulled
 from: its file inventory (``NU_File_Inventory.csv`` and its kind) gives the Drive tree and path of
 each file it placed, joined on the file's archive path, and every intake's manifest (Drive pulls,
 deltas, relocations) gives Drive file ids and paths beside the SHA-256 of what landed, joined on
@@ -118,6 +119,8 @@ def lineage(runs: Iterable[Path]) -> tuple[list[RunRecord], list[SourceFile]]:
                 if entry.get("status") != "consumed" or not entry.get("configured_path"):
                     continue
                 path = Path(str(entry["configured_path"]))
+                if _working_state(path):
+                    continue
                 upstream = run_root(path)
                 if upstream is not None:
                     if os.path.normcase(str(upstream)) != key:
@@ -135,6 +138,16 @@ def lineage(runs: Iterable[Path]) -> tuple[list[RunRecord], list[SourceFile]]:
                     ),
                 )
     return records, sorted(files.values(), key=lambda item: item.path.casefold())
+
+
+#: The folders a computation keeps its working state in: the IP inversions' checkpoints
+#: (``core/ip/workflow.py`` and ``core/ip/inversion_3d.py``), from which a later run may resume.
+#: Their numbers come from the raw data the run itself lists, so they are not sources.
+WORKING_STATE_FOLDERS = frozenset({".ip_cache"})
+
+
+def _working_state(path: Path) -> bool:
+    return not WORKING_STATE_FOLDERS.isdisjoint(path.parent.parts)
 
 
 def _qualification(root: Path) -> str:
