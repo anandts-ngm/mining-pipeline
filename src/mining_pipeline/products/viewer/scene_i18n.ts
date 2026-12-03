@@ -340,7 +340,7 @@ const SceneI18n = (() => {
         'None: left as contoured': 'Байхгүй: контурласан хэвээр',
         'Decision use': 'Шийдвэрт ашиглах', 'Decision basis': 'Шийдвэрийн үндэслэл', 'Status': 'Төлөв',
         'Excluded from planning — diagnostic model': 'Төлөвлөлтөөс хассан — оношилгооны загвар', 'Exclusion reason': 'Хассан шалтгаан', 'Planning': 'Төлөвлөлт',
-        'Components': 'Бүрэлдэхүүн хэсэг', 'DOI coverage': 'Судалгааны гүнд хамрагдсан хувь', 'Location and model': 'Байрлал ба загвар',
+        'Components': 'Бүрэлдэхүүн хэсэг', 'DOI coverage': 'Судалгааны гүнд хамрагдсан хувь',
         // How certain a body is, and where a magnetic and a chargeable body coincide
         'Show how certain each body is': 'Биет бүр хэр тодорхойг харуулах', 'How certain each body is': 'Биет бүр хэр тодорхой вэ',
         // Deposit hypotheses: the bodies a run ranked, the deposit models of the catalogue
@@ -358,7 +358,7 @@ const SceneI18n = (() => {
         "Hole interval inside a deposit body, in the body's colour": 'Ордын биетийн доторх цооногийн интервал, биетийн өнгөөр',
         "Where a drill hole passes through a deposit-hypothesis body, that stretch of the hole is drawn thicker, in the body's colour with a dark rim, through the body's surface, while the body is shown. A stretch is found as the deposit check finds it: a sample every 2 m down the hole's drawn path is inside the body where it lies in one of the body's own cells (inside its footprint between its top and base where the run recorded no cells), and a stretch runs from the top of its first sample inside to the base of its last. Each hole's details list its stretches with the body's rank, id and leading deposit model.":
             'Өрмийн цооног ордын таамаглалын биетийг дайран гарсан газарт цооногийн тэр хэсгийг биет харагдаж байх үед биетийн өнгөөр, бараан хүрээтэй, илүү бүдүүн, биетийн гадаргуугаар нэвтрүүлэн зурсан. Хэсгийг ордын шалгалтын адилаар олно: цооногийн зурсан замын дагуу 2 m тутамд авсан дээж биетийн өөрийн нүднүүдийн аль нэгэнд (ажиллагаа нүд бүртгээгүй бол биетийн талбай дотор, оройгоос ёроолын хооронд) байвал биет дотор гэж үзэж, хэсэг нь дотор байгаа эхний дээжийн оройгоос сүүлчийн дээжийн ёроол хүртэл үргэлжилнэ. Цооног бүрийн дэлгэрэнгүйд хэсгүүдийг биетийн эрэмбэ, дугаар, тэргүүлэх ордын загвартай нь жагсаасан.',
-        'Relative weight': 'Харьцангуй жин', 'Ranked first': 'Нэгдүгээр эрэмбэтэй', "Barren ground's relative weight": 'Хүдэржилтгүй чулуулгийн харьцангуй жин',
+        'Relative weight': 'Харьцангуй жин', 'Ranked first': 'Нэгдүгээр эрэмбэтэй',
         // How a deposit-hypothesis body glows, by its band of evidence
         'Evidence (Kass and Raftery, 1995)': 'Нотолгоо (Касс ба Рафтери, 1995)',
         "barren ground ranked first: drawn faint": "хүдэржилтгүй чулуулаг нэгдүгээр эрэмбэтэй: бүдэг зурсан",
@@ -402,6 +402,15 @@ const SceneI18n = (() => {
         "The size of a geophysical anomaly on the model's cells, not of an orebody; no tonnage is given.":
             'Загварын нүдэн дээрх геофизикийн аномалийн хэмжээ бөгөөд хүдрийн биетийнх биш; тоннаж өгөхгүй.',
         'Deposit-hypotheses run': 'Ордын таамаглалын ажиллагаа', 'Target': 'Зорилт',
+        // A feature's details: its essentials, the rest behind More (scene_inspection.ts), and a
+        // deposit-hypothesis body's essentials (depositEssentials), 3 December 2026; drafts.
+        'More': 'Бусад мэдээлэл', 'How it is drawn': 'Хэрхэн зурсан', 'Model and fit': 'Загвар ба тохирол',
+        'Barren ground': 'Хүдэржилтгүй чулуулаг', '{0}, ranked first': '{0}, нэгдүгээр эрэмбэтэй', 'Evidence': 'Нотолгоо',
+        '{0}, Bayes factor {1} ({2})': '{0}, Байесийн фактор {1} ({2})',
+        'weak': 'сул', 'positive': 'эерэг', 'strong': 'хүчтэй', 'very strong': 'маш хүчтэй',
+        'no glow': 'гэрэлтэхгүй', 'faint glow': 'бүдэг гэрэлтэлт', 'bright glow': 'тод гэрэлтэлт', 'brightest glow': 'хамгийн тод гэрэлтэлт',
+        '{0} of {1} in {2}': '{2} талбайд {1}-ээс {0}-р', '{0} of {1} outside the detail areas': 'Нарийвчилсан талбайнуудаас гадна {1}-ээс {0}-р',
+        'Depth below ground': 'Газраас доошх гүн', 'Size': 'Хэмжээ', '{0} × {1} m in plan': 'дээрээс харахад {0} × {1} m', '{0} m high': '{0} m өндөр',
         "Each labelled with its rank in its area, its leading deposit model and that model's relative weight. Drawn solid, the shells of their inversions translucent around them.":
             'Тус бүрийг талбай дахь эрэмбэ, тэргүүлэх ордын загвар, тэр загварын харьцангуй жингээр нэрлэсэн. Цул зурсан; тэдгээрийн урвуу бодлогын бүрхүүлүүд эргэн тойронд нь хагас тунгалаг.',
         'Porphyry Cu-Mo(-Au) stockwork': 'Порфирын Cu-Mo(-Au) штокверк', 'Porphyry Mo(-W-Cu) stockwork, low fluorine': 'Порфирын Mo(-W-Cu) штокверк, фтор багатай',

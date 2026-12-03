@@ -3814,15 +3814,11 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         }
         if (kind === 'body') {
             const bd = S.bodies[index], d = bd.deposit;
-            if (d) {
-                const lead = d.leading, rows = [[say('Leading deposit model'), lead ? `${say(lead.label)} · ${format('weight {0}', lead.relative_weight.toFixed(2))}` : say('None')]];
-                const band = d.glow ?? d.evidence;
-                if (band)
-                    rows.push([say('Evidence (Kass and Raftery, 1995)'), say(SceneInspection.EVIDENCE_WORDS[band])]);
-                if (barrenFirst(index) && finite(d.barren_weight))
-                    rows.push([say("Barren ground's relative weight"), d.barren_weight.toFixed(2)]);
-                return { title: `#${d.rank} ${d.body}`, kind: say('Deposit-hypothesis body'), rows };
-            }
+            // A deposit body's card holds the first two of its details' essentials: its leading deposit
+            // model and barren ground, each with its relative weight.
+            if (d)
+                return { title: `#${d.rank} ${d.body}`, kind: say('Deposit-hypothesis body'),
+                    rows: SceneInspection.depositEssentials(d).slice(0, 2).map(([label, value]) => [say(label), SceneInspection.value(value)]) };
             const rows = [];
             if (bd.scope)
                 rows.push([say('Model'), scopeTitle(bd.scope, bd)]);

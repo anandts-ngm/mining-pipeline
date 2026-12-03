@@ -547,6 +547,7 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #feature-inspector dl{display:grid;grid-template-columns:120px minmax(0,1fr);gap:4px 12px;margin:8px 0 12px}
 #feature-inspector dt{color:var(--muted)}#feature-inspector dd{margin:0;overflow-wrap:anywhere}
 #feature-inspector details{border-top:1px solid var(--rule);margin-top:8px;padding-top:8px}#feature-inspector summary{font-weight:600;padding:2px 0}
+#feature-inspector details.more>summary{font-weight:400;font-size:var(--fs-note);color:var(--muted)}#feature-inspector details.more>details{margin-left:var(--indent)}
 #feature-inspector .inspection-table{overflow:auto;max-height:340px;margin-top:6px}#feature-inspector .inspection-table:focus-visible{outline-offset:-2px}
 #feature-inspector table{width:max-content;min-width:100%}#panel #feature-inspector th,#panel #feature-inspector td{text-align:left;vertical-align:top;white-space:nowrap;overflow-wrap:normal;min-width:84px}
 #panel #feature-inspector td.description{font-size:var(--fs-body);line-height:1.5;white-space:normal;overflow-wrap:break-word;min-width:280px;max-width:420px}

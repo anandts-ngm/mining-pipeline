@@ -545,7 +545,7 @@ assert.equal(format('top {0} m below ground',12),'top 12 m below ground');
 def test_a_shells_details_name_it_in_words_and_keep_its_model(tmp_path):
     """A shell's details are titled by its quantity and level, as the layer tree names it, in the
     page's language; the run's identifier of its model, which its recorded name carried, is a row
-    of its own."""
+    of its own, behind More."""
 
     node = require_node("a shell's details")
     checks = r"""
@@ -554,7 +554,7 @@ const body={name:'ip-3d: IP_3D_Conductors conductivity p90 (>= 10.9 mS/m)',scope
  quantity:'conductivity',level:10.9,unit:'mS/m',percentile:90,parts:[{part:1}]};
 let details=SceneInspection.bodyDetails(body,32649);
 assert.equal(details.title,'Conductivity ≥ 10.9 mS/m (P90)');
-assert.equal(Object.fromEntries(details.rows).Model,'ip-3d: IP_3D_Conductors');
+assert.equal(Object.fromEntries(details.sections.find(s=>s.title==='Model and fit').rows).Model,'ip-3d: IP_3D_Conductors');
 SceneI18n.set('mn');
 details=SceneInspection.bodyDetails(body,32649,body.parts[0]);
 assert.equal(details.title,'Цахилгаан дамжуулах чанар ≥ 10.9 mS/m (P90) · Хэсэг 1');
