@@ -155,6 +155,29 @@ def test_capture_names_each_step_once_with_its_sealed_run_and_a_stem_without_the
     assert merged.steps == graph.steps
 
 
+def test_capture_takes_a_step_a_chain_names_without_running_it_at_its_latest_run(licence):
+    later = licence.specs / "t_later_chain.json"
+    steps = [
+        licence.step("survey", inputs={"boundary": str(licence.raw)}),
+        {
+            **licence.step("model", inputs={"terrain_run": {"step": "survey"}}),
+            "run_id_stem": "t-model-later",
+        },
+    ]
+    document = {"name": "t-later", "code": {"repository": str(REPO_ROOT)}, "steps": steps}
+    later.write_text(json.dumps(document), encoding="utf-8")
+    summary = run_chain(load_chain(later), only=["model"], launcher=InProcess(licence.monkeypatch))
+    assert summary["succeeded"] == 1, summary
+
+    graph = capture([licence.chain_path, later], licence="test_licence")
+    assert graph.step("survey").run.run_id == f"t-survey-{TAG}-r1"
+    assert graph.step("survey").chain == f"t-{TAG}"
+    assert graph.step("model").run.run_id == "t-model-later-r1"
+    # No chain given ran survey: it stands for its latest successful run, as the runner read it.
+    alone = capture([later], licence="test_licence")
+    assert alone.step("survey").run == graph.step("survey").run
+
+
 def test_the_tag_is_the_ending_most_of_a_chains_name_and_stems_share(tmp_path):
     def tag(name: str, *stems: str) -> str:
         path = tmp_path / f"{name}.json"

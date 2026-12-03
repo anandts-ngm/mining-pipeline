@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.paths import comparison_key
 from mining_pipeline.engine.chain.chain_file import Chain, ChainStep, StepName, load_chain
+from mining_pipeline.engine.chain.code import CodeFolder, locate_code
 from mining_pipeline.engine.storage.run_inventory import (
     RunFolder,
     latest_successful_run,
@@ -169,16 +170,18 @@ def _state_steps(chain: Chain) -> dict[str, Any]:
     return cast(dict[str, Any], steps) if isinstance(steps, dict) else {}
 
 
+def _unrun_root(chain: Chain, step: ChainStep) -> Path:
+    """The runs root of a step its chain did not run, as the chain's code resolves it."""
+
+    code = CodeFolder(locate_code(chain), None)
+    return code.runs_roots([(code.resolve(step.config), chain.work_root(step))])[0]
+
+
 def _sealed(chain: Chain, step: ChainStep, record: object) -> SealedRun:
     data = cast(dict[str, Any], record) if isinstance(record, dict) else {}
     root = data.get("runs_root")
-    if not isinstance(root, str):
-        state = data.get("state", "not run")
-        raise ValueError(
-            f"step {step.name} of chain {chain.name} has no run to capture ({state}); "
-            f"{data.get('reason') or 'its state names no runs root'}"
-        )
-    runs_root = Path(root)
+    # A step the chain did not run stands, as the runner reads it, for its latest successful run.
+    runs_root = Path(root) if isinstance(root, str) else _unrun_root(chain, step)
     if step.run_id is not None:
         run_id = step.run_id if run_succeeded(runs_root, step.run_id) else None
     else:
@@ -207,8 +210,10 @@ def capture(
 ) -> RunGraph:
     """The graph of ``base`` (or a new one) with the steps of each chain, in order, and their
     latest successful runs. A step a later chain runs again replaces the earlier one, so only
-    the last chain to run a step needs its run to be kept. Steps whose names match a pattern of
-    ``leave_out`` are not taken."""
+    the last chain to run a step needs its run to be kept; a later chain that names the step
+    without running it leaves it as it was. A step no chain ran is taken at its latest successful
+    run, as the runner reads it. Steps whose names match a pattern of ``leave_out`` are not
+    taken."""
 
     steps: dict[str, GraphStep | tuple[Chain, ChainStep, object, str]] = (
         {step.name: step for step in base.steps} if base else {}
@@ -234,6 +239,8 @@ def capture(
             root = (
                 cast(dict[str, Any], record).get("runs_root") if isinstance(record, dict) else None
             )
+            if root is None and step.name in steps:
+                continue
             operation = _operation(step.workflow, root, step.spec)
             earlier = operations.get(step.name)
             if earlier is not None and None not in (earlier[1], root) and earlier != operation:
