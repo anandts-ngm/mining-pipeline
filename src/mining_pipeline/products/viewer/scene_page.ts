@@ -44,9 +44,6 @@ const canvas=document.getElementById('c') as HTMLCanvasElement;const gl=canvas.g
 let inspector: ReturnType<typeof SceneInspection.install> | null=null,sceneRevision=0;
 if(!gl){document.getElementById('warn')!.hidden=false;document.getElementById('warn')!.textContent=say('WebGL is not available in this viewer.');return;}
 let contextLost=false,applyingRestoredState=false,switchingArea=false,textureGeneration=0;
-// The share of its full resolution the view is drawn at while it moves (SceneResolution): full
-// unless the reader switches the lower resolution on under Display.
-const resolution=SceneResolution.create(()=>draw());
 // A page reloaded after a lost graphics context finds its state under its address without the
 // part after # (which follows the view as a link to it, SceneLink).
 const restoreKey='mining-pipeline.scene.restore:'+window.location.href.split('#')[0];
@@ -85,10 +82,10 @@ let shadeDrapes=false;
 function swatchBackground(c: number[],striped: boolean){const rgb=`rgb(${c[0]},${c[1]},${c[2]})`;if(!striped)return rgb;const dark=`rgb(${Math.round(c[0]*0.55)},${Math.round(c[1]*0.55)},${Math.round(c[2]*0.55)})`;return `repeating-linear-gradient(135deg,${rgb} 0 3px,${dark} 3px 5px)`;}
 // Every drill hole is named when the page opens, the historical ones as the holes of 2026; the
 // label placer leaves out a name that finds no room (SceneLabels.place).
-let showGround=true,showDepths=false,labelAll=false,showBoundary=true,labelHistorical=true;
+let showGround=true,showDepths=false,showBoundary=true,labelHistorical=true;
 let showOutlines=false;
 function shown(p: ScenePart,i: number){if(!visible[p.body])return false;if(selected>=0)return selected===i;
- return labelAll||p.major;}
+ return p.major;}
 // A ground image takes its coordinates from where each point lies in the image's extent (box:
 // west, south, east and north, scene-relative), so every image can lie on the one ground mesh;
 // the fragment shader leaves out what lies beyond the extent and scales the rest by the share of
@@ -787,8 +784,9 @@ S.bodies.forEach((bd,bi)=>{if(bd.level_kind==='absolute')return;(bd.parts||[]).f
   if(pt.top_elevation_m==null||pt.ground_elevation_m==null)return;
   parts.push({body:bi,name:bd.name,colour:bd.colour,p:pt as ScenePart['p'],
               size:(pt.strike_length_m||0)*(pt.across_strike_width_m||0)*(pt.vertical_extent_m||0)});});});
-// Every part is listed, but labelling all of them buries the model; rank by size and mark the
-// biggest few as the ones worth a dropper until the reader asks for the rest or picks a row.
+// Every part is listed in the table with its depth, but a dropper for each buries the model; rank
+// by size and mark the biggest few as the ones worth a dropper, any other drawn when its row is
+// picked.
 const ranked=parts.map((_p,i)=>i).sort((a,b)=>parts[b].size-parts[a].size);
 const LABELLED=8;
 ranked.slice(0,LABELLED).forEach(i=>{parts[i].major=true;});
@@ -880,7 +878,10 @@ function mat4(){return new Float32Array(16);}
 // A perspective whose middle is drawn ``shift`` (normalised device coordinates) off the screen's.
 function persp(fov: number,asp: number,near: number,far: number,shift: [number, number]=[0,0]){const f=1/Math.tan(fov/2),m=mat4();m[0]=f/asp;m[5]=f;m[8]=-shift[0];m[9]=-shift[1];m[10]=(far+near)/(near-far);m[11]=-1;m[14]=2*far*near/(near-far);return m;}
 function mul(a: ArrayLike<number>,b: ArrayLike<number>){const o=mat4();for(let i=0;i<4;i++)for(let j=0;j<4;j++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+j]*b[i*4+k];o[i*4+j]=s;}return o;}
-function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestoredState||switchingArea||gl.isContextLost())return;syncSurfaceTexture();syncTexturedTextures();syncBodies();trenchCut();sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const cssW=canvas.clientWidth,cssH=canvas.clientHeight,w=Math.round(cssW*resolution.scale),h=Math.round(cssH*resolution.scale);if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}gl.stencilMask(0xff);transparency.begin(w,h);backdrop.draw();gl.useProgram(prog);
+// The view is drawn at the screen's own pixels (devicePixelRatio), never fewer, moving or still: a
+// canvas sized in CSS pixels is stretched, and soft, on a screen scaled above 100 % (the owner's
+// decision of 3 December 2026 that nothing be drawn at a lower resolution).
+function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestoredState||switchingArea||gl.isContextLost())return;syncSurfaceTexture();syncTexturedTextures();syncBodies();trenchCut();sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const cssW=canvas.clientWidth,cssH=canvas.clientHeight,density=window.devicePixelRatio||1,w=Math.round(cssW*density),h=Math.round(cssH*density);if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}gl.stencilMask(0xff);transparency.begin(w,h);backdrop.draw();gl.useProgram(prog);
  // The eye is the view's translation turned back by its rotation (the view is a rigid motion).
  const view=camera.view(),t=[view[12],view[13],view[14]],eye: Vec3=[0,1,2].map(j=>-(view[j*4]*t[0]+view[j*4+1]*t[1]+view[j*4+2]*t[2])) as Vec3;
  // Near and far span the drawn scene as seen from the eye (``SceneCamera.depthRange``).
@@ -1172,9 +1173,7 @@ function labelRole(ov: SceneOverlay,ring: OverlayRing): 'area' | 'line' | 'trenc
  return (S.focus_areas||[]).some(a=>a.name===ring.label)?'area':'feature';}
 // The wheel zooms about the drawn point under the cursor; the picker gives true metres, the
 // camera works in displayed ones, so its height takes the vertical exaggeration.
-SceneCamera.install(camera,canvas,document.getElementById('labels')!,()=>{resolution.moved();draw();},(x,y)=>{if(!currentMvp||contextLost)return null;const p=depthPicker.pick(pickView(),x,y);return p&&[p[0],p[1],p[2]*vexag];});
-// Letting go of the view stops the camera: drawn at full resolution again at once.
-window.addEventListener('pointerup',()=>resolution.rest());
+SceneCamera.install(camera,canvas,document.getElementById('labels')!,draw,(x,y)=>{if(!currentMvp||contextLost)return null;const p=depthPicker.pick(pickView(),x,y);return p&&[p[0],p[1],p[2]*vexag];});
 // Which proposed hole tests which part, so a surface and a row can say so.
 const targets=holes.filter(o=>o.kind==='proposed'&&o.h.body);
 const targetsByBody: Record<string, string[]>={};const targetsByPart: Record<string, string>={};
@@ -1317,7 +1316,7 @@ function qualifications(){let html='';const note=(text: string)=>`<div class="gr
    const q=idx>=0?parts[idx].p:null,into=q?format('into {0}: top {1} m below ground, {2} m3',`${shellName(S.bodies[parts[idx].body])} #${q.part}`,fmt(q.depth_to_top_m),vol(q.volume_m3)):'';
    html+=`<div class="grpnote"><b>${escapeHTML(o.h.id)}</b>${o.h.depth_m?` ${escapeHTML(format('{0} m planned',fmt(o.h.depth_m)))}`:''}${into?`, ${escapeHTML(into)}`:''}.</div>`;});}
  if(geoMeshes.length)html+=note(say('Geological model unit surfaces (GemPy, translucent).'));
- if(parts.length)html+=note(format("The table's geometric axis bearing describes the extracted surface, not a measured geological strike. By default, labels show the largest {0} parts.",LABELLED));
+ if(parts.length)html+=note(format("The table's geometric axis bearing describes the extracted surface, not a measured geological strike. Depth-to-top droppers are drawn for the largest {0} parts, or for the part picked in the table, which lists every part's depth.",LABELLED));
  if(arrows)html+=note(format("Magnetisation direction (MVI): a {0} m cyan arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, remanent magnetisation may point along or across that field.",ARROW_M));
  return html+displayNotes(note);}
 // What the page does to show the data that changes no value: each note says so.
@@ -1405,13 +1404,11 @@ function buildHud(){
  if(S.surfaces&&S.surfaces.length)display+=`<div class="row"><label><input id="shd" type="checkbox" ${shadeDrapes?'checked':''}> ${escapeHTML(say('Shade drapes by terrain'))}</label></div>`;
  if(S.bodies.some(bd=>bd.display_cell_m))display+=`<div class="row"><label><input id="pieces" type="checkbox" ${hideSmallPieces?'checked':''}> ${escapeHTML(format('Hide pieces smaller than {0} model cells',MIN_PIECE_CELLS))}</label></div>`;
  if(S.bodies.length)display+=`<div class="row"><label><input id="outl" type="checkbox" ${showOutlines?'checked':''}> ${escapeHTML(say('Outline the bodies'))}</label></div>`;
-  display+=`<div class="row"><label title="${escapeHTML(say('Where the view cannot be redrawn in time as it moves, it is drawn at three quarters of its resolution until it stops, then in full.'))}"><input id="lowres" type="checkbox" ${resolution.enabled?'checked':''}> ${escapeHTML(say('Lower resolution while moving'))}</label></div>`;
  display+=`<div class="row"><label><input id="grd" type="checkbox" ${showGround?'checked':''}> ${escapeHTML(say(localHole?'Relative origin grid (not ground)':'Ground grid and coordinates'))}</label></div>`;
  if(floorGrid)display+=`<div class="row"><label title="${escapeHTML(floorNote())}"><input id="flr" type="checkbox" ${showFloor?'checked':''}> ${escapeHTML(say('Floor'))}: ${escapeHTML(say('RL'))} ${FLOOR_RL.toFixed(0)}</label></div>`;
  display+=`<div class="row"><label><input id="dep" type="checkbox" ${showDepths?'checked':''}> ${escapeHTML(say('Depth-to-top droppers'))}</label></div>`;
   if(arrows)display+=`<div class="row"><label><input id="arw" type="checkbox" ${showArrows?'checked':''}><span class="sw" style="background:rgb(26,242,255)"></span> ${escapeHTML(say('MVI directions'))}</label></div>`;
- display+=`<div class="row"><label><input id="all" type="checkbox" ${labelAll?'checked':''}> ${escapeHTML(say('Label all parts'))}</label></div>`;
- display+='<div id="transparency-status" class="grpnote" role="status"></div>';
+  display+='<div id="transparency-status" class="grpnote" role="status"></div>';
  html+=group('layers-display','Display',display);
  // The loading note stands at the foot of the tree, held at the panel's bottom edge while the
  // tree scrolls, so its coming and going moves no row of the tree.
@@ -1420,8 +1417,8 @@ function buildHud(){
  const toggleOf=(id: string,set: (checked: boolean)=>void)=>on(id,'change',e=>{set((e.target as HTMLInputElement).checked);updateLegend();draw();});
  on('vex','input',e=>{vexag=parseFloat((e.target as HTMLInputElement).value);draw();});
  on('body-alpha','input',e=>{bodyAlpha=parseFloat((e.target as HTMLInputElement).value);draw();});
- toggleOf('shd',v=>{shadeDrapes=v;});toggleOf('outl',v=>{showOutlines=v;});toggleOf('pieces',v=>{hideSmallPieces=v;syncPieces();if(inspector)inspector.refresh();});toggleOf('lowres',v=>{resolution.enabled=v;});toggleOf('grd',v=>{showGround=v;});toggleOf('flr',v=>{showFloor=v;});toggleOf('dep',v=>{showDepths=v;});
- toggleOf('certainty',v=>{showCertainty=v;});toggleOf('arw',v=>{showArrows=v;});toggleOf('all',v=>{labelAll=v;});toggleOf('hol',v=>{showHoles=v;});toggleOf('hlab',v=>{labelHistorical=v;});toggleOf('bnd',v=>{showBoundary=v;});
+ toggleOf('shd',v=>{shadeDrapes=v;});toggleOf('outl',v=>{showOutlines=v;});toggleOf('pieces',v=>{hideSmallPieces=v;syncPieces();if(inspector)inspector.refresh();});toggleOf('grd',v=>{showGround=v;});toggleOf('flr',v=>{showFloor=v;});toggleOf('dep',v=>{showDepths=v;});
+ toggleOf('certainty',v=>{showCertainty=v;});toggleOf('arw',v=>{showArrows=v;});toggleOf('hol',v=>{showHoles=v;});toggleOf('hlab',v=>{labelHistorical=v;});toggleOf('bnd',v=>{showBoundary=v;});
  on('parts-table','click',()=>{tableOn=!tableOn;document.getElementById('parts-table')!.setAttribute('aria-pressed',String(tableOn));renderPartsTable();if(tableOn)panels.show('details');});
  hud.querySelectorAll<HTMLInputElement>('input[data-ov]').forEach(cb=>cb.addEventListener('change',e=>{const oi=+(e.target as HTMLInputElement).dataset.ov!;overlayVisible[oi]=(e.target as HTMLInputElement).checked;if(overlayVisible[oi])ensureOverlay(oi);else releaseOverlay(oi);updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-g]').forEach(cb=>cb.addEventListener('change',e=>{geoVisible[parseInt((e.target as HTMLInputElement).dataset.g!,10)]=(e.target as HTMLInputElement).checked;draw();}));

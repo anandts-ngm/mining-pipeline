@@ -86,7 +86,7 @@ const SceneI18n = (() => {
         'Shade drapes by terrain': 'Газрын зургийг рельефээр сүүдэрлэх',
         'Ground grid and coordinates': 'Газрын тор ба координат', 'Floor': 'Ёроол',
         'Depth-to-top droppers': 'Оройн гүний шугам',
-        'MVI directions': 'MVI чиглэл', 'More thresholds': 'Бусад босго', 'below ground': 'газраас доош', 'Geology layers': 'Геологийн давхарга', 'Label all parts': 'Бүх хэсгийн нэрийг харуулах', 'Other': 'Бусад',
+        'MVI directions': 'MVI чиглэл', 'More thresholds': 'Бусад босго', 'below ground': 'газраас доош', 'Geology layers': 'Геологийн давхарга', 'Other': 'Бусад',
         'Geology': 'Геологи', 'LOCAL metres': 'ДОТООД метр', 'no geospatial alignment': 'газарзүйн уялдаагүй',
         'Relative origin grid (not ground)': 'Харьцангуй эхлэлийн тор (газар биш)',
         'No display trajectory: collar or trajectory coordinates are incomplete. Inspect source records:':
@@ -183,8 +183,8 @@ const SceneI18n = (() => {
         'Where this survey says to test ({0})': 'Энэ судалгааны шалгахыг санал болгосон газрууд ({0})',
         '{0} m planned': 'төлөвлөсөн {0} m', 'into {0}: top {1} m below ground, {2} m3': '{0} руу: орой газраас доош {1} m, {2} m3',
         'Geological model unit surfaces (GemPy, translucent).': 'Геологийн загварын нэгжийн гадаргууд (GemPy, хагас тунгалаг).',
-        "The table's geometric axis bearing describes the extracted surface, not a measured geological strike. By default, labels show the largest {0} parts.":
-            'Хүснэгтийн геометрийн тэнхлэгийн чиглэл нь гаргаж авсан гадаргыг тодорхойлох бөгөөд хэмжсэн геологийн суналт биш. Анхдагчаар хамгийн том {0} хэсгийн нэр харагдана.',
+        "The table's geometric axis bearing describes the extracted surface, not a measured geological strike. Depth-to-top droppers are drawn for the largest {0} parts, or for the part picked in the table, which lists every part's depth.":
+            'Хүснэгтийн геометрийн тэнхлэгийн чиглэл нь гаргаж авсан гадаргыг тодорхойлох бөгөөд хэмжсэн геологийн суналт биш. Оройн гүний шугамыг хамгийн том {0} хэсэгт, эсвэл хүснэгтээс сонгосон хэсэгт зурна; хүснэгтэд хэсэг бүрийн гүн бий.',
         "Magnetisation direction (MVI): a {0} m cyan arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, remanent magnetisation may point along or across that field.":
             'Соронзлолын чиглэл (MVI): хэсэг бүрийн төвөөс дундаж соронзлолын дагуу {0} m урт цэнхэр сум; зөвхөн индукцээр соронзлогдсон биет Дэлхийн соронзон орны дагуу чиглэх ба үлдэгдэл соронзлол уг орны дагуу эсвэл хөндлөн чиглэж болно.',
         // Status, compass, tools
@@ -442,9 +442,6 @@ const SceneI18n = (() => {
             'Ордын зургууд газрын гадарга дээр багцынхаа зурдгаар хэвтэнэ; нүд бүрийг нарийвчилсан талбайн адил үнэлсэн цонхны төв гэж тооцсон: ордын загварын бусад загваруудтай нийтэд нь болон хүдэржилтгүй чулуулагтай харьцуулсан Байесийн факторын log10 (нэг хоёр талт шкалаар -2-оос 2 хүртэл), загвар бүрийн харьцангуй жин (0-ээс 1 хүртэл), нэгдүгээр эрэмбэтэй загвар, нүд бүрийг хэдэн нотолгооны бүлэг ажигласан. Зураг нь орд байх магадлал биш.',
         // How the page draws, which changes no value (displayNotes)
         'Outline the bodies': 'Биетүүдийн хүрээг зурах',
-        'Lower resolution while moving': 'Хөдөлгөх үед нарийвчлалыг бууруулах',
-        'Where the view cannot be redrawn in time as it moves, it is drawn at three quarters of its resolution until it stops, then in full.':
-            'Хөдөлгөх үед харагдацыг цагт нь дахин зурж амжихгүй бол зогсох хүртэл нарийвчлалынх нь дөрөвний гурваар, зогсмогц бүрэн нарийвчлалаар зурна.',
         'Isolate': 'Тусгаарлах', 'Show all': 'Бүгдийг харуулах', 'Isolated: {0}': 'Тусгаарласан: {0}',
         'Overview map': 'Тойм зураг',
         'Click a place to look at it': 'Газар дээр дарж тийш харах',

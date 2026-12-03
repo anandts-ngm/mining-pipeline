@@ -27,9 +27,6 @@
         return;
     }
     let contextLost = false, applyingRestoredState = false, switchingArea = false, textureGeneration = 0;
-    // The share of its full resolution the view is drawn at while it moves (SceneResolution): full
-    // unless the reader switches the lower resolution on under Display.
-    const resolution = SceneResolution.create(() => draw());
     // A page reloaded after a lost graphics context finds its state under its address without the
     // part after # (which follows the view as a link to it, SceneLink).
     const restoreKey = 'mining-pipeline.scene.restore:' + window.location.href.split('#')[0];
@@ -101,14 +98,14 @@
         return rgb; const dark = `rgb(${Math.round(c[0] * 0.55)},${Math.round(c[1] * 0.55)},${Math.round(c[2] * 0.55)})`; return `repeating-linear-gradient(135deg,${rgb} 0 3px,${dark} 3px 5px)`; }
     // Every drill hole is named when the page opens, the historical ones as the holes of 2026; the
     // label placer leaves out a name that finds no room (SceneLabels.place).
-    let showGround = true, showDepths = false, labelAll = false, showBoundary = true, labelHistorical = true;
+    let showGround = true, showDepths = false, showBoundary = true, labelHistorical = true;
     let showOutlines = false;
     function shown(p, i) {
         if (!visible[p.body])
             return false;
         if (selected >= 0)
             return selected === i;
-        return labelAll || p.major;
+        return p.major;
     }
     // A ground image takes its coordinates from where each point lies in the image's extent (box:
     // west, south, east and north, scene-relative), so every image can lie on the one ground mesh;
@@ -1416,8 +1413,9 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
                 size: (pt.strike_length_m || 0) * (pt.across_strike_width_m || 0) * (pt.vertical_extent_m || 0) });
         });
     });
-    // Every part is listed, but labelling all of them buries the model; rank by size and mark the
-    // biggest few as the ones worth a dropper until the reader asks for the rest or picks a row.
+    // Every part is listed in the table with its depth, but a dropper for each buries the model; rank
+    // by size and mark the biggest few as the ones worth a dropper, any other drawn when its row is
+    // picked.
     const ranked = parts.map((_p, i) => i).sort((a, b) => parts[b].size - parts[a].size);
     const LABELLED = 8;
     ranked.slice(0, LABELLED).forEach(i => { parts[i].major = true; });
@@ -1594,6 +1592,9 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
                 s += a[k * 4 + j] * b[i * 4 + k];
             o[i * 4 + j] = s;
         } return o; }
+    // The view is drawn at the screen's own pixels (devicePixelRatio), never fewer, moving or still: a
+    // canvas sized in CSS pixels is stretched, and soft, on a screen scaled above 100 % (the owner's
+    // decision of 3 December 2026 that nothing be drawn at a lower resolution).
     function draw() {
         syncCertainty();
         syncIsolation();
@@ -1608,7 +1609,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             inspector.changed();
         gl.useProgram(prog);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        const cssW = canvas.clientWidth, cssH = canvas.clientHeight, w = Math.round(cssW * resolution.scale), h = Math.round(cssH * resolution.scale);
+        const cssW = canvas.clientWidth, cssH = canvas.clientHeight, density = window.devicePixelRatio || 1, w = Math.round(cssW * density), h = Math.round(cssH * density);
         if (canvas.width !== w || canvas.height !== h) {
             canvas.width = w;
             canvas.height = h;
@@ -2397,10 +2398,8 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     }
     // The wheel zooms about the drawn point under the cursor; the picker gives true metres, the
     // camera works in displayed ones, so its height takes the vertical exaggeration.
-    SceneCamera.install(camera, canvas, document.getElementById('labels'), () => { resolution.moved(); draw(); }, (x, y) => { if (!currentMvp || contextLost)
+    SceneCamera.install(camera, canvas, document.getElementById('labels'), draw, (x, y) => { if (!currentMvp || contextLost)
         return null; const p = depthPicker.pick(pickView(), x, y); return p && [p[0], p[1], p[2] * vexag]; });
-    // Letting go of the view stops the camera: drawn at full resolution again at once.
-    window.addEventListener('pointerup', () => resolution.rest());
     // Which proposed hole tests which part, so a surface and a row can say so.
     const targets = holes.filter(o => o.kind === 'proposed' && o.h.body);
     const targetsByBody = {};
@@ -2657,7 +2656,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         if (geoMeshes.length)
             html += note(say('Geological model unit surfaces (GemPy, translucent).'));
         if (parts.length)
-            html += note(format("The table's geometric axis bearing describes the extracted surface, not a measured geological strike. By default, labels show the largest {0} parts.", LABELLED));
+            html += note(format("The table's geometric axis bearing describes the extracted surface, not a measured geological strike. Depth-to-top droppers are drawn for the largest {0} parts, or for the part picked in the table, which lists every part's depth.", LABELLED));
         if (arrows)
             html += note(format("Magnetisation direction (MVI): a {0} m cyan arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, remanent magnetisation may point along or across that field.", ARROW_M));
         return html + displayNotes(note);
@@ -2801,14 +2800,12 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             display += `<div class="row"><label><input id="pieces" type="checkbox" ${hideSmallPieces ? 'checked' : ''}> ${escapeHTML(format('Hide pieces smaller than {0} model cells', MIN_PIECE_CELLS))}</label></div>`;
         if (S.bodies.length)
             display += `<div class="row"><label><input id="outl" type="checkbox" ${showOutlines ? 'checked' : ''}> ${escapeHTML(say('Outline the bodies'))}</label></div>`;
-        display += `<div class="row"><label title="${escapeHTML(say('Where the view cannot be redrawn in time as it moves, it is drawn at three quarters of its resolution until it stops, then in full.'))}"><input id="lowres" type="checkbox" ${resolution.enabled ? 'checked' : ''}> ${escapeHTML(say('Lower resolution while moving'))}</label></div>`;
         display += `<div class="row"><label><input id="grd" type="checkbox" ${showGround ? 'checked' : ''}> ${escapeHTML(say(localHole ? 'Relative origin grid (not ground)' : 'Ground grid and coordinates'))}</label></div>`;
         if (floorGrid)
             display += `<div class="row"><label title="${escapeHTML(floorNote())}"><input id="flr" type="checkbox" ${showFloor ? 'checked' : ''}> ${escapeHTML(say('Floor'))}: ${escapeHTML(say('RL'))} ${FLOOR_RL.toFixed(0)}</label></div>`;
         display += `<div class="row"><label><input id="dep" type="checkbox" ${showDepths ? 'checked' : ''}> ${escapeHTML(say('Depth-to-top droppers'))}</label></div>`;
         if (arrows)
             display += `<div class="row"><label><input id="arw" type="checkbox" ${showArrows ? 'checked' : ''}><span class="sw" style="background:rgb(26,242,255)"></span> ${escapeHTML(say('MVI directions'))}</label></div>`;
-        display += `<div class="row"><label><input id="all" type="checkbox" ${labelAll ? 'checked' : ''}> ${escapeHTML(say('Label all parts'))}</label></div>`;
         display += '<div id="transparency-status" class="grpnote" role="status"></div>';
         html += group('layers-display', 'Display', display);
         // The loading note stands at the foot of the tree, held at the panel's bottom edge while the
@@ -2823,13 +2820,11 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         toggleOf('outl', v => { showOutlines = v; });
         toggleOf('pieces', v => { hideSmallPieces = v; syncPieces(); if (inspector)
             inspector.refresh(); });
-        toggleOf('lowres', v => { resolution.enabled = v; });
         toggleOf('grd', v => { showGround = v; });
         toggleOf('flr', v => { showFloor = v; });
         toggleOf('dep', v => { showDepths = v; });
         toggleOf('certainty', v => { showCertainty = v; });
         toggleOf('arw', v => { showArrows = v; });
-        toggleOf('all', v => { labelAll = v; });
         toggleOf('hol', v => { showHoles = v; });
         toggleOf('hlab', v => { labelHistorical = v; });
         toggleOf('bnd', v => { showBoundary = v; });
