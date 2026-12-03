@@ -16,7 +16,6 @@ values along the hole (``core.drilling.package_scene``).
 from __future__ import annotations
 
 import math
-import textwrap
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -41,10 +40,8 @@ from mining_pipeline.core.drilling.package_scene import (
     fmt_q,
     grid_fields,
     ip_admitted,
-    quantiles,
     rng,
 )
-from mining_pipeline.core.drilling.package_tiers import NO_TARGET_ALONG, meets_no_target
 from mining_pipeline.products import color_ramps, section_interpolation
 from mining_pipeline.products import package_frame as frame
 from mining_pipeline.products.ip_section_display import (
@@ -1024,24 +1021,41 @@ def place_long_labels(ax, sec: Section) -> None:
     """Hole labels of a long section, in rows above the ground with a thin leader down to each
     collar.
 
-    Each label is centred over its collar and takes the lowest row in which it clears the labels
-    already placed. At the long section's scale a character of an s-point label is about 1.5 s
-    metres wide.
+    Each label is centred over its collar, moved in where that would run past the panel's side,
+    and takes the lowest row in which it clears the labels already placed, its width measured as
+    the page sets it. The rows stand a line apart from just above the highest ground; where they
+    would rise past the panel's top, every label is set smaller, which narrows them into fewer
+    rows and closes the rows up, down to the page frame's smallest type.
     """
 
-    top = float(np.nanmax(sec.ground)) + 14.0
-    ends: list[float] = []
-    for x0, z0, text, colour, size in sorted(sec.labels, key=lambda label: label[0]):
-        width = 1.5 * size * len(text)
-        left = x0 - width / 2
-        row = next((i for i, end in enumerate(ends) if left > end + 8.0), len(ends))
-        if row == len(ends):
-            ends.append(-math.inf)
-        ends[row] = left + width
-        z_text = top + 17.0 * row
+    labels = sorted(sec.labels, key=lambda label: label[0])
+    sec.labels = []
+    if not labels:
+        return
+    (x_low, x_high), (_, z_high) = ax.get_xlim(), ax.get_ylim()
+    # The panel is at true scale, so a point is as many metres across as up.
+    per_point = (x_high - x_low) / (ax.get_position().width * ax.figure.get_figwidth() * 72.0)
+    base = float(np.nanmax(sec.ground)) + 14.0
+    share = 1.0
+    while True:
+        line = max(size for *_, size in labels) * share * frame.LINE_SPACING * per_point
+        placed, ends = [], []
+        for x0, z0, text, colour, size in labels:
+            width = frame.text_width_in(text, size * share) * 72.0 * per_point
+            centre = min(max(x0, x_low + width / 2), x_high - width / 2)
+            left = centre - width / 2
+            row = next((i for i, end in enumerate(ends) if left > end + 3 * per_point), len(ends))
+            if row == len(ends):
+                ends.append(-math.inf)
+            ends[row] = left + width
+            placed.append((x0, z0, centre, base + line * row, text, colour, size * share))
+        if base + line * len(ends) <= z_high or share <= frame.SMALLEST:
+            break
+        share = max(frame.SMALLEST, share - 0.05)
+    for x0, z0, centre, z_text, text, colour, size in placed:
         ax.plot([x0, x0], [z0 + 2.0, z_text - 1.0], color="0.35", lw=0.5, zorder=12)
         ax.text(
-            x0,
+            centre,
             z_text,
             text,
             fontsize=size,
@@ -1051,7 +1065,6 @@ def place_long_labels(ax, sec: Section) -> None:
             zorder=13,
             path_effects=HALO,
         )
-    sec.labels = []
 
 
 def draw_panel(
@@ -1231,84 +1244,6 @@ def ip_note(D: PackageDrawing, sec: Section) -> list[str]:
     return notes
 
 
-def section_text(d: dict, width: int = 66) -> list[str]:
-    """The text block beside a hole's section: its label, collar and path, its predicted target
-    interval (one line where no plausible model makes a target along it) and what it should
-    cut, wrapped to the block's ``width`` in characters."""
-
-    row = d["row"]
-    e, n, z = d["collar"]
-    dip = d["dip"]
-
-    def w(text, indent=""):
-        return textwrap.wrap(
-            text, width, initial_indent=indent, subsequent_indent=" " * len(indent) + "  "
-        )
-
-    out = [
-        *w(d["label"]),
-        f"  collar E {e:.1f} N {n:.1f} RL {z:.1f}",
-        f"  azimuth {d['azimuth_grid']:.1f} grid / {d['azimuth_true']:.1f} true /",
-        f"          {d['azimuth_magnetic']:.1f} magnetic",
-        f"  dip {dip:.0f}, {d['length']:.0f} m ({vertical(d['length'], dip):.0f} m vertical)",
-    ]
-    information = f"information {num(row.get('information_gain_nats')):.2f} nats"
-    if meets_no_target(row):
-        # The interval would be all dashes and noughts, so one line says there is none.
-        out += [
-            f"  {information}",
-            "",
-            *w(f"PREDICTED TARGET INTERVAL: none - {NO_TARGET_ALONG}"),
-        ]
-    else:
-        out += [
-            f"  hit fraction {num(row.get('hit_fraction')):.2f}; expected {num(row.get('expected_target_m')):.0f} m",
-            f"  in the target; {information}",
-            "",
-            "PREDICTED TARGET INTERVAL   p10 / p50 / p90",
-            f"  entry along  {fmt_q(d['entry'], '.1f')} m",
-            f"  entry vert.  {fmt_q(vertical(d['entry'], dip), '.1f')} m",
-            f"  exit along   {fmt_q(d['exit'], '.1f')} m",
-            f"  exit vert.   {fmt_q(vertical(d['exit'], dip), '.1f')} m",
-            f"  target metres p50/p90 {fmt_q(d['target_m'][1:], '.1f')} m",
-        ]
-        if np.isfinite(num(row.get("deviated_hit_fraction"))):
-            out += [
-                f"  with deviation: hit {num(row['deviated_hit_fraction']):.2f}, entry",
-                f"    {fmt_q(quantiles(row, 'deviated_entry_m'), '.1f')} m, exit "
-                f"{fmt_q(quantiles(row, 'deviated_exit_m'), '.1f')} m",
-            ]
-            if np.isfinite(num(row.get("deviated_true_width_m_p50"))):
-                out.append(
-                    f"    true width {fmt_q(quantiles(row, 'deviated_true_width_m'), '.1f')} m"
-                )
-    spread = toe_spread(row)
-    out += [*([f"  {spread}"] if spread else []), "", "WHAT IT SHOULD CUT"]
-    for line in d["expect"][:5]:
-        out += w(line, "- ")
-    if d["nearest"]:
-        out += ["", "NEAREST DRILLED HOLES"]
-        for item in d["nearest"][:2]:
-            h = item["hole"]
-            out += w(
-                f"{h['hole_id']}, {item['distance']:.0f} m {item['direction']}, {h['length']:.1f} m: {item['best']}",
-                "  ",
-            )
-    return out
-
-
-def toe_spread(row: dict) -> str:
-    """The run's spread of a hole's toe: the 90th percentile of how far in plan the ends of its
-    deviated paths lie from their mean end (``planning.deviation_intervals``,
-    ``toe_lateral_spread_p90_m``); nothing for a run that forecast no deviated paths. The
-    package's own deviation paths only draw the envelope: they are the run's model drawn again
-    with other random numbers, so their spread differs from the run's by chance alone, and the
-    run's figure is the one quoted, the same on the design page and beside the section."""
-
-    spread = num(row.get("toe_lateral_spread_p90_m"))
-    return f"toe spread p90 {spread:.1f} m in plan" if np.isfinite(spread) else ""
-
-
 def palette_name(quantity: str) -> str:
     """The name of the shared standard's palette for ``quantity``, for captions."""
 
@@ -1363,57 +1298,6 @@ def no_model_key(*, based: bool, hatched: bool) -> list[Any]:
     return handles
 
 
-def section_key(D: PackageDrawing, d: dict, *, based: bool = False, hatched: bool = False) -> list:
-    """The symbols of a hole section; ``based`` and ``hatched`` say whether any panel draws a
-    model's base or hatches ground no model reaches (:func:`draw_panel`)."""
-
-    S = D.scene
-    stroke = [pe.withStroke(linewidth=3.4, foreground="black")]
-    handles: list[Any] = [
-        plt.Line2D(
-            [],
-            [],
-            color=design_colour(d),
-            lw=2.0,
-            path_effects=stroke,
-            label=f"{d['name']}, this section: thick = p50 target entry to exit",
-        ),
-        plt.Rectangle((0, 0), 1, 1, fc="0.45", alpha=0.35, label="its deviation envelope (p5-p95)"),
-    ]
-    handles += [
-        plt.Line2D(
-            [],
-            [],
-            color=design_colour(o),
-            lw=2.0,
-            ls=(0, (4, 2)),
-            path_effects=stroke,
-            label=f"{o['name']}, projected with its distance off"
-            + (" (best hole, drawn on top)" if o["best"] else ""),
-        )
-        for o in S.designs
-        if o["programme"] and o is not d
-    ]
-    handles += _drilled_key(S, "with its {composites}")
-    handles += [
-        plt.Line2D([], [], color=REGION_COLOUR, lw=1.6, label=f"target volume{S.at}"),
-        plt.Line2D([], [], label="depth of investigation", **DOI_LINE),
-        plt.Line2D(
-            [], [], color="black", lw=0.6, ls=CONTOUR_DASHES, label="chargeable threshold (a.)"
-        ),
-        *no_model_key(based=based, hatched=hatched),
-    ]
-    if S.trenches:
-        handles.append(
-            plt.Line2D([], [], color=TRENCH_COLOUR, lw=3.0, label="trench (logged zones in colour)")
-        )
-    return handles
-
-
-#: DejaVu Sans Mono advances every character 1233/2048 of an em.
-MONO_EM = 0.602
-
-
 def composite_block(D: PackageDrawing, size: float = 5.0):
     """The colour bars of the drilled holes' composites, for a page's column
     (``package_frame.stack``): two to a row, each named under it; ``None`` where no drilled hole
@@ -1453,109 +1337,3 @@ def composite_block(D: PackageDrawing, size: float = 5.0):
         return drawn
 
     return draw
-
-
-def section_notes(D: PackageDrawing, sec: Section, ip: str) -> str:
-    """What a hole section's page says of what it draws beside its key and its colours: the
-    deviation envelope and the marks along the hole, which IP the panels draw (``ip``) and how
-    they show the depth of investigation."""
-
-    S = D.scene
-    search = S.spec["designs"]["search"]
-    shown = f" The IP of panels a. and b.: {ip}; IP within the electrode spread." if ip else ""
-    depth = doi_caption(D)
-    return (
-        f"Grey band = drilling deviation envelope (p5-p95 of "
-        f"{int(search.get('deviation_draws', 64))} paths: "
-        f"{search.get('sd_azimuth_deg_per_100m', 2.0)} deg/100 m azimuth, "
-        f"{search.get('sd_dip_deg_per_100m', 1.0)} deg/100 m dip, "
-        f"{search.get('setout_sd_m', 2.0)} m set-out). Thick part = p50 target entry to exit; "
-        f"black bars = p10 and p90 entry and exit; dots every 50 m. Magenta = target volume"
-        f"{S.at}.{shown} {depth[0].upper()}{depth[1:]}."
-    )
-
-
-def section_figure(D: PackageDrawing, d: dict, sec: Section):
-    """A hole's section page in the packages' page frame (``package_frame``): panels a.
-    (chargeability) and b. (resistivity) side by side, c. (susceptibility) below a. and the key
-    and colours below b., all in the figure area at one true scale (``SECTION_PANELS``); the
-    hole's text, the notes and the drilled composites' colour bars in the column."""
-
-    S = D.scene
-    fig = plt.figure(figsize=A4L)
-    ip_names = (
-        ", ".join(
-            S.ip_lines[k].line_id for k in sorted(set(sec.ip_pick[sec.ip_pick >= 0].tolist()))
-        )
-        or "IP"
-    )
-    titles = {
-        "charge": f"a. Chargeability (mV/V), {ip_names} 2.5-D model; DOI: {S.ip_doi_label}",
-        "rho": f"b. Resistivity (ohm m, log10), {ip_names} 2.5-D model; DOI: DC index",
-        "chi": f"c. Susceptibility (SI, linear), 3-D model ({', '.join(S.mag_names)})",
-        "note": "; ".join(ip_note(D, sec)),
-    } | sec.ip_words
-    frame.heading(
-        fig,
-        f"{S.title}: {d['label']}{S.at} - vertical section along the hole, true scale (1:1); "
-        f"azimuth {d['azimuth_grid']:.0f} grid, dip {d['dip']:.0f}, {d['length']:.0f} m",
-    )
-    past = []
-    for position, kind in zip(SECTION_PANELS, ("charge", "rho", "chi"), strict=True):
-        if kind == "chi" and not S.mag_paths:
-            # An area no magnetic survey covers has no susceptibility to draw: its slot says so
-            # rather than holding an empty panel.
-            frame.fit_text(
-                fig, f"c. Magnetic susceptibility: no magnetic survey covers {S.title}.",
-                position, size=6.4,
-            )  # fmt: skip
-            continue
-        ax = fig.add_axes(position)
-        past.append(
-            draw_panel(
-                ax, frame.colour_bar(ax, position), D, sec, kind,
-                window=S.settings.section_window_m, own=d,
-            )
-        )  # fmt: skip
-        # A title may run over its panel's colour bar, never past it.
-        across = (position[2] + frame.x_room(frame.BAR_IN)) * A4L[0]
-        frame.fit_title(ax, titles[kind], across, SECTION_TITLE_LINES)
-        ax.set_xlabel(
-            f"distance along azimuth {d['azimuth_grid']:.0f} from the collar (m)", fontsize=6.0
-        )
-        if kind == "charge":
-            charge = [x for x in d["zone_values"] if x.startswith("chargeability")]
-            annotate_value(ax, sec, d, f"target zone {charge[0]}" if charge else "", (0.98, 0.10))
-        elif kind == "rho":
-            # Panel b. stands level with a. at the same scale and elevations, so a.'s elevation
-            # labels serve both.
-            ax.tick_params(labelleft=False)
-            ax.set_ylabel("")
-            annotate_intervals(ax, sec, d)
-        else:
-            chi = [x for x in d["zone_values"] if x.startswith("susceptibility")]
-            annotate_value(ax, sec, d, f"target zone {chi[0]}" if chi else "", (0.98, 0.04))
-    key = section_key(
-        D, d, based=any(based for based, _ in past), hatched=any(hatched for _, hatched in past)
-    )
-    frame.stack(
-        fig, SECTION_KEY,
-        [
-            frame.legend_block(key, 6.0, title="Key", frameon=False),
-            frame.text_block(colour_caption(D), 5.6),
-        ],
-    )  # fmt: skip
-    across = frame.COLUMN[2] * A4L[0] * 72.0
-
-    def text(size: float) -> str:
-        return "\n".join(section_text(d, int(across / (size * MONO_EM * frame.HINTING_MARGIN))))
-
-    column = [
-        frame.text_block(text, 5.6, family="DejaVu Sans Mono"),
-        frame.text_block(section_notes(D, sec, titles["note"]), 5.8),
-    ]
-    bars = composite_block(D)
-    if bars is not None:
-        column.append(bars)
-    frame.stack(fig, frame.COLUMN, column)
-    return fig

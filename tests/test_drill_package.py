@@ -566,7 +566,7 @@ def test_a_hole_quotes_the_runs_toe_spread_alike_on_its_design_page_and_by_its_s
     only for the envelope."""
 
     from mining_pipeline.products.drill_package import interval_lines
-    from mining_pipeline.products.drill_package_sections import section_text
+    from mining_pipeline.products.drill_package_hole_section import section_text
 
     spec, run = _synthetic_run(tmp_path)
     settings = PackageSettings(area="Test Area", declination_date="2026-10-28")
@@ -1476,6 +1476,105 @@ def test_every_note_on_the_plan_stays_on_the_page(tmp_path):
         for text in fig.texts:
             box = text.get_window_extent(renderer)
             assert page.x0 <= box.x0 and box.x1 <= page.x1, text.get_text()[:60]
+    finally:
+        plt.close(fig)
+
+
+def test_a_long_sections_hole_labels_stay_apart_within_their_panel():
+    """Holes whose collars lie close together on a long section take rows of labels above the
+    ground. The rows stop at the panel's top, set smaller where more are needed than fit, and
+    a label by the panel's end stays within it (Altan Jim's AJ-1-L4: the fourth row of four
+    labels stood on the panel's top edge)."""
+
+    from types import SimpleNamespace
+
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import package_frame as frame
+    from mining_pipeline.products.drill_package_sections import place_long_labels
+
+    fig = plt.figure(figsize=frame.PAGE)
+    try:
+        ax = fig.add_axes((0.1, 0.1, 0.6, 0.4))
+        # One true scale: the panel's height in metres at the metres per inch across it.
+        across = 0.6 * frame.PAGE[0]
+        high = 0.4 * frame.PAGE[1] * 1100.0 / across
+        ax.set_xlim(0.0, 1100.0)
+        ax.set_ylim(1819.0 - high, 1819.0)
+        texts = [f"AJDH-DB0{k} (0-99 m off)" for k in range(1, 5)]
+        labels = [(100.0 + 5 * k, 1745.0, text, "black", 5.8) for k, text in enumerate(texts)]
+        labels.append((1095.0, 1745.0, "AJDH-EX03 (41-49 m off)", "black", 5.8))
+        sec = SimpleNamespace(labels=labels, ground=np.full(10, 1750.0))
+        place_long_labels(ax, sec)  # ty: ignore[invalid-argument-type]
+        assert sec.labels == []
+        fig.canvas.draw()
+        inside = ax.get_window_extent()
+        drawn = [t for t in ax.texts if t.get_text().startswith("AJDH")]
+        assert len(drawn) == 5
+        sizes = {float(t.get_fontsize()) for t in drawn}
+        assert len(sizes) == 1 and sizes.pop() < 5.8
+        boxes = [t.get_window_extent() for t in drawn]
+        for i, found in enumerate(boxes):
+            assert inside.x0 <= found.x0 and found.x1 <= inside.x1
+            assert found.y1 <= inside.y1
+            assert not any(found.overlaps(other) for other in boxes[i + 1 :])
+    finally:
+        plt.close(fig)
+
+
+def test_side_by_side_ip_lines_are_named_apart_within_the_map():
+    """Lines a survey ran side by side start close together, so their names are placed as the
+    plan's other labels are, clear of each other and within the map, rather than each at one
+    offset from its start, where Altan Jim's AJ-2-L1 to AJ-2-L4, 100 m apart, ran together."""
+
+    from types import SimpleNamespace
+
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from shapely.geometry import box
+
+    from mining_pipeline.products.drill_package_plan import ip_line_layer, place_labels
+
+    class NorthLine:
+        def __init__(self, easting):
+            self.easting = easting
+
+        def xy(self, stations):
+            stations = np.asarray(stations, dtype=float)
+            return self.easting + 0.0 * stations, 5000.0 + stations
+
+    lines = [
+        SimpleNamespace(
+            line_id=f"AJ-2-L{k + 1}",
+            line=NorthLine(1000.0 + 100.0 * k),
+            electrode_from=0.0,
+            electrode_to=900.0,
+        )
+        for k in range(4)
+    ]
+    fig, ax = plt.subplots(figsize=(8, 6))
+    try:
+        ax.set_xlim(0, 2400)
+        ax.set_ylim(4800, 6600)
+        ax.set_aspect("equal")
+        view = box(0, 4800, 2400, 6600)
+        names = ip_line_layer(ax, SimpleNamespace(ip_lines=lines), view, False)
+        assert [name for _, _, name, _ in names] == [line.line_id for line in lines]
+        place_labels(ax, names)
+        fig.canvas.draw()
+        drawn = [t for t in ax.texts if t.get_text().startswith("AJ-2")]
+        assert len(drawn) == len(lines)
+        boxes = [t.get_window_extent() for t in drawn]
+        inside = ax.get_window_extent()
+        for i, found in enumerate(boxes):
+            assert inside.x0 <= found.x0 and found.x1 <= inside.x1
+            assert inside.y0 <= found.y0 and found.y1 <= inside.y1
+            assert not any(found.overlaps(other) for other in boxes[i + 1 :])
     finally:
         plt.close(fig)
 
@@ -2418,7 +2517,7 @@ def test_a_best_exploration_hole_is_drawn_as_no_target_and_no_survey_is_presente
     assert "Values along the hole" not in text and "Design_Along_Hole" not in text
     assert "from 60 to 150 m along the hole" not in text and "60.0- 150.0 m" in text
     # So does the text beside its section, which no longer runs off its block.
-    from mining_pipeline.products.drill_package_sections import section_text
+    from mining_pipeline.products.drill_package_hole_section import section_text
 
     beside = section_text(first)
     assert (

@@ -386,7 +386,7 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
             if (shown["type"].astype(str) == kind).any()
         ]  # fmt: skip
     soil_layer(ax, D, view, True, labels)
-    ip_line_layer(ax, S, view, True)
+    line_names = ip_line_layer(ax, S, view, True)
     dug_trench_layer(ax, S, view, True, labels)
     drilled_hole_layer(ax, S, view, labels)
     for other in S.trench_designs:
@@ -412,7 +412,7 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
     ax.set_xlim(frame[0], frame[1])
     ax.set_ylim(frame[2], frame[3])
     ax.set_aspect("equal")
-    place_labels(ax, labels)
+    place_labels(ax, labels + line_names)
     ax.ticklabel_format(useOffset=False, style="plain")
     ax.tick_params(labelsize=5.6)
     map_sheets.scale_bar(ax, frame)

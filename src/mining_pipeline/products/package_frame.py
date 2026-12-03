@@ -49,6 +49,7 @@ __all__ = [
     "legend_block",
     "stack",
     "text_block",
+    "text_width_in",
     "title_room",
     "wrap",
 ]
@@ -129,6 +130,13 @@ def _width_pt(text: str, size: float, font: dict[str, Any]) -> float:
         text, FontProperties(size=size, **font), ismath=False
     )
     return width * HINTING_MARGIN
+
+
+def text_width_in(text: str, size: float, **font) -> float:
+    """The width of a line of ``text`` in type of ``size`` points, in inches, as
+    :func:`_width_pt` measures it."""
+
+    return _width_pt(text, size, font) / 72.0
 
 
 def wrap(text: str, width_in: float, size: float, **font) -> str:

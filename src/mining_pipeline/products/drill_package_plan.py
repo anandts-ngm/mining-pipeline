@@ -289,7 +289,7 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
     soil_layer(ax, D, view, detail, labels)
     if S.licence is not None:
         draw_polygons(ax, S.licence, color="black", lw=1.8, zorder=3)
-    ip_line_layer(ax, S, view, detail)
+    line_names = ip_line_layer(ax, S, view, detail)
     dug_trench_layer(ax, S, view, detail, labels)
     drill_package_trenches.draw_near_miss(ax, D, labels)
     drill_package_trenches.draw_trenches(ax, D, view, detail, labels)
@@ -400,12 +400,14 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
     ax.set_aspect("equal")
     for text, at, angle in numbered:
         option_label(ax, text, at, angle)
-    place_labels(ax, labels)
+    place_labels(ax, labels + line_names)
     ax.ticklabel_format(useOffset=False, style="plain")
     ax.tick_params(labelsize=5.6)
     span = x1 - x0
     bar = nice_bar(span)
-    sx, sy = x0 + 0.05 * span, y0 + 0.04 * (y1 - y0)
+    # In the lower right corner: the background's credit takes the lower left
+    # (``map_sheets.draw_relief``).
+    sx, sy = x1 - 0.05 * span - bar, y0 + 0.04 * (y1 - y0)
     ax.plot([sx, sx + bar], [sy, sy], color="black", lw=3, zorder=16)
     ax.text(
         sx + bar / 2,
@@ -428,10 +430,14 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
     )
 
 
-def ip_line_layer(ax, S, view, detail: bool) -> None:
-    """Every IP line over its electrode spread, ticked at its stations and named at its start."""
+def ip_line_layer(ax, S, view, detail: bool) -> list:
+    """Every IP line over its electrode spread, ticked at its stations. Returns each line's
+    name at its start as a label for ``place_labels``, for the caller to place after its own
+    labels: lines a survey ran side by side start close together, so their names must be set
+    apart, and a hole's or trench's name keeps the first place by its point."""
 
     step, label_step = (50, 100) if detail else (100, 500)
+    names = []
     for L in S.ip_lines:
         s = np.arange(L.electrode_from, L.electrode_to + 0.1, 5.0)
         e, n = L.line.xy(s)
@@ -467,18 +473,9 @@ def ip_line_layer(ax, S, view, detail: bool) -> None:
                 )
         start = L.line.xy(L.electrode_from)
         if view.contains(Point(float(start[0]), float(start[1]))):
-            ax.annotate(
-                L.line_id,
-                (float(start[0]), float(start[1])),
-                xytext=(-4, 4),
-                textcoords="offset points",
-                ha="right",
-                color="purple",
-                fontsize=7.5,
-                fontweight="bold",
-                path_effects=HALO,
-                zorder=6,
-            )
+            style = {"color": "purple", "fontsize": 7.5, "fontweight": "bold", "zorder": 6}
+            names.append((float(start[0]), float(start[1]), L.line_id, style))
+    return names
 
 
 def dug_trench_layer(ax, S, view, detail: bool, labels: list) -> None:

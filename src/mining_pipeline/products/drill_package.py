@@ -71,6 +71,7 @@ from mining_pipeline.products import (
 from mining_pipeline.products import package_frame as frame
 from mining_pipeline.products.drill_backtest_page import backtest_figure, read_backtest
 from mining_pipeline.products.drill_package_contingent import design_stage
+from mining_pipeline.products.drill_package_hole_section import section_figure, toe_spread
 from mining_pipeline.products.drill_package_ip import (
     ip_reading_facts,
     quote_joint_models,
@@ -86,10 +87,8 @@ from mining_pipeline.products.drill_package_sections import (
     build_norms,
     palette_name,
     prepare_drawing,
-    section_figure,
     section_for,
     section_magnetics,
-    toe_spread,
 )
 from mining_pipeline.products.drill_package_tiers import programme_hole_line, tier_summary_lines
 from mining_pipeline.products.package_pages import fitted_text_page, table_pages, text_pages
@@ -744,10 +743,9 @@ def run_lines(S: PackageScene, specification: str = "hole specification") -> lis
 def summary_lines(
     S: PackageScene, trenches: list[str] | tuple[str, ...] = (), tested: dict | None = None
 ) -> list[str]:
-    """The summary page's lines; ``trenches`` are the lines naming the area's trench package and
-    its trenches (``drill_package_trenches.trench_package_line``), and ``tested`` the run's
-    target model against the null (``drill_model_test``), which opens the page where the holes
-    falsify it."""
+    """The summary page's lines; ``trenches`` its lines on the run's trenches
+    (``drill_package_trenches.trench_package_line``), and ``tested`` the run's target model
+    against the null (``drill_model_test``), which opens the page where the holes falsify it."""
 
     verdict = drill_model_test.summary_lines(tested, _wrap)
     if drill_model_test.falsified(tested):
@@ -894,9 +892,8 @@ def log_pages(D: PackageDrawing, holes: list[tuple[dict, str]]) -> list:
         present = [w for w in words if texts.str.contains(w[1], regex=True).any()]
         elements = [el for el in S.elements if el in D.composite_norms]
         fig = plt.figure(figsize=A4L)
-        # A narrow empty column parts one hole's logs from the next; none follows the last, so
-        # the logs fill the figure area of the page frame less the depth axis to their left,
-        # the hole's title of three lines above them and the upright tick labels under them.
+        # An empty column parts one hole's logs from the next, none after the last, so the logs
+        # fill the figure area less the depth axis, titles of three lines and upright tick labels.
         ratios = (([1.6] + [0.62] * len(elements) + [0.25]) * len(chunk))[:-1]
         grid = fig.add_gridspec(
             1, len(ratios), width_ratios=ratios, wspace=0.06,
@@ -1016,15 +1013,12 @@ def log_pages(D: PackageDrawing, holes: list[tuple[dict, str]]) -> list:
         ]
         frame.stack(fig, frame.COLUMN, [frame.legend_block(handles, 5.8, frameon=False)])
         where = "near the target" if S.volumes else "in the analysis extent"
-        frame.heading(
-            fig,
-            [
-                f"{S.title}: drilled holes {where};",
-                f"rock and logged minerals from the register log; {', '.join(elements)} in "
-                f"{composite_words(S)} (bars, {palette_name('concentration')}, log) with the "
-                "single analyses (ticks)",
-            ],
+        heading = (
+            f"rock and logged minerals from the register log; {', '.join(elements)} in "
+            f"{composite_words(S)} (bars, {palette_name('concentration')}, log) with the "
+            "single analyses (ticks)"
         )
+        frame.heading(fig, [f"{S.title}: drilled holes {where};", heading])
         pages.append(fig)
     return pages
 
