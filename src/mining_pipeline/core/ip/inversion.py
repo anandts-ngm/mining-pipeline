@@ -86,7 +86,8 @@ def _reference_pair(run, first, second):
     The first fit cools its trade-off to the target misfit and is converged at the trade-off
     that puts it there (``solvers.solve`` does both; a fit it could not land is searched for
     here). The second fit starts from that model and trade-off and is moved the same way
-    (``core/reference_doi.py`` explains why). Returns the two fits
+    (``core/reference_doi.py`` explains why). Where the first fit's target lies past the corner
+    of its settled fits' L-curve, both are fitted at the corner. Returns the two fits
     and the record of how each trade-off was found. ``run(value, stage, **options)`` runs one
     fit.
     """
@@ -106,20 +107,31 @@ def _reference_pair(run, first, second):
         return trade_off_at_target(converge, beta, initial, target_phi=target)
 
     landed = cooled.metadata.get("trade_off", {})
-    if landed.get("rule") == "landed_at_target":
-        # The solver has already converged this fit at the trade-off that puts it at the target.
-        first_beta, first_fit = landed["beta"], cooled
-        first_search = {"reached": landed["reached"], "fits": landed["fits"]}
+    if landed.get("rule") == "l_curve_corner":
+        # The target lies past the corner of the settled fits' L-curve, so a search for it would
+        # only shrink the trade-off until the model fits the noise. Both fits are kept at the
+        # corner, so the pair still differs only by its reference model.
+        first_beta = second_beta = landed["beta"]
+        first_fit = cooled
+        first_search = {"reached": False, "fits": landed["fits"]}
+        second_fit = run(second_value, second_stage, beta=first_beta, initial=cooled.model)
+        second_search = {"reached": False, "fits": []}
     else:
-        first_beta, first_fit, first_search = at_target(
-            first_value, first_stage, cooled.metadata["beta"], cooled.model
+        if landed.get("rule") == "landed_at_target":
+            # The solver has already converged this fit at the trade-off that puts it at the
+            # target.
+            first_beta, first_fit = landed["beta"], cooled
+            first_search = {"reached": landed["reached"], "fits": landed["fits"]}
+        else:
+            first_beta, first_fit, first_search = at_target(
+                first_value, first_stage, cooled.metadata["beta"], cooled.model
+            )
+            first_fit = first_fit if first_fit is not None else cooled
+        second_beta, second_fit, second_search = at_target(
+            second_value, second_stage, first_beta, first_fit.model
         )
-        first_fit = first_fit if first_fit is not None else cooled
-    second_beta, second_fit, second_search = at_target(
-        second_value, second_stage, first_beta, first_fit.model
-    )
-    if second_fit is None:
-        second_fit = run(second_value, second_stage, beta=first_beta, initial=first_fit.model)
+        if second_fit is None:
+            second_fit = run(second_value, second_stage, beta=first_beta, initial=first_fit.model)
     return (
         first_fit,
         second_fit,
@@ -128,6 +140,7 @@ def _reference_pair(run, first, second):
             "reached": bool(first_search["reached"] and second_search["reached"]),
             "first": {"beta": first_beta, **first_search},
             "second": {"beta": second_beta, **second_search},
+            **({"rule": "l_curve_corner"} if landed.get("rule") == "l_curve_corner" else {}),
         },
     )
 

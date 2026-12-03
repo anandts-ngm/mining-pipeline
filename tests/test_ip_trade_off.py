@@ -1,5 +1,6 @@
-"""A fit that cannot reach its misfit target takes its trade-off at the corner of its L-curve,
-instead of halving it until the model is held by the data alone; and a section's chargeable
+"""A fit's trade-off is chosen among settled fits searched from the smooth side: the smoothest
+that meets its misfit target, or the corner of their L-curve where the target lies past it,
+never a trade-off halved until the model is held by the data alone; and a section's chargeable
 threshold leaves out the cells held at the chargeability ceiling."""
 
 from __future__ import annotations
@@ -10,7 +11,8 @@ import pytest
 
 from mining_pipeline.core.ip import section_products
 from mining_pipeline.core.ip.contracts import InversionSettings
-from mining_pipeline.core.ip.solvers import l_curve_corner
+from mining_pipeline.core.ip.solvers import FitResult, _smoothest_at_target, l_curve_corner
+from mining_pipeline.core.reference_doi import TARGET_NRMS_TOLERANCE
 
 
 def test_the_corner_is_where_the_misfit_stops_paying_for_the_model():
@@ -30,33 +32,122 @@ def test_the_corner_is_where_the_misfit_stops_paying_for_the_model():
     assert l_curve_corner([1.0, 0.5, 0.25], [10.0, 0.0, 5.0], [1.0, 2.0, 3.0]) is None
 
 
-def test_only_a_fit_on_the_flat_arm_takes_the_corner():
-    """A fit whose misfit still falls as fast as its model grows was cut short and keeps its
-    model; one whose misfit no longer falls cannot reach its target."""
+class _Cooling:
+    """A cooling path's record as ``solvers.solve`` keeps it: one trade-off, misfit, model norm
+    and model per iteration."""
 
-    from mining_pipeline.core.ip.solvers import l_curve_flat
+    def __init__(self, betas, target):
+        self.beta = list(betas)
+        self.phi_d = [target * 0.9] * len(self.beta)
+        self.phi_m = [1.0] * len(self.beta)
+        self.models = [np.full(3, k, dtype=np.float32) for k in range(len(self.beta))]
 
-    still_falling = ([400.0, 200.0, 100.0, 50.0], [1.0, 1.5, 2.2, 3.3])
-    flat = ([120.0, 119.0, 118.5, 118.2], [1.0, 3.0, 9.0, 27.0])
-    assert not l_curve_flat(*still_falling)
-    assert l_curve_flat(*flat)
-    assert not l_curve_flat([120.0, 119.0], [1.0, 3.0])
+    def record(self):
+        return {"beta": self.beta, "phi_d": self.phi_d, "phi_m": self.phi_m}
 
 
-def test_a_path_that_has_yet_to_fall_has_turned_no_corner():
-    """A trade-off still too large for the data to move the model gives a flat path as well:
-    the model norm grows from nothing while the misfit has yet to fall. Only a path that fell
-    and then went flat has passed its corner."""
+def _settled_fits(nrms, model_norm, target):
+    """``again`` for a settled-fit curve: each fit at a fixed trade-off has the misfit and model
+    norm the two functions give it, and every call is counted."""
 
-    from mining_pipeline.core.ip.solvers import l_curve_flat, l_curve_turned
+    calls = []
 
-    not_yet = ([1000.0, 999.0, 998.0, 996.0, 993.0], [1e-6, 4e-6, 1.6e-5, 6.4e-5, 2.6e-4])
-    turned = (
-        [1000.0, 300.0, 90.0, 30.0, 12.0, 11.5, 11.3, 11.2, 11.15],
-        [1.0, 1.3, 1.7, 2.2, 2.9, 9.0, 27.0, 81.0, 243.0],
-    )
-    assert l_curve_flat(*not_yet) and not l_curve_turned(*not_yet)
-    assert l_curve_flat(*turned) and l_curve_turned(*turned)
+    def again(*, beta, initial):
+        calls.append(beta)
+        started.append(float(np.asarray(initial)[0]))
+        metadata = {
+            "beta": beta,
+            "phi_d": target * nrms(beta) ** 2,
+            "history": {"phi_m": [model_norm(beta)]},
+            "iteration_limit_reached": False,
+            "trade_off": {"rule": "fixed"},
+        }
+        # Each fit's model is its own trade-off, so a test can tell which model a fit started from.
+        return FitResult(np.full(3, beta), np.zeros(1), np.zeros(1), metadata)
+
+    started: list[float] = []
+    again.started = started  # ty: ignore[unresolved-attribute]
+    return again, calls
+
+
+def _smooth_curve(beta):
+    # A settled fit meets its target at a trade-off of 0.3 and fits under it below.
+    return float(np.sqrt(0.25 + 0.75 * np.sqrt(beta / 0.3)))
+
+
+def test_the_smoothest_settled_fit_at_the_target_is_kept_however_far_the_cooling_ran():
+    """The cooling ran on to 1e-19, where a fit settled from its rough model happens to sit at
+    the target (cells held at their bounds stop it fitting better). Searched from the smooth
+    side, the fit kept is the smoothest that meets the target, near 0.3."""
+
+    target = 100.0
+
+    def nrms(beta):
+        return 1.0 if beta < 1e-10 else _smooth_curve(beta)
+
+    again, calls = _settled_fits(nrms, lambda beta: 10.0 / np.sqrt(beta), target)
+    cooling = _Cooling([3.0 / 2.0**k for k in range(66)], target)
+    fit = _smoothest_at_target(again, cooling, target)
+    assert fit is not None
+    trade_off = fit.metadata["trade_off"]
+    assert trade_off["rule"] == "landed_at_target" and trade_off["reached"]
+    assert trade_off["searched_from"] == "the smooth side"
+    assert calls[0] == pytest.approx(3.0) and min(calls) > 1e-3
+    assert 0.2 < trade_off["beta"] < 0.45
+    assert abs(nrms(trade_off["beta"]) - 1.0) <= TARGET_NRMS_TOLERANCE
+
+
+def test_a_target_met_only_past_the_corner_takes_the_settled_corner():
+    """The settled misfit falls steeply, then flattens at 1.2 times the target: the readings
+    cannot be fitted to their uncertainty by a model the regularisation allows. The fit kept
+    is at the corner of the settled fits, not at the smallest trade-off searched."""
+
+    target = 100.0
+
+    def nrms(beta):
+        return float(np.sqrt(1.44 + 3.0 * beta**0.7))
+
+    again, calls = _settled_fits(nrms, lambda beta: 10.0 / np.sqrt(beta), target)
+    fit = _smoothest_at_target(again, _Cooling([3.0 / 2.0**k for k in range(40)], target), target)
+    assert fit is not None
+    trade_off = fit.metadata["trade_off"]
+    assert trade_off["rule"] == "l_curve_corner" and not trade_off["reached"]
+    assert "stopped falling above its target" in trade_off["reason"]
+    assert trade_off["beta"] > min(calls) and trade_off["beta"] >= 1e-3
+    assert len(trade_off["fits"]) == len(calls)
+
+
+def test_a_misfit_that_steps_across_the_target_keeps_the_smoothest_fit_under_it():
+    """On BT-1B-04 the settled misfit fell from 1.23 to 0.78 of its target between trade-offs
+    of 0.52 and 0.45, so no fit landed within the tolerance. The fit kept is the smoothest under
+    the target, not the closest above it, and every refining fit started from the nearest
+    smoother settled fit."""
+
+    target = 100.0
+
+    def nrms(beta):
+        return 1.23 if beta > 0.48 else 0.78
+
+    again, calls = _settled_fits(nrms, lambda beta: 10.0 / np.sqrt(beta), target)
+    fit = _smoothest_at_target(again, _Cooling([7.0 / 2.0**k for k in range(30)], target), target)
+    assert fit is not None
+    trade_off = fit.metadata["trade_off"]
+    assert trade_off["rule"] == "landed_at_target" and not trade_off["reached"]
+    under = [beta for beta in calls if nrms(beta) < 1.0]
+    assert trade_off["beta"] == pytest.approx(max(under))
+    assert nrms(trade_off["beta"]) < 1.0
+    for index, (beta, start) in enumerate(zip(calls, again.started, strict=True)):
+        smoother = [b for b in calls[:index] if b > beta]
+        if smoother and index > 0:
+            assert start == pytest.approx(min(smoother))
+
+
+def test_a_first_settled_fit_at_the_target_ends_the_search():
+    target = 50.0
+    again, calls = _settled_fits(lambda beta: 1.02, lambda beta: 5.0, target)
+    fit = _smoothest_at_target(again, _Cooling([2.0, 1.0, 0.5], target), target)
+    assert fit is not None and calls == [2.0]
+    assert fit.metadata["trade_off"]["rule"] == "landed_at_target"
 
 
 def test_the_corner_ignores_iterates_that_coincide_and_the_turn_out_of_a_stalled_start():
@@ -75,8 +166,8 @@ def test_the_corner_ignores_iterates_that_coincide_and_the_turn_out_of_a_stalled
 
 def test_a_fit_that_cannot_reach_its_target_takes_the_corner(tmp_path):
     """Readings given far less uncertainty than their noise cannot be fitted to it; the fit is
-    then made at its L-curve corner, a trade-off well above where the halving ended, and its
-    record says why."""
+    then the one at the corner of the settled fits' L-curve, a trade-off well above where the
+    halving ended, and its record says why."""
 
     import geopandas as gpd
     from shapely.geometry import LineString, Point
@@ -115,10 +206,10 @@ def test_a_fit_that_cannot_reach_its_target_takes_the_corner(tmp_path):
     dc = result.lines[0].metadata["dc"]
     trade_off = dc["trade_off"]
     assert trade_off["rule"] == "l_curve_corner"
-    assert "stopped falling above its target after 20 cooling iterations" in trade_off["reason"]
-    cooled = trade_off["cooled"]["beta"]
-    assert len(cooled) == 20 and trade_off["corner_iteration"] < 19
-    assert trade_off["beta"] > min(cooled)
+    assert "settled fits' misfit stopped falling above its target" in trade_off["reason"]
+    searched = [fit["beta"] for fit in trade_off["fits"]]
+    assert len(searched) >= 3 and trade_off["beta"] > min(searched)
+    assert trade_off["beta"] > min(trade_off["cooled"]["beta"])
     assert dc["beta"] == pytest.approx(trade_off["beta"])
     assert dc["status"] != "FIT_TARGET_REACHED"
 
@@ -135,3 +226,29 @@ def test_a_sections_threshold_leaves_out_the_cells_held_at_the_ceiling():
     threshold = section_products.chargeable_threshold(cells, settings)
     # Nine tenths of the area of the three cells left lie at or below the highest of them.
     assert threshold == pytest.approx(12.0)
+
+
+def test_a_reference_pair_taken_at_the_corner_stays_at_the_corner():
+    """A first reference fit whose target lies past its corner is not searched for its target
+    again: the second fit is made at the corner's trade-off, from the first fit's model."""
+
+    from mining_pipeline.core.ip.inversion import _reference_pair
+
+    calls = []
+
+    def run(value, stage, **options):
+        calls.append((value, stage, options))
+        trade_off = {"rule": "fixed"}
+        if stage.endswith("_cooled"):
+            trade_off = {"rule": "l_curve_corner", "beta": 0.3, "fits": [{"beta": 0.3}]}
+        metadata = {"target_phi_d": 100.0, "beta": 0.3, "status": "x", "iterations": 4}
+        metadata["trade_off"] = trade_off
+        return FitResult(np.full(2, value), np.zeros(1), np.zeros(1), metadata)
+
+    first, second, record = _reference_pair(run, ("low", 10.0), ("high", 1000.0))
+    assert [stage for _value, stage, _options in calls] == ["low_cooled", "high"]
+    assert calls[1][2]["beta"] == pytest.approx(0.3)
+    assert np.allclose(calls[1][2]["initial"], first.model)
+    assert record["rule"] == "l_curve_corner" and not record["reached"]
+    assert record["first"]["beta"] == record["second"]["beta"] == pytest.approx(0.3)
+    assert second.metadata["trade_off"]["rule"] == "fixed"
