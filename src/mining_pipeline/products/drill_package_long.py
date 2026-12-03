@@ -52,7 +52,7 @@ LONG_PANEL = (0.06, 0.18, 0.81, 0.58)
 LONG_GAP = 0.012
 #: One line of a panel's title (6.4 points, spaced at 1.25), as a fraction of the A4 page's height.
 LONG_TITLE_LINE = 6.4 * 1.25 / 72 / 8.27
-#: The characters a panel's title holds on one line across ``LONG_PANEL``'s width.
+#: The characters a panel's title holds on one line, across the page.
 LONG_TITLE_CHARS = 175
 #: A long section is drawn from above its ground to at least this far below it.
 LONG_DEPTH_M = 350.0
@@ -241,22 +241,17 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
     else:
         captions = [f"{captions[0]}; {doi_caption(D)}"]
 
-    def titles(views) -> list[str]:
-        return [
-            textwrap.fill(caption, int(LONG_TITLE_CHARS * rect[2] / LONG_PANEL[2]))
-            for caption, (rect, _) in zip(captions, views, strict=True)
-        ]
+    # A title runs on past a narrow panel as on a page of one, and wraps at the page's width.
+    titles = [textwrap.fill(caption, LONG_TITLE_CHARS) for caption in captions]
 
     views = page_views(ls, len(panels))
     if stacked:
-        below = max(title.count("\n") + 1 for title in titles(views)[1:])
+        below = max(title.count("\n") + 1 for title in titles[1:])
         views = page_views(ls, len(panels), LONG_GAP + below * LONG_TITLE_LINE)
     fig = plt.figure(figsize=A4L)
     L = next((L for L in S.ip_lines if L.line is ls.sec.plane), None)
     based = hatched = False
-    for i, (panel, title, (rect, limits)) in enumerate(
-        zip(panels, titles(views), views, strict=True)
-    ):
+    for i, (panel, title, (rect, limits)) in enumerate(zip(panels, titles, views, strict=True)):
         sec = copy.copy(panel.sec)
         sec.limits = limits
         ax = fig.add_axes(rect)
