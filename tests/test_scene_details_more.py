@@ -69,6 +69,14 @@ assert.deepEqual(shell.rows.map(r=>r[0]),['Type','Threshold','Status','Volume','
 assert.deepEqual(shell.sections.map(s=>[s.title,!!s.open]),[['Model and fit',true],['How it is drawn',true],['Location',false],['Part 1',false]]);
 assert.deepEqual(shell.sections[0].rows.map(r=>r[0]),['Model','Fit','DOI state','DOI coverage','Decision use','Decision basis','Exclusion reason']);
 assert.deepEqual(shell.sections[1].rows.map(r=>r[0]),['Surface','Contouring grid','Model smoothing','Surface smoothing','Display cell','Surface limits']);
+// A magnetic shell its model's sensitivity ensemble draws: the share of it all nine inversions
+// agree on at once, how certain it is in full behind More; a part of it keeps the shell's share
+// behind More.
+const agreement={members:9,level:0.01,volume_m3:1e6,core_volume_m3:3.4e5,widest_volume_m3:2e6,all_members_share:0.34,mean_agreement:0.7,basis:'model cells'};
+const certainBody={name:'mag',quantity:'susceptibility',level:0.01,unit:'SI',volume_m3:1e6,depth_to_top_m:30,member_agreement:agreement},certain=SceneInspection.bodyDetails(certainBody,32648);
+assert.deepEqual(certain.rows.at(-1),['Certainty','All 9 ensemble inversions agree on 34 % of its volume']);
+assert.equal(certain.sections[0].title,'How certain the body is');
+assert.ok(!SceneInspection.bodyDetails(certainBody,32648,{part:1,volume_m3:5e5,depth_to_top_m:30}).rows.some(r=>r[0]==='Certainty'));
 // A part of it: its volume and top depth at once, its whole shape behind More.
 const part=SceneInspection.bodyDetails({name:'ip',quantity:'chargeability',level:12,unit:'mV/V'},32648,{part:1,volume_m3:2e6,depth_to_top_m:12.5,strike_length_m:300});
 assert.deepEqual(part.rows.map(r=>r[0]),['Type','Threshold','Volume','Top depth']);
@@ -90,6 +98,7 @@ for(const band of ['weak','positive','strong','very strong']){
  const text=Object.fromEntries(SceneInspection.bodyDetails({name:'b',deposit:{...deposit,glow:band}},32648).rows).Evidence;
  assert.ok(!english.test(text),`left in English: ${text}`);}
 for(const text of Object.values(Object.fromEntries(SceneInspection.bodyDetails({name:'b',deposit:solid},32648).rows)))assert.ok(!english.test(text),`left in English: ${text}`);
+for(const [label,text] of SceneInspection.bodyDetails(certainBody,32648).rows.filter(r=>r[0]==='Certainty'))for(const words of [SceneI18n.t(label),text])assert.ok(!english.test(words),`left in English: ${words}`);
 for(const title of [shellBody,coincidenceBody].flatMap(body=>SceneInspection.bodyDetails(body,32648).sections).map(s=>SceneI18n.t(s.title)))assert.ok(!english.test(title),`left in English: ${title}`);
 """
 

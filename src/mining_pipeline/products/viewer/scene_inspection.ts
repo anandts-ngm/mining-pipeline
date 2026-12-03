@@ -435,6 +435,10 @@ const SceneInspection = (() => {
             if(finite(body.volume_m3))rows.push(["Volume",number(body.volume_m3,0,"m³")]);
             if(finite(body.depth_to_top_m))rows.push(["Top depth",number(body.depth_to_top_m,1,"m")]);
             if(body.parts?.length)rows.push(["Components",String(body.parts.length)]);
+            // The share of the shell every inversion of its model's sensitivity ensemble holds, at
+            // once (the owner's decision of 3 December 2026); a part keeps it behind More, as the
+            // share is the whole shell's.
+            if(body.member_agreement)rows.push(["Certainty",format("All {0} ensemble inversions agree on {1} of its volume",body.member_agreement.members,percentOf(body.member_agreement.all_members_share))]);
         }
         // The title names the shell in words; the run's own name for it holds its model's identifier.
         const model: DetailRow[]=body.scope?[["Model",body.scope]]:[];

@@ -101,7 +101,7 @@
         return rgb; const dark = `rgb(${Math.round(c[0] * 0.55)},${Math.round(c[1] * 0.55)},${Math.round(c[2] * 0.55)})`; return `repeating-linear-gradient(135deg,${rgb} 0 3px,${dark} 3px 5px)`; }
     // Every drill hole is named when the page opens, the historical ones as the holes of 2026; the
     // label placer leaves out a name that finds no room (SceneLabels.place).
-    let showGround = true, showDepths = false, showStrikes = false, labelAll = false, showBoundary = true, labelHistorical = true;
+    let showGround = true, showDepths = false, labelAll = false, showBoundary = true, labelHistorical = true;
     let showOutlines = false;
     function shown(p, i) {
         if (!visible[p.body])
@@ -1535,18 +1535,6 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         if (inspector)
             inspector.setIntervals(drillLogs.picks);
     }
-    // The PCA long axis is an unoriented geometric axis. Its bar runs both ways;
-    // it does not supply a measured geological strike or a directed bearing.
-    const strikeVerts = [];
-    parts.forEach(p => {
-        const q = p.p;
-        const az = q.strike_azimuth_deg, len = q.strike_length_m;
-        p.strikeOk = az != null && isFinite(az) && len != null && len > 0 && q.centroid_elevation_m != null;
-        const r = (p.strikeOk ? len : 0) / 2, a = (az || 0) * Math.PI / 180;
-        const dx = Math.sin(a) * r, dy = Math.cos(a) * r, z = q.centroid_elevation_m || 0;
-        strikeVerts.push(q.centroid_easting_m - dx, q.centroid_northing_m - dy, z, q.centroid_easting_m + dx, q.centroid_northing_m + dy, z);
-    });
-    const strikes = strikeVerts.length ? { vb: positionBuffer(strikeVerts), count: strikeVerts.length / 3 } : null;
     const ARROW_M = 150;
     // Magnetisation direction: one arrow per part of the vector model, from the centroid along the
     // part's mean magnetisation (inclination down-positive), with a small head; induced bodies point
@@ -2115,15 +2103,6 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             parts.forEach((p, i) => { if (shown(p, i))
                 gl.drawArrays(gl.LINES, i * 2, 2); });
         }
-        if (strikes && showStrikes) {
-            gl.uniform4f(U.col, 0.35, 0.94, 0.55, 1);
-            gl.uniform1f(U.alpha, 1.0);
-            gl.bindBuffer(gl.ARRAY_BUFFER, strikes.vb);
-            gl.enableVertexAttribArray(A.p);
-            gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0);
-            parts.forEach((p, i) => { if (p.strikeOk && shown(p, i))
-                gl.drawArrays(gl.LINES, i * 2, 2); });
-        }
         // Below full opacity the ground over the pixels nothing marked is laid at the ground opacity
         // over everything drawn so far, a little behind its own depth so the lines laid on it stay in
         // front and the lines beneath it are faded as the solids are. Its depth goes first, alone, so
@@ -2307,14 +2286,6 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
                     return;
                 const mid = (p.p.top_elevation_m + p.p.ground_elevation_m) / 2;
                 put('part', 'depth', `${fmt(p.p.depth_to_top_m)} m`, null, at(p.p.top_easting_m, p.p.top_northing_m, mid), { key: `part:${i}`, order: i });
-            });
-        if (showStrikes)
-            parts.forEach((p, i) => {
-                if (!p.strikeOk || !shown(p, i))
-                    return;
-                const q = p.p;
-                const a = q.strike_azimuth_deg * Math.PI / 180, r = q.strike_length_m / 2;
-                put('part', 'strike', `${fmt(q.strike_azimuth_deg)}°`, null, project(q.centroid_easting_m + Math.sin(a) * r, q.centroid_northing_m + Math.cos(a) * r, q.centroid_elevation_m), { order: i });
             });
         // A body a deposit-hypotheses run ranked is named, while shown, above its top by its rank, its
         // leading deposit model's short name and weight (barren ground's first where the run ranks it
@@ -2686,7 +2657,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         if (geoMeshes.length)
             html += note(say('Geological model unit surfaces (GemPy, translucent).'));
         if (parts.length)
-            html += note(format('Geometric long-axis bars and bearing describe the extracted surface, not a measured geological strike. By default, labels show the largest {0} parts.', LABELLED));
+            html += note(format("The table's geometric axis bearing describes the extracted surface, not a measured geological strike. By default, labels show the largest {0} parts.", LABELLED));
         if (arrows)
             html += note(format("Magnetisation direction (MVI): a {0} m cyan arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, remanent magnetisation may point along or across that field.", ARROW_M));
         return html + displayNotes(note);
@@ -2835,7 +2806,6 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         if (floorGrid)
             display += `<div class="row"><label title="${escapeHTML(floorNote())}"><input id="flr" type="checkbox" ${showFloor ? 'checked' : ''}> ${escapeHTML(say('Floor'))}: ${escapeHTML(say('RL'))} ${FLOOR_RL.toFixed(0)}</label></div>`;
         display += `<div class="row"><label><input id="dep" type="checkbox" ${showDepths ? 'checked' : ''}> ${escapeHTML(say('Depth-to-top droppers'))}</label></div>`;
-        display += `<div class="row"><label><input id="stk" type="checkbox" ${showStrikes ? 'checked' : ''}> ${escapeHTML(say('Geometric axes'))}</label></div>`;
         if (arrows)
             display += `<div class="row"><label><input id="arw" type="checkbox" ${showArrows ? 'checked' : ''}><span class="sw" style="background:rgb(26,242,255)"></span> ${escapeHTML(say('MVI directions'))}</label></div>`;
         display += `<div class="row"><label><input id="all" type="checkbox" ${labelAll ? 'checked' : ''}> ${escapeHTML(say('Label all parts'))}</label></div>`;
@@ -2857,7 +2827,6 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         toggleOf('grd', v => { showGround = v; });
         toggleOf('flr', v => { showFloor = v; });
         toggleOf('dep', v => { showDepths = v; });
-        toggleOf('stk', v => { showStrikes = v; });
         toggleOf('certainty', v => { showCertainty = v; });
         toggleOf('arw', v => { showArrows = v; });
         toggleOf('all', v => { labelAll = v; });

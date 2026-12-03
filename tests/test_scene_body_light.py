@@ -89,7 +89,7 @@ def test_a_striped_shell_and_the_highlight_show_in_the_rendered_body(tmp_path):
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  try {
-  showGround=showFloor=showDepths=showStrikes=false;bodyAlpha=1;
+  showGround=showFloor=showDepths=false;bodyAlpha=1;
   const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);return data;};
   const red=(p,i)=>p[i]>60&&p[i]>2*p[i+2];
   const plain=pixels();meshes[0].stripes=true;const striped=pixels();

@@ -153,7 +153,7 @@ def test_browser_actual_and_planned_tubes_are_consistent_and_pickable(tmp_path):
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
  try {
-  showGround=showFloor=showDepths=showStrikes=false;draw();
+  showGround=showFloor=showDepths=false;draw();
   check(histMeshes.length&&histMeshes.every(m=>m.mode===gl.TRIANGLES)&&propMeshes.length&&propMeshes.every(m=>m.mode===gl.TRIANGLES),'actual and planned drillholes are smooth capped tubes');
   check(propMeshes.every(m=>histMeshes.every(h=>JSON.stringify(h.colour)!==JSON.stringify(m.colour))),'planned and actual holes retain distinct status colours');
   const constant={type:'numeric',support:'interval',unit:'ppm',minimum:7,maximum:7};

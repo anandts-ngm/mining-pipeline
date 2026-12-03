@@ -976,7 +976,6 @@ type ScenePart = {
     p: SceneBodyPart & {top_elevation_m: number; ground_elevation_m: number};
     size: number;
     major?: boolean;
-    strikeOk?: boolean;
     arrowOk?: boolean;
 };
 

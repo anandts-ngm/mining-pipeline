@@ -529,7 +529,7 @@ def test_transparent_shells_are_order_independent_and_preserve_opaque_depth(
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  try {
-  showGround=showFloor=showDepths=showStrikes=false;bodyAlpha=.4;
+  showGround=showFloor=showDepths=false;bodyAlpha=.4;
   const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);return data;};
   const first=pixels();meshes.reverse();const reversed=pixels();
   let difference=0,painted=0;
