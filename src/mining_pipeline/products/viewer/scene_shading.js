@@ -36,7 +36,7 @@ const SceneShading = (() => {
     const BODY_GLOSS = 0.15, HIGHLIGHT_POWER = 128;
     // The page's background, behind everything drawn: a vertical gradient from a slate grey at
     // the top of the view to a dark one at its foot (``backdrop``), so the scene stands out from
-    // it without sitting in a black void; fog fades toward its colour at the pixel.
+    // it without sitting in a black void.
     const BACKDROP_TOP = [0.29, 0.345, 0.408], BACKDROP_BOTTOM = [0.106, 0.133, 0.165];
     const number = (value) => value.toFixed(6);
     // ``shaded`` takes an sRGB colour, a unit normal turned toward the viewer and the world's up,
@@ -48,28 +48,7 @@ vec3 shoulder(vec3 c){float peak=max(c.r,max(c.g,c.b));if(peak<=${number(SHOULDE
 vec3 shaded(vec3 colour,vec3 n,vec3 up,float gloss){float key=max(dot(n,KEY_LIGHT),0.),sky=0.5+0.5*dot(n,up);
  vec3 light=toLinear(colour)*(${number(KEY)}*key+mix(${number(GROUND)},${number(SKY)},sky))*${number(EXPOSURE)};
  if(gloss>0.)light+=gloss*pow(max(dot(n,normalize(KEY_LIGHT+vec3(0.,0.,1.))),0.),${number(HIGHLIGHT_POWER)});
- return toSrgb(shoulder(light));}
-${FOG_GLSL()}`;
-    // Depth fog, off when the page opens: it fades whatever lies beyond the point the camera turns
-    // about (``start``, the camera's distance to it) toward the background, by 1 - exp(-(d/s)^2)
-    // of FOG_MAX for d metres beyond it and s the view's span (three.js FogExp2's curve), so
-    // nothing nearer than that point is tinted and a body a span beyond it is faded by 38 %. It
-    // is off when the page opens because it moves far data off its legend colours.
-    function FOG_GLSL() {
-        return `uniform float fog;uniform float fogStart;uniform float fogScale;uniform float fogHeight;varying float vd;
-vec3 backdrop(){return mix(vec3(${BACKDROP_BOTTOM.map(number).join(',')}),vec3(${BACKDROP_TOP.map(number).join(',')}),clamp(gl_FragCoord.y/fogHeight,0.,1.));}
-vec3 fogged(vec3 rgb){if(fog<=0.)return rgb;float d=max(vd-fogStart,0.)/fogScale;return mix(rgb,backdrop(),fog*(1.-exp(-d*d)));}`;
-    }
-    const FOG_MAX = 0.6;
-    function applyFog(gl, at, on, start, scale, height = 1) {
-        gl.uniform1f(at.fog, on ? FOG_MAX : 0);
-        gl.uniform1f(at.start, start);
-        gl.uniform1f(at.scale, Math.max(scale, 1e-6));
-        gl.uniform1f(at.height, Math.max(height, 1));
-    }
-    function fogLocations(gl, program) {
-        return { fog: gl.getUniformLocation(program, 'fog'), start: gl.getUniformLocation(program, 'fogStart'), scale: gl.getUniformLocation(program, 'fogScale'), height: gl.getUniformLocation(program, 'fogHeight') };
-    }
+ return toSrgb(shoulder(light));}`;
     // The backdrop drawn over the whole view before anything else, the gradient's top at the top
     // of the view; it writes no depth.
     function backdrop(gl) {
@@ -223,5 +202,5 @@ void main(){if(keep<0.5||clipped(wp))discard;gl_FragColor=vec4(colour,1.);}`));
         }
         return { build, draw };
     }
-    return { GLSL, BODY_GLOSS, CREASE_DEGREES, BACKDROP_TOP, BACKDROP_BOTTOM, fogLocations, applyFog, backdrop, featureEdges, outlines };
+    return { GLSL, BODY_GLOSS, CREASE_DEGREES, BACKDROP_TOP, BACKDROP_BOTTOM, backdrop, featureEdges, outlines };
 })();

@@ -1,6 +1,7 @@
-"""Depth fog and body outlines in the 3-D view: fog off leaves every pixel as it was and fog on
-tints nothing nearer than the point the view turns about; outlines draw a cube's edges and only a
-sphere's rim, never across its smooth faces."""
+"""Body outlines in the 3-D view draw a cube's edges and only a sphere's rim, never across its
+smooth faces. The view has no depth fog: it was taken out on the owner's decision of 3 December
+2026, as at the scale of a licence it faded the far side by a few percent and moved colours off
+their legends."""
 
 from __future__ import annotations
 
@@ -10,7 +11,6 @@ import numpy as np
 
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products.scene_browser import render_scene_html
-from mining_pipeline.products.scene_compose import textured_mesh
 from tests.helpers.browser import (
     FIRST_DRAW,
     browser_result,
@@ -87,7 +87,7 @@ console.log(JSON.stringify(counts));
 
 
 def _render(tmp_path, scene, script, name):
-    browser = require_browser("depth fog and outlines")
+    browser = require_browser("body outlines")
     checks = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
@@ -107,38 +107,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
     return result
 
 
-def test_fog_off_leaves_every_pixel_and_tints_nothing_nearer_than_the_pivot(tmp_path):
-    """Looking straight down at the point the view turns about (560 m below the camera): a
-    section 200 m above that point keeps its image's colour with fog on, a body 400 m below it
-    fades toward the background, and switching fog off again gives back every pixel."""
-
-    scene = _scene()
-    scene["drillholes"], scene["geology"] = [], []
-    rgba = np.zeros((2, 2, 4), dtype=np.uint8)
-    rgba[...] = (200, 60, 30, 255)
-    square = np.array([[-40, -40, 0], [40, -40, 0], [40, 40, 0], [-40, 40, 0]], float)
-    near, far = (-90.0, 0.0, 200.0), (150.0, 0.0, -400.0)
-    scene["textured"] = [textured_mesh("Near section", "Sections", square + near, [[0, 1, 2], [0, 2, 3]],
-                                       np.array([[0, 0], [1, 0], [1, 1], [0, 1]]), rgba, legend={}, visible=True, nearest=True)]  # fmt: skip
-    scene["bodies"][0].update(encode_display_surface(*_cube(far, 60.0)))
-    scene["bodies"][0]["colour"] = [0.85, 0.13, 0.13]
-    script = """
-  camera.orient(0,0);
-  const off=pixels();showFog=true;const on=pixels();showFog=false;const again=pixels();
-  result.unchanged=off.every((v,i)=>v===again[i]);
-  result.near=[at(off,__NEAR__),at(on,__NEAR__)];result.far=[at(off,__FAR__),at(on,__FAR__)];
-""".replace("__NEAR__", json.dumps(near)).replace(
-        "__FAR__", json.dumps([far[0], far[1], far[2] + 60.0])
-    )
-    result = _render(tmp_path, scene, script, "fog-result")
-    assert result["unchanged"] is True
-    assert result["near"] == [[200, 60, 30], [200, 60, 30]], result
-    (red, green, blue), (fogged_red, fogged_green, fogged_blue) = result["far"]
-    # The far body's top fades toward the background (15, 20, 26): its red falls, by a share.
-    assert red > 150 and 40 < red - fogged_red < 0.6 * (red - 15), result
-
-
 def test_outlines_draw_a_cubes_edges_and_only_a_spheres_rim(tmp_path):
+    """Display offers the outlines and no depth fog."""
+
     scene = _scene()
     scene["drillholes"], scene["geology"] = [], []
     base = scene["bodies"][0]
@@ -166,6 +137,7 @@ def test_outlines_draw_a_cubes_edges_and_only_a_spheres_rim(tmp_path):
     ]
     middles = [((corners[a] + corners[b]) / 2).tolist() for a, b in edges]
     script = """
+  result.switches=[!!document.getElementById('outl'),!!document.getElementById('fog'),typeof showFog];
   const off=pixels();showOutlines=true;const on=pixels();
   const changed=(x,y)=>{const i=4*((canvas.height-1-y)*canvas.width+x);return Math.abs(off[i]-on[i])+Math.abs(off[i+1]-on[i+1])+Math.abs(off[i+2]-on[i+2])>30;};
   const near=p=>{for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++)if(changed(Math.round(p.x)+dx,Math.round(p.y)+dy))return true;return false;};
@@ -176,6 +148,7 @@ def test_outlines_draw_a_cubes_edges_and_only_a_spheres_rim(tmp_path):
   result.sphere=[inside,ring,r];
 """.replace("__MIDDLES__", json.dumps(middles)).replace("__SPHERE__", json.dumps(sphere))
     result = _render(tmp_path, scene, script, "outline-result")
+    assert result["switches"] == [True, False, "undefined"], result
     assert len(result["edges"]) == 12
     # From above and to one side a cube shows nine of its twelve edges; the three behind it stay
     # hidden by its faces.
